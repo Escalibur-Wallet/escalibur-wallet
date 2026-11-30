@@ -62,6 +62,8 @@ final class WidgetFeed {
         points: [PricePoint], currency: Fmt.Currency, previous: WidgetSnapshot?
     ) {
         guard price.isFinite, price > 0, let file = WidgetSnapshot.file else { return }
+        // Modo calculadora: o widget fica vazio, e nada novo e gravado.
+        guard CalculatorMode.notificationsAllowed else { return }
         let snapshot = WidgetSnapshot(
             coinID: coinID, symbol: String(symbol.prefix(12)), name: String(name.prefix(40)), reason: reason,
             currency: currency.rawValue,

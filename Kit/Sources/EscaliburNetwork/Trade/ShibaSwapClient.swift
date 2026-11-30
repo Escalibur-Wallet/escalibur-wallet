@@ -12,7 +12,8 @@ public struct ShibaSwapClient: TradeQuoteSource {
     public let provider = TradeProvider.shibaswap
     let reader: TradeStateReader
 
-    static let deadline: TimeInterval = 10 * 60
+    /// Na quente; a fria leva `TradeIntent.coldRouterDeadline` (o prazo vem da intencao).
+    static let deadline: TimeInterval = TradeIntent.hotRouterDeadline
 
     public init(reader: TradeStateReader = TradeStateReader()) {
         self.reader = reader
@@ -40,7 +41,7 @@ public struct ShibaSwapClient: TradeQuoteSource {
         guard let best else { throw TradeProviderError.noRoute(.shibaswap) }
 
         let minimum = intent.minimumOut(forExpected: best.amountOut)
-        let deadline = UInt64(Date().addingTimeInterval(Self.deadline).timeIntervalSince1970)
+        let deadline = UInt64(Date().addingTimeInterval(min(intent.routerDeadline, TradeValidator.maxDeadline)).timeIntervalSince1970)
         let built: (data: [UInt8], value: BigUInt)
         do {
             built = try ShibaSwapCalldata.encode(path: best.path, intent: intent, minimumOut: minimum, deadline: deadline)

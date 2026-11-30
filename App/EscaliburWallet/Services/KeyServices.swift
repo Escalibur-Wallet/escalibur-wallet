@@ -1,4 +1,5 @@
 import CryptoKit
+import EscaliburCold
 import EscaliburCore
 import EscaliburKeys
 import Foundation
@@ -24,6 +25,21 @@ enum KeyServices {
     }()
 
     static let root = RootKeyVault(store: store, wrapper: wrapper)
+
+    #if DEBUG
+    /// `-calculadora` (so na depuracao, no simulador): a marca do modo calculadora gravada direto, sem o PIN e sem o
+    /// rosto, que o simulador nao confere. Nunca existe no build da loja.
+    static func debugMarkCalculatorMode() {
+        guard root.calculatorModeState != .present else { return }
+        try? store.add(Data([1]), account: "calc.modo", protection: .standard, context: nil)
+    }
+
+    /// So para o teste no aparelho (`-teste-listagem-cofre`, `-teste-listagem-cofre-nova`): a listagem do chaveiro pelo
+    /// caminho novo ou pelo antigo, so com contagens. O `store` fica so neste arquivo (verificar.sh).
+    static func debugListingDiagnosis(new: Bool) -> KeychainStore.ListingDiagnosis {
+        new ? store.diagnosticListing() : store.diagnosticLegacyListing()
+    }
+    #endif
 
     /// Quantos digitos pode ter o PIN gravado: quase sempre um tamanho so; os dois quando
     /// nao da para saber (`RootKeyVault.pinLengths`).
@@ -101,7 +117,11 @@ enum KeyServices {
             || files.fileExists(atPath: marker.path)
             || files.fileExists(atPath: MetadataStore.file.path)
         if !installed {
-            root.wipeAll()
+            // O cofre nao confirmou o apagar (um `rk.*` que nao saiu): nada de comecar como instalacao limpa. O app segue
+            // pela fase de sempre (com o `rk.*` ainda la, a tela do PIN, com o contador de antes, que nunca saiu) e o
+            // "Esqueci o PIN" continua sendo a saida; as marcas nao sao gravadas, e a proxima abertura tenta de novo. Antes, ia
+            // para o cadastro, que recusava para sempre com o `rk.*` ainda la (lote 3, revisao 3, BAIXO-C).
+            guard root.wipeAll() else { return false }
             // Todo slot da RK (inclusive o rk.and do modo reforcado) e toda chave do SE,
             // pelo proprio cofre: o app nao conhece nomes de conta.
             guard !root.hasResidue else { return true }
@@ -227,3 +247,49 @@ final class SimulatorWrapper: KeyWrapper, @unchecked Sendable {
     }
 }
 #endif
+
+// A Escalibur Cold: a credencial de reconexao mora no
+// mesmo chaveiro do cofre, aqui, onde o `store` vive; fora deste arquivo ninguem toca o chaveiro (verificar.sh).
+extension KeyServices {
+    static var coldCredentials: any ColdCredentialStore { ColdKeychainCredentials(store: store) }
+}
+
+/// As credenciais de reconexao no Keychain deste iPhone, pelo mesmo `KeychainStore` do cofre: item do proprio aparelho
+/// (`WhenPasscodeSetThisDeviceOnly`), sem sincronizar, fora do backup, legivel so com o iPhone desbloqueado. Um item por
+/// aparelho, com a chave estatica dele no nome. A chave estatica do app (`hostStaticPrivateKey`) e o segredo: quem a tem,
+/// com a credencial, se passa por este app diante da carteira fria (que ainda pede a tela de encostar aberta).
+struct ColdKeychainCredentials: ColdCredentialStore {
+    let store: KeychainStore
+    static let prefix = "cold."
+
+    private struct Item: Codable {
+        let device: String
+        let host: String
+        let credential: String
+    }
+
+    func pairingRecords() async throws -> [ColdPairingRecord] {
+        try store.accounts(prefix: Self.prefix).compactMap { account in
+            guard let data = try store.read(account, context: nil), let item = try? JSONDecoder().decode(Item.self, from: data),
+                  let device = Hex.decode(item.device), let host = Hex.decode(item.host), let credential = Hex.decode(item.credential),
+                  device.count == 32, host.count == 32 else { return nil }
+            let secret = SecureBytes(capacity: 32)
+            secret.replaceAll(with: host)
+            return ColdPairingRecord(deviceStaticPublicKey: device, hostStaticPrivateKey: secret, credential: credential)
+        }
+    }
+
+    func save(_ record: ColdPairingRecord) async throws {
+        let account = Self.prefix + Hex.encode(record.deviceStaticPublicKey)
+        let item = Item(device: Hex.encode(record.deviceStaticPublicKey),
+                        host: record.hostStaticPrivateKey.withUnsafeBytes { Hex.encode(Array($0)) },
+                        credential: Hex.encode(record.credential))
+        let data = try JSONEncoder().encode(item)
+        try? store.delete(account)
+        try store.add(data, account: account, protection: .standard, context: nil)
+    }
+
+    func remove(deviceStaticPublicKey: [UInt8]) async throws {
+        try store.delete(Self.prefix + Hex.encode(deviceStaticPublicKey))
+    }
+}

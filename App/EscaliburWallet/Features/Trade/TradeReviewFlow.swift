@@ -1,7 +1,9 @@
 import EscaliburChains
+import EscaliburCold
 import EscaliburCore
 import EscaliburEngines
 import EscaliburKeys
+import EscaliburNetwork
 import SwiftUI
 
 /// T3 a T5: revisar o plano da troca ou da ordem limite, assinar e acompanhar.
@@ -68,11 +70,18 @@ struct TradeReviewFlow: View {
     /// a palavra e dela, e so o cancelamento na cadeia nao depende dela (auditoria de 03/11/2026).
     @State private var refusedNotes: [String] = []
     @State private var refusedOrder: OpenOrder?
+    /// A ordem dupla que ficou so na CoW: o que houve com a da 1inch (`TradeSubmission.note`), na tela de concluida.
+    @State private var doneNote: String?
     /// A troca imediata enviada, como a rede responde, todas as transacoes do plano.
     @State private var swapOutcome: TradeOutcome = .pending
     @State private var cancellingRefused: Item?
     /// Edicao: a etapa 1 (cancelar a atual) ja saiu, e a etapa da vez e a ordem nova.
     @State private var cancelled = false
+    /// A assinatura pela Escalibur Cold em andamento (carteira fria): os toques e a leitura da volta, por cima da revisao.
+    @State private var coldSign: ColdSignModel?
+    /// A leitura do contrato do token comprado fora da lista, refeita a cada revisao, e o aceite do risco alto.
+    @State private var contractCard: ContractReadingCard?
+    @State private var riskAccepted = false
 
     /// O que esta tela assina agora: na edicao, primeiro o cancelamento, depois a ordem nova.
     private var kind: Kind {
@@ -87,6 +96,24 @@ struct TradeReviewFlow: View {
     }
 
     private var engine: (any TradeEngine)? { TradeEngines.engine(for: item.chain) }
+    /// A carteira deste plano e uma Escalibur Cold: quem assina e o aparelho, por toque, e a revisao continua la.
+    private var signsOnCold: Bool { session.selectedWallet?.isCold == true }
+
+    /// A troca e a ordem limite que compram um token fora da lista leem o contrato dele (`ContractReading`).
+    private var readsContract: Bool { !isCancel && assets.buy.map(ContractReading.readsOnTrade) == true }
+
+    /// O que esta compra vale na moeda da rede, para dizer se passa do valor testado na simulacao.
+    private var purchase: BigUInt? {
+        let sold: (asset: Asset, amount: BigUInt)?
+        switch kind {
+        case .swap(let request, _): sold = (request.sell, request.amountIn)
+        case .limit(let request): sold = (request.sell, request.amountIn)
+        case .cancel: sold = nil
+        }
+        guard let sold else { return nil }
+        return ContractReading.nativeEquivalent(amount: sold.amount, sell: sold.asset, chain: item.chain,
+                                                sellPrice: portfolio.price(of: sold.asset), nativePrice: portfolio.price(of: .native(item.chain)))
+    }
     private var isLimit: Bool { if case .limit = kind { return true }; return false }
     private var isCancel: Bool { if case .cancel = kind { return true }; return false }
 
@@ -143,6 +170,7 @@ struct TradeReviewFlow: View {
             }
         }
         .interactiveDismissDisabled()
+        .fullScreenCover(item: $coldSign) { sign in ColdSignFlow(model: sign) }
         // O cancelamento na cadeia da ordem que a CoW diz ter recusado: a mesma revisao das ordens abertas.
         .fullScreenCover(item: $cancellingRefused) { cancel in
             TradeReviewFlow(item: cancel, onClose: { done in
@@ -211,6 +239,13 @@ struct TradeReviewFlow: View {
                     PlanDetailLines(review: plan.review, extra: [(String(localized: "De"), session.selectedWallet?.name ?? "")]
                         + (item.renewLimit ? [(String(localized: "Quando vencer"), String(localized: "O app avisa e pergunta se refaz, com o mesmo preço"))] : []))
                         .padding(.top, Space.lg)
+                    // O veredito sobre o que se compra logo depois das linhas do plano. Os avisos do plano vem depois,
+                    // todos, sem mudanca: a leitura so soma.
+                    if readsContract, let buy = assets.buy {
+                        TradeContractReading(buy: buy, purchase: purchase, card: $contractCard, accepted: $riskAccepted)
+                            .padding(.top, Space.lg)
+                            .padding(.bottom, Space.md)
+                    }
                     // Na ordem limite, o aviso das duas assinaturas sai (pedido do dono, 17/10/2026).
                     if !isLimit, plan.review.transactionCount > 1 {
                         Banner(kind: .neutral, title: String(localized: "Você vai assinar \(plan.review.transactionCount) transações de uma vez"),
@@ -229,13 +264,18 @@ struct TradeReviewFlow: View {
                         Banner(kind: .caution, title: PlanWarningText.text(warning, chain: plan.chain)).padding(.top, Space.sm)
                     }
                 }
+                if signsOnCold { ColdSignerCard(trade: true).padding(.top, Space.lg) }
                 if let error { Banner(kind: .failure, title: error).padding(.top, Space.md) }
             }
             .padding(.bottom, Space.lg)
         }
         .safeAreaInset(edge: .bottom) {
-            PrimaryButton(title: text(swap: String(localized: "Confirmar troca"), limit: String(localized: "Criar ordem limite"), cancel: String(localized: "Cancelar a ordem")),
-                          enabled: plan.map { closedReason($0) == nil } ?? true) {
+            PrimaryButton(title: signsOnCold ? String(localized: "Continuar na Escalibur Cold")
+                            : text(swap: String(localized: "Confirmar troca"), limit: String(localized: "Criar ordem limite"), cancel: String(localized: "Cancelar a ordem")),
+                          enabled: (plan.map { closedReason($0) == nil } ?? true) && !contractBlocks,
+                          loading: readsContract && TradeContractReading.waits(contractCard),
+                          // Risco alto aceito: laca branca, nunca lima (tela com risco alto nao tem lima).
+                          light: readsContract && contractCard?.riskConsent != nil) {
                 Task { await confirm() }
             }
                 .padding(.top, Space.sm)
@@ -322,6 +362,14 @@ struct TradeReviewFlow: View {
                     .typeStyle(.body).foregroundStyle(Palette.inkSoft).padding(.top, Space.xs)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                // A dupla que ficou so na CoW: a 1inch recusou a parte dela, ou nao respondeu com certeza.
+                if isLimit, let doneNote {
+                    Text(doneNote)
+                        .typeStyle(.note).foregroundStyle(Palette.caution).padding(.top, Space.sm)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("nota-da-ordem-dupla")
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             // Um pouco acima do meio: com o botao embaixo, o meio exato parecia baixo
@@ -482,16 +530,19 @@ struct TradeReviewFlow: View {
             case .swap(let r, let quote):
                 let request = TradeRequest(walletID: r.walletID, chain: r.chain, account: r.account, sell: r.sell, buy: r.buy,
                                            amountIn: r.amountIn, slippageBasisPoints: r.slippageBasisPoints, nonceQueue: queue,
-                                           inParts: r.inParts, acceptsUnanchored: r.acceptsUnanchored)
+                                           inParts: r.inParts, acceptsUnanchored: r.acceptsUnanchored, signsOnColdDevice: wallet.isCold)
                 built = try await engine.plan(request, quote: quote)
             case .limit(let r):
                 // Editando, depois do cancelamento confirmado: a ordem antiga sai da soma das abertas.
+                // Na fria, o XRP Ledger e a Stellar gravam o prazo da fria na transacao (a revisao no aparelho leva minutos).
                 let request = LimitOrderRequest(walletID: r.walletID, chain: r.chain, account: r.account, sell: r.sell, buy: r.buy,
                                                 amountIn: r.amountIn, minimumOut: r.minimumOut, validFor: r.validFor, nonceQueue: queue,
-                                                replacing: cancelled ? item.cancelFirst?.order.id : nil)
+                                                replacing: cancelled ? item.cancelFirst?.order.id : nil, signsOnColdDevice: wallet.isCold,
+                                                venue: r.venue)
                 built = try await engine.planLimitOrder(request)
             case .cancel(let order, let via):
-                built = try await engine.planCancel(order, walletID: wallet.id, account: account, via: via, nonceQueue: queue)
+                built = try await engine.planCancel(order, walletID: wallet.id, account: account, via: via, nonceQueue: queue,
+                                                    signsOnColdDevice: wallet.isCold)
             }
             guard planMatches(built) else {
                 planFailed(String(localized: "O plano montado não confere com a troca pedida. Nada foi assinado."))
@@ -539,6 +590,8 @@ struct TradeReviewFlow: View {
         }
     }
 
+    private var contractBlocks: Bool { readsContract && TradeContractReading.blocks(contractCard, accepted: riskAccepted) }
+
     /// O valor vendido em moeda do dono, do que o plano move: e o que a voz e o
     /// "cerca de" usam. Sem plano, a estimativa da tela anterior.
     private var fiat: Double? {
@@ -560,11 +613,8 @@ struct TradeReviewFlow: View {
     /// Cancelar uma ordem nao recebe nada e segue. Na carteira gravada agora, e nao na de quando a tela abriu.
     /// A rede ainda nao lida para outra chave no controle tambem nao recebe a compra: ela espera a conferencia, como o Receber.
     private func closedReason(_ plan: SigningPlan) -> String? {
-        guard !isCancel, let wallet = session.metadata.wallets.first(where: { $0.id == plan.walletID }) else { return nil }
-        if !wallet.receives(on: plan.chain) || session.markedElsewhere(wallet, on: plan.chain) != nil {
-            return String(localized: "A troca fica fechada nesta conta: o que você comprar chegaria nela, e quem controla a outra chave leva.")
-        }
-        return wallet.controlChecked(on: plan.chain) ? nil : String(localized: "Esta conta ainda não foi conferida nesta rede. Tente de novo em instantes.")
+        guard !isCancel else { return nil }
+        return session.tradeClosedReason(walletID: plan.walletID, chain: plan.chain)
     }
 
     private func confirm() async {
@@ -575,6 +625,8 @@ struct TradeReviewFlow: View {
             return
         }
         guard planMatches(plan) else { return }
+        // A leitura do contrato do token comprado: espera o veredito e, com risco alto, o aceite.
+        if readsContract, TradeContractReading.waits(contractCard) || contractBlocks { return }
         // A conta que deixou de receber depois da revisao (a marca que chegou com a tela aberta): nada e assinado.
         if let closed = closedReason(plan) {
             error = closed
@@ -585,6 +637,12 @@ struct TradeReviewFlow: View {
            let reason = NonceQueue.blockedReason(session, wallet: wallet.id, chain: item.chain, address: account.address, asset: soldAsset,
                                                  usesNonce: plan.transactions.contains { $0 is EVMTransaction }) {
             error = reason
+            return
+        }
+        // A carteira fria: o mesmo plano, as mesmas conferencias de antes, e quem confirma e o dono no aparelho (PIN, revisao,
+        // a passphrase so la, e o deslizar). Sem voz, Face ID nem passphrase no app.
+        if signsOnCold {
+            startCold(plan, engine: engine)
             return
         }
         // Cancelar nao tira valor da carteira: a voz fica para o que tira.
@@ -623,6 +681,102 @@ struct TradeReviewFlow: View {
         await transmit(signed, plan: plan, engine: engine)
     }
 
+    /// Um pedido por transacao do plano (a autorizacao, o embrulho, a troca ou a ordem EIP-712, o cancelamento), com a carteira
+    /// do aparelho de que as contas foram lidas. O que volta e conferido contra o plano (`ColdOrderCheck`), e so depois de
+    /// todas as assinaturas conferidas o envio normal da tela transmite: os avisos, a renovacao, a edicao e o acompanhamento
+    /// sao os mesmos da quente.
+    private func startCold(_ plan: SigningPlan, engine: any TradeEngine) {
+        guard let wallet = session.selectedWallet, wallet.id == plan.walletID else { return }
+        // A rede que o aparelho nao tem (Unichain, Sonic, X Layer): ele nao mostraria a rede nem os tokens dela.
+        guard ColdOrderBuilder.deviceKnows(plan.chain) else {
+            self.error = String(localized: "A Escalibur Cold ainda não tem a rede \(plan.chain.name). Troque numa rede que o aparelho conhece. Nada foi assinado.")
+            return
+        }
+        // A ordem da 1inch (so nela ou junto com a CoW): so pelo lote, em que o aparelho monta a ordem inteira sozinho (registro 13).
+        if plan.transactions.contains(where: { ($0 as? EIP712ValidatedMessage).map { CoWOrder(validated: $0) == nil } ?? false }) {
+            startColdBatch(plan, wallet: wallet, engine: engine)
+            return
+        }
+        let orders: [ColdOrder]
+        do {
+            orders = try ColdOrderBuilder.build(plan, wallet: wallet.coldOrderWallet)
+        } catch ColdOrderError.tooLarge {
+            self.error = String(localized: "Esta troca é grande demais para a Escalibur Cold guardar. Nada foi assinado.")
+            return
+        } catch {
+            // XRP Ledger e Stellar: o aparelho so aceita as formas fechadas com o firmware (formato-xrp-stellar.md); o que
+            // sair delas para aqui, antes do toque.
+            self.error = [.xrpl, .stellar].contains(plan.chain.family)
+                ? String(localized: "A Escalibur Cold não assina esta ordem nesta forma. No XRP Ledger e na Stellar o aparelho aceita a troca, a ordem limite, o cancelamento e a linha de confiança antes delas, sem memo, com taxa dentro do limite e ativo de código padrão de um emissor que não seja a própria conta. Nada foi assinado.")
+                : String(localized: "A Escalibur Cold ainda não assina esta operação. Nada foi assinado.")
+            return
+        }
+        let summary = ColdTradeSummary.summary(plan: plan, orders: orders, assets: assets, passphrase: wallet.coldOrderWallet == .passphrase)
+        // A troca pelos routers leva o prazo deles na calldata (20 minutos desde a cotacao, na fria): passado, a rede
+        // reverteria e cobraria a taxa. A ordem da CoW (imediata, em partes ou limite) e o cancelamento nao tem esse prazo.
+        // Com a troca dividida entre fontes, vale o mais cedo das pernas; agregador sem prazo na calldata, 19 minutos do plano.
+        let swapDeadline: Date? = {
+            guard case .swap(let request, let quote) = kind, !request.inParts, quote.execution == .transactions else { return nil }
+            // O prazo real gravado na calldata de cada transacao, menos a folga (`TradeRouterDeadline`).
+            return plan.transactions.compactMap { $0 as? EVMTransaction }
+                .map { TradeRouterDeadline.broadcastCutoff(data: $0.data, planCreatedAt: plan.createdAt) }.min()
+        }()
+        var expired: (@MainActor ([SignedTransaction]) async -> Bool)?
+        if let swapDeadline { expired = { @MainActor _ in Date() > swapDeadline } }
+        // XRP Ledger e Stellar: o prazo gravado em cada transacao (LastLedgerSequence, maxTime) pela hora da rede, como no envio
+        // pela fria. Vencido, nada e transmitido e o dono monta de novo; sem leitura, segue.
+        if [.xrpl, .stellar].contains(plan.chain.family) {
+            expired = { @MainActor signed in await engine.expiry(of: signed, plan: plan) == .expired }
+        }
+        coldSign = ColdSignModel(plan: plan, orders: orders, summary: summary, wallet: wallet, expired: expired,
+                                 stepTitles: ColdTradeSummary.stepTitles(plan: plan, assets: assets)) { signed in
+            coldSign = nil
+            // A conta fechada de novo depois dos toques, como antes de assinar: a marca de outra chave pode ter chegado no meio.
+            if let closed = closedReason(plan) {
+                error = closed
+                return
+            }
+            Task { await transmit(signed, plan: plan, engine: engine) }
+        } onClose: {
+            coldSign = nil
+        }
+    }
+
+    /// O plano inteiro num lote da Escalibur Cold (a ordem da 1inch so vai assim). As assinaturas voltam conferidas
+    /// (`ColdBatch.signed`) e postas na ordem do plano antes do envio de sempre.
+    private func startColdBatch(_ plan: SigningPlan, wallet: WalletMeta, engine: any TradeEngine) {
+        guard ColdBatch.supported(by: wallet.coldBatchVersion),
+              let owner = plan.transactions.compactMap({ ($0 as? EIP712ValidatedMessage)?.account }).first,
+              let batchPlan = ColdBatch.Plan(plan, account: owner, wallet: wallet.coldOrderWallet),
+              let package = try? ColdBatch.package(batchPlan)
+        else {
+            self.error = String(localized: "Atualize a Escalibur Cold para assinar ordens na 1inch. Nada foi assinado.")
+            return
+        }
+        let summary = ColdTradeSummary.summary(plan: plan, orders: [], assets: assets, passphrase: wallet.coldOrderWallet == .passphrase)
+        let model = ColdSignModel(plan: plan, orders: [], summary: summary, wallet: wallet,
+                                  batch: ColdSignModel.Batch(package: package, plan: batchPlan)) { signed in
+            coldSign = nil
+            guard let inOrder = try? ColdBatch.inPlanOrder(signed, plan: plan) else {
+                error = String(localized: "As assinaturas não conferem com as ordens revisadas. Nada foi enviado.")
+                return
+            }
+            if let closed = closedReason(plan) {
+                error = closed
+                return
+            }
+            Task { await transmit(inOrder, plan: plan, engine: engine) }
+        } onClose: {
+            coldSign = nil
+        }
+        // O aparelho recusou o lote (firmware sem o registro 13): nada foi assinado.
+        model.onBatchRefused = {
+            coldSign = nil
+            error = String(localized: "Atualize a Escalibur Cold para assinar ordens na 1inch. Nada foi assinado.")
+        }
+        coldSign = model
+    }
+
     /// Envia o que foi assinado. Erro aqui nao quer dizer que nada saiu: a resposta pode
     /// ter se perdido depois de a rede (ou a CoW) receber. A tela diz isso e so oferece
     /// enviar de novo os mesmos bytes, que tem o mesmo id e nao pagam duas vezes.
@@ -639,7 +793,8 @@ struct TradeReviewFlow: View {
         // A carteira com passphrase fica fora dos avisos de ordem, decidido aqui, antes de enviar, pela carteira do
         // plano: travado durante o envio, a carteira escolhida vira nil, e `nil != true` acompanhava a ordem dela
         // (sexta passada da auditoria de 03/11/2026). Sem a carteira, fica de fora.
-        let orderNotices = session.metadata.wallets.first(where: { $0.id == plan.walletID })?.hasPassphrase == false
+        // A fria (so na sessao) fica fora dos avisos, como a carteira com passphrase.
+        let orderNotices = session.metadata.wallets.first(where: { $0.id == plan.walletID })?.silentWallet == false
         if let wallet = session.selectedWallet, let account = wallet.account(item.chain) {
             // A troca imediata na Ethereum sai pela rota privada (protecao de MEV), e a poda espera mais por ela. A
             // "em partes" e da CoW: a autorizacao e o embrulho dela saem pela publica.
@@ -651,12 +806,19 @@ struct TradeReviewFlow: View {
         stage = .sending
         do {
             if !isCancel { VoiceGate.shared.noteSendTransmitted(session: session) }
-            ids = try await engine.submit(signed, plan: plan)
+            // A marca de que esta carteira usou a 1inch nesta rede, logo antes de a ordem sair para ela: dali em diante a lista
+            // de ordens pergunta a 1inch por esta conta (pentest de 29/11/2026).
+            let session = self.session, walletID = plan.walletID, chain = plan.chain
+            let submission = try await engine.submit(signed, plan: plan, beforeOneInch: {
+                await MainActor.run { session.whenUnlocked { $0.noteOneInchUsed(wallet: walletID, chain: chain) } }
+            })
+            ids = submission.ids
+            doneNote = submission.note
             unsureSigned = nil
             // Saiu: o que fica anotado vale mesmo que o app tenha travado durante o envio.
             switch kind {
-            case .swap(let request, _): session.whenUnlocked { TradedAssets.remember([request.sell, request.buy], session: $0) }
-            case .limit(let request): session.whenUnlocked { TradedAssets.remember([request.sell, request.buy], session: $0) }
+            case .swap(let request, _): session.whenUnlocked { TradedAssets.remember([request.sell, request.buy], session: $0, wallet: plan.walletID) }
+            case .limit(let request): session.whenUnlocked { TradedAssets.remember([request.sell, request.buy], session: $0, wallet: plan.walletID) }
             // O cancelamento saiu: a ordem sai da lista ate a rede responder. Os avisos de executada e de
             // vencimento so saem com o cancelamento na cadeia confirmado (`settleCancellations`, ou a ordem
             // que some da lista); falhou, a ordem volta.
@@ -665,13 +827,14 @@ struct TradeReviewFlow: View {
             }
             if case .limit(let request) = kind, let orderID = ids.first {
                 let old = item.replacesRenewal, renew = item.renewLimit
-                let walletID = plan.walletID
+                let walletID = plan.walletID, sentIDs = ids
                 session.whenUnlocked { session in
                     // Depois de um apagar tudo, o destravar seguinte e o de outra carteira: a renovacao da ordem antiga,
                     // cujo UID traz o endereco antigo, nao entra nela (decima segunda passada da auditoria de 03/11/2026).
                     guard session.metadata.wallets.contains(where: { $0.id == walletID }) else { return }
                     if let old { LimitRenewalCenter.shared.forget(old, session: session) }
-                    if renew { LimitRenewalCenter.shared.register(orderID: orderID, request: request, session: session, notify: orderNotices) }
+                    // O livro e o prazo saem da ordem enviada: so na CoW, so na 1inch ou nas duas (29/11/2026).
+                    if renew { LimitRenewalCenter.shared.register(ids: sentIDs, plan: plan, request: request, session: session, notify: orderNotices) }
                 }
                 // Avisos de 24 horas antes de vencer e de executada: pede a permissao de
                 // notificacao aqui, com a ordem na tela, se ainda nao pediu. A carteira com
@@ -738,7 +901,7 @@ struct TradeReviewFlow: View {
             refusedOrder = refusal.signedOrder
             if let order = refusal.signedOrder { watchRefused(order, walletID: plan.walletID, notices: orderNotices, epoch: noticeEpoch) }
             // Os ativos ficam lembrados: a ordem guardada mostra nome e casas mesmo depois de sair do saldo.
-            if case .limit(let request) = kind { session.whenUnlocked { TradedAssets.remember([request.sell, request.buy], session: $0) } }
+            if case .limit(let request) = kind { session.whenUnlocked { TradedAssets.remember([request.sell, request.buy], session: $0, wallet: plan.walletID) } }
             stage = .refused
         } catch let uncertain as TradeSubmissionUncertain {
             // A ordem assinada saiu para a CoW sem resposta certa: o mesmo incerto, mais o que ja entrou
@@ -749,7 +912,7 @@ struct TradeReviewFlow: View {
             refusedNotes = uncertain.notes
             refusedOrder = uncertain.signedOrder
             watchRefused(uncertain.signedOrder, walletID: plan.walletID, notices: orderNotices, epoch: noticeEpoch)
-            if case .limit(let request) = kind { session.whenUnlocked { TradedAssets.remember([request.sell, request.buy], session: $0) } }
+            if case .limit(let request) = kind { session.whenUnlocked { TradedAssets.remember([request.sell, request.buy], session: $0, wallet: plan.walletID) } }
             stage = .unsure
         } catch {
             ids = signed.map(\.id)
@@ -866,5 +1029,50 @@ struct TradeReviewFlow: View {
             TertiaryButton(title: String(localized: "Fechar e acompanhar na Atividade")) { onClose(true) }.frame(maxWidth: .infinity)
                 .padding(.bottom, Space.xs)
         }
+    }
+}
+
+/// A leitura do contrato do token comprado fora da lista, na revisao da troca: o mesmo cartao do detalhe
+/// do token (`ContractReading`, igual no Android), lido de novo a cada revisao. Com risco alto, a caixa
+/// de aceite entra no proprio cartao, presa ao veredito que ela aceita; cautela nao pede nada; erro de
+/// leitura nao bloqueia.
+struct TradeContractReading: View {
+    let buy: Asset
+    let purchase: BigUInt?
+    @Binding var card: ContractReadingCard?
+    @Binding var accepted: Bool
+    /// So a conferencia visual de depuracao: um cartao fixo, sem ler a rede.
+    var fixed: ContractReadingCard? = nil
+
+    var body: some View {
+        ContractReadingSection(asset: buy, purchase: purchase, onCard: { new in
+            // Leitura nova ou sem risco alto: o aceite de antes nao vale para ela.
+            if new.phase == .reading || new.riskConsent == nil { accepted = false }
+            card = new
+        }, fixed: fixed) { shown in
+            if let consent = shown.riskConsent {
+                ConsentCheckbox(checked: $accepted, text: consent, surface: Palette.rail, radius: Radius.track, inset: Space.sm)
+                    .padding(.top, Space.base)
+                    .accessibilityIdentifier("aceite-risco-alto")
+            }
+        }
+    }
+
+    /// A confirmacao espera a leitura (o prazo dela e de 20 s).
+    static func waits(_ card: ContractReadingCard?) -> Bool { card == nil || card?.phase == .reading }
+    /// Com risco alto, a confirmacao so com o aceite marcado.
+    static func blocks(_ card: ContractReadingCard?, accepted: Bool) -> Bool { card?.riskConsent != nil && !accepted }
+}
+
+extension AppSession {
+    /// A troca e a ordem limite fechadas numa conta que nao recebe a compra (outra chave no controle, nesta carteira ou no
+    /// mesmo endereco de outra) ou ainda sem a conferencia nesta rede. Na carteira gravada agora. A revisao
+    /// (`TradeReviewFlow.closedReason`) e o "Assinar tudo na Cold" (`ColdToSignRun`) usam a mesma regra.
+    func tradeClosedReason(walletID: UUID, chain: Chain) -> String? {
+        guard let wallet = metadata.wallets.first(where: { $0.id == walletID }) else { return nil }
+        if !wallet.receives(on: chain) || markedElsewhere(wallet, on: chain) != nil {
+            return String(localized: "A troca fica fechada nesta conta: o que você comprar chegaria nela, e quem controla a outra chave leva.")
+        }
+        return wallet.controlChecked(on: chain) ? nil : String(localized: "Esta conta ainda não foi conferida nesta rede. Tente de novo em instantes.")
     }
 }

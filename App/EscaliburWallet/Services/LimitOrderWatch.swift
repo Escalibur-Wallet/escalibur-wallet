@@ -115,7 +115,7 @@ actor LimitOrderWatch {
 
     /// Uma ordem da CoW, nova ou vista na lista de abertas: passa a ser acompanhada e
     /// ganha o aviso de 24 horas antes do fim do prazo. Ja acompanhada, nada muda.
-    func track(id: String, chainID: String, expiresAt: Date, now: Date = .now, epoch lida: Int) {
+    func track(id: String, chainID: String, expiresAt: Date, now: Date = .now, epoch lida: Int) async {
         // Um apagar tudo depois da leitura: a ordem lida antes dele nao volta ao arquivo, com o UID e o aviso.
         guard lida == epoch, expiresAt > now, id.hasPrefix("0x"), Hex.decode(id)?.count == CoWProtocol.uidLength else { return }
         // Dono de carteira removida nesta sessao: uma leitura que terminou depois da remocao nao volta a acompanhar.
@@ -124,7 +124,7 @@ actor LimitOrderWatch {
         guard !value.orders.contains(where: { $0.id == id }) else { return }
         value.orders.append(.init(id: id, chainID: chainID, expiresAt: expiresAt))
         store(value)
-        Self.scheduleWarning(id: id, expiresAt: expiresAt, now: now)
+        await Self.scheduleWarning(id: id, expiresAt: expiresAt, now: now)
     }
 
     /// A ordem terminou (ou o dono cancelou): sai do arquivo, e o aviso de vencimento
@@ -151,9 +151,9 @@ actor LimitOrderWatch {
     }
 
     /// Os avisos de 24 horas marcados de novo, no formato de agora (a migracao dos avisos, setima passada).
-    func rescheduleWarnings(now: Date = .now) {
+    func rescheduleWarnings(now: Date = .now) async {
         for order in file().orders where order.expiresAt > now {
-            Self.scheduleWarning(id: order.id, expiresAt: order.expiresAt, now: now)
+            await Self.scheduleWarning(id: order.id, expiresAt: order.expiresAt, now: now)
         }
     }
 
@@ -263,15 +263,19 @@ actor LimitOrderWatch {
 
     /// Os avisos nao dizem ativo nem valor: a tela bloqueada nao conta o que a carteira
     /// tem (a mesma regra do aviso de prazo de `LimitRenewalCenter`).
-    static func scheduleWarning(id: String, expiresAt: Date, now: Date) {
+    static func scheduleWarning(id: String, expiresAt: Date, now: Date,
+                                allowed: @Sendable () async -> Bool = { await CalculatorMode.notificationsAllowedAnywhere() }) async {
         let fireIn = expiresAt.timeIntervalSince(now) - warningLead
         guard fireIn >= warningFloor else { return }
+        // Modo calculadora: nenhum aviso sai (a guarda unica, `CalculatorMode`). A ordem continua acompanhada no arquivo, e o
+        // aviso e marcado de novo quando o modo desliga (`AppSession.disableCalculatorMode`).
+        guard await allowed() else { return }
         let request = UNNotificationRequest(
             identifier: warningID(id),
             content: content(id: id, title: String(localized: "Sua ordem limite vence em 24 horas"), body: String(localized: "Se ela ainda não executou, abra a Escalibur para ver ou mudar o preço.")),
             trigger: UNTimeIntervalNotificationTrigger(timeInterval: fireIn, repeats: false)
         )
-        UNUserNotificationCenter.current().add(request)
+        try? await UNUserNotificationCenter.current().add(request)
     }
 
     /// O aviso de executada, do ator: o id sai antes de qualquer espera, e um apagar tudo durante ela nao deixa o aviso
@@ -285,6 +289,8 @@ actor LimitOrderWatch {
         let identifier = "ordem-limite.executada.\(LimitRenewalCenter.digest(id))"
         let center = UNUserNotificationCenter.current()
         guard await center.notificationSettings().authorizationStatus == .authorized, epoch == start, !forgottenOwners.contains(owner) else { return }
+        // Modo calculadora: nenhum aviso sai (a guarda unica, `CalculatorMode`).
+        guard await CalculatorMode.notificationsAllowedAnywhere(), epoch == start else { return }
         let request = UNNotificationRequest(
             identifier: identifier,
             content: Self.content(id: id, title: String(localized: "Sua ordem limite foi executada"), body: String(localized: "A troca saiu no seu preço. O saldo novo já está na carteira.")),

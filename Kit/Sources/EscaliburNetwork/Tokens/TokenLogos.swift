@@ -119,23 +119,23 @@ public actor TokenLogoResolver {
         return value
     }
 
+    /// Desde 28/11/2026 (decisao do dono: "vamos voltar como estava, puxando a logo da CoinGecko"), o CoinGecko primeiro (a
+    /// imagem da moeda que ele lista com o mesmo contrato, a mesma consulta do reconhecimento), e o repositorio da Trust Wallet
+    /// so na reserva, como era a fonte de antes de 23/11. O pedido leva so o contrato da moeda, nunca um endereco da carteira.
     private func lookup(_ asset: Asset) async -> URL? {
         if let known = resolved[asset.id] { return known }
+        await waitTurn()
+        // O app pode ter passado a logo enquanto esta busca esperava a vez: vale a dele.
+        if let known = resolved[asset.id] { return known }
+        if let found = try? await market.tokenImage(asset) {
+            resolved[asset.id] = .some(found)
+            return found
+        }
         if let trust = TokenLogos.url(for: asset), await ImageLoader.shared.data(for: trust) != nil {
             resolved[asset.id] = trust
             return trust
         }
-        // O app pode ter passado a logo enquanto esta busca comecava: vale a dele.
-        if let known = resolved[asset.id] { return known }
-        await waitTurn()
-        if let known = resolved[asset.id] { return known }
-        do {
-            let found = try await market.tokenImage(asset)
-            resolved[asset.id] = .some(found)
-            return found
-        } catch {
-            return nil
-        }
+        return nil
     }
 
     /// A vez na fila do CoinGecko: cada pergunta espera a anterior e mais 3 s.

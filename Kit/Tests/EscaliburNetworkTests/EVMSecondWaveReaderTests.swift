@@ -30,6 +30,7 @@ struct EVMSecondWaveReaderTests {
 
     @Test("Historico: indexador sem chave onde existe; X Layer e Sonic sem")
     func history() {
+        Segredos.definir(["alchemy": "teste"])
         #expect(Endpoints.evmHistory["plasma"]?.map(\.name) == ["routescan"])
         #expect(Endpoints.evmHistory["plasma"]?.first?.baseURL.absoluteString
             == "https://api.routescan.io/v2/network/mainnet/evm/9745/etherscan/api")

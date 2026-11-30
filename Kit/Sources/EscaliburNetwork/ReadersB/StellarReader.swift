@@ -182,6 +182,24 @@ public struct StellarReader: Sendable {
 
     /// Reserva e taxa base do ultimo ledger fechado, e o p90 cobrado (`/fee_stats`).
     public func networkState() async throws -> StellarNetworkState {
+        let latest = try await latestLedger()
+        let stats = try await first { provider in try await self.get(HorizonFeeStats.self, provider, "fee_stats") }
+        let p90 = try ReaderDecode.unsigned(stats.feeCharged.p90, field: "fee_charged.p90")
+        return StellarNetworkState(
+            baseReserve: BigUInt(latest.baseReserveInStroops), baseFee: BigUInt(latest.baseFeeInStroops), feeChargedP90: BigUInt(p90)
+        )
+    }
+
+    /// A hora em que o ultimo ledger fechou (`closed_at`), a hora da rede: e com ela que a rede decide se o maxTime de uma
+    /// transacao ja passou, e a Escalibur Cold confere o relogio do aparelho antes de gravar o maxTime.
+    public func ledgerCloseTime() async throws -> Date {
+        guard let closed = UTXOProviderClient.isoDate(try await latestLedger().closedAt) else {
+            throw ChainReaderError.malformedResponse(field: "closed_at")
+        }
+        return closed
+    }
+
+    private func latestLedger() async throws -> HorizonLedger {
         let ledger = try await first { provider in
             try await self.get(HorizonPage<HorizonLedger>.self, provider, "ledgers", [
                 URLQueryItem(name: "order", value: "desc"), URLQueryItem(name: "limit", value: "1"),
@@ -190,11 +208,7 @@ public struct StellarReader: Sendable {
         guard ledger.embedded.records.count == 1, let latest = ledger.embedded.records.first else {
             throw ChainReaderError.malformedResponse(field: "_embedded.records")
         }
-        let stats = try await first { provider in try await self.get(HorizonFeeStats.self, provider, "fee_stats") }
-        let p90 = try ReaderDecode.unsigned(stats.feeCharged.p90, field: "fee_charged.p90")
-        return StellarNetworkState(
-            baseReserve: BigUInt(latest.baseReserveInStroops), baseFee: BigUInt(latest.baseFeeInStroops), feeChargedP90: BigUInt(p90)
-        )
+        return latest
     }
 
     // MARK: Ofertas
@@ -507,11 +521,23 @@ struct HorizonLedger: Decodable, Sendable {
     let sequence: UInt32
     let baseFeeInStroops: UInt64
     let baseReserveInStroops: UInt64
+    /// Opcional: um ledger sem ele continua servindo a reserva e a taxa, como antes.
+    let closedAt: String?
 
     enum CodingKeys: String, CodingKey {
         case sequence
         case baseFeeInStroops = "base_fee_in_stroops"
         case baseReserveInStroops = "base_reserve_in_stroops"
+        case closedAt = "closed_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sequence = try c.decode(UInt32.self, forKey: .sequence)
+        baseFeeInStroops = try c.decode(UInt64.self, forKey: .baseFeeInStroops)
+        baseReserveInStroops = try c.decode(UInt64.self, forKey: .baseReserveInStroops)
+        // Um `closed_at` fora do formato nao derruba a leitura da reserva e da taxa: so a fria precisa dele, e la a falta recusa.
+        closedAt = try? c.decodeIfPresent(String.self, forKey: .closedAt)
     }
 }
 

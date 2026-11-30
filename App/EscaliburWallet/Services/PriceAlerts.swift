@@ -201,6 +201,8 @@ actor PriceAlertCenter {
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()
         guard settings.authorizationStatus == .authorized else { return }
+        // Modo calculadora: nenhum aviso sai (a guarda unica, `CalculatorMode`).
+        guard await CalculatorMode.notificationsAllowedAnywhere() else { return }
         let currency = Fmt.DisplayUnit(rawValue: file.currency).flatMap { $0 == .btc ? nil : $0 } ?? .usd
 
         guard file.showDetails else {

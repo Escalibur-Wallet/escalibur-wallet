@@ -16,6 +16,7 @@ Debug EscaliburAndroid unlink
 Debug EscaliburAndroid write
 Debug EscaliburEngines __stack_chk_fail
 Debug EscaliburEngines _swiftEmptyDictionarySingleton
+Debug EscaliburEngines _swiftEmptySetSingleton
 Debug EscaliburEngines memcpy
 Debug EscaliburEngines memset
 Debug EscaliburEngines pow

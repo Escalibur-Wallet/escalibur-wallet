@@ -19,6 +19,8 @@ struct CoinCatalogTests {
         let first = try #require(results.first)
         #expect(first.id == "bonk" && first.symbol == "BONK" && first.name == "Bonk" && first.rank != nil)
         #expect(first.image?.host == "coin-images.coingecko.com")
+        // A grande, e nao a miniatura de 25 px que a busca da (29/11/2026).
+        #expect(first.image?.path.contains("/large/") == true && first.image?.path.contains("/thumb/") == false)
         #expect(results.count > 5)
     }
 

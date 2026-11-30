@@ -16,7 +16,7 @@ struct EVMTradeContext {
     let account: EVMAccount
     let sell: EVMResolvedAsset
     let buy: EVMResolvedAsset
-    let intent: TradeIntent
+    private(set) var intent: TradeIntent
     /// A mesma intencao com um endereco sorteado nesta rodada no lugar do dono: e a que vai aos
     /// agregadores enquanto o dono so cota. Cada um montava a transacao para o endereco dele, a
     /// cada 15 s, antes de ele decidir (auditoria de privacidade, 22/10/2026). A validacao confere
@@ -35,9 +35,15 @@ struct EVMTradeContext {
             owner: account.address, sell: sell.tradeAsset(on: chain), buy: buy.tradeAsset(on: chain),
             amountIn: request.amountIn, slippageBps: slippage
         )
-        quoteIntent = try TradeIntent(
+        var quoteIntent = try TradeIntent(
             owner: quoteAddress(account.address), sell: intent.sell, buy: intent.buy, amountIn: intent.amountIn, slippageBps: intent.slippageBps
         )
+        // A fria: o prazo dos routers aguenta encostar, revisar e ler o QR.
+        if request.signsOnColdDevice {
+            intent.routerDeadline = TradeIntent.coldRouterDeadline
+            quoteIntent.routerDeadline = TradeIntent.coldRouterDeadline
+        }
+        self.quoteIntent = quoteIntent
     }
 
     /// Um endereco que ninguem controla e que nao liga a ninguem: 20 bytes sorteados. Sem

@@ -341,4 +341,15 @@ struct TONReaderTests {
         #expect(page.suspicious.flaggedByProvider == 5)
         #expect(page.items.allSatisfy { $0.explorerURL?.host == "tonviewer.com" })
     }
+
+    @Test("Hora da rede: gen_utime do ultimo bloco da masterchain, numero na tonapi e texto ou numero na toncenter v3")
+    func networkTime() throws {
+        func json(_ text: String) throws -> StrictJSON { try StrictJSON.parse(Data(text.utf8)) }
+        #expect(try TONReader.parseMasterchainHead(json(#"{"workchain_id":-1,"seqno":50000000,"gen_utime":1764260000}"#)) == 1_764_260_000)
+        #expect(try TONReader.parseMasterchainInfo(json(#"{"last":{"seqno":50000000,"gen_utime":"1764260001"},"first":{"gen_utime":"1573822385"}}"#))
+            == 1_764_260_001)
+        #expect(try TONReader.parseMasterchainInfo(json(#"{"last":{"gen_utime":1764260002}}"#)) == 1_764_260_002)
+        #expect(throws: (any Error).self) { try TONReader.parseMasterchainHead(json(#"{"seqno":1}"#)) }
+        #expect(throws: (any Error).self) { try TONReader.parseMasterchainInfo(json(#"{"last":{"gen_utime":"-1"}}"#)) }
+    }
 }

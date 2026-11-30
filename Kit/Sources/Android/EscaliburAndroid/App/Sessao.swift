@@ -59,6 +59,9 @@ final class Sessao: @unchecked Sendable {
         case baseComPassphrase
         /// A carteira que ja estava aqui quando o cofre abriu saiu no meio: nada foi gravado.
         case listaMudou
+        /// O cofre nao confirmou o apagar tudo (a ultima carteira saiu, ou "Esqueci o PIN"): o resto ficou como estava. O
+        /// `eraseIncomplete` do iOS, com a frase propria em vez do erro de armazenamento.
+        case apagarIncompleto
     }
 
     private let trava = NSLock()
@@ -194,6 +197,17 @@ final class Sessao: @unchecked Sendable {
         try abrir(com: IndexCipher.key(from: rk), novasContas: Self.contasQueFaltam(rk: rk), epoca: epoca)
     }
 
+    /// O "=" da calculadora com um PIN (o `unlockFromCalculator` do iOS): o cofre confere, pede a biometria e abre a
+    /// carteira completa, como o destravar normal. Toda recusa e `RootKeyVault.CalculatorRefusal`, e nenhuma apaga.
+    func destrancarPelaCalculadora(pin: SecureBytes) throws {
+        defer { pin.wipe() }
+        let epoca = trava.withLock { epocaDeTravar }
+        // Motivo neutro: nunca o nome da carteira (projeto, parte B).
+        let rk = try Chaves.root.unlockFromCalculator(pin: pin, reason: Textos.t("Confirme que é você"))
+        defer { rk.wipe() }
+        try abrir(com: IndexCipher.key(from: rk), novasContas: Self.contasQueFaltam(rk: rk), epoca: epoca)
+    }
+
     func destrancarComBiometria() throws {
         let epoca = trava.withLock { epocaDeTravar }
         let rk = try Chaves.root.unlockWithBiometry(reason: Textos.destravar)
@@ -298,8 +312,9 @@ final class Sessao: @unchecked Sendable {
             return metadados.wallets.isEmpty
         }
         if apagar {
-            apagarTudo()
-            return
+            if apagarTudo() { return }
+            // O cofre de novo nao confirmou: o destravar segue, e a proxima vez tenta outra vez.
+            trava.withLock { apagarAoDestravar = true }
         }
         // Uma vez, depois de atualizar: os avisos de fim do prazo da versao anterior saem do formato antigo (setima
         // passada da auditoria de 03/11/2026).
@@ -358,6 +373,8 @@ final class Sessao: @unchecked Sendable {
         Envio.encerrar()
         Silencio.ligar(false)
         esquecerSegredosDasTelas()
+        // A conta e os digitos da calculadora saem junto.
+        Calculadora.zerar()
     }
 
     /// Os segredos que as telas guardam entre um passo e outro (lacre e abertura de envelope, frases do
@@ -380,16 +397,23 @@ final class Sessao: @unchecked Sendable {
         // O lacre nao leva a passphrase e fica, como no iPhone. A ida ao seletor de arquivos do app nao passa por aqui.
         Envelopes.esquecerAberto()
         Reforco.esquecerFrases()
+        Calculadora.zerar()
+        // Modo calculadora com "Assim que sair do app": tranca ja, e nada da carteira fica na memoria do app no fundo. Os
+        // outros prazos contam na volta, como sempre.
+        let segundos = trava.withLock { metadados.settings.autoLockSeconds }
+        if fase == .unlocked, AutoLockRule.locksOnBackground(segundos, calculator: Calculadora.ligado) { travar() }
     }
 
     /// Voltou: trava se passou do tempo escolhido (padrao 1 minuto). Devolve se travou.
     @discardableResult
     func voltouAoPrimeiroPlano() -> Bool {
         Chaves.root.rebaseAttempts()
+        // Com o modo calculadora, o prazo maior que 2 minutos vale como 2 minutos (`AutoLockRule`).
+        let calculadora = Calculadora.ligado
         let deveTravar = trava.withLock { () -> Bool in
             defer { segundoPlanoDesde = nil }
             guard faseAtual == .unlocked, let desde = segundoPlanoDesde else { return false }
-            return PINPolicy.uptime - desde >= Double(max(0, metadados.settings.autoLockSeconds))
+            return AutoLockRule.locksOnReturn(away: PINPolicy.uptime - desde, seconds: metadados.settings.autoLockSeconds, calculator: calculadora)
         }
         if deveTravar { travar() }
         return deveTravar
@@ -893,7 +917,14 @@ final class Sessao: @unchecked Sendable {
                 carteiraDaRodada = nil
             }
         }
-        if ficouSemCarteira { apagarTudo() }
+        // A carteira ja saiu, conferida. Se o cofre nao confirmar o apagar tudo, o resto fica, o app continua aberto sem
+        // carteira, e o proximo destravar tenta de novo (o mesmo `apagarAoDestravar` da remocao com o app travado no meio).
+        if ficouSemCarteira {
+            guard apagarTudo() else {
+                trava.withLock { apagarAoDestravar = true }
+                throw Falha.apagarIncompleto
+            }
+        }
         // O que ainda consultava a de antes para, mantendo a escolhida (rodada 4 da auditoria 8), como no iOS.
         else { pararConferencias(mantendo: metadata.selectedWalletID) }
     }
@@ -1302,7 +1333,12 @@ final class Sessao: @unchecked Sendable {
     }
 
     /// Apaga tudo deste aparelho: as chaves do Keystore e os itens do cofre primeiro.
-    func apagarTudo() {
+    /// O cofre primeiro, conferido (`RootKeyVault.wipeAll`): se ele nao confirmar (um `rk.*` que nao saiu), nada mais muda, nem
+    /// a fase, nem os metadados e os arquivos, e quem chama devolve o erro (revisoes da rodada 2 do cofre do iPhone, 30/11/2026,
+    /// como no iOS). Devolve se apagou.
+    @discardableResult
+    func apagarTudo() -> Bool {
+        guard Chaves.root.wipeAll() else { return false }
         // O achado da previa EVM sai junto: a carteira da mesma frase nascia com ele depois (rodada 5 da auditoria 8).
         Importacao.esquecerPreviasEVM()
         // A conferencia da Tron em voo para, e nada dela grava depois (revisao, 08/11/2026); a das outras redes tambem.
@@ -1323,7 +1359,6 @@ final class Sessao: @unchecked Sendable {
             carteiraDaRodada = nil
             recemImportadas = []
         }
-        Chaves.root.wipeAll()
         MetadataStore.deleteFile()
         Vigias.apagarTudo()
         trava.withLock {
@@ -1344,6 +1379,9 @@ final class Sessao: @unchecked Sendable {
         Troca.esquecerEdicaoSuspensa()
         Silencio.ligar(false)
         esquecerSegredosDasTelas()
+        // A marca do modo calculadora foi no `wipeAll`; o recibo e o portao saem aqui.
+        Calculadora.esquecer()
+        return true
     }
 
     // MARK: Carteira nova

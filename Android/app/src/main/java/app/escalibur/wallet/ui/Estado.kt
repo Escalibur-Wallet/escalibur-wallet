@@ -103,6 +103,12 @@ data class EstadoDoApp(
     val aviso: JSONObject? = null,
     /** O que falta da espera de "Esperar 24 horas" do Super Security, em segundos. */
     val espera: Double = 0.0,
+    /** Os prazos de "Bloquear o app" oferecidos agora (com o modo calculadora, ate 2 minutos). */
+    val prazos: List<Int> = listOf(0, 10, 30, 60, 120, 300, 600),
+    /** A marca do modo calculadora no cofre: "ligado", "desligado" ou "naoSei". */
+    val calculadora: String = "desligado",
+    /** O apagar depois de PINs errados pausado pelo modo calculadora (ou pela marca que o cofre nao sabe dizer). */
+    val apagarPausado: Boolean = false,
 ) {
     val carteira: Carteira? get() = carteiras.firstOrNull { it.id == selecionada } ?: carteiras.firstOrNull()
     val biometriaPronta: Boolean get() = biometriaDoSistema == "pronta"
@@ -137,6 +143,9 @@ data class EstadoDoApp(
                 opcoesDeApagar = ajustes.optJSONArray("opcoesDeApagar")?.let { lista -> (0 until lista.length()).map { lista.getInt(it) } } ?: listOf(5, 10, 15, 20),
                 contatos = json.optInt("contatos"),
                 aviso = json.optJSONObject("aviso"),
+                prazos = ajustes.optJSONArray("prazos")?.let { lista -> (0 until lista.length()).map { lista.getInt(it) } } ?: listOf(0, 10, 30, 60, 120, 300, 600),
+                calculadora = json.optJSONObject("calculadora")?.optString("marca")?.takeIf { it.isNotEmpty() } ?: "desligado",
+                apagarPausado = json.optJSONObject("calculadora")?.optBoolean("apagarPausado") ?: false,
             )
         }
     }
@@ -172,9 +181,13 @@ object App {
             if (novo.fase == "onboarding" && estado.fase != "onboarding") {
                 app.escalibur.wallet.ui.principal.Navegacao.recomecar()
                 ocultarJa = null
+                // O modo calculadora sai com tudo (a marca foi no cofre) e o icone da Escalibur volta ao sair do app.
+                app.escalibur.wallet.ui.calculadora.ModoCalculadora.esquecer()
                 // Toda ida ao onboarding, tambem a do apagar tudo adiado para o destravar, tira da gaveta os avisos da carteira de
                 // antes ("Entrou moeda", as ordens), como o iPhone (rodada 16 da auditoria 8).
                 app.escalibur.wallet.vigias.Vigia.limparGaveta()
+                // As logos baixadas e guardadas tambem saem com tudo.
+                app.escalibur.wallet.ui.comp.Logos.apagarDisco()
             }
             estado = novo
         }

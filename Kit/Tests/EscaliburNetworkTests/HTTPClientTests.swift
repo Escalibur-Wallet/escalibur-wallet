@@ -104,6 +104,11 @@ struct HTTPClientTests {
         #expect(HTTPClient.permits(URL(string: "https://s1.ripple.com:51234")!, allowedHosts: AllowedHosts.all))
         #expect(!HTTPClient.permits(URL(string: "https://s1.ripple.com:8443")!, allowedHosts: AllowedHosts.all))
         #expect(!HTTPClient.permits(URL(string: "https://xrplcluster.com:51234")!, allowedHosts: AllowedHosts.all))
+        // Da Ankr, que atende dezenas de redes no mesmo host, so o XRP Ledger.
+        #expect(Endpoints.xrpl.allSatisfy { HTTPClient.permits($0.baseURL, allowedHosts: AllowedHosts.all) })
+        #expect(HTTPClient.permits(URL(string: "https://rpc.ankr.com/xrp_mainnet")!, allowedHosts: AllowedHosts.all))
+        #expect(!HTTPClient.permits(URL(string: "https://rpc.ankr.com/eth")!, allowedHosts: AllowedHosts.all))
+        #expect(!HTTPClient.permits(URL(string: "https://rpc.ankr.com/solana")!, allowedHosts: AllowedHosts.all))
     }
 
     /// Usuario ou senha no endereco e escape no caminho de host com prefixo nao passam; o caminho e

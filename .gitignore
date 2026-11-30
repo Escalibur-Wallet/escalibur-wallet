@@ -8,7 +8,10 @@ xcuserdata/
 .swiftpm/
 Kit/.swiftpm/
 
-# Copias de trabalho locais (git worktree).
-.claude/worktrees/
 .wrangler/
-CLAUDE.md
+
+# As chaves de API, gravadas por tools/segredos.py a partir de um arquivo fora do repositorio (so o LEIAME fica no git).
+App/EscaliburWallet/Resources/Segredos/*
+!App/EscaliburWallet/Resources/Segredos/LEIAME.md
+Android/app/src/main/assets/segredos/*
+!Android/app/src/main/assets/segredos/LEIAME.md

@@ -13,9 +13,12 @@ struct RootView: View {
     /// marca, a raiz trocava para a tela principal no instante do guardar e derrubava
     /// o fluxo em tela cheia: o dono caia na carteira sem ver as palavras.
     @State private var firstRun = false
-    /// A abertura: o cadeado de pixels da tela de abertura do iOS (`LaunchEmblem`), agora
-    /// animado, ate o app assentar. Antes a abertura era uma tela preta (pedido do dono,
-    /// 16/10/2026).
+    /// A abertura: o cadeado de pixels, animado, ate o app assentar (pedido do dono, 16/10/2026).
+    ///
+    /// Com o modo calculadora, nada de abertura com o cadeado: a calculadora vem direto. A tela de
+    /// abertura do proprio iOS (`UILaunchScreen`) e fixa no Info.plist e aparece antes de o app
+    /// rodar, com o modo ligado ou nao: por isso ela e so o fundo quase preto, sem emblema (o
+    /// cadeado dela entregava a carteira por tras da calculadora, visto no iPhone em 28/11/2026).
     @State private var launching = true
     private let inbox = NotificationInbox.shared
 
@@ -33,7 +36,7 @@ struct RootView: View {
         ZStack(alignment: .bottom) {
             Palette.void.ignoresSafeArea()
             content
-            if launching {
+            if launching, !session.calculatorMode {
                 LaunchCover().transition(.opacity).allowsHitTesting(false)
             }
         }
@@ -83,12 +86,19 @@ struct RootView: View {
         .onChange(of: session.phase) { _, phase in
             if phase == .unlocked, !session.metadata.wallets.isEmpty { firstRun = false }
         }
+        // A sessao da Escalibur Cold aberta pelo link, por cima da lista vazia: a Carteira aparece com ela.
+        .onChange(of: session.coldSession?.id) { _, id in
+            if id != nil { firstRun = false }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
             session.deviceWillLock()
         }
         .onOpenURL { url in
+            // O link universal da Escalibur Cold (`https://escaliburwallet.com/cold/abrir`): so liga o pedido, que espera a vez.
+            if ColdOpenRequests.shared.receive(url) { return }
             if url.pathExtension.lowercased() == "esclbr" { router.incomingEnvelope = url }
         }
+        .coldOpenLink()
         .onAppear {
             EnvelopeFile.sweepInbox()
             // O Safe Keyboard em todo campo, enquanto ligado (pedido do dono, 17/10/2026).
@@ -96,12 +106,19 @@ struct RootView: View {
             SafeKeyboardInstaller.shared.isOn = { session.ownKeyboardOn }
             SafeKeyboardInstaller.shared.isLocked = { session.hardenedModeOn }
             PassphraseGate.shared.toasts = toasts
-            session.onLock = { [auth] in auth.cancel() }
+            session.onLock = { [auth, toasts] in
+                auth.cancel()
+                toasts.clearNow()
+            }
+            // Na volta ao app, o travar pelo prazo e decidido antes de a capa sair: a carteira nunca aparece um instante antes
+            // da tela de bloqueio ou da calculadora.
+            PlatformGuards.beforeUncover = { [session] in session.lockIfDueOnReturn() }
             session.onForget = { [portfolio] wallet in portfolio.forget(wallet) }
             SafeKeyboardInstaller.shared.start()
         }
         #if DEBUG
         .task { await DebugDemo.prepare(session: session, router: router, portfolio: portfolio) }
+        .overlay(alignment: .top) { KeychainListingProbe() }
         #endif
     }
 
@@ -126,13 +143,25 @@ struct RootView: View {
     private var content: some View {
         switch session.phase {
         case .onboarding:
-            OnboardingFlow().transition(.opacity)
+            // Depois de apagar tudo, o fundo vazio da tela inteira ate as telas de cima sairem (`AppSession.onboardingHeld`).
+            if session.onboardingHeld {
+                Palette.void.ignoresSafeArea().transition(.opacity)
+            } else {
+                OnboardingFlow().transition(.opacity)
+            }
         case .locked:
-            LockView().transition(.opacity)
+            // Modo calculadora: a calculadora no lugar da tela do PIN, sem Face ID automatico.
+            if session.calculatorMode {
+                CalculatorLockScreen().transition(.opacity)
+            } else {
+                LockView().transition(.opacity)
+            }
         case .unlocked:
             if session.metadata.wallets.isEmpty || firstRun {
                 Group {
-                    if !offeredBiometry, KeyServices.biometryAvailable, !session.biometryEnabled, !session.hardenedModeOn {
+                    // Com uma Escalibur Cold pareada e nenhuma carteira gravada, a lista vazia e a de toda abertura: a oferta do
+                    // Face ID nao volta a cada vez.
+                    if !offeredBiometry, !ColdPairings.shared.hasPairing, KeyServices.biometryAvailable, !session.biometryEnabled, !session.hardenedModeOn {
                         BiometryOfferView { offeredBiometry = true }
                     } else {
                         AddWalletView(isFirst: true) { firstRun = false }
@@ -214,15 +243,20 @@ struct MainTabs: View {
     }
 }
 
-/// A continuacao da tela de abertura do iOS: o mesmo cadeado, no mesmo lugar (centro da
-/// tela inteira), com os pixels cifrando, como em "Abrindo as palavras".
+/// A abertura do app, sem o modo calculadora: o cadeado no centro da tela inteira, com os pixels
+/// cifrando, como em "Abrindo as palavras". A tela de abertura do iOS e so o fundo (sem emblema): o
+/// cadeado surge num esmaecer curto, e nao de um quadro para o outro.
 private struct LaunchCover: View {
+    @State private var shown = false
+
     var body: some View {
         ZStack {
             Palette.void
             CipherEmblem(size: 88)
+                .opacity(shown ? 1 : 0)
         }
         .ignoresSafeArea()
         .accessibilityHidden(true)
+        .onAppear { withAnimation(.easeOut(duration: 0.2)) { shown = true } }
     }
 }

@@ -14,8 +14,9 @@ public struct UniswapClient: TradeQuoteSource {
     public let provider = TradeProvider.uniswap
     let reader: TradeStateReader
 
-    /// Prazo gravado na calldata: o router recusa depois disso.
-    static let deadline: TimeInterval = 10 * 60
+    /// Prazo gravado na calldata: o router recusa depois disso. O da intencao (10 minutos na quente, 20 na Escalibur Cold),
+    /// nunca alem do teto do validador.
+    static func deadline(_ intent: TradeIntent) -> TimeInterval { min(intent.routerDeadline, TradeValidator.maxDeadline) }
 
     public init(reader: TradeStateReader = TradeStateReader()) {
         self.reader = reader
@@ -46,7 +47,7 @@ public struct UniswapClient: TradeQuoteSource {
         guard let best else { throw TradeProviderError.noRoute(.uniswap) }
 
         let minimum = intent.minimumOut(forExpected: best.amountOut)
-        let deadline = UInt64(Date().addingTimeInterval(Self.deadline).timeIntervalSince1970)
+        let deadline = UInt64(Date().addingTimeInterval(Self.deadline(intent)).timeIntervalSince1970)
         let built: (data: [UInt8], value: BigUInt)
         do {
             built = try UniswapCalldata.encode(route: best.route, intent: intent, minimumOut: minimum, deadline: deadline,

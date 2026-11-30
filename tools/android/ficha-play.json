@@ -30,8 +30,8 @@
     }
   },
   "notasDaVersao": {
-    "en-US": "On Android, the wallet now stays closed while an outside app has accessibility access, on every system version, and the device check warns when USB debugging is on. A transfer that gets no answer from the network no longer disappears: it shows under Pending, in Activity, and the account waits for the network to say what happened before preparing another. Opening an envelope that came from another app is safer.",
-    "pt-BR": "No Android, a carteira agora fica fechada enquanto um app de fora tiver acesso de acessibilidade, em qualquer versão do sistema, e a checagem do aparelho avisa quando a depuração USB está ligada. Um envio que fica sem resposta da rede não some mais: ele aparece em Pendentes, na Atividade, e a conta espera a rede dizer o que houve antes de montar outro. Abrir um envelope vindo de outro app ficou mais seguro."
+    "en-US": "New calculator mode: Escalibur can open as a calculator. To get in, type your PIN, tap = and confirm with biometrics. When you buy a token outside the list, the app reads its contract and shows the risk first. Limit orders can now buy, priced in the token you buy. The wallet only talks to the servers on its own list. Resending a transaction the network already received now tells you when it may have gone through. Coin logos show up and are checked before they are shown.",
+    "pt-BR": "Novo modo calculadora: a Escalibur pode abrir como uma calculadora. Para entrar, digite o PIN, toque em = e confirme com a biometria. Ao comprar um token fora da lista, o app lê o contrato e mostra o risco antes. A ordem limite agora também compra, com o preço do token comprado. A carteira só fala com os servidores da própria lista. Reenviar uma transação que a rede já recebeu agora avisa quando ela pode ter entrado. As logos das moedas aparecem e são conferidas antes de serem mostradas."
   },
   "icone": "build/loja-android/grafico/icone-512-lima.png"
 }

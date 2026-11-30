@@ -44,6 +44,29 @@ public protocol SendEngine: Sendable {
     /// O que o motor precisa ter gravado junto do registro para perguntar pela transacao depois de o app reabrir, quando o
     /// que ele guarda na memoria nao existe mais. nil onde o id basta.
     func unsureContext(for plan: SigningPlan) -> String?
+
+    /// O mesmo, sabendo quem assinou (`SigningWindow`). O padrao e o `unsureContext(for:)`: o envio assinado neste aparelho
+    /// grava exatamente o que gravava antes. Na Escalibur Cold, a Tron grava tambem a expiracao da propria transacao, para o
+    /// registro soltar com prova depois de o app reabrir (revisao da passphrase, rodada 2, B-B2).
+    func unsureContext(for plan: SigningPlan, window: SigningWindow) -> String?
+
+    /// A transacao assinada ainda pode entrar na rede? Pela hora da propria rede, nunca pelo relogio do aparelho: o ledger
+    /// validado do XRP contra o LastLedgerSequence, o bloco solidificado da Tron contra a expiracao, o fechamento do ultimo
+    /// ledger da Stellar contra o maxTime. Pergunta-se antes de anotar o envio sem resposta e de transmitir: `.expired` quer
+    /// dizer que nada saiu e nada vai sair, e o dono monta de novo. Sem leitura, ou rede sem prazo na transacao, `.unknown`:
+    /// o envio segue como sempre (anota, transmite, e fica "sem resposta" se a resposta nao vier). Hoje so a Escalibur Cold
+    /// pergunta (a revisao no aparelho nao tem prazo, revisao da passphrase, rodada 2, B-B1).
+    func expiry(of signed: [SignedTransaction], plan: SigningPlan, chain: Chain) async -> SignedExpiry
+}
+
+/// Se a transacao assinada ainda vale na rede (`SendEngine.expiry`).
+public enum SignedExpiry: Sendable, Equatable {
+    /// A hora da rede ainda nao chegou ao prazo gravado na transacao.
+    case valid
+    /// A hora da rede ja passou do prazo gravado na transacao: a rede nao a aceita mais, e ela nunca foi transmitida.
+    case expired
+    /// Sem leitura da rede, ou rede sem prazo dentro da transacao: nada se conclui.
+    case unknown
 }
 
 public struct SendRequest: Sendable {
@@ -66,11 +89,14 @@ public struct SendRequest: Sendable {
     /// Redes UTXO: as moedas de cada envio desta conta que a rede disse nao conhecer (`UnsureSends.coinsToSpend`). O envio
     /// gasta pelo menos uma de cada grupo que ainda esteja na conta, e so um dos dois pode confirmar.
     public let unsureCoins: [[String]]
+    /// Quem assina e quanto tempo leva: `.coldDevice` na Escalibur Cold, e as redes que levam prazo na transacao (Tron, XRP
+    /// Ledger, Stellar) o esticam para 10 minutos. As outras ignoram.
+    public let signingWindow: SigningWindow
 
     public init(
         walletID: UUID, chain: Chain, asset: Asset, account: DerivedAccount, destination: String, tag: String?,
         amount: BigUInt, sendAll: Bool, feeLevel: FeeLevel, utxoUsage: UTXOUsage?, knownAddresses: [String] = [],
-        nonceQueue: PendingNonceQueue? = nil, unsureCoins: [[String]] = []
+        nonceQueue: PendingNonceQueue? = nil, unsureCoins: [[String]] = [], signingWindow: SigningWindow = .immediate
     ) {
         self.walletID = walletID
         self.chain = chain
@@ -85,6 +111,7 @@ public struct SendRequest: Sendable {
         self.knownAddresses = knownAddresses
         self.nonceQueue = nonceQueue
         self.unsureCoins = unsureCoins
+        self.signingWindow = signingWindow
     }
 }
 
@@ -281,6 +308,11 @@ public enum SendLookup: Sendable, Equatable {
     /// Final na rede, mas sem prova de que o envio saiu ou nao (o numero da conta foi usado; o resultado veio de uma fonte
     /// so): deixa de segurar a conta, e a linha fica pendente com o texto do motor, que manda conferir. Nunca "falhou".
     case seenUnclear(note: String)
+    /// Assinado e ainda valido na rede, sem prazo: a Solana pela Escalibur Cold, com o nonce duravel da Escalibur ainda no
+    /// valor que a transacao usa. Pode entrar a qualquer hora e so deixa de valer quando outro envio da conta avancar o
+    /// nonce. Nao segura a conta (o proximo envio e o que o anula), fica em "Pendentes" com a nota do motor e nunca sai por
+    /// idade.
+    case stillValid(note: String)
     /// Nao ha a quem perguntar (rede que esta versao nao conhece mais, registro antigo sem o que o motor precisa): so o
     /// tempo desde o envio decide.
     case unknowable
@@ -429,6 +461,14 @@ public enum UnsureSends {
         switch lookup {
         case .confirmed: return .sent
         case .failed(let reason): return .dropped(reason: reason)
+        case .stillValid(let note):
+            // Antes de qualquer conta de idade: enquanto a rede mostra o envio valido, o registro fica (nem `staleAfter` nem
+            // `longestKept`), sem segurar a conta.
+            var next = record
+            next.seen = true
+            next.unseenSince = nil
+            next.note = note
+            return .keep(next)
         default: break
         }
         // A distancia ate a hora do envio nos dois sentidos: o relogio do aparelho pode ter andado para tras.
@@ -436,7 +476,7 @@ public enum UnsureSends {
         guard age <= longestKept else { return .dropped(reason: nil) }
         var next = record
         switch lookup {
-        case .confirmed, .failed, .noAnswer:
+        case .confirmed, .failed, .stillValid, .noAnswer:
             return .keep(record)
         case .seen:
             next.seen = true
@@ -633,4 +673,8 @@ extension SendEngine {
     }
 
     public func unsureContext(for plan: SigningPlan) -> String? { nil }
+
+    public func unsureContext(for plan: SigningPlan, window: SigningWindow) -> String? { unsureContext(for: plan) }
+
+    public func expiry(of signed: [SignedTransaction], plan: SigningPlan, chain: Chain) async -> SignedExpiry { .unknown }
 }

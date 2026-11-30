@@ -289,7 +289,8 @@ struct BridgeForm: View {
     private func refresh() async {
         model.options = []
         model.error = nil
-        guard let chosen = session.selectedWallet, !chosen.isWatchOnly, let amount = model.amount, !amount.isZero else { return }
+        // A fria tambem cota e faz a ponte (o aparelho assina); so a de observar nao.
+        guard let chosen = session.selectedWallet, chosen.signs, let amount = model.amount, !amount.isZero else { return }
         // A digitacao do valor assenta antes de qualquer consulta: a conferencia do destino saia a cada tecla (rodada 3).
         try? await Task.sleep(for: .milliseconds(400))
         guard !Task.isCancelled else { return }
@@ -398,7 +399,7 @@ struct BridgeFooter: View {
     }
 
     private var enabled: Bool {
-        guard session.selectedWallet?.isWatchOnly == false, let amount = model.amount, !amount.isZero, !over else { return false }
+        guard session.selectedWallet?.signs == true, let amount = model.amount, !amount.isZero, !over else { return false }
         return model.selected != nil
     }
 }

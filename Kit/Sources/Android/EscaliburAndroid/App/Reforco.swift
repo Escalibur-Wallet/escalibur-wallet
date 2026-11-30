@@ -274,6 +274,9 @@ enum Reforco {
             try guardarFrase(id, frase: frase, passphrase: try segundo())
             return try Nucleo.json(retrato())
         case "reforco.ligar":
+            // No Android o modo calculadora nao anda junto com o Super Security (Calculadora.swift): desligue o modo antes.
+            // A marca que o cofre nao sabe dizer tambem recusa.
+            guard Chaves.root.calculatorModeState == .absent else { throw Nucleo.Falha(erro: "reforco.comCalculadora") }
             guard let alvo = politica(pedido["politica"]?.stringValue) else { throw Nucleo.Falha(erro: "reforco.politica") }
             try ligar(alvo, pin: try segredo())
             return try Nucleo.json(retrato())

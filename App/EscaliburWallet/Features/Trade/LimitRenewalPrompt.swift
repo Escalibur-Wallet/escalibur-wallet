@@ -1,4 +1,5 @@
 import EscaliburChains
+import EscaliburCold
 import EscaliburCore
 import EscaliburEngines
 import SwiftUI
@@ -15,14 +16,27 @@ struct LimitRenewalPrompts: ViewModifier {
     @State private var queued: TradeReviewFlow.Item?
     @State private var keepRenewing = true
     private var center: LimitRenewalCenter { .shared }
+    /// O aviso de "Por na lista Para assinar" que nao entrou.
+    @State private var listNote: String?
+    /// Refazer nas duas que o plano recusou (o saldo inteiro, outra ordem aberta do token): o motivo, na pergunta, com a
+    /// opcao de refazer so na CoW.
+    @State private var bothRefusal: (id: String, reason: String)?
+
+    /// As vencidas da carteira escolhida que ainda nao estao refeitas na lista "Para assinar" da fria (la elas esperam o
+    /// dono encostar a Cold; a pergunta nao volta enquanto estiverem la).
+    private var pending: [DueRenewal] {
+        let due = center.pending(for: session.selectedWallet?.id)
+        let parked = Set(ColdToSignStore.shared.items.compactMap(\.entry.replacesRenewal))
+        return due.filter { !parked.contains($0.id) }
+    }
 
     func body(content: Content) -> some View {
         content
             .sheet(isPresented: Binding(
-                get: { queued == nil && reviewing == nil && !center.pending(for: session.selectedWallet?.id).isEmpty },
+                get: { queued == nil && reviewing == nil && !pending.isEmpty },
                 set: { shown in
                     // Arrastar para baixo: pergunta de novo so na proxima abertura.
-                    if !shown, queued == nil, reviewing == nil { center.postponed.formUnion(center.pending(for: session.selectedWallet?.id).map(\.id)) }
+                    if !shown, queued == nil, reviewing == nil { center.postponed.formUnion(pending.map(\.id)) }
                 }
             ), onDismiss: {
                 if let queued {
@@ -30,22 +44,48 @@ struct LimitRenewalPrompts: ViewModifier {
                     self.queued = nil
                 }
             }) {
-                if let due = center.pending(for: session.selectedWallet?.id).first {
+                if let due = pending.first {
+                    let refusal = bothRefusal.flatMap { $0.id == due.id ? $0.reason : nil }
                     LimitRenewalSheet(
-                        due: due, more: center.pending(for: session.selectedWallet?.id).count - 1, marketRate: marketRate(due), keepRenewing: $keepRenewing,
-                        onRenew: { renew(due) },
+                        due: due, more: pending.count - 1, marketRate: marketRate(due), keepRenewing: $keepRenewing,
+                        cold: session.selectedWallet?.isCold == true, listNote: refusal ?? listNote,
+                        onRenew: { renew(due, venue: refusal == nil ? due.record.book : .cow) },
                         onDrop: { center.forget(due.id, session: session) },
-                        onLater: { center.postponed.insert(due.id) }
+                        onLater: { center.postponed.insert(due.id) },
+                        // A lista da fria so leva ordens da CoW.
+                        onList: due.record.book == .cow ? { toList(due) } : nil,
+                        renewTitle: refusal == nil ? nil : String(localized: "Renovar na CoW")
                     )
                 }
             }
             .fullScreenCover(item: $reviewing) { item in
-                TradeReviewFlow(item: item) { completed in
+                TradeReviewFlow(item: item, onClose: { completed in
                     if !completed, let id = item.replacesRenewal { center.postponed.insert(id) }
+                    if completed { bothRefusal = nil }
                     reviewing = nil
-                }
+                }, onPlanFailed: planFailed(item))
             }
             .task(id: session.selectedWallet?.id) { await center.refresh(session: session) }
+    }
+
+    /// Na fria: a ordem refeita entra na lista "Para assinar", pronta para o dono encostar a Cold com as outras. Nada e
+    /// assinado aqui; a vencida sai da renovacao quando a refeita for enviada.
+    private func toList(_ due: DueRenewal) {
+        guard let wallet = session.selectedWallet, wallet.isCold, wallet.id == due.record.walletID else { return }
+        // A compra de um token fora da lista le o contrato na revisao: vai sozinha (`ColdToSignRules`).
+        if let refusal = ColdToSignRules.renewalRefusal(buy: due.buy) {
+            listNote = refusal
+            return
+        }
+        let entry = ColdSigningQueue.Entry(walletID: wallet.id, chainID: due.chain.id, sellAssetID: due.sell.id, buyAssetID: due.buy.id,
+                                           amountIn: due.amountIn, minimumOut: due.minimumOut, validFor: due.record.validFor,
+                                           renewOnExpiry: keepRenewing, replacesRenewal: due.record.orderID)
+        do {
+            try ColdToSignStore.shared.add(ColdToSignStore.Item(entry: entry, sell: due.sell, buy: due.buy))
+            listNote = nil
+        } catch {
+            listNote = String(localized: "Esta ordem não entra na lista Para assinar agora. Toque em Refazer a ordem para assinar só ela.")
+        }
     }
 
     /// Quanto 1 unidade do vendido vale no comprado, pelos precos do app.
@@ -55,12 +95,24 @@ struct LimitRenewalPrompts: ViewModifier {
         return sell / buy
     }
 
-    private func renew(_ due: DueRenewal) {
+    /// Refazer nas duas, e o plano recusou: a revisao fecha e a pergunta volta com o motivo e a opcao de refazer so na CoW. Nos
+    /// outros livros, o erro fica na revisao, como sempre.
+    private func planFailed(_ item: TradeReviewFlow.Item) -> ((String) -> Void)? {
+        guard case .limit(let request) = item.kind, request.venue == .both, let id = item.replacesRenewal else { return nil }
+        return { reason in
+            bothRefusal = (id, reason)
+            reviewing = nil
+        }
+    }
+
+    /// No mesmo livro da vencida (so na CoW, so na 1inch ou nas duas), pela revisao, PIN ou Face ID e assinatura de sempre.
+    private func renew(_ due: DueRenewal, venue: LimitOrderVenue) {
         // A ordem vencida e da carteira em uso: a de outra carteira nunca vira ordem nesta.
         guard let wallet = session.selectedWallet, wallet.id == due.record.walletID, let account = wallet.account(due.chain) else { return }
         let request = LimitOrderRequest(
             walletID: wallet.id, chain: due.chain, account: account, sell: due.sell, buy: due.buy, amountIn: due.amountIn,
-            minimumOut: due.minimumOut, validFor: due.record.validFor
+            minimumOut: due.minimumOut, validFor: due.record.validFor, signsOnColdDevice: wallet.isCold,
+            venue: OneInchProtocol.supports(due.chain) ? venue : .cow
         )
         let fiat = due.sell.coingeckoID.flatMap { portfolio.quotes[$0]?.price }.map { Fmt.double(due.amountIn, decimals: due.sell.decimals) * $0 }
         queued = TradeReviewFlow.Item(kind: .limit(request), chain: due.chain, fiat: fiat, renewLimit: keepRenewing,
@@ -75,13 +127,31 @@ struct LimitRenewalSheet: View {
     let more: Int
     let marketRate: Double?
     @Binding var keepRenewing: Bool
+    /// A carteira e uma Escalibur Cold: refazer pede o aparelho, e a refeita pode ir para a lista "Para assinar".
+    var cold = false
+    var listNote: String?
     let onRenew: () -> Void
     let onDrop: () -> Void
     let onLater: () -> Void
+    var onList: (() -> Void)?
+    /// O botao principal com outro titulo (refazer so na CoW, depois da recusa nas duas).
+    var renewTitle: String? = nil
 
     private var targetRate: Double {
         let amount = Fmt.double(due.amountIn, decimals: due.sell.decimals)
         return amount > 0 ? Fmt.double(due.minimumOut, decimals: due.buy.decimals) / amount : 0
+    }
+
+    /// Pagando com stablecoin ou BNB, a ordem e uma compra e o preco e o do token comprado
+    /// (`LimitPriceSide`), como no campo em que o dono o digitou.
+    private var buying: Bool { LimitPriceSide.of(sell: due.sell, buy: due.buy) == .buy }
+
+    /// "1 ETH a 2.950 USDT": o preco no sentido do campo.
+    private var priceLine: (asset: String, price: String, unit: String) {
+        guard buying else { return (due.sell.symbol, Fmt.grouped(targetRate, fractionDigits: 6, trimZeros: true), due.buy.symbol) }
+        let text = LimitPriceSide.buyPriceText(amountIn: due.amountIn, minimumOut: due.minimumOut, sellDecimals: due.sell.decimals,
+                                               buyDecimals: due.buy.decimals) ?? "0"
+        return (due.buy.symbol, Fmt.grouped(Double(text) ?? 0, fractionDigits: 6, trimZeros: true), due.sell.symbol)
     }
 
     /// O mercado ja paga mais que o preco da ordem: refeita, ela sai na hora.
@@ -115,7 +185,7 @@ struct LimitRenewalSheet: View {
                                 .typeStyle(.note).foregroundStyle(Palette.inkSoft)
                         }
                     }
-                    Text("1 \(due.sell.symbol) a \(Fmt.grouped(targetRate, fractionDigits: 6, trimZeros: true)) \(due.buy.symbol), na \(due.chain.name). Refeita, vale por mais \(Self.validity(due.record.validFor)).")
+                    Text("1 \(priceLine.asset) a \(priceLine.price) \(priceLine.unit), na \(due.chain.name). Refeita, vale por mais \(Self.validity(due.record.validFor)).")
                         .typeStyle(.body).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
                         .padding(.top, Space.md)
                     if due.filledFraction > 0 {
@@ -124,7 +194,8 @@ struct LimitRenewalSheet: View {
                             .padding(.top, Space.sm)
                     }
                     if belowMarket {
-                        Text("O mercado já paga mais que o preço desta ordem. Refeita agora, ela sai na hora, ao preço de mercado ou melhor.")
+                        Text(buying ? String(localized: "O preço de mercado já está abaixo do preço desta ordem. Refeita agora, ela sai na hora, ao preço de mercado ou melhor.")
+                             : String(localized: "O mercado já paga mais que o preço desta ordem. Refeita agora, ela sai na hora, ao preço de mercado ou melhor."))
                             .typeStyle(.note).foregroundStyle(Palette.caution).fixedSize(horizontal: false, vertical: true)
                             .padding(.top, Space.sm)
                     }
@@ -133,15 +204,23 @@ struct LimitRenewalSheet: View {
                     }
                     .tint(Palette.accent)
                     .padding(.top, Space.lg)
-                    Text("Refazer pede o seu Face ID ou PIN: sem você, ninguém assina uma ordem nova com a sua chave.")
+                    Text(cold ? String(localized: "Refazer pede a Escalibur Cold: nada é assinado sem você encostar o iPhone e confirmar no aparelho.")
+                         : String(localized: "Refazer pede o seu Face ID ou PIN: sem você, ninguém assina uma ordem nova com a sua chave."))
                         .typeStyle(.note).foregroundStyle(Palette.inkMuted).fixedSize(horizontal: false, vertical: true)
                         .padding(.top, Space.xs)
+                    if let listNote {
+                        Text(listNote).typeStyle(.note).foregroundStyle(Palette.caution).fixedSize(horizontal: false, vertical: true)
+                            .padding(.top, Space.xs)
+                    }
                 }
                 .padding(.horizontal, Space.gutter)
                 .padding(.top, Space.md)
             }
             VStack(spacing: Space.xs) {
-                PrimaryButton(title: String(localized: "Refazer a ordem")) { onRenew() }
+                PrimaryButton(title: renewTitle ?? String(localized: "Refazer a ordem")) { onRenew() }
+                if cold, let onList {
+                    SecondaryButton(title: String(localized: "Pôr na lista Para assinar")) { onList() }
+                }
                 TertiaryButton(title: String(localized: "Não refazer")) { onDrop() }
                 if more > 0 {
                     Text(more == 1 ? "Mais 1 ordem vencida depois desta" : "Mais \(more) ordens vencidas depois desta")

@@ -16,14 +16,18 @@ struct CoinLogo: View {
     var networkCount: Int = 1
     var remoteURL: URL? = nil
     var ringColor: Color = Palette.void
-    /// Token fora da lista (custom ou descoberto): nunca uma logo de fora, so as letras em ASCII, brancas no cinza escuro.
-    /// O logo de um token de golpe e parte da isca, e quem cria o token escolhe o arquivo (auditoria 8).
+    /// Token fora da lista (custom ou descoberto). Mostra a logo da moeda que a lista embarcada confirma pelo contrato
+    /// (`TokenLogoPolicy`, decisao do dono de 28/11/2026); sem confirmacao, com alto risco, suspeito ou imitando outra
+    /// moeda, so as letras em ASCII. A logo escolhida por quem cria o token nunca aparece.
     var unverified: Bool = false
-    /// O token da lista cuja logo vem pelo contrato exato (`TokenLogoResolver`: repositorio da Trust Wallet, depois o
-    /// CoinGecko), quando o app nao tem a dela. O token fora da lista nao usa mais: fica com as letras.
+    /// O ativo pelo contrato: o token fora da lista (a lista embarcada diz qual moeda ele e) ou o da lista sem arquivo.
     var logoAsset: Asset? = nil
+    /// O token marcado suspeito (isca, poeira, imitacao): so as letras.
+    var suspicious: Bool = false
 
     @State private var remote: UIImage?
+    /// A lista embarcada, lida fora da linha principal: quando ela chega, a logo se redesenha.
+    @State private var catalog: CoinList? = EmbeddedCatalog.loaded
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
@@ -44,39 +48,75 @@ struct CoinLogo: View {
         }
         .accessibilityHidden(true)
         .task(id: logoAsset?.id ?? remoteURL?.absoluteString) {
-            // Token nao conferido: nada baixado nem aberto, so as letras, como no Android. Quem cria o token escolhe a logo, e a
-            // logo e aberta pelo ImageIO no processo que assina: com uma falha nova dele, mandar umas unidades do token e
-            // esperar o dono abrir "Outros tokens" era um caminho ate a chave (auditoria 8, 14/11/2026).
-            guard !unverified else { return }
-            if let logoAsset {
-                guard bundled == nil, let url = await TokenLogoResolver.shared.logo(for: logoAsset),
+            if unverified || coingeckoID == nil, logoAsset != nil, catalog == nil { catalog = await EmbeddedCatalog.load() }
+            // Sem a logo no pacote (desde 28/11/2026 so as grandes vao nele), a da moeda baixada uma vez e regravada, do disco:
+            // aparece na hora e sem rede (decisao do dono). Token fora da lista, so a da moeda que a lista embarcada confirma.
+            guard bundled == nil, let id = downloadID else { return }
+            if let stored = ImageLoader.storedLogo(id: id), let image = SafeImage.decode(stored) {
+                remote = image
+                // A guardada de 25 px (a miniatura da busca, de antes de 29/11/2026): aparece agora, e a grande e baixada uma vez.
+                guard ImageLoader.storedLogoNeedsUpgrade(id: id) else { return }
+            }
+            // Ainda nao baixada: do CoinGecko (ou do repositorio da Trust Wallet) pelo contrato da moeda conferida, nunca da que o
+            // criador do token escolheu, e pelo `SafeImage` antes do ImageIO (auditoria 8, 14/11/2026).
+            if unverified || coingeckoID == nil, let logoAsset {
+                guard let url = await TokenLogoResolver.shared.logo(for: logoAsset),
                       let data = await ImageLoader.shared.data(for: url) else { return }
-                remote = SafeImage.decode(data)
+                if let image = await Self.shown(data, url: url, persist: false, id: id) { remote = image }
+                return
+            }
+            if let logoAsset {
+                guard let url = await TokenLogoResolver.shared.logo(for: logoAsset),
+                      let data = await ImageLoader.shared.data(for: url) else { return }
+                if let image = await Self.shown(data, url: url, persist: false, id: id) { remote = image }
                 return
             }
             // Logo de moeda da lista ou do Mercado, a mesma para todo mundo: pode ficar guardada.
-            guard !unverified, bundled == nil, let remoteURL, let data = await ImageLoader.shared.data(for: remoteURL, persist: true) else { return }
-            remote = SafeImage.decode(data)
+            // A grande do CoinGecko, nunca a miniatura (um endereco da busca guardado antes de 29/11/2026 ainda pode ser ela).
+            guard !unverified, bundled == nil, let url = remoteURL.map(ImageLoader.largeVariant),
+                  let data = await ImageLoader.shared.data(for: url, persist: true),
+                  let image = await Self.shown(data, url: url, persist: true, id: id) else { return }
+            remote = image
         }
     }
 
-    /// So um id no formato do CoinGecko (minusculas, numeros e hifen), como a regra do Android em `Logos.imagem`. Fora da
-    /// lista, so quando a lista embarcada confirma o contrato de `logoAsset` para esse id (`CoinList.confirms`): o id lido
-    /// na hora (busca, troca, reconhecimento) nao escolhe sozinho a logo de outra moeda (rodada 4 da revisao de seguranca).
+    /// A logo embarcada. Fora da lista, so a da moeda que a lista embarcada confirma pelo contrato de `logoAsset`
+    /// (`TokenLogoPolicy`): o id lido na hora (busca, troca, reconhecimento) nao escolhe sozinho a logo de outra moeda.
     private var bundled: UIImage? {
-        guard let id = coingeckoID, (1...100).contains(id.count),
-              id.unicodeScalars.allSatisfy({ ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" }) else { return nil }
-        if unverified {
-            guard let logoAsset, EmbeddedCatalog.loaded?.confirms(id: id, asset: logoAsset) == true else { return nil }
-        }
+        guard let id = shownID else { return nil }
         return UIImage(named: "logo-\(id)")
     }
+
+    /// A regra da logo do token pelo contrato (`TokenLogoPolicy`): a embarcada, a baixada ou as letras.
+    private var policySource: TokenLogoPolicy.Source {
+        guard let logoAsset else { return .letters }
+        return TokenLogoPolicy.source(for: logoAsset, catalog: catalog ?? EmbeddedCatalog.loaded, suspicious: suspicious) {
+            UIImage(named: "logo-\($0)") != nil
+        }
+    }
+
+    /// O id da logo: o da moeda da lista; no token fora dela (ou sem id), o que a lista embarcada confirma pelo contrato.
+    private var shownID: String? {
+        if !unverified, let id = coingeckoID { return Self.validID(id) ? id : nil }
+        switch policySource {
+        case .bundled(let id), .download(let id): return Self.validID(id) ? id : nil
+        case .letters: return nil
+        }
+    }
+
+    /// So um id no formato do CoinGecko (minusculas, numeros e hifen), como a regra do Android em `Logos.imagem`.
+    private static func validID(_ id: String) -> Bool {
+        (1...100).contains(id.count) && id.unicodeScalars.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) || $0 == "-" }
+    }
+
+    /// Sem logo da moeda, o token fora da lista fica nas letras.
+    private var showsLetters: Bool { (unverified || coingeckoID == nil && logoAsset != nil) && bundled == nil && remote == nil }
 
     @ViewBuilder
     private var base: some View {
         // Fora da lista, so a logo que vem dentro do app (as maiores do CoinGecko, remontadas e revisadas no build por
         // tools/catalogo/baixar-logos.py), com o contrato confirmado pela lista embarcada: nada baixado nem aberto da internet.
-        if unverified && bundled == nil {
+        if showsLetters {
             let letters = TokenGlyph.letters(symbol)
             Circle().fill(Palette.control)
                 .overlay {
@@ -87,7 +127,7 @@ struct CoinLogo: View {
                     }
                 }
         } else if let image = bundled ?? remote {
-            if Self.bareLogos.contains(coingeckoID ?? "") {
+            if Self.bareLogos.contains(shownID ?? "") {
                 // Logo sem circulo proprio (o losango do ETH, as faixas do SOL): vai
                 // num disco, com o glifo a 62%, para a coluna de circulos nao quebrar.
                 Image(uiImage: image)
@@ -102,12 +142,32 @@ struct CoinLogo: View {
                     .interpolation(.high)
                     .scaledToFit()
                     .clipShape(Circle())
-                    .background(Circle().fill(Self.darkLogos.contains(coingeckoID ?? "") ? Palette.logoDisc : Color.clear))
+                    .background(Circle().fill(Self.darkLogos.contains(shownID ?? "") ? Palette.logoDisc : Color.clear))
             }
         } else {
             Circle().fill(Palette.control)
                 .overlay(Text(String(symbol.prefix(2)).uppercased()).font(.system(size: size * 0.34, weight: .semibold)).foregroundStyle(Palette.inkSoft))
         }
+    }
+
+    /// A imagem que aparece: a decodificada pelo `SafeImage` (ja reduzida, so os pixels), e o PNG regravado dela passa a ser o
+    /// unico guardado (`ImageLoader.rewrite`). Falha: nil, e a moeda fica com as letras.
+    private static func shown(_ data: Data, url: URL, persist: Bool, id: String) async -> UIImage? {
+        guard let image = SafeImage.decode(data) else { return nil }
+        if let png = image.pngData() {
+            await ImageLoader.shared.rewrite(png, for: url, persist: persist)
+            // A regravada fica no disco pelo id da moeda: na proxima vez, sem rede.
+            ImageLoader.storeLogo(png, id: id)
+        }
+        return image
+    }
+
+    /// O id da moeda cuja logo vem de fora: a da lista (ou do Mercado) sem arquivo no pacote, ou a que a lista embarcada
+    /// confirma para o token fora dela (`TokenLogoPolicy`).
+    private var downloadID: String? {
+        if !unverified, let id = coingeckoID { return Self.validID(id) ? id : nil }
+        guard case .download(let id) = policySource else { return nil }
+        return Self.validID(id) ? id : nil
     }
 
     /// Logos escuros que somem no preto ganham um disco claro atras.

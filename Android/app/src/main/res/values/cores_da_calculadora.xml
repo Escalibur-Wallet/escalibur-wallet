@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Gerado por tools/icones-calculadora/gerar-android.py. -->
+<resources>
+    <color name="calc_laranja_fundo">#FF1E1E1E</color>
+    <color name="calc_azul_fundo">#FF1E1E1E</color>
+    <color name="calc_grafite_fundo">#FF1E1E1E</color>
+    <color name="calc_claro_fundo">#FFF7F7F8</color>
+</resources>

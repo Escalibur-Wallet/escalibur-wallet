@@ -48,6 +48,14 @@ final class FixtureTransport: ReaderTransport, @unchecked Sendable {
         throw HTTPClient.Failure.status(404)
     }
 
+    /// A resposta das regras, sem registrar o pedido (para juntar dois transportes num so).
+    func answer(_ request: ReaderRequest, _ body: StrictJSON?) throws -> Data? {
+        for rule in rules {
+            if let data = try rule(request, body) { return data }
+        }
+        return nil
+    }
+
     /// O `method` de um corpo JSON-RPC (EVM, XRPL, toncenter v2).
     static func method(_ body: StrictJSON?) -> String? {
         guard case .object(let fields)? = body, case .string(let method)? = fields["method"] else { return nil }

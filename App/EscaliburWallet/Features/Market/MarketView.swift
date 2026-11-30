@@ -362,7 +362,7 @@ struct MarketCoinDetail: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            if session.selectedWallet?.isWatchOnly != true, tradable != nil || held != nil {
+            if session.selectedWallet?.isObserveOnly != true, tradable != nil || held != nil {
                 ActionFooter {
                     HStack(spacing: Space.sm) {
                         if let held {

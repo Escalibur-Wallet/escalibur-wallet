@@ -301,44 +301,166 @@ fun HeroiDaAbertura(modifier: Modifier = Modifier) {
     }
 }
 
-/** Um video mudo em loop, preenchendo o espaco e cortando o que sobra, centrado. */
+/**
+ * Um video mudo em loop, preenchendo o espaco e cortando o que sobra, centrado. Toca quando a superficie aparece e quando o
+ * app volta para a frente; solta o jogador ao sair; e refaz o que parou de desenhar (`VideoDaAbertura`).
+ */
 @Composable
 private fun VideoEmLoop(arquivo: String, modifier: Modifier) {
     val contexto = LocalContext.current
-    val jogador = remember { MediaPlayer() }
-    DisposableEffect(Unit) {
-        onDispose {
-            runCatching { jogador.stop() }
-            jogador.release()
+    val video = remember { VideoDaAbertura(contexto.applicationContext, arquivo) }
+    DisposableEffect(Unit) { onDispose { video.liberar() } }
+    // Ja na frente quando entra na tela, o ON_RESUME chega na hora (o observador recebe o estado de agora).
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { video.naFrente() }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { video.foiParaTras() }
+    // O vigia: tocando e sem quadro novo por uma volta inteira, o video parou (um erro do decodificador nao avisa ninguem).
+    LaunchedEffect(video) {
+        while (true) {
+            kotlinx.coroutines.delay(VideoDaAbertura.VIGIA_MS)
+            video.conferir()
         }
     }
     BoxWithConstraints(modifier) {
         AndroidView(
-            factory = { ctx ->
-                TextureView(ctx).apply {
-                    isOpaque = false
-                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                        override fun onSurfaceTextureAvailable(textura: SurfaceTexture, largura: Int, altura: Int) {
-                            runCatching {
-                                contexto.assets.openFd(arquivo).use { descritor ->
-                                    jogador.setDataSource(descritor.fileDescriptor, descritor.startOffset, descritor.length)
-                                }
-                                jogador.setSurface(Surface(textura))
-                                jogador.isLooping = true
-                                jogador.setVolume(0f, 0f)
-                                jogador.setOnVideoSizeChangedListener { _, w, h -> ajustar(this@apply, w, h) }
-                                jogador.setOnPreparedListener { it.start() }
-                                jogador.prepareAsync()
-                            }
-                        }
-                        override fun onSurfaceTextureSizeChanged(textura: SurfaceTexture, largura: Int, altura: Int) {}
-                        override fun onSurfaceTextureDestroyed(textura: SurfaceTexture) = true
-                        override fun onSurfaceTextureUpdated(textura: SurfaceTexture) {}
-                    }
-                }
-            },
+            factory = { ctx -> TextureView(ctx).apply { isOpaque = false; surfaceTextureListener = video.ouvinte(this) } },
             modifier = Modifier.fillMaxSize(),
         )
+    }
+}
+
+/**
+ * O jogador do video da abertura, como o `LoopingVideo` do iOS (29/11/2026). Antes, a superficie que o Android refazia (a
+ * volta do fundo, a tela recriada) chamava `setDataSource` de novo num jogador ja preparado: a excecao era engolida, o
+ * jogador ficava preso a superficie que ja tinha saido, e o video parava ate reabrir a tela; e com o app no fundo o jogador
+ * seguia tocando. Agora o jogador vive so com o app na frente e uma superficie na tela: sair (ou a superficie sumir) o solta,
+ * e voltar monta outro, do primeiro quadro, o mesmo da imagem parada por baixo. O jogador que para de desenhar e refeito uma
+ * vez, e de novo so depois de voltar a desenhar ou de o app voltar para a frente. Do MediaPlayer, so os metodos que a regra
+ * do bytecode deixa (tools/verificar.sh): nada de pause, isPlaying nem ouvinte de erro.
+ */
+private class VideoDaAbertura(private val contexto: android.content.Context, private val arquivo: String) {
+    companion object {
+        /** De quanto em quanto tempo o vigia confere se o video anda. */
+        const val VIGIA_MS = 2_000L
+    }
+
+    private var jogador: MediaPlayer? = null
+    private var superficie: Surface? = null
+    private var vista: TextureView? = null
+    private var preparado = false
+    private var tocando = false
+    private var tocandoDesde = 0L
+    private var frente = false
+    private var liberado = false
+    private var larguraDoVideo = 0
+    private var alturaDoVideo = 0
+    /** Quadros desenhados desde a ultima conferencia do vigia. */
+    private var quadros = 0
+    /** Ja refez uma vez sem voltar a desenhar: o proximo defeito espera a volta para a frente. */
+    private var refeitoSemDesenhar = false
+
+    fun ouvinte(alvo: TextureView) = object : TextureView.SurfaceTextureListener {
+        override fun onSurfaceTextureAvailable(textura: SurfaceTexture, largura: Int, altura: Int) {
+            vista = alvo
+            superficie?.release()
+            superficie = Surface(textura)
+            val atual = jogador
+            if (atual == null) montar() else {
+                runCatching { atual.setSurface(superficie) }
+                tocar()
+            }
+        }
+        override fun onSurfaceTextureSizeChanged(textura: SurfaceTexture, largura: Int, altura: Int) {
+            ajustar(alvo, larguraDoVideo, alturaDoVideo)
+        }
+        override fun onSurfaceTextureDestroyed(textura: SurfaceTexture): Boolean {
+            // A superficie saiu: o jogador vai junto, e a proxima monta outro.
+            soltar()
+            superficie?.release()
+            superficie = null
+            return true
+        }
+        override fun onSurfaceTextureUpdated(textura: SurfaceTexture) {
+            quadros++
+            refeitoSemDesenhar = false
+        }
+    }
+
+    fun naFrente() {
+        frente = true
+        refeitoSemDesenhar = false
+        if (jogador == null) montar() else tocar()
+    }
+
+    fun foiParaTras() {
+        frente = false
+        soltar()
+    }
+
+    fun liberar() {
+        liberado = true
+        soltar()
+        superficie?.release()
+        superficie = null
+        vista = null
+    }
+
+    /** O vigia: tocando ha mais de uma volta e sem quadro novo desde a ultima, refaz. */
+    fun conferir() {
+        val parado = frente && tocando && quadros == 0 &&
+            android.os.SystemClock.elapsedRealtime() - tocandoDesde >= VIGIA_MS
+        quadros = 0
+        if (parado) refazer()
+    }
+
+    private fun tocar() {
+        val atual = jogador ?: return
+        if (!preparado || !frente || superficie == null || tocando || liberado) return
+        runCatching {
+            atual.start()
+            tocando = true
+            tocandoDesde = android.os.SystemClock.elapsedRealtime()
+            quadros = 0
+        }.onFailure { refazer() }
+    }
+
+    private fun montar() {
+        val saida = superficie ?: return
+        if (liberado || !frente || jogador != null) return
+        preparado = false
+        tocando = false
+        val novo = MediaPlayer()
+        jogador = novo
+        runCatching {
+            contexto.assets.openFd(arquivo).use { descritor -> novo.setDataSource(descritor.fileDescriptor, descritor.startOffset, descritor.length) }
+            novo.setSurface(saida)
+            novo.isLooping = true
+            novo.setVolume(0f, 0f)
+            novo.setOnVideoSizeChangedListener { _, w, h ->
+                larguraDoVideo = w
+                alturaDoVideo = h
+                vista?.let { ajustar(it, w, h) }
+            }
+            novo.setOnPreparedListener { if (jogador === it) { preparado = true; tocar() } }
+            novo.prepareAsync()
+        }.onFailure { refazer() }
+    }
+
+    private fun soltar() {
+        jogador?.let {
+            runCatching { it.stop() }
+            runCatching { it.release() }
+        }
+        jogador = null
+        preparado = false
+        tocando = false
+    }
+
+    /** Solta o jogador que parou e monta outro, uma vez (ver `refeitoSemDesenhar`). */
+    private fun refazer() {
+        soltar()
+        if (liberado || refeitoSemDesenhar) return
+        refeitoSemDesenhar = true
+        montar()
     }
 }
 

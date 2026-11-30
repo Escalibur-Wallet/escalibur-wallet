@@ -149,7 +149,7 @@ struct WalletsListView: View {
                     ForEach(Array(wallets.enumerated()), id: \.element.id) { index, wallet in
                         NavigationLink { WalletSettingsView(walletID: wallet.id) } label: {
                             HStack(spacing: Space.sm) {
-                                WalletGlyph(id: wallet.id, size: 32, selected: true, plain: true, passphrase: wallet.hasPassphrase)
+                                WalletGlyph(id: wallet.id, size: 32, selected: true, plain: true, passphrase: wallet.hasPassphrase, cold: wallet.isCold)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(verbatim: wallet.name).typeStyle(.row).foregroundStyle(Palette.ink)
                                     Text(wallet.hasBackup || wallet.isWatchOnly ? originText(wallet)
@@ -196,6 +196,7 @@ struct WalletsListView: View {
         case .importedPhrase: return String(localized: "Importada com a senha da carteira")
         case .importedEnvelope: return String(localized: "Importada de envelope")
         case .watch: return String(localized: "Só observar")
+        case .cold: return String(localized: "Carteira fria")
         }
     }
 }
@@ -214,6 +215,9 @@ struct WalletSettingsView: View {
     @State private var confirmRemove = false
     @State private var backingUp = false
     @State private var confirmingPassphrase = false
+    /// Passou a espera da conferencia dos Enderecos ao abrir (ate 3 s): a quente mostra tambem a rede ainda nao lida, com o
+    /// aviso, e a fria so a lida (decisao do dono, 29/11/2026).
+    @State private var addressesWaited = false
 
     private var wallet: WalletMeta? { session.metadata.wallets.first { $0.id == walletID } }
 
@@ -258,7 +262,7 @@ struct WalletSettingsView: View {
                         }
                         SettingsGroup {
                             Button { revealing = true } label: { SettingsRow(icon: MainTabs.walletSymbol, title: String(localized: "Ver a senha da carteira")) }
-                            Button { sealing = true } label: { SettingsRow(icon: "envelope.badge.shield.half.filled", title: String(localized: "Criptografar a senha da carteira")) }
+                            Button { sealing = true } label: { SettingsRow(icon: "envelope.badge.shield.half.filled", title: String(localized: "Baixar a senha criptografada")) }
                             // A base e sempre a carteira de sempre: a partir de uma com passphrase, cada
                             // carteira nova seria outra base, com a conta de tentativas zerada (revisao de
                             // seguranca de 26/10/2026).
@@ -293,18 +297,21 @@ struct WalletSettingsView: View {
                                 // Outra chave, conta ou contrato no controle nesta rede, nesta carteira ou em outra com o mesmo endereco:
                                 // o endereco tambem nao copia (auditoria 8; a outra carteira desde 15/11/2026).
                                 SettingsRow(icon: "exclamationmark.octagon", title: String(localized: "\(chain.name): outra chave no controle"), valueColor: Palette.down, chevron: false)
-                            } else if let chain = Chain.find(account.chainID), !wallet.isWatchOnly, !wallet.controlChecked(on: chain),
+                            } else if let chain = Chain.find(account.chainID), wallet.signs, !wallet.controlChecked(on: chain),
                                       session.metadata.settings.disabledChainIDs.contains(chain.id) {
                                 // A rede desligada nao e conferida: diz isso, em vez de "ainda nao conferida" para sempre (15/11/2026).
                                 SettingsRow(icon: "pause.circle", title: chain.name, value: String(localized: "Desligada"), chevron: false)
-                            } else if let chain = Chain.find(account.chainID), !wallet.isWatchOnly, !wallet.controlChecked(on: chain) {
-                                // A rede ainda nao lida para outra chave no controle: o endereco copia depois (pedido do dono, 15/11/2026).
+                            } else if let chain = Chain.find(account.chainID),
+                                      !wallet.showsReceiveAddress(on: chain, waited: addressesWaited,
+                                                                  chainOff: session.metadata.settings.disabledChainIDs.contains(chain.id)) {
+                                // A rede ainda nao lida para outra chave no controle: o endereco copia depois da conferencia, ou, na
+                                // quente, da espera sem resposta (decisao do dono, 29/11/2026).
                                 SettingsRow(icon: "hourglass", title: String(localized: "\(chain.name): ainda não conferida"), chevron: false)
                             } else if let chain = Chain.find(account.chainID) {
                                 Button {
                                     // Conferido na carteira gravada, na hora do toque (rodada 9 da auditoria 8).
-                                    guard session.copyableAddress(wallet.id, chains: [chain]) == account.address else { return }
-                                    Pasteboard.copyReceiveAddress(account.address, hasPassphrase: wallet.hasPassphrase, session: session)
+                                    guard session.copyableAddress(wallet.id, chains: [chain], waited: addressesWaited) == account.address else { return }
+                                    Pasteboard.copyReceiveAddress(account.address, hasPassphrase: wallet.silentWallet, session: session)
                                     toasts.show(String(localized: "Endereço copiado."))
                                 } label: {
                                     HStack(spacing: Space.sm) {
@@ -312,6 +319,11 @@ struct WalletSettingsView: View {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(chain.name).typeStyle(.note).foregroundStyle(Palette.ink)
                                             Text(verbatim: Fmt.address(account.address, chain: chain, head: 8, tail: 6)).typeStyle(.monoSmall).foregroundStyle(Palette.inkSoft)
+                                            if wallet.signs, !wallet.controlChecked(on: chain) {
+                                                Text(ReceiveText.unchecked)
+                                                    .typeStyle(.note).foregroundStyle(Palette.caution).fixedSize(horizontal: false, vertical: true)
+                                                    .multilineTextAlignment(.leading)
+                                            }
                                         }
                                         Spacer()
                                         Image(systemName: "doc.on.doc").font(.system(size: 13)).foregroundStyle(Palette.inkMuted)
@@ -328,6 +340,40 @@ struct WalletSettingsView: View {
                 }
                 .padding(.vertical, Space.md)
                 .onAppear { name = wallet.name }
+            }
+        }
+        // As redes ainda nao lidas dos Enderecos, conferidas ao abrir, e de novo enquanto a tela estiver aberta e a rede nao
+        // responder; a quente mostra o endereco depois de ate 3 s mesmo sem resposta (decisao do dono, 29/11/2026). So a carteira
+        // em uso e consultada (docs/seguranca.md): a outra mostra so as redes ja lidas, como antes.
+        .task(id: walletID) {
+            addressesWaited = false
+            guard let wallet, wallet.signs, wallet.hasBackup, session.metadata.selectedWalletID == walletID else { return }
+            let chains = { (self.wallet?.accounts ?? []).compactMap { Chain.find($0.chainID) } }
+            let release = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled else { return }
+                addressesWaited = true
+            }
+            let finished = await withTaskCancellationHandler { await session.checkUnread(walletID, chains: chains()) } onCancel: { release.cancel() }
+            guard !Task.isCancelled else {
+                release.cancel()
+                return
+            }
+            if finished {
+                release.cancel()
+                addressesWaited = true
+            } else {
+                await withTaskCancellationHandler { await release.value } onCancel: { release.cancel() }
+            }
+            // As desligadas lidas a cada volta: a rede desligada com a tela aberta encerra o laco, como a consulta que ja a tira.
+            while !Task.isCancelled, let current = self.wallet,
+                  chains().contains(where: { chain in
+                      !current.controlChecked(on: chain) && !session.metadata.settings.disabledChainIDs.contains(chain.id)
+                          && current.receives(on: chain)
+                  }) {
+                try? await Task.sleep(for: AppSession.unreadRetry)
+                guard !Task.isCancelled else { return }
+                _ = await session.checkUnread(walletID, chains: chains())
             }
         }
         .background(Palette.void.ignoresSafeArea())
@@ -465,7 +511,7 @@ struct SecuritySettingsView: View {
                         }
                     }
                     NavigationLink { AutoLockView() } label: {
-                        SettingsRow(icon: "lock.rotation", title: String(localized: "Bloquear o app"), value: AutoLockView.label(session.metadata.settings.autoLockSeconds))
+                        SettingsRow(icon: "lock.rotation", title: String(localized: "Bloquear o app"), value: AutoLockView.label(session.metadata.settings.autoLockSeconds, calculator: session.calculatorMode))
                     }
                 }
                 .padding(.top, Space.md)
@@ -474,6 +520,14 @@ struct SecuritySettingsView: View {
                      ? String(localized: "Com o \(KeyServices.biometryName) ligado, ver as palavras, lacrar um envelope e remover carteira pedem o PIN e o rosto. Depois de reiniciar o iPhone ou de a bateria acabar, o \(KeyServices.biometryName) só volta a valer depois do PIN digitado uma vez.")
                      : (KeyServices.biometryName == "Touch ID" ? String(localized: "Para usar o Touch ID aqui, cadastre uma digital em Ajustes do iPhone, em Touch ID e código.") : String(localized: "Para usar o \(KeyServices.biometryName) aqui, cadastre um rosto em Ajustes do iPhone, em \(KeyServices.biometryName) e código."))))
                     .typeStyle(.note).foregroundStyle(biometryError == nil ? Palette.inkMuted : Palette.down)
+                    .padding(.horizontal, Space.gutter).padding(.top, Space.xs)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                // O modo calculadora, perto de "Bloquear o app" (projeto, parte B).
+                SettingsGroup { CalculatorModeRow() }
+                    .padding(.top, Space.lg)
+                Text("A Escalibur abre como uma calculadora. Para entrar, o PIN e depois =.")
+                    .typeStyle(.note).foregroundStyle(Palette.inkMuted)
                     .padding(.horizontal, Space.gutter).padding(.top, Space.xs)
                     .fixedSize(horizontal: false, vertical: true)
 
@@ -530,6 +584,8 @@ struct SecuritySettingsView: View {
                      : String(localized: "Todo envio, troca e ordem pede \(KeyServices.biometryName) ou PIN."))
                     .typeStyle(.note).foregroundStyle(Palette.inkSoft)
                     .padding(.horizontal, Space.gutter).padding(.top, Space.lg)
+                    // A barra de abas flutua por cima do fim da rolagem: o mesmo respiro da lista de Ajustes.
+                    .padding(.bottom, Space.xl)
             }
         }
         .background(Palette.void.ignoresSafeArea())
@@ -554,6 +610,13 @@ struct SecuritySettingsView: View {
     /// passa a pedir so o PIN, e quem viu o PIN desligaria aqui antes de ver as palavras.
     private func turnBiometryOff() async {
         biometryError = nil
+        // Com o modo calculadora, o rosto depois do PIN e a porta de entrada: o cofre recusa, e a
+        // tela diz antes do PIN.
+        if session.calculatorMode {
+            biometryError = AuthCoordinator.refusalMessage(RootKeyVault.Failure.calculatorModeOn)
+            biometryOn = KeyServices.root.isBiometryEnabled
+            return
+        }
         do {
             _ = try await auth.retrying(reason: String(localized: "Desligar o \(KeyServices.biometryName)"), presence: .pinAndBiometry) { credential in
                 try await session.disableBiometry(credential)
@@ -573,6 +636,8 @@ struct WipeAfterErrorsSection: View {
     @State private var current = KeyServices.root.wipeThreshold
     @State private var error: String?
     @State private var open = WipeAfterErrorsSection.startsOpen
+    /// O modo calculadora pausa o apagar no app inteiro; a escolha fica guardada.
+    private var paused: Bool { session.calculatorMode || KeyServices.root.wipePausedByCalculator }
 
     static let options: [UInt32?] = [nil] + PINPolicy.wipeOptions.map { Optional($0) }
 
@@ -597,7 +662,7 @@ struct WipeAfterErrorsSection: View {
                         Image(systemName: "trash").font(.system(size: 17, weight: .regular)).foregroundStyle(Palette.inkSoft).frame(width: 28)
                         Text("Apagar depois de PINs errados").typeStyle(.body).foregroundStyle(Palette.ink)
                         Spacer()
-                        Text(Self.label(current)).typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                        Text(paused ? String(localized: "Pausado") : Self.label(current)).typeStyle(.note).foregroundStyle(Palette.inkSoft)
                         Image(systemName: "chevron.down").font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.inkMuted)
                             .rotationEffect(.degrees(open ? 180 : 0))
                     }
@@ -625,6 +690,12 @@ struct WipeAfterErrorsSection: View {
                         .transition(.opacity)
                     }
                 }
+            }
+            if paused {
+                Text("Pausado enquanto o modo calculadora estiver ligado. A escolha abaixo volta a valer quando você desligar o modo.")
+                    .typeStyle(.note).foregroundStyle(Palette.inkMuted)
+                    .padding(.horizontal, Space.gutter).padding(.top, Space.xs)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if open || error != nil {
                 // So o PIN errado conta, tambem no Super Security: o rosto que nao confirma nao conta
@@ -766,7 +837,7 @@ struct ChangePINFlow: View {
                 do {
                     let reason = String(localized: "Mudar o PIN")
                     let confirm = String(localized: "Confirme o \(KeyServices.biometryName) para conferir o PIN novo")
-                    try await Offload.run {
+                    try await Offload.runWithSystemSheet {
                         defer { current.wipe(); newPIN.wipe() }
                         // Modo reforcado: o PIN atual e o rosto abrem, e o rk.and e regravado com
                         // o PIN novo, conferido com o rosto antes do commit.
@@ -797,76 +868,79 @@ struct AutoLockView: View {
     @Environment(AppSession.self) private var session
     @Environment(AuthCoordinator.self) private var auth
     @State private var error: String?
-    /// 5 minutos entrou a pedido do dono (16/10/2026), e 10 minutos tambem (18/10/2026);
-    /// alongar continua pedindo o PIN.
-    static let options = [0, 30, 60, 300, 600]
+    /// Um ajuste so, com o modo calculadora ou sem ele (decisao do dono de 26/11/2026): "Assim que
+    /// sair do app", 10 e 30 segundos, 1 e 2 minutos; e os 5 e 10 minutos de antes (16/10 e
+    /// 18/10/2026), fora do modo calculadora. Alongar continua pedindo o PIN.
+    var options: [Int] { AutoLockPolicy.offered(calculator: session.calculatorMode) }
 
-    /// O maior prazo oferecido. Um valor gravado por uma versao anterior (15 minutos) vale
-    /// como este.
-    static func clamped(_ seconds: Int) -> Int { min(max(seconds, 0), options.last ?? 600) }
+    /// O prazo que vale, dentro do que o modo oferece.
+    static func clamped(_ seconds: Int, calculator: Bool = false) -> Int { AutoLockPolicy.effective(seconds, calculator: calculator) }
 
-    /// O motivo que o Face ID mostra ao mudar o prazo.
-    static func reason(_ seconds: Int) -> String {
-        switch clamped(seconds) {
-        case 0: return String(localized: "Bloquear o app ao sair dele")
-        case 30: return String(localized: "Bloquear o app depois de 30 segundos")
-        case 60: return String(localized: "Bloquear o app depois de 1 minuto")
-        case 300: return String(localized: "Bloquear o app depois de 5 minutos")
-        default: return String(localized: "Bloquear o app depois de 10 minutos")
-        }
-    }
+    static func reason(_ seconds: Int) -> String { AutoLockPolicy.reason(seconds) }
 
-    static func label(_ seconds: Int) -> String {
-        switch clamped(seconds) {
-        case 0: return String(localized: "Ao sair do app")
-        case 30: return String(localized: "Depois de 30 segundos")
-        case 60: return String(localized: "Depois de 1 minuto")
-        case 300: return String(localized: "Depois de 5 minutos")
-        default: return String(localized: "Depois de 10 minutos")
-        }
+    static func label(_ seconds: Int, calculator: Bool = false) -> String {
+        AutoLockPolicy.label(AutoLockPolicy.effective(seconds, calculator: calculator))
     }
 
     var body: some View {
         ScrollView {
+            AutoLockChoices(error: $error)
+                .padding(.top, Space.md)
+            // O apagar depois de PINs errados mora aqui, junto do bloqueio (pedido do dono, 24/10/2026).
+            WipeAfterErrorsSection()
+                .padding(.top, Space.lg)
+                // Termina numa nota: o respiro da lista de Ajustes acima da barra de abas.
+                .padding(.bottom, Space.xl)
+        }
+        .background(Palette.void.ignoresSafeArea())
+        .navigationTitle("Bloquear o app")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// As opcoes de "Bloquear o app", na tela propria e na do modo calculadora: o mesmo ajuste.
+struct AutoLockChoices: View {
+    @Environment(AppSession.self) private var session
+    @Environment(AuthCoordinator.self) private var auth
+    @Binding var error: String?
+
+    private var current: Int { AutoLockPolicy.effective(session.metadata.settings.autoLockSeconds, calculator: session.calculatorMode) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
             SettingsGroup {
-                ForEach(Self.options, id: \.self) { seconds in
+                ForEach(AutoLockPolicy.offered(calculator: session.calculatorMode), id: \.self) { seconds in
                     Button {
                         Task { await choose(seconds) }
                     } label: {
                         HStack {
-                            Text(Self.label(seconds)).typeStyle(.body).foregroundStyle(Palette.ink)
+                            Text(AutoLockPolicy.label(seconds)).typeStyle(.body).foregroundStyle(Palette.ink)
                             Spacer()
-                            if Self.clamped(session.metadata.settings.autoLockSeconds) == seconds {
+                            if current == seconds {
                                 Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.ink)
                             }
                         }
                         .padding(.horizontal, Space.md).frame(minHeight: Height.rowCompact)
                     }
+                    .accessibilityIdentifier("bloquear-\(seconds)")
                 }
             }
-            .padding(.top, Space.md)
-            Text(error ?? String(localized: "Encurtar vale na hora. Alongar pede o PIN."))
+            Text(error ?? String(localized: "A tela do iPhone bloqueada tranca o app na hora, sempre. Com um tempo maior, quem pegar o iPhone nesse tempo encontra a carteira aberta. Encurtar vale na hora. Alongar pede o PIN."))
                 .typeStyle(.note).foregroundStyle(error == nil ? Palette.inkMuted : Palette.down)
                 .padding(.horizontal, Space.gutter).padding(.top, Space.xs)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            // O apagar depois de PINs errados mora aqui, junto do bloqueio (pedido do dono, 24/10/2026).
-            WipeAfterErrorsSection()
-                .padding(.top, Space.lg)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .background(Palette.void.ignoresSafeArea())
-        .navigationTitle("Bloquear o app")
-        .navigationBarTitleDisplayMode(.inline)
     }
 
     /// Encurtar so reduz a janela de quem pega o iPhone destravado. Alongar amplia, e
     /// por isso pede o PIN.
     private func choose(_ seconds: Int) async {
         error = nil
-        let current = Self.clamped(session.metadata.settings.autoLockSeconds)
         guard seconds != current else { return }
         if seconds > current {
             do {
-                guard try await auth.perform(session, reason: Self.reason(seconds), presence: .pin, { _ in true }) == true else { return }
+                guard try await auth.perform(session, reason: AutoLockPolicy.reason(seconds), presence: .pin, { _ in true }) == true else { return }
             } catch {
                 self.error = AuthCoordinator.refusalMessage(error)
                 return

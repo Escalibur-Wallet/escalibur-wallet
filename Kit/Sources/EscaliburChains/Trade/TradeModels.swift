@@ -110,6 +110,13 @@ public struct TradeIntent: Sendable, Equatable {
     public let buy: TradeAsset
     public let amountIn: BigUInt
     public let slippageBps: UInt32
+    /// O prazo que os routers locais (PancakeSwap, ShibaSwap, Uniswap) gravam na calldata, contado da cotacao. Na quente, 10
+    /// minutos; quem assina e a Escalibur Cold (encostar, revisar, a passphrase so la, ler o QR), 20, o teto que o
+    /// validador aceita (`TradeValidator.maxDeadline`).
+    public var routerDeadline: TimeInterval = TradeIntent.hotRouterDeadline
+
+    public static let hotRouterDeadline: TimeInterval = 10 * 60
+    public static let coldRouterDeadline: TimeInterval = 20 * 60
 
     public init(owner: EVMAddress, sell: TradeAsset, buy: TradeAsset, amountIn: BigUInt, slippageBps: UInt32) throws {
         let chain = sell.chain
@@ -137,7 +144,9 @@ public struct TradeIntent: Sendable, Equatable {
 
     /// A mesma intencao com outro valor: a perna de uma divisao.
     public func withAmount(_ amount: BigUInt) throws -> TradeIntent {
-        try TradeIntent(owner: owner, sell: sell, buy: buy, amountIn: amount, slippageBps: slippageBps)
+        var leg = try TradeIntent(owner: owner, sell: sell, buy: buy, amountIn: amount, slippageBps: slippageBps)
+        leg.routerDeadline = routerDeadline
+        return leg
     }
 }
 

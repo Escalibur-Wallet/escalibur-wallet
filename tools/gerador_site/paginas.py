@@ -114,11 +114,13 @@ def aparelho(base, cena, rotulo, classe="", video=True, cedo=False):
 
 def botoes_baixar(ctx, base):
     """Os selos oficiais da App Store e do Google Play (pedido do dono, 18/10/2026). Com o
-    link da loja, o selo leva a ele; antes do lancamento, o selo fica sem link, e a linha
-    de baixo diz que e em breve."""
+    link da loja, o selo leva a ele. Sem o link da App Store, o selo da Apple leva ao
+    TestFlight publico (pedido do dono, 30/11/2026) e a linha de baixo diz que no iPhone e
+    pelo TestFlight; sem link nenhum, o selo fica sem link e a linha diz que e em breve."""
+    testflight = ctx.get("testflight_url")
     selos = []
     for url, arquivo, alt, largura in (
-        (ctx["app_store_url"], "baixar-na-app-store.svg", "Baixar na App Store", 156),
+        (ctx["app_store_url"] or testflight, "baixar-na-app-store.svg", "Baixar na App Store", 156),
         (ctx["play_store_url"], "disponivel-no-google-play.png", "Disponível no Google Play", 175),
     ):
         imagem = f'<img src="{base}selos/{arquivo}" alt="{e(alt)}" width="{largura}" height="52">'
@@ -126,19 +128,30 @@ def botoes_baixar(ctx, base):
             selos.append(f'<a class="selo-loja" href="{e(url)}">{imagem}</a>')
         else:
             selos.append(f'<span class="selo-loja em-breve">{imagem}</span>')
-    faltam = [nome for url, nome in ((ctx["app_store_url"], "na App Store"), (ctx["play_store_url"], "no Google Play")) if not url]
-    nota = f'<p class="lojas-nota">Em breve {" e ".join(faltam)}.</p>' if faltam else ""
+    frases = []
+    if not ctx["app_store_url"] and testflight:
+        frases.append("No iPhone, pelo TestFlight da Apple.")
+    faltam = [nome for url, nome in ((ctx["app_store_url"] or testflight, "na App Store"),
+                                      (ctx["play_store_url"], "no Google Play")) if not url]
+    if faltam:
+        frases.append(f"Em breve {' e '.join(faltam)}.")
+    nota = f'<p class="lojas-nota">{" ".join(frases)}</p>' if frases else ""
     return '<div class="lojas"><div class="botoes">' + "".join(selos) + "</div>" + nota + "</div>"
 
 
 def situacao_loja(ctx):
-    """A frase das lojas, tirada dos links: a loja com link esta disponivel, a outra em breve."""
+    """A frase das lojas, tirada dos links: a loja com link esta disponivel, a outra em breve.
+    Sem o link da App Store e com o TestFlight publico, o iPhone e pelo TestFlight; nunca
+    diz "Disponível na App Store" sem o link da loja."""
+    testflight = ctx.get("testflight_url")
     lojas = (("na App Store", ctx["app_store_url"]), ("no Google Play", ctx["play_store_url"]))
     frases = []
     prontas = [nome for nome, url in lojas if url]
-    faltam = [nome for nome, url in lojas if not url]
+    faltam = [nome for nome, url in lojas if not url and not (nome == "na App Store" and testflight)]
     if prontas:
         frases.append(f"Disponível {' e '.join(prontas)}.")
+    if not ctx["app_store_url"] and testflight:
+        frases.append("No iPhone, pelo TestFlight da Apple.")
     if faltam:
         frases.append(f"Em breve {' e '.join(faltam)}.")
     return " ".join(frases)
@@ -604,7 +617,7 @@ NOTAS = {
         ("esq", 0.5, 0.62, "Destino conferido", "Valor, destino e taxa conferidos antes de assinar."),
     ],
     "trocar": [
-        ("esq", 0.3, 0.27, "Você paga", "Com 25%, 50% e Máx a partir do saldo."),
+        ("esq", 0.3, 0.27, "Você paga", "Toque em 25%, 50% ou Máx para usar parte do saldo ou ele todo."),
         ("dir", 0.45, 0.42, "Cotação comparada", "Protocolos públicos de cada rede, comparados entre si."),
         ("esq", 0.5, 0.56, "Tolerância", "O mínimo que você aceita receber, antes de assinar."),
         ("dir", 0.3, 0.8, "Taxa da Escalibur: 0%", "A taxa da rede aparece na revisão."),

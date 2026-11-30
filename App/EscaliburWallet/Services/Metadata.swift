@@ -79,10 +79,13 @@ struct WalletMeta: Codable, Equatable, Identifiable, Hashable {
     enum Kind: Codable, Equatable, Hashable {
         case phrase(wordCount: Int)
         case watch(chainID: String)
+        /// Uma Escalibur Cold pareada por NFC: `device` e a chave estatica X25519 do aparelho, em hex (publica; acha a
+        /// credencial de reconexao no Keychain deste iPhone). O app so tem as chaves publicas das contas: nada assina aqui.
+        case cold(device: String)
     }
 
     enum Origin: String, Codable {
-        case created, importedPhrase, importedEnvelope, watch
+        case created, importedPhrase, importedEnvelope, watch, cold
     }
 
     let id: UUID
@@ -136,8 +139,56 @@ struct WalletMeta: Codable, Equatable, Identifiable, Hashable {
     var hiddenAssetIDs: Set<String> = []
     /// Enderecos UTXO ja usados, por rede: indices de recebimento e troco.
     var utxoUsage: [String: UTXOUsage] = [:]
+    /// As redes (`Chain.id`) em que esta carteira mandou uma ordem limite a 1inch por este app (so nela ou nas duas), marcadas
+    /// logo antes do envio e nunca tiradas sozinhas: so nelas a lista de ordens pergunta a 1inch (pentest de 29/11/2026). Na
+    /// fria, que so existe na sessao, a marca vive so na sessao, com a descoberta (`OpenOrdersBook`). Opcional para os
+    /// metadados antigos.
+    var oneInchChains: Set<String>?
 
-    var isWatchOnly: Bool { if case .watch = kind { return true }; return false }
+    /// A lista de ordens pergunta a 1inch por esta conta nesta rede.
+    func usesOneInch(on chain: Chain) -> Bool { OneInchProtocol.supports(chain) && oneInchChains?.contains(chain.id) == true }
+
+    /// Sem chave neste app: a de so observar e a carteira fria (as chaves ficam no aparelho). Toda porta que precisa da
+    /// frase, da passphrase, do cofre ou do assinador deste iPhone fica fechada para as duas. Para "esta carteira e do dono e
+    /// assina" (enviar, receber, trocar, as conferencias da conta, os enderecos proprios), use `signs`/`isObserveOnly`: a fria
+    /// e a mesma carteira da quente, so muda quem assina (regra do dono, 27/11/2026).
+    var isWatchOnly: Bool {
+        switch kind {
+        case .watch, .cold: return true
+        case .phrase: return false
+        }
+    }
+    /// Uma Escalibur Cold: so leitura no app, quem assina e o aparelho.
+    var isCold: Bool { if case .cold = kind { return true }; return false }
+    /// So observa: um endereco de outra pessoa (ou do dono) sem chave em lugar nenhum que o app alcance. A unica que nao envia,
+    /// nao troca e cujas contas nao contam como do dono.
+    var isObserveOnly: Bool { if case .watch = kind { return true }; return false }
+    /// Assina: a chave neste app (frase) ou a Escalibur Cold (o aparelho, por toque). As contas sao do dono.
+    var signs: Bool { !isObserveOnly }
+    /// A chave estatica do aparelho desta carteira fria (32 bytes).
+    var coldDeviceKey: [UInt8]? { if case .cold(let device) = kind { return Hex.decode(device) }; return nil }
+    /// Quando a carteira fria foi conectada a este iPhone. Opcional para os metadados antigos.
+    var coldConnectedAt: Date?
+    /// A versao da Escalibur Cold que o aparelho informou na ultima busca das contas (`escalibur_version`, "0.1.0"). Nos
+    /// metadados de antes de 25/11/2026 aqui ficava o numero da base (2.13.1), sem `coldFirmwareBase`.
+    var coldFirmware: String?
+    /// O numero da base que o aparelho informou na mesma busca (2.13.1). Presente: `coldFirmware` e a versao da Escalibur,
+    /// ou `nil` quando o firmware e anterior ao campo.
+    var coldFirmwareBase: String?
+    /// O quarto numero da versao que o aparelho informou na mesma busca (`build_version`, 3 na 2.13.1.3): decide a tela do
+    /// aparelho para onde a foto vai (`ColdPictureScreen`). `nil`: nao informado, ou metadados de antes do campo.
+    var coldFirmwareBuild: UInt32?
+    /// A carteira fria e a com passphrase do aparelho: a passphrase estava ligada na Escalibur Cold na ultima busca das
+    /// contas. So decide a carteira do pedido de assinatura (a 01). A passphrase e digitada so no aparelho: o app nunca a
+    /// pede, nunca a guarda e nunca a conhece. Nao e o `hasPassphrase` da carteira quente, que abre as telas da passphrase
+    /// no app. Opcional para os metadados antigos (sem o campo: a 00).
+    var coldPassphrase: Bool?
+    /// A versao do pedido em lote que a Escalibur Cold anunciou na ultima busca das contas (`Features.escalibur_batch`). So
+    /// com a versao que o app monta o "Assinar tudo na Cold" vai num toque; sem ela, uma a uma.
+    var coldBatchVersion: UInt32?
+    /// O lote do XRP Ledger e da Stellar que a Escalibur Cold anunciou (`Features.escalibur_batch_ledgers`, mascara 1 = XRP,
+    /// 2 = Stellar). Sem ele, a lista dessas redes assina uma a uma.
+    var coldLedgerBatches: UInt32?
     /// As palavras anotadas: copia no papel confirmada, ou carteira importada.
     var wordsConfirmed: Bool { backupConfirmedAt != nil || origin != .created }
     /// Sem passphrase, nao ha o que conferir.
@@ -146,6 +197,84 @@ struct WalletMeta: Codable, Equatable, Identifiable, Hashable {
     var hasBackup: Bool { wordsConfirmed && passphraseConfirmed }
 
     func account(_ chain: Chain) -> DerivedAccount? { accounts.first { $0.chainID == chain.id } }
+
+    /// Troca e ordem limite: a carteira com chave neste app, ou a Escalibur Cold nas redes EVM, no XRP Ledger e na Stellar
+    /// (o mesmo plano da quente, assinado no aparelho por toque). A de so observar nunca.
+    func trades(on chain: Chain) -> Bool {
+        guard isCold else { return !isWatchOnly }
+        return [.evm, .xrpl, .stellar].contains(chain.family)
+    }
+
+    /// A carteira com passphrase, quente ou fria (a fria lida com a passphrase ligada no aparelho): fora dos avisos e dos
+    /// arquivos que abrem com o iPhone bloqueado, como a quente.
+    var passphraseWallet: Bool { hasPassphrase || coldPassphrase == true }
+
+    /// Fora dos avisos (ordem, recebimento, ponte, widget) e dos arquivos que abrem com o iPhone bloqueado: a carteira com
+    /// passphrase, quente ou fria, e toda carteira fria, que so existe na sessao aberta pelo toque (decisao do dono,
+    /// 29/11/2026). Nada dela fica para depois de o app travar.
+    var silentWallet: Bool { passphraseWallet || isCold }
+}
+
+/// O que a sessao da fria acrescentou aos mapas que nao sao de uma carteira so: os enderecos para onde ela enviou e os
+/// tokens que ela usou numa ordem. So na memoria; os metadados gravados saem sem eles (`Metadata.persistable`).
+struct ColdSessionTrail: Equatable {
+    var sentTo: [String: Set<String>] = [:]
+    var tradedAssetIDs: Set<String> = []
+
+    var isEmpty: Bool { sentTo.isEmpty && tradedAssetIDs.isEmpty }
+}
+
+extension Metadata {
+    /// Os metadados como vao para o disco (decisao do dono, 29/11/2026): sem a carteira fria da sessao e sem nada dela. Saem a
+    /// carteira, o saldo, o historico, as transacoes em transito, os envios sem resposta, as ordens a refazer, as ordens
+    /// assinadas, as pontes, a cotacao e o reconhecimento dos tokens que so ela tem, e o que ela acrescentou aos enderecos de
+    /// envio e aos tokens usados (`trail`). `coldIDs`: as frias desta abertura do app que ja sairam da lista (uma leitura que
+    /// terminou depois de travar grava pelo id dela). A escolhida fria vira `fallbackSelection`, se ela ainda existir.
+    /// Sem fria nenhuma, os metadados saem iguais.
+    @MainActor
+    func persistable(coldIDs extra: Set<UUID> = [], trail: ColdSessionTrail = ColdSessionTrail(), fallbackSelection: UUID? = nil) -> Metadata {
+        let cold = Set(wallets.filter(\.isCold).map(\.id)).union(extra)
+        guard !cold.isEmpty || !trail.isEmpty else { return self }
+        var out = self
+        out.wallets.removeAll { $0.isCold || cold.contains($0.id) }
+        if let selected = selectedWalletID, cold.contains(selected) || !out.wallets.contains(where: { $0.id == selected }) {
+            out.selectedWalletID = fallbackSelection.flatMap { id in out.wallets.contains { $0.id == id } ? id : nil } ?? out.wallets.first?.id
+        }
+        out.balanceCache = balanceCache.filter { !cold.contains($0.key) }
+        out.activityCache = activityCache?.filter { !cold.contains($0.key) }
+        out.activityFetched = activityFetched?.filter { !cold.contains($0.key) }
+        let prefixes = cold.map { $0.uuidString + "|" }
+        out.pendingEVM = pendingEVM?.filter { key, _ in !prefixes.contains { key.hasPrefix($0) } }
+        out.unsureSends = unsureSends?.filter { !cold.contains($0.wallet) }
+        out.limitRenewals = limitRenewals?.filter { !cold.contains($0.walletID) }
+        out.signedOrders = signedOrders?.filter { !cold.contains($0.walletID) }
+        out.bridges = bridges?.filter { !cold.contains($0.walletID) }
+        // Os mapas por ativo: so o que nenhuma carteira gravada tem no saldo sai (o token que as duas tem fica).
+        func held(_ cache: [UUID: [String: ChainBalance]]) -> (assets: Set<String>, coins: Set<String>) {
+            let balances = cache.values.flatMap(\.values)
+            let assets = balances.flatMap { $0.holdings.map(\.asset) + ($0.unlisted ?? []).map(\.asset) }
+            return (Set(assets.map(\.id)), Set(assets.compactMap(\.coingeckoID)))
+        }
+        let coldHeld = held(balanceCache.filter { cold.contains($0.key) }), kept = held(out.balanceCache)
+        let onlyCold = coldHeld.assets.subtracting(kept.assets)
+        let onlyColdCoins = coldHeld.coins.subtracting(kept.coins)
+        out.recognizedTokens = recognizedTokens?.filter { !onlyCold.contains($0.key) }
+        out.unrecognizedChecks = unrecognizedChecks?.filter { !onlyCold.contains($0.key) }
+        out.tokenLogos = tokenLogos?.filter { !onlyCold.contains($0.key) }
+        let prefix = Portfolio.contractQuotePrefix
+        out.quoteCache = quoteCache.filter { key, _ in
+            key.hasPrefix(prefix) ? !onlyCold.contains(String(key.dropFirst(prefix.count))) : !onlyColdCoins.contains(key)
+        }
+        for (chainID, addresses) in trail.sentTo {
+            guard let list = out.sentTo[chainID] else { continue }
+            let left = list.filter { !addresses.contains($0) }
+            out.sentTo[chainID] = left.isEmpty ? nil : left
+        }
+        if !trail.tradedAssetIDs.isEmpty {
+            out.tradedAssets = tradedAssets?.filter { !trail.tradedAssetIDs.contains($0.id) }
+        }
+        return out
+    }
 }
 
 
@@ -458,6 +587,18 @@ extension WalletMeta {
     /// Por rede: a rede sem outra chave para ler conta direto, e a com leitura so depois de lida (rodada 6).
     func controlChecked(on chain: Chain) -> Bool {
         (origin == .created && chosenWords != true) || !ForeignControlCheck.reads(chain) || foreignControlRead?.contains(chain.id) == true
+    }
+
+    /// O Receber (e o Copiar endereco, os Enderecos dos Ajustes) mostra o endereco desta rede, quando nao ha marca de outra chave,
+    /// que fecha antes (decisao do dono, 29/11/2026, no lugar da de 15/11/2026). A quente mostra ja a rede ja lida; a ainda nao
+    /// lida, depois da espera da conferencia da abertura (`waited`, ate 3 s), mesmo sem resposta da rede, com o aviso de que nao
+    /// foi conferida: sem internet, o endereco aparece. A rede desligada nos Ajustes nao e consultada, e espera ser ligada. A
+    /// fria (o endereco esta no proprio aparelho) so depois da espera e com a rede lida, como antes. A de observacao nao e
+    /// conferida.
+    func showsReceiveAddress(on chain: Chain, waited: Bool, chainOff: Bool) -> Bool {
+        if isObserveOnly { return true }
+        if isCold { return waited && controlChecked(on: chain) }
+        return controlChecked(on: chain) || (waited && !chainOff)
     }
 
     /// A rede onde a marca de `foreignControl(on:)` foi vista: a propria, ou, numa EVM, a outra EVM marcada (rodada 3).

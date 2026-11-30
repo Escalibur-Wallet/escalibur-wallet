@@ -770,6 +770,7 @@ struct EVMReaderTests {
 
     @Test("Alchemy (BNB Chain): sem a categoria interna, endereco so no corpo, taxa pelos recibos sem L1")
     func alchemyHistoryBNB() async throws {
+        Segredos.definir(["alchemy": "teste"])
         #expect(Endpoints.evmHistory["bnb"]?.map(\.name) == ["alchemy"])
         #expect(Endpoints.evmHistory["bnb"]?.first?.baseURL.host == "bnb-mainnet.g.alchemy.com")
         #expect(Endpoints.evmHistory["bnb"]?.first?.baseURL.path == Endpoints.alchemy["base"]?.path)

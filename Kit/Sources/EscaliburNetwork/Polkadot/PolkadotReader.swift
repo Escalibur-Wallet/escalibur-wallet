@@ -159,6 +159,12 @@ public actor PolkadotReader {
     /// Quantos blocos finalizados as duas pontas podem diferir.
     static let maxHeadGap: UInt64 = 10
 
+    /// O bloco finalizado, o menor de dois provedores (a conferencia de prazo antes de transmitir o que a Escalibur Cold
+    /// assinou: "venceu" so quando os dois ja passaram do ultimo bloco da era).
+    public func finalizedHeight() async throws -> UInt64 {
+        try await checkpoint().number
+    }
+
     /// O finalizado mais baixo de dois provedores, e o hash dele igual em dois.
     func checkpoint() async throws -> PolkadotCheckpoint {
         let providers = await live()

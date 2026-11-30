@@ -19,11 +19,19 @@ protocol SolanaEngineNetwork: Sendable {
     func emptyAccountRentMinimum() async throws -> BigUInt
     func networkState(owner: SolanaPublicKey, writableAccounts: [SolanaPublicKey]) async throws -> SolanaNetworkState
     func tokenState(owner: SolanaPublicKey, mint: SolanaPublicKey) async throws -> SolanaTokenState
+    /// A conta de nonce da Escalibur desta carteira (Escalibur Cold).
+    func escaliburNonce(owner: SolanaPublicKey) async throws -> SolanaEscaliburNonce
 
     // MARK: Envio
 
-    func planSendSOL(walletID: UUID, owner: SolanaOwner, to destination: String, lamports: BigUInt) async throws -> SigningPlan
-    func planSendToken(walletID: UUID, owner: SolanaOwner, to destination: String, mint: SolanaPublicKey, amount: BigUInt) async throws -> SigningPlan
+    /// `durableNonce`: o valor da conta de nonce da Escalibur, so no envio pela Escalibur Cold.
+    func planSendSOL(walletID: UUID, owner: SolanaOwner, to destination: String, lamports: BigUInt, durableNonce: SolanaBlockhash?) async throws -> SigningPlan
+    func planSendToken(
+        walletID: UUID, owner: SolanaOwner, to destination: String, mint: SolanaPublicKey, amount: BigUInt, durableNonce: SolanaBlockhash?
+    ) async throws -> SigningPlan
+    /// "Preparar a Solana" (Escalibur Cold): criar e iniciar a conta de nonce da Escalibur. `existing`: o saldo que o endereco
+    /// dela ja tem (alguem mandou SOL), para a forma que completa e aloca.
+    func planPrepareNonce(walletID: UUID, owner: SolanaOwner, existing: UInt64?) async throws -> SigningPlan
 
     // MARK: Troca
 
@@ -96,14 +104,26 @@ struct SolanaLiveNetwork: SolanaEngineNetwork {
         try await reader.tokenState(owner: owner, mint: mint)
     }
 
-    func planSendSOL(walletID: UUID, owner: SolanaOwner, to destination: String, lamports: BigUInt) async throws -> SigningPlan {
-        try await planning.planSendSOL(walletID: walletID, owner: owner, to: destination, lamports: lamports)
+    func escaliburNonce(owner: SolanaPublicKey) async throws -> SolanaEscaliburNonce {
+        try await reader.escaliburNonce(owner: owner)
     }
 
-    func planSendToken(walletID: UUID, owner: SolanaOwner, to destination: String, mint: SolanaPublicKey, amount: BigUInt) async throws -> SigningPlan {
+    func planSendSOL(walletID: UUID, owner: SolanaOwner, to destination: String, lamports: BigUInt, durableNonce: SolanaBlockhash?) async throws -> SigningPlan {
+        try await planning.planSendSOL(walletID: walletID, owner: owner, to: destination, lamports: lamports, durableNonce: durableNonce)
+    }
+
+    func planSendToken(
+        walletID: UUID, owner: SolanaOwner, to destination: String, mint: SolanaPublicKey, amount: BigUInt, durableNonce: SolanaBlockhash?
+    ) async throws -> SigningPlan {
         // Destino fora da curva (conta de programa) fica recusado: o contrato de envio
         // nao tem como o dono confirmar que aquela conta recebe token.
-        try await planning.planSendToken(walletID: walletID, owner: owner, to: destination, mint: mint, amount: amount, allowOffCurveOwner: false)
+        try await planning.planSendToken(
+            walletID: walletID, owner: owner, to: destination, mint: mint, amount: amount, allowOffCurveOwner: false, durableNonce: durableNonce
+        )
+    }
+
+    func planPrepareNonce(walletID: UUID, owner: SolanaOwner, existing: UInt64?) async throws -> SigningPlan {
+        try await planning.planPrepareNonce(walletID: walletID, owner: owner, existing: existing)
     }
 
     func swapAsset(mint: SolanaPublicKey) async throws -> SolanaSwapAsset {

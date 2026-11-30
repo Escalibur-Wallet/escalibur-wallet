@@ -552,11 +552,87 @@ struct RootKeyVaultTests {
         try store.delete("rk.pin")
         try store.delete("pin.kdf")
         #expect(vault.isSetUp)
-        // Trocar de novo agora e recusado: o desbloqueio resolve primeiro.
-        #expect(throws: RootKeyVault.Failure.storage) { try vault.changePIN(rk: rk, newPIN: secure("594031")) }
+        // O desbloqueio com o PIN do pendente promove, como sempre.
         #expect(bytes(try vault.unlock(pin: secure("730584"))) == bytes(rk))
         #expect(store.probe("rk.pin") == .present)
         #expect(store.probe("rk.pin.novo") == .absent)
+    }
+
+    @Test("Dois slots, o pendente quebrado: o PIN errado avaliado no principal conta, sobe a escada e apaga apos N; o certo abre")
+    func brokenPendingDoesNotRefundEvaluatedGuess() throws {
+        let (vault, store, _) = makeVault()
+        let rk = try vault.setUp(pin: secure("482916"))
+        try vault.writePINSlot(rk: rk, pin: secure("730584"), kdf: fastKDF, suffix: ".novo")
+        // O registro do pendente num formato que esta versao nao le: ele responde "nao conferido".
+        try store.update(Data(repeating: 7, count: 40), account: "pin.kdf.novo")
+        for expected in UInt32(1)...3 {
+            #expect(throws: RootKeyVault.Failure.wrongPIN(remainingBeforeWipe: nil)) { try vault.unlock(pin: secure("000000")) }
+            #expect(vault.failureCount() == expected)
+            try store.update(AttemptRecord(failures: expected, uptimeDeadline: 0, bootSession: PINPolicy.bootSession).encoded, account: "pin.tentativas")
+        }
+        // A escada vale: sem pular o prazo, o proximo espera.
+        try store.update(AttemptRecord.after(failures: 3).encoded, account: "pin.tentativas")
+        #expect(throws: RootKeyVault.Failure.self) { try vault.unlock(pin: secure("000001")) }
+        #expect(vault.throttleRemaining() > 0)
+        // O PIN certo do principal abre.
+        try store.update(AttemptRecord(failures: 3, uptimeDeadline: 0, bootSession: PINPolicy.bootSession).encoded, account: "pin.tentativas")
+        #expect(bytes(try vault.unlock(pin: secure("482916"))) == bytes(rk))
+        // E o apagar apos N dispara com o PIN errado avaliado no principal.
+        try vault.writePINSlot(rk: rk, pin: secure("730584"), kdf: fastKDF, suffix: ".novo")
+        try store.update(Data(repeating: 7, count: 40), account: "pin.kdf.novo")
+        try vault.setWipeAfterErrors(10)
+        try store.update(AttemptRecord(failures: 9, uptimeDeadline: 0, bootSession: PINPolicy.bootSession).encoded, account: "pin.tentativas")
+        #expect(throws: RootKeyVault.Failure.wiped) { try vault.unlock(pin: secure("000000")) }
+        #expect(!vault.isSetUp)
+    }
+
+    @Test("Troca de novo com a promocao por terminar: o PIN novo vai para o principal livre, e o pendente sai")
+    func changeWhilePromotionPending() throws {
+        let (vault, store, _) = makeVault()
+        let rk = try vault.setUp(pin: secure("482916"))
+        try vault.writePINSlot(rk: rk, pin: secure("730584"), kdf: fastKDF, suffix: ".novo")
+        try store.delete("rk.pin")
+        try store.delete("pin.kdf")
+        // Antes, isto recusava ate um desbloqueio, e a promocao que nunca dava certo prendia o dono (revisao 3, MEDIO-1).
+        try vault.changePIN(rk: rk, newPIN: secure("594031"))
+        #expect(store.probe("rk.pin") == .present)
+        #expect(store.probe("rk.pin.novo") == .absent)
+        #expect(bytes(try vault.unlock(pin: secure("594031"))) == bytes(rk))
+        #expect(throws: RootKeyVault.Failure.self) { try vault.unlock(pin: secure("730584")) }
+        #expect(throws: RootKeyVault.Failure.self) { try vault.unlock(pin: secure("482916")) }
+    }
+
+    @Test("Troca com a promocao por terminar e a sonda que nao sabe dizer do pendente: erro, e o principal novo fica e abre")
+    func changeWhilePromotionPendingKeepsNewOnUnknownProbe() throws {
+        let (vault, store, _) = makeVault()
+        let rk = try vault.setUp(pin: secure("482916"))
+        try vault.writePINSlot(rk: rk, pin: secure("730584"), kdf: fastKDF, suffix: ".novo")
+        try store.delete("rk.pin")
+        try store.delete("pin.kdf")
+        store.unknownAfterDelete = ["rk.pin.novo"]
+        #expect(throws: RootKeyVault.Failure.storage) { try vault.changePIN(rk: rk, newPIN: secure("594031")) }
+        store.unknownAfterDelete = []
+        store.unknown = []
+        // O pendente saiu de verdade; o principal novo e o unico slot, e abre com o PIN novo.
+        #expect(store.probe("rk.pin.novo") == .absent)
+        #expect(store.probe("rk.pin") == .present)
+        #expect(bytes(try vault.unlock(pin: secure("594031"))) == bytes(rk))
+    }
+
+    @Test("Troca com a promocao por terminar e o pendente que nao sai: erro, o principal novo sai, e o PIN de antes continua o unico")
+    func changeWhilePromotionPendingKeepsOldWhenPendingStays() throws {
+        let (vault, store, _) = makeVault()
+        let rk = try vault.setUp(pin: secure("482916"))
+        try vault.writePINSlot(rk: rk, pin: secure("730584"), kdf: fastKDF, suffix: ".novo")
+        try store.delete("rk.pin")
+        try store.delete("pin.kdf")
+        store.failDeleting = ["rk.pin.novo"]
+        #expect(throws: RootKeyVault.Failure.storage) { try vault.changePIN(rk: rk, newPIN: secure("594031")) }
+        #expect(store.probe("rk.pin") == .absent)
+        #expect(store.probe("rk.pin.novo") == .present)
+        store.failDeleting = []
+        #expect(throws: RootKeyVault.Failure.self) { try vault.unlock(pin: secure("594031")) }
+        #expect(bytes(try vault.unlock(pin: secure("730584"))) == bytes(rk))
     }
 
     @Test("Cadastro: recusa com slot existente, recusa com chaveiro mudo, limpa orfaos")

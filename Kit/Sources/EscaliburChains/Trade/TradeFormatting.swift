@@ -83,6 +83,23 @@ enum TradeText {
         return "1\u{00A0}\(buy.symbol) \(exact ? "=" : "≈") \(text)\u{00A0}\(sell.symbol)"
     }
 
+    /// O preco-alvo da ordem limite `sellAmount -> buyAmount`, no sentido em que a tela o mostrou
+    /// (`LimitPriceSide`): na venda, "1 ETH = 2.950 USDT" (o vendido no comprado); na compra, o
+    /// comprado no que se paga, com o mesmo numero do campo.
+    static func limitPrice(sellAmount: BigUInt, buyAmount: BigUInt, sell: TradeAsset, buy: TradeAsset) -> String {
+        switch LimitPriceSide.of(sell: sell, buy: buy) {
+        case .sell:
+            return price(amountIn: buyAmount, out: sellAmount, sell: buy, buy: sell)
+        case .buy:
+            guard let perUnit = LimitPriceSide.buyPrice(amountIn: sellAmount, minimumOut: buyAmount,
+                                                        sellDecimals: sell.decimals, buyDecimals: buy.decimals) else { return "-" }
+            let exact = LimitPriceSide.isExactBuyPrice(perUnit, amountIn: sellAmount, minimumOut: buyAmount,
+                                                       sellDecimals: sell.decimals, buyDecimals: buy.decimals)
+            let text = EVMText.number(perUnit, decimals: LimitPriceSide.priceScale)
+            return "1\u{00A0}\(buy.symbol) \(exact ? "=" : "≈") \(text)\u{00A0}\(sell.symbol)"
+        }
+    }
+
     static func shortAddress(_ address: EVMAddress) -> String {
         let text = address.checksummed
         return String(text.prefix(6)) + "…" + String(text.suffix(4))

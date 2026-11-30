@@ -11,9 +11,12 @@ import Foundation
 /// 180 s). O memo sai de `SendRequest.tag`. Nada e assinado aqui.
 struct StellarSendEngine: SendEngine {
     let reader: StellarReader
+    /// O relogio. Os testes usam a hora das respostas gravadas.
+    let now: @Sendable () -> Date
 
-    init(reader: StellarReader = StellarReader()) {
+    init(reader: StellarReader = StellarReader(), now: @escaping @Sendable () -> Date = { Date() }) {
         self.reader = reader
+        self.now = now
     }
 
     // MARK: Destino
@@ -98,9 +101,15 @@ struct StellarSendEngine: SendEngine {
             let network = try await networkState
             let destination = try await destinationState
             guard let account = try await owner else { throw SendEngineError.message(StellarEngineSupport.accountMissing) }
+            let at = now()
+            // Escalibur Cold: o maxTime de 10 minutos sai deste relogio, conferido antes contra o fechamento do ultimo ledger.
+            if request.signingWindow == .coldDevice {
+                try StellarPlanner.checkClock(networkTime: try await reader.ledgerCloseTime(), now: at)
+            }
             let context = StellarPlanContext(
                 walletID: request.walletID, source: source, account: account, network: network,
-                allowedAssets: StellarEngineSupport.allowedAssets + (isCustom ? [asset] : [])
+                allowedAssets: StellarEngineSupport.allowedAssets + (isCustom ? [asset] : []), now: at,
+                window: request.signingWindow
             )
             let amount = request.sendAll ? try Self.sendAllAmount(asset, account: account, network: network) : request.amount
             if asset.isNative {
@@ -135,6 +144,19 @@ struct StellarSendEngine: SendEngine {
             throw SendEngineError.message(NetworkFailureText.inconsistent)
         }
         return try await StellarEngineSupport.broadcast(transaction, reader: reader)
+    }
+
+    /// Antes de anotar e transmitir: o fechamento do ultimo ledger contra o maxTime gravado na transacao do plano (a mesma
+    /// que foi assinada: o id tem de ser o hash dela). A rede so aceita a transacao num ledger que fecha ate o maxTime, e o
+    /// proximo ledger fecha depois do ultimo: fechamento igual ou alem do maxTime, nenhum ledger futuro a aceita.
+    func expiry(of signed: [SignedTransaction], plan: SigningPlan, chain: Chain) async -> SignedExpiry {
+        guard chain == .stellar, signed.count == 1, plan.transactions.count == 1, let transaction = signed.first,
+              let planned = plan.transactions.first as? StellarTransaction,
+              transaction.id.lowercased() == Hex.encode(planned.hash).lowercased(),
+              let maxTime = planned.tx.timeBounds?.maxTime, maxTime != 0,
+              let closed = try? await reader.ledgerCloseTime()
+        else { return .unknown }
+        return UInt64(max(0, closed.timeIntervalSince1970)) >= maxTime ? .expired : .valid
     }
 
     /// Final quando os dois provedores dizem o mesmo; na Stellar o ledger fechado ja e

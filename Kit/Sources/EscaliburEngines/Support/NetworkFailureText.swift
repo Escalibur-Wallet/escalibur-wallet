@@ -62,6 +62,7 @@ enum NetworkFailureText {
             return malformed
         case .notEnoughProviders: return fewSources
         case .providersDisagree: return disagree
+        case .staleLedgerOrClock: return XRPLReader.clockText
         case .accountNotFound: return xrplAccountMissing
         case .broadcastMismatch: return inconsistent
         case .broadcastRejected(let reason, _): return text(reason)

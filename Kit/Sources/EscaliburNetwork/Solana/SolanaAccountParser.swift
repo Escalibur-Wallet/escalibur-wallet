@@ -202,6 +202,43 @@ public enum SolanaAccountParser {
 
     private typealias MintResponseEnvelope = RPCContextualOptional<MintResponse.Value>
 
+    /// Quem manda no mint (`SolanaMintControl`), da mesma resposta `jsonParsed` de
+    /// `getAccountInfo`: programa, casas e extensoes por `mint(fromResponse:)`, mais as
+    /// autoridades de cunhagem e de congelamento, o supply e a autoridade da taxa do
+    /// Token-2022, que `SolanaMintInfo` nao guarda (o envio nao precisa delas, e o supply
+    /// muda de um bloco para outro).
+    public static func mintControl(fromResponse data: Data, address: SolanaPublicKey) throws -> SolanaMintControl {
+        let mint = try mint(fromResponse: data, address: address)
+        let info: StrictJSON
+        do {
+            info = try StrictJSON.parse(data).field("result", "r").field("value", "r").field("data", "r").field("parsed", "r").field("info", "r")
+        } catch {
+            throw SolanaAccountParseError.malformed
+        }
+        func authority(_ value: StrictJSON?) throws -> SolanaPublicKey? {
+            guard let value else { return nil }
+            guard let text = try? value.string("authority") else { throw SolanaAccountParseError.malformed }
+            return text.isEmpty ? nil : try key(text)
+        }
+        var feeAuthority: SolanaPublicKey?, pauseAuthority: SolanaPublicKey?, hookAuthority: SolanaPublicKey?
+        for ext in info.optionalField("extensions")?.arrayValue ?? [] {
+            let state = ext.optionalField("state")
+            switch try? ext.field("extension", "e").string("e") {
+            case "transferFeeConfig": feeAuthority = try authority(state?.optionalField("transferFeeConfigAuthority"))
+            case "pausableConfig": pauseAuthority = try authority(state?.optionalField("authority"))
+            case "transferHook": hookAuthority = try authority(state?.optionalField("authority"))
+            default: break
+            }
+        }
+        let supply = (try? info.field("supply", "info").string("supply")).flatMap { UInt64($0) }
+        return SolanaMintControl(
+            program: mint.program, mintAuthority: try authority(info.optionalField("mintAuthority")),
+            freezeAuthority: try authority(info.optionalField("freezeAuthority")), transferFeeAuthority: feeAuthority,
+            pauseAuthority: pauseAuthority, transferHookAuthority: hookAuthority, supply: supply, decimals: mint.decimals,
+            extensions: mint.extensions
+        )
+    }
+
     // MARK: Tabela de enderecos
 
     /// Uma tabela de enderecos a partir de `getAccountInfo` com `base64`. Layout

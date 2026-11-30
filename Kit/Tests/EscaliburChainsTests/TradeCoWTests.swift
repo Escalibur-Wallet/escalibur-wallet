@@ -135,7 +135,8 @@ struct TradeCoWTests {
         #expect(plan.signingPlan.review.beneficiary == plan.order.receiver.checksummed)
         let lines = Dictionary(uniqueKeysWithValues: plan.signingPlan.review.lines.map { ($0.label, $0.value) })
         #expect(lines["Recebe, no mínimo"] == "0,04\u{00A0}ETH")
-        #expect(lines["Preço-alvo"] == "1\u{00A0}USDC = 0,0004\u{00A0}ETH")
+        // Compra de ETH com USDC (27/11/2026): o preco do ETH em USDC, o mesmo numero do campo.
+        #expect(lines["Preço-alvo"] == "1\u{00A0}ETH = 2.500\u{00A0}USDC")
         #expect(lines["Autorizado a gastar"] == "0xC92E8bdf79f0507f65a392b0ab4667716BFE0110")
         #expect(lines["Taxa da Escalibur"] == "Sem taxa da Escalibur")
         #expect(lines["Execução parcial"] == "Permitida")

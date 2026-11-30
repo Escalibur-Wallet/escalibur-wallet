@@ -105,6 +105,8 @@ import app.escalibur.wallet.ui.App
 import app.escalibur.wallet.ui.Autorizacao
 import app.escalibur.wallet.ui.Formato
 import app.escalibur.wallet.ui.carteira.SeloDeToken
+import app.escalibur.wallet.ui.carteira.LeituraDoDestino
+import app.escalibur.wallet.ui.comp.LinhasDeRotuloEValor
 import app.escalibur.wallet.ui.comp.Aceite
 import app.escalibur.wallet.ui.comp.BotaoPrimario
 import app.escalibur.wallet.ui.comp.BotaoSecundario
@@ -1173,15 +1175,16 @@ private fun ColumnScope.EtapaDaRevisao(controle: ControleDoEnvio, r: RetratoDoEn
                 }
             }
         }
-        Column(Modifier.padding(top = Espaco.lg), verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
-            for ((rotulo, valor) in plano.linhas) {
-                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
-                    Text(rotulo, style = estilo(Tipo.nota), color = Paleta.tintaSuave)
-                    Text(valor, style = estilo(Tipo.nota), color = Paleta.tinta, textAlign = TextAlign.End, modifier = Modifier.weight(1f))
-                }
-            }
+        LinhasDeRotuloEValor(plano.linhas, Modifier.padding(top = Espaco.lg))
+        // O destino que e contrato numa rede EVM: o cartao "Contrato de destino", so aqui na revisao, com o aviso "O destino e um
+        // contrato" dentro dele (lendo, no resultado e no erro). O nucleo responde sem leitura no resto, e ai a faixa fica. Nao bloqueia.
+        var destinoNoCartao by remember(plano.placa) { mutableStateOf(false) }
+        LeituraDoDestino(plano.placa.joinToString("|") { it.valor }, Modifier.padding(top = Espaco.sm)) { destinoNoCartao = it }
+        val avisoDoContrato = t("O destino é um contrato, não uma carteira comum.")
+        for (aviso in plano.avisos) {
+            if (destinoNoCartao && aviso == avisoDoContrato) continue
+            Faixa(TipoDeFaixa.cautela, aviso, Modifier.padding(top = Espaco.sm))
         }
-        for (aviso in plano.avisos) Faixa(TipoDeFaixa.cautela, aviso, Modifier.padding(top = Espaco.sm))
         if (plano.mudou) {
             Faixa(TipoDeFaixa.neutra, t("Os dados da rede foram renovados e o valor ou a taxa mudaram. Confira e confirme de novo."),
                   Modifier.padding(top = Espaco.md))

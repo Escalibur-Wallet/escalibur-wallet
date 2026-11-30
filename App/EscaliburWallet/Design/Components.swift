@@ -2,10 +2,11 @@ import SwiftUI
 
 // MARK: Banner
 
-/// Aviso que fica na pagina ate ser resolvido. Tres naturezas, e cada uma tem um
-/// fundo so: risco, falha, neutro.
+/// Aviso que fica na pagina ate ser resolvido. Quatro naturezas, e cada uma tem um
+/// fundo so: cautela, risco alto, falha, neutro. O risco alto (a leitura do contrato com
+/// veredito `high`) usa o vermelho de queda, como a falha, com o triangulo do aviso.
 struct Banner: View {
-    enum Kind { case caution, failure, neutral }
+    enum Kind { case caution, risk, failure, neutral }
 
     let kind: Kind
     let title: String
@@ -53,7 +54,7 @@ struct Banner: View {
 
     private var icon: String {
         switch kind {
-        case .caution: return "exclamationmark.triangle.fill"
+        case .caution, .risk: return "exclamationmark.triangle.fill"
         case .failure: return "xmark.octagon.fill"
         case .neutral: return "info.circle"
         }
@@ -62,7 +63,7 @@ struct Banner: View {
     private var iconColor: Color {
         switch kind {
         case .caution: return Palette.caution
-        case .failure: return Palette.down
+        case .risk, .failure: return Palette.down
         case .neutral: return Palette.inkSoft
         }
     }
@@ -70,7 +71,7 @@ struct Banner: View {
     private var background: Color {
         switch kind {
         case .caution: return Palette.cautionTint
-        case .failure: return Palette.downTint
+        case .risk, .failure: return Palette.downTint
         case .neutral: return Palette.body
         }
     }
@@ -176,6 +177,10 @@ struct Chip: View {
 struct ConsentCheckbox: View {
     @Binding var checked: Bool
     let text: String
+    /// Dentro de um cartao: o painel `rail`, raio 10 e respiro 12 (o aceite do risco alto na troca).
+    var surface: Color = Palette.body
+    var radius: CGFloat = Radius.card
+    var inset: CGFloat = Space.md
 
     var body: some View {
         Button { checked.toggle() } label: {
@@ -198,9 +203,9 @@ struct ConsentCheckbox: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
-            .padding(Space.md)
+            .padding(inset)
             .contentShape(Rectangle())
-            .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Palette.body))
+            .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(surface))
             .animation(.spring(response: 0.25, dampingFraction: 0.8), value: checked)
         }
         .buttonStyle(.plain)
@@ -409,12 +414,14 @@ struct Card<Content: View>: View {
 struct SkeletonBar: View {
     var width: CGFloat
     var height: CGFloat = 12
+    /// Dentro de um cartao (`body`), a barra vai em `control`, para nao sumir no fundo.
+    var fill: Color = Palette.body
     @State private var dim = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         RoundedRectangle(cornerRadius: Radius.badge, style: .continuous)
-            .fill(Palette.body)
+            .fill(fill)
             .frame(width: width, height: height)
             .opacity(reduceMotion ? 0.7 : (dim ? 0.55 : 1))
             .onAppear {
@@ -548,6 +555,14 @@ final class ToastCenter {
 
     /// Onde o aviso esta agora, na tela: so ali a janela do aviso recebe toque.
     var toastFrame: CGRect = .zero
+
+    /// O app travou (ou saiu): o aviso sai na hora, sem animacao. A janela dele fica acima da tela de bloqueio e da
+    /// calculadora, e o texto ("Endereco copiado", "Escalibur Cold adicionada") nao pode aparecer por cima delas.
+    func clearNow() {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { current = nil }
+    }
 
     /// Arrastado para cima: sai na hora.
     func dismiss(_ id: UUID) {

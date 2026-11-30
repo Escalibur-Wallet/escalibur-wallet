@@ -59,6 +59,21 @@ public struct ProducedSignature: Sendable, Equatable {
     }
 }
 
+/// Quanto tempo a transacao tem de valer na rede, entre o plano e a transmissao, nas redes que levam o prazo dentro da
+/// propria transacao (Tron, XRP Ledger, Stellar).
+public enum SigningWindow: Sendable, Equatable {
+    /// Assinada neste aparelho logo depois da revisao: o prazo curto de cada rede (Tron 60 s, XRP 20 ledgers, Stellar
+    /// 180 s).
+    case immediate
+    /// Assinada na Escalibur Cold: a revisao no aparelho, sem pressa, o toque da entrega e a leitura dos QR da volta (o
+    /// aparelho mostra o codigo por no maximo 3 minutos depois de assinar) levam minutos. A transacao vale 10 minutos:
+    /// passou disso, a rede recusa e nada sai.
+    case coldDevice
+
+    /// O prazo da fria, em segundos.
+    public static let coldSeconds: Int64 = 600
+}
+
 /// A transacao pronta para transmitir.
 public struct SignedTransaction: Sendable, Equatable, Codable {
     public let chainID: String
@@ -180,6 +195,15 @@ public struct SigningPlan: Sendable {
         return SigningPlan(id: id, walletID: walletID, chain: chain, review: updated, transactions: transactions, createdAt: createdAt)
     }
 
+    /// Varias ordens limite da CoW assinadas de uma vez na Escalibur Cold ("Assinar tudo na Cold"): os planos de cada
+    /// ordem, na ordem da lista, em sequencia, com "Etapa n ·" em cada linha. Cada plano continua sendo enviado pelo motor
+    /// com o proprio id; este so junta o que se assina, para a conferencia de tudo ou nada.
+    public static func limitOrderBatch(_ plans: [SigningPlan]) throws -> SigningPlan {
+        guard !plans.isEmpty, plans.allSatisfy({ $0.review.kind == .limitOrder }) else { throw CompositionError.partsDoNotMatch }
+        return try sequence(plans, kind: .limitOrder, title: kitText("\(plans.count) ordens limite"), lead: [], stepPrefix: true,
+                            outgoing: nil, incomingMinimum: nil, beneficiary: plans[0].review.beneficiary)
+    }
+
     /// Planos ja validados, assinados de uma vez e transmitidos na ordem dada (a
     /// autorizacao antes da troca, as pernas de uma divisao, a linha de confianca antes
     /// da oferta).
@@ -245,6 +269,9 @@ public struct PlanReview: Sendable, Equatable {
             /// Contrato, mint, emissor ou conta de token: diz qual e o ativo, nao para
             /// quem vai. A revisao do envio deixa de fora (pedido do dono, 14/10/2026).
             case assetReference
+            /// O que a transacao deixa guardado numa conta da propria carteira: o deposito do "Preparar a Solana" (ou o que
+            /// ele completa, ou "nenhum deposito novo"). A espera da fria mostra esta linha, achada pelo papel e nao pelo texto.
+            case deposit
         }
 
         public let label: String

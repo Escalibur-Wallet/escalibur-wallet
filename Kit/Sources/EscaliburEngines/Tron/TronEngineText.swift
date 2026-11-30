@@ -85,7 +85,7 @@ enum TronEngineText {
 
     static func reader(_ error: ReaderError) -> String {
         switch error {
-        case .providersDisagree:
+        case .providersDisagree, .staleLedgerOrClock:
             return kitText("Os provedores da rede Tron responderam diferente. Por segurança, nada foi montado. Tente de novo em instantes.")
         case .executionReverted:
             return kitText("O contrato do USDT recusaria este envio agora, e a energia seria queimada à toa. Confira o saldo de USDT e tente de novo.")

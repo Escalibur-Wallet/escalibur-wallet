@@ -38,6 +38,11 @@ enum EVMEngineFailure: Error, Equatable, Sendable {
     case partialBroadcast
     /// A cotacao nao e deste pedido (outro par, outro valor, provedor desconhecido).
     case quoteMismatch
+    /// Com a Escalibur Cold: a rede nao e uma das que o aparelho tem (Unichain, Sonic, X Layer), ou a perna nao e de uma
+    /// fonte que ele le nesta rede.
+    case coldNetworkMissing
+    /// Com a Escalibur Cold: toda rota cotada passa do tamanho de calldata que o aparelho le.
+    case coldRouteTooLarge
     case quoteExpired
     /// O garantido da recotacao ficou abaixo do que a tela mostrou, alem da tolerancia.
     case priceMoved

@@ -68,7 +68,7 @@ struct SolanaSendEngine: SendEngine {
             let destination = try? SolanaEngineGuard.destination(request.destination)
             switch try SolanaEngineAsset(request.asset, allowCustom: true) {
             case .sol:
-                return try await spendableSOL(owner: owner, destination: destination)
+                return try await spendableSOL(owner: owner, destination: destination, durableNonce: request.signingWindow == .coldDevice)
             case .token(let mint, let listed):
                 flow = .sendToken
                 return try await spendableToken(owner: owner, mint: mint, listed: listed, destination: destination)
@@ -82,8 +82,12 @@ struct SolanaSendEngine: SendEngine {
     /// porque a conta so pode terminar zerada ou acima dela, e a taxa real sai do
     /// consumo simulado, quase sempre menor que o limite padrao usado aqui: a sobra
     /// entre as duas cai na reserva, nunca abaixo dela.
-    func spendableSOL(owner: SolanaOwner, destination: SolanaPublicKey?) async throws -> Spendable {
-        let state = try await network.networkState(owner: owner.publicKey, writableAccounts: destination.map { [$0] } ?? [])
+    ///
+    /// `durableNonce`: o envio pela Escalibur Cold, que leva o avanco do nonce na frente e por isso o limite de computacao um
+    /// pouco maior (o valor do nonce nao muda a taxa; o blockhash recente fica no lugar dele so para a conta).
+    func spendableSOL(owner: SolanaOwner, destination: SolanaPublicKey?, durableNonce: Bool = false) async throws -> Spendable {
+        var state = try await network.networkState(owner: owner.publicKey, writableAccounts: destination.map { [$0] } ?? [])
+        if durableNonce { state = state.withDurableNonce(state.recentBlockhash) }
         let fee = try SolanaPlanner.sendSOLFee(network: state)
         let reserve = state.rentExemptMinimum
         let amount = state.balance.subtractingReportingUnderflow(fee + reserve) ?? BigUInt()
@@ -156,11 +160,24 @@ struct SolanaSendEngine: SendEngine {
             let owner = try SolanaEngineGuard.owner(request.account)
             let destination = try SolanaEngineGuard.destination(request.destination)
             if case .token(let mint, _) = asset, destination == mint { throw SolanaEngineProblem.destinationIsMint }
+            // Pela Escalibur Cold: o envio comeca avancando a conta de nonce da Escalibur desta carteira e usa o valor dela no
+            // lugar do blockhash recente (a revisao no aparelho e o QR de volta passam dos 60 a 90 s do blockhash). Sem a
+            // conta ainda, nada e montado: o app pede o "Preparar a Solana" antes.
+            var nonce: SolanaBlockhash?
+            if request.signingWindow == .coldDevice {
+                guard case .ready(let value) = try await network.escaliburNonce(owner: owner.publicKey) else {
+                    throw SolanaEngineProblem.nonceNotPrepared
+                }
+                nonce = value
+            }
             let plan: SigningPlan
             switch asset {
             case .sol:
-                let lamports = request.sendAll ? try await sendAllLamports(shown: request.amount, owner: owner, destination: destination) : request.amount
-                plan = try await network.planSendSOL(walletID: request.walletID, owner: owner, to: request.destination, lamports: lamports)
+                let lamports = request.sendAll
+                    ? try await sendAllLamports(shown: request.amount, owner: owner, destination: destination, durableNonce: nonce != nil)
+                    : request.amount
+                plan = try await network.planSendSOL(walletID: request.walletID, owner: owner, to: request.destination, lamports: lamports,
+                                                     durableNonce: nonce)
             case .token(let mint, let saved):
                 flow = .sendToken
                 // Conta de token colada no lugar de carteira: o planejador aceitaria, mas
@@ -173,7 +190,8 @@ struct SolanaSendEngine: SendEngine {
                     let onChain = try await network.swapAsset(mint: mint)
                     guard Int(onChain.decimals) == saved.decimals else { throw SolanaEngineProblem.tokenNotVerified }
                 }
-                plan = try await network.planSendToken(walletID: request.walletID, owner: owner, to: request.destination, mint: mint, amount: request.amount)
+                plan = try await network.planSendToken(walletID: request.walletID, owner: owner, to: request.destination, mint: mint,
+                                                       amount: request.amount, durableNonce: nonce)
                 // Mint da lista com casas diferentes na rede: o planejador so avisa. Na
                 // moeda custom o aviso de nao verificado e esperado e fica na revisao.
                 if !asset.isCustom, plan.review.warnings.contains(where: { if case .unverifiedToken = $0 { true } else { false } }) {
@@ -191,8 +209,8 @@ struct SolanaSendEngine: SendEngine {
     /// "Enviar tudo" de SOL: o maximo recalculado com o estado de agora, nunca acima
     /// do que a tela mostrou. A prioridade pode ter subido desde `spendable`; com o
     /// valor antigo, o plano deixaria na conta menos que a reserva e seria recusado.
-    func sendAllLamports(shown: BigUInt, owner: SolanaOwner, destination: SolanaPublicKey) async throws -> BigUInt {
-        let now = try await spendableSOL(owner: owner, destination: destination).amount
+    func sendAllLamports(shown: BigUInt, owner: SolanaOwner, destination: SolanaPublicKey, durableNonce: Bool = false) async throws -> BigUInt {
+        let now = try await spendableSOL(owner: owner, destination: destination, durableNonce: durableNonce).amount
         guard !now.isZero else { throw SolanaEngineProblem.nothingToSpend }
         return min(shown, now)
     }
@@ -226,9 +244,23 @@ struct SolanaSendEngine: SendEngine {
         return await SolanaTransfers.status(id, network: network, book: book)
     }
 
-    /// Para o registro dos envios sem resposta.
+    /// Para o registro dos envios sem resposta. O envio da fria com o nonce duravel pergunta pelo nonce da conta
+    /// (`SolanaTransfers.nonceLookup`); o resto, pelo prazo do blockhash e pelo historico.
     func lookup(_ send: UnsureSend, chain: Chain) async -> SendLookup {
         guard chain == .solana else { return .noAnswer }
+        if let context = send.context, context.hasPrefix(SolanaTransfers.noncePrefix),
+           let value = try? SolanaBlockhash(base58: String(context.dropFirst(SolanaTransfers.noncePrefix.count))) {
+            return await SolanaTransfers.nonceLookup(send, value: value, network: network)
+        }
         return await SolanaTransfers.lookup(send.hash, network: network, book: book)
+    }
+
+    /// Na Escalibur Cold: o valor do nonce duravel que a transacao usa, para o registro saber, depois de o app reabrir, se
+    /// ela ainda pode entrar (`SolanaTransfers.nonceLookup`). O envio deste aparelho, com blockhash recente, nao grava nada.
+    func unsureContext(for plan: SigningPlan, window: SigningWindow) -> String? {
+        guard window == .coldDevice, plan.transactions.count == 1, let transaction = plan.transactions.first as? SolanaTransaction,
+              transaction.lastValidBlockHeight == .max
+        else { return nil }
+        return SolanaTransfers.noncePrefix + transaction.message.recentBlockhash.base58
     }
 }

@@ -85,7 +85,7 @@ struct AptosSendEngine: SendEngine {
             }
             let plan = try AptosPlanner.planSend(
                 walletID: request.walletID, owner: order.owner, to: request.destination, amount: amount,
-                state: state, gasUsed: gasUsed, now: at
+                state: state, gasUsed: gasUsed, now: at, window: request.signingWindow
             )
             guard let transfer = plan.transactions.first as? AptosTransfer else { throw SendEngineError.message(AptosEngineText.planMismatch) }
             try AptosPlanner.verifySimulation(plan, results: try await reader.simulate(transfer.raw, publicKey: transfer.publicKey))
@@ -96,6 +96,15 @@ struct AptosSendEngine: SendEngine {
     }
 
     // MARK: Transmissao e acompanhamento
+
+    /// Antes de transmitir o que a Escalibur Cold assinou: a hora do ledger (a menor de dois provedores) ja passou do
+    /// `expiration_timestamp_secs` gravado na transacao? Sem leitura, nada se conclui.
+    func expiry(of signed: [SignedTransaction], plan: SigningPlan, chain: Chain) async -> SignedExpiry {
+        guard chain == .aptos, signed.count == 1, plan.transactions.count == 1, let planned = plan.transactions.first as? AptosTransfer,
+              let seconds = try? await reader.ledgerSeconds()
+        else { return .unknown }
+        return seconds >= planned.raw.expirationTimestampSecs ? .expired : .valid
+    }
 
     /// So transmite a transacao que `AptosSignedTransaction.parse` aceita. O id devolvido
     /// e o hash calculado aqui, o mesmo que `status` procura.

@@ -1,4 +1,5 @@
 import EscaliburChains
+import EscaliburCold
 import EscaliburCore
 import EscaliburEngines
 import EscaliburKeys
@@ -84,6 +85,8 @@ final class TradeModel {
     var autoTarget: String?
     /// Refazer a ordem quando vencer: o app avisa e pergunta (`LimitRenewalCenter`).
     var renewOnExpiry = false
+    /// Onde a ordem limite vai, nas redes com a 1inch: so na CoW, so na 1inch, ou nas duas.
+    var venue: LimitOrderVenue = .cow
     /// Editando uma ordem aberta: a revisao cancela esta antes de criar a nova.
     var editing: LimitEdit?
     /// O provedor que o dono escolheu na rota, para este par (pedido do dono, 17/10/2026): as
@@ -182,6 +185,10 @@ struct TradeView: View {
     @State private var picking: Side?
     @State private var routeSheet = false
     @State private var reviewing: TradeReviewFlow.Item?
+    /// A lista "Para assinar" da carteira fria, por cima.
+    @State private var toSignOpen = false
+    /// O aviso de "Adicionar a lista": entrou, ou por que nao.
+    @State private var toSignNote: String?
     @State private var receivingAsset: Asset?
     /// Sobe quando uma ordem foi criada: as ordens abertas releem.
     @State private var ordersRefresh = 0
@@ -354,7 +361,13 @@ struct TradeView: View {
                             Segmented(options: [(Router.TradeMode.now, String(localized: "Imediata")), (.limit, String(localized: "Limite")), (.bridge, String(localized: "Ponte"))],
                                       selection: Bindable(router).tradeMode)
                                 .padding(.top, Space.sm)
-                            if session.selectedWallet?.isWatchOnly == true {
+                            if let wallet = session.selectedWallet, wallet.isCold {
+                                // A fria troca e cria ordens limite nas redes EVM, no XRP Ledger e na Stellar, e faz a ponte, pela
+                                // Cold; as outras redes ainda nao.
+                                if mode != .bridge, !wallet.trades(on: model.chain) {
+                                    Banner(kind: .neutral, title: String(localized: "A Escalibur Cold troca e cria ordens limite nas redes EVM, no XRP Ledger e na Stellar. As outras redes ainda não assinam pelo aparelho.")).padding(.top, Space.md)
+                                }
+                            } else if session.selectedWallet?.isWatchOnly == true {
                                 Banner(kind: .neutral, title: String(localized: "Esta carteira só observa. Escolha outra carteira para trocar.")).padding(.top, Space.md)
                             }
                             switch mode {
@@ -405,6 +418,32 @@ struct TradeView: View {
                 model.buy = TokenRegistry.tokens.first { $0.chainID == "xrpl" && $0.symbol == "RLUSD" }
                 model.amountText = "500"
             }
+            // `-tela limite-compra`, `limite-venda`, `limite-bnb` e `limite-compra-bnb`: o preco da ordem limite nos dois
+            // sentidos (27/11/2026). Compra de ETH com 1.000 USDT e venda de 0,5 ETH por USDT, na Ethereum; na BNB Chain,
+            // 2 BNB por CAKE e 500 USDT por BNB. Precos ao vivo.
+            if ["limite-compra", "limite-venda"].contains(DebugDemo.screen), model.amountText.isEmpty {
+                model.reset(to: .ethereum)
+                let usdt = TokenRegistry.tokens.first { $0.chainID == "ethereum" && $0.symbol == "USDT" }
+                if DebugDemo.screen == "limite-compra" {
+                    model.sell = usdt
+                    model.buy = .native(.ethereum)
+                    model.amountText = "1000"
+                } else {
+                    model.buy = usdt
+                    model.amountText = "0,5".replacingOccurrences(of: ",", with: Fmt.decimal)
+                }
+            }
+            if ["limite-bnb", "limite-compra-bnb"].contains(DebugDemo.screen), model.amountText.isEmpty {
+                model.reset(to: .bnb)
+                if DebugDemo.screen == "limite-bnb" {
+                    model.buy = TokenRegistry.tokens.first { $0.chainID == "bnb" && $0.symbol == "CAKE" }
+                    model.amountText = "2"
+                } else {
+                    model.sell = TokenRegistry.tokens.first { $0.chainID == "bnb" && $0.symbol == "USDT" }
+                    model.buy = .native(.bnb)
+                    model.amountText = "500"
+                }
+            }
             if DebugDemo.screen == "limite-xrp", model.amountText.isEmpty {
                 model.reset(to: .xrpl)
                 model.buy = TokenRegistry.tokens.first { $0.chainID == "xrpl" && $0.symbol == "RLUSD" }
@@ -442,6 +481,9 @@ struct TradeView: View {
         }
         .sheet(item: $picking) { side in tokenPicker(side) }
         .sheet(item: $receivingAsset) { asset in ReceiveSheet(preselected: asset) }
+        .fullScreenCover(isPresented: $toSignOpen) {
+            if let wallet = session.selectedWallet { ColdToSignView(walletID: wallet.id) { toSignOpen = false } }
+        }
         .sheet(isPresented: $routeSheet) {
             if let quote = model.quote {
                 RouteSheet(quote: quote) { picked in
@@ -533,7 +575,14 @@ struct TradeView: View {
         let order = edit.order
         model.typePay(Fmt.plainDecimal(order.remainingSell, decimals: edit.sell.decimals))
         let sold = Fmt.double(order.remainingSell, decimals: edit.sell.decimals)
-        if sold > 0 {
+        if LimitPriceSide.of(sell: edit.sell, buy: edit.buy) == .buy {
+            // Na compra, o preco do comprado, exato: lido de novo, ele da o mesmo minimo da ordem.
+            if let text = LimitPriceSide.buyPriceText(amountIn: order.remainingSell, minimumOut: order.minimumBuy, sellDecimals: edit.sell.decimals,
+                                                      buyDecimals: edit.buy.decimals, separator: Fmt.decimal) {
+                model.targetPriceText = text
+                model.autoTarget = nil
+            }
+        } else if sold > 0 {
             model.targetPriceText = Self.priceText(Fmt.double(order.minimumBuy, decimals: edit.buy.decimals) / sold)
             model.autoTarget = nil
         }
@@ -887,20 +936,23 @@ struct TradeView: View {
                       computed: model.exactOut && model.limitDerives == .amount,
                       onPick: { picking = .sell }, onFraction: setFraction)
             VStack(alignment: .leading, spacing: Space.xs) {
-                Text("Quando 1 \(model.sell?.symbol ?? "") valer").typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                // Na compra (pagando com stablecoin ou BNB), o preco e o do token comprado, no que se paga.
+                Text("Quando 1 \(pricedAsset?.symbol ?? "") valer").typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                    .accessibilityIdentifier("limite-rotulo-preco")
                 HStack(alignment: .firstTextBaseline) {
                     TextField("0", text: Binding(get: { model.targetPriceText }, set: { model.targetPriceText = $0; limitPriceChanged() }))
                         .font(.system(size: 28, weight: .bold).monospacedDigit()).foregroundStyle(Palette.ink)
                         .keyboardType(.decimalPad)
-                    Text(model.buy?.symbol ?? "").typeStyle(.action).foregroundStyle(Palette.inkSoft)
+                    Text(priceUnit?.symbol ?? "").typeStyle(.action).foregroundStyle(Palette.inkSoft)
                 }
                 if let compact = Fmt.compactZeros(model.targetPriceText) {
-                    Text("\(compact) \(model.buy?.symbol ?? "")").typeStyle(.note).foregroundStyle(Palette.inkSoft)
-                        .accessibilityLabel("\(model.targetPriceText) \(model.buy?.symbol ?? "")")
+                    Text("\(compact) \(priceUnit?.symbol ?? "")").typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                        .accessibilityLabel("\(model.targetPriceText) \(priceUnit?.symbol ?? "")")
                 }
                 HStack(spacing: Space.xs) {
+                    // Na venda, acima do mercado; na compra, o token comprado mais barato.
                     ForEach([0, 5, 10, 20], id: \.self) { percent in
-                        Chip(title: percent == 0 ? String(localized: "Atual") : "+\(percent)%") { setTarget(percent) }
+                        Chip(title: percent == 0 ? String(localized: "Atual") : "\(priceSide == .buy ? "-" : "+")\(percent)%") { setTarget(percent) }
                     }
                 }
             }
@@ -930,16 +982,62 @@ struct TradeView: View {
                         }
                     }
                 }
+                // Em qualquer livro: so na CoW, so na 1inch e nas duas (29/11/2026).
                 if model.validFor != nil, LimitRenewalCenter.supports(model.chain) {
                     renewToggle.padding(.top, Space.xs)
                 }
             }
             .padding(.top, Space.sm)
+            if venueAvailable, model.editing == nil { venuePicker.padding(.top, Space.sm) }
             if let engine {
                 Text(engine.limitCustodyNote).typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
                     .fixedSize(horizontal: false, vertical: true)
                 if fixedEdit == nil { OpenOrdersSection(refresh: ordersRefresh).padding(.top, Space.lg) }
             }
+        }
+    }
+
+    /// A escolha do livro aparece nas redes da 1inch, na quente e na Escalibur Cold (que assina a ordem da 1inch pelo lote,
+    /// montando-a sozinha no aparelho).
+    private var venueAvailable: Bool {
+        OneInchProtocol.supports(model.chain)
+    }
+
+    /// O saldo inteiro do token vendido: a ordem nas duas so existe assim.
+    private var sellsWholeBalance: Bool {
+        guard let sell = model.sell, let amount = model.amountIn, !amount.isZero else { return false }
+        // Vendendo a nativa, a ordem vende o embrulhado do valor: o nucleo confere que nao ha outro.
+        if sell.kind == .native { return true }
+        return amount == free(sell)
+    }
+
+    private var venuePicker: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Text("Onde a ordem fica").typeStyle(.note).foregroundStyle(Palette.inkSoft)
+            HStack(spacing: Space.xs) {
+                Chip(title: String(localized: "Nas duas"), selected: model.venue == .both) { model.venue = .both }
+                    .accessibilityIdentifier("ordem-livro-duas")
+                Chip(title: String(localized: "Só 1inch"), selected: model.venue == .oneInch) { model.venue = .oneInch }
+                    .accessibilityIdentifier("ordem-livro-1inch")
+                Chip(title: String(localized: "Só CoW"), selected: model.venue == .cow) { model.venue = .cow }
+                    .accessibilityIdentifier("ordem-livro-cow")
+            }
+            Group {
+                switch model.venue {
+                case .both:
+                    if sellsWholeBalance {
+                        Text("A ordem vai para a CoW e para a 1inch. A primeira que executar leva, e a outra deixa de valer.")
+                    } else {
+                        Text("Nas duas, a ordem vende o saldo inteiro do token: assim, depois que uma executa, não sobra nada para a outra. Toque em Máx no valor.")
+                            .foregroundStyle(Palette.ink)
+                    }
+                case .oneInch:
+                    Text("A ordem fica só na 1inch. Cancelar é sempre na rede, pagando a taxa da rede.")
+                case .cow:
+                    Text("A ordem fica só na CoW, como sempre.")
+                }
+            }
+            .typeStyle(.note).foregroundStyle(Palette.inkMuted).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -955,8 +1053,15 @@ struct TradeView: View {
             }
             .tint(Palette.accent)
             .accessibilityIdentifier("refazer-ordem")
-            Text("Quando o prazo acabar, o iPhone avisa e o app pergunta se refaz com o mesmo preço. Refazer pede o seu Face ID ou PIN: sem você, ninguém assina uma ordem nova com a sua chave.")
-                .typeStyle(.note).foregroundStyle(Palette.inkMuted).fixedSize(horizontal: false, vertical: true)
+            Group {
+                // A fria: quem assina a ordem refeita e a Escalibur Cold, e nao o Face ID ou o PIN deste iPhone.
+                if session.selectedWallet?.isCold == true {
+                    Text("Quando o prazo acabar, com a Escalibur Cold aberta no app, ele pergunta se refaz com o mesmo preço. Você confere e assina na Escalibur Cold.")
+                } else {
+                    Text("Quando o prazo acabar, o iPhone avisa e o app pergunta se refaz com o mesmo preço. Refazer pede o seu Face ID ou PIN: sem você, ninguém assina uma ordem nova com a sua chave.")
+                }
+            }
+            .typeStyle(.note).foregroundStyle(Palette.inkMuted).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -982,9 +1087,27 @@ struct TradeView: View {
         return value.flatMap { $0 > 0 && $0.isFinite ? $0 : nil }
     }
 
+    /// Quanto do comprado vale 1 do vendido, pelos precos do app: o sentido da ordem gravada.
     private var marketRate: Double? {
         guard let sell = model.sell, let buy = model.buy, let sellPrice = price(sell), let buyPrice = price(buy) else { return nil }
         return sellPrice / buyPrice
+    }
+
+    /// Em que sentido o campo do preco le e mostra (pedido do dono, 27/11/2026): pagando com
+    /// stablecoin ou BNB, e uma compra, e o preco e o do token comprado (`LimitPriceSide`).
+    private var priceSide: LimitPriceSide {
+        guard let sell = model.sell, let buy = model.buy else { return .sell }
+        return LimitPriceSide.of(sell: sell, buy: buy)
+    }
+
+    /// O token cujo preco o campo mostra ("Quando 1 ETH valer"), e a moeda em que o preco vem.
+    private var pricedAsset: Asset? { priceSide == .buy ? model.buy : model.sell }
+    private var priceUnit: Asset? { priceSide == .buy ? model.sell : model.buy }
+
+    /// O preco de mercado no sentido do campo.
+    private var marketPriceInField: Double? {
+        guard let rate = marketRate, rate > 0 else { return nil }
+        return priceSide == .buy ? 1 / rate : rate
     }
 
     /// O preco no campo: sem separador de milhar, com seis algarismos que contam, por
@@ -1048,13 +1171,23 @@ struct TradeView: View {
     private var limitSanityLine: some View {
         let confirm = Binding(get: { model.acceptedLimitPrice == limitAcceptKey },
                               set: { model.acceptedLimitPrice = $0 ? limitAcceptKey : nil })
+        // Na compra, a mesma conferencia lida no sentido do campo: pagar mais caro pelo token comprado
+        // e o "pior que o mercado" (`LimitPriceSide.buyAbovePercent`).
+        let buying = priceSide == .buy
         switch limitSanity {
         case .fine:
             EmptyView()
         case .below(let percent):
             VStack(alignment: .leading, spacing: Space.xs) {
-                Text("\(Fmt.grouped(percent, fractionDigits: percent < 10 ? 1 : 0))% abaixo do preço de mercado. A ordem pode sair na hora, vendendo abaixo do mercado até este preço.")
-                    .typeStyle(.note).foregroundStyle(Palette.down).fixedSize(horizontal: false, vertical: true)
+                Group {
+                    if buying {
+                        let above = LimitPriceSide.buyAbovePercent(sellPercentBelow: percent)
+                        Text("\(Fmt.grouped(above, fractionDigits: above < 10 ? 1 : 0))% acima do preço de mercado. A ordem pode sair na hora, comprando acima do mercado até este preço.")
+                    } else {
+                        Text("\(Fmt.grouped(percent, fractionDigits: percent < 10 ? 1 : 0))% abaixo do preço de mercado. A ordem pode sair na hora, vendendo abaixo do mercado até este preço.")
+                    }
+                }
+                .typeStyle(.note).foregroundStyle(Palette.down).fixedSize(horizontal: false, vertical: true)
                 Toggle(isOn: confirm) {
                     Text("Conferi o preço e quero assim").typeStyle(.note).foregroundStyle(Palette.ink)
                 }
@@ -1062,13 +1195,25 @@ struct TradeView: View {
             }
             .padding(.vertical, Space.xs)
         case .farBelow(let percent):
-            Text("\(Fmt.grouped(percent, fractionDigits: 0))% abaixo do preço de mercado. Confira o número: a ordem sairia na hora, com prejuízo.")
-                .typeStyle(.note).foregroundStyle(Palette.down).fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, Space.xs)
+            Group {
+                if buying {
+                    Text("\(Fmt.grouped(LimitPriceSide.buyAbovePercent(sellPercentBelow: percent), fractionDigits: 0))% acima do preço de mercado. Confira o número: a ordem sairia na hora, com prejuízo.")
+                } else {
+                    Text("\(Fmt.grouped(percent, fractionDigits: 0))% abaixo do preço de mercado. Confira o número: a ordem sairia na hora, com prejuízo.")
+                }
+            }
+            .typeStyle(.note).foregroundStyle(Palette.down).fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, Space.xs)
         case .farAbove(let ratio):
-            Text("\(Fmt.grouped(ratio, fractionDigits: 0)) vezes o preço de mercado: a ordem provavelmente nunca executa.")
-                .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, Space.xs)
+            Group {
+                if buying {
+                    Text("\(Fmt.grouped(LimitPriceSide.buyBelowPercent(sellRatio: ratio), fractionDigits: 0))% abaixo do preço de mercado: a ordem provavelmente nunca executa.")
+                } else {
+                    Text("\(Fmt.grouped(ratio, fractionDigits: 0)) vezes o preço de mercado: a ordem provavelmente nunca executa.")
+                }
+            }
+            .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, Space.xs)
         case .unknown:
             VStack(alignment: .leading, spacing: Space.xs) {
                 Text("Sem preço de mercado agora para comparar. Confira o número antes de seguir.")
@@ -1085,12 +1230,18 @@ struct TradeView: View {
     private var limitReceiveText: String {
         guard let amount = model.amountIn, let sell = model.sell, let buy = model.buy,
               let target = Double(model.targetPriceText.replacingOccurrences(of: ",", with: ".")), target > 0 else { return "" }
+        // Na compra, o minimo exato que vai na ordem (valor pago dividido pelo preco, para cima).
+        if priceSide == .buy {
+            guard let minimum = limitMinimumOut else { return "" }
+            return Fmt.grouped(Fmt.double(minimum, decimals: buy.decimals), fractionDigits: min(buy.decimals, 6), trimZeros: true)
+        }
         let value = Fmt.double(amount, decimals: sell.decimals) * target
         return Fmt.grouped(value, fractionDigits: min(buy.decimals, 6), trimZeros: true)
     }
 
     /// O minimo da ordem limite em unidades da rede, calculado do preco digitado sem
-    /// passar pelo texto formatado: valor vendido vezes preco, arredondado para baixo.
+    /// passar pelo texto formatado. Na venda, valor vendido vezes preco, arredondado para baixo;
+    /// na compra, valor pago dividido pelo preco, arredondado para cima (`LimitPriceSide`).
     private var limitMinimumOut: BigUInt? {
         // Recebido digitado: ele mesmo e o minimo, sem passar pelo preco arredondado.
         if model.exactOut {
@@ -1098,9 +1249,8 @@ struct TradeView: View {
             return want
         }
         guard let amount = model.amountIn, !amount.isZero, let sell = model.sell, let buy = model.buy,
-              let price = Fmt.parseAmount(model.targetPriceText, decimals: 36), !price.isZero else { return nil }
-        let out = amount * price * Self.powerOfTen(buy.decimals) / (Self.powerOfTen(sell.decimals) * Self.powerOfTen(36))
-        return out.isZero ? nil : out
+              let price = Fmt.parseAmount(model.targetPriceText, decimals: LimitPriceSide.priceScale), !price.isZero else { return nil }
+        return priceSide.minimumOut(amountIn: amount, price: price, sellDecimals: sell.decimals, buyDecimals: buy.decimals)
     }
 
     static func powerOfTen(_ exponent: Int) -> BigUInt {
@@ -1121,7 +1271,7 @@ struct TradeView: View {
     /// Congela o pedido e abre a revisao. O motor recota e monta o plano de novo la.
     private func startReview() {
         model.planError = nil
-        guard engine != nil, let wallet = session.selectedWallet, !wallet.isWatchOnly,
+        guard engine != nil, let wallet = session.selectedWallet, wallet.trades(on: model.chain),
               let account = wallet.account(model.chain), let sell = model.sell, let buy = model.buy,
               let amount = model.amountIn, !amount.isZero else { return }
         let price = sell.coingeckoID.flatMap { portfolio.quotes[$0]?.price }
@@ -1131,12 +1281,14 @@ struct TradeView: View {
             guard let quote = model.quote else { return }
             let request = TradeRequest(walletID: wallet.id, chain: model.chain, account: account, sell: sell, buy: buy,
                                        amountIn: amount, slippageBasisPoints: slippage(), inParts: model.inParts && quote.parts != nil,
-                                       acceptsUnanchored: quote.unanchored && model.acceptsUnanchored)
+                                       acceptsUnanchored: quote.unanchored && model.acceptsUnanchored, signsOnColdDevice: wallet.isCold)
             reviewing = TradeReviewFlow.Item(kind: .swap(request, quote), chain: model.chain, fiat: fiat)
         case .limit:
             guard let minimum = limitMinimumOut else { return }
+            let venue = venueAvailable ? model.venue : .cow
             let request = LimitOrderRequest(walletID: wallet.id, chain: model.chain, account: account, sell: sell, buy: buy,
-                                            amountIn: amount, minimumOut: minimum, validFor: model.validFor)
+                                            amountIn: amount, minimumOut: minimum, validFor: model.validFor, signsOnColdDevice: wallet.isCold,
+                                            venue: venue)
             var item = TradeReviewFlow.Item(kind: .limit(request), chain: model.chain, fiat: fiat,
                                             renewLimit: model.renewOnExpiry && model.validFor != nil && LimitRenewalCenter.supports(model.chain))
             // Editando: a revisao cancela a ordem atual antes de criar esta. Em outra rede nao
@@ -1153,9 +1305,12 @@ struct TradeView: View {
         }
     }
 
+    /// O preco de agora no campo, mais `percent`: na venda acima do mercado, na compra abaixo (o
+    /// token comprado mais barato). Os dois esperam um preco melhor que o de agora.
     private func setTarget(_ percent: Int) {
-        guard let rate = marketRate else { return }
-        let text = Self.priceText(rate * (1 + Double(percent) / 100))
+        guard let market = marketPriceInField else { return }
+        let step = Double(percent) / 100
+        let text = Self.priceText(market * (priceSide == .buy ? 1 - step : 1 + step))
         model.targetPriceText = text
         model.autoTarget = percent == 0 ? text : nil
         limitPriceChanged()
@@ -1172,6 +1327,24 @@ struct TradeView: View {
 
     private func deriveLimit() {
         guard model.exactOut, let want = model.wantOut, !want.isZero, let sell = model.sell, let buy = model.buy else { return }
+        // Na compra, a conta exata no sentido do campo: o preco por 1 do comprado, para cima; ou o
+        // valor a pagar pelo recebido, para baixo. Nenhum dos dois paga mais que o preco do campo.
+        if priceSide == .buy {
+            switch model.limitDerives {
+            case .price:
+                guard let amount = model.amountIn, !amount.isZero,
+                      let text = LimitPriceSide.buyPriceText(amountIn: amount, minimumOut: want, sellDecimals: sell.decimals,
+                                                             buyDecimals: buy.decimals, separator: Fmt.decimal) else { return }
+                model.targetPriceText = text
+                model.autoTarget = nil
+            case .amount:
+                guard let price = Fmt.parseAmount(model.targetPriceText, decimals: LimitPriceSide.priceScale),
+                      let amount = LimitPriceSide.buyAmountIn(minimumOut: want, price: price, sellDecimals: sell.decimals,
+                                                              buyDecimals: buy.decimals) else { return }
+                model.amountText = Fmt.plainDecimal(amount, decimals: sell.decimals)
+            }
+            return
+        }
         let wantValue = Fmt.double(want, decimals: buy.decimals)
         switch model.limitDerives {
         case .price:
@@ -1229,8 +1402,12 @@ struct TradeView: View {
             if !hasBalance(model.sell), let sell = model.sell {
                 AccentButton(title: String(localized: "Receber \(sell.symbol)"), systemImage: "arrow.down") { receivingAsset = sell }
             } else {
-                PrimaryButton(title: primaryTitle, enabled: primaryEnabled, loading: model.quoting && model.quote == nil && model.amountIn != nil) {
-                    startReview()
+                if coldLimit {
+                    coldLimitButtons
+                } else {
+                    PrimaryButton(title: primaryTitle, enabled: primaryEnabled, loading: model.quoting && model.quote == nil && model.amountIn != nil) {
+                        startReview()
+                    }
                 }
             }
             }
@@ -1238,12 +1415,74 @@ struct TradeView: View {
         .padding(.bottom, Space.xs)
     }
 
+    /// A ordem limite nova (nao a edicao) numa carteira fria: assinar agora, ou juntar na lista "Para assinar".
+    private var coldLimit: Bool {
+        mode == .limit && model.editing == nil && session.selectedWallet?.isCold == true
+    }
+
+    /// A lista "Para assinar": na EVM (as ordens da CoW), no XRP Ledger e na Stellar (as ofertas, assinadas juntas e
+    /// enviadas na ordem das sequencias).
+    private var coldListAvailable: Bool { [.evm, .xrpl, .stellar].contains(model.chain.family) }
+
+    @ViewBuilder
+    private var coldLimitButtons: some View {
+        let count = session.selectedWallet.map { ColdToSignStore.shared.items(walletID: $0.id).count } ?? 0
+        if let toSignNote {
+            Text(toSignNote).typeStyle(.note).foregroundStyle(Palette.inkSoft).multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity).fixedSize(horizontal: false, vertical: true)
+        }
+        PrimaryButton(title: primaryEnabled ? String(localized: "Assinar agora") : primaryTitle, enabled: primaryEnabled) { startReview() }
+        if coldListAvailable {
+            SecondaryButton(title: String(localized: "Adicionar à lista")) { addToList() }
+                .disabled(!primaryEnabled)
+                .opacity(primaryEnabled ? 1 : 0.4)
+        }
+        if count > 0 {
+            TertiaryButton(title: String(localized: "Para assinar · \(count)")) { toSignOpen = true }
+                .accessibilityIdentifier("para-assinar")
+        }
+    }
+
+    /// A ordem como esta na tela entra na lista "Para assinar": sem plano e sem assinatura agora.
+    private func addToList() {
+        guard primaryEnabled, coldListAvailable, let wallet = session.selectedWallet, wallet.isCold, let sell = model.sell, let buy = model.buy,
+              let amount = model.amountIn, !amount.isZero, let minimum = limitMinimumOut else { return }
+        // Vender a moeda nativa na EVM embrulha antes, ordem por ordem: vai sozinha. No XRP e na Stellar o nativo entra.
+        guard sell.kind != .native || model.chain.family != .evm else {
+            toSignNote = String(localized: "A ordem que vende \(sell.symbol) vai sozinha. Toque em Assinar agora.")
+            return
+        }
+        // A compra de um token fora da lista le o contrato na revisao: vai sozinha (`ColdToSignRules`).
+        if let refusal = ColdToSignRules.refusal(buy: buy) {
+            toSignNote = refusal
+            return
+        }
+        // "Refazer quando vencer" vale tambem para a da lista: depois de enviada, entra na renovacao como a de uma so.
+        let entry = ColdSigningQueue.Entry(walletID: wallet.id, chainID: model.chain.id, sellAssetID: sell.id, buyAssetID: buy.id,
+                                           amountIn: amount, minimumOut: minimum, validFor: model.validFor,
+                                           renewOnExpiry: model.renewOnExpiry && model.validFor != nil && LimitRenewalCenter.supports(model.chain))
+        do {
+            try ColdToSignStore.shared.add(ColdToSignStore.Item(entry: entry, sell: sell, buy: buy))
+            toSignNote = String(localized: "Adicionada à lista Para assinar.")
+        } catch ColdSigningQueue.Refusal.otherWalletOrChain {
+            toSignNote = String(localized: "A lista é de uma rede por vez. Assine ou tire as ordens que já estão nela antes.")
+        } catch ColdSigningQueue.Refusal.duplicate {
+            toSignNote = String(localized: "Esta ordem já está na lista.")
+        } catch ColdSigningQueue.Refusal.full {
+            toSignNote = String(localized: "A lista já tem \(ColdSigningQueue.maximumEntries(chainID: model.chain.id)) ordens, o máximo de um pedido.")
+        } catch {
+            toSignNote = String(localized: "Esta ordem não entra na lista. Toque em Assinar agora.")
+        }
+    }
+
     private var primaryTitle: String {
         guard engine != nil else { return String(localized: "Troca indisponível nesta rede") }
         guard let amount = model.amountIn, !amount.isZero else { return String(localized: "Digite um valor") }
         if over { return String(localized: "Saldo de \(model.sell?.symbol ?? "") insuficiente") }
         if mode == .limit {
-            if case .farBelow = limitSanity { return String(localized: "Preço muito abaixo do mercado") }
+            if case .farBelow = limitSanity {
+                return priceSide == .buy ? String(localized: "Preço muito acima do mercado") : String(localized: "Preço muito abaixo do mercado")
+            }
             return fixedEdit != nil ? String(localized: "Revisar a mudança") : String(localized: "Revisar ordem")
         }
         if model.quoting && model.quote == nil { return String(localized: "Buscando o melhor preço") }
@@ -1329,7 +1568,7 @@ struct TradeView: View {
 
     private func refreshQuote() async {
         model.planError = nil
-        guard mode == .now, let engine, let wallet = session.selectedWallet, !wallet.isWatchOnly,
+        guard mode == .now, let engine, let wallet = session.selectedWallet, wallet.trades(on: model.chain),
               let sell = model.sell, let buy = model.buy, let account = wallet.account(model.chain) else {
             model.quote = nil
             model.quoting = false
@@ -1343,7 +1582,7 @@ struct TradeView: View {
             let tolerance = slippage()
             await solveLoop(sell: sell, buy: buy) { amount in
                 try await engine.quote(TradeRequest(walletID: wallet.id, chain: chain, account: account, sell: sell, buy: buy,
-                                                    amountIn: amount, slippageBasisPoints: tolerance))
+                                                    amountIn: amount, slippageBasisPoints: tolerance, signsOnColdDevice: wallet.isCold))
             }
             return
         }
@@ -1374,7 +1613,7 @@ struct TradeView: View {
             model.error = nil
             do {
                 let request = TradeRequest(walletID: wallet.id, chain: model.chain, account: account, sell: sell, buy: buy,
-                                           amountIn: amount, slippageBasisPoints: slippage())
+                                           amountIn: amount, slippageBasisPoints: slippage(), signsOnColdDevice: wallet.isCold)
                 let quoted = try await engine.quote(request)
                 #if DEBUG
                 let fresh = DebugDemo.screen == "trocar-sem-comparacao" ? Self.markedUnanchored(quoted) : quoted

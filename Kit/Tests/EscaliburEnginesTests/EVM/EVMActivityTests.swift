@@ -130,6 +130,7 @@ struct EVMActivityTests {
 
     @Test("BNB Chain: historico pela Alchemy, com o mesmo leitor das outras redes EVM")
     func bnbHistory() throws {
+        Segredos.definir(["alchemy": "teste"])
         let source = try #require(ActivitySources.source(for: .bnb))
         #expect(source is EVMActivitySource)
     }
@@ -147,6 +148,7 @@ struct EVMActivityTests {
 
     @Test("Registro: as treze redes EVM tem envio e historico; troca fora de Avalanche, X Layer e Celo; ordem limite pela CoW")
     func registry() throws {
+        Segredos.definir(["alchemy": "teste"])
         for chain in Chain.evmChains {
             #expect(SendEngines.engine(for: chain) is EVMSendEngine, "\(chain.id)")
             #expect(ActivitySources.source(for: chain) != nil, "\(chain.id)")

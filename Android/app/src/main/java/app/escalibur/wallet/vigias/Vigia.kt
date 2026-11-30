@@ -157,6 +157,11 @@ object Vigia {
      * vistos, e um aviso descartado aqui nao voltaria.
      */
     suspend fun conferir(contexto: Context, forcar: Boolean = false) = withContext(NonCancellable) {
+        // Modo calculadora: nada confere, nada sai, e a conferencia de fundo sai da agenda (o nucleo confere a marca de novo).
+        if (app.escalibur.wallet.ui.calculadora.ModoCalculadora.calaAvisos(contexto)) {
+            agendar(contexto, false)
+            return@withContext
+        }
         val resposta = runCatching { Api.objeto("vigias.conferir", JSONObject().put("forcar", forcar)) }.getOrNull() ?: return@withContext
         publicar(contexto, resposta.optJSONArray("avisos"))
         agendar(contexto, resposta.optBoolean("agendar"))
@@ -189,6 +194,9 @@ object Vigia {
 
     fun publicar(contexto: Context, avisos: JSONArray?) {
         if (avisos == null || avisos.length() == 0 || !permitido(contexto)) return
+        // A guarda unica antes de todo aviso local (o `CalculatorMode.notificationsAllowed` do iOS): com o modo calculadora
+        // ligado, nenhum aviso sai.
+        if (app.escalibur.wallet.ui.calculadora.ModoCalculadora.calaAvisos(contexto)) return
         criarCanais(contexto)
         val gerente = contexto.getSystemService(NotificationManager::class.java)
         val travado = contexto.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked ?: true
@@ -340,7 +348,17 @@ class ConferenciaDoFundo : JobService() {
         trabalho = CoroutineScope(Dispatchers.IO).launch {
             runCatching {
                 Textos.carregar(applicationContext)
-                val preparo = Api.objeto("vigias.preparar", JSONObject().put("pasta", Vigia.pasta(applicationContext).absolutePath))
+                // Modo calculadora: o fundo nao confere nem volta a agenda. Desligar o modo devolve a agenda.
+                if (app.escalibur.wallet.ui.calculadora.ModoCalculadora.calaAvisos(applicationContext)) {
+                    Vigia.agendar(applicationContext, false)
+                    return@runCatching
+                }
+                // As chaves de API do mesmo arquivo que a Raiz entrega no `iniciar` (tools/segredos.py): o processo que nasce aqui le
+                // a rede sem passar pela Raiz, e os leitores do nucleo guardam a lista de provedores na primeira leitura (pentest
+                // de 29/11/2026, L1).
+                val segredos = runCatching { applicationContext.assets.open("segredos/segredos.json").use { String(it.readBytes()) } }.getOrNull()
+                val preparo = Api.objeto("vigias.preparar", JSONObject().put("pasta", Vigia.pasta(applicationContext).absolutePath)
+                    .put("segredos", segredos))
                 if (preparo.optBoolean("agendar")) Vigia.conferir(applicationContext, forcar = true)
                 else Vigia.agendar(applicationContext, false)
             }

@@ -461,7 +461,7 @@ public enum CoWPlanner {
             .init(kitText("Rede"), chain.name),
             .init(kitText("Vende"), TradeText.amount(intent.sellAmount, intent.sell)),
             .init(kitText("Recebe, no mínimo"), TradeText.amount(order.buyAmount, intent.buy)),
-            .init(kitText("Preço-alvo"), TradeText.price(amountIn: order.buyAmount, out: intent.sellAmount, sell: intent.buy, buy: intent.sell)),
+            .init(kitText("Preço-alvo"), TradeText.limitPrice(sellAmount: intent.sellAmount, buyAmount: order.buyAmount, sell: intent.sell, buy: intent.buy)),
             .init(kitText("Válida até"), intent.isUntilCancelled
                 ? kitText("\(expiry), o prazo mais longo que a CoW aceita. Até lá, fica aberta até executar ou você cancelar")
                 : expiry),

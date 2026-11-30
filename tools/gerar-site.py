@@ -54,9 +54,12 @@ SITE = RAIZ / "site"
 ICONE = RAIZ / "App/EscaliburWallet/Resources/Assets.xcassets/AppIcon.appiconset/wallet-1024.png"
 
 # O dia do lancamento: o link do app na App Store (https://apps.apple.com/br/app/...id123).
-# Enquanto for None, o site diz "Em breve na App Store" e nao mostra o selo da Apple, que
-# so pode levar a um app que ja esta na loja. Trocar aqui e so aqui.
+# Enquanto for None, o selo da Apple leva ao TestFlight publico (TESTFLIGHT_URL) e o site
+# diz que no iPhone e pelo TestFlight. Trocar aqui e so aqui.
 APP_STORE_URL = None
+# Enquanto APP_STORE_URL for None, o selo da Apple leva ao TestFlight publico (pedido do
+# dono, 30/11/2026). Com o link da loja, o TestFlight deixa de ser usado.
+TESTFLIGHT_URL = "https://testflight.apple.com/join/NhEXg5n8"
 # O app Android na Google Play (publicado em 28/10/2026): o selo do Google Play leva a ele.
 PLAY_STORE_URL = "https://play.google.com/store/apps/details?id=app.escalibur.wallet"
 
@@ -288,6 +291,7 @@ def contexto(saida=None):
         "n_testes": contar_testes(), "auditorias": auditorias(), "arquivos_chave": arquivos_chave(),
         "conjuntos_logo": dados.conjuntos_de_logo(), "logos": {},
         "app_store_url": APP_STORE_URL, "app_store_id": app_store_id, "play_store_url": PLAY_STORE_URL,
+        "testflight_url": TESTFLIGHT_URL,
         "tem_imagem_og": (SITE / "compartilhar.jpg").is_file(),
     }
     if saida is not None:
@@ -309,6 +313,13 @@ def copiar_estaticos(saida):
     for pasta in ("midia", "selos", "fontes"):
         if (SITE / pasta).is_dir():
             shutil.copytree(SITE / pasta, saida / pasta)
+    # O link universal da Escalibur Cold (decisao do dono, 29/11/2026): o iPhone le este arquivo em
+    # /.well-known/apple-app-site-association, sem extensao e sem redirecionamento; o Worker manda como
+    # application/json. So o caminho /cold/abrir (com ou sem a barra no fim) abre o app, o unico em que ele age (pentest de
+    # 29/11/2026, B4); o resto do site abre no Safari.
+    if (SITE / "apple-app-site-association.json").is_file():
+        (saida / ".well-known").mkdir(exist_ok=True)
+        shutil.copyfile(SITE / "apple-app-site-association.json", saida / ".well-known" / "apple-app-site-association")
     (saida / ".nojekyll").write_text("")
 
 

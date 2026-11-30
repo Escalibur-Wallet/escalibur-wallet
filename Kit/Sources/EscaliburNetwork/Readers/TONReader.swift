@@ -207,6 +207,40 @@ public actor TONReader {
     /// So o provedor da tonapi, a segunda fonte de cada leitura em par.
     private var tonapiProviders: [Provider] { apiProviders.filter { $0.name == "tonapi" } }
 
+    /// A hora da rede: o `gen_utime` do ultimo bloco da masterchain, o menor de duas fontes (a tonapi,
+    /// `blockchain/masterchain-head`, e a v3 da toncenter, `masterchainInfo`), nos mesmos hosts que o app ja consulta. Para a
+    /// conferencia de prazo antes de transmitir o que a Escalibur Cold assinou: "venceu" so quando as duas ja passaram.
+    public func networkTime() async throws -> UInt64 {
+        let transport = self.transport
+        let tonapi = tonapiProviders
+        let center = apiProviders.filter { $0.name == "toncenter" }
+        async let head: UInt64 = Quorum.first(tonapi, pool: apiPool) { provider in
+            let url = provider.baseURL.adding(path: "blockchain/masterchain-head")
+            return try Self.parseMasterchainHead(StrictJSON.parse(try await transport.send(.get(url))))
+        }
+        async let info: UInt64 = Quorum.first(center, pool: apiPool) { provider in
+            let url = provider.baseURL.adding(path: "masterchainInfo")
+            return try Self.parseMasterchainInfo(StrictJSON.parse(try await transport.send(.get(url))))
+        }
+        return min(try await head, try await info)
+    }
+
+    /// tonapi: `{"gen_utime": 1764260000, ...}` (o bloco da masterchain).
+    static func parseMasterchainHead(_ json: StrictJSON) throws -> UInt64 {
+        guard let value = try json.field("gen_utime", "head").integer("head.gen_utime").uint64 else {
+            throw ReaderError.malformed(field: "head.gen_utime")
+        }
+        return value
+    }
+
+    /// toncenter v3: `{"last": {"gen_utime": "1764260000", ...}, "first": {...}}` (numero ou texto).
+    static func parseMasterchainInfo(_ json: StrictJSON) throws -> UInt64 {
+        guard let value = try json.field("last", "info").field("gen_utime", "info.last").integer("info.last.gen_utime").uint64 else {
+            throw ReaderError.malformed(field: "info.last.gen_utime")
+        }
+        return value
+    }
+
     /// A carteira ja teve movimento: implantada, com saldo de TON ou com USDT. O estado e o saldo com a toncenter e a tonapi de
     /// acordo; o USDT pela carteira jetton calculada aqui. Para a descoberta da W5 na importacao (auditoria 8, 14/11/2026).
     public func hasActivity(_ address: TONAddress) async throws -> Bool {

@@ -188,6 +188,7 @@ struct TokenDiscoveryTests {
 
     @Test("Alchemy (BNB Chain): as tres paginas pela pageKey, so os contratos com saldo, nome e simbolo num lote")
     func alchemyIndexBNB() async throws {
+        Segredos.definir(["alchemy": "teste"])
         #expect(Endpoints.evmTokenIndex["bnb"]?.name == "alchemy")
         #expect(Endpoints.evmTokenIndex["bnb"]?.baseURL == Endpoints.alchemy["bnb"])
         let owner = try EVMAddress(Self.owner)
@@ -608,10 +609,19 @@ struct TokenDiscoveryTests {
     @Test("Logo guardada no aparelho: lida de volta pelas mesmas regras; 'nao existe' vale 30 dias")
     func logoStoredOnDevice() throws {
         let url = try #require(URL(string: "https://raw.githubusercontent.com/trustwallet/assets/master/blockchains/ethereum/assets/0xTeste/logo.png"))
-        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3])
+        // Um PNG de verdade (1x1): desde 28/11/2026 o guardado tambem passa pelo leitor rigido (`StrictImage`) ao ser lido.
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01,
+                        0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41,
+                        0x54, 0x78, 0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0xC9, 0xFE, 0x92, 0xEF, 0x00, 0x00, 0x00,
+                        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82])
         ImageLoader.store(png, for: url)
         guard case .image(let data)? = ImageLoader.stored(url) else { Issue.record("sem a logo guardada"); return }
         #expect(data == png)
+        // So a assinatura de PNG, sem os blocos, ou com lixo depois do fim: nao e lida de volta.
+        ImageLoader.store(Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3]), for: url)
+        #expect(ImageLoader.stored(url) == nil)
+        ImageLoader.store(png + Data([0x00]), for: url)
+        #expect(ImageLoader.stored(url) == nil)
         ImageLoader.store(Data("<svg>".utf8), for: url)
         #expect(ImageLoader.stored(url) == nil)
         ImageLoader.store(nil, for: url)

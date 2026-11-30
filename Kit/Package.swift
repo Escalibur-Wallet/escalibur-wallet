@@ -15,6 +15,10 @@
 //   EscaliburEngines  os motores de envio, troca e historico de cada rede: juntam o
 //                     leitor (Network) e o planejador (Chains). Nao depende do modulo de
 //                     chaves: nao enxerga chaveiro, Secure Enclave, cofre nem assinador.
+//   EscaliburCold     a conversa com a carteira fria (THP: canal, Noise, pareamento, protobuf).
+//                     Fala so com o transporte que quem usa injeta; sem rede, sem o modulo de
+//                     chaves e sem o de rede. Do aparelho so recebe chave publica, endereco e
+//                     assinatura.
 //
 // As duas bibliotecas em C sao compiladas do fonte, dentro do repositorio, e
 // travadas por digesto (secp256k1.lock, argon2.lock). Nenhum pacote remoto.
@@ -48,6 +52,7 @@ let package = Package(
         .library(name: "EscaliburKeys", targets: ["EscaliburKeys"]),
         .library(name: "EscaliburNetwork", targets: ["EscaliburNetwork"]),
         .library(name: "EscaliburEngines", targets: ["EscaliburEngines"]),
+        .library(name: "EscaliburCold", targets: ["EscaliburCold"]),
     ],
     targets: [
         .target(
@@ -172,6 +177,11 @@ let package = Package(
             dependencies: ["EscaliburCore", "EscaliburChains", "EscaliburNetwork"],
             path: "Sources/EscaliburEngines"
         ),
+        .target(
+            name: "EscaliburCold",
+            dependencies: ["EscaliburCore", "EscaliburChains", .target(name: "Crypto", condition: .when(platforms: foraDaApple))],
+            path: "Sources/EscaliburCold"
+        ),
         .testTarget(
             name: "EscaliburCoreTests",
             dependencies: ["EscaliburCore", .target(name: "Crypto", condition: .when(platforms: foraDaApple))],
@@ -200,6 +210,13 @@ let package = Package(
             dependencies: ["EscaliburEngines", "EscaliburKeys", .target(name: "Crypto", condition: .when(platforms: foraDaApple))],
             path: "Tests/EscaliburEnginesTests",
             resources: [.copy("Fixtures")]
+        ),
+        // O modulo de chaves entra so aqui, no teste, para conferir que o aparelho e a carteira quente dao o
+        // mesmo endereco para a frase de teste publica.
+        .testTarget(
+            name: "EscaliburColdTests",
+            dependencies: ["EscaliburCold", "EscaliburKeys", .target(name: "Crypto", condition: .when(platforms: foraDaApple))],
+            path: "Tests/EscaliburColdTests"
         ),
     ],
     // A BoringSSL tem arquivos C++.

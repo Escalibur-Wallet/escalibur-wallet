@@ -80,6 +80,18 @@ public enum XRPLPlanner {
     /// LastLedgerSequence = ultimo validado + 20 (uns 80 segundos). Sem isso uma
     /// transacao presa pode entrar horas depois, com outro preco e outro contexto.
     public static let ledgerWindow: UInt32 = 20
+    /// Na Escalibur Cold (`SigningWindow.coldDevice`): 150 ledgers, uns 10 minutos (3,5 a 4 s por ledger).
+    public static let coldLedgerWindow: UInt32 = 150
+    /// Na Escalibur Cold, a linha de confianca e a oferta que compra o token sao dois pedidos, um depois do outro, e nada vai
+    /// para a rede antes de as duas assinaturas voltarem: as duas transacoes valem 300 ledgers, uns 20 minutos (duas revisoes,
+    /// duas passphrases e duas leituras do QR).
+    public static let coldPairLedgerWindow: UInt32 = 300
+
+    /// Quantos ledgers a transacao vale: 20 assinada aqui; na fria, 150, ou 300 quando o plano leva dois pedidos.
+    public static func validityLedgers(_ window: SigningWindow, requests: Int = 1) -> UInt32 {
+        guard window == .coldDevice else { return ledgerWindow }
+        return requests > 1 ? coldPairLedgerWindow : coldLedgerWindow
+    }
     /// Diferenca maxima entre o ledger do `server_info` e o pinado da leitura da conta:
     /// uns 40 segundos de ledgers, o tempo entre as duas leituras com folga.
     public static let maxLedgerDrift: UInt32 = 10
@@ -96,9 +108,9 @@ public enum XRPLPlanner {
 
     public static func planSend(
         _ intent: XRPLSendIntent, signer: XRPLSigner, account: XRPLAccountState, ledger: XRPLLedgerState,
-        destination: XRPLDestinationState, walletID: UUID, now: Date = .now
+        destination: XRPLDestinationState, walletID: UUID, now: Date = .now, window: SigningWindow = .immediate
     ) throws -> SigningPlan {
-        let base = try common(signer: signer, account: account, ledger: ledger)
+        let base = try common(signer: signer, account: account, ledger: ledger, window: window)
 
         let resolved: Address.Destination
         switch Address.validate(intent.destination, for: .xrpl) {
@@ -184,9 +196,9 @@ public enum XRPLPlanner {
 
     public static func planTrustline(
         _ intent: XRPLTrustlineIntent, signer: XRPLSigner, account: XRPLAccountState, ledger: XRPLLedgerState,
-        curated: [XRPLCuratedAsset], walletID: UUID, now: Date = .now
+        curated: [XRPLCuratedAsset], walletID: UUID, now: Date = .now, window: SigningWindow = .immediate, requests: Int = 1
     ) throws -> SigningPlan {
-        let base = try common(signer: signer, account: account, ledger: ledger)
+        let base = try common(signer: signer, account: account, ledger: ledger, window: window, requests: requests)
         let asset = try curatedAsset(intent.currency, intent.issuer, in: curated)
         let limit: XRPLDecimal
         do { limit = try XRPLDecimal(intent.limit) } catch { throw XRPLPlanError.invalidValue(intent.limit) }
@@ -220,9 +232,9 @@ public enum XRPLPlanner {
 
     public static func planOffer(
         _ intent: XRPLOfferIntent, signer: XRPLSigner, account: XRPLAccountState, ledger: XRPLLedgerState,
-        curated: [XRPLCuratedAsset], walletID: UUID, now: Date = .now
+        curated: [XRPLCuratedAsset], walletID: UUID, now: Date = .now, window: SigningWindow = .immediate, requests: Int = 1
     ) throws -> SigningPlan {
-        let base = try common(signer: signer, account: account, ledger: ledger)
+        let base = try common(signer: signer, account: account, ledger: ledger, window: window, requests: requests)
         let gets = try resolve(intent.give, curated: curated)
         let pays = try resolve(intent.receiveAtLeast, curated: curated)
         guard !(gets.amount.isXRP && pays.amount.isXRP) else { throw XRPLPlanError.xrpBothSides }
@@ -329,9 +341,9 @@ public enum XRPLPlanner {
 
     public static func planCancelOffer(
         _ intent: XRPLCancelOfferIntent, signer: XRPLSigner, account: XRPLAccountState, ledger: XRPLLedgerState,
-        walletID: UUID, now: Date = .now
+        walletID: UUID, now: Date = .now, window: SigningWindow = .immediate
     ) throws -> SigningPlan {
-        let base = try common(signer: signer, account: account, ledger: ledger)
+        let base = try common(signer: signer, account: account, ledger: ledger, window: window)
         guard intent.offerSequence > 0, intent.offerSequence < base.sequence else { throw XRPLPlanError.invalidOfferSequence }
         // Cancelar libera reserva; a taxa pode sair de dentro dela, como o rippled permite.
         guard base.fee <= account.balance else {
@@ -375,7 +387,8 @@ public enum XRPLPlanner {
         return account.balance.subtractingReportingUnderflow(reserve) ?? BigUInt()
     }
 
-    static func common(signer: XRPLSigner, account: XRPLAccountState, ledger: XRPLLedgerState) throws -> Common {
+    static func common(signer: XRPLSigner, account: XRPLAccountState, ledger: XRPLLedgerState,
+                       window: SigningWindow = .immediate, requests: Int = 1) throws -> Common {
         guard account.address == signer.address else { throw XRPLPlanError.stateForOtherAccount }
         guard account.flags & XRPLAccountFlags.disableMaster == 0 else { throw XRPLPlanError.masterKeyDisabled }
 
@@ -399,7 +412,7 @@ public enum XRPLPlanner {
             guard drift <= maxLedgerDrift else { throw XRPLPlanError.ledgerIndexMismatch }
             validated = pinned
         }
-        let (last, overflow) = validated.addingReportingOverflow(ledgerWindow)
+        let (last, overflow) = validated.addingReportingOverflow(validityLedgers(window, requests: requests))
         guard !overflow, validated > 0 else { throw XRPLPlanError.invalidLedgerIndex }
 
         return Common(sequence: sequence, fee: fee, lastLedgerSequence: last, spendable: spendable(account: account, ledger: ledger))

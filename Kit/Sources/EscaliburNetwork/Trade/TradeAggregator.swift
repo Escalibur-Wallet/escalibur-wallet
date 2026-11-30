@@ -67,15 +67,16 @@ public actor TradeAggregator {
 
     /// A mesma rodada, em partes: a primeira no prazo mole (se ja ha cotacao valida), uma
     /// a cada resposta que chega depois, e a final (`isFinal`) quando todos responderam
-    /// ou o prazo duro passou.
+    /// ou o prazo duro passou. Os prazos sao os da tela; os testes injetam outros.
     public nonisolated func updates(
         _ intent: TradeIntent, market: TradeMarketReference = .none, costs: TradeCostModel,
-        providers: Set<TradeProvider>? = nil
+        providers: Set<TradeProvider>? = nil, softDeadline: Duration = TradeAggregator.softDeadline,
+        hardDeadline: Duration = TradeAggregator.hardDeadline
     ) -> AsyncStream<TradeQuoteSet> {
         AsyncStream { continuation in
             let task = Task {
-                let final = await self.run(intent, market: market, costs: costs, providers: providers, soft: Self.softDeadline,
-                                           hard: Self.hardDeadline, useCache: true) { continuation.yield($0) }
+                let final = await self.run(intent, market: market, costs: costs, providers: providers, soft: softDeadline,
+                                           hard: hardDeadline, useCache: true) { continuation.yield($0) }
                 continuation.yield(final)
                 continuation.finish()
             }
@@ -185,7 +186,7 @@ public actor TradeAggregator {
     static func cacheKey(_ intent: TradeIntent, _ providers: Set<TradeProvider>?) -> String {
         // Sem o dono: a cotacao vai com um endereco sorteado a cada rodada, e o cache e so da
         // tela; o plano pede de novo, com o dono (`requote`).
-        [intent.chain.id, "\(intent.sell)", "\(intent.buy)", intent.amountIn.decimalString, "\(intent.slippageBps)",
+        [intent.chain.id, "\(intent.sell)", "\(intent.buy)", intent.amountIn.decimalString, "\(intent.slippageBps)", "\(Int(intent.routerDeadline))",
          providers.map { $0.map(\.rawValue).sorted().joined(separator: ",") } ?? "*"].joined(separator: "|")
     }
 

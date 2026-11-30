@@ -151,6 +151,10 @@ final class Troca: @unchecked Sendable {
     private var chaveDoAlvo: String?
     /// Por quanto tempo a ordem vale; nil e "ate cancelar".
     private var validade: TimeInterval? = 30 * 86_400
+    /// Onde a ordem limite vai, nas redes com a 1inch: so na CoW, so na 1inch, ou nas duas (como no iOS).
+    private var livro: LimitOrderVenue = .cow
+    /// "Renovar todas": a edicao que cancela na rede e refaz com prazo novo, no livro escolhido.
+    private var renovacao = false
     /// O preco que o dono confirmou mesmo abaixo do mercado, como digitado.
     private var precoAceito: String?
     /// O aceite do preco vale para este par, neste sentido, com este preco: o mesmo numero no par invertido nao
@@ -191,6 +195,8 @@ final class Troca: @unchecked Sendable {
     /// a palavra e dela, e so o cancelamento na cadeia nao depende dela (auditoria de 03/11/2026).
     private var notasDaRecusa: [String] = []
     private var ordemRecusada: String?
+    /// A ordem dupla que ficou so na CoW: o que houve com a da 1inch (`TradeSubmission.note`), na tela de enviada, como no iOS.
+    private var notaDaEnviada: String?
     private var situacao: TransferStatus = .pending
     /// O que a rede ja respondeu de cada transacao da troca enviada, e se parte dela saiu antes de uma falha
     /// (`TradeOutcome`, quarta passada da auditoria de 03/11/2026).
@@ -391,9 +397,23 @@ final class Troca: @unchecked Sendable {
         return preencher(Textos.t("Saldo %@"), texto)
     }
 
+    /// Quanto do comprado vale 1 do vendido, pelos precos do app: o sentido da ordem gravada.
     private var precoDeMercado: Double? {
         guard let sell, let buy, let deVenda = Saldos.shared.preco(sell), let deCompra = Saldos.shared.preco(buy), deVenda > 0, deCompra > 0 else { return nil }
         return deVenda / deCompra
+    }
+
+    /// Em que sentido o campo do preco le e mostra (pedido do dono, 27/11/2026): pagando com stablecoin ou BNB, e uma
+    /// compra, e o preco e o do token comprado, no que se paga (`LimitPriceSide`), como no iOS.
+    private var lado: LimitPriceSide {
+        guard let sell, let buy else { return .sell }
+        return LimitPriceSide.of(sell: sell, buy: buy)
+    }
+
+    /// O preco de mercado no sentido do campo.
+    private var mercadoNoCampo: Double? {
+        guard let taxa = precoDeMercado, taxa > 0 else { return nil }
+        return lado == .buy ? 1 / taxa : taxa
     }
 
     // MARK: Mudar o pedido
@@ -557,6 +577,7 @@ final class Troca: @unchecked Sendable {
             if mudanca["ateCancelar"]?.boolValue == true, let chain, Self.validades(chain).contains(where: { $0.segundos == nil }) { validade = nil }
             if mudanca["limparErroDoPlano"]?.boolValue == true { erroDoPlano = nil }
             if let novo = mudanca["refazer"]?.boolValue { refazer = novo }
+            if let texto = mudanca["livro"]?.stringValue, let novo = LimitOrderVenue(rawValue: texto) { livro = novo }
             preencherAlvo()
             guard chave != antes else { return }
             impactoAceito = nil
@@ -725,18 +746,19 @@ final class Troca: @unchecked Sendable {
     }
 
     /// O minimo da ordem limite em unidades da rede, calculado do preco digitado sem passar pelo
-    /// texto formatado: valor vendido vezes preco, arredondado para baixo. Com o recebido digitado,
+    /// texto formatado. Na venda, valor vendido vezes preco, arredondado para baixo; na compra, valor
+    /// pago dividido pelo preco, arredondado para cima (`LimitPriceSide`). Com o recebido digitado,
     /// ele mesmo e o minimo.
     private var minimoDaOrdem: BigUInt? {
         if recebeExato {
             guard let quantidade, !quantidade.isZero, let querido = recebidoQuerido, !querido.isZero else { return nil }
             return querido
         }
-        guard let quantidade, !quantidade.isZero, let sell, let buy, let preco = Fmt.lerQuantidade(textoDoPreco, casas: 36), !preco.isZero else {
+        guard let quantidade, !quantidade.isZero, let sell, let buy, let preco = Fmt.lerQuantidade(textoDoPreco, casas: LimitPriceSide.priceScale),
+              !preco.isZero else {
             return nil
         }
-        let saida = quantidade * preco * BigUInt.power(of: 10, buy.decimals) / (BigUInt.power(of: 10, sell.decimals) * BigUInt.power(of: 10, 36))
-        return saida.isZero ? nil : saida
+        return lado.minimumOut(amountIn: quantidade, price: preco, sellDecimals: sell.decimals, buyDecimals: buy.decimals)
     }
 
     /// Onde o preco limite fica em relacao ao mercado (auditoria 2, M6). No XRP Ledger e na
@@ -763,10 +785,12 @@ final class Troca: @unchecked Sendable {
         }
     }
 
-    /// O preco de agora no campo, mais `percentual`. Chamar com a trava.
+    /// O preco de agora no campo, mais `percentual`: na venda acima do mercado, na compra abaixo (o token comprado mais
+    /// barato). Os dois esperam um preco melhor que o de agora. Chamar com a trava.
     private func definirAlvo(_ percentual: Int) {
-        guard let taxa = precoDeMercado else { return }
-        let texto = Self.textoDoPreco(taxa * (1 + Double(percentual) / 100))
+        guard let mercado = mercadoNoCampo else { return }
+        let passo = Double(percentual) / 100
+        let texto = Self.textoDoPreco(mercado * (lado == .buy ? 1 - passo : 1 + passo))
         textoDoPreco = texto
         precoAuto = percentual == 0 ? texto : nil
         precoMudou()
@@ -807,6 +831,26 @@ final class Troca: @unchecked Sendable {
 
     private func derivar() {
         guard recebeExato, let querido = recebidoQuerido, !querido.isZero, let sell, let buy else { return }
+        // Na compra, a conta exata no sentido do campo: o preco por 1 do comprado, para cima; ou o valor a pagar pelo
+        // recebido, para baixo. Nenhum dos dois paga mais que o preco do campo.
+        if lado == .buy {
+            switch deriva {
+            case .preco:
+                guard let quantidade, !quantidade.isZero,
+                      let texto = LimitPriceSide.buyPriceText(amountIn: quantidade, minimumOut: querido, sellDecimals: sell.decimals,
+                                                              buyDecimals: buy.decimals, separator: NumberStyle.current.decimal) else { return }
+                textoDoPreco = texto
+                precoAuto = nil
+                versaoDoPreco += 1
+            case .valor:
+                guard let preco = Fmt.lerQuantidade(textoDoPreco, casas: LimitPriceSide.priceScale),
+                      let valor = LimitPriceSide.buyAmountIn(minimumOut: querido, price: preco, sellDecimals: sell.decimals,
+                                                             buyDecimals: buy.decimals) else { return }
+                textoDoValor = Fmt.decimalSimples(valor, casas: sell.decimals)
+                versaoDoValor += 1
+            }
+            return
+        }
         let valorQuerido = Saldos.decimal(querido, casas: buy.decimals)
         switch deriva {
         case .preco:
@@ -835,6 +879,11 @@ final class Troca: @unchecked Sendable {
     /// "Voce recebe" na ordem limite, calculado do preco.
     private var recebidoDaOrdem: String {
         guard let quantidade, let sell, let buy, let preco = Double(textoDoPreco.replacingOccurrences(of: ",", with: ".")), preco > 0 else { return "" }
+        // Na compra, o minimo exato que vai na ordem (valor pago dividido pelo preco, para cima).
+        if lado == .buy {
+            guard let minimo = minimoDaOrdem else { return "" }
+            return Fmt.agrupado(Saldos.decimal(minimo, casas: buy.decimals), casas: min(buy.decimals, 6), aparar: true)
+        }
         return Fmt.agrupado(Saldos.decimal(quantidade, casas: sell.decimals) * preco, casas: min(buy.decimals, 6), aparar: true)
     }
 
@@ -849,7 +898,9 @@ final class Troca: @unchecked Sendable {
         }
         if passou { return (preencher(Textos.t("Saldo de %@ insuficiente"), sell?.symbol ?? ""), false) }
         if modo == .limite {
-            if case .muitoAbaixo = conferencia { return (Textos.t("Preço muito abaixo do mercado"), false) }
+            if case .muitoAbaixo = conferencia {
+                return (lado == .buy ? Textos.t("Preço muito acima do mercado") : Textos.t("Preço muito abaixo do mercado"), false)
+            }
             return (edicao != nil ? Textos.t("Revisar a mudança") : Textos.t("Revisar ordem"),
                     motor.supportsLimitOrders && minimoDaOrdem != nil && precoConfirmado)
         }
@@ -884,7 +935,7 @@ final class Troca: @unchecked Sendable {
             case .limite:
                 guard let minimo = minimoDaOrdem else { return nil }
                 operacao = .limite(LimitOrderRequest(walletID: carteira.id, chain: chain, account: conta, sell: sell, buy: buy, amountIn: quantidade,
-                                                     minimumOut: minimo, validFor: validade))
+                                                     minimumOut: minimo, validFor: validade, venue: livroValido))
                 // Editando: a revisao cancela a ordem atual antes de criar esta, e so pela carteira dela.
                 if let edicao, edicao.carteira != carteira.id { return nil }
                 cancelarAntes = edicao.flatMap { $0.ordem.chain.id == chain.id ? ($0.ordem, $0.via) : nil }
@@ -927,6 +978,7 @@ final class Troca: @unchecked Sendable {
         motivoDaRecusa = nil
         notasDaRecusa = []
         ordemRecusada = nil
+        notaDaEnviada = nil
         situacao = .pending
         situacoes = [:]
         parcial = false
@@ -994,7 +1046,7 @@ final class Troca: @unchecked Sendable {
                 let substitui = trava.withLock { cancelou ? cancelarAntes?.ordem.id : nil }
                 novo = try await motor.planLimitOrder(LimitOrderRequest(walletID: r.walletID, chain: r.chain, account: r.account, sell: r.sell,
                                                                         buy: r.buy, amountIn: r.amountIn, minimumOut: r.minimumOut,
-                                                                        validFor: r.validFor, nonceQueue: fila, replacing: substitui))
+                                                                        validFor: r.validFor, nonceQueue: fila, replacing: substitui, venue: r.venue))
             case .cancelar(let ordem, let via):
                 novo = try await motor.planCancel(ordem, walletID: carteira.id, account: conta, via: via, nonceQueue: fila)
             }
@@ -1156,14 +1208,26 @@ final class Troca: @unchecked Sendable {
         let epocaDosAvisos = Vigias.epocaAgora
         avisar()
         do {
-            let novos = try await motor.submit(assinado, plan: plano)
+            // A marca de que esta carteira usou a 1inch nesta rede, logo antes de a ordem sair para ela: dali em diante a lista
+            // de ordens pergunta a 1inch por esta conta (pentest de 29/11/2026), como no iOS.
+            let carteiraDoPlano = plano.walletID, redeDoPlano = plano.chain
+            let envio = try await motor.submit(assinado, plan: plano, beforeOneInch: {
+                Sessao.shared.alterarOuDepois { metadata in
+                    guard let indice = metadata.wallets.firstIndex(where: { $0.id == carteiraDoPlano }) else { return }
+                    var redes = metadata.wallets[indice].oneInchChains ?? []
+                    guard redes.insert(redeDoPlano.id).inserted else { return }
+                    metadata.wallets[indice].oneInchChains = redes
+                }
+            })
+            let novos = envio.ids
             switch operacao {
             case .troca(let r, _): Self.lembrar([r.sell, r.buy])
             case .limite(let r):
                 Self.lembrar([r.sell, r.buy])
                 let (renova, velha) = trava.withLock { (refazer && podeRefazer, substitui) }
                 if let velha { Renovacoes.esquecer(velha) }
-                if renova, let uid = novos.first { Renovacoes.registrar(uid, pedido: r, avisar: avisosDeOrdem, epoca: epocaDosAvisos) }
+                // O livro e o prazo saem da ordem enviada: so na CoW, so na 1inch ou nas duas (29/11/2026), como no iOS.
+                if renova { Renovacoes.registrar(novos, plano: plano, pedido: r, avisar: avisosDeOrdem, epoca: epocaDosAvisos) }
                 // Os avisos de 24 horas antes de vencer e de executada (fora a carteira com passphrase).
                 if let uid = novos.first, let bytes = Hex.decode(uid), let vence = CoWProtocol.validTo(ofUID: bytes), avisosDeOrdem {
                     VigiaDeOrdens.acompanhar(id: uid, rede: r.chain, venceEm: Date(timeIntervalSince1970: TimeInterval(vence)), epoca: epocaDosAvisos)
@@ -1191,6 +1255,7 @@ final class Troca: @unchecked Sendable {
                     return .some(nil)
                 }
                 ids = novos
+                notaDaEnviada = envio.note
                 etapa = .enviada
                 return nil
             }
@@ -1481,7 +1546,14 @@ final class Troca: @unchecked Sendable {
             troca.buy = buy
             troca.textoDoValor = Fmt.decimalSimples(ordem.remainingSell, casas: sell.decimals)
             let vendido = Saldos.decimal(ordem.remainingSell, casas: sell.decimals)
-            if vendido > 0 {
+            if LimitPriceSide.of(sell: sell, buy: buy) == .buy {
+                // Na compra, o preco do comprado, exato: lido de novo, ele da o mesmo minimo da ordem.
+                if let texto = LimitPriceSide.buyPriceText(amountIn: ordem.remainingSell, minimumOut: ordem.minimumBuy, sellDecimals: sell.decimals,
+                                                           buyDecimals: buy.decimals, separator: NumberStyle.current.decimal) {
+                    troca.textoDoPreco = texto
+                    troca.precoAuto = nil
+                }
+            } else if vendido > 0 {
                 troca.textoDoPreco = textoDoPreco(Saldos.decimal(ordem.minimumBuy, casas: buy.decimals) / vendido)
                 troca.precoAuto = nil
             }
@@ -1502,6 +1574,24 @@ final class Troca: @unchecked Sendable {
         travaDasOutras.withLock {
             outras["edicao"] = troca
             edicaoSuspensa = nil
+        }
+        return troca
+    }
+
+    /// Renovar: a edicao da ordem com o cancelamento na rede (o garantido: a nova nunca convive com a antiga), prazo de
+    /// 30 dias e o livro escolhido (so nas redes da 1inch).
+    static func renovar(_ ordem: OpenOrder, carteira dona: UUID, livro: LimitOrderVenue) throws -> Troca {
+        guard ordem.cancellations.contains(.onchain) else { throw Nucleo.Falha(erro: "troca.naoEdita") }
+        let troca = try editar(ordem, carteira: dona)
+        troca.trava.withLock {
+            if let atual = troca.edicao {
+                troca.edicao = Edicao(ordem: atual.ordem, via: .onchain, sell: atual.sell, buy: atual.buy, carteira: atual.carteira)
+            }
+            troca.renovacao = true
+            troca.livro = OneInchProtocol.supports(ordem.chain) ? livro : .cow
+            if validades(ordem.chain).contains(where: { $0.segundos == 30 * 86_400 }) { troca.validade = 30 * 86_400 }
+            // A ordem com refazer ligado passa o refazer para a nova, no livro escolhido agora (29/11/2026), como no iOS.
+            troca.refazer = Renovacoes.renova(ordem.id)
         }
         return troca
     }
@@ -1536,13 +1626,23 @@ final class Troca: @unchecked Sendable {
             troca.buy = vencida.compra
             troca.textoDoValor = Fmt.decimalSimples(vencida.quantia, casas: vencida.vende.decimals)
             let quantia = Saldos.decimal(vencida.quantia, casas: vencida.vende.decimals)
-            if quantia > 0 {
+            if LimitPriceSide.of(sell: vencida.vende, buy: vencida.compra) == .buy {
+                // Na compra, o preco do comprado, exato: refeita, a ordem leva o mesmo minimo.
+                if let texto = LimitPriceSide.buyPriceText(amountIn: vencida.quantia, minimumOut: vencida.minimo, sellDecimals: vencida.vende.decimals,
+                                                           buyDecimals: vencida.compra.decimals, separator: NumberStyle.current.decimal) {
+                    troca.textoDoPreco = texto
+                    troca.precoAuto = nil
+                }
+            } else if quantia > 0 {
                 troca.textoDoPreco = textoDoPreco(Saldos.decimal(vencida.minimo, casas: vencida.compra.decimals) / quantia)
                 troca.precoAuto = nil
             }
             let opcoes = validades(vencida.rede).compactMap(\.segundos)
             troca.validade = opcoes.first { $0 >= vencida.registro.validFor } ?? opcoes.last ?? troca.validade
             troca.refazer = continuar
+            // No mesmo livro da vencida (29/11/2026). Nas duas, se o plano recusar (o saldo inteiro, outra ordem aberta do
+            // token), o motivo aparece e a escolha do livro esta na mesma tela: "Só CoW" refaz so na CoW.
+            troca.livro = OneInchProtocol.supports(vencida.rede) ? vencida.registro.book : .cow
             troca.substitui = vencida.registro.orderID
             troca.chaveDoAlvo = "\(troca.par)|\(troca.modo.rawValue)|\(troca.precoDeMercado != nil)"
             troca.versaoDoValor += 1
@@ -1775,10 +1875,19 @@ final class Troca: @unchecked Sendable {
             let versaoDoPreco: Int
             let precoCompacto: String?
             let rotuloDoPreco: String
+            /// A moeda em que o preco vem (ao lado do campo): a comprada na venda, a paga na compra.
+            let moedaDoPreco: String
+            /// Compra (pagando com stablecoin ou BNB): os degraus do preco descem ("-5%"), em vez de subir.
+            let compra: Bool
             let recebido: String
             let calculado: Bool
             let validades: [Validade]
             let validade: Double?
+            /// Onde a ordem fica (nas redes com a 1inch, fora da edicao): os tres, o escolhido e a nota dele.
+            let livros: [Livro]
+            let livro: String?
+            let notaDoLivro: String?
+            let alertaDoLivro: Bool
             let semPrazo: String?
             let custodia: String?
             let conferencia: ConferenciaDoPreco?
@@ -1788,6 +1897,7 @@ final class Troca: @unchecked Sendable {
             let refazer: Bool
         }
         struct Linha: Encodable { let rotulo: String; let valor: String }
+        struct Livro: Encodable { let id: String; let titulo: String }
         struct Revisao: Encodable {
             let titulo: String
             let sai: String?
@@ -1876,6 +1986,8 @@ final class Troca: @unchecked Sendable {
         let notasDaRecusa: [String]
         let ordemRecusada: String?
         let valorEmMoeda: Double?
+        /// A ordem dupla que ficou so na CoW: o que houve com a da 1inch, na tela de enviada.
+        let notaDaEnviada: String?
     }
 
     static func dto(_ ativo: Asset) -> Estado.Ativo {
@@ -1925,27 +2037,49 @@ final class Troca: @unchecked Sendable {
             etapa: etapa, frases: atual.map(frases), revisaoVende: ativosDaRevisao.vende.map(Self.dto), revisaoCompra: ativosDaRevisao.compra.map(Self.dto),
             falhaDaMontagem: falhaDaMontagem, cancelou: cancelou, revisao: plano.map(revisaoDTO), resultado: resultadoDTO(), andamento: andamentoDTO(),
             semAndamento: semAndamento, detalheIncerto: detalheIncerto, motivoDaRecusa: motivoDaRecusa,
-            notasDaRecusa: notasDaRecusa, ordemRecusada: ordemRecusada, valorEmMoeda: valorEmMoeda
+            notasDaRecusa: notasDaRecusa, ordemRecusada: ordemRecusada, valorEmMoeda: valorEmMoeda, notaDaEnviada: notaDaEnviada
         )
     }
 
     private func limiteDTO() -> Estado.Limite {
-        let simboloDaCompra = buy?.symbol ?? ""
+        let comprando = lado == .buy
+        let moedaDoPreco = (comprando ? sell?.symbol : buy?.symbol) ?? ""
         let conferenciaDTO: Estado.ConferenciaDoPreco? = {
             let confirmado = precoAceito == chaveDoAceite
             switch conferencia {
             case .ok: return nil
+            // Na compra, a mesma conferencia lida no sentido do campo: pagar mais caro pelo token comprado e o "pior que
+            // o mercado" (`LimitPriceSide.buyAbovePercent`), como no iOS.
+            case .abaixo(let percentual) where lado == .buy:
+                let acima = LimitPriceSide.buyAbovePercent(sellPercentBelow: percentual)
+                return Estado.ConferenciaDoPreco(
+                    texto: preencher(Textos.t("%@%% acima do preço de mercado. A ordem pode sair na hora, comprando acima do mercado até este preço."),
+                                     Fmt.agrupado(acima, casas: acima < 10 ? 1 : 0)),
+                    forte: true, confirmacao: Textos.t("Conferi o preço e quero assim"), confirmado: confirmado
+                )
             case .abaixo(let percentual):
                 return Estado.ConferenciaDoPreco(
                     texto: preencher(Textos.t("%@%% abaixo do preço de mercado. A ordem pode sair na hora, vendendo abaixo do mercado até este preço."),
                                      Fmt.agrupado(percentual, casas: percentual < 10 ? 1 : 0)),
                     forte: true, confirmacao: Textos.t("Conferi o preço e quero assim"), confirmado: confirmado
                 )
+            case .muitoAbaixo(let percentual) where lado == .buy:
+                return Estado.ConferenciaDoPreco(
+                    texto: preencher(Textos.t("%@%% acima do preço de mercado. Confira o número: a ordem sairia na hora, com prejuízo."),
+                                     Fmt.agrupado(LimitPriceSide.buyAbovePercent(sellPercentBelow: percentual), casas: 0)),
+                    forte: true, confirmacao: nil, confirmado: false
+                )
             case .muitoAbaixo(let percentual):
                 return Estado.ConferenciaDoPreco(
                     texto: preencher(Textos.t("%@%% abaixo do preço de mercado. Confira o número: a ordem sairia na hora, com prejuízo."),
                                      Fmt.agrupado(percentual, casas: 0)),
                     forte: true, confirmacao: nil, confirmado: false
+                )
+            case .muitoAcima(let razao) where lado == .buy:
+                return Estado.ConferenciaDoPreco(
+                    texto: preencher(Textos.t("%@%% abaixo do preço de mercado: a ordem provavelmente nunca executa."),
+                                     Fmt.agrupado(LimitPriceSide.buyBelowPercent(sellRatio: razao), casas: 0)),
+                    forte: false, confirmacao: nil, confirmado: true
                 )
             case .muitoAcima(let razao):
                 return Estado.ConferenciaDoPreco(
@@ -1963,18 +2097,52 @@ final class Troca: @unchecked Sendable {
         }
         return Estado.Limite(
             preco: textoDoPreco, versaoDoPreco: versaoDoPreco,
-            precoCompacto: Self.zerosCompactos(textoDoPreco).map { "\($0) \(simboloDaCompra)" },
-            rotuloDoPreco: preencher(Textos.t("Quando 1 %@ valer"), sell?.symbol ?? ""), recebido: recebidoDaOrdem,
+            precoCompacto: Self.zerosCompactos(textoDoPreco).map { "\($0) \(moedaDoPreco)" },
+            // Na compra, o preco e o do token comprado: "Quando 1 ETH valer", pagando USDT.
+            rotuloDoPreco: preencher(Textos.t("Quando 1 %@ valer"), (comprando ? buy?.symbol : sell?.symbol) ?? ""),
+            moedaDoPreco: moedaDoPreco, compra: comprando, recebido: recebidoDaOrdem,
             calculado: recebeExato && deriva == .valor,
             validades: chain.map { Self.validades($0).map { Estado.Validade(segundos: $0.segundos, titulo: $0.titulo) } } ?? [],
             validade: validade,
+            livros: livroDisponivel ? [Estado.Livro(id: "both", titulo: Textos.t("Nas duas")), Estado.Livro(id: "oneInch", titulo: Textos.t("Só 1inch")),
+                                       Estado.Livro(id: "cow", titulo: Textos.t("Só CoW"))] : [],
+            livro: livroDisponivel ? livro.rawValue : nil,
+            notaDoLivro: livroDisponivel ? notaDoLivro : nil,
+            alertaDoLivro: livroDisponivel && livro == .both && !vendeSaldoInteiro,
             semPrazo: chain.flatMap { rede in Self.validades(rede).isEmpty ? preencher(Textos.t("Na %@ a oferta não tem prazo: fica até executar ou você cancelar."), rede.name) : nil },
             custodia: motor?.limitCustodyNote, conferencia: conferenciaDTO, editando: editando,
             podeRefazer: podeRefazer, refazer: refazer && podeRefazer
         )
     }
 
-    /// Refazer quando vencer vale na CoW e com prazo (a ordem "ate cancelar" nao vence).
+    /// A escolha do livro aparece nas redes da 1inch, fora da edicao (editar substitui uma ordem so da CoW).
+    private var livroDisponivel: Bool {
+        guard modo == .limite, edicao == nil || renovacao, let chain else { return false }
+        return OneInchProtocol.supports(chain)
+    }
+
+    private var livroValido: LimitOrderVenue { livroDisponivel ? livro : .cow }
+
+    /// Nas duas, a ordem vende o saldo inteiro do token (na nativa, o embrulhado do valor; o nucleo confere).
+    private var vendeSaldoInteiro: Bool {
+        guard let sell, let quantidade, !quantidade.isZero else { return false }
+        if sell.kind == .native { return true }
+        return quantidade == livre(sell)
+    }
+
+    private var notaDoLivro: String {
+        switch livro {
+        case .both:
+            return vendeSaldoInteiro
+                ? Textos.t("A ordem vai para a CoW e para a 1inch. A primeira que executar leva, e a outra deixa de valer.")
+                : Textos.t("Nas duas, a ordem vende o saldo inteiro do token: assim, depois que uma executa, não sobra nada para a outra. Toque em Máx no valor.")
+        case .oneInch: return Textos.t("A ordem fica só na 1inch. Cancelar é sempre na rede, pagando a taxa da rede.")
+        case .cow: return Textos.t("A ordem fica só na CoW, como sempre.")
+        }
+    }
+
+    /// Refazer quando vencer vale com prazo (a ordem "ate cancelar" nao vence), em qualquer livro: so na CoW, so na 1inch e nas
+    /// duas (29/11/2026), como no iOS.
     private var podeRefazer: Bool {
         guard modo == .limite, validade != nil, let chain else { return false }
         return Renovacoes.suporta(chain)
@@ -2220,6 +2388,13 @@ extension Troca {
             guard let (ordem, dona) = Ordens.shared.daLista(pedido["ordem"]?.stringValue ?? ""),
                   dona == Sessao.shared.metadata.selectedWalletID else { throw Nucleo.Falha(erro: "troca.semOrdem") }
             return try retrato(try editar(ordem, carteira: dona))
+        case "troca.renovar":
+            // Renovar todas: a ordem da lista da carteira em uso, cancelada na rede e refeita com prazo de 30 dias.
+            guard let (ordem, dona) = Ordens.shared.daLista(pedido["ordem"]?.stringValue ?? ""),
+                  dona == Sessao.shared.metadata.selectedWalletID,
+                  Ordens.renovaveis([ordem]).count == 1 else { throw Nucleo.Falha(erro: "troca.semOrdem") }
+            let livro = LimitOrderVenue(rawValue: pedido["livro"]?.stringValue ?? "") ?? .cow
+            return try retrato(try renovar(ordem, carteira: dona, livro: livro))
         case "troca.cancelar":
             guard let ordem = Ordens.shared.ordem(pedido["ordem"]?.stringValue ?? "") else { throw Nucleo.Falha(erro: "troca.semOrdem") }
             let troca = paraCancelar()
@@ -2310,5 +2485,29 @@ extension Troca {
         let nomeDaCarteira: String
         /// A carteira com passphrase que esta versao nao confere: a tela recusa antes de pedir a passphrase e o PIN.
         let semConferencia: Bool
+    }
+}
+
+// MARK: A leitura do contrato do token comprado
+
+extension Troca {
+    /// O token comprado fora da lista na revisao desta troca (a troca ou a ordem limite, nunca o cancelamento) e a compra
+    /// na moeda da rede, para a leitura do contrato (`ContractReading`, a mesma do iOS). Nil: nada a ler.
+    static func compraDaLeitura(alvo: String) -> (Asset, BigUInt?)? {
+        guard let troca = try? instancia(alvo) else { return nil }
+        return troca.trava.withLock { () -> (Asset, BigUInt?)? in
+            guard troca.etapa == .revisao, let atual = troca.atual else { return nil }
+            let pedido: (sell: Asset, buy: Asset, amount: BigUInt, chain: Chain)
+            switch atual {
+            case .troca(let request, _): pedido = (request.sell, request.buy, request.amountIn, request.chain)
+            case .limite(let request): pedido = (request.sell, request.buy, request.amountIn, request.chain)
+            case .cancelar: return nil
+            }
+            guard ContractReading.readsOnTrade(pedido.buy) else { return nil }
+            let compra = ContractReading.nativeEquivalent(amount: pedido.amount, sell: pedido.sell, chain: pedido.chain,
+                                                          sellPrice: Saldos.shared.preco(pedido.sell),
+                                                          nativePrice: Saldos.shared.preco(.native(pedido.chain)))
+            return (pedido.buy, compra)
+        }
     }
 }

@@ -162,6 +162,60 @@ struct StubSource: TradeQuoteSource {
     }
 }
 
+/// Uma porta que o teste abre num evento (a parcial chegou), e nunca pelo relogio. A espera atende ao cancelamento (o prazo
+/// duro da rodada, que cancela os provedores, ou o `timeLimit` do teste): uma porta que nunca abre reprova o teste em vez de
+/// prender o processo.
+final class QuoteGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+    private var waiters: [Int: CheckedContinuation<Bool, Never>] = [:]
+    private var next = 0
+
+    func open() {
+        let ready: [CheckedContinuation<Bool, Never>] = lock.withLock {
+            isOpen = true
+            defer { waiters = [:] }
+            return Array(waiters.values)
+        }
+        for waiter in ready { waiter.resume(returning: true) }
+    }
+
+    /// Verdadeiro quando a porta abriu; falso se a tarefa for cancelada antes.
+    func wait() async -> Bool {
+        let id: Int = lock.withLock {
+            next += 1
+            return next
+        }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                let now: Bool? = lock.withLock {
+                    if isOpen { return true }
+                    if Task.isCancelled { return false }
+                    waiters[id] = continuation
+                    return nil
+                }
+                if let now { continuation.resume(returning: now) }
+            }
+        } onCancel: {
+            let waiting = lock.withLock { waiters.removeValue(forKey: id) }
+            waiting?.resume(returning: false)
+        }
+    }
+}
+
+/// Responde so depois que a porta abre; cancelado antes, nao responde.
+struct GatedSource: TradeQuoteSource {
+    let provider: TradeProvider
+    let gate: QuoteGate
+    let proposal: TradeProposal?
+
+    func propose(_ request: TradeQuoteRequest) async throws -> TradeProposal {
+        guard await gate.wait() else { throw CancellationError() }
+        guard let proposal else { throw TradeProviderError.http(provider, .status(500)) }
+        return proposal
+    }
+}
+
 @Suite("Troca: meta-agregador")
 struct TradeAggregatorTests {
     typealias S = TradeNetworkSupport
@@ -191,41 +245,47 @@ struct TradeAggregatorTests {
         #expect(guaranteed == guaranteed.sorted(by: >))
     }
 
-    @Test("Prazo mole: a primeira parcial sai em ~prazo mole com o que chegou; a final espera o lento")
+    /// Por eventos, e nao pelo relogio de parede: com a maquina carregada, o relogio media a fila do executor (a parcial em
+    /// 3,14 s contra o teto de 2,9 s no CI local de 30/11/2026). Os prazos sao injetados. Antes do prazo mole (aqui de 30 s,
+    /// que os provedores imediatos nunca alcancam), so a final. Depois dele, o lento so responde quando a parcial ja chegou
+    /// (`QuoteGate`): a parcial sai pelo prazo mole, com o que chegou e o lento pendente, e a final espera o lento. Se a
+    /// parcial nao saisse no prazo mole, o prazo duro (30 s) fecharia a rodada sem o lento, e o teste reprovaria pelo
+    /// resultado; o limite de 2 minutos so pega o que nem o prazo duro cortasse.
+    @Test("Prazo mole: a primeira parcial sai no prazo mole com o que chegou; a final espera o lento", .timeLimit(.minutes(2)))
     func softDeadline() async throws {
         let p = try Self.proposals()
-        let aggregator = TradeAggregator(sources: [
-            StubSource(provider: .velora, delay: .milliseconds(20), proposal: p[.velora]),
-            StubSource(provider: .kyberSwap, delay: .milliseconds(900), proposal: p[.kyberSwap]),
-        ])
-        let start = ContinuousClock.now
-        var snapshots = [(Duration, TradeQuoteSet)]()
-        for await set in aggregator.updates(try S.baseIntent(), costs: .free) {
-            snapshots.append((ContinuousClock.now - start, set))
-        }
-        // Prazo mole de 1,5 s: a Kyber (0,9 s) chega antes, entao so ha a final, com as duas.
-        #expect(snapshots.last?.1.isFinal == true)
-        #expect(snapshots.last?.1.ranked.count == 2)
+        // Os prazos da tela nao mudaram: as parciais a partir de 1,5 s, a rodada fecha em 4 s.
+        #expect(TradeAggregator.softDeadline == .milliseconds(1_500) && TradeAggregator.hardDeadline == .seconds(4))
 
-        let slow = TradeAggregator(sources: [
-            StubSource(provider: .velora, delay: .milliseconds(20), proposal: p[.velora]),
-            // 3,2 s, entre o prazo mole (1,5 s) e o duro (4 s): folga para o runner do CI
-            // carregado, onde o relogio atrasou 1,1 s (18/10/2026); a parcial ainda tem de
-            // sair antes da Kyber.
-            StubSource(provider: .kyberSwap, delay: .milliseconds(3_200), proposal: p[.kyberSwap]),
+        let quick = TradeAggregator(sources: [
+            StubSource(provider: .velora, delay: .zero, proposal: p[.velora]),
+            StubSource(provider: .kyberSwap, delay: .zero, proposal: p[.kyberSwap]),
         ])
-        let begin = ContinuousClock.now
-        var parts = [(Duration, TradeQuoteSet)]()
-        for await set in slow.updates(try S.baseIntent(), costs: .free) {
-            parts.append((ContinuousClock.now - begin, set))
+        var snapshots = [TradeQuoteSet]()
+        for await set in quick.updates(try S.baseIntent(), costs: .free, softDeadline: .seconds(30), hardDeadline: .seconds(40)) {
+            snapshots.append(set)
+        }
+        #expect(snapshots.count == 1)
+        #expect(snapshots.last?.isFinal == true)
+        #expect(snapshots.last?.ranked.count == 2)
+
+        let gate = QuoteGate()
+        let slow = TradeAggregator(sources: [
+            StubSource(provider: .velora, delay: .zero, proposal: p[.velora]),
+            GatedSource(provider: .kyberSwap, gate: gate, proposal: p[.kyberSwap]),
+        ])
+        var parts = [TradeQuoteSet]()
+        for await set in slow.updates(try S.baseIntent(), costs: .free, softDeadline: .milliseconds(50), hardDeadline: .seconds(30)) {
+            parts.append(set)
+            if !set.isFinal { gate.open() }
         }
         #expect(parts.count == 2)
-        #expect(parts.first?.1.isFinal == false)
-        #expect(parts.first?.1.ranked.map(\.quote.provider) == [.velora])
-        #expect(parts.first?.1.pending == [.kyberSwap])
-        #expect((parts.first?.0 ?? .zero) < .milliseconds(2_900))
-        #expect(parts.last?.1.isFinal == true)
-        #expect(parts.last?.1.ranked.count == 2)
+        #expect(parts.first?.isFinal == false)
+        #expect(parts.first?.ranked.map(\.quote.provider) == [.velora])
+        #expect(parts.first?.pending == [.kyberSwap])
+        #expect(parts.last?.isFinal == true)
+        #expect(parts.last?.ranked.count == 2)
+        #expect(parts.last?.pending.isEmpty == true)
     }
 
     @Test("Cada provedor de troca tem endereco em Endpoints.trade")

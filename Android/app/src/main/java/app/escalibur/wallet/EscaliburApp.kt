@@ -17,6 +17,10 @@ class EscaliburApp : Application() {
         super.onCreate()
         Cofre.iniciar(this)
         Vigia.iniciar(this)
+        // As logos baixadas ficam no no_backup do app; o apagar tudo as apaga (`Logos.apagarDisco`).
+        app.escalibur.wallet.ui.comp.Logos.iniciar(this)
+        // A escolha do icone do modo calculadora, antes de qualquer tela: a capa da abertura ja sabe se mostra o selo.
+        app.escalibur.wallet.ui.calculadora.ModoCalculadora.iniciar(this)
         // A tela do celular apagou: o app trava na hora, como no iPhone quando ele bloqueia
         // (protectedDataWillBecomeUnavailable). Quem pega o celular depois passa pelo PIN do app.
         registerReceiver(object : BroadcastReceiver() {

@@ -205,6 +205,8 @@ struct HardenedFaceChangeView: View {
             }
             .padding(.horizontal, Space.gutter)
             .padding(.vertical, Space.md)
+            // Termina numa nota: o respiro da lista de Ajustes acima da barra de abas.
+            .padding(.bottom, Space.xl)
         }
         .background(Palette.void.ignoresSafeArea())
         .navigationTitle("")

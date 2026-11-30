@@ -36,7 +36,9 @@ enum XRPLTestNetwork {
         let loaded = files
         let server: @Sendable (String) -> String = { host in host.hasPrefix("clio") ? "clio" : "rippled" }
         let fake = FakeRPC()
-        fake.on("ledger", data: loaded["ledger-validated"]!)
+        // A ponta gravada, fechada agora: com duas pontas so, o leitor so fixa o ledger quando as duas provam estar em dia pelo
+        // `close_time` (revisoes de 30/11/2026).
+        fake.on("ledger") { _, _ in try Self.closedNow(loaded["ledger-validated"]!) }
         fake.on("server_info", data: serverInfo ?? loaded["server_info"]!)
         fake.on("fee", data: loaded["fee"]!)
         fake.on("account_tx", data: loaded["account_tx-exchange"]!)
@@ -59,6 +61,16 @@ enum XRPLTestNetwork {
     }
 
     static func reader(_ fake: FakeRPC) -> XRPLReader { XRPLReader(transport: fake, providers: providers) }
+
+    /// A resposta `ledger` com o `close_time` de agora (segundos desde 01/01/2000).
+    static func closedNow(_ data: Data) throws -> Data {
+        guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any], var result = root["result"] as? [String: Any],
+              var header = result["ledger"] as? [String: Any] else { return data }
+        header["close_time"] = Int(Date().timeIntervalSince1970 - XRPLPlanner.rippleEpoch)
+        result["ledger"] = header
+        root["result"] = result
+        return try JSONSerialization.data(withJSONObject: root)
+    }
 
     /// A resposta de `submit` que um servidor da, com o hash informado.
     static func submitted(_ result: String, hash: String) -> Data {

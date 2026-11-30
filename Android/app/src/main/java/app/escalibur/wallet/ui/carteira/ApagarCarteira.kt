@@ -99,6 +99,8 @@ object RemocaoDeCarteira {
         } catch (falha: FalhaDoNucleo) {
             // Travado no meio, a remocao fica para o destravar: os avisos dela saem da gaveta ja (rodada 16).
             if (falha.codigo == "sessao.travada") Vigia.limparGaveta()
+            // A carteira saiu, e o apagar tudo nao confirmou: a lista ja vem sem ela, e o aviso diz o que ficou.
+            if (falha.codigo == "sessao.apagarIncompleto") { Vigia.limparGaveta(); runCatching { App.recarregar() } }
             Avisos.mostrar(Autorizacao.mensagemDeRecusa(falha) ?: t("Não foi possível remover agora."))
         }
         return false

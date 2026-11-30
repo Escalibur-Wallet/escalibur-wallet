@@ -32,6 +32,9 @@ struct AddCustomTokenView: View {
     @State private var issuedMode = false
     /// O mesmo contrato achado em mais de uma rede: o dono escolhe a da moeda.
     @State private var found: [Found] = []
+    /// A leitura do contrato da previa: com risco alto, a acao principal vira "Nao adicionar".
+    @State private var contractCard: ContractReadingCard?
+    @State private var confirmingRisk = false
 
     struct Found: Identifiable {
         let chain: Chain
@@ -63,7 +66,13 @@ struct AddCustomTokenView: View {
                 .padding(.bottom, Space.xl)
             }
             // A previa comeca do topo: o nome e o selo antes do contrato.
-            .onChange(of: facts) { proxy.scrollTo("topo", anchor: .top) }
+            .onChange(of: facts) {
+                contractCard = nil
+                proxy.scrollTo("topo", anchor: .top)
+                #if DEBUG
+                Task { await DebugDemo.scrollToReading(proxy) }
+                #endif
+            }
         }
         .scrollDismissesKeyboard(.interactively)
         .background(Palette.void.ignoresSafeArea())
@@ -384,8 +393,10 @@ struct AddCustomTokenView: View {
 
             ContractPanel(asset: asset).padding(.top, Space.md)
 
-            Banner(kind: .caution, title: String(localized: "Não verificado pela Escalibur"), message: TokenReasonText.anyoneCanCreate)
-                .padding(.top, Space.md)
+            // Sem o fundo, so o icone e o texto na pagina (pedido do dono, 30/11/2026); o vao maior faz o papel da caixa.
+            Banner(kind: .caution, title: String(localized: "Não verificado pela Escalibur"), message: TokenReasonText.anyoneCanCreate,
+                   plain: true)
+                .padding(.top, Space.lg)
 
             if !facts.reasons.isEmpty {
                 VStack(alignment: .leading, spacing: Space.xs) {
@@ -406,9 +417,22 @@ struct AddCustomTokenView: View {
                 bullet(reason, icon: "arrow.up.circle", color: Palette.ink).padding(.top, Space.md)
             }
 
-            PrimaryButton(title: String(localized: "Adicionar à carteira")) { save(asset) }
+            // A leitura logo antes dos botoes: a decisao fica colada as provas.
+            ContractReadingSection(asset: asset, flaggedBySource: facts.reasons.contains(.flaggedBySource), onCard: { contractCard = $0 },
+                                   style: .plain)
                 .padding(.top, Space.lg)
-                .accessibilityIdentifier("adicionar-a-carteira")
+            // Ja salva (o toque que salvou, enquanto a tela fecha, ou um segundo toque), o botao diz isso e nao salva de novo:
+            // a lista vem da sessao, nao do que havia quando a tela abriu.
+            Group {
+                if Self.isSaved(asset, in: session.metadata.customTokens) {
+                    PrimaryButton(title: String(localized: "Esta moeda já está na carteira."), enabled: false) {}
+                        .accessibilityIdentifier("ja-na-carteira")
+                } else {
+                    ContractReadingAddActions(asset: asset, card: contractCard, confirming: $confirmingRisk, onDecline: onDone) { save(asset) }
+                }
+            }
+            .padding(.top, Space.lg)
+            .id("leitura")
             TertiaryButton(title: String(localized: "Voltar e corrigir")) {
                 self.facts = nil
             }
@@ -433,9 +457,21 @@ struct AddCustomTokenView: View {
         }
     }
 
+    /// A moeda ja esta entre as custom: o mesmo contrato (ou codigo e emissor) na mesma rede; na EVM, sem
+    /// diferenca de maiusculas (a mesma regra do Receber). Para o botao e para a pagina de onde se veio.
+    static func isSaved(_ asset: Asset, in custom: [Asset]) -> Bool {
+        custom.contains { token in
+            guard token.chainID == asset.chainID else { return false }
+            if token.id == asset.id || token.kind == asset.kind { return true }
+            guard asset.chain?.family == .evm, let saved = CustomToken.reference(token.kind), let reference = CustomToken.reference(asset.kind)
+            else { return false }
+            return saved.lowercased() == reference.lowercased()
+        }
+    }
+
     private func save(_ asset: Asset) {
         var list = session.metadata.customTokens
-        guard !list.contains(where: { $0.id == asset.id }) else { onDone(); return }
+        guard !Self.isSaved(asset, in: list) else { onDone(); return }
         list.append(asset)
         session.metadata.customAssets = list
         do {
@@ -454,6 +490,41 @@ struct AddCustomTokenView: View {
             await portfolio.refresh(wallet, session: session)
         }
         onDone()
+    }
+}
+
+/// As acoes da conferencia de adicionar moeda, pela leitura do contrato: enquanto le, o
+/// "Adicionar" espera; com risco alto, a principal e "Nao adicionar" e adicionar fica na
+/// secundaria, depois de confirmar. Cautela nao bloqueia nada, e o erro de leitura tambem nao.
+struct ContractReadingAddActions: View {
+    let asset: Asset
+    let card: ContractReadingCard?
+    @Binding var confirming: Bool
+    let onDecline: () -> Void
+    let onAdd: () -> Void
+
+    var body: some View {
+        VStack(spacing: Space.xs) {
+            if let card, let gate = card.gate {
+                // Laca branca, nao lima: o lima e a cor de seguir, e ao lado do vermelho viraria semaforo.
+                PrimaryButton(title: gate.decline, light: true, action: onDecline)
+                    .accessibilityIdentifier("nao-adicionar")
+                SecondaryButton(title: gate.proceed) { confirming = true }
+                    .accessibilityIdentifier("adicionar-mesmo-assim")
+            } else {
+                // Sem leitura nesta rede, nada espera; lendo, o botao espera o veredito.
+                let waiting = ContractReading.supports(asset) && (card == nil || card?.phase == .reading)
+                PrimaryButton(title: String(localized: "Adicionar à carteira"), loading: waiting, action: onAdd)
+                    .accessibilityIdentifier("adicionar-a-carteira")
+            }
+        }
+        .sensoryFeedback(.warning, trigger: card?.tone) { _, new in new == .high }
+        .whiteAlert(LocalizedStringKey(card?.gate?.confirmTitle ?? ""), isPresented: $confirming) {
+            Button(String(localized: "Cancelar"), role: .cancel) {}
+            Button(card?.gate?.confirmAction ?? "", role: .destructive, action: onAdd)
+        } message: {
+            Text(card?.gate?.confirmMessage ?? "")
+        }
     }
 }
 

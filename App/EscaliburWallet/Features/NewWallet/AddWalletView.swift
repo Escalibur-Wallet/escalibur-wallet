@@ -10,6 +10,11 @@ struct AddWalletView: View {
     @State private var path: [Route] = []
     @State private var creating = false
     @State private var openingEnvelope = false
+    /// Conectar uma Escalibur Cold. O Face ID ou o PIN e pedido pela propria conversa, antes de parear (`ColdConnectModel`).
+    @State private var connectingCold = false
+    /// Abrir a sessao da Escalibur Cold ja pareada com este iPhone (decisao do dono, 29/11/2026).
+    @State private var openingCold = false
+    private let pairings = ColdPairings.shared
     /// Super Security em "Bloquear as carteiras": criar e importar recusam antes das palavras; so observar continua.
     @State private var wordsBlocked = false
 
@@ -22,7 +27,8 @@ struct AddWalletView: View {
                 WalletOrbit(height: 260).padding(.top, Space.xs)
                 // Centrado sob o selo em orbita: titulo e frase de apoio no mesmo eixo dele.
                 VStack(spacing: Space.xxs) {
-                    Text(isFirst ? "Sua primeira carteira" : "Adicionar carteira")
+                    // Com a Escalibur Cold pareada, a lista vazia nao e a primeira carteira: a fria so nao esta aberta.
+                    Text(isFirst && !pairings.hasPairing ? "Sua primeira carteira" : "Adicionar carteira")
                         .typeStyle(.title).foregroundStyle(Palette.ink)
                     Text("Uma frase, um endereço em cada rede. As chaves ficam só neste iPhone.")
                         .typeStyle(.body).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
@@ -36,6 +42,19 @@ struct AddWalletView: View {
                         .padding(.horizontal, Space.gutter).padding(.top, Space.md)
                 }
                 VStack(spacing: 0) {
+                    // Com uma Escalibur Cold pareada, abrir a sessao dela vem antes de tudo: e o que este iPhone guarda dela.
+                    if pairings.hasPairing {
+                        row(String(localized: "Abrir a Escalibur Cold"), String(localized: "Encoste para ver a carteira fria."), "wave.3.right") {
+                            openingCold = true
+                        }
+                        .accessibilityIdentifier("abrir-fria")
+                    }
+                    // A fria vem primeiro: nao pede palavras, mas o Super Security que bloqueia carteiras novas a bloqueia tambem.
+                    row(String(localized: "Conectar uma Escalibur Cold"), String(localized: "A carteira fria assina por aproximação."), "candybarphone") {
+                        Task { await openCold() }
+                    }
+                    .disabled(wordsBlocked)
+                    .accessibilityIdentifier("adicionar-fria")
                     row(String(localized: "Importar com a senha da carteira"), String(localized: "Você já tem 12 ou 24 palavras de outra carteira."), "text.word.spacing") {
                         path.append(.responsibility)
                     }
@@ -55,7 +74,10 @@ struct AddWalletView: View {
                 }
             }
             .background(Palette.void.ignoresSafeArea())
-            .task { wordsBlocked = session.addingWordsBlocked }
+            .task {
+                wordsBlocked = session.addingWordsBlocked
+                await pairings.refresh()
+            }
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .responsibility:
@@ -80,12 +102,31 @@ struct AddWalletView: View {
         .fullScreenCover(isPresented: $creating) {
             NewWalletFlow(isFirstWallet: isFirst) { creating = false; if !session.metadata.wallets.isEmpty { onFinished() } }
         }
+        .fullScreenCover(isPresented: $connectingCold) {
+            ColdConnectFlow {
+                connectingCold = false
+                if session.metadata.wallets.contains(where: \.isCold) { onFinished() }
+            }
+        }
+        .fullScreenCover(isPresented: $openingCold) {
+            ColdConnectFlow(opening: true) {
+                openingCold = false
+                if session.coldSession != nil { onFinished() }
+            }
+        }
         .fullScreenCover(isPresented: $openingEnvelope) {
             OpenEnvelopeFlow(initialURL: nil) {
                 openingEnvelope = false
                 if !session.metadata.wallets.isEmpty { onFinished() }
             }
         }
+    }
+
+    /// O bloqueio do Super Security lido de novo na hora. O Face ID ou o PIN vem depois, na conversa com a fria, antes do
+    /// primeiro toque (`ColdConnectModel`): uma vez so, e tambem quando ela abre por outro caminho.
+    private func openCold() async {
+        guard !session.addingWordsBlocked else { return wordsBlocked = true }
+        connectingCold = true
     }
 
     private func row(_ title: String, _ subtitle: String, _ icon: String, action: @escaping () -> Void) -> some View {

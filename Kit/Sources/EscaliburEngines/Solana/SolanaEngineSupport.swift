@@ -143,6 +143,8 @@ enum SolanaEngineProblem: Error, Equatable, Sendable, CaseIterable {
     case nothingToSpend
     case limitOrdersUnavailable
     case signedMismatch
+    /// Envio pela Escalibur Cold sem a conta de nonce da Escalibur: falta o "Preparar a Solana".
+    case nonceNotPrepared
 }
 
 // MARK: Transacao assinada

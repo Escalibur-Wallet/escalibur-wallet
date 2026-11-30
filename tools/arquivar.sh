@@ -91,6 +91,8 @@ segunda_fase() {
     done
     (cd Kit && swift package dump-package 2>/dev/null) | python3 -I tools/flags-do-pacote.py Kit/Package.swift \
         || { echo "o Package.swift define uma flag do Swift que o verificador nao conhece: nada foi montado" >&2; exit 1; }
+    # As chaves de API (1inch e Alchemy) na pasta que o app leva, de fora do repositorio: sem as duas, nada e montado.
+    python3 -I tools/segredos.py --exigir "$aqui" || { echo "faltam as chaves de API: nada foi montado" >&2; exit 1; }
     # O log inteiro, e nao `-quiet`: as flags que o compilador recebeu de fato sao conferidas nele, todo modulo nosso
     # compilado ao menos uma vez (o build e do zero, na copia limpa). O manifesto podia se avaliar de um jeito na
     # conferencia acima e de outro no build (decima passada).
@@ -117,7 +119,7 @@ segunda_fase() {
     # O texto do binario guardado antes: um strings que falhasse deixava o if falso e a trava passava (rodada 2 da revisao de seguranca).
     local texto
     texto=$(strings -a -arch all "$app/EscaliburWallet") || { echo "o strings do binario falhou" >&2; exit 1; }
-    if grep -E "abandon abandon abandon|DebugDemo|envio-incerto|enviar-eth|-alarme-versao|-versao-expirada|-versao-obrigatoria|-tentou-atualizar" <<<"$texto"; then
+    if grep -E "abandon abandon abandon|DebugDemo|EnclaveSpike|experimento-se|contar-chaves-se|envio-incerto|enviar-eth|-alarme-versao|-versao-expirada|-versao-obrigatoria|-tentou-atualizar" <<<"$texto"; then
         echo "o binario de distribuicao carrega codigo do modo demo" >&2
         exit 1
     fi

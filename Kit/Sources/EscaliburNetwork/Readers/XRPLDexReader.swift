@@ -141,21 +141,12 @@ extension XRPLReader {
         }
     }
 
-    /// Le o ledger validado num servidor e faz a mesma leitura, nesse ledger, em dois
-    /// servidores. As duas respostas tem de ser iguais.
+    /// A mesma leitura em dois donos, no ledger fixado por `pinnedPair`. As duas respostas tem de ser iguais. Antes o ledger
+    /// saia da ponta de um servidor so: um dono parado fixava a leitura num ledger velho (29/11/2026).
     private func agreeingAtValidatedLedger<T: Sendable & Equatable>(
         field: String, _ read: @escaping @Sendable (Provider, UInt32) async throws -> T
     ) async throws -> T {
-        let providers = await pool.available()
-        let transport = self.transport
-        let ledger = try await Quorum.first(providers, pool: pool) { provider in
-            try Self.parseValidatedLedger(try Self.checked(try await Self.call(transport, provider.baseURL, "ledger", [
-                "ledger_index": .string("validated"),
-            ]), "ledger"))
-        }
-        let readings = try await Quorum.collect(providers, pool: pool, count: 2) { provider in
-            try await read(provider, ledger)
-        }
+        let readings = try await pinnedPair(read)
         guard readings[0].value == readings[1].value else { throw ReaderError.providersDisagree(field: field) }
         return readings[0].value
     }

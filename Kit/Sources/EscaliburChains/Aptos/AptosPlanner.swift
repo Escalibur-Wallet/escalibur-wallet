@@ -143,6 +143,12 @@ public enum AptosPlanner {
     /// A transacao vale ate 2 minutos depois da hora do ledger lida: os 60 s de vida do
     /// plano mais uma folga para chegar a um bloco.
     public static let validitySeconds: UInt64 = UInt64(SigningPlan.lifetime) + 60
+
+    /// Quanto a transacao vale: 2 minutos assinada aqui; na Escalibur Cold, 600 s (o toque, a revisao, a passphrase e o QR;
+    /// PEDIDO-FORMATO, redes novas pela fria). A Aptos aceita qualquer expiracao futura; o numero de sequencia impede repetir.
+    public static func validity(_ window: SigningWindow) -> UInt64 {
+        window == .coldDevice ? UInt64(SigningWindow.coldSeconds) : validitySeconds
+    }
     /// Diferenca maxima entre o relogio do aparelho e a hora do ledger.
     public static let clockTolerance: TimeInterval = 120
 
@@ -198,7 +204,7 @@ public enum AptosPlanner {
     /// estimativa.
     public static func planSend(
         walletID: UUID, owner: AptosOwner, to destination: String, amount: BigUInt,
-        state: AptosAccountState, gasUsed: UInt64, now: Date = .now
+        state: AptosAccountState, gasUsed: UInt64, now: Date = .now, window: SigningWindow = .immediate
     ) throws -> SigningPlan {
         let sender = try ownerAddress(owner)
         try checkState(state, sender: sender, now: now)
@@ -215,7 +221,7 @@ public enum AptosPlanner {
 
         let raw = AptosRawTransaction(
             sender: sender, sequenceNumber: state.sequenceNumber, recipient: recipient, amount: value,
-            maxGasAmount: gas, gasUnitPrice: price, expirationTimestampSecs: state.ledgerTimestamp + validitySeconds,
+            maxGasAmount: gas, gasUnitPrice: price, expirationTimestampSecs: state.ledgerTimestamp + validity(window),
             chainID: mainnetChainID
         )
         let transfer = try AptosTransfer(raw: raw, path: owner.path, publicKey: owner.publicKey)

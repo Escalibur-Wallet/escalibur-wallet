@@ -145,6 +145,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         Cofre.primeiroPlano(this)
+        // O cartao dos apps recentes com o nome e o icone da calculadora, com o modo ligado.
+        app.escalibur.wallet.ui.calculadora.ModoCalculadora.naFrente(this)
     }
 
     override fun onPause() {

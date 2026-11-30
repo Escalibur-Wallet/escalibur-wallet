@@ -39,7 +39,28 @@ struct TONTransmissionAndActivityTests {
         let deadlines = TONSendEngine.Deadlines()
         let id = try await R.engine(try Self.accepting(hash), deadlines: deadlines).broadcast([signed], chain: .ton)
         #expect(id == Hex.encode(hash))
-        #expect(await deadlines.deadline(for: id) == R.now.addingTimeInterval(TONPlanner.validitySeconds))
+        // Mensagem sem o corpo de uma carteira: o prazo mais longo dos dois (o da fria), e "venceu" nunca sai cedo.
+        #expect(await deadlines.deadline(for: id) == R.now.addingTimeInterval(TONPlanner.longestValidity))
+    }
+
+    @Test("Prazo do acompanhamento: o valid_until do corpo assinado, 2 minutos aqui e 600 s na fria, em V4R2 e V5R1")
+    func deadlineByOrigin() throws {
+        let key = [UInt8](repeating: 0x21, count: 32)
+        let destino = TONAddress(workchain: 0, hash: [UInt8](repeating: 0x55, count: 32))
+        for version in [TONWalletVersion.v4r2, .v5r1] {
+            let wallet = try TONWallet(publicKey: key, version: version)
+            for (seconds, deploy) in [(120.0, false), (600.0, true)] {
+                let until = UInt32(R.now.timeIntervalSince1970 + seconds)
+                let transfer = try TONTransfer(
+                    wallet: wallet, path: DefaultPaths.path(for: .ton), seqno: 1, validUntil: until,
+                    messages: [TONOutgoingMessage(destination: destino, amount: 1, bounce: false, body: nil)],
+                    mode: TONSendMode.standard | TONSendMode.ignoreErrors, deploy: deploy
+                )
+                let root = try transfer.externalMessage(body: try transfer.signedBody(signature: [UInt8](repeating: 7, count: 64)))
+                #expect(TONSendEngine.validUntil(root) == until, "\(version) \(seconds)")
+                #expect(TONSendEngine.deadline(root, sentAt: R.now) == R.now.addingTimeInterval(seconds), "\(version) \(seconds)")
+            }
+        }
     }
 
     @Test("Transmissao do que nao e mensagem externa, ou com id trocado: recusada sem sair nada")
@@ -91,7 +112,7 @@ struct TONTransmissionAndActivityTests {
         }
         let deadlines = TONSendEngine.Deadlines()
         let id = try await R.engine(transport, deadlines: deadlines).broadcast([signed], chain: .ton)
-        let deadline = R.now.addingTimeInterval(TONPlanner.validitySeconds)
+        let deadline = R.now.addingTimeInterval(TONPlanner.longestValidity)
         #expect(await R.engine(transport, deadlines: deadlines, now: deadline.addingTimeInterval(30)).status(id, chain: .ton) == .pending)
         #expect(await R.engine(transport, deadlines: deadlines, now: deadline.addingTimeInterval(90)).status(id, chain: .ton)
             == .failed(reason: TONEngineText.failure("expired")))

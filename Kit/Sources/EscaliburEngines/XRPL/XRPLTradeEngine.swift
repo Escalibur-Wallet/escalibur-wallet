@@ -48,6 +48,9 @@ struct XRPLTradeEngine: TradeEngine {
     /// A troca e tudo ou nada na hora; o `Expiration` so existe porque a oferta sempre
     /// leva um. O `LastLedgerSequence` (uns 80 segundos) vence antes.
     static let swapExpiration: TimeInterval = 5 * 60
+    /// Na Escalibur Cold, a transacao vale 150 ledgers (300 com a linha de confianca antes, uns 20 minutos): a oferta tudo ou
+    /// nada leva um Expiration que passa disso, para nunca entrar ja vencida e so pagar a taxa.
+    static let coldSwapExpiration: TimeInterval = 30 * 60
     /// Limite da linha de confianca que a troca abre: um trilhao de unidades, na pratica
     /// sem teto para um token de valor unitario.
     static let trustLimit = "1000000000000"
@@ -112,20 +115,23 @@ struct XRPLTradeEngine: TradeEngine {
         )
         let plan = try await offerPlan(
             walletID: request.walletID, account: request.account, sell: sell, buy: buy, give: request.amountIn, receive: quote.minimumOut,
-            expiration: Date().addingTimeInterval(Self.swapExpiration), timeInForce: .fillOrKill
+            expiration: Date().addingTimeInterval(request.signsOnColdDevice ? Self.coldSwapExpiration : Self.swapExpiration),
+            timeInForce: .fillOrKill, window: request.signsOnColdDevice ? .coldDevice : .immediate
         )
         return quote.unanchored ? plan.addingWarnings([.uncomparedPrice]) : plan
     }
 
     /// Oferta que fica no livro: entrega `amountIn`, recebe no minimo `minimumOut`
-    /// (calculado pelo app a partir do preco digitado), ate `validFor`.
+    /// (calculado pelo app a partir do preco digitado), ate `validFor`. Assinada na Escalibur Cold, o LastLedgerSequence e o
+    /// da fria (`XRPLPlanner.validityLedgers`).
     func planLimitOrder(_ request: LimitOrderRequest) async throws -> SigningPlan {
         let (sell, buy) = try sides(request.chain, request.sell, request.buy)
         try XRPLEngineSupport.owner(request.account)
         return try await offerPlan(
             walletID: request.walletID, account: request.account, sell: sell, buy: buy, give: request.amountIn, receive: request.minimumOut,
             // Sem prazo pedido, a oferta vai sem Expiration: fica ate executar ou o dono cancelar.
-            expiration: request.validFor.map { Date().addingTimeInterval($0) }, timeInForce: .goodTilExpiration
+            expiration: request.validFor.map { Date().addingTimeInterval($0) }, timeInForce: .goodTilExpiration,
+            window: request.signsOnColdDevice ? .coldDevice : .immediate, batch: request.batch
         )
     }
 
@@ -133,7 +139,7 @@ struct XRPLTradeEngine: TradeEngine {
     /// com o `TrustSet` antes quando a conta ainda nao aceita o token comprado.
     private func offerPlan(
         walletID: UUID, account owner: DerivedAccount, sell: XRPLTradeSide, buy: XRPLTradeSide, give: BigUInt, receive: BigUInt,
-        expiration: Date?, timeInForce: XRPLTimeInForce
+        expiration: Date?, timeInForce: XRPLTimeInForce, window: SigningWindow, batch: LimitOrderRequest.LimitOrderBatch? = nil
     ) async throws -> SigningPlan {
         do {
             async let ledgerState = reader.ledgerState()
@@ -142,21 +148,36 @@ struct XRPLTradeEngine: TradeEngine {
             async let buyLine = line(buy, account: owner.address)
             let ledger = try await ledgerState
             var account = try await accountState
+            // Uma ordem da lista "Para assinar" da fria, assinada com as anteriores antes de qualquer uma ir a rede: a
+            // Sequence segue as transacoes delas, a reserva conta os objetos delas e o saldo conta o que elas vendem.
+            let others = batch?.othersSelling ?? BigUInt()
+            if let batch {
+                guard let ahead = UInt32(exactly: batch.plannedAhead) else { throw XRPLPlanError.transaction(.invalidSequence) }
+                account.sequenceReadings = try account.sequenceReadings.map { sequence in
+                    let (next, overflow) = sequence.addingReportingOverflow(ahead)
+                    guard !overflow else { throw XRPLPlanError.transaction(.invalidSequence) }
+                    return next
+                }
+                account.ownerCount += batch.objectsAhead
+                if sell.isXRP { account.balance = account.balance.subtractingReportingUnderflow(others) ?? BigUInt() }
+            }
             if !sell.isXRP {
                 // O planejador confere a reserva e o XRP; o saldo do token vendido e daqui.
                 guard let line = try await sellLine,
-                      let held = XRPLUnits.units(line.balance, decimals: sell.asset.decimals, roundingUp: false), held >= give
+                      let held = XRPLUnits.units(line.balance, decimals: sell.asset.decimals, roundingUp: false), held >= give + others
                 else { throw SendEngineError.message(kitText("Saldo de \(sell.asset.symbol) insuficiente para esta ordem.")) }
             }
             let boughtLine = try await buyLine
-            let needsTrustline = !buy.isXRP && boughtLine == nil
+            let needsTrustline = !buy.isXRP && boughtLine == nil && !(batch?.trustlinesAhead.contains(buy.asset.id) ?? false)
+            // Na fria, com a linha antes ou numa lista "Para assinar", sao varios pedidos: as transacoes valem o prazo de dois.
+            let requests = needsTrustline || batch != nil ? 2 : 1
 
             var trust: SigningPlan?
             if needsTrustline, let token = buy.curated {
                 let line = try XRPLPlanner.planTrustline(
                     XRPLTrustlineIntent(currency: token.currency, issuer: token.issuer, limit: Self.trustLimit),
                     signer: try .init(path: owner.path, publicKey: owner.publicKey), account: account, ledger: ledger,
-                    curated: curated, walletID: walletID
+                    curated: curated, walletID: walletID, window: window, requests: requests
                 )
                 account = try XRPLPlanComposer.stateAfter(line, account: account)
                 trust = line
@@ -167,7 +188,7 @@ struct XRPLTradeEngine: TradeEngine {
                     sell: true, passive: false, timeInForce: timeInForce
                 ),
                 signer: try .init(path: owner.path, publicKey: owner.publicKey), account: account, ledger: ledger,
-                curated: curated, walletID: walletID
+                curated: curated, walletID: walletID, window: window, requests: requests
             )
             try Self.verify(offer, sell: sell, buy: buy, give: give, receive: receive, timeInForce: timeInForce)
             // Tipo, titulo, linhas e movimentos sao do planejador; com a linha de
@@ -233,6 +254,14 @@ struct XRPLTradeEngine: TradeEngine {
     func planCancel(
         _ order: OpenOrder, walletID: UUID, account: DerivedAccount, via: OpenOrder.Cancellation, nonceQueue: PendingNonceQueue?
     ) async throws -> SigningPlan {
+        try await planCancel(order, walletID: walletID, account: account, via: via, nonceQueue: nonceQueue, signsOnColdDevice: false)
+    }
+
+    /// Assinado na Escalibur Cold, o cancelamento leva o LastLedgerSequence da fria.
+    func planCancel(
+        _ order: OpenOrder, walletID: UUID, account: DerivedAccount, via: OpenOrder.Cancellation, nonceQueue: PendingNonceQueue?,
+        signsOnColdDevice: Bool
+    ) async throws -> SigningPlan {
         guard via == .onchain, order.chain == .xrpl, let sequence = UInt32(order.id) else {
             throw SendEngineError.message(kitText("Esta oferta não é do XRP Ledger."))
         }
@@ -246,7 +275,8 @@ struct XRPLTradeEngine: TradeEngine {
             }
             return try XRPLPlanner.planCancelOffer(
                 XRPLCancelOfferIntent(offerSequence: sequence), signer: try .init(path: account.path, publicKey: account.publicKey),
-                account: try await accountState, ledger: try await ledgerState, walletID: walletID
+                account: try await accountState, ledger: try await ledgerState, walletID: walletID,
+                window: signsOnColdDevice ? .coldDevice : .immediate
             )
         } catch {
             throw XRPLEngineSupport.translate(error)
@@ -254,6 +284,21 @@ struct XRPLTradeEngine: TradeEngine {
     }
 
     // MARK: Transmissao
+
+    /// Antes de transmitir o que a Escalibur Cold assinou: o LastLedgerSequence de cada transacao contra o ultimo ledger
+    /// validado, a mesma conta do `submit`. Uma so vencida e o plano inteiro vencido: a oferta sem a linha de confianca
+    /// antes dela nao entra, e a linha sozinha so prenderia a reserva.
+    func expiry(of signed: [SignedTransaction], plan: SigningPlan) async -> SignedExpiry {
+        guard plan.chain == .xrpl, !signed.isEmpty, signed.count == plan.transactions.count else { return .unknown }
+        let lasts = signed.compactMap { XRPLEngineSupport.lastLedgerSequence($0.raw) }
+        guard lasts.count == signed.count, let ledger = try? await reader.ledgerState() else { return .unknown }
+        return Self.expiry(lastLedgers: lasts, validated: ledger.validatedLedgerIndex)
+    }
+
+    static func expiry(lastLedgers: [UInt32], validated: UInt32) -> SignedExpiry {
+        guard !lastLedgers.isEmpty else { return .unknown }
+        return lastLedgers.allSatisfy { $0 > validated } ? .valid : .expired
+    }
 
     /// Transmite na ordem do plano. A proxima so sai se a anterior foi aceita pelo
     /// servidor (tesSUCCESS ou na fila): uma linha de confianca que falhou nao deixa a

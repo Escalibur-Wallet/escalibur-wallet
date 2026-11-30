@@ -311,6 +311,7 @@ Swaps na Ethereum: broadcast por RPC com proteção de MEV (Flashbots Protect, M
 **Provedores** [W ao vivo]
 - `xrplcluster.com` / `xrpl.ws` (InFTF, histórico completo, CORS).
 - `s1.ripple.com:51234` e `s2.ripple.com:51234` (s2 com histórico completo).
+- `rpc.ankr.com/xrp_mainnet` (Ankr, rippled, sem chave, umas duas semanas de histórico; o terceiro dono desde 29/11/2026, fora do histórico).
 - `honeycluster.io` (Clio).
 - Usar WebSocket para `subscribe`.
 

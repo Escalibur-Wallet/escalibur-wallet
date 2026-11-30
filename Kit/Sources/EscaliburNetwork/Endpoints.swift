@@ -186,11 +186,27 @@ public enum Endpoints {
     /// sendo aposentado em favor do acesso sem chave a este host.
     public static let jupiterSwap = url("https://api.jup.ag/swap/v2")
 
+    /// Tres donos: InFTF (xrplcluster, rippled com historico completo), Ripple (s1 e s2, Clio, um dono so) e Ankr (rippled,
+    /// sem chave). Toda leitura fixada pede dois donos diferentes com as pontas validadas perto (`XRPLReader.pinnedPair`); com
+    /// dois donos so, a Ripple horas atras derrubava a conferencia de outra chave e o Receber da fria (29/11/2026). A Ankr vai
+    /// por ultimo na lista, mas isso so vale para o saldo, que pergunta a um de cada vez na ordem fixa: ali ela so recebe o
+    /// endereco quando o xrplcluster e os dois servidores da Ripple nao respondem. Nas leituras fixadas (conta e destino do
+    /// envio, outra chave no controle, ofertas e livro da DEX), o par que recebe o endereco sai do sorteio entre os tres donos
+    /// (`ProviderPool.consensusOrder`, ligado no iPhone e no Android), e a Ankr entra nele em cerca de 2 de 3 leituras
+    /// (reataque de 30/11/2026, B2). A ponta validada (`ledger`, sem o endereco) vai aos tres. No historico, nunca
+    /// (`xrplPrunedHistory`). Conferida ao vivo em 29/11/2026: `ledger`, `server_info` (rippled 3.4.1), `account_info` com
+    /// `signer_lists` de conta com RegularKey e de conta inexistente (`actNotFound` com `ledger_index`, como o rippled) e
+    /// `account_tx` na API 2, na mesma ponta e no mesmo hash de ledger da Ripple e do xrplcluster.
     public static let xrpl: [ProviderPool.Provider] = [
         .init(name: "xrplcluster", baseURL: url("https://xrplcluster.com")),
         .init(name: "ripple-s2", baseURL: url("https://s2.ripple.com:51234"), operatorName: "ripple"),
         .init(name: "ripple-s1", baseURL: url("https://s1.ripple.com:51234"), operatorName: "ripple"),
+        .init(name: "ankr", baseURL: url("https://rpc.ankr.com/xrp_mainnet")),
     ]
+
+    /// Donos do XRP Ledger sem o historico inteiro: a Ankr diz guardar umas duas semanas (docs da Ankr, "full nodes (not
+    /// archive)"). Fora do `account_tx`, que leria uma pagina curta como se fosse tudo.
+    public static let xrplPrunedHistory: Set<String> = ["ankr"]
 
     public static let stellar: [ProviderPool.Provider] = [
         .init(name: "sdf", baseURL: url("https://horizon.stellar.org")),
@@ -347,19 +363,17 @@ public enum Endpoints {
     /// Base, Arbitrum e Polygon: o Blockscout passou a responder 403 com o desafio do
     /// Cloudflare (conferido em 15/10/2026) e nao ha indexador sem chave que atenda as
     /// tres. Vao pela Alchemy (`alchemy`), com o Blockscout de reserva.
-    public static let evmHistory: [String: [ProviderPool.Provider]] = [
+    /// Calculado a cada uso: a chave da Alchemy chega na abertura do app (`Segredos.configurar`).
+    public static var evmHistory: [String: [ProviderPool.Provider]] { [
         "ethereum": [.init(name: "blockscout", baseURL: url("https://eth.blockscout.com/api/v2"))],
-        "base": [
-            .init(name: "alchemy", baseURL: alchemy["base"]!),
+        "base": alchemyProvider("base") + [
             .init(name: "blockscout", baseURL: url("https://base.blockscout.com/api/v2")),
         ],
         "optimism": [.init(name: "blockscout", baseURL: url("https://explorer.optimism.io/api/v2"))],
-        "arbitrum": [
-            .init(name: "alchemy", baseURL: alchemy["arbitrum"]!),
+        "arbitrum": alchemyProvider("arbitrum") + [
             .init(name: "blockscout", baseURL: url("https://arbitrum.blockscout.com/api/v2")),
         ],
-        "polygon": [
-            .init(name: "alchemy", baseURL: alchemy["polygon"]!),
+        "polygon": alchemyProvider("polygon") + [
             .init(name: "blockscout", baseURL: url("https://polygon.blockscout.com/api/v2")),
         ],
         "avalanche": [.init(name: "routescan", baseURL: url("https://api.routescan.io/v2/network/mainnet/evm/43114/etherscan/api"))],
@@ -368,33 +382,41 @@ public enum Endpoints {
         // dele ficou em 503 em 30/10/2026, e a Atividade dizia "Linea nao atualizou").
         "linea": [
             .init(name: "blockscout", baseURL: url("https://api-explorer.linea.build/api/v2")),
-            .init(name: "alchemy", baseURL: alchemy["linea"]!),
-        ],
+        ] + alchemyProvider("linea"),
         "unichain": [.init(name: "blockscout", baseURL: url("https://unichain.blockscout.com/api/v2"))],
         "celo": [.init(name: "blockscout", baseURL: url("https://celo.blockscout.com/api/v2"))],
-        "bnb": [.init(name: "alchemy", baseURL: alchemy["bnb"]!)],
-    ]
+        "bnb": alchemyProvider("bnb"),
+    ] }
 
     /// Historico e tokens de Base, Arbitrum, Polygon e BNB Chain pela Alchemy, e o historico da
     /// Linea quando o Blockscout dela nao responde
     /// (transferencias: `alchemy_getAssetTransfers`; tokens: `alchemy_getTokenBalances` e
-    /// `alchemy_getTokenMetadata`; JSON-RPC por POST, o endereco vai no corpo). E a unica
-    /// chave do app, gratuita, em nome da Escalibur, e por isso publica neste codigo:
-    /// identifica o app, nao o dono, e so le a rede. Quem esgotar a cota tira do ar so o
+    /// `alchemy_getTokenMetadata`; JSON-RPC por POST, o endereco vai no corpo). A chave e
+    /// gratuita, em nome da Escalibur, e fica fora do repositorio (`Segredos`, pedido do dono
+    /// em 29/11/2026): identifica o app, nao o dono, e so le a rede. Sem ela (o build de quem
+    /// audita o codigo), estas redes ficam com o Blockscout. Quem esgotar a cota tira do ar so o
     /// historico e os tokens fora da lista dessas quatro (na BNB, os tokens voltam pela
     /// lista do CoinGecko, `TokenListScan`); saldo, envio e troca nao passam por aqui.
     /// Conferido ao vivo em 15/10/2026 (Base, Arbitrum e Polygon) e 16/10/2026 (BNB Chain,
     /// `eth_chainId` 0x38) com a conta publica de teste do BIP-39. Na BNB, o historico
     /// tambem le nonce, codigo, bloco, recibo e saldo do dono em bloco antigo pela mesma
     /// URL, para achar as falhas e o BNB mandado por contrato (`EVMHistoryRecovery.swift`).
-    public static let alchemy: [String: URL] = [
-        "base": url("https://base-mainnet.g.alchemy.com/v2/alch_JAF82S_Y81DG5Rbi-zW5X"),
-        "arbitrum": url("https://arb-mainnet.g.alchemy.com/v2/alch_JAF82S_Y81DG5Rbi-zW5X"),
-        "polygon": url("https://polygon-mainnet.g.alchemy.com/v2/alch_JAF82S_Y81DG5Rbi-zW5X"),
-        "bnb": url("https://bnb-mainnet.g.alchemy.com/v2/alch_JAF82S_Y81DG5Rbi-zW5X"),
-        // So de reserva do historico da Linea, quando o Blockscout dela cai (503 em 30/10/2026).
-        "linea": url("https://linea-mainnet.g.alchemy.com/v2/alch_JAF82S_Y81DG5Rbi-zW5X"),
-    ]
+    public static var alchemy: [String: URL] {
+        guard let key = Segredos.alchemy else { return [:] }
+        let bases = [
+            "base": "https://base-mainnet.g.alchemy.com/v2/",
+            "arbitrum": "https://arb-mainnet.g.alchemy.com/v2/",
+            "polygon": "https://polygon-mainnet.g.alchemy.com/v2/",
+            "bnb": "https://bnb-mainnet.g.alchemy.com/v2/",
+            // So de reserva do historico da Linea, quando o Blockscout dela cai (503 em 30/10/2026).
+            "linea": "https://linea-mainnet.g.alchemy.com/v2/",
+        ]
+        return bases.compactMapValues { URL(string: $0 + key) }
+    }
+
+    static func alchemyProvider(_ chain: String) -> [ProviderPool.Provider] {
+        alchemy[chain].map { [.init(name: "alchemy", baseURL: $0)] } ?? []
+    }
 
     /// Quais ERC-20 uma conta tem (`TokenIndex`). As mesmas instancias do Blockscout do
     /// historico; na Avalanche e na Plasma, a API propria do Routescan; na Base, Arbitrum
@@ -404,19 +426,23 @@ public enum Endpoints {
     /// lista de tokens em todas (de 0 a 50 itens, a maioria isca de golpe). X Layer e
     /// Sonic ficam de fora: nenhum indexador sem chave atende (Blockscout e Routescan
     /// respondem 404 e "chain not supported"; Ankr pede chave).
-    public static let evmTokenIndex: [String: ProviderPool.Provider] = [
+    public static var evmTokenIndex: [String: ProviderPool.Provider] {
+        var index: [String: ProviderPool.Provider] = [
         "ethereum": .init(name: "blockscout", baseURL: url("https://eth.blockscout.com/api/v2")),
-        "base": .init(name: "alchemy", baseURL: alchemy["base"]!),
+        "base": alchemyProvider("base").first ?? .init(name: "blockscout", baseURL: url("https://base.blockscout.com/api/v2")),
         "optimism": .init(name: "blockscout", baseURL: url("https://explorer.optimism.io/api/v2")),
-        "arbitrum": .init(name: "alchemy", baseURL: alchemy["arbitrum"]!),
-        "polygon": .init(name: "alchemy", baseURL: alchemy["polygon"]!),
-        "bnb": .init(name: "alchemy", baseURL: alchemy["bnb"]!),
+        "arbitrum": alchemyProvider("arbitrum").first ?? .init(name: "blockscout", baseURL: url("https://arbitrum.blockscout.com/api/v2")),
+        "polygon": alchemyProvider("polygon").first ?? .init(name: "blockscout", baseURL: url("https://polygon.blockscout.com/api/v2")),
         "linea": .init(name: "blockscout", baseURL: url("https://api-explorer.linea.build/api/v2")),
         "unichain": .init(name: "blockscout", baseURL: url("https://unichain.blockscout.com/api/v2")),
         "celo": .init(name: "blockscout", baseURL: url("https://celo.blockscout.com/api/v2")),
         "avalanche": .init(name: "routescan", baseURL: url("https://api.routescan.io/v2/network/mainnet/evm/43114")),
         "plasma": .init(name: "routescan", baseURL: url("https://api.routescan.io/v2/network/mainnet/evm/9745")),
-    ]
+        ]
+        // Na BNB Chain so a Alchemy indexa (sem a chave, os tokens vem pela lista do CoinGecko, `TokenListScan`).
+        if let bnb = alchemyProvider("bnb").first { index["bnb"] = bnb }
+        return index
+    }
 
     /// Reservas de RPC EVM para os leitores de estado, somadas as listas de `evm`. BNB
     /// Chain: o `1rpc.io` gratuito esgota a cota diaria, e o consenso de dois provedores
@@ -456,6 +482,11 @@ public enum Endpoints {
         "de1": .init(name: "de1", baseURL: url("https://open-api.de1.exchange/v4")),
         "cow": .init(name: "cow", baseURL: url("https://api.cow.fi")),
     ]
+
+    /// O livro de ordens da 1inch (Orderbook API v4.1). Exige chave: ela fica fora do repositorio
+    /// (`Segredos`), e o app confere tudo o que volta (`OneInchClient`). Sem servidor da Escalibur
+    /// no meio (decisao do dono, 29/11/2026).
+    public static let oneInchOrderbook = ProviderPool.Provider(name: "1inch", baseURL: url("https://api.1inch.com/orderbook/v4.1"))
 
     /// Pontes, sem chave (docs/seguranca.md, Pontes). A Iris da Circle da a taxa do CCTP e
     /// a mensagem atestada; a API do Across da a taxa do relayer e os limites. Nenhuma

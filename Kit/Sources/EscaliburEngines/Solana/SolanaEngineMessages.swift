@@ -36,6 +36,7 @@ enum SolanaEngineMessages {
         case let problem as SolanaSwapError: return text(problem)
         case let problem as SolanaAccountParseError: return text(problem, flow)
         case let problem as SolanaBroadcastError: return text(problem)
+        case let problem as SolanaDurableNonce.Problem: return text(problem)
         case is SolanaSimulationFailure:
             return flow == .swap ? swapSimulationFailed : kitText("A simulação da rede diz que este envio falharia agora. Nada foi montado.")
         case is ConsensusFailure:
@@ -49,6 +50,24 @@ enum SolanaEngineMessages {
             return kitText("A rede Solana recusou a consulta. Tente de novo em instantes.")
         default:
             return kitText("Não foi possível falar com a rede Solana agora. Tente de novo.")
+        }
+    }
+
+    // MARK: Conta de nonce da Escalibur (Escalibur Cold)
+
+    /// O envio assinado na fria que ainda pode entrar (o nonce da conta nao avancou).
+    static var nonceStillValid: String { kitText("Assinado e ainda pode entrar. Para anular, faça outro envio desta conta.") }
+    /// O nonce avancou e as duas fontes nao conhecem a transacao: outro envio da conta a anulou.
+    static var nonceVoided: String { kitText("Anulado por outro envio desta conta. Nada saiu.") }
+
+    static func text(_ problem: SolanaDurableNonce.Problem) -> String {
+        switch problem {
+        case .occupied:
+            return kitText("O endereço da conta de nonce desta carteira tem dados de outra conta, e a rede não deixa prepará-la ali. A Escalibur Cold não envia na Solana por esta conta. Seus fundos estão seguros.")
+        case .otherAuthority:
+            return kitText("A conta de nonce desta carteira tem outra autoridade. Nada foi montado.")
+        case .notInitialized, .malformed:
+            return kitText("A conta de nonce desta carteira não está pronta. Nada foi montado. Tente de novo em instantes.")
         }
     }
 
@@ -74,6 +93,7 @@ enum SolanaEngineMessages {
         case .nothingToSpend: return kitText("Não há SOL suficiente para este envio depois da taxa da rede e da reserva mínima da conta.")
         case .limitOrdersUnavailable: return kitText("Ordem limite na Solana ainda não está disponível nesta versão.")
         case .signedMismatch: return kitText("A transação assinada não confere com o plano. Nada foi enviado.")
+        case .nonceNotPrepared: return kitText("Antes do primeiro envio pela Escalibur Cold, prepare a Solana nesta conta. Nada foi montado.")
         }
     }
 
@@ -133,6 +153,10 @@ enum SolanaEngineMessages {
             return kitText("A transação ficou grande demais para a rede Solana.")
         case .verificationFailed:
             return kitText("A transação montada não passou na conferência da carteira. Nada foi assinado.")
+        case .nonceRentDisagreement:
+            return kitText("Os provedores da rede Solana não concordaram sobre o depósito da conta de nonce. Nada foi montado. Tente de novo em instantes.")
+        case .nonceDepositOutOfRange:
+            return kitText("A rede pediu para a conta de nonce um depósito acima do teto que a Escalibur Cold aceita. Nada foi montado. Tente de novo mais tarde.")
         }
     }
 

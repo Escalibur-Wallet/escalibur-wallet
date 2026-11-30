@@ -129,8 +129,9 @@ fun TelaDeGerenciarAtivos() {
                     for (outro in retrato.todosOsOutros) {
                         LinhaComInterruptor(null, outro.simbolo, outro.id !in ocultos, detalhe = t("na %@", Redes.rede(outro.rede)?.nome ?: outro.rede),
                                             cor = Paleta.acento, inicio = {
-                            LogoDaMoeda(null, outro.simbolo, 28.dp, anel = Paleta.corpo, naoConferido = true, rede = outro.rede,
-                                        redeCoingecko = Redes.rede(outro.rede)?.coingecko)
+                            LogoDaMoeda(outro.logoConfirmada, outro.simbolo, 28.dp, anel = Paleta.corpo, naoConferido = true,
+                                        logoConfirmada = outro.logoConfirmada != null, rede = outro.rede, redeCoingecko = Redes.rede(outro.rede)?.coingecko,
+                                        ativoDaLogo = outro.id)
                         }) { mostrar(outro.id, it) }
                     }
                 }
@@ -198,7 +199,12 @@ fun TelaDeGerenciarAtivos() {
  * so entao guardar.
  */
 @Composable
-fun AdicionarMoedaCustom(inicial: String? = null, rede: String? = null, codigoInicial: String? = null, aoTerminar: () -> Unit) {
+fun AdicionarMoedaCustom(
+    inicial: String? = null, rede: String? = null, codigoInicial: String? = null,
+    /** Salva: quem abriu fecha mais do que a folha (a pagina do token de "Outros tokens"). Sem ele, o `aoTerminar`. */
+    aoAdicionar: (() -> Unit)? = null,
+    aoTerminar: () -> Unit,
+) {
     val escopo = rememberCoroutineScope()
     // `inicial`: o contrato de uma moeda achada na busca do Receber, ja lido na rede ao abrir. Com a `rede` (um token de "Outros
     // tokens", a escolha do token da troca), le direto nela; com o `codigoInicial`, `inicial` e o emissor da moeda emitida.
@@ -210,6 +216,9 @@ fun AdicionarMoedaCustom(inicial: String? = null, rede: String? = null, codigoIn
     var erro by remember { mutableStateOf<String?>(null) }
     var token by remember { mutableStateOf<JSONObject?>(null) }
     var opcoes by remember { mutableStateOf<List<JSONObject>>(emptyList()) }
+    // Salvando ou ja salva: o botao diz isso e um segundo toque nao salva de novo nem mostra erro.
+    var salvando by remember { mutableStateOf(false) }
+    var salva by remember { mutableStateOf(false) }
     val rolagem = rememberScrollState()
 
     fun resposta(r: JSONObject) {
@@ -270,14 +279,18 @@ fun AdicionarMoedaCustom(inicial: String? = null, rede: String? = null, codigoIn
     TelaComBarra(null, titulo = if (conferindo == null) t("Adicionar moeda") else t("Conferir moeda"), fundo = Paleta.vazio) { espaco ->
         Column(Modifier.fillMaxSize().acimaDoTeclado().verticalScroll(rolagem).padding(espaco).padding(horizontal = Espaco.margem).padding(top = Espaco.sm, bottom = Espaco.xl)) {
             if (conferindo != null) {
-                PreviaDaMoeda(conferindo, aoAdicionar = {
+                PreviaDaMoeda(conferindo, salva = salva, aoNaoAdicionar = aoTerminar, aoAdicionar = adicionar@{
+                    if (salvando || salva) return@adicionar
+                    salvando = true
                     escopo.launch {
                         runCatching { Api.objeto("tokens.adicionar", JSONObject().put("id", conferindo.optString("id"))) }
                             .onSuccess {
+                                salva = true
                                 Avisos.mostrar(t("%@ adicionada. Ela aparece na Carteira, em Receber e em Enviar.", it.optString("simbolo")))
-                                aoTerminar()
+                                (aoAdicionar ?: aoTerminar)()
                             }
                             .onFailure { erro = t("Não foi possível salvar agora. Tente de novo."); token = null }
+                        salvando = false
                     }
                 }) { token = null }
                 return@Column
@@ -368,7 +381,10 @@ private fun EscolhaDeRede(rede: String, nome: String, acao: () -> Unit) {
 
 /** A previa da moeda lida: o nome e os selos, a rede, as casas, o contrato inteiro e os avisos. */
 @Composable
-private fun PreviaDaMoeda(token: JSONObject, aoAdicionar: () -> Unit, aoVoltar: () -> Unit) {
+private fun PreviaDaMoeda(token: JSONObject, salva: Boolean, aoNaoAdicionar: () -> Unit, aoAdicionar: () -> Unit, aoVoltar: () -> Unit) {
+    // A leitura do contrato: com risco alto, a acao principal vira "Nao adicionar" (como no iOS).
+    var leitura by remember(token.optString("id")) { mutableStateOf<JSONObject?>(null) }
+    var confirmando by remember { mutableStateOf(false) }
     val rede = token.optString("rede")
     val redeNome = token.optString("redeNome")
     val motivos = token.optJSONArray("motivos").textos()
@@ -396,8 +412,9 @@ private fun PreviaDaMoeda(token: JSONObject, aoAdicionar: () -> Unit, aoVoltar: 
     // O contrato inteiro, como o dono confere com a fonte.
     PainelDoContrato(token, Modifier.padding(top = Espaco.md))
 
-    Faixa(TipoDeFaixa.cautela, t("Não verificado pela Escalibur"), Modifier.padding(top = Espaco.md),
-          mensagem = qualquerUmCriaToken)
+    // Sem o fundo, so o icone e o texto na pagina (pedido do dono, 30/11/2026); o vao maior faz o papel da caixa.
+    Faixa(TipoDeFaixa.cautela, t("Não verificado pela Escalibur"), Modifier.padding(top = Espaco.lg),
+          mensagem = qualquerUmCriaToken, simples = true)
     if (motivos.isNotEmpty()) {
         Column(Modifier.padding(top = Espaco.md), verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
             Text(t("Sinais de golpe neste token"), style = estilo(Tipo.cabecalho), color = Paleta.tinta)
@@ -413,8 +430,39 @@ private fun PreviaDaMoeda(token: JSONObject, aoAdicionar: () -> Unit, aoVoltar: 
     token.optString("envioIndisponivel").takeIf { it.isNotEmpty() && it != "null" }?.let {
         PontoDoToken(it, Icones.enviar, Paleta.tinta, Modifier.padding(top = Espaco.md))
     }
-    BotaoPrimario(t("Adicionar à carteira"), Modifier.padding(top = Espaco.lg), acao = aoAdicionar)
+    // A leitura logo antes dos botoes: a decisao fica colada as provas.
+    LeituraDoContrato(token.optString("id"), Modifier.padding(top = Espaco.lg), aoLer = { leitura = it }, desenho = EstiloDaLeitura.simples)
+    if (salva) {
+        // Ja salva (o toque que salvou, enquanto a folha fecha): desligado, e o texto diz por que (o iOS faz o mesmo).
+        BotaoPrimario(t("Esta moeda já está na carteira."), Modifier.padding(top = Espaco.lg), ligado = false) {}
+    } else {
+        AcoesDaLeitura(leitura, aoNaoAdicionar, aoAdicionar) { confirmando = true }
+    }
     BotaoTerciario(t("Voltar e corrigir"), Modifier.fillMaxWidth().padding(top = Espaco.xs), acao = aoVoltar)
+    val portao = leitura?.optJSONObject("gate")
+    if (confirmando && portao != null) {
+        Confirmacao(portao.optString("confirmTitle"), portao.optString("confirmMessage"), portao.optString("confirmAction"),
+                    aoConfirmar = { confirmando = false; aoAdicionar() }, aoCancelar = { confirmando = false })
+    }
+}
+
+/**
+ * As acoes da conferencia de adicionar moeda, pela leitura do contrato (o `ContractReadingAddActions` do iOS): enquanto le, o
+ * "Adicionar" espera; com risco alto, a principal e "Nao adicionar" e adicionar fica na secundaria, depois de confirmar. Cautela nao
+ * bloqueia nada, e o erro de leitura tambem nao.
+ */
+@Composable
+private fun AcoesDaLeitura(leitura: JSONObject?, aoNaoAdicionar: () -> Unit, aoAdicionar: () -> Unit, aoPedirConfirmacao: () -> Unit) {
+    val portao = leitura?.optJSONObject("gate")
+    if (portao != null) {
+        // Laca branca, nao lima: o lima e a cor de seguir, e ao lado do vermelho viraria semaforo.
+        BotaoPrimario(portao.optString("decline"), Modifier.padding(top = Espaco.lg), claro = true, acao = aoNaoAdicionar)
+        BotaoSecundario(portao.optString("proceed"), Modifier.fillMaxWidth().padding(top = Espaco.xs), acao = aoPedirConfirmacao)
+    } else {
+        // Sem leitura nesta rede, nada espera; lendo, o botao espera o veredito.
+        val esperando = leitura == null || leitura.optString("phase") == "reading"
+        BotaoPrimario(t("Adicionar à carteira"), Modifier.padding(top = Espaco.lg), carregando = esperando, acao = aoAdicionar)
+    }
 }
 
 /** "Uniswap e CoinGecko": a lista com o "e" do idioma. */

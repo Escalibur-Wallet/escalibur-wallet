@@ -217,7 +217,7 @@
     if (!trabalhando) { trabalhando = true; proximaVez(); }
   }
   function trabalhar() {
-    var fim = performance.now() + 10;
+    var fim = performance.now() + 8;
     while (fila.length && performance.now() < fim) passo(fila[0]);
     if (fila.length) proximaVez();
     else trabalhando = false;
@@ -225,21 +225,25 @@
   function passo(j) {
     var l = LADO;
     if (j.etapa === 0) {
-      if (baseDaFace(48)) j.etapa = 1;
+      if (baseDaFace(32)) j.etapa = 1;
     } else if (j.etapa === 1) {
       j.def = MOEDAS[j.id] || MOEDAS.bitcoin;
       j.nitida = mascara(j.def);
       j.etapa = 2;
     } else if (j.etapa === 2) {
+      // O borrao em duas vezes de uma passada: o mesmo resultado de borrar(.., 2), em duas fatias.
       j.borrada = new Float32Array(j.nitida);
-      borrar(j.borrada, l, 3, 2);
+      borrar(j.borrada, l, 3, 1);
+      j.etapa = 2.5;
+    } else if (j.etapa === 2.5) {
+      borrar(j.borrada, l, 3, 1);
       j.atlas = document.createElement("canvas");
       j.atlas.width = l * 2; j.atlas.height = l;
       j.img = j.atlas.getContext("2d").createImageData(l * 2, l);
       j.etapa = 3;
     } else if (j.etapa === 3) {
-      linhas(j, j.linha, Math.min(l, j.linha + 48));
-      j.linha += 48;
+      linhas(j, j.linha, Math.min(l, j.linha + 32));
+      j.linha += 32;
       if (j.linha >= l) {
         j.atlas.getContext("2d").putImageData(j.img, 0, 0);
         faces[j.id] = j.atlas;
@@ -541,7 +545,9 @@
     if (!gl) throw new Error("sem WebGL");
     this.gl = gl;
     var derivadas = !!gl.getExtension("OES_standard_derivatives");
-    this.anisotropia = gl.getExtension("EXT_texture_filter_anisotropic") || gl.getExtension("WEBKIT_EXT_texture_filter_anisotropic");
+    // A filtragem anisotropica so no largo (30/11/2026): no celular as moedas sao pequenas e so
+    // ficam de lado por um instante, no giro, e as 4 amostras por pixel pesavam a GPU do celular.
+    this.anisotropia = window.innerWidth < 900 ? null : gl.getExtension("EXT_texture_filter_anisotropic") || gl.getExtension("WEBKIT_EXT_texture_filter_anisotropic");
     this.programa = this.compilar(VERTICE, fragmento(derivadas));
     var p = this.programa;
     this.u = {};
@@ -857,7 +863,65 @@
     var raiz = document.documentElement;
     var cenas = [];
     var desistiu = false;
-    var lento = { soma: 0, n: 0 };
+    var lento = { soma: 0, n: 0, trinta: 0 };
+    // O governador da resolucao (30/11/2026). Antes o piso era 2x e o celular ja comecava em 2x:
+    // a resolucao nunca caia, e o unico remedio era desistir do 3D acima de 55 ms. Agora, a
+    // cada janela de 90 quadros:
+    // - quadro cravado em ~33 ms (85% ou mais da janela) e o iPhone em modo de pouca energia, que
+    //   segura o quadro em 30 por segundo: nao e lentidao, e baixar a resolucao nao adiantaria.
+    //   Nada muda (o que levou ao piso de 2x em 23/10/2026: a moeda pixelava a toa nesse modo).
+    // - media acima de 22 ms: a resolucao de todas as cenas cai 0,25, ate o piso de 1,25x.
+    //   No piso, acima de 55 ms, desiste como antes; se no piso o quadro nao melhorou nada, a
+    //   resolucao nao era o gargalo: volta a cheia e nao baixa mais.
+    // - media abaixo de 18,5 ms por 8 janelas seguidas (uns 12 s): sobe 0,25. Se o quadro piorar
+    //   logo depois de subir, aquele degrau fica sendo o teto, para nao ficar indo e voltando.
+    // Aparelho rapido (sempre abaixo de 22 ms) fica na resolucao cheia, como antes.
+    var PISO_DPR = 1.25, DEGRAU_DPR = 0.25;
+    var gov = { corte: 0, corteMin: 0, calmas: 0, desdeSubida: 99, antes: 0, travado: false };
+    function dprBase(c) { return Math.min(window.devicePixelRatio || 1, c.palco.dprMax); }
+    function dprPiso(c) { return Math.min(dprBase(c), PISO_DPR); }
+    function aplicarCorte() {
+      cenas.forEach(function (c) {
+        var alvo = Math.max(dprPiso(c), dprBase(c) - gov.corte);
+        if (Math.abs(c.palco.dpr - alvo) > 0.001) { c.palco.dpr = alvo; c.palco.redimensionar(); }
+      });
+    }
+    function maxCorte() {
+      return cenas.reduce(function (m, c) { return Math.max(m, dprBase(c) - dprPiso(c)); }, 0);
+    }
+    function podeBaixar() {
+      return cenas.some(function (c) { return dprBase(c) - gov.corte > dprPiso(c) + 0.001; });
+    }
+    function governar(media, trinta) {
+      gov.desdeSubida++;
+      if (trinta >= 0.85) { gov.calmas = 0; return; }
+      if (media > 22) {
+        gov.calmas = 0;
+        if (!gov.travado && podeBaixar()) {
+          if (gov.corte === 0) gov.antes = media;
+          // Muito lento (abaixo de 25 quadros): direto ao piso, para a janela seguinte ja decidir
+          // se desiste, sem quatro janelas de 6 s a 14 quadros por segundo.
+          gov.corte = media > 40 ? maxCorte() : gov.corte + DEGRAU_DPR;
+          if (gov.desdeSubida <= 3) gov.corteMin = gov.corte;
+          aplicarCorte();
+        } else if (media > 55) {
+          desistir();
+        } else if (!gov.travado && gov.corte > 0 && media >= gov.antes * 0.97) {
+          gov.travado = true;
+          gov.corte = 0; gov.corteMin = 0;
+          aplicarCorte();
+        }
+      } else if (media < 18.5) {
+        gov.calmas++;
+        if (gov.calmas >= 8 && gov.corte > gov.corteMin) {
+          gov.corte = Math.max(gov.corteMin, gov.corte - DEGRAU_DPR);
+          gov.calmas = 0; gov.desdeSubida = 0;
+          aplicarCorte();
+        }
+      } else {
+        gov.calmas = 0;
+      }
+    }
     var inicio = performance.now() / 1000;
     var moedaEscolhida = window.EscaliburPrecos ? window.EscaliburPrecos.atual() : "bitcoin";
     var giro = { de: moedaEscolhida, para: moedaEscolhida, desde: -10 };
@@ -870,21 +934,39 @@
       cenas.forEach(function (c) { c.parada = true; try { c.palco.destruir(); } catch (e) { /* ja perdido */ } });
     }
 
+    // Cada palco (um contexto WebGL, os shaders e a geometria) e uma tarefa propria (30/11/2026):
+    // os quatro juntos davam uma tarefa de 80 a 115 ms no celular lento, logo na primeira pintura.
+    var aCriar = [];
     try {
       var c1 = document.querySelector(".abertura-3d");
       if (c1) {
+        // Onde o canvas esta no palco da abertura (inset 0: no lugar dele), medido so ao abrir e ao
+        // mudar o tamanho da janela, nunca no quadro (30/11/2026).
+        var deslocAbertura = null;
+        var medirDesloc = function () {
+          var ab = window.EscaliburAbertura;
+          if (!ab || !ab.telaNoPalco || !ab.palco) { deslocAbertura = null; return; }
+          var rc = c1.getBoundingClientRect(), rp = ab.palco.getBoundingClientRect();
+          deslocAbertura = { x: rc.left - rp.left, y: rc.top - rp.top };
+        };
+        medirDesloc();
+        relogio.aoMedir(medirDesloc);
         // As duas cenas de tela cheia ficam em 2x; as moedas pequenas (mercado e fim), em ate 3x.
-        var cenaAbertura = new Cena(c1, { dprMax: 2, exposicao: 1.05 }, function (palco, t) {
+        aCriar.push(function () { var cenaAbertura = new Cena(c1, { dprMax: 2, exposicao: 1.05 }, function (palco, t) {
           var ab = window.EscaliburAbertura || { p: 0 };
           var tela = null;
-          if (ab.tela) {
+          if (ab.telaNoPalco && deslocAbertura) {
+            var rn = ab.telaNoPalco();
+            tela = { left: rn.left - deslocAbertura.x, top: rn.top - deslocAbertura.y, width: rn.width, height: rn.height };
+          } else if (ab.tela) {
+            // Um site.js antigo, ainda em cache, sem a telaNoPalco: le o layout como antes.
             var r = ab.tela(), rc = palco.canvas.getBoundingClientRect();
             tela = { left: r.left - rc.left, top: r.top - rc.top, width: r.width, height: r.height };
           }
           return diretorAbertura(palco, t, { p: ab.p, tela: tela, ponteiro: ponteiro, inicio: inicio });
         });
         cenaAbertura.pesada = true;
-        cenas.push(cenaAbertura);
+        return cenaAbertura; });
       }
       // A cabeca da pagina Redes: as mesmas moedas da abertura, paradas no lugar, girando.
       var c4 = document.querySelector(".redes-3d");
@@ -947,7 +1029,7 @@
         cabeca.addEventListener("pointerup", soltarRedes);
         cabeca.addEventListener("pointercancel", soltarRedes);
         cabeca.addEventListener("pointerleave", function () { cabeca.classList.remove("sobre-moeda"); });
-        cenas.push(new Cena(c4, { dprMax: 2, exposicao: 1.05 }, function (palco, t) {
+        aCriar.push(function () { return new Cena(c4, { dprMax: 2, exposicao: 1.05 }, function (palco, t) {
           var estreito = palco.largura < 700;
           var lado = Math.min(palco.meioQuadro(0).w, palco.meioQuadro(0).h);
           naTela = [];
@@ -975,7 +1057,7 @@
               rz: 0, escala: escala, alfa: entrada,
             };
           });
-        }));
+        }); });
       }
       var c2 = document.querySelector(".destaque-3d");
       if (c2) {
@@ -1005,7 +1087,7 @@
           pega.addEventListener("pointercancel", soltar);
           pega.addEventListener("lostpointercapture", soltar);
         }
-        cenas.push(new Cena(c2, { dprMax: 3, exposicao: 1.05, distancia: 12 }, function (palco, t) {
+        aCriar.push(function () { return new Cena(c2, { dprMax: 3, exposicao: 1.05, distancia: 12 }, function (palco, t) {
           if (!arrasto.ativo) {
             arrasto.ry += arrasto.v;
             arrasto.v *= 0.95;
@@ -1029,12 +1111,12 @@
             ry: Math.sin(t * 0.6) * 0.32 + e * Math.PI * 2 + dx * 0.5 + arrasto.ry,
             rz: 0, escala: raio, alfa: 1,
           }];
-        }));
+        }); });
       }
       var c3 = document.querySelector(".final-3d");
       if (c3) {
         var vistoEm = null;
-        cenas.push(new Cena(c3, { dprMax: 3, exposicao: 1.05, distancia: 12 }, function (palco, t) {
+        aCriar.push(function () { return new Cena(c3, { dprMax: 3, exposicao: 1.05, distancia: 12 }, function (palco, t) {
           if (vistoEm === null) vistoEm = t;
           var m = palco.meioQuadro(0);
           var raio = Math.min(m.w, m.h) / 1.4 * 0.96;
@@ -1051,8 +1133,10 @@
             ry: (1 - chegada) * Math.PI * 4 + Math.sin(t * 0.55) * 0.38 + volta * Math.PI * 2 + dx * 0.4,
             rz: 0, escala: raio, alfa: 1,
           }];
-        }));
+        }); });
       }
+      // A primeira cena (a do topo da pagina) agora; as outras, cada uma na sua vez, logo abaixo.
+      if (aCriar.length) cenas.push(aCriar.shift()());
     } catch (erro) {
       cenas.forEach(function (c) { try { c.palco.destruir(); } catch (e) { /* nada */ } });
       raiz.classList.add("sem-3d");
@@ -1064,6 +1148,18 @@
       [moedaEscolhida, "escalibur"]).forEach(pedirFace);
 
     cenas.forEach(function (c) { c.palco.aoPerder = desistir; });
+    var criarProxima = function () {
+      if (desistiu || !aCriar.length) return;
+      try {
+        var c = aCriar.shift()();
+        c.palco.aoPerder = desistir;
+        cenas.push(c);
+        aplicarCorte();
+      } catch (erro) { desistir(); return; }
+      if (aCriar.length) setTimeout(criarProxima, 0);
+      if (window.EscaliburRelogio) window.EscaliburRelogio.pedir();
+    };
+    if (aCriar.length) setTimeout(criarProxima, 0);
     document.addEventListener("escalibur:moeda", function (e) {
       giro.para = e.detail.id;
       giro.desde = performance.now() / 1000;
@@ -1101,24 +1197,17 @@
       // param e a imagem parada volta.
       if (algum) {
         if (cenas[0].ultimoT && !trabalhando) {
-          var passo = (t - cenas[0].ultimoT) * 1000;
-          if (passo > 0 && passo < 250) { lento.soma += passo; lento.n++; }
+          var intervalo = (t - cenas[0].ultimoT) * 1000;
+          if (intervalo > 0 && intervalo < 250) {
+            lento.soma += intervalo; lento.n++;
+            if (intervalo > 30.5 && intervalo < 36.5) lento.trinta++;
+          }
         }
         cenas[0].ultimoT = t;
         if (lento.n >= 90) {
-          var media = lento.soma / lento.n;
-          lento.soma = 0; lento.n = 0;
-          // 30 quadros por segundo nao e lentidao: e o iPhone em modo de pouca energia, que
-          // segura o quadro em 33 ms. So abaixo de 25 quadros a resolucao cai, e nunca abaixo
-          // de 2x em tela de alta densidade: em 1,5x a moeda pixelava no celular (23/10/2026).
-          if (media > 40) {
-            var abaixou = false;
-            cenas.forEach(function (c) {
-              var piso = Math.min(window.devicePixelRatio || 1, 2);
-              if (c.palco.dpr > piso + 0.01) { c.palco.dpr = Math.max(piso, c.palco.dpr - 0.5); c.palco.redimensionar(); abaixou = true; }
-            });
-            if (!abaixou && media > 55) desistir();
-          }
+          var media = lento.soma / lento.n, trinta = lento.trinta / lento.n;
+          lento.soma = 0; lento.n = 0; lento.trinta = 0;
+          governar(media, trinta);
         }
       } else {
         cenas[0].ultimoT = 0;
@@ -1128,5 +1217,16 @@
   }
 
   window.EscaliburMoedas = { Palco: Palco, face: face, MOEDAS: MOEDAS, diretorAbertura: diretorAbertura };
-  if (!window.EscaliburMoedasSoMotor) iniciar();
+  // Depois da primeira pintura e, onde houver, no ocio (30/11/2026): o contexto WebGL e as faces
+  // nao disputam a primeira pintura da pagina. O Safari nao tem requestIdleCallback: la, logo
+  // depois do quadro pintado. O ocio espera no maximo 200 ms.
+  function depoisDaPintura(fn) {
+    requestAnimationFrame(function () {
+      setTimeout(function () {
+        if (window.requestIdleCallback) window.requestIdleCallback(fn, { timeout: 200 });
+        else fn();
+      }, 0);
+    });
+  }
+  if (!window.EscaliburMoedasSoMotor) depoisDaPintura(iniciar);
 })();

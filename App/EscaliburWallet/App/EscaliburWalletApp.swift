@@ -1,3 +1,4 @@
+import EscaliburNetwork
 import SwiftUI
 
 @main
@@ -13,6 +14,12 @@ struct EscaliburWalletApp: App {
         // Antes de qualquer texto: os separadores dos numeros ficam os da regiao, fixos
         // durante a sessao (`NumberStyle`).
         Fmt.adoptRegion()
+        // As chaves de API (1inch e Alchemy), do arquivo que o build pos no app (tools/segredos.py), antes de qualquer
+        // leitura da rede. Sem o arquivo, o app roda sem as duas.
+        if let url = Bundle.main.url(forResource: "segredos", withExtension: "json", subdirectory: "Segredos"),
+           let dados = try? Data(contentsOf: url) {
+            Segredos.configurar(dados)
+        }
         PlatformGuards.install()
         NotificationRelay.install()
         UITabBar.appearance().unselectedItemTintColor = UIColor(Palette.inkMuted)
@@ -39,6 +46,12 @@ struct EscaliburWalletApp: App {
         // Alertas de preco, aviso de recebimento e ordens limite abertas: o iOS acorda o
         // app de tempos em tempos, quando ele quer. A proxima vez entra na agenda antes de conferir.
         .backgroundTask(.appRefresh(PriceAlertCenter.taskID)) {
+            // Modo calculadora: o segundo plano nao confere nada nem se agenda de novo. Desligar o
+            // modo devolve a agenda (`AppSession.disableCalculatorMode`).
+            guard await CalculatorMode.notificationsAllowedAnywhere() else {
+                PriceAlertCenter.cancelSchedule()
+                return
+            }
             BackgroundCheck.reschedule()
             await PriceAlertCenter.shared.backgroundRun()
             await ReceiptWatchCenter.shared.backgroundRun()

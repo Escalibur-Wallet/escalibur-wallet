@@ -215,6 +215,26 @@ public struct CoWOrder: Sendable, Equatable {
         ]
     }
 
+    /// A ordem de volta a partir da mensagem validada que a assina (a da lista "Para assinar" no lote da fria): so a Order
+    /// padrao (venda, saldo ERC-20, sem taxa); o digesto da reconstruida tem de ser o da mensagem.
+    public init?(validated message: EIP712ValidatedMessage) {
+        let m = message.typedData.message
+        func text(_ key: String) -> String? {
+            switch m[key] { case .string(let v)?, .number(let v)?: return v; default: return nil }
+        }
+        guard message.typedData.primaryType == "Order",
+              let sellToken = text("sellToken").flatMap({ try? EVMAddress($0) }), let buyToken = text("buyToken").flatMap({ try? EVMAddress($0) }),
+              let receiver = text("receiver").flatMap({ try? EVMAddress($0) }),
+              let sellAmount = text("sellAmount").flatMap(BigUInt.init(decimal:)), let buyAmount = text("buyAmount").flatMap(BigUInt.init(decimal:)),
+              let validTo = text("validTo").flatMap(UInt32.init), let appData = text("appData").flatMap({ Hex.decode($0) }), appData.count == 32,
+              text("feeAmount") == "0", text("kind") == "sell", text("sellTokenBalance") == "erc20", text("buyTokenBalance") == "erc20",
+              case .bool(let partial)? = m["partiallyFillable"]
+        else { return nil }
+        self.init(chain: message.chain, sellToken: sellToken, buyToken: buyToken, receiver: receiver, sellAmount: sellAmount, buyAmount: buyAmount,
+                  validTo: validTo, appData: appData, partiallyFillable: partial)
+        guard (try? digest()) == message.digest else { return nil }
+    }
+
     /// Os dados tipados, montados aqui: dominio e tipo compilados.
     public func typedData() throws -> EIP712TypedData {
         try EIP712TypedData(

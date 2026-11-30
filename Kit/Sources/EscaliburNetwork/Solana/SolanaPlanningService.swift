@@ -25,10 +25,16 @@ public actor SolanaPlanningService {
     /// de novo com o consumo medido. Simulacao que diz que a transacao falharia
     /// bloqueia; simulacao indisponivel nao bloqueia envio simples
     /// (docs/seguranca.md §4.9), e vale o limite padrao.
-    public func planSendSOL(walletID: UUID, owner: SolanaOwner, to destination: String, lamports: BigUInt) async throws -> SigningPlan {
+    ///
+    /// `durableNonce`: o valor da conta de nonce da Escalibur (so no envio pela Escalibur Cold): a transacao comeca avancando
+    /// o nonce e nao vence no blockhash recente.
+    public func planSendSOL(
+        walletID: UUID, owner: SolanaOwner, to destination: String, lamports: BigUInt, durableNonce: SolanaBlockhash? = nil
+    ) async throws -> SigningPlan {
         let key = try? SolanaPublicKey(base58: destination)
         let account: SolanaDestinationAccount = if let key { try await reader.destinationAccount(key) } else { .nonexistent }
         let state = try await reader.networkState(owner: owner.publicKey, writableAccounts: key.map { [$0] } ?? [])
+            .withDurableNonce(durableNonce)
         let first = try SolanaPlanner.planSendSOL(walletID: walletID, owner: owner, to: destination, lamports: lamports, destination: account, network: state)
         guard let units = try await measure(first) else { return first }
         return try SolanaPlanner.planSendSOL(
@@ -39,7 +45,8 @@ public actor SolanaPlanningService {
     /// Envio de token: mint e conta de origem, o que existe no destino e, se for
     /// carteira, o ATA dela.
     public func planSendToken(
-        walletID: UUID, owner: SolanaOwner, to destination: String, mint: SolanaPublicKey, amount: BigUInt, allowOffCurveOwner: Bool = false
+        walletID: UUID, owner: SolanaOwner, to destination: String, mint: SolanaPublicKey, amount: BigUInt, allowOffCurveOwner: Bool = false,
+        durableNonce: SolanaBlockhash? = nil
     ) async throws -> SigningPlan {
         let token = try await reader.tokenState(owner: owner.publicKey, mint: mint)
         let key = try? SolanaPublicKey(base58: destination)
@@ -59,7 +66,7 @@ public actor SolanaPlanningService {
                 break
             }
         }
-        let state = try await reader.networkState(owner: owner.publicKey, writableAccounts: writable)
+        let state = try await reader.networkState(owner: owner.publicKey, writableAccounts: writable).withDurableNonce(durableNonce)
         func plan(_ network: SolanaNetworkState) throws -> SigningPlan {
             try SolanaPlanner.planSendToken(
                 walletID: walletID, owner: owner, to: destination, amount: amount, token: token, destination: account,
@@ -69,6 +76,20 @@ public actor SolanaPlanningService {
         let first = try plan(state)
         guard let units = try await measure(first) else { return first }
         return try plan(state.withSimulatedComputeUnits(units))
+    }
+
+    /// "Preparar a Solana" (Escalibur Cold): o deposito isento de aluguel da conta de nonce lido da rede, o estado com o
+    /// blockhash recente e a conta de nonce gravavel, e o plano medido pela simulacao como os outros.
+    ///
+    /// `existing`: o saldo que o endereco da conta de nonce ja tem (`SolanaEscaliburNonce.funded`), para a segunda forma.
+    public func planPrepareNonce(walletID: UUID, owner: SolanaOwner, existing: UInt64? = nil) async throws -> SigningPlan {
+        let deposit = try SolanaPlanner.nonceDeposit(try await reader.rentExemptMinimums(dataSize: Int(SolanaDurableNonce.accountSize)))
+        let state = try await reader.networkState(owner: owner.publicKey, writableAccounts: [SolanaDurableNonce.address(owner: owner.publicKey)])
+        let first = try SolanaPlanner.planPrepareNonce(walletID: walletID, owner: owner, deposit: deposit, existing: existing, network: state)
+        guard let units = try await measure(first) else { return first }
+        return try SolanaPlanner.planPrepareNonce(
+            walletID: walletID, owner: owner, deposit: deposit, existing: existing, network: state.withSimulatedComputeUnits(units)
+        )
     }
 
     /// Consumo simulado * 1,1 da transacao do plano. nil se a simulacao nao estava

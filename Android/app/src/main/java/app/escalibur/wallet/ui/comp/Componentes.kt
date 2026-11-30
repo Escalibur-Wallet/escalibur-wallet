@@ -60,6 +60,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -73,7 +74,11 @@ import app.escalibur.wallet.ui.tema.estilo
 import kotlinx.coroutines.delay
 
 /** Aviso que fica na pagina ate ser resolvido: risco, falha ou neutro, cada um com um fundo so. */
-enum class TipoDeFaixa { cautela, falha, neutra }
+/**
+ * As naturezas da faixa (o `Banner.Kind` do iOS): cautela, risco alto, falha e neutra. O risco alto (a leitura do contrato com
+ * veredito `high`) usa o vermelho de queda, como a falha, com o triangulo do aviso.
+ */
+enum class TipoDeFaixa { cautela, risco, falha, neutra }
 
 @Composable
 fun Faixa(
@@ -91,7 +96,7 @@ fun Faixa(
                 .background(
                     when (tipo) {
                         TipoDeFaixa.cautela -> Paleta.cautelaFundo
-                        TipoDeFaixa.falha -> Paleta.baixaFundo
+                        TipoDeFaixa.risco, TipoDeFaixa.falha -> Paleta.baixaFundo
                         TipoDeFaixa.neutra -> Paleta.corpo
                     }
                 )
@@ -102,13 +107,13 @@ fun Faixa(
     ) {
         Icone(
             when (tipo) {
-                TipoDeFaixa.cautela -> Icones.alerta
+                TipoDeFaixa.cautela, TipoDeFaixa.risco -> Icones.alerta
                 TipoDeFaixa.falha -> Icones.falha
                 TipoDeFaixa.neutra -> Icones.info
             },
             when (tipo) {
                 TipoDeFaixa.cautela -> Paleta.cautela
-                TipoDeFaixa.falha -> Paleta.baixa
+                TipoDeFaixa.risco, TipoDeFaixa.falha -> Paleta.baixa
                 TipoDeFaixa.neutra -> Paleta.tintaSuave
             },
             tamanho = 20.dp,
@@ -176,19 +181,21 @@ fun <T> Segmentado(opcoes: List<Pair<T, String>>, selecao: T, modifier: Modifier
 /** A caixa de marcar de um aceite: o dono declara, com um toque, que leu o que esta escrito. */
 @Composable
 fun Aceite(marcado: Boolean, texto: String, modifier: Modifier = Modifier, solto: Boolean = false, habilitado: Boolean = true,
+           /** Dentro de um cartao: o painel `trilho`, raio 10 e respiro 12 (o aceite do risco alto na troca). */
+           fundo: Color = Paleta.corpo, raio: Dp = Raio.cartao, respiro: Dp = Espaco.md,
            aoMudar: (Boolean) -> Unit) {
     val toque = toqueDeSelecao()
     Row(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(Raio.cartao))
-            .background(if (solto) Color.Transparent else Paleta.corpo)
+            .clip(RoundedCornerShape(raio))
+            .background(if (solto) Color.Transparent else fundo)
             // O estado vai para o leitor de tela: marcado ou nao, e desligado quando nao muda (revisao de 05/11/2026).
             .toggleable(value = marcado, enabled = habilitado, role = Role.Checkbox) {
                 toque()
                 aoMudar(it)
             }
-            .padding(if (solto) Espaco.xxs else Espaco.md),
+            .padding(if (solto) Espaco.xxs else respiro),
         horizontalArrangement = Arrangement.spacedBy(Espaco.sm),
     ) {
         val forma = RoundedCornerShape(7.dp)
@@ -251,17 +258,42 @@ fun Cartao(modifier: Modifier = Modifier, preenchimento: Dp = Espaco.md, conteud
     )
 }
 
+/**
+ * Linhas de rotulo e valor (o `DetailRows` do iOS): `nota tintaSuave` a esquerda, `nota tinta` a direita, sem cor nem peso. Com a
+ * fonte do sistema em 1,6x ou mais, o valor desce para baixo do rotulo. A revisao do envio, a da troca e o teste da leitura do
+ * contrato usam as mesmas.
+ */
+@Composable
+fun LinhasDeRotuloEValor(linhas: List<Pair<String, String>>, modifier: Modifier = Modifier) {
+    val empilha = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.6f
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
+        for ((rotulo, valor) in linhas) {
+            if (empilha) {
+                Column(Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(rotulo, style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+                    Text(valor, style = estilo(Tipo.nota), color = Paleta.tinta)
+                }
+            } else {
+                Row(Modifier.semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
+                    Text(rotulo, style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+                    Text(valor, style = estilo(Tipo.nota), color = Paleta.tinta, textAlign = TextAlign.End, modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
 /** A barra que brilha no lugar de um valor que ainda vem. */
 @Composable
-fun Esqueleto(largura: Dp, altura: Dp = 14.dp, modifier: Modifier = Modifier) {
+fun Esqueleto(largura: Dp, altura: Dp = 14.dp, modifier: Modifier = Modifier, cor: Color = Paleta.trilho, raio: Dp = altura / 2) {
     val transicao = rememberInfiniteTransition(label = "esqueleto")
     val brilho by transicao.animateFloat(0.45f, 0.9f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "brilho")
     Box(
         modifier
             .width(largura)
             .height(altura)
-            .clip(RoundedCornerShape(altura / 2))
-            .background(Paleta.trilho.copy(alpha = brilho))
+            .clip(RoundedCornerShape(raio))
+            .background(cor.copy(alpha = brilho))
     )
 }
 
@@ -326,6 +358,11 @@ object Avisos {
     fun mostrar(texto: String, tipo: Tipo = Tipo.sucesso) {
         contador++
         atual = Aviso(texto, tipo, contador)
+    }
+
+    /** Travou: o aviso sai na hora, sem a animacao de saida, e nunca fica por cima da tela do PIN ou da calculadora. */
+    fun limpar() {
+        atual = null
     }
 
     @Composable

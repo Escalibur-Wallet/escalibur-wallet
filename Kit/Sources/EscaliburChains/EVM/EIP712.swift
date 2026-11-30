@@ -420,6 +420,46 @@ public struct EIP712TypedData: Sendable, Equatable {
     }
 }
 
+// MARK: Folhas para um aparelho
+
+extension EIP712TypedData {
+    /// Os bytes de uma folha como um aparelho de assinatura os recebe campo a campo (o `encode_data` do trezorlib, que a
+    /// Escalibur Cold usa): bytes e endereco em binario, texto em UTF-8, inteiro no tamanho do tipo (com sinal em
+    /// complemento de dois), bool em 1 byte. Os numeros e enderecos sao lidos pela mesma regra do digesto (`abiValue`): o
+    /// aparelho recebe o mesmo valor que entrou no hash daqui.
+    public static func leafBytes(_ value: EIP712Value, type: String) throws -> [UInt8] {
+        let invalid = EIP712Error.invalidValue(field: type, type: type)
+        switch type {
+        case "string":
+            guard case .string(let text) = value else { throw invalid }
+            return Array(text.utf8)
+        case "bool":
+            guard case .bool(let flag) = value else { throw invalid }
+            return [flag ? 1 : 0]
+        case "bytes":
+            guard case .string(let text) = value, let raw = hexBytes(text) else { throw invalid }
+            return raw
+        default:
+            guard let atomic = atomicType(type) else { throw invalid }
+            let abi = try abiValue(value, as: atomic, field: type)
+            switch (atomic, abi) {
+            case (.address, .address(let address)):
+                return address.bytes
+            case (.fixedBytes(let size), .fixedBytes(let raw)):
+                guard raw.count == size else { throw invalid }
+                return raw
+            case (.uint(let bits), _), (.int(let bits), _):
+                // A palavra de 32 bytes da ABI ja confere a faixa do tipo; o aparelho le os ultimos bits/8 bytes.
+                let word = try ABI.encode(abi, as: atomic)
+                guard word.count == 32 else { throw invalid }
+                return Array(word.suffix(bits / 8))
+            default:
+                throw invalid
+            }
+        }
+    }
+}
+
 // MARK: Mensagem validada
 
 /// Uma entrada da allowlist de mensagens tipadas: a rede, o contrato verificador, o

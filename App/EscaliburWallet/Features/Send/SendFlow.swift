@@ -1,4 +1,5 @@
 import EscaliburChains
+import EscaliburCold
 import EscaliburCore
 import EscaliburEngines
 import EscaliburKeys
@@ -270,6 +271,8 @@ struct SendFlow: View {
     @Environment(\.dismiss) private var dismiss
     let initialAsset: Asset?
     @State private var model: SendModel?
+    /// A Solana pela Escalibur Cold: a conta de nonce desta conta ja foi conferida (ou criada) neste envio.
+    @State private var solanaPrepared = false
 
     var body: some View {
         NavigationStack {
@@ -278,7 +281,18 @@ struct SendFlow: View {
                     if model.holding == nil {
                         SendAssetPicker { holding in model.holding = holding }
                     } else {
-                        SendStages(model: model, close: { dismiss() })
+                        if model.wallet.isCold, let chain = model.chain, !ColdOrderBuilder.sendableFromApp(chain) {
+                            // A fria numa rede em que o app ainda nao monta o pedido (galeria E, rede que ele nao assina).
+                            ColdUnsupportedNetwork(chain: chain) { dismiss() }
+                        } else if model.wallet.isCold, let chain = model.chain, model.account?.publicKey.isEmpty ?? false {
+                            // Tron e XRP lidos sem a chave publica: o envio nao tem contra o que conferir a assinatura.
+                            ColdUnsupportedNetwork(chain: chain, missingKey: true) { dismiss() }
+                        } else if model.wallet.isCold, model.chain == .solana, !solanaPrepared, let account = model.account {
+                            // O primeiro envio da conta pela fria: antes, a conta de nonce da Escalibur ("Preparar a Solana").
+                            ColdSolanaPrepare(wallet: model.wallet, account: account, close: { dismiss() }, ready: { solanaPrepared = true })
+                        } else {
+                            SendStages(model: model, close: { dismiss() })
+                        }
                     }
                 }
             }
@@ -379,6 +393,20 @@ struct SendFlow: View {
                     demo.destinationInfo = DestinationInfo()
                     model = demo
                 }
+            }
+            // `-fria -fria-escolhida -tela envio-fria-revisao` (e `envio-fria-enviando`): o envio da galeria E pela carteira
+            // fria, com um plano de verdade do planejador sobre a conta dela (a moeda e de mentira: o simulador nao fala com a rede).
+            if ["envio-fria-revisao", "envio-fria-enviando"].contains(DebugDemo.screen ?? ""), wallet.isCold, let plan = ColdDemo.sendPlan(wallet) {
+                let demo = SendModel(wallet: wallet, holding: Holding(asset: .native(.bitcoin), amount: BigUInt(4_821_055)))
+                demo.destinationText = ColdDemo.destination
+                if case .success(let destination) = Address.validate(demo.destinationText, for: .bitcoin) { demo.destination = destination }
+                demo.amountText = "0,0025"
+                demo.historyLoaded = true
+                demo.historySettled = true
+                demo.destinationInfo = DestinationInfo()
+                demo.plan = plan
+                demo.stage = DebugDemo.screen == "envio-fria-revisao" ? .review : .sending
+                model = demo
             }
             // A tela de transmissao sem resposta certa, para conferir o desenho.
             if DebugDemo.screen == "envio-incerto" {
@@ -500,6 +528,8 @@ struct SendStages: View {
     @State private var sliderFraction: Double = 0
     /// O teclado do valor: tocar fora fecha, e o OK em cima dele tambem.
     @FocusState private var amountFocused: Bool
+    /// A assinatura pela Escalibur Cold em andamento (a carteira fria): os toques, por cima da revisao.
+    @State private var coldSign: ColdSignModel?
 
     private var engine: (any SendEngine)? { model.chain.flatMap { SendEngines.engine(for: $0) } }
 
@@ -547,7 +577,7 @@ struct SendStages: View {
         guard let chain = model.chain else { return [] }
         let current = session.selectedWallet?.id
         return session.metadata.wallets.compactMap { wallet in
-            guard wallet.id != current, !wallet.isWatchOnly, wallet.hasBackup, let address = wallet.account(chain)?.address, !address.isEmpty,
+            guard wallet.id != current, wallet.signs, wallet.hasBackup, let address = wallet.account(chain)?.address, !address.isEmpty,
                   // A carteira com a Tron em outra chave nao e sua em rede nenhuma: quem trocou a
                   // chave tem as palavras (revisao de seguranca de 01/11/2026).
                   wallet.tronForeignControl != true,
@@ -587,7 +617,7 @@ struct SendStages: View {
                                     Text(verbatim: Fmt.address(item.address, chain: model.chain)).typeStyle(.monoSmall).foregroundStyle(Palette.inkSoft)
                                     // Entre a carteira de sempre e a com passphrase, o envio fica na blockchain e liga as
                                     // duas (revisao de seguranca de 24/10/2026): o aviso antes de escolher.
-                                    if item.wallet.hasPassphrase != (session.selectedWallet?.hasPassphrase ?? false) {
+                                    if item.wallet.passphraseWallet != (session.selectedWallet?.passphraseWallet ?? false) {
                                         Text("Quem tiver só as palavras vê este envio e o saldo da carteira com passphrase, sem poder movê-lo.")
                                             .typeStyle(.note).foregroundStyle(Palette.caution).fixedSize(horizontal: false, vertical: true)
                                             .padding(.top, 2)
@@ -936,7 +966,7 @@ struct SendStages: View {
     /// observa fica de fora: o endereco dela nao e do dono (auditoria 4, C7-07).
     private func knownAddresses(_ chain: Chain) -> [String] {
         (session.metadata.sentTo[chain.id] ?? []) + session.metadata.contacts.filter { $0.chainID == chain.id }.map(\.address)
-            + session.metadata.wallets.filter { !$0.isWatchOnly }.compactMap { $0.account(chain)?.address } + model.historyRecipients
+            + session.metadata.wallets.filter(\.signs).compactMap { $0.account(chain)?.address } + model.historyRecipients
     }
 
     /// Quanto o Continuar espera a leitura do historico da rede (06/11/2026: na Ethereum, o explorador chegava a 20 s).
@@ -1112,7 +1142,7 @@ struct SendStages: View {
             // O endereco de uma carteira deste iPhone em outra rede de mesmo formato (Sui, Aptos, conta
             // implicita da NEAR): parece seu, mas aqui nenhuma chave sua o controla.
             if let other = CrossNetworkSelf.network(of: destination.address, on: chain,
-                                                    own: session.metadata.wallets.filter { !$0.isWatchOnly }.flatMap(\.accounts)) {
+                                                    own: session.metadata.wallets.filter(\.signs).flatMap(\.accounts)) {
                 model.destinationProblem = String(localized: "Este endereço é da sua carteira na rede \(other.name). Nesta rede ele não é seu: o que for enviado se perde.")
                 return
             }
@@ -1134,7 +1164,7 @@ struct SendStages: View {
             // qualquer rede) nao contam como suas, e pedem a conferencia (auditoria de 30/10/2026,
             // revisao de 01/11/2026).
             let wallets = session.metadata.wallets.filter {
-                !$0.isWatchOnly && $0.hasBackup && $0.tronForeignControl != true && $0.foreignControl(on: chain) == nil && $0.controlChecked(on: chain)
+                $0.signs && $0.hasBackup && $0.tronForeignControl != true && $0.foreignControl(on: chain) == nil && $0.controlChecked(on: chain)
             }.compactMap { $0.account(chain)?.address }
             let known = knownAddresses(chain)
             model.blindPossible = model.isFirstSend && !contacts.contains(destination.address) && !wallets.contains(destination.address)
@@ -1546,7 +1576,9 @@ struct SendStages: View {
         #endif
         guard let chain = model.chain, let account = model.account, let holding = model.holding,
               let engine = TradeEngines.engine(for: chain), engine.supportsLimitOrders,
-              let orders = try? await engine.openOrders(account: account) else { return }
+              // A 1inch so na conta que ja a usou nesta rede (pentest de 29/11/2026), como a lista da troca.
+              let orders = try? await engine.openOrders(account: account, includeOneInch: session.selectedWallet?.usesOneInch(on: chain) == true)
+        else { return }
         let id = holding.asset.id.lowercased()
         model.sellingOrders = orders.filter { $0.sellAssetID.lowercased() == id && $0.chain.id == chain.id }
     }
@@ -1617,7 +1649,8 @@ struct SendStages: View {
             nonceQueue: NonceQueue.queue(session, wallet: model.wallet.id, chain: chain, address: account.address),
             // Redes UTXO: as moedas de um envio que a rede disse nao conhecer entram de novo (rodada da revisao de seguranca de 19/11/2026).
             unsureCoins: UnsureSends.coinsToSpend(in: session.metadata.unsureSends ?? [], wallet: model.wallet.id, chainID: chain.id,
-                                                  address: account.address)
+                                                  address: account.address),
+            signingWindow: sendSigningWindow(model.wallet)
         )
     }
 
@@ -1759,9 +1792,16 @@ struct SendStages: View {
                     PlanVerbatimPlate(review: plan.review, onlyDestination: true).padding(.top, Space.lg)
                     PlanDetailLines(review: plan.review, extra: [(String(localized: "De"), model.wallet.name)])
                         .padding(.top, Space.lg)
+                    // O destino que e contrato numa rede EVM: a leitura dele, so aqui na revisao (nunca enquanto digita).
+                    // O aviso "O destino e um contrato" vira achado dentro do cartao e aparece lendo, no resultado e no
+                    // erro; nas outras redes continua faixa. Nao bloqueia nada.
+                    if let destination = contractDestination(plan) {
+                        DestinationContractReading(chain: destination.chain, address: destination.address).padding(.top, Space.sm)
+                    }
                     ForEach(Array(warnings(plan).enumerated()), id: \.offset) { _, warning in
                         Banner(kind: .caution, title: warning).padding(.top, Space.sm)
                     }
+                    if model.wallet.isCold { ColdSignerCard().padding(.top, Space.lg) }
                 }
                 if model.reviewChanged {
                     Banner(kind: .neutral, title: String(localized: "Os dados da rede foram renovados e o valor ou a taxa mudaram. Confira e confirme de novo."))
@@ -1776,17 +1816,20 @@ struct SendStages: View {
         // mesmo (pedido do dono, 23/10/2026: antes, enviar com o plano vencido voltava a tela
         // do valor).
         .task(id: model.plan?.id) { await keepPlanFresh() }
+        .fullScreenCover(item: $coldSign) { sign in ColdSignFlow(model: sign) }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: Space.sm) {
                 irreversibleCheck
-                // Deslizar para enviar, o mesmo dos passos que pedem atencao (pedido do dono,
-                // 23/10/2026): um toque sem querer nao manda dinheiro.
-                SlideToConfirm(title: model.plan?.review.title ?? String(localized: "Enviar"),
-                               enabled: model.irreversibleAcknowledged && !model.working && !model.renewing) {
-                    Task { await send() }
+                if model.wallet.isCold {
+                    // A fria: o deslizar e o do aparelho (galeria E, revisao). Aqui o aceite continua, e o botao leva aos toques.
+                    PrimaryButton(title: String(localized: "Continuar na Escalibur Cold"),
+                                  enabled: model.irreversibleAcknowledged && !model.working && !model.renewing) {
+                        Task { await startCold() }
+                    }
+                    .accessibilityIdentifier("envio-continuar-fria")
+                } else {
+                    hotSlide
                 }
-                .id(model.slideAttempt)
-                .accessibilityIdentifier("envio-deslizar")
                 if model.isFirstSend {
                     Text("Primeiro envio para este endereço? Mandar um valor pequeno antes é a forma mais barata de conferir.")
                         .typeStyle(.note).foregroundStyle(Palette.inkMuted).multilineTextAlignment(.center)
@@ -1795,6 +1838,17 @@ struct SendStages: View {
             .padding(.top, Space.sm)
             .background(Palette.void)
         }
+    }
+
+    /// Deslizar para enviar, o mesmo dos passos que pedem atencao (pedido do dono, 23/10/2026): um toque sem querer nao
+    /// manda dinheiro.
+    private var hotSlide: some View {
+        SlideToConfirm(title: model.plan?.review.title ?? String(localized: "Enviar"),
+                       enabled: model.irreversibleAcknowledged && !model.working && !model.renewing) {
+            Task { await send() }
+        }
+        .id(model.slideAttempt)
+        .accessibilityIdentifier("envio-deslizar")
     }
 
     /// Renova o plano um pouco antes de vencer, enquanto a revisao esta na tela.
@@ -1879,6 +1933,13 @@ struct SendStages: View {
                                                    tagged: Self.taggedContacts(chain, session: session), chain: chain)
     }
 
+    /// O destino que e contrato, numa rede EVM: o cartao "Contrato de destino" aparece, com o aviso dentro.
+    private func contractDestination(_ plan: SigningPlan) -> (chain: Chain, address: String)? {
+        guard plan.review.warnings.contains(.destinationIsContract), let chain = model.chain, chain.family == .evm,
+              let address = model.destination?.address else { return nil }
+        return (chain, address)
+    }
+
     private func warnings(_ plan: SigningPlan) -> [String] {
         var out: [String] = []
         // Outra chave ou contrato no controle desta conta (auditoria 8, 14/11/2026): o envio segue, porque tirar o saldo
@@ -1904,6 +1965,8 @@ struct SendStages: View {
         for warning in plan.review.warnings {
             // O aviso de primeiro envio ja aparece embaixo do botao.
             if warning == .firstSendToAddress, model.isFirstSend { continue }
+            // Destino que e contrato numa rede EVM: o aviso esta dentro do cartao da leitura do destino.
+            if warning == .destinationIsContract, contractDestination(plan) != nil { continue }
             // O aviso de token fora da lista saiu do envio (pedido do dono, 14/10/2026): a
             // moeda e do saldo do dono, e o ativo do plano e conferido em `planMatches`.
             if case .unverifiedToken = warning { continue }
@@ -1993,6 +2056,94 @@ struct SendStages: View {
         await transmit(signed, plan: plan, engine: engine, chain: chain)
     }
 
+    /// "Continuar na Escalibur Cold": as mesmas conferencias de antes de assinar do envio quente (destino, plano, marca, prazo do
+    /// plano e do pedido de pagamento, troca em andamento), e o pedido de cada transacao do plano montado aqui, antes do
+    /// primeiro toque. Sem voz, passphrase nem Face ID: quem confirma e o dono, no aparelho, com o PIN dele e o deslizar (e,
+    /// na carteira com passphrase, a passphrase digitada so no aparelho).
+    private func startCold() async {
+        guard let current = model.plan, let engine, let chain = model.chain, let holding = model.holding else { return }
+        guard model.historyLoaded, model.lookalikeCleared, model.destinationStepsDone else {
+            model.stage = .destination
+            return
+        }
+        guard planMatches(current) else {
+            model.error = String(localized: "O envio montado não confere com o destino digitado. Nada foi assinado.")
+            return
+        }
+        if let destination = model.destination, let owner = session.markedOwner(of: destination.address, on: chain) {
+            model.error = String(localized: "Este endereço é da carteira \(owner.name), e lá a rede mostrou outra chave no controle. O que for enviado para ele, quem controla essa chave leva.")
+            return
+        }
+        var plan = current
+        if current.isExpired() {
+            guard let fresh = await renewPlan(), fresh.review == current.review else { return }
+            plan = fresh
+        }
+        if let expiry = model.linkExpiry, expiry.address == model.destinationText, PaymentLink.expired(expiry.expiresAt) {
+            model.error = String(localized: "Este pedido de pagamento venceu. Peça um novo a quem cobrou.")
+            return
+        }
+        if let address = model.account?.address, sellsInFlight(chain: chain, address: address) { return }
+        let orders: [ColdOrder]
+        do {
+            // A carteira do aparelho de que as contas foram lidas: com a passphrase, o aparelho a pede na tela dele.
+            orders = try ColdOrderBuilder.build(plan, wallet: model.wallet.coldOrderWallet)
+        } catch ColdOrderError.tooLarge {
+            model.error = String(localized: "Este envio junta partes demais para a Escalibur Cold guardar. Envie um valor menor, ou divida em dois envios.")
+            return
+        } catch {
+            model.error = String(localized: "A Escalibur Cold ainda não assina este envio. Nada foi assinado.")
+            return
+        }
+        let display = orders[orders.count - 1].display
+        let amount = Fmt.crypto(display.amount, decimals: holding.asset.decimals, symbol: holding.asset.symbol, style: .full)
+        // A Solana nao leva a taxa na transacao: vem da linha da revisao que o planejador escreveu.
+        let feeLine = plan.review.lines.first { $0.label == String(localized: "Taxa da rede") }?.value
+        let fee: String
+        if chain.family == .solana {
+            fee = feeLine ?? ""
+        } else if let value = display.fee {
+            fee = Fmt.crypto(value, decimals: chain.nativeDecimals, symbol: chain.nativeSymbol, style: .full)
+        } else {
+            // TRX: a rede queima banda e o pedido nao leva taxa; o aparelho nao mostra. A estimativa esta na revisao do app.
+            fee = String(localized: "Não aparece no aparelho")
+        }
+        let summary = ColdSignModel.Summary(
+            title: plan.review.title, amount: amount, destination: display.destination, fee: fee, network: chain.name,
+            parts: (plan.transactions.first as? UTXOSignableTransaction)?.unsigned.inputs.count ?? 1,
+            hasPassphrase: model.wallet.coldOrderWallet == .passphrase, riskMarked: false, context: String(localized: "Envio de \(amount)")
+        )
+        // Enquanto os toques correm, a revisao nao renova o plano por baixo: o pedido entregue e o deste plano.
+        model.working = true
+        // Depois da busca, antes de anotar o envio sem resposta: o prazo pela hora da rede (a revisao no aparelho nao tem
+        // prazo). Vencida, nada e anotado nem transmitido; sem leitura, segue como sempre (revisao da passphrase, B-B1).
+        let expired: @MainActor ([SignedTransaction]) async -> Bool = { signed in await engine.expiry(of: signed, plan: plan, chain: chain) == .expired }
+        coldSign = ColdSignModel(plan: plan, orders: orders, summary: summary, wallet: model.wallet, expired: expired) { signed in
+            coldSign = nil
+            model.working = false
+            // As conferencias de depois de assinar, como na quente: os toques e a camera podem levar minutos, e uma leitura do
+            // historico, um destino mexido, a marca de outra chave ou o prazo do pedido de pagamento podem ter chegado nesse
+            // meio tempo. Os bytes assinados ficam aqui, sem sair.
+            guard model.historyLoaded, model.lookalikeCleared, model.destinationStepsDone, planMatches(plan) else {
+                model.stage = .destination
+                return
+            }
+            if let destination = model.destination, let owner = session.markedOwner(of: destination.address, on: chain) {
+                model.error = String(localized: "Este endereço é da carteira \(owner.name), e lá a rede mostrou outra chave no controle. O que for enviado para ele, quem controla essa chave leva.")
+                return
+            }
+            if let expiry = model.linkExpiry, expiry.address == model.destinationText, PaymentLink.expired(expiry.expiresAt) {
+                model.error = String(localized: "Este pedido de pagamento venceu. Peça um novo a quem cobrou.")
+                return
+            }
+            model.stage = .sending
+            Task { await transmit(signed, plan: plan, engine: engine, chain: chain) }
+        } onClose: {
+            coldSign = nil
+            model.working = false
+        }
+    }
+
     /// Transmite os bytes assinados. Erro aqui nao quer dizer que nada saiu: a rede pode
     /// ter recebido e a resposta se perdido. A tela diz isso, acompanha o id que ja se
     /// conhece e so oferece transmitir de novo os mesmos bytes, nunca montar outro envio.
@@ -2014,7 +2165,7 @@ struct SendStages: View {
         if UnsureSends.applies(to: chain), let address = model.account?.address, let hash = signed.last?.id, let asset = model.holding?.asset {
             unsure = UnsureSend(wallet: model.wallet.id, chainID: chain.id, address: address, hash: hash, sentAt: .now, asset: asset,
                                 amount: plan.review.outgoing?.amount ?? model.amount ?? 0, recipient: model.destination?.address,
-                                context: engine.unsureContext(for: plan))
+                                context: engine.unsureContext(for: plan, window: sendSigningWindow(model.wallet)))
         }
         if let unsure, !UnsureSendLedger.record(session, unsure) {
             model.error = String(localized: "Não foi possível preparar o envio.")
@@ -2056,13 +2207,11 @@ struct SendStages: View {
         // Saiu: o registro de envio sem resposta, se havia (o que confirmou depois, com a tela aberta), sai.
         UnsureSendLedger.remove(session, hash: id, wallet: model.wallet.id, chainID: chain.id)
         let address = model.destination?.address
+        let walletID = model.wallet.id
         // Saiu: o registro vale mesmo que o app tenha travado durante a transmissao.
         session.whenUnlocked { session in
-            if let address {
-                var sent = session.metadata.sentTo[chain.id] ?? []
-                if !sent.contains(address) { sent.append(address) }
-                session.metadata.sentTo[chain.id] = sent
-            }
+            // O destino de um envio da fria fica so na memoria da sessao (`AppSession.noteSent`).
+            if let address { session.noteSent(address, chainID: chain.id, wallet: walletID) }
             session.metadata.settings.completedSends = (session.metadata.settings.completedSends ?? 0) + 1
             try? session.persist()
         }
@@ -2172,6 +2321,10 @@ struct SendStages: View {
                 Text("Enviando").typeStyle(.title).foregroundStyle(Palette.ink).padding(.top, Space.lg)
                 Text(sendingLine).typeStyle(.body).foregroundStyle(Palette.inkSoft).padding(.top, Space.xs)
                     .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                if model.wallet.isCold {
+                    Text("Assinado pela Escalibur Cold. O app transmite para a rede.").typeStyle(.note).foregroundStyle(Palette.inkMuted)
+                        .multilineTextAlignment(.center).padding(.top, Space.md)
+                }
             } else {
                 switch model.status {
                 case .pending, .confirmed:
@@ -2413,7 +2566,8 @@ struct LockedOrdersSheet: View {
             Spacer(minLength: Space.sm)
             if sent {
                 ProgressView().tint(Palette.inkSoft)
-            } else if let via = OpenOrdersSection.safest(order.cancellations), session.selectedWallet?.isWatchOnly == false {
+            } else if let via = OpenOrdersSection.safest(order.cancellations),
+                      session.selectedWallet.map({ !$0.isWatchOnly || $0.trades(on: order.chain) }) == true {
                 Button { cancelling = TradeReviewFlow.Item(kind: .cancel(order, via), chain: order.chain, fiat: nil) } label: {
                     Text("Cancelar").typeStyle(.label).foregroundStyle(Palette.down)
                         .padding(.horizontal, Space.sm).frame(height: 34)
@@ -2696,7 +2850,7 @@ enum KnownAddress {
         let sent = session.metadata.sentTo[chain.id] ?? []
         if sent.contains(address) || history.contains(address) { return String(localized: "Você já pagou") }
         if let wallet = session.metadata.wallets.first(where: {
-            !$0.isWatchOnly && $0.tronForeignControl != true && $0.foreignControl(on: chain) == nil && $0.controlChecked(on: chain) && $0.account(chain)?.address == address
+            $0.signs && $0.tronForeignControl != true && $0.foreignControl(on: chain) == nil && $0.controlChecked(on: chain) && $0.account(chain)?.address == address
         }) {
             return String(localized: "Sua carteira \(wallet.name)")
         }
@@ -2750,4 +2904,10 @@ enum PhraseGuard {
     static var tagMessage: String {
         String(localized: "Este campo tinha uma frase ou uma chave de carteira, e foi apagado. O que vai aqui fica público na rede.")
     }
+}
+
+/// A Escalibur Cold assina em minutos (revisao no aparelho e dois toques): Tron, XRP e Stellar levam um prazo maior. So no
+/// Debug, como toda a fria; no Release nao existe carteira fria e o prazo e sempre o curto.
+private func sendSigningWindow(_ wallet: WalletMeta) -> SigningWindow {
+    return wallet.isCold ? .coldDevice : .immediate
 }

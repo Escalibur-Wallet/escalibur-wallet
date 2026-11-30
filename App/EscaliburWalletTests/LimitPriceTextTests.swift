@@ -5,6 +5,8 @@ import Testing
 /// O preco-alvo da ordem limite: preenchido com seis algarismos que contam, e os zeros
 /// resumidos quando sao muitos.
 struct LimitPriceTextTests {
+    /// No ator principal: `TradeView.priceText` e de uma View, isolada nele.
+    @MainActor
     @Test func priceKeepsSignificantDigits() {
         #expect(TradeView.priceText(2535.0512) == "2535,05")
         #expect(TradeView.priceText(0.000000000123456789) == "0,000000000123457")

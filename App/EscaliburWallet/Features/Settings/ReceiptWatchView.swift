@@ -19,7 +19,9 @@ enum ReceiptAccounts {
         let disabled = session.metadata.settings.disabledChainIDs
         var out: [ReceiptWatchFile.Account] = []
         var seen: [String: Int] = [:]
-        for wallet in session.metadata.wallets where !wallet.isWatchOnly && !wallet.hasPassphrase && wallet.hasBackup {
+        // A com passphrase fica fora, como a regra de privacidade da quente, e a fria tambem: ela so existe na sessao, e o
+        // arquivo do aviso abre com o iPhone bloqueado (decisao do dono, 29/11/2026).
+        for wallet in session.metadata.wallets where wallet.signs && !wallet.silentWallet && wallet.hasBackup {
             for account in wallet.accounts {
                 guard let chain = Chain.all.first(where: { $0.id == account.chainID }), !disabled.contains(chain.id) else { continue }
                 // A conta com outra chave no controle (a da Tron, e a das outras redes desde a auditoria 8) nao recebe por caminho nenhum.

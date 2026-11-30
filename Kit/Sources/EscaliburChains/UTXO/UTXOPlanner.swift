@@ -324,9 +324,11 @@ public enum UTXOPlanner {
 
         // Troco: so em envio de valor exato.
         var changeInfo: (script: [UInt8], type: UTXOScriptType, kind: UTXOInputKind, address: String)?
+        var changePath: DerivationPath?
         if case .exact = intent.amount {
             guard let change = intent.change else { throw UTXOPlanError.changeRequired }
             changeInfo = try verifyChange(change, chain: chain, rules: rules, coins: verified)
+            changePath = change.path
         }
 
         // Selecao.
@@ -450,9 +452,10 @@ public enum UTXOPlanner {
             virtualSize: (estimatedWeight + 3) / 4,
             change: changeValue.map { BigUInt($0) }, changeAddress: changeValue == nil ? nil : changeInfo?.address,
             absorbedIntoFee: BigUInt(absorbed), inputCount: spends.count,
-            sendsAll: intent.amount == .all
+            sendsAll: intent.amount == .all, changePath: changeValue == nil ? nil : changePath
         )
-        let signable = try UTXOSignableTransaction(chain: chain, unsigned: transaction, spends: spends, summary: summary)
+        let signable = try UTXOSignableTransaction(chain: chain, unsigned: transaction, spends: spends, summary: summary,
+                                                   previousTransactions: orderedCoins.map(\.coin.previousTransaction))
 
         // Revisao.
         // Taxa acima de 1% do valor avisa: com o teto compilado alto, o aviso e o que faz

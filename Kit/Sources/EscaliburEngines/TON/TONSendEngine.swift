@@ -103,7 +103,7 @@ struct TONSendEngine: SendEngine {
                 }
                 plan = try TONPlanner.planSendTON(
                     walletID: request.walletID, wallet: order.wallet, path: order.path, to: request.destination,
-                    amount: amount, comment: order.comment, state: state, now: at
+                    amount: amount, comment: order.comment, state: state, now: at, window: request.signingWindow
                 )
             case .usdt:
                 let jetton = try await reader.jettonState(owner: order.wallet.address)
@@ -113,7 +113,7 @@ struct TONSendEngine: SendEngine {
                 )
                 plan = try TONPlanner.planSendUSDT(
                     walletID: request.walletID, wallet: order.wallet, path: order.path, to: request.destination,
-                    amount: amount, comment: order.comment, state: state, jetton: jetton, now: at
+                    amount: amount, comment: order.comment, state: state, jetton: jetton, now: at, window: request.signingWindow
                 )
             }
             return try Self.reviewed(plan, for: request)
@@ -123,6 +123,16 @@ struct TONSendEngine: SendEngine {
     }
 
     // MARK: Transmissao e acompanhamento
+
+    /// Antes de transmitir o que a Escalibur Cold assinou: a hora da rede (o menor `gen_utime` do ultimo bloco da masterchain
+    /// em duas fontes) ja chegou ao `valid_until` gravado na transacao? A carteira recusa com `valid_until <= now`. Sem
+    /// leitura, nada se conclui.
+    func expiry(of signed: [SignedTransaction], plan: SigningPlan, chain: Chain) async -> SignedExpiry {
+        guard chain == .ton, signed.count == 1, plan.transactions.count == 1, let planned = plan.transactions.first as? TONTransfer,
+              let now = try? await reader.networkTime()
+        else { return .unknown }
+        return now >= UInt64(planned.validUntil) ? .expired : .valid
+    }
 
     /// So transmite uma mensagem externa (`ext_in_msg_info$10`) cujo hash de celula e o
     /// id que veio com ela. O id devolvido e esse hash, calculado aqui a partir dos
@@ -143,10 +153,47 @@ struct TONSendEngine: SendEngine {
             throw TONEngineText.broadcastError(error)
         }
         guard receipt.id == id else { throw SendEngineError.message(TONEngineText.answerMismatch) }
-        // O `valid_until` da mensagem e a hora do plano mais a validade, e o plano e
-        // anterior a transmissao: este prazo nunca vem antes do verdadeiro.
-        await deadlines.record(id, expiresAt: sentAt.addingTimeInterval(TONPlanner.validitySeconds))
+        await deadlines.record(id, expiresAt: Self.deadline(root, sentAt: sentAt))
         return id
+    }
+
+    /// O prazo do acompanhamento: o `valid_until` gravado no corpo assinado (2 minutos assinada aqui, 600 s na Escalibur
+    /// Cold), lido da propria mensagem. Corpo que nao e o de uma carteira V4R2 ou V5R1 da forma que o app monta, ou um prazo
+    /// fora do razoavel para a hora da transmissao: o mais longo dos dois, que nunca faz "venceu" sair cedo.
+    static func deadline(_ root: TONCell, sentAt: Date) -> Date {
+        let fallback = sentAt.addingTimeInterval(TONPlanner.longestValidity)
+        guard let until = validUntil(root) else { return fallback }
+        let date = Date(timeIntervalSince1970: TimeInterval(until))
+        guard date >= sentAt.addingTimeInterval(-300), date <= fallback.addingTimeInterval(60) else { return fallback }
+        return date
+    }
+
+    /// O `valid_until` da mensagem externa (`TONTransfer.externalMessage`): o corpo por referencia, V5R1 com o op "sign" e
+    /// 642 bits (a assinatura no fim), V4R2 com a assinatura na frente e 616 bits mais 8 por mensagem.
+    static func validUntil(_ root: TONCell) -> UInt32? {
+        do {
+            var slice = root.beginParse()
+            guard try slice.loadUInt(bits: 2) == 0b10, try slice.loadAddress() == nil, try slice.loadAddress() != nil else { return nil }
+            _ = try slice.loadCoins()
+            if try slice.loadBit() {
+                guard try slice.loadBit() else { return nil }
+                _ = try slice.loadRef()
+            }
+            guard try slice.loadBit() else { return nil }
+            let body = try slice.loadRef()
+            var reader = body.beginParse()
+            if body.bitCount == 642 {
+                guard try reader.loadUInt(bits: 32) == 0x7369_676E else { return nil }
+                _ = try reader.loadUInt(bits: 32)
+                return UInt32(exactly: try reader.loadUInt(bits: 32))
+            }
+            guard body.bitCount >= 624, (body.bitCount - 616) % 8 == 0 else { return nil }
+            _ = try reader.loadBytes(64)
+            _ = try reader.loadUInt(bits: 32)
+            return UInt32(exactly: try reader.loadUInt(bits: 32))
+        } catch {
+            return nil
+        }
     }
 
     /// A transacao da carteira que processou a mensagem, nas duas APIs. Enquanto nao ha

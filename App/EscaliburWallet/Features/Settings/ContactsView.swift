@@ -161,7 +161,7 @@ struct AddContactSheet: View {
         }
         // So o historico da carteira selecionada, e nunca o de uma de observacao: os envios de quem e observado nao sao
         // do dono (como no Android, que usa so os enviados guardados; revisao de seguranca de 06/11/2026).
-        if let selected = session.selectedWallet, !selected.isWatchOnly, ActivityFeed.shared.shownWalletID == selected.id {
+        if let selected = session.selectedWallet, selected.signs, ActivityFeed.shared.shownWalletID == selected.id {
             for entry in ActivityFeed.shared.entries.sorted(by: { $0.date > $1.date }) where entry.direction == .sent && !entry.suspicious {
                 if let to = entry.counterparty { add(entry.chainID, to) }
             }
@@ -175,7 +175,7 @@ struct AddContactSheet: View {
     private var known: [String] {
         let sent = session.metadata.sentTo[chain.id] ?? []
         let contacts = session.metadata.contacts.filter { $0.chainID == chain.id }.map(\.address)
-        let wallets = session.metadata.wallets.filter { !$0.isWatchOnly }.compactMap { $0.account(chain)?.address }
+        let wallets = session.metadata.wallets.filter(\.signs).compactMap { $0.account(chain)?.address }
         return sent + contacts + wallets
     }
 

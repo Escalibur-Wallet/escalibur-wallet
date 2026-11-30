@@ -1,0 +1,20 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": [
+          "2UNWMDD93S.app.escalibur.wallet",
+          "2UNWMDD93S.app.escalibur.wallet.cold"
+        ],
+        "components": [
+          {
+            "/": "/cold/abrir"
+          },
+          {
+            "/": "/cold/abrir/"
+          }
+        ]
+      }
+    ]
+  }
+}

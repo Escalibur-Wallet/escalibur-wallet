@@ -166,7 +166,9 @@ final class Ordens: @unchecked Sendable {
     func lerDoEnvio(_ ativo: Asset) async {
         let metadata = Sessao.shared.metadata
         guard let carteira = metadata.selectedWallet, let rede = ativo.chain, let motor = TradeEngines.engine(for: rede), motor.supportsLimitOrders,
-              let conta = carteira.account(rede), let lidas = try? await motor.openOrders(account: conta) else { return }
+              // A 1inch so na conta que ja a usou nesta rede (pentest de 29/11/2026), como no iOS.
+              let conta = carteira.account(rede), let lidas = try? await motor.openOrders(account: conta, includeOneInch: carteira.usesOneInch(on: rede))
+        else { return }
         let id = ativo.id.lowercased()
         trava.withLock { doEnvio = (carteira.id, lidas.filter { $0.sellAssetID.lowercased() == id && $0.chain.id == rede.id }) }
     }
@@ -236,10 +238,12 @@ final class Ordens: @unchecked Sendable {
             return ordens ?? []
         }
         await conferirCancelamentos()
-        // Todas as redes ao mesmo tempo; a que nao responde nao segura as outras.
+        // Todas as redes ao mesmo tempo; a que nao responde nao segura as outras. A 1inch so na conta que ja mandou uma ordem a
+        // ela nesta rede (pentest de 29/11/2026), como no iOS.
         let resultados = await withTaskGroup(of: (Chain, [OpenOrder]?).self) { grupo in
             for (rede, motor, conta) in alvos {
-                grupo.addTask { (rede, try? await motor.openOrders(account: conta)) }
+                let comUmInch = carteira.usesOneInch(on: rede)
+                grupo.addTask { (rede, try? await motor.openOrders(account: conta, includeOneInch: comUmInch)) }
             }
             var saida: [(Chain, [OpenOrder]?)] = []
             for await resultado in grupo { saida.append(resultado) }
@@ -324,6 +328,11 @@ final class Ordens: @unchecked Sendable {
         /// A ordem assinada que so este aparelho conhece (a CoW disse que recusou, ou nao respondeu):
         /// a tela avisa e so oferece o cancelamento na cadeia.
         let semConfirmacao: Bool
+        /// A ordem dupla: com quem ela divide a venda, ou que a irma executou primeiro (so com prova na rede).
+        let notaDoLivro: String?
+        let perdeuParaIrma: Bool
+        /// A da CoW vencida pela irma da 1inch: a folha nao oferece editar, e cancelar e a acao principal (como no iOS).
+        let cancelarAgora: Bool
     }
 
     struct Terminada: Encodable {
@@ -342,6 +351,20 @@ final class Ordens: @unchecked Sendable {
         let terminadas: [Terminada]
         let semResposta: String?
         let podeAssinar: Bool
+        /// "Renovar todas" (como no iOS): as ordens que ele refaz e se pergunta onde (CoW, 1inch ou as duas).
+        let renovaveis: [String]
+        let renovarComLivro: Bool
+    }
+
+    /// As da EVM que tem cancelamento na rede, sem a vencida pela irma; o par duplo conta pela da CoW (cancelar a
+    /// da CoW na rede derruba a da 1inch pela condicao da propria rede).
+    static func renovaveis(_ ordens: [OpenOrder]) -> [OpenOrder] {
+        let daCoW = Set(ordens.filter { $0.venue == .cow }.map(\.id))
+        return ordens.filter { ordem in
+            guard ordem.chain.family == .evm, !ordem.lostToSibling, ordem.sources > 0, ordem.cancellations.contains(.onchain) else { return false }
+            if ordem.venue == .oneInch, let irma = ordem.siblingID, daCoW.contains(irma) { return false }
+            return true
+        }
     }
 
     func retrato() -> Retrato {
@@ -349,7 +372,8 @@ final class Ordens: @unchecked Sendable {
         let podeAssinar = carteira?.isWatchOnly == false
         return trava.withLock {
             guard carteiraID == carteira?.id else {
-                return Retrato(carregando: true, falha: nil, ordens: [], terminadas: [], semResposta: nil, podeAssinar: podeAssinar)
+                return Retrato(carregando: true, falha: nil, ordens: [], terminadas: [], semResposta: nil, podeAssinar: podeAssinar,
+                               renovaveis: [], renovarComLivro: false)
             }
             let mostradas = (ordens ?? []).filter { !cancelandoAgora($0.id) }
             return Retrato(
@@ -358,7 +382,9 @@ final class Ordens: @unchecked Sendable {
                 terminadas: terminadas.map { terminada($0.ordem, $0.andamento) },
                 semResposta: semResposta.isEmpty ? nil
                     : preencher(Textos.t("Sem resposta agora: %@. A lista tenta de novo sozinha."), semResposta.map(\.name).joined(separator: ", ")),
-                podeAssinar: podeAssinar
+                podeAssinar: podeAssinar,
+                renovaveis: podeAssinar ? Self.renovaveis(mostradas).map(\.id) : [],
+                renovarComLivro: Self.renovaveis(mostradas).contains { OneInchProtocol.supports($0.chain) }
             )
         }
     }
@@ -372,14 +398,35 @@ final class Ordens: @unchecked Sendable {
 
     /// O preco limite: quanto do comprado por uma unidade do vendido, pelo minimo gravado na ordem.
     /// A linha da lista ("Preço: 1 XRP = 1,32 RLUSD") e so o preco, para o detalhe.
+    /// Na compra (pagando com stablecoin ou BNB), no sentido do campo: quanto do pago por uma unidade do comprado, o
+    /// mesmo numero que o dono digitou (`LimitPriceSide`), como no iOS.
     static func preco(_ ordem: OpenOrder, vende: Asset?, compra: Asset?) -> (linha: String, curto: String)? {
         guard let vende, let compra, !ordem.remainingSell.isZero else { return nil }
+        if LimitPriceSide.of(sell: vende, buy: compra) == .buy {
+            guard let texto = LimitPriceSide.buyPriceText(amountIn: ordem.remainingSell, minimumOut: ordem.minimumBuy, sellDecimals: vende.decimals,
+                                                          buyDecimals: compra.decimals, separator: NumberStyle.current.decimal) else { return nil }
+            let numero = Troca.zerosCompactos(texto) ?? texto
+            return (preencher(Textos.t("Preço: 1 %@ = %@ %@"), compra.symbol, numero, vende.symbol), "1 \(compra.symbol) = \(numero) \(vende.symbol)")
+        }
         let vendido = Saldos.decimal(ordem.remainingSell, casas: vende.decimals)
         let comprado = Saldos.decimal(ordem.minimumBuy, casas: compra.decimals)
         guard vendido > 0, comprado > 0 else { return nil }
         let texto = Troca.textoDoPreco(comprado / vendido)
         let numero = Troca.zerosCompactos(texto) ?? texto
         return (preencher(Textos.t("Preço: 1 %@ = %@ %@"), vende.symbol, numero, compra.symbol), "1 \(vende.symbol) = \(numero) \(compra.symbol)")
+    }
+
+    /// Como no iOS (`OpenOrdersSection.venueNote`).
+    static func notaDoLivro(_ ordem: OpenOrder) -> String? {
+        if ordem.lostToSibling {
+            // A da CoW continua assinada e valendo ate o prazo (pentest de 29/11/2026), como no iOS.
+            return Textos.t("A 1inch executou primeiro. Esta ordem continua assinada: se este token voltar para a carteira, ela ainda pode vender. Cancele agora.")
+        }
+        guard ordem.siblingID != nil else { return nil }
+        if ordem.dualOverBalance {
+            return Textos.t("O saldo deste token subiu. Com as duas abertas, as duas podem executar: cancele uma delas.")
+        }
+        return ordem.venue == .oneInch ? Textos.t("Também na CoW. A primeira que executar leva.") : Textos.t("Também na 1inch. A primeira que executar leva.")
     }
 
     /// Onde a ordem esta: o livro da CoW nas redes EVM, o livro do proprio ledger nas outras.
@@ -420,11 +467,14 @@ final class Ordens: @unchecked Sendable {
             recebido: recebido, falta: recebido == nil ? nil : falta, criada: ordem.createdAt.map { $0.timeIntervalSince1970 * 1000 },
             // Cancelar nao depende de saber o nome dos ativos, como no iOS: a ordem guardada de um token fora
             // da lista nunca fica sem o unico cancelamento garantido (terceira passada de 03/11/2026). Editar sim.
-            onde: Self.onde(ordem.chain), podeCancelar: podeAssinar && via != nil,
-            podeEditar: podeAssinar && via != nil && vende != nil && compra != nil && ordem.sources > 0,
+            onde: ordem.venue == .oneInch ? "1inch" : Self.onde(ordem.chain), podeCancelar: podeAssinar && via != nil,
+            podeEditar: podeAssinar && via != nil && vende != nil && compra != nil && ordem.sources > 0 && ordem.venue == .cow && ordem.siblingID == nil
+                && !ordem.lostToSibling,
             explicacao: Self.explicacao(via),
             refazer: ordem.expiresAt != nil && Renovacoes.suporta(ordem.chain) ? Renovacoes.renova(ordem.id) : nil,
-            semConfirmacao: ordem.sources == 0
+            semConfirmacao: ordem.sources == 0,
+            notaDoLivro: Self.notaDoLivro(ordem), perdeuParaIrma: ordem.lostToSibling || ordem.dualOverBalance,
+            cancelarAgora: ordem.lostToSibling
         )
     }
 

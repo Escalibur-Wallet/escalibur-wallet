@@ -243,6 +243,7 @@ struct UnsureSendLookupLiveTests {
         case .confirmed: return "confirmed"
         case .failed: return "failed"
         case .seenUnclear: return "seenUnclear"
+        case .stillValid: return "stillValid"
         case .unknowable: return "unknowable"
         }
     }

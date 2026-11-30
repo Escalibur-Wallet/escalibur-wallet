@@ -80,6 +80,8 @@ object Ciclo {
         // saia do seletor para outro app deixava a carteira aberta por todo esse tempo; auditoria 8, 14/11/2026).
         if (seletorDesde != null) return
         runCatching { Nucleo.chamar("sessao.segundoPlano", "{}") }
+        // O icone do modo calculadora que mudou com o app aberto troca agora, com o dono fora do app (ModoCalculadora).
+        app.escalibur.wallet.ui.calculadora.ModoCalculadora.aplicarAoSair()
     }
 
     /** O seletor de arquivos do app vai abrir: a ida a ele nao conta como sair do app (ver acima). */
@@ -166,7 +168,9 @@ suspend fun iniciarNucleo(contexto: Context) = withContext(Dispatchers.IO) {
         .put("vigias", app.escalibur.wallet.vigias.Vigia.pasta(contexto).absolutePath)
         .put("pacote", JSONObject().put("nome", contexto.packageName).put("versao", BuildConfig.VERSION_NAME).put("build", BuildConfig.VERSION_CODE.toString()))
         .put("idioma", Textos.idioma)
-        .put("textos", Textos.tabelaPlana()).put("numeros", numeros))
+        .put("textos", Textos.tabelaPlana()).put("numeros", numeros)
+        // As chaves de API (1inch e Alchemy), do arquivo que o build pos no app (tools/segredos.py). Sem ele, sem as duas.
+        .put("segredos", runCatching { contexto.assets.open("segredos/segredos.json").use { String(it.readBytes()) } }.getOrNull()))
     // Na principal, como todo `App.aplicar`: o contador da geracao do estado so muda numa thread (rodada 14).
     withContext(Dispatchers.Main) { App.aplicar(iniciado) }
 }
@@ -195,6 +199,19 @@ fun Raiz() {
         return
     }
     if (pronto) app.escalibur.wallet.ui.avisos.ConferenciaAberta()
+    // O modo calculadora: o nucleo fica sabendo do espelho (a escolha do icone) e, com a carteira aberta ou na criacao do PIN, a
+    // escolha que ficou sem a marca no cofre sai.
+    LaunchedEffect(pronto) { if (pronto) app.escalibur.wallet.ui.calculadora.ModoCalculadora.contarAoNucleo() }
+    LaunchedEffect(pronto, App.estado.fase, App.estado.calculadora) {
+        if (!pronto) return@LaunchedEffect
+        val antes = app.escalibur.wallet.ui.calculadora.ModoCalculadora.escolhido
+        app.escalibur.wallet.ui.calculadora.ModoCalculadora.conciliar()
+        if (antes != app.escalibur.wallet.ui.calculadora.ModoCalculadora.escolhido) app.escalibur.wallet.ui.calculadora.ModoCalculadora.contarAoNucleo()
+    }
+    // Com a calculadora na tela, a atualizacao e o alarme esperam o destravar: nada aparece por cima dela (os fundos nao andam
+    // sem destravar). O alerta de pacote nao autorizado (`aviso`) continua por cima de tudo: e o que diz que este app pode nao
+    // ser a Escalibur.
+    val calculadoraNaTela = app.escalibur.wallet.ui.calculadora.ModoCalculadora.travada
     // A versao desatualizada: ao abrir e a cada volta para a frente (no maximo a cada 6 horas).
     LaunchedEffect(pronto, Ciclo.vinda) { if (pronto) app.escalibur.wallet.ui.atualizar.Atualizacao.conferir(contexto) }
     // O nucleo gravou na carteira com a tela aberta (a marca de outra chave, a troca da TON para a W5): o estado e lido de novo, e
@@ -230,14 +247,21 @@ fun Raiz() {
         if (pronto) {
             // Com a tela de atualizar na frente, a carteira por baixo sai da arvore do leitor de tela: o TalkBack nao navega
             // nem ativa o que a tela cobre.
-            val coberta = app.escalibur.wallet.ui.atualizar.Atualizacao.naTela
+            val coberta = app.escalibur.wallet.ui.atualizar.Atualizacao.naTela && !calculadoraNaTela
+            // Modo calculadora: o travar troca de tela sem esmaecer. Na volta ao app depois do prazo, a carteira sumia por 150 ms
+            // por cima da calculadora (a capa vazia sai quando a fase muda), como no iOS (`AppSession.lock(animated:)`).
+            val semEsmaecer = App.estado.fase == "locked" && app.escalibur.wallet.ui.calculadora.ModoCalculadora.ligado
             Crossfade(App.estado.fase, Modifier.then(if (coberta) Modifier.clearAndSetSemantics {} else Modifier),
-                      animationSpec = tween(150), label = "fase") { fase ->
+                      animationSpec = if (semEsmaecer) androidx.compose.animation.core.snap() else tween(150), label = "fase") { fase ->
                 when (fase) {
                     "onboarding" -> FluxoDeAbertura(aparelhoComBloqueio)
                     "locked" -> {
-                        LaunchedEffect(Unit) { app.escalibur.wallet.ui.enviar.PedidoDePassphrase.cancelar(); Autorizacao.cancelar() }
-                        if (aparelhoComBloqueio) TelaDeBloqueio(Ciclo.vinda) else TelaSemBloqueio()
+                        LaunchedEffect(Unit) { Avisos.limpar(); app.escalibur.wallet.ui.enviar.PedidoDePassphrase.cancelar(); Autorizacao.cancelar() }
+                        // Modo calculadora: a calculadora no lugar da tela do PIN, sem biometria automatica e sem "Esqueci o PIN".
+                        // Sem bloqueio de tela o cofre nao abre de jeito nenhum, e a tela que explica fica (ela tem o nome).
+                        if (!aparelhoComBloqueio) TelaSemBloqueio()
+                        else if (app.escalibur.wallet.ui.calculadora.ModoCalculadora.ligado) app.escalibur.wallet.ui.calculadora.TelaDaCalculadora(Ciclo.vinda)
+                        else TelaDeBloqueio(Ciclo.vinda)
                     }
                     "unlocked" -> Principal()
                     else -> Box(Modifier.fillMaxSize().background(Paleta.vazio))
@@ -248,18 +272,19 @@ fun Raiz() {
         // aparece, nem por um quadro.
         if (!Ciclo.primeiroPlano && App.estado.fase == "unlocked") Box(Modifier.fillMaxSize().background(Paleta.vazio))
         // Acima da carteira e abaixo do pedido de PIN e de passphrase: um pedido aberto quando a tela chega termina por cima.
-        if (pronto) app.escalibur.wallet.ui.atualizar.TelaDeAtualizar()
+        if (pronto && !calculadoraNaTela) app.escalibur.wallet.ui.atualizar.TelaDeAtualizar()
         CapaDaAbertura(pronto)
         app.escalibur.wallet.ui.enviar.PedidoDePassphrase.pedido?.let { app.escalibur.wallet.ui.enviar.FolhaDaPassphrase(it) }
         Autorizacao.pedido?.let { FolhaDePin(it) }
-        Avisos.Camada(Modifier.align(Alignment.TopCenter))
+        // Travado (a tela do PIN ou a calculadora), nenhum aviso da carteira por cima: a camada sai da arvore, sem animacao.
+        if (App.estado.fase != "locked") Avisos.Camada(Modifier.align(Alignment.TopCenter))
         App.estado.aviso?.let { app.escalibur.wallet.ui.comp.AlertaDeSeguranca(it) }
     }
 }
 
 /**
- * A continuacao da abertura do sistema (o LaunchCover do iOS): o mesmo selo, no mesmo lugar (o centro
- * da tela inteira), agora cifrando, e some num esmaecer quando o app ja carregou. Nao segura toques.
+ * A abertura do app (o LaunchCover do iOS): o selo no centro da tela inteira, cifrando, e some num esmaecer quando o app ja
+ * carregou. A abertura do sistema (o tema) e so o fundo, sem selo: o selo surge num esmaecer curto. Nao segura toques.
  */
 @Composable
 private fun CapaDaAbertura(pronto: Boolean) {
@@ -270,9 +295,19 @@ private fun CapaDaAbertura(pronto: Boolean) {
         kotlinx.coroutines.delay((650 - (System.nanoTime() - inicio) / 1_000_000).coerceAtLeast(0))
         abrindo = false
     }
+    // Com o modo calculadora, nada de selo: so o fundo da calculadora, ate ela aparecer (a escolha e lida do arquivo, antes de o
+    // nucleo responder). A abertura do proprio Android 12 em diante (o tema) e fixa, a mesma com o modo ligado ou nao: por isso
+    // ela e so o fundo, com o icone transparente (o selo dela entregava a carteira por tras da calculadora, 28/11/2026).
+    val calculadora = remember { app.escalibur.wallet.ui.calculadora.ModoCalculadora.escolhido != null }
     androidx.compose.animation.AnimatedVisibility(abrindo, enter = androidx.compose.animation.EnterTransition.None,
                                                   exit = androidx.compose.animation.fadeOut(tween(300, easing = androidx.compose.animation.core.LinearOutSlowInEasing))) {
-        Box(Modifier.fillMaxSize().background(Paleta.vazio), contentAlignment = Alignment.Center) { app.escalibur.wallet.ui.comp.EmblemaCifrado(88.dp) }
+        if (calculadora) Box(Modifier.fillMaxSize().background(app.escalibur.wallet.ui.calculadora.CoresDaCalculadora.fundo))
+        else Box(Modifier.fillMaxSize().background(Paleta.vazio), contentAlignment = Alignment.Center) {
+            androidx.compose.animation.AnimatedVisibility(
+                visibleState = remember { androidx.compose.animation.core.MutableTransitionState(false).apply { targetState = true } },
+                enter = androidx.compose.animation.fadeIn(tween(200, easing = androidx.compose.animation.core.LinearOutSlowInEasing)),
+            ) { app.escalibur.wallet.ui.comp.EmblemaCifrado(88.dp) }
+        }
     }
 }
 

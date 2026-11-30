@@ -12,6 +12,7 @@ enum Preferences {
     private static let updateAlarmKey = "versao.alarme"
     private static let releaseIssuedKey = "versao.lista.emitida"
     private static let updateTriedKey = "versao.tentou"
+    private static let orphanSweepPrefix = "orfaos.varridos."
 
     /// Este app ja rodou nesta instalacao? Ver `KeyServices.firstLaunchCleanup`.
     static var installMarked: Bool {
@@ -38,6 +39,16 @@ enum Preferences {
     static var priceAlertsChosen: Bool {
         get { UserDefaults.standard.bool(forKey: priceAlertChoiceKey) }
         set { UserDefaults.standard.set(newValue, forKey: priceAlertChoiceKey) }
+    }
+
+    /// A varredura dos registros sem carteira ja rodou neste build instalado? So um sim ou nao por build
+    /// ("orfaos.varridos.21"): nada da carteira. Ver `AppSession.unlockUpdates`.
+    static func orphanSweepDone(build: String) -> Bool {
+        UserDefaults.standard.bool(forKey: orphanSweepPrefix + build)
+    }
+
+    static func markOrphanSweepDone(build: String) {
+        UserDefaults.standard.set(true, forKey: orphanSweepPrefix + build)
     }
 
     /// O alarme da versao nao confirmada, guardado entre aberturas: o tipo e o numero da

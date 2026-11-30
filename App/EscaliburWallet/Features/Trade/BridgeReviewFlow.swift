@@ -1,4 +1,5 @@
 import EscaliburChains
+import EscaliburCold
 import EscaliburCore
 import EscaliburEngines
 import EscaliburKeys
@@ -33,6 +34,10 @@ struct BridgeReviewFlow: View {
     @State private var record: BridgeRecord?
     @State private var unsureSigned: [SignedTransaction]?
     @State private var unsureDetail: String?
+    /// A assinatura pela Escalibur Cold em andamento: um pedido por transacao (a autorizacao, o deposito).
+    @State private var coldSign: ColdSignModel?
+    /// A carteira e uma Escalibur Cold: quem assina e o aparelho, por toque.
+    private var signsOnCold: Bool { session.selectedWallet?.isCold == true }
 
     private var intent: BridgeIntent { item.intent }
     private var sellAsset: Asset? { intent.asset.asset(on: intent.from) }
@@ -68,6 +73,7 @@ struct BridgeReviewFlow: View {
             }
         }
         .interactiveDismissDisabled()
+        .fullScreenCover(item: $coldSign) { sign in ColdSignFlow(model: sign) }
         .task { await makePlan() }
     }
 
@@ -119,12 +125,15 @@ struct BridgeReviewFlow: View {
                         Banner(kind: .caution, title: PlanWarningText.text(warning, chain: plan.chain)).padding(.top, Space.sm)
                     }
                 }
+                if signsOnCold { ColdSignerCard(trade: true).padding(.top, Space.lg) }
                 if let error { Banner(kind: .failure, title: error).padding(.top, Space.md) }
             }
             .padding(.bottom, Space.lg)
         }
         .safeAreaInset(edge: .bottom) {
-            PrimaryButton(title: String(localized: "Confirmar ponte")) { Task { await confirm() } }
+            PrimaryButton(title: signsOnCold ? String(localized: "Continuar na Escalibur Cold") : String(localized: "Confirmar ponte")) {
+                Task { await confirm() }
+            }
                 .padding(.top, Space.sm)
                 .padding(.bottom, Space.xs)
                 .background(Palette.void)
@@ -185,7 +194,8 @@ struct BridgeReviewFlow: View {
     private func makePlan() async {
         error = nil
         stage = .planning
-        guard let wallet = session.selectedWallet, !wallet.isWatchOnly,
+        // A fria tambem: a mesma ponte, assinada no aparelho. So a de observar nao.
+        guard let wallet = session.selectedWallet, wallet.signs,
               let account = wallet.account(intent.from.chain), let destination = wallet.account(intent.to.chain) else {
             error = String(localized: "Esta carteira não tem conta nas duas redes.")
             return
@@ -260,19 +270,18 @@ struct BridgeReviewFlow: View {
         }
         guard planMatches(plan, quote: quote) else { return }
         // O destino de novo ate a assinatura: a marca de outra chave que chegou depois da cotacao barra a ponte (rodada 2 da
-        // auditoria 8).
-        // Pela carteira do plano, e nao pela escolhida agora (rodada 6).
-        if let owner = session.metadata.wallets.first(where: { $0.id == plan.walletID }), !owner.receives(on: intent.to.chain) {
-            error = owner.foreignControl(on: intent.to.chain)?.message ?? String(localized: "Esta conta na Tron é controlada por outra chave")
-            return
-        }
-        // E so com a rede de destino lida (15/11/2026), como a cotacao.
-        if let owner = session.metadata.wallets.first(where: { $0.id == plan.walletID }), !owner.controlChecked(on: intent.to.chain) {
-            error = String(localized: "Esta conta ainda não foi conferida nesta rede. Tente de novo em instantes.")
+        // auditoria 8), e so com a rede de destino lida (15/11/2026), como a cotacao.
+        if let closed = destinationClosedReason(plan) {
+            error = closed
             return
         }
         // Ate a assinatura: uma troca ou um envio deste ativo pode ter saido depois da revisao.
         if let account = session.selectedWallet?.account(intent.from.chain), sellsInFlight(wallet: plan.walletID, address: account.address) { return }
+        // A carteira fria: o mesmo plano, as mesmas conferencias de antes, e quem confirma e o dono no aparelho.
+        if signsOnCold {
+            startCold(plan, quote: quote)
+            return
+        }
         guard await VoiceGate.shared.confirm(.send(fiat: voiceFiat), session: session) else { return }
         // O autoteste da assinatura antes da passphrase e do PIN, fora da thread principal: com um defeito do aparelho,
         // nada e pedido a toa (o Signer confere de novo antes de abrir o cofre; revisao da decima terceira passada).
@@ -298,6 +307,74 @@ struct BridgeReviewFlow: View {
             return
         }
         await transmit(signed, plan: plan, quote: quote)
+    }
+
+    /// Um pedido por transacao do plano (a autorizacao exata, o deposito), com a carteira do aparelho. O que volta e
+    /// conferido contra o plano (`ColdOrderCheck`); antes de transmitir, o deposito tem de ainda entrar como foi revisto
+    /// (`BridgeColdWindow`: o prazo do Across, a taxa do CCTP e da Legacy Mesh cotadas de novo). Com o lote EVM anunciado,
+    /// a autorizacao e o deposito vao num toque so (formato-ponte.md, Lote).
+    private func startCold(_ plan: SigningPlan, quote: ValidatedBridgeQuote) {
+        guard let wallet = session.selectedWallet, wallet.id == plan.walletID else { return }
+        guard ColdOrderBuilder.deviceKnows(plan.chain) else {
+            error = String(localized: "A Escalibur Cold ainda não tem a rede \(plan.chain.name). Troque numa rede que o aparelho conhece. Nada foi assinado.")
+            return
+        }
+        let orders: [ColdOrder]
+        do {
+            orders = try ColdOrderBuilder.build(plan, wallet: wallet.coldOrderWallet)
+        } catch ColdOrderError.tooLarge {
+            error = String(localized: "Esta ponte é grande demais para a Escalibur Cold guardar. Nada foi assinado.")
+            return
+        } catch {
+            self.error = String(localized: "A Escalibur Cold ainda não assina esta operação. Nada foi assinado.")
+            return
+        }
+        let assets = (sell: sellAsset, buy: receiveAsset)
+        let summary = ColdTradeSummary.summary(plan: plan, orders: orders, assets: assets, passphrase: wallet.coldOrderWallet == .passphrase)
+        let intent = self.intent
+        let expired: @MainActor ([SignedTransaction]) async -> Bool = { _ in
+            let fresh = try? await BridgeEngine.shared.quotes(intent)
+            return BridgeColdWindow.expired(quote, fresh: fresh)
+        }
+        let onSigned: ([SignedTransaction]) -> Void = { signed in
+            coldSign = nil
+            // O destino de novo depois dos toques, como antes de assinar: a marca de outra chave ou a conferencia da rede de destino
+            // podem ter mudado no meio. Os bytes assinados ficam aqui, sem sair.
+            if let closed = destinationClosedReason(plan) {
+                error = closed
+                return
+            }
+            Task { await transmit(signed, plan: plan, quote: quote) }
+        }
+        let onClose: () -> Void = { coldSign = nil }
+        let sequential = { ColdSignModel(plan: plan, orders: orders, summary: summary, wallet: wallet, expired: expired,
+                                         stepTitles: ColdTradeSummary.stepTitles(plan: plan, assets: assets), onSigned: onSigned, onClose: onClose) }
+        // Com o lote v2 anunciado (nas redes da CoW): a autorizacao e o deposito num toque so. O approve(0) do USDT da Ethereum
+        // nao entra no lote, e entao vai tudo em sequencia.
+        if ColdBatch.supported(by: wallet.coldBatchVersion), CoWProtocol.supports(plan.chain),
+           let owner = (plan.transactions.first as? EVMTransaction)?.account,
+           let batchPlan = ColdBatch.Plan(plan, account: owner, wallet: wallet.coldOrderWallet),
+           let package = try? ColdBatch.package(batchPlan) {
+            let model = ColdSignModel(plan: plan, orders: [], summary: summary, wallet: wallet, expired: expired,
+                                      batch: ColdSignModel.Batch(package: package, plan: batchPlan), onSigned: onSigned, onClose: onClose)
+            model.onBatchRefused = {
+                coldSign = nil
+                Task { @MainActor in coldSign = sequential() }
+            }
+            coldSign = model
+            return
+        }
+        coldSign = sequential()
+    }
+
+    /// A conta de destino que nao recebe (outra chave no controle) ou ainda nao conferida na rede de destino. Pela carteira do
+    /// plano, e nao pela escolhida agora (rodada 6). Antes de assinar e, na fria, de novo depois dos toques.
+    private func destinationClosedReason(_ plan: SigningPlan) -> String? {
+        guard let owner = session.metadata.wallets.first(where: { $0.id == plan.walletID }) else { return nil }
+        if !owner.receives(on: intent.to.chain) {
+            return owner.foreignControl(on: intent.to.chain)?.message ?? String(localized: "Esta conta na Tron é controlada por outra chave")
+        }
+        return owner.controlChecked(on: intent.to.chain) ? nil : String(localized: "Esta conta ainda não foi conferida nesta rede. Tente de novo em instantes.")
     }
 
     private func transmit(_ signed: [SignedTransaction], plan: SigningPlan, quote: ValidatedBridgeQuote) async {

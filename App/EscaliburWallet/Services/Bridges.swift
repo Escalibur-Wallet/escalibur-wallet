@@ -55,7 +55,8 @@ final class BridgeCenter {
             switch read {
             case .arrived(let hash, let amount):
                 settle(record.id, state: .arrived, hash: hash, amount: amount, session: session)
-                await notifyArrival(record, amount: amount)
+                // A ponte da fria nao vira aviso: a Central de Notificacoes guardaria a chegada depois de a sessao acabar.
+                if !session.coldIDsSeen.contains(record.walletID) { await notifyArrival(record, amount: amount) }
             case .refunded(let hash):
                 settle(record.id, state: .refunded, hash: hash, amount: nil, session: session)
             case .depositFailed:
@@ -78,6 +79,8 @@ final class BridgeCenter {
     private func notifyArrival(_ record: BridgeRecord, amount: BigUInt) async {
         let center = UNUserNotificationCenter.current()
         guard await center.notificationSettings().authorizationStatus == .authorized, let to = record.to else { return }
+        // Modo calculadora: nenhum aviso sai (a guarda unica, `CalculatorMode`).
+        guard CalculatorMode.notificationsAllowed else { return }
         let content = UNMutableNotificationContent()
         // Sem valor nem moeda (pentest de 14/10/2026, B1): a tela bloqueada nao conta o
         // que a carteira tem. O valor esta na lista de pontes, com o app aberto.

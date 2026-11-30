@@ -22,12 +22,14 @@ public protocol SecretStore: Sendable {
     /// Um contexto que carrega a senha de aplicativo para a proxima operacao, sem
     /// nenhuma interface (`interactionNotAllowed`).
     func applicationPasswordContext(_ password: SecureBytes) throws -> LAContext?
-    /// As contas guardadas com este prefixo, sem ler o conteudo. Quem nao sabe listar devolve nada.
-    func accounts(prefix: String) -> [String]
+    /// As contas guardadas com este prefixo, sem ler o conteudo e sem nenhuma interface. O chaveiro que
+    /// nao conseguiu listar lanca erro: "falhou" nunca vira "vazio". Quem nao sabe listar (o Android,
+    /// que nao usa a listagem) devolve nada.
+    func accounts(prefix: String) throws -> [String]
 }
 
 public extension SecretStore {
-    func accounts(prefix: String) -> [String] { [] }
+    func accounts(prefix: String) throws -> [String] { [] }
 }
 
 public enum ItemState: Sendable, Equatable { case present, absent, unknown }
@@ -64,26 +66,40 @@ public enum StoreError: Error, Equatable, Sendable {
 public final class KeychainStore: SecretStore, @unchecked Sendable {
     public static let service = "app.escalibur.wallet"
 
-    public init() {}
+    /// O servico dos itens: o do cofre, sempre, fora do experimento do aparelho (so DEBUG, servico proprio).
+    private let service: String
+
+    public init() { service = Self.service }
+
+    #if DEBUG
+    /// So o experimento do aparelho: as mesmas funcoes do chaveiro, num servico que nunca e o do cofre.
+    init(experimentService: String) {
+        precondition(experimentService != Self.service, "nunca o servico do cofre")
+        service = experimentService
+    }
+    #endif
 
     private func baseQuery(_ account: String) -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.service,
+            kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecAttrSynchronizable as String: kCFBooleanFalse!,
             kSecUseDataProtectionKeychain as String: kCFBooleanTrue!,
         ]
     }
 
+    /// Sem `context`, a leitura vai com um contexto mudo: um item protegido lido sem a credencial
+    /// falha com `interactionNotAllowed`, em vez de o iOS abrir um alerta pedindo senha.
     public func read(_ account: String, context: LAContext?) throws -> Data? {
         var query = baseQuery(account)
         query[kSecReturnData as String] = kCFBooleanTrue
         query[kSecMatchLimit as String] = kSecMatchLimitOne
-        if let context { query[kSecUseAuthenticationContext as String] = context }
+        let used = context ?? Self.muteContext()
+        query[kSecUseAuthenticationContext as String] = used
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        release(context)
+        release(used)
         switch status {
         case errSecSuccess: return result as? Data
         case errSecItemNotFound: return nil
@@ -119,43 +135,196 @@ public final class KeychainStore: SecretStore, @unchecked Sendable {
     /// Altera no lugar. O contador de tentativas usa isto e nunca apagar e recriar:
     /// um `SecItemAdd` que falha depois de um `SecItemDelete` (disco cheio) zerava o
     /// atraso no Escalibur. Aqui, se a gravacao falha, a tentativa nao e avaliada.
+    /// Com contexto mudo: nenhuma alteracao abre alerta do sistema.
     public func update(_ data: Data, account: String) throws {
         let attributes = [kSecValueData as String: data]
-        let status = SecItemUpdate(baseQuery(account) as CFDictionary, attributes as CFDictionary)
+        var query = baseQuery(account)
+        let context = Self.muteContext()
+        defer { context.invalidate() }
+        query[kSecUseAuthenticationContext as String] = context
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         guard status == errSecSuccess else { throw StoreError.unexpected(status) }
     }
 
+    /// Com o contexto de apagar (mudo, com a credencial so de apagar): nenhuma exclusao abre alerta do sistema. E por aqui que
+    /// sai o `rk.pin`, com senha de aplicativo (troca de PIN, apagar tudo): sem credencial nenhuma, o iOS certamente pediria a
+    /// senha (revisao 3, MEDIO-2); com a credencial so de apagar, talvez apague. Num item comum, ela nao muda nada. Se o iOS
+    /// ainda recusar, a exclusao falha com erro e quem chama trata como falha de armazenamento.
     public func delete(_ account: String) throws {
-        let status = SecItemDelete(baseQuery(account) as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw StoreError.unexpected(status) }
+        var query = baseQuery(account)
+        let context = Self.deletionContext()
+        defer { release(context) }
+        query[kSecUseAuthenticationContext as String] = context
+        let status = SecItemDelete(query as CFDictionary)
+        switch status {
+        case errSecSuccess, errSecItemNotFound: return
+        case errSecInteractionNotAllowed: throw StoreError.interactionNotAllowed
+        default: throw StoreError.unexpected(status)
+        }
     }
 
+    /// Um contexto que nunca mostra interface: o que pedir autenticacao falha em vez de abrir alerta.
+    static func muteContext() -> LAContext {
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        return context
+    }
+
+    /// O de apagar um item: mudo, e com a credencial so de apagar do `SecureEnclaveWrapper` (nao e a senha de item nenhum;
+    /// apagar nao abre nada), para o item com senha de aplicativo nao pedir interface. Se o `LAContext` recusar a credencial,
+    /// o contexto continua mudo e sem ela: a exclusao de um item com senha falha com erro, nunca com alerta.
+    static func deletionContext() -> LAContext {
+        let context = muteContext()
+        guard context.setCredential(SecureEnclaveWrapper.deletionCredential, type: .applicationPassword) else {
+            context.invalidate()
+            return muteContext()
+        }
+        return context
+    }
+
+    #if DEBUG
+    /// O LocalAuthentication aceita a credencial so de apagar? Para o diagnostico do experimento: a mesma chamada do
+    /// `deletionContext`.
+    static func deletionCredentialAccepted() -> Bool {
+        let context = muteContext()
+        defer { context.invalidate() }
+        let accepted = context.setCredential(SecureEnclaveWrapper.deletionCredential, type: .applicationPassword)
+        context.setCredential(nil, type: .applicationPassword)
+        return accepted
+    }
+    #endif
+
+    /// Pega o servico inteiro. Ia sem contexto nenhum, e um item com senha de aplicativo no meio podia abrir o alerta "Enter
+    /// Password for Escalibur". So e chamado sem item com senha no servico: no apagar tudo, depois de o `rk.pin` e o
+    /// `rk.pin.novo` sairem um a um e serem conferidos (`RootKeyVault.wipeAllLocked`); no cadastro, onde eles nao existem. Por
+    /// isso o contexto mudo e sem credencial (revisao 2, B2): no securityd o lote e uma transacao so, e uma credencial errada
+    /// diante de um item com senha podia desfazer o lote inteiro, contador de tentativas inclusive. Sobrou algo que a listagem
+    /// ve (o lote falhou, ou nao levou tudo): sai um a um. O que ainda ficar e erro.
     public func deleteAll() throws {
+        let context = Self.muteContext()
+        defer { context.invalidate() }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.service,
+            kSecAttrService as String: service,
             kSecUseDataProtectionKeychain as String: kCFBooleanTrue!,
+            kSecUseAuthenticationContext as String: context,
         ]
         let status = SecItemDelete(query as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else { throw StoreError.unexpected(status) }
+        let batchDone = status == errSecSuccess || status == errSecItemNotFound
+        let left: [String]
+        do { left = try accounts(prefix: "") } catch {
+            // A listagem nao respondeu: vale o lote, como antes.
+            if batchDone { return }
+            throw StoreError.unexpected(status)
+        }
+        guard !left.isEmpty else { return }
+        for account in left { try? delete(account) }
+        guard (try? accounts(prefix: ""))?.isEmpty == true else { throw StoreError.unexpected(batchDone ? errSecIO : status) }
     }
 
     public func exists(_ account: String) -> Bool { probe(account) == .present }
 
-    /// So os atributos, sem o conteudo e sem nenhuma interface.
-    public func accounts(prefix: String) -> [String] {
-        let query: [String: Any] = [
+    /// So os atributos, sem o conteudo e sem nenhuma interface. A listagem pega o servico inteiro, e
+    /// nele mora o `rk.pin`, com senha de aplicativo: sem contexto, o iOS podia abrir o alerta "Enter
+    /// Password for Escalibur" ao listar (revisao de 26/11/2026). Por isso, contexto mudo, como o
+    /// `probe`. Se o iOS recusar a busca inteira por causa do item protegido (em vez de pular so ele),
+    /// a segunda tentativa pede ao chaveiro que pule os itens que pediriam autenticacao
+    /// (`kSecUseAuthenticationUISkip`): o `rk.pin` nunca tem o prefixo pedido, entao a lista fica a
+    /// mesma. Se a segunda tambem falhar, e erro, nunca lista vazia.
+    public func accounts(prefix: String) throws -> [String] {
+        try listing(prefix: prefix).accounts
+    }
+
+    /// Qual caminho da listagem respondeu.
+    public enum ListingPath: String, Sendable { case muteContext, skipProtected }
+
+    func listing(prefix: String) throws -> (accounts: [String], path: ListingPath) {
+        var query = listQuery()
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        defer { context.invalidate() }
+        query[kSecUseAuthenticationContext as String] = context
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if let accounts = try Self.listed(status: status, result: result, prefix: prefix) { return (accounts, .muteContext) }
+        // A busca inteira foi recusada pelo item protegido: de novo, pulando os itens que pediriam
+        // autenticacao. Nenhuma interface: e o que o "Skip" garante.
+        var skipping = listQuery()
+        skipping[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUISkip
+        var skipped: AnyObject?
+        let second = SecItemCopyMatching(skipping as CFDictionary, &skipped)
+        guard let accounts = try Self.listed(status: second, result: skipped, prefix: prefix) else {
+            throw StoreError.interactionNotAllowed
+        }
+        return (accounts, .skipProtected)
+    }
+
+    private func listQuery() -> [String: Any] {
+        [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.service,
+            kSecAttrService as String: service,
             kSecAttrSynchronizable as String: kCFBooleanFalse!,
             kSecUseDataProtectionKeychain as String: kCFBooleanTrue!,
             kSecMatchLimit as String: kSecMatchLimitAll,
             kSecReturnAttributes as String: kCFBooleanTrue!,
         ]
-        var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let items = result as? [[String: Any]] else { return [] }
-        return items.compactMap { $0[kSecAttrAccount as String] as? String }.filter { $0.hasPrefix(prefix) }
     }
+
+    /// O que uma resposta da listagem quer dizer. Achou: as contas com o prefixo. Nada guardado: lista
+    /// vazia, de verdade. Recusada por pedir interface: nil (quem chama tenta pulando o protegido).
+    /// Qualquer outra coisa, inclusive sucesso com uma resposta que nao e lista: erro.
+    static func listed(status: OSStatus, result: AnyObject?, prefix: String) throws -> [String]? {
+        switch status {
+        case errSecSuccess:
+            guard let items = result as? [[String: Any]] else { throw StoreError.unexpected(errSecDecode) }
+            return items.compactMap { $0[kSecAttrAccount as String] as? String }.filter { $0.hasPrefix(prefix) }
+        case errSecItemNotFound:
+            return []
+        case errSecInteractionNotAllowed, errSecAuthFailed:
+            return nil
+        default:
+            throw StoreError.unexpected(status)
+        }
+    }
+
+    #if DEBUG
+    /// O que o teste no aparelho mostra: so contagens e o codigo do chaveiro, nunca nome de conta nem conteudo.
+    public struct ListingDiagnosis: Sendable {
+        /// Quantos itens o servico devolveu (nil se a listagem falhou).
+        public let items: Int?
+        /// Quantos sao registros de carteira (`seed.*`): as carteiras guardadas neste cofre.
+        public let wallets: Int?
+        public let status: OSStatus
+        /// Na listagem nova, o caminho que respondeu.
+        public let path: ListingPath?
+    }
+
+    /// So para o teste no aparelho (`-teste-listagem-cofre`): a listagem como era ate 26/11/2026, sem
+    /// contexto mudo, para ver se e ela que abre o alerta "Enter Password for Escalibur".
+    public func diagnosticLegacyListing() -> ListingDiagnosis {
+        var result: AnyObject?
+        let status = SecItemCopyMatching(listQuery() as CFDictionary, &result)
+        guard status == errSecSuccess, let items = result as? [[String: Any]] else {
+            return ListingDiagnosis(items: status == errSecItemNotFound ? 0 : nil, wallets: status == errSecItemNotFound ? 0 : nil,
+                                    status: status, path: nil)
+        }
+        let accounts = items.compactMap { $0[kSecAttrAccount as String] as? String }
+        return ListingDiagnosis(items: accounts.count, wallets: accounts.filter { $0.hasPrefix("seed.") }.count, status: status, path: nil)
+    }
+
+    /// So para o teste no aparelho (`-teste-listagem-cofre-nova`): a listagem nova, com o caminho que respondeu.
+    public func diagnosticListing() -> ListingDiagnosis {
+        do {
+            let all = try listing(prefix: "")
+            return ListingDiagnosis(items: all.accounts.count, wallets: all.accounts.filter { $0.hasPrefix("seed.") }.count,
+                                    status: errSecSuccess, path: all.path)
+        } catch StoreError.unexpected(let status) {
+            return ListingDiagnosis(items: nil, wallets: nil, status: status, path: nil)
+        } catch {
+            return ListingDiagnosis(items: nil, wallets: nil, status: errSecInteractionNotAllowed, path: nil)
+        }
+    }
+    #endif
 
     public func probe(_ account: String) -> ItemState {
         var query = baseQuery(account)

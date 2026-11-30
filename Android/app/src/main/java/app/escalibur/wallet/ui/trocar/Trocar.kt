@@ -253,9 +253,45 @@ fun TelaDeRefazerOrdem(ordem: String, continuar: Boolean) {
     }
 }
 
+/**
+ * "Renovar todas" (como no iOS): cada ordem, cancelada na rede e criada de novo com o mesmo preco e prazo de 30 dias, no livro
+ * escolhido. Uma revisao por ordem; terminada uma, abre a proxima. Fechar sem concluir para a fila.
+ */
+object FilaDeRenovacao {
+    private val fila = ArrayDeque<String>()
+    private var livro = "cow"
+
+    fun comecar(ordens: List<String>, livroEscolhido: String) {
+        fila.clear(); fila.addAll(ordens); livro = livroEscolhido
+        proxima(atraso = false)
+    }
+
+    fun proxima(atraso: Boolean = true) {
+        val ordem = fila.removeFirstOrNull() ?: return
+        val escolhido = livro
+        CoroutineScope(Dispatchers.Main).launch {
+            // Uma tela por cima da outra que sai derruba a segunda, como no iOS.
+            if (atraso) delay(700)
+            Navegacao.cobrir { TelaDeRenovarOrdem(ordem, escolhido) }
+        }
+    }
+
+    fun parar() { fila.clear() }
+}
+
+@Composable
+fun TelaDeRenovarOrdem(ordem: String, livro: String) {
+    TelaDaOrdemPronta("edicao", t("Renovar a ordem"),
+                      t("Na revisão, a ordem atual é cancelada na rede e a nova é criada em seguida, com prazo de 30 dias."),
+                      aoDesistir = { FilaDeRenovacao.parar() }, aoConcluir = { FilaDeRenovacao.proxima() }) {
+        it.chamar("troca.renovar", JSONObject().put("ordem", ordem).put("livro", livro))
+    }
+}
+
 /** A ordem limite montada pelo nucleo (a editada ou a refeita), na tela propria. */
 @Composable
-private fun TelaDaOrdemPronta(alvo: String, titulo: String, nota: String, aoDesistir: suspend () -> Unit = {}, iniciar: suspend (ControleDaTroca) -> Boolean) {
+private fun TelaDaOrdemPronta(alvo: String, titulo: String, nota: String, aoDesistir: suspend () -> Unit = {}, aoConcluir: () -> Unit = {},
+                              iniciar: suspend (ControleDaTroca) -> Boolean) {
     val controle = remember { ControleDaTroca(alvo) }
     var escolhendoToken by remember { mutableStateOf<Boolean?>(null) }
     var saiu by remember { mutableStateOf(false) }
@@ -286,6 +322,7 @@ private fun TelaDaOrdemPronta(alvo: String, titulo: String, nota: String, aoDesi
         RodapeDaTroca(controle, r) {
             saiu = true
             Navegacao.fechar()
+            aoConcluir()
         }
     }
     if (r == null) return
@@ -440,7 +477,7 @@ private fun ColumnScope.FormularioLimite(r: RetratoDaTroca, mudar: (JSONObject) 
             // Na ordem limite, 25%, 50% e Max sempre aparecem, como no iOS.
             aoFracao = { mudar(JSONObject().put("fracao", it)) },
         )
-        CaixaDoPreco(limite, preco, compra?.simbolo ?: "", aoAlvo = { mudar(JSONObject().put("percentual", it)) }) {
+        CaixaDoPreco(limite, preco, limite.moedaDoPreco.ifEmpty { compra?.simbolo ?: "" }, aoAlvo = { mudar(JSONObject().put("percentual", it)) }) {
             preco = it
             mudar(JSONObject().put("preco", it))
         }
@@ -503,10 +540,24 @@ private fun ColumnScope.FormularioLimite(r: RetratoDaTroca, mudar: (JSONObject) 
             }
         }
     }
+    // Onde a ordem fica, nas redes com a 1inch: logo abaixo dos prazos, como no iOS.
+    if (limite.livros.isNotEmpty()) {
+        Column(Modifier.padding(top = Espaco.sm), verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
+            Text(t("Onde a ordem fica"), style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+            Row(horizontalArrangement = Arrangement.spacedBy(Espaco.xs)) {
+                for (opcao in limite.livros) {
+                    Chip(opcao.titulo, opcao.id == limite.livro) { mudar(JSONObject().put("livro", opcao.id)) }
+                }
+            }
+            limite.notaDoLivro?.let {
+                Text(it, style = estilo(Tipo.nota), color = if (limite.alertaDoLivro) Paleta.tinta else Paleta.tintaApagada)
+            }
+        }
+    }
     limite.custodia?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.padding(top = Espaco.sm)) }
 }
 
-/** "Quando 1 XRP valer": o preco-alvo, com o de agora e os degraus acima dele. */
+/** "Quando 1 XRP valer": o preco-alvo, com o de agora e os degraus acima dele (na compra, abaixo: o token comprado mais barato). */
 @Composable
 private fun CaixaDoPreco(limite: RetratoDaTroca.Limite, preco: String, simbolo: String, aoAlvo: (Int) -> Unit, aoDigitar: (String) -> Unit) {
     val forma = RoundedCornerShape(Raio.cartao)
@@ -527,7 +578,7 @@ private fun CaixaDoPreco(limite: RetratoDaTroca.Limite, preco: String, simbolo: 
         limite.precoCompacto?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave) }
         Row(horizontalArrangement = Arrangement.spacedBy(Espaco.xs)) {
             for (percentual in listOf(0, 5, 10, 20)) {
-                Chip(if (percentual == 0) t("Atual") else "+$percentual%", false) { aoAlvo(percentual) }
+                Chip(if (percentual == 0) t("Atual") else "${if (limite.compra) "-" else "+"}$percentual%", false) { aoAlvo(percentual) }
             }
         }
     }

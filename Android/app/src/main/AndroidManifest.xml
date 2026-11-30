@@ -49,13 +49,30 @@
             android:taskAffinity=""
             android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize">
+            <!-- O icone do lancador nao mora aqui: mora nos aliases abaixo, para o modo calculadora trocar o icone e o nome
+                 sem desligar a Activity (ModoCalculadora.kt). -->
+        </activity>
+        <!-- Os icones do lancador, todos para a mesma MainActivity: o da Escalibur, ligado de fabrica, e os quatro do modo
+             calculadora, desligados ate o dono escolher um. So um fica ligado depois que o dono sai do app; o novo liga antes
+             de o antigo sair, e nunca fica nenhum (ModoCalculadora.aplicarAoSair). O nome das calculadoras e neutro
+             ("Calculadora"); o rotulo do app em Configuracoes, Apps continua "Escalibur Wallet", que o Android nao deixa trocar. -->
+        <activity-alias
+            android:name=".Escalibur"
+            android:targetActivity=".MainActivity"
+            android:enabled="true"
+            android:exported="true"
+            android:label="Escalibur Wallet"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
             <!-- O envelope .esclbr aberto ou compartilhado de outro app (arquivos, e-mail, WhatsApp), como o tipo de
                  documento do iOS. Sem extensao conhecida, ele chega como application/octet-stream; o app confere o
-                 tamanho e o formato antes de pedir a senha (EnvelopeRecebido). -->
+                 tamanho e o formato antes de pedir a senha (EnvelopeRecebido). Moram neste alias, e nao na MainActivity:
+                 com o modo calculadora, o alias da Escalibur fica desligado, e o "Abrir com" e o compartilhar do sistema
+                 nao mostram a Escalibur nem a espada. O intent chega a MainActivity igual (acao, dados e extras). -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -77,7 +94,59 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/octet-stream" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+        <activity-alias
+            android:name=".CalcLaranja"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="@string/calculadora"
+            android:icon="@mipmap/ic_calc_laranja"
+            android:roundIcon="@mipmap/ic_calc_laranja">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".CalcAzul"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="@string/calculadora"
+            android:icon="@mipmap/ic_calc_azul"
+            android:roundIcon="@mipmap/ic_calc_azul">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".CalcGrafite"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="@string/calculadora"
+            android:icon="@mipmap/ic_calc_grafite"
+            android:roundIcon="@mipmap/ic_calc_grafite">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".CalcClaro"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:label="@string/calculadora"
+            android:icon="@mipmap/ic_calc_claro"
+            android:roundIcon="@mipmap/ic_calc_claro">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
         <!-- O envelope lacrado na folha de compartilhar: so a pasta dele, e so leitura para o app escolhido. -->
         <provider
             android:name="androidx.core.content.FileProvider"

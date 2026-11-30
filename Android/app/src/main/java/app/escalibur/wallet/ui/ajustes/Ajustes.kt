@@ -186,6 +186,15 @@ fun AjustesDaCarteira(id: String) {
     val carteira = App.estado.carteiras.firstOrNull { it.id == id }
     var nome by remember { mutableStateOf(carteira?.nome ?: "") }
     var removendo by remember { mutableStateOf(false) }
+    // Passou a espera da conferencia dos Enderecos ao abrir (ate 3 s): a rede ainda nao lida tambem mostra o endereco, com o
+    // aviso, e a conferencia repete enquanto a tela estiver aberta (decisao do dono, 29/11/2026), como no iOS.
+    var esperou by remember(id) { mutableStateOf(false) }
+    LaunchedEffect(id) {
+        val atual = App.estado.carteiras.firstOrNull { it.id == id }
+        if (atual != null && atual.temCopia && !atual.observacao) {
+            app.escalibur.wallet.ui.carteira.conferirNaoLidas(id) { esperou = true }
+        }
+    }
     if (carteira == null) {
         Subtela("") {}
         return
@@ -237,7 +246,7 @@ fun AjustesDaCarteira(id: String) {
             GrupoDeAjustes(Modifier.padding(top = Espaco.lg)) {
                 LinhaDeAjuste(Icones.carteiraContorno, t("Ver a senha da carteira")) { revelar() }
                 if (carteira.palavras != null) {
-                    LinhaDeAjuste(Icones.cadeado, t("Criptografar a senha da carteira")) { Navegacao.cobrir { FluxoDeLacrar(carteira) } }
+                    LinhaDeAjuste(Icones.cadeado, t("Baixar a senha criptografada")) { Navegacao.cobrir { FluxoDeLacrar(carteira) } }
                     // A base e sempre a carteira de sempre (revisao de seguranca de 26/10/2026).
                     if (!carteira.temPassphrase) {
                         LinhaDeAjuste(Icones.chave, t("Abrir ou criar com passphrase")) { Navegacao.abrir { FluxoDaCarteiraComPassphrase(carteira) } }
@@ -267,8 +276,9 @@ fun AjustesDaCarteira(id: String) {
                         LinhaDeAjuste(Icones.falha, t("%@: outra chave no controle", info.nome), corDoTitulo = Paleta.baixa, seta = false)
                         continue
                     }
-                    // A rede ainda nao lida para outra chave no controle: o endereco copia depois (pedido do dono, 15/11/2026).
-                    if (rede in carteira.naoLidas) {
+                    // A rede ainda nao lida para outra chave no controle: o endereco copia depois da conferencia, ou da espera sem
+                    // resposta (decisao do dono, 29/11/2026), como no iOS.
+                    if (rede in carteira.naoLidas && (!esperou || rede in App.estado.redesDesligadas)) {
                         // A rede desligada nao e conferida: diz isso, em vez de "ainda nao conferida" para sempre (15/11/2026), como no iOS.
                         if (rede in App.estado.redesDesligadas) LinhaDeAjuste(Icones.ampulheta, info.nome, valor = t("Desligada"), seta = false)
                         else LinhaDeAjuste(Icones.ampulheta, t("%@: ainda não conferida", info.nome), seta = false)
@@ -278,7 +288,7 @@ fun AjustesDaCarteira(id: String) {
                         Modifier.fillMaxWidth().heightIn(min = Altura.linha).clickable {
                             // Conferido no nucleo na hora do toque, na carteira gravada (rodada 8 da auditoria 8).
                             escopo.launch {
-                                if (app.escalibur.wallet.ui.carteira.enderecoParaCopiar(carteira.id, listOf(rede)) != endereco) return@launch
+                                if (app.escalibur.wallet.ui.carteira.enderecoParaCopiar(carteira.id, listOf(rede), esperou) != endereco) return@launch
                                 Transferencia.copiarEndereco(contexto, endereco, carteira.id, rede)
                                 Avisos.mostrar(t("Endereço copiado."))
                             }
@@ -289,6 +299,7 @@ fun AjustesDaCarteira(id: String) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(info.nome, style = estilo(Tipo.nota), color = Paleta.tinta)
                             Text(Formato.endereco(endereco, 8, 6), style = estilo(Tipo.monoPequeno), color = Paleta.tintaSuave)
+                            if (rede in carteira.naoLidas) app.escalibur.wallet.ui.carteira.AvisoSemConferencia()
                         }
                         Icone(Icones.copiar, Paleta.tintaApagada, tamanho = 13.dp)
                     }

@@ -13,6 +13,13 @@ enum Offload {
         }
     }
 
+    /// O mesmo `run`, para o trabalho que pode abrir o Face ID ou o codigo do iPhone: a folha e do proprio app, e a capa de
+    /// privacidade nao troca a tela de tras pela calculadora enquanto ela esta aberta (`PlatformGuards.ownSheet`).
+    @MainActor
+    static func runWithSystemSheet<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await PlatformGuards.ownSheet { try await run(work) }
+    }
+
     static func compute<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {

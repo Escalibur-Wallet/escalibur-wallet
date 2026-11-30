@@ -83,6 +83,9 @@ enum Receber {
         let naoLida: Bool
         /// A rede desligada nos Ajustes: a conferencia nunca chega, e a tela pede para ligar (15/11/2026), como no iOS.
         let desligada: Bool
+        /// XRP Ledger nao lido porque a leitura foi recusada pelo relogio (`XRPLReader.shared.clockDoubted`): o motivo, ao lado do
+        /// aviso da conta nao conferida, como no iOS (lote 2, F2).
+        let avisoRelogio: String?
         /// A outra carteira deste aparelho com o mesmo endereco, onde a marca foi vista (`marcadaEmOutra`), como no iOS.
         let outraCarteira: String?
     }
@@ -164,8 +167,10 @@ enum Receber {
         }
     }
 
-    /// `rede`: a moeda achada na busca, fora da lista; o endereco e o da conta nessa rede.
-    static func endereco(ativo id: String, rede: String? = nil) throws -> Endereco {
+    /// `rede`: a moeda achada na busca, fora da lista; o endereco e o da conta nessa rede. `esperou`: a tela ja esperou a
+    /// conferencia da abertura (ate 3 s), e a rede ainda nao lida da carteira tambem mostra o endereco, com o aviso de que nao foi
+    /// conferida (decisao do dono, 29/11/2026, como no iOS).
+    static func endereco(ativo id: String, rede: String? = nil, esperou: Bool = false) throws -> Endereco {
         let metadata = Sessao.shared.metadata
         guard let wallet = metadata.selectedWallet else { throw Sessao.Falha.carteiraNaoEncontrada }
         let achado = recebiveis(metadata).first(where: { $0.id == id })
@@ -177,13 +182,16 @@ enum Receber {
         // A conta da Tron com outra chave no controle: o endereco nem sai do nucleo (auditoria de 31/10/2026). Nem o da conta
         // com outra chave ou contrato no controle em qualquer rede (auditoria 8, 14/11/2026).
         // O mesmo endereco em outra carteira deste aparelho, com a marca: a so de observacao dele tambem nao mostra (pedido do
-        // dono, 15/11/2026), com o aviso de la. E a rede ainda nao lida espera a conferencia, como no iOS.
+        // dono, 15/11/2026), com o aviso de la. A rede ainda nao lida mostra o endereco depois da espera da tela, mesmo sem
+        // resposta da rede (decisao do dono, 29/11/2026, no lugar da de 15/11/2026), como no iOS: o Android so tem carteira quente.
         let dono = wallet.recebe(on: chain) ? metadata.wallets.marcadaEmOutra(wallet, on: chain) : nil
         let marcada = dono ?? wallet
         let lida = wallet.isWatchOnly || wallet.controlChecked(on: chain)
+        let desligada = metadata.settings.disabledChainIDs.contains(chain.id)
+        let mostra = wallet.mostraEndereco(on: chain, esperou: esperou, desligada: desligada)
         let outraChave = chain.family == .tron && marcada.tronForeignControl == true
         return Endereco(
-            endereco: wallet.recebe(on: chain) && dono == nil && lida ? conta.address : "", existe: saldo?.accountExists ?? true,
+            endereco: wallet.recebe(on: chain) && dono == nil && mostra ? conta.address : "", existe: saldo?.accountExists ?? true,
             temLinha: saldo?.holdings.contains { $0.asset.id == ativo.id } ?? false,
             observacao: wallet.isWatchOnly, tronOutraChave: outraChave, outroControle: marcada.foreignControl(on: chain).map { marca in
                 // A marca de outra rede EVM diz onde foi vista (rodada 3 da auditoria 8), como no iOS.
@@ -195,7 +203,8 @@ enum Receber {
                 }
                 return aviso
             },
-            naoLida: !lida, desligada: metadata.settings.disabledChainIDs.contains(chain.id), outraCarteira: dono?.name
+            naoLida: !lida, desligada: desligada,
+            avisoRelogio: !lida && chain == .xrpl && XRPLReader.shared.clockDoubted ? XRPLReader.clockText : nil, outraCarteira: dono?.name
         )
     }
 

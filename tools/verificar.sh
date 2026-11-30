@@ -43,6 +43,8 @@ CHAINS=Kit/Sources/EscaliburChains
 KEYS=Kit/Sources/EscaliburKeys
 NET=Kit/Sources/EscaliburNetwork
 ENG=Kit/Sources/EscaliburEngines
+# A conversa com a carteira fria (THP): sem rede e sem as chaves da carteira quente. Fala so com o transporte injetado.
+COLD=Kit/Sources/EscaliburCold
 APP=App/EscaliburWallet
 # O widget e o que ele divide com o app.
 WID=App/EscaliburWidgets
@@ -656,7 +658,8 @@ certo &= not [c for c in glob.glob("**/*.xcconfig", recursive=True) if not c.sta
 # busca (que muda o `canImport`), uma otimizacao sem checagens, um alias de modulo ou outro compilador entravam por uma
 # chave que nenhuma regra olhava. A otimizacao e o modo da linguagem com o valor de cada configuracao (decima primeira
 # passada da auditoria de 03/11/2026). Chave nova no project.yml pede entrar aqui, revisada.
-CHAVES = {"ALWAYS_SEARCH_USER_PATHS", "ASSETCATALOG_COMPILER_APPICON_NAME", "BUNDLE_LOADER",
+CHAVES = {"ALWAYS_SEARCH_USER_PATHS", "ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES",
+          "ASSETCATALOG_COMPILER_APPICON_NAME", "BUNDLE_LOADER",
           "CLANG_ANALYZER_NONNULL", "CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION", "CLANG_CXX_LANGUAGE_STANDARD",
           "CLANG_CXX_LIBRARY", "CLANG_ENABLE_MODULES", "CLANG_ENABLE_OBJC_ARC", "CLANG_ENABLE_OBJC_WEAK",
           "CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING", "CLANG_WARN_BOOL_CONVERSION", "CLANG_WARN_COMMA",
@@ -764,11 +767,20 @@ fi
 
 # 1. Chaves e redes nao falam com a internet.
 secao "fronteira de rede"
-achados=$(procurar 'import (Network|WebKit|SafariServices|CFNetwork)\b|URLSession|URLRequest|NWConnection|NWPathMonitor|CFSocket|CFStream|CFHTTP|NSURLConnection|getaddrinfo|\bsocket\(|WKWebView|XMLParser|\b(Input|Output)?Stream\b|getStreamsToHost' "$CORE" "$CHAINS" "$KEYS")
-[ -n "$achados" ] && { aviso "codigo de rede no nucleo, nas redes ou nas chaves"; echo "$achados"; } || ok "nucleo, redes e chaves nao tem codigo de rede"
+achados=$(procurar 'import (Network|WebKit|SafariServices|CFNetwork)\b|URLSession|URLRequest|NWConnection|NWPathMonitor|CFSocket|CFStream|CFHTTP|NSURLConnection|getaddrinfo|\bsocket\(|WKWebView|XMLParser|\b(Input|Output)?Stream\b|getStreamsToHost' "$CORE" "$CHAINS" "$KEYS" "$COLD")
+[ -n "$achados" ] && { aviso "codigo de rede no nucleo, nas redes, nas chaves ou na carteira fria"; echo "$achados"; } || ok "nucleo, redes, chaves e carteira fria nao tem codigo de rede"
 
-achados=$(procurar 'NSClassFromString|NSSelectorFromString|objc_getClass|objc_lookUpClass|class_getInstanceMethod|method_exchange|dlopen|dlsym|objc_msgSend|\.perform\(|value\(forKey' "$CORE" "$CHAINS" "$KEYS")
-[ -n "$achados" ] && { aviso "reflexao que contornaria a fronteira"; echo "$achados"; } || ok "sem reflexao no nucleo, nas redes e nas chaves"
+achados=$(procurar 'NSClassFromString|NSSelectorFromString|objc_getClass|objc_lookUpClass|class_getInstanceMethod|method_exchange|dlopen|dlsym|objc_msgSend|\.perform\(|value\(forKey' "$CORE" "$CHAINS" "$KEYS" "$COLD")
+[ -n "$achados" ] && { aviso "reflexao que contornaria a fronteira"; echo "$achados"; } || ok "sem reflexao no nucleo, nas redes, nas chaves e na carteira fria"
+
+# A carteira fria (EscaliburCold) nao enxerga a carteira quente: nem o modulo de chaves, nem o de rede, nem o chaveiro,
+# o Secure Enclave ou a biometria (o app guarda a credencial dela pelo protocolo ColdCredentialStore). Nem radio: o
+# Core NFC fica no app, que injeta o transporte (ColdAPDUChannel).
+achados=$(procurar 'import (EscaliburKeys|EscaliburNetwork|EscaliburEngines|Security|LocalAuthentication|CoreBluetooth|CoreNFC|ExternalAccessory|IOKit)\b|SecItem[A-Z]|SecKey[A-Z]|SecAccessControl|LAContext|RootKeyVault|WalletVault|WalletSecret|SecretStore|KeychainStore|Signer\b|HDKey|Mnemonic' "$COLD")
+[ -n "$achados" ] && { aviso "a carteira fria enxerga a carteira quente, o chaveiro ou o radio"; echo "$achados"; } || ok "a carteira fria nao enxerga chaves, cofre, chaveiro nem radio"
+deps_fria=$(awk '/name: "EscaliburCold"/{f=1} f&&/dependencies/{print; exit}' Kit/Package.swift)
+[ -n "$deps_fria" ] && ! echo "$deps_fria" | grep -qE 'EscaliburKeys|EscaliburNetwork|EscaliburEngines' \
+    && ok "EscaliburCold so depende do nucleo e das redes (o compilador garante)" || aviso "EscaliburCold depende de chaves, rede ou motores no Package.swift"
 
 # O app (iOS e Android), o widget e os motores tambem nao abrem conexao propria nem montam
 # classe pelo nome: toda rede passa pelo HTTPClient, que so fala com a lista fechada. Um commit
@@ -864,6 +876,17 @@ elif ! diff -q <(echo "$hosts_atuais") hosts.lock >/dev/null; then
 else
     ok "$(wc -l < hosts.lock | tr -d ' ') hosts conferem com hosts.lock"
 fi
+# Nenhuma chave de API no repositorio (pedido do dono, 29/11/2026): as chaves moram fora dele e o tools/segredos.py as grava,
+# embaralhadas, nas pastas ignoradas pelo git; os builds de loja deste Mac (arquivar e AAB) recusam montar sem elas. O workflow
+# de release da nuvem nao recebe segredo no job que compila (trava das auditorias): o archive dele sai sem 1inch e sem Alchemy.
+chave_no_codigo=$(git ls-files -z | xargs -0 grep -lE 'alchemy\.com/v2/[A-Za-z0-9_-]{8}|Bearer [A-Za-z0-9_-]{20}|"(oneinch|alchemy)" *: *"[A-Za-z0-9_-]{16,}"' 2>/dev/null | grep -vE '^tools/(verificar\.sh|segredos\.py)$')
+if [ -z "$chave_no_codigo" ] && [ -z "$(git ls-files 'App/EscaliburWallet/Resources/Segredos/*' 'Android/app/src/main/assets/segredos/*' | grep -v '/LEIAME\.md$')" ] \
+    && git check-ignore -q App/EscaliburWallet/Resources/Segredos/segredos.json && git check-ignore -q Android/app/src/main/assets/segredos/segredos.json \
+    && grep -qF 'tools/segredos.py --exigir "$aqui"' tools/arquivar.sh && grep -qF 'tools/segredos.py" --exigir "$aqui"' tools/android/gerar-aab.sh; then
+    ok "nenhuma chave de API no repositorio; os builds de loja exigem as chaves de fora dele"
+else
+    aviso "chave de API no repositorio, ou build de loja sem exigir as chaves: $chave_no_codigo"
+fi
 # O TesteTLS do Android (inteiro em DEBUG) confere justamente que o http e recusado.
 achados=$(swift_em "$APP" "$APPA" "$NET" "$CORE" "$CHAINS" "$KEYS" | grep -v "$APPA/TesteTLS.swift" | xargs grep -nE '"http://' 2>/dev/null)
 [ -n "$achados" ] && { aviso "http sem TLS"; echo "$achados"; } || ok "nenhum http sem TLS"
@@ -902,17 +925,17 @@ if grep -q '\.binaryTarget(' Kit/Package.swift; then aviso "alvo binario no Pack
 # fora de Sources e Tests, so o Package.swift.
 pastas_dos_alvos=$(grep -oE 'path: *"[^"]+"' Kit/Package.swift | sed -E 's/path: *"([^"]+)"/\1/' | LC_ALL=C sort -u | tr '\n' ' ')
 pastas_esperadas=$(printf '%s\n' Sources/Android/CJNI Sources/Android/EscaliburAndroid Sources/CArgon2 Sources/CSecp256k1 \
-    Sources/EscaliburChains Sources/EscaliburCore Sources/EscaliburEngines Sources/EscaliburKeys Sources/EscaliburNetwork \
+    Sources/EscaliburChains Sources/EscaliburCold Sources/EscaliburCore Sources/EscaliburEngines Sources/EscaliburKeys Sources/EscaliburNetwork \
     Sources/SwiftCrypto/CCryptoBoringSSL Sources/SwiftCrypto/CXKCP Sources/SwiftCrypto/CXKCPShims Sources/SwiftCrypto/Crypto \
-    Sources/SwiftCrypto/CryptoBoringWrapper Tests/EscaliburChainsTests Tests/EscaliburCoreTests Tests/EscaliburEnginesTests \
+    Sources/SwiftCrypto/CryptoBoringWrapper Tests/EscaliburChainsTests Tests/EscaliburColdTests Tests/EscaliburCoreTests Tests/EscaliburEnginesTests \
     Tests/EscaliburKeysTests Tests/EscaliburNetworkTests | LC_ALL=C sort -u | tr '\n' ' ')
-[ "$pastas_dos_alvos" = "$pastas_esperadas" ] && ok "os alvos do Package.swift so usam as 19 pastas conhecidas" \
+[ "$pastas_dos_alvos" = "$pastas_esperadas" ] && ok "os alvos do Package.swift so usam as 21 pastas conhecidas" \
     || aviso "pasta de alvo fora da lista no Package.swift: $pastas_dos_alvos"
 outros_kit=$(find Kit -mindepth 1 -maxdepth 1 -not -name .build -not -name .swiftpm -not -name Sources -not -name Tests -not -name Package.swift 2>/dev/null)
 [ -z "$outros_kit" ] && ok "no Kit, fora de Sources e Tests, so o Package.swift" || { aviso "arquivo ou pasta nova no Kit"; echo "$outros_kit"; }
 alvos_sem_pasta=$(grep -nE '\.(executableTarget|macro|plugin)\(' Kit/Package.swift)
 [ -z "$alvos_sem_pasta" ] && ok "nenhum alvo executavel, de macro ou de plugin" || { aviso "alvo de tipo novo no Package.swift"; echo "$alvos_sem_pasta"; }
-achados=$(find . \( -name "*.xcframework" -o -name "*.framework" -o -name "*.a" -o -name "*.dylib" -o -name Podfile -o -name Cartfile \) -not -path "./build/*" -not -path "*/.build/*" -not -path "./.git/*" -not -path "./.claude/*" 2>/dev/null)
+achados=$(find . \( -name "*.xcframework" -o -name "*.framework" -o -name "*.a" -o -name "*.dylib" -o -name Podfile -o -name Cartfile \) -not -path "./build/*" -not -path "*/.build/*" -not -path "./.git/*" 2>/dev/null)
 [ -n "$achados" ] && { aviso "binario ou gerenciador de terceiro"; echo "$achados"; } || ok "nenhum binario de terceiro"
 
 # 3b. Fontes e build. As regras de rede, segredo e registro leem so .swift, e a pasta do
@@ -1008,7 +1031,7 @@ achados=$( {
     grep -nE "$seguranca_build" project.yml | grep -vE "^[0-9]+:[[:space:]]*#" \
         | grep -vE "^[0-9]+:[[:space:]]*($seguranca_build): YES$" | sed 's|^|project.yml:|'
     grep -nE "$seguranca_build" "$pbx" | grep -vE "^[0-9]+:[[:space:]]*($seguranca_build) = YES;$" | sed "s|^|$pbx:|"
-    find . -name "*.xcconfig" -not -path "./build/*" -not -path "*/.build/*" -not -path "./.git/*" -not -path "./.claude/*" -print0 \
+    find . -name "*.xcconfig" -not -path "./build/*" -not -path "*/.build/*" -not -path "./.git/*" -print0 \
         | xargs -0 grep -nHE "$seguranca_build" | grep -vE "^[^:]+:[0-9]+:[[:space:]]*//" \
         | grep -vE "^[^:]+:[0-9]+:[[:space:]]*($seguranca_build)[[:space:]]*=[[:space:]]*YES[[:space:]]*$"
 } 2>/dev/null)
@@ -1531,11 +1554,11 @@ fi
 [ -e "$APP/Resources/Recuperacao" ] && aviso "decifrador para computador de volta no app" || ok "nenhum decifrador para computador dentro do app"
 
 secao "registro e aleatoriedade"
-achados=$(procurar '(^|[^A-Za-z0-9_.])(print|debugPrint|dump|NSLog)\(' "$APP" "$CORE" "$CHAINS" "$KEYS" "$NET")
+achados=$(procurar '(^|[^A-Za-z0-9_.])(print|debugPrint|dump|NSLog)\(' "$APP" "$CORE" "$CHAINS" "$KEYS" "$NET" "$COLD")
 [ -n "$achados" ] && { aviso "print/NSLog fora dos testes"; echo "$achados"; } || ok "nenhum print fora dos testes"
-achados=$(procurar 'Logger\(|os_log' "$KEYS" "$CHAINS")
-[ -n "$achados" ] && { aviso "logger no modulo de chaves ou de redes"; echo "$achados"; } || ok "chaves e redes nao registram nada"
-achados=$(procurar '\.random\(|randomElement|shuffled\(\)|arc4random|drand48|\brand\(|SystemRandomNumberGenerator|GKRandom' "$CORE" "$CHAINS" "$KEYS" "$APP" "$APPA" | grep -v 'SecureBytes\.random(')
+achados=$(procurar 'Logger\(|os_log' "$KEYS" "$CHAINS" "$COLD")
+[ -n "$achados" ] && { aviso "logger no modulo de chaves, de redes ou da carteira fria"; echo "$achados"; } || ok "chaves, redes e carteira fria nao registram nada"
+achados=$(procurar '\.random\(|randomElement|shuffled\(\)|arc4random|drand48|\brand\(|SystemRandomNumberGenerator|GKRandom' "$CORE" "$CHAINS" "$KEYS" "$COLD" "$APP" "$APPA" | grep -v 'SecureBytes\.random(')
 [ -n "$achados" ] && { aviso "aleatoriedade fora do SecRandomCopyBytes"; echo "$achados"; } || ok "a unica fonte de aleatoriedade e o SecRandomCopyBytes"
 
 # 6. Chaveiro e biometria.
@@ -1678,7 +1701,8 @@ achados=$(procurar '\b(UIImage|CIImage|NSImage)\b[[:space:]]*(\.init)?[[:space:]
     | grep -v "^$APP/App/DebugDemo.swift:[0-9]*:[[:space:]]*logo: WidgetSnapshot.logo.flatMap { UIImage(contentsOfFile: \$0.path) })")
 [ -z "$achados" ] \
     && codigo_vivo_ios "$APP/Design/CoinLogo.swift" | grep -qF 'guard let data = StrictImage.sanitize(received) else { return nil }' \
-    && codigo_vivo_ios "$APP/Design/CoinLogo.swift" | grep -qF 'guard !unverified, bundled == nil, let remoteURL, let data = await ImageLoader.shared.data(for: remoteURL, persist: true) else { return }' \
+    && codigo_vivo_ios "$APP/Design/CoinLogo.swift" | grep -qF 'guard !unverified, bundled == nil, let url = remoteURL.map(ImageLoader.largeVariant),' \
+    && codigo_vivo_ios "$APP/Design/CoinLogo.swift" | grep -qF 'let data = await ImageLoader.shared.data(for: url, persist: true),' \
     && ok "imagem da internet so pelo StrictImage, e a moeda nao verificada fica com as letras" \
     || { aviso "imagem da internet decodificada sem o StrictImage"; echo "$achados"; }
 # A conta com outra chave no controle (EIP-7702, signatario, proxy, chave trocada) nao mostra o endereco para receber, como a
@@ -1779,13 +1803,29 @@ fi
 app_ent="$APP/Resources/EscaliburWallet.entitlements"
 chaves=$(chaves_de "$app_ent")
 grupos=$(/usr/libexec/PlistBuddy -c "Print :com.apple.security.application-groups" "$app_ent" 2>/dev/null | grep -cE '^\s+group\.')
-[ "$chaves" = "$(conjunto com.apple.developer.default-data-protection com.apple.security.application-groups $endurecido)" ] && [ "$grupos" = "1" ] \
-    && ok "entitlements: a protecao de dados, um App Group so (o do widget) e o Enhanced Security" || aviso "entitlements inesperados: $chaves"
+# Os dominios associados (fria como sessao, 29/11/2026): so o link https://escaliburwallet.com/cold/abrir abre o app.
+dominios=$(/usr/libexec/PlistBuddy -c "Print :com.apple.developer.associated-domains" "$app_ent" 2>/dev/null | sed -n 's/^ *\(applinks:.*\)$/\1/p')
+[ "$chaves" = "$(conjunto com.apple.developer.associated-domains com.apple.developer.default-data-protection com.apple.developer.nfc.readersession.formats com.apple.security.application-groups $endurecido)" ] && [ "$grupos" = "1" ] \
+    && [ "$dominios" = "applinks:escaliburwallet.com" ] \
+    && ok "entitlements: a protecao de dados, o NFC da Escalibur Cold, o link do proprio site, um App Group so (o do widget) e o Enhanced Security" || aviso "entitlements inesperados: $chaves"
 erradas=$(endurecido_errado "$app_ent")
 [ -n "$erradas" ] && aviso "Enhanced Security do app com valor ou tipo errado:$erradas" \
     || ok "Enhanced Security do app: hardened-process, versao \"1\" e restricoes \"2\" como string, heap endurecido e dyld-ro"
-achados=$(grep -oE 'NS[A-Za-z]+UsageDescription' "$APP/Resources/Info.plist" | sort -u | grep -vE 'NSFaceIDUsageDescription|NSCameraUsageDescription|NSMicrophoneUsageDescription|NSSpeechRecognitionUsageDescription')
-[ -n "$achados" ] && { aviso "permissao fora da lista"; echo "$achados"; } || ok "permissoes: Face ID, camera, microfone e fala, nada mais"
+achados=$(grep -oE 'N[SF][A-Za-z]+UsageDescription' "$APP/Resources/Info.plist" | sort -u | grep -vE 'NSFaceIDUsageDescription|NSCameraUsageDescription|NSMicrophoneUsageDescription|NSSpeechRecognitionUsageDescription|NFCReaderUsageDescription')
+[ -n "$achados" ] && { aviso "permissao fora da lista"; echo "$achados"; } || ok "permissoes: Face ID, camera, microfone, fala e o NFC da Escalibur Cold, nada mais"
+# A Escalibur Cold so por NFC (decisao do dono, 24/11/2026): nenhum Bluetooth no app, o Core NFC num arquivo so, o AID
+# do Info.plist e so o da Escalibur Cold, e o entitlement do NFC so le tag (TAG), nada alem. A Cold foi para o build da
+# loja por decisao do dono em 27/11/2026 ("o TestFlight com a cold wallet"); antes o entitlement so existia no ColdDev.
+achados=$(procurar 'import (CoreBluetooth|ExternalAccessory)\b|CBCentralManager|CBPeripheral|NSBluetooth' "$APP" "$WID" "$SHARED")
+[ -n "$achados" ] && { aviso "Bluetooth no app"; echo "$achados"; } || ok "sem Bluetooth no app"
+achados=$(swift_em "$APP" | xargs grep -lE 'import CoreNFC|NFCTagReaderSession|NFCISO7816' 2>/dev/null | grep -vE 'Services/Cold/NFCTapReader\.swift')
+[ -n "$achados" ] && { aviso "Core NFC fora do transporte da carteira fria"; echo "$achados"; } || ok "Core NFC so no transporte da carteira fria"
+aids=$(/usr/libexec/PlistBuddy -c "Print :com.apple.developer.nfc.readersession.iso7816.select-identifiers" "$APP/Resources/Info.plist" 2>/dev/null | grep -oE '[0-9A-F]{10,32}' | tr '\n' ' ')
+[ "$aids" = "F0455343434F4C4401 " ] && grep -q 'F0, 0x45, 0x53, 0x43, 0x43, 0x4F, 0x4C, 0x44, 0x01' "$COLD/Transport/ColdAPDU.swift" \
+    && ok "AID do NFC: so o da Escalibur Cold, igual no Info.plist e no Kit" || aviso "AID do NFC fora do combinado: $aids"
+formatos=$(/usr/libexec/PlistBuddy -c "Print :com.apple.developer.nfc.readersession.formats" "$app_ent" 2>/dev/null | sed -n 's/^[[:space:]]*\([A-Z][A-Z]*\)$/\1/p' | tr '\n' ' ')
+[ "$formatos" = "TAG " ] && [ "$(grep -c 'nfc\.' "$app_ent")" = "1" ] \
+    && ok "entitlement de NFC do build da loja: so a leitura de tag (TAG)" || aviso "entitlement de NFC fora do combinado: $formatos"
 achados=$(swift_em "$APP" | xargs grep -lE 'UIPasteboard' 2>/dev/null | grep -vE 'Receive/ReceiveSheet\.swift|NewWallet/ImportPhraseView\.swift|NewWallet/SecurityScreens\.swift|Design/Buttons\.swift')
 [ -n "$achados" ] && { aviso "area de transferencia fora dos pontos conhecidos"; echo "$achados"; } || ok "area de transferencia so em quatro pontos"
 # O Colar reserva (AppPasteButton) so le, e so quando o do sistema encolheu (30/10/2026).
@@ -1951,16 +1991,27 @@ else
     # Codigo citado nas paginas de auditoria sai como entidade HTML: o que sobra e texto.
     achados=$(echo "$paginas_site" | xargs grep -lE '—|–' 2>/dev/null)
     [ -n "$achados" ] && { aviso "travessao nas paginas do site"; echo "$achados"; } || ok "nenhum travessao nas paginas do site"
-    # Os selos oficiais aparecem antes do lancamento por decisao do dono (18/10/2026), mas sem
-    # link: enquanto o app nao esta na loja, o selo nao leva a lugar nenhum.
+    # Os selos oficiais aparecem antes do lancamento por decisao do dono (18/10/2026). Sem o
+    # app na loja, o selo do Google Play nao leva a lugar nenhum, e o da Apple so pode levar
+    # ao TestFlight publico do gerador (TESTFLIGHT_URL, pedido do dono em 30/11/2026): um
+    # endereco https://testflight.apple.com/join/..., e nenhum outro.
     sem_link=""
-    codigo tools/gerar-site.py | grep -qE '^APP_STORE_URL = None' && sem_link="baixar-na-app-store"
-    codigo tools/gerar-site.py | grep -qE '^PLAY_STORE_URL = None' && sem_link="$sem_link|disponivel-no-google-play"
-    sem_link="${sem_link#|}"
+    codigo tools/gerar-site.py | grep -qE '^PLAY_STORE_URL = None' && sem_link="disponivel-no-google-play"
+    selo_ruim=""
     if [ -n "$sem_link" ] && echo "$paginas_site" | xargs grep -lE "<a [^>]*><img src=\"[^\"]*($sem_link)" >/dev/null 2>&1; then
+        selo_ruim=1
+    fi
+    if codigo tools/gerar-site.py | grep -qE '^APP_STORE_URL = None'; then
+        testflight=$(codigo tools/gerar-site.py | sed -nE 's|^TESTFLIGHT_URL = "(https://testflight\.apple\.com/join/[A-Za-z0-9]+)"$|\1|p')
+        ancoras=$(echo "$paginas_site" | xargs grep -ohE '<a [^>]*><img src="[^"]*baixar-na-app-store' 2>/dev/null | sed -E 's|><img src=.*$|>|' | sort -u)
+        if [ -n "$ancoras" ] && { [ -z "$testflight" ] || [ "$ancoras" != "<a class=\"selo-loja\" href=\"$testflight\">" ]; }; then
+            selo_ruim=1
+        fi
+    fi
+    if [ -n "$selo_ruim" ]; then
         aviso "selo de loja com link sem o app na loja"
     else
-        ok "selos das lojas sem link enquanto o app nao esta na loja (APP_STORE_URL e PLAY_STORE_URL em tools/gerar-site.py)"
+        ok "sem o app na loja, o selo fica sem link ou, no da Apple, leva so ao TestFlight do gerador (tools/gerar-site.py)"
     fi
 fi
 rm -rf "$saida_site"
@@ -2189,7 +2240,7 @@ SWIFT
     && python3 -I tools/codigo.py --exige Kit/Sources/Android/EscaliburAndroid/App/Sessao.swift "$sorteio_sessao" --plataforma android \
     && python3 -I tools/codigo.py --exige Kit/Sources/Android/EscaliburAndroid/App/Sessao.swift 'frase = try BIP39.completing(primeiras)' --plataforma android \
     && [ -z "$(codigo_vivo_ios "$fda" | tr -d '`' | grep -E 'SecRandomCopyBytes|kSecRandomDefault|errSecSuccess|getrandom|CCryptoBoringSSL_RAND_bytes')" ] \
-    && SORTEIO_INVENTARIO=bff15c02dc6854dbce200d610c2bb502670fd5717784e44ee2934aaf29d03052 python3 -I - <<'PY' && ok "a frase nova nasce do SecureBytes.random e ele so do SecRandomCopyBytes do sistema" || aviso "a frase nova ou o SecureBytes.random fora do sorteio do sistema"
+    && SORTEIO_INVENTARIO=00397aa7283edc8deb8bec72d1cdc3a71c0d11f9ff9b8c886a23c0bdb3f03965 python3 -I - <<'PY' && ok "a frase nova nasce do SecureBytes.random e ele so do SecRandomCopyBytes do sistema" || aviso "a frase nova ou o SecureBytes.random fora do sorteio do sistema"
 import hashlib, os, re, subprocess, sys
 sys.path.insert(0, "tools")
 import codigo
@@ -2446,7 +2497,7 @@ FIM
     && codigo_vivo "$APP/Services/LimitRenewals.swift" | grep -qF 'HMAC<SHA256>.authenticationCode(for: Data(orderID.lowercased().utf8), using: NoticeKey.current())' \
     && codigo_vivo_android Android/app/src/main/java/app/escalibur/wallet/ui/carteira/ApagarCarteira.kt | grep -qF 'Vigia.limparGaveta()' \
     && codigo_vivo_android "$vk" | grep -qF 'cancelAll()' \
-    && codigo_vivo "$APP/App/AppSession.swift" | grep -c 'removeAllDeliveredNotifications()' | grep -qx 2 \
+    && codigo_vivo "$APP/App/AppSession.swift" | grep -c 'removeAllDeliveredNotifications()' | grep -qx 3 \
     && ok "aviso de ordem sem o UID na etiqueta, e a gaveta limpa ao remover a carteira" || aviso "aviso de ordem com o UID na etiqueta ou gaveta que sobra da carteira removida"
 # As regras conferem o texto das travas, e o texto e o mesmo com outro tipo por tras do nome: um `enum SecureRandom` ou
 # `Hex` em outro arquivo, um parametro generico ou um import com esse nome sombreava o do EscaliburCore, e o sorteio da
@@ -2690,7 +2741,7 @@ a11y_declarados=$(for a11y_f in $(grep -rlE "$a11y_nomes" "$AND/java"); do codig
     && [ "$(codigo "$a11y_w/ui/Raiz.kt" | grep -c '^fun Raiz() {')" = 1 ] \
     && [ "$a11y_compoe" = "$a11y_w/MainActivity.kt" ] \
     && [ "$(codigo "$a11y_w/MainActivity.kt" | tr -d '`' | grep -oE '(^|[^A-Za-z0-9_])setContent([^A-Za-z0-9_]|$)' | wc -l | tr -d ' ')" = 2 ] \
-    && [ "$(find "$AND/.." -name AndroidManifest.xml -exec cat {} + | grep -oE '<activity' | wc -l | tr -d ' ')" = 1 ] \
+    && [ "$(find "$AND/.." -name AndroidManifest.xml -exec cat {} + | grep -oE '<activity([[:space:]]|>|$)' | wc -l | tr -d ' ')" = 1 ] \
     && [ "$(codigo "$a11y_w/ui/comp/TecladoSeguro.kt" | a11y_normal | grep -cxF 'content = conteudo,')" = 1 ] \
     && [ -z "$(codigo "$a11y_w/ui/comp/TecladoSeguro.kt" | tr -d '`' | tr '\n' ' ' | sed 's/[[:space:]]*\.[[:space:]]*/./g' | grep -oE 'app\.escalibur\.wallet\.ui\.[a-z][A-Za-z0-9_]*\.' | grep -vxE 'app\.escalibur\.wallet\.ui\.(comp|tema)\.')" ] \
     && [ -z "$a11y_telas" ] \
@@ -2765,7 +2816,7 @@ portas_swift=$(codigo "$NET/HTTPClient.swift" | awk '/static let extraPorts: \[S
 portas_kt=$(codigo "$kt_rede" | awk '/private fun portaExtra\(host: String\): Int\? = when \(host\) \{/ { f = 1; next } f && /^    \}/ { f = 0 } f' | sed -nE 's/^[[:space:]]*"([^"]+)" -> ([0-9]+)$/\1=\2/p' | LC_ALL=C sort | tr '\n' ' ')
 caminhos_swift=$(codigo "$NET/HTTPClient.swift" | awk '/static let pathPrefixes: \[String: String\] = \[/ { f = 1; next } f && /^    \]/ { f = 0 } f' | sed -nE 's/^[[:space:]]*"([^"]+)": "([^"]+)",$/\1=\2/p' | LC_ALL=C sort | tr '\n' ' ')
 caminhos_kt=$(codigo "$kt_rede" | awk '/private fun caminhoDo\(host: String\): String\? = when \(host\) \{/ { f = 1; next } f && /^    \}/ { f = 0 } f' | sed -nE 's/^[[:space:]]*"([^"]+)" -> "([^"]+)"$/\1=\2/p' | LC_ALL=C sort | tr '\n' ' ')
-[ "$rede_digesto" = "8848b974378a29e52f473de8815724683923b07a8642eedaaa374fb9bd89ff9e" ] \
+[ "$rede_digesto" = "a1bd8727204be1a7ac2c59ac0479914e981431055490f632e67b70757528037d" ] \
     && [ -n "$portas_swift" ] && [ "$portas_swift" = "$portas_kt" ] && [ -n "$caminhos_swift" ] && [ "$caminhos_swift" = "$caminhos_kt" ] \
     && [ "$(grep -rlE 'badssl' "$AND/java")" = "$kt_rede" ] \
     && ok "o Rede.kt e o revisado (digesto): recusa host fora do hosts.lock, porta e caminho fora da regra do HTTPClient e endereco com usuario (o badssl.com do teste so em depuracao)" \
@@ -2895,16 +2946,22 @@ for variante in debug release conferencia; do
     fora=$(python3 -I - "$mesclado" <<'PY'
 import re, sys
 texto = open(sys.argv[1]).read()
-for bloco in re.findall(r"<(?:activity|service|receiver|provider)\b[^>]*>", texto, re.S):
+# Os icones do lancador do modo calculadora sao aliases da MainActivity (ModoCalculadora.kt): a mesma porta, com outro
+# icone e outro nome. So esses cinco, e so apontando para ela.
+aliases = {"app.escalibur.wallet." + a for a in ("Escalibur", "CalcLaranja", "CalcAzul", "CalcGrafite", "CalcClaro")}
+for bloco in re.findall(r"<(?:activity-alias|activity|service|receiver|provider)(?![\w-])[^>]*>", texto, re.S):
     if 'android:exported="true"' in bloco:
         nome = re.search(r'android:name="([^"]+)"', bloco).group(1)
+        alvo = re.search(r'android:targetActivity="([^"]+)"', bloco)
+        if bloco.startswith("<activity-alias") and nome in aliases and alvo and alvo.group(1) == "app.escalibur.wallet.MainActivity":
+            continue
         if nome != "app.escalibur.wallet.MainActivity":
             print(nome, end=" ")
 PY
 )
     [ -n "$fora" ] && exportados="$exportados $(basename "$(dirname "$(dirname "$mesclado")")"):$fora"
 done
-[ -n "$exportados" ] && aviso "componente exportado alem da MainActivity no manifesto mesclado:$exportados" || ok "no manifesto mesclado so a MainActivity e exportada"
+[ -n "$exportados" ] && aviso "componente exportado alem da MainActivity no manifesto mesclado:$exportados" || ok "no manifesto mesclado so a MainActivity e exportada (e os cinco icones do lancador, aliases dela)"
 # Todo metodo que o nucleo procura pelo JNI tem regra no ProGuard: sem ela, o R8 renomeia o metodo no
 # release e a ligacao inteira falha (sem rede e sem cofre).
 faltando=$(python3 -I - <<'PY'

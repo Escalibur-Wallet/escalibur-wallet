@@ -115,6 +115,13 @@ struct WalletMeta: Codable, Equatable, Hashable {
     var lastRevealedAt: Date?
     var hiddenAssetIDs: Set<String> = []
     var utxoUsage: [String: UTXOUsage] = [:]
+    /// As redes em que esta carteira mandou uma ordem limite a 1inch por este app, marcadas logo antes do envio e nunca tiradas
+    /// sozinhas: so nelas a lista de ordens pergunta a 1inch (pentest de 29/11/2026), como o `oneInchChains` do iOS. Opcional para
+    /// os metadados antigos.
+    var oneInchChains: Set<String>?
+
+    /// A lista de ordens pergunta a 1inch por esta conta nesta rede, como no iOS.
+    func usesOneInch(on chain: Chain) -> Bool { OneInchProtocol.supports(chain) && oneInchChains?.contains(chain.id) == true }
 
     var isWatchOnly: Bool { if case .watch = kind { return true }; return false }
     var wordsConfirmed: Bool { backupConfirmedAt != nil || origin != .created }
@@ -135,6 +142,13 @@ struct WalletMeta: Codable, Equatable, Hashable {
     /// Por rede: a sem outra chave para ler conta direto, e a com leitura so depois de lida (rodada 6), como no iOS.
     func controlChecked(on chain: Chain) -> Bool {
         (origin == .created && chosenWords != true) || !ForeignControlCheck.reads(chain) || foreignControlRead?.contains(chain.id) == true
+    }
+    /// O Receber, o Copiar endereco e os Enderecos dos Ajustes mostram o endereco desta rede, quando nao ha marca de outra chave,
+    /// que fecha antes (decisao do dono, 29/11/2026, no lugar da de 15/11/2026), como o `showsReceiveAddress` do iOS: a rede ja
+    /// lida na hora; a ainda nao lida depois da espera da conferencia da abertura (`esperou`, ate 3 s), mesmo sem resposta da
+    /// rede, com o aviso. A rede desligada nos Ajustes nao e consultada, e espera ser ligada. O Android so tem carteira quente.
+    func mostraEndereco(on chain: Chain, esperou: Bool, desligada: Bool) -> Bool {
+        isWatchOnly || controlChecked(on: chain) || (esperou && !desligada)
     }
     /// A rede onde a marca de `foreignControl(on:)` foi vista: a propria, ou, numa EVM, a outra EVM marcada (rodada 3).
     func foreignControlOrigin(on chain: Chain) -> Chain? {

@@ -31,7 +31,7 @@ struct AssetDetailView: View {
                     // (CoinGecko ou, sem listagem, a pool de DEX).
                     MarketChartSection(
                         coingeckoID: nil, symbol: row.symbol, name: row.name, livePrice: row.price, liveChange: row.change24h,
-                        isStable: false, priceAsFigure: false, contractAsset: asset
+                        isStable: false, priceAsFigure: false, contractAsset: asset, walletContext: true
                     )
                     .padding(.top, Space.lg)
                     customDetails(asset).padding(.horizontal, Space.gutter).padding(.top, Space.lg)
@@ -40,7 +40,7 @@ struct AssetDetailView: View {
                     // lista conferida e o contrato inteiro de cada rede.
                     MarketChartSection(
                         coingeckoID: identity.coingeckoID, symbol: row.symbol, name: row.name,
-                        livePrice: row.price, liveChange: row.change24h, isStable: false, priceAsFigure: false
+                        livePrice: row.price, liveChange: row.change24h, isStable: false, priceAsFigure: false, walletContext: true
                     )
                     .padding(.top, Space.lg)
                     recognizedDetails.padding(.horizontal, Space.gutter).padding(.top, Space.lg)
@@ -53,12 +53,17 @@ struct AssetDetailView: View {
                         coingeckoID: row.coingeckoID, symbol: row.symbol, name: row.name,
                         livePrice: row.price, liveChange: row.change24h, isStable: row.isStablecoin, priceAsFigure: false,
                         contractAsset: byContract,
-                        dexFallback: row.coingeckoID != nil ? row.positions.first(where: { if case .token = $0.asset.kind { return true }; return false })?.asset : nil
+                        dexFallback: row.coingeckoID != nil ? row.positions.first(where: { if case .token = $0.asset.kind { return true }; return false })?.asset : nil,
+                        walletContext: true
                     )
                     .padding(.top, Space.lg)
                     if let byContract { ContractNoticeBanner(asset: byContract).padding(.horizontal, Space.gutter).padding(.top, Space.lg) }
                     if row.positions.count > 1 { networks.padding(.top, Space.xl) }
                     contract.padding(.top, Space.lg)
+                    // A leitura do contrato que a linha acima mostra (o da primeira rede).
+                    if let asset = row.positions.first?.asset {
+                        ContractReadingSection(asset: asset).padding(.horizontal, Space.gutter).padding(.top, Space.sm)
+                    }
                 }
                 AssetActivitySection(row: row).padding(.top, Space.xl)
             }
@@ -79,7 +84,8 @@ struct AssetDetailView: View {
             ToolbarItem(placement: .topBarTrailing) { FavoriteButton(coingeckoID: row.coingeckoID) }
         }
         .safeAreaInset(edge: .bottom) {
-            if session.selectedWallet?.isWatchOnly != true {
+            // A fria envia e recebe como a quente (o aparelho assina); so a de observar nao.
+            if session.selectedWallet?.isObserveOnly != true {
                 ActionFooter {
                     HStack(spacing: Space.sm) {
                         SecondaryButton(title: String(localized: "Enviar"), height: Height.primary) { router.present(.send(row.positions.first?.asset)) }
@@ -110,7 +116,11 @@ struct AssetDetailView: View {
             // Recolhido numa linha; o porque abre num toque (pedido do dono, 17/10/2026).
             ExpandableCaution(title: String(localized: "Moeda custom, não verificada"), message: TokenReasonText.anyoneCanCreate,
                               identifier: "aviso-moeda-custom")
-            ContractPanel(asset: asset)
+            // Primeiro o contrato, depois o que ele faz, colados.
+            VStack(alignment: .leading, spacing: Space.sm) {
+                ContractPanel(asset: asset)
+                ContractReadingSection(asset: asset)
+            }
             if let chain = asset.chain, let reason = CustomToken.sendUnavailableReason(chain) {
                 Banner(kind: .neutral, title: String(localized: "Envio indisponível nesta rede"), message: reason)
             }
@@ -126,7 +136,10 @@ struct AssetDetailView: View {
             Banner(kind: .neutral, title: String(localized: "Listada no CoinGecko, não conferida pela Escalibur"),
                    message: String(localized: "O nome, o símbolo e a logo vêm do CoinGecko, que lista este contrato. A troca fica só para as moedas da lista conferida. Ao enviar, confira o contrato inteiro."))
             ForEach(row.positions, id: \.asset.id) { holding in
-                ContractPanel(asset: holding.asset)
+                VStack(alignment: .leading, spacing: Space.sm) {
+                    ContractPanel(asset: holding.asset)
+                    ContractReadingSection(asset: holding.asset)
+                }
             }
         }
     }
@@ -233,6 +246,9 @@ struct MarketChartSection: View {
     /// de DEX do contrato. Sem isso, o BNB Frog ficava "sem historico" sempre que o
     /// CoinGecko sem chave recusava (visto no app de verdade, 17/10/2026).
     var dexFallback: Asset? = nil
+    /// Aberto pelo saldo de uma carteira (e nao pelo Mercado): com a fria escolhida, a moeda nao vira a dos widgets, que
+    /// ficam fora da sessao dela (decisao do dono, 29/11/2026).
+    var walletContext = false
     /// Tocar no preco mostra a outra moeda (real e dolar), com o grafico junto.
     @State private var alternate = false
 
@@ -259,6 +275,12 @@ struct MarketChartSection: View {
     @State private var price: Double?
     @State private var change: Double?
     @State private var tick: Color = Palette.ink
+    /// O preco nao chegou em 10 s: no lugar da barra que brilha, "Sem preco" ou "Nao deu para carregar" com Tentar de novo.
+    /// A barra nunca fica para sempre (relato do dono, 28/11/2026: BNB Frog carregando por mais de um minuto).
+    @State private var priceGaveUp = false
+    /// Tentar de novo: a leitura recomeca do zero.
+    @State private var reloads = 0
+    static let priceWait: Duration = .seconds(10)
 
     private var shownPrice: Double? { selection?.price ?? price ?? livePrice ?? points.last?.price }
 
@@ -318,7 +340,13 @@ struct MarketChartSection: View {
             .animation(Motion.number, value: shownPrice)
             .padding(.horizontal, Space.gutter)
             .overlay(alignment: .leading) {
-                if shownPrice == nil { SkeletonBar(width: priceAsFigure ? 160 : 90, height: priceAsFigure ? 32 : 16).padding(.leading, Space.gutter) }
+                if shownPrice == nil {
+                    if priceGaveUp {
+                        priceUnavailable.padding(.leading, Space.gutter)
+                    } else {
+                        SkeletonBar(width: priceAsFigure ? 160 : 90, height: priceAsFigure ? 32 : 16).padding(.leading, Space.gutter)
+                    }
+                }
             }
 
             HStack(spacing: 6) {
@@ -356,8 +384,28 @@ struct MarketChartSection: View {
                     .padding(.top, Space.sm)
             }
         }
-        .task(id: range) { await load() }
-        .task { await live() }
+        .task(id: "\(range)-\(reloads)") { await load() }
+        .task(id: "\(range)-\(reloads)") {
+            priceGaveUp = false
+            try? await Task.sleep(for: Self.priceWait)
+            if !Task.isCancelled, shownPrice == nil { priceGaveUp = true }
+        }
+        .task(id: reloads) { await live() }
+    }
+
+    /// O preco que nao veio, em tempo limitado: a fonte respondeu sem preco, ou nao respondeu.
+    @ViewBuilder
+    private var priceUnavailable: some View {
+        if failed {
+            HStack(spacing: Space.sm) {
+                Text("Não deu para carregar").typeStyle(.row).foregroundStyle(Palette.inkSoft)
+                Button(String(localized: "Tentar de novo")) { reloads += 1 }
+                    .typeStyle(.action).foregroundStyle(Palette.ink)
+                    .accessibilityIdentifier("preco-tentar-de-novo")
+            }
+        } else {
+            Text("Sem preço").typeStyle(.row).foregroundStyle(Palette.inkSoft)
+        }
     }
 
     private var periodLabel: String {
@@ -467,7 +515,8 @@ struct MarketChartSection: View {
                 points = chart.snapshot.points
             }
             // A ultima moeda aberta vira a dos widgets, com a linha que acabou de chegar.
-            if range == .day, !snapshot.isStale, let fiat = Fmt.Currency(rawValue: currency.uppercased()) {
+            if range == .day, !snapshot.isStale, !(walletContext && session.selectedWallet?.isCold == true),
+               let fiat = Fmt.Currency(rawValue: currency.uppercased()) {
                 WidgetFeed.shared.viewed(coinID: coingeckoID, symbol: symbol, name: name, points: snapshot.points,
                                          price: livePrice, change: liveChange, currency: fiat)
             }

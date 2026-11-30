@@ -43,6 +43,12 @@
 	<string>$(ESCALIBUR_COMMIT)</string>
 	<key>EscaliburTree</key>
 	<string>$(ESCALIBUR_TREE)</string>
+	<key>NFCReaderUsageDescription</key>
+	<string>O NFC conversa com a sua Escalibur Cold quando você encosta o iPhone nela. Só passam chaves públicas e pedidos, nunca as palavras.</string>
+	<key>com.apple.developer.nfc.readersession.iso7816.select-identifiers</key>
+	<array>
+		<string>F0455343434F4C4401</string>
+	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
@@ -226,7 +232,7 @@
 		</dict>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>A câmera lê o QR de um endereço. Nenhuma imagem é guardada.</string>
+	<string>Para ler códigos QR.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>O Face ID destrava o app e confirma envios. No Super Security, ele e o PIN são pedidos juntos.</string>
 	<key>NSMicrophoneUsageDescription</key>
@@ -248,8 +254,6 @@
 	<dict>
 		<key>UIColorName</key>
 		<string>LaunchBackground</string>
-		<key>UIImageName</key>
-		<string>LaunchEmblem</string>
 	</dict>
 	<key>UIStatusBarStyle</key>
 	<string>UIStatusBarStyleLightContent</string>

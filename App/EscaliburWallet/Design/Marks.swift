@@ -62,6 +62,8 @@ struct WalletGlyph: View {
     /// Carteira com passphrase: um cadeado no canto, em toda lista de carteiras (pedido do
     /// dono, 16/10/2026).
     var passphrase: Bool = false
+    /// Carteira fria (Escalibur Cold): o aparelho no canto, no lugar do cadeado.
+    var cold: Bool = false
 
     var body: some View {
         RoundedRectangle(cornerRadius: size <= 24 ? 6 : Radius.card, style: .continuous)
@@ -75,8 +77,8 @@ struct WalletGlyph: View {
                     .offset(y: plain ? -1 : 0)
             }
             .overlay(alignment: .bottomTrailing) {
-                if passphrase {
-                    Image(systemName: "lock.fill")
+                if passphrase || cold {
+                    Image(systemName: cold ? "candybarphone" : "lock.fill")
                         .font(.system(size: size * 0.22, weight: .bold))
                         .foregroundStyle(Palette.ink)
                         .frame(width: size * 0.44, height: size * 0.44)

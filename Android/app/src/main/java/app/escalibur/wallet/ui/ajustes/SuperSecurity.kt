@@ -278,6 +278,12 @@ fun TelaDoSuperSecurity() {
         } else {
             BotaoPrimario(t("Ligar o Super Security"), ligado = e?.pronto == true) {
                 mensagem = null
+                // No Android o modo calculadora nao anda junto com o Super Security: recusa antes das palavras e do PIN (o
+                // nucleo recusa de novo).
+                if (app.escalibur.wallet.ui.calculadora.ModoCalculadora.ligado) {
+                    mensagem = t("Desligue o modo calculadora antes de ligar o Super Security.")
+                    return@BotaoPrimario
+                }
                 val politica = escolha.politica
                 val aceito = escolha.aceitouBloqueio
                 Navegacao.cobrir { FluxoDeLigar(politica, aceito) }

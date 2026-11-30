@@ -45,6 +45,168 @@ protocol EVMCoWService: Sendable {
 
 extension CoWClient: EVMCoWService {}
 
+/// O livro da 1inch pelo relay (`OneInchClient`): envio da ordem assinada e as ordens do dono,
+/// cada uma refeita e conferida no aparelho.
+protocol EVMOneInchService: Sendable {
+    func submit(_ plan: OneInchLimitOrderPlan, signature: SignedTransaction, owner: EVMAddress) async throws
+    func openOrders(owner: EVMAddress, chain: Chain) async throws -> OneInchOrderList
+    func orders(owner: EVMAddress, chain: Chain, statuses: String) async throws -> OneInchOrderList
+    func order(hash: [UInt8], owner: EVMAddress, chain: Chain) async throws -> OneInchListedOrder?
+}
+
+extension OneInchClient: EVMOneInchService {}
+
+/// O que o lado da 1inch le da rede (`TradeStateReader`).
+protocol EVMOneInchChainReading: Sendable {
+    func readOneInch(intent: CoWLimitOrderIntent, openSellTotal: BigUInt, localNextNonce: UInt64?) async throws -> OneInchChainState
+    func readOneInchCancellation(chain: Chain, owner: EVMAddress, call: [UInt8], localNextNonce: UInt64?) async throws -> EVMNetworkState
+    func oneInchSlotWord(chain: Chain, owner: EVMAddress, slot: UInt64) async throws -> BigUInt
+    func tokenBalanceCeiling(chain: Chain, token: EVMAddress, owner: EVMAddress) async throws -> BigUInt
+}
+
+extension TradeStateReader: EVMOneInchChainReading {}
+
+/// As ordens da 1inch e as duplas entre o plano e o envio, como o registro da CoW.
+actor EVMPendingOneInchOrders {
+    static let shared = EVMPendingOneInchOrders()
+
+    struct Entry {
+        /// Nas duas: o plano da CoW e o da 1inch. So na 1inch: so o da 1inch.
+        let cow: CoWLimitOrderPlan?
+        let oneInch: OneInchLimitOrderPlan
+        let storedAt: Date
+        var prerequisitesSent = false
+        var prerequisitesDone = false
+        var cowSent = false
+        var cowDone = false
+        /// A ordem assinada ja saiu (ou pode ter saido) para a 1inch: fica ate o prazo dela, para o "Enviar de novo" mandar a
+        /// mesma ordem e o cancelamento na cadeia nao depender de a 1inch lista-la.
+        var oneInchSent = false
+
+        func alive(_ now: Date) -> Bool {
+            let validTo = TimeInterval(OneInchProtocol.expiration(ofTraits: oneInch.order.makerTraits))
+            if prerequisitesSent || oneInchSent { return now.timeIntervalSince1970 < validTo }
+            return now.timeIntervalSince(storedAt) < EVMPendingLimitOrders.lifetime
+        }
+    }
+
+    private var plans: [UUID: Entry] = [:]
+
+    func store(id: UUID, cow: CoWLimitOrderPlan?, oneInch: OneInchLimitOrderPlan, now: Date = .now) {
+        plans = plans.filter { $0.value.alive(now) }
+        plans[id] = Entry(cow: cow, oneInch: oneInch, storedAt: now)
+    }
+
+    func entry(_ id: UUID, now: Date = .now) -> Entry? {
+        guard let entry = plans[id], entry.alive(now) else { return nil }
+        return entry
+    }
+
+    func update(_ id: UUID, _ change: (inout Entry) -> Void) {
+        if var entry = plans[id] { change(&entry); plans[id] = entry }
+    }
+
+    func finish(_ id: UUID) { plans[id] = nil }
+
+    /// A ordem da 1inch assinada aqui com este hash e este dono, que ja saiu (ou pode ter saido) sem resposta certa: o
+    /// cancelamento na cadeia a monta daqui quando a 1inch nao a lista.
+    func sentOrder(hash: [UInt8], maker: EVMAddress, now: Date = .now) -> OneInchLimitOrderPlan? {
+        plans.values.first { $0.oneInchSent && $0.alive(now) && $0.oneInch.orderHash == hash && $0.oneInch.order.maker == maker }?.oneInch
+    }
+}
+
+/// A lista da 1inch de cada dono por rede (`statuses` 1,2,3, a das ordens abertas), guardada por 5 minutos: a lista de
+/// ordens rele a cada 6 segundos, e a 1inch nao recebe o endereco a cada leitura. A chave e uma so para todos os usuarios, e
+/// o plano gratis da 1inch da 60 pedidos por minuto e 100 mil por mes para a conta inteira; acima disso ela responde 429
+/// (pentest de 29/11/2026). O que a rede diz de cada ordem guardada (a faixa do invalidador, o filledAmount da CoW, o saldo)
+/// continua lido a cada leitura: uma execucao ou um cancelamento aparece na leitura seguinte, sem perguntar a 1inch. A 1inch
+/// fora do ar ou com o 429: vale a ultima lista guardada, mesmo vencida, e a 1inch nao e chamada de novo para esse dono nessa
+/// rede por 60 s, o dobro a cada falha seguida, ate 5 minutos (sem lista guardada, a mesma falha volta sem chamar). Duas
+/// leituras ao mesmo tempo da mesma chave fazem uma chamada so. A descoberta da fria (`hasOneInchOrders`) passa por aqui
+/// tambem. Sai (a lista e a espera) quando este motor envia ou cancela uma ordem da 1inch desse dono nessa rede. O plano
+/// pergunta de novo, sem o cache.
+actor OneInchOrdersCache {
+    static let lifetime: TimeInterval = 5 * 60
+    static let firstBackoff: TimeInterval = 60
+    static let maximumBackoff: TimeInterval = 5 * 60
+
+    private struct Failure {
+        let error: any Error
+        let until: Date
+        let streak: Int
+    }
+
+    private let clock: @Sendable () -> Date
+    private var entries: [String: (list: OneInchOrderList, at: Date)] = [:]
+    /// A ultima falha de cada chave: ate `until`, nenhuma chamada a 1inch.
+    private var failures: [String: Failure] = [:]
+    /// A chamada em voo de cada chave: quem chega no meio espera a mesma resposta.
+    private var inFlight: [String: (token: UUID, generation: Int, task: Task<OneInchOrderList, any Error>)] = [:]
+    /// Muda a cada `invalidate`: uma leitura que comecou antes nao grava a lista velha por cima.
+    private var generations: [String: Int] = [:]
+
+    init(clock: @escaping @Sendable () -> Date = { Date() }) {
+        self.clock = clock
+    }
+
+    static func key(_ owner: EVMAddress, _ chain: Chain) -> String { "\(chain.id)|\(Hex.encode(owner.bytes))" }
+
+    /// A espera depois de `streak` falhas seguidas: 60 s, 120 s, 240 s, e dali em diante 5 minutos.
+    static func backoff(streak: Int) -> TimeInterval {
+        var wait = firstBackoff
+        for _ in 1..<max(streak, 1) where wait < maximumBackoff { wait *= 2 }
+        return min(wait, maximumBackoff)
+    }
+
+    func list(owner: EVMAddress, chain: Chain, read: @escaping @Sendable () async throws -> OneInchOrderList) async throws -> OneInchOrderList {
+        let key = Self.key(owner, chain)
+        let now = clock()
+        if let entry = entries[key], now.timeIntervalSince(entry.at) < Self.lifetime { return entry.list }
+        if let failure = failures[key], now < failure.until {
+            // Na espera depois de uma falha: a ultima lista, mesmo vencida, ou a mesma falha, sem chamar a 1inch.
+            if let stale = entries[key] { return stale.list }
+            throw failure.error
+        }
+        let generation = generations[key, default: 0]
+        if let running = inFlight[key], running.generation == generation { return try await running.task.value }
+        let token = UUID()
+        let task = Task { try await self.fetch(key: key, token: token, generation: generation, read: read) }
+        inFlight[key] = (token, generation, task)
+        return try await task.value
+    }
+
+    /// A chamada de fato, uma por chave de cada vez: grava a lista ou a falha (so se nada invalidou no meio).
+    private func fetch(key: String, token: UUID, generation: Int,
+                       read: @Sendable () async throws -> OneInchOrderList) async throws -> OneInchOrderList {
+        defer { if inFlight[key]?.token == token { inFlight[key] = nil } }
+        let list: OneInchOrderList
+        do {
+            list = try await read()
+        } catch {
+            guard generations[key, default: 0] == generation else { throw error }
+            // Sem resposta, ou o limite da conta (429): a espera cresce, e vale a ultima lista guardada.
+            let streak = (failures[key]?.streak ?? 0) + 1
+            if failures.count > 64 { failures.removeAll() }
+            failures[key] = Failure(error: error, until: clock().addingTimeInterval(Self.backoff(streak: streak)), streak: streak)
+            if let stale = entries[key] { return stale.list }
+            throw error
+        }
+        guard generations[key, default: 0] == generation else { return list }
+        failures[key] = nil
+        if entries.count > 64 { entries.removeAll() }
+        entries[key] = (list, clock())
+        return list
+    }
+
+    func invalidate(owner: EVMAddress, chain: Chain) {
+        let key = Self.key(owner, chain)
+        entries[key] = nil
+        failures[key] = nil
+        inFlight[key] = nil
+        generations[key, default: 0] += 1
+    }
+}
+
 /// Precos em dolar, como texto decimal, por id do CoinGecko. Servem para comparar
 /// provedores (gas convertido para o token comprado) e para a checagem de sanidade contra
 /// o oraculo. Nunca entram no minimo garantido, que e decodificado da calldata. O mesmo
@@ -146,9 +308,20 @@ struct EVMTradeServices: Sendable {
     var quoteAddress: @Sendable (EVMAddress) -> EVMAddress = { _ in EVMTradeContext.randomAddress() }
     /// As ordens abertas do dono na CoW, guardadas para a cotacao.
     var openOrders = CoWOpenOrdersCache()
+    /// A 1inch (ordem limite so na 1inch ou nas duas).
+    var oneInch: any EVMOneInchService = OneInchClient()
+    var oneInchChain: any EVMOneInchChainReading = TradeStateReader()
+    var pendingOneInch: EVMPendingOneInchOrders = .shared
+    /// A lista da 1inch guardada por 5 minutos (`OneInchOrdersCache`).
+    var oneInchOrders = OneInchOrdersCache()
 
-    static let live = EVMTradeServices(
-        aggregator: TradeAggregator(), chainState: TradeStateReader(), reader: .shared, cow: CoWClient(),
-        prices: EVMMarketPriceOracle(service: .shared), pendingOrders: .shared, confirmation: .standard
-    )
+    static let live: EVMTradeServices = {
+        let chain = TradeStateReader()
+        var services = EVMTradeServices(
+            aggregator: TradeAggregator(), chainState: chain, reader: .shared, cow: CoWClient(),
+            prices: EVMMarketPriceOracle(service: .shared), pendingOrders: .shared, confirmation: .standard
+        )
+        services.oneInchChain = chain
+        return services
+    }()
 }

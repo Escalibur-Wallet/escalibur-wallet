@@ -509,7 +509,7 @@ struct ActivityView: View {
             }
             .multilineTextAlignment(.center)
             .padding(.top, Space.md)
-            if session.selectedWallet?.isWatchOnly != true {
+            if session.selectedWallet?.isObserveOnly != true {
                 PrimaryButton(title: String(localized: "Receber")) { receiving = true }.padding(.top, Space.lg)
             }
         }
@@ -557,7 +557,8 @@ struct ActivityRow: View {
             // nunca com o losango do ETH (revisao de seguranca, 23/11/2026; o mesmo do nucleo do Android).
             CoinLogo(coingeckoID: entry.suspicious ? nil : (entry.asset == nil ? entry.chain?.coingeckoID : entry.asset?.coingeckoID),
                      symbol: entry.asset?.symbol ?? entry.chain?.nativeSymbol ?? "", size: 40, network: entry.chain,
-                     unverified: entry.asset?.origin != nil || entry.suspicious)
+                     unverified: entry.asset?.origin != nil || entry.suspicious,
+                     logoAsset: entry.asset?.origin != nil && !entry.suspicious ? entry.asset : nil, suspicious: entry.suspicious)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(1).minimumScaleFactor(0.7)
                 Text(subtitle).typeStyle(.note).foregroundStyle(isFailed ? Palette.down : Palette.inkSoft).lineLimit(1)
@@ -659,6 +660,20 @@ struct ActivityDetailView: View {
     let entry: ActivityEntry
     /// Recebimento EVM conferido em dois RPCs (auditoria 3, M2). Nil: ainda nao.
     @State private var check: Check?
+    /// "Anular" o envio da Escalibur Cold na Solana que ainda pode entrar.
+    @State private var voiding = false
+
+    /// O envio sem resposta da fria na Solana, com o nonce ainda valido (`SendLookup.stillValid`): a carteira fria dona dele.
+    private var voidable: (wallet: WalletMeta, account: DerivedAccount)? {
+        guard entry.direction == .sent, case .pending = entry.status, entry.chainID == Chain.solana.id,
+              let record = session.metadata.unsureSends?.first(where: {
+                  "enviado-\($0.chainID)-\($0.hash)" == entry.id && $0.context?.hasPrefix("nonce:") == true && $0.seen == true
+              }),
+              let wallet = session.metadata.wallets.first(where: { $0.id == record.wallet }), wallet.isCold,
+              let account = wallet.account(.solana), account.address == record.address
+        else { return nil }
+        return (wallet, account)
+    }
 
     enum Check: Equatable { case checking, confirmed(UInt64), notFound, mismatch, unverifiable, failed }
 
@@ -716,6 +731,15 @@ struct ActivityDetailView: View {
                     .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Palette.body))
                 }
                 identifier
+                if voidable != nil {
+                    VStack(alignment: .leading, spacing: Space.sm) {
+                        Text("Este envio foi assinado na Escalibur Cold e ainda pode entrar na rede. Para anular, faça outro envio desta conta: o app monta um envio mínimo para a própria conta.")
+                            .typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                        SecondaryButton(title: String(localized: "Anular este envio")) { voiding = true }
+                            .accessibilityIdentifier("fria-anular-solana")
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             .padding(.horizontal, Space.gutter)
             .padding(.top, Space.sm)
@@ -723,6 +747,11 @@ struct ActivityDetailView: View {
         }
         .background(Palette.void.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(isPresented: $voiding) {
+            if let target = voidable {
+                ColdSolanaVoid(wallet: target.wallet, account: target.account) { voiding = false }
+            }
+        }
     }
 
     /// O que se moveu: o logo grande (na troca, o que saiu e o que entrou), o tipo, o

@@ -93,6 +93,12 @@ object Icones {
     val trocar = traco("trocar", "M2.53 5.78 H21.53 M8.61 0.9 L2.53 5.78 L8.61 10.66 M2.53 18.1 H21.53 M15.83 13.04 L21.53 18.1 L15.83 23.16", espessura = 1.55f)
     val trocarVertical = traco("trocarVertical", "M8 20 V5 M4 9 L8 5 L12 9 M16 4 V19 M12 15 L16 19 L20 15")
     val setaDiagonal = traco("setaDiagonal", "M7 17 L17 7 M9 7 H17 V15")
+    /** O octogono do risco alto na leitura do contrato (o `exclamationmark.octagon.fill` do iOS). */
+    val pare = cheio("pare", "M8.3 2.5 H15.7 L21.5 8.3 V15.7 L15.7 21.5 H8.3 L2.5 15.7 V8.3 Z M11 7 V13.5 H13 V7 Z M11 15.5 V17.5 H13 V15.5 Z")
+    /** O "i" sem circulo do neutro na leitura do contrato (o `info` do iOS). */
+    val iSolto = traco("iSolto", "M12 10.5 V17.5", "M12 6.8 V6.9", espessura = 2.2f)
+    /** O "?" do erro na leitura do contrato (o `questionmark` do iOS). */
+    val interrogacao = traco("interrogacao", "M9.2 9.2 A2.9 2.9 0 1 1 13.4 11.8 C12.5 12.3 12 13 12 14 V14.6", "M12 17.6 V17.7", espessura = 2.2f)
     val atualizar = traco("atualizar", "M19.5 12 A7.5 7.5 0 1 1 17.3 6.7 M19.5 4 V8.5 H15")
     // O fuelpump do iOS: a bomba com o visor no alto e a mangueira descendo pela direita (taxa de rede).
     val bomba = traco(
@@ -156,6 +162,17 @@ object Icones {
         "M12 2.4 V3.9",
         "M3.6 17.2 C5.2 16 6 14.6 6 12 V9.6 C6 6.3 8.6 3.9 12 3.9 C15.4 3.9 18 6.3 18 9.6 V12 C18 14.6 18.8 16 20.4 17.2 C20.9 17.6 20.6 18.3 20 18.3 H4 C3.4 18.3 3.1 17.6 3.6 17.2 Z",
         "M9.8 18.3 A2.2 2.2 0 0 0 14.2 18.3", espessura = 1.7f)
+    /** O sino riscado (o bell.slash do iOS): os avisos calados do modo calculadora. */
+    val sinoRiscado = traco("sinoRiscado",
+        "M12 2.4 V3.9",
+        "M3.6 17.2 C5.2 16 6 14.6 6 12 V9.6 C6 6.3 8.6 3.9 12 3.9 C15.4 3.9 18 6.3 18 9.6 V12 C18 14.6 18.8 16 20.4 17.2 C20.9 17.6 20.6 18.3 20 18.3 H4 C3.4 18.3 3.1 17.6 3.6 17.2 Z",
+        "M9.8 18.3 A2.2 2.2 0 0 0 14.2 18.3", "M3.5 3.5 L20.5 20.5", espessura = 1.7f)
+    /** Mais, barra e menos (o plus.forwardslash.minus do iOS): a linha do modo calculadora. */
+    val maisBarraMenos = traco("maisBarraMenos", "M4 7.5 H10 M7 4.5 V10.5", "M17.5 4.5 L6.5 19.5", "M14 16.5 H20", espessura = 1.9f)
+    /** A seta para a direita (o arrow.right do iOS), entre os passos das ilustracoes. */
+    val setaDireita = traco("setaDireita", "M4.5 12 H19 M13.5 6.5 L19 12 L13.5 17.5", espessura = 2f)
+    /** A seta que desce e vira (o arrow.turn.down.right do iOS): o caminho para desligar. */
+    val setaQueDesce = traco("setaQueDesce", "M6 4.5 V12.5 A3 3 0 0 0 9 15.5 H19 M14.5 11 L19 15.5 L14.5 20", espessura = 1.9f)
     val sinoCheio = cheio("sinoCheio", "M12 3 A6.5 6.5 0 0 0 5.5 9.5 V15.6 L3.9 17.4 C3.4 18 3.8 19 4.6 19 H19.4 C20.2 19 20.6 18 20.1 17.4 L18.5 15.6 V9.5 A6.5 6.5 0 0 0 12 3 Z", "M9.6 20.2 A2.5 2.5 0 0 0 14.4 20.2 Z")
     /** O sino com o ponto do aviso (o bell.badge do iOS): o contorno abre onde o ponto fica. */
     val sinoComPonto = tracoComPonta("sinoComPonto",

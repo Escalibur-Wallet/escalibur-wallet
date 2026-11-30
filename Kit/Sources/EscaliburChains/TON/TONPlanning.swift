@@ -106,6 +106,15 @@ public enum TONPlanner {
     /// executa depois disso.
     public static let validitySeconds: TimeInterval = SigningPlan.lifetime + 60
 
+    /// Quanto a mensagem vale: 2 minutos assinada aqui; na Escalibur Cold, 600 s (o toque, a revisao, a passphrase e o QR).
+    /// A carteira TON so confere `valid_until > agora` e o seqno, sem teto.
+    public static func validity(_ window: SigningWindow) -> TimeInterval {
+        window == .coldDevice ? TimeInterval(SigningWindow.coldSeconds) : validitySeconds
+    }
+
+    /// O prazo mais longo que uma mensagem desta carteira pode ter (o da fria): o acompanhamento nunca a da por vencida antes.
+    public static var longestValidity: TimeInterval { max(validitySeconds, TimeInterval(SigningWindow.coldSeconds)) }
+
     // MARK: TON
 
     /// Enviar TON.
@@ -116,9 +125,9 @@ public enum TONPlanner {
     public static func planSendTON(
         walletID: UUID, wallet: TONWallet, path: DerivationPath,
         to destination: String, amount: BigUInt, comment: String? = nil,
-        state: TONChainState, now: Date = .now
+        state: TONChainState, now: Date = .now, window: SigningWindow = .immediate
     ) throws -> SigningPlan {
-        let context = try Context(wallet: wallet, path: path, state: state, comment: comment)
+        let context = try Context(wallet: wallet, path: path, state: state, comment: comment, window: window)
         let parsed = try parseDestination(destination)
         guard parsed.address != wallet.address else { throw TONPlanError.destinationIsSelf }
         guard parsed.address != TONJetton.usdtMaster, !TONJetton.isUSDTJettonWallet(codeHash: state.destinationCodeHash) else {
@@ -176,9 +185,9 @@ public enum TONPlanner {
     public static func planSendUSDT(
         walletID: UUID, wallet: TONWallet, path: DerivationPath,
         to destination: String, amount: BigUInt, comment: String? = nil,
-        state: TONChainState, jetton: TONJettonState, now: Date = .now
+        state: TONChainState, jetton: TONJettonState, now: Date = .now, window: SigningWindow = .immediate
     ) throws -> SigningPlan {
-        let context = try Context(wallet: wallet, path: path, state: state, comment: comment)
+        let context = try Context(wallet: wallet, path: path, state: state, comment: comment, window: window)
         let parsed = try parseDestination(destination)
 
         let ownJettonWallet = try TONJetton.usdtWallet(owner: wallet.address)
@@ -251,8 +260,10 @@ public enum TONPlanner {
         let path: DerivationPath
         let state: TONChainState
         let comment: String?
+        let window: SigningWindow
 
-        init(wallet: TONWallet, path: DerivationPath, state: TONChainState, comment: String?) throws {
+        init(wallet: TONWallet, path: DerivationPath, state: TONChainState, comment: String?, window: SigningWindow = .immediate) throws {
+            self.window = window
             guard !path.components.isEmpty, path.isFullyHardened else { throw TONPlanError.invalidPath }
             guard state.accountStatus != .frozen else { throw TONPlanError.accountFrozen }
             if state.accountStatus == .uninitialized, state.seqno != 0 { throw TONPlanError.inconsistentState }
@@ -274,7 +285,7 @@ public enum TONPlanner {
         func transfer(messages: [TONOutgoingMessage], now: Date) throws -> TONTransfer {
             try TONTransfer(
                 wallet: wallet, path: path, seqno: state.seqno,
-                validUntil: TONPlanner.unixTime(now.addingTimeInterval(TONPlanner.validitySeconds)),
+                validUntil: TONPlanner.unixTime(now.addingTimeInterval(TONPlanner.validity(window))),
                 messages: messages, mode: TONSendMode.standard, deploy: deploys
             )
         }

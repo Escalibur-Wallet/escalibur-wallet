@@ -82,6 +82,10 @@ enum EVMEngineMessages {
             return kitText("Não há preço de referência do mercado para comparar. Marque que entende o risco para trocar.")
         case .belowAcceptedMinimum: return kitText("O mínimo garantido caiu desde o seu aceite. Atualize a cotação e marque de novo.")
         case .noQuote: return kitText("Nenhum provedor cotou esta troca agora. Tente um valor menor ou outro par.")
+        case .coldNetworkMissing:
+            return kitText("A Escalibur Cold ainda não troca na \(chain.name): o aparelho não tem esta rede, ou nenhuma das fontes que ele lê. Troque numa rede que o aparelho conhece. Nada foi assinado.")
+        case .coldRouteTooLarge:
+            return kitText("As rotas desta troca passam do tamanho que a Escalibur Cold consegue ler. Tente um valor menor ou outro par. Nada foi assinado.")
         case .allQuotesRefused: return kitText("Nenhuma cotação passou na conferência de segurança da carteira. Nada foi assinado.")
         case .limitOrdersUnavailable: return kitText("Ordens limite ainda não estão disponíveis na \(chain.name).")
         case .limitPriceNotRepresentable: return kitText("Este preço-alvo tem casas decimais demais para a ordem. Arredonde e tente de novo.")
@@ -132,7 +136,7 @@ enum EVMEngineMessages {
         case .providerError: return "Os provedores da rede recusaram a consulta. Tente de novo em instantes."
         case .notEnoughProviders:
             return kitText("Não houve provedores suficientes respondendo para conferir os dados. Tente de novo em instantes.")
-        case .providersDisagree: return staleProviders
+        case .providersDisagree, .staleLedgerOrClock: return staleProviders
         case .wrongNetwork: return kitText("Um provedor respondeu por outra rede e foi descartado. Tente de novo em instantes.")
         case .executionReverted: return kitText("A simulação mostra que a rede recusaria esta transação agora. Nada foi assinado.")
         case .unsupported: return kitText("Esta consulta ainda não está disponível na \(chain.name).")

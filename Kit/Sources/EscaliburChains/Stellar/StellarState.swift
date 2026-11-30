@@ -170,10 +170,12 @@ public struct StellarPlanContext: Sendable {
     /// XLM e sempre aceito. Ativo fora dela e recusado, nunca "avisado".
     public let allowedAssets: [StellarAsset]
     public let now: Date
+    /// Por quanto tempo a transacao vale (`timeBounds.maxTime`): 180 s, ou 10 minutos na Escalibur Cold.
+    public let window: SigningWindow
 
     public init(
         walletID: UUID, source: StellarSource, account: StellarAccountState, network: StellarNetworkState,
-        allowedAssets: [StellarAsset], now: Date = .now
+        allowedAssets: [StellarAsset], now: Date = .now, window: SigningWindow = .immediate
     ) {
         self.walletID = walletID
         self.source = source
@@ -181,6 +183,12 @@ public struct StellarPlanContext: Sendable {
         self.network = network
         self.allowedAssets = allowedAssets
         self.now = now
+        self.window = window
+    }
+
+    /// `maxTime - agora`, em segundos.
+    var validitySeconds: UInt64 {
+        window == .coldDevice ? UInt64(SigningWindow.coldSeconds) : StellarLimits.validitySeconds
     }
 
     func isAllowed(_ asset: StellarAsset) -> Bool {

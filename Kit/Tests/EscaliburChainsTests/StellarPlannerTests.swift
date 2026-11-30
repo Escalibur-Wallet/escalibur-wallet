@@ -385,6 +385,15 @@ struct StellarPlannerTests {
         ))
         #expect(plan.review.beneficiary == StellarTestKeys.sep5Account0)
 
+        // Compra de XLM pagando USDC (27/11/2026): a mesma fracao, lida no sentido da tela (o preco do XLM em USDC).
+        // A oferta gravada e a de sempre: 27 USDC por no minimo 90 XLM, preco 10/3 XLM por USDC.
+        let buying = try StellarPlanner.planLimitOrder(
+            sell: Self.usdc, amount: 270_000_000, buy: .native, minimumReceive: 90 * Self.xlm, context: try context()
+        )
+        #expect(buying.review.lines.contains(PlanReview.Line("Preço limite", "3/10 USDC por XLM")))
+        #expect(try transaction(buying).tx.operations == [StellarOperation(.manageSellOffer(
+            selling: Self.usdc, buying: .native, amount: 270_000_000, price: StellarPrice(n: 10, d: 3), offerID: 0))])
+
         // A oferta e uma subentrada nova: 100 - (2 + 1 + 1) x 0,5 = 98 XLM gastaveis,
         // e a taxa ainda precisa caber.
         let tight = try context()

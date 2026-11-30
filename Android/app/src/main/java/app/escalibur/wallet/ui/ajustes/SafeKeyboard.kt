@@ -122,7 +122,7 @@ fun TelaDoSafeKeyboard() {
             ) {
                 Ponto(Icones.olhoRiscado, t("O teclado do celular não vê as letras"),
                       t("Sem previsão, ditado nem palavra aprendida no dicionário do aparelho. E as palavras nunca saem do celular."))
-                Ponto(Icones.wifiRiscado, t("Sem internet"), t("O teclado não tem conexão nenhuma, e a tela das palavras fica sem internet enquanto está aberta."))
+                Ponto(Icones.wifiRiscado, t("Sem internet"), t("O teclado não tem conexão nenhuma, e a tela das palavras fica sem internet."))
             }
         }
     }
@@ -148,7 +148,7 @@ fun FolhaDoSafeKeyboard(aoFechar: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(Espaco.md),
             ) {
                 Ponto(Icones.wifiRiscado, t("Sem conexão com a internet"),
-                      t("O teclado não tem conexão nenhuma, e esta tela inteira fica sem internet enquanto está aberta."))
+                      t("O teclado não tem conexão nenhuma, e esta tela inteira fica sem internet."))
                 Ponto(Icones.olhoRiscado, t("O teclado do celular não vê as letras"),
                       t("Nada de previsão, ditado ou palavra aprendida. E as palavras nunca saem do celular."))
                 Ponto(Icones.cadeadoCheio, t("Cifrado na tela"), t("Na tela, cada letra vira um símbolo que muda. Nada é gravado no celular."))

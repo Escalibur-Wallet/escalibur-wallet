@@ -104,7 +104,28 @@ final class Portfolio {
     /// "sem preco" (pedido do dono, 16/10/2026). Moeda da lista sempre tem preco, entao
     /// espera enquanto houver rede; token custom espera so a leitura em curso.
     func awaitingPrice(_ row: PortfolioRow) -> Bool {
-        row.price == nil && (loading || (row.coingeckoID != nil && !offline))
+        row.price == nil && !priceWaitOver && (loading || (row.coingeckoID != nil && !offline))
+    }
+
+    /// A espera do preco acabou: a consulta respondeu (com ou sem o preco da moeda) ou passou o prazo. Dai em diante, a linha
+    /// sem preco mostra "sem preco" (ou "nao carregou", com a consulta caida) e fica fora do total, e nunca a barra que brilha
+    /// para sempre (relato do dono, 28/11/2026: o BNB Frog, sem preco na reserva com o CoinGecko limitado).
+    private(set) var priceWaitOver = false
+    /// A ultima consulta dos precos da lista nao respondeu (nenhuma das fontes).
+    private(set) var quotesFailed = false
+    static let priceWait: Duration = .seconds(10)
+    private var priceWaitGeneration = 0
+
+    /// Uma espera nova: o prazo conta daqui.
+    private func startPriceWait() {
+        priceWaitGeneration &+= 1
+        let generation = priceWaitGeneration
+        priceWaitOver = false
+        Task { [weak self] in
+            try? await Task.sleep(for: Self.priceWait)
+            guard let self, self.priceWaitGeneration == generation else { return }
+            self.priceWaitOver = true
+        }
     }
     private(set) var balances: [String: ChainBalance] = [:]
     private(set) var quotes: [String: Quote] = [:]
@@ -209,8 +230,12 @@ final class Portfolio {
         guard let wallet else { return }
         let base = session.metadata.settings.currency
         let ids = Set(Chain.all.map(\.coingeckoID) + TokenRegistry.tokens.compactMap(\.coingeckoID))
+        if !loading { startPriceWait() }
         let fresh = try? await MarketService.shared.quotes(ids: Array(ids), currency: base)
         guard walletID == wallet.id, stillIn(base, session) else { return }
+        // A consulta terminou: com ou sem o preco de cada moeda, a espera acaba aqui.
+        quotesFailed = fresh == nil
+        priceWaitOver = true
         if let fresh, !fresh.isEmpty {
             // O convertido na troca de moeda fica ate o preco novo chegar (`merged`).
             quotes = merged(fresh)
@@ -289,7 +314,10 @@ final class Portfolio {
             // A linha reconhecida so ganha a logo com a lista lida: quando ela chega, a carteira se remonta.
             Task {
                 _ = await EmbeddedCatalog.load()
-                if self.walletID == wallet.id { self.recompute(wallet) }
+                guard self.walletID == wallet.id else { return }
+                self.recompute(wallet)
+                // Os ids pela lista embarcada so existem agora: o preco dos tokens pelo id vai ja, sem esperar a proxima leitura.
+                await self.refreshQuotes(wallet, session: session)
             }
         }
         Task {
@@ -348,6 +376,7 @@ final class Portfolio {
         // fim, com a lista nova, em vez de se perder.
         guard !loading else { pendingRefresh = true; return }
         loading = true
+        startPriceWait()
         // A leitura e da carteira, nao da tela que pediu: numa tarefa propria, que a
         // troca de aba nao cancela. Antes, sair da tela no meio cancelava os pedidos que
         // faltavam, e cada rede ainda sem resposta virava "nao foi possivel ler o saldo"
@@ -375,10 +404,19 @@ final class Portfolio {
     /// pedido so, pelo id, e nao um pedido por contrato (auditoria de privacidade, 22/10/2026).
     private var recognizedIDs: [String: String] {
         // So o reconhecimento que ainda vale para o contrato: o que venceu volta ao preco por contrato.
-        let assets = balances.values.flatMap { $0.unlisted ?? [] }.map(\.asset)
-        return Dictionary(assets.compactMap { asset in
+        let items = balances.values.flatMap { $0.unlisted ?? [] }
+        var out = Dictionary(items.map(\.asset).compactMap { asset in
             recognizedTokens[asset.id].flatMap { TokenRecognitionRules.isValid($0, for: asset, now: .now) ? (asset.id, $0.coingeckoID) : nil }
         }, uniquingKeysWith: { kept, _ in kept })
+        // Sem reconhecimento pela rede (o CoinGecko com aviso no token, limitado ou fora): o id que a lista embarcada confirma
+        // pelo contrato (`CoinList.coinID`), sem perguntar nada na hora. O preco vai pelo id, no mesmo pedido dos outros, e um
+        // token sem preco na fonte so fica de fora da resposta (relato do dono, 28/11/2026: BNB Frog carregando).
+        if let catalog = EmbeddedCatalog.loaded {
+            for item in items where out[item.asset.id] == nil && !item.isSuspicious {
+                if let id = catalog.coinID(for: item.asset) { out[item.asset.id] = id }
+            }
+        }
+        return out
     }
 
     /// A ultima leitura boa da rede nao tinha saldo nem token nenhum.

@@ -217,6 +217,13 @@ object Autorizacao {
             // A passphrase que esta versao nao confere (`passphraseUnverified`): o texto vem do nucleo.
             "passphrase.semConferencia" -> falha.dados.optString("mensagem", "").ifEmpty { null }
             "sessao.listaMudou" -> t("As carteiras mudaram enquanto o cofre abria. Nada foi guardado; tente de novo.")
+            // O cofre nao confirmou o apagar tudo: a ultima carteira saiu, ou "Esqueci o PIN"; o resto ficou como estava.
+            "sessao.apagarIncompleto" -> t("Não foi possível apagar tudo deste celular agora. Tente de novo.")
+            // O modo calculadora (Calculadora.swift no nucleo): a biometria e a porta de entrada, e no Android ele nao anda
+            // junto com o Super Security.
+            "cofre.calculatorModeOn" -> t("Desligue o modo calculadora antes de desligar a biometria: com o modo ligado, a carteira abre com o PIN e a biometria.")
+            "calculadora.comSuperSecurity" -> t("Desligue o Super Security antes de ligar.")
+            "reforco.comCalculadora" -> t("Desligue o modo calculadora antes de ligar o Super Security.")
             // O aparelho que calcula diferente dos vetores publicos: o problema e o aparelho, e nao o papel.
             "autoteste.derivacao" -> t("Este aparelho calculou um endereço de teste diferente do esperado. Por segurança, nenhuma carteira é criada ou importada aqui.")
             "autoteste.assinatura" -> t("Este aparelho calculou uma assinatura de teste diferente da esperada. Por segurança, nada é assinado aqui.")

@@ -184,7 +184,7 @@ public enum PolkadotPlanner {
     /// Enviar DOT. `amount` em planck.
     public static func planSend(
         walletID: UUID, owner: PolkadotOwner, to destination: String, amount: BigUInt,
-        state: PolkadotChainState, now: Date = .now
+        state: PolkadotChainState, now: Date = .now, window: SigningWindow = .immediate
     ) throws -> SigningPlan {
         let sender = try ownerAddress(owner)
         let recipient = try parseDestination(destination, sender: sender)
@@ -210,7 +210,8 @@ public enum PolkadotPlanner {
         let fields = PolkadotTransferFields(
             sender: sender, destination: recipient, amount: amount, nonce: state.sender.nonce,
             blockNumber: state.checkpoint.number, blockHash: state.checkpoint.hash,
-            specVersion: state.runtime.specVersion, transactionVersion: state.runtime.transactionVersion
+            specVersion: state.runtime.specVersion, transactionVersion: state.runtime.transactionVersion,
+            eraPeriod: PolkadotRuntime.period(for: window)
         )
         let transfer = PolkadotTransfer(fields: fields, path: owner.path)
 

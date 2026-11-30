@@ -25,6 +25,9 @@ const HSTS = "max-age=63072000; includeSubDomains; preload";
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; font-src 'self'; " +
   "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const CACHE_NAVEGADOR = 20; // no navegador
+// O arquivo do link universal da Escalibur Cold (decisao do dono, 29/11/2026): sem extensao, e o iPhone
+// so aceita como application/json, sem redirecionamento. Gerado de site/apple-app-site-association.json.
+const AASA = "/.well-known/apple-app-site-association";
 
 export default {
   async fetch(request, env, ctx) {
@@ -59,6 +62,7 @@ export default {
       status = resposta.status === 307 ? 301 : resposta.status;
     }
     const cabecalhos = new Headers(resposta.headers);
+    if (url.pathname === AASA && status === 200) cabecalhos.set("Content-Type", "application/json");
     const guardar = url.pathname === PRECOS || status !== 200 ? null : cacheDe(url);
     if (guardar) cabecalhos.set("Cache-Control", guardar);
     cabecalhos.set("Strict-Transport-Security", HSTS);

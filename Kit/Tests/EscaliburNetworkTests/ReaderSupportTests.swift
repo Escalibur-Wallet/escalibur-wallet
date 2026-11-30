@@ -334,9 +334,11 @@ struct ReaderSupportTests {
 
     @Test("Rodada 1: o ledger fixado e o menor de dois perto um do outro (XRP Ledger ate 20 ledgers, Aptos ate 30 s)")
     func pinnedGap() throws {
-        #expect(try XRPLReader.pin([120, 100]) == 100)
-        #expect(throws: ReaderError.providersDisagree(field: "ledger")) { try XRPLReader.pin([100, 121]) }
-        #expect(throws: ReaderError.notEnoughProviders(needed: 2, got: 1)) { try XRPLReader.pin([100]) }
+        let now = Date()
+        func head(_ ledger: UInt32) -> XRPLReader.Head { XRPLReader.Head(ledger: ledger, closed: now) }
+        #expect(try XRPLReader.pair([head(120), head(100)], now: now).ledger == 100)
+        #expect(throws: ReaderError.providersDisagree(field: "ledger")) { try XRPLReader.pair([head(100), head(121)], now: now) }
+        #expect(throws: ReaderError.notEnoughProviders(needed: 2, got: 1)) { try XRPLReader.pair([head(100)], now: now) }
         let early = AptosReader.Ledger(chainID: 1, version: 10, timestampMicros: 1_000_000_000)
         try AptosReader.checkGap(early, AptosReader.Ledger(chainID: 1, version: 20, timestampMicros: 1_030_000_000))
         #expect(throws: ReaderError.providersDisagree(field: "ledger")) {

@@ -18,10 +18,18 @@ public enum StrictImage {
     public static let maxSide: UInt32 = 2048
 
     public static func sanitize(_ data: Data) -> Data? {
+        sanitize(data, maxBytes: maxBytes, maxSide: maxSide)
+    }
+
+    /// O mesmo, com outros tetos: a foto que o dono escolhe na galeria para a tela da Escalibur Cold (do tamanho da camera,
+    /// e nao de uma logo) passa pelas mesmas regras antes do ImageIO. `ignoresTrailingData`: so para a foto da galeria, cujo
+    /// JPEG pode trazer outra imagem depois do EOI (o mapa de ganho do HDR, no MPF): o que vem depois do fim fica de fora e
+    /// nunca chega ao ImageIO. A logo baixada recusa (28/11/2026).
+    public static func sanitize(_ data: Data, maxBytes: Int, maxSide: UInt32, ignoresTrailingData: Bool = false) -> Data? {
         guard data.count <= maxBytes else { return nil }
         let bytes = [UInt8](data)
-        if bytes.starts(with: pngSignature) { return png(bytes).map { Data($0) } }
-        if bytes.starts(with: [0xFF, 0xD8]) { return jpeg(bytes).map { Data($0) } }
+        if bytes.starts(with: pngSignature) { return png(bytes, maxSide: maxSide, ignoresTrailingData: ignoresTrailingData).map { Data($0) } }
+        if bytes.starts(with: [0xFF, 0xD8]) { return jpeg(bytes, maxSide: maxSide, ignoresTrailingData: ignoresTrailingData).map { Data($0) } }
         return nil
     }
 
@@ -29,7 +37,7 @@ public enum StrictImage {
 
     static let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
 
-    static func png(_ bytes: [UInt8]) -> [UInt8]? {
+    static func png(_ bytes: [UInt8], maxSide: UInt32 = StrictImage.maxSide, ignoresTrailingData: Bool = false) -> [UInt8]? {
         var out = pngSignature
         var index = pngSignature.count
         var sawHeader = false, sawPalette = false, sawTransparency = false, inData = false, endedData = false
@@ -84,7 +92,8 @@ public enum StrictImage {
                 inData = true
                 out += chunk
             case "IEND":
-                guard sawHeader, endedData || inData, length == 0 else { return nil }
+                // Nada depois do IEND: bytes soltos no fim sao lugar de esconder outro arquivo (decisao do dono, 28/11/2026).
+                guard sawHeader, endedData || inData, length == 0, ignoresTrailingData || index == bytes.count else { return nil }
                 out += chunk
                 return out
             default:
@@ -97,7 +106,7 @@ public enum StrictImage {
 
     // MARK: JPEG
 
-    static func jpeg(_ bytes: [UInt8]) -> [UInt8]? {
+    static func jpeg(_ bytes: [UInt8], maxSide: UInt32 = StrictImage.maxSide, ignoresTrailingData: Bool = false) -> [UInt8]? {
         var out: [UInt8] = [0xFF, 0xD8]
         var index = 2
         var sawFrame = false
@@ -217,7 +226,8 @@ public enum StrictImage {
                     if bytes[end] == 0xFF {
                         let next = bytes[end + 1]
                         if next == 0xD9 {
-                            guard end > start else { return nil }
+                            // E nada depois do EOI (28/11/2026).
+                            guard end > start, ignoresTrailingData || end + 2 == bytes.count else { return nil }
                             return out + Array(bytes[index..<(end + 2)])
                         }
                         if (0xD0...0xD7).contains(next) {

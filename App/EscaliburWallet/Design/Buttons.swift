@@ -56,6 +56,8 @@ struct SecondaryButton: View {
     let title: String
     var systemImage: String? = nil
     var height: CGFloat = Height.secondary
+    /// Onde o botao esta: sobre um cartao (`body`), ele ganha fundo `rail` e contorno forte.
+    var surface: Palette.Surface = .void
     let action: () -> Void
 
     var body: some View {
@@ -67,22 +69,25 @@ struct SecondaryButton: View {
             .frame(maxWidth: .infinity)
             .frame(height: height)
         }
-        .buttonStyle(SecondaryStyle())
+        .buttonStyle(SecondaryStyle(surface: surface))
     }
 }
 
 struct SecondaryStyle: ButtonStyle {
     var surface: Palette.Surface = .void
+    /// Sobre o `body` de um cartao, o fundo `body` some: vai `rail`, pressionado `control`.
+    private var onCard: Bool { surface == .body }
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .foregroundStyle(Palette.ink)
             .background(
                 Capsule(style: .continuous)
-                    .fill(configuration.isPressed ? Palette.rail : Palette.body)
+                    .fill(onCard ? (configuration.isPressed ? Palette.control : Palette.rail)
+                                 : (configuration.isPressed ? Palette.rail : Palette.body))
                     .overlay(
                         Capsule(style: .continuous)
-                            .stroke(Palette.edge, lineWidth: 1)
+                            .stroke(onCard ? Palette.edgeStrong : Palette.edge, lineWidth: 1)
                     )
             )
             .animation(Motion.press, value: configuration.isPressed)

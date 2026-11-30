@@ -284,11 +284,17 @@ struct HardenedModeView: View {
         defer { working = false }
         defer { reload() }
         do {
+            let calculator = session.calculatorMode
             let restored = try await session.disableHardened(pin: pin)
             // Ligar de novo comeca do padrao.
             faceChange = .continue
-            toasts.show(restored ? String(localized: "Super Security desligado. O \(KeyServices.biometryName) continua ligado.")
-                        : String(localized: "Super Security desligado. O \(KeyServices.biometryName) ficou desligado; ligue de novo em Segurança."))
+            if calculator, !session.calculatorMode {
+                // O modo calculadora promete PIN e rosto: sem o Face ID religado, ele saiu junto (revisao final, P2).
+                toasts.show(String(localized: "Super Security desligado. O \(KeyServices.biometryName) ficou desligado, e o modo calculadora foi desligado junto; ligue os dois de novo em Segurança."))
+            } else {
+                toasts.show(restored ? String(localized: "Super Security desligado. O \(KeyServices.biometryName) continua ligado.")
+                            : String(localized: "Super Security desligado. O \(KeyServices.biometryName) ficou desligado; ligue de novo em Segurança."))
+            }
         } catch RootKeyVault.Failure.wrongPIN(let remaining) {
             message = AuthCoordinator.wrongPINMessage(remaining)
         } catch RootKeyVault.Failure.biometryNotConfirmed(let remaining) {

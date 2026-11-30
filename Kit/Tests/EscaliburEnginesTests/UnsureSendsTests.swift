@@ -265,4 +265,15 @@ struct UnsureSendsTests {
         #expect(try JSONDecoder().decode(UnsureSend.self, from: JSONEncoder().encode(withContext)).context == "7|1255")
         #expect(plain?["context"] == nil)
     }
+
+    @Test("Solana pela fria com o nonce ainda valido: fica sem prazo, nao segura a conta e mostra a nota")
+    func stillValidNeverAges() throws {
+        let note = "Assinado e ainda pode entrar. Para anular, faça outro envio desta conta."
+        for ago in [0, UnsureSends.staleAfter + 60, UnsureSends.longestKept + 3_600] {
+            let record = Self.send("sig", ago: ago)
+            let kept = try #require(Self.kept(UnsureSends.step(record, lookup: .stillValid(note: note), now: Self.now)))
+            #expect(kept.seen == true && kept.note == note && kept.unseenSince == nil)
+            #expect(!UnsureSends.blocks(kept) && UnsureSends.shown(kept))
+        }
+    }
 }

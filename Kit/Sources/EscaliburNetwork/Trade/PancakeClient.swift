@@ -12,7 +12,8 @@ public struct PancakeClient: TradeQuoteSource {
     public let provider = TradeProvider.pancakeswap
     let reader: TradeStateReader
 
-    static let deadline: TimeInterval = 10 * 60
+    /// Na quente; a fria leva `TradeIntent.coldRouterDeadline` (o prazo vem da intencao).
+    static let deadline: TimeInterval = TradeIntent.hotRouterDeadline
 
     public init(reader: TradeStateReader = TradeStateReader()) {
         self.reader = reader
@@ -43,7 +44,7 @@ public struct PancakeClient: TradeQuoteSource {
         guard let best else { throw TradeProviderError.noRoute(.pancakeswap) }
 
         let minimum = intent.minimumOut(forExpected: best.amountOut)
-        let deadline = UInt64(Date().addingTimeInterval(Self.deadline).timeIntervalSince1970)
+        let deadline = UInt64(Date().addingTimeInterval(min(intent.routerDeadline, TradeValidator.maxDeadline)).timeIntervalSince1970)
         let built: (data: [UInt8], value: BigUInt)
         do {
             built = try PancakeCalldata.encode(route: best.route, intent: intent, minimumOut: minimum, deadline: deadline,

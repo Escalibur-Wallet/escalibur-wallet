@@ -52,7 +52,11 @@ import app.escalibur.wallet.nucleo.Api
 import app.escalibur.wallet.nucleo.FalhaDoNucleo
 import app.escalibur.wallet.ui.Autorizacao
 import app.escalibur.wallet.ui.Formato
+import app.escalibur.wallet.ui.comp.Aceite
+import app.escalibur.wallet.ui.comp.LinhasDeRotuloEValor
 import app.escalibur.wallet.ui.comp.BotaoPrimario
+import app.escalibur.wallet.ui.carteira.LeituraDoContrato
+import app.escalibur.wallet.ui.carteira.podeLerContrato
 import app.escalibur.wallet.ui.comp.BotaoSecundario
 import app.escalibur.wallet.ui.comp.BotaoTerciario
 import app.escalibur.wallet.ui.comp.CabecalhoDeFolha
@@ -192,6 +196,14 @@ private fun ColumnScope.Revisao(controle: ControleDaTroca, r: RetratoDaTroca, fr
     val escopo = rememberCoroutineScope()
     val revisao = r.revisao ?: return
     var erro by remember { mutableStateOf<String?>(null) }
+    // A leitura do contrato do token comprado fora da lista (o `TradeContractReading` do iOS), refeita a cada revisao, e o aceite do
+    // risco alto. So soma aos avisos de cima: nenhum deles sai nem muda.
+    val compra = r.revisaoCompra?.takeIf { frases.tipo != "cancelar" && !it.conferido && podeLerContrato(it.id) }
+    var leitura by remember(compra?.id) { mutableStateOf<JSONObject?>(null) }
+    var aceitouRisco by remember(compra?.id) { mutableStateOf(false) }
+    val consentimento = leitura?.optString("riskConsent")?.takeIf { leitura?.has("riskConsent") == true && it.isNotEmpty() }
+    val esperaLeitura = compra != null && (leitura == null || leitura?.optString("phase") == "reading")
+    val barraPeloRisco = compra != null && consentimento != null && !aceitouRisco
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = Espaco.md, bottom = Espaco.lg)) {
         frases.passo?.let { Text(it, style = estilo(Tipo.nota), fontWeight = FontWeight.SemiBold, color = Paleta.tintaSuave, modifier = Modifier.padding(bottom = Espaco.sm)) }
         if (revisao.sai != null || revisao.entra != null) Direcao(r, revisao.sai, revisao.entra)
@@ -200,11 +212,19 @@ private fun ColumnScope.Revisao(controle: ControleDaTroca, r: RetratoDaTroca, fr
             Text(t("cerca de %@", Formato.valor(it, r.moeda)), style = estilo(Tipo.corpo), color = Paleta.tintaSuave, modifier = Modifier.padding(top = 2.dp))
         }
         if (revisao.enderecos.isNotEmpty()) Enderecos(revisao.enderecos, Modifier.padding(top = Espaco.lg))
-        Column(Modifier.padding(top = Espaco.lg), verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
-            for ((rotulo, valor) in revisao.linhas) {
-                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
-                    Text(rotulo, style = estilo(Tipo.nota), color = Paleta.tintaSuave)
-                    Text(valor, style = estilo(Tipo.nota), color = Paleta.tinta, textAlign = TextAlign.End, modifier = Modifier.weight(1f))
+        LinhasDeRotuloEValor(revisao.linhas, Modifier.padding(top = Espaco.lg))
+        // O veredito sobre o que se compra logo depois das linhas do plano, com a caixa de aceite do risco alto dentro do cartao. Os
+        // avisos do plano vem depois, todos, sem mudanca: a leitura so soma.
+        if (compra != null) {
+            LeituraDoContrato(compra.id, Modifier.padding(top = Espaco.lg, bottom = Espaco.md), troca = r.alvo, aoLer = { novo ->
+                // Leitura nova ou sem risco alto: o aceite de antes nao vale para ela.
+                if (novo.optString("phase") == "reading" || !novo.has("riskConsent")) aceitouRisco = false
+                leitura = novo.takeUnless { it.optBoolean("semLeitura") } ?: JSONObject().put("phase", "done")
+            }) { mostrado ->
+                mostrado.optString("riskConsent").takeIf { mostrado.has("riskConsent") && it.isNotEmpty() }?.let {
+                    Aceite(aceitouRisco, it, Modifier.padding(top = Espaco.base), fundo = Paleta.trilho, raio = Raio.trilho, respiro = Espaco.sm) { marcou ->
+                        aceitouRisco = marcou
+                    }
                 }
             }
         }
@@ -218,7 +238,10 @@ private fun ColumnScope.Revisao(controle: ControleDaTroca, r: RetratoDaTroca, fr
         revisao.fechada?.let { Faixa(TipoDeFaixa.falha, it, Modifier.padding(top = Espaco.sm)) }
         (erro ?: revisao.erro)?.let { Faixa(TipoDeFaixa.falha, it, Modifier.padding(top = Espaco.md)) }
     }
-    BotaoPrimario(frases.confirmar, Modifier.padding(top = Espaco.sm), ligado = revisao.fechada == null, carregando = controle.trabalhando) {
+    // Risco alto: laca branca, nunca lima (tela com risco alto nao tem lima).
+    BotaoPrimario(frases.confirmar, Modifier.padding(top = Espaco.sm), ligado = revisao.fechada == null && !barraPeloRisco,
+                  carregando = controle.trabalhando || esperaLeitura, claro = compra != null && consentimento != null) {
+        if (esperaLeitura || barraPeloRisco) return@BotaoPrimario
         escopo.launch {
             erro = null
             erro = assinar(controle, r, frases, revisao.titulo)
@@ -364,6 +387,10 @@ private fun ColumnScope.Enviada(controle: ControleDaTroca, r: RetratoDaTroca, fr
             if (!trocaImediata) {
                 Text(frases.mensagemDoFeito, style = estilo(Tipo.corpo), color = Paleta.tintaSuave, textAlign = TextAlign.Center,
                      modifier = Modifier.padding(top = Espaco.xs))
+                // A dupla que ficou so na CoW: a 1inch recusou a parte dela, ou nao respondeu com certeza (como no iOS).
+                r.notaDaEnviada?.let {
+                    Text(it, style = estilo(Tipo.nota), color = Paleta.cautela, textAlign = TextAlign.Center, modifier = Modifier.padding(top = Espaco.sm))
+                }
             }
             if (resultado?.situacao == "confirmado") {
                 Row(Modifier.padding(top = Espaco.md), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.xs)) {

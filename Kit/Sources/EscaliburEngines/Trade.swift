@@ -204,11 +204,37 @@ public struct TradeRequest: Sendable {
     public let inParts: Bool
     /// O dono marcou que entende o risco da cotacao sem comparacao (`TradeQuote.unanchored`).
     public let acceptsUnanchored: Bool
+    /// Quem assina e a Escalibur Cold (decisao do dono, 27/11/2026: a fria faz tudo o que a quente faz, so muda quem assina).
+    /// As fontes, a divisao entre elas e as conferencias sao as da quente; o que muda e o prazo dos routers que gravam um
+    /// (20 minutos, `TradeIntent.coldRouterDeadline`), as redes de cada fonte que o aparelho le (`coldProviders(on:)`) e,
+    /// alem das fontes da quente, a ordem imediata da CoW como opcao.
+    public let signsOnColdDevice: Bool
+
+    /// As fontes da troca imediata que a Escalibur Cold le e mostra (`escalibur_swaps.py`, `escalibur_aggregators.py` e
+    /// `escalibur_uniswap.py` do firmware, branch escalibur-uniswap), nas formas que os `*Calldata.swift` montam, com a taxa
+    /// da Escalibur desligada (`TradeFeeSchedule.escaliburFee`).
+    public static let coldSignableProviders: Set<TradeProvider> = [.pancakeswap, .shibaswap, .uniswap, .velora, .kyberSwap, .lifi, .de1]
+
+    /// As redes de cada fonte no aparelho (`ColdDeviceNetworks`). PancakeSwap e ShibaSwap: as redes em que o app tem o router.
+    public static var coldProviderChains: [TradeProvider: Set<UInt64>] { ColdDeviceNetworks.providerChainIDs }
+
+    /// As redes EVM que o aparelho tem (`ColdDeviceNetworks`). Unichain e Sonic ainda nao: la a fria nao cota.
+    public static var coldEVMChainIDs: Set<UInt64> { ColdDeviceNetworks.evmChainIDs }
+
+    /// As fontes que a fria assina nesta rede.
+    public static func coldProviders(on chain: Chain) -> Set<TradeProvider> {
+        guard let id = chain.evmChainID, coldEVMChainIDs.contains(id) else { return [] }
+        return coldSignableProviders.filter { coldProviderChains[$0]?.contains(id) ?? true }
+    }
+
+    /// A calldata que o aparelho le numa troca pelas fontes da lista (`ColdEVMOrder.maximumData`, firmware e2ee2da26).
+    public static let coldMaximumCalldata = 8_192
 
     public init(
         walletID: UUID, chain: Chain, account: DerivedAccount, sell: Asset, buy: Asset, amountIn: BigUInt, slippageBasisPoints: Int,
-        nonceQueue: PendingNonceQueue? = nil, inParts: Bool = false, acceptsUnanchored: Bool = false
+        nonceQueue: PendingNonceQueue? = nil, inParts: Bool = false, acceptsUnanchored: Bool = false, signsOnColdDevice: Bool = false
     ) {
+        self.signsOnColdDevice = signsOnColdDevice
         self.walletID = walletID
         self.chain = chain
         self.account = account
@@ -241,11 +267,50 @@ public struct LimitOrderRequest: Sendable {
     /// confirmar, `CancellationWait`). A CoW ainda pode lista-la ate indexar o cancelamento, e ela sai
     /// da soma das ordens abertas (segunda passada da auditoria de 03/11/2026).
     public let replacing: String?
+    /// Esta ordem e uma de varias assinadas juntas na Escalibur Cold ("Assinar tudo na Cold"), antes de qualquer uma ir a
+    /// CoW: o plano conta as outras da lista que vendem o mesmo token, e a autorizacao exata cobre a soma delas uma vez so.
+    public let batch: LimitOrderBatch?
+    /// Quem assina e a Escalibur Cold. No XRP Ledger e na Stellar, o prazo da transacao (LastLedgerSequence, timeBounds)
+    /// passa a ser o da fria (`SigningWindow.coldDevice`): a revisao no aparelho, a passphrase e a leitura da volta levam
+    /// minutos. Na CoW nada muda: a ordem assinada tem o prazo dela.
+    public let signsOnColdDevice: Bool
+    /// EVM: onde a ordem vai (so CoW, so 1inch, ou as duas). Fora da EVM, sempre o livro da rede.
+    public let venue: LimitOrderVenue
+
+    /// O lugar de uma ordem no "Assinar tudo na Cold".
+    public struct LimitOrderBatch: Sendable, Equatable {
+        /// O que as outras ordens da lista vendem do mesmo token: entra na soma das abertas (saldo e autorizacao).
+        public let othersSelling: BigUInt
+        /// Um plano anterior da lista ja autoriza a soma deste token: este nao autoriza de novo.
+        public let allowanceCoveredByEarlier: Bool
+        /// Quantas transacoes os planos anteriores da lista ja montaram (os nonces seguem depois delas; no XRP Ledger e na
+        /// Stellar, a Sequence).
+        public let plannedAhead: UInt64
+        /// XRP Ledger e Stellar: os objetos que os planos anteriores da lista criam (ofertas e linhas de confianca), que
+        /// prendem reserva antes desta.
+        public let objectsAhead: UInt32
+        /// XRP Ledger e Stellar: os ativos (`Asset.id`) cuja linha de confianca um plano anterior da lista ja abre: esta nao
+        /// abre de novo.
+        public let trustlinesAhead: Set<String>
+
+        public init(othersSelling: BigUInt, allowanceCoveredByEarlier: Bool, plannedAhead: UInt64, objectsAhead: UInt32 = 0,
+                    trustlinesAhead: Set<String> = []) {
+            self.othersSelling = othersSelling
+            self.allowanceCoveredByEarlier = allowanceCoveredByEarlier
+            self.plannedAhead = plannedAhead
+            self.objectsAhead = objectsAhead
+            self.trustlinesAhead = trustlinesAhead
+        }
+    }
 
     public init(
         walletID: UUID, chain: Chain, account: DerivedAccount, sell: Asset, buy: Asset, amountIn: BigUInt, minimumOut: BigUInt,
-        validFor: TimeInterval?, nonceQueue: PendingNonceQueue? = nil, replacing: String? = nil
+        validFor: TimeInterval?, nonceQueue: PendingNonceQueue? = nil, replacing: String? = nil, batch: LimitOrderBatch? = nil,
+        signsOnColdDevice: Bool = false, venue: LimitOrderVenue = .cow
     ) {
+        self.signsOnColdDevice = signsOnColdDevice
+        self.venue = venue
+        self.batch = batch
         self.replacing = replacing
         self.walletID = walletID
         self.chain = chain
@@ -293,6 +358,19 @@ public struct TradeSubmissionUncertain: LocalizedError, Equatable, Sendable {
     public var errorDescription: String? { detail }
 }
 
+/// O que o envio devolve: os ids, como `submit`, e o que a tela de concluida tem de dizer alem deles. Hoje, so a ordem dupla
+/// que ficou so na CoW (a 1inch recusou a parte dela, ou nao respondeu com certeza): a da CoW foi criada e e registrada como
+/// qualquer ordem criada, e a tela diz o que aconteceu com a da 1inch (pentest de 29/11/2026).
+public struct TradeSubmission: Sendable, Equatable {
+    public let ids: [String]
+    public let note: String?
+
+    public init(ids: [String], note: String? = nil) {
+        self.ids = ids
+        self.note = note
+    }
+}
+
 /// Uma ordem limite aberta da conta, lida da rede.
 public struct OpenOrder: Sendable, Equatable, Identifiable {
     /// Como a ordem pode ser cancelada.
@@ -330,12 +408,22 @@ public struct OpenOrder: Sendable, Equatable, Identifiable {
     public let receivedBuy: BigUInt?
     /// Quando a ordem foi criada, onde o protocolo diz (CoW). nil: nao se sabe.
     public let createdAt: Date?
+    /// EVM: em que livro a ordem esta. A da 1inch tem como id o hash da ordem (32 bytes).
+    public let venue: LimitOrderVenue
+    /// Ordem dupla: o id da irma no outro livro (na da 1inch, o UID da CoW; na da CoW, o hash da 1inch).
+    public var siblingID: String?
+    /// Ordem dupla: a rede prova que a irma executou primeiro. Esta ja nao tem saldo para executar.
+    public var lostToSibling = false
+    /// Ordem dupla com as duas abertas e o saldo do token acima da ordem: as duas podem executar.
+    public var dualOverBalance = false
 
     public init(
         id: String, chain: Chain, sellAssetID: String, buyAssetID: String, remainingSell: BigUInt, minimumBuy: BigUInt,
         expiresAt: Date?, sources: Int, cancellations: [Cancellation], totalSell: BigUInt? = nil, receivedBuy: BigUInt? = nil,
-        createdAt: Date? = nil
+        createdAt: Date? = nil, venue: LimitOrderVenue = .cow, siblingID: String? = nil
     ) {
+        self.venue = venue
+        self.siblingID = siblingID
         self.id = id
         self.chain = chain
         self.sellAssetID = sellAssetID
@@ -439,6 +527,10 @@ public protocol TradeEngine: Sendable {
     func planLimitOrder(_ request: LimitOrderRequest) async throws -> SigningPlan
     /// Transmite qualquer plano deste motor: troca, ordem limite e cancelamento.
     func submit(_ signed: [SignedTransaction], plan: SigningPlan) async throws -> [String]
+    /// O mesmo, com o que a tela de concluida diz (`TradeSubmission.note`). `beforeOneInch` roda logo antes de a ordem
+    /// assinada sair para a 1inch (o envio da 1inch, e nao o das transacoes de antes): o app marca ali que esta carteira usou a
+    /// 1inch nesta rede, e a lista passa a perguntar a ela. O motor nao le nem grava os metadados do app.
+    func submit(_ signed: [SignedTransaction], plan: SigningPlan, beforeOneInch: @escaping @Sendable () async -> Void) async throws -> TradeSubmission
     var supportsLimitOrders: Bool { get }
     /// Onde fica o dinheiro enquanto a ordem espera, dito como fato.
     var limitCustodyNote: String { get }
@@ -446,12 +538,34 @@ public protocol TradeEngine: Sendable {
     /// As ordens limite abertas da conta, lidas da rede (das duas fontes quando o leitor
     /// tem duas). Onde nao ha ordem limite, `SendEngineError.unavailable`.
     func openOrders(account: DerivedAccount) async throws -> [OpenOrder]
+    /// O mesmo, dizendo se a 1inch entra (EVM): so na conta e na rede em que a carteira ja mandou uma ordem a 1inch por este
+    /// app, ou em que a descoberta da sessao da fria achou uma (`hasOneInchOrders`). Sem isso, o endereco nao vai a 1inch a cada
+    /// leitura da lista (pentest de 29/11/2026). O padrao e o de cima: fora da EVM nao ha 1inch.
+    func openOrders(account: DerivedAccount, includeOneInch: Bool) async throws -> [OpenOrder]
+    /// A 1inch tem ordem da Escalibur desta conta nesta rede? Uma consulta, a descoberta da sessao da Escalibur Cold, que nao
+    /// guarda nada no aparelho. Sem resposta, erro (a descoberta tenta de novo; na EVM, o cache da lista da 1inch segura a
+    /// chamada seguinte pela espera depois da falha). Fora da EVM, nao.
+    func hasOneInchOrders(account: DerivedAccount) async throws -> Bool
+    /// A faixa `slot` do invalidador da 1inch desta conta, lida na rede (o estado da ordem que usa o bit 0 dela): a renovacao
+    /// da ordem da 1inch (`renewalLeft`). Sem resposta, erro. Fora da EVM, indisponivel.
+    func oneInchSlotState(account: DerivedAccount, slot: UInt64) async throws -> OneInchNonces.SlotState
     /// O plano que cancela a ordem, por um dos jeitos que `order.cancellations` oferece.
     /// O plano sai com `kind == .cancelOrder` e vai para `submit` como os outros.
     /// `nonceQueue`: no EVM, a fila local da conta (o cancelamento na cadeia usa nonce).
     func planCancel(
         _ order: OpenOrder, walletID: UUID, account: DerivedAccount, via: OpenOrder.Cancellation, nonceQueue: PendingNonceQueue?
     ) async throws -> SigningPlan
+    /// O mesmo, sabendo se quem assina e a Escalibur Cold: no XRP Ledger e na Stellar, o cancelamento leva o prazo da fria.
+    /// O padrao e o de cima (na EVM o cancelamento na cadeia e na CoW nao muda).
+    func planCancel(
+        _ order: OpenOrder, walletID: UUID, account: DerivedAccount, via: OpenOrder.Cancellation, nonceQueue: PendingNonceQueue?,
+        signsOnColdDevice: Bool
+    ) async throws -> SigningPlan
+    /// O que foi assinado ainda pode entrar na rede? Pela hora da propria rede, como `SendEngine.expiry`: o ledger validado do
+    /// XRP contra o LastLedgerSequence de cada transacao, o fechamento do ultimo ledger da Stellar contra o maxTime. A
+    /// Escalibur Cold pergunta antes de transmitir: `.expired` quer dizer que nada saiu e o dono monta de novo. Sem leitura,
+    /// ou rede sem prazo na transacao, `.unknown`.
+    func expiry(of signed: [SignedTransaction], plan: SigningPlan) async -> SignedExpiry
     /// O andamento de uma ordem desta conta (o id que `submit` devolveu). Onde a rede nao
     /// tem ordem com andamento, `SendEngineError.unavailable`.
     func orderProgress(id: String, account: DerivedAccount) async throws -> OrderProgress
@@ -466,11 +580,35 @@ extension TradeEngine {
         throw SendEngineError.unavailable(kitText("Ordens limite ainda não estão disponíveis nesta rede."))
     }
 
+    public func openOrders(account: DerivedAccount, includeOneInch: Bool) async throws -> [OpenOrder] {
+        try await openOrders(account: account)
+    }
+
+    public func hasOneInchOrders(account: DerivedAccount) async throws -> Bool { false }
+
+    public func oneInchSlotState(account: DerivedAccount, slot: UInt64) async throws -> OneInchNonces.SlotState {
+        throw SendEngineError.unavailable(kitText("O andamento da ordem não está disponível nesta rede."))
+    }
+
+    public func submit(_ signed: [SignedTransaction], plan: SigningPlan,
+                       beforeOneInch: @escaping @Sendable () async -> Void) async throws -> TradeSubmission {
+        TradeSubmission(ids: try await submit(signed, plan: plan))
+    }
+
     public func planCancel(
         _ order: OpenOrder, walletID: UUID, account: DerivedAccount, via: OpenOrder.Cancellation, nonceQueue: PendingNonceQueue?
     ) async throws -> SigningPlan {
         throw SendEngineError.unavailable(kitText("Ordens limite ainda não estão disponíveis nesta rede."))
     }
+
+    public func planCancel(
+        _ order: OpenOrder, walletID: UUID, account: DerivedAccount, via: OpenOrder.Cancellation, nonceQueue: PendingNonceQueue?,
+        signsOnColdDevice: Bool
+    ) async throws -> SigningPlan {
+        try await planCancel(order, walletID: walletID, account: account, via: via, nonceQueue: nonceQueue)
+    }
+
+    public func expiry(of signed: [SignedTransaction], plan: SigningPlan) async -> SignedExpiry { .unknown }
 
     public func onChainState(_ order: OpenOrder) async throws -> SignedOrderChainState {
         throw SendEngineError.unavailable(kitText("O andamento da ordem não está disponível nesta rede."))

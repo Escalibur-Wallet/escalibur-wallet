@@ -37,6 +37,11 @@ public enum PolkadotRuntime {
     /// minutos: sobra o tempo da revisao e da transmissao, e uma transacao perdida nao
     /// entra horas depois.
     public static let eraPeriod: UInt64 = 256
+    /// Na Escalibur Cold: 1.024 blocos, uns 37 minutos a 2,2 s (o toque, a revisao, a passphrase e o QR). Nunca acima de
+    /// 4.096 (`BlockHashCount`): o bloco da era sumiria da cadeia e a transacao nunca validaria.
+    public static let coldEraPeriod: UInt64 = 1_024
+
+    public static func period(for window: SigningWindow) -> UInt64 { window == .coldDevice ? coldEraPeriod : eraPeriod }
     /// Teto da taxa lida da rede: 0,1 DOT. Uma transferencia custa cerca de 0,0009 DOT
     /// (`TransactionPaymentApi_query_info` em seis provedores, 28/09/2026); cem vezes isso
     /// e provedor errado ou mentindo.

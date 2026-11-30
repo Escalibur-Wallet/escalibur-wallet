@@ -108,12 +108,14 @@ struct TronSendEngine: SendEngine {
                     guard !amount.isZero else { throw SendEngineError.message(TronEngineText.insufficientTRX) }
                 }
                 plan = try TronPlanner.planSendTRX(
-                    walletID: order.walletID, owner: order.owner, to: order.to, amount: amount, memo: order.memo, state: state, now: at
+                    walletID: order.walletID, owner: order.owner, to: order.to, amount: amount, memo: order.memo, state: state, now: at,
+                    window: request.signingWindow
                 )
             case .usdt:
                 let state = try await reader.networkState(owner: order.owner.address, intent: .usdt(to: order.to, amount: request.amount), now: at)
                 plan = try TronPlanner.planSendUSDT(
-                    walletID: order.walletID, owner: order.owner, to: order.to, amount: request.amount, memo: order.memo, state: state, now: at
+                    walletID: order.walletID, owner: order.owner, to: order.to, amount: request.amount, memo: order.memo, state: state, now: at,
+                    window: request.signingWindow
                 )
             }
             return try Self.reviewed(plan, for: request)
@@ -160,12 +162,46 @@ struct TronSendEngine: SendEngine {
         }
     }
 
-    /// Para o registro dos envios sem resposta.
+    /// Para o registro dos envios sem resposta. A expiracao vem da memoria (transmissao que respondeu nesta execucao) ou,
+    /// no envio da Escalibur Cold, do que o registro gravou (`unsureContext(for:window:)`): sem nenhuma das duas, nunca
+    /// vence, como antes.
     func lookup(_ send: UnsureSend, chain: Chain) async -> SendLookup {
         guard chain.id == Chain.tron.id else { return .noAnswer }
-        let deadline = await deadlines.deadline(for: send.hash)
+        let deadline = await deadlines.deadline(for: send.hash) ?? Self.expiration(context: send.context)
         guard let status = try? await reader.status(of: send.hash, expiresAt: deadline) else { return .noAnswer }
         return SendLookup(status) { TronEngineText.failure($0) }
+    }
+
+    /// O prefixo do `context` com a expiracao da transacao, em milissegundos (a hora gravada nela, no relogio da rede).
+    static let expirationPrefix = "expiration:"
+
+    /// So no envio da Escalibur Cold: a expiracao gravada na propria transacao do plano, para o `lookup` saber quando "nao
+    /// encontrada" vira "venceu" tambem depois de o app reabrir. O envio assinado neste aparelho grava o mesmo de antes
+    /// (nada), e o acompanhamento dele nao muda.
+    func unsureContext(for plan: SigningPlan, window: SigningWindow) -> String? {
+        guard window == .coldDevice, plan.chain.id == Chain.tron.id, plan.transactions.count == 1,
+              let transaction = plan.transactions.first as? TronTransaction, transaction.raw.expiration > 0
+        else { return unsureContext(for: plan) }
+        return Self.expirationPrefix + String(transaction.raw.expiration)
+    }
+
+    /// A expiracao que o registro gravou, ou nil quando ele nao gravou nenhuma (ou gravou algo que nao e uma).
+    static func expiration(context: String?) -> Date? {
+        guard let context, context.hasPrefix(expirationPrefix),
+              let millis = Int64(context.dropFirst(expirationPrefix.count)), millis > 0 else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(millis) / 1000)
+    }
+
+    /// Antes de anotar e transmitir: a hora do bloco solidificado (a menor de dois provedores) contra a expiracao gravada na
+    /// transacao. O no recusa a transacao cuja expiracao nao esta a frente da hora do bloco de cabeca, e o solidificado fica
+    /// atras da cabeca: vencida aqui, vencida la.
+    func expiry(of signed: [SignedTransaction], plan: SigningPlan, chain: Chain) async -> SignedExpiry {
+        guard chain.id == Chain.tron.id, signed.count == 1, let transaction = signed.first,
+              let decoded = try? TronProtobuf.decodeSignedTransaction(transaction.raw), decoded.raw.expiration > 0,
+              let network = try? await reader.solidifiedTime()
+        else { return .unknown }
+        let expiresAt = Date(timeIntervalSince1970: TimeInterval(decoded.raw.expiration) / 1000)
+        return network >= expiresAt ? .expired : .valid
     }
 
     // MARK: O pedido conferido

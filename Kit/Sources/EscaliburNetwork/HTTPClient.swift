@@ -98,11 +98,14 @@ public final class HTTPClient: NSObject, @unchecked Sendable {
 
     // MARK: Requisicoes
 
-    public func get(_ url: URL, headers: [String: String] = [:], timeout: TimeInterval = 10) async throws -> Data {
+    /// `limit`: o teto de bytes da resposta, conferido enquanto ela chega (o `Content-Length` maior, ou o corpo que passa dele,
+    /// cortam a transferencia com `tooLarge`).
+    public func get(_ url: URL, headers: [String: String] = [:], timeout: TimeInterval = 10,
+                    limit: Int? = nil) async throws -> Data {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "GET"
         headers.forEach { request.setValue($0.value, forHTTPHeaderField: $0.key) }
-        return try await perform(request)
+        return try await perform(request, limit: min(limit ?? HTTPClient.maxResponseBytes, HTTPClient.maxResponseBytes))
     }
 
     public func post(_ url: URL, json body: Data, headers: [String: String] = [:], timeout: TimeInterval = 10) async throws -> Data {
@@ -116,11 +119,12 @@ public final class HTTPClient: NSObject, @unchecked Sendable {
 
     /// O `post`, mas uma recusa 4xx vem como `Refusal`, com o corpo dela: o motivo que o servidor deu
     /// (01/11/2026, a ordem limite que a CoW recusou mostrava so "a transmissao nao foi concluida").
-    public func postKeepingRefusal(_ url: URL, json body: Data, timeout: TimeInterval = 10) async throws -> Data {
+    public func postKeepingRefusal(_ url: URL, json body: Data, headers: [String: String] = [:], timeout: TimeInterval = 10) async throws -> Data {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        headers.forEach { request.setValue($0.value, forHTTPHeaderField: $0.key) }
         return try await perform(request, keepsRefusal: true)
     }
 
@@ -160,9 +164,12 @@ public final class HTTPClient: NSObject, @unchecked Sendable {
     /// Hosts que servem muita coisa alem do que o app pede: so este caminho (auditoria 6). O
     /// GitHub serve qualquer repositorio por `raw.githubusercontent.com`, e o app so le as
     /// logos da Trust Wallet. O site da Escalibur (escalibur-wallet.github.io) e da org da
-    /// Escalibur inteiro e nao precisa de caminho.
+    /// Escalibur inteiro e nao precisa de caminho. A Ankr atende dezenas de redes no mesmo host
+    /// (`rpc.ankr.com/eth`, `/solana`): o app so fala com ela no XRP Ledger, e um endereco de outra
+    /// rede nao chega la nem por engano.
     static let pathPrefixes: [String: String] = [
         "raw.githubusercontent.com": "/trustwallet/assets/",
+        "rpc.ankr.com": "/xrp_mainnet",
     ]
 
     /// Porta alem da 443, por host. Os servidores publicos da Ripple atendem JSON-RPC na

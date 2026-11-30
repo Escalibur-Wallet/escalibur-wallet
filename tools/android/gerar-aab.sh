@@ -152,6 +152,8 @@ PY
     export GRADLE_USER_HOME="$casa_gradle" ANDROID_USER_HOME="$casa_gradle/android"
     printf 'sdk.dir=%s\n' "$ANDROID_HOME" > Android/local.properties
     # O /usr/bin/security pelo caminho inteiro, e o item gravado com -T "" (docs/android.md): a leitura pede o ok do dono.
+    # As chaves de API (1inch e Alchemy) na pasta de assets, de fora do repositorio: sem as duas, nada e montado.
+    /usr/bin/python3 -I "$aqui/tools/segredos.py" --exigir "$aqui" || { echo "faltam as chaves de API: nada foi montado" >&2; exit 1; }
     ESCALIBUR_UPLOAD_SENHA="$(/usr/bin/security find-generic-password -a escalibur-android -s escalibur-android-upload -w)"
     export ESCALIBUR_UPLOAD_SENHA
     # Sem o cache de configuracao (ele guardaria a senha da chave em disco, dentro de Android/.gradle) e sem

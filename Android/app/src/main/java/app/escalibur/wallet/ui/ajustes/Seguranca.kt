@@ -67,6 +67,11 @@ fun TelaDeSeguranca() {
     // o PIN, e quem viu o PIN desligaria aqui antes de ver as palavras.
     fun desligarBiometria() {
         erro = null
+        // Com o modo calculadora, a biometria depois do PIN e a porta de entrada: o cofre recusa, e a tela diz antes do PIN.
+        if (app.escalibur.wallet.ui.calculadora.ModoCalculadora.ligado) {
+            erro = t("Desligue o modo calculadora antes de desligar a biometria: com o modo ligado, a carteira abre com o PIN e a biometria.")
+            return
+        }
         escopo.launch {
             try {
                 Autorizacao.tentando(t("Desligar a biometria"), Autorizacao.Presenca.pinEBiometria) { credencial ->
@@ -105,6 +110,9 @@ fun TelaDeSeguranca() {
             else t("Para usar a biometria aqui, cadastre uma digital ou o rosto nas configurações do celular."),
             cor = if (erro == null) Paleta.tintaApagada else Paleta.baixa,
         )
+        // O modo calculadora, perto de "Bloquear o app" (projeto, parte B).
+        GrupoDeAjustes(Modifier.padding(top = Espaco.lg)) { LinhaDoModoCalculadora() }
+        NotaDeAjuste(t("A Escalibur abre como uma calculadora. Para entrar, o PIN e depois =."))
         // Conferir o endereco em todo envio (pedido do dono, 23/10/2026): desligada de fabrica, sempre
         // ligada no Super Security, e desligar pede o PIN, como o Safe Keyboard.
         GrupoDeAjustes(Modifier.padding(top = Espaco.lg)) {
@@ -276,53 +284,72 @@ private fun TrocarPin() {
     }
 }
 
-private val prazos = listOf(0, 30, 60, 300, 600)
-
-fun rotuloDoBloqueio(segundos: Int): String = when (prazos.lastOrNull { it <= segundos } ?: 0) {
-    0 -> t("Ao sair do app")
-    30 -> t("Depois de 30 segundos")
-    60 -> t("Depois de 1 minuto")
-    300 -> t("Depois de 5 minutos")
+/**
+ * O prazo de "Bloquear o app" (decisao do dono de 26/11/2026, o `AutoLockPolicy` do iOS): "Assim que sair do app", 10 e 30
+ * segundos, 1 e 2 minutos, e os 5 e 10 minutos de quem ja escolheu antes. Com o modo calculadora o nucleo so oferece os cinco
+ * primeiros, e o prazo gravado maior vale como 2 minutos.
+ */
+fun rotuloDoBloqueio(segundos: Int): String = when {
+    segundos <= 0 -> t("Assim que sair do app")
+    segundos < 30 -> t("Depois de 10 segundos")
+    segundos < 60 -> t("Depois de 30 segundos")
+    segundos < 120 -> t("Depois de 1 minuto")
+    segundos < 300 -> t("Depois de 2 minutos")
+    segundos < 600 -> t("Depois de 5 minutos")
     else -> t("Depois de 10 minutos")
 }
 
 private fun motivoDoBloqueio(segundos: Int): String = when (segundos) {
     0 -> t("Bloquear o app ao sair dele")
+    10 -> t("Bloquear o app depois de 10 segundos")
     30 -> t("Bloquear o app depois de 30 segundos")
     60 -> t("Bloquear o app depois de 1 minuto")
+    120 -> t("Bloquear o app depois de 2 minutos")
     300 -> t("Bloquear o app depois de 5 minutos")
     else -> t("Bloquear o app depois de 10 minutos")
 }
 
-/** Encurtar so reduz a janela de quem pega o celular destravado; alongar amplia, e pede o PIN. */
+/** A nota embaixo das opcoes de bloquear, na tela propria e na do modo calculadora. */
+fun notaDoBloqueio(): String =
+    t("A tela do celular bloqueada tranca o app na hora, sempre. Com um tempo maior, quem pegar o celular nesse tempo encontra a carteira aberta. Encurtar vale na hora. Alongar pede o PIN.")
+
+/**
+ * As opcoes de "Bloquear o app", na tela propria e na do modo calculadora: o mesmo ajuste. Encurtar so reduz a janela de quem
+ * pega o celular destravado; alongar amplia, e pede o PIN. `aoErrar` recebe a recusa (ou nulo, ao tentar de novo).
+ */
 @Composable
-internal fun BloquearApp() {
+internal fun EscolhasDoBloqueio(modifier: Modifier = Modifier, aoErrar: (String?) -> Unit) {
     val escopo = rememberCoroutineScope()
-    var erro by remember { mutableStateOf<String?>(null) }
     val atual = App.estado.autoTravar
-    Subtela(t("Bloquear o app")) {
-        GrupoDeAjustes(Modifier.padding(top = Espaco.md)) {
-            for (segundos in prazos) {
-                LinhaDeEscolha(rotuloDoBloqueio(segundos), segundos == atual) {
-                    if (segundos == atual) return@LinhaDeEscolha
-                    erro = null
-                    escopo.launch {
-                        try {
-                            if (segundos < atual) {
-                                App.aplicar(Api.objeto("ajustes.autoTravar", JSONObject().put("segundos", segundos)))
-                            } else {
-                                Autorizacao.tentando(motivoDoBloqueio(segundos), Autorizacao.Presenca.pin) { credencial ->
-                                    App.aplicar(Api.comSegredo("ajustes.autoTravar", JSONObject().put("segundos", segundos).put("credencial", credencial.json()), *credencial.partes()))
-                                }
+    GrupoDeAjustes(modifier) {
+        for (segundos in App.estado.prazos) {
+            LinhaDeEscolha(rotuloDoBloqueio(segundos), segundos == atual) {
+                if (segundos == atual) return@LinhaDeEscolha
+                aoErrar(null)
+                escopo.launch {
+                    try {
+                        if (segundos < atual) {
+                            App.aplicar(Api.objeto("ajustes.autoTravar", JSONObject().put("segundos", segundos)))
+                        } else {
+                            Autorizacao.tentando(motivoDoBloqueio(segundos), Autorizacao.Presenca.pin) { credencial ->
+                                App.aplicar(Api.comSegredo("ajustes.autoTravar", JSONObject().put("segundos", segundos).put("credencial", credencial.json()), *credencial.partes()))
                             }
-                        } catch (falha: FalhaDoNucleo) {
-                            erro = Autorizacao.mensagemDeRecusa(falha) ?: t("Não foi possível salvar. Tente de novo.")
                         }
+                    } catch (falha: FalhaDoNucleo) {
+                        aoErrar(Autorizacao.mensagemDeRecusa(falha) ?: t("Não foi possível salvar. Tente de novo."))
                     }
                 }
             }
         }
-        NotaDeAjuste(erro ?: t("Encurtar vale na hora. Alongar pede o PIN."), cor = if (erro == null) Paleta.tintaApagada else Paleta.baixa)
+    }
+}
+
+@Composable
+internal fun BloquearApp() {
+    var erro by remember { mutableStateOf<String?>(null) }
+    Subtela(t("Bloquear o app")) {
+        EscolhasDoBloqueio(Modifier.padding(top = Espaco.md)) { erro = it }
+        NotaDeAjuste(erro ?: notaDoBloqueio(), cor = if (erro == null) Paleta.tintaApagada else Paleta.baixa)
         // O apagar depois de PINs errados mora aqui, junto do bloqueio (pedido do dono, 24/10/2026).
         ApagarDepois(Modifier.padding(top = Espaco.lg))
     }
@@ -343,6 +370,8 @@ private fun ApagarDepois(modifier: Modifier = Modifier) {
     val giro by animateFloatAsState(if (aberta) 180f else 0f, label = "seta")
     val estado = App.estado
     val opcoes: List<Int?> = listOf<Int?>(null) + estado.opcoesDeApagar
+    // O modo calculadora pausa o apagar no app inteiro; a escolha fica guardada.
+    val pausado = estado.apagarPausado || app.escalibur.wallet.ui.calculadora.ModoCalculadora.ligado
     Column(modifier) {
         GrupoDeAjustes {
             Row(
@@ -351,7 +380,7 @@ private fun ApagarDepois(modifier: Modifier = Modifier) {
             ) {
                 Box(Modifier.width(28.dp), contentAlignment = Alignment.Center) { Icone(Icones.lixeira, Paleta.tintaSuave, tamanho = 21.dp) }
                 Text(t("Apagar depois de PINs errados"), style = estilo(Tipo.corpo), color = Paleta.tinta, modifier = Modifier.weight(1f))
-                Text(rotuloDoApagar(estado.apagarDepois), style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+                Text(if (pausado) t("Pausado") else rotuloDoApagar(estado.apagarDepois), style = estilo(Tipo.nota), color = Paleta.tintaSuave)
                 Icone(Icones.abaixo, Paleta.tintaApagada, tamanho = 13.dp, modifier = Modifier.graphicsLayer { rotationZ = giro })
             }
             AnimatedVisibility(aberta, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
@@ -378,6 +407,7 @@ private fun ApagarDepois(modifier: Modifier = Modifier) {
                 }
             }
         }
+        if (pausado) NotaDeAjuste(t("Pausado enquanto o modo calculadora estiver ligado. A escolha abaixo volta a valer quando você desligar o modo."))
         if (aberta || erro != null) NotaDeAjuste(
             erro ?: t("Contra quem pega o celular e tenta adivinhar o PIN. Depois do número escolhido de PINs errados seguidos, este celular apaga as carteiras; só a senha de cada carteira ou um envelope traz de volta. Mudar pede o PIN."),
             cor = if (erro == null) Paleta.tintaApagada else Paleta.baixa,

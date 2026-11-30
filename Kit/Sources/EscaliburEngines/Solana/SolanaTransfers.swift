@@ -75,6 +75,32 @@ enum SolanaTransfers {
         return lookup(agreed(histories))
     }
 
+    /// O prefixo do `UnsureSend.context` do envio da Escalibur Cold: o valor do nonce duravel que a transacao usa (base58).
+    static let noncePrefix = "nonce:"
+
+    /// O envio da fria com o nonce duravel da Escalibur: ele nao vence por altura de bloco, so quando o nonce da conta avanca.
+    /// - O nonce ainda no valor que a transacao usa: ela nao entrou (entrar avancaria o nonce) e ainda pode entrar:
+    ///   `stillValid`, sem prazo.
+    /// - O nonce mudou: ou ela entrou, ou outro envio da conta a anulou. Decide o historico de duas fontes; as duas sem ela,
+    ///   primeiro "nao conhece" e, dois minutos depois dessa primeira resposta (o historico ja indexou o bloco que a teria
+    ///   levado), anulada.
+    static func nonceLookup(_ send: UnsureSend, value: SolanaBlockhash, network: any SolanaEngineNetwork, now: Date = .now) async -> SendLookup {
+        guard let owner = try? SolanaPublicKey(base58: send.address), let current = try? await network.escaliburNonce(owner: owner) else {
+            return .noAnswer
+        }
+        if case .ready(let stored) = current, stored == value { return .stillValid(note: SolanaEngineMessages.nonceStillValid) }
+        guard let histories = try? await network.historyStatuses(send.hash), histories.count >= 2 else { return .noAnswer }
+        if histories.allSatisfy({ $0 == nil }) {
+            guard let since = send.unseenSince, now.timeIntervalSince(since) >= nonceVoidedAfter else { return .notFound }
+            return .failed(reason: SolanaEngineMessages.nonceVoided)
+        }
+        return lookup(agreed(histories))
+    }
+
+    /// Com o nonce ja avancado e as duas fontes sem a transacao, quanto tempo depois da primeira resposta dessas ela conta
+    /// como anulada.
+    static let nonceVoidedAfter: TimeInterval = 120
+
     private static func lookup(_ state: SolanaConfirmation) -> SendLookup {
         switch state {
         case .pending: return .noAnswer

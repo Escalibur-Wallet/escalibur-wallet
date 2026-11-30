@@ -63,9 +63,17 @@ public struct EVMTradeEngine: TradeEngine {
         let context = try EVMTradeContext(request, chain: chain, quoteAddress: services.quoteAddress)
         let market = try await EVMTradeMarket.read(context, services: services)
         async let cowRound = cowCandidate(context, market: market)
-        // Aos agregadores vai o endereco sorteado da rodada, nunca o do dono (`quoteIntent`).
-        let set = await services.aggregator.quote(context.quoteIntent, market: market.reference, costs: market.costs)
+        // Aos agregadores vai o endereco sorteado da rodada, nunca o do dono (`quoteIntent`). Com a fria, as fontes que o
+        // aparelho le nesta rede (`TradeRequest.coldProviders`); numa rede que o aparelho nao tem, nem cota.
+        if request.signsOnColdDevice, chain.evmChainID.map(TradeRequest.coldEVMChainIDs.contains) != true {
+            throw EVMEngineFailure.coldNetworkMissing
+        }
+        let set = await services.aggregator.quote(context.quoteIntent, market: market.reference, costs: market.costs,
+                                                  providers: request.signsOnColdDevice ? TradeRequest.coldProviders(on: chain) : nil)
         let cow = await cowRound
+
+        // Com a fria: a melhor entre a CoW (a ordem imediata, 30 minutos) e a troca pelas fontes da quente.
+        if request.signsOnColdDevice { return try await coldQuote(set, cow: cow, context: context, market: market, request: request) }
 
         // Os agregadores: a melhor cotacao ancorada, ou a divisao entre eles.
         var single: (quote: TradeQuote, net: TradeSignedAmount, ranked: [TradeCandidate])?
@@ -86,6 +94,51 @@ public struct EVMTradeEngine: TradeEngine {
         guard let single else { throw failure }
         return single.quote.adding(cow: anchoredCoW)
     }
+
+    /// A troca imediata com a Escalibur Cold: a troca pelas fontes da quente (agregadores, routers locais e a divisao entre
+    /// eles, cada transacao um pedido) ou a ordem imediata da CoW (assinada em EIP-712, vale 30 minutos, quem recebe e o
+    /// dono, venda), a que deixa mais liquido depois dos custos. A CoW so entra ancorada (na referencia do mercado, ou perto
+    /// da estimativa de um router), como na quente. Sem nenhuma: o erro da rodada, como na quente.
+    func coldQuote(_ set: TradeQuoteSet, cow: EVMCoWCandidate?, context: EVMTradeContext, market: EVMTradeMarket,
+                   request: TradeRequest) async throws -> TradeQuote {
+        var single: (quote: TradeQuote, net: TradeSignedAmount, ranked: [TradeCandidate])?
+        var failure: Error = Self.emptyRound(set.failures)
+        if !set.ranked.isEmpty {
+            do {
+                single = try await aggregatorQuote(set, context: context, market: market, request: request)
+            } catch {
+                failure = error
+            }
+        }
+        let anchored = cow.flatMap { Self.cowAnchored($0, aggregatorExpected: set.ranked.map(\.quote.expectedOut)) ? $0 : nil }
+        guard let anchored else {
+            guard let single else { throw failure }
+            return single.quote
+        }
+        if let single, single.net > anchored.net { return single.quote.adding(cow: anchored) }
+        return Self.coldCoWQuote(anchored, request: request, routers: single?.quote, unanchored: market.reference.oracleOut == nil)
+    }
+
+    /// A ordem imediata da CoW como cotacao (`execution == .order`): o minimo e o que a ordem grava; os routers que cotaram
+    /// ficam como alternativas (o dono pode escolher um, `choosing`).
+    static func coldCoWQuote(_ cow: EVMCoWCandidate, request: TradeRequest, routers: TradeQuote?, unanchored: Bool) -> TradeQuote {
+        var alternatives: [TradeQuote.Alternative] = []
+        if let routers {
+            if routers.legs.count == 1 { alternatives.append(.init(provider: routers.legs[0].provider, out: routers.minimumOut)) }
+            alternatives += routers.alternatives.filter { alternative in !alternatives.contains { $0.provider == alternative.provider } }
+        }
+        return TradeQuote(
+            sell: request.sell, buy: request.buy, amountIn: request.amountIn, expectedOut: cow.quote.buyAmount, minimumOut: cow.guaranteed,
+            priceImpactPercent: nil, networkFees: [], providerFeeNote: nil,
+            legs: [.init(provider: coldCoWProvider, fraction: 1, amountIn: request.amountIn, expectedOut: cow.quote.buyAmount)],
+            alternatives: alternatives.sorted { $0.out > $1.out }, providersCompared: (routers?.providersCompared ?? 0) + 1,
+            needsApproval: cow.needsApproval, expiresAt: Date().addingTimeInterval(ValidatedTradeQuote.lifetime), execution: .order,
+            parts: nil, unanchored: unanchored, singleSource: routers == nil
+        )
+    }
+
+    /// O nome da perna da ordem imediata da CoW na cotacao.
+    static let coldCoWProvider = "CoW"
 
     /// A melhor troca pelos agregadores, com o liquido do garantido e o ranking.
     func aggregatorQuote(
@@ -117,9 +170,15 @@ public struct EVMTradeEngine: TradeEngine {
         let allowances = await allowances(for: Array(set.ranked.prefix(TradeSplitOptimizer.maxProviders)), context: context)
         let costs = market.costs.with(allowances: allowances)
         let ranked = TradeRanking.rank(set.ranked.map(\.quote), costs: costs)
-        guard let best = ranked.first(where: { eligible.contains($0.quote.provider) }) else { throw EVMEngineFailure.noQuote }
+        // Com a fria, so a rota cuja calldata o aparelho le inteira (6.144 bytes): a maior cai para a fonte seguinte.
+        let fits: (ValidatedTradeQuote) -> Bool = { !request.signsOnColdDevice || $0.data.count <= TradeRequest.coldMaximumCalldata }
+        guard let best = ranked.first(where: { eligible.contains($0.quote.provider) && fits($0.quote) }) else {
+            if request.signsOnColdDevice, ranked.contains(where: { eligible.contains($0.quote.provider) }) { throw EVMEngineFailure.coldRouteTooLarge }
+            throw EVMEngineFailure.noQuote
+        }
 
         var legs = [EVMTradeLeg(quote: best.quote, shareBps: 10_000)]
+        // A divisao manda uma perna por fonte; com a fria, cada transacao e um pedido, em sequencia.
         if let gain = market.minimumSplitGain, TradeSplitOptimizer.shouldConsider(best),
            let split = await services.aggregator.proposeSplit(set, market: market.reference, costs: market.costs, minimumGainAbsolute: gain),
            let resolved = await resolve(split, against: best, market: market, costs: costs) {
@@ -220,6 +279,11 @@ public struct EVMTradeEngine: TradeEngine {
         guard !quote.unanchored || request.acceptsUnanchored else { throw EVMEngineFailure.unanchoredNotAccepted }
         try await checkUnlistedDecimals([request.sell, request.buy])
         if request.inParts { return try await makeCoWSwapPlan(request, quote: quote) }
+        // A ordem imediata da CoW: so existe na cotacao da fria.
+        if quote.execution == .order {
+            guard request.signsOnColdDevice else { throw EVMEngineFailure.quoteMismatch }
+            return try await makeCoWSwapPlan(request, quote: quote, instant: true)
+        }
         let context = try EVMTradeContext(request, chain: chain)
         let intent = context.intent
         guard quote.sell == request.sell, quote.buy == request.buy, quote.amountIn == request.amountIn else {
@@ -227,6 +291,11 @@ public struct EVMTradeEngine: TradeEngine {
         }
         guard quote.expiresAt > .now else { throw EVMEngineFailure.quoteExpired }
         let legs = try Self.legs(of: quote, total: intent.amountIn)
+        // Com a fria: cada perna por uma fonte que o aparelho le nesta rede (a cotacao ja veio assim; aqui e a segunda trava).
+        if request.signsOnColdDevice {
+            let allowed = TradeRequest.coldProviders(on: chain)
+            guard legs.allSatisfy({ allowed.contains($0.provider) }) else { throw EVMEngineFailure.coldNetworkMissing }
+        }
 
         // Impacto: acima do degrau de bloqueio nao ha plano. No degrau de confirmacao, a
         // tela so chega aqui depois do "sim" do dono para a cotacao que mostrou; se a
@@ -246,7 +315,8 @@ public struct EVMTradeEngine: TradeEngine {
             // duas fontes e presa ao minimo que a tela mostrou. A revisao diz qual executa.
             await services.aggregator.reportFailure(legs[0].provider)
             for alternative in quote.alternatives {
-                guard let provider = EVMTradeQuoteMapping.provider(named: alternative.provider), provider != legs[0].provider else { continue }
+                guard let provider = EVMTradeQuoteMapping.provider(named: alternative.provider), provider != legs[0].provider,
+                      !request.signsOnColdDevice || TradeRequest.coldProviders(on: chain).contains(provider) else { continue }
                 if let plan = try? await planLegs([(provider, legs[0].amountIn, 10_000)], request: request, quote: quote, context: context,
                                                   market: market, riskConfirmed: riskConfirmed) {
                     return TradePlanner.rerouted(plan, .simulationFailed(legs[0].provider), to: provider)
@@ -259,7 +329,8 @@ public struct EVMTradeEngine: TradeEngine {
             // na ordem do ranking: recotada, validada, simulada e presa ao minimo que a tela
             // mostrou, menos a tolerancia. A revisao diz qual executa.
             for alternative in quote.alternatives {
-                guard let provider = EVMTradeQuoteMapping.provider(named: alternative.provider) else { continue }
+                guard let provider = EVMTradeQuoteMapping.provider(named: alternative.provider),
+                      !request.signsOnColdDevice || TradeRequest.coldProviders(on: chain).contains(provider) else { continue }
                 if let plan = try? await planLegs([(provider, intent.amountIn, 10_000)], request: request, quote: quote, context: context,
                                                   market: market, riskConfirmed: riskConfirmed) {
                     return TradePlanner.rerouted(plan, .splitInterfered(legs.map(\.provider)), to: provider)
@@ -443,6 +514,7 @@ public struct EVMTradeEngine: TradeEngine {
 
     public func planLimitOrder(_ request: LimitOrderRequest) async throws -> SigningPlan {
         do {
+            if request.venue != .cow { return try await makeOneInchOrder(request) }
             return try await makeLimitOrder(request).signingPlan
         } catch {
             throw EVMEngineMessages.userFacing(error, .limitOrder, chain: chain)
@@ -483,10 +555,27 @@ public struct EVMTradeEngine: TradeEngine {
             open = open.subtractingReportingUnderflow(old.remainingSellAmount) ?? BigUInt()
         }
 
+        // Varias ordens assinadas juntas na fria: as outras da lista contam como abertas, e so o primeiro plano de cada
+        // token autoriza a soma. Vender o nativo vai sozinha (o embrulho e por ordem).
+        if let batch = request.batch {
+            guard !intent.sell.isNative else { throw EVMEngineFailure.quoteMismatch }
+            open = open + batch.othersSelling
+        }
         let read = try await services.chainState.readCoW(intent: intent, openOrdersSellTotal: open, localNextNonce: request.nonceQueue?.nextNonce)
+        var sellTokenState = read.sellToken
+        if request.batch?.allowanceCoveredByEarlier == true {
+            sellTokenState = EVMTokenState(contractHasCode: read.sellToken.contractHasCode, balance: read.sellToken.balance,
+                                           allowance: read.openOrdersSellTotal + request.amountIn)
+        }
+        var network = read.network.applying(request.nonceQueue)
+        if let ahead = request.batch?.plannedAhead, ahead > 0 {
+            // Os nonces seguem as transacoes dos planos anteriores da lista, que ainda nem foram transmitidas.
+            let base = try EVMFeeCalculator.nonce(network)
+            network = read.network.applying(request.nonceQueue, plannedNext: base + ahead, plannedAhead: ahead)
+        }
         let state = CoWChainState(
-            network: read.network.applying(request.nonceQueue), sellToken: read.sellToken, wrapGasEstimate: read.wrapGasEstimate,
-            wrapL1DataFee: read.wrapL1DataFee, openOrdersSellTotal: read.openOrdersSellTotal
+            network: network, sellToken: sellTokenState,
+            wrapGasEstimate: read.wrapGasEstimate, wrapL1DataFee: read.wrapL1DataFee, openOrdersSellTotal: read.openOrdersSellTotal
         )
         // O prazo do plano e o validTo da ordem contam de agora, depois das leituras.
         let now = Date()
@@ -501,15 +590,29 @@ public struct EVMTradeEngine: TradeEngine {
     /// Troca: devolve os ids das transacoes, calculados aqui, em ordem de nonce. Ordem
     /// limite: devolve o UID da ordem, conferido contra o calculado no plano.
     public func submit(_ signed: [SignedTransaction], plan: SigningPlan) async throws -> [String] {
+        try await submit(signed, plan: plan, beforeOneInch: {}).ids
+    }
+
+    /// `beforeOneInch`: logo antes de a ordem sair para a 1inch (`submitOneInchOrder`).
+    public func submit(_ signed: [SignedTransaction], plan: SigningPlan,
+                       beforeOneInch: @escaping @Sendable () async -> Void) async throws -> TradeSubmission {
         do {
             guard plan.chain.id == chain.id else { throw EVMEngineFailure.wrongChain }
             switch plan.review.kind {
             case .swap:
                 // A troca pela CoW e uma ordem assinada: vai como a ordem limite.
-                if plan.transactions.last is EIP712ValidatedMessage { return [try await submitLimitOrder(signed, plan: plan)] }
-                return try await submitSwap(signed, plan: plan)
-            case .limitOrder: return [try await submitLimitOrder(signed, plan: plan)]
-            case .cancelOrder: return try await submitCancellation(signed, plan: plan)
+                if plan.transactions.last is EIP712ValidatedMessage { return TradeSubmission(ids: [try await submitLimitOrder(signed, plan: plan)]) }
+                return TradeSubmission(ids: try await submitSwap(signed, plan: plan))
+            case .limitOrder:
+                if let entry = await services.pendingOneInch.entry(plan.id) {
+                    return try await submitOneInchOrder(signed, plan: plan, entry: entry, beforeOneInch: beforeOneInch)
+                }
+                return TradeSubmission(ids: [try await submitLimitOrder(signed, plan: plan)])
+            case .cancelOrder:
+                if (plan.transactions.first as? EVMTransaction)?.to == OneInchProtocol.router {
+                    return TradeSubmission(ids: try await submitOneInchCancellation(signed, plan: plan))
+                }
+                return TradeSubmission(ids: try await submitCancellation(signed, plan: plan))
             default: throw EVMEngineFailure.batchMismatch
             }
         } catch let refusal as TradeRefusedForSure {
@@ -666,16 +769,39 @@ public struct EVMTradeEngine: TradeEngine {
 
     /// As ordens abertas do dono na CoW, a unica fonte do livro de ordens: cada uma com o
     /// UID conferido, o que falta vender e o minimo pelo preco gravado. Cancela pela CoW
-    /// (gratis, sem garantia) ou na cadeia (garantido, com taxa).
+    /// (gratis, sem garantia) ou na cadeia (garantido, com taxa). Sem dizer, a 1inch fica de fora (`includeOneInch`).
     public func openOrders(account: DerivedAccount) async throws -> [OpenOrder] {
+        try await openOrders(account: account, includeOneInch: false)
+    }
+
+    /// `includeOneInch`: junta as da 1inch (`mergeOneInch`). So na conta que ja usou a 1inch nesta rede: a lista rele a cada
+    /// 6 segundos, e o endereco de quem nunca usou a 1inch nao vai a ela (pentest de 29/11/2026).
+    public func openOrders(account: DerivedAccount, includeOneInch: Bool) async throws -> [OpenOrder] {
         do {
             guard supportsLimitOrders else { throw EVMEngineFailure.limitOrdersUnavailable }
             let owner = try EVMEngineSupport.account(account, chain: chain)
-            let orders = try await services.cow.openOrders(owner: owner.address, chain: chain)
-            return orders.map(Self.openOrder(chain: chain))
+            let orders = try await services.cow.openOrders(owner: owner.address, chain: chain).map(Self.openOrder(chain: chain))
+            guard includeOneInch else { return orders }
+            return await mergeOneInch(cow: orders, owner: owner.address)
         } catch {
             throw EVMEngineMessages.userFacing(error, .cancellation, chain: chain)
         }
+    }
+
+    /// A faixa do invalidador da 1inch desta conta, na rede (as duas fontes do leitor).
+    public func oneInchSlotState(account: DerivedAccount, slot: UInt64) async throws -> OneInchNonces.SlotState {
+        guard OneInchProtocol.supports(chain), OneInchNonces.slotRange.contains(slot) else { throw EVMEngineFailure.invalidOrderReference }
+        let owner = try EVMEngineSupport.account(account, chain: chain).address
+        return OneInchNonces.state(ofWord: try await services.oneInchChain.oneInchSlotWord(chain: chain, owner: owner, slot: slot))
+    }
+
+    /// A descoberta da sessao da fria: a lista da 1inch deste dono nesta rede (a mesma do cache de 5 minutos, `OneInchOrdersCache`)
+    /// tem alguma ordem com a forma da Escalibur. A mesma entrada e a mesma espera depois de uma falha: no maximo uma chamada
+    /// por dono e rede a cada janela, e nenhuma enquanto a 1inch esta na espera (a falha guardada volta sem chamar).
+    public func hasOneInchOrders(account: DerivedAccount) async throws -> Bool {
+        guard OneInchProtocol.supports(chain) else { return false }
+        let owner = try EVMEngineSupport.account(account, chain: chain).address
+        return !(try await oneInchListing(owner: owner).orders.isEmpty)
     }
 
     static func openOrder(chain: Chain) -> (CoWOrderStatus) -> OpenOrder {
@@ -707,6 +833,9 @@ public struct EVMTradeEngine: TradeEngine {
     public func planCancel(
         _ order: OpenOrder, walletID: UUID, account: DerivedAccount, via: OpenOrder.Cancellation, nonceQueue: PendingNonceQueue?
     ) async throws -> SigningPlan {
+        if order.venue == .oneInch {
+            return try await planOneInchCancel([order], walletID: walletID, account: account, nonceQueue: nonceQueue)
+        }
         switch via {
         case .offchain:
             return try planLimitOrderCancellation(walletID: walletID, account: account, orderUIDs: [order.id])

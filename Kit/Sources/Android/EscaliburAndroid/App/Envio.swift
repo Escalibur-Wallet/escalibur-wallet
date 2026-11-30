@@ -1903,3 +1903,18 @@ extension Envio {
         let ordens: Ordens.DoEnvio?
     }
 }
+
+// MARK: A leitura do destino que e contrato
+
+extension Envio {
+    /// Na revisao do envio, o destino que o plano diz ser contrato, numa rede EVM: a rede e o endereco para
+    /// `ContractReading.readDestination`. Fora da revisao, nil: nunca enquanto digita ou cola.
+    static func destinoDaLeitura() -> (Chain, String)? {
+        guard let envio = atual else { return nil }
+        return envio.trava.withLock { () -> (Chain, String)? in
+            guard envio.etapa == .revisao, let plano = envio.plano, plano.review.warnings.contains(.destinationIsContract),
+                  let chain = envio.chain, chain.family == .evm, let destino = envio.destino else { return nil }
+            return (chain, destino.address)
+        }
+    }
+}

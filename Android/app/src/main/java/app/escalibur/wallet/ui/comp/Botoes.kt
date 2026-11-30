@@ -91,7 +91,10 @@ fun BotaoPrimario(
 @Composable
 fun BotaoSecundario(
     titulo: String, modifier: Modifier = Modifier, icone: ImageVector? = null, altura: Dp = Altura.secundaria,
-    ligado: Boolean = true, acao: () -> Unit,
+    ligado: Boolean = true,
+    /** Sobre o `corpo` de um cartao, o fundo `corpo` some: vai `trilho`, apertado `controle`, contorno forte. */
+    sobreCartao: Boolean = false,
+    acao: () -> Unit,
 ) {
     val interacao = remember { MutableInteractionSource() }
     val apertado by interacao.collectIsPressedAsState()
@@ -100,8 +103,8 @@ fun BotaoSecundario(
             .fillMaxWidth()
             .height(altura)
             .clip(CircleShape)
-            .background(if (apertado) Paleta.trilho else Paleta.corpo)
-            .border(BorderStroke(1.dp, Paleta.borda), CircleShape)
+            .background(if (sobreCartao) (if (apertado) Paleta.controle else Paleta.trilho) else (if (apertado) Paleta.trilho else Paleta.corpo))
+            .border(BorderStroke(1.dp, if (sobreCartao) Paleta.bordaForte else Paleta.borda), CircleShape)
             .clickable(interacao, indication = null, enabled = ligado, role = Role.Button, onClick = acao),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,

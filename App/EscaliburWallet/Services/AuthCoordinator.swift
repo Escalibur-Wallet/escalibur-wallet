@@ -50,7 +50,7 @@ final class AuthCoordinator {
             var shownError = error
             if faceFirst {
                 do {
-                    pass = try await Offload.run { try KeyServices.root.hardenedFace(reason: reason) }
+                    pass = try await Offload.runWithSystemSheet { try KeyServices.root.hardenedFace(reason: reason) }
                     shownNotice = Self.hardenedFaceDoneNotice
                 } catch RootKeyVault.Failure.biometryNotConfirmed(let remaining) {
                     shownError = shownError ?? Self.faceNotConfirmedMessage(remaining)
@@ -225,6 +225,8 @@ final class AuthCoordinator {
                 return String(localized: "O \(KeyServices.biometryName) deste iPhone mudou desde que o bloqueio foi ligado. As carteiras não abrem mais aqui: só as palavras de cada carteira trazem de volta.")
             }
             return String(localized: "A chave do \(KeyServices.biometryName) das carteiras deste iPhone não existe mais, como depois de redefinir o \(KeyServices.biometryName). As carteiras não abrem mais aqui: só as palavras de cada carteira trazem de volta.")
+        case .calculatorModeOn:
+            return String(localized: "Desligue o modo calculadora antes de desligar o \(KeyServices.biometryName): com o modo ligado, a carteira abre com o PIN e o \(KeyServices.biometryName).")
         case .hardenedFaceKeyFailed:
             return String(localized: "O \(KeyServices.biometryName) deste iPhone não conseguiu abrir a chave das carteiras, e isso não contou como tentativa. Tente de novo. Se o \(KeyServices.biometryName) foi redefinido, as carteiras daqui podem não abrir mais: só as palavras de cada carteira trazem de volta.")
         default:

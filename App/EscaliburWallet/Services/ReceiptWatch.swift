@@ -296,6 +296,8 @@ actor ReceiptWatchCenter {
     private static func post(_ events: [ReceiptEvent], showDetails: Bool) async {
         let center = UNUserNotificationCenter.current()
         guard await center.notificationSettings().authorizationStatus == .authorized else { return }
+        // Modo calculadora: nenhum aviso sai (a guarda unica, `CalculatorMode`).
+        guard await CalculatorMode.notificationsAllowedAnywhere() else { return }
         guard showDetails else {
             let content = content(title: String(localized: "Entrou moeda na carteira"), body: String(localized: "Abra a Escalibur para ver."))
             try? await center.add(UNNotificationRequest(identifier: "recebimento.discreto", content: content, trigger: nil))

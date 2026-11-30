@@ -58,6 +58,10 @@ final class Saldos: @unchecked Sendable {
         let valor: Double?
         let suspeito: Bool
         let logo: String?
+        /// O id da moeda que a lista embarcada confirma pelo contrato (`CoinList.coinID`): o preco e o grafico pelo id.
+        let idDoCatalogo: String?
+        /// A logo embarcada que este token pode mostrar (`TokenLogoPolicy`): nunca com alto risco, suspeito ou imitacao.
+        let logoConfirmada: String?
     }
 
     struct Retrato: Encodable {
@@ -345,9 +349,16 @@ final class Saldos: @unchecked Sendable {
         // um pedido por contrato (auditoria de privacidade, 22/10/2026).
         // So o reconhecimento que ainda vale para o contrato: o que venceu volta ao preco por contrato.
         let identidades = Sessao.shared.metadata.recognizedTokens ?? [:]
-        let reconhecidos = Dictionary(comPrecoPorContrato.compactMap { ativo in
+        var reconhecidos = Dictionary(comPrecoPorContrato.compactMap { ativo in
             identidades[ativo.id].flatMap { TokenRecognitionRules.isValid($0, for: ativo, now: .now) ? (ativo.id, $0.coingeckoID) : nil }
         }, uniquingKeysWith: { mantido, _ in mantido })
+        // Sem reconhecimento pela rede: o id que a lista embarcada confirma pelo contrato, como no iOS. O preco vai pelo id, e o
+        // token sem preco na fonte so fica de fora da resposta (relato do dono, 28/11/2026).
+        if let lista = Receber.lista() {
+            for ativo in comPrecoPorContrato where reconhecidos[ativo.id] == nil {
+                if let id = lista.coinID(for: ativo) { reconhecidos[ativo.id] = id }
+            }
+        }
         let achados = await MarketService.shared.tokenQuotes(comPrecoPorContrato, currency: moeda, knownIDs: reconhecidos)
         trava.withLock {
             let aindaNaMoeda = Sessao.shared.metadata.settings.currency == moeda && (moedaDasCotacoes ?? moeda) == moeda
@@ -645,8 +656,9 @@ final class Saldos: @unchecked Sendable {
         let reconhecidas = ordemReconhecidos.compactMap { chave -> Linha? in
             guard let (identidade, itens) = grupos[chave] else { return nil }
             let cotada = itens.first { $0.1 != nil }?.1
-            let confirmada = Receber.lista().map { lista in
-                !itens.isEmpty && itens.allSatisfy { lista.confirms(id: identidade.coingeckoID, asset: $0.0.asset) }
+            let lista = Receber.lista()
+            let confirmada = lista.map { lista in
+                !itens.isEmpty && itens.allSatisfy { TokenLogoPolicy.logoID(for: $0.0.asset, catalog: lista) == identidade.coingeckoID }
             } ?? false
             return linha(id: chave, simbolo: identidade.symbol, nome: identidade.name, coingecko: nil, grafico: identidade.coingeckoID,
                          logo: confirmada ? identidade.coingeckoID : nil, estavel: false,
@@ -699,8 +711,21 @@ final class Saldos: @unchecked Sendable {
             id: item.asset.id, simbolo: item.asset.symbol, nome: item.asset.name, rede: item.asset.chainID,
             quantidade: item.amount.decimalString, casas: item.asset.decimals, preco: cotacao?.price, variacao24h: cotacao?.change24h,
             valor: cotacao.map { Self.decimal(item.amount, casas: item.asset.decimals) * $0.price }, suspeito: item.isSuspicious,
-            logo: item.logo?.absoluteString
+            logo: item.logo?.absoluteString,
+            idDoCatalogo: item.isSuspicious ? nil : Receber.lista()?.coinID(for: item.asset),
+            logoConfirmada: TokenLogoPolicy.logoID(for: item.asset, catalog: Receber.lista(), suspicious: item.isSuspicious)
         )
+    }
+
+    /// A logo de fora de um token desta carteira que a lista embarcada confirma pelo contrato (`TokenLogoPolicy`, conferida de
+    /// novo aqui, e nunca pelo que o Kotlin diz): a imagem do CoinGecko daquela moeda (a Trust Wallet na reserva), so dos hosts
+    /// da lista, ate 160 KB, ja remontada pelo `StrictImage` (PNG ou JPEG, ate 2048 px, sem metadados, nada depois do fim). O
+    /// Kotlin confere de novo, decodifica reduzida e regrava so com os pixels. So na memoria. Falha ou recusa: nil, e as letras.
+    func logoDeFora(ativo id: String) async -> Data? {
+        let item = trava.withLock { saldos.values.flatMap { $0.unlisted ?? [] }.first { $0.asset.id == id } }
+        guard let item, TokenLogoPolicy.logoID(for: item.asset, catalog: Receber.lista(), suspicious: item.isSuspicious) != nil,
+              let url = await TokenLogoResolver.shared.logo(for: item.asset) else { return nil }
+        return await ImageLoader.shared.data(for: url)
     }
 
     static func contrato(_ ativo: Asset) -> String? {

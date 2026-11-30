@@ -26,6 +26,14 @@ enum DebugDemo {
         try? await Task.sleep(for: .milliseconds(1_200))
     }
 
+    /// `-rolar-leitura`: a tela rola ate a leitura do contrato (id "leitura"), com o que vem logo acima dela.
+    @MainActor
+    static func scrollToReading(_ proxy: ScrollViewProxy) async {
+        guard arguments.contains("-rolar-leitura") else { return }
+        try? await Task.sleep(for: .milliseconds(1_500))
+        proxy.scrollTo("leitura", anchor: .bottom)
+    }
+
     static var screen: String? {
         guard let index = arguments.firstIndex(of: "-tela"), arguments.indices.contains(index + 1) else { return nil }
         return arguments[index + 1]
@@ -127,6 +135,16 @@ enum DebugDemo {
         // `-experimento-se`: o experimento da chave do Secure Enclave com senha de
         // aplicativo, sem demo, sem PIN e sem tocar o cofre. O resultado vai para
         // Documents/experimento-se.txt, que se le pelo devicectl.
+        // `-contar-chaves-se`: so leitura, para o iPhone do dono. Quantas chaves cada etiqueta do cofre tem, so pelos
+        // atributos, sem usar, criar nem apagar chave nenhuma. Vai para Documents/chaves-se.txt. Vem antes do
+        // experimento: com os dois argumentos juntos, so a contagem roda, e o experimento nunca.
+        if ProcessInfo.processInfo.arguments.contains("-contar-chaves-se") {
+            let lines = await Task.detached { EnclaveSpike.countVaultKeys() }.value
+            let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("chaves-se.txt")
+            try? (lines.joined(separator: "\n") + "\n").data(using: .utf8)?.write(to: url, options: .atomic)
+            return
+        }
+        // O experimento so roda no app de teste (o `EnclaveSpike.run` confere o identificador e recusa no de verdade).
         if ProcessInfo.processInfo.arguments.contains("-experimento-se") {
             let lines = await Task.detached { EnclaveSpike.run() }.value
             let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("experimento-se.txt")
@@ -162,6 +180,18 @@ enum DebugDemo {
                 )
             }
             try enrollVoice(session)
+            await ColdDemo.prepare(session)
+            // `-calculadora`: o modo calculadora ligado sem o Face ID e sem trocar o icone (o simulador
+            // nao confere rosto de verdade), com o bloqueio em "Assim que sair do app". So a marca
+            // do cofre, gravada direto no chaveiro do simulador; o app abre travado na calculadora.
+            if arguments.contains("-calculadora") {
+                KeyServices.debugMarkCalculatorMode()
+                session.metadata.settings.autoLockSeconds = 0
+                try? session.persist()
+                session.refreshCalculatorMode()
+                // `-tela calculadora` (e `calculadora-aviso`, com a tela do Face ID que mudou): ja travado.
+                if screen?.hasPrefix("calculadora") == true { session.lock() }
+            }
             switch screen {
             // `-tela esqueci`: o app travado, com a folha de Esqueci o PIN aberta (a LockView abre).
             case "esqueci": session.lock()
@@ -189,9 +219,21 @@ enum DebugDemo {
                 router.tab = .market
                 router.pendingCoinID = "bitcoin"
             case "trocar", "trocar-grande", "trocar-xrp", "trocar-recebe", "trocar-shina", "trocar-sem-comparacao": router.tab = .trade
-            case "limite", "limite-xrp", "limite-recebe":
+            case "limite", "limite-xrp", "limite-recebe", "limite-compra", "limite-venda", "limite-bnb", "limite-compra-bnb":
                 router.tab = .trade
                 router.tradeMode = .limit
+            // `-tela editar-compra`: a edicao de uma ordem de compra de exemplo (1.000 USDT por no minimo
+            // 0,338983050847457628 ETH na Ethereum, o preco de 2.950 USDT por ETH), sem a CoW.
+            case "editar-compra":
+                if let usdt = TokenRegistry.tokens.first(where: { $0.chainID == "ethereum" && $0.symbol == "USDT" }) {
+                    let order = OpenOrder(id: "0x" + String(repeating: "cd", count: 56), chain: .ethereum, sellAssetID: usdt.id,
+                                          buyAssetID: Asset.native(.ethereum).id, remainingSell: BigUInt(1_000_000_000),
+                                          minimumBuy: BigUInt(decimal: "338983050847457628")!, expiresAt: Date().addingTimeInterval(3 * 86_400),
+                                          sources: 2, cancellations: [.onchain])
+                    router.limitEdit = LimitEdit(order: order, via: .onchain, sell: usdt, buy: .native(.ethereum))
+                    router.tradeMode = .limit
+                    router.tab = .trade
+                }
             // `-tela refazer`: a pergunta de refazer uma ordem limite vencida (ETH por
             // USDC na Base, 40% ja tinha saido), sem rede.
             case "refazer":
@@ -240,6 +282,14 @@ enum DebugDemo {
                 router.tradeMode = .bridge
             // `-tela token-grafico`: a pagina do BNB Frog Inu (fora da lista, com aviso do
             // CoinGecko), com o preco e o grafico pelo contrato, ao vivo.
+            // `-tela detalhe-leitura -leitura <estado> -rolar-leitura`: a pagina de um token fora da lista, com o painel do
+            // contrato e a leitura num estado fixo (`DemoContractReading.override`), rolada ate ela.
+            case "detalhe-leitura":
+                let demo = Asset(chainID: "base", kind: .token(contract: "0x64da67a12a46f1ddf337393e2da12ed0a507ad3d"), symbol: "DEMO",
+                                 name: "Demo Token", decimals: 18, coingeckoID: nil, isStablecoin: false, origin: .discovered)
+                Task { @MainActor in
+                    router.walletPath.append(UnlistedHolding(asset: demo, amount: BigUInt(decimal: "1250000000000000000000")!, reasons: []))
+                }
             case "token-grafico":
                 let frog = Asset(chainID: "bnb", kind: .token(contract: "0x64da67a12a46f1ddf337393e2da12ed0a507ad3d"), symbol: "BNBFROG",
                                  name: "BNB Frog Inu", decimals: 9, coingeckoID: nil, isStablecoin: false, origin: .discovered)
@@ -285,7 +335,8 @@ enum DebugDemo {
                     }
                     router.present(.send(nil))
                 }
-            case "enviar", "envio-valor", "envio-revisao", "envio-enviando", "enviado", "envio-preso", "envio-revisao-desenho":
+            case "enviar", "envio-valor", "envio-revisao", "envio-enviando", "enviado", "envio-preso", "envio-revisao-desenho",
+                 "envio-fria-revisao", "envio-fria-enviando":
                 Task { @MainActor in await settle(); router.present(.send(nil)) }
             case "enviar-eth", "envio-incerto":
                 Task { @MainActor in await settle(); router.present(.send(.native(.ethereum))) }
@@ -324,6 +375,14 @@ struct DemoEnvelopes: ViewModifier {
     @State private var reviewPreview = false
     @State private var animationPreview = false
     @State private var widgetPreview = false
+    /// `-tela leitura-contrato -estado <lendo|vermelho|ambar|nao-testado|pouca-liquidez|pouca-liquidez-so|erro|lista|adicionar-vermelho>`.
+    @State private var contractReading = false
+    /// `-tela revisao-troca-leitura -estado <vermelho|ambar>` e `-tela revisao-envio-contrato`.
+    @State private var tradeReading = false
+    @State private var sendReading = false
+    /// `-tela adicionar-leitura -leitura <estado> -rolar-leitura`: adicionar moeda com um contrato fora da lista na Base lido na rede
+    /// e a leitura do contrato num estado fixo.
+    @State private var addReading = false
     @State private var tradeStage: TradeReviewFlow.Stage?
     @State private var shown = false
 
@@ -374,6 +433,18 @@ struct DemoEnvelopes: ViewModifier {
             .fullScreenCover(isPresented: $progress) { DemoOrderProgress() }
             // `-tela revisao`: a revisao de uma ordem limite de exemplo, sem rede.
             .fullScreenCover(isPresented: $reviewPreview) { DemoReviewPreview() }
+            // `-tela leitura-contrato`: o cartao da leitura do contrato num estado fixo, sem rede.
+            .fullScreenCover(isPresented: $contractReading) { DemoContractReading() }
+            // A revisao da troca com a leitura do token comprado, e a do envio com o destino que e contrato, sem rede.
+            .fullScreenCover(isPresented: $tradeReading) { DemoTradeReading() }
+            .fullScreenCover(isPresented: $sendReading) { DemoSendReading() }
+            .fullScreenCover(isPresented: $addReading) {
+                NavigationStack {
+                    AddCustomTokenView(preset: AddCustomTokenView.Preset(chain: Chain.find("base"),
+                                                                         kind: .token(contract: "0x532f27101965dd16442e59d40670faf5ebb142e4"))) { addReading = false }
+                }
+                .presentationBackground(Palette.void)
+            }
             // `-tela animacao`: a animacao da troca e a do cancelamento.
             .fullScreenCover(isPresented: $animationPreview) {
                 VStack(spacing: Space.xl) {
@@ -462,6 +533,10 @@ struct DemoEnvelopes: ViewModifier {
                 if DebugDemo.screen == "revisao" { reviewPreview = true }
                 if DebugDemo.screen == "animacao" { animationPreview = true }
                 if DebugDemo.screen == "widgets" { widgetPreview = true }
+                if DebugDemo.screen == "leitura-contrato" { contractReading = true }
+                if DebugDemo.screen == "revisao-troca-leitura" { tradeReading = true }
+                if DebugDemo.screen == "revisao-envio-contrato" { sendReading = true }
+                if DebugDemo.screen == "adicionar-leitura" { addReading = true }
                 if DebugDemo.screen == "carregando" { tradeStage = .planning }
                 if ["enviando", "enviando-ethereum"].contains(DebugDemo.screen) { tradeStage = .sending }
                 if DebugDemo.screen == "ordem-criada" { tradeStage = .done }
@@ -530,6 +605,173 @@ struct DemoOrderProgress: View {
 }
 /// A revisao de uma ordem limite de exemplo: as moedas com a seta, o titulo, o cartao
 /// dos enderecos fechado e o botao curto.
+/// O cartao "Leitura do contrato" num estado fixo (`-estado`), montado pelo Kit com achados
+/// de exemplo, para conferir o desenho sem ler a rede nem mexer em carteira. `-estado grade` mostra
+/// os oito estados um embaixo do outro.
+struct DemoContractReading: View {
+    @State private var confirming = false
+    static let asset = Asset(chainID: "base", kind: .token(contract: "0x64da67a12a46f1ddf337393e2da12ed0a507ad3d"), symbol: "DEMO",
+                             name: "Demo", decimals: 18, coingeckoID: nil, isStablecoin: false, origin: .discovered)
+    static let someone = try! EVMAddress("0x8a3f6c0e9b5d4f2a1c7e0b9d8f6a5c4e3b2d1f0a")
+    static let states = ["lendo", "vermelho", "ambar", "nao-testado", "pouca-liquidez", "pouca-liquidez-so", "nada", "erro", "lista",
+                         "adicionar-vermelho"]
+
+    static func argument(_ name: String) -> String? {
+        let arguments = DebugDemo.arguments
+        guard let index = arguments.firstIndex(of: name), arguments.indices.contains(index + 1) else { return nil }
+        return arguments[index + 1]
+    }
+
+    static var state: String { argument("-estado") ?? "vermelho" }
+
+    /// `-leitura <estado>`: as telas de verdade (detalhe do token, adicionar moeda) mostram este cartao
+    /// no lugar da leitura da rede.
+    static var override: ContractReadingCard? { argument("-leitura").map(card(for:)) }
+
+    static func sale(buy: Int, sell: Int) -> EVMSaleTest {
+        EVMSaleTest(buyTaxBps: buy, routerSellTaxBps: sell, block: 1, testedValue: BigUInt(12_500_000_000_000_000),
+                    soldPerMillion: 990_000, secondsBetween: 300, recognizable: true)
+    }
+
+    static var card: ContractReadingCard { card(for: state) }
+
+    static func card(for state: String) -> ContractReadingCard {
+        let base = Chain.find("base")
+        switch state {
+        case "lendo": return ContractReading.readingCard(worst: nil, listed: false)
+        case "erro": return ContractReading.failedCard(worst: nil, listed: false)
+        case "ambar", "ambar-compra":
+            let sale = EVMSellOutcome.sold(Self.sale(buy: 0, sell: 250))
+            let risk = ContractRisk(findings: [.transferTax(buyBps: 0, sellBps: 250, roundTripBps: 250), .simulationRecognizable,
+                                               .ownerPower(.adjustableFee, signatures: []), .owner(someone)],
+                                    subject: .token(listed: false), sale: sale)
+            return ContractReading.card(risk, chain: base, listed: false,
+                                        purchase: state == "ambar-compra" ? BigUInt(50_000_000_000_000_000) : nil)
+        case "nao-testado":
+            let risk = ContractRisk(findings: [.saleNotSimulated(.noKnownPool), .ownerPower(.mint, signatures: [])],
+                                    subject: .token(listed: false), sale: .unavailable(.noKnownPool))
+            return ContractReading.card(risk, chain: base, listed: false)
+        case "pouca-liquidez", "pouca-liquidez-so":
+            // A venda nao testada por pouca liquidez: o painel do teste fica escondido. `-so`: o unico achado.
+            let findings: [ContractRisk.Finding] = state == "pouca-liquidez-so" ? [.saleNotSimulated(.lowLiquidity)]
+                : [.saleNotSimulated(.lowLiquidity), .ownerPower(.mint, signatures: []), .owner(someone)]
+            return ContractReading.card(ContractRisk(findings: findings, subject: .token(listed: false), sale: .unavailable(.lowLiquidity)),
+                                        chain: base, listed: false)
+        case "nada":
+            return ContractReading.card(ContractRisk(findings: [], subject: .token(listed: true)), chain: base, listed: true)
+        case "lista":
+            let risk = ContractRisk(findings: [.ownerPower(.blocklist, signatures: []), .ownerPower(.freeze, signatures: []),
+                                               .upgradeableProxy(kind: .eip1967, implementation: nil, admin: someone)],
+                                    subject: .token(listed: true))
+            return ContractReading.card(risk, chain: base, listed: true)
+        default:
+            let risk = ContractRisk(findings: [.sellReverted, .ownerPower(.blocklist, signatures: []), .ownerRenounced,
+                                               .upgradeableProxy(kind: .eip1967, implementation: nil, admin: someone)],
+                                    subject: .token(listed: false), sale: .sellReverted)
+            return ContractReading.card(risk, chain: base, listed: false)
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.lg) {
+                ForEach(Self.state == "grade" ? Self.states : [Self.state], id: \.self) { state in
+                    VStack(alignment: .leading, spacing: 0) {
+                        ContractReadingSection(asset: Self.asset, fixed: Self.card(for: state))
+                        if state == "adicionar-vermelho" {
+                            ContractReadingAddActions(asset: Self.asset, card: Self.card(for: state), confirming: $confirming, onDecline: {}, onAdd: {})
+                                .padding(.top, Space.lg)
+                            TertiaryButton(title: String(localized: "Voltar e corrigir")) {}
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, Space.xs)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, Space.gutter)
+            .padding(.top, Space.lg)
+            .padding(.bottom, Space.xl)
+        }
+        .background(Palette.void.ignoresSafeArea())
+    }
+}
+
+/// A revisao de uma troca de 0,05 ETH por um token fora da lista na Base, com o mesmo desenho da
+/// revisao de verdade (`TradeReviewFlow`: cabecalho, titulo, linhas do plano, a leitura e os avisos do
+/// plano, e o botao no rodape), sem rede. `-estado vermelho|ambar`; `-aceito` ja marca a caixa.
+struct DemoTradeReading: View {
+    @State private var card: ContractReadingCard?
+    @State private var accepted = DebugDemo.arguments.contains("-aceito")
+
+    var body: some View {
+        let state = DemoContractReading.state == "ambar" ? "ambar-compra" : DemoContractReading.state
+        let review = PlanReview(kind: .swap, title: String(localized: "Trocar \("0,05 ETH") por \("DEMO")"),
+                                lines: [.init(String(localized: "Rede"), "Base"), .init(String(localized: "Vende"), "0,05 ETH")])
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                TradeDirectionHeader(sell: .native(.base), buy: DemoContractReading.asset, sellAmount: BigUInt(50_000_000_000_000_000), buyMinimum: nil)
+                    .padding(.bottom, Space.lg)
+                Text(review.title).typeStyle(.title).foregroundStyle(Palette.ink)
+                PlanDetailLines(review: review, extra: [(String(localized: "De"), "Carteira principal")]).padding(.top, Space.lg)
+                TradeContractReading(buy: DemoContractReading.asset, purchase: nil, card: $card, accepted: $accepted,
+                                     fixed: DemoContractReading.card(for: state))
+                    .padding(.top, Space.lg)
+                    .padding(.bottom, Space.md)
+                Banner(kind: .caution, title: PlanWarningText.text(.publicMempool, chain: .base)).padding(.top, Space.sm)
+            }
+            .padding(.horizontal, Space.gutter).padding(.top, Space.xl).padding(.bottom, Space.lg)
+        }
+        .safeAreaInset(edge: .bottom) {
+            PrimaryButton(title: String(localized: "Confirmar troca"), enabled: !TradeContractReading.blocks(card, accepted: accepted),
+                          loading: TradeContractReading.waits(card), light: card?.riskConsent != nil) {}
+                .padding(.horizontal, Space.gutter).padding(.top, Space.sm).padding(.bottom, Space.xs)
+                .background(Palette.void)
+        }
+        .background(Palette.void.ignoresSafeArea())
+    }
+}
+
+/// A revisao de um envio de 0,5 ETH para um contrato, com o desenho da revisao de verdade (`SendFlow`: titulo,
+/// placa do destino, linhas, a leitura do destino com o aviso de contrato dentro, o aceite e o deslizar), sem
+/// rede. `-estado vermelho|lendo|erro`.
+struct DemoSendReading: View {
+    @State private var acknowledged = false
+
+    var body: some View {
+        let risk = ContractRisk(findings: [.selfDestruct, .upgradeableProxy(kind: .eip1967, implementation: nil, admin: DemoContractReading.someone),
+                                           .implementationMissing(nil), .owner(DemoContractReading.someone)], subject: .destination)
+        let card: ContractReadingCard = switch DemoContractReading.state {
+        case "lendo": ContractReading.destinationReading
+        case "erro": ContractReading.destinationFailed
+        default: ContractReading.destinationCard(risk)
+        }
+        let review = PlanReview(kind: .send, title: String(localized: "Enviar \("0,5 ETH")"),
+                                lines: [.init(String(localized: "Para"), "0x9d8A62f656a8d1615C1294fd71e9CFb3E4855A4F", verbatim: true, role: .recipient),
+                                        .init(String(localized: "Rede"), "Base"), .init(String(localized: "Taxa da rede"), "0,00002 ETH")],
+                                recipient: "0x9d8A62f656a8d1615C1294fd71e9CFb3E4855A4F")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                Text(review.title).typeStyle(.title).foregroundStyle(Palette.ink)
+                PlanVerbatimPlate(review: review, onlyDestination: true).padding(.top, Space.lg)
+                PlanDetailLines(review: review, extra: [(String(localized: "De"), "Carteira principal")]).padding(.top, Space.lg)
+                DestinationContractReading(chain: .base, address: "0x0", fixed: card).padding(.top, Space.sm)
+            }
+            .padding(.horizontal, Space.gutter).padding(.top, Space.xl).padding(.bottom, Space.lg)
+        }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: Space.sm) {
+                ConsentCheckbox(checked: $acknowledged,
+                                text: String(localized: "Sei que este envio não pode ser desfeito. Depois de confirmado na rede, ninguém consegue devolver, nem a Escalibur."),
+                                surface: .clear, inset: 0)
+                SlideToConfirm(title: review.title, enabled: acknowledged) {}
+            }
+            .padding(.horizontal, Space.gutter).padding(.top, Space.sm)
+            .background(Palette.void)
+        }
+        .background(Palette.void.ignoresSafeArea())
+    }
+}
+
 struct DemoReviewPreview: View {
     var body: some View {
         let usdc = TokenRegistry.tokens.first { $0.chainID == "base" && $0.symbol == "USDC" }
@@ -605,4 +847,47 @@ struct WidgetPreviewScreen: View {
         .background(Color(hex: 0x2A2A30).ignoresSafeArea())
     }
 }
+
+/// `-teste-listagem-cofre` e `-teste-listagem-cofre-nova` (revisao de 26/11/2026): ao abrir o app, sem destravar nada,
+/// roda uma vez a listagem do chaveiro de antes (sem contexto mudo) ou a nova, e mostra no alto da tela so a contagem e o
+/// codigo do chaveiro. Serve para ver no iPhone se e a listagem antiga que abre o alerta "Enter Password for Escalibur",
+/// e se a nova nao abre e ainda acha as carteiras. Nenhum nome de conta nem conteudo aparece.
+struct KeychainListingProbe: View {
+    @State private var line: String?
+
+    private static var mode: String? {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("-teste-listagem-cofre-nova") { return "nova" }
+        if arguments.contains("-teste-listagem-cofre") { return "antiga" }
+        return nil
+    }
+
+    var body: some View {
+        Group {
+            if let line {
+                Text(verbatim: line)
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(Palette.onLime)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Palette.lime))
+                    .padding(.top, 54)
+                    .accessibilityIdentifier("teste-listagem-cofre")
+            }
+        }
+        .task {
+            guard let mode = Self.mode else { return }
+            let diagnosis = await Task.detached {
+                KeyServices.debugListingDiagnosis(new: mode == "nova")
+            }.value
+            line = Self.describe(mode, diagnosis)
+        }
+    }
+
+    static func describe(_ mode: String, _ d: KeychainStore.ListingDiagnosis) -> String {
+        let path = d.path.map { $0 == .muteContext ? " (contexto mudo)" : " (pulando o protegido)" } ?? ""
+        guard let items = d.items, let wallets = d.wallets else { return "listagem \(mode): erro \(d.status)" }
+        return "listagem \(mode)\(path): \(wallets) carteiras, \(items) itens, codigo \(d.status)"
+    }
+}
 #endif
+

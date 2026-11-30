@@ -108,6 +108,8 @@ struct ReceiveSheet: View {
     @State private var chosenNetwork: [String: Asset] = [:]
     /// Moeda da lista completa que o dono quer ver no saldo: abre o Adicionar moeda.
     @State private var adding: AddPick?
+    /// A carteira fria: conferir este endereco na tela da Escalibur Cold (galeria D).
+    @State private var coldCheck: ColdCheckRoute?
 
     struct AddPick: Identifiable {
         let id = UUID()
@@ -190,6 +192,9 @@ struct ReceiveSheet: View {
         .presentationCornerRadius(Radius.sheet)
         .fullScreenCover(isPresented: $backingUp) {
             if let wallet { BackupNowFlow(wallet: wallet) { backingUp = false } }
+        }
+        .fullScreenCover(item: $coldCheck) { route in
+            ColdCheckAddressFlow(model: ColdCheckModel(chain: route.chain, address: route.address, wallet: wallet)) { coldCheck = nil }
         }
     }
 
@@ -647,52 +652,63 @@ struct ReceiveSheet: View {
                 // O mesmo endereco em outra carteira deste aparelho, com a marca: a so de observacao dele tambem nao mostra
                 // (pedido do dono, 15/11/2026, a forma mais segura).
                 if let mark = owner.foreignControl(on: chain) { foreignBlocked(mark, chain: chain, owner: owner) } else { tronForeignBlocked(owner: owner) }
-            } else if wallet?.isWatchOnly == false && (releasedChain != releaseKey(chain) || wallet?.controlChecked(on: chain) == false) {
-                // So a rede ja lida mostra o endereco: sem resposta, ele espera a conferencia, em vez de aparecer depois dos 3 s
-                // (pedido do dono, 15/11/2026, a forma mais segura).
+            } else if let wallet, !wallet.showsReceiveAddress(on: chain, waited: releasedChain == releaseKey(chain),
+                                                              chainOff: session.metadata.settings.disabledChainIDs.contains(chain.id)) {
+                // A quente mostra ja a rede ja lida, e a ainda nao lida depois da espera, mesmo sem resposta da rede, com o aviso;
+                // a fria so mostra a rede lida (decisao do dono, 29/11/2026, no lugar da de 15/11/2026).
                 checkingControl(waited: releasedChain == releaseKey(chain), chain: chain)
             } else {
-                addressBody(asset: asset, chain: chain, siblings: siblings, key: key, catalog: catalog, moreNetworks: moreNetworks)
+                addressBody(asset: asset, chain: chain, siblings: siblings, key: key, catalog: catalog, moreNetworks: moreNetworks,
+                            unchecked: wallet?.signs == true && wallet?.controlChecked(on: chain) == false)
             }
         }
         // A hora do deposito: a rede desta conta conferida de novo ao abrir, sem esperar a do destravar (auditoria 8,
-        // 14/11/2026). A marca que entra ou sai muda a tela sozinha. O endereco espera ate 3 s pela resposta, para nao ser
-        // copiado antes de uma marca nova chegar; sem rede, aparece depois disso (rodada 2).
+        // 14/11/2026). A marca que entra ou sai muda a tela sozinha. A rede ainda nao lida espera ate 3 s pela resposta, para o
+        // endereco nao ser copiado antes de uma marca nova chegar (rodada 2). Sem resposta, a conferencia repete enquanto a tela
+        // estiver aberta: a marca que chegar fecha o Receber, e a rede lida tira o aviso da quente e abre o endereco da fria, que
+        // antes esperava o "Tentar de novo" (decisao do dono, 29/11/2026).
         .task(id: "\(releaseKey(chain))#\(controlAttempt)") {
-            guard let id = wallet?.id, wallet?.isWatchOnly == false else { return }
+            guard let id = wallet?.id, wallet?.signs == true else { return }
             let key = releaseKey(chain)
-            let check: Task<Bool, Never>
-            if chain.family == .tron {
-                let tron = session.checkTronControl(id)
-                // Cancelada, nil: o endereco espera os 3 s, como nas outras redes (rodada 4 da auditoria 8).
-                check = Task { await tron.value != nil }
-            } else {
-                // Numa EVM, tambem as outras EVM marcadas: a marca de uma fecha todas, e so ela sendo conferida a tira.
-                let marked = chain.family == .evm
-                    ? Set((wallet?.foreignControl ?? [:]).keys.filter { Chain.find($0)?.family == .evm }) : []
-                check = session.checkForeignControl(id, chains: marked.union([chain.id]))
-            }
             let release = Task { @MainActor in
                 try? await Task.sleep(for: .seconds(3))
                 guard !Task.isCancelled else { return }
                 releasedChain = key
             }
             // Trocada a rede (ou fechada a tela), a liberacao desta nao vale mais.
-            let applied = await withTaskCancellationHandler { await check.value } onCancel: { release.cancel() }
+            let applied = await withTaskCancellationHandler { await controlCheck(id, chain: chain).value } onCancel: { release.cancel() }
             guard !Task.isCancelled else {
                 release.cancel()
                 return
             }
-            // A conferencia cancelada (a pausa) nao libera na hora: o endereco espera os 3 s (rodada 4 da auditoria 8).
-            guard applied else {
-                // A tela trocada (a chave nova) ou coberta nessa espera cancela a liberacao velha, que gravaria por cima da nova
-                // (rodada 11 da auditoria 8).
+            if applied {
+                release.cancel()
+                releasedChain = key
+            } else {
+                // A conferencia cancelada (a pausa) nao libera na hora: o endereco espera os 3 s (rodada 4 da auditoria 8). A tela
+                // trocada (a chave nova) ou coberta nessa espera cancela a liberacao velha, que gravaria por cima da nova (rodada 11).
                 await withTaskCancellationHandler { await release.value } onCancel: { release.cancel() }
-                return
+                guard !Task.isCancelled else { return }
             }
-            release.cancel()
-            releasedChain = key
+            while !Task.isCancelled, let current = wallet, current.id == id, current.receives(on: chain), !current.controlChecked(on: chain),
+                  !session.metadata.settings.disabledChainIDs.contains(chain.id) {
+                try? await Task.sleep(for: AppSession.unreadRetry)
+                guard !Task.isCancelled, releaseKey(chain) == key else { return }
+                _ = await controlCheck(id, chain: chain).value
+            }
         }
+    }
+
+    /// A conferencia desta rede para o Receber. Na Tron, a dela (cancelada, nil: o endereco espera os 3 s, como nas outras redes;
+    /// rodada 4 da auditoria 8). Numa EVM, tambem as outras EVM marcadas: a marca de uma fecha todas, e so ela sendo conferida a tira.
+    private func controlCheck(_ id: UUID, chain: Chain) -> Task<Bool, Never> {
+        if chain.family == .tron {
+            let tron = session.checkTronControl(id)
+            return Task { await tron.value != nil }
+        }
+        let marked = chain.family == .evm
+            ? Set((wallet?.foreignControl ?? [:]).keys.filter { Chain.find($0)?.family == .evm }) : []
+        return session.checkForeignControl(id, chains: marked.union([chain.id]))
     }
 
     /// A rede e o endereco que a conta tem agora: a troca da TON para a W5 com a tela aberta volta a esperar a conferencia, como na
@@ -717,6 +733,12 @@ struct ReceiveSheet: View {
                 Text("A rede ainda não respondeu. O endereço aparece depois que esta conta for conferida.")
                     .typeStyle(.body).foregroundStyle(Palette.inkSoft).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                if ReceiveText.clockDoubted(chain) {
+                    // A fria espera a conferencia: com a leitura recusada pelo relogio, o motivo (lote 2, F2).
+                    Text(verbatim: XRPLReader.clockText)
+                        .typeStyle(.body).foregroundStyle(Palette.caution).multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 SecondaryButton(title: String(localized: "Tentar de novo")) {
                     releasedChain = nil
                     controlAttempt += 1
@@ -823,7 +845,7 @@ struct ReceiveSheet: View {
     /// lista verificada aparecem num link no fim.
     private func addressBody(asset: Asset, chain: Chain, siblings: [Asset], key: String,
                              catalog: (coin: CatalogCoin, network: CatalogCoin.Network)?,
-                             moreNetworks: ReceiveCoin?) -> some View {
+                             moreNetworks: ReceiveCoin?, unchecked: Bool) -> some View {
         let address = wallet?.account(chain)?.address ?? ""
         let balance = portfolio.balance(chain)
         return ScrollView {
@@ -849,7 +871,9 @@ struct ReceiveSheet: View {
                     }
                 }
 
-                if wallet?.isWatchOnly == true {
+                if wallet?.isCold == true {
+                    // A fria: o cartao "Conferir no aparelho" fica embaixo do endereco (galeria D).
+                } else if wallet?.isWatchOnly == true {
                     // Golpe comum: alguem pede para "observar" o endereco dele e depositar ali.
                     // O app nao tem a chave deste endereco (auditoria 3, B3).
                     Banner(kind: .caution, title: String(localized: "Carteira só de observação"),
@@ -861,9 +885,20 @@ struct ReceiveSheet: View {
                 addressNetworkMenu(asset: asset, chain: chain, siblings: siblings, key: key).padding(.top, Space.md)
 
                 AddressBlocks(address: address).padding(.top, Space.base)
+                if unchecked {
+                    // A quente sem a resposta da rede: o endereco aparece, e a conferencia segue repetindo com a tela aberta
+                    // (decisao do dono, 29/11/2026).
+                    Text(ReceiveText.unchecked(on: chain))
+                        .typeStyle(.note).foregroundStyle(Palette.caution).fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, Space.sm)
+                        .accessibilityIdentifier("receber-nao-conferida")
+                }
 
                 warning(chain: chain, asset: asset, exists: balance?.accountExists ?? true)
                     .padding(.top, Space.md)
+                if wallet?.isCold == true, !address.isEmpty {
+                    ColdCheckAddressCard { coldCheck = ColdCheckRoute(chain: chain, address: address) }.padding(.top, Space.md)
+                }
                 if let catalog {
                     catalogBlock(asset: asset, chain: chain, coin: catalog.coin, network: catalog.network).padding(.top, Space.sm)
                 }
@@ -889,8 +924,9 @@ struct ReceiveSheet: View {
 
                 CopyButton {
                     // Conferido na carteira gravada, na hora do toque, e o visto so no ok (rodada 10 da auditoria 8), como o Android.
-                    guard let id = session.selectedWallet?.id, session.copyableAddress(id, chains: [chain]) == address else { return false }
-                    Pasteboard.copyReceiveAddress(address, hasPassphrase: session.selectedWallet?.hasPassphrase, session: session)
+                    guard let id = session.selectedWallet?.id, session.copyableAddress(id, chains: [chain], waited: releasedChain == releaseKey(chain)) == address
+                    else { return false }
+                    Pasteboard.copyReceiveAddress(address, hasPassphrase: session.selectedWallet?.silentWallet, session: session)
                     toasts.show(String(localized: "Endereço copiado. Depois de colar, confira o endereço inteiro, inclusive o meio."))
                     return true
                 }
@@ -898,7 +934,7 @@ struct ReceiveSheet: View {
                 // O Compartilhar do sistema tem o Copiar, sem prazo e sem o localOnly: some quando o
                 // endereco nao pode ir para o Mac (carteira com passphrase, Super Security), como a copia
                 // (segunda passada da auditoria de 03/11/2026).
-                if Pasteboard.macAllowed(session, hasPassphrase: session.selectedWallet?.hasPassphrase) {
+                if Pasteboard.macAllowed(session, hasPassphrase: session.selectedWallet?.silentWallet) {
                     ShareLink(item: address) {
                         Text("Compartilhar").typeStyle(.action).frame(maxWidth: .infinity).frame(height: Height.secondary)
                     }
@@ -1305,4 +1341,19 @@ struct ReceiveCoin: Identifiable, Hashable {
         case .aptos: return ""
         }
     }
+}
+
+/// O aviso da conta que a rede ainda nao respondeu (a quente mostra o endereco assim mesmo, decisao do dono de 29/11/2026),
+/// o mesmo nas tres telas: Receber, Copiar endereco e os Enderecos dos Ajustes. Vale tambem quando so o RPC falhou, com a
+/// internet funcionando (pentest de 29/11/2026, B1). Um texto so: mudar aqui muda as tres.
+enum ReceiveText {
+    static var unchecked: String { String(localized: "O app não conseguiu conferir esta conta na rede agora. Se esta frase veio de outra pessoa, não deposite antes de conferir.") }
+
+    /// O aviso da rede, com o motivo quando a leitura do XRP Ledger foi recusada pelo relogio (`XRPLReader.shared.clockDoubted`):
+    /// a rede atrasada ou a hora do aparelho errada nunca se resolve so com a espera (lote 2, F2).
+    static func unchecked(on chain: Chain) -> String {
+        clockDoubted(chain) ? unchecked + " " + XRPLReader.clockText : unchecked
+    }
+
+    static func clockDoubted(_ chain: Chain) -> Bool { chain == .xrpl && XRPLReader.shared.clockDoubted }
 }

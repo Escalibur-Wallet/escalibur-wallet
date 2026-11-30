@@ -23,3 +23,12 @@ ethers-typed-data.json
 
 Os exemplos que estao no texto das especificacoes (EIP-155, EIP-55, EIP-712 "Mail",
 ERC-681, abi-spec da Solidity) ficam literais dentro dos testes, com a fonte citada.
+
+eth_getCode-usdc.json e eth_getCode-safe.json
+  Copias byte a byte de Kit/Tests/EscaliburEnginesTests/Fixtures/evm/ (gravadas em
+  26/09/2026 em ethereum-rpc.publicnode.com; ver o LEIA-ME de la). O codigo do proxy do
+  USDC (AdminUpgradeabilityProxy do ZeppelinOS, solc 0.4.24) e o do proxy do Safe da
+  GnosisDAO, com o seletor de masterCopy() so como dado de PUSH32. EVMContractRiskTests
+  le os dois com EVMBytecodeScan.
+  (sha256 a89bb57934fae2363ce21fd160c9bfd2b152638ac269b810a914983544658be2 usdc,
+   f4277347eb0b9f93c37c5099c99d3f9b345614d6dffbedf9b7d82b12f71194cf safe)

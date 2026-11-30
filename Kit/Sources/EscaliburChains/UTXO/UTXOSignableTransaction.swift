@@ -63,6 +63,9 @@ public struct UTXOSendSummary: Sendable, Equatable {
     public let absorbedIntoFee: BigUInt
     public let inputCount: Int
     public let sendsAll: Bool
+    /// O caminho do troco (`m/purpose'/coin'/account'/1/i`), quando ha troco. A carteira fria recebe o troco por
+    /// caminho, e nao por endereco: o aparelho recalcula o endereco e so assim o reconhece como da propria conta.
+    public var changePath: DerivationPath? = nil
 }
 
 /// Uma transacao UTXO pronta para o assinador.
@@ -76,6 +79,10 @@ public struct UTXOSignableTransaction: SignableTransaction {
     public let spends: [UTXOSpend]
     public let summary: UTXOSendSummary?
     public let signingRequests: [SigningRequest]
+    /// A transacao anterior de cada entrada, crua, na ordem das entradas (vazia quando quem montou nao a tem). O
+    /// assinador desta carteira nao precisa delas (o digesto ja cobre o valor); a carteira fria precisa, porque o
+    /// aparelho confere o valor de cada entrada pela anterior antes de assinar.
+    public let previousTransactions: [[UInt8]]
 
     public enum BuildError: Error, Equatable, Sendable {
         case spendCountMismatch
@@ -83,8 +90,10 @@ public struct UTXOSignableTransaction: SignableTransaction {
         case invalidPublicKey
     }
 
-    package init(chain: Chain, unsigned: UTXOTransaction, spends: [UTXOSpend], summary: UTXOSendSummary? = nil) throws {
+    package init(chain: Chain, unsigned: UTXOTransaction, spends: [UTXOSpend], summary: UTXOSendSummary? = nil,
+                 previousTransactions: [[UInt8]] = []) throws {
         guard unsigned.inputs.count == spends.count, !spends.isEmpty else { throw BuildError.spendCountMismatch }
+        guard previousTransactions.isEmpty || previousTransactions.count == spends.count else { throw BuildError.spendCountMismatch }
         let rules = UTXORules.for(chain)
         var clean = unsigned
         for i in clean.inputs.indices {
@@ -108,6 +117,7 @@ public struct UTXOSignableTransaction: SignableTransaction {
         self.spends = spends
         self.summary = summary
         self.signingRequests = requests
+        self.previousTransactions = previousTransactions
     }
 
     static func digest(_ tx: UTXOTransaction, index: Int, spend: UTXOSpend) -> [UInt8] {

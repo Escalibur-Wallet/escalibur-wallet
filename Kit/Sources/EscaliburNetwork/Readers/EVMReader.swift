@@ -300,6 +300,280 @@ public actor EVMReader {
         return returned
     }
 
+    // MARK: Leitura de contrato de terceiro
+
+    /// O que `ContractRisk.assess(evm:)` precisa de um contrato, no bloco fixado:
+    ///
+    /// - `eth_getCode` com dois provedores concordando, lido por `EVMBytecodeScan` fora do actor;
+    /// - delegacao EIP-7702: o codigo do contrato apontado;
+    /// - todo codigo comum ou clone: os cinco slots de `EVMProxySlots` por `eth_getStorageAt`
+    ///   (dois concordando em cada), no proprio endereco. Todo codigo da cadeia roda no
+    ///   armazenamento dele por DELEGATECALL: um clone que aponta para um proxy le o slot do clone;
+    /// - a cadeia, ate `EVMContractEvidence.maxProxyHops` saltos, com os enderecos ja vistos:
+    ///   clone, slot padrao, `implementation()` quando os slots estao vazios e o codigo tem a
+    ///   funcao, beacon (`implementation()` chamado com `from` = o proxy, e `owner()` do beacon
+    ///   como admin). Laco, teto, implementacao sem codigo ou fora do formato param a cadeia;
+    /// - as sondas por `eth_call` que aparecem no codigo (`EVMContractEvidence.probes`).
+    ///
+    /// Codigo e slots sem acordo derrubam a leitura (sem eles o veredito nao vale nada). Sonda
+    /// que reverte fica sem valor (a funcao nao esta disponivel); sonda sem acordo, com erro de
+    /// rede ou resposta fora do formato entra em `unreadProbes`, que vira achado. Cancelada,
+    /// a leitura inteira para.
+    public func contractEvidence(chain: Chain, address: EVMAddress) async throws -> EVMContractEvidence {
+        try await contractEvidence(chain: chain, address: address, pin: try await pinnedBlockNumber(chain))
+    }
+
+    /// O bloco fixado da rede, para a leitura do contrato e a simulacao de venda usarem o mesmo.
+    func pinnedBlockNumber(_ chain: Chain) async throws -> UInt64 {
+        let (pool, providers) = try await eligible(chain)
+        let pin = try await pinnedBlock(chain, pool: pool, providers: providers)
+        guard let number = BigUInt(hex: pin)?.uint64 else { throw ReaderError.malformed(field: "eth_blockNumber") }
+        return number
+    }
+
+    /// `contractEvidence` num bloco ja fixado (o mesmo da simulacao de venda). Os cinco slots
+    /// e as sondas vao em paralelo.
+    func contractEvidence(chain: Chain, address: EVMAddress, pin number: UInt64) async throws -> EVMContractEvidence {
+        let (pool, providers) = try await eligible(chain)
+        let pin = BigUInt(number).hexString
+        func read(_ target: EVMAddress) async throws -> EVMBytecodeScan {
+            try Task.checkCancellation()
+            let scan = await Self.scanned(try await code(chain, target, block: pin, pool: pool, providers: providers))
+            try Task.checkCancellation()
+            return scan
+        }
+        let scan = try await read(address)
+        var evidence = EVMContractEvidence(code: scan)
+        switch scan.format {
+        case .empty, .unsupported:
+            return evidence
+        case .delegation(let target):
+            evidence.delegationCode = try await read(target)
+            return evidence
+        case .legacy, .minimalClone:
+            break
+        }
+        var unread: [String] = []
+        let slots = EVMProxySlots.all
+        let words: [[UInt8]] = try await Self.bounded(slots.count) { index in
+            try await self.storageWord(chain, address, slot: slots[index], block: pin, pool: pool, providers: providers)
+        }
+        evidence.malformedSlots = EVMProxyReading.malformedSlots(words: words)
+        if scan.format == .legacy, !scan.hasDelegateCall, let idle = EVMProxyReading.resolve(words: words, code: scan) {
+            // Slot preenchido sem DELEGATECALL: nao e proxy, e a logica e o proprio codigo.
+            evidence.idleProxySlot = idle.implementation ?? idle.beacon
+        }
+
+        var current = scan, currentAddress = address
+        var visited: Set<EVMAddress> = [address]
+        walk: while true {
+            var hop: EVMProxyReading?
+            switch current.format {
+            case .minimalClone(let target):
+                hop = EVMProxyReading(kind: .minimalClone, implementation: target, admin: nil)
+            case .legacy where current.hasDelegateCall:
+                let top = evidence.proxies.isEmpty
+                hop = EVMProxyReading.resolve(words: words, code: current, requirePushedSlot: !top)
+                if hop == nil, top, current.mentions(EVMKnownFunctions.implementation.selector),
+                   let word = try await probe(chain, address, EVMKnownFunctions.implementation, block: pin, pool: pool, providers: providers, unread: &unread),
+                   let implementation = EVMProxySlots.address(inWord: word) {
+                    hop = EVMProxyReading(kind: .implementationGetter, implementation: implementation, admin: nil, confirmed: false)
+                }
+                if let found = hop, found.kind == .eip1967Beacon, let beacon = found.beacon {
+                    let implementation = try await probe(
+                        chain, beacon, EVMKnownFunctions.implementation, from: address, block: pin, pool: pool, providers: providers, unread: &unread
+                    ).flatMap(EVMProxySlots.address(inWord:))
+                    let owner = try await probe(chain, beacon, EVMKnownFunctions.owner, block: pin, pool: pool, providers: providers, unread: &unread)
+                        .flatMap(EVMProxySlots.address(inWord:))
+                    hop = EVMProxyReading(kind: .eip1967Beacon, implementation: implementation, admin: owner ?? found.admin, beacon: beacon, confirmed: found.confirmed)
+                }
+                // A implementacao de um UUPS empurra o proprio slot (o `upgradeTo` grava nele) e
+                // resolve para si mesma: e a logica, nao outro salto.
+                if !top, hop?.implementation == currentAddress { hop = nil }
+            default:
+                hop = nil
+            }
+            guard let hop else { break walk }
+            guard evidence.proxies.count < EVMContractEvidence.maxProxyHops else {
+                evidence.chainProblem = .tooDeep
+                break walk
+            }
+            evidence.proxies.append(hop)
+            guard let next = hop.implementation else {
+                evidence.chainProblem = .unknownImplementation
+                break walk
+            }
+            guard visited.insert(next).inserted else {
+                evidence.chainProblem = .loop(next)
+                break walk
+            }
+            let nextScan = try await read(next)
+            evidence.implementationCodes.append(nextScan)
+            switch nextScan.format {
+            case .legacy, .minimalClone:
+                current = nextScan
+                currentAddress = next
+            case .empty:
+                evidence.chainProblem = .noCode(next)
+                break walk
+            case .delegation, .unsupported:
+                evidence.chainProblem = .notLegacy(next)
+                break walk
+            }
+        }
+
+        let probes = EVMContractEvidence.probes(evidence.constants)
+        let answers: [ProbeAnswer] = try await Self.bounded(probes.count) { index in
+            try await self.probeAnswer(chain, address, probes[index], block: pin, pool: pool, providers: providers)
+        }
+        var owners: [EVMOwnerReading] = []
+        for (index, function) in probes.enumerated() {
+            let word: [UInt8]
+            switch answers[index] {
+            case .word(let value): word = value
+            case .unread: unread.append(function.signature); continue
+            case .reverted:
+                // `paused()` que esta no codigo e reverte: nao da para saber se esta pausado.
+                if function == EVMKnownFunctions.paused { unread.append(function.signature) }
+                continue
+            }
+            let value = BigUInt(bigEndian: word)
+            switch function {
+            case EVMKnownFunctions.owner, EVMKnownFunctions.getOwner:
+                let reading = EVMOwnerReading.from(word: word)
+                if reading == .unread { unread.append(function.signature) }
+                owners.append(reading)
+            case EVMKnownFunctions.paused:
+                if let flag = value.uint64, flag <= 1 { evidence.paused = flag == 1 } else { unread.append(function.signature) }
+            case EVMKnownFunctions.decimals:
+                if let places = value.uint64, places <= 255 { evidence.decimals = Int(places) } else { unread.append(function.signature) }
+            case EVMKnownFunctions.totalSupply:
+                evidence.totalSupply = value
+            default:
+                break
+            }
+        }
+        evidence.owner = EVMOwnerReading.combined(owners)
+        evidence.unreadProbes = unread
+        return evidence
+    }
+
+    /// `count` trabalhos em paralelo, no maximo `limit` ao mesmo tempo (nenhum provedor recebe
+    /// rajada), com os resultados na ordem dos indices.
+    static func bounded<T: Sendable>(_ count: Int, limit: Int = 4, _ work: @escaping @Sendable (Int) async throws -> T) async throws -> [T] {
+        try await withThrowingTaskGroup(of: (Int, T).self) { group in
+            var results = [T?](repeating: nil, count: count)
+            var next = 0
+            while next < min(limit, count) {
+                let index = next
+                group.addTask { (index, try await work(index)) }
+                next += 1
+            }
+            while let (index, value) = try await group.next() {
+                results[index] = value
+                if next < count {
+                    let following = next
+                    group.addTask { (following, try await work(following)) }
+                    next += 1
+                }
+            }
+            return results.compactMap { $0 }
+        }
+    }
+
+    /// A leitura do bytecode, fora do actor (ate 64 KB, linear).
+    static func scanned(_ code: [UInt8]) async -> EVMBytecodeScan {
+        await Task.detached { EVMBytecodeScan.scan(code) }.value
+    }
+
+    enum ProbeAnswer: Sendable {
+        case word([UInt8])
+        case reverted
+        /// Fontes sem acordo, rede, retorno curto.
+        case unread
+    }
+
+    /// Uma sonda, sem lancar: so o cancelamento sobe.
+    private func probeAnswer(
+        _ chain: Chain, _ contract: EVMAddress, _ function: EVMKnownFunction, from: EVMAddress? = nil, block: String,
+        pool: ProviderPool, providers: [Provider]
+    ) async throws -> ProbeAnswer {
+        do {
+            return .word(try await callWord(chain, contract, function, from: from, block: block, pool: pool, providers: providers))
+        } catch ReaderError.executionReverted {
+            try Task.checkCancellation()
+            return .reverted
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            return .unread
+        }
+    }
+
+    /// Uma sonda: a palavra, ou nil quando a funcao reverte. Outro erro (fontes sem acordo,
+    /// rede, retorno curto) poe a assinatura em `unread` e tambem da nil. Cancelamento sobe.
+    private func probe(
+        _ chain: Chain, _ contract: EVMAddress, _ function: EVMKnownFunction, from: EVMAddress? = nil, block: String,
+        pool: ProviderPool, providers: [Provider], unread: inout [String]
+    ) async throws -> [UInt8]? {
+        do {
+            return try await callWord(chain, contract, function, from: from, block: block, pool: pool, providers: providers)
+        } catch ReaderError.executionReverted {
+            try Task.checkCancellation()
+            return nil
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            unread.append(function.signature)
+            return nil
+        }
+    }
+
+    /// O codigo de uma conta, com dois provedores concordando no bloco fixado.
+    private func code(_ chain: Chain, _ address: EVMAddress, block: String, pool: ProviderPool, providers: [Provider]) async throws -> [UInt8] {
+        let transport = self.transport
+        return try await Quorum.agree(providers, pool: pool, field: "eth_getCode") { provider in
+            try await self.verify(provider, chain: chain)
+            return try await Self.call(transport, provider.baseURL, "eth_getCode", [.string(address.checksummed), .string(block)])
+                .hexData("eth_getCode")
+        }
+    }
+
+    /// Uma palavra de armazenamento, com dois provedores concordando.
+    private func storageWord(
+        _ chain: Chain, _ address: EVMAddress, slot: [UInt8], block: String, pool: ProviderPool, providers: [Provider]
+    ) async throws -> [UInt8] {
+        let transport = self.transport
+        let params: [StrictJSON] = [.string(address.checksummed), .string(Hex.encode(slot, prefix: true)), .string(block)]
+        return try await Quorum.agree(providers, pool: pool, field: "eth_getStorageAt") { provider in
+            try await self.verify(provider, chain: chain)
+            let word = try await Self.call(transport, provider.baseURL, "eth_getStorageAt", params).hexData("eth_getStorageAt")
+            guard word.count == 32 else { throw ReaderError.malformed(field: "eth_getStorageAt") }
+            return word
+        }
+    }
+
+    /// A primeira palavra do retorno de uma funcao sem argumento, com dois provedores
+    /// concordando. `from`: quem chama (o proxy, na chamada ao beacon).
+    private func callWord(
+        _ chain: Chain, _ contract: EVMAddress, _ function: EVMKnownFunction, from: EVMAddress? = nil, block: String,
+        pool: ProviderPool, providers: [Provider]
+    ) async throws -> [UInt8] {
+        let transport = self.transport
+        let data = Hex.encode(EVMKnownFunctions.calldata(function), prefix: true)
+        var object: [String: StrictJSON] = ["to": .string(contract.checksummed), "data": .string(data)]
+        if let from { object["from"] = .string(from.checksummed) }
+        let request: StrictJSON = .object(object)
+        return try await Quorum.agree(providers, pool: pool, field: function.signature) { provider in
+            try await self.verify(provider, chain: chain)
+            let returned = try await Self.call(transport, provider.baseURL, "eth_call", [request, .string(block)]).hexData(function.signature)
+            guard returned.count >= 32 else { throw ReaderError.malformed(field: function.signature) }
+            return Array(returned.prefix(32))
+        }
+    }
+
     // MARK: Transmissao e acompanhamento
 
     /// Transmite os mesmos bytes assinados a dois provedores. Aceita se pelo menos um
@@ -543,7 +817,7 @@ public actor EVMReader {
         if vistas >= 2 { return .seen }
         // Desconhecida so com a resposta de todos os operadores da rede: um que falhou, deu 429 ou esta no banco do
         // circuit breaker pode ser justamente o que tem a transacao (setima passada da auditoria de 03/11/2026).
-        let todos = Set((rpcProviders[chain.id] ?? []).filter { !wrongNetwork.contains(chain.id + "|" + $0.name) }.map(\.operatorName))
+        let todos = Set((rpcProviders[chain.id] ?? []).filter { !wrongNetwork.contains(Self.checkKey(chain, $0)) }.map(\.operatorName))
         let responderam = Set(answers.map(\.provider.operatorName))
         if vistas == 0, answers.count >= 2, responderam == todos { return .unknown }
         return .partial
@@ -803,15 +1077,21 @@ public actor EVMReader {
             throw ReaderError.invalidInput("rede sem RPC")
         }
         let pool = self.pool(chain.id, list)
-        let providers = await pool.available().filter { !wrongNetwork.contains(chain.id + "|" + $0.name) }
+        let providers = await pool.available().filter { !wrongNetwork.contains(Self.checkKey(chain, $0)) }
         guard !providers.isEmpty else { throw ReaderError.wrongNetwork }
         return (pool, providers)
+    }
+
+    /// A chave da conferencia de chainId: a rede e a URL do provedor (dois provedores com o
+    /// mesmo nome e URLs diferentes, como os de leitura e os de simulacao, sao conferidos cada um).
+    static func checkKey(_ chain: Chain, _ provider: Provider) -> String {
+        chain.id + "|" + provider.baseURL.absoluteString
     }
 
     /// `eth_chainId` do provedor contra o compilado, uma vez por sessao. Falha de
     /// transporte nao conta como conferido: tenta de novo na proxima.
     func verify(_ provider: Provider, chain: Chain) async throws {
-        let key = chain.id + "|" + provider.name
+        let key = Self.checkKey(chain, provider)
         guard !wrongNetwork.contains(key) else { throw ReaderError.wrongNetwork }
         let task: Task<Bool, Error>
         if let existing = chainIDChecks[key] {

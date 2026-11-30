@@ -46,11 +46,17 @@ public struct SolanaNetworkState: Sendable, Equatable {
     /// `unitsConsumed * 1,1` de uma simulacao, se houver. Sem ela, vale o limite
     /// padrao compilado de cada tipo de envio.
     public let simulatedComputeUnits: UInt32?
+    /// Escalibur Cold: o valor guardado na conta de nonce da Escalibur do dono (`SolanaDurableNonce`), lido da rede. Com
+    /// ele, a transacao comeca avancando o nonce e usa este valor no lugar do blockhash recente: ela nao vence nos 60 a
+    /// 90 s do blockhash, so quando o proximo envio da conta avancar o nonce.
+    public let durableNonce: SolanaBlockhash?
 
     public init(
         recentBlockhash: SolanaBlockhash, lastValidBlockHeight: UInt64, currentBlockHeight: UInt64, fetchedAt: Date,
-        balance: BigUInt, rentExemptMinimum: BigUInt, suggestedComputeUnitPrice: UInt64, simulatedComputeUnits: UInt32? = nil
+        balance: BigUInt, rentExemptMinimum: BigUInt, suggestedComputeUnitPrice: UInt64, simulatedComputeUnits: UInt32? = nil,
+        durableNonce: SolanaBlockhash? = nil
     ) {
+        self.durableNonce = durableNonce
         self.recentBlockhash = recentBlockhash
         self.lastValidBlockHeight = lastValidBlockHeight
         self.currentBlockHeight = currentBlockHeight
@@ -59,6 +65,20 @@ public struct SolanaNetworkState: Sendable, Equatable {
         self.rentExemptMinimum = rentExemptMinimum
         self.suggestedComputeUnitPrice = suggestedComputeUnitPrice
         self.simulatedComputeUnits = simulatedComputeUnits
+    }
+}
+
+extension SolanaNetworkState {
+    /// O mesmo estado sem o nonce: a transacao usa o blockhash recente.
+    public var withoutDurableNonce: SolanaNetworkState { withDurableNonce(nil) }
+
+    /// O mesmo estado com o valor da conta de nonce da Escalibur (Escalibur Cold).
+    public func withDurableNonce(_ nonce: SolanaBlockhash?) -> SolanaNetworkState {
+        SolanaNetworkState(
+            recentBlockhash: recentBlockhash, lastValidBlockHeight: lastValidBlockHeight, currentBlockHeight: currentBlockHeight,
+            fetchedAt: fetchedAt, balance: balance, rentExemptMinimum: rentExemptMinimum,
+            suggestedComputeUnitPrice: suggestedComputeUnitPrice, simulatedComputeUnits: simulatedComputeUnits, durableNonce: nonce
+        )
     }
 }
 
@@ -198,6 +218,10 @@ public enum SolanaPlanError: Error, Equatable, Sendable {
     case unknownMintExtension(String)
     case transactionTooLarge(Int)
     case verificationFailed(SolanaVerificationError)
+    /// "Preparar a Solana": o deposito da conta de nonce lido da rede e zero ou passa de 0,01 SOL (o teto do aparelho).
+    case nonceDepositOutOfRange(BigUInt)
+    /// Os dois provedores deram alugueis que nao fecham: zero, acima do dobro do conhecido, ou um mais que o dobro do outro.
+    case nonceRentDisagreement
 }
 
 // MARK: Planejamento
@@ -270,7 +294,8 @@ public enum SolanaPlanner {
 
         let transaction = try build(
             instructions: instructions, owner: owner, network: network,
-            policy: SolanaVerificationPolicy(owner: owner.publicKey, allowedPrograms: [.computeBudget, .system], allowedRecipients: [to])
+            policy: SolanaVerificationPolicy(owner: owner.publicKey, allowedPrograms: [.computeBudget, .system], allowedRecipients: [to],
+                                             durableNonce: network.durableNonce == nil ? nil : .advance)
         )
 
         let feePercent = percent(fee, of: lamports)
@@ -289,6 +314,122 @@ public enum SolanaPlanner {
         let review = PlanReview(
             kind: .send, title: kitText("Enviar \(SolanaAmountText.sol(lamports))"), lines: lines, warnings: warnings, recipient: to.base58,
             outgoing: .native(.solana, BigUInt(amount))
+        )
+        return SigningPlan(walletID: walletID, chain: .solana, review: review, transactions: [transaction], createdAt: now)
+    }
+
+    // MARK: Preparar a Solana (Escalibur Cold)
+
+    /// O deposito do "Preparar a Solana" a partir do aluguel de 80 bytes lido em dois provedores: o maior, se nenhum for zero,
+    /// o maior nao passar do dobro do conhecido (`SolanaDurableNonce.knownRentLamports`) e um nao passar do dobro do outro.
+    /// Um provedor so poderia mandar o dono depositar ate 0,01 SOL sem motivo.
+    public static func nonceDeposit(_ readings: [BigUInt]) throws -> BigUInt {
+        guard readings.count >= 2, let low = readings.min(), let high = readings.max(), !low.isZero,
+              high <= BigUInt(2 * SolanaDurableNonce.knownRentLamports), high <= low * 2
+        else { throw SolanaPlanError.nonceRentDisagreement }
+        return high
+    }
+
+    /// O limite de computacao do "Preparar a Solana" sem simulacao (duas instrucoes do System Program, com folga).
+    public static let prepareNonceComputeUnits: UInt32 = 10_000
+
+    /// "Preparar a Solana": uma vez por conta, antes do primeiro envio pela Escalibur Cold. Cria a conta de nonce da Escalibur
+    /// desta carteira (`CreateAccountWithSeed`, o dono paga e e a base, 80 bytes, do System Program) e a inicia com o dono como
+    /// autoridade (`InitializeNonceAccount`), com nada alem do orcamento de computacao. Ainda usa o blockhash recente (a
+    /// transacao vence em 60 a 90 s; se vencer, nada sai e o app monta de novo).
+    ///
+    /// `deposit`: o minimo isento de aluguel para 80 bytes, lido da rede (`getMinimumBalanceForRentExemption(80)`); acima de
+    /// 0,01 SOL, recusa (o aparelho tambem recusa). O deposito fica na conta de nonce, da propria carteira.
+    ///
+    /// `existing`: o saldo que o endereco da conta de nonce ja tem (alguem mandou SOL para ele; conta do System Program sem
+    /// dados, `SolanaEscaliburNonce.funded`). Ai o `CreateAccountWithSeed` falharia para sempre, e a segunda forma vai no
+    /// lugar dele: `Transfer` so do que falta para o minimo (nenhum, se ja houver o bastante), `AllocateWithSeed` e
+    /// `InitializeNonceAccount`.
+    public static func planPrepareNonce(
+        walletID: UUID, owner: SolanaOwner, deposit: BigUInt, existing: UInt64? = nil, network: SolanaNetworkState, now: Date = .now
+    ) throws -> SigningPlan {
+        try checkOwner(owner)
+        try checkFreshness(network, now: now)
+        guard let lamports = deposit.uint64, lamports > 0, lamports <= SolanaDurableNonce.maximumRentLamports else {
+            throw SolanaPlanError.nonceDepositOutOfRange(deposit)
+        }
+        // O que sai do dono para a conta de nonce: o deposito inteiro na conta nova; na que ja tem saldo, so o que falta.
+        let moved: UInt64 = existing.map { lamports > $0 ? lamports - $0 : 0 } ?? lamports
+        // Sem o nonce: a preparacao e a transacao que cria a conta, com blockhash recente.
+        let recent = network.withoutDurableNonce
+        let units = try computeUnits(recent, default: prepareNonceComputeUnits)
+        let price = cappedPrice(recent.suggestedComputeUnitPrice, units: units)
+        let fee = networkFee(price: price, units: units)
+        try checkRemainder(balance: recent.balance, fee: fee, spend: fee + BigUInt(moved), minimum: recent.rentExemptMinimum)
+
+        var instructions = [SolanaComputeBudgetInstruction.setComputeUnitLimit(units)]
+        if price > 0 { instructions.append(SolanaComputeBudgetInstruction.setComputeUnitPrice(microLamports: price)) }
+        instructions += existing == nil
+            ? SolanaDurableNonce.prepareInstructions(owner: owner.publicKey, lamports: lamports)
+            : SolanaDurableNonce.prepareOccupiedInstructions(owner: owner.publicKey, topUp: moved)
+        let transaction = try build(
+            instructions: instructions, owner: owner, network: recent,
+            policy: SolanaVerificationPolicy(owner: owner.publicKey, allowedPrograms: [.computeBudget, .system], allowedRecipients: [],
+                                             durableNonce: .prepare)
+        )
+        let nonce = SolanaDurableNonce.address(owner: owner.publicKey)
+        let depositLine: PlanReview.Line
+        if existing == nil {
+            depositLine = PlanReview.Line(kitText("Fica na conta de nonce"), SolanaAmountText.sol(deposit), role: .deposit)
+        } else if moved > 0 {
+            depositLine = PlanReview.Line(kitText("Completa a conta de nonce"), SolanaAmountText.sol(BigUInt(moved)), role: .deposit)
+        } else {
+            depositLine = PlanReview.Line(kitText("Fica na conta de nonce"), kitText("Nenhum depósito novo, a conta de nonce já tem saldo"), role: .deposit)
+        }
+        var lines = [
+            PlanReview.Line(kitText("Conta de nonce"), nonce.base58, verbatim: true, role: .assetReference),
+            depositLine,
+            PlanReview.Line(kitText("Taxa da rede"), SolanaAmountText.sol(fee)),
+        ]
+        let priority = fee - BigUInt(SolanaLimits.lamportsPerSignature)
+        if !priority.isZero { lines.append(PlanReview.Line(kitText("Inclui prioridade"), SolanaAmountText.sol(priority))) }
+        lines.append(PlanReview.Line(kitText("Saldo de SOL depois"), SolanaAmountText.sol(recent.balance - fee - BigUInt(moved))))
+        // Nada vai para a conta de outra pessoa: o deposito fica na conta de nonce desta carteira, o "destino" da revisao.
+        let review = PlanReview(
+            kind: .send, title: kitText("Preparar a Solana"), lines: lines, warnings: [], recipient: nonce.base58,
+            outgoing: .native(.solana, BigUInt(moved))
+        )
+        return SigningPlan(walletID: walletID, chain: .solana, review: review, transactions: [transaction], createdAt: now)
+    }
+
+    /// "Anular" um envio da Escalibur Cold assinado e nao transmitido: um envio de 1 lamport para a propria conta, com o nonce
+    /// duravel da Escalibur na frente. Ao entrar, ele avanca o nonce, e todo envio assinado antes com o valor antigo deixa de
+    /// valer. O aparelho aceita (o SEND com nonce leva um envio de SOL para um endereco, a propria conta inclusive); o
+    /// planejador do envio comum recusa a propria conta como destino, e por isso este plano e proprio.
+    public static func planVoidNonce(walletID: UUID, owner: SolanaOwner, network: SolanaNetworkState, now: Date = .now) throws -> SigningPlan {
+        try checkOwner(owner)
+        try checkFreshness(network, now: now)
+        guard network.durableNonce != nil else { throw SolanaPlanError.verificationFailed(.durableNonceFirstInstruction) }
+        let units = try computeUnits(network, default: solTransferComputeUnits)
+        let price = cappedPrice(network.suggestedComputeUnitPrice, units: units)
+        let fee = networkFee(price: price, units: units)
+        // O lamport volta para a mesma conta: sai so a taxa.
+        try checkRemainder(balance: network.balance, fee: fee, spend: fee, minimum: network.rentExemptMinimum)
+
+        var instructions = [SolanaComputeBudgetInstruction.setComputeUnitLimit(units)]
+        if price > 0 { instructions.append(SolanaComputeBudgetInstruction.setComputeUnitPrice(microLamports: price)) }
+        instructions.append(SolanaSystemInstruction.transfer(from: owner.publicKey, to: owner.publicKey, lamports: 1))
+        let transaction = try build(
+            instructions: instructions, owner: owner, network: network,
+            policy: SolanaVerificationPolicy(owner: owner.publicKey, allowedPrograms: [.computeBudget, .system], allowedRecipients: [owner.publicKey],
+                                             durableNonce: .advance)
+        )
+        var lines = [
+            PlanReview.Line(kitText("Para"), owner.publicKey.base58, verbatim: true, role: .recipient),
+            PlanReview.Line(kitText("Valor"), SolanaAmountText.sol(1)),
+            PlanReview.Line(kitText("Taxa da rede"), SolanaAmountText.sol(fee)),
+        ]
+        let priority = fee - BigUInt(SolanaLimits.lamportsPerSignature)
+        if !priority.isZero { lines.append(PlanReview.Line(kitText("Inclui prioridade"), SolanaAmountText.sol(priority))) }
+        lines.append(PlanReview.Line(kitText("Saldo depois"), SolanaAmountText.sol(network.balance - fee)))
+        let review = PlanReview(
+            kind: .send, title: kitText("Anular o envio assinado"), lines: lines, warnings: [], recipient: owner.publicKey.base58,
+            outgoing: .native(.solana, 1)
         )
         return SigningPlan(walletID: walletID, chain: .solana, review: review, transactions: [transaction], createdAt: now)
     }
@@ -407,9 +548,11 @@ public enum SolanaPlanner {
             owner: owner.publicKey, amount: rawAmount, decimals: token.decimals
         ))
 
+        if network.durableNonce != nil { programs.insert(.system) }
         let transaction = try build(
             instructions: instructions, owner: owner, network: network,
-            policy: SolanaVerificationPolicy(owner: owner.publicKey, allowedPrograms: programs, allowedRecipients: [destinationAccount])
+            policy: SolanaVerificationPolicy(owner: owner.publicKey, allowedPrograms: programs, allowedRecipients: [destinationAccount],
+                                             durableNonce: network.durableNonce == nil ? nil : .advance)
         )
 
         let decimals = Int(token.decimals)
@@ -487,7 +630,10 @@ public enum SolanaPlanner {
     }
 
     static func computeUnits(_ network: SolanaNetworkState, default fallback: UInt32) throws -> UInt32 {
-        guard let simulated = network.simulatedComputeUnits else { return fallback }
+        // Sem simulacao, o padrao compilado mais o avanco do nonce da Escalibur, quando ele vai na frente; a simulacao ja o mede.
+        guard let simulated = network.simulatedComputeUnits else {
+            return network.durableNonce == nil ? fallback : fallback + advanceNonceComputeUnits
+        }
         guard simulated > 0, simulated <= SolanaLimits.maxComputeUnitLimit else {
             throw SolanaPlanError.invalidComputeUnitLimit(simulated)
         }
@@ -524,13 +670,28 @@ public enum SolanaPlanner {
         }
     }
 
+    /// O que o `AdvanceNonceAccount` acrescenta ao orcamento de computacao (uma instrucao do System Program).
+    static let advanceNonceComputeUnits: UInt32 = 450
+
     /// Compila, confere com o verificador e embrulha na transacao assinavel.
+    ///
+    /// Com o nonce duravel da Escalibur (`network.durableNonce`, so na Escalibur Cold), o `AdvanceNonceAccount` entra como a
+    /// PRIMEIRA instrucao e o "blockhash" e o valor do nonce (o limite de computacao ja conta o avanco, `computeUnits`), e a
+    /// transacao nao tem altura de validade (o acompanhamento nunca a da por vencida: vale ate o proximo envio da conta).
     static func build(
         instructions: [SolanaInstruction], owner: SolanaOwner, network: SolanaNetworkState, policy: SolanaVerificationPolicy
     ) throws -> SolanaTransaction {
+        var instructions = instructions
+        var blockhash = network.recentBlockhash
+        var lastValid = network.lastValidBlockHeight
+        if let nonce = network.durableNonce {
+            instructions.insert(SolanaDurableNonce.advance(owner: owner.publicKey), at: 0)
+            blockhash = nonce
+            lastValid = UInt64.max
+        }
         // Formato legado: cabe tudo que a carteira envia sem tabela de enderecos, e
         // o historico da conta fica legivel por RPC sem `maxSupportedTransactionVersion`.
-        let message = try SolanaMessage.compileLegacy(payer: owner.publicKey, instructions: instructions, recentBlockhash: network.recentBlockhash)
+        let message = try SolanaMessage.compileLegacy(payer: owner.publicKey, instructions: instructions, recentBlockhash: blockhash)
         do {
             _ = try SolanaMessageVerifier.verify(message, policy: policy)
         } catch let error as SolanaVerificationError {
@@ -538,7 +699,7 @@ public enum SolanaPlanner {
         }
         do {
             return try SolanaTransaction(
-                message: message, signerPath: owner.path, signer: owner.publicKey, lastValidBlockHeight: network.lastValidBlockHeight
+                message: message, signerPath: owner.path, signer: owner.publicKey, lastValidBlockHeight: lastValid
             )
         } catch SolanaTransactionProblem.tooLarge(let size) {
             throw SolanaPlanError.transactionTooLarge(size)

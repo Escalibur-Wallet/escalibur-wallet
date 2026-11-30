@@ -3,24 +3,10 @@ import EscaliburCore
 import EscaliburEngines
 import Foundation
 
-/// Uma ordem limite que o dono pediu para refazer quando vencer (o LimitRenewal do iOS).
-///
-/// Sem servidor, e com a chave so no celular, nada refaz a ordem sozinho: quem assina e o dono. O
-/// app guarda os dados da ordem nos metadados cifrados (rede, ativos, valor, preco e prazo; nada de
-/// segredo), avisa quando o prazo acaba e, na abertura seguinte, pergunta se refaz. Refazer passa
-/// pela mesma revisao, PIN ou biometria e assinatura de qualquer ordem.
-struct LimitRenewal: Codable, Equatable, Hashable {
-    /// O id da ordem na rede: o UID da CoW.
-    let orderID: String
-    let walletID: UUID
-    let chainID: String
-    let sellAssetID: String
-    let buyAssetID: String
-    let amountIn: BigUInt
-    let minimumOut: BigUInt
-    let validFor: TimeInterval
-    let expiresAt: Date
-}
+// O registro de "Refazer quando vencer" (`LimitRenewal`) e o que sobra de cada ordem vencida (`TradeEngine.renewalLeft`) moram no
+// Kit (LimitRenewalCheck.swift), os mesmos do iOS, em qualquer livro: so na CoW, so na 1inch e nas duas (29/11/2026). Sem
+// servidor, e com a chave so no celular, nada refaz a ordem sozinho: o app avisa quando o prazo acaba e, na abertura seguinte,
+// pergunta se refaz. Refazer passa pela mesma revisao, PIN ou biometria e assinatura de qualquer ordem.
 
 enum Renovacoes {
     /// Uma ordem vencida, pronta para a pergunta: o que ainda falta vender (ela pode ter saido em
@@ -48,23 +34,21 @@ enum Renovacoes {
     /// que some pode ter executado, e o app nao saberia se refaz.
     static func suporta(_ rede: Chain) -> Bool { CoWProtocol.supports(rede) }
 
+    /// A ordem da lista com refazer ligado: a da CoW e a so da 1inch pelo id, a irma da 1inch de uma dupla pelo hash dela, como no iOS.
     static func renova(_ id: String) -> Bool {
-        Sessao.shared.metadata.limitRenewals?.contains { $0.orderID == id } == true
+        let id = id.lowercased()
+        return Sessao.shared.metadata.limitRenewals?.contains { $0.orderID.lowercased() == id || $0.oneInchHash?.lowercased() == id } == true
     }
 
-    /// Depois de a ordem ir para a rede: guarda os dados e marca o aviso do fim do prazo, lido do
-    /// proprio UID (os ultimos 4 bytes sao o `validTo`).
-    /// `avisar`: o aviso do fim do prazo. A carteira com passphrase fica sem ele: a hora do aviso e o fim do prazo
-    /// que o UID traz, e liga o aviso a ordem e ao dono; a pergunta aparece ao destravar (setima passada de 03/11/2026).
+    /// Depois de a ordem ir para a rede: guarda os dados e marca o aviso do fim do prazo. O livro e o prazo saem da ordem enviada
+    /// (`LimitRenewal(plan:ids:request:)`, como no iOS): o `validTo` do UID da CoW, ou a expiracao gravada na da 1inch, nunca o
+    /// hash de 32 bytes lido como UID.
+    /// `avisar`: o aviso do fim do prazo. A carteira com passphrase fica sem ele: a hora do aviso e o fim do prazo da ordem,
+    /// e liga o aviso a ordem e ao dono; a pergunta aparece ao destravar (setima passada de 03/11/2026).
     /// `epoca`: a do apagar tudo, lida antes do envio: depois de um apagar, a ordem antiga nao entra (decima segunda passada).
-    static func registrar(_ id: String, pedido: LimitOrderRequest, avisar: Bool, epoca: Int) {
-        guard Vigias.epocaAgora == epoca, suporta(pedido.chain), id.hasPrefix("0x"), let uid = Hex.decode(id),
-              let vence = CoWProtocol.validTo(ofUID: uid) else { return }
-        let registro = LimitRenewal(
-            orderID: id, walletID: pedido.walletID, chainID: pedido.chain.id, sellAssetID: pedido.sell.id, buyAssetID: pedido.buy.id,
-            amountIn: pedido.amountIn, minimumOut: pedido.minimumOut, validFor: pedido.validFor ?? CoWProtocol.untilCancelledValidity,
-            expiresAt: Date(timeIntervalSince1970: TimeInterval(vence))
-        )
+    static func registrar(_ ids: [String], plano: SigningPlan, pedido: LimitOrderRequest, avisar: Bool, epoca: Int) {
+        guard Vigias.epocaAgora == epoca, suporta(pedido.chain), let registro = LimitRenewal(plan: plano, ids: ids, request: pedido) else { return }
+        let id = registro.orderID
         // Depois do envio da ordem: vale mesmo que o app tenha travado durante ele.
         Sessao.shared.alterarOuDepois { metadata in
             // A carteira da ordem ainda esta aqui: depois de um apagar tudo, o destravar seguinte e o de outra.
@@ -125,20 +109,15 @@ enum Renovacoes {
                 esquecer(registro.orderID)
                 continue
             }
-            guard let andamento = try? await motor.orderProgress(id: registro.orderID, account: conta) else { continue }
-            switch andamento.state {
-            case .filled, .cancelled:
-                esquecer(registro.orderID)
-            case .open:
+            // Pela rede, em qualquer livro (`renewalLeft`, como no iOS): sem resposta, fica para a proxima vez.
+            switch await motor.renewalLeft(registro, account: conta, now: agora) {
+            case .unknown, .open:
                 continue
-            case .expired:
-                let resta = registro.amountIn - min(andamento.soldSell, registro.amountIn)
-                guard !resta.isZero else {
-                    esquecer(registro.orderID)
-                    continue
-                }
+            case .done:
+                esquecer(registro.orderID)
+            case .redo(let resta, let fracao):
                 achadas.append(Vencida(registro: registro, rede: rede, vende: vende, compra: compra, quantia: resta,
-                                       minimo: minimo(registro, resta: resta), fracao: andamento.fraction))
+                                       minimo: minimo(registro, resta: resta), fracao: fracao))
             }
         }
         // A carteira ainda e a escolhida, ainda existe e o app nao travou no meio.
@@ -196,15 +175,25 @@ enum Renovacoes {
         }
         let fracao = v.fracao * 100
         let restantes = pendentes.count - 1
+        // Pagando com stablecoin ou BNB, a ordem e uma compra e o preco e o do token comprado (`LimitPriceSide`), como no iOS.
+        let comprando = LimitPriceSide.of(sell: v.vende, buy: v.compra) == .buy
+        let linha: (ativo: String, preco: String, moeda: String) = {
+            guard comprando else { return (v.vende.symbol, Fmt.agrupado(alvo, casas: 6, aparar: true), v.compra.symbol) }
+            let texto = LimitPriceSide.buyPriceText(amountIn: v.quantia, minimumOut: v.minimo, sellDecimals: v.vende.decimals,
+                                                    buyDecimals: v.compra.decimals) ?? "0"
+            return (v.compra.symbol, Fmt.agrupado(Double(texto) ?? 0, casas: 6, aparar: true), v.vende.symbol)
+        }()
         return Pergunta(
             id: v.registro.orderID, vende: Troca.dto(v.vende),
             titulo: preencher(Textos.t("Vender %@"), Fmt.cripto(v.quantia, casas: v.vende.decimals, simbolo: v.vende.symbol)),
             minimo: preencher(Textos.t("por no mínimo %@"), Fmt.cripto(v.minimo, casas: v.compra.decimals, simbolo: v.compra.symbol)),
-            texto: preencher(Textos.t("1 %@ a %@ %@, na %@. Refeita, vale por mais %@."), v.vende.symbol, Fmt.agrupado(alvo, casas: 6, aparar: true),
-                             v.compra.symbol, v.rede.name, validade(v.registro.validFor)),
+            texto: preencher(Textos.t("1 %@ a %@ %@, na %@. Refeita, vale por mais %@."), linha.ativo, linha.preco,
+                             linha.moeda, v.rede.name, validade(v.registro.validFor)),
             parcial: v.fracao > 0 ? preencher(Textos.t("%@ da ordem chegou a sair antes de vencer. Refazer vende o que falta, no mesmo preço."),
                                               Fmt.agrupado(fracao, casas: fracao < 10 ? 1 : 0, aparar: true) + "%") : nil,
-            abaixoDoMercado: abaixo ? Textos.t("O mercado já paga mais que o preço desta ordem. Refeita agora, ela sai na hora, ao preço de mercado ou melhor.") : nil,
+            abaixoDoMercado: !abaixo ? nil : comprando
+                ? Textos.t("O preço de mercado já está abaixo do preço desta ordem. Refeita agora, ela sai na hora, ao preço de mercado ou melhor.")
+                : Textos.t("O mercado já paga mais que o preço desta ordem. Refeita agora, ela sai na hora, ao preço de mercado ou melhor."),
             mais: restantes <= 0 ? nil : restantes == 1 ? Textos.t("Mais 1 ordem vencida depois desta")
                 : preencher(Textos.t("Mais %lld ordens vencidas depois desta"), "\(restantes)")
         )

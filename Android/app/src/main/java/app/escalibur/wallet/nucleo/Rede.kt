@@ -50,9 +50,13 @@ object Rede {
         else -> null
     }
 
-    /** Os caminhos, iguais aos do HTTPClient.pathPrefixes (o verificar.sh confere): do GitHub, so as logos da Trust Wallet. */
+    /**
+     * Os caminhos, iguais aos do HTTPClient.pathPrefixes (o verificar.sh confere): do GitHub, so as logos da Trust Wallet;
+     * da Ankr, so o XRP Ledger.
+     */
     private fun caminhoDo(host: String): String? = when (host) {
         "raw.githubusercontent.com" -> "/trustwallet/assets/"
+        "rpc.ankr.com" -> "/xrp_mainnet"
         else -> null
     }
 

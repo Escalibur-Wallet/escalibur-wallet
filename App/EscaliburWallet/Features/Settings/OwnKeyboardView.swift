@@ -48,7 +48,7 @@ struct OwnKeyboardView: View {
                     point("eye.slash", String(localized: "O teclado do iPhone não vê as letras"),
                           String(localized: "Sem previsão, ditado nem palavra aprendida no dicionário do aparelho. E as palavras nunca saem do iPhone."))
                     point("wifi.slash", String(localized: "Sem internet"),
-                          String(localized: "O teclado não tem conexão nenhuma, e a tela das palavras fica sem internet enquanto está aberta."))
+                          String(localized: "O teclado não tem conexão nenhuma, e a tela das palavras fica sem internet."))
                 }
                 .padding(Space.base)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -210,7 +210,7 @@ struct KeyboardInfoSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
                 VStack(alignment: .leading, spacing: Space.md) {
                     point("wifi.slash", String(localized: "Sem conexão com a internet"),
-                          String(localized: "O teclado não tem conexão nenhuma, e esta tela inteira fica sem internet enquanto está aberta."))
+                          String(localized: "O teclado não tem conexão nenhuma, e esta tela inteira fica sem internet."))
                     point("eye.slash", String(localized: "O teclado do iPhone não vê as letras"),
                           String(localized: "Nada de previsão, ditado ou palavra aprendida. E as palavras nunca saem do iPhone."))
                     point("lock.fill", String(localized: "Cifrado na tela"),

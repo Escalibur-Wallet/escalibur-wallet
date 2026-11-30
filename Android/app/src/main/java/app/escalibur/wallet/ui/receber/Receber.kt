@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import app.escalibur.wallet.nucleo.Api
 import app.escalibur.wallet.ui.App
 import app.escalibur.wallet.ui.Carteira
+import app.escalibur.wallet.ui.carteira.AvisoSemConferencia
 import app.escalibur.wallet.ui.carteira.CopiaAgora
 import app.escalibur.wallet.ui.carteira.enderecoParaCopiar
 import app.escalibur.wallet.ui.carteira.SeloDeToken
@@ -540,19 +541,30 @@ private fun TelaDoEndereco(
     var dados by remember(ativo.id, enderecoAtual) { mutableStateOf<JSONObject?>(null) }
     // O "Tentar de novo" da rede que ainda nao respondeu: a conferencia roda outra vez (15/11/2026), como no iOS.
     var tentativa by remember(ativo.id, enderecoAtual) { mutableIntStateOf(0) }
+    // Passou a espera da conferencia da abertura (ate 3 s): a rede ainda nao lida tambem mostra o endereco, com o aviso (decisao
+    // do dono, 29/11/2026), como no iOS.
+    var esperou by remember(ativo.id, enderecoAtual) { mutableStateOf(false) }
     // A moeda da busca nao esta na lista da carteira: o endereco e o da conta na rede dela.
     val pedido = remember(ativo.id) { JSONObject().put("ativo", ativo.id).also { if (catalogo != null) it.put("rede", ativo.rede) } }
     LaunchedEffect(ativo.id, enderecoAtual, tentativa) {
+        esperou = false
+        // A rede ja lida mostra o endereco na hora, mesmo sem internet (decisao do dono, 29/11/2026), e a conferencia abaixo
+        // fecha a tela se trouxer uma marca nova.
+        runCatching { Api.objeto("receber.endereco", pedido) }.getOrNull()
+            ?.takeIf { !it.optBoolean("naoLida") && it.optString("endereco").isNotEmpty() }?.let { dados = it }
         // A hora do deposito: a rede desta conta conferida de novo ao abrir, sem esperar a do destravar, como o iOS
-        // (auditoria 8, 14/11/2026). O endereco espera ate 3 s pela resposta, para nao ser copiado antes de uma marca nova
-        // chegar; sem rede, aparece depois disso, e a conferencia segue (rodada 2). Conferida, o endereco volta com o aviso
-        // (ou sem ele) e a marca da Tron que vale agora.
+        // (auditoria 8, 14/11/2026). A rede ainda nao lida espera ate 3 s pela resposta, para o endereco nao ser copiado antes
+        // de uma marca nova chegar (rodada 2); sem resposta, aparece depois disso com o aviso, e a conferencia repete enquanto a
+        // tela estiver aberta (decisao do dono, 29/11/2026). Conferida, o endereco volta com o aviso de outra chave (ou sem ele) e
+        // a marca da Tron que vale agora.
         val inicio = android.os.SystemClock.elapsedRealtime()
         val conferencia = async { runCatching { Api.objeto("receber.conferirControle", JSONObject().put("rede", ativo.rede)) } }
         val resultado = withTimeoutOrNull(3_000) { conferencia.await() }
         // A conferencia que nao foi ate o fim (a pausa) nao libera na hora: o endereco espera os 3 s (rodada 4), como no iOS.
         if (resultado?.isFailure == true) delay((3_000 - (android.os.SystemClock.elapsedRealtime() - inicio)).coerceAtLeast(0))
-        dados = runCatching { Api.objeto("receber.endereco", pedido) }.getOrNull()
+        esperou = true
+        val depois = { JSONObject(pedido.toString()).put("esperou", true) }
+        dados = runCatching { Api.objeto("receber.endereco", depois()) }.getOrNull()
         // A marca de outra conferencia (a completa da importacao) chega com a tela aberta: o endereco e lido de novo, e a tela
         // fecha como no iOS, que le a sessao a cada desenho (rodada 9). Ja agora, sem esperar a conferencia desta tela, que pode
         // levar dezenas de segundos; a primeira emissao le uma vez logo depois de mostrar (rodada 10).
@@ -561,11 +573,21 @@ private fun TelaDoEndereco(
             snapshotFlow {
                 App.estado.carteira?.let { listOf(ativo.rede in it.outroControle, it.tronOutraChave, ativo.rede in it.marcadaEmOutra, ativo.rede in it.naoLidas) }
             }.collect {
-                runCatching { Api.objeto("receber.endereco", pedido) }.getOrNull()?.let { dados = it }
+                runCatching { Api.objeto("receber.endereco", depois()) }.getOrNull()?.let { dados = it }
             }
         }
         if (conferencia.await().isSuccess) {
-            runCatching { Api.objeto("receber.endereco", pedido) }.getOrNull()?.let { dados = it }
+            runCatching { Api.objeto("receber.endereco", depois()) }.getOrNull()?.let { dados = it }
+        }
+        // A rede que nao respondeu e conferida de novo enquanto a tela estiver aberta (decisao do dono, 29/11/2026), como no iOS.
+        while (true) {
+            val atual = App.estado.carteira ?: break
+            // So o que ainda pode receber, como o iOS: tambem a Tron com outra chave no controle sai do laco.
+            if (ativo.rede !in atual.naoLidas || ativo.rede in atual.outroControle || ativo.rede in App.estado.redesDesligadas ||
+                (ativo.rede == "tron" && atual.tronOutraChave)) break
+            delay(15_000)
+            runCatching { Api.objeto("receber.conferirControle", JSONObject().put("rede", ativo.rede)) }
+            runCatching { Api.objeto("receber.endereco", depois()) }.getOrNull()?.let { dados = it }
         }
     }
     val info = dados ?: run {
@@ -606,9 +628,10 @@ private fun TelaDoEndereco(
             }
             return@Column
         }
-        // So a rede ja lida mostra o endereco: sem resposta, ele espera a conferencia, em vez de aparecer depois dos 3 s (pedido do
-        // dono, 15/11/2026, a forma mais segura), como no iOS. O endereco nem sai do nucleo.
-        if (info.optBoolean("naoLida") || endereco.isEmpty()) {
+        // Sem endereco do nucleo (a rede desligada nos Ajustes, que nao e consultada), a tela espera; a rede ainda nao lida da
+        // carteira quente mostra o endereco depois da espera, com o aviso (decisao do dono, 29/11/2026, no lugar da de
+        // 15/11/2026), como no iOS.
+        if (endereco.isEmpty()) {
             Column(Modifier.fillMaxSize().padding(horizontal = Espaco.margem), horizontalAlignment = Alignment.CenterHorizontally,
                    verticalArrangement = Arrangement.spacedBy(Espaco.sm, Alignment.CenterVertically)) {
                 Text(t("Conferindo esta conta na rede"), style = estilo(Tipo.corpo), color = Paleta.tintaSuave)
@@ -649,6 +672,14 @@ private fun TelaDoEndereco(
                 Box(Modifier.fillMaxWidth().padding(top = Espaco.md), contentAlignment = Alignment.Center) { SeletorDeForma(formas, ativo, aoTrocar) }
             }
             EnderecoEmBlocos(endereco, Modifier.padding(top = Espaco.base))
+            if (info.optBoolean("naoLida") && !info.getBoolean("observacao")) {
+                // Sem a resposta da rede: o endereco aparece, e a conferencia segue repetindo com a tela aberta (29/11/2026).
+                AvisoSemConferencia(Modifier.padding(top = Espaco.sm))
+                // A leitura do XRP Ledger recusada pelo relogio: o motivo, que o nucleo manda ja traduzido (lote 2, F2), como no iOS.
+                info.optString("avisoRelogio").takeIf { it.isNotEmpty() && !info.isNull("avisoRelogio") }?.let {
+                    Text(it, style = estilo(Tipo.nota), color = Paleta.cautela, modifier = Modifier.padding(top = Espaco.xs))
+                }
+            }
             Text(avisoDaRede(ativo, existe), style = estilo(Tipo.nota), color = Paleta.tintaSuave, modifier = Modifier.padding(top = Espaco.md))
             if (catalogo?.aviso == true) {
                 // O texto do aviso e de quem escreveu, com link: a tela so diz que existe.
@@ -659,10 +690,17 @@ private fun TelaDoEndereco(
             if (catalogo != null) {
                 Text(t("Contrato listado pelo CoinGecko ou pelo CoinPaprika, fora da lista verificada da Escalibur. Para o saldo aparecer na carteira, adicione a moeda: a carteira lê nome, símbolo e casas na própria rede antes de salvar."),
                      style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.padding(top = Espaco.xs))
-                if (ativo.id !in catalogo.adicionadas) {
+                // Ja adicionada, o botao sai, tambem logo depois de salvar por aqui (o `catalogo` e de quando a tela abriu).
+                var acabouDeAdicionar by remember(ativo.id) { mutableStateOf(false) }
+                if (ativo.id !in catalogo.adicionadas && !acabouDeAdicionar) {
                     BotaoSecundario(t("Adicionar %@ à carteira", ativo.simbolo), Modifier.padding(top = Espaco.xs)) {
                         val contrato = ativo.contrato ?: return@BotaoSecundario
-                        Navegacao.folha { app.escalibur.wallet.ui.carteira.AdicionarMoedaCustom(inicial = contrato) { Navegacao.fechar() } }
+                        Navegacao.folha {
+                            app.escalibur.wallet.ui.carteira.AdicionarMoedaCustom(inicial = contrato,
+                                                                                  aoAdicionar = { acabouDeAdicionar = true; Navegacao.fechar() }) {
+                                Navegacao.fechar()
+                            }
+                        }
                     }
                 }
             }
@@ -677,7 +715,7 @@ private fun TelaDoEndereco(
                 // Conferido no nucleo na hora do toque, na carteira gravada (rodada 9 da auditoria 8), como o Copiar endereco. A
                 // recusa nao acende o "copiado" (rodada 10).
                 val carteira = App.estado.carteira?.id
-                if (carteira == null || enderecoParaCopiar(carteira, listOf(ativo.rede)) != endereco) return@BotaoDeCopiar false
+                if (carteira == null || enderecoParaCopiar(carteira, listOf(ativo.rede), esperou) != endereco) return@BotaoDeCopiar false
                 Transferencia.copiarEndereco(contexto, endereco, carteira, ativo.rede)
                 Avisos.mostrar(t("Endereço copiado. Depois de colar, confira o endereço inteiro, inclusive o meio."))
                 true
@@ -689,7 +727,7 @@ private fun TelaDoEndereco(
                 BotaoSecundario(t("Compartilhar"), Modifier.padding(top = Espaco.sm)) {
                     val carteira = App.estado.carteira?.id
                     escopo.launch {
-                        if (carteira == null || enderecoParaCopiar(carteira, listOf(ativo.rede)) != endereco) return@launch
+                        if (carteira == null || enderecoParaCopiar(carteira, listOf(ativo.rede), esperou) != endereco) return@launch
                         val envio = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, endereco)
                         contexto.startActivity(Intent.createChooser(envio, null))
                     }

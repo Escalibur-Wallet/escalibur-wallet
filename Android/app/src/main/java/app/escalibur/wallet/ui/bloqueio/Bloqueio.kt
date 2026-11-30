@@ -214,6 +214,8 @@ private fun FolhaEsqueciOPin(perdido: Boolean, aoFechar: () -> Unit) {
     var lido by remember { mutableStateOf(false) }
     fun ler(resposta: JSONObject) { restante = if (resposta.has("restante")) resposta.getDouble("restante") else null }
     var falhou by remember { mutableStateOf(false) }
+    // O cofre nao confirmou o apagar: a folha fica, com o aviso, e o dono tenta de novo (como o iOS).
+    var apagarFalhou by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         // A contagem anda com a folha aberta.
         while (true) {
@@ -250,6 +252,8 @@ private fun FolhaEsqueciOPin(perdido: Boolean, aoFechar: () -> Unit) {
         }
         Column(Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.sm, bottom = Espaco.xs), verticalArrangement = Arrangement.spacedBy(Espaco.sm)) {
             val falta = restante
+            if (apagarFalhou) Text(t("Não foi possível apagar tudo deste celular agora. Tente de novo."), style = estilo(Tipo.nota), color = Paleta.baixa,
+                                   textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
             when {
                 // O cofre ja nao abre: apagar na hora, com "Tentar de novo" antes (o motivo pode ter sido passageiro).
                 perdido -> {
@@ -286,8 +290,10 @@ private fun FolhaEsqueciOPin(perdido: Boolean, aoFechar: () -> Unit) {
                 confirmar = false
                 escopo.launch {
                     // O nucleo confere de novo (espera cumprida ou cofre perdido) e pode recusar: sem derrubar o app.
-                    runCatching { App.aplicar(Api.objeto("sessao.apagarTudo")) }.onSuccess { Vigia.limparGaveta() }
-                    aoFechar()
+                    val resultado = runCatching { App.aplicar(Api.objeto("sessao.apagarTudo")) }.onSuccess { Vigia.limparGaveta() }
+                    // O cofre nao confirmou o apagar: a folha continua aberta, com o aviso, para tentar de novo.
+                    if ((resultado.exceptionOrNull() as? FalhaDoNucleo)?.codigo == "sessao.apagarIncompleto") apagarFalhou = true
+                    else aoFechar()
                 }
             },
             aoCancelar = { confirmar = false },

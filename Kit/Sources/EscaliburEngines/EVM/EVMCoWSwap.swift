@@ -148,21 +148,29 @@ extension EVMTradeEngine {
 
     /// A troca em partes pela CoW: a ordem assinada com exatamente o minimo das partes que a
     /// tela mostrou, com execucao parcial. A troca de uma vez nunca vai para o leilao.
-    func makeCoWSwapPlan(_ request: TradeRequest, quote: TradeQuote) async throws -> SigningPlan {
+    /// `instant`: a ordem imediata da fria (30 minutos, o minimo da cotacao), e nao a troca em partes (1 hora).
+    func makeCoWSwapPlan(_ request: TradeRequest, quote: TradeQuote, instant: Bool = false) async throws -> SigningPlan {
         let context = try EVMTradeContext(request, chain: chain)
         guard quote.sell == request.sell, quote.buy == request.buy, quote.amountIn == request.amountIn else {
             throw EVMEngineFailure.quoteMismatch
         }
         guard quote.expiresAt > .now else { throw EVMEngineFailure.quoteExpired }
         guard supportsLimitOrders else { throw EVMEngineFailure.limitOrdersUnavailable }
-        guard request.inParts, quote.parts != nil else { throw EVMEngineFailure.quoteMismatch }
-        let minimum = quote.minimumOut(inParts: true)
+        if instant {
+            guard request.signsOnColdDevice, !request.inParts, quote.execution == .order, quote.legs.count == 1,
+                  quote.legs[0].provider == Self.coldCoWProvider
+            else { throw EVMEngineFailure.quoteMismatch }
+        } else {
+            guard request.inParts, quote.parts != nil else { throw EVMEngineFailure.quoteMismatch }
+        }
+        let minimum = instant ? quote.minimumOut : quote.minimumOut(inParts: true)
         let account = context.account
         let sell = context.intent.sell
         let buy = context.intent.buy
         let intent = try CoWLimitOrderIntent(
             owner: account.address, sell: sell, buy: buy, sellAmount: request.amountIn, buyAmount: minimum,
-            validFor: CoWProtocol.partsValidity, partiallyFillable: true, style: .parts
+            validFor: instant ? CoWProtocol.instantValidity : CoWProtocol.partsValidity, partiallyFillable: true,
+            style: instant ? .instant : .parts
         )
         guard intent.buyAmount == minimum, let sellToken = intent.orderSellToken else { throw EVMEngineFailure.limitPriceNotRepresentable }
 

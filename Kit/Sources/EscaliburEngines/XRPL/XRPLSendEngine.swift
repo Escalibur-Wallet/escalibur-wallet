@@ -118,7 +118,8 @@ struct XRPLSendEngine: SendEngine {
             return try XRPLPlanner.planSend(
                 XRPLSendIntent(destination: request.destination, destinationTag: tag, drops: drops),
                 signer: try .init(path: request.account.path, publicKey: request.account.publicKey),
-                account: account, ledger: ledger, destination: destination, walletID: request.walletID
+                account: account, ledger: ledger, destination: destination, walletID: request.walletID,
+                window: request.signingWindow
             )
         } catch {
             throw XRPLEngineSupport.translate(error)
@@ -139,6 +140,16 @@ struct XRPLSendEngine: SendEngine {
             throw XRPLEngineSupport.translate(error)
         }
         return try await Self.submit(transaction, validatedLedger: ledger.validatedLedgerIndex, reader: reader).id
+    }
+
+    /// Antes de anotar e transmitir: o LastLedgerSequence gravado na transacao contra o ultimo ledger validado, a mesma
+    /// conta do `submit`. Ledger validado igual ou alem dele: nenhum ledger futuro a aceita.
+    func expiry(of signed: [SignedTransaction], plan: SigningPlan, chain: Chain) async -> SignedExpiry {
+        guard chain == .xrpl, signed.count == 1, let transaction = signed.first,
+              let last = XRPLEngineSupport.lastLedgerSequence(transaction.raw),
+              let ledger = try? await reader.ledgerState()
+        else { return .unknown }
+        return last > ledger.validatedLedgerIndex ? .valid : .expired
     }
 
     /// Transmite uma transacao assinada e devolve o id calculado aqui e o resultado

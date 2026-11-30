@@ -117,17 +117,27 @@ class RetratoDaTroca(json: JSONObject) {
     }
 
     class Validade(val segundos: Double?, val titulo: String)
+    class Livro(val id: String, val titulo: String)
     class ConferenciaDoPreco(val texto: String, val forte: Boolean, val confirmacao: String?, val confirmado: Boolean)
     class Limite(j: JSONObject) {
         val preco: String = j.getString("preco")
         val versaoDoPreco: Int = j.getInt("versaoDoPreco")
         val precoCompacto: String? = j.opcional("precoCompacto")
         val rotuloDoPreco: String = j.getString("rotuloDoPreco")
+        /** A moeda em que o preco vem: a comprada na venda, a paga na compra. */
+        val moedaDoPreco: String = j.optString("moedaDoPreco")
+        /** Compra (pagando com stablecoin ou BNB): os degraus do preco descem ("-5%"). */
+        val compra: Boolean = j.optBoolean("compra")
         val recebido: String = j.getString("recebido")
         /** O valor vendido saiu da conta (o recebido digitado com o preco fixo). */
         val calculado: Boolean = j.getBoolean("calculado")
         val validades: List<Validade> = j.getJSONArray("validades").objetos().map { Validade(it.duplo("segundos"), it.getString("titulo")) }
         val validade: Double? = j.duplo("validade")
+        /** Onde a ordem fica (nas redes com a 1inch): os tres, o escolhido e a nota dele. */
+        val livros: List<Livro> = j.optJSONArray("livros")?.objetos()?.map { Livro(it.getString("id"), it.getString("titulo")) } ?: emptyList()
+        val livro: String? = j.opcional("livro")
+        val notaDoLivro: String? = j.opcional("notaDoLivro")
+        val alertaDoLivro: Boolean = j.optBoolean("alertaDoLivro")
         val semPrazo: String? = j.opcional("semPrazo")
         val custodia: String? = j.opcional("custodia")
         val conferencia: ConferenciaDoPreco? = j.optJSONObject("conferencia")?.let {
@@ -203,6 +213,8 @@ class RetratoDaTroca(json: JSONObject) {
     val motivoDaRecusa: String? = e.opcional("motivoDaRecusa")
     /** O que ja tinha entrado na rede antes da recusa, e a ordem assinada para cancelar na cadeia. */
     val notasDaRecusa: List<String> = e.optJSONArray("notasDaRecusa")?.textos() ?: emptyList()
+    /** A ordem dupla que ficou so na CoW: o que houve com a da 1inch, na tela de enviada (como no iOS). */
+    val notaDaEnviada: String? = e.opcional("notaDaEnviada")
     val ordemRecusada: String? = e.opcional("ordemRecusada")
     val valorEmMoeda: Double? = e.duplo("valorEmMoeda")
 }
@@ -329,6 +341,11 @@ class LinhaDaOrdem(j: JSONObject) {
     val refazer: Boolean? = if (j.has("refazer") && !j.isNull("refazer")) j.getBoolean("refazer") else null
     /** A ordem assinada que so este aparelho conhece (a CoW disse que recusou, ou nao respondeu): avisa e so cancela na cadeia. */
     val semConfirmacao: Boolean = j.optBoolean("semConfirmacao")
+    /** A ordem dupla: com quem divide a venda, ou que a irma executou primeiro. */
+    val notaDoLivro: String? = j.opcional("notaDoLivro")
+    val perdeuParaIrma: Boolean = j.optBoolean("perdeuParaIrma")
+    /** A da CoW vencida pela irma da 1inch: sem editar, e cancelar como a acao principal (como no iOS). */
+    val cancelarAgora: Boolean = j.optBoolean("cancelarAgora")
 }
 
 class OrdemTerminada(j: JSONObject) {
@@ -347,6 +364,9 @@ class RetratoDasOrdens(j: JSONObject) {
     val terminadas: List<OrdemTerminada> = j.getJSONArray("terminadas").objetos().map(::OrdemTerminada)
     val semResposta: String? = j.opcional("semResposta")
     val podeAssinar: Boolean = j.getBoolean("podeAssinar")
+    /** "Renovar todas": as ordens que ele refaz, e se pergunta onde (CoW, 1inch ou as duas). */
+    val renovaveis: List<String> = j.optJSONArray("renovaveis")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
+    val renovarComLivro: Boolean = j.optBoolean("renovarComLivro")
 }
 
 /** O livro das ordens abertas, lido pelo nucleo; uma ordem criada ou cancelada pede leitura nova. */

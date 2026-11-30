@@ -226,11 +226,7 @@ enum UnsureSendLedger {
             case .sent:
                 list.remove(at: index)
                 // O que o envio feito anota (`SendStages.finish`), uma vez so: junto com a saida do registro.
-                if let to = record.recipient {
-                    var sentTo = session.metadata.sentTo[record.chainID] ?? []
-                    if !sentTo.contains(to) { sentTo.append(to) }
-                    session.metadata.sentTo[record.chainID] = sentTo
-                }
+                if let to = record.recipient { session.noteSent(to, chainID: record.chainID, wallet: record.wallet) }
                 session.metadata.settings.completedSends = (session.metadata.settings.completedSends ?? 0) + 1
                 // A rede desta carteira le o historico de novo: a linha de verdade entra no lugar da pendente.
                 session.metadata.activityFetched?[record.wallet]?[record.chainID] = nil

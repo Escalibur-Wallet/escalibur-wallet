@@ -178,6 +178,10 @@ actor RecordedSolanaNetwork: SolanaEngineNetwork {
     var height: UInt64 = 0
     var sendError: (any Error)?
     var activities: [SolanaActivity] = []
+    /// A conta de nonce da Escalibur (Escalibur Cold); nil = ainda nao criada.
+    var nonce: SolanaBlockhash?
+    /// O endereco da conta de nonce so com SOL recebido (sem dados), quando `nonce` e nil.
+    var nonceBalance: UInt64?
 
     private(set) var sent: [SignedTransaction] = []
     private(set) var plannedLamports: [BigUInt] = []
@@ -210,6 +214,8 @@ actor RecordedSolanaNetwork: SolanaEngineNetwork {
     func setHeight(_ value: UInt64) { height = value }
     func setSendError(_ error: (any Error)?) { sendError = error }
     func setActivities(_ value: [SolanaActivity]) { activities = value }
+    func setNonce(_ value: SolanaBlockhash?) { nonce = value }
+    func setNonceBalance(_ value: UInt64?) { nonceBalance = value }
 
     static func pair(_ sell: SolanaPublicKey, _ buy: SolanaPublicKey) -> String { sell.base58 + ">" + buy.base58 }
 
@@ -236,17 +242,29 @@ actor RecordedSolanaNetwork: SolanaEngineNetwork {
         return state
     }
 
+    func escaliburNonce(owner: SolanaPublicKey) async throws -> SolanaEscaliburNonce {
+        if let nonce { return .ready(nonce) }
+        return nonceBalance.map { .funded(lamports: $0) } ?? .missing
+    }
+
     // MARK: Envio
 
-    func planSendSOL(walletID: UUID, owner: SolanaOwner, to destination: String, lamports: BigUInt) async throws -> SigningPlan {
+    func planSendSOL(walletID: UUID, owner: SolanaOwner, to destination: String, lamports: BigUInt, durableNonce: SolanaBlockhash?) async throws -> SigningPlan {
         plannedLamports.append(lamports)
         let account = (try? SolanaPublicKey(base58: destination)).flatMap { accounts[$0] } ?? .nonexistent
         return try SolanaPlanner.planSendSOL(
-            walletID: walletID, owner: owner, to: destination, lamports: lamports, destination: account, network: try F.state(balance: balance)
+            walletID: walletID, owner: owner, to: destination, lamports: lamports, destination: account,
+            network: try F.state(balance: balance).withDurableNonce(durableNonce)
         )
     }
 
-    func planSendToken(walletID: UUID, owner: SolanaOwner, to destination: String, mint: SolanaPublicKey, amount: BigUInt) async throws -> SigningPlan {
+    func planPrepareNonce(walletID: UUID, owner: SolanaOwner, existing: UInt64?) async throws -> SigningPlan {
+        try SolanaPlanner.planPrepareNonce(walletID: walletID, owner: owner, deposit: 1_447_680, existing: existing, network: try F.state(balance: balance))
+    }
+
+    func planSendToken(
+        walletID: UUID, owner: SolanaOwner, to destination: String, mint: SolanaPublicKey, amount: BigUInt, durableNonce: SolanaBlockhash?
+    ) async throws -> SigningPlan {
         let token = try await tokenState(owner: owner.publicKey, mint: mint)
         let key = try? SolanaPublicKey(base58: destination)
         let account = key.flatMap { accounts[$0] } ?? .nonexistent
@@ -259,7 +277,7 @@ actor RecordedSolanaNetwork: SolanaEngineNetwork {
         }
         return try SolanaPlanner.planSendToken(
             walletID: walletID, owner: owner, to: destination, amount: amount, token: token, destination: account,
-            destinationTokenAccount: tokenAccount, network: try F.state(balance: balance)
+            destinationTokenAccount: tokenAccount, network: try F.state(balance: balance).withDurableNonce(durableNonce)
         )
     }
 

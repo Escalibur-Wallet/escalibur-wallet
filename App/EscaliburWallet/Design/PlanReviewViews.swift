@@ -99,13 +99,35 @@ struct PlanDetailLines: View {
     var extra: [(String, String)] = []
 
     var body: some View {
+        DetailRows(rows: review.lines.filter { !$0.verbatim }.map { ($0.label, $0.value) } + extra)
+    }
+}
+
+/// Linhas de rotulo e valor: `note inkSoft` a esquerda, `note ink` a direita, sem cor nem peso. Do
+/// tamanho de texto `accessibility1` em diante, o valor desce para baixo do rotulo. A revisao do plano e
+/// o teste de compra e venda da leitura do contrato usam as mesmas.
+struct DetailRows: View {
+    let rows: [(String, String)]
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            ForEach(Array((review.lines.filter { !$0.verbatim }.map { ($0.label, $0.value) } + extra).enumerated()), id: \.offset) { _, line in
-                HStack(alignment: .top) {
-                    Text(line.0).typeStyle(.note).foregroundStyle(Palette.inkSoft)
-                    Spacer()
-                    Text(line.1).typeStyle(.note).foregroundStyle(Palette.ink).multilineTextAlignment(.trailing)
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                Group {
+                    if typeSize >= .accessibility1 {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(row.0).typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                            Text(row.1).typeStyle(.note).foregroundStyle(Palette.ink)
+                        }
+                    } else {
+                        HStack(alignment: .firstTextBaseline, spacing: 0) {
+                            Text(row.0).typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                            Spacer(minLength: Space.sm)
+                            Text(row.1).typeStyle(.note).foregroundStyle(Palette.ink).multilineTextAlignment(.trailing)
+                        }
+                    }
                 }
+                .accessibilityElement(children: .combine)
             }
         }
     }

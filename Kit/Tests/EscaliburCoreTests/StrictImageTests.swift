@@ -157,6 +157,34 @@ struct StrictImageTests {
         #expect(StrictImage.sanitize(Data([0xFF, 0xD8] + tables.flatMap { $0 } + Self.frame + Self.scan + [0x12, 0xFF, 0xC4, 0xFF, 0xD9])) == nil)
     }
 
+    @Test("Recusas da logo baixada (28/11/2026): lixo depois do fim, truncado, lado acima de 2048 e outros formatos")
+    func downloadedLogoRefusals() throws {
+        let good = Self.png([Self.header(color: 2), Self.data, Self.end])
+        #expect(StrictImage.sanitize(good) != nil)
+        // Bytes depois do IEND (um arquivo escondido no fim) e depois do EOI.
+        #expect(StrictImage.sanitize(good + Data([0x00])) == nil)
+        #expect(StrictImage.sanitize(good + Data("<script>".utf8)) == nil)
+        let jpeg = Self.jpeg([Self.quant, Self.frame, Self.huffman(0x00), Self.huffman(0x10), Self.scan])
+        #expect(StrictImage.sanitize(jpeg) != nil)
+        #expect(StrictImage.sanitize(jpeg + Data([0xFF, 0xD8, 0x00])) == nil)
+        // A foto da galeria (o JPEG do HDR traz o mapa de ganho depois do EOI): o fim fica de fora, e so o resto passa.
+        #expect(StrictImage.sanitize(jpeg + Data([0xFF, 0xD8, 0x00]), maxBytes: 1 << 20, maxSide: 12_000, ignoresTrailingData: true) == jpeg)
+        // Truncado: sem o IEND, ou cortado no meio de um bloco.
+        #expect(StrictImage.sanitize(Self.png([Self.header(color: 2), Self.data])) == nil)
+        #expect(StrictImage.sanitize(Data(good.prefix(good.count - 5))) == nil)
+        #expect(StrictImage.sanitize(Data(jpeg.prefix(jpeg.count - 2))) == nil)
+        // Lado acima de 2048 px, lido do cabecalho, antes de qualquer pixel.
+        #expect(StrictImage.sanitize(Self.png([Self.header(width: 2049, height: 4, color: 2), Self.data, Self.end])) == nil)
+        #expect(StrictImage.sanitize(Self.png([Self.header(width: 4, height: 4096, color: 2), Self.data, Self.end])) == nil)
+        #expect(StrictImage.sanitize(Self.png([Self.header(width: 2048, height: 2048, color: 2), Self.data, Self.end])) != nil)
+        // Outros formatos pelos bytes magicos: GIF, WebP, SVG, HEIC, TIFF e ICO.
+        for other in [Data("GIF89a\u{1}\u{0}".utf8), Data("RIFF\u{0}\u{0}\u{0}\u{0}WEBPVP8 ".utf8),
+                      Data("<svg xmlns=\"http://www.w3.org/2000/svg\"/>".utf8), Data([0, 0, 0, 24] + Array("ftypheic".utf8)),
+                      Data([0x49, 0x49, 0x2A, 0x00]), Data([0x4D, 0x4D, 0x00, 0x2A]), Data([0x00, 0x00, 0x01, 0x00, 0x01, 0x00])] {
+            #expect(StrictImage.sanitize(other) == nil)
+        }
+    }
+
     @Test("Outro formato e arquivo grande demais recusam")
     func otherFormats() {
         #expect(StrictImage.sanitize(Data("GIF89a".utf8)) == nil)

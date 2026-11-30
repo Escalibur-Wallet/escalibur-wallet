@@ -17,7 +17,10 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import app.escalibur.wallet.ui.comp.BotaoDeAlerta
 import app.escalibur.wallet.ui.comp.AlertaDoIos
 import androidx.compose.foundation.layout.fillMaxSize
@@ -54,6 +57,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -351,9 +355,36 @@ private fun Renomear(carteira: Carteira, aoFechar: () -> Unit) {
  * O endereco que pode ser copiado agora, conferido no nucleo na hora do toque e na carteira gravada: a tela pode estar um passo
  * atras da marca de outra chave (rodada 8 da auditoria 8). Nulo quando alguma das redes tem a marca, ou o endereco mudou.
  */
-suspend fun enderecoParaCopiar(carteira: String, redes: List<String>): String? = runCatching {
-    Api.objeto("carteira.enderecoParaCopiar", JSONObject().put("id", carteira).put("redes", JSONArray(redes))).opcional("endereco")
+suspend fun enderecoParaCopiar(carteira: String, redes: List<String>, esperou: Boolean = false): String? = runCatching {
+    Api.objeto("carteira.enderecoParaCopiar", JSONObject().put("id", carteira).put("redes", JSONArray(redes)).put("esperou", esperou))
+        .opcional("endereco")
 }.getOrNull()
+
+/**
+ * As redes ainda nao lidas da carteira em uso, conferidas ao abrir o Copiar endereco ou os Enderecos dos Ajustes: `aoEsperar` vem
+ * com a resposta, ou depois de ate 3 s sem ela, e a rede ainda nao lida passa a mostrar o endereco, com o aviso; a conferencia
+ * repete a cada 15 s enquanto a tela estiver aberta e faltar alguma (decisao do dono, 29/11/2026), como no iOS. So a carteira
+ * escolhida e consultada: a outra mostra so as redes ja lidas, como antes.
+ */
+suspend fun conferirNaoLidas(carteira: String, aoEsperar: () -> Unit) = coroutineScope {
+    if (App.estado.carteira?.id != carteira) return@coroutineScope
+    val pedido = JSONObject().put("id", carteira)
+    val inicio = android.os.SystemClock.elapsedRealtime()
+    val conferencia = async { runCatching { Api.objeto("receber.conferirNaoLidas", pedido) } }
+    val resultado = withTimeoutOrNull(3_000) { conferencia.await() }
+    // A que nao foi ate o fim (a pausa) nao libera na hora: espera os 3 s, como o Receber.
+    if (resultado?.isFailure == true) delay((3_000 - (android.os.SystemClock.elapsedRealtime() - inicio)).coerceAtLeast(0))
+    aoEsperar()
+    conferencia.await()
+    while (true) {
+        val atual = App.estado.carteira?.takeIf { it.id == carteira } ?: break
+        val faltam = atual.naoLidas - App.estado.redesDesligadas - atual.outroControle - atual.marcadaEmOutra -
+            (if (atual.tronOutraChave) setOf("tron") else emptySet())
+        if (faltam.isEmpty()) break
+        delay(15_000)
+        runCatching { Api.objeto("receber.conferirNaoLidas", pedido) }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -365,17 +396,22 @@ fun CopiarEndereco(carteira: Carteira, aoFechar: () -> Unit) {
     var abertas by remember { mutableStateOf(false) }
     var copiado by remember { mutableStateOf<String?>(null) }
     var conferindo by remember { mutableStateOf(false) }
+    // Passou a espera da conferencia ao abrir (ate 3 s): a rede ainda nao lida tambem mostra o endereco, com o aviso (decisao do
+    // dono, 29/11/2026), como no iOS.
+    var esperou by remember { mutableStateOf(false) }
+    LaunchedEffect(carteira.id) { conferirNaoLidas(carteira.id) { esperou = true } }
     val redes = Redes.todas
     // O endereco EVM e o mesmo em todas as redes EVM: com outra chave ou contrato no controle em qualquer uma, o atalho de
     // "todas as redes EVM" sai, e o Receber de cada rede diz qual recebe (auditoria 8, 14/11/2026), como no iOS.
-    // So o que copia agora: a rede ja lida para outra chave no controle, e nenhum endereco que outra carteira deste celular tem
-    // marcado (pedido do dono, 15/11/2026, a forma mais segura), como no iOS. O toque confere de novo no nucleo.
+    // So o que copia agora: a rede ja lida para outra chave no controle, ou a ainda nao lida depois da espera (decisao do dono,
+    // 29/11/2026), e nenhum endereco que outra carteira deste celular tem marcado (15/11/2026), como no iOS. O toque confere de
+    // novo no nucleo.
     // So as redes ligadas: a desligada nao e conferida, e seguraria para sempre a linha das EVM (revisao de seguranca de
     // 15/11/2026), como no iOS.
     val desligadas = App.estado.redesDesligadas
     val todasEvm = redes.filter { it.familia == "evm" && carteira.endereco(it.id) != null && it.id !in desligadas }
         .takeIf { lista -> lista.none { it.id in carteira.outroControle || it.id in carteira.marcadaEmOutra } } ?: emptyList()
-    val evm = todasEvm.takeIf { lista -> lista.none { it.id in carteira.naoLidas } } ?: emptyList()
+    val evm = todasEvm.takeIf { lista -> esperou || lista.none { it.id in carteira.naoLidas } } ?: emptyList()
     var pendente = todasEvm.isNotEmpty() && evm.isEmpty()
     val outras = buildList {
         val vistos = evm.mapNotNull { carteira.endereco(it.id) }.toMutableSet()
@@ -385,7 +421,7 @@ fun CopiarEndereco(carteira: Carteira, aoFechar: () -> Unit) {
             if (rede.familia == "tron" && carteira.tronOutraChave) continue
             if (rede.id in carteira.outroControle || rede.id in carteira.marcadaEmOutra) continue
             val endereco = carteira.endereco(rede.id) ?: continue
-            if (rede.id in carteira.naoLidas) {
+            if (rede.id in carteira.naoLidas && !esperou) {
                 pendente = true
                 continue
             }
@@ -399,7 +435,7 @@ fun CopiarEndereco(carteira: Carteira, aoFechar: () -> Unit) {
         escopo.launch {
             // Conferido no nucleo na hora do toque: com a marca que acabou de chegar, nada copia, e a linha sai com o estado novo.
             // O visto so depois do ok (rodada 9).
-            val ok = enderecoParaCopiar(carteira.id, redes) == endereco
+            val ok = enderecoParaCopiar(carteira.id, redes, esperou) == endereco
             conferindo = false
             if (!ok) return@launch
             copiado = endereco
@@ -442,6 +478,7 @@ fun CopiarEndereco(carteira: Carteira, aoFechar: () -> Unit) {
                                         Icone(Icones.abaixo, Paleta.tintaApagada, tamanho = 10.dp, Modifier.rotate(giro))
                                     }
                                     Text(carteira.curto(evm.first().id) ?: "", style = estilo(Tipo.nota), color = Paleta.tintaSuave, maxLines = 1)
+                                    if (evm.any { it.id in carteira.naoLidas }) AvisoSemConferencia()
                                 }
                             }
                             Box(Modifier.size(Altura.toque).clickable { copiar(titulo, endereco, evm.map { it.id }) }, contentAlignment = Alignment.Center) {
@@ -478,6 +515,7 @@ fun CopiarEndereco(carteira: Carteira, aoFechar: () -> Unit) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(rede.nome, style = estilo(Tipo.linha), color = Paleta.tinta, maxLines = 1)
                             Text(carteira.curto(rede.id) ?: "", style = estilo(Tipo.nota), color = Paleta.tintaSuave, maxLines = 1)
+                            if (rede.id in carteira.naoLidas) AvisoSemConferencia()
                         }
                         Spacer(Modifier.width(Espaco.xs))
                         MarcaDeCopiar(copiado == endereco, null)
@@ -490,6 +528,14 @@ fun CopiarEndereco(carteira: Carteira, aoFechar: () -> Unit) {
             }
         }
     }
+}
+
+/** A rede mostrada sem a resposta dela (sem internet ou com o RPC fora): o endereco aparece, com este aviso (decisao do dono,
+ * 29/11/2026). O mesmo nas tres telas (Receber, Copiar endereco, Enderecos dos Ajustes): mudar aqui muda as tres. */
+@Composable
+fun AvisoSemConferencia(modificador: Modifier = Modifier) {
+    Text(t("O app não conseguiu conferir esta conta na rede agora. Se esta frase veio de outra pessoa, não deposite antes de conferir."), style = estilo(Tipo.nota), color = Paleta.cautela,
+         modifier = modificador)
 }
 
 /** O copiar, que vira o visto verde quando copia (o symbolEffect replace do iOS). */

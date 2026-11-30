@@ -141,6 +141,16 @@ public actor AptosReader {
         )
     }
 
+    /// A hora do ledger em segundos, a menor de dois provedores (a conferencia de prazo antes de transmitir o que a Escalibur
+    /// Cold assinou: "venceu" so quando os dois ja passaram do prazo).
+    public func ledgerSeconds() async throws -> UInt64 {
+        let seconds = try await Quorum.collect(await pool.available(), pool: pool, count: 2) { provider in
+            try await self.ledger(provider).timestampMicros / 1_000_000
+        }.map(\.value)
+        guard let lowest = seconds.min() else { throw ReaderError.providersDisagree(field: "ledger_timestamp") }
+        return lowest
+    }
+
     /// `gas_estimate` em dois provedores, iguais.
     private func agreedGasPrice() async throws -> UInt64 {
         let transport = self.transport

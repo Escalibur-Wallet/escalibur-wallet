@@ -19,7 +19,7 @@ struct SolanaEngineMessagesTests {
         .belowRentExemptMinimum(minimum: 9), .destinationIsTokenAccount, .destinationOwnedByProgram(key), .destinationIsKnownProgram,
         .destinationIsMint, .destinationOffCurve, .tokenAccountMismatch, .tokenAccountFrozen, .insufficientTokenBalance(needed: 9, available: 1),
         .permanentDelegate, .transferHook, .nonTransferable, .defaultAccountStateFrozen, .tokenPaused, .unknownMintExtension(providerText),
-        .transactionTooLarge(9_999), .verificationFailed(.transferToUnknown(key)),
+        .transactionTooLarge(9_999), .verificationFailed(.transferToUnknown(key)), .nonceDepositOutOfRange(99_999_999), .nonceRentDisagreement,
     ]
 
     static let swapErrors: [SolanaSwapError] = [
@@ -40,6 +40,7 @@ struct SolanaEngineMessagesTests {
     static var allErrors: [any Error] {
         var errors: [any Error] = SolanaEngineProblem.allCases + planErrors + swapErrors
         errors += [SolanaAccountParseError.notAMint(owner: providerText), .notATokenAccount, .tokenAccountMismatch, .notALookupTable, .lookupTableDeactivated, .malformed]
+        errors += [SolanaDurableNonce.Problem.malformed, .notInitialized, .otherAuthority, .occupied]
         errors += [SolanaBroadcastError.wrongChain, .malformedTransaction, .preflightFailed(providerText), .rejected(["x": providerText])]
         errors += [HTTPClient.Failure.offline, .timeout, .status(429), .status(500), .tooLarge, .redirectRefused, .invalidResponse, .decoding(providerText)]
         errors += [

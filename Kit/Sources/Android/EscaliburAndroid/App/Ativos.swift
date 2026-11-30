@@ -76,6 +76,8 @@ enum Ativos {
     /// As moedas lidas esperando o dono conferir: so estas podem ser adicionadas.
     private static let trava = NSLock()
     nonisolated(unsafe) private static var lidas: [String: Asset] = [:]
+    /// As lidas que a propria fonte da rede marca como golpe (`TokenSafety.Reason.flaggedBySource`), para a leitura do contrato.
+    nonisolated(unsafe) private static var marcadasPelaFonte: Set<String> = []
 
     static func chamar(_ metodo: String, _ pedido: JSONValue) throws -> Data {
         switch metodo {
@@ -101,6 +103,29 @@ enum Ativos {
         case "tokens.remover":
             try remover(pedido["id"]?.stringValue ?? "")
             return try Nucleo.json(lista())
+        // A leitura do contrato (o `ContractReadingSection` do iOS), com o cartao montado no Kit (`ContractReading`), o mesmo do
+        // iPhone. "lendo" responde na hora; "ler" espera a leitura, e "cancelar" a interrompe quando a tela sai.
+        // Com "troca" (o alvo da troca), o token comprado fora da lista na revisao dela, com a compra na moeda da rede.
+        case "tokens.contrato.lendo":
+            guard let alvo = alvoDaLeitura(pedido) else { return try Nucleo.json(["semLeitura": true]) }
+            return try Nucleo.json(ContractReading.reading(alvo.asset))
+        case "tokens.contrato.ler":
+            guard let alvo = alvoDaLeitura(pedido) else { return try Nucleo.json(["semLeitura": true]) }
+            return try LeiturasDoContrato.ler(pedido: pedido["pedido"]?.stringValue ?? "") {
+                await ContractReading.read(alvo.asset, flaggedBySource: alvo.marcado, purchase: alvo.compra)
+            }
+        case "tokens.contrato.cancelar":
+            LeiturasDoContrato.cancelar(pedido["pedido"]?.stringValue ?? "")
+            return try Nucleo.json(["ok": true])
+        // O destino do envio que e contrato, so na revisao do envio (o `DestinationContractReading` do iOS).
+        case "tokens.destino.lendo":
+            guard Envio.destinoDaLeitura() != nil else { return try Nucleo.json(["semLeitura": true]) }
+            return try Nucleo.json(ContractReading.destinationReading)
+        case "tokens.destino.ler":
+            guard let destino = Envio.destinoDaLeitura() else { return try Nucleo.json(["semLeitura": true]) }
+            return try LeiturasDoContrato.ler(pedido: pedido["pedido"]?.stringValue ?? "") {
+                await ContractReading.readDestination(chain: destino.0, address: destino.1)
+            }
         default:
             throw Nucleo.Falha(erro: "metodo desconhecido: \(metodo)")
         }
@@ -165,7 +190,10 @@ enum Ativos {
     }
 
     private static func guardar(_ facts: TokenFacts) -> Token {
-        trava.withLock { lidas[facts.asset.id] = facts.asset }
+        trava.withLock {
+            lidas[facts.asset.id] = facts.asset
+            if facts.reasons.contains(.flaggedBySource) { marcadasPelaFonte.insert(facts.asset.id) }
+        }
         return token(facts.asset, fontes: facts.sources, notaDasCasas: facts.decimalsNote, motivos: facts.reasons, notas: facts.notes)
     }
 
@@ -190,6 +218,19 @@ enum Ativos {
             suspeito: suspeito, custom: custom != nil,
             podeAdicionar: custom == nil && !suspeito && asset.chain.map(CustomToken.supports) == true
         )
+    }
+
+    /// O token da leitura do contrato: uma moeda lida esperando a conferencia, ou um ativo da carteira, so na EVM e na Solana. E se
+    /// a fonte da rede o marca como golpe (o mesmo que o iOS passa).
+    private static func alvoDaLeitura(_ pedido: JSONValue) -> (asset: Asset, marcado: Bool, compra: BigUInt?)? {
+        if let troca = pedido["troca"]?.stringValue {
+            guard let compra = Troca.compraDaLeitura(alvo: troca) else { return nil }
+            return (compra.0, Saldos.shared.foraDaLista(compra.0.id)?.reasons.contains(.flaggedBySource) == true, compra.1)
+        }
+        let id = pedido["id"]?.stringValue ?? ""
+        let (lida, marcada) = trava.withLock { (lidas[id], marcadasPelaFonte.contains(id)) }
+        guard let asset = lida ?? ativo(id), ContractReading.supports(asset) else { return nil }
+        return (asset, marcada || Saldos.shared.foraDaLista(id)?.reasons.contains(.flaggedBySource) == true, nil)
     }
 
     private static func token(_ asset: Asset, fontes: [String], notaDasCasas: String?, motivos: [TokenSafety.Reason], notas: [String]) -> Token {
@@ -293,16 +334,57 @@ enum Ativos {
 
     /// Guarda a moeda que o dono conferiu na previa, e le a rede dela de novo.
     static func adicionar(_ id: String) throws -> String {
-        guard let asset = trava.withLock({ lidas[id] }) else { throw Nucleo.Falha(erro: "tokens.naoLida") }
+        guard let asset = trava.withLock({ lidas[id] }) else {
+            // Ja salva (um segundo toque enquanto a folha fecha): a mesma resposta, sem salvar de novo e sem erro.
+            if let salva = Sessao.shared.metadata.customTokens.first(where: { $0.id == id }) { return salva.symbol }
+            throw Nucleo.Falha(erro: "tokens.naoLida")
+        }
         try Sessao.shared.alterar { metadata in
             var lista = metadata.customTokens
             guard !lista.contains(where: { $0.id == asset.id }) else { return }
             lista.append(asset)
             metadata.customAssets = lista
         }
-        trava.withLock { lidas = [:] }
+        trava.withLock {
+            lidas = [:]
+            marcadasPelaFonte = []
+        }
         Saldos.shared.reemitir()
         Task.detached { await Saldos.shared.atualizar(forcar: true) }
         return asset.symbol
+    }
+}
+
+/// As leituras de contrato em andamento, por pedido: a tela do Kotlin espera a resposta numa thread de fundo e, ao sair, cancela
+/// pelo mesmo pedido (a espera da ponte nao para sozinha com a corrotina). Nada fica guardado depois da resposta.
+enum LeiturasDoContrato {
+    private static let trava = NSLock()
+    nonisolated(unsafe) private static var tarefas: [String: Task<ContractReadingCard?, Never>] = [:]
+    /// Cancelamentos que chegaram antes da leitura comecar.
+    nonisolated(unsafe) private static var antecipados: Set<String> = []
+
+    static func ler(pedido: String, _ leitura: @escaping @Sendable () async -> ContractReadingCard?) throws -> Data {
+        let tarefa = Task { await leitura() }
+        let cancelada = trava.withLock { () -> Bool in
+            if antecipados.remove(pedido) != nil { return true }
+            tarefas[pedido] = tarefa
+            return false
+        }
+        if cancelada { tarefa.cancel() }
+        defer { trava.withLock { tarefas[pedido] = nil } }
+        guard let cartao = try esperar({ await tarefa.value }) else { return try Nucleo.json(["cancelada": true]) }
+        return try Nucleo.json(cartao)
+    }
+
+    static func cancelar(_ pedido: String) {
+        guard !pedido.isEmpty else { return }
+        let tarefa = trava.withLock { () -> Task<ContractReadingCard?, Never>? in
+            if let tarefa = tarefas[pedido] { return tarefa }
+            // A tela saiu antes da leitura chegar aqui; o conjunto nunca cresce sem limite.
+            if antecipados.count > 64 { antecipados.removeAll() }
+            antecipados.insert(pedido)
+            return nil
+        }
+        tarefa?.cancel()
     }
 }

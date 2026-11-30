@@ -76,7 +76,7 @@ enum TONEngineText {
 
     static func reader(_ error: ReaderError) -> String {
         switch error {
-        case .providersDisagree:
+        case .providersDisagree, .staleLedgerOrClock:
             return kitText("Os provedores da rede TON responderam diferente. Por segurança, nada foi montado. Tente de novo em instantes.")
         case .implausibleValue:
             return feeOutOfRange

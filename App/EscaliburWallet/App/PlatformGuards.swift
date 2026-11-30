@@ -1,3 +1,4 @@
+import EscaliburCore
 import SwiftUI
 import UIKit
 
@@ -7,16 +8,56 @@ import UIKit
 /// do seletor de tarefas nao e uma carteira segura. Nenhuma destas e opcional.
 final class PlatformGuards: NSObject, UIApplicationDelegate {
     private static let coverTag = 0xE5C1
+    /// Antes de tirar a capa: o travar pelo prazo (`AppSession.lockIfDueOnReturn`). Devolve se travou agora.
+    @MainActor static var beforeUncover: (() -> Bool)?
+    /// As folhas do sistema que o proprio app abriu (Face ID, codigo do iPhone, NFC): com uma delas aberta, a inatividade
+    /// nao cobre a tela de tras (`PrivacyCoverRule`).
+    @MainActor private static var coverRule = PrivacyCoverRule()
 
     /// Instala os observadores de ciclo de vida. Chamado uma vez, na abertura.
     @MainActor
     static func install() {
         NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { cover() }
+            MainActor.assumeIsolated {
+                // A folha do Face ID ou do NFC que o app abriu deixa o app inativo sem ele sair: a capa por tras dela parecia
+                // o app travando (visto no iPhone do dono, 29/11/2026). Qualquer outra inatividade cobre, como antes.
+                if coverRule.coversOnResignActive(at: ProcessInfo.processInfo.systemUptime) { cover() }
+            }
+        }
+        // Saiu do app, tambem no meio de uma folha nossa: cobre sempre, antes da foto do seletor de apps.
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { if coverRule.coversOnEnterBackground() { cover() } }
         }
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { uncover() }
+            MainActor.assumeIsolated {
+                // Travou agora: a capa sai na volta seguinte do laco, depois de a tela de bloqueio (ou a calculadora) ser desenhada.
+                if beforeUncover?() == true {
+                    DispatchQueue.main.async { MainActor.assumeIsolated { uncover() } }
+                } else {
+                    uncover()
+                }
+            }
         }
+    }
+
+    /// Uma folha do sistema que o app abre agora (o Face ID de uma operacao, a folha do NFC): devolve a marca que
+    /// `ownSheetEnded` tira. A marca vale no maximo 60 s (`PrivacyCoverRule.ownSheetLimit`), para nunca ficar presa.
+    @MainActor
+    static func ownSheetWillOpen() -> Int {
+        coverRule.sheetWillOpen(at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    @MainActor
+    static func ownSheetEnded(_ mark: Int) {
+        coverRule.sheetEnded(mark)
+    }
+
+    /// `body` abre uma folha do sistema (o Face ID dentro do cofre): a marca fica ligada so enquanto ele roda.
+    @MainActor
+    static func ownSheet<T>(_ body: () async throws -> T) async rethrows -> T {
+        let mark = ownSheetWillOpen()
+        defer { ownSheetEnded(mark) }
+        return try await body()
     }
 
     /// Bloqueia teclados de terceiros no app inteiro. Um teclado de terceiro e o
@@ -30,16 +71,21 @@ final class PlatformGuards: NSObject, UIApplicationDelegate {
 
     /// Cobre todas as janelas antes da foto do seletor de tarefas. A foto e tirada
     /// entre `willResignActive` e `didEnterBackground` e vai para o disco fora da
-    /// criptografia do app; cobrir so em `didEnterBackground` seria tarde. Cobertura
-    /// opaca, nao desfoque: desfoque baixo deixa palavra em mono legivel.
+    /// criptografia do app; cobrir so em `didEnterBackground` seria tarde. Com uma folha
+    /// nossa aberta (Face ID, NFC) o `willResignActive` nao cobre, e o `didEnterBackground`
+    /// cobre de qualquer jeito. Cobertura opaca, nao desfoque: desfoque baixo deixa
+    /// palavra em mono legivel.
     @MainActor
     private static func cover() {
+        // Modo calculadora: a capa e a calculadora zerada, sempre, mesmo com a carteira ainda aberta
+        // dentro do prazo de bloquear: a miniatura nunca mostra a carteira nem a marca.
+        let calculator = CalculatorMode.isOn
         for window in allWindows where window.viewWithTag(coverTag) == nil {
             // A tela inteira no lima da marca, com o icone do app no centro (`StandbyCover`).
-            let host = UIHostingController(rootView: StandbyCover())
+            let host = UIHostingController(rootView: calculator ? AnyView(CalculatorCover(icon: CalculatorMode.icon)) : AnyView(StandbyCover()))
             let cover = host.view!
             cover.frame = window.bounds
-            cover.backgroundColor = UIColor(Palette.brand)
+            cover.backgroundColor = calculator ? UIColor(CalculatorPalette.background) : UIColor(Palette.brand)
             cover.tag = coverTag
             cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             window.addSubview(cover)

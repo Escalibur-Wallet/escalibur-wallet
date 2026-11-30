@@ -186,7 +186,18 @@ final class UpdateGuard {
         alarm == nil && newerVersion != nil && (mandatory ? !updateEmergency : !postponed)
     }
 
+    /// Modo calculadora travado: a trava de alarme e a tela de atualizar esperam o destravar, com o
+    /// PIN e o rosto. Nada aparece por cima da calculadora; os fundos nao andam sem destravar.
+    var heldByCalculator = false {
+        didSet { if oldValue != heldByCalculator { refreshLock() } }
+    }
+
     private func refreshLock() {
+        if heldByCalculator {
+            UpdateAlarmWindow.shared.hide()
+            UpdateRequiredWindow.shared.hide()
+            return
+        }
         if let alarm, !emergency {
             UpdateAlarmWindow.shared.show(alarm) { [weak self] in self?.useInEmergency() }
         } else {

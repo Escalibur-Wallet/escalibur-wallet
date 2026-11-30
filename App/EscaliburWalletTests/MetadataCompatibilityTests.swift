@@ -36,6 +36,8 @@ struct MetadataCompatibilityTests {
         #expect(metadata.responsibilityVersion == nil)
     }
 
+    /// No ator principal: `ResponsibilityView.version` e de uma View, isolada nele.
+    @MainActor
     @Test("O aceite de responsabilidade grava e volta: data e versao do texto")
     func responsibilityRoundTrip() throws {
         var metadata = try JSONDecoder().decode(Metadata.self, from: Data(contentsOf: Self.fixture))

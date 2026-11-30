@@ -3,6 +3,24 @@ package app.escalibur.wallet.ui.carteira
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import app.escalibur.wallet.ui.comp.Cartao
+import app.escalibur.wallet.ui.comp.Esqueleto
+import app.escalibur.wallet.ui.comp.Girando
+import app.escalibur.wallet.ui.comp.LinhasDeRotuloEValor
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,8 +39,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,8 +82,10 @@ import app.escalibur.wallet.ui.tema.Paleta
 import app.escalibur.wallet.ui.tema.Raio
 import app.escalibur.wallet.ui.tema.Tipo
 import app.escalibur.wallet.ui.tema.estilo
+import app.escalibur.wallet.ui.objetos
 import app.escalibur.wallet.ui.textos
 import app.escalibur.wallet.ui.trocar.ControleDaTroca
+import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -163,6 +185,230 @@ fun AvisoDoContrato(id: String, modifier: Modifier = Modifier) {
     }
 }
 
+/**
+ * A "Leitura do contrato" (o `ContractReadingSection` do iOS): o cartao vem montado do nucleo (`ContractReading`, no Kit, o mesmo do
+ * iPhone) e o `CartaoDaLeitura` desenha. Ja no primeiro desenho o cartao diz que esta lendo, sem esperar a ponte; se a rede nao tem
+ * leitura, ele some. Ao sair da tela, a leitura e cancelada pelo pedido (a espera da ponte nao para sozinha com a corrotina); nada e
+ * guardado entre sessoes. `aoLer`: cada cartao novo, ou `{"semLeitura": true}`, para o adicionar moeda e a troca. `troca`: na revisao
+ * da troca, o alvo dela (o nucleo le o token comprado e a compra na moeda da rede). `rodape`: o que vai dentro do cartao, no fim (a
+ * caixa de aceite da troca). `desenho`: o desenho do cartao, `simples` so no adicionar moeda.
+ */
+@Composable
+fun LeituraDoContrato(
+    id: String, modifier: Modifier = Modifier, troca: String? = null, aoLer: (JSONObject) -> Unit = {},
+    desenho: EstiloDaLeitura = EstiloDaLeitura.padrao,
+    rodape: @Composable ColumnScope.(JSONObject) -> Unit = {},
+) {
+    var cartao by remember(id, troca) { mutableStateOf(if (podeLerContrato(id)) cartaoLendo() else null) }
+    var tentativa by remember(id, troca) { mutableIntStateOf(0) }
+    val pedido = remember(id, troca, tentativa) { java.util.UUID.randomUUID().toString() }
+    DisposableEffect(pedido) {
+        onDispose { MainScope().launch { runCatching { Api.objeto("tokens.contrato.cancelar", JSONObject().put("pedido", pedido)) } } }
+    }
+    LaunchedEffect(pedido) {
+        cartao?.let(aoLer)
+        val corpo = JSONObject().put("id", id).apply { if (troca != null) put("troca", troca) }
+        val inicio = runCatching { Api.objeto("tokens.contrato.lendo", corpo) }.getOrNull() ?: JSONObject().put("semLeitura", true)
+        aoLer(inicio)
+        if (inicio.optBoolean("semLeitura")) {
+            cartao = null
+            return@LaunchedEffect
+        }
+        cartao = inicio
+        val lido = runCatching { Api.objeto("tokens.contrato.ler", corpo.put("pedido", pedido)) }.getOrNull() ?: return@LaunchedEffect
+        if (lido.optBoolean("cancelada") || lido.optBoolean("semLeitura")) return@LaunchedEffect
+        cartao = lido
+        aoLer(lido)
+    }
+    val c = cartao ?: return
+    CartaoDaLeitura(c, modifier, aoTentarDeNovo = { tentativa += 1 }, desenho = desenho) { rodape(c) }
+}
+
+/**
+ * O desenho do cartao da leitura (o `ContractReadingStyle` do iOS). `padrao`: a marca num quadrado com o fundo do nivel e um ponto em
+ * cada achado (detalhe do token, revisao da troca, destino do envio). `simples`: o glifo solto, sem fundo, e um traco curto desenhado
+ * no lugar do ponto (so o adicionar moeda, pedido do dono, 30/11/2026).
+ */
+enum class EstiloDaLeitura { padrao, simples }
+
+/** O token em EVM ou Solana, as redes com leitura (o `ContractReading.supports` do Kit), pelo id ("rede:contrato"). */
+fun podeLerContrato(id: String): Boolean {
+    val rede = id.substringBefore(":", "")
+    val resto = id.substringAfter(":", "")
+    return resto.isNotEmpty() && resto != "native" && !resto.contains(":") && Redes.rede(rede)?.familia in setOf("evm", "solana")
+}
+
+/** O "lendo" do primeiro desenho, com os mesmos textos do nucleo (o `ContractReading.readingCard` sem leitura anterior). */
+private fun cartaoLendo(): JSONObject = JSONObject().put("phase", "reading").put("tone", "neutral").put("heading", t("Leitura do contrato"))
+    .put("title", t("Lendo o contrato")).put("message", t("Leva alguns segundos.")).put("lines", org.json.JSONArray())
+    .put("spinsInMark", true).put("showsSkeleton", true)
+
+/**
+ * O destino do envio que e contrato, na revisao do envio (o `DestinationContractReading` do iOS): o mesmo cartao, com o rotulo
+ * "Contrato de destino" e o aviso "O destino e um contrato" como achado, que aparece ja enquanto le e tambem no erro. `aoMostrar`: o
+ * cartao apareceu (a tela tira a faixa do aviso, que agora esta dentro dele). O nucleo so le na revisao e nunca bloqueia o envio.
+ */
+@Composable
+fun LeituraDoDestino(chave: String, modifier: Modifier = Modifier, aoMostrar: (Boolean) -> Unit = {}) {
+    var cartao by remember(chave) { mutableStateOf<JSONObject?>(null) }
+    val pedido = remember(chave) { java.util.UUID.randomUUID().toString() }
+    DisposableEffect(pedido) {
+        onDispose { MainScope().launch { runCatching { Api.objeto("tokens.contrato.cancelar", JSONObject().put("pedido", pedido)) } } }
+    }
+    LaunchedEffect(pedido) {
+        val inicio = runCatching { Api.objeto("tokens.destino.lendo") }.getOrNull()
+        if (inicio == null || inicio.optBoolean("semLeitura")) {
+            aoMostrar(false)
+            return@LaunchedEffect
+        }
+        cartao = inicio
+        aoMostrar(true)
+        val lido = runCatching { Api.objeto("tokens.destino.ler", JSONObject().put("pedido", pedido)) }.getOrNull() ?: return@LaunchedEffect
+        if (lido.optBoolean("cancelada") || lido.optBoolean("semLeitura")) return@LaunchedEffect
+        cartao = lido
+    }
+    val c = cartao ?: return
+    CartaoDaLeitura(c, modifier)
+}
+
+/**
+ * O cartao da leitura do contrato (o `ContractReadingCardView` do iOS): um `Cartao` so, com duas colunas fixas. A coluna A (36 dp)
+ * leva a marca do nivel e o ponto de cada achado; a coluna B, todo o texto. A cor fica na marca; o titulo so vai em vermelho no risco
+ * alto. O teste e um painel de rotulo e valor, sem cor nem peso, com a ressalva sempre a vista.
+ */
+@Composable
+fun CartaoDaLeitura(
+    c: JSONObject, modifier: Modifier = Modifier, aoTentarDeNovo: (() -> Unit)? = null, desenho: EstiloDaLeitura = EstiloDaLeitura.padrao,
+    rodape: @Composable ColumnScope.() -> Unit = {},
+) {
+    fun texto(o: JSONObject, chave: String) = o.optString(chave).takeIf { o.has(chave) && !o.isNull(chave) && it.isNotEmpty() }
+    val tom = c.optString("tone")
+    val fase = c.optString("phase")
+    val recuo = 36.dp + Espaco.sm
+    Box(modifier.fillMaxWidth()) {
+        Crossfade(c.toString(), animationSpec = tween(180), label = "leitura") { _ ->
+            Cartao(Modifier.animateContentSize(tween(180))) {
+                Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
+                    MarcaDoNivel(tom, fase, c.optBoolean("spinsInMark"), desenho)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(c.optString("heading"), style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+                        Text(c.optString("title"), style = estilo(Tipo.cabecalho), color = if (tom == "high") Paleta.baixa else Paleta.tinta)
+                    }
+                    if (fase == "reading" && !c.optBoolean("spinsInMark")) Girando(Paleta.tintaSuave, 16.dp)
+                }
+                texto(c, "message")?.let {
+                    Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave, modifier = Modifier.padding(start = recuo, top = Espaco.xs))
+                }
+                texto(c, "note")?.let {
+                    Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave,
+                         modifier = Modifier.padding(start = recuo, top = if (texto(c, "message") == null) Espaco.xs else Espaco.xxs))
+                }
+                if (c.optBoolean("showsSkeleton")) {
+                    Column(Modifier.padding(start = recuo, top = Espaco.base).clearAndSetSemantics {}, verticalArrangement = Arrangement.spacedBy(Espaco.sm)) {
+                        Esqueleto(200.dp, 10.dp, cor = Paleta.controle, raio = Raio.selo)
+                        Esqueleto(140.dp, 10.dp, cor = Paleta.controle, raio = Raio.selo)
+                    }
+                }
+                val linhas = c.optJSONArray("lines").objetos()
+                if (linhas.isNotEmpty()) {
+                    Column(Modifier.padding(top = Espaco.base), verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
+                        for (linha in linhas) LinhaDoAchado(linha, desenho)
+                    }
+                }
+                c.optJSONObject("saleTest")?.let { PainelDoTeste(it, Modifier.padding(top = Espaco.base)) }
+                val tentar = texto(c, "retryTitle")
+                if (tentar != null && aoTentarDeNovo != null) {
+                    BotaoSecundario(tentar, Modifier.padding(top = Espaco.md), icone = Icones.atualizar, altura = Altura.toque, sobreCartao = true,
+                                    acao = aoTentarDeNovo)
+                }
+                rodape()
+            }
+        }
+    }
+}
+
+/** A marca do nivel, 36 x 36 (o `LevelMark` do iOS): a unica cor do cartao. No `simples`, o glifo sem o fundo, na cor do nivel. */
+@Composable
+private fun MarcaDoNivel(tom: String, fase: String, girando: Boolean, desenho: EstiloDaLeitura) {
+    val fundo = when {
+        desenho == EstiloDaLeitura.simples -> Color.Transparent
+        girando -> Paleta.trilho
+        tom == "high" -> Paleta.baixaFundo
+        tom == "caution" -> Paleta.cautelaFundo
+        else -> Paleta.trilho
+    }
+    val cor = when (tom) {
+        "high" -> Paleta.baixa
+        "caution" -> Paleta.cautela
+        else -> Paleta.tintaSuave
+    }
+    Box(Modifier.size(36.dp).clip(RoundedCornerShape(Raio.trilho)).background(fundo).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+        when {
+            girando -> Girando(Paleta.tintaSuave, 16.dp)
+            fase == "failed" -> Icone(Icones.interrogacao, cor, tamanho = 18.dp)
+            tom == "high" -> Icone(Icones.pare, cor, tamanho = 18.dp)
+            tom == "caution" -> Icone(Icones.alerta, cor, tamanho = 18.dp)
+            else -> Icone(Icones.iSolto, cor, tamanho = 18.dp)
+        }
+    }
+}
+
+/**
+ * Um achado (o `FindingRow` do iOS): o ponto de 6 dp no centro da coluna A, e o texto com o peso e o brilho do nivel. No `simples`, um
+ * traco de 6 x 1,5 dp no lugar do ponto, na mesma altura; desenhado, fora do que o leitor de tela diz.
+ */
+@Composable
+private fun LinhaDoAchado(linha: JSONObject, desenho: EstiloDaLeitura) {
+    val tom = linha.optString("tone")
+    val ponto = when (tom) {
+        "high" -> Paleta.baixa
+        "caution" -> Paleta.cautela
+        else -> Paleta.tintaApagada
+    }
+    Row(Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = linha.optString("spoken", linha.optString("text")) }) {
+        if (desenho == EstiloDaLeitura.simples) {
+            Box(Modifier.width(36.dp).padding(top = 10.25.dp), contentAlignment = Alignment.TopCenter) {
+                Box(Modifier.size(width = 6.dp, height = 1.5.dp).clip(CircleShape).background(ponto))
+            }
+        } else {
+            Box(Modifier.width(36.dp).padding(top = 8.dp), contentAlignment = Alignment.TopCenter) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(ponto))
+            }
+        }
+        Spacer(Modifier.width(Espaco.sm))
+        Text(linha.optString("text"), style = estilo(Tipo.corpo).copy(fontWeight = if (tom == "high") FontWeight.SemiBold else FontWeight.Normal),
+             color = if (tom == "neutral") Paleta.tintaSuave else Paleta.tinta, modifier = Modifier.weight(1f))
+    }
+}
+
+/** O teste de compra e venda (o `SaleTestPanel` do iOS): painel `trilho`, rotulo e valor sem cor nem peso, e a ressalva em semibold. */
+@Composable
+private fun PainelDoTeste(teste: JSONObject, modifier: Modifier = Modifier) {
+    fun texto(chave: String) = teste.optString(chave).takeIf { teste.has(chave) && !teste.isNull(chave) && it.isNotEmpty() }
+    val linhas = teste.optJSONArray("rows").objetos().map { it.optString("label") to it.optString("value") }
+    val ressalva = texto("caveatLead")
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(Raio.trilho)).background(Paleta.trilho).padding(Espaco.sm)) {
+        Text(teste.optString("title"), style = estilo(Tipo.linha), color = Paleta.tinta)
+        texto("detail")?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave, modifier = Modifier.padding(top = 2.dp)) }
+        if (linhas.isNotEmpty()) LinhasDeRotuloEValor(linhas, Modifier.padding(top = Espaco.sm))
+        if (ressalva != null) {
+            Text(
+                buildAnnotatedString {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(ressalva) }
+                    append(" ")
+                    append(texto("caveat") ?: "")
+                },
+                style = estilo(Tipo.nota), color = Paleta.tinta, modifier = Modifier.padding(top = Espaco.sm),
+            )
+        }
+        teste.optJSONArray("lines").textos().forEachIndexed { indice, linha ->
+            val acima = if (indice > 0) Espaco.xs else if (linhas.isEmpty() && ressalva == null) 2.dp else Espaco.sm
+            Text(linha, style = estilo(Tipo.nota), color = Paleta.tinta, modifier = Modifier.padding(top = acima))
+        }
+    }
+}
+
 /** O aviso recolhido numa linha, que abre o porque num toque (o `ExpandableCaution` do iOS). */
 @Composable
 fun CautelaQueAbre(titulo: String, mensagem: String, modifier: Modifier = Modifier) {
@@ -192,9 +438,14 @@ fun CautelaQueAbre(titulo: String, mensagem: String, modifier: Modifier = Modifi
 fun DetalheDoOutroToken(id: String) {
     val escopo = rememberCoroutineScope()
     val retrato = Saldos.retrato
-    val outro = (retrato.todosOsOutros + retrato.outros + retrato.suspeitos).firstOrNull { it.id == id }
+    // Salvo como moeda custom, o token sai de "Outros tokens": a pagina fica com o ultimo retrato dele enquanto fecha.
+    var ultimo by remember(id) { mutableStateOf<Outro?>(null) }
+    val achado = (retrato.todosOsOutros + retrato.outros + retrato.suspeitos).firstOrNull { it.id == id }
+    LaunchedEffect(achado) { if (achado != null) ultimo = achado }
+    val outro = achado ?: ultimo
     var detalhe by remember(id) { mutableStateOf<JSONObject?>(null) }
-    LaunchedEffect(id) { detalhe = runCatching { Api.objeto("tokens.detalhe", JSONObject().put("id", id)) }.getOrNull() }
+    // Lido de novo a cada retrato: o "pode adicionar" vem das moedas custom de agora, e nao das de quando a pagina abriu.
+    LaunchedEffect(id, retrato) { detalhe = runCatching { Api.objeto("tokens.detalhe", JSONObject().put("id", id)) }.getOrNull() }
     var podeTrocar by remember(id) { mutableStateOf(false) }
     LaunchedEffect(id) {
         podeTrocar = outro?.suspeito == false && App.estado.carteira?.observacao != true && ControleDaTroca.permite(listOf(id))
@@ -209,7 +460,9 @@ fun DetalheDoOutroToken(id: String) {
     TelaComBarra(aoVoltar = { Navegacao.fechar() }) { espaco ->
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(espaco).padding(top = Espaco.sm, bottom = Espaco.xl)) {
             Row(Modifier.padding(horizontal = Espaco.margem), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
-                LogoDaMoeda(null, outro.simbolo, 48.dp, anel = Paleta.vazio, naoConferido = true, rede = outro.rede, redeCoingecko = Redes.rede(outro.rede)?.coingecko)
+                LogoDaMoeda(outro.logoConfirmada, outro.simbolo, 48.dp, anel = Paleta.vazio, naoConferido = true,
+                            logoConfirmada = outro.logoConfirmada != null, rede = outro.rede, redeCoingecko = Redes.rede(outro.rede)?.coingecko,
+                            ativoDaLogo = outro.id)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(outro.simbolo, style = estilo(Tipo.titulo), color = Paleta.tinta, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -238,7 +491,9 @@ fun DetalheDoOutroToken(id: String) {
             // grafico: um grafico bonito daria cara de confiavel a um golpe.
             if (!outro.suspeito) {
                 Box(Modifier.padding(top = Espaco.lg)) {
-                    SecaoDoGrafico(null, outro.preco, outro.variacao24h, moeda, precoGrande = false, contrato = id)
+                    // Com o contrato confirmado pela lista embarcada, o grafico e o preco pelo id da moeda; sem ele, pelo contrato.
+                    SecaoDoGrafico(outro.idDoCatalogo, outro.preco, outro.variacao24h, moeda, precoGrande = false,
+                                   contrato = if (outro.idDoCatalogo == null) id else null)
                 }
                 AvisoDoContrato(id, Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.md))
             }
@@ -254,7 +509,10 @@ fun DetalheDoOutroToken(id: String) {
                 }
             }
 
+            // Primeiro o contrato, depois o que ele faz, colados. A marca de golpe da fonte (o motivo `flaggedBySource`) o nucleo ja
+            // sabe pelo id.
             token?.let { PainelDoContrato(it, Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.lg)) }
+            LeituraDoContrato(id, Modifier.padding(horizontal = Espaco.margem).padding(top = if (token != null) Espaco.sm else Espaco.lg))
 
             if (podeTrocar) {
                 BotaoPrimario(t("Trocar %@", outro.simbolo), Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.lg)) {
@@ -274,7 +532,10 @@ fun DetalheDoOutroToken(id: String) {
                         val codigo = token.optString("codigo").takeIf { it.isNotEmpty() && it != "null" }
                         val referencia = token.optString("referencia")
                         Navegacao.folha {
-                            AdicionarMoedaCustom(inicial = referencia, rede = token.optString("rede"), codigoInicial = codigo) { Navegacao.fechar() }
+                            // Salva, a folha e esta pagina saem juntas: a moeda agora mora na Carteira, com o aviso de adicionada.
+                            // "Nao adicionar", voltar ou um erro ao salvar: a pagina fica.
+                            AdicionarMoedaCustom(inicial = referencia, rede = token.optString("rede"), codigoInicial = codigo,
+                                                 aoAdicionar = { Navegacao.fechar(); Navegacao.fechar() }) { Navegacao.fechar() }
                         }
                     }
                 }

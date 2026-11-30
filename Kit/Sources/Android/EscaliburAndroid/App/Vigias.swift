@@ -885,15 +885,23 @@ extension Vigias {
     static func chamar(_ metodo: String, _ pedido: JSONValue) throws -> Data {
         switch metodo {
         case "vigias.preparar":
-            // A checagem do segundo plano, com o app fechado: so a pasta, sem abrir a sessao.
+            // A checagem do segundo plano, com o app fechado: so a pasta, sem abrir a sessao. E as chaves de API, como no
+            // `iniciar`, antes de qualquer leitura: o `EVMReader.shared` e o `BalanceService.shared` guardam a lista de
+            // provedores (com ou sem a Alchemy) na primeira leitura do processo (pentest de 29/11/2026, L1).
+            if let segredos = pedido["segredos"]?.stringValue { Segredos.configurar(Data(segredos.utf8)) }
             if pasta == nil, let caminho = pedido["pasta"]?.stringValue { pasta = URL(fileURLWithPath: caminho) }
-            return try Nucleo.json(["agendar": precisaDeAgenda])
+            return try Nucleo.json(["agendar": precisaDeAgenda && !Calculadora.calaAvisos])
         case "vigias.conferir":
+            // Modo calculadora: o segundo plano nao confere nada nem volta a agenda, e nenhum aviso sai (a guarda unica do
+            // iOS, `CalculatorMode.notificationsAllowed`). Desligar o modo devolve a agenda.
+            if Calculadora.calaAvisos { return try Nucleo.json(Estado(agendar: false, avisos: [])) }
             let forcar = pedido["forcar"]?.boolValue ?? false
             let avisos = try esperar { await conferir(forcar: forcar) }
+            // A marca que chegou durante a conferencia (o dono ligou o modo com ela no meio) tambem cala.
+            if Calculadora.calaAvisos { return try Nucleo.json(Estado(agendar: false, avisos: [])) }
             return try Nucleo.json(Estado(agendar: precisaDeAgenda, avisos: avisos))
         case "vigias.agenda":
-            return try Nucleo.json(["agendar": precisaDeAgenda])
+            return try Nucleo.json(["agendar": precisaDeAgenda && !Calculadora.calaAvisos])
 
         case "alertas.estado":
             return try Nucleo.json(estadoDosAlertas())

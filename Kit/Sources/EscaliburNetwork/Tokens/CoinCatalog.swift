@@ -91,10 +91,43 @@ public struct CoinList: Sendable {
 
     let entries: [Entry]
     let byID: [String: Int]
+    /// "rede:contrato" (o contrato na forma de `CoinCatalog.shape`, minusculo na EVM) para o id da moeda, so com as mesmas
+    /// conferencias de `coin(id:)`: e o reconhecimento sem rede, pela lista que vai dentro do app.
+    let byContract: [String: String]
 
     public init(data: Data) throws {
         do { entries = try JSONDecoder().decode([Entry].self, from: data) } catch { throw HTTPClient.Failure.decoding("lista de moedas") }
         byID = Dictionary(entries.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        byContract = Self.contractIndex(entries)
+    }
+
+    /// Dois ids com o mesmo contrato na mesma rede (a lista do CoinGecko as vezes repete): vale o de melhor posicao por
+    /// capitalizacao; sem posicao nos dois, o id que vem antes na ordem alfabetica. Sempre o mesmo, em qualquer aparelho.
+    static func contractIndex(_ entries: [Entry]) -> [String: String] {
+        var chosen: [String: (id: String, rank: Int)] = [:]
+        for entry in entries {
+            guard CoinCatalog.isValidID(entry.id), CoinCatalog.acceptable(id: entry.id, symbol: entry.symbol, name: entry.name) != nil
+            else { continue }
+            let rank = entry.rank ?? .max
+            for (chainID, contract) in entry.contracts {
+                guard let chain = Chain.find(chainID), CustomToken.supports(chain), !CustomToken.usesIssuer(chain),
+                      let shaped = CoinCatalog.shape(contract, chain: chain), !CoinCatalog.listedContracts.contains("\(chain.id):\(shaped)")
+                else { continue }
+                let key = "\(chain.id):\(shaped)"
+                if let current = chosen[key], (current.rank, current.id) <= (rank, entry.id) { continue }
+                chosen[key] = (entry.id, rank)
+            }
+        }
+        return chosen.mapValues(\.id)
+    }
+
+    /// O id da moeda que a lista embarcada tem com exatamente este contrato nesta rede, ou nil. E o mesmo que
+    /// `confirms(id:asset:)` aceita: com ele, a logo embarcada, o nome e o preco pelo id saem sem perguntar nada na hora.
+    public func coinID(for asset: Asset) -> String? {
+        guard case .token(let contract) = asset.kind, let chain = asset.chain, let shaped = CoinCatalog.shape(contract, chain: chain),
+              let id = byContract["\(chain.id):\(shaped)"], confirms(id: id, asset: asset)
+        else { return nil }
+        return id
     }
 
     public var count: Int { entries.count }
@@ -314,7 +347,9 @@ public enum CoinCatalog {
             guard isValidID(coin.id), seen.insert(coin.id).inserted,
                   let (symbol, name) = acceptable(id: coin.id, symbol: coin.symbol, name: coin.name)
             else { return nil }
-            let image = coin.thumb.flatMap(URL.init(string:)).flatMap { ImageLoader.isAllowed($0) ? $0 : nil }
+            // A busca so da a miniatura de 25 px (`thumb`): a logo e a grande, como a lista de tokens faz (`TokenListScan.logo`).
+            // Guardada pelo id da moeda, a pequena ficava borrada em todo lugar (29/11/2026).
+            let image = coin.thumb.flatMap(URL.init(string:)).map(ImageLoader.largeVariant).flatMap { ImageLoader.isAllowed($0) ? $0 : nil }
             return CoinSearchResult(id: coin.id, symbol: symbol, name: name, rank: coin.market_cap_rank, image: image)
         }
     }

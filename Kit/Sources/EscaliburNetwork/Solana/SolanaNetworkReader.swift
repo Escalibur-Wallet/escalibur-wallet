@@ -121,6 +121,39 @@ public actor SolanaNetworkReader {
         return heights
     }
 
+    /// A conta de nonce da Escalibur desta carteira (Escalibur Cold): ainda nao criada, ou pronta com o valor do nonce (o
+    /// "blockhash" do proximo envio). Conta de outro programa, com outra autoridade, ou com SOL sem ser conta de nonce:
+    /// `SolanaDurableNonce.Problem`, e nada e montado.
+    ///
+    /// Um provedor so: um valor errado so faz a rede recusar a transacao (o nonce nao confere), nada sai; "nao criada" ou
+    /// "com saldo" por engano so leva a um "Preparar" que a rede recusa.
+    public func escaliburNonce(owner: SolanaPublicKey) async throws -> SolanaEscaliburNonce {
+        guard let account = try await accountInfo(SolanaDurableNonce.address(owner: owner), encoding: "base64") else { return .missing }
+        guard account.owner == SolanaAccountParser.systemProgram, !account.executable, case .encoded(let data) = account.data else {
+            throw SolanaDurableNonce.Problem.occupied
+        }
+        // So SOL recebido, sem dados: o "Preparar" aloca a conta ali (`prepareOccupiedInstructions`).
+        if data.isEmpty { return .funded(lamports: account.lamports) }
+        guard data.count == Int(SolanaDurableNonce.accountSize) else { throw SolanaDurableNonce.Problem.occupied }
+        return .ready(try SolanaDurableNonce.state(data, owner: owner).nonce)
+    }
+
+    /// O minimo isento de aluguel em dois provedores diferentes, um valor de cada (o deposito do "Preparar a Solana").
+    public func rentExemptMinimums(dataSize: Int) async throws -> [BigUInt] {
+        let client = self.client
+        var values = [BigUInt]()
+        for provider in pool.consensusOrder(await pool.available()) where values.count < 2 {
+            do {
+                let value: UInt64 = try await SolanaRPC.call(provider.baseURL, "getMinimumBalanceForRentExemption", [.number(Double(dataSize))], client: client)
+                values.append(BigUInt(value))
+            } catch {
+                await pool.reportFailure(provider)
+            }
+        }
+        guard values.count == 2 else { throw ConsensusFailure(answers: values.count) }
+        return values
+    }
+
     public func rentExemptMinimum(dataSize: Int) async throws -> BigUInt {
         BigUInt(try await call("getMinimumBalanceForRentExemption", [.number(Double(dataSize))], as: UInt64.self))
     }
@@ -464,7 +497,7 @@ extension SolanaNetworkState {
         SolanaNetworkState(
             recentBlockhash: recentBlockhash, lastValidBlockHeight: lastValidBlockHeight, currentBlockHeight: currentBlockHeight,
             fetchedAt: fetchedAt, balance: balance, rentExemptMinimum: rentExemptMinimum,
-            suggestedComputeUnitPrice: suggestedComputeUnitPrice, simulatedComputeUnits: units
+            suggestedComputeUnitPrice: suggestedComputeUnitPrice, simulatedComputeUnits: units, durableNonce: durableNonce
         )
     }
 }

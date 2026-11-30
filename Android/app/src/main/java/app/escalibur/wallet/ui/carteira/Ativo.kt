@@ -191,7 +191,13 @@ fun DetalheDoAtivo(id: String) {
                     Column(Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.lg), verticalArrangement = Arrangement.spacedBy(Espaco.md)) {
                         Faixa(TipoDeFaixa.neutra, t("Listada no CoinGecko, não conferida pela Escalibur"),
                               mensagem = t("O nome, o símbolo e a logo vêm do CoinGecko, que lista este contrato. A troca fica só para as moedas da lista conferida. Ao enviar, confira o contrato inteiro."))
-                        for (posicao in linha.posicoes) PainelDoAtivo(posicao.ativo)
+                        // Primeiro o contrato, depois o que ele faz, colados (como no iOS).
+                        for (posicao in linha.posicoes) {
+                            Column(verticalArrangement = Arrangement.spacedBy(Espaco.sm)) {
+                                PainelDoAtivo(posicao.ativo)
+                                LeituraDoContrato(posicao.ativo)
+                            }
+                        }
                     }
                 }
                 else -> {
@@ -208,6 +214,8 @@ fun DetalheDoAtivo(id: String) {
                     peloContrato?.let { AvisoDoContrato(it, Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.lg)) }
                     if (linha.posicoes.size > 1) PorRede(linha, oculto, Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.xl))
                     primeira?.let { LinhaDoContrato(it, Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.lg)) }
+                    // A leitura do contrato que a linha acima mostra (o da primeira rede).
+                    primeira?.let { LeituraDoContrato(it.ativo, Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.sm)) }
                 }
             }
             AtividadeDoAtivo(historico, linha.simbolo, oculto, falhou, semHistorico, Modifier.padding(top = Espaco.xl)) { tentativa++ }
@@ -317,7 +325,10 @@ private fun DetalhesDaCustom(linha: Linha, posicao: Posicao, moeda: String, modi
              style = estilo(Tipo.nota), color = Paleta.tintaSuave)
         // Recolhido numa linha; o porque abre num toque, como no iOS.
         CautelaQueAbre(t("Moeda custom, não verificada"), qualquerUmCriaToken)
-        token?.let { PainelDoContrato(it) }
+        Column(verticalArrangement = Arrangement.spacedBy(Espaco.sm)) {
+            token?.let { PainelDoContrato(it) }
+            LeituraDoContrato(posicao.ativo)
+        }
         token?.optString("envioIndisponivel")?.takeIf { it.isNotEmpty() && it != "null" }?.let {
             Faixa(TipoDeFaixa.neutra, t("Envio indisponível nesta rede"), mensagem = it)
         }

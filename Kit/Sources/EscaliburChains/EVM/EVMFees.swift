@@ -261,7 +261,7 @@ public enum EVMPlanError: Error, Equatable, Sendable {
     case refused(EVMCallRefusal)
 }
 
-enum EVMFeeCalculator {
+public enum EVMFeeCalculator {
     /// Quantas transacoes da fila local podem estar em transito de uma vez.
     static let maxLocalPending: UInt64 = 16
 
@@ -276,7 +276,7 @@ enum EVMFeeCalculator {
     ///   proximo da fila, e vale o da fila;
     /// - fontes iguais e acima da fila: a rede viu transacoes que a fila nao conhece
     ///   (outro aparelho com a mesma frase), e vale o da rede.
-    static func nonce(_ state: EVMNetworkState) throws -> UInt64 {
+    public static func nonce(_ state: EVMNetworkState) throws -> UInt64 {
         guard state.pendingNonces.count >= 2, let high = state.pendingNonces.max(), let low = state.pendingNonces.min() else {
             throw EVMPlanError.nonceNeedsTwoSources
         }

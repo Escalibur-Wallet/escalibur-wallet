@@ -14,6 +14,12 @@ struct WalletHomeView: View {
     @State private var addingWallet = false
     @State private var receiving = false
     @State private var backingUp = false
+    /// Os ajustes da carteira fria, abertos pelo cartao "Conectada a este iPhone".
+    @State private var coldSettings: UUID?
+    #if DEBUG
+    /// Os ganchos de demonstracao da fria (`-tela fria-...`), no simulador sem NFC.
+    @State private var coldDemo: ColdDemoRoute?
+    #endif
 
     private var wallet: WalletMeta? { session.selectedWallet }
     private var hide: Bool { session.metadata.settings.hideBalances }
@@ -26,6 +32,11 @@ struct WalletHomeView: View {
                     Color.clear.frame(height: 0).id(Self.top)
                     header
                     actions.padding(.top, Space.lg)
+                    // Abrir a Escalibur Cold fica so em Adicionar carteira, nunca aqui (pedido do dono, 29/11/2026).
+                    if let wallet, wallet.isCold {
+                        ColdConnectedCard { coldSettings = wallet.id }
+                            .padding(.horizontal, Space.gutter).padding(.top, Space.lg)
+                    }
                     // Modo reforcado com "Esperar 24 horas": o Face ID mudou, e so o saldo vale
                     // ate a espera acabar.
                     if session.hardenedHold > 0 {
@@ -100,6 +111,10 @@ struct WalletHomeView: View {
             if DebugDemo.screen == "adicionar" { addingWallet = true }
             if DebugDemo.screen == "carteiras" { switching = true }
             if DebugDemo.screen == "gerenciar" { router.walletPath.append(ManageAssetsRoute()) }
+            if let screen = DebugDemo.screen, screen.hasPrefix("fria-") {
+                if screen == "fria-ajustes" { coldSettings = session.metadata.wallets.first(where: \.isCold)?.id }
+                else { coldDemo = ColdDemoRoute(id: screen) }
+            }
             // `-tela ocultar`: oculta e mostra o saldo sozinho, para conferir a troca em video.
             while DebugDemo.screen == "ocultar", !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2.2))
@@ -130,6 +145,12 @@ struct WalletHomeView: View {
             WalletSwitcherSheet(onAdd: { switching = false; addingWallet = true })
         }
         .sheet(isPresented: $receiving) { ReceiveSheet(preselected: Self.demoReceiving) }
+        #if DEBUG
+        .fullScreenCover(item: $coldDemo) { route in ColdDemo.view(route.id, session: session) { coldDemo = nil } }
+        #endif
+        .sheet(item: Binding(get: { coldSettings.map(ColdSettingsRoute.init) }, set: { coldSettings = $0?.id })) { route in
+            NavigationStack { ColdSettingsView(walletID: route.id) }
+        }
         #if DEBUG
         .modifier(DemoEnvelopes())
         #endif
@@ -201,7 +222,8 @@ struct WalletHomeView: View {
                         }
                         Text(wallet?.name ?? String(localized: "Carteira")).typeStyle(.action).foregroundStyle(Palette.ink).lineLimit(1)
                         if wallet?.isWatchOnly == true {
-                            Text("Só observar").typeStyle(.label).foregroundStyle(Palette.inkSoft)
+                            Group { if wallet?.isCold == true { Text("Fria") } else { Text("Só observar") } }
+                                .typeStyle(.label).foregroundStyle(Palette.inkSoft)
                                 .padding(.horizontal, 6).frame(height: Height.badge)
                                 .background(RoundedRectangle(cornerRadius: Radius.badge).fill(Palette.rail))
                         }
@@ -265,6 +287,18 @@ struct WalletHomeView: View {
 
     private var actions: some View {
         HStack(spacing: 0) {
+            // A fria: envia pelos dois toques do PEDIDO-COMPLETO 2.1 (o aparelho assina), le saldos, recebe e troca (a mesma aba
+            // da quente; o aparelho assina cada pedido).
+            if wallet?.isCold == true {
+                QuickAction(title: String(localized: "Enviar"), systemImage: "arrow.up") { router.present(.send(nil)) }
+                    .accessibilityIdentifier("acao-enviar-fria")
+                QuickAction(title: String(localized: "Receber"), systemImage: "arrow.down") { receiving = true }
+                    .accessibilityIdentifier("acao-receber")
+                if !TradeEngines.chains.isEmpty {
+                    QuickAction(title: String(localized: "Trocar"), systemImage: "arrow.left.arrow.right") { router.tab = .trade }
+                        .accessibilityIdentifier("acao-trocar-fria")
+                }
+            }
             if wallet?.isWatchOnly != true {
                 QuickAction(title: String(localized: "Enviar"), systemImage: "arrow.up") { router.present(.send(nil)) }
             }
@@ -335,7 +369,8 @@ struct WalletHomeView: View {
                     NavigationLink(value: row) {
                         AssetRowView(row: row, currency: session.currency, hidden: hide,
                                      unit: unit, rate: portfolio.convert(1, to: unit, base: session.currency),
-                                     awaitingPrice: portfolio.awaitingPrice(row))
+                                     awaitingPrice: portfolio.awaitingPrice(row),
+                                     priceFailed: portfolio.quotesFailed && row.coingeckoID != nil)
                     }
                     .buttonStyle(RowStyle())
                 }
@@ -405,7 +440,7 @@ struct WalletHomeView: View {
             Text("No XRP Ledger e na Stellar, a conta passa a existir no primeiro recebimento de 1 XRP ou 1 XLM, que ficam reservados pela rede.")
                 .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.md)
                 .fixedSize(horizontal: false, vertical: true)
-            if wallet?.isWatchOnly != true {
+            if wallet?.isWatchOnly != true || wallet?.isCold == true {
                 SecondaryButton(title: String(localized: "Receber")) { receiving = true }.padding(.top, Space.md)
             }
         }
@@ -544,6 +579,8 @@ struct AssetRowView: View {
     var rate: Double? = nil
     /// A cotacao ainda vem: a barra que brilha no lugar do valor.
     var awaitingPrice = false
+    /// A consulta dos precos da lista nao respondeu: "nao carregou", e nao "sem preco" (puxar a lista tenta de novo).
+    var priceFailed = false
 
     private var shownUnit: Fmt.DisplayUnit { rate != nil ? (unit ?? Fmt.DisplayUnit(currency)) : Fmt.DisplayUnit(currency) }
     private func shown(_ value: Double) -> Double { value * (rate ?? 1) }
@@ -621,7 +658,8 @@ struct AssetRowView: View {
         if !hidden, row.fiatValue == nil, awaitingPrice {
             ShimmerBar(width: 72, height: 14).padding(.vertical, 3)
         } else {
-            Text(hidden ? Redaction.fiat : (row.fiatValue.map { Fmt.value(shown($0), unit: shownUnit) } ?? String(localized: "sem preço")))
+            Text(hidden ? Redaction.fiat : (row.fiatValue.map { Fmt.value(shown($0), unit: shownUnit) }
+                 ?? (priceFailed ? String(localized: "não carregou") : String(localized: "sem preço"))))
                 .typeStyle(.row).foregroundStyle(Palette.ink)
                 .lineLimit(1).minimumScaleFactor(0.6)
         }
@@ -670,7 +708,7 @@ struct WalletSwitcherSheet: View {
                             dismiss()
                         } label: {
                             HStack(spacing: Space.sm) {
-                                WalletGlyph(id: wallet.id, size: 36, selected: wallet.id == session.selectedWallet?.id, passphrase: wallet.hasPassphrase)
+                                WalletGlyph(id: wallet.id, size: 36, selected: wallet.id == session.selectedWallet?.id, passphrase: wallet.hasPassphrase, cold: wallet.isCold)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(verbatim: wallet.name).typeStyle(.row).foregroundStyle(Palette.ink)
                                     Text(subtitle(wallet)).typeStyle(.note)
@@ -780,6 +818,7 @@ extension WalletMeta {
     var summaryLine: String {
         switch kind {
         case .watch(let chainID): return String(localized: "Só observar · \(Chain.find(chainID)?.name ?? chainID)")
+        case .cold: return accounts.count == 1 ? String(localized: "Carteira fria · 1 rede") : String(localized: "Carteira fria · \(accounts.count) redes")
         case .phrase(let count):
             if !wordsConfirmed { return String(localized: "Palavras não confirmadas") }
             if !passphraseConfirmed { return String(localized: "Passphrase não conferida") }
@@ -879,6 +918,9 @@ struct CopyAddressSheet: View {
     @State private var copied: String?
     /// A lista das redes EVM aberta.
     @State private var expanded = false
+    /// Passou a espera da conferencia ao abrir (ate 3 s): a quente mostra tambem a rede ainda nao lida, com o aviso, e a fria
+    /// so a lida (decisao do dono, 29/11/2026).
+    @State private var waited = false
 
     /// A carteira gravada agora, e nao a de quando a folha abriu: a marca que chega com ela aberta tira o endereco na hora
     /// (rodada 7 da auditoria 8).
@@ -891,14 +933,20 @@ struct CopyAddressSheet: View {
         var id: String { address }
     }
 
-    /// So o que copia agora: a rede ja lida para outra chave no controle, e nenhum endereco que outra carteira deste aparelho tem
-    /// marcado (pedido do dono, 15/11/2026, a forma mais segura). O toque confere de novo (`copyableAddress`).
+    /// So o que copia agora: a rede que o Receber mostraria (`showsReceiveAddress`, decisao do dono, 29/11/2026), e nenhum
+    /// endereco que outra carteira deste aparelho tem marcado (15/11/2026). O toque confere de novo (`copyableAddress`).
     private var targets: [Target] { candidates.filter { ready($0) && clear($0) } }
 
     /// Falta ler a rede de algum endereco: ele aparece aqui depois da conferencia.
     private var pending: Bool { candidates.contains { clear($0) && !ready($0) } }
 
-    private func ready(_ target: Target) -> Bool { current.isWatchOnly || target.chains.allSatisfy { current.controlChecked(on: $0) } }
+    private func ready(_ target: Target) -> Bool {
+        let off = session.metadata.settings.disabledChainIDs
+        return target.chains.allSatisfy { current.showsReceiveAddress(on: $0, waited: waited, chainOff: off.contains($0.id)) }
+    }
+
+    /// Mostrado sem a resposta da rede (a quente sem internet): o aviso fica embaixo da linha.
+    private func unchecked(_ target: Target) -> Bool { current.signs && target.chains.contains { !current.controlChecked(on: $0) } }
 
     private func clear(_ target: Target) -> Bool { target.chains.allSatisfy { session.markedElsewhere(current, on: $0) == nil } }
 
@@ -932,7 +980,14 @@ struct CopyAddressSheet: View {
                 .padding(.horizontal, Space.gutter).padding(.top, Space.xs)
             ScrollView {
                 VStack(spacing: Space.xs) {
-                    ForEach(targets) { target in row(target) }
+                    ForEach(targets) { target in
+                        row(target)
+                        if unchecked(target) {
+                            Text(ReceiveText.unchecked)
+                                .typeStyle(.note).foregroundStyle(Palette.caution).fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
                     if pending {
                         Text("As redes que o app ainda não conferiu aparecem aqui depois da conferência.")
                             .typeStyle(.note).foregroundStyle(Palette.inkMuted).fixedSize(horizontal: false, vertical: true)
@@ -947,12 +1002,45 @@ struct CopyAddressSheet: View {
         .presentationDetents([.medium, .large])
         .presentationBackground(Palette.void)
         .presentationCornerRadius(Radius.sheet)
+        // As redes ainda nao lidas, conferidas ao abrir; a quente mostra o endereco depois de ate 3 s mesmo sem resposta, e a
+        // conferencia repete enquanto a folha estiver aberta: a marca que chegar tira a linha (decisao do dono, 29/11/2026). So a
+        // carteira em uso e consultada (docs/seguranca.md): a de outra linha mostra so as redes ja lidas, como antes.
+        .task {
+            guard current.signs, session.metadata.selectedWalletID == wallet.id else { return }
+            let release = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled else { return }
+                waited = true
+            }
+            let finished = await withTaskCancellationHandler {
+                await session.checkUnread(wallet.id, chains: candidates.flatMap(\.chains))
+            } onCancel: { release.cancel() }
+            guard !Task.isCancelled else {
+                release.cancel()
+                return
+            }
+            if finished {
+                release.cancel()
+                waited = true
+            } else {
+                await withTaskCancellationHandler { await release.value } onCancel: { release.cancel() }
+            }
+            // So o que ainda pode ser lido, como os Enderecos dos Ajustes: a rede desligada ou marcada nao e consultada, e
+            // seguraria o laco aberto sem pedido nenhum (reataque de 29/11/2026, R1).
+            while !Task.isCancelled, candidates.flatMap(\.chains).contains(where: { chain in
+                !current.controlChecked(on: chain) && !session.metadata.settings.disabledChainIDs.contains(chain.id) && current.receives(on: chain)
+            }) {
+                try? await Task.sleep(for: AppSession.unreadRetry)
+                guard !Task.isCancelled else { return }
+                _ = await session.checkUnread(wallet.id, chains: candidates.flatMap(\.chains))
+            }
+        }
     }
 
     private func copy(_ target: Target) {
         // Conferido na carteira gravada, na hora do toque (rodada 9 da auditoria 8).
-        guard session.copyableAddress(wallet.id, chains: target.chains) == target.address else { return }
-        Pasteboard.copyReceiveAddress(target.address, hasPassphrase: wallet.hasPassphrase, session: session)
+        guard session.copyableAddress(wallet.id, chains: target.chains, waited: waited) == target.address else { return }
+        Pasteboard.copyReceiveAddress(target.address, hasPassphrase: wallet.silentWallet, session: session)
         withAnimation(Motion.fade) { copied = target.id }
         Task {
             try? await Task.sleep(for: .milliseconds(450))

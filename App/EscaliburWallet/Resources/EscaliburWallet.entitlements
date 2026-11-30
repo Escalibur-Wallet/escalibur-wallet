@@ -2,12 +2,25 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- O link universal da Escalibur Cold (https://escaliburwallet.com/cold/abrir, decisao do dono de 29/11/2026): o
+	     aparelho mostra o link numa etiqueta NDEF e o iPhone oferece abrir o app. So o dominio do site, e o arquivo
+	     apple-app-site-association de la so lista /cold/abrir. O link nao carrega dado. -->
+	<key>com.apple.developer.associated-domains</key>
+	<array>
+		<string>applinks:escaliburwallet.com</string>
+	</array>
 	<!-- Todo arquivo do conteiner fica ilegivel com a tela bloqueada, inclusive o
 	     que o sistema escreve pelo app (snapshots do seletor, caches). -->
 	<key>com.apple.developer.default-data-protection</key>
 	<string>NSFileProtectionComplete</string>
 	<!-- A pasta dividida com o widget: so o arquivo do preco da ultima moeda vista ou
 	     recebida (WidgetSnapshot), sem saldo, endereco nem carteira. -->
+	<!-- O NFC da Escalibur Cold (ISO 7816, o AID dela no Info.plist): so a etiqueta, sem
+	     NDEF. O Core NFC fica em Services/Cold/NFCTapReader.swift. -->
+	<key>com.apple.developer.nfc.readersession.formats</key>
+	<array>
+		<string>TAG</string>
+	</array>
 	<key>com.apple.security.application-groups</key>
 	<array>
 		<string>group.app.escalibur.wallet</string>

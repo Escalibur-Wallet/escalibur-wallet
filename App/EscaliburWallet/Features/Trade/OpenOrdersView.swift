@@ -75,6 +75,14 @@ final class OpenOrdersBook {
         return true
     }
 
+    /// A descoberta da 1inch da sessao da fria, que nao guarda nada no aparelho: as redes de cada carteira ja perguntadas uma vez
+    /// ("carteira|rede"). So na memoria; o id da fria muda a cada sessao, e a descoberta volta com ela.
+    private var oneInchDiscovered: Set<String> = []
+
+    func discoveredOneInch(_ wallet: UUID, _ chain: Chain) -> Bool { oneInchDiscovered.contains("\(wallet.uuidString)|\(chain.id)") }
+
+    func noteDiscoveredOneInch(_ wallet: UUID, _ chain: Chain) { oneInchDiscovered.insert("\(wallet.uuidString)|\(chain.id)") }
+
     /// Cancelamento enviado ha menos de 10 minutos. Se a transacao falhar na rede, a
     /// ordem volta a aparecer depois disso: uma ordem viva nunca fica escondida de vez.
     func isCancelling(_ id: String) -> Bool {
@@ -122,6 +130,9 @@ struct OpenOrdersSection: View {
     @Environment(Router.self) private var router
     /// Redes que nao responderam na ultima leitura (as outras continuam na lista).
     @State private var unread: [Chain] = []
+    /// "Renovar todas": a pergunta de onde, e as revisoes que faltam, uma por ordem (ou par duplo).
+    @State private var askingRenewAll = false
+    @State private var renewQueue: [TradeReviewFlow.Item] = []
 
     /// As redes com ordem limite em que a carteira tem conta, ligadas em Ajustes.
     private var chains: [Chain] {
@@ -132,7 +143,9 @@ struct OpenOrdersSection: View {
         }
     }
 
-    private var canSign: Bool { session.selectedWallet?.isWatchOnly == false }
+    /// Cancelar e refazer assinam: a carteira com chave, ou a Escalibur Cold (a ordem da CoW na EVM, a oferta do XRP Ledger e
+    /// da Stellar).
+    private var canSign: Bool { session.selectedWallet?.signs ?? false }
 
     private var hasRows: Bool {
         if case .loaded(let orders) = load, !shown(orders).isEmpty { return true }
@@ -157,8 +170,17 @@ struct OpenOrdersSection: View {
         VStack(alignment: .leading, spacing: Space.xs) {
             if !hidesWhenEmpty || hasRows {
                 // Com quantas estao abertas, entre parenteses (pedido do dono, 18/10/2026).
-                Text(count.map { String(localized: "Ordens abertas (\($0))") } ?? String(localized: "Ordens abertas"))
-                    .typeStyle(.heading).foregroundStyle(Palette.ink)
+                HStack(alignment: .firstTextBaseline) {
+                    Text(count.map { String(localized: "Ordens abertas (\($0))") } ?? String(localized: "Ordens abertas"))
+                        .typeStyle(.heading).foregroundStyle(Palette.ink)
+                    Spacer(minLength: Space.sm)
+                    if canSign, !renewable.isEmpty {
+                        Button { askingRenewAll = true } label: {
+                            Text("Renovar todas").typeStyle(.action).foregroundStyle(Palette.ink)
+                        }
+                        .accessibilityIdentifier("ordens-renovar-todas")
+                    }
+                }
                 content
             }
         }
@@ -189,7 +211,29 @@ struct OpenOrdersSection: View {
                 }
                 reviewing = nil
                 if completed { Task { await reload() } }
+                // Renovar todas: a proxima revisao depois que esta folha sai (uma por cima da outra que sai
+                // derruba a segunda). Fechou sem concluir: as que faltam ficam para depois.
+                if completed, !renewQueue.isEmpty {
+                    let next = renewQueue.removeFirst()
+                    Task { try? await Task.sleep(for: .milliseconds(700)); reviewing = next }
+                } else if !completed {
+                    renewQueue = []
+                }
             }
+        }
+        .confirmationDialog("Renovar todas as ordens", isPresented: $askingRenewAll, titleVisibility: .visible) {
+            if renewVenues {
+                Button("Só na 1inch") { startRenewAll(.oneInch) }
+                Button("Só na CoW") { startRenewAll(.cow) }
+                Button("Nas duas") { startRenewAll(.both) }
+            } else {
+                Button("Renovar na CoW") { startRenewAll(.cow) }
+            }
+            Button("Agora não", role: .cancel) {}
+        } message: {
+            Text(renewVenues
+                 ? "Cada ordem é cancelada na rede e criada de novo, com o mesmo preço e prazo novo de 30 dias, onde você escolher. Uma revisão por ordem; o cancelamento na rede custa a taxa da rede. Nas duas, cada ordem precisa vender o saldo inteiro do token."
+                 : "Cada ordem é cancelada na rede e criada de novo na CoW, com o mesmo preço e prazo novo de 30 dias. Uma revisão por ordem; o cancelamento na rede custa a taxa da rede.")
         }
         .sheet(item: $detail) { order in
             detailSheet(order)
@@ -197,6 +241,50 @@ struct OpenOrdersSection: View {
                 .presentationBackground(Palette.body)
                 .presentationCornerRadius(Radius.sheet)
         }
+    }
+
+    // MARK: Renovar todas
+
+    /// As ordens que o "Renovar todas" refaz: as da EVM (CoW e 1inch) da carteira que assina. Um par duplo
+    /// conta uma vez, pela da CoW: cancelar a da CoW na rede derruba a da 1inch pela condicao da propria
+    /// rede. A vencida pela irma nao se renova (so se cancela).
+    private var renewable: [OpenOrder] {
+        guard case .loaded(let all) = load else { return [] }
+        let orders = shown(all)
+        let cowIDs = Set(orders.filter { $0.venue == .cow }.map(\.id))
+        return orders.filter { order in
+            guard order.chain.family == .evm, !order.lostToSibling, order.sources > 0,
+                  order.cancellations.contains(.onchain) else { return false }
+            if order.venue == .oneInch, let sibling = order.siblingID, cowIDs.contains(sibling) { return false }
+            return true
+        }
+    }
+
+    /// A escolha do livro: nas redes da 1inch (a Cold assina a da 1inch pelo lote).
+    private var renewVenues: Bool {
+        renewable.contains { OneInchProtocol.supports($0.chain) }
+    }
+
+    private func startRenewAll(_ venue: LimitOrderVenue) {
+        guard let wallet = session.selectedWallet else { return }
+        var items = [TradeReviewFlow.Item]()
+        for order in renewable {
+            let (sell, buy) = assets(order)
+            guard let sell, let buy, let account = wallet.account(order.chain), !order.remainingSell.isZero else { continue }
+            let chosen = OneInchProtocol.supports(order.chain) ? venue : .cow
+            let request = LimitOrderRequest(walletID: wallet.id, chain: order.chain, account: account, sell: sell, buy: buy,
+                                            amountIn: order.remainingSell, minimumOut: order.minimumBuy, validFor: 30 * 86_400,
+                                            signsOnColdDevice: wallet.isCold, venue: chosen)
+            var item = TradeReviewFlow.Item(kind: .limit(request), chain: order.chain, fiat: nil)
+            item.cancelFirst = TradeReviewFlow.Replacement(order: order, via: .onchain)
+            item.replacesRenewal = order.id
+            // A ordem com refazer ligado passa o refazer para a nova, no livro escolhido agora (29/11/2026).
+            item.renewLimit = LimitRenewalCenter.shared.isRenewing(order.id, session: session)
+            items.append(item)
+        }
+        guard !items.isEmpty else { return }
+        reviewing = items.removeFirst()
+        renewQueue = items
     }
 
     @ViewBuilder
@@ -263,9 +351,15 @@ struct OpenOrdersSection: View {
     }
 
     /// O preco limite: quanto do comprado por uma unidade do vendido, pelo minimo
-    /// gravado na ordem.
+    /// gravado na ordem. Na compra (pagando com stablecoin ou BNB), no sentido do campo:
+    /// quanto do pago por uma unidade do comprado, o mesmo numero que o dono digitou.
     static func limitPrice(_ order: OpenOrder, sell: Asset?, buy: Asset?) -> String? {
         guard let sell, let buy, !order.remainingSell.isZero else { return nil }
+        if LimitPriceSide.of(sell: sell, buy: buy) == .buy {
+            guard let text = LimitPriceSide.buyPriceText(amountIn: order.remainingSell, minimumOut: order.minimumBuy, sellDecimals: sell.decimals,
+                                                         buyDecimals: buy.decimals, separator: Fmt.decimal) else { return nil }
+            return String(localized: "Preço: 1 \(buy.symbol) = \(Fmt.compactZeros(text) ?? text) \(sell.symbol)")
+        }
         let sold = Fmt.double(order.remainingSell, decimals: sell.decimals)
         let bought = Fmt.double(order.minimumBuy, decimals: buy.decimals)
         guard sold > 0, bought > 0 else { return nil }
@@ -296,6 +390,10 @@ struct OpenOrdersSection: View {
                     }
                     if order.sources == 0 {
                         Text("Sem confirmação da CoW").typeStyle(.note).foregroundStyle(Palette.caution)
+                    }
+                    if let note = Self.venueNote(order) {
+                        Text(note).typeStyle(.note).foregroundStyle(order.lostToSibling || order.dualOverBalance ? Palette.caution : Palette.inkMuted)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer(minLength: Space.sm)
@@ -354,7 +452,8 @@ struct OpenOrdersSection: View {
                                           ? String(localized: "Sim, com o mesmo preço") : String(localized: "Não"))
                         }
                         detailRow(String(localized: "Rede"), order.chain.name)
-                        detailRow(String(localized: "Onde"), Self.venue(order.chain))
+                        detailRow(String(localized: "Onde"), Self.venue(order))
+                        if let note = Self.venueNote(order) { detailRow(String(localized: "Junto"), note) }
                     }
                     .padding(.horizontal, Space.md)
                     .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Palette.rail))
@@ -367,7 +466,7 @@ struct OpenOrdersSection: View {
                         Text("A CoW disse que recusou esta ordem, ou não respondeu com certeza. A ordem assinada vale até vencer, e só o cancelamento na cadeia garante que ela não executa.")
                             .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
                             .fixedSize(horizontal: false, vertical: true)
-                    } else if cancellable {
+                    } else if cancellable, !order.lostToSibling {
                         Text("Uma ordem assinada não muda. Editar abre esta ordem com os valores dela; na revisão, ela é cancelada e a nova é criada, nesta ordem.")
                             .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
                             .fixedSize(horizontal: false, vertical: true)
@@ -378,8 +477,10 @@ struct OpenOrdersSection: View {
             }
             if cancellable {
                 VStack(spacing: Space.sm) {
-                    // A guardada so cancela: editar criaria outra ordem pela mesma CoW que nao confirmou esta.
-                    if order.sources > 0 {
+                    // A guardada so cancela: editar criaria outra ordem pela mesma CoW que nao confirmou esta. A da 1inch
+                    // e a dupla tambem so cancelam aqui: editar substitui uma ordem so da CoW.
+                    // A vencida pela irma tambem nao: o que ela pede e o cancelamento, que vem como a acao principal.
+                    if order.sources > 0, order.venue == .cow, order.siblingID == nil, !order.lostToSibling {
                         SecondaryButton(title: String(localized: "Editar a ordem")) {
                             detail = nil
                             let (sell, buy) = assets(order)
@@ -389,11 +490,16 @@ struct OpenOrdersSection: View {
                         }
                         .accessibilityIdentifier("ordem-editar")
                     }
-                    Button { detail = nil; choosing = order } label: {
-                        Text("Cancelar a ordem").typeStyle(.action).foregroundStyle(Palette.down)
-                            .frame(maxWidth: .infinity).frame(height: Height.secondary)
+                    if order.lostToSibling {
+                        PrimaryButton(title: String(localized: "Cancelar a ordem")) { detail = nil; choosing = order }
+                            .accessibilityIdentifier("ordem-cancelar")
+                    } else {
+                        Button { detail = nil; choosing = order } label: {
+                            Text("Cancelar a ordem").typeStyle(.action).foregroundStyle(Palette.down)
+                                .frame(maxWidth: .infinity).frame(height: Height.secondary)
+                        }
+                        .accessibilityIdentifier("ordem-cancelar")
                     }
-                    .accessibilityIdentifier("ordem-cancelar")
                 }
                 .padding(.horizontal, Space.gutter).padding(.bottom, Space.xs).padding(.top, Space.sm)
             }
@@ -407,6 +513,27 @@ struct OpenOrdersSection: View {
             Text(value).typeStyle(.note).foregroundStyle(Palette.ink).multilineTextAlignment(.trailing)
         }
         .frame(minHeight: 40)
+    }
+
+    /// Onde a ordem esta: o da 1inch, o da CoW, ou o livro do proprio ledger.
+    static func venue(_ order: OpenOrder) -> String {
+        order.venue == .oneInch ? "1inch" : venue(order.chain)
+    }
+
+    /// A ordem dupla: com quem ela divide a venda, ou que a irma executou primeiro (so com prova na rede).
+    static func venueNote(_ order: OpenOrder) -> String? {
+        if order.lostToSibling {
+            // A da CoW continua assinada e valendo ate o prazo: se o token voltar para a carteira, ela vende pelo preco antigo
+            // (pentest de 29/11/2026).
+            return String(localized: "A 1inch executou primeiro. Esta ordem continua assinada: se este token voltar para a carteira, ela ainda pode vender. Cancele agora.")
+        }
+        guard order.siblingID != nil else { return nil }
+        if order.dualOverBalance {
+            return String(localized: "O saldo deste token subiu. Com as duas abertas, as duas podem executar: cancele uma delas.")
+        }
+        return order.venue == .oneInch
+            ? String(localized: "Também na CoW. A primeira que executar leva.")
+            : String(localized: "Também na 1inch. A primeira que executar leva.")
     }
 
     /// Onde a ordem esta: o livro da CoW nas redes EVM, o livro do proprio ledger nas outras.
@@ -462,10 +589,33 @@ struct OpenOrdersSection: View {
         await OpenOrdersBook.shared.settleCancellations()
         let before: [OpenOrder]
         if case .loaded(let orders) = load { before = orders } else { before = [] }
+        // A 1inch so na conta que ja mandou uma ordem a ela nesta rede (pentest de 29/11/2026). A fria nao guarda nada: na
+        // primeira leitura da sessao, uma consulta por rede; dali em diante, so onde ela achou ordem ou onde uma saiu nesta sessao.
+        if wallet.isCold {
+            let unknown = targets.filter { chain, _, _ in
+                OneInchProtocol.supports(chain) && !wallet.usesOneInch(on: chain) && !OpenOrdersBook.shared.discoveredOneInch(wallet.id, chain)
+            }
+            let found = await withTaskGroup(of: (Chain, Bool?).self) { group in
+                for (chain, engine, account) in unknown {
+                    group.addTask { (chain, try? await engine.hasOneInchOrders(account: account)) }
+                }
+                var out: [(Chain, Bool?)] = []
+                for await result in group { out.append(result) }
+                return out
+            }
+            // Sem resposta: pergunta de novo na proxima leitura (o cache do Kit so chama a 1inch de novo depois da espera).
+            for (chain, answer) in found {
+                guard let answer else { continue }
+                OpenOrdersBook.shared.noteDiscoveredOneInch(wallet.id, chain)
+                if answer { session.noteOneInchUsed(wallet: wallet.id, chain: chain) }
+            }
+        }
+        let marks = session.metadata.wallets.first { $0.id == wallet.id } ?? wallet
         // Todas as redes ao mesmo tempo; a que nao responde nao segura as outras.
         let results = await withTaskGroup(of: (Chain, [OpenOrder]?).self) { group in
             for (chain, engine, account) in targets {
-                group.addTask { (chain, try? await engine.openOrders(account: account)) }
+                let oneInch = marks.usesOneInch(on: chain)
+                group.addTask { (chain, try? await engine.openOrders(account: account, includeOneInch: oneInch)) }
             }
             var out: [(Chain, [OpenOrder]?)] = []
             for await result in group { out.append(result) }
@@ -500,7 +650,7 @@ struct OpenOrdersSection: View {
         }
         // Ordem da CoW aberta (criada aqui antes destes avisos, ou em outro aparelho):
         // passa a ser acompanhada para o aviso de vencimento e o de executada.
-        for open in orders where !wallet.hasPassphrase && CoWProtocol.supports(open.chain) && !OpenOrdersBook.shared.isCancelling(open.id) {
+        for open in orders where !wallet.silentWallet && CoWProtocol.supports(open.chain) && !OpenOrdersBook.shared.isCancelling(open.id) {
             guard let expiresAt = open.expiresAt else { continue }
             await LimitOrderWatch.shared.track(id: open.id, chainID: open.chain.id, expiresAt: expiresAt, epoch: epocaDosAvisos)
         }
@@ -587,11 +737,14 @@ struct OpenOrdersSection: View {
 enum TradedAssets {
     static let limit = 50
 
-    static func remember(_ assets: [Asset], session: AppSession) {
+    /// `wallet`: quem usou. O token que so a fria usou fica na memoria da sessao, e sai dos metadados gravados.
+    static func remember(_ assets: [Asset], session: AppSession, wallet: UUID?) {
         let unlisted = assets.filter { $0.origin != nil }
         guard !unlisted.isEmpty else { return }
         var list = session.metadata.tradedAssets ?? []
-        for asset in unlisted where !list.contains(where: { $0.id == asset.id }) { list.insert(asset, at: 0) }
+        let fresh = unlisted.filter { asset in !list.contains(where: { $0.id == asset.id }) }
+        session.noteTraded(wallet.map { session.coldIDsSeen.contains($0) } == true ? fresh.map(\.id) : unlisted.map(\.id), wallet: wallet)
+        for asset in fresh { list.insert(asset, at: 0) }
         session.metadata.tradedAssets = Array(list.prefix(limit))
         try? session.persist()
     }

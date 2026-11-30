@@ -44,6 +44,10 @@ data class Linha(
 data class Outro(
     val id: String, val simbolo: String, val nome: String, val rede: String, val quantidade: String, val casas: Int,
     val preco: Double?, val valor: Double?, val suspeito: Boolean, val variacao24h: Double? = null,
+    /** O id da moeda que a lista embarcada confirma pelo contrato: o preco e o grafico pelo id. */
+    val idDoCatalogo: String? = null,
+    /** A logo embarcada que o token pode mostrar, conferida pelo nucleo (sem alto risco, suspeita nem imitacao). */
+    val logoConfirmada: String? = null,
 )
 
 @Immutable
@@ -88,6 +92,8 @@ data class Retrato(
             quantidade = json.getString("quantidade"), casas = json.getInt("casas"),
             preco = if (json.has("preco")) json.getDouble("preco") else null, valor = if (json.has("valor")) json.getDouble("valor") else null,
             suspeito = json.optBoolean("suspeito"), variacao24h = if (json.has("variacao24h")) json.getDouble("variacao24h") else null,
+            idDoCatalogo = json.optString("idDoCatalogo").takeIf { it.isNotEmpty() },
+            logoConfirmada = json.optString("logoConfirmada").takeIf { it.isNotEmpty() },
         )
 
         fun de(json: JSONObject): Retrato {

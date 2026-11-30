@@ -500,6 +500,7 @@ fun LinhaDeAtivo(linha: Linha, oculto: Boolean, unidade: String, taxa: Double?, 
         LogoDaMoeda(
             linha.logo, linha.simbolo, 40.dp, rede = umaRede?.rede, redeCoingecko = umaRede?.let { Redes.rede(it.rede)?.coingecko },
             quantasRedes = linha.posicoes.size, naoConferido = !linha.conferido && !linha.reconhecido, logoConfirmada = linha.reconhecido,
+            ativoDaLogo = if (linha.reconhecido && linha.logo != null) linha.posicoes.firstOrNull()?.ativo else null,
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(linha.simbolo, style = estilo(Tipo.linha), color = Paleta.tinta, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -607,7 +608,8 @@ private fun LinhaDeOutroToken(outro: Outro, oculto: Boolean, moeda: String) {
         Modifier.fillMaxWidth().clickable { Navegacao.abrir { DetalheDoOutroToken(outro.id) } }.heightIn(min = Altura.linha).padding(horizontal = Espaco.margem),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.sm),
     ) {
-        LogoDaMoeda(null, outro.simbolo, 40.dp, naoConferido = true, rede = outro.rede, redeCoingecko = Redes.rede(outro.rede)?.coingecko)
+        LogoDaMoeda(outro.logoConfirmada, outro.simbolo, 40.dp, naoConferido = true, logoConfirmada = outro.logoConfirmada != null,
+                    rede = outro.rede, redeCoingecko = Redes.rede(outro.rede)?.coingecko, ativoDaLogo = outro.id)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(outro.simbolo, style = estilo(Tipo.linha), color = Paleta.tinta, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {

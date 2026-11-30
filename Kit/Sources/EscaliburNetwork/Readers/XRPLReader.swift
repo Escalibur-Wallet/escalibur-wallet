@@ -5,19 +5,23 @@ import Foundation
 /// Leitura de estado, transmissao e historico do XRP Ledger, pela API JSON-RPC do
 /// rippled (POST, endereco sempre no corpo).
 ///
-/// Consenso: as leituras da conta e do destino vem de dois servidores **no mesmo ledger
-/// validado**. O primeiro responde em `validated`; o segundo e perguntado pelo numero do
-/// ledger que o primeiro usou. No mesmo ledger, dois servidores honestos dao o mesmo
-/// Sequence, saldo e flags, e qualquer diferenca e mentira ou defeito.
+/// Consenso: as leituras da conta e do destino vem de dois donos diferentes **no mesmo ledger
+/// validado**, fixado pelas pontas validadas de dois donos perto uma da outra (`pinnedPair`).
+/// No mesmo ledger, dois servidores honestos dao o mesmo Sequence, saldo e flags, e qualquer
+/// diferenca e mentira ou defeito: a leitura e recusada, e o terceiro dono nao desempata.
 public actor XRPLReader {
     public static let shared = XRPLReader()
 
     let transport: ReaderTransport
     let pool: ProviderPool
+    /// Quanto a terceira ponta pode demorar depois que duas ja provaram estar em dia (`gatherHeads`).
+    let headGrace: Duration
 
-    public init(transport: ReaderTransport = HTTPClient.shared, providers: [ProviderPool.Provider] = Endpoints.xrpl) {
+    public init(transport: ReaderTransport = HTTPClient.shared, providers: [ProviderPool.Provider] = Endpoints.xrpl,
+                headGrace: Duration = XRPLReader.headGrace) {
         self.transport = transport
         self.pool = ProviderPool(providers, draws: transport.drawsProviders)
+        self.headGrace = headGrace
     }
 
     /// Rede principal. `network_id` diferente disso no `server_info` e servidor de outra
@@ -203,8 +207,11 @@ public actor XRPLReader {
     public func history(address: String) async throws -> ActivityPage {
         guard XRPLAddress.accountID(address) != nil else { throw ReaderError.invalidInput("endereco") }
         let transport = self.transport
+        // So quem guarda o historico inteiro: o no podado (a Ankr guarda umas duas semanas) devolveria uma pagina curta como se
+        // fosse tudo.
+        let archives = await pool.available().filter { !Endpoints.xrplPrunedHistory.contains($0.operatorName) }
         do {
-            return try await Quorum.first(await pool.available(), pool: pool) { provider in
+            return try await Quorum.first(archives, pool: pool) { provider in
                 let result = try Self.checked(try await Self.call(transport, provider.baseURL, "account_tx", [
                     "account": .string(address), "limit": .int(ActivityRules.pageSize), "api_version": .int(2),
                     "ledger_index_min": .number("-1"), "ledger_index_max": .number("-1"), "forward": .bool(false),
@@ -238,37 +245,262 @@ public actor XRPLReader {
         let ledger: UInt32
     }
 
-    /// Duas leituras de servidores diferentes no mesmo ledger validado. O numero do
-    /// ledger sai de `ledger` (validado) no primeiro servidor que responde; as leituras
-    /// sao feitas por numero, porque os servidores Clio (s1 e s2 da Ripple) nao dizem em
-    /// que ledger responderam quando a conta nao existe. Servidor que ainda nao tem o
-    /// ledger (`lgrNotFound`) e trocado pelo proximo.
-    private func pinnedPair<T: Sendable & Equatable>(
+    /// Duas leituras de donos diferentes no mesmo ledger validado. As leituras sao feitas por numero, porque os servidores
+    /// Clio (s1 e s2 da Ripple) nao dizem em que ledger responderam quando a conta nao existe.
+    ///
+    /// O ledger sai das pontas validadas (`ledger`, sem o endereco do dono) de todos os donos (`gatherHeads`) e da regra do
+    /// par (`pair`). O que ela garante, com o relogio do aparelho certo (a ate um minuto):
+    /// - Um dono que mente sozinho nao faz o app aceitar nada: cada fato aceito vem de dois donos no mesmo ledger. Ele puxa
+    ///   o ledger no maximo 20 para tras, ou nega a leitura. Junto de um honesto atrasado sem o aviso 2002, nao fixa ledger
+    ///   velho: com a terceira ponta, o par fica longe da mais nova; sem ela, o atrasado nao prova estar em dia pelo
+    ///   `close_time` (revisoes de 30/11/2026). A ponta do honesto do par fechou no maximo um minuto antes, pelo relogio, e o
+    ///   ledger fixado fica ate 20 abaixo dela: com um mentiroso no par, o ledger aceito pode ter fechado uns 70 a 140 s antes.
+    /// - Um mentiroso alto sozinho nao derruba os dois honestos em dia, e nao recebe o endereco nem como reserva.
+    /// - Um dono atrasado ou parado (a Ripple horas atras, 29/11/2026) fica fora quando os outros dois fecham. Dois donos
+    ///   atrasados juntos ha mais de um minuto recusam a leitura.
+    /// Com o relogio do aparelho errado em mais de um minuto, nao ha corte cedo, e a leitura so sai com os tres respondendo e
+    /// um par perto da ponta mais nova: um operador fora do ar, no banco, com o aviso 2002 ou com 429, ou um mentiroso alto,
+    /// recusa a leitura. Nada velho e aceito; quando as duas pontas do par estao perto uma da outra e as duas longe do relogio,
+    /// o erro e `staleLedgerOrClock`, que diz para conferir a data e a hora (o Receber continua tentando a cada 15 s). O mesmo
+    /// pode acontecer com o relogio certo, raro, quando a rede fecha ledgers sem acordo de horario e o `close_time` fica grosso
+    /// (a resolucao sobe ate 120 s). Dois donos combinados decidem, como antes.
+    ///
+    /// A leitura vai primeiro ao par escolhido; quem falha e trocado por um endereco que deu ponta entre o ledger fixado e 20
+    /// acima dele. Quem nao deu ponta (pendurado, cortado, com erro ou com o 2002) nunca e reserva: um endereco morto na frente
+    /// da reserva custava 10 s a cada leitura. Assim o endereco vai a dois donos, e ao terceiro so quando um dos dois falha.
+    /// Pendente para a proxima versao: com duas pontas so, aceitar o par so a ate 4 ledgers um do outro (revisao 2, Y1).
+    func pinnedPair<T: Sendable & Equatable>(
         _ read: @escaping @Sendable (Provider, UInt32) async throws -> T
     ) async throws -> [Pinned<T>] {
         let providers = await pool.available()
-        let transport = self.transport
-        // O ledger validado de dois servidores, o menor, perto um do outro: o de um so, sempre o primeiro da lista, fixava a
-        // leitura num ledger antigo, de antes da RegularKey, e os dois de acordo diziam "limpa" (rodada 1 da auditoria 8).
-        let heads = try await Quorum.collect(providers, pool: pool, count: 2) { provider in
-            try Self.parseValidatedLedger(try Self.checked(try await Self.call(transport, provider.baseURL, "ledger", [
-                "ledger_index": .string("validated"),
-            ]), "ledger"))
-        }.map(\.value)
-        let ledger = try Self.pin(heads)
-        let readings = try await Quorum.collect(providers, pool: pool, count: 2) { provider in
+        let gathered = await Self.gatherHeads(providers, pool: pool, transport: transport, grace: headGrace)
+        let heads = gathered.answers
+        if heads.isEmpty, let lastError = gathered.lastError { throw lastError }
+        let first: Int, second: Int, ledger: UInt32
+        do {
+            (first, second, ledger) = try Self.pair(heads.map(\.value), now: Date())
+            clockDoubt.set(false)
+        } catch ReaderError.staleLedgerOrClock {
+            clockDoubt.set(true)
+            throw ReaderError.staleLedgerOrClock
+        }
+        let chosen = [heads[first].provider, heads[second].provider]
+        // Reserva so de quem deu ponta entre o ledger fixado e `maxLedgerGap` acima: quem esta atras nao tem a resposta, o
+        // mentiroso alto nao e testemunha (revisao 1, X4), e quem nao deu ponta nenhuma (pendurado, cortado, com erro ou com o
+        // 2002) nao recebe o endereco nem custa o timeout dele a cada leitura (lote 2, F1).
+        let witnesses = gathered.witnesses.filter { $0.head.ledger >= ledger && $0.head.ledger - ledger <= Self.maxLedgerGap }.map(\.provider)
+        let others = providers.filter { !chosen.contains($0) && witnesses.contains($0) }
+        let readings = try await Quorum.collect(chosen + others, pool: pool, count: 2, drawn: false) { provider in
             try await read(provider, ledger)
         }
         return readings.map { Pinned(value: $0.value, ledger: ledger) }
     }
 
+    /// Quanto a ultima ponta pode demorar depois que duas de donos diferentes ja provaram estar em dia (`freshPair`).
+    public static let headGrace: Duration = .milliseconds(2_500)
+
+    /// As pontas validadas, uma por dono, na ordem sorteada (`consensusOrder`). Todos os enderecos de uma vez, em paralelo
+    /// (o reserva do mesmo dono corre junto, e nao depois do timeout do primeiro: s2 e s1 pendurados custavam 10 s mais 10 s).
+    /// Vale a primeira ponta de cada dono; a resposta sem ponta (o aviso 2002) so fecha o dono quando nao sobra outro
+    /// endereco dele pendente, para o 2002 de um servidor da Ripple nao cancelar o outro, em dia (lote 2, F3). A espera acaba
+    /// quando todo dono esta fechado (os enderecos que faltam sao de donos fechados, e sao cancelados), ou `grace` depois que
+    /// duas pontas de donos diferentes formam um par em dia pelo `close_time` (`freshPair`). Esse corte cedo nao abre o B1: o
+    /// par so e aceito depois se os dois provarem estar em dia (`pair`, com menos de tres pontas), e com o relogio errado nao
+    /// ha corte, so a espera normal. Quem ficou de fora pelo corte conta uma falha (tres seguidas tiram o host por 60 s, e
+    /// depois o ciclo se repete), para a ponta pendurada nao custar o corte em toda leitura.
+    ///
+    /// `witnesses`: todo endereco que deu ponta, tambem o segundo do mesmo dono. So eles servem de reserva da leitura.
+    static func gatherHeads(
+        _ providers: [Provider], pool: ProviderPool, transport: ReaderTransport, grace: Duration
+    ) async -> (answers: [(provider: Provider, value: Head?)], witnesses: [(provider: Provider, head: Head)], lastError: Error?) {
+        enum Event: Sendable {
+            case head(Int, Result<Head?, Error>)
+            case grace
+        }
+        let order = pool.consensusOrder(providers)
+        guard !order.isEmpty else { return ([], [], nil) }
+        return await withTaskGroup(of: Event.self) { group in
+            for (index, provider) in order.enumerated() {
+                group.addTask {
+                    do { return .head(index, .success(try await Self.validatedHead(transport, provider.baseURL))) } catch { return .head(index, .failure(error)) }
+                }
+            }
+            // A resposta que vale de cada dono: a primeira com ponta, ou, sem nenhuma, a primeira sem ponta.
+            var best: [String: (index: Int, head: Head?)] = [:]
+            var witnesses: [(provider: Provider, head: Head)] = []
+            var pending = Set(order.indices)
+            var lastError: Error?
+            var graceStarted = false
+            var graceOver = false
+            func closed(_ name: String) -> Bool {
+                guard let answer = best[name] else { return false }
+                return answer.head != nil || !pending.contains { order[$0].operatorName == name }
+            }
+            while let event = await group.next() {
+                switch event {
+                case .head(let index, .success(let value)):
+                    pending.remove(index)
+                    await pool.reportSuccess(order[index])
+                    let name = order[index].operatorName
+                    if let value { witnesses.append((order[index], value)) }
+                    if best[name] == nil || (best[name]?.head == nil && value != nil) { best[name] = (index, value) }
+                case .head(let index, .failure(let error)):
+                    pending.remove(index)
+                    await Quorum.record(error, order[index], pool)
+                    lastError = error
+                case .grace:
+                    graceOver = true
+                }
+                let waiting = pending.filter { !closed(order[$0].operatorName) }
+                if waiting.isEmpty || Task.isCancelled { break }
+                if graceOver {
+                    for index in waiting { await pool.reportFailure(order[index]) }
+                    break
+                }
+                if !graceStarted, freshPair(best.values.map(\.head), now: Date()) {
+                    graceStarted = true
+                    group.addTask {
+                        try? await Task.sleep(for: grace)
+                        return .grace
+                    }
+                }
+            }
+            group.cancelAll()
+            let answers = best.values.sorted { $0.index < $1.index }.map { (provider: order[$0.index], value: $0.head) }
+            return (answers, witnesses, lastError)
+        }
+    }
+
+    /// A ultima leitura fixada deste leitor foi recusada por `staleLedgerOrClock`, e nenhuma saiu depois: o Receber diz o
+    /// motivo junto do aviso da conta nao conferida (iPhone e Android, pelo `shared`, o da conferencia de outra chave).
+    public nonisolated var clockDoubted: Bool { clockDoubt.get() }
+    nonisolated let clockDoubt = Flag()
+
+    /// O texto do `staleLedgerOrClock`, o mesmo no Receber, no envio e na revisao.
+    public static var clockText: String {
+        kitText("A rede do XRP parece atrasada, ou a data e a hora deste aparelho estão erradas. Confira a data e a hora e tente de novo.")
+    }
+
+    final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        func get() -> Bool { lock.withLock { value } }
+        func set(_ new: Bool) { lock.withLock { value = new } }
+    }
+
+    /// Duas pontas de donos diferentes perto uma da outra (ate `maxLedgerGap`), as duas fechadas a ate `freshHead` do relogio.
+    static func freshPair(_ heads: [Head?], now: Date) -> Bool {
+        let fresh = heads.compactMap { $0 }.filter { head in head.closed.map { abs(now.timeIntervalSince($0)) <= freshHead } ?? false }
+        for (i, a) in fresh.enumerated() {
+            for b in fresh.dropFirst(i + 1) where max(a.ledger, b.ledger) - min(a.ledger, b.ledger) <= maxLedgerGap { return true }
+        }
+        return false
+    }
+
     /// Quantos ledgers validados as duas pontas podem diferir: uns 70 s. Mais que isso e servidor parado ou mentindo.
     static let maxLedgerGap: UInt32 = 20
 
-    static func pin(_ heads: [UInt32]) throws -> UInt32 {
-        guard heads.count >= 2, let low = heads.min(), let high = heads.max() else { throw ReaderError.notEnoughProviders(needed: 2, got: heads.count) }
-        guard high - low <= maxLedgerGap else { throw ReaderError.providersDisagree(field: "ledger") }
-        return low
+    /// A ponta que prova que esta em dia: fechada ha no maximo um minuto pelo relogio do aparelho, para tras ou para a frente
+    /// (o `close_time` e arredondado em 10 s, e o `maxValidatedAge` do plano tambem e um minuto).
+    static let freshHead: TimeInterval = 60
+
+    /// A ponta validada de um dono: o numero e quando fechou (`ledger.close_time`; nil quando o servidor nao diz).
+    struct Head: Sendable, Equatable {
+        let ledger: UInt32
+        let closed: Date?
+    }
+
+    /// As pontas so com o numero: nenhuma prova que esta em dia, e so tres ou mais fixam um ledger.
+    static func pair(_ heads: [UInt32?]) throws -> (first: Int, second: Int, ledger: UInt32) {
+        try pair(heads.map { $0.map { Head(ledger: $0, closed: nil) } }, now: Date())
+    }
+
+    /// Das pontas de donos diferentes (nil: o dono avisou que pode estar atrasado), o par mais perto, ate `maxLedgerGap`; no
+    /// empate, o mais novo. O ledger e a menor das duas. Com menos de duas pontas, `notEnoughProviders`; sem par aceito,
+    /// `staleLedgerOrClock` quando algum par perto entre si tem as duas pontas longe do relogio, e senao
+    /// `providersDisagree("ledger")`.
+    ///
+    /// Com tres pontas ou mais, o par tambem tem de estar perto da ponta mais nova, ate `maxLedgerGap` (reataque de
+    /// 30/11/2026, B1): sem isso, um dono que mente copiando a ponta de um honesto atrasado sem o aviso 2002 fechava o par
+    /// com ele, e o app lia horas atras. O par mais perto que fica longe da ponta mais nova da a vez ao seguinte (de pontas
+    /// 100, 110 e 125, o par 110 e 125). Se nenhum par fica perto dela, a ponta mais nova e de um dono so, e so os relogios
+    /// separam um mentiroso alto sozinho (os dois honestos estao em dia) de um honesto em dia contra um mentiroso e um
+    /// atrasado: fica o par em que os dois fecharam a ate `freshHead` do relogio do aparelho. O atrasado da o proprio
+    /// `close_time`, velho, e o mentiroso nao muda o dele. Ponta sem `close_time` nao prova nada.
+    ///
+    /// Com duas pontas so, a mais nova e a do proprio par, e nada a confere: o par so vale com os dois em dia pelo relogio
+    /// (revisoes 1 e 2 de 30/11/2026, X1). Sem isso, o mentiroso que copia o honesto atrasado fixava ledger velho sempre que
+    /// o terceiro estivesse fora do ar, no banco ou com o aviso 2002.
+    ///
+    /// O relogio nao decide com os tres em dia, nem com um atrasado abaixo do par. Errado em mais de um minuto, ele recusa a
+    /// leitura com duas pontas so e com o mentiroso alto, e nunca faz aceitar ledger velho, a menos que esteja atrasado na
+    /// mesma medida do honesto atrasado (dentro de um minuto, revisao 1, X2).
+    static func pair(_ heads: [Head?], now: Date) throws -> (first: Int, second: Int, ledger: UInt32) {
+        let usable = heads.compactMap { $0 }
+        guard usable.count >= 2 else { throw ReaderError.notEnoughProviders(needed: 2, got: usable.count) }
+        let newest = usable.map(\.ledger).max() ?? 0
+        let witnessed = usable.count >= 3
+        var candidates: [(first: Int, second: Int, gap: UInt32, ledger: UInt32)] = []
+        for i in heads.indices {
+            guard let a = heads[i]?.ledger else { continue }
+            for j in heads.indices where j > i {
+                guard let b = heads[j]?.ledger else { continue }
+                let gap = max(a, b) - min(a, b)
+                guard gap <= maxLedgerGap else { continue }
+                candidates.append((i, j, gap, min(a, b)))
+            }
+        }
+        candidates.sort { x, y in
+            if x.gap != y.gap { return x.gap < y.gap }
+            if x.ledger != y.ledger { return x.ledger > y.ledger }
+            return (x.first, x.second) < (y.first, y.second)
+        }
+        func fresh(_ index: Int) -> Bool {
+            guard let closed = heads[index]?.closed else { return false }
+            return abs(now.timeIntervalSince(closed)) <= freshHead
+        }
+        let chosen = candidates.first { witnessed && newest - $0.ledger <= maxLedgerGap }
+            ?? candidates.first { fresh($0.first) && fresh($0.second) }
+        guard let chosen else {
+            // Um par perto entre si com as duas pontas longe do relogio do aparelho, para tras ou para a frente: a rede atrasada
+            // ou a hora do aparelho errada, e nao provedores discordando. A recusa e a mesma; o texto diz o que conferir (lote 2,
+            // F2). Ponta sem `close_time` nao diz nada sobre o relogio.
+            func farFromClock(_ index: Int) -> Bool {
+                guard let closed = heads[index]?.closed else { return false }
+                return abs(now.timeIntervalSince(closed)) > freshHead
+            }
+            if candidates.contains(where: { farFromClock($0.first) && farFromClock($0.second) }) { throw ReaderError.staleLedgerOrClock }
+            throw ReaderError.providersDisagree(field: "ledger")
+        }
+        return (chosen.first, chosen.second, chosen.ledger)
+    }
+
+    /// A ponta validada de um servidor, ou nil quando ele avisa que pode estar atrasado: o Clio manda, ao lado do `result`,
+    /// o aviso 2002 ("This server may be out of date"). O aviso 2001 ("This is a clio server") e de todo Clio, e nao conta.
+    static func validatedHead(_ transport: ReaderTransport, _ url: URL) async throws -> Head? {
+        let body: StrictJSON = .object(["method": .string("ledger"), "params": .array([.object(["ledger_index": .string("validated")])])])
+        let json = try StrictJSON.parse(try await transport.send(.post(url, body)))
+        let result = try checked(try json.field("result", "ledger"), "ledger")
+        let ledger = try parseValidatedLedger(result)
+        return warnsOutdated(json) ? nil : Head(ledger: ledger, closed: closeTime(result))
+    }
+
+    /// Quando a ponta fechou: `ledger.close_time`, em segundos desde 01/01/2000. Sem o campo, ou fora do formato, nil: a ponta
+    /// conta para o par, mas nao prova que esta em dia (`pair`).
+    static func closeTime(_ result: StrictJSON) -> Date? {
+        guard let field = result.optionalField("ledger")?.optionalField("close_time"),
+              let seconds = try? field.uint64("ledger.close_time") else { return nil }
+        return Date(timeIntervalSince1970: XRPLPlanner.rippleEpoch + TimeInterval(seconds))
+    }
+
+    static let outdatedWarning: UInt64 = 2002
+
+    static func warnsOutdated(_ json: StrictJSON) -> Bool {
+        let warnings = json.optionalField("warnings")?.arrayValue ?? []
+        return warnings.contains { warning in
+            if (try? warning.optionalField("id")?.uint64("warnings.id")) == outdatedWarning { return true }
+            return (try? warning.optionalField("message")?.string("warnings.message"))?.lowercased().contains("out of date") == true
+        }
     }
 
     private func accountReading(_ provider: Provider, address: String, ledger: UInt32) async throws -> AccountReading {

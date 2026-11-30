@@ -68,7 +68,8 @@ struct PolkadotSendEngine: SendEngine {
                 guard !amount.isZero else { throw SendEngineError.message(PolkadotEngineText.insufficient) }
             }
             let plan = try PolkadotPlanner.planSend(
-                walletID: request.walletID, owner: order.owner, to: request.destination, amount: amount, state: state, now: now()
+                walletID: request.walletID, owner: order.owner, to: request.destination, amount: amount, state: state, now: now(),
+                window: request.signingWindow
             )
             return try Self.reviewed(plan, for: request)
         } catch {
@@ -99,6 +100,16 @@ struct PolkadotSendEngine: SendEngine {
     }
 
     // MARK: Transmissao e acompanhamento
+
+    /// Antes de transmitir o que a Escalibur Cold assinou: o bloco finalizado (o menor de dois provedores) ja passou do
+    /// ultimo bloco da era gravada na transacao? Sem leitura, nada se conclui.
+    func expiry(of signed: [SignedTransaction], plan: SigningPlan, chain: Chain) async -> SignedExpiry {
+        guard chain.id == Chain.polkadot.id, signed.count == 1, plan.transactions.count == 1,
+              let planned = plan.transactions.first as? PolkadotTransfer,
+              let finalized = try? await reader.finalizedHeight()
+        else { return .unknown }
+        return finalized > planned.fields.era.death(current: planned.fields.blockNumber) ? .expired : .valid
+    }
 
     /// So transmite a extrinsic que `PolkadotSignedExtrinsic.parse` aceita, com o id
     /// igual ao hash dos bytes. O id devolvido e o calculado aqui, o mesmo que `status`

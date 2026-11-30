@@ -166,6 +166,10 @@ public actor MarketService {
     /// CoinPaprika vem sem logo (e o CDN dele recusa quem nao e navegador): com o CoinGecko
     /// em 429, a lista reusa estas, em vez de mostrar so as iniciais.
     private var knownImages: [String: URL] = [:]
+
+    /// A imagem que a lista de mercado do CoinGecko deu para a moeda `id` (a "large", no host de imagens dele), para quem nao
+    /// tem a logo no pacote (o Android). So o que veio da lista: nenhum pedido sai daqui.
+    public func imageURL(id: String) -> URL? { knownImages[id].flatMap { ImageLoader.isAllowed($0) ? $0 : nil } }
     private var charts: [String: ChartSnapshot] = [:]
     /// A pool escolhida de cada token no GeckoTerminal (ou nenhuma), por 30 minutos.
     private var dexPools: [String: (at: Date, pool: (address: String, info: DexPool)?)] = [:]
@@ -197,9 +201,18 @@ public actor MarketService {
     }
 
     init(transport: ReaderTransport, now: @escaping @Sendable () -> Date = { Date() }) {
+        self.init(transport: transport, now: now, deadline: nil)
+    }
+
+    init(transport: ReaderTransport, now: @escaping @Sendable () -> Date = { Date() }, deadline: TimeInterval?) {
         self.transport = transport
         self.now = now
+        self.deadline = deadline
     }
+
+    /// O teto de cada pedido, aqui e nao so no transporte: um transporte que nao responde nunca segura a tela nem o lote.
+    /// Nos testes, menor.
+    private let deadline: TimeInterval?
 
     static let gecko = URL(string: "https://api.coingecko.com/api/v3")!
     static let paprika = URL(string: "https://api.coinpaprika.com/v1")!
@@ -210,11 +223,36 @@ public actor MarketService {
     // MARK: Rede
 
     private func get<T: Decodable>(_ type: T.Type, _ url: URL, timeout: TimeInterval = 10) async throws -> T {
-        let data = try await transport.send(ReaderRequest(method: .get, url: url, timeout: timeout))
+        let limit = min(timeout, deadline ?? timeout)
+        let transport = self.transport
+        let data = try await Self.withDeadline(limit) { try await transport.send(ReaderRequest(method: .get, url: url, timeout: limit)) }
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
             throw HTTPClient.Failure.decoding(String(describing: type))
+        }
+    }
+
+    /// A operacao, ou `HTTPClient.Failure.timeout` depois de `seconds`: o que nao responde termina, sempre.
+    static func withDeadline<T: Sendable>(_ seconds: TimeInterval, _ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T.self) { group in
+            group.addTask { try await operation() }
+            group.addTask {
+                try await Task.sleep(for: .seconds(seconds))
+                throw HTTPClient.Failure.timeout
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next() else { throw HTTPClient.Failure.timeout }
+            return first
+        }
+    }
+
+    /// Uma entrada da resposta de preco que nao e o esperado (um id sem dados, um valor que nao e numero) fica de fora
+    /// sozinha: nunca derruba o lote inteiro.
+    struct LossyPrices: Decodable {
+        let values: [String: Double?]
+        init(from decoder: Decoder) throws {
+            values = (try? decoder.singleValueContainer().decode([String: Double?].self)) ?? [:]
         }
     }
 
@@ -342,7 +380,7 @@ public actor MarketService {
         let url = Self.url(Self.gecko, "simple/price", [
             ("ids", ids.joined(separator: ",")), ("vs_currencies", currency), ("include_24hr_change", "true"), ("precision", "full"),
         ])
-        let raw = try await get([String: [String: Double?]].self, url)
+        let raw = try await get([String: LossyPrices].self, url).mapValues(\.values)
         var out: [String: Quote] = [:]
         for (id, values) in raw {
             guard let price = values[currency] ?? nil, price.isFinite, price > 0 else { continue }
@@ -591,7 +629,7 @@ public actor MarketService {
         let url = Self.url(Self.gecko, "simple/token_price/\(platform)", [
             ("contract_addresses", contract), ("vs_currencies", currency), ("include_24hr_change", "true"), ("precision", "full"),
         ])
-        let raw = try await get([String: [String: Double?]].self, url)
+        let raw = try await get([String: LossyPrices].self, url).mapValues(\.values)
         return Self.tokenQuote(raw, contract: contract, currency: currency)
     }
 
@@ -1260,9 +1298,25 @@ public actor ImageLoader {
 
     private var cache: [URL: Data] = [:]
     private var order: [URL] = []
-    /// Logo que nao existe (404 da Trust Wallet, a maioria dos tokens): nao pede de novo
+    /// Logo que nao existe (404 da Trust Wallet, a maioria dos tokens) ou que nao passou nas conferencias: nao pede de novo
     /// nesta abertura do app.
     private var missing: Set<URL> = []
+    /// Logo que nao respondeu (sem rede, prazo, limite): so pede de novo depois do recuo, nunca em laco a cada redesenho.
+    private var failedUntil: [URL: Date] = [:]
+    static let retryAfter: TimeInterval = 300
+    /// O prazo de cada logo: curto, e a linha fica com as letras enquanto isso.
+    static let timeout: TimeInterval = 8
+
+    /// A logo grande do CoinGecko no lugar da miniatura (`/thumb/`, 25 px) ou da pequena (`/small/`, 50 px), que ficam borradas
+    /// no circulo da moeda. Outro endereco volta igual.
+    public static func largeVariant(_ url: URL) -> URL {
+        guard url.scheme == "https", allowedHosts.contains(url.host ?? "") else { return url }
+        let text = url.absoluteString
+        guard text.contains("/thumb/") || text.contains("/small/"),
+              let large = URL(string: text.replacingOccurrences(of: "/thumb/", with: "/large/").replacingOccurrences(of: "/small/", with: "/large/")),
+              isAllowed(large) else { return url }
+        return large
+    }
 
     /// Os hosts de logo do mercado, ou uma logo do repositorio da Trust Wallet (so o
     /// caminho das logos, nao qualquer arquivo do GitHub).
@@ -1270,9 +1324,12 @@ public actor ImageLoader {
         (url.scheme == "https" && allowedHosts.contains(url.host ?? "")) || TokenLogos.isLogo(url)
     }
 
+    /// A logo ja conferida pelo `StrictImage` (so os blocos que desenham a imagem, nada depois do fim), ou nil. O app
+    /// decodifica so depois disso, e regrava o resultado so com os pixels (`rewrite`).
     public func data(for url: URL, persist: Bool = false) async -> Data? {
         if let cached = cache[url] { return cached }
         guard Self.isAllowed(url), !missing.contains(url) else { return nil }
+        if let until = failedUntil[url], Date() < until { return nil }
         switch persist ? Self.stored(url) : nil {
         case .image(let data):
             remember(data, for: url)
@@ -1285,19 +1342,119 @@ public actor ImageLoader {
         }
         let fetched: Data
         do {
-            fetched = try await HTTPClient.shared.get(url, timeout: 8)
+            // O teto de bytes vale enquanto a resposta chega: um servidor que manda mais nao enche a memoria.
+            fetched = try await HTTPClient.shared.get(url, timeout: Self.timeout, limit: Self.maxBytes)
         } catch HTTPClient.Failure.status(404) {
             missing.insert(url)
             if persist { Self.store(nil, for: url) }
             return nil
+        } catch HTTPClient.Failure.tooLarge {
+            missing.insert(url)
+            return nil
         } catch {
+            failedUntil[url] = Date().addingTimeInterval(Self.retryAfter)
             return nil
         }
-        let data = fetched
-        guard data.count <= Self.maxBytes, Self.isPNGOrJPEG(data) else { return nil }
-        if persist { Self.store(data, for: url) }
-        remember(data, for: url)
-        return data
+        // So PNG e JPEG pelos bytes magicos, remontados pelo leitor rigido (dimensao ate 2048 px lida do cabecalho, sem
+        // metadados, nada depois do fim). Recusada, a moeda fica com as letras e a logo nao e pedida de novo.
+        guard fetched.count <= Self.maxBytes, Self.isPNGOrJPEG(fetched), let clean = StrictImage.sanitize(fetched) else {
+            missing.insert(url)
+            return nil
+        }
+        if persist { Self.store(clean, for: url) }
+        remember(clean, for: url)
+        return clean
+    }
+
+    /// A logo regravada pelo app so com os pixels (PNG de ate 256 px, sem metadados nem perfil de cor): passa a ser a unica
+    /// guardada, na memoria e, nas logos que todo mundo ve, no disco.
+    public func rewrite(_ data: Data, for url: URL, persist: Bool = false) {
+        guard data.count <= Self.maxBytes, let clean = StrictImage.sanitize(data) else { return }
+        if cache[url] != nil { cache[url] = clean } else { remember(clean, for: url) }
+        if persist { Self.store(clean, for: url) }
+    }
+
+    // MARK: Logo por moeda (decisao do dono, 28/11/2026)
+
+    /// A logo da moeda `id` ja baixada e regravada, lida do disco sem rede (as pequenas que iam no pacote sairam). O nome do
+    /// arquivo sai so do id da moeda (resumo SHA-256), nunca de um endereco da carteira, e nada liga o arquivo a uma carteira.
+    /// Lida pelas mesmas regras (`StrictImage`); fora delas, como se nao existisse.
+    public static func storedLogo(id: String) -> Data? {
+        guard let file = logoFile(id: id), let data = try? Data(contentsOf: file), !data.isEmpty, data.count <= maxBytes,
+              isPNGOrJPEG(data), let clean = StrictImage.sanitize(data) else { return nil }
+        // Lida agora: fica entre as mais novas para o descarte.
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+        return clean
+    }
+
+    /// Guarda a logo regravada da moeda `id` (o PNG so com os pixels, de ate 256 px): Caches, fora do backup, protecao
+    /// completa no iPhone. Passou do teto da pasta, saem as mais antigas. A que continua pequena depois de baixada de novo
+    /// (`storedLogoNeedsUpgrade`) ganha a marca de ja tentada: nao e pedida outra vez.
+    public static func storeLogo(_ data: Data, id: String) {
+        guard data.count <= maxBytes, let clean = StrictImage.sanitize(data), let directory, let file = logoFile(id: id) else { return }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        #if os(iOS)
+        try? clean.write(to: file, options: [.atomic, .completeFileProtection])
+        #else
+        try? clean.write(to: file, options: [.atomic])
+        #endif
+        if let marker = smallMarker(id: id) {
+            if Self.isSmall(clean) { try? Data().write(to: marker, options: [.atomic]) } else { try? FileManager.default.removeItem(at: marker) }
+        }
+        var url = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+        trim(directory, limit: maxStoredBytes)
+    }
+
+    /// A guardada da moeda `id` e menor que `minimumWidth` (a miniatura de 25 px da busca, guardada antes de 29/11/2026) e ainda
+    /// nao foi baixada de novo: conta como faltando. O app mostra a pequena e baixa a grande uma vez; continuou pequena, fica.
+    public static func storedLogoNeedsUpgrade(id: String) -> Bool {
+        guard let file = logoFile(id: id), let marker = smallMarker(id: id), let data = try? Data(contentsOf: file) else { return false }
+        return isSmall(data) && !FileManager.default.fileExists(atPath: marker.path)
+    }
+
+    /// A menor largura de uma logo guardada que nao fica borrada no circulo da moeda.
+    public static let minimumWidth = 96
+
+    /// A largura de um PNG, do cabecalho (o IHDR, logo depois da assinatura), sem decodificar nada. nil fora do PNG.
+    public static func pngWidth(_ data: Data) -> Int? {
+        let bytes = [UInt8](data.prefix(24))
+        guard bytes.count == 24, bytes.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+              Array(bytes[12..<16]) == Array("IHDR".utf8) else { return nil }
+        return bytes[16..<20].reduce(0) { $0 << 8 | Int($1) }
+    }
+
+    static func isSmall(_ data: Data) -> Bool { pngWidth(data).map { $0 < minimumWidth } ?? false }
+
+    static func smallMarker(id: String) -> URL? {
+        logoFile(id: id).map { $0.appendingPathExtension("pequena") }
+    }
+
+    /// O teto da pasta das logos: perto de 600 logos de 25 KB.
+    public static let maxStoredBytes = 15 * 1024 * 1024
+
+    static func logoFile(id: String) -> URL? {
+        guard CoinCatalog.isValidID(id) else { return nil }
+        return directory?.appendingPathComponent("moeda-" + Hex.encode(Hash.sha256(Array("logo:\(id)".utf8))))
+    }
+
+    /// Descarta as mais antigas (pela data de modificacao) ate a pasta caber em `limit`.
+    static func trim(_ directory: URL, limit: Int) {
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys) else { return }
+        var items = files.compactMap { file -> (URL, Int, Date)? in
+            guard let values = try? file.resourceValues(forKeys: Set(keys)) else { return nil }
+            return (file, values.fileSize ?? 0, values.contentModificationDate ?? .distantPast)
+        }
+        var total = items.reduce(0) { $0 + $1.1 }
+        guard total > limit else { return }
+        items.sort { $0.2 < $1.2 }
+        for (file, size, _) in items where total > limit {
+            try? FileManager.default.removeItem(at: file)
+            total -= size
+        }
     }
 
     /// Apaga as logos guardadas no aparelho (remover carteira, apagar tudo).
@@ -1333,8 +1490,8 @@ public actor ImageLoader {
             let date = (try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date) ?? .distantPast
             return now.timeIntervalSince(date) < missingLifetime ? .missing : nil
         }
-        guard data.count <= maxBytes, isPNGOrJPEG(data) else { return nil }
-        return .image(data)
+        guard data.count <= maxBytes, isPNGOrJPEG(data), let clean = StrictImage.sanitize(data) else { return nil }
+        return .image(clean)
     }
 
     /// `nil` guarda "nao existe" (arquivo vazio).

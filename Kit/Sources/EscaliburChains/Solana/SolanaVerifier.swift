@@ -13,7 +13,11 @@ import Foundation
 //   - pagador da taxa diferente do dono, ou outro signatario alem do dono;
 //   - programa fora da lista compilada (ou fora do subconjunto pedido);
 //   - AdvanceNonceAccount (nonce duravel: a transacao nao expira, tatica de
-//     drainer), em qualquer posicao; na primeira, com motivo proprio;
+//     drainer), em qualquer posicao; na primeira, com motivo proprio. A unica
+//     excecao e a da Escalibur Cold (`SolanaVerificationPolicy.durableNonce`): a
+//     primeira instrucao, sobre a conta de nonce derivada do proprio dono com a
+//     semente da Escalibur e com o dono como autoridade (`SolanaDurableNonce`);
+//     e o "Preparar Solana" que cria essa conta, exatamente como o app monta;
 //   - System Assign e qualquer instrucao do System Program alem de Transfer;
 //   - Transfer de SOL, ou de token, para conta fora da lista de destinos aceitos;
 //   - SPL Token: SetAuthority, Approve e ApproveChecked (delegado), CloseAccount
@@ -52,13 +56,19 @@ public struct SolanaVerificationPolicy: Sendable {
     /// Vazio: nenhuma transferencia passa.
     public let allowedRecipients: Set<SolanaPublicKey>
     public let maxPriorityFeeLamports: UInt64
+    /// Escalibur Cold: o nonce duravel da propria Escalibur. `.advance`: a primeira instrucao pode ser o
+    /// `AdvanceNonceAccount` exato da conta de nonce do dono. `.prepare`: a mensagem e o "Preparar Solana" (criar e iniciar
+    /// essa conta, e nada mais). nil, o padrao: nonce duravel recusado, como sempre.
+    public let durableNonce: SolanaDurableNonceUse?
 
     /// Sem valor padrao para os programas: quem chama diz quais espera, e o que
     /// nao disse fica recusado.
     public init(
         owner: SolanaPublicKey, allowedPrograms: Set<SolanaProgram>,
-        allowedRecipients: Set<SolanaPublicKey> = [], maxPriorityFeeLamports: UInt64 = SolanaLimits.maxPriorityFeeLamports
+        allowedRecipients: Set<SolanaPublicKey> = [], maxPriorityFeeLamports: UInt64 = SolanaLimits.maxPriorityFeeLamports,
+        durableNonce: SolanaDurableNonceUse? = nil
     ) {
+        self.durableNonce = durableNonce
         self.owner = owner
         self.allowedPrograms = allowedPrograms
         self.allowedRecipients = allowedRecipients
@@ -66,8 +76,21 @@ public struct SolanaVerificationPolicy: Sendable {
     }
 }
 
+/// Como a mensagem da fria usa o nonce duravel da Escalibur (`SolanaDurableNonce`).
+public enum SolanaDurableNonceUse: Sendable, Equatable {
+    /// A transacao comeca avancando o nonce da conta do dono.
+    case advance
+    /// A transacao cria e inicia a conta de nonce do dono ("Preparar Solana").
+    case prepare
+}
+
 /// Uma instrucao de primeiro nivel, decodificada.
 public enum SolanaAction: Sendable, Equatable {
+    /// O `AdvanceNonceAccount` da conta de nonce da Escalibur (so com `SolanaDurableNonceUse.advance`).
+    case advanceEscaliburNonce(SolanaPublicKey)
+    /// O "Preparar Solana": criar a conta de nonce da Escalibur (ou completar o saldo dela, se ja recebeu SOL), alocar e
+    /// iniciar. `lamports`: o que a instrucao leva do dono para a conta (o `CreateAccountWithSeed` ou o `Transfer`).
+    case prepareEscaliburNonce(SolanaPublicKey, lamports: UInt64?)
     case setComputeUnitLimit(UInt32)
     case setComputeUnitPrice(microLamports: UInt64)
     case setLoadedAccountsDataSizeLimit(UInt32)
@@ -141,6 +164,17 @@ public enum SolanaMessageVerifier {
         var price: UInt64?
         var seenBudget = Set<UInt8>()
 
+        var systemPosition = 0
+        // O "Preparar a Solana": as instrucoes do System Program, inteiras e na ordem, sao uma das duas formas do app.
+        var prepareAmounts = [UInt64?]()
+        if policy.durableNonce == .prepare {
+            let steps = message.instructions
+                .filter { Int($0.programIDIndex) < keys.count && keys[Int($0.programIDIndex)] == SolanaProgramID.system }
+                .map { ix in (data: ix.data, accounts: ix.accountIndexes.map { keys[Int($0)] }) }
+            guard let amounts = SolanaDurableNonce.prepareAmounts(steps, owner: policy.owner, maximumLamports: SolanaDurableNonce.maximumRentLamports)
+            else { throw SolanaVerificationError.durableNonce }
+            prepareAmounts = amounts
+        }
         for (position, ix) in message.instructions.enumerated() {
             let programID = keys[Int(ix.programIDIndex)]
             guard let program = SolanaProgram(id: programID), policy.allowedPrograms.contains(program) else {
@@ -154,6 +188,11 @@ public enum SolanaMessageVerifier {
                 if case .setComputeUnitLimit(let units) = action { limit = units }
                 if case .setComputeUnitPrice(let microLamports) = action { price = microLamports }
                 actions.append(action)
+            case .system where policy.durableNonce == .prepare:
+                // Ja conferida inteira antes do laco (`prepareAmounts`): aqui so vira acao, com o que leva para a conta de nonce.
+                guard systemPosition < prepareAmounts.count else { throw SolanaVerificationError.durableNonce }
+                actions.append(.prepareEscaliburNonce(SolanaDurableNonce.address(owner: policy.owner), lamports: prepareAmounts[systemPosition]))
+                systemPosition += 1
             case .system:
                 actions.append(try decodeSystem(ix.data, accounts: accounts, isFirst: position == 0, policy: policy))
             case .token, .token2022:
@@ -166,6 +205,23 @@ public enum SolanaMessageVerifier {
             }
         }
 
+        // O "Preparar Solana" tem de ter as duas instrucoes, e nada alem delas e do orcamento de computacao.
+        if policy.durableNonce == .prepare {
+            let others = actions.filter {
+                switch $0 {
+                case .setComputeUnitLimit, .setComputeUnitPrice, .prepareEscaliburNonce: return false
+                default: return true
+                }
+            }
+            guard systemPosition == prepareAmounts.count, others.isEmpty else { throw SolanaVerificationError.durableNonce }
+        }
+        // O envio da fria: o avanco do nonce desta carteira e a primeira acao, e com ele vai no maximo um envio de SOL (o
+        // aparelho recusa dois envios, ou o nonce com qualquer outra instrucao do System).
+        if policy.durableNonce == .advance {
+            guard case .advanceEscaliburNonce = actions.first else { throw SolanaVerificationError.durableNonceFirstInstruction }
+            let transfers = actions.filter { if case .transferSOL = $0 { true } else { false } }
+            guard transfers.count <= 1 else { throw SolanaVerificationError.durableNonce }
+        }
         // Sem limite explicito, o validador pode usar ate o maximo: o teto e
         // conferido contra o pior caso. Limite declarado acima do maximo o validador
         // reduz ao maximo, e a conta aqui faz o mesmo.
@@ -209,6 +265,10 @@ public enum SolanaMessageVerifier {
             guard policy.allowedRecipients.contains(to) else { throw SolanaVerificationError.transferToUnknown(to) }
             return .transferSOL(from: accounts[0], to: to, lamports: littleEndian(Array(data[4..<12]), as: UInt64.self))
         case systemAdvanceNonce:
+            if policy.durableNonce == .advance,
+               SolanaDurableNonce.isEscaliburAdvance(data, accounts: accounts, owner: policy.owner, isFirst: isFirst) {
+                return .advanceEscaliburNonce(SolanaDurableNonce.address(owner: policy.owner))
+            }
             throw isFirst ? SolanaVerificationError.durableNonceFirstInstruction : SolanaVerificationError.durableNonce
         case systemAssign, systemAssignWithSeed:
             throw SolanaVerificationError.assignAccount(accounts.first ?? policy.owner)

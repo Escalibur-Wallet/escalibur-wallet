@@ -14,6 +14,90 @@
       },
       "shouldTranslate" : false
     },
+    "NFCReaderUsageDescription" : {
+      "comment" : "Privacy - NFC Scan Usage Description",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يتحدث NFC مع Escalibur Cold عندما تقرّب الـ iPhone منها. تمر المفاتيح العامة والطلبات فقط، ولا تمر الكلمات أبدًا."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "NFC spricht mit deiner Escalibur Cold, wenn du das iPhone daran hältst. Es gehen nur öffentliche Schlüssel und Anfragen durch, nie die Wörter."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "NFC talks to your Escalibur Cold when you hold the iPhone to it. Only public keys and requests go through, never the words."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El NFC habla con tu Escalibur Cold cuando acercas el iPhone. Solo pasan claves públicas y pedidos, nunca las palabras."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le NFC communique avec votre Escalibur Cold quand vous en approchez l’iPhone. Seuls des clés publiques et des demandes passent, jamais les mots."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "जब आप iPhone को Escalibur Cold के पास लाते हैं, NFC उससे बात करता है। सिर्फ़ सार्वजनिक कुंजियाँ और अनुरोध जाते हैं, शब्द कभी नहीं।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "NFC berbicara dengan Escalibur Cold Anda saat iPhone didekatkan. Hanya kunci publik dan permintaan yang lewat, tidak pernah kata-katanya."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone をかざすと、NFC が Escalibur Cold とやり取りします。通るのは公開鍵と要求だけで、単語は決して通りません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone을 갖다 대면 NFC가 Escalibur Cold와 통신합니다. 공개 키와 요청만 오가며, 단어는 절대 오가지 않습니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O NFC conversa com a sua Escalibur Cold quando você encosta o iPhone nela. Só passam chaves públicas e pedidos, nunca as palavras."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iPhone'u Escalibur Cold'a dokundurduğunuzda NFC onunla konuşur. Yalnızca herkese açık anahtarlar ve istekler geçer, kelimeler asla."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "NFC trao đổi với Escalibur Cold khi bạn chạm iPhone vào nó. Chỉ khóa công khai và yêu cầu đi qua, không bao giờ là các từ."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将 iPhone 靠近 Escalibur Cold 时，NFC 会与它通信。只传输公钥和请求，绝不传输助记词。"
+          }
+        }
+      }
+    },
     "NSCameraUsageDescription" : {
       "comment" : "Privacy - Camera Usage Description",
       "extractionState" : "extracted_with_value",
@@ -21,79 +105,79 @@
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "تقرأ الكاميرا رمز QR الخاص بالعنوان. لا يتم حفظ أي صورة."
+            "value" : "لقراءة رموز QR."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die Kamera liest den QR-Code einer Adresse. Es wird kein Bild gespeichert."
+            "value" : "Zum Lesen von QR-Codes."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The camera reads an address QR code. No image is saved."
+            "value" : "To read QR codes."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La cámara lee el código QR de una dirección. No se guarda ninguna imagen."
+            "value" : "Para leer códigos QR."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "L’appareil photo lit le QR code d’une adresse. Aucune image n’est conservée."
+            "value" : "Pour lire les codes QR."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "कैमरा किसी पते का QR कोड पढ़ता है। कोई इमेज सेव नहीं की जाती।"
+            "value" : "QR कोड पढ़ने के लिए।"
           }
         },
         "id" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Kamera membaca kode QR sebuah alamat. Tidak ada gambar yang disimpan."
+            "value" : "Untuk membaca kode QR."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "カメラはアドレスのQRコードを読み取ります。画像は保存されません。"
+            "value" : "QRコードを読み取るために使います。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "카메라로 주소 QR 코드를 읽습니다. 이미지는 저장되지 않습니다."
+            "value" : "QR 코드를 읽기 위해 사용합니다."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "A câmera lê o QR de um endereço. Nenhuma imagem é guardada."
+            "value" : "Para ler códigos QR."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Kamera bir adresin QR kodunu okur. Hiçbir görüntü kaydedilmez."
+            "value" : "QR kodlarını okumak için."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Camera dùng để đọc mã QR của một địa chỉ. Không hình ảnh nào được lưu."
+            "value" : "Để đọc mã QR."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "相机用于读取地址二维码，不会保存任何图像。"
+            "value" : "用于读取二维码。"
           }
         }
       }

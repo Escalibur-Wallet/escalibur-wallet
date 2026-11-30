@@ -137,11 +137,14 @@
     // enquanto a camera entra nela; os pixels se juntam no cadeado de pixels do site e do app,
     // que trava, e a camera atravessa o cadeado pelo buraco da fechadura. So depois o texto
     // seguinte sobe, sem tela preta.
+    // O canvas dos bits so existe perto da imersao (30/11/2026): de 0,75 do progresso em diante (os
+    // bits so aparecem de 0,8), e sai abaixo de 0,7. Antes ele ficava no palco desde o inicio, em
+    // tela cheia, transparente e limpo a cada quadro, e o navegador o compunha por cima de tudo.
     var bits = document.createElement("canvas");
     bits.className = "abertura-bits";
     bits.setAttribute("aria-hidden", "true");
-    palco.appendChild(bits);
-    var gBits = bits.getContext("2d");
+    bits.width = bits.height = 0;
+    var gBits = null, bitsSujo = false;
     var dprBits = Math.min(window.devicePixelRatio || 1, 2);
     var COLS_BITS = 28, LINHAS_BITS = 61;
     var luzBits = null;
@@ -162,11 +165,24 @@
       if (capa.complete && capa.naturalWidth) ler(); else capa.addEventListener("load", ler);
     })();
     var medirBits = function () {
+      if (!bits.parentNode) return;
       var r = palco.getBoundingClientRect();
       bits.width = Math.round(r.width * dprBits); bits.height = Math.round(r.height * dprBits);
+      bitsSujo = false;
     };
-    medirBits();
     window.EscaliburRelogio.aoMedir(medirBits);
+    var mostrarBits = function (p) {
+      if (p > 0.75 && !bits.parentNode) {
+        palco.appendChild(bits);
+        gBits = bits.getContext("2d");
+        medirBits();
+      } else if (p < 0.7 && bits.parentNode) {
+        palco.removeChild(bits);
+        bits.width = bits.height = 0;
+        bitsSujo = false;
+      }
+      return !!bits.parentNode;
+    };
     // Os pixels: um por celula da tela (28 x 61). Os que viram cadeado guardam a celula do
     // cadeado (o mesmo desenho da pagina Seguranca e das Chaves, numa grade de 32); os outros
     // passam pela camera e somem.
@@ -206,12 +222,15 @@
     var desenharBits = function (p, t) {
       var entra = suave(0.8, 0.86, p), forma = suave(0.855, 0.915, p), trava = suave(0.91, 0.925, p);
       var passa = suave(0.945, 0.995, p), fim = 1 - suave(0.985, 1, p);
-      gBits.clearRect(0, 0, bits.width, bits.height);
+      // Limpo ja esta limpo: sem apagar de novo, o canvas nao muda e nao e enviado de novo.
+      if (bitsSujo) gBits.clearRect(0, 0, bits.width, bits.height);
+      bitsSujo = false;
       if (entra <= 0) return;
+      bitsSujo = true;
       if (!pixelsAbertura) montarPixels();
       var W = bits.width, H = bits.height;
-      var rp = palco.getBoundingClientRect(), rt = telaAbertura.getBoundingClientRect();
-      var x0 = (rt.left - rp.left) * dprBits, y0 = (rt.top - rp.top) * dprBits, w = rt.width * dprBits, h = rt.height * dprBits;
+      var rt = telaNoPalco();
+      var x0 = rt.left * dprBits, y0 = rt.top * dprBits, w = rt.width * dprBits, h = rt.height * dprBits;
       // O fundo da pagina cobre a tela do app: os pixels ficam no lugar da gravacao.
       gBits.globalAlpha = entra;
       gBits.fillStyle = "#0B0B0C";
@@ -275,9 +294,35 @@
       }
     };
     var medida = null, ultimo = -1;
+    // Onde a tela do app esta no palco, sem ler o layout a cada quadro (30/11/2026): a tela e o
+    // iPhone sao medidos parados (no medirAbertura), e a transformacao que este quadro escreveu
+    // (subir, perspectiva, inclinar, crescer, a partir do centro do iPhone) e aplicada nos quatro
+    // cantos da tela, como o navegador faz. Antes, os bits e as moedas 3D pediam o retangulo
+    // logo depois de o quadro mudar o transform, e o navegador recalculava a pagina para responder.
+    var geoTela = null, xfTela = { sobe: 0, inclina: 0, escala: 1 }, telaCache = null;
+    var telaNoPalco = function () {
+      if (telaCache) return telaCache;
+      var g = geoTela, rad = xfTela.inclina * Math.PI / 180, cs = Math.cos(rad), sn = Math.sin(rad), s = xfTela.escala;
+      var x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (var k = 0; k < 4; k++) {
+        var x = (k & 1 ? g.left + g.width : g.left) - g.ox, y = (k & 2 ? g.top + g.height : g.top) - g.oy;
+        // scale, rotateX (o y vai para a profundidade), perspective(1100px), translate3d.
+        var w = 1 - (s * y * sn) / 1100;
+        var px = g.ox + (s * x) / w, py = g.oy + xfTela.sobe + (s * y * cs) / w;
+        if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py;
+      }
+      telaCache = { left: x0, top: y0, width: x1 - x0, height: y1 - y0 };
+      return telaCache;
+    };
     var medirAbertura = function () {
       aparelhoAbertura.style.transform = "";
-      var rp = palco.getBoundingClientRect(), ra = aparelhoAbertura.getBoundingClientRect();
+      var rp = palco.getBoundingClientRect(), ra = aparelhoAbertura.getBoundingClientRect(), rt0 = telaAbertura.getBoundingClientRect();
+      geoTela = {
+        left: rt0.left - rp.left, top: rt0.top - rp.top, width: rt0.width, height: rt0.height,
+        ox: ra.left - rp.left + ra.width / 2, oy: ra.top - rp.top + ra.height / 2,
+      };
+      xfTela = { sobe: 0, inclina: 0, escala: 1 };
+      telaCache = null;
       var largo = window.innerWidth >= 900;
       var alturaPalco = rp.height;
       var destino = largo ? (alturaPalco - ra.height) / 2 : Math.max(alturaPalco - ra.height - 28, (alturaPalco - ra.height) / 2 + 40);
@@ -297,9 +342,14 @@
     medirAbertura();
     window.EscaliburRelogio.aoMedir(medirAbertura);
     window.addEventListener("load", function () { medirAbertura(); pedir(); });
+    // A fonte que chega depois do "load" muda a altura do titulo e o lugar do iPhone.
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { medirAbertura(); pedir(); });
     window.EscaliburAbertura = {
       p: 0,
       palco: palco,
+      // A tela do app em relacao ao palco, sem ler o layout (o moedas3d.js usa esta).
+      telaNoPalco: telaNoPalco,
+      // A de antes, lida do layout: fica para um moedas3d.js antigo ainda em cache.
       tela: function () { return telaAbertura.getBoundingClientRect(); },
     };
     window.EscaliburRelogio.registrar(function (e) {
@@ -318,12 +368,20 @@
       var escala = (0.92 + 0.08 * b) * (1 + (medida.cresce - 1) * z * z);
       // A camera chega inclinada e endireita ao entrar: o iPhone deita um pouco e volta.
       var inclina = 16 * Math.sin(Math.PI * suave(0.7, 0.9, p));
-      aparelhoAbertura.style.transform = "translate3d(0," + (medida.sobe * b + medida.centraliza * suave(0.72, 0.86, p)).toFixed(1) + "px,0) perspective(1100px) rotateX(" + inclina.toFixed(2) + "deg) scale(" + escala.toFixed(4) + ")";
+      var sobeTxt = (medida.sobe * b + medida.centraliza * suave(0.72, 0.86, p)).toFixed(1), inclinaTxt = inclina.toFixed(2), escalaTxt = escala.toFixed(4);
+      aparelhoAbertura.style.transform = "translate3d(0," + sobeTxt + "px,0) perspective(1100px) rotateX(" + inclinaTxt + "deg) scale(" + escalaTxt + ")";
+      xfTela = { sobe: +sobeTxt, inclina: +inclinaTxt, escala: +escalaTxt };
+      telaCache = null;
       // Depois do mergulho a tela do app ja esta coberta pelos pixels e maior que a pagina: some.
       // No Safari do iPhone, o iPhone gigante (com transformacao 3D) escapava do recorte do palco
       // e uma faixa vermelha e branca da gravacao aparecia embaixo do manifesto (23/10/2026).
       aparelhoAbertura.style.visibility = p >= 0.93 ? "hidden" : "";
-      desenharBits(p, e.t);
+      if (mostrarBits(p)) desenharBits(p, e.t);
+      // O will-change so enquanto a camada se mexe (30/11/2026): o titulo, ate sumir (0,26); a
+      // legenda, perto de quando aparece (0,56 a 0,76). Apagados, nao precisam de camada propria.
+      if ((p > 0.3) !== texto.classList.contains("repouso")) texto.classList.toggle("repouso", p > 0.3);
+      var legendaParada = p < 0.5 || p > 0.8;
+      if (legendaParada !== legenda.classList.contains("repouso")) legenda.classList.toggle("repouso", legendaParada);
       var c = suave(0.56, 0.64, p) * (1 - suave(0.7, 0.76, p));
       legenda.style.opacity = c.toFixed(3);
       legenda.classList.toggle("visivel", c > 0.5);
@@ -359,9 +417,15 @@
       if (i < palavrasM.length - 1) manifesto.appendChild(document.createTextNode(" "));
       return { el: s, vista: vista, texto: palavra, aberta: false, desde: -9, mostrado: "" };
     });
+    // Na tela ou nao, pelo IntersectionObserver (30/11/2026): o retangulo lido a cada quadro vinha
+    // logo depois do transform da abertura e fazia o navegador recalcular a pagina.
+    var manifestoNaTela = false;
+    new IntersectionObserver(function (entradas) {
+      manifestoNaTela = entradas[entradas.length - 1].isIntersecting;
+      if (manifestoNaTela) pedir();
+    }, { rootMargin: "40px 0px" }).observe(manifesto);
     window.EscaliburRelogio.registrar(function (e) {
-      var r = manifesto.getBoundingClientRect();
-      if (r.bottom < -40 || r.top > e.vh + 40) return false;
+      if (!manifestoNaTela) return false;
       // O manifesto nasce no centro da tela, no fim do mergulho (pedido do dono, 23/10/2026): ele
       // ocupa a ultima tela da abertura, invisivel ate o cadeado fechar, e entao decifra ali mesmo,
       // pelo tempo. Voltando a rolagem para dentro do mergulho, some e cifra de novo.

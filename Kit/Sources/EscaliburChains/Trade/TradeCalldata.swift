@@ -112,3 +112,38 @@ extension TradeRouter {
         [.lifi, .uniswap, .pancakeswap, .shibaswap].contains(provider) ? .zero : TradeConstants.eeeeSentinel
     }
 }
+
+/// O prazo gravado na calldata dos routers locais (PancakeSwap `multicall(deadline, ...)`, Uniswap `execute(..., deadline)` e
+/// ShibaSwap, o ultimo
+/// argumento), lido dos proprios bytes que vao assinados. A fria mede a folga antes de transmitir por ele, e nao pela
+/// hora do plano. nil: calldata de outro formato (o agregador, a CoW), que nao tem prazo legivel aqui.
+public enum TradeRouterDeadline {
+    public static func read(_ data: [UInt8]) -> UInt64? {
+        guard data.count >= 4 else { return nil }
+        let selector = Array(data.prefix(4))
+        if selector == PancakeCalldata.multicall.selector {
+            guard let arguments = try? PancakeCalldata.multicall.decodeCall(data), arguments.count == 2 else { return nil }
+            return (try? ABIRead.uint(arguments[0], "deadline"))?.uint64
+        }
+        if selector == UniswapCalldata.execute.selector {
+            guard let arguments = try? UniswapCalldata.execute.decodeCall(data), arguments.count == 3 else { return nil }
+            return (try? ABIRead.uint(arguments[2], "deadline"))?.uint64
+        }
+        for function in ShibaSwapCalldata.functions where selector == function.selector {
+            guard let arguments = try? function.decodeCall(data), let last = arguments.last else { return nil }
+            return (try? ABIRead.uint(last, "deadline"))?.uint64
+        }
+        return nil
+    }
+
+    /// A folga antes do prazo: a assinatura que volta depois disto nao e transmitida (a rede reverteria e cobraria a taxa).
+    public static let margin: TimeInterval = 60
+
+    /// Ate quando a troca pelo router ainda pode ir para a rede: o prazo gravado na calldata menos a folga. Sem prazo
+    /// legivel, o de quem assina na fria contado da hora do plano (nunca mais tarde que isso).
+    public static func broadcastCutoff(data: [UInt8], planCreatedAt: Date) -> Date {
+        let fallback = planCreatedAt.addingTimeInterval(TradeIntent.coldRouterDeadline - margin)
+        guard let deadline = read(data) else { return fallback }
+        return Date(timeIntervalSince1970: TimeInterval(deadline) - margin)
+    }
+}

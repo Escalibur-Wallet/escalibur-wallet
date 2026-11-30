@@ -77,10 +77,14 @@ final class MemoryStore: SecretStore, @unchecked Sendable {
         hook?(account)
     }
 
+    /// Contas que, depois de apagadas, a sonda passa a responder "nao sei" (o chaveiro que nao conseguiu dizer).
+    var unknownAfterDelete: Set<String> = []
+
     func delete(_ account: String) throws {
         lock.lock(); defer { lock.unlock() }
         if failDeleting.contains(account) { throw StoreError.unexpected(errSecIO) }
         items[account] = nil
+        if unknownAfterDelete.contains(account) { unknown.insert(account) }
     }
 
     func deleteAll() throws {
@@ -100,6 +104,15 @@ final class MemoryStore: SecretStore, @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         pendingCredential = password.withUnsafeBytes { Data($0) }
         return nil
+    }
+
+    /// A listagem falha (o chaveiro nao respondeu): erro, nunca lista vazia.
+    var failListing = false
+
+    func accounts(prefix: String) throws -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        if failListing { throw StoreError.interactionNotAllowed }
+        return items.keys.filter { $0.hasPrefix(prefix) }.sorted()
     }
 
     /// O conteudo cru de um item, como o veria quem copiasse o chaveiro.

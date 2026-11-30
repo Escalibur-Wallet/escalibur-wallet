@@ -45,6 +45,9 @@ public enum ReaderError: Error, Equatable, Sendable {
     /// Todos os provedores recusaram a transmissao.
     case broadcastRejected(BroadcastRejection, code: String)
     case invalidInput(String)
+    /// XRP Ledger: as pontas do par estao perto uma da outra e as duas longe do relogio do aparelho. A rede atrasada ou a
+    /// hora do aparelho errada: a leitura e recusada como no `providersDisagree`, e o texto pede para conferir a data e a hora.
+    case staleLedgerOrClock
 }
 
 extension ReaderError {
@@ -240,15 +243,16 @@ enum Quorum {
     /// onda pergunta a `firstWave` provedores em paralelo (padrao: `count`); as seguintes,
     /// a um de cada vez. Provedor que falha e trocado pelo proximo da lista; `until`
     /// encerra antes quando as respostas ja bastam. A ordem dos donos e sorteada a cada
-    /// pergunta na rede de verdade (`ProviderPool.consensusOrder`).
+    /// pergunta na rede de verdade (`ProviderPool.consensusOrder`); `drawn: false` segue a ordem
+    /// de quem chama (o par do XRP Ledger, ja escolhido pelos ledgers validados, vai na frente).
     static func gather<T: Sendable>(
-        _ providers: [Provider], pool: ProviderPool, count: Int, firstWave: Int? = nil,
+        _ providers: [Provider], pool: ProviderPool, count: Int, firstWave: Int? = nil, drawn: Bool = true,
         until done: @Sendable ([T]) -> Bool = { _ in false },
         _ operation: @escaping @Sendable (Provider) async throws -> T
     ) async -> (answers: [(provider: Provider, value: T)], lastError: Error?) {
         var answers: [(provider: Provider, value: T)] = []
         var lastError: Error?
-        var remaining = pool.consensusOrder(providers)[...]
+        var remaining = (drawn ? pool.consensusOrder(providers) : ProviderPool.spreadingOperators(providers))[...]
         var first = true
         // Cancelada, nao pergunta a mais ninguem (rodada 3 da auditoria 8).
         while !remaining.isEmpty, !Task.isCancelled {
@@ -285,9 +289,10 @@ enum Quorum {
 
     /// Exatamente `count` respostas de provedores diferentes, ou erro.
     static func collect<T: Sendable>(
-        _ providers: [Provider], pool: ProviderPool, count: Int, _ operation: @escaping @Sendable (Provider) async throws -> T
+        _ providers: [Provider], pool: ProviderPool, count: Int, drawn: Bool = true,
+        _ operation: @escaping @Sendable (Provider) async throws -> T
     ) async throws -> [(provider: Provider, value: T)] {
-        let (answers, lastError) = await gather(providers, pool: pool, count: count, operation)
+        let (answers, lastError) = await gather(providers, pool: pool, count: count, drawn: drawn, operation)
         guard answers.count >= count else {
             if answers.isEmpty, let lastError { throw lastError }
             throw ReaderError.notEnoughProviders(needed: count, got: answers.count)

@@ -217,8 +217,8 @@ button.botao { border: 0; font-family: inherit; cursor: pointer; -webkit-appeara
 .botao-secundario:hover { background: var(--control); }
 .botao svg { width: 18px; height: 18px; flex: none; }
 
-/* Os selos oficiais das lojas. Antes do lancamento ficam sem link, com a linha "Em breve"
-   embaixo. */
+/* Os selos oficiais das lojas. Sem o app na loja, o do Google Play fica sem link e o da
+   Apple leva ao TestFlight; a linha de baixo diz a situacao. */
 .lojas { display: grid; gap: 12px; }
 .selo-loja { display: inline-flex; border-radius: 9px; }
 .selo-loja img { height: 52px; width: auto; }
@@ -332,6 +332,8 @@ a.selo-loja:hover { opacity: 0.86; }
   position: absolute; z-index: 3; left: var(--gutter); right: var(--gutter); top: max(96px, 22vh); top: max(96px, 22svh);
   text-align: center; opacity: 0; pointer-events: none; will-change: transform, opacity;
 }
+/* Apagados (o site.js poe "repouso"), o titulo e a legenda largam a camada propria. */
+.abertura-texto.repouso, .abertura-legenda.repouso { will-change: auto; }
 .abertura-legenda .titulo-secao { font-size: clamp(28px, 7.6vw, 56px); }
 .abertura-legenda .lead { margin-top: 12px; font-size: 16px; display: none; }
 html:not(.movimento) .abertura-legenda { display: none; }
@@ -1489,7 +1491,14 @@ img { -webkit-user-drag: none; user-select: none; -webkit-user-select: none; }
 .inverter-redes svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .caixa-topo { display: flex; justify-content: space-between; align-items: center; gap: 10px; min-height: 22px; }
 .caixa-saldo { font-size: 13px; color: var(--ink-soft); white-space: nowrap; }
-.fracoes { display: inline-flex; gap: 6px; }
+/* "Usar do saldo:" na frente dos botoes (pedido do dono, 30/11/2026): sem o rotulo, "Voce envia"
+   seguido de 25% e 50% lia como taxa. Quando nao cabe ao lado do valor em reais, a linha desce
+   inteira, alinhada a direita; no celular mais estreito, o rotulo fica acima dos botoes. */
+.caixa-base { flex-wrap: wrap; row-gap: 8px; }
+.caixa-base .caixa-fiat { min-width: 0; }
+.fracoes { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 8px; margin-left: auto; }
+.fracoes-rotulo { font-size: 13px; color: var(--ink-soft); white-space: nowrap; }
+.fracoes-botoes { display: inline-flex; gap: 6px; }
 .fracoes button {
   border: 0; cursor: pointer; font: 600 12.5px var(--font); color: var(--ink-soft); background: var(--rail);
   border-radius: 999px; padding: 5px 10px; min-height: 28px;

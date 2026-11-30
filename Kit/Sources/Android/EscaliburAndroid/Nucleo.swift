@@ -32,6 +32,8 @@ enum Nucleo {
         let pedido = (try? JSONDecoder().decode(JSONValue.self, from: entrada)) ?? .object([:])
         switch metodo {
         case "iniciar":
+            // As chaves de API, antes de qualquer leitura da rede (Segredos).
+            if let segredos = pedido["segredos"]?.stringValue { Segredos.configurar(Data(segredos.utf8)) }
             if let pasta = pedido["pasta"]?.stringValue { MetadataStore.directory = URL(fileURLWithPath: pasta) }
             if let vigias = pedido["vigias"]?.stringValue { Vigias.pasta = URL(fileURLWithPath: vigias) }
             if let recursos = pedido["recursos"]?.stringValue { CoreResources.directory = recursos }
@@ -100,7 +102,8 @@ enum Nucleo {
             guard !Chaves.root.isSetUp || Chaves.root.forgotPINEraseRemaining == 0 || Chaves.root.hardenedVaultLost else {
                 throw Falha(erro: "sessao.esperaParaApagar")
             }
-            Sessao.shared.apagarTudo()
+            // O cofre nao confirmou o apagar: nada mais mudou, e a tela continua para tentar de novo.
+            guard Sessao.shared.apagarTudo() else { throw Sessao.Falha.apagarIncompleto }
             return try json(Estado.agora())
         case "operacao.critica":
             // Um envio, troca ou ponte em revisao, transmitindo ou sem resposta: a notificacao tocada nao
@@ -340,26 +343,50 @@ enum Nucleo {
         case "receber.moedas":
             return try json(Receber.moedas())
         case "receber.endereco":
-            return try json(try Receber.endereco(ativo: pedido["ativo"]?.stringValue ?? "", rede: pedido["rede"]?.stringValue))
+            return try json(try Receber.endereco(ativo: pedido["ativo"]?.stringValue ?? "", rede: pedido["rede"]?.stringValue,
+                                                 esperou: pedido["esperou"]?.boolValue == true))
         case "carteira.enderecoParaCopiar":
             // O Copiar endereco e os Enderecos dos Ajustes conferem aqui, na hora do toque e na carteira gravada: a tela pode estar um
             // passo atras da marca de outra chave (rodada 8 da auditoria 8). Sem a marca em nenhuma das redes e com o mesmo endereco
-            // em todas, volta o endereco; senao, nada.
+            // em todas, volta o endereco; senao, nada. `esperou`: a tela ja esperou a conferencia da abertura (ate 3 s), e a rede
+            // ainda nao lida tambem copia (decisao do dono, 29/11/2026).
             let pedidas = pedido["redes"]?.arrayValue ?? []
+            let esperou = pedido["esperou"]?.boolValue == true
             let redes = pedidas.compactMap { $0.stringValue.flatMap(Chain.find) }
             guard Sessao.shared.fase == .unlocked, let id = UUID(uuidString: pedido["id"]?.stringValue ?? ""), !redes.isEmpty,
                   redes.count == pedidas.count, let carteira = Sessao.shared.metadata.wallets.first(where: { $0.id == id }),
                   // Com a copia conferida, como as telas: o nucleo e o portao inteiro (rodada 9).
                   carteira.hasBackup || carteira.isWatchOnly,
                   let endereco = carteira.account(redes[0])?.address,
-                  // Desde 15/11/2026 (pedido do dono, a forma mais segura), so a rede ja lida para outra chave no controle, e nunca
-                  // o endereco que outra carteira deste aparelho tem marcado, como no iOS.
-                  redes.allSatisfy({ carteira.recebe(on: $0) && (carteira.isWatchOnly || carteira.controlChecked(on: $0))
+                  // Nunca o endereco que outra carteira deste aparelho tem marcado (15/11/2026), e a rede ainda nao lida so depois da
+                  // espera da tela (decisao do dono, 29/11/2026), como no iOS.
+                  redes.allSatisfy({ carteira.recebe(on: $0)
+                                     && carteira.mostraEndereco(on: $0, esperou: esperou,
+                                                                desligada: Sessao.shared.metadata.settings.disabledChainIDs.contains($0.id))
                                      && Sessao.shared.metadata.wallets.marcadaEmOutra(carteira, on: $0) == nil
                                      && carteira.account($0)?.address == endereco }) else {
                 return try json(["endereco": String?.none])
             }
             return try json(["endereco": endereco])
+        case "receber.conferirNaoLidas":
+            // O Copiar endereco e os Enderecos dos Ajustes: as redes ainda nao lidas da carteira em uso, conferidas ao abrir e de novo
+            // enquanto a tela estiver aberta, como no iOS (decisao do dono, 29/11/2026). So a carteira escolhida e consultada. A que
+            // nao foi ate o fim (a pausa) volta como erro: a tela espera os 3 s.
+            guard let carteira = Sessao.shared.metadata.selectedWallet, !carteira.isWatchOnly,
+                  carteira.id.uuidString == pedido["id"]?.stringValue else { return try json(["ok": true]) }
+            let desligadas = Sessao.shared.metadata.settings.disabledChainIDs
+            let naoLidas = carteira.accounts.compactMap { Chain.find($0.chainID) }
+                .filter { !carteira.controlChecked(on: $0) && !desligadas.contains($0.id) && carteira.recebe(on: $0) }
+            var foi = true
+            if naoLidas.contains(where: { $0.family == .tron }) {
+                foi = try esperar({ await Sessao.shared.conferirTron(carteira.id).value }) != nil
+            }
+            let outras = Set(naoLidas.filter { $0.family != .tron }.map(\.id))
+            if !outras.isEmpty {
+                foi = try esperar({ await Sessao.shared.conferirControle(carteira.id, redes: outras).value }) && foi
+            }
+            guard foi else { throw Falha(erro: "receber.naoConferida") }
+            return try json(["ok": true])
         case "receber.conferirControle":
             // A hora do deposito: a rede desta conta conferida de novo ao abrir o Receber, sem esperar a do destravar, como o
             // iOS (auditoria 8, 14/11/2026). Volta o aviso que vale agora; a tela recarrega o endereco com ele.
@@ -438,6 +465,8 @@ enum Nucleo {
 
         case "saldos.mostrar":
             return try json(Saldos.shared.mostrar())
+        case let calculadora where calculadora.hasPrefix("calculadora."):
+            return try Calculadora.chamar(calculadora, pedido)
         case let ativos where ativos.hasPrefix("ativos.") || ativos.hasPrefix("tokens."):
             return try Ativos.chamar(ativos, pedido)
         case "saldos.atualizar":
@@ -447,6 +476,20 @@ enum Nucleo {
         case "saldos.precos":
             esperarSemErro { await Saldos.shared.atualizarCotacoes() }
             return try json(Saldos.shared.retratoAtual())
+        case "mercado.logo":
+            // A logo de uma moeda da lista de mercado sem arquivo no pacote: a imagem que a propria lista deu, pelo mesmo caminho
+            // protegido das logos (hosts da lista, 160 KB, StrictImage). O Kotlin regrava e guarda.
+            let id = pedido["id"]?.stringValue ?? ""
+            let dados = try esperar { () async -> Data? in
+                // A grande do CoinGecko, nunca a miniatura de 25 px da busca (29/11/2026), como no iOS.
+                guard let url = await MarketService.shared.imageURL(id: id).map(ImageLoader.largeVariant) else { return nil }
+                return await ImageLoader.shared.data(for: url)
+            }
+            return try json(["imagem": dados?.base64EncodedString() ?? ""])
+        case "saldos.logoDeFora":
+            let ativo = pedido["ativo"]?.stringValue ?? ""
+            let dados = try esperar { await Saldos.shared.logoDeFora(ativo: ativo) }
+            return try json(["imagem": dados?.base64EncodedString() ?? ""])
 
         case "ajustes.unidade":
             let unidade = pedido["unidade"]?.stringValue ?? "usd"
@@ -467,7 +510,7 @@ enum Nucleo {
         case "ajustes.autoTravar":
             // Encurtar vale na hora; alongar amplia a janela de quem pega o celular destravado, e
             // pede o PIN ("ajustes.autoTravar" com segredo).
-            let segundos = Estado.Ajustes.prazo(Int(pedido["segundos"]?.doubleValue ?? 60))
+            let segundos = try Estado.Ajustes.oferecido(pedido["segundos"])
             guard segundos <= Estado.Ajustes.prazo(Sessao.shared.metadata.settings.autoLockSeconds) else { throw Falha(erro: "ajustes.pedePIN") }
             try Sessao.shared.alterar { $0.settings.autoLockSeconds = segundos }
             return try json(Estado.agora())
@@ -587,6 +630,8 @@ enum Nucleo {
         switch metodo {
         case let reforco where reforco.hasPrefix("reforco."):
             return try Reforco.chamar(reforco, pedido, segredo: proxima, segundo: { partes.isEmpty ? nil : try passphraseCheia(nil) })
+        case "calculadora.ligar", "calculadora.desligar":
+            return try Calculadora.chamarComSegredo(metodo, credencial: try credencial())
         case "sessao.cadastrarPIN":
             try Sessao.shared.cadastrarPIN(try Self.pinComTamanho(try proxima()))
             return try json(Estado.agora())
@@ -689,8 +734,13 @@ enum Nucleo {
             Nucleo.conferenciaLigadaEm.withLock { $0 = nil }
             return try json(Estado.agora())
         case "ajustes.autoTravar":
-            let segundos = Estado.Ajustes.prazo(Int(pedido["segundos"]?.doubleValue ?? 60))
-            try Sessao.shared.comChaveRaiz(try credencial()) { _ in }
+            let cred = try credencial()
+            let segundos: Int
+            do { segundos = try Estado.Ajustes.oferecido(pedido["segundos"]) } catch {
+                cred.zerar()
+                throw error
+            }
+            try Sessao.shared.comChaveRaiz(cred) { _ in }
             try Sessao.shared.alterar { $0.settings.autoLockSeconds = segundos }
             return try json(Estado.agora())
         case "contatos.salvar":
@@ -998,14 +1048,23 @@ struct Estado: Encodable {
     }
 
     struct Ajustes: Encodable {
-        /// Os prazos de bloquear o app que a tela oferece. Um valor de versao anterior vale como o maior.
-        static let prazos = [0, 30, 60, 300, 600]
-        static func prazo(_ segundos: Int) -> Int { min(max(segundos, 0), prazos.last ?? 600) }
+        /// O prazo que vale, dentro do que o modo oferece (`AutoLockRule`, o mesmo do iOS): com o modo calculadora, ate 2
+        /// minutos. Um valor de versao anterior vale como o maior.
+        static func prazo(_ segundos: Int) -> Int { AutoLockRule.effective(segundos, calculator: Calculadora.ligado) }
+
+        /// O prazo pedido pela tela, so se for um dos oferecidos agora.
+        static func oferecido(_ valor: JSONValue?) throws -> Int {
+            guard let numero = valor?.doubleValue, let segundos = Int(exactly: numero),
+                  AutoLockRule.offered(calculator: Calculadora.ligado).contains(segundos) else { throw Nucleo.Falha(erro: "ajustes.prazo") }
+            return segundos
+        }
 
         let moeda: String
         let unidade: String
         let ocultarSaldos: Bool
         let autoTravar: Int
+        /// Os prazos de "Bloquear o app" que a tela oferece agora.
+        let prazos: [Int]
         let tecladoProprio: Bool
         /// Todo envio pede os 6 ultimos caracteres do destino (sempre ligado no Super Security).
         let conferirEndereco: Bool
@@ -1030,6 +1089,14 @@ struct Estado: Encodable {
     let responsabilidade: Int?
     let contatos: Int
     let aviso: Pacote.Aviso?
+    let calculadora: ModoCalculadora
+
+    /// O modo calculadora: a marca do cofre ("ligado", "desligado" ou "naoSei"), lida sem a RK, e o apagar depois de
+    /// erros pausado por ela (tambem com a marca que o cofre nao sabe dizer).
+    struct ModoCalculadora: Encodable {
+        let marca: String
+        let apagarPausado: Bool
+    }
 
     static func agora() -> Estado {
         let aviso = Pacote.aviso()
@@ -1057,13 +1124,18 @@ struct Estado: Encodable {
             ajustes: Ajustes(
                 moeda: metadata.settings.currency, unidade: metadata.settings.totalUnit ?? metadata.settings.currency,
                 ocultarSaldos: metadata.settings.hideBalances, autoTravar: Ajustes.prazo(metadata.settings.autoLockSeconds),
+                prazos: AutoLockRule.offered(calculator: Calculadora.ligado),
                 tecladoProprio: (metadata.settings.ownKeyboard ?? true) || root.securityMode == .hardened,
                 conferirEndereco: metadata.settings.confirmEveryAddress == true || root.securityMode == .hardened, protecaoMEV: metadata.settings.mevProtection,
                 redesDesligadas: metadata.settings.disabledChainIDs.sorted(), apagarDepois: root.wipeThreshold, opcoesDeApagar: PINPolicy.wipeOptions
             ),
             responsabilidade: metadata.responsibilityVersion,
             contatos: metadata.contacts.count,
-            aviso: aviso
+            aviso: aviso,
+            calculadora: ModoCalculadora(
+                marca: { switch root.calculatorModeState { case .present: "ligado"; case .absent: "desligado"; case .unknown: "naoSei" } }(),
+                apagarPausado: root.wipePausedByCalculator
+            )
         )
     }
 }

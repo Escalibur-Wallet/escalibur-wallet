@@ -149,6 +149,119 @@ struct SolanaSendEngineTests {
         #expect(fresh.review.warnings.contains { if case .activatesAccount = $0 { true } else { false } })
     }
 
+    // MARK: Escalibur Cold: o nonce duravel da Escalibur
+
+    func coldRequest(_ asset: Asset, to destination: SolanaPublicKey, amount: BigUInt) -> SendRequest {
+        SendRequest(
+            walletID: wallet, chain: .solana, asset: asset, account: F.account(F.toly), destination: destination.base58, tag: nil,
+            amount: amount, sendAll: false, feeLevel: .normal, utxoUsage: nil, signingWindow: .coldDevice
+        )
+    }
+
+    @Test("Fria sem a conta de nonce: nada e montado, e o motivo pede o Preparar a Solana")
+    func coldWithoutNonce() async throws {
+        let (engine, _, _) = try await engine()
+        for asset in [F.sol, F.usdc] {
+            #expect(await message { try await engine.plan(coldRequest(asset, to: F.exchange, amount: BigUInt(1_000_000))) }
+                == SolanaEngineMessages.text(SolanaEngineProblem.nonceNotPrepared))
+        }
+        // O envio quente nao le a conta de nonce.
+        _ = try await engine.plan(request(F.sol, to: F.exchange, amount: BigUInt(1_000_000)))
+    }
+
+    @Test("Fria com a conta de nonce: AdvanceNonceAccount e a primeira instrucao, o blockhash e o valor do nonce, sem altura de validade")
+    func coldWithNonce() async throws {
+        let (engine, network, _) = try await engine()
+        let nonce = try SolanaBlockhash(bytes: Array(0..<32))
+        await network.setNonce(nonce)
+        let account = SolanaDurableNonce.address(owner: F.toly)
+        for asset in [F.sol, F.usdc] {
+            let plan = try await engine.plan(coldRequest(asset, to: F.exchange, amount: BigUInt(1_000_000)))
+            let transaction = try #require(plan.transactions.first as? SolanaTransaction)
+            let message = transaction.message
+            #expect(message.recentBlockhash == nonce && transaction.lastValidBlockHeight == .max)
+            let first = try #require(message.instructions.first)
+            let keys = message.staticAccountKeys
+            #expect(keys[Int(first.programIDIndex)] == SolanaProgramID.system && first.data == [4, 0, 0, 0])
+            #expect(first.accountIndexes.map { keys[Int($0)] } == [account, SolanaDurableNonce.recentBlockhashesSysvar, F.toly])
+            #expect(message.header.numRequiredSignatures == 1 && keys[0] == F.toly)
+            // So uma vez: o aparelho recusa o avanco fora da primeira posicao ou repetido.
+            #expect(message.instructions.dropFirst().allSatisfy { keys[Int($0.programIDIndex)] != SolanaProgramID.system || $0.data.first != 4 })
+        }
+    }
+
+    @Test("Preparar a Solana: o plano so cria e inicia a conta de nonce desta carteira, com blockhash recente")
+    func coldPrepare() async throws {
+        let (_, network, _) = try await engine()
+        let plan = try await SolanaColdPreparation.plan(walletID: wallet, account: F.account(F.toly), network: network)
+        let transaction = try #require(plan.transactions.first as? SolanaTransaction)
+        #expect(plan.review.recipient == SolanaDurableNonce.address(owner: F.toly).base58)
+        #expect(plan.review.outgoing?.amount == 1_447_680)
+        let recent = try F.state(balance: 1).recentBlockhash
+        #expect(transaction.lastValidBlockHeight != .max && transaction.message.recentBlockhash == recent)
+        #expect(try await SolanaColdPreparation.status(of: F.account(F.toly), network: network) == .needed)
+        // Alguem mandou SOL para o endereco antes: a segunda forma, que so completa o que falta e aloca.
+        await network.setNonceBalance(1)
+        #expect(try await SolanaColdPreparation.status(of: F.account(F.toly), network: network) == .neededWithBalance)
+        let ocupada = try await SolanaColdPreparation.plan(walletID: wallet, account: F.account(F.toly), network: network)
+        #expect(ocupada.review.outgoing?.amount == 1_447_679)
+        #expect(ocupada.review.lines.contains { $0.label == "Completa a conta de nonce" })
+        await network.setNonceBalance(2_000_000)
+        let semDeposito = try await SolanaColdPreparation.plan(walletID: wallet, account: F.account(F.toly), network: network)
+        #expect(semDeposito.review.outgoing?.amount == 0)
+        #expect(semDeposito.review.lines.contains { $0.value == "Nenhum depósito novo, a conta de nonce já tem saldo" })
+        await network.setNonce(try SolanaBlockhash(bytes: Array(0..<32)))
+        #expect(try await SolanaColdPreparation.status(of: F.account(F.toly), network: network) == .ready)
+    }
+
+    @Test("Envio da fria sem resposta: grava o nonce; nonce igual, ainda pode entrar; nonce mudou, o historico decide")
+    func coldUnsureNonce() async throws {
+        let (engine, network, _) = try await engine()
+        let nonce = try SolanaBlockhash(bytes: Array(0..<32))
+        await network.setNonce(nonce)
+        let plan = try await engine.plan(coldRequest(F.sol, to: F.exchange, amount: BigUInt(1_000_000)))
+        let context = try #require(engine.unsureContext(for: plan, window: .coldDevice))
+        #expect(context == "nonce:" + nonce.base58)
+        #expect(engine.unsureContext(for: plan, window: .immediate) == nil)
+        let hot = try await engine.plan(request(F.sol, to: F.exchange, amount: BigUInt(1_000_000)))
+        #expect(engine.unsureContext(for: hot, window: .coldDevice) == nil)
+
+        func record(unseenSince: Date? = nil) -> UnsureSend {
+            UnsureSend(wallet: wallet, chainID: Chain.solana.id, address: F.toly.base58, hash: "sigfria", sentAt: .now, asset: F.sol,
+                       amount: 1_000_000, recipient: F.exchange.base58, unseenSince: unseenSince, context: context)
+        }
+        #expect(await engine.lookup(record(), chain: .solana) == .stillValid(note: SolanaEngineMessages.nonceStillValid))
+        // Outro envio avancou o nonce e as duas fontes nao conhecem a transacao: primeiro "nao conhece", depois anulada.
+        await network.setNonce(try SolanaBlockhash(bytes: Array(repeating: 9, count: 32)))
+        #expect(await engine.lookup(record(), chain: .solana) == .notFound)
+        #expect(await engine.lookup(record(unseenSince: Date().addingTimeInterval(-30)), chain: .solana) == .notFound)
+        #expect(await engine.lookup(record(unseenSince: Date().addingTimeInterval(-600)), chain: .solana)
+            == .failed(reason: SolanaEngineMessages.nonceVoided))
+        // Ela mesma avancou o nonce: as duas fontes a mostram confirmada.
+        await network.setStatus("sigfria", recent: nil, history: SolanaSignatureStatus(slot: 10, confirmationStatus: "finalized", error: nil))
+        #expect(await engine.lookup(record(), chain: .solana) == .confirmed)
+    }
+
+    @Test("Anular pela fria: 1 lamport para a propria conta, com o AdvanceNonceAccount na frente; sem a conta de nonce, nada")
+    func coldVoid() async throws {
+        let (_, network, _) = try await engine()
+        #expect(await message { try await SolanaColdPreparation.planVoid(walletID: wallet, account: F.account(F.toly), network: network) }
+            == SolanaEngineMessages.text(SolanaEngineProblem.nonceNotPrepared))
+        let nonce = try SolanaBlockhash(bytes: Array(0..<32))
+        await network.setNonce(nonce)
+        let plan = try await SolanaColdPreparation.planVoid(walletID: wallet, account: F.account(F.toly), network: network)
+        let transaction = try #require(plan.transactions.first as? SolanaTransaction)
+        let message = transaction.message
+        let keys = message.staticAccountKeys
+        #expect(message.recentBlockhash == nonce && transaction.lastValidBlockHeight == .max)
+        #expect(message.instructions.first?.data == [4, 0, 0, 0])
+        let transfer = try #require(message.instructions.last)
+        #expect(keys[Int(transfer.programIDIndex)] == SolanaProgramID.system)
+        #expect(transfer.accountIndexes.map { keys[Int($0)] } == [F.toly, F.toly])
+        #expect(transfer.data == [2, 0, 0, 0] + UInt64(1).littleEndianByteArray)
+        #expect(plan.review.recipient == F.toly.base58 && plan.review.outgoing?.amount == 1)
+    }
+
     @Test("Conta de token colada no lugar da carteira: recusada com o motivo, em SOL e em token")
     func tokenAccountDestination() async throws {
         let (engine, _, _) = try await engine()

@@ -170,6 +170,10 @@ public struct TONTransfer: SignableTransaction {
         return previous
     }
 
+    /// O corpo da carteira sem a assinatura, em BOC (com CRC32C): o que a Escalibur Cold recebe (`TonSignTx.serialized_tx`) e
+    /// de que ela assina o hash da celula raiz, o mesmo `signingHash`.
+    public var unsignedBodyBOC: [UInt8] { TONBOC.serialize(unsigned.build()) }
+
     public var signingRequests: [SigningRequest] {
         [SigningRequest(path: path, curve: .ed25519, scheme: .ed25519, payload: signingHash, expectedPublicKey: wallet.publicKey)]
     }

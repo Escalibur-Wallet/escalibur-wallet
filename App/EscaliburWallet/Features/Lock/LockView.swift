@@ -221,6 +221,11 @@ struct LockView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             VStack(spacing: Space.sm) {
+                // O erro do pedido ou do apagar: tambem com o cofre perdido, onde o apagar que o cofre nao confirmou fica na folha.
+                if let eraseError {
+                    Text(eraseError).typeStyle(.note).foregroundStyle(Palette.down).multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 // Cofre reforcado que nao abriu: tentar de novo vem primeiro. Apagar e para
                 // sempre, e o motivo pode ter sido passageiro.
                 if vaultLost {
@@ -229,10 +234,6 @@ struct LockView: View {
                 } else {
                     // Apagar pela tela de bloqueio so 24 horas depois do pedido: quem pega o iPhone
                     // destravado nao apaga as carteiras do dono na hora (revisao de seguranca de 27/10/2026).
-                    if let eraseError {
-                        Text(eraseError).typeStyle(.note).foregroundStyle(Palette.down).multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                     switch eraseRemaining {
                     case nil:
                         DestructiveButton(title: String(localized: "Pedir para apagar em 24 horas")) {
@@ -275,7 +276,11 @@ struct LockView: View {
                 forgotPIN = false
                 // Confere de novo no cofre: so com a espera cumprida, ou com o cofre perdido.
                 if vaultLost || KeyServices.root.forgotPINEraseRemaining == 0 {
-                    session.eraseEverything()
+                    // O cofre nao confirmou o apagar: a tela fica, o pedido continua valendo, e o dono tenta de novo.
+                    if !session.eraseEverything() {
+                        eraseError = String(localized: "Não foi possível apagar tudo deste iPhone agora. Tente de novo.")
+                        forgotPIN = true
+                    }
                 } else {
                     eraseRemaining = KeyServices.root.forgotPINEraseRemaining
                     eraseError = String(localized: "Não foi possível fazer o pedido agora. Tente de novo.")

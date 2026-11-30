@@ -38,6 +38,8 @@ public enum StellarPlanError: Error, Equatable, Sendable {
     case sequenceOverflow
     case feeAboveCeiling
     case suspiciousNetworkState
+    /// Escalibur Cold: o relogio do aparelho longe da hora do ultimo ledger fechado (`StellarPlanner.checkClock`).
+    case deviceClockSkew
 
     public var reason: String {
         switch self {
@@ -109,6 +111,8 @@ public enum StellarPlanError: Error, Equatable, Sendable {
             return kitText("A taxa da rede está acima do teto da carteira.")
         case .suspiciousNetworkState:
             return kitText("Os parâmetros da rede recebidos não são plausíveis. Tente outro provedor.")
+        case .deviceClockSkew:
+            return kitText("O relógio do celular está diferente do horário da rede Stellar. Ative data e hora automáticas e tente de novo. Nada foi assinado.")
         }
     }
 }
@@ -124,6 +128,16 @@ public enum StellarPlanError: Error, Equatable, Sendable {
 ///   subentradas que a propria transacao cria;
 /// - ativos so da lista curada, por codigo e emissor.
 public enum StellarPlanner {
+    /// Diferenca maxima entre o relogio do aparelho e a hora do ultimo ledger fechado, como na Tron
+    /// (`TronPlanner.maxClockSkewMillis`): o ledger fecha a cada 5 a 6 s, mais o atraso de uma Horizon, com folga.
+    public static let maxClockSkew: TimeInterval = 120
+
+    /// Escalibur Cold: o maxTime sai do relogio do aparelho (`StellarPlanContext.now`), e a revisao no aparelho leva minutos.
+    /// Atrasado, a transacao nasce vencida; adiantado, vale por mais tempo do que o dono pensa. Fora da folga, recusa antes de
+    /// montar (revisao da passphrase, rodada 2, B-B3). O envio assinado neste aparelho nao passa por aqui.
+    public static func checkClock(networkTime: Date, now: Date) throws {
+        guard abs(now.timeIntervalSince(networkTime)) <= maxClockSkew else { throw StellarPlanError.deviceClockSkew }
+    }
 
     // MARK: Enviar XLM
 
@@ -343,6 +357,17 @@ public enum StellarPlanner {
 
     // MARK: Ordem limite
 
+    /// O sentido do preco na tela (`LimitPriceSide`), pela stablecoin da lista conferida. Na Stellar nao ha BNB.
+    static func limitPriceIsBuy(selling: StellarAsset, buying: StellarAsset) -> Bool {
+        func stable(_ asset: StellarAsset) -> Bool {
+            guard let issuer = asset.issuer else { return false }
+            return TokenRegistry.tokens.contains {
+                $0.chainID == Chain.stellar.id && $0.kind == .issued(code: asset.code, issuer: issuer.address) && $0.isStablecoin
+            }
+        }
+        return LimitPriceSide.of(sellIsStable: stable(selling), sellIsBNB: false, buyIsStable: stable(buying), buyIsBNB: false) == .buy
+    }
+
     /// Oferta de venda no livro da DEX (`ManageSellOffer`, offerID 0): "voce entrega
     /// X, recebe no minimo Y". O preco n/d e calculado aqui a partir de X e Y,
     /// arredondado para cima (`StellarPrice.atLeast`). A oferta e uma subentrada
@@ -383,7 +408,10 @@ public enum StellarPlanner {
         var lines: [PlanReview.Line] = [
             PlanReview.Line(kitText("Você entrega"), StellarAmount.format(sellAmount, sellingAsset)),
             PlanReview.Line(kitText("Recebe no mínimo"), StellarAmount.format(minimumReceive, buyingAsset)),
-            PlanReview.Line(kitText("Preço limite"), kitText("\(String(price.n))/\(String(price.d)) \(buyingAsset.code) por \(sellingAsset.code)")),
+            // Na compra (stablecoin na entrada), a mesma fracao lida ao contrario: o preco do comprado no que se paga, como a tela.
+            limitPriceIsBuy(selling: sellingAsset, buying: buyingAsset)
+                ? PlanReview.Line(kitText("Preço limite"), kitText("\(String(price.d))/\(String(price.n)) \(sellingAsset.code) por \(buyingAsset.code)"))
+                : PlanReview.Line(kitText("Preço limite"), kitText("\(String(price.n))/\(String(price.d)) \(buyingAsset.code) por \(sellingAsset.code)")),
             PlanReview.Line(kitText("Validade"), kitText("Até você cancelar. A Stellar não expira ofertas.")),
             PlanReview.Line(kitText("Reserva"), kitText("\(reserve) ficam presos enquanto a oferta estiver aberta")),
         ]
@@ -540,7 +568,7 @@ public enum StellarPlanner {
             source: StellarMuxedAccount(account: context.source.account),
             fee: UInt32(totalFee),
             sequence: context.account.sequence + 1,
-            timeBounds: StellarTimeBounds(minTime: 0, maxTime: now + StellarLimits.validitySeconds),
+            timeBounds: StellarTimeBounds(minTime: 0, maxTime: now + context.validitySeconds),
             memo: memo,
             operations: bodies.map { StellarOperation($0) }
         )

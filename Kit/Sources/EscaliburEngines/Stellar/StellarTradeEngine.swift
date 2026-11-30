@@ -21,10 +21,14 @@ import Foundation
 struct StellarTradeEngine: TradeEngine {
     let reader: StellarReader
     let prices: any TradePriceOracle
+    /// O relogio do maxTime da fria. Os testes usam a hora das respostas gravadas.
+    let now: @Sendable () -> Date
 
-    init(reader: StellarReader = StellarReader(), prices: any TradePriceOracle = MarketPriceOracle.shared) {
+    init(reader: StellarReader = StellarReader(), prices: any TradePriceOracle = MarketPriceOracle.shared,
+         now: @escaping @Sendable () -> Date = { Date() }) {
         self.reader = reader
         self.prices = prices
+        self.now = now
     }
 
     /// Por onde uma rota pode passar: XLM e os ativos da lista curada.
@@ -124,10 +128,9 @@ struct StellarTradeEngine: TradeEngine {
             guard let route = Self.higher(try await fresh), route.receiveAmount >= quote.minimumOut else {
                 throw SendEngineError.message(TradeMath.priceMoved)
             }
-            let context = StellarPlanContext(
-                walletID: request.walletID, source: source, account: account, network: network,
-                allowedAssets: StellarEngineSupport.allowedAssets
-            )
+            // Na Escalibur Cold, a transacao vale 10 minutos, de um relogio conferido contra o ultimo ledger.
+            let context = try await planContext(walletID: request.walletID, source: source, account: account, network: network,
+                                                cold: request.signsOnColdDevice)
             // O planejador confere a rota contra a lista e a cotacao contra a referencia.
             let plan = try StellarPlanner.planSwap(
                 send: sell, amount: request.amountIn, receive: buy, quotedReceive: quote.expectedOut,
@@ -144,7 +147,8 @@ struct StellarTradeEngine: TradeEngine {
     }
 
     /// Oferta de venda no livro: entrega `amountIn`, recebe no minimo `minimumOut`. A
-    /// Stellar nao expira ofertas, entao `validFor` nao tem onde ir; a revisao diz isso.
+    /// Stellar nao expira ofertas, entao `validFor` nao tem onde ir; a revisao diz isso. Assinada na Escalibur Cold, a
+    /// transacao vale 10 minutos (`SigningWindow.coldDevice`), contados de um relogio conferido antes contra o ultimo ledger.
     func planLimitOrder(_ request: LimitOrderRequest) async throws -> SigningPlan {
         let (sell, buy) = try pair(request.chain, request.sell, request.buy)
         let source = try StellarEngineSupport.source(request.account)
@@ -152,11 +156,10 @@ struct StellarTradeEngine: TradeEngine {
             async let owner = reader.ownerAccount(source.account)
             async let networkState = reader.networkState()
             let network = try await networkState
-            guard let account = try await owner else { throw SendEngineError.message(StellarEngineSupport.accountMissing) }
-            let context = StellarPlanContext(
-                walletID: request.walletID, source: source, account: account, network: network,
-                allowedAssets: StellarEngineSupport.allowedAssets
-            )
+            guard let state = try await owner else { throw SendEngineError.message(StellarEngineSupport.accountMissing) }
+            let account = try Self.ahead(state, batch: request.batch, sell: sell, buy: buy, buyID: request.buy.id)
+            let context = try await planContext(walletID: request.walletID, source: source, account: account, network: network,
+                                                cold: request.signsOnColdDevice)
             return try StellarPlanner.planLimitOrder(
                 sell: sell, amount: request.amountIn, buy: buy, minimumReceive: request.minimumOut, context: context
             )
@@ -200,6 +203,14 @@ struct StellarTradeEngine: TradeEngine {
     func planCancel(
         _ order: OpenOrder, walletID: UUID, account: DerivedAccount, via: OpenOrder.Cancellation, nonceQueue: PendingNonceQueue?
     ) async throws -> SigningPlan {
+        try await planCancel(order, walletID: walletID, account: account, via: via, nonceQueue: nonceQueue, signsOnColdDevice: false)
+    }
+
+    /// Assinado na Escalibur Cold, o cancelamento vale 10 minutos, como a ordem.
+    func planCancel(
+        _ order: OpenOrder, walletID: UUID, account: DerivedAccount, via: OpenOrder.Cancellation, nonceQueue: PendingNonceQueue?,
+        signsOnColdDevice: Bool
+    ) async throws -> SigningPlan {
         guard via == .onchain, order.chain == .stellar, let offerID = Int64(order.id) else {
             throw SendEngineError.message(kitText("Esta oferta não é da Stellar."))
         }
@@ -212,17 +223,63 @@ struct StellarTradeEngine: TradeEngine {
                 throw SendEngineError.message(kitText("Esta oferta não está mais aberta: já executou ou foi cancelada."))
             }
             guard let state = try await owner else { throw SendEngineError.message(StellarEngineSupport.accountMissing) }
-            let context = StellarPlanContext(
-                walletID: walletID, source: source, account: state, network: try await networkState,
-                allowedAssets: StellarEngineSupport.allowedAssets
-            )
+            let context = try await planContext(walletID: walletID, source: source, account: state, network: try await networkState,
+                                                cold: signsOnColdDevice)
             return try StellarPlanner.planCancelOrder(offerID: offerID, selling: offer.selling, buying: offer.buying, context: context)
         } catch {
             throw StellarEngineSupport.translate(error)
         }
     }
 
+    /// Uma ordem da lista "Para assinar" da fria, assinada com as anteriores antes de qualquer uma ir a rede: a sequencia
+    /// segue as transacoes delas, as subentradas contam as ofertas e linhas delas, o saldo do vendido desconta o que elas
+    /// vendem, e a linha que uma delas ja abre conta como aberta (vazia), para esta nao abrir de novo.
+    static func ahead(_ state: StellarAccountState, batch: LimitOrderRequest.LimitOrderBatch?, sell: StellarAsset, buy: StellarAsset,
+                      buyID: String) throws -> StellarAccountState {
+        guard let batch else { return state }
+        guard let ahead = Int64(exactly: batch.plannedAhead), state.sequence <= Int64.max - ahead else { throw StellarPlanError.sequenceOverflow }
+        let others = batch.othersSelling
+        var lines = state.trustlines.map { line -> StellarTrustline in
+            guard line.asset == sell, !others.isZero else { return line }
+            return StellarTrustline(asset: line.asset, balance: line.balance.subtractingReportingUnderflow(others) ?? BigUInt(),
+                                    limit: line.limit, buyingLiabilities: line.buyingLiabilities,
+                                    sellingLiabilities: line.sellingLiabilities, isAuthorized: line.isAuthorized)
+        }
+        if !buy.isNative, state.trustline(for: buy) == nil, batch.trustlinesAhead.contains(buyID) {
+            lines.append(StellarTrustline(asset: buy, balance: 0, limit: BigUInt(UInt64(StellarLimits.trustlineLimit))))
+        }
+        let balance = sell.isNative ? state.balance.subtractingReportingUnderflow(others) ?? BigUInt() : state.balance
+        return StellarAccountState(
+            account: state.account, sequence: state.sequence + ahead, balance: balance, subentryCount: state.subentryCount + batch.objectsAhead,
+            sellingLiabilities: state.sellingLiabilities, numSponsoring: state.numSponsoring, numSponsored: state.numSponsored, trustlines: lines
+        )
+    }
+
+    /// O contexto do plano. Na Escalibur Cold, o maxTime de 10 minutos sai do relogio do aparelho, conferido antes contra o
+    /// fechamento do ultimo ledger (`StellarPlanner.checkClock`), como no envio pela fria.
+    private func planContext(walletID: UUID, source: StellarSource, account: StellarAccountState, network: StellarNetworkState,
+                             cold: Bool) async throws -> StellarPlanContext {
+        let now = cold ? self.now() : Date()
+        if cold { try StellarPlanner.checkClock(networkTime: try await reader.ledgerCloseTime(), now: now) }
+        return StellarPlanContext(
+            walletID: walletID, source: source, account: account, network: network, allowedAssets: StellarEngineSupport.allowedAssets,
+            now: now, window: cold ? .coldDevice : .immediate
+        )
+    }
+
     // MARK: Transmissao
+
+    /// Antes de transmitir o que a Escalibur Cold assinou: o maxTime gravado na transacao contra o fechamento do ultimo
+    /// ledger, a mesma conta do envio (`StellarSendEngine.expiry`).
+    func expiry(of signed: [SignedTransaction], plan: SigningPlan) async -> SignedExpiry {
+        guard plan.chain == .stellar, signed.count == 1, plan.transactions.count == 1, let transaction = signed.first,
+              let planned = plan.transactions.first as? StellarTransaction,
+              transaction.id.lowercased() == Hex.encode(planned.hash).lowercased(),
+              let maxTime = planned.tx.timeBounds?.maxTime, maxTime != 0,
+              let closed = try? await reader.ledgerCloseTime()
+        else { return .unknown }
+        return UInt64(max(0, closed.timeIntervalSince1970)) >= maxTime ? .expired : .valid
+    }
 
     func submit(_ signed: [SignedTransaction], plan: SigningPlan) async throws -> [String] {
         guard plan.chain == .stellar, !signed.isEmpty, signed.count == plan.transactions.count else {

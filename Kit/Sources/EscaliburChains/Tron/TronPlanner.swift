@@ -268,7 +268,7 @@ public enum TronPlanner {
     /// Planeja um envio de TRX. `amount` em sun.
     public static func planSendTRX(
         walletID: UUID, owner: TronOwner, to destination: String, amount: BigUInt, memo: String? = nil,
-        state: TronNetworkState, now: Date = .now
+        state: TronNetworkState, now: Date = .now, window: SigningWindow = .immediate
     ) throws -> SigningPlan {
         try state.parameters.validate()
         try checkClock(block: state.block, now: now)
@@ -282,7 +282,7 @@ public enum TronPlanner {
 
         let raw = try TronRawTransaction(
             refBlockBytes: state.block.refBlockBytes, refBlockHash: state.block.refBlockHash,
-            expiration: state.block.expiration(now: milliseconds(now)), memo: memoBytes,
+            expiration: state.block.expiration(now: milliseconds(now), window: window), memo: memoBytes,
             contract: .transfer(owner: owner.address, to: to, amount: amount),
             timestamp: milliseconds(now)
         )
@@ -344,7 +344,7 @@ public enum TronPlanner {
     /// Planeja um envio de USDT (TRC-20). `amount` em unidades de 6 casas.
     public static func planSendUSDT(
         walletID: UUID, owner: TronOwner, to destination: String, amount: BigUInt, memo: String? = nil,
-        state: TronNetworkState, now: Date = .now
+        state: TronNetworkState, now: Date = .now, window: SigningWindow = .immediate
     ) throws -> SigningPlan {
         try state.parameters.validate()
         try checkClock(block: state.block, now: now)
@@ -365,7 +365,7 @@ public enum TronPlanner {
 
         let raw = try TronRawTransaction(
             refBlockBytes: state.block.refBlockBytes, refBlockHash: state.block.refBlockHash,
-            expiration: state.block.expiration(now: milliseconds(now)), memo: memoBytes,
+            expiration: state.block.expiration(now: milliseconds(now), window: window), memo: memoBytes,
             contract: .triggerSmartContract(
                 owner: owner.address, contract: TRC20.usdt.contract, callValue: 0,
                 data: try TRC20.transferCalldata(to: to, amount: amount)

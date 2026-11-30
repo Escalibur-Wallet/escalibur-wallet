@@ -50,14 +50,20 @@ final class AppSession {
 
     private(set) var phase: Phase
     var metadata = Metadata()
-    /// A chave dos metadados. Existe so enquanto o app esta destrancado.
-    private var indexKey: SymmetricKey?
+    /// A chave dos metadados. Existe so enquanto o app esta destrancado. A sessao da fria (o registro de toques e a lista
+    /// "Para assinar", so na memoria) abre e fecha com ela.
+    private var indexKey: SymmetricKey? {
+        didSet { ColdServices.keyChanged(indexKey) }
+    }
     /// Instante da ida para o segundo plano no relogio monotonico, que conta o tempo
     /// dormindo e nao anda com o relogio de parede: atrasar o relogio nao evita o
     /// bloqueio automatico.
     private var backgroundedAt: TimeInterval?
     /// Fecha a folha de PIN aberta por cima ao travar (a do `AuthCoordinator`, que mora na raiz).
     @ObservationIgnored var onLock: (() -> Void)?
+    /// O modo calculadora: travado, a raiz mostra a calculadora no lugar da tela do PIN. Relido ao
+    /// abrir, ao voltar para o app e depois de ligar, desligar ou apagar (o cofre nao e observavel).
+    private(set) var calculatorMode = false
 
     init() {
         #if DEBUG
@@ -78,7 +84,9 @@ final class AppSession {
         // bloqueado: ai o chaveiro nao responde. `isSetUp` le "nao sei" como configurado,
         // e o app abre travado, nunca na criacao do PIN.
         phase = KeyServices.root.isSetUp ? .locked : .onboarding
+        calculatorMode = CalculatorMode.isOn
         launchChecks()
+        syncCalculatorHold()
         // Este init roda antes de o iOS terminar de abrir o app, e ai
         // `isProtectedDataAvailable` ainda diz "nao" com o iPhone desbloqueado (visto em
         // 16/10/2026): a limpeza da instalacao nova nunca rodava, e quem reinstalava o app
@@ -87,9 +95,15 @@ final class AppSession {
         // protegidos ficam disponiveis (o app aberto em segundo plano antes do primeiro
         // desbloqueio), uma vez so.
         guard !launchChecked else { return }
+        // O modo calculadora e relido tambem aqui, antes da primeira tela, mesmo com o chaveiro mudo: o espelho (o icone) o
+        // iPhone responde sempre. Lido cedo demais no init, o modo podia comecar desligado, e a raiz desenhava a abertura com
+        // o cadeado e a tela do PIN da Escalibur no lugar da calculadora (28/11/2026).
         launchObservers = [UIApplication.didFinishLaunchingNotification, UIApplication.protectedDataDidBecomeAvailableNotification].map { name in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.launchChecks() }
+                MainActor.assumeIsolated {
+                    self?.refreshCalculatorMode()
+                    self?.launchChecks()
+                }
             }
         }
     }
@@ -117,6 +131,8 @@ final class AppSession {
         // a volta ao primeiro plano (`scenePhaseChanged`).
         KeyServices.root.rebaseAttempts()
         if phase == .locked, !KeyServices.root.isSetUp { phase = .onboarding }
+        // A marca do modo calculadora so se le com o chaveiro aberto.
+        refreshCalculatorMode()
         // Sem chaves (o codigo do iPhone foi tirado e o chaveiro apagou o cofre, ou uma
         // instalacao nova): o que o segundo plano guardava fora do cofre nao tem mais dono
         // (pentest de 14/10/2026, B6).
@@ -138,6 +154,8 @@ final class AppSession {
         NoticeKey.erase()
         WidgetFeed.erase()
         ImageLoader.eraseStored()
+        // O registro de toques e a lista "Para assinar" da Escalibur Cold, e a lista da memoria.
+        ColdServices.eraseFiles()
         let center = UNUserNotificationCenter.current()
         center.removeAllPendingNotificationRequests()
         center.removeAllDeliveredNotifications()
@@ -175,7 +193,7 @@ final class AppSession {
     func unlock(pin: SecureBytes) async throws {
         let epoch = lockEpoch
         let reason = String(localized: "Destravar a Escalibur")
-        let (key, updates) = try await Offload.run {
+        let (key, updates) = try await Offload.runWithSystemSheet {
             defer { pin.wipe() }
             // No modo reforcado, abrir o app tambem pede o rosto depois do PIN. E o unico uso que
             // a espera de "Esperar 24 horas" deixa passar: o saldo aparece, o resto espera.
@@ -191,7 +209,7 @@ final class AppSession {
     /// Super Security: o rosto antes do PIN, para abrir o app (pedido do dono, 01/11/2026). O cofre
     /// guarda o rosto confirmado para um PIN so, por 2 minutos.
     func hardenedFace(reason: String) async throws -> RootKeyVault.HardenedFacePass {
-        try await Offload.run { try KeyServices.root.hardenedFace(reason: reason, use: .openApp) }
+        try await Offload.runWithSystemSheet { try KeyServices.root.hardenedFace(reason: reason, use: .openApp) }
     }
 
     /// Abre o app com o PIN e o rosto ja confirmado em `hardenedFace`.
@@ -208,7 +226,7 @@ final class AppSession {
 
     func unlockWithBiometry() async throws {
         let epoch = lockEpoch
-        let (key, updates) = try await Offload.run {
+        let (key, updates) = try await Offload.runWithSystemSheet {
             let rk = try KeyServices.root.unlockWithBiometry(reason: String(localized: "Destravar a Escalibur"))
             defer { rk.wipe() }
             return (IndexCipher.key(from: rk), Self.unlockUpdates(rk: rk))
@@ -257,11 +275,13 @@ final class AppSession {
         for item in found where marked || !(item.legacy || !item.verified) {
             _ = try? KeyServices.wallets.purgePassphrase(walletID: item.id, rk: rk)
         }
-        // E a de um registro sem carteira na lista, que uma versao anterior deixou ao parar no meio de gravar.
-        let listed = Set(metadata.wallets.map(\.id))
-        for id in KeyServices.wallets.storedWalletIDs() where !listed.contains(id) {
-            _ = try? KeyServices.wallets.purgePassphrase(walletID: id, rk: rk)
-        }
+        // E a de um registro sem carteira na lista, que uma versao anterior deixou ao parar no meio de gravar. Uma vez por
+        // build instalado, nao a cada destravar (revisao de 26/11/2026): a marca so e gravada quando a listagem e cada
+        // limpeza deram certo; se o chaveiro nao respondeu, fica para o proximo destravar.
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+        let sweep = KeyServices.wallets.sweepOrphans(listed: Set(metadata.wallets.map(\.id)), rk: rk,
+                                                     alreadyDone: Preferences.orphanSweepDone(build: build))
+        if sweep == .done { Preferences.markOrphanSweepDone(build: build) }
         var result = UnlockUpdates()
         var updates: [UUID: [DerivedAccount]] = [:]
         // Carteira so de observacao de endereco EVM: o mesmo endereco vale nas redes EVM
@@ -307,6 +327,9 @@ final class AppSession {
         guard epoch == lockEpoch else { throw WalletError.locked }
         metadata = try MetadataStore.load(key: key)
         indexKey = key
+        persistedSelection = metadata.selectedWalletID
+        // A fria gravada por uma versao anterior sai da lista na primeira abertura depois de atualizar; a credencial fica.
+        migrateSavedColdWallets()
         // A moeda dos precos segue a unidade de Ativos. Metadados de antes de 12/10/2026
         // podiam ter as duas diferentes (Ajustes em real, Ativos em dolar).
         if metadata.settings.choose(metadata.settings.displayUnit) {
@@ -322,10 +345,20 @@ final class AppSession {
         }
         refreshHardenedHold()
         withAnimation(Motion.fade) { phase = .unlocked }
+        unlockedAt = PINPolicy.uptime
+        syncCalculatorHold()
         PassphraseGate.shared.applyPending(self)
         let queued = afterUnlock
         afterUnlock = []
         for change in queued { change(self) }
+        // A ultima carteira saiu e o apagar tudo nao tinha confirmado: de novo agora, se a lista continua vazia.
+        if eraseOnUnlock {
+            eraseOnUnlock = false
+            if metadata.wallets.isEmpty {
+                if eraseEverything() { return }
+                eraseOnUnlock = true
+            }
+        }
         NoticeMigration.runOnce(self)
         scheduleControlChecks()
         // O cache de saldo e o historico de carteira que nao existe mais saem: uma leitura que terminou depois da remocao
@@ -397,11 +430,15 @@ final class AppSession {
     /// contrario do `SecureInputField.wipeAll`, nao sai ao ir para o fundo: a previa manda comparar os enderecos noutro app.
     static let didLock = Notification.Name("escalibur.session.didLock")
 
-    func lock() {
+    /// `animated: false`: a troca para a tela de bloqueio (ou a calculadora) sem o esmaecer, para a carteira nao aparecer
+    /// sumindo na volta ao app. Um `withTransaction` por fora nao bastava: o `withAnimation` daqui de dentro valia por cima.
+    func lock(animated: Bool = true) {
         // A folha de PIN, de passphrase ou de voz aberta por cima recebe "fechou": nada digitado
         // nela leva uma operacao adiante com o app travado (auditoria 6, A6-05).
         lockEpoch &+= 1
         onLock?()
+        // Toda conversa com a Escalibur Cold para: o NFC, a camera, e nada assinado no meio segue com o app travado.
+        ColdLockout.cancelAll()
         PassphraseGate.shared.cancel()
         VoiceGate.shared.cancel()
         PassphraseGate.shared.clearGrace()
@@ -418,16 +455,44 @@ final class AppSession {
         tronReadAt = [:]
         indexKey = nil
         metadata = Metadata()
+        // A sessao da fria acaba aqui: a carteira, os saldos e o que ela acrescentou somem com os metadados da memoria.
+        coldTrail = ColdSessionTrail()
+        unlockedAt = nil
         forgetMemory()
-        withAnimation(Motion.fade) { phase = .locked }
+        if animated {
+            withAnimation(Motion.fade) { phase = .locked }
+        } else {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { phase = .locked }
+        }
+        syncCalculatorHold()
     }
 
     /// Trava ao voltar do segundo plano depois do tempo escolhido (padrao 1 minuto).
     /// Sair do app ja cobre a tela na hora; isto decide se pede o PIN de novo.
+    /// A volta ao app depois do prazo de bloquear: trava sem a animacao da troca de tela, para a carteira nao aparecer nem
+    /// um instante (modo calculadora ou nao). Chamado antes de a capa do seletor sair (`PlatformGuards.beforeUncover`) e de
+    /// novo no `.active`, o que vier primeiro. Devolve se travou agora.
+    @discardableResult
+    func lockIfDueOnReturn() -> Bool {
+        guard phase == .unlocked, let since = backgroundedAt,
+              AutoLockPolicy.locksOnReturn(away: PINPolicy.uptime - since, seconds: metadata.settings.autoLockSeconds, calculator: calculatorMode)
+        else { return false }
+        lock(animated: false)
+        return true
+    }
+
     func scenePhaseChanged(_ scenePhase: ScenePhase) {
         switch scenePhase {
         case .background:
             backgroundedAt = PINPolicy.uptime
+            // Modo calculadora com "Assim que sair do app": tranca ja, e nada da carteira fica na
+            // memoria do app suspenso. Os outros prazos contam na volta, como sempre.
+            if phase == .unlocked, AutoLockPolicy.locksOnBackground(metadata.settings.autoLockSeconds, calculator: calculatorMode) {
+                // Sem esmaecer: com o app suspenso, o esmaecer podia ficar para a volta, com a carteira sumindo na tela.
+                lock(animated: false)
+            }
             // A copia da passphrase da folga nao fica para a volta: sair do app a zera (pedido do dono, 05/11/2026). E a
             // folha da passphrase e a do PIN abertas fecham, com o que estava digitado zerado: suspenso, o app nao recebe o
             // aviso de o iPhone bloquear, e a digitada ficaria na memoria ate a volta.
@@ -447,11 +512,10 @@ final class AppSession {
                 await Offload.compute { KeyServices.root.rebaseAttempts() }
                 if phase == .unlocked { refreshHardenedHold() }
             }
-            if phase == .unlocked, let since = backgroundedAt,
-               PINPolicy.uptime - since >= Double(AutoLockView.clamped(metadata.settings.autoLockSeconds)) {
-                lock()
-            }
+            lockIfDueOnReturn()
             backgroundedAt = nil
+            refreshCalculatorMode()
+            reconcileCalculatorIcon()
         default:
             break
         }
@@ -480,7 +544,7 @@ final class AppSession {
     }
 
     private func rootKeyTask<T: Sendable>(_ credential: Credential, _ body: @escaping @Sendable (SecureBytes) throws -> T) async throws -> T {
-        try await Offload.run {
+        try await Offload.runWithSystemSheet {
             let rk: SecureBytes
             switch credential {
             case .pin(let pin):
@@ -510,7 +574,7 @@ final class AppSession {
     func enableBiometry(pin: SecureBytes) async throws {
         let reason = String(localized: "Confirme o \(KeyServices.biometryName) para ligar")
         do {
-            try await Offload.run {
+            try await Offload.runWithSystemSheet {
                 defer { pin.wipe() }
                 let rk = try KeyServices.root.unlock(pin: pin)
                 defer { rk.wipe() }
@@ -532,7 +596,7 @@ final class AppSession {
     func disableBiometry(_ credential: Credential) async throws {
         guard case .pinAndBiometry(let pin, let reason) = credential else { throw RootKeyVault.Failure.biometryRequired }
         do {
-            try await Offload.run {
+            try await Offload.runWithSystemSheet {
                 defer { pin.wipe() }
                 try KeyServices.root.disableBiometry(pin: pin, reason: reason)
             }
@@ -542,6 +606,128 @@ final class AppSession {
         }
         metadata.settings.biometryEnabled = false
         try? persist()
+    }
+
+    // MARK: Modo calculadora
+
+    /// O "=" da calculadora com um PIN: o cofre confere, pede o rosto e abre a carteira completa,
+    /// como o destravar normal. Toda recusa e `RootKeyVault.CalculatorRefusal`; a tela so explica
+    /// as que tem `pinConfirmed`.
+    func unlockFromCalculator(pin: SecureBytes) async throws {
+        let epoch = lockEpoch
+        // Motivo neutro: nunca o nome da carteira (projeto, parte B).
+        let reason = String(localized: "Confirme que é você")
+        let (key, updates) = try await Offload.runWithSystemSheet {
+            defer { pin.wipe() }
+            let rk = try KeyServices.root.unlockFromCalculator(pin: pin, reason: reason)
+            defer { rk.wipe() }
+            return (IndexCipher.key(from: rk), Self.unlockUpdates(rk: rk))
+        }
+        try open(with: key, adding: updates, epoch: epoch)
+        reconcileCalculatorIcon()
+    }
+
+    /// Liga o modo: o cofre com o PIN e o rosto, o icone escolhido (com o aviso do iPhone), o
+    /// bloqueio em "Assim que sair do app", e os avisos, o widget e o segundo plano calados. O
+    /// icone que nao troca desfaz a marca: o modo nunca fica meio ligado.
+    func enableCalculatorMode(_ credential: Credential, icon: CalculatorMode.Icon) async throws {
+        let receipt: RootKeyVault.CalculatorEnableReceipt
+        do {
+            receipt = try await Offload.runWithSystemSheet {
+                switch credential {
+                case .pinAndBiometry(let pin, let reason), .hardened(let pin, let reason):
+                    defer { pin.wipe() }
+                    return try KeyServices.root.enableCalculatorMode(pin: pin, reason: reason)
+                case .hardenedFace(let pin, let face):
+                    defer { pin.wipe() }
+                    return try KeyServices.root.enableCalculatorMode(pin: pin, face: face)
+                case .pin, .biometry:
+                    credential.wipe()
+                    throw RootKeyVault.Failure.biometryRequired
+                }
+            }
+        } catch RootKeyVault.Failure.wiped {
+            eraseEverything()
+            throw RootKeyVault.Failure.wiped
+        }
+        do {
+            // Espera o app voltar a ficar ativo depois do Face ID e tenta ate 3 vezes (`CalculatorMode.setIcon`).
+            try await CalculatorMode.setIcon(icon)
+        } catch {
+            // So o recibo deste ligar desfaz a marca (revisao final, P1).
+            KeyServices.root.revertCalculatorMark(receipt: receipt)
+            refreshCalculatorMode()
+            throw (error as? CalculatorModeError) ?? CalculatorModeError.iconFailed(IconFailure(error))
+        }
+        calculatorMode = true
+        CalculatorMode.silenceOutside()
+        metadata.settings.autoLockSeconds = 0
+        try? persist()
+    }
+
+    /// Desliga com a mesma presenca. O icone da Escalibur volta (com o aviso do iPhone); se o
+    /// iPhone nao trocar agora, a proxima abertura tenta de novo. Os avisos voltam como eram: o
+    /// segundo plano confere de novo, e os avisos de ordem limite (24 horas antes do fim e o fim
+    /// do prazo da renovacao), que saem da agenda ao ligar, sao marcados de novo aqui.
+    func disableCalculatorMode(_ credential: Credential) async throws {
+        do {
+            try await Offload.runWithSystemSheet {
+                switch credential {
+                case .pinAndBiometry(let pin, let reason), .hardened(let pin, let reason):
+                    defer { pin.wipe() }
+                    try KeyServices.root.disableCalculatorMode(pin: pin, reason: reason)
+                case .hardenedFace(let pin, let face):
+                    defer { pin.wipe() }
+                    try KeyServices.root.disableCalculatorMode(pin: pin, face: face)
+                case .pin, .biometry:
+                    credential.wipe()
+                    throw RootKeyVault.Failure.biometryRequired
+                }
+            }
+        } catch RootKeyVault.Failure.wiped {
+            eraseEverything()
+            throw RootKeyVault.Failure.wiped
+        }
+        try? await CalculatorMode.setIcon(nil)
+        refreshCalculatorMode()
+        BackgroundCheck.reschedule()
+        // Os mesmos avisos que o destravar marca (`NoticeMigration`): so das carteiras sem passphrase, e so os ainda no prazo.
+        let now = Date()
+        for record in metadata.limitRenewals ?? [] where record.expiresAt > now
+            && metadata.wallets.first(where: { $0.id == record.walletID })?.silentWallet == false {
+            LimitRenewalCenter.scheduleNotice(record)
+        }
+        await LimitOrderWatch.shared.rescheduleWarnings()
+    }
+
+    /// Troca o icone com o modo ligado, sem desligar: so o desenho muda.
+    func changeCalculatorIcon(_ icon: CalculatorMode.Icon) async throws {
+        guard calculatorMode else { return }
+        do { try await CalculatorMode.setIcon(icon) } catch { throw (error as? CalculatorModeError) ?? CalculatorModeError.iconFailed(IconFailure(error)) }
+    }
+
+    func refreshCalculatorMode() {
+        let on = CalculatorMode.isOn
+        if on != calculatorMode { calculatorMode = on }
+        syncCalculatorHold()
+    }
+
+    /// O icone de calculadora sem a marca no cofre (desligar com o icone que nao voltou, um backup
+    /// restaurado noutro iPhone): com o cofre respondendo "nao ligado" de verdade, o icone volta.
+    /// Com o app aberto e destravado, ou na criacao do PIN; nunca travado, onde a calculadora vale.
+    func reconcileCalculatorIcon() {
+        guard phase != .locked, UIApplication.shared.applicationState == .active,
+              CalculatorMode.icon != nil, CalculatorMode.marked == .absent else { return }
+        Task {
+            try? await CalculatorMode.setIcon(nil)
+            refreshCalculatorMode()
+        }
+    }
+
+    /// Com a calculadora na tela, a atualizacao obrigatoria e o alarme esperam o destravar: nada
+    /// aparece por cima dela. Os fundos nao andam sem destravar.
+    private func syncCalculatorHold() {
+        UpdateGuard.shared.heldByCalculator = calculatorMode && phase != .unlocked
     }
 
     // MARK: Modo reforcado
@@ -596,7 +782,7 @@ final class AppSession {
         let reason = String(localized: "Ligar o Super Security")
         let confirm = String(localized: "Confirme o \(KeyServices.biometryName) para conferir o Super Security")
         do {
-            try await Offload.run {
+            try await Offload.runWithSystemSheet {
                 defer { pin.wipe() }
                 try KeyServices.root.enableHardened(pin: pin, reason: reason, confirmReason: confirm, faceChange: faceChange, check: check)
             }
@@ -615,7 +801,7 @@ final class AppSession {
         let biometry = String(localized: "Confirme o \(KeyServices.biometryName) para religar")
         let restored: Bool
         do {
-            restored = try await Offload.run {
+            restored = try await Offload.runWithSystemSheet {
                 defer { pin.wipe() }
                 return try KeyServices.root.disableHardened(pin: pin, reason: reason, biometryReason: biometry)
             }
@@ -625,6 +811,12 @@ final class AppSession {
         }
         metadata.settings.biometryEnabled = restored
         try? persist()
+        // Sem o Face ID religado, o cofre desligou o modo calculadora junto (revisao final, P2): o icone volta.
+        if calculatorMode, KeyServices.root.calculatorModeState == .absent {
+            try? await CalculatorMode.setIcon(nil)
+            refreshCalculatorMode()
+            BackgroundCheck.reschedule()
+        }
         return restored
     }
 
@@ -636,7 +828,7 @@ final class AppSession {
         let reason = String(localized: "Mudar o que acontece quando o \(KeyServices.biometryName) mudar")
         let confirm = String(localized: "Confirme o \(KeyServices.biometryName) para conferir o Super Security")
         do {
-            try await Offload.run {
+            try await Offload.runWithSystemSheet {
                 defer { pin.wipe() }
                 try KeyServices.root.setHardenedFaceChange(target, pin: pin, reason: reason, confirmReason: confirm, check: check)
             }
@@ -984,6 +1176,8 @@ final class AppSession {
         // A copia de um endereco da carteira que sai do aparelho sai tambem (rodada 12), ja aqui: com a chave fora, uma gravacao
         // que falhe depois nao a deixa para tras (rodada 13).
         Pasteboard.withdrawReceive(ifAmong: Set(wallet.accounts.map(\.address)))
+        // A fria leva junto a credencial de reconexao deste iPhone e o registro de toques dela.
+        if wallet.isCold { Task { await ColdServices.forget(wallet) } }
         metadata.wallets.removeAll { $0.id == wallet.id }
         // Tudo o que leva enderecos ou o rastro desta carteira sai junto (revisao de seguranca de
         // 24/10/2026): o historico, as transacoes em transito, as ordens a refazer e a conta de
@@ -1028,7 +1222,12 @@ final class AppSession {
         let lastOne = metadata.wallets.isEmpty
         try persist()
         forgetMemory(wallet.id)
-        if lastOne { eraseEverything() }
+        // A carteira ja saiu, conferida. O resto (cofre, ajustes, arquivos) fica como esta se o cofre nao confirmar o apagar: o
+        // app continua aberto, sem carteira, e tenta de novo no proximo destravar.
+        if lastOne, !eraseEverything() {
+            eraseOnUnlock = true
+            throw WalletError.eraseIncomplete
+        }
     }
 
     /// A carteira com passphrase recem-aberta em que a busca nao achou movimento nenhum, quando o
@@ -1219,22 +1418,42 @@ final class AppSession {
     /// O endereco que pode ser copiado agora, na carteira gravada: com a copia conferida, sem a marca em nenhuma das redes e o
     /// mesmo em todas (rodada 9 da auditoria 8), como o `carteira.enderecoParaCopiar` do Android. O Copiar endereco e os
     /// Enderecos dos Ajustes conferem aqui, na hora do toque.
-    /// Desde 15/11/2026 (pedido do dono, a forma mais segura), so a rede ja lida para outra chave no controle (`controlChecked`),
-    /// e nunca o endereco que outra carteira deste aparelho tem marcado (`markedElsewhere`).
-    func copyableAddress(_ walletID: UUID, chains: [Chain]) -> String? {
+    /// Nunca o endereco que outra carteira deste aparelho tem marcado (`markedElsewhere`, 15/11/2026). A rede ainda nao lida
+    /// segue `WalletMeta.showsReceiveAddress` (decisao do dono, 29/11/2026): na quente, copia depois da espera da tela
+    /// (`waited`), mesmo sem internet; na fria, so lida.
+    func copyableAddress(_ walletID: UUID, chains: [Chain], waited: Bool = false) -> String? {
         guard phase == .unlocked, let wallet = metadata.wallets.first(where: { $0.id == walletID }), wallet.hasBackup || wallet.isWatchOnly,
-              let first = chains.first, let address = wallet.account(first)?.address,
-              chains.allSatisfy({ wallet.receives(on: $0) && (wallet.isWatchOnly || wallet.controlChecked(on: $0))
+              let first = chains.first, let address = wallet.account(first)?.address else { return nil }
+        let off = metadata.settings.disabledChainIDs
+        // A fria passa pela conferencia de outra chave no controle como a quente; so a de observar nao.
+        guard chains.allSatisfy({ wallet.receives(on: $0) && wallet.showsReceiveAddress(on: $0, waited: waited, chainOff: off.contains($0.id))
                                   && markedElsewhere(wallet, on: $0) == nil && wallet.account($0)?.address == address }) else { return nil }
         return address
     }
+
+    /// As redes ainda nao lidas destas, conferidas agora: a Tron pela dela, as outras juntas. Para o Copiar endereco e os
+    /// Enderecos dos Ajustes, que repetem enquanto a tela estiver aberta e a rede nao responder (decisao do dono, 29/11/2026).
+    /// Devolve se as conferencias foram ate o fim (respondidas ou nao).
+    func checkUnread(_ id: UUID, chains: [Chain]) async -> Bool {
+        guard let wallet = metadata.wallets.first(where: { $0.id == id }), wallet.signs else { return true }
+        let off = metadata.settings.disabledChainIDs
+        let unread = chains.filter { !wallet.controlChecked(on: $0) && !off.contains($0.id) }
+        var finished = true
+        if unread.contains(where: { $0.family == .tron }) { finished = await checkTronControl(id).value != nil }
+        let others = Set(unread.filter { $0.family != .tron }.map(\.id))
+        if !others.isEmpty, !Task.isCancelled { finished = await checkForeignControl(id, chains: others).value && finished }
+        return finished
+    }
+
+    /// De quanto em quanto tempo a tela aberta confere de novo a rede que ainda nao respondeu (decisao do dono, 29/11/2026).
+    static let unreadRetry: Duration = .seconds(15)
 
     /// A rede da conta conferida de novo antes de receber nela pela troca (pedido do dono, 15/11/2026), como o Receber a cada
     /// abertura: a delegacao posta depois da conferencia do dia receberia o que foi comprado (revisao de seguranca). Numa EVM,
     /// tambem as outras EVM marcadas, como o Receber e a ponte. Devolve se a conferencia foi ate o fim.
     @discardableResult
     func checkBeforeReceiving(_ id: UUID, on chain: Chain) async -> Bool {
-        guard let wallet = metadata.wallets.first(where: { $0.id == id }), !wallet.isWatchOnly else { return true }
+        guard let wallet = metadata.wallets.first(where: { $0.id == id }), wallet.signs else { return true }
         if chain.family == .tron { return await checkTronControl(id).value != nil }
         let marked = chain.family == .evm ? Set((wallet.foreignControl ?? [:]).keys.filter { Chain.find($0)?.family == .evm }) : []
         return await checkForeignControl(id, chains: marked.union([chain.id])).value
@@ -1306,7 +1525,8 @@ final class AppSession {
     /// rodada 4 da auditoria 8).
     func checkForeignControl(_ id: UUID, chains: Set<String>? = nil) -> Task<Bool, Never> {
         if chains == nil, let running = foreignChecks[id] { return running }
-        guard let wallet = metadata.wallets.first(where: { $0.id == id }), !wallet.isWatchOnly else {
+        // A fria tambem: o aparelho guarda a chave, mas a conta na rede pode ter outra chave, conta ou contrato no controle.
+        guard let wallet = metadata.wallets.first(where: { $0.id == id }), wallet.signs else {
             firstChecks.remove(id)
             return Task { true }
         }
@@ -1410,7 +1630,7 @@ final class AppSession {
     func checkTONVersion(_ id: UUID) -> Task<Void, Never> {
         // Uma por carteira: abrir, gravar e o destravar chamavam juntas, e a TON era perguntada duas ou tres vezes (rodada 2).
         if let running = tonChecks[id] { return running }
-        guard let wallet = metadata.wallets.first(where: { $0.id == id }), !wallet.isWatchOnly, wallet.tonVersionChecked != true,
+        guard let wallet = metadata.wallets.first(where: { $0.id == id }), wallet.signs, wallet.tonVersionChecked != true,
               !metadata.settings.disabledChainIDs.contains(Chain.ton.id), let ton = wallet.account(.ton) else { return Task {} }
         let check = Task { @MainActor [weak self] in
             // A tela das palavras deixa a rede em silencio: a conferencia espera ela fechar (rodada 7 da auditoria 8).
@@ -1513,8 +1733,8 @@ final class AppSession {
     private func scheduleControlChecks() {
         // A com passphrase so quando ainda nao terminou a primeira (travou no meio dela; rodada 4 da auditoria 8).
         guard controlSweep == nil, !previewOpen, let id = metadata.selectedWalletID,
-              let wallet = metadata.wallets.first(where: { $0.id == id }), !wallet.isWatchOnly,
-              !wallet.hasPassphrase || wallet.foreignControlCheckedAt == nil,
+              let wallet = metadata.wallets.first(where: { $0.id == id }), wallet.signs,
+              !wallet.passphraseWallet || wallet.foreignControlCheckedAt == nil,
               wallet.foreignControlCheckedAt.map({ Date.now.timeIntervalSince($0) > ForeignControlCheck.interval }) ?? true
         else { return }
         let delay = ForeignControlCheck.checkDelay()
@@ -1554,9 +1774,20 @@ final class AppSession {
             || tonChecks.keys.contains { $0 != id } || chainChecks.keys.contains { !$0.hasPrefix(prefix) }
     }
 
-    /// Apaga tudo deste aparelho: chaves do SE e itens do chaveiro primeiro.
-    func eraseEverything() {
+    /// A ultima carteira saiu e o cofre nao confirmou o apagar tudo: no proximo destravar, com a lista ainda vazia, o app tenta
+    /// de novo. So na memoria, como o `apagarAoDestravar` do Android.
+    private var eraseOnUnlock = false
+
+    /// Apaga tudo deste aparelho. O cofre primeiro, conferido (`RootKeyVault.wipeAll`): se ele nao confirmar (um `rk.*` que nao
+    /// saiu), nada mais muda, nem a fase, nem os metadados, os arquivos e as preferencias, e quem chama mostra o erro. Antes, o
+    /// app ia para o comeco com o cofre ainda la, e o cadastro de PIN recusava para sempre (revisoes da rodada 2, 30/11/2026).
+    /// Devolve se apagou.
+    @discardableResult
+    func eraseEverything() -> Bool {
+        guard KeyServices.root.wipeAll() else { return false }
+        eraseOnUnlock = false
         lockEpoch &+= 1
+        ColdLockout.cancelAll()
         // Nada da carteira de antes fica, nem o endereco copiado (rodada 12 da auditoria 8).
         Pasteboard.withdrawReceive(ifAmong: nil)
         PassphraseGate.shared.cancel()
@@ -1579,7 +1810,6 @@ final class AppSession {
         previewOpen = false
         tronReadAt = [:]
         importedPassphraseWallets = []
-        KeyServices.root.wipeAll()
         MetadataStore.deleteFile()
         Self.eraseBackgroundFiles()
         Preferences.receiptWatchChosen = false
@@ -1593,15 +1823,168 @@ final class AppSession {
         }
         indexKey = nil
         metadata = Metadata()
+        coldTrail = ColdSessionTrail()
+        persistedSelection = nil
         forgetMemory()
+        // O comeco espera atras de um fundo vazio ate as telas de cima da carteira sairem (`OnboardingGate`): a confirmacao
+        // de remover fechando, a folha das carteiras, a folha do Face ID com o app inativo. Antes, a raiz trocava para o
+        // comeco com tudo isso na tela, e ele aparecia montado em parte da tela por alguns segundos (iPhone do dono,
+        // 29/11/2026). Na mesma mudanca da fase: a raiz nunca desenha o comeco antes da espera.
+        onboardingHeld = true
         phase = .onboarding
+        // O modo calculadora sai com tudo (a marca foi no `wipeAll`) e o icone da Escalibur volta. A troca do icone vem
+        // depois de o comeco aparecer na tela inteira: o aviso do iPhone deixa o app inativo, e nada fica pela metade por
+        // baixo dele.
+        calculatorMode = false
+        syncCalculatorHold()
+        onboardingGate?.cancel()
+        onboardingGate = Task { @MainActor [weak self] in
+            if await AppReadiness.waitForClearScreen() == .cancelled { return }
+            if let self {
+                withAnimation(Motion.fade) { self.onboardingHeld = false }
+            }
+            try? await CalculatorMode.setIcon(nil)
+        }
+        return true
     }
+
+    /// O comeco que o apagar trouxe, ainda atras do fundo vazio: a raiz so desenha `OnboardingFlow` sem ele.
+    private(set) var onboardingHeld = false
+    /// A espera da tela livre do ultimo apagar; um apagar novo cancela a de antes e faz a propria.
+    @ObservationIgnored private var onboardingGate: Task<Void, Never>?
 
     func persist() throws {
         // Travado no meio de uma operacao: gravar nada em silencio fazia ela parecer feita
         // (auditoria 6, A6-05).
         guard let indexKey else { throw WalletError.locked }
-        try MetadataStore.save(metadata, key: indexKey)
+        if let selected = metadata.selectedWalletID, !coldIDsSeen.contains(selected) { persistedSelection = selected }
+        // A fria da sessao nunca vai para o disco (decisao do dono, 29/11/2026): nem ela, nem nada dela.
+        try MetadataStore.save(metadata.persistable(coldIDs: coldIDsSeen, trail: coldTrail, fallbackSelection: persistedSelection), key: indexKey)
+    }
+
+    // MARK: Sessao da Escalibur Cold
+
+    #if DEBUG
+    /// So para os testes do app: destravado com uma chave de teste e estes metadados, sem o cofre.
+    func openForTesting(key: SymmetricKey, metadata: Metadata) {
+        self.metadata = metadata
+        indexKey = key
+        persistedSelection = metadata.selectedWalletID
+        phase = .unlocked
+        unlockedAt = PINPolicy.uptime
+    }
+
+    /// So para os testes do app: o app foi para o fundo `seconds` atras, no relogio monotono.
+    func backgroundedForTesting(secondsAgo seconds: TimeInterval) {
+        backgroundedAt = PINPolicy.uptime - seconds
+    }
+    #endif
+
+    /// As frias que abriram nesta abertura do app, ainda na lista ou ja fora dela. So na memoria: uma leitura ou um envio
+    /// que termina depois de travar grava pelo id da fria, e a gravacao tira o que vier com ele.
+    private(set) var coldIDsSeen: Set<UUID> = []
+    /// O que a sessao da fria acrescentou aos enderecos de envio e aos tokens usados (`ColdSessionTrail`).
+    private var coldTrail = ColdSessionTrail()
+    /// A ultima carteira escolhida que vai para o disco: com a fria escolhida, a gravada continua sendo esta.
+    private var persistedSelection: UUID?
+
+    /// O ultimo destravar com o PIN ou o Face ID, no relogio monotono. So na memoria; travar zera.
+    private var unlockedAt: TimeInterval?
+
+    /// Destravado com o PIN ou o Face ID ha no maximo `seconds`: abrir a sessao da fria logo depois (o link com o app
+    /// travado) nao pede a presenca de novo (decisao do dono, 29/11/2026).
+    func unlockedRecently(within seconds: TimeInterval) -> Bool {
+        guard sessionOpen, let unlockedAt else { return false }
+        let elapsed = PINPolicy.uptime - unlockedAt
+        return elapsed >= 0 && elapsed <= seconds
+    }
+
+    /// Destravado, com a chave dos metadados na memoria.
+    var sessionOpen: Bool { phase == .unlocked && indexKey != nil }
+
+    /// A carteira fria da sessao aberta agora (a primeira, se o dono abriu mais de uma).
+    var coldSession: WalletMeta? { metadata.wallets.first(where: \.isCold) }
+
+    /// A fria entra na sessao (`addColdWallet`): so na memoria, com um id que nunca vai para o disco.
+    func noteColdSession(_ id: UUID) { coldIDsSeen.insert(id) }
+
+    /// Um envio que a rede aceitou: o destino entra nos enderecos de envio (o aviso de primeiro envio e o de endereco
+    /// parecido). O da fria fica so na memoria da sessao.
+    func noteSent(_ address: String, chainID: String, wallet: UUID) {
+        var sent = metadata.sentTo[chainID] ?? []
+        let fresh = !sent.contains(address)
+        if fresh { sent.append(address) }
+        metadata.sentTo[chainID] = sent
+        if coldIDsSeen.contains(wallet) {
+            if fresh { coldTrail.sentTo[chainID, default: []].insert(address) }
+        } else {
+            // Uma carteira gravada enviou para o mesmo endereco: ele fica.
+            coldTrail.sentTo[chainID]?.remove(address)
+        }
+    }
+
+    /// Esta carteira mandou (ou vai mandar agora) uma ordem limite a 1inch nesta rede: a lista de ordens passa a perguntar a
+    /// ela (`WalletMeta.oneInchChains`). A da fria fica so na memoria: a gravacao tira a carteira fria inteira.
+    func noteOneInchUsed(wallet: UUID, chain: Chain) {
+        guard let index = metadata.wallets.firstIndex(where: { $0.id == wallet }) else { return }
+        var chains = metadata.wallets[index].oneInchChains ?? []
+        guard chains.insert(chain.id).inserted else { return }
+        metadata.wallets[index].oneInchChains = chains
+        try? persist()
+    }
+
+    /// Os tokens fora da lista que entraram em `tradedAssets` por uma ordem da fria ficam so na memoria da sessao.
+    func noteTraded(_ ids: [String], wallet: UUID?) {
+        guard let wallet, coldIDsSeen.contains(wallet) else {
+            coldTrail.tradedAssetIDs.subtract(ids)
+            return
+        }
+        coldTrail.tradedAssetIDs.formUnion(ids)
+    }
+
+    /// "Fechar a sessao" nos ajustes da fria: a carteira fria sai da lista e da memoria, com o que era dela. A credencial
+    /// fica: encostar de novo abre outra sessao. Nada muda na Escalibur Cold.
+    func endColdSession() {
+        let cold = metadata.wallets.filter(\.isCold)
+        guard !cold.isEmpty else { return }
+        let ids = Set(cold.map(\.id))
+        ColdLockout.cancelAll()
+        for wallet in cold {
+            Pasteboard.withdrawReceive(ifAmong: Set(wallet.accounts.map(\.address)))
+            cancelControlChecks(of: wallet.id)
+            ColdToSignStore.shared.removeAll(walletID: wallet.id)
+            Task { try? await ColdServices.tapLog.removeAll(walletID: wallet.id) }
+        }
+        if let swept = sweptWallet, ids.contains(swept) {
+            controlSweep?.cancel()
+            controlSweep = nil
+            sweptWallet = nil
+        }
+        metadata = metadata.persistable(coldIDs: ids, trail: coldTrail, fallbackSelection: persistedSelection)
+        coldTrail = ColdSessionTrail()
+        for id in ids { forgetMemory(id) }
+        pauseControlChecks(keeping: metadata.selectedWalletID)
+        try? persist()
+        scheduleControlChecks()
+    }
+
+    /// A fria que uma versao anterior gravou nos metadados (antes de 29/11/2026) sai da lista na primeira abertura depois de
+    /// atualizar, com tudo o que era dela: os saldos, o historico, as ordens, as pontes, os avisos e a copia de um endereco.
+    /// A credencial de reconexao fica no chaveiro: encostar abre a sessao. Os arquivos da fria saem em `ColdServices.keyChanged`.
+    func migrateSavedColdWallets() {
+        let saved = metadata.wallets.filter(\.isCold)
+        guard !saved.isEmpty else { return }
+        let ids = Set(saved.map(\.id))
+        let owners = Set(saved.flatMap(Self.evmOwners)).subtracting(metadata.wallets.filter { !ids.contains($0.id) }.flatMap(Self.evmOwners))
+        let orders = Set((metadata.signedOrders ?? []).filter { ids.contains($0.walletID) }.map(\.id))
+        let renewals = (metadata.limitRenewals ?? []).filter { ids.contains($0.walletID) }.map(\.orderID)
+        for wallet in saved { Pasteboard.withdrawReceive(ifAmong: Set(wallet.accounts.map(\.address))) }
+        metadata = metadata.persistable(coldIDs: ids)
+        persistedSelection = metadata.selectedWalletID
+        try? persist()
+        LimitRenewalCenter.forgetNotices(renewals)
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        Task { await LimitOrderWatch.shared.forget(owners: owners, ids: orders) }
     }
 }
 
@@ -1609,6 +1992,8 @@ enum WalletError: LocalizedError {
     case alreadyImported(String)
     case notPhraseWallet
     case removeFailed
+    /// A ultima carteira saiu, e o cofre nao confirmou o apagar tudo: o resto fica, e o app tenta de novo.
+    case eraseIncomplete
     case locked
     case emptyPassphrase
     case passphraseBase
@@ -1628,6 +2013,7 @@ enum WalletError: LocalizedError {
         case .alreadyImported(let name): return String(localized: "Esta carteira já está aqui, como \(name).")
         case .notPhraseWallet: return String(localized: "Esta carteira só acompanha um endereço. A passphrase precisa da senha de 12 ou 24 palavras.")
         case .removeFailed: return String(localized: "Não foi possível apagar a carteira deste iPhone agora. Ela continua aqui; tente de novo.")
+        case .eraseIncomplete: return String(localized: "Não foi possível apagar tudo deste iPhone agora. Tente de novo.")
         case .locked: return String(localized: "O app travou antes de terminar. Destrave e tente de novo.")
         case .emptyPassphrase: return String(localized: "Digite a passphrase")
         case .passphraseBase: return String(localized: "Abra a carteira com passphrase a partir da carteira de sempre, a que não tem passphrase.")

@@ -219,9 +219,24 @@ public final class WalletVault: @unchecked Sendable {
     }
 
     /// Os registros deste cofre (para achar os sem carteira na lista, que um gravar que parou no meio
-    /// deixou numa versao anterior). So o chaveiro do iPhone sabe lista-los.
-    public func storedWalletIDs() -> [UUID] {
-        store.accounts(prefix: "seed.").compactMap { UUID(uuidString: String($0.dropFirst("seed.".count))) }
+    /// deixou numa versao anterior). So o chaveiro do iPhone sabe lista-los. Se o chaveiro nao conseguiu
+    /// listar, e erro: nunca uma lista vazia.
+    public func storedWalletIDs() throws -> [UUID] {
+        try store.accounts(prefix: "seed.").compactMap { UUID(uuidString: String($0.dropFirst("seed.".count))) }
+    }
+
+    /// A varredura dos registros sem carteira na lista (`listed`): tira deles a passphrase antiga, como
+    /// as carteiras da lista ja tiveram. Roda uma vez por versao instalada (quem chama guarda a marca):
+    /// com `alreadyDone`, nada e lido. `done` so quando a listagem e cada limpeza deram certo; se algo
+    /// falhou, `retryLater` e a marca fica desligada, para a proxima abertura tentar de novo.
+    public func sweepOrphans(listed: Set<UUID>, rk: SecureBytes, alreadyDone: Bool) -> OrphanSweep {
+        guard !alreadyDone else { return .skipped }
+        guard let stored = try? storedWalletIDs() else { return .retryLater }
+        var ok = true
+        for id in stored where !listed.contains(id) {
+            do { _ = try purgePassphrase(walletID: id, rk: rk) } catch { ok = false }
+        }
+        return ok ? .done : .retryLater
     }
 
     /// O segredo sem a passphrase; com `includeOld`, a de uma versao anterior, a parte (de quem chama,
@@ -356,4 +371,14 @@ extension SecureBytes {
         }
         return out
     }
+}
+
+/// O que a varredura dos registros sem carteira fez, para quem guarda a marca.
+public enum OrphanSweep: Sendable, Equatable {
+    /// Ja tinha rodado nesta versao: nada foi lido.
+    case skipped
+    /// Listou e limpou tudo o que tinha de limpar: a marca desta versao pode ser gravada.
+    case done
+    /// A listagem ou uma limpeza falhou: a marca fica desligada.
+    case retryLater
 }

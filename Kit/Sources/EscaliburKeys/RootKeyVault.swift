@@ -84,6 +84,9 @@ public final class RootKeyVault: @unchecked Sendable {
         /// Nao conta tentativa e nao apaga nada.
         case hardenedFaceKeyFailed
         case hardenedBlocked(HardenedBlocker)
+        /// O modo calculadora esta ligado: desligar o Face ID deixaria a calculadora abrir so com
+        /// o PIN. Desligue o modo antes.
+        case calculatorModeOn
     }
 
     /// O que impede ligar o modo reforcado agora.
@@ -116,6 +119,12 @@ public final class RootKeyVault: @unchecked Sendable {
         static let hardenedState = "and.estado"
         /// A espera do `.wait` depois que a vigia viu outro cadastro (`HardenedHold`).
         static let hardenedHold = "and.espera"
+        /// O modo calculadora ligado (1 byte). Item comum: a raiz precisa saber, com o app
+        /// travado, se mostra a calculadora, e o cofre, se o apagar depois de erros esta pausado.
+        static let calculatorMode = "calc.modo"
+        /// Modo calculadora com o Super Security: o bilhete de teste da `kand.pin`
+        /// (`CalculatorTicket`), que confere o PIN antes do rosto.
+        static let calculatorTicket = "and.calc"
     }
 
     /// O registro de custo do slot: sal (16), memoria (4), passadas (4), faixas (1) e, no
@@ -124,7 +133,54 @@ public final class RootKeyVault: @unchecked Sendable {
         static let legacyLength = 25
         static let version: UInt8 = 2
         static let length = 26
+        /// Formato 3 (revisoes do cofre de 30/11/2026): o 2 com o rotulo da chave do SE que embrulhou o slot, para quando a
+        /// etiqueta tem outra chave (uma sobra que o iOS nao deixou apagar). Sal (16) | memoria (4) | passadas (4) | faixas
+        /// (1) | tamanho do rotulo (1) | rotulo | versao 3. So e gravado com sobra na etiqueta; sem ela, o 2 de sempre.
+        static let labeledVersion: UInt8 = 3
+        static let maxLabel = 64
         static let passwordInfo = Data("escalibur-wallet/v2/kpin.senha".utf8)
+    }
+
+    /// O registro de custo de um slot, nos tres formatos. Nil: nao e nenhum deles.
+    struct SlotRecord: Equatable {
+        let salt: [UInt8]
+        let kdf: KDFParameters
+        /// 1: chave do aparelho sem senha. 2: chave do PIN com senha, achada pela etiqueta, ou pelo rotulo (formato 3).
+        let version: Int
+        let label: Data?
+
+        init?(_ data: Data) {
+            let bytes = [UInt8](data)
+            switch bytes.count {
+            case SlotFormat.legacyLength:
+                version = 1
+                label = nil
+            case SlotFormat.length where bytes.last == SlotFormat.version:
+                version = 2
+                label = nil
+            default:
+                guard bytes.count > SlotFormat.length, bytes.last == SlotFormat.labeledVersion else { return nil }
+                let size = Int(bytes[25])
+                guard (1...SlotFormat.maxLabel).contains(size), bytes.count == 25 + 1 + size + 1 else { return nil }
+                version = 2
+                label = Data(bytes[26..<26 + size])
+            }
+            salt = Array(bytes[0..<16])
+            let memory = bytes[16..<20].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+            let passes = bytes[20..<24].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+            kdf = KDFParameters(memoryKiB: memory, passes: passes, lanes: bytes[24])
+        }
+
+        /// Formato 2 sem rotulo; formato 3 com.
+        static func encode(salt: [UInt8], kdf: KDFParameters, label: Data?) throws -> Data {
+            var out = salt + kdf.memoryKiB.bigEndianByteArray + kdf.passes.bigEndianByteArray + [kdf.lanes]
+            guard let label else { return Data(out + [SlotFormat.version]) }
+            guard (1...SlotFormat.maxLabel).contains(label.count) else { throw Failure.storage }
+            out.append(UInt8(label.count))
+            out += [UInt8](label)
+            out.append(SlotFormat.labeledVersion)
+            return Data(out)
+        }
     }
 
     /// A chave do SE de cada slot do PIN no formato 2.
@@ -175,6 +231,12 @@ public final class RootKeyVault: @unchecked Sendable {
     /// Sobe a cada descarte. Sob `faceLock`: o rosto que confirma depois de um descarte (o app foi para
     /// o fundo com o pedido na tela) nao fica valendo.
     private var faceEpoch: UInt64 = 0
+    /// O recibo do ultimo ligar do modo calculadora (`CalculatorEnableReceipt`), so na memoria, sob `lock`: so ele
+    /// desfaz a marca recem-gravada, uma vez e por pouco tempo.
+    private var calculatorReceipt: (id: UUID, expires: TimeInterval)?
+    /// A tela "Face ID desligado" da calculadora (`CalculatorNoticePass`), so na memoria, sob `faceLock`: sai com o
+    /// rosto pendente, ao travar e ao ir para o fundo.
+    private var calculatorNotice: (id: UUID, expires: TimeInterval, acknowledged: Bool)?
 
     public convenience init(store: any SecretStore, wrapper: any KeyWrapper) {
         self.init(store: store, wrapper: wrapper, pinParameters: nil)
@@ -246,7 +308,9 @@ public final class RootKeyVault: @unchecked Sendable {
         return try unlockLocked(pin: pin)
     }
 
-    private func unlockLocked(pin: SecureBytes) throws -> SecureBytes {
+    /// `wipes` falso: o caminho da calculadora, em que o erro e mudo e nunca apaga (politica (ii) do
+    /// adendo). Com `wipes` verdadeiro vale o limiar ativo, que o modo calculadora ligado pausa.
+    private func unlockLocked(pin: SecureBytes, wipes: Bool = true) throws -> SecureBytes {
         switch securityMode {
         case .hardened: throw Failure.hardenedModeActive
         case .unknown: throw Failure.storage
@@ -269,25 +333,37 @@ public final class RootKeyVault: @unchecked Sendable {
 
         let candidates = [main == .present ? "" : nil, pending == .present ? Account.pendingSuffix : nil].compactMap { $0 }
         var opened: (rk: SecureBytes, suffix: String)?
+        // Se algum slot avaliou o PIN nesta tentativa: so sem nenhuma avaliacao a tentativa volta. Antes, o principal recusava
+        // o PIN e o pendente quebrado (registro ilegivel, chave que falta) devolvia a tentativa: com os dois slots, todo PIN
+        // errado era conferido no principal e saia de graca, sem escada e sem apagar (lote 3, revisao 1, N1).
+        var evaluated = false
+        var unchecked = false
         for suffix in candidates where opened == nil {
             do {
-                opened = (try readPINSlot(pin: pin, suffix: suffix), suffix)
+                opened = (try readPINSlot(pin: pin, suffix: suffix, tidy: suffix.isEmpty), suffix)
             } catch Failure.wrongPIN {
-                continue
+                evaluated = true
             } catch is PINNotChecked {
-                // O chaveiro trancou antes de conferir: nada foi chutado, nem conta para o apagar.
-                // O contador volta ao de antes, agora ou na proxima gravacao dele.
-                refundAttemptLocked(to: record, counted: next)
-                throw Failure.storage
+                unchecked = true
             }
         }
 
+        if opened == nil, unchecked, !evaluated {
+            // O chaveiro trancou antes de conferir, ou nenhum slot chegou a avaliar: nada foi chutado, nem conta para o
+            // apagar. O contador volta ao de antes, agora ou na proxima gravacao dele.
+            refundAttemptLocked(to: record, counted: next)
+            throw Failure.storage
+        }
+
         guard let opened else {
-            if let threshold = wipeThreshold, next.failures >= threshold {
-                wipeAllLocked()
+            let threshold = wipes ? activeWipeThreshold : nil
+            if let threshold, next.failures >= threshold {
+                // "Apagado" so com o apagar conferido. Senao, o contador fica no limite, o erro e o de armazenamento de
+                // sempre, e o proximo PIN errado tenta apagar de novo.
+                guard wipeAllLocked() else { throw Failure.storage }
                 throw Failure.wiped
             }
-            let left = wipeThreshold.map { $0 - next.failures }
+            let left = threshold.map { $0 - next.failures }
             throw Failure.wrongPIN(remainingBeforeWipe: left)
         }
 
@@ -370,10 +446,14 @@ public final class RootKeyVault: @unchecked Sendable {
     /// O formato do slot: 1 (chave do aparelho sem senha), 2 (chave do PIN com senha) ou
     /// nil (sem slot, registro ilegivel).
     func slotVersion(suffix: String) -> Int? {
-        guard let record = try? store.read(Account.pinKDF + suffix, context: nil) else { return nil }
-        if record.count == SlotFormat.legacyLength { return 1 }
-        if record.count == SlotFormat.length, record.last == SlotFormat.version { return 2 }
-        return nil
+        guard let data = try? store.read(Account.pinKDF + suffix, context: nil) else { return nil }
+        return SlotRecord(data)?.version
+    }
+
+    /// O rotulo gravado do slot (formato 3), para os testes. So le.
+    func slotLabel(suffix: String) -> Data? {
+        guard let data = try? store.read(Account.pinKDF + suffix, context: nil) else { return nil }
+        return SlotRecord(data)?.label
     }
 
     /// Formato 1 para 2 com o mesmo PIN, pelo mesmo caminho atomico da troca de PIN: o
@@ -568,6 +648,7 @@ public final class RootKeyVault: @unchecked Sendable {
         rebaseHoldLocked()
         rebaseHardenedHoldLocked()
         sweepHardenedLocked()
+        sweepCalculatorTicketLocked()
         // O slot do rosto sem a chave do SE (cadastro de rostos trocado): a queda conta a
         // partir de quando o app a ve, nao de quando alguem resolve usar o Face ID.
         if securityMode == .normal, store.probe(Account.rootByBiometry) == .present, wrapper.probeKey(.biometry) == .absent { try? biometryLost() }
@@ -651,6 +732,9 @@ public final class RootKeyVault: @unchecked Sendable {
     /// Desliga o Face ID pelo dono: pede o PIN e o rosto (A1), porque com ele desligado o
     /// que pedia os dois passa a pedir so o PIN. Nunca toca o slot do PIN.
     public func disableBiometry(pin: SecureBytes, reason: String) throws {
+        // Com o modo calculadora, o rosto depois do PIN e a porta de entrada (decisao do dono 7):
+        // desligar o Face ID antes de desligar o modo nao vale. A marca ilegivel tambem recusa.
+        guard store.probe(Account.calculatorMode) == .absent else { throw Failure.calculatorModeOn }
         let rk = try unlockWithPINAndBiometry(pin: pin, reason: reason)
         rk.wipe()
         dropBiometrySlot()
@@ -729,9 +813,50 @@ public final class RootKeyVault: @unchecked Sendable {
     private func replacePINLocked(rk: SecureBytes, newPIN: SecureBytes) throws {
         guard Self.isWellFormed(newPIN) else { throw Failure.malformedPIN }
         let pendingAccount = Account.rootByPIN + Account.pendingSuffix
-        // Uma troca interrompida se resolve no proximo desbloqueio, nao aqui.
-        guard store.probe(Account.rootByPIN) == .present else { throw Failure.storage }
-        switch store.probe(pendingAccount) {
+        let main = store.probe(Account.rootByPIN)
+        let pending = store.probe(pendingAccount)
+        guard main != .unknown, pending != .unknown else { throw Failure.storage }
+        if main == .absent, pending == .present {
+            // A troca anterior passou do ponto sem volta e a promocao nao terminou (revisao 3, MEDIO-1): o pendente e o slot
+            // em vigor, e o principal esta livre. O PIN novo vai para o principal, conferido; o ponto sem volta desta troca e
+            // apagar o pendente. Antes disso, qualquer falha deixa o pendente como estava. Antes, isto recusava, e o dono nao
+            // trocava mais o PIN nem ligava o Super Security.
+            do {
+                try writePINSlot(rk: rk, pin: newPIN, kdf: pinParameters, suffix: "")
+                try confirm(pin: newPIN, suffix: "", matches: rk)
+            } catch {
+                try? store.delete(Account.rootByPIN)
+                if store.probe(Account.rootByPIN) == .absent {
+                    try? store.delete(Account.pinKDF)
+                    try? store.delete(Account.pinLength)
+                }
+                throw error is Failure ? error : Failure.storage
+            }
+            // O ponto sem volta desta troca, conferido: o pendente (o PIN de antes) sai. Se ficar, o principal novo sai e a
+            // troca falha com erro: o pendente continua o unico, como antes da chamada. Sem isso, a troca dizia que deu certo e o
+            // PIN de antes, ainda abrindo o pendente, desfazia a troca no destravar seguinte (rodada 2, revisao 1, M1).
+            // A volta so com o pendente comprovadamente ainda la; a sonda que nao sabe dizer nunca leva o principal novo, que
+            // pode ser o unico slot (lote 3, revisao 1, N2). No pior caso ficam os dois slots abrindo, e o destravar resolve.
+            try? store.delete(pendingAccount)
+            switch store.probe(pendingAccount) {
+            case .absent:
+                break
+            case .present:
+                try? store.delete(Account.rootByPIN)
+                if store.probe(Account.rootByPIN) == .absent {
+                    try? store.delete(Account.pinKDF)
+                    try? store.delete(Account.pinLength)
+                }
+                throw Failure.storage
+            case .unknown:
+                throw Failure.storage
+            }
+            deleteSlot(suffix: Account.pendingSuffix)
+            return
+        }
+        // Uma troca interrompida antes do ponto sem volta se resolve no proximo desbloqueio, nao aqui.
+        guard main == .present else { throw Failure.storage }
+        switch pending {
         case .unknown: throw Failure.storage
         case .present: deleteSlot(suffix: Account.pendingSuffix)
         case .absent: break
@@ -791,6 +916,19 @@ public final class RootKeyVault: @unchecked Sendable {
 
     public var wipeAfterErrorsEnabled: Bool { wipeThreshold != nil }
 
+    /// O limiar que vale agora. `wipeThreshold` e a escolha do dono, guardada; com o modo
+    /// calculadora ligado ela fica pausada no app inteiro, e volta ao desligar (adendo, politica
+    /// (ii)). A marca que o chaveiro nao sabe dizer tambem pausa: na duvida, nao apaga, como o
+    /// registro ilegivel do proprio limiar.
+    var activeWipeThreshold: UInt32? {
+        guard store.probe(Account.calculatorMode) == .absent else { return nil }
+        return wipeThreshold
+    }
+
+    /// O apagar depois de erros esta pausado pelo modo calculadora (ou o chaveiro nao sabe dizer).
+    /// Para a tela de Seguranca dizer. So le.
+    public var wipePausedByCalculator: Bool { store.probe(Account.calculatorMode) != .absent }
+
     /// Liga com um dos limites de `PINPolicy.wipeOptions`, ou desliga com nil.
     public func setWipeAfterErrors(_ threshold: UInt32?) throws {
         if let threshold, !PINPolicy.wipeOptions.contains(threshold) { throw Failure.storage }
@@ -804,11 +942,13 @@ public final class RootKeyVault: @unchecked Sendable {
         }
     }
 
-    /// Destruicao criptografica: as chaves do SE e os slots da RK primeiro (em
-    /// milissegundos todo embrulho vira ruido), depois o resto.
-    public func wipeAll() {
+    /// Destruicao criptografica: os slots da RK primeiro, depois as chaves do SE, a conferencia, e so entao o resto
+    /// (`wipeAllLocked`). Devolve se conferiu; falso, nada alem dos slots e das chaves saiu, e `isSetUp` continua dizendo
+    /// que ha cofre.
+    @discardableResult
+    public func wipeAll() -> Bool {
         lock.lock(); defer { lock.unlock() }
-        wipeAllLocked()
+        return wipeAllLocked()
     }
 
     // MARK: Esqueci o PIN
@@ -867,14 +1007,29 @@ public final class RootKeyVault: @unchecked Sendable {
         try? store.delete(Account.forgotPIN)
     }
 
-    private func wipeAllLocked() {
+    /// Os embrulhos da RK: sem nenhum deles, chave nenhuma abre nada, saia ou nao saia do SE.
+    static let rootAccounts = [Account.rootHardened, Account.rootByPIN, Account.rootByPIN + Account.pendingSuffix, Account.rootByBiometry]
+
+    /// Devolve se o cofre foi destruido, conferido (revisao 1, M2; revisao 2, B2; revisao 3, MEDIO-3):
+    /// 1. os embrulhos da RK primeiro, um a um (o `rk.pin` com a credencial so de apagar, no contexto mudo);
+    /// 2. depois as chaves do SE, no melhor esforco;
+    /// 3. a conferencia: cada `rk.*` ausente, com uma segunda tentativa para o que sobrou. So entao o resto do servico sai,
+    ///    o contador de tentativas inclusive. Se algum `rk.*` ficou, nada mais sai: o contador e o resto ficam como estao, e
+    ///    quem chama devolve o erro de armazenamento de sempre. Antes, cada passo engolia o erro, e um `rk.pin` que nao saia
+    ///    com o `deleteAll` levando o contador transformava "apagar apos erros" em "zerar o contador", com o cofre abrindo no
+    ///    PIN antigo.
+    @discardableResult
+    private func wipeAllLocked() -> Bool {
         discardFace()
+        calculatorReceipt = nil
+        for account in Self.rootAccounts { try? store.delete(account) }
         WrapSlot.allCases.forEach(wrapper.deleteKey)
-        try? store.delete(Account.rootHardened)
-        try? store.delete(Account.rootByPIN)
-        try? store.delete(Account.rootByPIN + Account.pendingSuffix)
-        try? store.delete(Account.rootByBiometry)
+        var left = Self.rootAccounts.filter { store.probe($0) != .absent }
+        for account in left { try? store.delete(account) }
+        left = Self.rootAccounts.filter { store.probe($0) != .absent }
+        guard left.isEmpty else { return false }
         try? store.deleteAll()
+        return true
     }
 
     // MARK: Interno
@@ -944,25 +1099,25 @@ public final class RootKeyVault: @unchecked Sendable {
         let slot = Self.wrapSlot(suffix)
         let password = Self.devicePassword(ap: ap, salt: salt)
         defer { password.wipe() }
-        try password.withUnsafeData { try wrapper.createKey(slot, password: $0) }
+        // Nunca recusa por uma chave que sobrou na etiqueta: com sobra, a chave nova vem com o rotulo, que vai no registro.
+        let label = try password.withUnsafeData { try wrapper.createPINKey(slot, password: $0) }
         let blob: Data
+        let kdfRecord: Data
         do {
-            blob = try password.withUnsafeData { try wrapper.wrap(inner, slot: slot, password: $0) }
+            blob = try password.withUnsafeData { try wrapper.wrap(inner, slot: slot, label: label, password: $0) }
+            kdfRecord = try SlotRecord.encode(salt: salt, kdf: kdf, label: label)
         } catch {
             wrapper.deleteKey(slot)
             throw error
         }
 
-        var kdfRecord = salt
-        kdfRecord += kdf.memoryKiB.bigEndianByteArray + kdf.passes.bigEndianByteArray + [kdf.lanes]
-        kdfRecord.append(SlotFormat.version)
         try? store.delete(Account.pinKDF + suffix)
         try? store.delete(Account.pinLength + suffix)
         do {
             // O tamanho vai antes do slot e sai junto se ele falhar: nunca existe um slot
             // de 4 digitos que a tela trate como de 6.
             try store.add(Data([UInt8(pin.count)]), account: Account.pinLength + suffix, protection: .standard, context: nil)
-            try store.add(Data(kdfRecord), account: Account.pinKDF + suffix, protection: .standard, context: nil)
+            try store.add(kdfRecord, account: Account.pinKDF + suffix, protection: .standard, context: nil)
             let context = try store.applicationPasswordContext(ap)
             try store.add(blob, account: Account.rootByPIN + suffix, protection: .applicationPassword, context: context)
         } catch {
@@ -996,24 +1151,18 @@ public final class RootKeyVault: @unchecked Sendable {
     /// O chaveiro trancado antes de a senha de aplicativo ser avaliada (B7).
     private struct PINNotChecked: Error {}
 
-    private func readPINSlot(pin: SecureBytes, suffix: String) throws -> SecureBytes {
+    /// `tidy`: o desbloqueio, com o PIN certo provado, apaga no melhor esforco as chaves da etiqueta que nao sao a deste slot.
+    private func readPINSlot(pin: SecureBytes, suffix: String, tidy: Bool = false) throws -> SecureBytes {
         // Antes de qualquer conferencia: o chaveiro que nao le aqui nao diz nada sobre o PIN.
         let stored: Data?
         do { stored = try store.read(Account.pinKDF + suffix, context: nil) } catch { throw PINNotChecked() }
-        guard let record = stored,
-              record.count == SlotFormat.legacyLength || (record.count == SlotFormat.length && record.last == SlotFormat.version)
-        else {
-            throw Failure.storage
-        }
-        let version = record.count == SlotFormat.length ? 2 : 1
-        let bytes = [UInt8](record)
-        let salt = Array(bytes[0..<16])
-        let memory = bytes[16..<20].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
-        let passes = bytes[20..<24].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
-        let ap = try KeyDerivation.deriveMasterKey(
-            password: pin, salt: salt,
-            parameters: KDFParameters(memoryKiB: memory, passes: passes, lanes: bytes[24])
-        )
+        guard let stored else { throw Failure.storage }
+        // Um registro que esta versao nao le (estragado, ou de uma versao mais nova): nada foi conferido, e a tentativa volta
+        // (rodada 2, revisao 1, M3). Antes contava a cada PIN, certo ou errado, e o primeiro erro depois podia apagar tudo.
+        guard let record = SlotRecord(stored) else { throw PINNotChecked() }
+        let version = record.version
+        let salt = record.salt
+        let ap = try KeyDerivation.deriveMasterKey(password: pin, salt: salt, parameters: record.kdf)
         defer { ap.wipe() }
 
         let blob: Data?
@@ -1035,23 +1184,45 @@ public final class RootKeyVault: @unchecked Sendable {
             throw PINNotChecked()
         }
         guard let blob else { throw Failure.notSetUp }
-        let inner: SecureBytes
-        if version == 2 {
-            let password = Self.devicePassword(ap: ap, salt: salt)
-            defer { password.wipe() }
-            do {
-                inner = try password.withUnsafeData { try wrapper.unwrap(blob, slot: Self.wrapSlot(suffix), password: $0) }
-            } catch EnclaveError.wrongPassword {
-                throw Failure.wrongPIN(remainingBeforeWipe: nil)
-            } catch EnclaveError.locked {
-                // O hardware nem avaliou a senha: como o chaveiro trancado no iOS (B7).
-                throw PINNotChecked()
-            }
-        } else {
-            inner = try wrapper.unwrap(blob, slot: .device, reason: nil)
+        guard version == 2 else {
+            let inner = try wrapper.unwrap(blob, slot: .device, reason: nil)
+            defer { inner.wipe() }
+            return try Self.openInner(inner, ap: ap, salt: salt)
         }
-        defer { inner.wipe() }
-        return try Self.openInner(inner, ap: ap, salt: salt)
+        let slot = Self.wrapSlot(suffix)
+        let password = Self.devicePassword(ap: ap, salt: salt)
+        defer { password.wipe() }
+        let opened: PINUnwrap
+        do {
+            // Com rotulo (formato 3), so a chave dele: a sobra na etiqueta nunca e tentada.
+            opened = try password.withUnsafeData { try wrapper.unwrapPIN(blob, slot: slot, label: record.label, password: $0) }
+        } catch EnclaveError.wrongPassword {
+            throw Failure.wrongPIN(remainingBeforeWipe: nil)
+        } catch EnclaveError.locked, EnclaveError.keyMissing, EnclaveError.notEvaluated {
+            // O hardware nem avaliou a senha: o chaveiro trancado no iOS (B7), a chave do rotulo que nao existe, chaves demais
+            // sem nenhuma recusa, a credencial que nao entrou. Nada foi conferido, e a tentativa volta (rodada 2, revisao 1, M3).
+            throw PINNotChecked()
+        }
+        defer { opened.secret.wipe() }
+        let rk = try Self.openInner(opened.secret, ap: ap, salt: salt)
+        guard tidy else { return rk }
+        if let label = record.label {
+            // O PIN certo abriu este slot pela chave do rotulo: as outras da etiqueta sao lixo (neste build, so conferidas).
+            wrapper.discardKeys(slot, keeping: label)
+        } else if opened.candidates > 1, let opener = opened.label, !wrapper.discardKeys(slot, keeping: opener) {
+            // Duas ou mais chaves na etiqueta de um slot sem rotulo (o build 21, revisao 3, MEDIO-4): a que abriu e a do
+            // cofre. O registro passa a guardar o rotulo dela (formato 3), sem trocar chave nem embrulho, e a busca deixa de
+            // provar as outras. Antes, a prova de que a busca pelo rotulo acha e abre esta chave neste iPhone: sem ela, o
+            // registro fica como estava (o formato 2 continua abrindo pela etiqueta). A gravacao e no lugar (`update`): se
+            // falhar, o registro fica como estava e a proxima abertura prova de novo.
+            let byLabel = try? password.withUnsafeData { try wrapper.unwrapPIN(blob, slot: slot, label: opener, password: $0) }
+            let proven = byLabel.map { Hash.constantTimeEqual($0.secret, opened.secret) } ?? false
+            byLabel?.secret.wipe()
+            if proven, let labeled = try? SlotRecord.encode(salt: salt, kdf: record.kdf, label: opener) {
+                try? store.update(labeled, account: Account.pinKDF + suffix)
+            }
+        }
+        return rk
     }
 
     static func innerKey(ap: SecureBytes, salt: [UInt8]) -> SymmetricKey {
@@ -1128,6 +1299,10 @@ struct HardenedHeader: Equatable {
     static let version: UInt8 = 4
     static let length = 29
     static let aadInfo = Array("escalibur-wallet/v4/rk.and".utf8)
+    /// Formato 5 (revisoes do cofre de 30/11/2026): o 4 com o rotulo da chave do PIN, quando a etiqueta dela tem outra
+    /// chave que o iOS nao deixou apagar. O 4 seguido de tamanho do rotulo (1) e rotulo. So e gravado com sobra.
+    static let labeledVersion: UInt8 = 5
+    static let labeledAADInfo = Array("escalibur-wallet/v5/rk.and".utf8)
     static let legacyVersion: UInt8 = 3
     static let legacyLength = 28
     static let legacyAADInfo = Array("escalibur-wallet/v3/rk.and".utf8)
@@ -1140,34 +1315,60 @@ struct HardenedHeader: Equatable {
     var faceChange: RootKeyVault.HardenedFaceChange
     var salt: [UInt8]
     var kdf: KDFParameters
+    /// O rotulo da chave do PIN (formato 5); nil, achada pela etiqueta.
+    var label: Data?
 
-    var byteCount: Int { version == Self.legacyVersion ? Self.legacyLength : Self.length }
+    var byteCount: Int {
+        switch version {
+        case Self.legacyVersion: return Self.legacyLength
+        case Self.labeledVersion: return Self.length + 1 + (label?.count ?? 0)
+        default: return Self.length
+        }
+    }
 
     var encoded: [UInt8] {
         let key: UInt8 = pinKey == .hardenedPINA ? 0 : 1
         let cost = kdf.memoryKiB.bigEndianByteArray + kdf.passes.bigEndianByteArray + [kdf.lanes]
         if version == Self.legacyVersion { return [version, pinLength, key] + salt + cost }
-        return [version, pinLength, key, faceChange.layerCode] + salt + cost
+        let base = [version, pinLength, key, faceChange.layerCode] + salt + cost
+        guard version == Self.labeledVersion, let label else { return base }
+        return base + [UInt8(label.count)] + [UInt8](label)
     }
 
-    var aad: Data { Data((version == Self.legacyVersion ? Self.legacyAADInfo : Self.aadInfo) + encoded) }
+    var aad: Data {
+        let info: [UInt8]
+        switch version {
+        case Self.legacyVersion: info = Self.legacyAADInfo
+        case Self.labeledVersion: info = Self.labeledAADInfo
+        default: info = Self.aadInfo
+        }
+        return Data(info + encoded)
+    }
 
-    /// Um cabecalho novo: sempre no formato 4.
-    init(pinLength: UInt8, pinKey: WrapSlot, faceChange: RootKeyVault.HardenedFaceChange, salt: [UInt8], kdf: KDFParameters) {
-        self.version = Self.version
+    /// Um cabecalho novo: no formato 4, ou no 5 com o rotulo.
+    init(pinLength: UInt8, pinKey: WrapSlot, faceChange: RootKeyVault.HardenedFaceChange, salt: [UInt8], kdf: KDFParameters, label: Data? = nil) {
+        self.version = label == nil ? Self.version : Self.labeledVersion
         self.pinLength = pinLength
         self.pinKey = pinKey
         self.faceChange = faceChange
         self.salt = salt
         self.kdf = kdf
+        self.label = label
     }
 
-    /// Le o formato 4 ou o 3. Camadas fora de {1, 2, 3}: nil.
+    /// Le o formato 5, o 4 ou o 3. Camadas fora de {1, 2, 3}: nil.
     init?(_ bytes: [UInt8]) {
-        guard let first = bytes.first, first == Self.version || first == Self.legacyVersion else { return nil }
+        guard let first = bytes.first, first == Self.version || first == Self.legacyVersion || first == Self.labeledVersion else { return nil }
         let legacy = first == Self.legacyVersion
         guard bytes.count >= (legacy ? Self.legacyLength : Self.length),
               PINPolicy.lengths.contains(Int(bytes[1])), bytes[2] <= 1 else { return nil }
+        if first == Self.labeledVersion {
+            let size = Int(bytes[Self.length])
+            guard (1...RootKeyVault.SlotFormat.maxLabel).contains(size), bytes.count >= Self.length + 1 + size else { return nil }
+            label = Data(bytes[(Self.length + 1)..<(Self.length + 1 + size)])
+        } else {
+            label = nil
+        }
         let policy: RootKeyVault.HardenedFaceChange
         if legacy {
             policy = .lock
@@ -1349,9 +1550,13 @@ extension RootKeyVault {
 
     /// Sobrou alguma coisa de uma instalacao (slot, chave do SE)? Para a limpeza de
     /// reinstalacao, sem o app conhecer nomes de conta.
+    ///
+    /// Uma chave do PIN sem nenhum `rk.*` nao conta (revisao 2, B5; revisao 3, BAIXO-3): e lixo inerte (o embrulho dela saiu,
+    /// e a senha dela vem de um PIN que so o dono sabe), o cadastro seguinte nunca e bloqueado por ela, e o iOS pode nao
+    /// deixar apaga-la. Antes ela fazia a limpeza da reinstalacao repetir o apagar tudo a cada abertura, sem fim.
     public var hasResidue: Bool {
-        let accounts = [Account.rootByPIN, Account.rootByPIN + Account.pendingSuffix, Account.rootByBiometry, Account.rootHardened]
-        return accounts.map(store.probe).contains { $0 != .absent } || WrapSlot.allCases.contains { wrapper.probeKey($0) != .absent }
+        Self.rootAccounts.map(store.probe).contains { $0 != .absent }
+            || WrapSlot.allCases.contains { !$0.usesPassword && wrapper.probeKey($0) != .absent }
     }
 
     /// A politica do modo reforcado, do cabecalho do rk.and. Nil fora do reforcado ou com o
@@ -1502,6 +1707,10 @@ extension RootKeyVault {
     /// outra vez ou ja usado, pede o rosto de novo (`biometryNotConfirmed`), sem contar.
     public func unlockHardened(pin: SecureBytes, face pass: HardenedFacePass, use: HardenedUse) throws -> SecureBytes {
         lock.lock(); defer { lock.unlock() }
+        return try unlockHardenedFaceLocked(pin: pin, face: pass, use: use)
+    }
+
+    private func unlockHardenedFaceLocked(pin: SecureBytes, face pass: HardenedFacePass, use: HardenedUse) throws -> SecureBytes {
         guard let face = takeFace(id: pass.id) else { throw Failure.biometryNotConfirmed(remainingBeforeWipe: nil) }
         // Vencido, para outro uso (o rosto de abrir o app nao assina) ou com o cadastro de rostos
         // trocado depois do rosto: pede o rosto de novo, sem contar (revisao de seguranca de 01/11/2026).
@@ -1532,6 +1741,7 @@ extension RootKeyVault {
         faceEpoch &+= 1
         pendingFace?.middle.wipe()
         pendingFace = nil
+        calculatorNotice = nil
     }
 
     private func currentFaceEpoch() -> UInt64 {
@@ -1583,20 +1793,21 @@ extension RootKeyVault {
     /// A RK aberta e se o cadastro de rostos e o que o reforcado conhece: na `.lock`, a
     /// `kand.bio` abriu; na `.wait`, a vigia disse "o mesmo" (ou a espera foi cumprida e a
     /// vigia realinhada); na `.continue`, o hash e o gravado quando a politica passou a valer.
-    private func openHardenedLocked(pin: SecureBytes, reason: String, use: HardenedUse) throws -> (rk: SecureBytes, sameEnrollment: Bool) {
+    private func openHardenedLocked(pin: SecureBytes, reason: String, use: HardenedUse, wipes: Bool = true) throws -> (rk: SecureBytes, sameEnrollment: Bool) {
         discardFace()
         let (record, hold) = try hardenedPrepareLocked(use: use)
         // Tamanho nao e segredo; PIN fora de forma nunca gasta tentativa nem pede o rosto.
         guard Self.isWellFormed(pin), pin.count == Int(record.header.pinLength) else { throw Failure.malformedPIN }
-        return try finishHardenedLocked(record: record, hold: hold, use: use, pin: pin) {
+        return try finishHardenedLocked(record: record, hold: hold, use: use, pin: pin, wipes: wipes) {
             try self.openHardenedRecord(record, pin: pin, reason: reason)
         }
     }
 
     /// A tentativa: conta antes de abrir, devolve o que nao chegou a avaliar o PIN, e com a RK
     /// aberta zera o contador e acerta a vigia. `open` faz o rosto e o PIN (uma chamada so) ou
-    /// so o PIN (o rosto ja passou em `hardenedFace`).
-    private func finishHardenedLocked(record: HardenedRecord, hold: HardenedHold?, use: HardenedUse, pin: SecureBytes,
+    /// so o PIN (o rosto ja passou em `hardenedFace`). `wipes` falso: a calculadora, que nunca
+    /// apaga.
+    private func finishHardenedLocked(record: HardenedRecord, hold: HardenedHold?, use: HardenedUse, pin: SecureBytes, wipes: Bool = true,
                                       open: () throws -> HardenedOpening) throws -> (rk: SecureBytes, sameEnrollment: Bool) {
         let policy = record.header.faceChange
         guard Self.isWellFormed(pin), pin.count == Int(record.header.pinLength) else { throw Failure.malformedPIN }
@@ -1612,11 +1823,12 @@ extension RootKeyVault {
         } catch let failure as Failure {
             switch failure {
             case .wrongPIN:
-                if let threshold = wipeThreshold, next.failures >= threshold {
-                    wipeAllLocked()
+                let threshold = wipes ? activeWipeThreshold : nil
+                if let threshold, next.failures >= threshold {
+                    guard wipeAllLocked() else { throw Failure.storage }
                     throw Failure.wiped
                 }
-                throw Failure.wrongPIN(remainingBeforeWipe: wipeThreshold.map { $0 - next.failures })
+                throw Failure.wrongPIN(remainingBeforeWipe: threshold.map { $0 - next.failures })
             case .biometryNotConfirmed:
                 // O rosto (ou a digital) que nao confirmou nao conta tentativa nem leva ao apagar
                 // (decisao do dono, 25/10/2026): o PIN nem foi avaliado, entao nada foi chutado, e
@@ -1672,13 +1884,22 @@ extension RootKeyVault {
         case .notEnrolled: throw policy == .lock ? Failure.hardenedSlotLost : Failure.biometryNotEnrolled
         case .ready: break
         }
-        for slot in [policy.faceKey, record.header.pinKey] {
-            switch wrapper.probeKey(slot) {
+        for state in [wrapper.probeKey(policy.faceKey), hardenedPINKeyState(record.header)] {
+            switch state {
             case .present: continue
             case .absent: throw Failure.hardenedSlotLost
             case .unknown: throw Failure.storage
             }
         }
+    }
+
+    /// A chave do PIN do cabecalho. Com rotulo, "ausente" so com a etiqueta inteira vazia: a busca pelo rotulo que nao acha
+    /// (uma que deixou de filtrar numa atualizacao do iOS, por exemplo) nunca conclui "cofre perdido", que libera o apagar pela
+    /// tela de bloqueio sem as 24 horas (rodada 2, revisao 3, BAIXO-5). O rotulo que nao acha com chaves na etiqueta: nao se sabe.
+    private func hardenedPINKeyState(_ header: HardenedHeader) -> ItemState {
+        let byLabel = wrapper.probeKey(header.pinKey, label: header.label)
+        guard byLabel == .absent, header.label != nil else { return byLabel }
+        return wrapper.probeKey(header.pinKey) == .absent ? .absent : .unknown
     }
 
     /// O que sai de uma abertura: a RK e o miolo, os dois zerados por quem chama, e o que a
@@ -1754,27 +1975,39 @@ extension RootKeyVault {
         let ap: SecureBytes
         do { ap = try KeyDerivation.deriveMasterKey(password: pin, salt: header.salt, parameters: header.kdf) } catch { throw Failure.storage }
         defer { ap.wipe() }
+        return try openHardenedMiddle(middle, header: header, ap: ap)
+    }
+
+    /// O mesmo, com o AP ja derivado (a calculadora: um Argon2 so, o do bilhete). Quem chama zera o AP.
+    private func openHardenedMiddle(_ middle: SecureBytes, header: HardenedHeader, ap: SecureBytes) throws -> SecureBytes {
         let password = Self.hardenedPassword(ap: ap, salt: header.salt)
         defer { password.wipe() }
-        let inner: SecureBytes
+        let opened: PINUnwrap
         do {
-            inner = try middle.withUnsafeData { body in
-                try password.withUnsafeData { try wrapper.unwrap(body, slot: header.pinKey, password: $0) }
+            opened = try middle.withUnsafeData { body in
+                try password.withUnsafeData { try wrapper.unwrapPIN(body, slot: header.pinKey, label: header.label, password: $0) }
             }
         } catch EnclaveError.wrongPassword {
             throw Failure.wrongPIN(remainingBeforeWipe: nil)
-        } catch EnclaveError.locked {
-            // O celular bloqueou antes de a chave do PIN avaliar a senha: nada foi conferido.
+        } catch EnclaveError.locked, EnclaveError.notEvaluated {
+            // O celular bloqueou antes de a chave do PIN avaliar a senha, ou nenhuma chave podia responder: nada foi conferido.
             throw PINNotChecked()
         } catch EnclaveError.keyMissing {
             // O wrapper diz "sem chave" para qualquer falha da busca: perdido so se o SE
-            // confirmar que ela nao existe.
-            throw wrapper.probeKey(header.pinKey) == .absent ? Failure.hardenedSlotLost : Failure.storage
+            // confirmar que ela nao existe. Senao, nada foi conferido, e a tentativa volta.
+            if hardenedPINKeyState(header) == .absent { throw Failure.hardenedSlotLost }
+            throw PINNotChecked()
         } catch {
             throw Failure.storage
         }
-        defer { inner.wipe() }
-        return try Self.openHardenedInner(inner, ap: ap, header: header)
+        defer { opened.secret.wipe() }
+        let rk = try Self.openHardenedInner(opened.secret, ap: ap, header: header)
+        // Cabecalho sem rotulo com mais de uma chave na etiqueta (o build 21): a que abriu este miolo e a do registro, e as
+        // outras seriam lixo (neste build a coleta so confere, `SecureEnclaveWrapper.deletesByLabel`). O rotulo nao vai para o
+        // cabecalho aqui (ele e AAD: mudar e refazer o registro, com o segundo rosto): cada abertura prova as candidatas de
+        // novo, e a proxima troca de PIN ou de politica grava na outra geracao, que nasce sem essas sobras.
+        if header.label == nil, opened.candidates > 1, let opener = opened.label { wrapper.discardKeys(header.pinKey, keeping: opener) }
+        return rk
     }
 
     /// O que a vigia do `.wait` viu, ja com a RK aberta (PIN e rosto certos).
@@ -1931,13 +2164,15 @@ extension RootKeyVault {
         let kdf = pinParameters
         let ap = try KeyDerivation.deriveMasterKey(password: pin, salt: salt, parameters: kdf)
         defer { ap.wipe() }
-        let header = HardenedHeader(pinLength: UInt8(pin.count), pinKey: pinKey, faceChange: faceChange, salt: salt, kdf: kdf)
         let password = Self.hardenedPassword(ap: ap, salt: salt)
         defer { password.wipe() }
-        try password.withUnsafeData { try wrapper.createKey(pinKey, password: $0) }
+        // Nunca recusa por uma sobra na etiqueta: com sobra, o rotulo da chave nova vai no cabecalho (formato 5), autenticado
+        // pelo AAD como o resto dele.
+        let label = try password.withUnsafeData { try wrapper.createPINKey(pinKey, password: $0) }
+        let header = HardenedHeader(pinLength: UInt8(pin.count), pinKey: pinKey, faceChange: faceChange, salt: salt, kdf: kdf, label: label)
         let inner = try Self.sealHardenedInner(rk, ap: ap, header: header)
         defer { inner.wipe() }
-        var middleData = try password.withUnsafeData { try wrapper.wrap(inner, slot: pinKey, password: $0) }
+        var middleData = try password.withUnsafeData { try wrapper.wrap(inner, slot: pinKey, label: label, password: $0) }
         let middle = SecureBytes(capacity: middleData.count)
         middleData.withUnsafeMutableBytes { raw in
             middle.append(contentsOf: raw.bindMemory(to: UInt8.self).withMemoryRebound(to: UInt8.self) { UnsafeBufferPointer($0) })
@@ -1980,6 +2215,8 @@ extension RootKeyVault {
         try? store.delete(Account.rootHardened)
         try? store.delete(Account.hardenedState)
         try? store.delete(Account.hardenedHold)
+        // O bilhete da calculadora so existe no reforcado: sai junto (a marca do modo fica).
+        try? store.delete(Account.calculatorTicket)
         Self.hardenedKeys.forEach(wrapper.deleteKey)
     }
 
@@ -2019,6 +2256,8 @@ extension RootKeyVault {
     private func sweepHardenedKeysLocked(_ header: HardenedHeader) {
         let policy = header.faceChange
         wrapper.deleteKey(header.pinKey == .hardenedPINA ? .hardenedPINB : .hardenedPINA)
+        // Com rotulo, as outras chaves da etiqueta em vigor sao sobras que o iOS nao deixou apagar: melhor esforco, nunca bloqueia.
+        if let label = header.label { wrapper.discardKeys(header.pinKey, keeping: label) }
         for slot in [WrapSlot.hardenedBiometry, .hardenedBiometryAny] where !policy.layers.contains(slot) {
             wrapper.deleteKey(slot)
         }
@@ -2042,10 +2281,13 @@ extension RootKeyVault {
         case .unknown: throw Failure.storage
         case .normal: break
         }
-        guard slotVersion(suffix: "") == 2 else { throw Failure.hardenedBlocked(.legacySlot) }
+        // A promocao que nao terminou (o principal ausente, o pendente em vigor) nao barra: o PIN certo logo abaixo abre o
+        // pendente e promove, e a conferencia depois dele decide (revisao 3, MEDIO-1).
+        let unpromoted = store.probe(Account.rootByPIN) == .absent && store.probe(Account.rootByPIN + Account.pendingSuffix) == .present
+        guard unpromoted || slotVersion(suffix: "") == 2 else { throw Failure.hardenedBlocked(.legacySlot) }
         switch store.probe(Account.rootByPIN + Account.pendingSuffix) {
         case .absent: break
-        case .present: throw Failure.hardenedBlocked(.changePending)
+        case .present: if !unpromoted { throw Failure.hardenedBlocked(.changePending) }
         case .unknown: throw Failure.storage
         }
         guard store.probe(Account.rootByBiometry) == .present, wrapper.probeKey(.biometry) == .present else {
@@ -2060,6 +2302,10 @@ extension RootKeyVault {
         //    ID foi ligado, e conta tentativa como sempre.
         let rk = try unlockWithPINAndBiometryLocked(pin: pin, reason: reason)
         defer { rk.wipe() }
+        // A promocao que o PIN acabou de fazer nao deu certo: como antes, a troca pendente barra.
+        if unpromoted, slotVersion(suffix: "") != 2 || store.probe(Account.rootByPIN + Account.pendingSuffix) != .absent {
+            throw Failure.hardenedBlocked(.changePending)
+        }
         try check(rk)
         // 2. Sobras de uma ativacao interrompida: so agora, com o slot do PIN provado vivo.
         discardHardenedLocked()
@@ -2085,6 +2331,9 @@ extension RootKeyVault {
         // 6. Limpeza; se parar no meio, a varredura e a proxima abertura terminam.
         sweepHardenedLocked()
         sweepHardenedKeysLocked(committed)
+        // 7. Com o modo calculadora ligado, o bilhete da chave do PIN nova. Falhou: a calculadora
+        //    cai no rosto antes do PIN (o estado de defeito do adendo), e nada do commit desfaz.
+        if store.probe(Account.calculatorMode) == .present { try? writeCalculatorTicketLocked(header: committed, pin: pin) }
     }
 
     /// Desliga: PIN e rosto no rk.and (fora da espera do `.wait`), o slot do PIN gravado e
@@ -2123,6 +2372,9 @@ extension RootKeyVault {
         // A conferencia do rosto e a do proprio `enableBiometry`; falhou, fica desligado.
         let restored = (try? enableBiometry(rk: rk, reason: biometryReason)) != nil
         discardHardenedLocked()
+        // Modo calculadora sem o Face ID religado: a calculadora prometeria PIN e rosto e abriria so com o PIN. O modo
+        // sai junto, com a presenca que este desligar ja pediu (PIN e rosto); a tela diz.
+        if !restored, store.probe(Account.calculatorMode) != .absent { try? clearCalculatorLocked() }
         return restored
     }
 
@@ -2203,7 +2455,10 @@ extension RootKeyVault {
             // Uma chave nova sumiu depois do commit: volta o registro antigo, conferido, antes
             // de recusar. Sem isso, o rk.and gravado apontaria para uma chave que nao existe e
             // a varredura apagaria as antigas (segunda revisao do modo reforcado, N2).
-            guard fresh.allSatisfy({ wrapper.probeKey($0) == .present }) else {
+            // A chave do PIN nova pelo rotulo do cabecalho gravado: sem ele, uma sobra na etiqueta respondia "presente" mesmo
+            // com a nova sumida (rodada 2, revisao 1, B1).
+            let committedLabel = (try? HardenedRecord.parse(record))?.header.label
+            guard fresh.allSatisfy({ wrapper.probeKey($0, label: $0 == nextKey ? committedLabel : nil) == .present }) else {
                 try? store.update(old, account: Account.rootHardened)
                 guard (try? store.read(Account.rootHardened, context: nil)) == old else { throw Failure.storage }
                 fresh.forEach(wrapper.deleteKey)
@@ -2211,12 +2466,505 @@ extension RootKeyVault {
             }
             if born.contains(.hardenedBiometry), let stateBefore { writeHardenedState(stateBefore) }
             sweepHardenedLocked()
-            if let header = try? HardenedRecord.parse(record).header { sweepHardenedKeysLocked(header) }
+            if let header = try? HardenedRecord.parse(record).header {
+                sweepHardenedKeysLocked(header)
+                // A chave do PIN alternou e o sal e outro: o bilhete da calculadora e refeito para o
+                // registro novo. Sem ele, o velho aponta para o cabecalho antigo e a calculadora cai
+                // no rosto antes do PIN, nunca num PIN certo lido como errado.
+                if store.probe(Account.calculatorMode) == .present {
+                    if (try? writeCalculatorTicketLocked(header: header, pin: pin)) == nil { try? store.delete(Account.calculatorTicket) }
+                }
+            }
         } else if stored == old {
             fresh.forEach(wrapper.deleteKey)
             throw Failure.storage
         } else {
             throw Failure.storage
         }
+    }
+}
+
+// MARK: - Modo calculadora
+
+/// O bilhete de teste do modo calculadora com o Super Security (`and.calc`, adendo, opcao (c)):
+/// 32 bytes sorteados, embrulhados pela mesma `kand.pin` do rk.and com a mesma senha de
+/// aplicativo derivada do PIN. Abrir o bilhete responde so "o PIN e este" ou "nao e": a RK
+/// continua exigindo as duas camadas do rk.and.
+///
+/// Formato 1: versao (1) | chave do PIN (1: 0 = a, 1 = b) | digesto do cabecalho do rk.and (32)
+/// | SHA-256 do token (32) | ECIES da `kand.pin`. O digesto amarra o bilhete ao cabecalho em vigor
+/// (sal, custo e geracao da chave): um bilhete de outra geracao nunca e aberto, e a calculadora
+/// cai no rosto antes do PIN em vez de ler um PIN certo como errado.
+struct CalculatorTicket: Equatable {
+    static let version: UInt8 = 1
+    static let headerInfo = Array("escalibur-wallet/v1/and.calc".utf8)
+
+    var pinKey: WrapSlot
+    var headerDigest: [UInt8]
+    var tokenHash: [UInt8]
+    var blob: Data
+
+    static func digest(_ header: HardenedHeader) -> [UInt8] { Hash.sha256(headerInfo + header.encoded) }
+
+    var encoded: Data {
+        Data([Self.version, pinKey == .hardenedPINA ? 0 : 1] + headerDigest + tokenHash) + blob
+    }
+
+    init(pinKey: WrapSlot, headerDigest: [UInt8], tokenHash: [UInt8], blob: Data) {
+        self.pinKey = pinKey
+        self.headerDigest = headerDigest
+        self.tokenHash = tokenHash
+        self.blob = blob
+    }
+
+    init?(_ data: Data) {
+        let bytes = [UInt8](data)
+        guard bytes.count > 66, bytes[0] == Self.version, bytes[1] <= 1 else { return nil }
+        pinKey = bytes[1] == 0 ? .hardenedPINA : .hardenedPINB
+        headerDigest = Array(bytes[2..<34])
+        tokenHash = Array(bytes[34..<66])
+        blob = Data(bytes[66...])
+    }
+
+    /// O bilhete e do cabecalho em vigor.
+    func matches(_ header: HardenedHeader) -> Bool {
+        pinKey == header.pinKey && Hash.constantTimeEqual(headerDigest, Self.digest(header))
+    }
+}
+
+extension RootKeyVault {
+    /// O "=" da calculadora que nao abriu a carteira.
+    ///
+    /// `pinConfirmed` so e verdadeiro quando o PIN foi conferido e estava certo (o contador ja
+    /// zerou): so entao a tela pode explicar o que falta (a espera do Face ID que mudou, o
+    /// bloqueio do sistema). Em todo o resto a calculadora so mostra o numero, sem sinal nenhum.
+    public struct CalculatorRefusal: Error, Equatable, Sendable {
+        public let failure: Failure
+        public let pinConfirmed: Bool
+        /// So no Face ID desligado (`biometryNotEnabled` com o PIN certo): a tela explica, e o dono confirma com
+        /// `acknowledgeCalculatorNotice` antes de o PIN abrir sozinho, no proximo "=".
+        public let notice: CalculatorNoticePass?
+
+        public init(failure: Failure, pinConfirmed: Bool, notice: CalculatorNoticePass? = nil) {
+            self.failure = failure
+            self.pinConfirmed = pinConfirmed
+            self.notice = notice
+        }
+    }
+
+    /// A tela "Face ID desligado" mostrada depois do PIN certo. So este identificador sai do cofre; vale 2 minutos,
+    /// uma vez, e sai ao travar e ao ir para o fundo (`discardHardenedFace`).
+    public struct CalculatorNoticePass: Sendable, Equatable {
+        let id: UUID
+    }
+
+    /// O recibo de um ligar do modo calculadora: so ele desfaz a marca recem-gravada (`revertCalculatorMark`), uma
+    /// vez e por 2 minutos. Nao abre nada.
+    public struct CalculatorEnableReceipt: Sendable, Equatable {
+        let id: UUID
+    }
+
+    static let calculatorPassLifetime: TimeInterval = 120
+
+    /// O modo calculadora esta marcado no cofre? Item comum, lido sem a RK: a raiz decide com o
+    /// app travado. "Nao sei" fica "nao sei". So le.
+    public var calculatorModeState: ItemState { store.probe(Account.calculatorMode) }
+
+    /// O bilhete do Super Security existe e e do cabecalho em vigor. Para a tela de Ajustes e os
+    /// testes; a calculadora confere de novo. So le.
+    public var calculatorTicketReady: Bool {
+        guard securityMode == .hardened, let record = try? readHardened(), let ticket = readCalculatorTicket() else { return false }
+        return ticket.matches(record.header)
+    }
+
+    // MARK: O "="
+
+    /// O PIN digitado na calculadora e depois o rosto (projeto, parte B; adendo, opcoes (c) e (ii)).
+    /// Bloqueia a thread durante o Argon2 e o Face ID: chamar fora do MainActor.
+    ///
+    /// - Modo normal: o PIN pelo `unlockLocked`, que conta e zera no acerto, mas nunca apaga. Com o
+    ///   PIN certo, o Face ID do slot de hoje e a RK das duas comparadas em tempo constante. O Face ID
+    ///   que caiu (cadastro de rostos trocado, rosto apagado) comeca a espera de 24 horas, e so
+    ///   depois dela o PIN abre sozinho: abrir na hora deixaria quem sabe o codigo do iPhone
+    ///   cadastrar o proprio rosto e passar.
+    /// - Super Security: o bilhete `and.calc` confere o PIN (conta antes, nunca apaga), e so com
+    ///   "sim" vem o rosto, que abre a camada de fora; o miolo abre com o mesmo AP, um Argon2 so.
+    ///   Sem o bilhete, ou com um de outra geracao, o fluxo de hoje: o rosto antes do PIN, que
+    ///   entrega o disfarce, mas so nesse estado de defeito.
+    ///
+    /// Nenhuma recusa daqui apaga nada. Sempre `CalculatorRefusal`.
+    public func unlockFromCalculator(pin: SecureBytes, reason: String) throws -> SecureBytes {
+        lock.lock(); defer { lock.unlock() }
+        switch securityMode {
+        case .unknown: throw CalculatorRefusal(failure: .storage, pinConfirmed: false)
+        case .normal: return try calculatorNormalLocked(pin: pin, reason: reason)
+        case .hardened: return try calculatorHardenedLocked(pin: pin, reason: reason)
+        }
+    }
+
+    private static func refusal(_ error: Error, pinConfirmed: Bool) -> CalculatorRefusal {
+        if let refusal = error as? CalculatorRefusal { return refusal }
+        return CalculatorRefusal(failure: (error as? Failure) ?? .storage, pinConfirmed: pinConfirmed)
+    }
+
+    private func calculatorNormalLocked(pin: SecureBytes, reason: String) throws -> SecureBytes {
+        let rk: SecureBytes
+        do { rk = try unlockLocked(pin: pin, wipes: false) } catch { throw Self.refusal(error, pinConfirmed: false) }
+        // Daqui em diante o PIN esta certo e o contador ja zerou.
+        do {
+            switch store.probe(Account.rootByBiometry) {
+            case .unknown:
+                throw Failure.storage
+            case .absent:
+                // Sem o slot do rosto. Correndo a espera do Face ID que caiu, nada abre.
+                let hold = try biometryHoldRemainingChecked()
+                guard hold <= 0 else { throw Failure.biometryHold(seconds: hold) }
+                switch store.probe(Account.biometryLost) {
+                case .unknown:
+                    throw Failure.storage
+                case .present:
+                    // O Face ID caiu sem o dono pedir e a espera de 24 horas venceu: o PIN abre (projeto, parte B).
+                    return rk
+                case .absent:
+                    // O Face ID desligado sem queda (estado de defeito: ligar o modo exige o Face ID, desligar o Face
+                    // ID com o modo ligado e recusado, e desligar o Super Security sem religar desliga o modo). O
+                    // modo promete PIN e rosto: o PIN abre sozinho so depois de o dono passar pela tela que explica.
+                    if takeAcknowledgedCalculatorNotice() { return rk }
+                    throw CalculatorRefusal(failure: .biometryNotEnabled, pinConfirmed: true, notice: issueCalculatorNotice())
+                }
+            case .present:
+                break
+            }
+            switch wrapper.probeKey(.biometry) {
+            case .absent:
+                try biometryLost()
+                throw Failure.biometryHold(seconds: (try? biometryHoldRemainingChecked()) ?? PINPolicy.biometryLossHold)
+            case .unknown:
+                throw Failure.storage
+            case .present:
+                break
+            }
+            if hardenedBiometryStatus() == .lockedOut { throw Failure.biometryLockedOut }
+            if biometryAvailability() == .gone { throw Failure.biometryUnavailable }
+            let check: SecureBytes
+            do {
+                check = try unlockWithBiometryLocked(reason: reason)
+            } catch Failure.biometryChanged {
+                throw Failure.biometryHold(seconds: (try? biometryHoldRemainingChecked()) ?? PINPolicy.biometryLossHold)
+            }
+            defer { check.wipe() }
+            guard Hash.constantTimeEqual(check, rk) else { throw Failure.storage }
+            return rk
+        } catch {
+            rk.wipe()
+            throw Self.refusal(error, pinConfirmed: true)
+        }
+    }
+
+    private func calculatorHardenedLocked(pin: SecureBytes, reason: String) throws -> SecureBytes {
+        discardFace()
+        let record: HardenedRecord
+        do { record = try readHardened() } catch { throw Self.refusal(error, pinConfirmed: false) }
+        let header = record.header
+        // Tamanho nao e segredo; PIN fora de forma nunca gasta tentativa nem pede o rosto.
+        guard Self.isWellFormed(pin), pin.count == Int(header.pinLength) else {
+            throw CalculatorRefusal(failure: .malformedPIN, pinConfirmed: false)
+        }
+        guard let ticket = readCalculatorTicket(), ticket.matches(header) else {
+            return try calculatorFallbackLocked(pin: pin, reason: reason)
+        }
+
+        // A tentativa conta antes de o bilhete ser aberto, como o PIN do modo normal.
+        let attempts: AttemptRecord
+        do { attempts = try rebasedAttemptsLocked() } catch { throw Self.refusal(error, pinConfirmed: false) }
+        let waiting = attempts.remaining()
+        guard waiting <= 0 else { throw CalculatorRefusal(failure: .throttled(seconds: waiting), pinConfirmed: false) }
+        let next = AttemptRecord.after(failures: attempts.failures + 1)
+        do { try store.update(next.encoded, account: Account.attempts) } catch { throw CalculatorRefusal(failure: .storage, pinConfirmed: false) }
+
+        let ap: SecureBytes
+        do {
+            ap = try KeyDerivation.deriveMasterKey(password: pin, salt: header.salt, parameters: header.kdf)
+        } catch {
+            refundAttemptLocked(to: attempts, counted: next)
+            throw CalculatorRefusal(failure: .storage, pinConfirmed: false)
+        }
+        defer { ap.wipe() }
+        let password = Self.hardenedPassword(ap: ap, salt: header.salt)
+        let token: SecureBytes
+        do {
+            token = try password.withUnsafeData { try wrapper.unwrapPIN(ticket.blob, slot: header.pinKey, label: header.label, password: $0).secret }
+            password.wipe()
+        } catch EnclaveError.wrongPassword {
+            password.wipe()
+            // PIN errado: contou, e nunca apaga (politica (ii)).
+            throw CalculatorRefusal(failure: .wrongPIN(remainingBeforeWipe: nil), pinConfirmed: false)
+        } catch EnclaveError.locked {
+            password.wipe()
+            // O hardware nem avaliou a senha: nada foi chutado.
+            refundAttemptLocked(to: attempts, counted: next)
+            throw CalculatorRefusal(failure: .storage, pinConfirmed: false)
+        } catch {
+            password.wipe()
+            // O bilhete nao abre por um motivo que nao e a senha (embrulho estragado, chave que
+            // falhou): nada foi conferido. O contador volta, e vale o fluxo de hoje.
+            refundAttemptLocked(to: attempts, counted: next)
+            return try calculatorFallbackLocked(pin: pin, reason: reason)
+        }
+        let same = Hash.constantTimeEqual(token.withUnsafeBytes { Hash.sha256($0) }, ticket.tokenHash)
+        token.wipe()
+        guard same else {
+            // A senha passou e o conteudo nao e o gravado: bilhete estragado. Sem conclusao sobre o
+            // PIN por ele; o fluxo de hoje decide, contando a tentativa dele.
+            refundAttemptLocked(to: attempts, counted: next)
+            return try calculatorFallbackLocked(pin: pin, reason: reason)
+        }
+
+        // PIN certo: o contador zera, como o PIN certo do modo normal.
+        try? store.update(AttemptRecord.zero.encoded, account: Account.attempts)
+        try? store.delete(Account.forgotPIN)
+        recordPINThisBoot()
+        do {
+            let epoch = currentFaceEpoch()
+            let (current, hold) = try hardenedPrepareLocked(use: .openApp)
+            guard current.header == header else { throw Failure.storage }
+            let (middle, watch) = try openHardenedFaceLocked(current, reason: reason)
+            // O app travou ou foi para o fundo com o Face ID na tela: o rosto nao vale, e o AP sai
+            // junto, na volta desta chamada.
+            guard currentFaceEpoch() == epoch else {
+                middle.wipe()
+                throw Failure.cancelled
+            }
+            let rk: SecureBytes
+            do { rk = try openHardenedMiddle(middle, header: header, ap: ap) } catch {
+                middle.wipe()
+                throw error
+            }
+            defer { middle.wipe() }
+            sweepHardenedKeysLocked(header)
+            switch header.faceChange {
+            case .lock:
+                refreshHardenedState()
+            case .continue:
+                break
+            case .wait:
+                do {
+                    _ = try settleWatchLocked(current, opened: HardenedOpening(rk: rk, middle: middle, watch: watch), hold: hold, use: .openApp)
+                } catch {
+                    rk.wipe()
+                    throw error
+                }
+            }
+            return rk
+        } catch Failure.biometryNotConfirmed {
+            // Rosto cancelado ou nao reconhecido: volta para a calculadora em silencio. O PIN certo
+            // ja zerou o contador; tentar de novo pede o PIN de novo.
+            throw CalculatorRefusal(failure: .cancelled, pinConfirmed: true)
+        } catch Failure.wrongPIN {
+            // O bilhete aceitou e a chave do PIN recusou: os dois nao concordam, nao e o PIN.
+            throw CalculatorRefusal(failure: .storage, pinConfirmed: true)
+        } catch is PINNotChecked {
+            throw CalculatorRefusal(failure: .storage, pinConfirmed: true)
+        } catch {
+            throw Self.refusal(error, pinConfirmed: true)
+        }
+    }
+
+    /// Super Security sem o bilhete em vigor: o fluxo de hoje, com o rosto antes do PIN e uma
+    /// tentativa contada como sempre, mas sem apagar.
+    private func calculatorFallbackLocked(pin: SecureBytes, reason: String) throws -> SecureBytes {
+        do {
+            return try openHardenedLocked(pin: pin, reason: reason, use: .openApp, wipes: false).rk
+        } catch {
+            throw Self.refusal(error, pinConfirmed: false)
+        }
+    }
+
+    // MARK: Ligar e desligar
+
+    /// Liga o modo calculadora com o PIN e o rosto (decisao do dono 7; projeto, "Ligar o modo").
+    /// Modo normal: o Face ID tem de estar ligado e vivo, e a presenca e a do A1 (PIN e rosto). Super
+    /// Security: PIN e rosto pelo rk.and, e o bilhete `and.calc` gravado e aberto de novo antes da
+    /// marca. A marca vem por ultimo: sem ela, nada mudou.
+    @discardableResult
+    public func enableCalculatorMode(pin: SecureBytes, reason: String) throws -> CalculatorEnableReceipt {
+        lock.lock(); defer { lock.unlock() }
+        switch securityMode {
+        case .unknown:
+            throw Failure.storage
+        case .normal:
+            try requireBiometryForCalculatorLocked()
+            let rk = try unlockWithPINAndBiometryLocked(pin: pin, reason: reason)
+            rk.wipe()
+            // O rosto passou de verdade: o slot continua la depois do PIN e do Face ID.
+            guard store.probe(Account.rootByBiometry) == .present else { throw Failure.biometryNotEnabled }
+            try markCalculatorLocked()
+        case .hardened:
+            let rk = try openHardenedLocked(pin: pin, reason: reason, use: .operation).rk
+            rk.wipe()
+            try enableCalculatorHardenedLocked(pin: pin)
+        }
+        return issueCalculatorReceiptLocked()
+    }
+
+    /// O mesmo no Super Security com o rosto ja confirmado antes do PIN (`hardenedFace`).
+    @discardableResult
+    public func enableCalculatorMode(pin: SecureBytes, face: HardenedFacePass) throws -> CalculatorEnableReceipt {
+        lock.lock(); defer { lock.unlock() }
+        guard securityMode == .hardened else { throw Failure.notHardened }
+        let rk = try unlockHardenedFaceLocked(pin: pin, face: face, use: .operation)
+        rk.wipe()
+        try enableCalculatorHardenedLocked(pin: pin)
+        return issueCalculatorReceiptLocked()
+    }
+
+    /// Desliga com a mesma presenca de ligar (adendo, 3). O PIN certo zerou o contador antes, o que
+    /// fecha o furo do apagar acumulado. Depois, a marca e o bilhete saem, conferidos.
+    public func disableCalculatorMode(pin: SecureBytes, reason: String) throws {
+        lock.lock(); defer { lock.unlock() }
+        switch securityMode {
+        case .unknown:
+            throw Failure.storage
+        case .normal:
+            let rk = try unlockWithPINAndBiometryLocked(pin: pin, reason: reason)
+            rk.wipe()
+        case .hardened:
+            let rk = try openHardenedLocked(pin: pin, reason: reason, use: .operation).rk
+            rk.wipe()
+        }
+        try clearCalculatorLocked()
+    }
+
+    public func disableCalculatorMode(pin: SecureBytes, face: HardenedFacePass) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard securityMode == .hardened else { throw Failure.notHardened }
+        let rk = try unlockHardenedFaceLocked(pin: pin, face: face, use: .operation)
+        rk.wipe()
+        try clearCalculatorLocked()
+    }
+
+    /// Desfaz a marca do ligar que deu `receipt`, quando a troca do icone falhou logo depois: o modo nao fica meio
+    /// ligado. So com o recibo desse ligar, uma vez e dentro de 2 minutos; sem recibo valido, nada muda. Assim nenhum
+    /// caminho tira a marca (e devolve o apagar depois de erros, com erros da calculadora acumulados) sem o PIN e o
+    /// rosto de agora (revisao final, P1). Devolve se desfez.
+    @discardableResult
+    public func revertCalculatorMark(receipt: CalculatorEnableReceipt) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let current = calculatorReceipt, current.id == receipt.id else { return false }
+        calculatorReceipt = nil
+        guard PINPolicy.uptime <= current.expires else { return false }
+        return (try? clearCalculatorLocked()) != nil
+    }
+
+    private func issueCalculatorReceiptLocked() -> CalculatorEnableReceipt {
+        let id = UUID()
+        calculatorReceipt = (id, PINPolicy.uptime + Self.calculatorPassLifetime)
+        return CalculatorEnableReceipt(id: id)
+    }
+
+    /// O dono viu a tela do Face ID desligado: o proximo "=" com o PIN certo abre, uma vez, dentro de 2 minutos.
+    public func acknowledgeCalculatorNotice(_ pass: CalculatorNoticePass) {
+        faceLock.lock(); defer { faceLock.unlock() }
+        guard let current = calculatorNotice, current.id == pass.id, PINPolicy.uptime <= current.expires else {
+            calculatorNotice = nil
+            return
+        }
+        calculatorNotice = (current.id, PINPolicy.uptime + Self.calculatorPassLifetime, true)
+    }
+
+    private func issueCalculatorNotice() -> CalculatorNoticePass {
+        faceLock.lock(); defer { faceLock.unlock() }
+        let id = UUID()
+        calculatorNotice = (id, PINPolicy.uptime + Self.calculatorPassLifetime, false)
+        return CalculatorNoticePass(id: id)
+    }
+
+    /// A tela foi vista e confirmada, e ainda vale: consome.
+    private func takeAcknowledgedCalculatorNotice() -> Bool {
+        faceLock.lock(); defer { faceLock.unlock() }
+        guard let current = calculatorNotice, current.acknowledged, PINPolicy.uptime <= current.expires else { return false }
+        calculatorNotice = nil
+        return true
+    }
+
+    /// Ligar no modo normal pede o Face ID ligado e vivo: o slot, a chave do SE, nenhuma queda
+    /// pendente e o Face ID disponivel para o app agora.
+    private func requireBiometryForCalculatorLocked() throws {
+        let slot = store.probe(Account.rootByBiometry)
+        let lost = store.probe(Account.biometryLost)
+        guard slot != .unknown, lost != .unknown else { throw Failure.storage }
+        guard slot == .present, lost == .absent else { throw Failure.biometryNotEnabled }
+        switch wrapper.probeKey(.biometry) {
+        case .present: break
+        case .absent: throw Failure.biometryNotEnabled
+        case .unknown: throw Failure.storage
+        }
+        guard biometryAvailability() == .available else { throw Failure.biometryUnavailable }
+    }
+
+    private func enableCalculatorHardenedLocked(pin: SecureBytes) throws {
+        let header = try readHardened().header
+        try writeCalculatorTicketLocked(header: header, pin: pin)
+        do {
+            try markCalculatorLocked()
+        } catch {
+            try? store.delete(Account.calculatorTicket)
+            throw error
+        }
+    }
+
+    private func markCalculatorLocked() throws {
+        if store.probe(Account.calculatorMode) != .present {
+            do { try store.add(Data([1]), account: Account.calculatorMode, protection: .standard, context: nil) } catch { throw Failure.storage }
+        }
+        guard store.probe(Account.calculatorMode) == .present else { throw Failure.storage }
+    }
+
+    private func clearCalculatorLocked() throws {
+        calculatorReceipt = nil
+        try? store.delete(Account.calculatorMode)
+        try? store.delete(Account.calculatorTicket)
+        guard store.probe(Account.calculatorMode) == .absent else { throw Failure.storage }
+    }
+
+    // MARK: O bilhete
+
+    func readCalculatorTicket() -> CalculatorTicket? {
+        guard let data = try? store.read(Account.calculatorTicket, context: nil) else { return nil }
+        return CalculatorTicket(data)
+    }
+
+    /// Grava o bilhete para `header`, com o PIN que acabou de abrir (ou de gravar) o rk.and, e
+    /// confere lendo de volta e abrindo com a mesma senha. Falhou, o bilhete sai.
+    func writeCalculatorTicketLocked(header: HardenedHeader, pin: SecureBytes) throws {
+        try? store.delete(Account.calculatorTicket)
+        let ap = try KeyDerivation.deriveMasterKey(password: pin, salt: header.salt, parameters: header.kdf)
+        defer { ap.wipe() }
+        let password = Self.hardenedPassword(ap: ap, salt: header.salt)
+        defer { password.wipe() }
+        let token = try SecureBytes.random(count: 32)
+        defer { token.wipe() }
+        let hash = token.withUnsafeBytes { Hash.sha256($0) }
+        do {
+            let blob = try password.withUnsafeData { try wrapper.wrap(token, slot: header.pinKey, label: header.label, password: $0) }
+            let ticket = CalculatorTicket(pinKey: header.pinKey, headerDigest: CalculatorTicket.digest(header), tokenHash: hash, blob: blob)
+            try store.add(ticket.encoded, account: Account.calculatorTicket, protection: .standard, context: nil)
+            guard let stored = try store.read(Account.calculatorTicket, context: nil), stored == ticket.encoded else { throw Failure.storage }
+            let check = try password.withUnsafeData { try wrapper.unwrapPIN(blob, slot: header.pinKey, label: header.label, password: $0).secret }
+            defer { check.wipe() }
+            guard Hash.constantTimeEqual(check, token) else { throw Failure.storage }
+        } catch {
+            try? store.delete(Account.calculatorTicket)
+            throw error is Failure ? error : Failure.storage
+        }
+    }
+
+    /// O bilhete so vale no reforcado e com o modo ligado: fora disso, sai (desligar interrompido,
+    /// a volta ao modo normal). So com respostas definitivas.
+    func sweepCalculatorTicketLocked() {
+        guard store.probe(Account.calculatorTicket) == .present else { return }
+        let mode = securityMode
+        let mark = store.probe(Account.calculatorMode)
+        if mode == .normal || mark == .absent { try? store.delete(Account.calculatorTicket) }
     }
 }

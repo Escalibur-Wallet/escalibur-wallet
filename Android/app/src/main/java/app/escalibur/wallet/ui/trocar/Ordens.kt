@@ -60,6 +60,9 @@ import app.escalibur.wallet.ui.Formato
 import app.escalibur.wallet.ui.comp.BotaoSecundario
 import app.escalibur.wallet.ui.comp.BotaoTerciario
 import app.escalibur.wallet.ui.comp.Confirmacao
+import app.escalibur.wallet.ui.comp.AlertaDoIos
+import app.escalibur.wallet.ui.comp.BotaoDeAlerta
+import androidx.compose.ui.semantics.Role
 import app.escalibur.wallet.ui.comp.LogoDaMoeda
 import app.escalibur.wallet.ui.principal.Navegacao
 import app.escalibur.wallet.ui.t
@@ -86,6 +89,7 @@ fun OrdensAbertas(soComOrdens: Boolean, modifier: Modifier = Modifier) {
     var visiveis by remember(carteira) { mutableIntStateOf(10) }
     var detalhe by remember { mutableStateOf<LinhaDaOrdem?>(null) }
     var cancelando by remember { mutableStateOf<LinhaDaOrdem?>(null) }
+    var renovando by remember { mutableStateOf(false) }
     LaunchedEffect(carteira, ControleDasOrdens.pedido) {
         ControleDasOrdens.mostrar()
         dono.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -101,8 +105,14 @@ fun OrdensAbertas(soComOrdens: Boolean, modifier: Modifier = Modifier) {
     val temLinhas = o != null && (o.ordens.isNotEmpty() || o.terminadas.isNotEmpty())
     if (soComOrdens && !temLinhas) return
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
-        Text(if (o != null && o.ordens.isNotEmpty()) t("Ordens abertas (%lld)", o.ordens.size) else t("Ordens abertas"),
-             style = estilo(Tipo.cabecalho), color = Paleta.tinta)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (o != null && o.ordens.isNotEmpty()) t("Ordens abertas (%lld)", o.ordens.size) else t("Ordens abertas"),
+                 style = estilo(Tipo.cabecalho), color = Paleta.tinta, modifier = Modifier.weight(1f))
+            if (o != null && o.podeAssinar && o.renovaveis.isNotEmpty()) {
+                Text(t("Renovar todas"), style = estilo(Tipo.acao), color = Paleta.tinta,
+                     modifier = Modifier.clickable(role = Role.Button) { renovando = true }.padding(vertical = Espaco.xs))
+            }
+        }
         when {
             o == null || o.carregando -> Row(Modifier.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically,
                                              horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
@@ -141,6 +151,22 @@ fun OrdensAbertas(soComOrdens: Boolean, modifier: Modifier = Modifier) {
             Navegacao.cobrir { TelaDeEditarOrdem(ordem.id) }
         }, aoCancelar = { cancelando = ordem })
     }
+    // Renovar todas: onde, como no iOS.
+    if (renovando && o != null) {
+        val comecar = { livro: String -> renovando = false; FilaDeRenovacao.comecar(o.renovaveis, livro) }
+        AlertaDoIos(
+            t("Renovar todas as ordens"),
+            if (o.renovarComLivro) t("Cada ordem é cancelada na rede e criada de novo, com o mesmo preço e prazo novo de 30 dias, onde você escolher. Uma revisão por ordem; o cancelamento na rede custa a taxa da rede. Nas duas, cada ordem precisa vender o saldo inteiro do token.")
+            else t("Cada ordem é cancelada na rede e criada de novo na CoW, com o mesmo preço e prazo novo de 30 dias. Uma revisão por ordem; o cancelamento na rede custa a taxa da rede."),
+            cancelar = BotaoDeAlerta(t("Agora não")) { renovando = false },
+            acoes = if (o.renovarComLivro) listOf(
+                BotaoDeAlerta(t("Só na 1inch")) { comecar("oneInch") },
+                BotaoDeAlerta(t("Só na CoW")) { comecar("cow") },
+                BotaoDeAlerta(t("Nas duas")) { comecar("both") },
+            ) else listOf(BotaoDeAlerta(t("Renovar na CoW")) { comecar("cow") }),
+            aoFechar = { renovando = false },
+        )
+    }
     // O cancelamento pergunta num popup, no meio da tela.
     cancelando?.let { ordem ->
         Confirmacao(
@@ -174,6 +200,7 @@ private fun LinhaDaOrdemAberta(ordem: LinhaDaOrdem, acao: () -> Unit) {
             ordem.preco?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave, maxLines = 1) }
             if (ordem.fracao != null) Text(vencimento(ordem.vence), style = estilo(Tipo.nota), color = Paleta.tintaApagada)
             if (ordem.semConfirmacao) Text(t("Sem confirmação da CoW"), style = estilo(Tipo.nota), color = Paleta.cautela)
+            ordem.notaDoLivro?.let { Text(it, style = estilo(Tipo.nota), color = if (ordem.perdeuParaIrma) Paleta.cautela else Paleta.tintaApagada) }
         }
         val fracao = ordem.fracao
         if (fracao != null) AnelDoPreenchimento(fracao, 44.dp)
@@ -256,6 +283,7 @@ private fun FolhaDaOrdem(ordem: LinhaDaOrdem, podeAssinar: Boolean, aoFechar: ()
                 ordem.refazer?.let { LinhaDoDetalhe(t("Refazer quando vencer"), if (it) t("Sim, com o mesmo preço") else t("Não")) }
                 LinhaDoDetalhe(t("Rede"), ordem.redeNome)
                 LinhaDoDetalhe(t("Onde"), ordem.onde)
+                ordem.notaDoLivro?.let { LinhaDoDetalhe(t("Junto"), it) }
             }
             Text(
                 when {
@@ -269,7 +297,9 @@ private fun FolhaDaOrdem(ordem: LinhaDaOrdem, podeAssinar: Boolean, aoFechar: ()
             if (ordem.podeCancelar) {
                 // A guardada so cancela: editar criaria outra ordem pela mesma CoW que nao confirmou esta.
                 if (ordem.podeEditar) BotaoSecundario(t("Editar a ordem"), Modifier.padding(top = Espaco.md)) { fechar(aoEditar) }
-                BotaoTerciario(
+                // A vencida pela irma continua assinada e ainda pode vender: cancelar e a acao principal (pentest de 29/11/2026).
+                if (ordem.cancelarAgora) BotaoPrimario(t("Cancelar a ordem"), Modifier.padding(top = Espaco.md)) { fechar(aoCancelar) }
+                else BotaoTerciario(
                     t("Cancelar a ordem"), Modifier.fillMaxWidth().padding(top = if (ordem.podeEditar) 0.dp else Espaco.md), cor = Paleta.baixa,
                 ) { fechar(aoCancelar) }
             }

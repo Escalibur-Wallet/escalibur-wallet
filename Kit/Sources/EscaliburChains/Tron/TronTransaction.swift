@@ -54,8 +54,8 @@ public struct TronBlockReference: Sendable, Equatable {
     /// aparelho, atrasado, a faria nascer vencida. O no aceita qualquer expiracao em
     /// (hora do bloco de cabeca, mais 24 h] (Manager.java, validateCommon:
     /// `MAXIMUM_TIME_UNTIL_EXPIRATION`), entao o maximo dos dois nunca e recusado.
-    public func expiration(now: Int64) -> Int64 {
-        max(timestamp, now) + Self.expirationWindow
+    public func expiration(now: Int64, window: SigningWindow = .immediate) -> Int64 {
+        max(timestamp, now) + (window == .coldDevice ? SigningWindow.coldSeconds * 1000 : Self.expirationWindow)
     }
 }
 

@@ -5,27 +5,10 @@ import EscaliburEngines
 import Foundation
 import UserNotifications
 
-/// Uma ordem limite que o dono pediu para refazer quando vencer.
-///
-/// Sem servidor, e com a chave so no iPhone, nada refaz a ordem sozinho: quem assina e o
-/// dono. O app guarda os dados da ordem nos metadados cifrados (rede, ativos, valor,
-/// preco e prazo; nada de segredo), avisa com uma notificacao local quando o prazo
-/// acaba e, na abertura seguinte, pergunta se refaz. Refazer passa pela mesma revisao,
-/// voz, PIN ou Face ID e assinatura de qualquer ordem.
-struct LimitRenewal: Codable, Equatable, Hashable, Identifiable {
-    /// O id da ordem na rede: o UID da CoW.
-    let orderID: String
-    let walletID: UUID
-    let chainID: String
-    let sellAssetID: String
-    let buyAssetID: String
-    let amountIn: BigUInt
-    let minimumOut: BigUInt
-    let validFor: TimeInterval
-    let expiresAt: Date
-
-    var id: String { orderID }
-}
+// O registro de "Refazer quando vencer" (`LimitRenewal`) e o que sobra de cada ordem vencida (`TradeEngine.renewalLeft`) moram no
+// Kit (LimitRenewalCheck.swift), os mesmos no iOS e no Android, em qualquer livro: so na CoW, so na 1inch e nas duas (29/11/2026).
+// Sem servidor, e com a chave so no iPhone, nada refaz a ordem sozinho: o app avisa com uma notificacao local quando o prazo acaba
+// e, na abertura seguinte, pergunta se refaz. Refazer passa pela mesma revisao, voz, PIN ou Face ID e assinatura de qualquer ordem.
 
 /// Uma ordem vencida, pronta para a pergunta: o que ainda falta vender (ela pode ter
 /// saido em parte) e o minimo pelo mesmo preco.
@@ -54,8 +37,8 @@ final class LimitRenewalCenter {
     static let shared = LimitRenewalCenter()
     nonisolated static let category = "ordem-limite"
 
-    /// So as redes com andamento de ordem lido da rede: a CoW. No XRP Ledger e na
-    /// Stellar a oferta que some pode ter executado, e o app nao saberia se refaz.
+    /// So as redes com andamento de ordem lido da rede: a CoW (e, nas redes dela, a 1inch, pela faixa do invalidador). No XRP
+    /// Ledger e na Stellar a oferta que some pode ter executado, e o app nao saberia se refaz.
     static func supports(_ chain: Chain) -> Bool { CoWProtocol.supports(chain) }
 
     private(set) var due: [DueRenewal] = []
@@ -82,22 +65,20 @@ final class LimitRenewalCenter {
         due.removeAll { $0.record.walletID == wallet }
     }
 
+    /// A ordem da lista com refazer ligado: a da CoW e a so da 1inch pelo id, a irma da 1inch de uma dupla pelo hash dela.
     func isRenewing(_ orderID: String, session: AppSession) -> Bool {
-        session.metadata.limitRenewals?.contains { $0.orderID == orderID } == true
+        let id = orderID.lowercased()
+        return session.metadata.limitRenewals?.contains { $0.orderID.lowercased() == id || $0.oneInchHash?.lowercased() == id } == true
     }
 
-    /// Depois de a ordem ir para a rede: guarda os dados e agenda o aviso do fim do prazo,
-    /// lido do proprio UID (os ultimos 4 bytes sao o `validTo`).
-    /// `notify`: o aviso do fim do prazo. A carteira com passphrase fica sem ele: a hora do aviso e o fim do prazo que
-    /// o UID traz, e liga o aviso a ordem e ao dono; a pergunta aparece ao destravar (setima passada de 03/11/2026).
-    func register(orderID: String, request: LimitOrderRequest, session: AppSession, notify: Bool) {
-        guard Self.supports(request.chain), orderID.hasPrefix("0x"), let uid = Hex.decode(orderID),
-              let validTo = CoWProtocol.validTo(ofUID: uid) else { return }
-        let record = LimitRenewal(
-            orderID: orderID, walletID: request.walletID, chainID: request.chain.id, sellAssetID: request.sell.id,
-            buyAssetID: request.buy.id, amountIn: request.amountIn, minimumOut: request.minimumOut,
-            validFor: request.validFor ?? CoWProtocol.untilCancelledValidity, expiresAt: Date(timeIntervalSince1970: TimeInterval(validTo))
-        )
+    /// Depois de a ordem ir para a rede: guarda os dados e agenda o aviso do fim do prazo. O livro e o prazo saem da ordem
+    /// enviada (`LimitRenewal(plan:ids:request:)`): o `validTo` do UID da CoW, ou a expiracao gravada na da 1inch, nunca o hash
+    /// de 32 bytes lido como UID. `plan`: nil so na lista da fria, que so tem ordens da CoW.
+    /// `notify`: o aviso do fim do prazo. A carteira com passphrase fica sem ele: a hora do aviso e o fim do prazo da ordem,
+    /// e liga o aviso a ordem e ao dono; a pergunta aparece ao destravar (setima passada de 03/11/2026).
+    func register(ids: [String], plan: SigningPlan?, request: LimitOrderRequest, session: AppSession, notify: Bool) {
+        guard Self.supports(request.chain), let record = LimitRenewal(plan: plan, ids: ids, request: request) else { return }
+        let orderID = record.orderID
         var list = session.metadata.limitRenewals ?? []
         list.removeAll { $0.orderID == orderID }
         list.append(record)
@@ -124,7 +105,8 @@ final class LimitRenewalCenter {
     /// lista; vencida com algo a vender vira pergunta; sem resposta da rede, fica para a
     /// proxima vez.
     func refresh(session: AppSession) async {
-        guard session.phase == .unlocked, let wallet = session.selectedWallet, !wallet.isWatchOnly else { return }
+        // A Escalibur Cold tambem refaz a ordem vencida: a pergunta abre a mesma revisao, e ela assina no aparelho.
+        guard session.phase == .unlocked, let wallet = session.selectedWallet, wallet.signs else { return }
         #if DEBUG
         if previewing { return }
         #endif
@@ -139,22 +121,16 @@ final class LimitRenewalCenter {
                 forget(record.orderID, session: session)
                 continue
             }
-            guard let progress = try? await engine.orderProgress(id: record.orderID, account: account) else { continue }
-            switch progress.state {
-            case .filled, .cancelled:
-                forget(record.orderID, session: session)
-            case .open:
+            // Pela rede, em qualquer livro (`renewalLeft`): sem resposta, fica para a proxima vez.
+            switch await engine.renewalLeft(record, account: account, now: now) {
+            case .unknown, .open:
                 continue
-            case .expired:
-                let sold = min(progress.soldSell, record.amountIn)
-                let remaining = record.amountIn - sold
-                guard !remaining.isZero else {
-                    forget(record.orderID, session: session)
-                    continue
-                }
+            case .done:
+                forget(record.orderID, session: session)
+            case .redo(let remaining, let fraction):
                 found.append(DueRenewal(
                     record: record, chain: chain, sell: sell, buy: buy, amountIn: remaining,
-                    minimumOut: DueRenewal.minimum(record, remaining: remaining), filledFraction: progress.fraction
+                    minimumOut: DueRenewal.minimum(record, remaining: remaining), filledFraction: fraction
                 ))
             }
         }
@@ -198,6 +174,8 @@ final class LimitRenewalCenter {
 
     /// O aviso nao diz ativo nem valor: a tela bloqueada nao conta o que a carteira tem.
     static func scheduleNotice(_ record: LimitRenewal) {
+        // Modo calculadora: nenhum aviso sai (a guarda unica, `CalculatorMode`).
+        guard CalculatorMode.notificationsAllowed else { return }
         let content = UNMutableNotificationContent()
         content.title = String(localized: "O prazo de uma ordem limite acabou")
         content.body = String(localized: "Abra a Escalibur: se ainda faltar vender, o app pergunta se refaz com o mesmo preço.")
@@ -225,8 +203,8 @@ enum NoticeMigration {
         // A cada destravar: a ordem da carteira com passphrase sai do arquivo das ordens (classe C, com o UID e o dono),
         // se uma versao anterior a deixou entrar; o endereco de uma carteira sem passphrase fica (oitava passada).
         let wallets = session.metadata.wallets
-        let hidden = Set(wallets.filter(\.hasPassphrase).flatMap(AppSession.evmOwners))
-            .subtracting(wallets.filter { !$0.hasPassphrase }.flatMap(AppSession.evmOwners))
+        let hidden = Set(wallets.filter(\.silentWallet).flatMap(AppSession.evmOwners))
+            .subtracting(wallets.filter { !$0.silentWallet }.flatMap(AppSession.evmOwners))
         let pending = !FileManager.default.fileExists(atPath: marker.path)
         guard pending else {
             if !hidden.isEmpty { Task { await LimitOrderWatch.shared.purge(owners: hidden) } }
@@ -234,7 +212,7 @@ enum NoticeMigration {
         }
         let now = Date()
         let renewals = (session.metadata.limitRenewals ?? []).filter { record in
-            session.metadata.wallets.first { $0.id == record.walletID }?.hasPassphrase == false && record.expiresAt > now
+            session.metadata.wallets.first { $0.id == record.walletID }?.silentWallet == false && record.expiresAt > now
         }
         let marker = self.marker
         // A epoca do travar e do apagar tudo: travou ou apagou no meio, para, sem marcar nada (um apagar tudo logo

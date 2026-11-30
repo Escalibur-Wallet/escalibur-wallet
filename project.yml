@@ -13,7 +13,7 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "1.0.1"
-    CURRENT_PROJECT_VERSION: "21"
+    CURRENT_PROJECT_VERSION: "22"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     DEAD_CODE_STRIPPING: YES
     # Traducao: o compilador lista os textos de Text, String(localized:) e kitText, e o
@@ -33,13 +33,21 @@ targets:
       - path: App/EscaliburWallet
         excludes:
           - "Resources/Info.plist"
+          - "Resources/Segredos/**"
           - "Resources/EscaliburWallet.entitlements"
+          - "Resources/EscaliburWalletColdDev.entitlements"
+          - "Resources/EscaliburWalletCalcDev.entitlements"
       - path: App/Shared
       - path: App/EscaliburWidgets/PriceWidgetViews.swift
       # A lista de versoes assinada vai dentro do app: o archive leva a do commit, o mesmo
       # texto que o site publica, so com as assinaturas das chaves que o app conhece
       # (tools/versoes/versoes.swift escreve as duas; docs/release.md).
       - path: App/EscaliburWallet/Resources/Versoes/versoes.json
+        buildPhase: resources
+      # As chaves de API (tools/segredos.py), fora do repositorio: a pasta vai inteira, com o que tiver; sem o arquivo
+      # das chaves, o app roda sem a 1inch e sem a Alchemy.
+      - path: App/EscaliburWallet/Resources/Segredos
+        type: folder
         buildPhase: resources
     dependencies:
       - target: EscaliburWidgets
@@ -53,6 +61,10 @@ targets:
         product: EscaliburNetwork
       - package: EscaliburKit
         product: EscaliburEngines
+      # A carteira fria (THP por NFC), no Debug e no Release. So os ganchos de demonstracao do
+      # simulador (ColdDemo) ficam em #if DEBUG.
+      - package: EscaliburKit
+        product: EscaliburCold
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.escalibur.wallet
@@ -62,6 +74,111 @@ targets:
         INFOPLIST_FILE: App/EscaliburWallet/Resources/Info.plist
         CODE_SIGN_ENTITLEMENTS: App/EscaliburWallet/Resources/EscaliburWallet.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Os quatro icones do modo calculadora, que o dono escolhe dentro da carteira
+        # (`CalculatorMode.Icon`, tools/icones-calculadora/gerar.swift).
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "CalcLaranja CalcAzul CalcGrafite CalcClaro"
+        SWIFT_STRICT_CONCURRENCY: complete
+  # O build de teste do modo calculadora num iPhone, na configuracao Debug: o mesmo codigo do app,
+  # com outro identificador (app.escalibur.wallet.calcdev) e o mesmo nome na tela ("Escalibur", do
+  # Info.plist: o teste do disfarce depende dele). Sem widget e sem App Group (o widget so le a pasta
+  # dividida, que o CalcDev nao tem), e sem keychain-access-groups: o chaveiro e o do proprio
+  # identificador, nunca o da carteira publicada. Com os quatro icones da calculadora. Instalado ao
+  # lado do app de verdade, nao o substitui. Nunca vai para a loja: o release.yml arquiva so o
+  # esquema EscaliburWallet. No molde do EscaliburColdDev da branch cold-ios.
+  EscaliburCalcDev:
+    type: application
+    platform: iOS
+    sources:
+      - path: App/EscaliburWallet
+        excludes:
+          - "Resources/Info.plist"
+          - "Resources/Segredos/**"
+          - "Resources/EscaliburWallet.entitlements"
+          - "Resources/EscaliburWalletCalcDev.entitlements"
+          - "Resources/EscaliburWalletColdDev.entitlements"
+      - path: App/Shared
+      - path: App/EscaliburWidgets/PriceWidgetViews.swift
+      - path: App/EscaliburWallet/Resources/Versoes/versoes.json
+        buildPhase: resources
+      # As chaves de API (tools/segredos.py), fora do repositorio: a pasta vai inteira, com o que tiver; sem o arquivo
+      # das chaves, o app roda sem a 1inch e sem a Alchemy.
+      - path: App/EscaliburWallet/Resources/Segredos
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: EscaliburKit
+        product: EscaliburCore
+      - package: EscaliburKit
+        product: EscaliburChains
+      - package: EscaliburKit
+        product: EscaliburKeys
+      - package: EscaliburKit
+        product: EscaliburNetwork
+      - package: EscaliburKit
+        product: EscaliburEngines
+      - package: EscaliburKit
+        product: EscaliburCold
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.escalibur.wallet.calcdev
+        PRODUCT_NAME: EscaliburCalcDev
+        DEVELOPMENT_TEAM: 2UNWMDD93S
+        TARGETED_DEVICE_FAMILY: "1"
+        INFOPLIST_FILE: App/EscaliburWallet/Resources/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/EscaliburWallet/Resources/EscaliburWalletCalcDev.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "CalcLaranja CalcAzul CalcGrafite CalcClaro"
+        SWIFT_STRICT_CONCURRENCY: complete
+  # O build de teste da Escalibur Cold num iPhone (NFC de verdade), na configuracao Debug: o
+  # mesmo codigo do app, com outro identificador (app.escalibur.wallet.cold), sem widget, sem
+  # App Group e com o entitlement do NFC. Instalado ao lado do app de verdade, nao o substitui.
+  # Trocar o identificador do teste e mudar so a linha PRODUCT_BUNDLE_IDENTIFIER abaixo (e o
+  # identificador com a capacidade NFC no portal da Apple). Nunca vai para a loja: o release.yml
+  # arquiva so o esquema EscaliburWallet.
+  EscaliburColdDev:
+    type: application
+    platform: iOS
+    sources:
+      - path: App/EscaliburWallet
+        excludes:
+          - "Resources/Info.plist"
+          - "Resources/Segredos/**"
+          - "Resources/EscaliburWallet.entitlements"
+          - "Resources/EscaliburWalletColdDev.entitlements"
+          - "Resources/EscaliburWalletCalcDev.entitlements"
+      - path: App/Shared
+      - path: App/EscaliburWidgets/PriceWidgetViews.swift
+      - path: App/EscaliburWallet/Resources/Versoes/versoes.json
+        buildPhase: resources
+      # As chaves de API (tools/segredos.py), fora do repositorio: a pasta vai inteira, com o que tiver; sem o arquivo
+      # das chaves, o app roda sem a 1inch e sem a Alchemy.
+      - path: App/EscaliburWallet/Resources/Segredos
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - package: EscaliburKit
+        product: EscaliburCore
+      - package: EscaliburKit
+        product: EscaliburChains
+      - package: EscaliburKit
+        product: EscaliburKeys
+      - package: EscaliburKit
+        product: EscaliburNetwork
+      - package: EscaliburKit
+        product: EscaliburEngines
+      - package: EscaliburKit
+        product: EscaliburCold
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.escalibur.wallet.cold
+        PRODUCT_NAME: EscaliburColdDev
+        DEVELOPMENT_TEAM: 2UNWMDD93S
+        TARGETED_DEVICE_FAMILY: "1"
+        INFOPLIST_FILE: App/EscaliburWallet/Resources/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/EscaliburWallet/Resources/EscaliburWalletColdDev.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Os quatro icones do modo calculadora, como no app e no CalcDev: o dono testa a fria e a calculadora no mesmo app.
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "CalcLaranja CalcAzul CalcGrafite CalcClaro"
         SWIFT_STRICT_CONCURRENCY: complete
   # Os widgets do preco recente (tela bloqueada e de inicio). So leem o arquivo que o app
   # grava na pasta do App Group: sem o Kit, sem rede, sem chaveiro.
@@ -116,6 +233,15 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_STRICT_CONCURRENCY: minimal
 schemes:
+  # So o build de teste do modo calculadora, em Debug, para o dono no iPhone (nunca arquivado).
+  EscaliburCalcDev:
+    build:
+      targets:
+        EscaliburCalcDev: all
+    run:
+      config: Debug
+    archive:
+      config: Debug
   EscaliburWallet:
     build:
       targets:

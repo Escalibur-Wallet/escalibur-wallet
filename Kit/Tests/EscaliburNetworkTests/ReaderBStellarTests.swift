@@ -143,6 +143,28 @@ struct ReaderBStellarTests {
         #expect(query.contains("order=desc") && query.contains("limit=1"))
     }
 
+    @Test("Hora da rede: o closed_at do ultimo ledger; sem ele, ou ilegivel, recusa, e a reserva e a taxa continuam saindo")
+    func ledgerCloseTime() async throws {
+        let transport = ReaderBFakeTransport()
+        transport.on("horizon-a.test/ledgers", data: try T.fixture("horizon-ledgers.json"))
+        let closed = try await Self.reader(transport).ledgerCloseTime()
+        #expect(closed == ISO8601DateFormatter().date(from: "2026-09-26T03:02:19Z"))
+        let query = try #require(transport.requests.first?.url.query)
+        #expect(query.contains("order=desc") && query.contains("limit=1"))
+
+        let recorded = try String(decoding: T.fixture("horizon-ledgers.json"), as: UTF8.self)
+        for replacement in ["\"closed_at_x\": \"2026-09-26T03:02:19Z\"", "\"closed_at\": \"ontem\"", "\"closed_at\": 17"] {
+            let changed = recorded.replacingOccurrences(of: "\"closed_at\": \"2026-09-26T03:02:19Z\"", with: replacement)
+            #expect(changed != recorded)
+            let broken = ReaderBFakeTransport()
+            broken.on("horizon-a.test/ledgers", data: Data(changed.utf8))
+            broken.on("horizon-a.test/fee_stats", data: try T.fixture("horizon-fee-stats.json"))
+            await #expect(throws: (any Error).self, "\(replacement)") { _ = try await Self.reader(broken).ledgerCloseTime() }
+            // O envio quente nao depende do closed_at: a leitura da rede sai igual.
+            #expect(try await Self.reader(broken).networkState() == StellarNetworkState(baseReserve: 5_000_000, baseFee: 100, feeChargedP90: 9_236))
+        }
+    }
+
     @Test("Ofertas abertas da conta")
     func offers() async throws {
         let transport = ReaderBFakeTransport()
