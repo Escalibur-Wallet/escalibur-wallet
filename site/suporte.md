@@ -19,4 +19,4 @@ A carteira é sua e roda só no seu celular. A Escalibur não vê, não move, n�
 
 ## Bug de segurança
 
-Achou um bug de segurança? Escreva para security@escaliburwallet.com, com "Segurança" no assunto, sem abrir issue pública. Confirmamos o recebimento em até 72 horas, fazemos a triagem em 7 dias e corrigimos bug crítico em até 30. Pesquisa de boa-fé não é tratada como violação; não acesse fundos de outras pessoas.
+Achou um bug de segurança? Escreva para security@escaliburwallet.com, com "Segurança" no assunto, sem abrir issue pública. Confirmamos o recebimento e corrigimos bug crítico em até 24 horas; a chegada da correção às lojas depende da revisão da Apple e do Google. Os demais passam pela triagem em 7 dias. Pesquisa de boa-fé não é tratada como violação; não acesse fundos de outras pessoas.

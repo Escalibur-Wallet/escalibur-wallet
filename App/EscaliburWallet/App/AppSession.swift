@@ -1779,12 +1779,30 @@ final class AppSession {
     private var eraseOnUnlock = false
 
     /// Apaga tudo deste aparelho. O cofre primeiro, conferido (`RootKeyVault.wipeAll`): se ele nao confirmar (um `rk.*` que nao
-    /// saiu), nada mais muda, nem a fase, nem os metadados, os arquivos e as preferencias, e quem chama mostra o erro. Antes, o
+    /// saiu), a fase, os metadados e as preferencias nao mudam, e quem chama mostra o erro; so os arquivos do segundo plano,
+    /// que mostram enderecos e saldos fora do cofre, saem assim mesmo. Antes, o
     /// app ia para o comeco com o cofre ainda la, e o cadastro de PIN recusava para sempre (revisoes da rodada 2, 30/11/2026).
     /// Devolve se apagou.
     @discardableResult
     func eraseEverything() -> Bool {
-        guard KeyServices.root.wipeAll() else { return false }
+        guard KeyServices.root.wipeAll() else {
+            // O dono pediu para apagar: o que vive fora do cofre e mostra enderecos e saldos (os arquivos do segundo plano,
+            // o widget, os avisos na tela) sai mesmo sem a confirmacao, e as consultas com o app fechado param (pentest
+            // final, 30/11/2026). A fase, os metadados e as preferencias ficam como estavam, para a tentativa seguinte: a
+            // escolha de quem desligou os alertas de preco continua valendo, e o padrao nao religa nada sozinho.
+            Self.eraseBackgroundFiles()
+            Task {
+                await ReceiptWatchCenter.shared.disable()
+                await LimitOrderWatch.shared.erase()
+                await PriceAlertCenter.shared.erase()
+                // Uma conferencia em voo pode ter regravado um arquivo antes de o ator dela zerar: de novo, com os atores
+                // ja vazios. E o pareamento da Escalibur Cold, que o apagar acima tirou so da memoria, e lido de novo do
+                // chaveiro, que continua la.
+                Self.eraseBackgroundFiles()
+                await ColdPairings.shared.refresh()
+            }
+            return false
+        }
         eraseOnUnlock = false
         lockEpoch &+= 1
         ColdLockout.cancelAll()

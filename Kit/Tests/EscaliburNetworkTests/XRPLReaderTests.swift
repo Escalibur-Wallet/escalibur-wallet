@@ -429,11 +429,14 @@ struct XRPLReaderTests {
         #expect(account.ledgerIndex == Self.ledger)
         #expect(Set(Self.asked(high, "account_info")) == ["rippled.test", "clio.test"])
         // A Ripple (Clio) 2.400 ledgers atras sem o aviso, e a Ankr copiando a ponta dela: nenhuma leitura, e o endereco nao sai.
-        let old = now.addingTimeInterval(-9_000)
+        // A hora e tirada de novo aqui: num CI lento a primeira leitura passava de um minuto, as pontas "de agora" ja nasciam
+        // velhas para este transporte e o erro virava o do relogio (CI do GitHub, 30/11/2026).
+        let later = Date()
+        let old = later.addingTimeInterval(-9_000)
         let low = try Self.transport(accounts: [Self.owner: "account_info-dono-rippled"], perHost: [
-            "rippled.test": ["ledger": try Self.head(closed: now)],
+            "rippled.test": ["ledger": try Self.head(closed: later)],
             "clio.test": ["ledger": try Self.head(behind: 2_400, closed: old)],
-            "ankr.test": ["ledger": try Self.head(behind: 2_400, closed: now)],
+            "ankr.test": ["ledger": try Self.head(behind: 2_400, closed: later)],
         ])
         await #expect(throws: ReaderError.providersDisagree(field: "ledger")) {
             _ = try await XRPLReader(transport: low, providers: Self.three()).accountState(address: Self.owner)

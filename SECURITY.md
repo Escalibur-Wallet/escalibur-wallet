@@ -5,9 +5,9 @@
 Escreva para security@escaliburwallet.com, com "Segurança" no assunto, ou use o GitHub Private Vulnerability Reporting deste repositório. Não abra issue pública para falha de segurança.
 
 Prazos que assumimos:
-- confirmação do recebimento em 72 horas;
-- triagem em 7 dias;
-- correção de falha crítica em 30 dias;
+- confirmação do recebimento em 24 horas;
+- correção de falha crítica em 24 horas (a chegada às lojas depende da revisão da Apple e do Google);
+- triagem das demais em 7 dias;
 - divulgação coordenada em até 90 dias.
 
 Pesquisa de boa-fé, dentro do escopo abaixo, não será tratada como violação. Não acesse fundos de terceiros, não degrade serviços de outras pessoas e não use engenharia social contra usuários ou contra a equipe.

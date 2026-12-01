@@ -1333,12 +1333,21 @@ final class Sessao: @unchecked Sendable {
     }
 
     /// Apaga tudo deste aparelho: as chaves do Keystore e os itens do cofre primeiro.
-    /// O cofre primeiro, conferido (`RootKeyVault.wipeAll`): se ele nao confirmar (um `rk.*` que nao saiu), nada mais muda, nem
-    /// a fase, nem os metadados e os arquivos, e quem chama devolve o erro (revisoes da rodada 2 do cofre do iPhone, 30/11/2026,
+    /// O cofre primeiro, conferido (`RootKeyVault.wipeAll`): se ele nao confirmar (um `rk.*` que nao saiu), a fase e os
+    /// metadados nao mudam, so os arquivos do segundo plano saem, e quem chama devolve o erro (revisoes da rodada 2 do cofre do iPhone, 30/11/2026,
     /// como no iOS). Devolve se apagou.
     @discardableResult
     func apagarTudo() -> Bool {
-        guard Chaves.root.wipeAll() else { return false }
+        guard Chaves.root.wipeAll() else {
+            // O dono pediu para apagar: o que vive fora do cofre e mostra enderecos e saldos (os arquivos do segundo plano)
+            // sai mesmo sem a confirmacao, e as consultas de hora em hora param (pentest final, 30/11/2026). A fase e os
+            // metadados ficam como estavam, para a tentativa seguinte. A escolha dos alertas de preco fica marcada (num
+            // arquivo sem moeda e sem endereco nenhum): sem ela, o padrao religaria os alertas sozinho no destravar seguinte.
+            let escolheu = AlertasDePreco.arquivo().chosen == true
+            Vigias.apagarTudo()
+            if escolheu { AlertasDePreco.mudar { $0.chosen = true } }
+            return false
+        }
         // O achado da previa EVM sai junto: a carteira da mesma frase nascia com ele depois (rodada 5 da auditoria 8).
         Importacao.esquecerPreviasEVM()
         // A conferencia da Tron em voo para, e nada dela grava depois (revisao, 08/11/2026); a das outras redes tambem.

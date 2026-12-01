@@ -207,7 +207,7 @@ struct ColdVectorTests {
             ?? NSHomeDirectory() + "/projects/escalibur-cold/builds/final1/mensagens.lock"
         guard let texto = try? String(contentsOfFile: caminho, encoding: .utf8) else {
             // Sem o repositorio do firmware (CI): a lista embutida continua conferida pelo nome abaixo.
-            #expect(ColdMessageType.sentToDevice.count == 55)
+            #expect(ColdMessageType.sentToDevice.count == 63)
             return
         }
         let nomes = Set(texto.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.hasPrefix("#") && !$0.hasPrefix("[") })

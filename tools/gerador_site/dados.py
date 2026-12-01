@@ -250,9 +250,10 @@ def commit_atual():
     return {"sha": sha or None, "data": data or None}
 
 
-# As novidades do site sao uma por versao do app, escritas a mao em versoes-notas.json (pedido do
-# dono, 01/11/2026: a lista de commits fazia parecer que a carteira muda toda hora). A mais nova
-# primeiro.
+# As novidades do site sao escritas a mao em versoes-notas.json, a mais nova primeiro: uma entrada por
+# atualizacao publicada, com a data e a versao dela (pedido do dono, 30/11/2026). Nao e a lista de
+# commits, que fazia parecer que a carteira muda toda hora (01/11/2026): a cada push do dia que muda o
+# app, uma entrada nova no comeco do arquivo.
 NOTAS_DAS_VERSOES = RAIZ / "tools" / "gerador_site" / "versoes-notas.json"
 
 

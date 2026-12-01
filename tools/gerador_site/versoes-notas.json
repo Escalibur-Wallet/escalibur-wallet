@@ -1,6 +1,18 @@
 [
  {
   "versao": "1.0.1",
+  "data": "2026-11-30",
+  "itens": [
+   "Escalibur Cold no iPhone: conecte a carteira fria por aproximação e assine envios, trocas, ordens limite e pontes no próprio aparelho.",
+   "Leitura de contrato: antes de comprar um token, o app lê o contrato, mostra os riscos e testa a compra e a venda.",
+   "XRP Ledger: cada leitura é conferida entre três operadores diferentes antes de aparecer.",
+   "Logos de mais de 1.600 moedas dentro do app; as outras são baixadas uma vez e conferidas antes de aparecer.",
+   "Ordens limite: compra com o preço no token comprado, e refazer a ordem quando o prazo acaba.",
+   "Apagar tudo confere que apagou antes de dizer que apagou."
+  ]
+ },
+ {
+  "versao": "1.0.1",
   "data": "2026-11-01",
   "itens": [
    "Colar a frase com um toque, mesmo quando o iPhone esconde o botão do sistema.",

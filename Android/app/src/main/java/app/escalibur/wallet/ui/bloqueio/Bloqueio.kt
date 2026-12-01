@@ -290,10 +290,16 @@ private fun FolhaEsqueciOPin(perdido: Boolean, aoFechar: () -> Unit) {
                 confirmar = false
                 escopo.launch {
                     // O nucleo confere de novo (espera cumprida ou cofre perdido) e pode recusar: sem derrubar o app.
-                    val resultado = runCatching { App.aplicar(Api.objeto("sessao.apagarTudo")) }.onSuccess { Vigia.limparGaveta() }
-                    // O cofre nao confirmou o apagar: a folha continua aberta, com o aviso, para tentar de novo.
-                    if ((resultado.exceptionOrNull() as? FalhaDoNucleo)?.codigo == "sessao.apagarIncompleto") apagarFalhou = true
-                    else aoFechar()
+                    val resultado = runCatching { App.aplicar(Api.objeto("sessao.apagarTudo")) }
+                    // O cofre nao confirmou o apagar: a folha continua aberta, com o aviso, para tentar de novo. O nucleo ja
+                    // tirou os arquivos do segundo plano; os avisos na gaveta e as logos baixadas, que mostram o que a
+                    // carteira tinha, saem aqui do mesmo jeito (pentest final, 30/11/2026).
+                    val incompleto = (resultado.exceptionOrNull() as? FalhaDoNucleo)?.codigo == "sessao.apagarIncompleto"
+                    if (resultado.isSuccess || incompleto) Vigia.limparGaveta()
+                    if (incompleto) {
+                        app.escalibur.wallet.ui.comp.Logos.apagarDisco()
+                        apagarFalhou = true
+                    } else aoFechar()
                 }
             },
             aoCancelar = { confirmar = false },

@@ -1320,13 +1320,18 @@ def acentos_fora(texto):
 
 
 def pagina_novidades(ctx, base):
-    """Uma entrada por versao do app, a mais nova primeiro (pedido do dono, 01/11/2026)."""
+    """Uma entrada por atualizacao publicada, a mais nova primeiro, escrita a mao (pedido do dono, 30/11/2026: a pagina
+    volta a mostrar o que mudou a cada atualizacao; desde 01/11/2026 era uma entrada so por versao). Duas atualizacoes
+    da mesma versao sao duas entradas, cada uma com a sua data; a ancora `v-<versao>` e a da mais nova."""
     v = ctx["versao"]
     versoes = []
+    vistas = set()
     for nota in ctx["notas"]:
         itens = "".join(f"<li>{e(item)}</li>" for item in nota["itens"])
+        ancora = f'v-{nota["versao"]}' if nota["versao"] not in vistas else f'v-{nota["versao"]}-{nota["data"]}'
+        vistas.add(nota["versao"])
         versoes.append(
-            f'<article class="entrega" id="v-{e(nota["versao"])}"><time datetime="{e(nota["data"])}">{data_longa(nota["data"])}</time>'
+            f'<article class="entrega" id="{e(ancora)}"><time datetime="{e(nota["data"])}">{data_longa(nota["data"])}</time>'
             f'<h2>Versão {e(nota["versao"])}</h2><div class="entrega-corpo"><ul>{itens}</ul></div></article>'
         )
     situacao = situacao_loja(ctx)
