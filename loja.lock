@@ -10,7 +10,7 @@
     "tools/digesto.sh": "486a3e806de0c9475792f52a26dc0d37a3da220238ed2e101707883272018240",
     "tools/flags-do-pacote.py": "9eabc46c7836712b0bc91d76dd4d930aa537b2e0395be85d9611ec007bc0f2f9",
     "tools/flags-do-build.py": "d62d2d0ec0113ade8642b9e7381f090523e6f59a1bf910afa986f72796554d9c",
-    "Kit/Package.swift": "34c574463aebb29e26519ea5765c28c9be60e82877d979e7431cfbb208679abe",
+    "Kit/Package.swift": "8ce71d2139814ef5bafec6d76481ec655b99934803ae0090a837a69ddb7514ca",
     "Android/app/build.gradle.kts": "f20cb6d22828cbd4fa6b59b86e4d051528392f96d92aee1eafcf394e44055d8c",
     "Android/build.gradle.kts": "e5531f277ccc9d892e70e9a6ff7c49b951d8e0d0789b0d47e01412d61df6575e",
     "Android/settings.gradle.kts": "fe5eb2164d7e1f1d6556f9f6562a05e49aed20a935bf33ce5edf46c0e77dc556",

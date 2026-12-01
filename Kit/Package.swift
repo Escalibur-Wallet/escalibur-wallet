@@ -236,4 +236,9 @@ if ProcessInfo.processInfo.environment["ESCALIBUR_ANDROID"] != nil {
         ),
     ]
     package.products += [.library(name: "EscaliburAndroid", type: .dynamic, targets: ["EscaliburAndroid"])]
+    // Os testes da carteira fria ficam de fora do Android: a fria e so do iPhone, e os testes dela usam os soquetes do
+    // Darwin (a ponte com o emulador do aparelho) e a leitura de foto do iOS. Com eles no pacote, o
+    // `swift build --build-tests` do tools/android/testar-nucleo.sh nao compilava, e o gerar-aab.sh parava nos vetores de
+    // derivacao antes de montar o AAB (01/12/2026). No Mac e no CI eles rodam como sempre.
+    package.targets.removeAll { $0.name == "EscaliburColdTests" }
 }
