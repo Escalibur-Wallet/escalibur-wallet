@@ -40,12 +40,14 @@ RAIZ = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 MANIFESTO = os.path.join(RAIZ, "Kit", "Package.swift")
 APP = {"EscaliburWallet", "EscaliburWidgets"}
 KIT = {"EscaliburCore", "EscaliburChains", "EscaliburKeys", "EscaliburNetwork", "EscaliburEngines"}
+# A carteira fria (Escalibur Cold) so entra no iPhone: o nucleo do Android nao a compila.
+FRIA = {"EscaliburCold"}
 CRIPTO = {"Crypto", "CryptoBoringWrapper"}
 NUCLEO = {"EscaliburAndroid"}
-ESPERADOS = {"ios": APP | KIT, "android": KIT | CRIPTO | NUCLEO}
+ESPERADOS = {"ios": APP | KIT | FRIA, "android": KIT | CRIPTO | NUCLEO}
 # As pastas de fonte de cada modulo: as mesmas que o verificar.sh le (`--diretivas` e as regras).
 FONTES = {**{m: ["App/EscaliburWallet", "App/EscaliburWidgets", "App/Shared"] for m in APP},
-          **{m: [f"Kit/Sources/{m}"] for m in KIT}, **{m: [f"Kit/Sources/SwiftCrypto/{m}"] for m in CRIPTO},
+          **{m: [f"Kit/Sources/{m}"] for m in KIT | FRIA}, **{m: [f"Kit/Sources/SwiftCrypto/{m}"] for m in CRIPTO},
           "EscaliburAndroid": ["Kit/Sources/Android/EscaliburAndroid"]}
 INCLUDES_DO_C = ["Kit/Sources/CArgon2/include", "Kit/Sources/CSecp256k1/include", "Kit/Sources/SwiftCrypto/CCryptoBoringSSL/include",
                  "Kit/Sources/SwiftCrypto/CXKCP/include", "Kit/Sources/SwiftCrypto/CXKCPShims/include", "Kit/Sources/Android/CJNI/include"]
@@ -209,7 +211,7 @@ def permitidas(modulo):
         return set()
     if modulo in CRIPTO:
         return {"SWIFT_PACKAGE", "CRYPTO_IN_SWIFTPM"} | AUTOMATICAS
-    if modulo in KIT | NUCLEO:
+    if modulo in KIT | FRIA | NUCLEO:
         return {"SWIFT_PACKAGE"} | AUTOMATICAS
     return None
 
@@ -625,6 +627,9 @@ def conferir(plataforma, linhas, build, parcial=False, raizes=None, versao=True,
             problemas.append(f"linha {numero}: modulo que o verificador nao conhece: {nomes}")
             continue
         vistos.add(modulo)
+        # Um modulo nosso da outra plataforma (a fria e as telas so no iPhone, o nucleo e o Crypto so no Android).
+        if modulo not in ESPERADOS[plataforma]:
+            problemas.append(f"linha {numero}: {modulo} nao e do build {plataforma}")
         if tarefa:
             tarefas.setdefault((modulo, lido["alvo"]), set()).add(tuple(args))
         if not lido["alvo"] or not re.fullmatch(ALVO[plataforma], lido["alvo"]):
@@ -739,6 +744,8 @@ def testes():
             (com("-DSWIFT_PACKAGE", modulo="EscaliburWallet"), False, False),
             (com("-DCRYPTO_IN_SWIFTPM"), False, False),
             (todos + [chamada("EscaliburCore").replace("EscaliburCore", "Outro", 1)], False, False),
+            (todos + [chamada("EscaliburAndroid")], False, False),
+            (todos + [chamada("EscaliburAndroid")], True, False),
             (com(f"@{ruim}"), False, False),
             (com(f"@{build}/sumiu.resp"), False, False),
             (com(f"@{lista}"), False, True),

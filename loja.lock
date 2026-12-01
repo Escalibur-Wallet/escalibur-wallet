@@ -9,7 +9,7 @@
     "tools/conferir-entitlements.py": "cf9870f9b62b3b391da46f9147d2e06f4eefec92676986d8043c95ccfce7a645",
     "tools/digesto.sh": "486a3e806de0c9475792f52a26dc0d37a3da220238ed2e101707883272018240",
     "tools/flags-do-pacote.py": "9eabc46c7836712b0bc91d76dd4d930aa537b2e0395be85d9611ec007bc0f2f9",
-    "tools/flags-do-build.py": "d62d2d0ec0113ade8642b9e7381f090523e6f59a1bf910afa986f72796554d9c",
+    "tools/flags-do-build.py": "430f5f0cb3d9e66f000c1bdd618d4b85f1ddee81f321a3c73e97103fd002483a",
     "Kit/Package.swift": "8ce71d2139814ef5bafec6d76481ec655b99934803ae0090a837a69ddb7514ca",
     "Android/app/build.gradle.kts": "f20cb6d22828cbd4fa6b59b86e4d051528392f96d92aee1eafcf394e44055d8c",
     "Android/build.gradle.kts": "e5531f277ccc9d892e70e9a6ff7c49b951d8e0d0789b0d47e01412d61df6575e",
