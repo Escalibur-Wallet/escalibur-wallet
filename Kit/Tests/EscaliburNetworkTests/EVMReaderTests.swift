@@ -660,6 +660,23 @@ struct EVMReaderTests {
         #expect(page.items.count + page.suspiciousCount > 0)
     }
 
+    @Test("Formato Etherscan: \"chain not supported\" (Routescan na Plasma, 01/12/2026) e erro, nunca lista vazia")
+    func etherscanChainNotSupported() throws {
+        // A resposta que o Routescan passou a dar na Plasma a `txlist`, `tokentx` e `eth_blockNumber`. A Plasma saiu
+        // dele; a regra segue valendo para a Avalanche, que continua no Routescan.
+        let refused: StrictJSON = .object(["status": .string("0"), "message": .string("chain not supported"), "result": .null])
+        let none: StrictJSON = .object(["status": .string("0"), "message": .string("No transactions found"), "result": .array([])])
+        #expect(throws: ReaderError.providerError(code: "etherscan-0")) {
+            _ = try EVMReader.parseEtherscanHistory(chain: .avalanche, owner: Self.owner, transactions: refused, tokenTransfers: none)
+        }
+        #expect(throws: ReaderError.providerError(code: "etherscan-0")) {
+            _ = try EVMReader.parseEtherscanHistory(chain: .avalanche, owner: Self.owner, transactions: none, tokenTransfers: refused)
+        }
+        // "0" com lista vazia continua sendo "nenhuma transacao".
+        let empty = try EVMReader.parseEtherscanHistory(chain: .avalanche, owner: Self.owner, transactions: none, tokenTransfers: none)
+        #expect(empty.items.isEmpty)
+    }
+
     /// Responde a Alchemy pelas gravacoes de 15/10/2026 (Ethereum e Base) e 16/10/2026
     /// (BNB Chain): uma por categoria e lado, o lote de recibos (um corpo que e lista) e,
     /// na BNB, o lote do nonce e do codigo da recuperacao. `tokens: false` faz as
@@ -822,5 +839,41 @@ struct EVMReaderTests {
         #expect(!page.isComplete)
         #expect(!page.items.isEmpty)
         #expect(page.items.allSatisfy { $0.asset.kind == .native })
+    }
+
+    /// Segunda revisao (02/12/2026): o texto do revert e do contrato; com "rate limit" ou "quota" nele, a chamada virava 429
+    /// e derrubava o provedor no circuit breaker.
+    @Test("Revert com 'rate limit' ou 'quota' no texto e revert, nao 429; limite de verdade continua 429; transmissao como antes")
+    func revertBeforeRateLimit() async throws {
+        let url = URL(string: "https://a.test")!
+        func answering(_ code: Int, _ message: String) -> FixtureTransport {
+            FixtureTransport([{ _, _ in rpcError(code: code, message: message) }])
+        }
+        await #expect(throws: ReaderError.executionReverted) {
+            try await EVMReader.call(answering(3, "execution reverted: rate limit exceeded"), url, "eth_call", [])
+        }
+        await #expect(throws: ReaderError.executionReverted) {
+            try await EVMReader.call(answering(-32000, "execution reverted: daily quota reached"), url, "eth_call", [])
+        }
+        await #expect(throws: ReaderError.executionReverted) {
+            try await EVMReader.call(answering(3, "Too many requests"), url, "eth_estimateGas", [])
+        }
+        await #expect(throws: HTTPClient.Failure.status(429)) {
+            try await EVMReader.call(answering(-32005, "rate limit exceeded"), url, "eth_call", [])
+        }
+        await #expect(throws: HTTPClient.Failure.status(429)) {
+            try await EVMReader.call(answering(-32000, "daily quota exceeded, upgrade to paid"), url, "eth_call", [])
+        }
+        // A transmissao: revert no texto continua recusa de transmissao, e o limite continua 429.
+        do {
+            _ = try await EVMReader.call(answering(-32000, "execution reverted"), url, "eth_sendRawTransaction", [])
+            Issue.record("sem erro")
+        } catch ReaderError.broadcastRejected(_, _) {
+        } catch {
+            Issue.record("\(error)")
+        }
+        await #expect(throws: HTTPClient.Failure.status(429)) {
+            try await EVMReader.call(answering(-32005, "rate limit"), url, "eth_sendRawTransaction", [])
+        }
     }
 }

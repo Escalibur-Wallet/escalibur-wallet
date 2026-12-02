@@ -209,7 +209,9 @@ Para validade, não. A assinatura aleatorizada verifica como qualquer Ed25519 e 
 
 A 1rpc saiu em 15/11/2026 (pedido do dono, a forma mais segura): origem dos nós não publicada, e barrou por limite o IP deste Mac. Pelo mesmo critério saiu a MeowRPC da simulação da Arbitrum, no lugar dela o nó oficial (`arb1.arbitrum.io`). Na simulação da troca (`eth_simulateV1`), a Ethereum fica com publicnode e dRPC, a Arbitrum com publicnode e Arbitrum, e a BNB com BNB Chain, publicnode e 48 Club; a Tenderly responde 429 ao `eth_simulateV1`. A simulação conta operadores distintos (`operatorName`), não endereços. [W]
 
-Histórico sem chave da segunda leva: Routescan na Plasma, Blockscout na Linea (`api-explorer.linea.build`), na Unichain e na Celo. X Layer e Sonic não têm indexador sem chave (OKLink e Etherscan v2 pedem chave). [W]
+Histórico sem chave da segunda leva: Blockscout na Linea (`api-explorer.linea.build`), na Unichain e na Celo. X Layer e Sonic não têm indexador sem chave (OKLink e Etherscan v2 pedem chave). [W]
+
+Plasma: o Routescan deixou de atender a rede em 01/12/2026 (`txlist`, `tokentx` e `eth_blockNumber` com status 0, "chain not supported"; a API v2 dele, 400). O Plasmascan só tem a API v2 do Etherscan, com chave, e não há Blockscout público. A Alchemy também não serve: responde `eth_chainId` (0x2611), mas `alchemy_getAssetTransfers`, `alchemy_getTokenBalances` e `alchemy_getTokenMetadata` devolvem -32600, "Unsupported method ... on plasma" (conferido com a chave em 01/12/2026). A Plasma fica sem histórico, como X Layer e Sonic: a Atividade diz que ele não aparece ali e leva ao Plasmascan. Os tokens fora da lista vêm da lista do CoinGecko (`tokens.coingecko.com/plasma/all.json`, 33 tokens, todos com chainId 9745), sem o endereço do dono, com o saldo lido no RPC da Plasma pelo Multicall3. [W]
 
 Swaps na Ethereum: broadcast por RPC com proteção de MEV (Flashbots Protect, MEV Blocker). [P]
 

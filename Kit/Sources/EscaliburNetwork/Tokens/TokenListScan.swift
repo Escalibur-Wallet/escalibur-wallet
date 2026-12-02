@@ -2,17 +2,18 @@ import EscaliburChains
 import EscaliburCore
 import Foundation
 
-/// Descobrir tokens nas redes EVM sem indexador sem chave (X Layer e Sonic): conferir o
-/// saldo de todos os tokens que o CoinGecko lista naquela rede. Na BNB Chain, que tem a
-/// Alchemy (`Endpoints.evmTokenIndex`), so de reserva, quando a Alchemy nao responde.
+/// Descobrir tokens nas redes EVM sem indexador sem chave (Plasma, X Layer e Sonic):
+/// conferir o saldo de todos os tokens que o CoinGecko lista naquela rede. Na BNB Chain,
+/// que tem a Alchemy (`Endpoints.evmTokenIndex`), so de reserva: quando a Alchemy nao
+/// responde ou o build nao tem a chave dela.
 ///
 /// - Nenhum RPC publico dessas redes devolve as transferencias recebidas por um endereco
 ///   sem chave (conferido em 11/10/2026: o publicnode pede o contrato, o dataseed da BNB
 ///   Chain recusa por limite, o dRPC gratis recusa a faixa, o 1rpc aceita 50 blocos).
 /// - A lista vem de `tokens.coingecko.com/{plataforma}/all.json`, o token list publico do
 ///   CoinGecko servido por CDN, sem a cota da API: 4.466 tokens na BNB Chain, 787 na X
-///   Layer e 98 na Sonic. So a lista, igual para todo mundo; o saldo e lido no RPC da
-///   rede, como o dos tokens conferidos.
+///   Layer e 98 na Sonic (33 na Plasma, em 01/12/2026). So a lista, igual para todo mundo;
+///   o saldo e lido no RPC da rede, como o dos tokens conferidos.
 /// - Varredura inteira em lotes grandes do Multicall3 (cerca de 15 chamadas na BNB
 ///   Chain), no maximo a cada `scanLifetime`; no intervalo, so os que tinham saldo sao
 ///   relidos. Token fora da lista do CoinGecko (o spam que chega sozinho) nao aparece.
@@ -27,8 +28,10 @@ enum TokenListScan {
     static let scanBatch = 300
 
     /// As redes EVM sem indexador sem chave (`Endpoints.evmTokenIndex`), e a BNB Chain como
-    /// reserva da Alchemy.
-    static let platforms: [String: String] = ["bnb": "binance-smart-chain", "xlayer": "x-layer", "sonic": "sonic"]
+    /// reserva da Alchemy. Plasma: `tokens.coingecko.com/plasma/all.json`, chainId 9745 em
+    /// todos os itens (conferido em 01/12/2026, depois que o Routescan deixou a rede e a
+    /// Alchemy se mostrou sem `alchemy_getTokenBalances` nela).
+    static let platforms: [String: String] = ["bnb": "binance-smart-chain", "plasma": "plasma", "xlayer": "x-layer", "sonic": "sonic"]
 
     static func url(_ chain: Chain) -> URL? {
         platforms[chain.id].map { host.appendingPathComponent("\($0)/all.json") }

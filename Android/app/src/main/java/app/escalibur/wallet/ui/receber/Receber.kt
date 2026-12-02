@@ -13,7 +13,6 @@ import androidx.compose.ui.unit.IntOffset
 import app.escalibur.wallet.ui.comp.BotaoDeCopiar
 import app.escalibur.wallet.ui.comp.Girando
 import app.escalibur.wallet.ui.comp.Esqueleto
-import app.escalibur.wallet.ui.comp.BotaoTerciario
 import app.escalibur.wallet.ui.comp.BotaoDoGrupo
 import app.escalibur.wallet.ui.comp.CabecalhoDaFolha
 import app.escalibur.wallet.ui.comp.PlacaLaqueada
@@ -130,25 +129,33 @@ data class MoedaRecebivel(
     val todas: List<AtivoRecebivel> get() = ativos + outrasFormas
 }
 
-/** Uma moeda achada na busca, fora da lista verificada (o `Receber.Resultado` do nucleo). */
-data class ResultadoDaBusca(val id: String, val simbolo: String, val nome: String, val posicao: Int? = null)
+/**
+ * Uma moeda achada na busca (o `Receber.Resultado` do nucleo). `verificada`: da lista verificada, que so o Mercado separa (a
+ * busca de la acha tambem as verificadas fora das maiores).
+ */
+data class ResultadoDaBusca(val id: String, val simbolo: String, val nome: String, val posicao: Int? = null, val verificada: Boolean = false)
 
 /**
  * As redes de uma moeda da busca em que a carteira recebe ela (o `Receber.Redes` do nucleo): cada
- * uma com o contrato, e se a moeda ja esta entre as custom da carteira.
+ * uma com o contrato, e se a moeda ja esta entre as custom da carteira. `existentes`: as formas que ja estao na carteira (a
+ * custom ja adicionada, o token da lista), que abrem o endereco sem o cartao da busca; `verificados`: as da lista;
+ * `verificada`: todas as redes sao tokens da lista de uma moeda so, e este e o id dela na lista de receber.
  */
 data class MoedaDoCatalogo(
     val id: String, val simbolo: String, val nome: String, val aviso: Boolean,
     val ativos: List<AtivoRecebivel>, val adicionadas: Set<String>, val desligadas: List<String>,
+    val existentes: Set<String> = emptySet(), val verificados: Set<String> = emptySet(), val verificada: String? = null,
 ) {
     companion object {
         fun de(j: JSONObject): MoedaDoCatalogo {
             val itens = j.getJSONArray("ativos").objetos()
+            fun ids(campo: String) = itens.filter { it.optBoolean(campo) }.map { it.getJSONObject("ativo").getString("id") }.toSet()
             return MoedaDoCatalogo(
                 j.getString("id"), j.getString("simbolo"), j.getString("nome"), j.getBoolean("aviso"),
                 itens.map { AtivoRecebivel.de(it.getJSONObject("ativo")) },
                 itens.filter { it.getBoolean("jaAdicionada") }.map { it.getJSONObject("ativo").getString("id") }.toSet(),
                 (0 until j.getJSONArray("desligadas").length()).map { j.getJSONArray("desligadas").getString(it) },
+                ids("existente"), ids("verificado"), j.opcional("verificada"),
             )
         }
     }
@@ -157,15 +164,25 @@ data class MoedaDoCatalogo(
 /** O texto de uma chave que pode faltar (o JSON do Swift omite o nulo). */
 fun JSONObject.opcional(chave: String): String? = if (has(chave) && !isNull(chave)) getString(chave) else null
 
-/** Escolher o que receber e mostrar o endereco. */
+/**
+ * Escolher o que receber e mostrar o endereco. `resultadoInicial`: a moeda da pesquisa geral ja tocada no Mercado, que abre nas
+ * redes dela, como o toque na busca daqui (antes da copia da carteira, a tela de gravar as palavras fica na frente).
+ */
 @Composable
-fun FluxoDeReceber(preescolhido: String? = null) {
+fun FluxoDeReceber(preescolhido: String? = null, resultadoInicial: ResultadoDaBusca? = null) {
     val carteira = App.estado.carteira ?: return
+    // A de so observar nao recebe pelo app (pedido do dono, 22/10/2026): as entradas somem com ela, e quem chegar mesmo assim
+    // (a busca do Mercado chegava; revisao de 01/12/2026) ve a recusa, sem endereco e sem busca: a mesma tela do iOS
+    // (`observeOnlyRefusal`), no lugar da folha que fechava calada (revisao de 02/12/2026).
+    if (carteira.observacao) {
+        RecusaSoObservar()
+        return
+    }
     var moedas by remember { mutableStateOf<List<MoedaRecebivel>>(emptyList()) }
     var moeda by remember { mutableStateOf<MoedaRecebivel?>(null) }
     var ativo by remember { mutableStateOf<AtivoRecebivel?>(null) }
     // A moeda tocada na busca, fora da lista, e as redes dela depois de lidas.
-    var resultado by remember { mutableStateOf<ResultadoDaBusca?>(null) }
+    var resultado by remember { mutableStateOf(resultadoInicial) }
     var catalogo by remember { mutableStateOf<MoedaDoCatalogo?>(null) }
     LaunchedEffect(Unit) {
         moedas = runCatching {
@@ -201,14 +218,19 @@ fun FluxoDeReceber(preescolhido: String? = null) {
             val atual = ativo
             val escolhida = moeda
             when {
-                qual == 0 -> AntesDaCopia(carteira)
+                // Com a moeda do Mercado, a folha fica embaixo da copia e abre nas redes dela quando a copia fica pronta, como
+                // no iOS; antes, a folha fechava e a moeda se perdia.
+                qual == 0 -> AntesDaCopia(carteira, manterFolha = resultadoInicial != null)
                 qual == 3 && atual != null -> {
                     // Da busca com uma rede so, voltar leva a lista, e nao a leitura das redes de novo.
-                    val doCatalogo = catalogo?.takeIf { c -> c.ativos.any { it.id == atual.id } }
+                    val daBusca = catalogo?.takeIf { c -> c.ativos.any { it.id == atual.id } }
+                    // A forma que ja esta na carteira (a custom ja adicionada, o token da lista) abre sem o cartao da busca, como no
+                    // iOS (revisao de 02/12/2026).
+                    val doCatalogo = daBusca?.takeIf { atual.id !in it.existentes }
                     fun voltar() {
                         if (preescolhido != null) return Navegacao.fechar()
                         ativo = null
-                        if (doCatalogo != null && doCatalogo.ativos.size == 1) { resultado = null; catalogo = null }
+                        if (daBusca != null && daBusca.ativos.size == 1) { resultado = null; catalogo = null }
                     }
                     BackHandler { voltar() }
                     val formas = moedas.firstOrNull { m -> m.todas.any { it.id == atual.id } }?.todas ?: listOf(atual)
@@ -217,7 +239,17 @@ fun FluxoDeReceber(preescolhido: String? = null) {
                 qual == 2 && resultado != null -> {
                     val achado = resultado!!
                     BackHandler { resultado = null; catalogo = null }
-                    RedesDoCatalogo(achado, catalogo, aoLer = { catalogo = it }, aoVoltar = { resultado = null; catalogo = null }) { ativo = it }
+                    RedesDoCatalogo(achado, catalogo, aoLer = { catalogo = it }, aoVoltar = { resultado = null; catalogo = null },
+                                    aoAbrirMoeda = { id ->
+                                        // Todas as redes sao tokens da lista (o USDT0 verdadeiro): a moeda verificada, como se tocada
+                                        // na lista (o `verifiedCoin` do iOS). Ainda sem a lista lida, segue pelas redes da busca.
+                                        val verificada = moedas.firstOrNull { it.id == id }
+                                        if (verificada != null) {
+                                            resultado = null; catalogo = null
+                                            if (verificada.redes == 1) ativo = verificada.ativos.first() else moeda = verificada
+                                        }
+                                        verificada != null
+                                    }) { ativo = it }
                 }
                 qual == 2 && escolhida != null -> {
                     BackHandler { moeda = null }
@@ -229,8 +261,20 @@ fun FluxoDeReceber(preescolhido: String? = null) {
     }
 }
 
+/** A carteira so de observar no Receber: o titulo e o aviso de golpe, sem endereco e sem busca (o `observeOnlyRefusal` do iOS). */
 @Composable
-internal fun AntesDaCopia(carteira: Carteira) {
+private fun RecusaSoObservar() {
+    Column(Modifier.fillMaxSize().background(Paleta.corpo).navigationBarsPadding().padding(horizontal = Espaco.margem)) {
+        CabecalhoDeFolha("", { Navegacao.fechar() })
+        Text(t("Carteira só de observação"), style = estilo(Tipo.titulo), color = Paleta.tinta, modifier = Modifier.padding(top = Espaco.sm))
+        Text(t("Este app não tem a chave deste endereço: o que chegar aqui não sai por este app. Se alguém pediu para você observar um endereço e depositar nele, é golpe."),
+             style = estilo(Tipo.corpo), color = Paleta.tintaSuave, modifier = Modifier.padding(top = Espaco.sm))
+    }
+}
+
+/** `manterFolha`: o "Gravar agora" cobre a folha em vez de fechar (o Receber aberto com a moeda do Mercado, que segue depois). */
+@Composable
+internal fun AntesDaCopia(carteira: Carteira, manterFolha: Boolean = false) {
     Column(Modifier.fillMaxSize().padding(horizontal = Espaco.margem).padding(bottom = Espaco.xs), horizontalAlignment = Alignment.CenterHorizontally) {
         CabecalhoDeFolha("", { Navegacao.fechar() })
         ArteDaCopiaPrimeiro(280.dp, Modifier.padding(top = Espaco.sm))
@@ -250,7 +294,7 @@ internal fun AntesDaCopia(carteira: Carteira) {
         }
         Spacer(Modifier.weight(1f))
         BotaoPrimario(if (passphrase) t("Conferir agora") else t("Gravar agora")) {
-            Navegacao.fechar()
+            if (!manterFolha) Navegacao.fechar()
             Navegacao.cobrir { CopiaAgora(carteira) }
         }
         BotaoSecundario(t("Agora não"), Modifier.padding(top = Espaco.sm)) { Navegacao.fechar() }
@@ -266,16 +310,8 @@ private fun Escolha(moedas: List<MoedaRecebivel>, aoEscolherResultado: (Resultad
     val filtradas = if (termo.isEmpty()) moedas else moedas.filter { it.simbolo.contains(termo, true) || it.nome.contains(termo, true) }
     val naCarteira = filtradas.filter { it.naCarteira }
     val outras = filtradas.filter { !it.naCarteira }
-    // Qualquer moeda, fora da lista verificada: a mesma busca do iOS (pedido do dono, 30/10/2026).
-    // Uma pergunta por texto, depois de uma pausa curta na digitacao.
-    var tentativa by remember { mutableStateOf(0) }
-    var resposta by remember { mutableStateOf<Pair<String, JSONObject?>?>(null) }
-    LaunchedEffect(termo.lowercase(), tentativa) {
-        if (!buscando) return@LaunchedEffect
-        resposta = null
-        kotlinx.coroutines.delay(350)
-        resposta = termo.lowercase() to runCatching { Api.objeto("receber.buscar", JSONObject().put("texto", termo)) }.getOrNull()
-    }
+    // Qualquer moeda, fora da lista verificada: a mesma busca do iOS (pedido do dono, 30/10/2026), e a mesma do Mercado.
+    val buscaGeral = lembrarBuscaGeral(termo)
     val listadas = moedas.mapNotNull { it.coingecko }.toSet()
     Column(Modifier.fillMaxSize()) {
         // A moeda que nao esta na lista, pelo contrato colado (o "+" do iOS).
@@ -283,7 +319,9 @@ private fun Escolha(moedas: List<MoedaRecebivel>, aoEscolherResultado: (Resultad
                          extra = Triple(Icones.mais, t("Adicionar moeda pelo contrato")) {
                              Navegacao.folha { app.escalibur.wallet.ui.carteira.AdicionarMoedaCustom { Navegacao.fechar() } }
                          })
-        CampoDeBusca(busca, t("Buscar qualquer moeda"), Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.md), superficie = Paleta.trilho) { busca = it }
+        CampoDeBusca(busca, t("Buscar qualquer moeda"), Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.md), superficie = Paleta.trilho) {
+            busca = it.take(BuscaGeral.TETO)
+        }
         LazyColumn(Modifier.fillMaxSize().padding(top = Espaco.xs)) {
             if (naCarteira.isNotEmpty()) {
                 item { TituloDeSecao(t("Na carteira")) }
@@ -293,43 +331,7 @@ private fun Escolha(moedas: List<MoedaRecebivel>, aoEscolherResultado: (Resultad
                 if (naCarteira.isNotEmpty() || buscando) item { TituloDeSecao(if (buscando) t("Verificadas") else t("Todas")) }
                 items(outras, key = { "o" + it.id }) { LinhaDeMoeda(it) { aoEscolher(it) } }
             }
-            if (buscando) {
-                val atual = resposta?.takeIf { it.first == termo.lowercase() }
-                val r = atual?.second
-                when {
-                    atual == null -> {
-                        item { TituloDeSecao(t("Mais moedas, fora da lista verificada")) }
-                        items(3) { LinhaEsperando() }
-                    }
-                    r == null || r.optString("estado") == "falhou" -> item {
-                        Column(Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.md)) {
-                            NotaDaBusca(t("O CoinGecko não respondeu agora. Aparecem só as moedas verificadas."))
-                            BotaoTerciario(t("Buscar de novo")) { tentativa++ }
-                        }
-                    }
-                    r.optString("estado") == "frase" -> item {
-                        Box(Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.md)) {
-                            NotaDaBusca(t("Isto parece o começo das palavras de uma carteira, e a busca não saiu do celular. As palavras só se digitam ao importar uma carteira."))
-                        }
-                    }
-                    r.optString("estado") == "chave" -> item {
-                        Box(Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.md)) {
-                            NotaDaBusca(t("Isto parece uma chave privada, e a busca não saiu do celular. Não mostre essa chave a ninguém."))
-                        }
-                    }
-                    else -> {
-                        val achados = r.getJSONArray("resultados").objetos()
-                            .map { ResultadoDaBusca(it.getString("id"), it.getString("simbolo"), it.getString("nome")) }
-                            .filter { it.id !in listadas }
-                        if (achados.isNotEmpty()) {
-                            item { TituloDeSecao(t("Mais moedas, fora da lista verificada")) }
-                            items(achados, key = { "b" + it.id }) { achado -> LinhaDoResultado(achado) { aoEscolherResultado(achado) } }
-                        } else if (filtradas.isEmpty()) {
-                            item { Box(Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.md)) { NotaDaBusca(t("Nenhuma moeda com esse nome ou símbolo.")) } }
-                        }
-                    }
-                }
-            }
+            resultadosDaBuscaGeral(buscaGeral, termo, listadas, filtradas.isEmpty()) { aoEscolherResultado(it) }
             item { Spacer(Modifier.height(Espaco.lg)) }
         }
     }
@@ -406,9 +408,12 @@ internal fun LinhaEsperando() {
 }
 
 @Composable
-internal fun LinhaDoResultado(achado: ResultadoDaBusca, mostrarPosicao: Boolean = false, aoTocar: () -> Unit) {
+internal fun LinhaDoResultado(achado: ResultadoDaBusca, mostrarPosicao: Boolean = false, aoTocar: (() -> Unit)?) {
+    // Sem `aoTocar`, a linha nao abre nada (no Mercado, a achada so pelo CoinPaprika numa carteira so de observar): sem toque e
+    // sem a seta.
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = aoTocar).heightIn(min = Altura.linha).padding(horizontal = Espaco.margem),
+        Modifier.fillMaxWidth().then(if (aoTocar != null) Modifier.clickable(onClick = aoTocar) else Modifier)
+            .heightIn(min = Altura.linha).padding(horizontal = Espaco.margem),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.sm),
     ) {
         LogoDaMoeda(achado.id.takeUnless { it.startsWith("paprika:") }, achado.simbolo, 36.dp, anel = Paleta.corpo)
@@ -420,7 +425,7 @@ internal fun LinhaDoResultado(achado: ResultadoDaBusca, mostrarPosicao: Boolean 
         if (mostrarPosicao) {
             Text(achado.posicao?.let { t("Nº %lld no mercado", it) } ?: t("Sem posição no mercado"), style = estilo(Tipo.nota), color = Paleta.tintaApagada)
         }
-        Icone(Icones.avancar, Paleta.tintaApagada, tamanho = 14.dp)
+        if (aoTocar != null) Icone(Icones.avancar, Paleta.tintaApagada, tamanho = 14.dp)
     }
 }
 
@@ -430,7 +435,8 @@ internal fun LinhaDoResultado(achado: ResultadoDaBusca, mostrarPosicao: Boolean 
  */
 @Composable
 private fun RedesDoCatalogo(
-    achado: ResultadoDaBusca, lida: MoedaDoCatalogo?, aoLer: (MoedaDoCatalogo) -> Unit, aoVoltar: () -> Unit, aoEscolher: (AtivoRecebivel) -> Unit,
+    achado: ResultadoDaBusca, lida: MoedaDoCatalogo?, aoLer: (MoedaDoCatalogo) -> Unit, aoVoltar: () -> Unit,
+    aoAbrirMoeda: (String) -> Boolean, aoEscolher: (AtivoRecebivel) -> Unit,
 ) {
     var falhou by remember(achado.id) { mutableStateOf(false) }
     var tentativa by remember(achado.id) { mutableStateOf(0) }
@@ -443,6 +449,7 @@ private fun RedesDoCatalogo(
         if (r == null) { falhou = true; return@LaunchedEffect }
         val moeda = MoedaDoCatalogo.de(r)
         aoLer(moeda)
+        if (moeda.verificada?.let(aoAbrirMoeda) == true) return@LaunchedEffect
         moeda.ativos.singleOrNull()?.let(aoEscolher)
     }
     TelaComBarra(aoVoltar = aoVoltar, fundo = Paleta.corpo) { espaco ->
@@ -479,7 +486,15 @@ private fun RedesDoCatalogo(
                     Text(t("Escolha a rede. Tem de ser a mesma que quem envia escolher: %@ enviado por outra rede não chega a este endereço.", lida.simbolo),
                          style = estilo(Tipo.corpo), color = Paleta.tintaSuave, modifier = Modifier.padding(top = Espaco.sm))
                     Column(Modifier.padding(top = Espaco.md)) {
-                        for (ativo in lida.ativos) LinhaDeRede(ativo, ativo.redeNome, t("%@ · não verificado", ativo.padrao)) { aoEscolher(ativo) }
+                        // A forma que ja esta na carteira: o token da lista so com o padrao, a custom com o "ja adicionada", como no iOS.
+                        for (ativo in lida.ativos) {
+                            val nota = when (ativo.id) {
+                                in lida.verificados -> ativo.padrao.ifEmpty { null }
+                                in lida.existentes -> t("%@ · já adicionada", ativo.padrao)
+                                else -> t("%@ · não verificado", ativo.padrao)
+                            }
+                            LinhaDeRede(ativo, ativo.redeNome, nota) { aoEscolher(ativo) }
+                        }
                     }
                 }
             }

@@ -95,6 +95,8 @@ struct ReceiveSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.displayScale) private var displayScale
     let preselected: Asset?
+    /// Do Mercado: a moeda da pesquisa geral ja tocada la, que abre no mesmo destino da busca daqui.
+    var initialResult: CoinSearchResult? = nil
 
     /// A rede ja liberada para mostrar o endereco: depois da conferencia da abertura, ou dos 3 s sem ela (rodadas 2 e 3 da
     /// auditoria 8). Sem liberacao, nada de endereco: antes, ele aparecia um quadro antes de a conferencia comecar, e de novo
@@ -110,6 +112,8 @@ struct ReceiveSheet: View {
     @State private var adding: AddPick?
     /// A carteira fria: conferir este endereco na tela da Escalibur Cold (galeria D).
     @State private var coldCheck: ColdCheckRoute?
+    @State private var path = NavigationPath()
+    @State private var openedInitial = false
 
     struct AddPick: Identifiable {
         let id = UUID()
@@ -127,9 +131,11 @@ struct ReceiveSheet: View {
     private var search: CoinSearchStore { .shared }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             Group {
-                if let wallet, !wallet.hasBackup, !wallet.isWatchOnly {
+                if wallet?.isObserveOnly == true {
+                    observeOnlyRefusal
+                } else if let wallet, !wallet.hasBackup, !wallet.isWatchOnly {
                     blocked
                 } else if let preselected, let chain = preselected.chain {
                     addressView(asset: preselected, chain: chain)
@@ -140,20 +146,10 @@ struct ReceiveSheet: View {
             .background(Palette.body.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: ReceiveCoin.self) { coin in
-                Group {
-                    // Uma rede so (a linha nao diz "N redes"): direto para o QR (pedido do dono,
-                    // 30/10/2026). As redes fora da lista verificada que o CoinGecko e o
-                    // CoinPaprika conhecem (o SHIB da BNB, pedido de 17/10/2026) ficam num link
-                    // embaixo do endereco.
-                    if coin.assets.count == 1, otherForms(coin).isEmpty, let only = coin.assets.first, let chain = only.chain {
-                        addressView(asset: only, chain: chain, moreNetworks: coin)
-                    } else {
-                        networkPicker(coin)
-                    }
-                }
-                .background(Palette.body.ignoresSafeArea())
-                .toolbar(.visible, for: .navigationBar)
-                .navigationBarTitleDisplayMode(.inline)
+                coinDestination(coin)
+                    .background(Palette.body.ignoresSafeArea())
+                    .toolbar(.visible, for: .navigationBar)
+                    .navigationBarTitleDisplayMode(.inline)
             }
             .navigationDestination(for: Asset.self) { item in
                 if let chain = item.chain {
@@ -184,6 +180,11 @@ struct ReceiveSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
             }
         }
+        .onAppear(perform: openInitialResult)
+        // Gravada a copia com a folha aberta (o "Gravar agora" cobre a folha), a moeda do Mercado abre nas redes dela.
+        .onChange(of: wallet?.hasBackup) { openInitialResult() }
+        // Trocada para a so de observar com a folha aberta: nada empurrado fica na frente da recusa.
+        .onChange(of: wallet?.id) { if wallet?.isObserveOnly == true { path = NavigationPath() } }
         .sheet(item: $adding) { pick in
             NavigationStack { AddCustomTokenView(preset: pick.preset) { adding = nil } }
                 .presentationBackground(Palette.void)
@@ -196,6 +197,34 @@ struct ReceiveSheet: View {
         .fullScreenCover(item: $coldCheck) { route in
             ColdCheckAddressFlow(model: ColdCheckModel(chain: route.chain, address: route.address, wallet: wallet)) { coldCheck = nil }
         }
+    }
+
+    /// A moeda tocada na busca do Mercado, ja na tela das redes, sem animar a entrada. Uma vez so, e nunca com a carteira
+    /// ainda sem a copia: a tela de gravar as palavras fica na frente, como em qualquer Receber, e a moeda abre quando a copia
+    /// fica pronta (o `onChange` do `hasBackup`). Antes, a marca de aberta vinha antes da copia, e depois de gravar a folha
+    /// voltava na lista geral. A so de observar nunca abre (`observeOnlyRefusal`).
+    private func openInitialResult() {
+        guard let initialResult, !openedInitial, path.isEmpty, wallet?.isObserveOnly != true else { return }
+        if let wallet, !wallet.hasBackup, !wallet.isWatchOnly { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { path.append(initialResult) }
+        openedInitial = true
+    }
+
+    /// A carteira so de observar nao recebe pelo app (pedido do dono, 22/10/2026): as entradas do Receber somem com ela, e esta
+    /// tela e a defesa de quem chegar mesmo assim (a busca do Mercado chegava; revisao de 01/12/2026). Sem endereco e sem busca.
+    private var observeOnlyRefusal: some View {
+        VStack(alignment: .leading, spacing: Space.sm) {
+            HStack { Spacer(); closeButton }
+            Text(ObserveOnlyText.title).typeStyle(.title).foregroundStyle(Palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(ObserveOnlyText.scam)
+                .typeStyle(.body).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+        }
+        .padding(.horizontal, Space.gutter).padding(.top, Space.md)
+        .accessibilityIdentifier("receber-so-observar")
     }
 
     private var blocked: some View {
@@ -243,7 +272,7 @@ struct ReceiveSheet: View {
     /// sao lidas quando o dono toca nela.
     private var chooser: some View {
         let coins = ReceiveCoin.group(receivable)
-        let searching = query.trimmingCharacters(in: .whitespaces).count >= 2
+        let searching = CoinSearchResults.isSearching(query)
         let filtered = query.isEmpty ? coins : coins.filter { $0.symbol.localizedCaseInsensitiveContains(query) || $0.name.localizedCaseInsensitiveContains(query) }
         let held = Set(Chain.all.compactMap { portfolio.balance($0) }.flatMap(\.holdings).filter { !$0.amount.isZero }.map(\.asset.id))
         let inWallet = filtered.filter { coin in coin.assets.contains { held.contains($0.id) } }
@@ -253,9 +282,8 @@ struct ReceiveSheet: View {
             // A moeda que nao esta na lista, pelo contrato colado (pedido do dono, 17/10/2026).
             SheetHeader(title: String(localized: "Receber"), close: { dismiss() },
                         extra: ("plus", String(localized: "Adicionar moeda pelo contrato"), "receber-adicionar", { adding = AddPick(preset: nil) }))
+            // O teto do texto e a pergunta ao CoinGecko ficam no `coinSearch`, o mesmo do Mercado.
             SearchField(prompt: String(localized: "Buscar qualquer moeda"), text: $query, surface: Palette.rail)
-                // Um teto acima de qualquer chave: a conferencia do segredo roda no desenho da tela, e a busca para em 60.
-                .onChange(of: query) { _, new in if new.count > 128 { query = String(new.prefix(128)) } }
                 .padding(.horizontal, Space.gutter).padding(.top, Space.md)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -268,7 +296,7 @@ struct ReceiveSheet: View {
                         ForEach(others) { coinRow($0) }
                     }
                     if searching {
-                        searchSection(listedIDs: listedIDs, nothingListed: filtered.isEmpty)
+                        CoinSearchResults(query: query, listedIDs: listedIDs, nothingListed: filtered.isEmpty)
                     }
                 }
                 .padding(.top, Space.xs)
@@ -276,10 +304,7 @@ struct ReceiveSheet: View {
             }
             .scrollDismissesKeyboard(.interactively)
         }
-        .task(id: CoinSearchStore.key(query)) {
-            guard searching else { return }
-            await search.search(query)
-        }
+        .coinSearch($query)
         #if DEBUG
         // `-busca <texto>`: a busca ja preenchida, para conferir a lista completa.
         .onAppear {
@@ -290,71 +315,16 @@ struct ReceiveSheet: View {
         #endif
     }
 
-    /// O que o CoinGecko achou para o texto: linhas que brilham enquanto a resposta
-    /// chega, e as moedas fora da lista verificada quando ela chega.
+    /// Uma moeda da lista de receber: com uma rede so (a linha nao diz "N redes"), direto para o QR (pedido do dono,
+    /// 30/10/2026); senao, a escolha da rede. As redes fora da lista verificada que o CoinGecko e o CoinPaprika conhecem
+    /// (o SHIB da BNB, pedido de 17/10/2026) ficam num link embaixo do endereco.
     @ViewBuilder
-    private func searchSection(listedIDs: Set<String>, nothingListed: Bool) -> some View {
-        switch search.status(query) {
-        case .loaded(let results)?:
-            let shown = results.filter { !listedIDs.contains($0.id) }
-            if !shown.isEmpty {
-                sectionTitle(String(localized: "Mais moedas, fora da lista verificada"))
-                ForEach(shown) { resultRow($0) }
-            } else if nothingListed {
-                searchNote(String(localized: "Nenhuma moeda com esse nome ou símbolo."))
-            }
-        case .failed?:
-            VStack(alignment: .leading, spacing: Space.xs) {
-                searchNote(String(localized: "O CoinGecko não respondeu agora. Aparecem só as moedas verificadas."))
-                TertiaryButton(title: String(localized: "Buscar de novo")) {
-                    search.retry(query)
-                    Task { await search.search(query) }
-                }
-                    .padding(.horizontal, Space.gutter)
-            }
-        case .phrase?:
-            searchNote(String(localized: "Isto parece o começo das palavras de uma carteira, e a busca não saiu do iPhone. As palavras só se digitam ao importar uma carteira."))
-        case .privateKey?:
-            searchNote(String(localized: "Isto parece uma chave privada, e a busca não saiu do iPhone. Não mostre essa chave a ninguém."))
-        case .loading?, .retrying?, nil:
-            sectionTitle(String(localized: "Mais moedas, fora da lista verificada"))
-            ForEach(0..<3, id: \.self) { _ in placeholderRow }
+    private func coinDestination(_ coin: ReceiveCoin) -> some View {
+        if coin.assets.count == 1, otherForms(coin).isEmpty, let only = coin.assets.first, let chain = only.chain {
+            addressView(asset: only, chain: chain, moreNetworks: coin)
+        } else {
+            networkPicker(coin)
         }
-    }
-
-    private func searchNote(_ text: String) -> some View {
-        Text(text).typeStyle(.note).foregroundStyle(Palette.inkMuted).fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, Space.gutter).padding(.top, Space.md)
-    }
-
-    /// O lugar de uma moeda enquanto a busca responde.
-    private var placeholderRow: some View {
-        HStack(spacing: Space.sm) {
-            ShimmerBar(width: 36, height: 36)
-            VStack(alignment: .leading, spacing: 6) {
-                ShimmerBar(width: 72, height: 14)
-                ShimmerBar(width: 140, height: 12)
-            }
-            Spacer()
-        }
-        .padding(.horizontal, Space.gutter).frame(minHeight: Height.row)
-        .accessibilityHidden(true)
-    }
-
-    private func resultRow(_ result: CoinSearchResult) -> some View {
-        NavigationLink(value: result) {
-            HStack(spacing: Space.sm) {
-                CoinLogo(coingeckoID: result.id, symbol: result.symbol, size: 36, remoteURL: result.image, ringColor: Palette.body)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: result.symbol).typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(1)
-                    Text(verbatim: result.name).typeStyle(.note).foregroundStyle(Palette.inkSoft).lineLimit(1)
-                }
-                Spacer()
-                Image(systemName: "chevron.forward").font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.inkMuted)
-            }
-            .padding(.horizontal, Space.gutter).frame(minHeight: Height.row)
-        }
-        .buttonStyle(RowStyle(surface: .body))
     }
 
     /// Tocou numa moeda da busca: le as redes dela e segue para a rede, o endereco ou o
@@ -364,10 +334,20 @@ struct ReceiveSheet: View {
         Group {
             if let coin = search.coins[result.id] {
                 let networks = freshNetworks(coin)
-                if networks.count == 1, let network = networks.first, let chain = network.chain, let asset = Self.catalogAsset(coin, network) {
+                // As redes que a carteira ja recebe pelo mesmo contrato (a custom ja adicionada, ou o token da lista: o USDT0 e o
+                // XAUt0 verdadeiros), sempre junto das novas: com uma nova e outra ja adicionada, as duas aparecem (revisao de
+                // 02/12/2026; antes, as existentes so entravam sem nenhuma rede nova, e o token da lista caia no "ainda nao recebe").
+                let existing = existingNetworks(coin)
+                if networks.isEmpty, let verified = Self.verifiedCoin(existing, in: ReceiveCoin.group(receivable)) {
+                    // Todas as redes com conta sao contratos da lista: a moeda verificada, como se tocada na lista.
+                    coinDestination(verified)
+                } else if networks.count == 1, existing.isEmpty, let network = networks.first, let chain = network.chain,
+                          let asset = Self.catalogAsset(coin, network) {
                     addressContent(asset: asset, chain: chain, siblings: [], key: coin.id, catalog: (coin, network))
-                } else if networks.count > 1 {
-                    catalogNetworkPicker(coin, networks: networks, image: result.image)
+                } else if networks.count + existing.count > 1 {
+                    catalogNetworkPicker(coin, networks: networks, existing: existing, image: result.image)
+                } else if existing.count == 1, let only = existing.first, let chain = only.chain {
+                    addressView(asset: only, chain: chain)
                 } else {
                     notReceivable(coin, image: result.image)
                 }
@@ -447,6 +427,47 @@ struct ReceiveSheet: View {
         }
     }
 
+    /// As redes da moeda que a carteira ja recebe, pelo mesmo contrato na mesma rede: a moeda custom ja adicionada (ou um token
+    /// da lista com o mesmo contrato), na forma que esta na carteira. O `freshNetworks` tira essas, e a moeda custom ja
+    /// adicionada caia no "ainda nao recebe" (revisao de 01/12/2026).
+    private func existingNetworks(_ coin: CatalogCoin) -> [Asset] {
+        Self.existingAssets(coin, accounts: Set(wallet?.accounts.map(\.chainID) ?? []), receivable: receivable)
+    }
+
+    /// O `existingNetworks` sem a tela, para os testes. O contrato da lista conta como ja na carteira: o `catalogAsset` recusa
+    /// ele (o `CustomToken.kind` lanca `.alreadyListed`), e o USDT0 e o XAUt0 verdadeiros da busca caiam no "ainda nao recebe,
+    /// nao envie" (revisao de 02/12/2026).
+    static func existingAssets(_ coin: CatalogCoin, accounts: Set<String>, receivable: [Asset]) -> [Asset] {
+        let known = Dictionary(receivable.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var seen = Set<String>()
+        return coin.networks.compactMap { network in
+            guard accounts.contains(network.chainID), let asset = catalogAsset(coin, network) ?? listedAsset(network),
+                  let held = known[asset.id], seen.insert(held.id).inserted else { return nil }
+            return held
+        }
+    }
+
+    /// O token da lista com o contrato desta rede da moeda, ou nil (contrato fora da lista, ou invalido).
+    static func listedAsset(_ network: CatalogCoin.Network) -> Asset? {
+        guard let chain = network.chain else { return nil }
+        do {
+            _ = try CustomToken.kind(chain: chain, address: network.contract)
+            return nil
+        } catch CustomToken.Problem.alreadyListed(let listed) {
+            return listed
+        } catch {
+            return nil
+        }
+    }
+
+    /// Todas as redes ja na carteira sao tokens da lista, de uma moeda so da lista de receber: essa moeda, para abrir como se
+    /// tocada na lista (com o selo e as outras redes dela). Com uma custom no meio, ou tokens de moedas diferentes, nil.
+    static func verifiedCoin(_ existing: [Asset], in coins: [ReceiveCoin]) -> ReceiveCoin? {
+        guard !existing.isEmpty, existing.allSatisfy(\.isVerified) else { return nil }
+        let ids = Set(existing.map(\.id))
+        return coins.first { coin in ids.isSubset(of: Set(coin.assets.map(\.id))) }
+    }
+
     /// Redes de fora da lista de uma moeda verificada (o PEPE da lista na Ethereum, e o
     /// da BNB Chain que o CoinGecko lista).
     private func extraNetworks(_ coin: ReceiveCoin) -> [CatalogCoin.Network] {
@@ -481,8 +502,9 @@ struct ReceiveSheet: View {
         .accessibilityIdentifier("outra-forma-\(asset.symbol)-\(asset.chainID)")
     }
 
-    /// A rede de uma moeda fora da lista com mais de uma rede.
-    private func catalogNetworkPicker(_ coin: CatalogCoin, networks: [CatalogCoin.Network], image: URL? = nil) -> some View {
+    /// A rede de uma moeda fora da lista com mais de uma rede. `existing`: as redes em que a carteira ja recebe a moeda (a custom
+    /// ja adicionada, o token da lista), que abrem o endereco da forma que esta na carteira.
+    private func catalogNetworkPicker(_ coin: CatalogCoin, networks: [CatalogCoin.Network], existing: [Asset] = [], image: URL? = nil) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: Space.sm) {
@@ -494,6 +516,7 @@ struct ReceiveSheet: View {
                     .typeStyle(.body).foregroundStyle(Palette.inkSoft).padding(.top, Space.sm)
                     .fixedSize(horizontal: false, vertical: true)
                 VStack(spacing: 0) {
+                    ForEach(existing) { asset in existingNetworkRow(asset) }
                     ForEach(networks, id: \.self) { network in catalogNetworkRow(coin, network) }
                 }
                 .padding(.top, Space.md)
@@ -520,6 +543,30 @@ struct ReceiveSheet: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+        }
+    }
+
+    /// A rede em que a carteira ja recebe a moeda da busca: abre o endereco da forma que esta na carteira, sem o Adicionar.
+    @ViewBuilder
+    private func existingNetworkRow(_ asset: Asset) -> some View {
+        if let chain = asset.chain {
+            NavigationLink(value: asset) {
+                HStack(spacing: Space.sm) {
+                    NetworkBadge(chain: chain, size: 32, ring: Palette.body)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(chain.name).typeStyle(.row).foregroundStyle(Palette.ink)
+                        // O token da lista so com o padrao, como no seletor da moeda verificada; a custom diz que ja esta na carteira.
+                        (asset.isVerified ? Text(verbatim: ReceiveCoin.standard(chain)) : Text("\(ReceiveCoin.standard(chain)) · já adicionada"))
+                            .typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.forward").font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.inkMuted)
+                }
+                .frame(minHeight: Height.row)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("receber-rede-existente-\(asset.chainID)")
         }
     }
 
@@ -1341,6 +1388,13 @@ struct ReceiveCoin: Identifiable, Hashable {
         case .aptos: return ""
         }
     }
+}
+
+/// A carteira so de observar: o titulo e o aviso de golpe da recusa do Receber, os mesmos no Copiar endereco da lista de
+/// carteiras e nos Enderecos dos Ajustes (revisao de 02/12/2026). Um texto so, ja traduzido nos 12 idiomas.
+enum ObserveOnlyText {
+    static var title: String { String(localized: "Carteira só de observação") }
+    static var scam: String { String(localized: "Este app não tem a chave deste endereço: o que chegar aqui não sai por este app. Se alguém pediu para você observar um endereço e depositar nele, é golpe.") }
 }
 
 /// O aviso da conta que a rede ainda nao respondeu (a quente mostra o endereco assim mesmo, decisao do dono de 29/11/2026),

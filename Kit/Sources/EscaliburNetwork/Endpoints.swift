@@ -355,10 +355,21 @@ public enum Endpoints {
     /// Segunda leva, conferida em 26/09/2026 (`/addresses/{a}/transactions` e
     /// `/token-transfers` sem chave; os hosts vem do registro chains.blockscout.com):
     /// Linea pela API do Blockscout em `api-explorer.linea.build` (o explorer.linea.build
-    /// so serve a pagina); Unichain e Celo pela equipe Blockscout; Plasma pelo Routescan
-    /// (`txlist` e `tokentx` da rede 9745). X Layer e Sonic nao tem indexador sem chave
-    /// (OKLink e Etherscan v2 pedem chave; nem Blockscout nem Routescan atendem) e ficam
-    /// sem historico.
+    /// so serve a pagina); Unichain e Celo pela equipe Blockscout. X Layer e Sonic nao tem
+    /// indexador sem chave (OKLink e Etherscan v2 pedem chave; nem Blockscout nem Routescan
+    /// atendem) e ficam sem historico.
+    ///
+    /// Plasma: era o Routescan (`txlist` e `tokentx` da rede 9745) ate ele deixar de atender
+    /// a rede (conferido em 01/12/2026: `txlist`, `tokentx` e ate `eth_blockNumber` devolvem
+    /// status 0, "chain not supported"; a API v2 dele, 400 NO_BLOCKCHAINS_FOR_PARAMS). O
+    /// Plasmascan so tem a API v2 do Etherscan, com chave, e nao ha Blockscout publico da
+    /// rede. A Alchemy tambem nao serve: responde `eth_chainId` (0x2611), mas
+    /// `alchemy_getAssetTransfers`, `alchemy_getTokenBalances` e `alchemy_getTokenMetadata`
+    /// devolvem -32600 "Unsupported method ... on plasma" (conferido com a chave em
+    /// 01/12/2026). A Plasma fica sem historico, como X Layer e Sonic
+    /// (`EVMUnavailableActivitySource`), e o Routescan saiu para o endereco do dono nao ir a
+    /// um terceiro que so responde erro. Os tokens fora da lista vem da lista do CoinGecko
+    /// (`TokenListScan`), com o saldo lido no RPC da rede.
     ///
     /// Base, Arbitrum e Polygon: o Blockscout passou a responder 403 com o desafio do
     /// Cloudflare (conferido em 15/10/2026) e nao ha indexador sem chave que atenda as
@@ -377,7 +388,6 @@ public enum Endpoints {
             .init(name: "blockscout", baseURL: url("https://polygon.blockscout.com/api/v2")),
         ],
         "avalanche": [.init(name: "routescan", baseURL: url("https://api.routescan.io/v2/network/mainnet/evm/43114/etherscan/api"))],
-        "plasma": [.init(name: "routescan", baseURL: url("https://api.routescan.io/v2/network/mainnet/evm/9745/etherscan/api"))],
         // Linea: o Blockscout primeiro, sem chave; a Alchemy so quando ele nao responde (a API
         // dele ficou em 503 em 30/10/2026, e a Atividade dizia "Linea nao atualizou").
         "linea": [
@@ -397,6 +407,8 @@ public enum Endpoints {
     /// audita o codigo), estas redes ficam com o Blockscout. Quem esgotar a cota tira do ar so o
     /// historico e os tokens fora da lista dessas quatro (na BNB, os tokens voltam pela
     /// lista do CoinGecko, `TokenListScan`); saldo, envio e troca nao passam por aqui.
+    /// A Plasma nao entra: a Alchemy responde o RPC dela, mas nao esses metodos
+    /// ("Unsupported method ... on plasma", 01/12/2026).
     /// Conferido ao vivo em 15/10/2026 (Base, Arbitrum e Polygon) e 16/10/2026 (BNB Chain,
     /// `eth_chainId` 0x38) com a conta publica de teste do BIP-39. Na BNB, o historico
     /// tambem le nonce, codigo, bloco, recibo e saldo do dono em bloco antigo pela mesma
@@ -419,9 +431,11 @@ public enum Endpoints {
     }
 
     /// Quais ERC-20 uma conta tem (`TokenIndex`). As mesmas instancias do Blockscout do
-    /// historico; na Avalanche e na Plasma, a API propria do Routescan; na Base, Arbitrum
-    /// e Polygon, onde o Blockscout responde 403 desde outubro de 2026, a Alchemy; na BNB
-    /// Chain, tambem a Alchemy (16/10/2026, 145 tokens com saldo em tres paginas).
+    /// historico; na Avalanche, a API propria do Routescan; na Base, Arbitrum e Polygon,
+    /// onde o Blockscout responde 403 desde outubro de 2026, a Alchemy; na BNB Chain, tambem
+    /// a Alchemy (16/10/2026, 145 tokens com saldo em tres paginas). A Plasma saiu em
+    /// 01/12/2026: o Routescan deixou de atender a rede e a Alchemy nao tem
+    /// `alchemy_getTokenBalances` nela; os tokens vem da lista do CoinGecko (`TokenListScan`).
     /// Conferido ao vivo em 04/10/2026 com a conta publica de teste do BIP-39: `200` e a
     /// lista de tokens em todas (de 0 a 50 itens, a maioria isca de golpe). X Layer e
     /// Sonic ficam de fora: nenhum indexador sem chave atende (Blockscout e Routescan
@@ -437,7 +451,6 @@ public enum Endpoints {
         "unichain": .init(name: "blockscout", baseURL: url("https://unichain.blockscout.com/api/v2")),
         "celo": .init(name: "blockscout", baseURL: url("https://celo.blockscout.com/api/v2")),
         "avalanche": .init(name: "routescan", baseURL: url("https://api.routescan.io/v2/network/mainnet/evm/43114")),
-        "plasma": .init(name: "routescan", baseURL: url("https://api.routescan.io/v2/network/mainnet/evm/9745")),
         ]
         // Na BNB Chain so a Alchemy indexa (sem a chave, os tokens vem pela lista do CoinGecko, `TokenListScan`).
         if let bnb = alchemyProvider("bnb").first { index["bnb"] = bnb }
@@ -513,6 +526,10 @@ public enum Endpoints {
     public static let tradeSimulation: [String: [ProviderPool.Provider]] = [
         "ethereum": [
             .init(name: "publicnode", baseURL: url("https://ethereum-rpc.publicnode.com")),
+            // O dRPC publico da 429 a partir da ~5a chamada seguida (02/12/2026): com so duas fontes, toda
+            // simulacao de troca e de venda na Ethereum virava "nao testada". O MEV Blocker (ja usado para
+            // transmitir a troca) simula igual ao PublicNode e da -38015 na queima de gas; o dRPC fica de reserva.
+            .init(name: "mevblocker", baseURL: url("https://rpc.mevblocker.io")),
             .init(name: "drpc", baseURL: url("https://eth.drpc.org")),
         ],
         "arbitrum": [
@@ -550,6 +567,9 @@ public enum Endpoints {
         ],
         "unichain": [
             .init(name: "publicnode", baseURL: url("https://unichain-rpc.publicnode.com")),
+            // O RPC oficial passou a simular (conferido em 02/12/2026): terceira fonte, para o 429 do dRPC
+            // publico nao derrubar a simulacao como na Ethereum.
+            .init(name: "unichain", baseURL: url("https://mainnet.unichain.org")),
             .init(name: "drpc", baseURL: url("https://unichain.drpc.org")),
         ],
         "sonic": [

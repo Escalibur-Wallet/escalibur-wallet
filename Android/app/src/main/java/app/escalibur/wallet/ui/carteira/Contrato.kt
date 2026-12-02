@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -191,12 +190,11 @@ fun AvisoDoContrato(id: String, modifier: Modifier = Modifier) {
  * leitura, ele some. Ao sair da tela, a leitura e cancelada pelo pedido (a espera da ponte nao para sozinha com a corrotina); nada e
  * guardado entre sessoes. `aoLer`: cada cartao novo, ou `{"semLeitura": true}`, para o adicionar moeda e a troca. `troca`: na revisao
  * da troca, o alvo dela (o nucleo le o token comprado e a compra na moeda da rede). `rodape`: o que vai dentro do cartao, no fim (a
- * caixa de aceite da troca). `desenho`: o desenho do cartao, `simples` so no adicionar moeda.
+ * caixa de aceite da troca).
  */
 @Composable
 fun LeituraDoContrato(
     id: String, modifier: Modifier = Modifier, troca: String? = null, aoLer: (JSONObject) -> Unit = {},
-    desenho: EstiloDaLeitura = EstiloDaLeitura.padrao,
     rodape: @Composable ColumnScope.(JSONObject) -> Unit = {},
 ) {
     var cartao by remember(id, troca) { mutableStateOf(if (podeLerContrato(id)) cartaoLendo() else null) }
@@ -221,15 +219,8 @@ fun LeituraDoContrato(
         aoLer(lido)
     }
     val c = cartao ?: return
-    CartaoDaLeitura(c, modifier, aoTentarDeNovo = { tentativa += 1 }, desenho = desenho) { rodape(c) }
+    CartaoDaLeitura(c, modifier, aoTentarDeNovo = { tentativa += 1 }) { rodape(c) }
 }
-
-/**
- * O desenho do cartao da leitura (o `ContractReadingStyle` do iOS). `padrao`: a marca num quadrado com o fundo do nivel e um ponto em
- * cada achado (detalhe do token, revisao da troca, destino do envio). `simples`: o glifo solto, sem fundo, e um traco curto desenhado
- * no lugar do ponto (so o adicionar moeda, pedido do dono, 30/11/2026).
- */
-enum class EstiloDaLeitura { padrao, simples }
 
 /** O token em EVM ou Solana, as redes com leitura (o `ContractReading.supports` do Kit), pelo id ("rede:contrato"). */
 fun podeLerContrato(id: String): Boolean {
@@ -273,12 +264,14 @@ fun LeituraDoDestino(chave: String, modifier: Modifier = Modifier, aoMostrar: (B
 
 /**
  * O cartao da leitura do contrato (o `ContractReadingCardView` do iOS): um `Cartao` so, com duas colunas fixas. A coluna A (36 dp)
- * leva a marca do nivel e o ponto de cada achado; a coluna B, todo o texto. A cor fica na marca; o titulo so vai em vermelho no risco
- * alto. O teste e um painel de rotulo e valor, sem cor nem peso, com a ressalva sempre a vista.
+ * leva a marca do nivel, o glifo solto e sem fundo, e o traco curto de cada achado; a coluna B, todo o texto. A cor fica na marca; o
+ * titulo so vai em vermelho no risco alto. O teste e um painel de rotulo e valor, sem cor nem peso, com a ressalva sempre a vista. Um
+ * desenho so em todas as telas (detalhe do token, revisao da troca, destino do envio, adicionar moeda): pedido do dono, 30/11/2026 no
+ * adicionar moeda e 01/12/2026 em todas.
  */
 @Composable
 fun CartaoDaLeitura(
-    c: JSONObject, modifier: Modifier = Modifier, aoTentarDeNovo: (() -> Unit)? = null, desenho: EstiloDaLeitura = EstiloDaLeitura.padrao,
+    c: JSONObject, modifier: Modifier = Modifier, aoTentarDeNovo: (() -> Unit)? = null,
     rodape: @Composable ColumnScope.() -> Unit = {},
 ) {
     fun texto(o: JSONObject, chave: String) = o.optString(chave).takeIf { o.has(chave) && !o.isNull(chave) && it.isNotEmpty() }
@@ -290,7 +283,7 @@ fun CartaoDaLeitura(
             Cartao(Modifier.animateContentSize(tween(180))) {
                 Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
-                    MarcaDoNivel(tom, fase, c.optBoolean("spinsInMark"), desenho)
+                    MarcaDoNivel(tom, fase, c.optBoolean("spinsInMark"))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(c.optString("heading"), style = estilo(Tipo.nota), color = Paleta.tintaSuave)
                         Text(c.optString("title"), style = estilo(Tipo.cabecalho), color = if (tom == "high") Paleta.baixa else Paleta.tinta)
@@ -313,7 +306,7 @@ fun CartaoDaLeitura(
                 val linhas = c.optJSONArray("lines").objetos()
                 if (linhas.isNotEmpty()) {
                     Column(Modifier.padding(top = Espaco.base), verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
-                        for (linha in linhas) LinhaDoAchado(linha, desenho)
+                        for (linha in linhas) LinhaDoAchado(linha)
                     }
                 }
                 c.optJSONObject("saleTest")?.let { PainelDoTeste(it, Modifier.padding(top = Espaco.base)) }
@@ -328,22 +321,18 @@ fun CartaoDaLeitura(
     }
 }
 
-/** A marca do nivel, 36 x 36 (o `LevelMark` do iOS): a unica cor do cartao. No `simples`, o glifo sem o fundo, na cor do nivel. */
+/**
+ * A marca do nivel (o `LevelMark` do iOS): a unica cor do cartao. O glifo fica solto, sem fundo, na cor do nivel; o quadro de 36 x 36
+ * so guarda a coluna A.
+ */
 @Composable
-private fun MarcaDoNivel(tom: String, fase: String, girando: Boolean, desenho: EstiloDaLeitura) {
-    val fundo = when {
-        desenho == EstiloDaLeitura.simples -> Color.Transparent
-        girando -> Paleta.trilho
-        tom == "high" -> Paleta.baixaFundo
-        tom == "caution" -> Paleta.cautelaFundo
-        else -> Paleta.trilho
-    }
+private fun MarcaDoNivel(tom: String, fase: String, girando: Boolean) {
     val cor = when (tom) {
         "high" -> Paleta.baixa
         "caution" -> Paleta.cautela
         else -> Paleta.tintaSuave
     }
-    Box(Modifier.size(36.dp).clip(RoundedCornerShape(Raio.trilho)).background(fundo).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+    Box(Modifier.size(36.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
         when {
             girando -> Girando(Paleta.tintaSuave, 16.dp)
             fase == "failed" -> Icone(Icones.interrogacao, cor, tamanho = 18.dp)
@@ -355,26 +344,20 @@ private fun MarcaDoNivel(tom: String, fase: String, girando: Boolean, desenho: E
 }
 
 /**
- * Um achado (o `FindingRow` do iOS): o ponto de 6 dp no centro da coluna A, e o texto com o peso e o brilho do nivel. No `simples`, um
- * traco de 6 x 1,5 dp no lugar do ponto, na mesma altura; desenhado, fora do que o leitor de tela diz.
+ * Um achado (o `FindingRow` do iOS): um traco curto de 6 x 1,5 dp no centro da coluna A, na cor do nivel, na altura do meio da
+ * primeira linha, e o texto com o peso e o brilho do nivel. O traco e desenhado, fora do que o leitor de tela diz.
  */
 @Composable
-private fun LinhaDoAchado(linha: JSONObject, desenho: EstiloDaLeitura) {
+private fun LinhaDoAchado(linha: JSONObject) {
     val tom = linha.optString("tone")
-    val ponto = when (tom) {
+    val traco = when (tom) {
         "high" -> Paleta.baixa
         "caution" -> Paleta.cautela
         else -> Paleta.tintaApagada
     }
     Row(Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = linha.optString("spoken", linha.optString("text")) }) {
-        if (desenho == EstiloDaLeitura.simples) {
-            Box(Modifier.width(36.dp).padding(top = 10.25.dp), contentAlignment = Alignment.TopCenter) {
-                Box(Modifier.size(width = 6.dp, height = 1.5.dp).clip(CircleShape).background(ponto))
-            }
-        } else {
-            Box(Modifier.width(36.dp).padding(top = 8.dp), contentAlignment = Alignment.TopCenter) {
-                Box(Modifier.size(6.dp).clip(CircleShape).background(ponto))
-            }
+        Box(Modifier.width(36.dp).padding(top = 10.25.dp), contentAlignment = Alignment.TopCenter) {
+            Box(Modifier.size(width = 6.dp, height = 1.5.dp).clip(CircleShape).background(traco))
         }
         Spacer(Modifier.width(Espaco.sm))
         Text(linha.optString("text"), style = estilo(Tipo.corpo).copy(fontWeight = if (tom == "high") FontWeight.SemiBold else FontWeight.Normal),

@@ -104,11 +104,18 @@ public actor TradeStateReader {
     static func address(_ address: EVMAddress) -> JSONValue { .string("0x" + Hex.encode(address.bytes)) }
 
     /// Os RPCs de leitura da rede e, depois, os de simulacao que nao estao na lista (mais
-    /// fontes para quando os publicos devolvem 429).
+    /// fontes para quando os publicos devolvem 429). O MEV Blocker fica so na simulacao: aqui
+    /// iriam o nonce, o saldo e as permissoes do Permit2 do endereco do dono (terceira revisao,
+    /// 02/12/2026; a politica de privacidade diz que ele recebe o endereco so ao simular a troca).
     func readProviders(_ chain: Chain) -> [ProviderPool.Provider] {
         let base = Endpoints.evm[chain.id] ?? []
         let known = Set(base.map(\.baseURL))
-        return base + (Endpoints.tradeSimulation[chain.id] ?? []).filter { !known.contains($0.baseURL) }
+        return base + (Endpoints.tradeSimulation[chain.id] ?? []).filter { !known.contains($0.baseURL) && !Self.simulationOnly($0) }
+    }
+
+    /// Fonte de simulacao que nunca entra nas leituras do endereco do dono.
+    static func simulationOnly(_ provider: ProviderPool.Provider) -> Bool {
+        provider.name == "mevblocker" || provider.baseURL.host?.lowercased() == "rpc.mevblocker.io"
     }
 
     // MARK: Estado da rede

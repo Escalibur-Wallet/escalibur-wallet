@@ -60,6 +60,7 @@ import app.escalibur.wallet.ui.comp.Icone
 import app.escalibur.wallet.ui.comp.Icones
 import app.escalibur.wallet.ui.comp.Interruptor
 import app.escalibur.wallet.ui.comp.PixelsCifrando
+import app.escalibur.wallet.ui.comp.SobreOTeclado
 import app.escalibur.wallet.ui.comp.Sugestoes
 import app.escalibur.wallet.ui.comp.TecladoDePalavras
 import app.escalibur.wallet.ui.comp.TipoDeFaixa
@@ -129,30 +130,54 @@ fun TelaDoSafeKeyboard() {
 }
 
 /**
- * O toque em "Safe Keyboard", na tela de digitar as palavras (o KeyboardInfoSheet do iOS): o que o
- * teclado e, com a animacao, e o botao de desligar. No Super Security ele nao desliga.
+ * O toque em "Safe Keyboard" (o KeyboardInfoSheet do iOS): o que o teclado e, e o botao de desligar. No
+ * Super Security ele nao desliga. Onde a tela exige o teclado mesmo com o ajuste desligado (a primeira
+ * carteira, a conferencia da copia), desligar nao mudaria nada: no lugar, `aoSistema`, o teclado do
+ * celular so nesta tela. `obrigatorio`: a tela exige o teclado (inclusive escolhendo as palavras da primeira carteira),
+ * e "Desativar" nao aparece, porque nao mudaria esta tela. Nada do que foi digitado aparece aqui.
  */
 @Composable
-fun FolhaDoSafeKeyboard(aoFechar: () -> Unit) {
+fun FolhaDoSafeKeyboard(tipo: SobreOTeclado = SobreOTeclado.frase, aoSistema: (() -> Unit)? = null, obrigatorio: Boolean = false, aoFechar: () -> Unit) {
     val escopo = rememberCoroutineScope()
     var erro by remember { mutableStateOf<String?>(null) }
     BackHandler(onBack = aoFechar)
     Column(Modifier.fillMaxSize().background(Paleta.corpo).navigationBarsPadding()) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Espaco.margem).padding(bottom = Espaco.md)) {
-            DemoDoTeclado(Modifier.padding(top = Espaco.md), superficie = Paleta.vazio)
-            Text("Safe Keyboard", style = estilo(Tipo.titulo), color = Paleta.tinta, modifier = Modifier.padding(top = Espaco.lg))
-            Text(t("Feito para a segurança das palavras: desenhado pelo próprio app, no lugar do teclado do celular."),
+            // A animacao e a do teclado das palavras: no de texto, ela mostraria outro teclado.
+            if (tipo != SobreOTeclado.texto) DemoDoTeclado(Modifier.padding(top = Espaco.md), superficie = Paleta.vazio)
+            Text("Safe Keyboard", style = estilo(Tipo.titulo), color = Paleta.tinta,
+                 modifier = Modifier.padding(top = if (tipo == SobreOTeclado.texto) Espaco.md else Espaco.lg))
+            Text(if (tipo == SobreOTeclado.texto) t("Desenhado pelo próprio app para os campos de texto, no lugar do teclado do celular.")
+                 else t("Feito para a segurança das palavras: desenhado pelo próprio app, no lugar do teclado do celular."),
                  style = estilo(Tipo.corpo), color = Paleta.tintaSuave, modifier = Modifier.padding(top = Espaco.xs))
             Column(
                 Modifier.padding(top = Espaco.lg).fillMaxWidth().clip(RoundedCornerShape(Raio.cartao)).background(Paleta.trilho).padding(Espaco.base),
                 verticalArrangement = Arrangement.spacedBy(Espaco.md),
             ) {
-                Ponto(Icones.wifiRiscado, t("Sem conexão com a internet"),
-                      t("O teclado não tem conexão nenhuma, e esta tela inteira fica sem internet."))
-                Ponto(Icones.olhoRiscado, t("O teclado do celular não vê as letras"),
-                      t("Nada de previsão, ditado ou palavra aprendida. E as palavras nunca saem do celular."))
-                Ponto(Icones.cadeadoCheio, t("Cifrado na tela"), t("Na tela, cada letra vira um símbolo que muda. Nada é gravado no celular."))
-                Text(t("As sugestões e as teclas acesas mostram a palavra: digite longe de olhos e câmeras."), style = estilo(Tipo.nota), color = Paleta.tintaApagada)
+                when (tipo) {
+                    SobreOTeclado.frase -> {
+                        Ponto(Icones.wifiRiscado, t("Sem conexão com a internet"),
+                              t("O teclado não tem conexão nenhuma, e esta tela inteira fica sem internet."))
+                        Ponto(Icones.olhoRiscado, t("O teclado do celular não vê as letras"),
+                              t("Nada de previsão, ditado ou palavra aprendida. E as palavras nunca saem do celular."))
+                        Ponto(Icones.cadeadoCheio, t("Cifrado na tela"), t("Na tela, cada letra vira um símbolo que muda. Nada é gravado no celular."))
+                    }
+                    SobreOTeclado.palavra -> {
+                        Ponto(Icones.olhoRiscado, t("O teclado do celular não vê as letras"),
+                              t("Nada de previsão, ditado ou palavra aprendida. E as palavras nunca saem do celular."))
+                        Ponto(Icones.wifiRiscado, t("Sem conexão com a internet"),
+                              t("O próprio teclado não tem conexão nenhuma. As teclas escrevem direto no campo do app."))
+                    }
+                    SobreOTeclado.texto -> {
+                        Ponto(Icones.olhoRiscado, t("O teclado do celular não vê as letras"),
+                              t("Sem previsão, ditado nem palavra aprendida no dicionário do aparelho."))
+                        Ponto(Icones.wifiRiscado, t("Sem conexão com a internet"),
+                              t("O próprio teclado não tem conexão nenhuma. As teclas escrevem direto no campo do app."))
+                    }
+                }
+                if (tipo != SobreOTeclado.texto) {
+                    Text(t("As sugestões e as teclas acesas mostram a palavra: digite longe de olhos e câmeras."), style = estilo(Tipo.nota), color = Paleta.tintaApagada)
+                }
             }
             erro?.let { Faixa(TipoDeFaixa.falha, it, Modifier.padding(top = Espaco.md)) }
         }
@@ -161,10 +186,19 @@ fun FolhaDoSafeKeyboard(aoFechar: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(Espaco.sm), horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             BotaoPrimario(t("Continuar digitando"), acao = aoFechar)
-            if (App.estado.reforcado) {
-                Text(t("No Super Security, o Safe Keyboard fica sempre ligado."), style = estilo(Tipo.nota), color = Paleta.tintaApagada)
-            } else {
-                BotaoSecundario(t("Desativar o Safe Keyboard")) {
+            when {
+                App.estado.reforcado ->
+                    Text(t("No Super Security, o Safe Keyboard fica sempre ligado."), style = estilo(Tipo.nota), color = Paleta.tintaApagada)
+                // A tela exige o teclado: desligar o ajuste nao o tiraria daqui. O aviso do globo vem junto.
+                aoSistema != null -> {
+                    BotaoSecundario(t("Usar o teclado do celular")) {
+                        aoFechar()
+                        aoSistema()
+                    }
+                    Text(t("Só para frases em japonês, chinês ou coreano, que o Safe Keyboard não escreve. O teclado do celular recebe as letras que você digitar."),
+                         style = estilo(Tipo.nota), color = Paleta.tintaApagada)
+                }
+                App.estado.tecladoProprio && !obrigatorio -> BotaoSecundario(t("Desativar o Safe Keyboard")) {
                     escopo.launch {
                         erro = gravarSafeKeyboard(false)
                         if (erro == null) aoFechar()

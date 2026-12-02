@@ -45,6 +45,17 @@ struct TokenRecognitionTests {
         #expect(identity(id: "tether", symbol: "usdt", name: "Tether") == nil)
         #expect(identity(id: "shiba-inu-fake", symbol: "ETH", name: "Ether") == nil)
         #expect(identity(id: "some-coin", symbol: "U\u{0405}DC", name: "USD Coin") == nil)
+        // Os mesmos protegidos da busca de moedas (terceira revisao, 02/12/2026): 0 e O iguais, o USDT0, e o XAUT0 so com o
+        // id do emissor.
+        #expect(TokenRecognitionRules.collides(id: "x", symbol: "LD0"))
+        #expect(TokenRecognitionRules.collides(id: "x", symbol: "USDT0"))
+        #expect(TokenRecognitionRules.collides(id: "x", symbol: "XAUT0"))
+        #expect(!TokenRecognitionRules.collides(id: "tether-gold-tokens", symbol: "XAUT0"))
+        #expect(TokenRecognitionRules.collides(id: "lido-dao", symbol: "LIDO"))
+        // Moeda comum fora da lista continua reconhecida.
+        #expect(!TokenRecognitionRules.collides(id: "floki", symbol: "FLOKI"))
+        #expect(!TokenRecognitionRules.collides(id: "turbo", symbol: "TURBO"))
+        #expect(!TokenRecognitionRules.collides(id: "brett", symbol: "BRETT"))
     }
 
     @Test("Nome do CoinGecko com link ou isca passa pelo filtro de golpe")

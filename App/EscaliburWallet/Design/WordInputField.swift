@@ -26,7 +26,8 @@ struct WordInputField: UIViewRepresentable {
     var ownKeyboard = false
     /// A tecla do globo do teclado proprio: a tela volta para o teclado do iPhone.
     var onSystemKeyboard: (() -> Void)?
-    /// O toque em "Safe Keyboard": a tela abre a explicacao do teclado.
+    /// O toque em "Safe Keyboard": a tela abre a explicacao do teclado. Nil: o proprio teclado abre a
+    /// explicacao (`SafeKeyboardInfo`), para o nome nunca ficar sem toque (pedido do dono, 01/12/2026).
     var onKeyboardInfo: (() -> Void)?
     /// Os idiomas das palavras ja fechadas, para o teclado proprio sugerir os deles primeiro.
     var languages: Set<BIP39Language>? = nil
@@ -108,9 +109,16 @@ struct WordInputField: UIViewRepresentable {
             let offers = parent.onSystemKeyboard != nil
             if model.offersSystemKeyboard != offers { model.offersSystemKeyboard = offers }
             model.systemKeyboard = { [weak self] in self?.parent.onSystemKeyboard?() }
-            let informs = parent.onKeyboardInfo != nil
+            // Antes so a tela de importar passava a explicacao, e na conferencia das palavras (criar,
+            // ver as palavras, envelope) o nome do teclado nao abria nada.
+            let informs = parent.onKeyboardInfo != nil || SafeKeyboardInfo.canPresent(from: field)
             if model.offersInfo != informs { model.offersInfo = informs }
-            model.info = { [weak self] in self?.parent.onKeyboardInfo?() }
+            model.info = { [weak self, weak field] in
+                guard let self else { return }
+                if let handler = self.parent.onKeyboardInfo { return handler() }
+                guard let field else { return }
+                SafeKeyboardInfo.present(from: field, kind: .word)
+            }
             let showing = field.inputView != nil
             guard own != showing else { return }
             if own {

@@ -5245,5 +5245,19 @@
     "zh-Hans": "目前无法抹除这部手机上的所有内容。请重试。",
     "vi": "Hiện không thể xóa mọi thứ khỏi điện thoại này. Hãy thử lại.",
     "ar": "تعذّر مسح كل شيء من هذا الهاتف الآن. حاول مجددًا."
+  },
+  "Desenhado pelo próprio app para os campos de texto, no lugar do teclado do celular.": {
+    "en": "Drawn by the app itself for text fields, instead of the phone keyboard.",
+    "es": "Dibujado por la propia app para los campos de texto, en lugar del teclado del teléfono.",
+    "fr": "Dessiné par l’app elle-même pour les champs de texte, à la place du clavier du téléphone.",
+    "de": "Von der App selbst für Textfelder gezeichnet, statt der Handytastatur.",
+    "hi": "टेक्स्ट फ़ील्ड के लिए फ़ोन कीबोर्ड की जगह ख़ुद ऐप का बनाया हुआ.",
+    "id": "Digambar oleh aplikasi sendiri untuk kolom teks, bukan keyboard ponsel.",
+    "ja": "テキスト入力欄のために、スマートフォンのキーボードではなくアプリ自身が描いています。",
+    "ko": "텍스트 입력란을 위해 휴대폰 키보드 대신 앱이 직접 그립니다.",
+    "tr": "Metin alanları için telefon klavyesi yerine uygulamanın kendisi tarafından çizilir.",
+    "zh-Hans": "由应用自己为文本输入框绘制，而不是手机键盘。",
+    "vi": "Do chính ứng dụng vẽ cho các ô nhập văn bản, thay cho bàn phím của điện thoại.",
+    "ar": "يرسمها التطبيق نفسه لحقول النص، بدلًا من لوحة مفاتيح الهاتف."
   }
 }

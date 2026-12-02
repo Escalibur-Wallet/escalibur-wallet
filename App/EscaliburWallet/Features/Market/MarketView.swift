@@ -7,6 +7,9 @@ import SwiftUI
 ///
 /// Sem "tokens em alta", sem navegador de dApps, sem promocao: so dado publico de
 /// mercado, que e igual para todo mundo e nao revela nada da carteira do dono.
+///
+/// A busca acha qualquer moeda (pedido do dono, 01/12/2026): primeiro as da lista que casam, depois a pesquisa geral de
+/// Receber (`CoinSearchResults`), com os mesmos estados, o mesmo teto e a mesma porta para o texto que parece segredo.
 struct MarketView: View {
     @Environment(AppSession.self) private var session
     @Environment(Router.self) private var router
@@ -20,6 +23,9 @@ struct MarketView: View {
     /// De onde e de quando e a lista na tela; `isStale` quando as fontes falharam agora
     /// e a lista e a ultima boa.
     @State private var snapshot: MarketSnapshot?
+    /// Achada so pelo CoinPaprika (o CoinGecko em pausa): o id dela nao e do CoinGecko, e a pagina da moeda nao tem de onde
+    /// ler. Abre no mesmo destino da busca de Receber.
+    @State private var receiving: CoinSearchResult?
 
     /// A ordem da lista. Relevancia e a do CoinGecko (valor de mercado).
     enum Order: String, CaseIterable, Hashable {
@@ -69,12 +75,29 @@ struct MarketView: View {
         return coins.filter { $0.symbol.localizedCaseInsensitiveContains(query) || $0.name.localizedCaseInsensitiveContains(query) }
     }
 
+    /// Da lista, as que a pesquisa geral achou e o filtro por nome e simbolo nao casa (buscar "binancecoin" acha o BNB pelo
+    /// id): a linha dela da lista, sem repetir as filtradas. Sem isto, ela sumia das duas partes.
+    private var foundInList: [MarketCoin] {
+        guard CoinSearchResults.isSearching(query), case .loaded(let results)? = CoinSearchStore.shared.status(query) else { return [] }
+        var seen = Set(filtered.map(\.id))
+        return results.compactMap { result in
+            guard seen.insert(result.id).inserted else { return nil }
+            return coins.first { $0.id == result.id }
+        }
+    }
+
+    /// A moeda achada so pelo CoinPaprika vai ao Receber, e a carteira so de observar nao recebe pelo app (pedido do dono,
+    /// 22/10/2026): a linha dela nao abre nada.
+    private func opensNothing(_ result: CoinSearchResult) -> Bool {
+        session.selectedWallet?.isObserveOnly == true && result.id.hasPrefix(CoinCatalog.paprikaPrefix)
+    }
+
     var body: some View {
         NavigationStack(path: Bindable(router).marketPath) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     TabTitle(String(localized: "Mercado"))
-                    SearchField(prompt: String(localized: "Buscar moeda"), text: $query, focus: $searching)
+                    SearchField(prompt: String(localized: "Buscar qualquer moeda"), text: $query, focus: $searching)
                         .padding(.horizontal, Space.gutter).padding(.top, Space.sm)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: Space.xs) {
@@ -131,6 +154,17 @@ struct MarketView: View {
                             NavigationLink(value: coin) { MarketRow(coin: coin, currency: session.currency) }
                                 .buttonStyle(RowStyle())
                         }
+                        let byID = foundInList
+                        ForEach(byID) { coin in
+                            NavigationLink(value: coin) { MarketRow(coin: coin, currency: session.currency) }
+                                .buttonStyle(RowStyle())
+                        }
+                        if CoinSearchResults.isSearching(query) {
+                            CoinSearchResults(query: query, listedIDs: Set(coins.map(\.id)), nothingListed: filtered.isEmpty && byID.isEmpty,
+                                              verifiedIDs: CoinSearchResults.verifiedIDs, surface: .void, ringColor: Palette.void,
+                                              failureNote: String(localized: "O CoinGecko não respondeu agora. Aparecem só as moedas da lista."),
+                                              inert: { opensNothing($0) }, onSelect: { openSearchResult($0) })
+                        }
                     }
                     .padding(.top, Space.sm)
                     .animation(Motion.fade, value: favoriteIDs)
@@ -144,6 +178,7 @@ struct MarketView: View {
                 .padding(.bottom, Space.xl)
             }
             .dismissesKeyboard($searching)
+            .coinSearch($query)
             // Lista viva: atualiza a cada 30 s so enquanto ela esta na tela e o app na
             // frente. Abrir uma moeda, trocar de aba ou sair do app para a atualizacao.
             .task(id: scenePhase) {
@@ -160,10 +195,25 @@ struct MarketView: View {
             .navigationDestination(for: MarketCoin.self) { coin in
                 MarketCoinDetail(coin: coin)
             }
+            .navigationDestination(for: CoinSearchResult.self) { result in
+                MarketCoinDetail(result: result)
+            }
+            .sheet(item: $receiving) { result in ReceiveSheet(preselected: nil, initialResult: result) }
             .onAppear { openPendingCoin() }
             .onChange(of: router.pendingCoinID) { openPendingCoin() }
             .onChange(of: coins.isEmpty) { openPendingCoin() }
         }
+    }
+
+    /// Tocou numa moeda da pesquisa geral: a pagina dela no Mercado, pelo id do CoinGecko. A achada so pelo CoinPaprika vai
+    /// ao destino da busca de Receber.
+    private func openSearchResult(_ result: CoinSearchResult) {
+        guard !opensNothing(result) else { return }
+        guard !result.id.hasPrefix(CoinCatalog.paprikaPrefix) else {
+            receiving = result
+            return
+        }
+        router.marketPath.append(result)
     }
 
     /// A moeda de um alerta de preco tocado, assim que a lista tiver chegado.
@@ -319,8 +369,21 @@ struct MarketCoinDetail: View {
     @Environment(Router.self) private var router
     @Environment(Portfolio.self) private var portfolio
     let coin: MarketCoin
+    /// Achada na pesquisa geral, fora da lista das maiores: sem preco nem linha de 7 dias na mao (a pagina le tudo pelo id do
+    /// CoinGecko), sem coracao e sem sino (o Mercado e os alertas so mostram as da lista).
+    var searchResult: CoinSearchResult? = nil
+    /// Moeda da busca fora da lista verificada que a carteira nao tem: o Receber da busca (as redes, o contrato e o Adicionar).
+    @State private var receiving: CoinSearchResult?
 
     private var tradable: Asset? { CoinTrade.asset(for: coin.id) }
+
+    /// A moeda da busca fora da lista verificada: a pagina diz isso embaixo do titulo, e a logo dela nao fica no disco.
+    private var unverified: Bool {
+        searchResult.map { !CoinSearchResults.verifiedIDs.contains($0.id) } ?? false
+    }
+
+    /// So a moeda da busca fora da lista verificada: a verificada recebe pelo Receber de sempre.
+    private var receivable: CoinSearchResult? { unverified ? searchResult : nil }
 
     /// O que a carteira tem desta moeda, na rede onde ha mais: e o que Vender oferece.
     private var held: Asset? {
@@ -333,8 +396,13 @@ struct MarketCoinDetail: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                if unverified {
+                    Text("Fora da lista verificada").typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                        .padding(.horizontal, Space.gutter).padding(.bottom, Space.sm)
+                        .accessibilityIdentifier("mercado-fora-da-lista")
+                }
                 MarketChartSection(coingeckoID: coin.id, symbol: coin.symbol, name: coin.name,
-                                   livePrice: coin.price, liveChange: coin.change24h,
+                                   livePrice: searchResult == nil ? coin.price : nil, liveChange: searchResult == nil ? coin.change24h : nil,
                                    isStable: ["tether", "usd-coin", "dai"].contains(coin.id), seed: coin.sparkline)
                 MarketFacts(coin: coin)
                     .padding(.horizontal, Space.gutter)
@@ -350,19 +418,22 @@ struct MarketCoinDetail: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 HStack(spacing: 6) {
-                    CoinLogo(coingeckoID: coin.id, symbol: coin.symbol, size: 20, remoteURL: coin.imageURL)
+                    // Fora da lista verificada, as letras: a logo que o CoinGecko serve para ela nao vai para o disco.
+                    CoinLogo(coingeckoID: coin.id, symbol: coin.symbol, size: 20, remoteURL: coin.imageURL, unverified: unverified)
                     Text(verbatim: coin.name).typeStyle(.action).foregroundStyle(Palette.ink)
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                HStack(spacing: 0) {
-                    PriceAlertBell(coin: coin)
-                    FavoriteButton(coingeckoID: coin.id)
+                if searchResult == nil {
+                    HStack(spacing: 0) {
+                        PriceAlertBell(coin: coin)
+                        FavoriteButton(coingeckoID: coin.id)
+                    }
                 }
             }
         }
         .safeAreaInset(edge: .bottom) {
-            if session.selectedWallet?.isObserveOnly != true, tradable != nil || held != nil {
+            if session.selectedWallet?.isObserveOnly != true, tradable != nil || held != nil || receivable != nil {
                 ActionFooter {
                     HStack(spacing: Space.sm) {
                         if let held {
@@ -376,11 +447,25 @@ struct MarketCoinDetail: View {
                                 router.tradePreset = (tradable, false)
                                 router.tab = .trade
                             }
+                        } else if held == nil, let receivable {
+                            SecondaryButton(title: String(localized: "Receber \(coin.symbol.uppercased())"), height: Height.primary) {
+                                receiving = receivable
+                            }
                         }
                     }
                 }
             }
         }
+        .sheet(item: $receiving) { result in ReceiveSheet(preselected: nil, initialResult: result) }
+    }
+}
+
+extension MarketCoinDetail {
+    /// A pagina da moeda achada na pesquisa geral: so id, simbolo, nome, logo e posicao, o resto chega pelo id.
+    init(result: CoinSearchResult) {
+        self.init(coin: MarketCoin(id: result.id, symbol: result.symbol, name: result.name, imageURL: result.image, price: 0,
+                                   change24h: nil, marketCap: nil, volume24h: nil, rank: result.rank, sparkline: []),
+                  searchResult: result)
     }
 }
 

@@ -21,7 +21,8 @@ final class WordKeyboardModel {
 
     /// O globo aparece so onde a tela oferece o teclado do iPhone.
     var offersSystemKeyboard = false
-    /// "Safe Keyboard" vira um toque so onde a tela sabe abrir a explicacao.
+    /// "Safe Keyboard" vira um toque em todo campo (`WordInputField`): a tela abre a explicacao dela, ou o
+    /// proprio teclado abre (`SafeKeyboardInfo`). Desligado so na animacao dos Ajustes.
     var offersInfo = false
 
     @ObservationIgnored var insert: (Character) -> Void = { _ in }

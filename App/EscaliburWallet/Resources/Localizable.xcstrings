@@ -5756,6 +5756,82 @@
         }
       }
     },
+    "%@ · já adicionada" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · مضافة بالفعل"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · bereits hinzugefügt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · already added"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · ya añadida"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · déjà ajoutée"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · पहले से जोड़ी गई"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · sudah ditambahkan"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · 追加済み"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · 이미 추가됨"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · zaten eklendi"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · đã thêm"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · 已添加"
+          }
+        }
+      }
+    },
     "%@ · não verificado" : {
       "localizations" : {
         "ar" : {
@@ -95016,6 +95092,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "自上次获取账户以来，Escalibur Cold 上的 passphrase 已被开启或关闭，或尚未开启完成。设备只为当前开启的钱包签名。未传送也未签署任何内容。"
+          }
+        }
+      }
+    },
+    "Desenhado pelo próprio app para os campos de texto, no lugar do teclado do iPhone." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يرسمها التطبيق نفسه لحقول النص، بدلًا من لوحة مفاتيح الـ iPhone."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Von der App selbst für Textfelder gezeichnet, statt der iPhone-Tastatur."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drawn by the app itself for text fields, instead of the iPhone keyboard."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dibujado por la propia app para los campos de texto, en lugar del teclado del iPhone."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dessiné par l’app elle-même pour les champs de texte, à la place du clavier de l’iPhone."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "टेक्स्ट फ़ील्ड के लिए iPhone कीबोर्ड की जगह ख़ुद ऐप का बनाया हुआ."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Digambar oleh aplikasi sendiri untuk kolom teks, bukan keyboard iPhone."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "テキスト入力欄のために、iPhone のキーボードではなくアプリ自身が描いています。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "텍스트 입력란을 위해 iPhone 키보드 대신 앱이 직접 그립니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Metin alanları için iPhone klavyesi yerine uygulamanın kendisi tarafından çizilir."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Do chính ứng dụng vẽ cho các ô nhập văn bản, thay cho bàn phím của iPhone."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "由应用自己为文本输入框绘制，而不是 iPhone 键盘。"
           }
         }
       }
@@ -188312,6 +188464,82 @@
         }
       }
     },
+    "O CoinGecko não respondeu agora. Aparecem só as moedas da lista." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم تستجب CoinGecko الآن. تظهر عملات القائمة فقط."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoinGecko hat gerade nicht geantwortet. Es werden nur die Coins der Liste angezeigt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoinGecko didn't respond right now. Only coins on the list are shown."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoinGecko no respondió ahora. Solo aparecen las monedas de la lista."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoinGecko n’a pas répondu pour le moment. Seules les monnaies de la liste sont affichées."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoinGecko ने अभी जवाब नहीं दिया. सिर्फ़ सूची के कॉइन दिखाए जा रहे हैं."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoinGecko tidak merespons saat ini. Hanya koin dalam daftar yang ditampilkan."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "現在 CoinGecko から応答がありません。リストのコインのみ表示しています。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "지금 CoinGecko가 응답하지 않았습니다. 목록의 코인만 표시됩니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoinGecko şu an yanıt vermedi. Yalnızca listedeki coin'ler görünüyor."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoinGecko hiện chưa phản hồi. Chỉ hiển thị các coin trong danh sách."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoinGecko 暂时没有响应。只显示列表中的币种。"
+          }
+        }
+      }
+    },
     "O CoinGecko não respondeu agora. Aparecem só as moedas verificadas." : {
       "localizations" : {
         "ar" : {
@@ -204981,6 +205209,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "由 iPhone 自己检查价格，并在币种突破整数价位或 24 小时内大幅波动时通知你。中间没有 Escalibur 服务器。"
+          }
+        }
+      }
+    },
+    "O próprio teclado não tem conexão nenhuma. As teclas escrevem direto no campo do app." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لوحة المفاتيح نفسها لا تملك أي اتصال. تكتب المفاتيح مباشرة في حقل التطبيق."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Tastatur selbst hat überhaupt keine Verbindung. Die Tasten schreiben direkt in das Feld der App."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The keyboard itself has no connection at all. The keys type straight into the app’s field."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El propio teclado no tiene ninguna conexión. Las teclas escriben directo en el campo de la app."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le clavier lui-même n’a aucune connexion. Les touches écrivent directement dans le champ de l’app."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कीबोर्ड का अपना कोई कनेक्शन नहीं है. कुंजियाँ सीधे ऐप के फ़ील्ड में लिखती हैं."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keyboard ini sendiri tidak punya koneksi sama sekali. Tombolnya menulis langsung ke kolom aplikasi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キーボード自体は一切通信しません。キーはアプリの入力欄に直接入力します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "키보드 자체에는 어떤 연결도 없습니다. 키는 앱의 입력란에 바로 입력됩니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Klavyenin kendisinin hiçbir bağlantısı yoktur. Tuşlar doğrudan uygulamanın alanına yazar."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bản thân bàn phím hoàn toàn không có kết nối. Các phím gõ thẳng vào ô của ứng dụng."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "键盘本身完全没有网络连接。按键直接输入到应用的输入框中。"
           }
         }
       }
@@ -246821,6 +247125,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No rush: the app waits as long as it takes."
+          }
+        }
+      }
+    },
+    "Sem previsão, ditado nem palavra aprendida no dicionário do aparelho." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لا تنبؤات ولا إملاء ولا كلمات مُتعلَّمة في قاموس الجهاز."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine Vorhersagen, kein Diktat, keine gelernten Wörter im Gerätewörterbuch."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No predictions, dictation or learned words in the device dictionary."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin predicciones, dictado ni palabras aprendidas en el diccionario del dispositivo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pas de prédictions, de dictée ni de mots appris dans le dictionnaire de l’appareil."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "डिवाइस की डिक्शनरी में कोई प्रेडिक्शन, डिक्टेशन या सीखे हुए शब्द नहीं."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tanpa prediksi, dikte, atau kata yang dipelajari di kamus perangkat."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "デバイスの辞書には予測変換、音声入力、学習された単語はありません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "기기 사전에 예측, 받아쓰기, 학습된 단어가 없습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cihaz sözlüğünde tahmin, dikte ve öğrenilmiş kelime yok."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không dự đoán, đọc chính tả hay từ đã học trong từ điển của thiết bị."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设备词典中没有预测、听写或学习的单词。"
           }
         }
       }

@@ -43,7 +43,7 @@ struct EVMSellSimulationTests {
         S.RealEnvironment(prevRandao: BigUInt(bigEndian: randao), coinbase: BigUInt(bigEndian: header.miner.bytes), gasLimit: BigUInt(36_000_000), chainID: 1)
     }
 
-    @Test("Os seletores das chamadas sao o keccak das assinaturas; a venda pelo router vai sem gas")
+    @Test("Os seletores das chamadas sao o keccak das assinaturas; o caminho de venda do token vai no teto de gas de uma transacao; o pior bloco cabe")
     func selectors() throws {
         for (data, text) in [
             (S.pairCall(Self.router, token: Self.token), "getPair(address,address)"),
@@ -52,7 +52,9 @@ struct EVMSellSimulationTests {
             #expect(Array(data.prefix(4)) == Array(Hash.keccak256(Array(text.utf8)).prefix(4)), "\(text)")
         }
         let buy = try S.buyBlock(Self.router, token: Self.token, draw: Self.draw, value: 1_000)
-        let sell = try S.sellBlock(Self.router, token: Self.token, draw: Self.draw, amount: 2_000)
+        let pre = try S.preSaleBlock(Self.router, token: Self.token, draw: Self.draw, amount: 2_000)
+        let sale = try S.saleBlock(Self.router, token: Self.token, draw: Self.draw, amount: 2_000)
+        let directSwap = try S.swapBlock(.direct, router: Self.router, token: Self.token, pair: Self.pair, draw: Self.draw, amount: 2_000, out: 9)
         let direct = try S.deliveryBlock(.direct, token: Self.token, pair: Self.pair, draw: Self.draw, amount: 2_000)
         let forward = try S.deliveryBlock(.forwarder, token: Self.token, pair: Self.pair, draw: Self.draw, amount: 2_000)
         let swap = try S.swapBlock(.forwarder, router: Self.router, token: Self.token, pair: Self.pair, draw: Self.draw, amount: 2_000, out: 9)
@@ -60,8 +62,9 @@ struct EVMSellSimulationTests {
             (buy[1], "getAmountsOut(uint256,address[])"),
             (buy[2], "swapExactETHForTokensSupportingFeeOnTransferTokens(uint256,address[],address,uint256)"),
             (buy[3], "balanceOf(address)"),
-            (sell[1], "approve(address,uint256)"), (sell[2], "getAmountsOut(uint256,address[])"),
-            (sell[4], "swapExactTokensForTokensSupportingFeeOnTransferTokens(uint256,uint256,address[],address,uint256)"),
+            (pre[0], "approve(address,uint256)"), (pre[1], "getAmountsOut(uint256,address[])"), (pre[2], "balanceOf(address)"),
+            (sale[0], "swapExactTokensForTokensSupportingFeeOnTransferTokens(uint256,uint256,address[],address,uint256)"),
+            (sale[2], "balanceOf(address)"),
             (direct[1], "transfer(address,uint256)"), (direct[2], "balanceOf(address)"), (direct[3], "getReserves()"),
             (forward[1], "approve(address,uint256)"), (forward[2], "transferFrom(address,address,uint256)"),
             (swap[4], "swap(uint256,uint256,address,bytes)"),
@@ -69,8 +72,52 @@ struct EVMSellSimulationTests {
         for (call, text) in expected {
             #expect(Array(call.data.prefix(4)) == Array(Hash.keccak256(Array(text.utf8)).prefix(4)), "\(text)")
         }
-        for block in [buy, sell, direct, forward, swap] { #expect(block[0] == S.Call(to: Self.draw.probe, value: 0, data: [])) }
-        #expect(sell.map(\.explicitGas) == [true, true, true, true, false, true])
+        for block in [buy, direct, forward, swap] { #expect(block[0] == S.Call(to: Self.draw.probe, value: 0, data: [])) }
+        // A venda pelo router e a primeira do bloco dela, a sonda logo depois.
+        #expect(sale[S.saleProbeIndex] == S.Call(to: Self.draw.probe, value: 0, data: []) && S.saleProbeIndex == 1)
+        // No teto de gas de uma transacao (2^24): o `approve` e a venda pelo router, a entrega e o `swap` das rotas (o `approve`
+        // ao encaminhador leva o sorteado).
+        #expect(pre.map(\.atTransactionCap) == [true, false, false])
+        #expect(sale.map(\.atTransactionCap) == [true, false, false])
+        #expect(direct.map(\.atTransactionCap) == [false, true, false, false])
+        #expect(forward.map(\.atTransactionCap) == [false, false, true, false, false])
+        #expect(directSwap.map(\.atTransactionCap) == [false, true, false, true, false])
+        #expect(swap.map(\.atTransactionCap) == [false, false, true, false, true, false])
+        #expect(buy.allSatisfy { !$0.atTransactionCap })
+        // Toda chamada leva `gas`: o teto de uma transacao (nunca mais que uma transacao de verdade recebe), ou o sorteado.
+        #expect(EVMTransaction.maxGasLimit == 16_777_216)
+        for block in [buy, pre, sale, direct, forward, directSwap, swap] {
+            for call in block {
+                #expect(call.gas(Self.draw) == (call.atTransactionCap ? EVMTransaction.maxGasLimit : Self.draw.gas))
+                #expect(call.gas(Self.draw) <= EVMTransaction.maxGasLimit)
+            }
+        }
+        // Pior caso por bloco, no menor limite de bloco das redes com router (40 milhoes, Base e Optimism, 02/12/2026), com o gas
+        // sorteado no maximo: antes de cada chamada, o provedor confere o gas ja usado no bloco mais o pedido dela. Toda chamada
+        // conta o pedido inteiro como usado, fora a sonda e o saldo do embrulhado (codigo fixo, menos de 50 mil).
+        let blockFloor: UInt64 = 40_000_000
+        let top = S.Draw(sender: Self.draw.sender, probe: Self.draw.probe, forwarder: Self.draw.forwarder, forwarderTail: [1], divisor: 500,
+                         gas: S.Draw.gasRange.upperBound, balanceExtraPerMille: 1, gap: 40, soldPerMillion: 777_777, seed: [], tipPosition: 0,
+                         tipNoise: 0, minerOffset: 1)
+        var worst: UInt64 = 0
+        for block in [
+            try S.buyBlock(Self.router, token: Self.token, draw: top, value: 1_000),
+            try S.preSaleBlock(Self.router, token: Self.token, draw: top, amount: 2_000),
+            try S.saleBlock(Self.router, token: Self.token, draw: top, amount: 2_000),
+            try S.deliveryBlock(.direct, token: Self.token, pair: Self.pair, draw: top, amount: 2_000),
+            try S.deliveryBlock(.forwarder, token: Self.token, pair: Self.pair, draw: top, amount: 2_000),
+            try S.swapBlock(.direct, router: Self.router, token: Self.token, pair: Self.pair, draw: top, amount: 2_000, out: 9),
+            try S.swapBlock(.forwarder, router: Self.router, token: Self.token, pair: Self.pair, draw: top, amount: 2_000, out: 9),
+        ] {
+            var used: UInt64 = 0
+            for call in block {
+                worst = max(worst, used + call.gas(top))
+                #expect(used + call.gas(top) <= blockFloor)
+                used += call.to == top.probe || call.to == Self.router.wrappedNative ? 50_000 : call.gas(top)
+            }
+        }
+        // O `swap` pelo encaminhador: 2 x 2^24 + 2 x 3 milhoes + 2 x 50 mil.
+        #expect(worst == 2 * EVMTransaction.maxGasLimit + 2 * S.Draw.gasRange.upperBound + 100_000)
         #expect(forward[1].data == ERC20.approve(spender: Self.draw.forwarder, amount: 2_000) && forward[2].to == Self.draw.forwarder)
         #expect(swap[4].data == (try S.pairSwap.encodeCall([.uint(9), .uint(0), .address(Self.draw.sender), .bytes([])])))
     }
@@ -208,6 +255,23 @@ struct EVMSellSimulationTests {
         #expect(S.delivered([Self.probe, Self.ok(), Self.failed, Self.ok(), Self.ok()], route: .forwarder, pair: Self.pair, router: Self.router, amount: 1) == .impossible)
         #expect(S.swapped([Self.probe, Self.ok(), Self.ok(), Self.ok(Self.word(5)), Self.ok(), Self.ok(Self.word(9))], route: .forwarder) == .got(4))
         #expect(S.swapped([Self.probe, Self.ok(), Self.ok(Self.word(5)), Self.failed, Self.ok(Self.word(5))], route: .direct) == .reverted)
+        // A cotacao da volta que reverte (o token mexeu no par no `approve`): venda fora do formato, que o simulador leva a
+        // `saleRoundBroke`.
+        #expect(S.sold([Self.probe, Self.ok(), Self.failed, Self.ok(Self.word(7)), Self.ok(), Self.ok(Self.word(7))]) == .malformed)
+        #expect(S.sold([Self.probe, Self.ok(), Self.ok()]) == .malformed)
+        // Os dois blocos da venda pelo router (o ultimo do salto e o da venda), na ordem de `sold(_:)`.
+        #expect(S.sold(pre: [Self.ok(), Self.ok(Self.amounts(400_000_000)), Self.ok(Self.word(7))], sale: [Self.ok(), Self.probe, Self.ok(Self.word(7 + 352_000_000))])
+                == .taxBps(1_200, expectedOut: 400_000_000))
+        #expect(S.sold(pre: [Self.ok(), Self.ok(Self.amounts(400_000_000)), Self.ok(Self.word(7))], sale: [Self.failed, Self.probe, Self.ok(Self.word(7))]) == .reverted)
+        #expect(S.sold(pre: [Self.failed, Self.ok(Self.amounts(400_000_000)), Self.ok(Self.word(7))], sale: [Self.ok(), Self.probe, Self.ok(Self.word(7))]) == .reverted)
+        #expect(S.sold(pre: [Self.ok(), Self.ok(Self.amounts(999_999)), Self.ok(Self.word(7))], sale: [Self.ok(), Self.probe, Self.ok(Self.word(7))]) == .tooSmall)
+        #expect(S.sold(pre: [Self.ok(), Self.ok()], sale: [Self.ok(), Self.probe, Self.ok()]) == .malformed)
+        #expect(S.sold(pre: [Self.ok(), Self.ok(Self.amounts(400_000_000)), Self.ok(Self.word(7))], sale: [Self.ok(), Self.probe]) == .malformed)
+        // O saldo do par e o token que responde: se ele reverte ou vem curto, a venda pela rota fica barrada, nao "nao
+        // conferida". As reservas sao do par: essas, sim, ficam ilegiveis.
+        #expect(S.delivered([Self.probe, Self.ok(), Self.failed, Self.ok(reserves)], route: .direct, pair: Self.pair, router: Self.router, amount: 1) == .impossible)
+        #expect(S.delivered([Self.probe, Self.ok(), Self.ok([1]), Self.ok(reserves)], route: .direct, pair: Self.pair, router: Self.router, amount: 1) == .impossible)
+        #expect(S.delivered([Self.probe, Self.ok(), Self.ok(Self.word(1)), Self.failed], route: .direct, pair: Self.pair, router: Self.router, amount: 1) == .unreadable)
     }
 
     // MARK: Veredito
@@ -257,12 +321,26 @@ struct EVMSellSimulationTests {
         #expect(Self.risk(.tokenReadBroken).items == [ContractRisk.Item(finding: .tokenReadBroken, level: .high)])
     }
 
+    @Test("Rodada da venda quebrada pelo token: o mesmo achado e o mesmo peso da venda que reverte")
+    func saleRoundBroke() {
+        #expect(Self.risk(.unavailable(.saleRoundBroke)).items == [ContractRisk.Item(finding: .sellReverted, level: .high)])
+        #expect(Self.risk(.unavailable(.saleRoundBroke)).items == Self.risk(.sellReverted).items)
+        #expect(Self.risk(.unavailable(.saleRoundBroke), .token(listed: true)).items == [ContractRisk.Item(finding: .sellReverted, level: .caution)])
+        #expect(Self.risk(.unavailable(.saleRoundBroke), .token(listed: true)).items == Self.risk(.sellReverted, .token(listed: true)).items)
+        #expect(!Self.risk(.unavailable(.saleRoundBroke)).findings.contains { $0.tag == .saleNotSimulated })
+        #expect(Self.risk(.unavailable(.saleRoundBroke), .destination).nothingFound)
+        // Os outros motivos continuam "nao testada", em cautela.
+        for reason in [EVMSellUnavailable.timedOut, .providersDisagree, .providerUnsupported, .readFailed] {
+            #expect(Self.risk(.unavailable(reason)).items == [ContractRisk.Item(finding: .saleNotSimulated(reason), level: .caution)], "\(reason)")
+        }
+    }
+
     @Test("Token EVM fora da lista nunca fica abaixo de cautela, com ou sem simulacao")
     func neverBelowCaution() {
         let outcomes: [EVMSellOutcome?] = [nil, Self.sold(0, 0), Self.sold(0, 0, direct: .notChecked), .buyReverted, .sellReverted,
             .sellLimitedInTest(EVMSaleTest(buyTaxBps: 0, routerSellTaxBps: 0, block: 7)), .tokenReadBroken]
             + [EVMSellUnavailable.noRouterOnNetwork, .notTestedOnNetwork, .noKnownPool, .lowLiquidity, .amountTooSmall, .providerUnsupported,
-               .providersDisagree, .timedOut, .readFailed, .notRun].map { .unavailable($0) }
+               .providersDisagree, .timedOut, .readFailed, .notRun, .saleRoundBroke].map { .unavailable($0) }
         for outcome in outcomes {
             let verdict = Self.risk(outcome).verdict
             #expect(verdict == .caution || verdict == .high, "\(String(describing: outcome))")

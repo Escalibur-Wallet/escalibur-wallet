@@ -13,6 +13,21 @@ struct CoinCatalogTests {
         try Data(contentsOf: URL(fileURLWithPath: caminhoNoAparelho(#filePath)).deletingLastPathComponent().appendingPathComponent("Fixtures/\(name).json"))
     }
 
+    @Test("USDT0 e XAUt0 do emissor passam na busca; outro id com o simbolo protegido continua fora (A2, 01/12/2026)")
+    func issuerIDsPass() {
+        #expect(CoinCatalog.acceptable(id: "usdt0", symbol: "usdt0", name: "USDT0")?.0 == "USDT0")
+        #expect(CoinCatalog.acceptable(id: "usdt0", symbol: "USD₮0", name: "USD₮0") != nil)
+        #expect(CoinCatalog.acceptable(id: "tether-gold-tokens", symbol: "xaut0", name: "Tether Gold Tokens") != nil)
+        #expect(CoinCatalog.acceptable(id: "fake-usdt0", symbol: "USDT0", name: "USDT0") == nil)
+        #expect(CoinCatalog.acceptable(id: "stargate-bridged-usdt0", symbol: "usdt0", name: "Stargate Bridged USDT0") == nil)
+        #expect(CoinCatalog.acceptable(id: "fake-xaut0", symbol: "XAUt0", name: "Tether Gold") == nil)
+        #expect(CoinCatalog.acceptable(id: "usdt0-2", symbol: "USD₮0", name: "USDT0") == nil)
+        // Com O no lugar do zero (02/12/2026): tambem fora, e o do emissor continua.
+        #expect(CoinCatalog.acceptable(id: "fake-usdto", symbol: "USDTO", name: "USDT0") == nil)
+        #expect(CoinCatalog.acceptable(id: "fake-xauto", symbol: "XAUTO", name: "Tether Gold") == nil)
+        #expect(TokenSafety.isListedVariant("XAUt0") && TokenSafety.isListedVariant("XAUTO") && !TokenSafety.isListedVariant("XAUT"))
+    }
+
     @Test("Busca real: a Bonk primeiro, com posicao no mercado e logo do host do CoinGecko")
     func search() throws {
         let results = try CoinCatalog.parseSearch(try Self.fixture("coingecko-search-bonk"))

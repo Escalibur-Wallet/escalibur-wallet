@@ -7,7 +7,8 @@ import Testing
 /// A simulacao de compra e venda nos RPCs de verdade, com tokens publicos conhecidos: o
 /// bloco simulado conferido contra a rede real, o salto explicito e as tres rotas de venda.
 /// So com ESCALIBUR_REDE=1. Conferidos em 24/11/2026.
-@Suite("Simulacao de compra e venda ao vivo", .enabled(if: Live.enabled))
+// Em serie (02/12/2026): os tres testes juntos estouram o limite dos RPCs publicos da Ethereum e viram "nao testada".
+@Suite("Simulacao de compra e venda ao vivo", .enabled(if: Live.enabled), .serialized)
 struct EVMSellSimulatorLiveTests {
     static func simulate(_ chain: Chain, _ token: String) async throws -> EVMSellOutcome {
         let pin = try await EVMReader.shared.pinnedBlockNumber(chain)

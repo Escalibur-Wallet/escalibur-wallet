@@ -263,6 +263,15 @@ fun AjustesDaCarteira(id: String) {
                 ) { Navegacao.cobrir { CopiaAgora(carteira) } }
             }
         } else {
+            if (carteira.observacao) {
+                // O endereco observado nao e do dono: o aviso da recusa do Receber antes de qualquer copia (revisao de 02/12/2026),
+                // como no iOS.
+                app.escalibur.wallet.ui.comp.Faixa(
+                    app.escalibur.wallet.ui.comp.TipoDeFaixa.cautela, t("Carteira só de observação"),
+                    Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.lg),
+                    mensagem = t("Este app não tem a chave deste endereço: o que chegar aqui não sai por este app. Se alguém pediu para você observar um endereço e depositar nele, é golpe."),
+                )
+            }
             SecaoDeAjustes(t("Endereços")) {
                 for ((rede, endereco) in carteira.contas) {
                     val info = Redes.rede(rede) ?: continue
@@ -289,7 +298,9 @@ fun AjustesDaCarteira(id: String) {
                             // Conferido no nucleo na hora do toque, na carteira gravada (rodada 8 da auditoria 8).
                             escopo.launch {
                                 if (app.escalibur.wallet.ui.carteira.enderecoParaCopiar(carteira.id, listOf(rede), esperou) != endereco) return@launch
-                                Transferencia.copiarEndereco(contexto, endereco, carteira.id, rede)
+                                // A so de observar pela copia comum, nunca pela do Receber, que trata o endereco como do dono.
+                                if (carteira.observacao) Transferencia.copiar(contexto, endereco)
+                                else Transferencia.copiarEndereco(contexto, endereco, carteira.id, rede)
                                 Avisos.mostrar(t("Endereço copiado."))
                             }
                         }.padding(horizontal = Espaco.md),

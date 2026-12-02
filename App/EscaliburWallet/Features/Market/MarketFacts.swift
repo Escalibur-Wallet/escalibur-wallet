@@ -21,7 +21,8 @@ struct MarketFacts: View {
         VStack(alignment: .leading, spacing: Space.lg) {
             market
             if let details {
-                if let low = details.low24h, let high = details.high24h, high > low {
+                // A moeda da busca chega sem preco na mao (0): sem o preco da fonte, a faixa nao tem onde marcar.
+                if let low = details.low24h, let high = details.high24h, high > low, price > 0 {
                     DayRange(low: low, high: high, price: price, currency: currency)
                 }
                 if let ath = details.allTimeHigh { allTimeHigh(ath, details: details) }

@@ -14,6 +14,22 @@ public struct MarketCoin: Codable, Sendable, Identifiable, Hashable {
     public let volume24h: Double?
     public let rank: Int?
     public let sparkline: [Double]
+
+    /// Tambem para a moeda achada na busca do Mercado, fora da lista das maiores: so id, simbolo, nome e logo, e a pagina
+    /// dela le preco, grafico e numeros pelo id do CoinGecko, como para as da lista.
+    public init(id: String, symbol: String, name: String, imageURL: URL?, price: Double, change24h: Double?,
+                marketCap: Double?, volume24h: Double?, rank: Int?, sparkline: [Double]) {
+        self.id = id
+        self.symbol = symbol
+        self.name = name
+        self.imageURL = imageURL
+        self.price = price
+        self.change24h = change24h
+        self.marketCap = marketCap
+        self.volume24h = volume24h
+        self.rank = rank
+        self.sparkline = sparkline
+    }
 }
 
 public struct PricePoint: Sendable, Hashable, Codable {
@@ -175,8 +191,16 @@ public actor MarketService {
     private var dexPools: [String: (at: Date, pool: (address: String, info: DexPool)?)] = [:]
     private var details: [String: MarketCoinDetails] = [:]
     private var paprikaLists: [String: (at: Date, tickers: [PaprikaTicker])] = [:]
-    /// Id do CoinPaprika por id do CoinGecko, aprendido da lista do CoinPaprika.
-    private var learnedPaprikaIDs: [String: String] = [:]
+    /// Id e simbolo do CoinPaprika por id do CoinGecko, aprendidos da lista do CoinPaprika pelo
+    /// nome depois do simbolo (`geckoID(forPaprika:)`). Palpite: so vale com o simbolo conferido
+    /// (`paprikaID(for:)`).
+    private var learnedPaprikaIDs: [String: (id: String, symbol: String)] = [:]
+    /// Os simbolos que o app ja viu para cada id do CoinGecko: a lista conferida e as nativas
+    /// (embarcadas) e as listas de mercado do CoinGecko desta sessao. O palpite do CoinPaprika so
+    /// vale para estes ids, e com o mesmo simbolo. A lista de reserva do CoinPaprika nao entra:
+    /// o simbolo dela e o do proprio ticker do palpite, e o palpite se confirmaria sozinho
+    /// (segunda revisao, 02/12/2026).
+    private var knownSymbols: [String: Set<String>] = MarketService.bundledSymbols
     private var geckoPausedUntil: Date?
     private var geckoPause: TimeInterval = 0
     /// Preco por contrato (moeda custom e token fora da lista), por moeda e por
@@ -429,9 +453,37 @@ public actor MarketService {
         .merging(generatedGeckoIDs) { hand, _ in hand }
     static let generatedPaprikaIDs: [String: String] = Dictionary(generatedGeckoIDs.map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
 
+    /// O id do CoinPaprika de um id do CoinGecko: o das tabelas fixas; fora delas, o palpite
+    /// aprendido da lista do CoinPaprika, so se o id ja apareceu para o app (lista conferida,
+    /// nativa ou lista de mercado) com o mesmo simbolo do ticker. Achado A3 (01/12/2026): com
+    /// qualquer id da busca geral abrindo a pagina de mercado, o palpite pelo nome punha nela o
+    /// preco de outra moeda (o ticker `xyz-foo` respondendo pelo id `foo` de outra). Os simbolos
+    /// conferidos vem do CoinGecko ou da lista embarcada, nunca do proprio CoinPaprika. Sem
+    /// conferencia, sem preco da reserva (a pagina aguenta preco ausente). As maiores do Mercado
+    /// continuam: medido em 01/12/2026, as 117 das 250 maiores do CoinGecko que dependem do
+    /// palpite tem o mesmo simbolo nas duas fontes (depois de tirar os espacos).
     private func paprikaID(for geckoID: String) -> String? {
-        Self.paprikaIDs[geckoID] ?? Self.generatedPaprikaIDs[geckoID] ?? learnedPaprikaIDs[geckoID]
+        if let fixed = Self.paprikaIDs[geckoID] ?? Self.generatedPaprikaIDs[geckoID] { return fixed }
+        guard let learned = learnedPaprikaIDs[geckoID], knownSymbols[geckoID]?.contains(learned.symbol) == true else { return nil }
+        return learned.id
     }
+
+    /// O simbolo para comparar: sem espacos nas pontas, em maiuscula.
+    static func symbolKey(_ symbol: String) -> String {
+        symbol.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    }
+
+    private func noteSymbols(_ coins: [MarketCoin]) {
+        for coin in coins { knownSymbols[coin.id, default: []].insert(Self.symbolKey(coin.symbol)) }
+    }
+
+    /// Os simbolos embarcados por id do CoinGecko: os tokens da lista conferida e as moedas nativas.
+    static let bundledSymbols: [String: Set<String>] = {
+        var out: [String: Set<String>] = [:]
+        for token in TokenRegistry.tokens { if let id = token.coingeckoID { out[id, default: []].insert(symbolKey(token.symbol)) } }
+        for chain in Chain.all { out[chain.coingeckoID, default: []].insert(symbolKey(chain.nativeSymbol)) }
+        return out
+    }()
 
     /// O id do CoinGecko que corresponde a um do CoinPaprika: o da tabela, ou o nome
     /// depois do simbolo (`ada-cardano` vira `cardano`), que e o do CoinGecko na
@@ -449,7 +501,9 @@ public actor MarketService {
         paprikaLists[currency] = (now(), tickers)
         for ticker in tickers {
             let guess = Self.geckoID(forPaprika: ticker.id)
-            if Self.paprikaIDs[guess] == nil, learnedPaprikaIDs[guess] == nil { learnedPaprikaIDs[guess] = ticker.id }
+            if Self.paprikaIDs[guess] == nil, learnedPaprikaIDs[guess] == nil {
+                learnedPaprikaIDs[guess] = (ticker.id, Self.symbolKey(ticker.symbol))
+            }
         }
         return tickers
     }
@@ -706,6 +760,7 @@ public actor MarketService {
         }
         guard !coins.isEmpty else { throw HTTPClient.Failure.invalidResponse }
         for coin in coins { if let image = coin.imageURL { knownImages[coin.id] = image } }
+        noteSymbols(coins)
         return coins
     }
 
@@ -724,6 +779,8 @@ public actor MarketService {
             )
         }
         guard !coins.isEmpty else { throw HTTPClient.Failure.invalidResponse }
+        // Sem `noteSymbols`: o id destas moedas e o proprio palpite (`geckoID(forPaprika:)`), e o
+        // simbolo e o do ticker; anotados, confirmavam o palpite que deviam conferir.
         return Array(coins.prefix(perPage))
     }
 
@@ -1197,7 +1254,8 @@ public actor MarketService {
     }
 
     private func paprikaDetails(id: String, currency: String) async throws -> MarketCoinDetails {
-        if paprikaID(for: id) == nil { _ = try? await paprikaTickers(currency: currency) }
+        // A lista inteira (1,4 MB) so vale a pena para um id que o palpite pode atender.
+        if paprikaID(for: id) == nil, knownSymbols[id] != nil { _ = try? await paprikaTickers(currency: currency) }
         guard let paprikaID = paprikaID(for: id) else { throw HTTPClient.Failure.offline }
         let ticker = try await get(PaprikaTicker.self, Self.url(Self.paprika, "tickers/\(paprikaID)", [("quotes", currency.uppercased())]))
         guard ticker.id == paprikaID, let values = ticker.values(currency) else { throw HTTPClient.Failure.invalidResponse }

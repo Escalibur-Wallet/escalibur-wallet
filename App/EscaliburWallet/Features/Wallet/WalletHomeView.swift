@@ -807,7 +807,8 @@ struct WalletSwitcherSheet: View {
 
     /// Copiar o endereco so depois da copia conferida, como o Receber (revisao de seguranca de
     /// 24/10/2026): com a passphrase ou as palavras ainda sem conferir, receber num endereco
-    /// que talvez nao se reabra perde o saldo. A de so observar copia sempre.
+    /// que talvez nao se reabra perde o saldo. A de so observar copia sempre, com o aviso de golpe na folha e pela copia comum
+    /// (revisao de 02/12/2026).
     static func canCopy(_ wallet: WalletMeta) -> Bool {
         !wallet.accounts.isEmpty && (wallet.hasBackup || wallet.isWatchOnly)
     }
@@ -978,6 +979,12 @@ struct CopyAddressSheet: View {
             Text("Escolha a rede. Depois de colar, confira o endereço inteiro, inclusive o meio.")
                 .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, Space.gutter).padding(.top, Space.xs)
+            if current.isObserveOnly {
+                // O endereco observado nao e do dono: o aviso da recusa do Receber antes de qualquer copia (revisao de 02/12/2026).
+                Banner(kind: .caution, title: ObserveOnlyText.title, message: ObserveOnlyText.scam)
+                    .padding(.horizontal, Space.gutter).padding(.top, Space.sm)
+                    .accessibilityIdentifier("copiar-so-observar")
+            }
             ScrollView {
                 VStack(spacing: Space.xs) {
                     ForEach(targets) { target in
@@ -1040,13 +1047,21 @@ struct CopyAddressSheet: View {
     private func copy(_ target: Target) {
         // Conferido na carteira gravada, na hora do toque (rodada 9 da auditoria 8).
         guard session.copyableAddress(wallet.id, chains: target.chains, waited: waited) == target.address else { return }
-        Pasteboard.copyReceiveAddress(target.address, hasPassphrase: wallet.silentWallet, session: session)
+        // A so de observar: a copia comum (so no iPhone, 2 minutos) e o toast comum, nunca os do Receber, que tratam o endereco
+        // como do dono (revisao de 02/12/2026).
+        let observed = current.isObserveOnly
+        if observed {
+            Pasteboard.copyAddress(target.address)
+        } else {
+            Pasteboard.copyReceiveAddress(target.address, hasPassphrase: wallet.silentWallet, session: session)
+        }
         withAnimation(Motion.fade) { copied = target.id }
         Task {
             try? await Task.sleep(for: .milliseconds(450))
             dismiss()
             try? await Task.sleep(for: .milliseconds(250))
-            toasts.show(String(localized: "Endereço \(target.title) copiado. Depois de colar, confira o endereço inteiro, inclusive o meio."))
+            toasts.show(observed ? String(localized: "Endereço copiado")
+                        : String(localized: "Endereço \(target.title) copiado. Depois de colar, confira o endereço inteiro, inclusive o meio."))
         }
     }
 

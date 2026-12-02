@@ -135,9 +135,11 @@ struct EVMActivityTests {
         #expect(source is EVMActivitySource)
     }
 
-    @Test("X Layer e Sonic: sem indexador sem chave, o historico diz que ainda nao existe")
+    @Test("Plasma, X Layer e Sonic: sem indexador sem chave, o historico diz que ainda nao existe")
     func secondWaveUnavailable() async throws {
-        for chain in [Chain.xlayer, .sonic] {
+        // Com a chave da Alchemy tambem: ela nao tem os metodos de historico na Plasma (01/12/2026).
+        Segredos.definir(["alchemy": "teste"])
+        for chain in [Chain.plasma, .xlayer, .sonic] {
             let source = try #require(ActivitySources.source(for: chain))
             #expect(source is EVMUnavailableActivitySource)
             await #expect(throws: SendEngineError.unavailable("O histórico da \(chain.name) ainda não está disponível nesta versão.")) {
@@ -156,7 +158,7 @@ struct EVMActivityTests {
         // Sem indexador publico sem chave: o historico diz que nao tem.
         for chain in Chain.evmChains {
             let unavailable = ActivitySources.source(for: chain) is EVMUnavailableActivitySource
-            #expect(unavailable == ["xlayer", "sonic"].contains(chain.id), "\(chain.id)")
+            #expect(unavailable == ["plasma", "xlayer", "sonic"].contains(chain.id), "\(chain.id)")
         }
         #expect(TradeEngines.engine(for: .avalanche) == nil)
         #expect(TradeEngines.engine(for: .xlayer) == nil)

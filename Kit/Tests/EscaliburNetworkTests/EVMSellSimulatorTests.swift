@@ -1,4 +1,4 @@
-import EscaliburChains
+@testable import EscaliburChains
 import EscaliburCore
 import Foundation
 import Testing
@@ -47,6 +47,47 @@ struct EVMSellSimulatorTests {
         /// A sonda no bloco simulado ve outro chainid que a rede real.
         var wrongChainInSimulation = false
         var split = false
+        /// Erro do provedor (codigo JSON-RPC) na rodada da compra, sozinha.
+        var buyRoundError: Int?
+        /// Falha de transporte na rodada da compra, sozinha.
+        var buyRoundFailure: HTTPClient.Failure?
+        /// Erro do provedor (codigo JSON-RPC) ou falha de transporte na rodada da venda pelo router (a venda inteira).
+        var saleRoundError: Int?
+        var saleRoundFailure: HTTPClient.Failure?
+        /// A cotacao da volta reverte na rodada da venda: o token mexeu no par no `approve`.
+        var saleQuoteBroken = false
+        /// Erro do provedor na rodada da venda pequena (10%, no salto maximo).
+        var lateRoundError: Int?
+        /// Erro do provedor nas rodadas das rotas sem o router.
+        var routeRoundError: Int?
+        /// So este provedor da o erro (ou a falha) da rodada da venda; nil: todos.
+        var saleRoundErrorHost: String?
+        var saleRoundFailureHost: String?
+        /// So este provedor da o erro das rodadas das rotas; nil: todos.
+        var routeRoundErrorHost: String?
+        /// A cotacao da volta despenca (po) na rodada da venda: o par mexido entre a compra e a venda.
+        var saleQuoteDust = false
+        /// A venda pelo router exige `gasleft()` acima disto (`require(gasleft() > x)`): reverte com o `gas` pedido igual ou
+        /// menor. Sem o campo `gas`, o provedor da 50 milhoes e ela passa (o que a simulacao fazia antes).
+        var saleGasFloor: UInt64?
+        /// O mesmo na entrega e no `swap` das rotas sem o router (`transfer`, `transferFrom`, `swap` no par).
+        var routeGasFloor: UInt64?
+    }
+
+    /// A quantidade da venda pelo router, se o pedido e uma rodada dela: a primeira chamada do ultimo bloco e a venda.
+    static func routerSaleAmount(_ body: StrictJSON?) -> BigUInt? {
+        guard FixtureTransport.method(body) == "eth_simulateV1", case .object(let payload)? = FixtureTransport.params(body).first,
+              case .array(let blocks)? = payload["blockStateCalls"], case .object(let last)? = blocks.last,
+              case .array(let calls)? = last["calls"], calls.count == 3, case .object(let first) = calls[0],
+              let data = string(first["data"]), data.hasPrefix("0x5c11d795")
+        else { return nil }
+        return BigUInt(hex: String(data.dropFirst(10).prefix(64)))
+    }
+
+    /// A rodada da venda pequena (10% do comprado, sem taxa de compra), depois de a venda inteira reverter.
+    static func isSmallSale(_ body: StrictJSON?) -> Bool {
+        guard let amount = routerSaleAmount(body) else { return false }
+        return amount * BigUInt(10) <= expected
     }
 
     static let tokenReserve = BigUInt.power(of: 10, 24)
@@ -97,6 +138,24 @@ struct EVMSellSimulatorTests {
                 guard case .object(let payload)? = params.first, case .array(let blocks)? = payload["blockStateCalls"] else { return nil }
                 var received = expected * BigUInt(10_000 - market.buyTax) / BigUInt(10_000)
                 if market.split, request.url.host == "s2.test" { received = received + 1 }
+                // Que rodada e esta, pelo ultimo bloco: so a compra, a venda pelo router (inteira ou a pequena) ou uma rota.
+                let saleAmount = routerSaleAmount(body)
+                let routerSale = saleAmount != nil
+                let smallSale = saleAmount.map { $0 * BigUInt(10) <= received } ?? false
+                let host = request.url.host
+                let gasError = "block gas limit reached"
+                if blocks.count == 1, let code = market.buyRoundError { return rpcError(code: code, message: gasError) }
+                if blocks.count == 1, let failure = market.buyRoundFailure { throw failure }
+                if routerSale, !smallSale {
+                    if let code = market.saleRoundError, market.saleRoundErrorHost == nil || market.saleRoundErrorHost == host {
+                        return rpcError(code: code, message: gasError)
+                    }
+                    if let failure = market.saleRoundFailure, market.saleRoundFailureHost == nil || market.saleRoundFailureHost == host { throw failure }
+                }
+                if smallSale, let code = market.lateRoundError { return rpcError(code: code, message: gasError) }
+                if blocks.count > 1, !routerSale, let code = market.routeRoundError, market.routeRoundErrorHost == nil || market.routeRoundErrorHost == host {
+                    return rpcError(code: code, message: gasError)
+                }
                 var answers: [String] = []
                 for (index, block) in blocks.enumerated() {
                     guard case .object(let fields) = block, case .object(let o)? = fields["blockOverrides"], case .array(let calls)? = fields["calls"],
@@ -121,34 +180,48 @@ struct EVMSellSimulatorTests {
                         guard case .object(let c) = calls[i], let text = string(c["data"]) else { return "" }
                         return text
                     }
+                    /// A chamada `i` passa no `require(gasleft() > floor)`: o `gas` pedido, ou 50 milhoes sem o campo.
+                    func gasPasses(_ i: Int, _ floor: UInt64?) -> Bool {
+                        guard let floor else { return true }
+                        guard case .object(let c) = calls[i] else { return false }
+                        let gas = string(c["gas"]).flatMap { BigUInt(hex: $0) } ?? BigUInt(50_000_000)
+                        return gas > BigUInt(floor)
+                    }
                     var results: [String]
                     if index == 0 {
                         results = [probe, call(true, amounts(expected)), call(!market.buyReverts), market.balanceBroken ? call(false) : call(true, word(received))]
-                    } else if calls.count == 6, data(2).hasPrefix("0xd06ca61f") {
-                        // Venda pelo router: a quantidade vem no approve.
-                        let amount = BigUInt(hex: String(data(1).suffix(64))) ?? BigUInt()
+                    } else if calls.count == 3, data(1).hasPrefix("0xd06ca61f") {
+                        // O ultimo bloco do salto, antes da venda pelo router: aprovar, cotar a volta, o saldo do embrulhado.
+                        let quote = market.saleQuoteDust ? amounts(BigUInt(999_999)) : amounts(back)
+                        results = [call(true, word(BigUInt(1))), market.saleQuoteBroken ? call(false) : call(true, quote), call(true, word(BigUInt()))]
+                    } else if calls.count == 3, data(0).hasPrefix("0x5c11d795") {
+                        // A venda pelo router, primeira do bloco; a sonda e o saldo depois.
+                        let amount = BigUInt(hex: String(data(0).dropFirst(10).prefix(64))) ?? BigUInt()
                         let reverts = market.sellReverts || (market.sellRevertsAboveTenth && amount * BigUInt(10) > received)
+                            || !gasPasses(0, market.saleGasFloor)
                         let got = back * BigUInt(10_000 - market.sellTax) / BigUInt(10_000)
-                        results = [probe, call(true, word(BigUInt(1))), call(true, amounts(back)), call(true, word(BigUInt())), call(!reverts),
-                                   call(true, word(reverts ? BigUInt() : got))]
+                        results = [call(!reverts), probe, call(true, word(reverts ? BigUInt() : got))]
                     } else if calls.count == 4 {
                         let sent = BigUInt(hex: String(data(1).suffix(64))) ?? BigUInt()
                         let arrived = market.directTransferEaten ? BigUInt() : sent
-                        results = [probe, call(!market.directTransferReverts), call(true, word(tokenReserve + arrived)),
+                        results = [probe, call(!market.directTransferReverts && gasPasses(1, market.routeGasFloor)), call(true, word(tokenReserve + arrived)),
                                    call(true, "0x\(raw(market.wrappedReserve))\(raw(tokenReserve))\(raw(BigUInt()))")]
                     } else if calls.count == 5, data(1).hasPrefix("0xa9059cbb") {
                         // O swap entrega o amount0Out pedido (o embrulhado e o token0).
                         let out = BigUInt(hex: String(data(3).dropFirst(10).prefix(64))) ?? BigUInt()
-                        results = [probe, call(true), call(true, word(BigUInt())), call(!market.directSwapReverts),
+                        results = [probe, call(gasPasses(1, market.routeGasFloor)), call(true, word(BigUInt())),
+                                   call(!market.directSwapReverts && gasPasses(3, market.routeGasFloor)),
                                    call(true, word(market.directSwapReverts ? BigUInt() : out))]
                     } else if calls.count == 5 {
                         let sent = BigUInt(hex: String(data(2).suffix(64))) ?? BigUInt()
                         let arrived = sent * BigUInt(10_000 - market.forwarderTax) / BigUInt(10_000)
-                        results = [probe, call(true), call(!market.forwarderReverts), call(true, word(tokenReserve + arrived)),
+                        results = [probe, call(true), call(!market.forwarderReverts && gasPasses(2, market.routeGasFloor)), call(true, word(tokenReserve + arrived)),
                                    call(true, "0x\(raw(market.wrappedReserve))\(raw(tokenReserve))\(raw(BigUInt()))")]
                     } else {
                         let out = BigUInt(hex: String(data(4).dropFirst(10).prefix(64))) ?? BigUInt()
-                        results = [probe, call(true), call(true), call(true, word(BigUInt())), call(true), call(true, word(out))]
+                        let routed = gasPasses(2, market.routeGasFloor) && gasPasses(4, market.routeGasFloor)
+                        results = [probe, call(true), call(gasPasses(2, market.routeGasFloor)), call(true, word(BigUInt())), call(gasPasses(4, market.routeGasFloor)),
+                                   call(true, word(routed ? out : BigUInt()))]
                     }
                     answers.append("{\"number\":\"\(number)\",\"calls\":[\(results.joined(separator: ","))]}")
                 }
@@ -202,6 +275,127 @@ struct EVMSellSimulatorTests {
         #expect(try await Self.run(Market(balanceBroken: true)).0 == .tokenReadBroken)
     }
 
+    static func risk(_ sale: EVMSellOutcome, listed: Bool = false) -> ContractRisk {
+        ContractRisk(findings: ContractRisk.saleFindings(sale, listed: listed), subject: .token(listed: listed), sale: sale)
+    }
+
+    /// Achado A1 (01/12/2026): o token que quebra a rodada da venda depois da compra trocava "Risco alto" por "Atencao".
+    @Test("Rodada da venda quebrada pelo token (-38015, -38013, resposta grande demais, venda fora do formato, volta em po) e venda barrada, alto")
+    func saleRoundBroke() async throws {
+        for market in [Market(saleRoundError: -38015), Market(saleRoundError: -38013), Market(saleRoundFailure: .tooLarge),
+                       Market(saleQuoteBroken: true), Market(saleQuoteDust: true)] {
+            let outcome = try await Self.run(market).0
+            #expect(outcome == .unavailable(.saleRoundBroke), "\(market)")
+            let risk = Self.risk(outcome)
+            #expect(risk.verdict == .high && risk.items == [ContractRisk.Item(finding: .sellReverted, level: .high)], "\(market)")
+            #expect(risk.items == Self.risk(.sellReverted).items)
+            // Na lista, o mesmo peso da venda que reverte: cautela.
+            #expect(Self.risk(outcome, listed: true).items == [ContractRisk.Item(finding: .sellReverted, level: .caution)])
+            // O cartao: Risco alto, com o aceite e o bloqueio, a frase da venda barrada, sem painel nem "nao testada".
+            let card = ContractReading.card(risk, chain: .ethereum, listed: false)
+            #expect(card.title == "Risco alto" && card.tone == .high && card.blocksAdding && card.gate != nil && card.riskConsent != nil)
+            #expect(card.lines.map(\.text) == ["A venda foi barrada no teste."])
+            #expect(card.saleTest == nil && card.message == nil)
+        }
+        #expect(!ContractReading.hidesSaleTestPanel(.saleRoundBroke))
+        // A venda pequena (depois da inteira reverter) que falha por qualquer motivo, fora o cancelamento: venda barrada.
+        for code in [-38015, -38013, -32000, -32603, -38026, -32601] {
+            #expect(try await Self.run(Market(sellReverts: true, lateRoundError: code)).0 == .sellReverted, "\(code)")
+        }
+        // Rodada de uma rota sem o router quebrada pelo token: a rota fica barrada (alto), nao "nao conferida".
+        for code in [-38015, -38013] {
+            let routes = try #require(Self.test(try await Self.run(Market(routeRoundError: code)).0))
+            #expect(routes.direct == .reverted && routes.forwarder == .reverted, "\(code)")
+            #expect(Self.risk(.sold(routes)).items.first == ContractRisk.Item(finding: .sellOnlyThroughRouter, level: .high))
+        }
+        // Erro de rede na rota: "nao conferida", como antes.
+        let untested = try #require(Self.test(try await Self.run(Market(routeRoundError: -32000)).0))
+        #expect(untested.direct == .notChecked && untested.forwarder == .notChecked)
+        // A volta em po so pesa com taxa de compra baixa; com 50% ou mais, a taxa de compra decide (alto), como antes.
+        let taxed = try #require(Self.test(try await Self.run(Market(buyTax: 6_000, saleQuoteDust: true)).0))
+        #expect(taxed.buyTaxBps == 6_000 && taxed.routerSellTaxBps == nil)
+    }
+
+    /// Segunda revisao (02/12/2026): o erro de um so provedor virava `notEnoughProviders` e "venda nao testada". Na queima de
+    /// gas, o publicnode da -38015 (ou -38013) e o drpc HTTP 500 ("Temporary internal error").
+    @Test("Rodada depois da compra: o erro que quebra a venda de um so provedor decide, com o outro respondendo ou em 500")
+    func oneProviderBreaksSale() async throws {
+        for market in [Market(saleRoundError: -38015, saleRoundErrorHost: "s1.test"),
+                       Market(saleRoundError: -38013, saleRoundErrorHost: "s2.test"),
+                       Market(saleRoundError: -38015, saleRoundFailure: .status(500), saleRoundErrorHost: "s1.test", saleRoundFailureHost: "s2.test"),
+                       Market(saleRoundFailure: .tooLarge, saleRoundFailureHost: "s1.test")] {
+            #expect(try await Self.run(market).0 == .unavailable(.saleRoundBroke), "\(market)")
+        }
+        // So o 500, ou um codigo que a rede tambem da: Atencao, como antes.
+        #expect(try await Self.run(Market(saleRoundFailure: .status(500))).0 == .unavailable(.readFailed))
+        #expect(try await Self.run(Market(saleRoundFailure: .status(500), saleRoundFailureHost: "s1.test")).0 == .unavailable(.readFailed))
+        #expect(try await Self.run(Market(saleRoundError: -32000, saleRoundErrorHost: "s1.test")).0 == .unavailable(.readFailed))
+        // Rota: um provedor com -38015 basta para a rota ficar barrada.
+        let routes = try #require(Self.test(try await Self.run(Market(routeRoundError: -38015, routeRoundErrorHost: "s2.test")).0))
+        #expect(routes.direct == .reverted && routes.forwarder == .reverted)
+        // Antes da compra, nada muda: o erro de um so provedor segue `reason`.
+        #expect(try await Self.run(Market(buyRoundError: -38015)).0 == .unavailable(.readFailed))
+        #expect(EVMSellSimulator.saleBreaking([HTTPClient.Failure.status(500), ReaderError.providerError(code: "-38015")])
+                as? ReaderError == .providerError(code: "-38015"))
+        #expect(EVMSellSimulator.saleBreaking([HTTPClient.Failure.status(500), HTTPClient.Failure.timeout]) == nil)
+    }
+
+    @Test("Rodada da venda: tempo esgotado, provedor que nao simula, rede caida e codigos que a rede da continuam Atencao")
+    func saleRoundNetwork() async throws {
+        // -32000 (timeout do no, "header not found", "missing trie node"), -32603 e -38026 (limite do cliente): Atencao.
+        for code in [-32000, -32603, -38026] {
+            let outcome = try await Self.run(Market(saleRoundError: code)).0
+            #expect(outcome == .unavailable(.readFailed), "\(code)")
+            #expect(Self.risk(outcome).verdict == .caution && Self.risk(outcome).items == [ContractRisk.Item(finding: .saleNotSimulated(.readFailed), level: .caution)])
+            #expect(!EVMSellSimulator.breaksSale(ReaderError.providerError(code: String(code))), "\(code)")
+        }
+        let timed = try await Self.run(Market(saleRoundFailure: .timeout)).0
+        #expect(timed == .unavailable(.timedOut))
+        #expect(Self.risk(timed).items == [ContractRisk.Item(finding: .saleNotSimulated(.timedOut), level: .caution)])
+        #expect(try await Self.run(Market(saleRoundError: -32601)).0 == .unavailable(.providerUnsupported))
+        #expect(try await Self.run(Market(saleRoundError: -38021)).0 == .unavailable(.providerUnsupported))
+        #expect(try await Self.run(Market(saleRoundFailure: .status(503))).0 == .unavailable(.readFailed))
+        #expect(try await Self.run(Market(saleRoundFailure: .offline)).0 == .unavailable(.readFailed))
+        #expect(!EVMSellSimulator.breaksSale(HTTPClient.Failure.timeout))
+        #expect(!EVMSellSimulator.breaksSale(HTTPClient.Failure.status(503)))
+        #expect(!EVMSellSimulator.breaksSale(ReaderError.providersDisagree(field: "x")))
+        #expect(!EVMSellSimulator.breaksSale(ReaderError.notEnoughProviders(needed: 2, got: 1)))
+        #expect(!EVMSellSimulator.breaksSale(ReaderError.malformed(field: "x")))
+        #expect(!EVMSellSimulator.breaksSale(ReaderError.providerError(code: "-38014")))
+        #expect(EVMSellSimulator.breaksSale(ReaderError.providerError(code: "-38015")))
+        #expect(EVMSellSimulator.breaksSale(ReaderError.providerError(code: "-38013")))
+        #expect(!EVMSellSimulator.breaksSale(HTTPClient.Failure.status(500)) && !EVMSellSimulator.breaksSale(ReaderError.providerError(code: "19")))
+        #expect(EVMSellSimulator.breaksSale(ReaderError.executionReverted))
+        #expect(EVMSellSimulator.breaksSale(HTTPClient.Failure.tooLarge))
+    }
+
+    @Test("Falha antes da compra continua Atencao, com o painel escondido e a venda nao testada na tela")
+    func failureBeforeBuy() async throws {
+        let outcome = try await Self.run(Market(buyRoundError: -38015)).0
+        #expect(outcome == .unavailable(.readFailed))
+        let risk = Self.risk(outcome)
+        #expect(risk.verdict == .caution && risk.items == [ContractRisk.Item(finding: .saleNotSimulated(.readFailed), level: .caution)])
+        let card = ContractReading.card(risk, chain: .ethereum, listed: false)
+        #expect(card.title == "Atenção" && card.tone == .caution && !card.blocksAdding && card.gate == nil)
+        #expect(card.saleTest == nil && card.message == "A venda não foi testada nesta leitura.")
+        // Rede caida ou tempo esgotado na compra: Atencao, como antes.
+        #expect(try await Self.run(Market(buyRoundFailure: .status(503))).0 == .unavailable(.readFailed))
+        let timed = try await Self.run(Market(buyRoundFailure: .timeout)).0
+        #expect(timed == .unavailable(.timedOut) && Self.risk(timed).verdict == .caution)
+    }
+
+    /// Achado N1 (01/12/2026): o token enchia a resposta da compra de logs, o cliente recusava (teto de 4 MiB) e a leitura
+    /// caia em "nao testada", Atencao.
+    @Test("Resposta grande demais na rodada da compra e o token: alto fora da lista, cautela na lista")
+    func buyRoundTooLarge() async throws {
+        let outcome = try await Self.run(Market(buyRoundFailure: .tooLarge)).0
+        #expect(outcome == .tokenReadBroken)
+        #expect(Self.risk(outcome).items == [ContractRisk.Item(finding: .tokenReadBroken, level: .high)])
+        #expect(Self.risk(outcome, listed: true).items == [ContractRisk.Item(finding: .tokenReadBroken, level: .caution)])
+        let card = ContractReading.card(Self.risk(outcome), chain: .ethereum, listed: false)
+        #expect(card.title == "Risco alto" && card.blocksAdding && card.lines.map(\.text) == ["O token não informa o saldo direito."])
+    }
+
     @Test("Rotas sem o router: direta que reverte ou nao entrega, por contrato que reverte ou cobra; a pior taxa decide")
     func routes() async throws {
         #expect(Self.test(try await Self.run(Market(directTransferReverts: true)).0)?.direct == .reverted)
@@ -212,6 +406,21 @@ struct EVMSellSimulatorTests {
         #expect(taxed.forwarderSellTaxBps == 7_000 && taxed.sellTaxBps == 7_000 && taxed.routerSellTaxBps == 0)
         let risk = ContractRisk.assess(evm: EVMContractEvidence(code: .scan([0x00]), sale: .sold(taxed)), subject: .token(listed: false))
         #expect(risk.verdict == .high && risk.findings.contains(.sellOnlyThroughRouter))
+    }
+
+    /// Uma transacao de verdade nao passa de 2^24 de gas (EIP-7825). Sem o campo `gas`, o provedor dava de 32 a 80 milhoes
+    /// as chamadas da venda, e o token com `require(gasleft() > 17_000_000)` passava so na simulacao (terceira revisao, 02/12/2026).
+    @Test("Venda que exige mais gas que uma transacao comporta (gasleft() > 16.800.000): venda barrada e as duas rotas revertidas")
+    func gasAboveTransactionCap() async throws {
+        let floor: UInt64 = 16_800_000
+        #expect(floor > EVMTransaction.maxGasLimit)
+        #expect(try await Self.run(Market(saleGasFloor: floor)).0 == .sellReverted)
+        #expect(Self.risk(.sellReverted).verdict == .high)
+        let routes = try #require(Self.test(try await Self.run(Market(routeGasFloor: floor)).0))
+        #expect(routes.direct == .reverted && routes.forwarder == .reverted)
+        // Abaixo do teto a transacao de verdade passa, e a simulacao tambem.
+        let fits = try #require(Self.test(try await Self.run(Market(saleGasFloor: 16_000_000, routeGasFloor: 16_000_000)).0))
+        #expect(fits.direct == .passed && fits.forwarder == .passed && fits.routerSellTaxBps == 0)
     }
 
     @Test("Sem par, par de fachada, sem eth_simulateV1, cabecalho ignorado, rede simulada diferente da real, fontes divergindo")
@@ -229,7 +438,7 @@ struct EVMSellSimulatorTests {
         #expect(transport.requests.isEmpty)
     }
 
-    @Test("Blocos do salto explicitos com cabecalho completo; venda pelo router sem gas; gorjeta do feeHistory; sorteio a cada leitura")
+    @Test("Blocos do salto explicitos com cabecalho completo; venda pelo router no teto de gas (2^24) e primeira do bloco; gorjeta do feeHistory; sorteio a cada leitura")
     func requests() async throws {
         let (outcome, transport) = try await Self.run(Market())
         let saleTest = try #require(Self.test(outcome))
@@ -239,7 +448,8 @@ struct EVMSellSimulatorTests {
         let simulations = bodies.filter { FixtureTransport.method($0) == "eth_simulateV1" }
         #expect(simulations.count == 12)
         #expect(simulations.allSatisfy { FixtureTransport.params($0).last == .string(BigUInt(Self.pin).hexString) })
-        var senders = Set<String>(), noGas = 0
+        let cap = BigUInt(EVMTransaction.maxGasLimit)
+        var senders = Set<String>(), noGas = 0, atCap = 0, gases: [BigUInt] = []
         guard case .object(let second)? = FixtureTransport.params(simulations[2]).first, case .array(let blocks)? = second["blockStateCalls"] else {
             Issue.record("sem blocos"); return
         }
@@ -263,9 +473,37 @@ struct EVMSellSimulatorTests {
                 senders.insert(from)
                 #expect(tip >= BigUInt(100) && tip <= BigUInt(300 + 9_999))
                 if c["gas"] == nil { noGas += 1 }
+                if let gas = Self.string(c["gas"]).flatMap({ BigUInt(hex: $0) }) {
+                    if gas == cap { atCap += 1 } else { gases.append(gas) }
+                }
             }
         }
-        #expect(senders.count == 1 && noGas == 1)
+        // Toda chamada leva `gas`. No teto de uma transacao (2^24), so o `approve` (primeiro do ultimo bloco do salto) e a venda
+        // (primeira do bloco dela); as outras levam o sorteado de todas, o mesmo em todas.
+        #expect(senders.count == 1 && noGas == 0 && atCap == 2)
+        guard case .object(let last)? = blocks.last, case .array(let saleCalls)? = last["calls"], saleCalls.count == 3,
+              case .object(let saleCall) = saleCalls[0], case .object(let pre)? = blocks.dropLast().last, case .array(let preCalls)? = pre["calls"],
+              preCalls.count == 3, case .object(let approveCall) = preCalls[0], let common = gases.first?.uint64
+        else { Issue.record("venda"); return }
+        #expect(Self.string(saleCall["data"])?.hasPrefix("0x5c11d795") == true && Self.string(saleCall["gas"]) == cap.hexString)
+        #expect(Self.string(approveCall["data"])?.hasPrefix("0x095ea7b3") == true && Self.string(approveCall["gas"]) == cap.hexString)
+        #expect(EVMSellSimulation.Draw.gasRange.contains(common) && gases.allSatisfy { $0 == BigUInt(common) })
+        // As rotas: a entrega e o `swap` no teto de 2^24; o `approve` ao encaminhador e as leituras com o sorteado.
+        for body in simulations.dropFirst(4) {
+            guard case .object(let payload)? = FixtureTransport.params(body).first, case .array(let routeBlocks)? = payload["blockStateCalls"],
+                  case .object(let routeLast)? = routeBlocks.last, case .array(let routeCalls)? = routeLast["calls"]
+            else { Issue.record("rota"); continue }
+            let selectors = routeCalls.compactMap { call -> (String, BigUInt?)? in
+                guard case .object(let c) = call, let data = Self.string(c["data"]) else { return nil }
+                return (String(data.prefix(10)), Self.string(c["gas"]).flatMap { BigUInt(hex: $0) })
+            }
+            for (selector, gas) in selectors {
+                switch selector {
+                case "0xa9059cbb", "0x23b872dd", "0x022c0d9f": #expect(gas == cap, "\(selector)")
+                default: #expect(gas == BigUInt(common), "\(selector)")
+                }
+            }
+        }
         // O remetente, a sonda e o encaminhador por override no primeiro bloco; o codigo do encaminhador muda o rabo.
         guard case .object(let first)? = blocks.first, case .object(let state)? = first["stateOverrides"] else { Issue.record("override"); return }
         #expect(state.count == 3 && senders.isSubset(of: Set(state.keys)))
@@ -339,14 +577,18 @@ struct EVMSellSimulatorTests {
         let reads: FixtureTransport
         let sells: FixtureTransport.Rule
         let hanging: Set<String>
+        /// Os pedidos que nunca respondem, pelo corpo (a rodada da venda pequena, por exemplo).
+        let hangs: (@Sendable (StrictJSON?) -> Bool)?
         let watch: HangWatch?
         private let lock = NSLock()
         private var log: [ReaderRequest] = []
 
-        init(reads: FixtureTransport, sells: @escaping FixtureTransport.Rule, hanging: Set<String> = [], watch: HangWatch? = nil) {
+        init(reads: FixtureTransport, sells: @escaping FixtureTransport.Rule, hanging: Set<String> = [],
+             hangs: (@Sendable (StrictJSON?) -> Bool)? = nil, watch: HangWatch? = nil) {
             self.reads = reads
             self.sells = sells
             self.hanging = hanging
+            self.hangs = hangs
             self.watch = watch
         }
 
@@ -355,12 +597,12 @@ struct EVMSellSimulatorTests {
         func send(_ request: ReaderRequest) async throws -> Data {
             lock.withLock { log.append(request) }
             let host = request.url.host ?? ""
-            if hanging.contains(host) {
+            let body = request.body.flatMap { try? StrictJSON.parse($0) }
+            if hanging.contains(host) || hangs?(body) == true {
                 watch?.note("parado \(host)")
                 try await Task.sleep(for: .seconds(3_600))
                 throw HTTPClient.Failure.timeout
             }
-            let body = request.body.flatMap { try? StrictJSON.parse($0) }
             if host.hasPrefix("s"), let data = try sells(request, body) { return data }
             if let data = try reads.answer(request, body) { return data }
             throw HTTPClient.Failure.status(404)
@@ -368,12 +610,13 @@ struct EVMSellSimulatorTests {
     }
 
     static func inspector(
-        _ market: Market, hanging: Set<String> = [], watch: HangWatch? = nil,
+        _ market: Market, hanging: Set<String> = [], hangs: (@Sendable (StrictJSON?) -> Bool)? = nil, watch: HangWatch? = nil,
         deadline: @escaping @Sendable () async -> Void = { try? await Task.sleep(for: .seconds(60)) }
     ) throws -> (TokenInspector, Joined) {
         var plain = ContractRiskReadingTests.World()
         plain.code[Self.token.checksummed.lowercased()] = ContractRiskReadingTests.dispatcher(EVMKnownFunctions.tokenBasics + [EVMKnownFunctions.approve])
-        let transport = Joined(reads: try ContractRiskReadingTests.transport(plain), sells: try Self.rules(market), hanging: hanging, watch: watch)
+        let transport = Joined(reads: try ContractRiskReadingTests.transport(plain), sells: try Self.rules(market), hanging: hanging, hangs: hangs,
+                               watch: watch)
         let evm = EVMReader(transport: transport, rpc: ["ethereum": testProviders("a", "b")], history: [:], privateRelays: [])
         let inspector = TokenInspector(transport: transport, evm: evm, simulation: ["ethereum": testProviders("s1", "s2")], deadline: deadline)
         return (inspector, transport)
@@ -448,6 +691,42 @@ struct EVMSellSimulatorTests {
             return
         }
         Issue.record("a leitura nao terminou antes do prazo nem com 30 s de folga")
+    }
+
+    /// Segunda revisao (02/12/2026): a venda inteira reverteu nas duas fontes e o prazo global acabou durante a venda pequena;
+    /// a tela dizia "venda nao testada" (Atencao) para um token que ja tinha a venda barrada.
+    @Test("Prazo durante a venda pequena, depois de a inteira reverter: o veredito provisorio, venda barrada, alto", .timeLimit(.minutes(2)))
+    func deadlineProvisional() async throws {
+        for grace: Duration in [.milliseconds(500), .seconds(5), .seconds(30)] {
+            let watch = HangWatch()
+            let (inspector, _) = try Self.inspector(Market(sellReverts: true), hangs: { Self.isSmallSale($0) }, watch: watch, deadline: {
+                guard await watch.wait(for: "parado s") else { return }
+                try? await Task.sleep(for: grace)
+                watch.note("prazo")
+            })
+            let risk: ContractRisk
+            do {
+                risk = try await inspector.contractRisk(chain: .ethereum, kind: .token(contract: Self.token.checksummed))
+            } catch HTTPClient.Failure.timeout {
+                continue
+            }
+            #expect(risk.sale == .sellReverted && risk.verdict == .high, "\(watch.events)")
+            #expect(risk.items.first == ContractRisk.Item(finding: .sellReverted, level: .high))
+            try Self.expectParkedThenDeadline(watch, hosts: "s")
+            return
+        }
+        Issue.record("a leitura nao terminou antes do prazo nem com 30 s de folga")
+    }
+
+    @Test("Veredito provisorio: venda barrada logo depois de a venda inteira reverter; nada antes disso")
+    func provisional() async throws {
+        let transport = FixtureTransport([try Self.rules(Market(sellReverts: true))])
+        let reverted = EVMSellSimulator.Provisional()
+        #expect(try await Self.simulator(transport).simulate(chain: .ethereum, token: Self.token, pin: Self.pin, provisional: reverted) == .sellReverted)
+        #expect(reverted.value == .sellReverted)
+        let clean = EVMSellSimulator.Provisional()
+        _ = try await Self.simulator(FixtureTransport([try Self.rules(Market())])).simulate(chain: .ethereum, token: Self.token, pin: Self.pin, provisional: clean)
+        #expect(clean.value == nil)
     }
 
     @Test("Tempo esgotado do provedor e tempo esgotado; -38021 e provedor que nao simula; cabecalho fora do teto")

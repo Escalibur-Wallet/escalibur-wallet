@@ -13,13 +13,24 @@ import EscaliburCore
 ///   por `swapExactETHForTokensSupportingFeeOnTransferTokens` e `balanceOf` (o que veio);
 /// - de 20 a 200 blocos vazios, explicitos, cada um com o cabecalho completo e o intervalo
 ///   real da rede (no minimo 1 s: o tempo do bloco e inteiro e crescente);
-/// - bloco da venda: a sonda, `approve` de uma fracao sorteada do que veio (de 50% a 99,9%),
-///   `getAmountsOut` da volta, o saldo do embrulhado, a venda por
-///   `swapExactTokensForTokensSupportingFeeOnTransferTokens` (sem o campo `gas`, como a
-///   primeira tentativa de uma carteira) e o saldo de novo;
+/// - o ultimo bloco do salto: `approve` de uma fracao sorteada do que veio (de 50% a 99,9%),
+///   `getAmountsOut` da volta e o saldo do embrulhado;
+/// - bloco da venda: a venda por `swapExactTokensForTokensSupportingFeeOnTransferTokens`,
+///   primeira chamada do bloco, depois a sonda e o saldo de novo;
 /// - venda direta, no mesmo bloco, sem router: `transfer` ao par e `swap` no par;
 /// - venda por outro contrato, como a de um agregador: um encaminhador sorteado
 ///   (`forwarderCode`) faz `transferFrom(remetente, par, valor)`, e depois o `swap`.
+///
+/// Toda chamada leva o campo `gas`. As que imitam a transacao real do caminho de venda
+/// (`Call.atTransactionCap`: o `approve` e a venda pelo router, a entrega e o `swap` das rotas)
+/// vao com o teto de gas de uma transacao, 2^24 (`EVMTransaction.maxGasLimit`, EIP-7825): o
+/// mais que uma transacao de verdade recebe nas redes com router. Sem o campo, o provedor dava
+/// de 32 a 80 milhoes, e o token com `require(gasleft() > 17_000_000)` na venda passava so na
+/// simulacao (terceira revisao, 02/12/2026); um gas sorteado e menor deixava passar o
+/// `require(gasleft() > x && gasleft() < y)` (segunda revisao). As outras chamadas vao com o gas
+/// sorteado (`Draw.gas`). O token que queima todo o gas na venda fica sem gas: status 0, venda
+/// revertida. Os erros -38015 (bloco cheio) e -38013 (teto do provedor) seguem em
+/// `EVMSellSimulator.saleBreakingCodes`, para o provedor que ainda responda assim: venda barrada.
 ///
 /// A taxa de compra e 1 - veio / viria; a de venda, 1 - voltou / voltaria, em pontos-base,
 /// e a de venda do resultado e a maior das rotas medidas. O impacto no preco nao entra (o
@@ -202,7 +213,7 @@ public enum EVMSellSimulation {
         public let forwarderTail: [UInt8]
         /// A compra e a reserva do embrulhado dividida por isto (de 0,1% a 1%).
         public let divisor: UInt64
-        /// Gas de cada chamada (a venda pelo router vai sem).
+        /// Gas das chamadas fora do teto (as de `Call.atTransactionCap` vao com 2^24).
         public let gas: UInt64
         /// Saldo a mais no remetente, em milesimos do valor da compra.
         public let balanceExtraPerMille: UInt64
@@ -219,7 +230,12 @@ public enum EVMSellSimulation {
         public let minerOffset: UInt64
 
         public static let divisors: ClosedRange<UInt64> = 100...1000
-        public static let gasRange: ClosedRange<UInt64> = 1_200_000...4_000_000
+        /// Ate 3 milhoes: o pior bloco (o `swap` pelo encaminhador: sonda, `approve`, `transferFrom`
+        /// no teto, saldo, `swap` no teto, saldo) soma 2 x 2^24 + 2 x 3 milhoes + uns 50 mil =
+        /// 39,6 milhoes, abaixo do menor limite de bloco das redes com router (40 milhoes na Base e
+        /// na Optimism, medido em 02/12/2026; Ethereum e Unichain 60, BNB 80, Arbitrum 2^50), mesmo
+        /// com o token gastando todo o gas de cada chamada dele sem reverter.
+        public static let gasRange: ClosedRange<UInt64> = 1_200_000...3_000_000
         public static let extraRange: ClosedRange<UInt64> = 1...999
         public static let gaps: ClosedRange<UInt64> = 20...200
         public static let soldRange: ClosedRange<UInt64> = 500_001...998_999
@@ -433,20 +449,25 @@ public enum EVMSellSimulation {
 
     // MARK: Chamadas
 
-    /// Uma chamada da simulacao. `explicitGas: false`: sem o campo `gas` (o provedor usa o
-    /// gas do bloco, como a primeira tentativa de uma carteira).
+    /// Uma chamada da simulacao. Toda chamada leva `gas`. `atTransactionCap: true`: a chamada
+    /// imita a transacao real do caminho de venda e vai com o teto de uma transacao, 2^24
+    /// (`EVMTransaction.maxGasLimit`), o mais que a rede da a ela; senao, `Draw.gas`. A queima
+    /// total do gas vira status 0, chamada revertida.
     public struct Call: Sendable, Equatable {
         public let to: EVMAddress
         public let value: BigUInt
         public let data: [UInt8]
-        public let explicitGas: Bool
+        public let atTransactionCap: Bool
 
-        public init(to: EVMAddress, value: BigUInt, data: [UInt8], explicitGas: Bool = true) {
+        public init(to: EVMAddress, value: BigUInt, data: [UInt8], atTransactionCap: Bool = false) {
             self.to = to
             self.value = value
             self.data = data
-            self.explicitGas = explicitGas
+            self.atTransactionCap = atTransactionCap
         }
+
+        /// O gas mandado no campo `gas`.
+        public func gas(_ draw: Draw) -> UInt64 { atTransactionCap ? EVMTransaction.maxGasLimit : draw.gas }
     }
 
     /// O que cada chamada devolveu.
@@ -465,15 +486,16 @@ public enum EVMSellSimulation {
         pair.wrappedReserve / BigUInt(draw.divisor)
     }
 
-    /// O saldo nativo do remetente: o valor da compra, o gas de todas as chamadas e o de uma
-    /// sem limite (o limite do bloco) com folga, e uma parcela sorteada.
+    /// O saldo nativo do remetente: o valor da compra, o gas de todas as chamadas (ate 20 com
+    /// `Draw.gas` e duas no teto de 2^24 por rodada, cobertas pelas duas vezes o limite do bloco,
+    /// que e de 30 milhoes ou mais nas redes com router) com folga, e uma parcela sorteada.
     public static func balance(value: BigUInt, maxFee: BigUInt, header: Header, draw: Draw) -> BigUInt {
         // O limite do bloco com teto: na Arbitrum ele e 2^50 e daria um saldo de ~91 mil ETH.
         value + value * BigUInt(draw.balanceExtraPerMille) / BigUInt(1000)
             + maxFee * (BigUInt(draw.gas) * BigUInt(20) + min(header.gasLimit, maxBlockGas) * BigUInt(2))
     }
 
-    /// O teto do limite de gas do bloco no saldo do remetente (a venda sem `gas` usa o do bloco).
+    /// O teto do limite de gas do bloco no saldo do remetente.
     public static let maxBlockGas = BigUInt(150_000_000)
 
     /// A venda: a fracao sorteada do que veio.
@@ -492,20 +514,32 @@ public enum EVMSellSimulation {
         ]
     }
 
-    /// Bloco da venda pelo router: sonda, aprovar, o que voltaria, o saldo do embrulhado, a
-    /// venda (sem `gas`), o saldo de novo.
-    public static func sellBlock(_ router: Router, token: EVMAddress, draw: Draw, amount: BigUInt) throws -> [Call] {
+    /// O bloco antes da venda pelo router (o ultimo do salto): aprovar (no teto de gas), o que
+    /// voltaria, o saldo do embrulhado. Como uma carteira de verdade, que aprova numa transacao e
+    /// vende em outra, num bloco seguinte.
+    public static func preSaleBlock(_ router: Router, token: EVMAddress, draw: Draw, amount: BigUInt) throws -> [Call] {
         let path: ABIValue = .array([.address(token), .address(router.wrappedNative)])
         return [
-            Call(to: draw.probe, value: 0, data: []),
-            Call(to: token, value: 0, data: ERC20.approve(spender: router.router, amount: amount)),
+            Call(to: token, value: 0, data: ERC20.approve(spender: router.router, amount: amount), atTransactionCap: true),
             Call(to: router.router, value: 0, data: try getAmountsOut.encodeCall([.uint(amount), path])),
-            Call(to: router.wrappedNative, value: 0, data: ERC20.balanceOf(owner: draw.sender)),
-            Call(to: router.router, value: 0, data: try sellFunction.encodeCall([.uint(amount), .uint(0), path, .address(draw.sender), .uint(deadline)]),
-                 explicitGas: false),
             Call(to: router.wrappedNative, value: 0, data: ERC20.balanceOf(owner: draw.sender)),
         ]
     }
+
+    /// O bloco da venda pelo router: a venda (no teto de gas de uma transacao, primeira do bloco),
+    /// a sonda (`saleProbeIndex`) e o saldo do embrulhado de novo.
+    public static func saleBlock(_ router: Router, token: EVMAddress, draw: Draw, amount: BigUInt) throws -> [Call] {
+        let path: ABIValue = .array([.address(token), .address(router.wrappedNative)])
+        return [
+            Call(to: router.router, value: 0, data: try sellFunction.encodeCall([.uint(amount), .uint(0), path, .address(draw.sender), .uint(deadline)]),
+                 atTransactionCap: true),
+            Call(to: draw.probe, value: 0, data: []),
+            Call(to: router.wrappedNative, value: 0, data: ERC20.balanceOf(owner: draw.sender)),
+        ]
+    }
+
+    /// Onde fica a sonda no bloco da venda pelo router.
+    public static let saleProbeIndex = 1
 
     /// A rota que leva o token ao par sem o router.
     public enum Route: Sendable, Equatable {
@@ -516,15 +550,20 @@ public enum EVMSellSimulation {
     }
 
     /// As chamadas que levam o token ao par por `route`: o `approve` do encaminhador e o
-    /// envio, ou so o `transfer`.
+    /// envio, ou so o `transfer`. O envio vai no teto de gas de uma transacao, como a venda pelo
+    /// router: com um gas sorteado e menor, o token que barra a venda direta por `gasleft()`
+    /// passava so na simulacao, e a rota ficava "passou" no lugar de `sellOnlyThroughRouter`.
     static func delivery(_ route: Route, token: EVMAddress, pair: Pair, draw: Draw, amount: BigUInt) throws -> [Call] {
         switch route {
         case .direct:
-            return [Call(to: token, value: 0, data: ERC20.transfer(to: pair.address, amount: amount))]
+            return [Call(to: token, value: 0, data: ERC20.transfer(to: pair.address, amount: amount), atTransactionCap: true)]
         case .forwarder:
+            // O `approve` ao encaminhador leva o gas sorteado: o token que barra `approve` por gas ja
+            // reverte o `approve` do router, que vai no teto, e a venda fica barrada por ali.
             return [
                 Call(to: token, value: 0, data: ERC20.approve(spender: draw.forwarder, amount: amount)),
-                Call(to: draw.forwarder, value: 0, data: try transferFrom.encodeCall([.address(draw.sender), .address(pair.address), .uint(amount)])),
+                Call(to: draw.forwarder, value: 0, data: try transferFrom.encodeCall([.address(draw.sender), .address(pair.address), .uint(amount)]),
+                     atTransactionCap: true),
             ]
         }
     }
@@ -543,7 +582,7 @@ public enum EVMSellSimulation {
         let outs: [ABIValue] = pair.wrappedIsToken0 ? [.uint(out), .uint(0)] : [.uint(0), .uint(out)]
         return [Call(to: draw.probe, value: 0, data: [])] + (try delivery(route, token: token, pair: pair, draw: draw, amount: amount)) + [
             Call(to: router.wrappedNative, value: 0, data: ERC20.balanceOf(owner: draw.sender)),
-            Call(to: pair.address, value: 0, data: try pairSwap.encodeCall(outs + [.address(draw.sender), .bytes([])])),
+            Call(to: pair.address, value: 0, data: try pairSwap.encodeCall(outs + [.address(draw.sender), .bytes([])]), atTransactionCap: true),
             Call(to: router.wrappedNative, value: 0, data: ERC20.balanceOf(owner: draw.sender)),
         ]
     }
@@ -585,6 +624,8 @@ public enum EVMSellSimulation {
         case malformed
     }
 
+    /// Os retornos na ordem de sempre: sonda, `approve`, `getAmountsOut`, saldo antes, venda,
+    /// saldo depois.
     public static func sold(_ results: [CallResult]) -> Sold {
         guard results.count == 6 else { return .malformed }
         guard results[1].success, results[4].success else { return .reverted }
@@ -595,6 +636,13 @@ public enum EVMSellSimulation {
         let before = BigUInt(bigEndian: Array(results[3].returnData.prefix(32)))
         let after = BigUInt(bigEndian: Array(results[5].returnData.prefix(32)))
         return .taxBps(taxBps(expected: expectedOut, actual: after > before ? after - before : BigUInt()), expectedOut: expectedOut)
+    }
+
+    /// Os retornos dos dois blocos da venda pelo router (`preSaleBlock` e `saleBlock`), na ordem
+    /// de `sold(_:)`. Bloco com outra contagem: `.malformed`.
+    public static func sold(pre: [CallResult], sale: [CallResult]) -> Sold {
+        guard pre.count == 3, sale.count == 3 else { return .malformed }
+        return sold([sale[saleProbeIndex], pre[0], pre[1], pre[2], sale[0], sale[2]])
     }
 
     /// Primeira parte da rota: quanto sair do par pelo que chegou, e a taxa da rota (o que se
@@ -611,7 +659,11 @@ public enum EVMSellSimulation {
         guard results.count == 3 + n else { return .unreadable }
         guard results[1..<(1 + n)].allSatisfy(\.success) else { return .impossible }
         let balanceResult = results[1 + n], reservesResult = results[2 + n]
-        guard balanceResult.success, balanceResult.returnData.count >= 32, reservesResult.success, reservesResult.returnData.count >= 64 else { return .unreadable }
+        // O saldo do par e o token que responde: se ele reverte ou vem curto so para quem nao e o
+        // router, a venda por esta rota fica barrada, nao "nao conferida" (o token trocaria
+        // `sellOnlyThroughRouter`, alto, por `directSaleUntested`, cautela; 01/12/2026).
+        guard balanceResult.success, balanceResult.returnData.count >= 32 else { return .impossible }
+        guard reservesResult.success, reservesResult.returnData.count >= 64 else { return .unreadable }
         let balance = BigUInt(bigEndian: Array(balanceResult.returnData.prefix(32)))
         let r0 = BigUInt(bigEndian: Array(reservesResult.returnData[0..<32])), r1 = BigUInt(bigEndian: Array(reservesResult.returnData[32..<64]))
         let (reserveIn, reserveOut) = pair.wrappedIsToken0 ? (r1, r0) : (r0, r1)
@@ -758,6 +810,13 @@ public enum EVMSellUnavailable: String, Sendable, Equatable, Codable {
     case timedOut
     /// Resposta fora do formato, ou a rede caiu no meio.
     case readFailed
+    /// A compra passou, com as fontes de acordo, e a rodada da venda quebrou de um jeito que so o
+    /// token consegue provocar: a chamada depois da venda estourou o gas do bloco (-38015) ou o
+    /// teto do provedor (-38013), erro de execucao, resposta grande demais, os retornos da venda
+    /// fora do formato, ou a cotacao da volta despencou com taxa de compra baixa (o par mexido
+    /// entre a compra e a venda). Pesa como venda que reverte (`ContractRisk` devolve
+    /// `sellReverted`), nunca como "nao testada" (achado A1, 01/12/2026).
+    case saleRoundBroke
     /// A leitura nao rodou a simulacao (token fora da lista sem simulacao e achado, nunca silencio).
     case notRun
 }

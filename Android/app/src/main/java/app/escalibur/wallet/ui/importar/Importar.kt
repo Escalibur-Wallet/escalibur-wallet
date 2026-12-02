@@ -375,6 +375,22 @@ internal fun TelaDaFrase(
     val proprio = (App.estado.tecladoProprio || conferindo != null || App.estado.carteiras.isEmpty() || tecladoDeOutroApp) &&
         (!celularLiberado || reforcado || tecladoDeOutroApp)
     val celular = remember { TecladoDoCelular() }
+    // O teclado do celular nesta tela, pelo aviso do globo ou pela folha do Safe Keyboard: as mesmas conferencias nos dois.
+    fun usarOCelular() {
+        // O teclado padrao e de outro app: a frase nao vai para ele, e o aviso diz como trocar (auditoria 8).
+        if (app.escalibur.wallet.ui.comp.TecladoSeguro.tecladoDeTerceiros(contexto)) {
+            app.escalibur.wallet.ui.comp.TecladoSeguro.avisarTecladoDeTerceiros()
+        } else {
+            // Um servico de fora ligado depois do aviso aberto: a escolha nao vale.
+            peloCelular = !app.escalibur.wallet.ui.Acessibilidade.suspeitosParaSegredo.isNotEmpty()
+        }
+    }
+    // Onde o teclado e exigido mesmo com o ajuste desligado (a primeira carteira, a conferencia da copia), "Desativar" nao o
+    // tiraria daqui: a folha oferece o do celular. Escolhendo, as palavras sao so em ingles, que o Safe Keyboard escreve.
+    val folhaOfereceCelular = escolhendo == null && (conferindo != null || App.estado.carteiras.isEmpty()) && !tecladoDeOutroApp
+    // A tela exige o teclado mesmo com o ajuste desligado (tambem escolhendo as palavras da primeira carteira, e com o teclado
+    // padrao de outro app): a folha esconde "Desativar", que nao mudaria esta tela.
+    val tecladoObrigatorio = conferindo != null || App.estado.carteiras.isEmpty() || tecladoDeOutroApp
 
     // Sem internet enquanto as palavras estao na tela: a conferencia e toda local.
     DisposableEffect(Unit) {
@@ -653,7 +669,13 @@ internal fun TelaDaFrase(
                     aoSeguir = { seguir() },
                     tituloDoSeguir = if (entrada.ativa < entrada.quantidade - 1) t("Próxima") else t("Pronto"),
                     aoSistema = if (reforcado) null else ({ confirmarCelular = true }),
-                    aoSobre = { Navegacao.folha { FolhaDoSafeKeyboard { Navegacao.fechar() } } },
+                    aoSobre = {
+                        Navegacao.folha {
+                            // O do celular pela folha pede a mesma confirmacao do globo.
+                            FolhaDoSafeKeyboard(aoSistema = if (folhaOfereceCelular) ({ confirmarCelular = true }) else null,
+                                                obrigatorio = tecladoObrigatorio) { Navegacao.fechar() }
+                        }
+                    },
                 )
             } else {
                 PalavraPeloCelular(palavra.texto, { palavra.texto = it }, { seguir() }, celular, todosOsIdiomas = celularLiberado)
@@ -675,13 +697,7 @@ internal fun TelaDaFrase(
             t("Usar o do celular"), destrutiva = false,
             aoConfirmar = {
                 confirmarCelular = false
-                // O teclado padrao e de outro app: a frase nao vai para ele, e o aviso diz como trocar (auditoria 8).
-                if (app.escalibur.wallet.ui.comp.TecladoSeguro.tecladoDeTerceiros(contexto)) {
-                    app.escalibur.wallet.ui.comp.TecladoSeguro.avisarTecladoDeTerceiros()
-                } else {
-                    // Um servico de fora ligado depois do aviso aberto: a escolha nao vale.
-                    peloCelular = !app.escalibur.wallet.ui.Acessibilidade.suspeitosParaSegredo.isNotEmpty()
-                }
+                usarOCelular()
             },
             aoCancelar = { confirmarCelular = false },
         )

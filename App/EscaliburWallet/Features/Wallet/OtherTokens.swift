@@ -335,8 +335,6 @@ struct ContractReadingSection<Footer: View>: View {
     var onCard: ((ContractReadingCard) -> Void)? = nil
     /// So a conferencia visual de depuracao: um cartao fixo, sem ler a rede.
     var fixed: ContractReadingCard? = nil
-    /// O desenho do cartao: `.plain` so no adicionar moeda.
-    var style: ContractReadingStyle = .standard
     /// O que vai dentro do cartao, no fim (a caixa de aceite da troca).
     @ViewBuilder var footer: (ContractReadingCard) -> Footer
     @State private var card: ContractReadingCard?
@@ -345,7 +343,7 @@ struct ContractReadingSection<Footer: View>: View {
     var body: some View {
         if fixed != nil || ContractReading.supports(asset) {
             let shown = fixed ?? card ?? ContractReading.reading(asset)
-            ContractReadingCardView(card: shown, onRetry: { attempt += 1 }, style: style) { footer(shown) }
+            ContractReadingCardView(card: shown, onRetry: { attempt += 1 }) { footer(shown) }
                 .task(id: "\(asset.id)#\(attempt)") { await load() }
         }
     }
@@ -374,25 +372,20 @@ struct ContractReadingSection<Footer: View>: View {
 
 extension ContractReadingSection where Footer == EmptyView {
     init(asset: Asset, flaggedBySource: Bool = false, purchase: BigUInt? = nil, onCard: ((ContractReadingCard) -> Void)? = nil,
-         fixed: ContractReadingCard? = nil, style: ContractReadingStyle = .standard) {
-        self.init(asset: asset, flaggedBySource: flaggedBySource, purchase: purchase, onCard: onCard, fixed: fixed, style: style) { _ in EmptyView() }
+         fixed: ContractReadingCard? = nil) {
+        self.init(asset: asset, flaggedBySource: flaggedBySource, purchase: purchase, onCard: onCard, fixed: fixed) { _ in EmptyView() }
     }
 }
 
-/// O desenho do cartao da leitura. `.standard`: a marca num quadrado com o fundo do nivel e um ponto
-/// em cada achado (detalhe do token, revisao da troca, destino do envio). `.plain`: o glifo solto, sem
-/// fundo, e um traco curto desenhado no lugar do ponto (so o adicionar moeda, pedido do dono, 30/11/2026).
-/// O mesmo `EstiloDaLeitura` do Android.
-enum ContractReadingStyle { case standard, plain }
-
 /// O cartao da leitura do contrato, um objeto so (`Card`), com duas colunas fixas: a coluna A
-/// (36 pt) leva a marca do nivel e o ponto de cada achado; a coluna B, todo o texto. A cor fica
-/// na marca; o titulo so vai em vermelho no risco alto. O teste e um painel de rotulo e valor,
-/// sem cor nem peso, com a ressalva sempre a vista. O mesmo desenho do `CartaoDaLeitura` do Android.
+/// (36 pt) leva a marca do nivel, o glifo solto e sem fundo, e o traco curto de cada achado; a
+/// coluna B, todo o texto. A cor fica na marca; o titulo so vai em vermelho no risco alto. O teste
+/// e um painel de rotulo e valor, sem cor nem peso, com a ressalva sempre a vista. Um desenho so em
+/// todas as telas (detalhe do token, revisao da troca, destino do envio, adicionar moeda): pedido do
+/// dono, 30/11/2026 no adicionar moeda e 01/12/2026 em todas. O mesmo desenho do `CartaoDaLeitura` do Android.
 struct ContractReadingCardView<Footer: View>: View {
     let card: ContractReadingCard
     var onRetry: (() -> Void)? = nil
-    var style: ContractReadingStyle = .standard
     @ViewBuilder var footer: Footer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -402,7 +395,7 @@ struct ContractReadingCardView<Footer: View>: View {
     var body: some View {
         Card {
             HStack(alignment: .center, spacing: Space.sm) {
-                LevelMark(card: card, style: style)
+                LevelMark(card: card)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(card.heading).typeStyle(.note).foregroundStyle(Palette.inkSoft)
                     Text(card.title).typeStyle(.heading).foregroundStyle(card.tone == .high ? Palette.down : Palette.ink)
@@ -434,7 +427,7 @@ struct ContractReadingCardView<Footer: View>: View {
             }
             if !card.lines.isEmpty {
                 VStack(alignment: .leading, spacing: Space.xs) {
-                    ForEach(Array(card.lines.enumerated()), id: \.offset) { _, line in FindingRow(line: line, style: style) }
+                    ForEach(Array(card.lines.enumerated()), id: \.offset) { _, line in FindingRow(line: line) }
                 }
                 .padding(.top, Space.base)
             }
@@ -453,21 +446,19 @@ struct ContractReadingCardView<Footer: View>: View {
 }
 
 extension ContractReadingCardView where Footer == EmptyView {
-    init(card: ContractReadingCard, onRetry: (() -> Void)? = nil, style: ContractReadingStyle = .standard) {
-        self.init(card: card, onRetry: onRetry, style: style) { EmptyView() }
+    init(card: ContractReadingCard, onRetry: (() -> Void)? = nil) {
+        self.init(card: card, onRetry: onRetry) { EmptyView() }
     }
 }
 
-/// A marca do nivel, 36 x 36: a unica cor do cartao. Risco alto, octogono; atencao, triangulo;
-/// neutro, um "i" solto; erro, "?"; lendo, o indicador girando. No `.plain`, o glifo fica sem o fundo,
-/// na cor do nivel, e o quadrado de 36 so guarda a coluna A.
+/// A marca do nivel: a unica cor do cartao. Risco alto, octogono; atencao, triangulo; neutro, um
+/// "i" solto; erro, "?"; lendo, o indicador girando. O glifo fica solto, sem fundo, na cor do nivel;
+/// o quadro de 36 x 36 so guarda a coluna A.
 struct LevelMark: View {
     let card: ContractReadingCard
-    var style: ContractReadingStyle = .standard
 
     var body: some View {
-        RoundedRectangle(cornerRadius: Radius.track, style: .continuous)
-            .fill(style == .plain ? Color.clear : card.spinsInMark ? Palette.rail : Self.fill(card.tone))
+        Color.clear
             .frame(width: 36, height: 36)
             .overlay {
                 if card.spinsInMark {
@@ -488,14 +479,6 @@ struct LevelMark: View {
         }
     }
 
-    static func fill(_ tone: ContractReadingCard.Tone) -> Color {
-        switch tone {
-        case .high: return Palette.downTint
-        case .caution: return Palette.cautionTint
-        case .neutral: return Palette.rail
-        }
-    }
-
     static func ink(_ tone: ContractReadingCard.Tone) -> Color {
         switch tone {
         case .high: return Palette.down
@@ -505,23 +488,16 @@ struct LevelMark: View {
     }
 }
 
-/// Um achado: o ponto de 6 pt no centro da coluna A, na cor do nivel, e o texto na coluna B com
-/// o peso e o brilho do nivel (grave em semibold, informacao em cinza). Sem icone. No `.plain`, um
-/// traco de 6 x 1,5 pt no lugar do ponto, na mesma altura; desenhado, fora do que o leitor de tela diz.
+/// Um achado: um traco curto de 6 x 1,5 pt no centro da coluna A, na cor do nivel, na altura do meio
+/// da primeira linha, e o texto na coluna B com o peso e o brilho do nivel (grave em semibold,
+/// informacao em cinza). Sem icone. O traco e desenhado, fora do que o leitor de tela diz.
 struct FindingRow: View {
     let line: ContractReadingCard.Line
-    var style: ContractReadingStyle = .standard
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
-            Group {
-                if style == .plain {
-                    Capsule().fill(dot).frame(width: 6, height: 1.5).padding(.top, 9.25)
-                } else {
-                    Circle().fill(dot).frame(width: 6, height: 6).padding(.top, 7)
-                }
-            }
-            .frame(width: 36)
+            Capsule().fill(dash).frame(width: 6, height: 1.5).padding(.top, 9.25)
+                .frame(width: 36)
             Spacer().frame(width: Space.sm)
             Text(line.text).typeStyle(.body)
                 .fontWeight(line.tone == .high ? .semibold : .regular)
@@ -533,7 +509,7 @@ struct FindingRow: View {
         .accessibilityLabel(line.spoken)
     }
 
-    private var dot: Color {
+    private var dash: Color {
         switch line.tone {
         case .high: return Palette.down
         case .caution: return Palette.caution

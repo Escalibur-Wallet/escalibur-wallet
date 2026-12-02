@@ -180,7 +180,8 @@ public struct EVMSendEngine: SendEngine {
         guard Address.sameRecipient(plan.review.recipient, request.destination, chain: chain) else {
             throw EVMEngineFailure.recipientMismatch
         }
-        var warnings = Self.warnings(recipient: context.recipient, known: request.knownAddresses, chain: chain)
+        var warnings = Self.warnings(recipient: context.recipient, known: request.knownAddresses,
+                                     similarAmong: request.lookalikeAddresses, chain: chain)
         if context.isCustom, case .token(let token) = context.asset { warnings.append(.unverifiedToken(symbol: token.symbol)) }
         return EVMEngineSupport.adding(warnings, to: plan)
     }
@@ -206,14 +207,16 @@ public struct EVMSendEngine: SendEngine {
     }
 
     /// Os avisos que dependem do historico do dono: primeiro envio para o endereco e
-    /// endereco parecido com um para onde ja enviou (docs/seguranca.md 4.10).
-    static func warnings(recipient: EVMAddress, known: [String], chain: Chain) -> [PlanReview.Warning] {
+    /// endereco parecido com um para onde ja enviou (docs/seguranca.md 4.10). O primeiro envio
+    /// e so desta rede (`known`); o parecido compara tambem com `similarAmong`, o que o dono
+    /// conhece nas outras redes EVM, onde o endereco e o mesmo (revisao de 01/12/2026).
+    static func warnings(recipient: EVMAddress, known: [String], similarAmong: [String] = [], chain: Chain) -> [PlanReview.Warning] {
         var warnings = [PlanReview.Warning]()
         let text = recipient.checksummed
         if !known.contains(where: { Address.sameRecipient($0, text, chain: chain) }) {
             warnings.append(.firstSendToAddress)
         }
-        if let similar = AddressPoisoning.lookalike(text, among: known, chain: chain) {
+        if let similar = AddressPoisoning.lookalike(text, among: known + similarAmong, chain: chain) {
             warnings.append(.lookalikeAddress(known: similar))
         }
         return warnings

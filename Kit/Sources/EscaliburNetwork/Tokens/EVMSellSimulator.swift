@@ -17,6 +17,26 @@ import Foundation
 ///
 /// Qualquer falha vira `unavailable` com o motivo, nunca silencio. So o cancelamento sobe.
 actor EVMSellSimulator {
+    /// O veredito que ja vale se o prazo global acabar no meio da simulacao (`TokenInspector`):
+    /// `.sellReverted` logo depois de a venda inteira reverter nas duas fontes, enquanto a venda
+    /// pequena e tardia ainda roda. Nil: nada decidido ainda.
+    final class Provisional: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: EVMSellOutcome?
+
+        var value: EVMSellOutcome? { lock.withLock { stored } }
+        func set(_ outcome: EVMSellOutcome) { lock.withLock { stored = outcome } }
+    }
+
+    /// Os erros que os provedores deram numa rodada, um por provedor que falhou.
+    final class RoundErrors: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [Error] = []
+
+        var all: [Error] { lock.withLock { stored } }
+        func add(_ error: Error) { lock.withLock { stored.append(error) } }
+    }
+
     typealias Provider = ProviderPool.Provider
 
     let transport: ReaderTransport
@@ -39,12 +59,13 @@ actor EVMSellSimulator {
         return created
     }
 
-    /// A simulacao no bloco `pin` (o da leitura do contrato).
-    func simulate(chain: Chain, token: EVMAddress, pin: UInt64) async throws -> EVMSellOutcome {
+    /// A simulacao no bloco `pin` (o da leitura do contrato). `provisional` recebe o veredito que
+    /// ja vale antes do fim (para o prazo global).
+    func simulate(chain: Chain, token: EVMAddress, pin: UInt64, provisional: Provisional? = nil) async throws -> EVMSellOutcome {
         guard let router = EVMSellSimulation.router(on: chain) else { return .unavailable(.noRouterOnNetwork) }
         guard let pool = pool(chain) else { return .unavailable(.providerUnsupported) }
         do {
-            return try await run(chain, router: router, token: token, pool: pool, pin: pin, draw: Self.draw())
+            return try await run(chain, router: router, token: token, pool: pool, pin: pin, draw: Self.draw(), provisional: provisional)
         } catch {
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
             return .unavailable(Self.reason(error))
@@ -55,14 +76,58 @@ actor EVMSellSimulator {
         switch error {
         case ReaderError.providersDisagree: return .providersDisagree
         case HTTPClient.Failure.timeout: return .timedOut
-        // Metodo que nao existe (-32601), parametro recusado (-32602), saldo ou taxa recusados
-        // (-38014, -38011) ou tempo do bloco fora de ordem (-38021): o provedor nao simula
-        // como precisa.
-        case ReaderError.providerError(let code) where ["-32601", "-32602", "-38014", "-38011", "-38021"].contains(code):
+        case ReaderError.providerError(let code) where unsupportedCodes.contains(code):
             return .providerUnsupported
         case EVMSellSimulation.OverrideError.outOfRange: return .readFailed
         default: return .readFailed
         }
+    }
+
+    /// Metodo que nao existe (-32601), parametro recusado (-32602), saldo ou taxa recusados
+    /// (-38014, -38011) ou tempo do bloco fora de ordem (-38021): o provedor nao simula como
+    /// precisa.
+    static let unsupportedCodes: Set<String> = ["-32601", "-32602", "-38014", "-38011", "-38021"]
+
+    /// Uma rodada depois da compra (que ja passou nas mesmas fontes, de acordo) que falhou de um
+    /// jeito que so o token provoca, e nao a rede. Toda chamada leva `gas` (as que imitam a
+    /// transacao real, o teto de uma transacao, 2^24): o token que queima todo o gas fica sem gas,
+    /// status 0, e a venda sai `.reverted`. Os dois codigos abaixo ficam para o provedor que ainda
+    /// responda com eles a queima:
+    /// - -38015 ("block gas limit reached"): a soma do gas usado no bloco com o da chamada
+    ///   seguinte passa o limite do bloco (mainnet.base.org, Optimism, publicnode na Base e na
+    ///   Optimism, bsc-dataseed; medido em 02/12/2026, quando as chamadas da venda iam sem `gas`).
+    ///   Com o limite de bloco de 40 milhoes ou mais e o gas sorteado ate 3 milhoes, nenhum bloco da
+    ///   simulacao chega la (`EVMSellSimulation.Draw.gasRange`);
+    /// - -38013 ("intrinsic gas too low"): a queima esgota o teto de gas do provedor (publicnode
+    ///   na Ethereum e na Unichain, 50 milhoes por pedido) e a chamada seguinte recebe menos que o
+    ///   gas intrinseco. Nenhuma chamada da simulacao pede menos de 1,2 milhao, e o gas intrinseco
+    ///   delas e uns 26 mil: so a queima chega aqui;
+    /// - a chamada que reverte no lugar da resposta;
+    /// - a resposta grande demais (o token pode encher a resposta de logs: cerca de 400 bytes
+    ///   de JSON por LOG0 de 375 gas, alem do teto de 4 MiB do cliente; a rodada normal, com
+    ///   200 blocos de salto, tem menos de 500 KB).
+    /// Os outros codigos (-32000 do no em timeout, "header not found", "missing trie node";
+    /// -32603; -38026, limite do cliente) a rede tambem da a um token legitimo: seguem `reason`,
+    /// "venda nao testada". O drpc devolve HTTP 500 ("Temporary internal error") para a mesma
+    /// queima: `.status(500)` sozinho tambem segue `reason`; quem decide e o outro provedor
+    /// (`saleBreaking`).
+    static func breaksSale(_ error: Error) -> Bool {
+        switch error {
+        case ReaderError.executionReverted: return true
+        case ReaderError.providerError(let code): return saleBreakingCodes.contains(code)
+        case HTTPClient.Failure.tooLarge: return true
+        default: return false
+        }
+    }
+
+    static let saleBreakingCodes: Set<String> = ["-38015", "-38013"]
+
+    /// O erro de algum provedor que quebra a venda (`breaksSale`), entre os de uma rodada depois
+    /// da compra. Um basta, mesmo com o outro provedor em 500, em tempo esgotado ou respondendo:
+    /// na queima de gas o drpc da 500 e o publicnode -38015, e o BNB da publicnode, com teto de
+    /// gas por chamada, responde com a venda revertida.
+    static func saleBreaking(_ errors: [Error]) -> Error? {
+        errors.first { breaksSale($0) }
     }
 
     /// O sorteio da leitura, com o gerador do sistema: enderecos de 20 bytes uniformes,
@@ -89,7 +154,8 @@ actor EVMSellSimulator {
     }
 
     private func run(
-        _ chain: Chain, router: EVMSellSimulation.Router, token: EVMAddress, pool: ProviderPool, pin: UInt64, draw: EVMSellSimulation.Draw
+        _ chain: Chain, router: EVMSellSimulation.Router, token: EVMAddress, pool: ProviderPool, pin: UInt64, draw: EVMSellSimulation.Draw,
+        provisional: Provisional?
     ) async throws -> EVMSellOutcome {
         typealias S = EVMSellSimulation
         let transport = self.transport
@@ -172,12 +238,13 @@ actor EVMSellSimulator {
             var object: [String: StrictJSON] = [
                 "blockOverrides": overridesJSON(o),
                 "calls": .array(calls.map { call in
-                    var fields: [String: StrictJSON] = [
+                    let fields: [String: StrictJSON] = [
                         "from": .string(draw.sender.checksummed), "to": .string(call.to.checksummed), "value": .string(call.value.hexString),
                         "data": .string(Hex.encode(call.data, prefix: true)), "maxFeePerGas": .string(maxFee.hexString),
                         "maxPriorityFeePerGas": .string(tip.hexString),
+                        // Toda chamada leva `gas`: as do caminho de venda, o teto de uma transacao (2^24).
+                        "gas": .string(BigUInt(call.gas(draw)).hexString),
                     ]
-                    if call.explicitGas { fields["gas"] = .string(BigUInt(draw.gas).hexString) }
                     return .object(fields)
                 }),
             ]
@@ -196,21 +263,44 @@ actor EVMSellSimulator {
             return try (2..<sellOffset).map { .object(["blockOverrides": overridesJSON(try overrides($0)), "calls": .array([])]) }
         }
         /// Uma rodada: os blocos mandados, os retornos dos que interessam (por numero), iguais
-        /// nas duas fontes.
-        @Sendable func round(_ blocks: [StrictJSON], numbers: [UInt64]) async throws -> [[S.CallResult]] {
+        /// nas duas fontes. `afterBuy`: a compra ja passou nas fontes, e o erro de qualquer
+        /// provedor que so o token provoca (`saleBreaking`) decide, mesmo com outro respondendo.
+        @Sendable func round(_ blocks: [StrictJSON], numbers: [UInt64], afterBuy: Bool) async throws -> [[S.CallResult]] {
             let payload: StrictJSON = .object(["blockStateCalls": .array(blocks), "validation": .bool(false)])
-            let answers = try await Quorum.collect(await pool.available(), pool: pool, count: 2) { provider in
-                try Self.parseSimulation(try await rpc(provider, "eth_simulateV1", [payload, .string(block)]), numbers: numbers)
+            let seen = RoundErrors()
+            let (answers, lastError) = await Quorum.gather(await pool.available(), pool: pool, count: 2) { provider in
+                do {
+                    return try Self.parseSimulation(try await rpc(provider, "eth_simulateV1", [payload, .string(block)]), numbers: numbers)
+                } catch {
+                    seen.add(error)
+                    throw error
+                }
             }
-            guard answers.allSatisfy({ $0.value == answers[0].value }) else { throw ReaderError.providersDisagree(field: "eth_simulateV1") }
-            return answers[0].value
+            if Task.isCancelled { throw CancellationError() }
+            if afterBuy, let broken = Self.saleBreaking(seen.all) { throw broken }
+            // Daqui, como `Quorum.collect`.
+            guard answers.count >= 2 else {
+                if answers.isEmpty, let lastError { throw lastError }
+                throw ReaderError.notEnoughProviders(needed: 2, got: answers.count)
+            }
+            let values = answers.prefix(2).map(\.value)
+            guard values.allSatisfy({ $0 == values[0] }) else { throw ReaderError.providersDisagree(field: "eth_simulateV1") }
+            return values[0]
         }
 
         // Compra.
         let buyHeader = try overrides(1)
         let buy = try S.buyBlock(router, token: token, draw: draw, value: value)
         let buyBlock = stateBlock(buy, buyHeader, first: true)
-        let firstRound = try await round([buyBlock], numbers: [buyHeader.number])
+        let firstRound: [[S.CallResult]]
+        do {
+            firstRound = try await round([buyBlock], numbers: [buyHeader.number], afterBuy: false)
+        } catch HTTPClient.Failure.tooLarge {
+            // Resposta grande demais na compra: so o token consegue (logs ou retornos enormes; a rodada normal tem poucos
+            // KB). Pesa como o token que nao informa o saldo (achado N1, 01/12/2026). Os outros erros seguem `reason`.
+            if Task.isCancelled { throw CancellationError() }
+            return .tokenReadBroken
+        }
         guard S.probeMatches(firstRound[0][0], buyHeader, real: real, router: router, buy: true, maxFee: maxFee, tip: tip) else { return .unavailable(.providerUnsupported) }
         let bought = S.bought(firstRound[0])
         let received: BigUInt, expected: BigUInt
@@ -237,30 +327,69 @@ actor EVMSellSimulator {
         let amount = S.sellAmount(received, draw: draw)
         guard !amount.isZero else { return buyTax >= ContractRisk.highTaxBps ? test(router: nil) : .unavailable(.amountTooSmall) }
 
-        // Venda pelo router, de 20 a 200 blocos depois.
+        /// A venda pelo router de `amount` no bloco `offset`: aprovar, cotar e o saldo no bloco
+        /// anterior (o ultimo do salto); a venda como primeira chamada do bloco dela, no teto de gas
+        /// de uma transacao, e depois a sonda e o saldo.
+        func routerSale(_ amount: BigUInt, at offset: UInt64) async throws
+            -> (buy: [S.CallResult], pre: [S.CallResult], sale: [S.CallResult], header: S.BlockOverrides) {
+            let preHeader = try overrides(offset - 1), saleHeader = try overrides(offset)
+            let pre = try S.preSaleBlock(router, token: token, draw: draw, amount: amount)
+            let sale = try S.saleBlock(router, token: token, draw: draw, amount: amount)
+            let blocks = [buyBlock] + (try gapBlocks(until: offset - 1)) + [stateBlock(pre, preHeader, first: false), stateBlock(sale, saleHeader, first: false)]
+            let results = try await round(blocks, numbers: [buyHeader.number, preHeader.number, saleHeader.number], afterBuy: true)
+            return (results[0], results[1], results[2], saleHeader)
+        }
+        /// A sonda do bloco da venda pelo router.
+        func saleProbe(_ sale: [S.CallResult], _ header: S.BlockOverrides) -> Bool {
+            sale.count > S.saleProbeIndex && S.probeMatches(sale[S.saleProbeIndex], header, real: real, router: router, buy: false, maxFee: maxFee, tip: tip)
+        }
+
+        // Venda pelo router, de 20 a 200 blocos depois. Daqui em diante a compra passou nas
+        // fontes, de acordo: a rodada que quebra por algo que so o token provoca (`breaksSale`,
+        // de qualquer provedor) e a venda fora do formato pesam como venda barrada (achado A1,
+        // 01/12/2026), nunca como "nao testada".
         let numbers = [buyHeader.number, sellHeader.number]
-        let sell = try S.sellBlock(router, token: token, draw: draw, amount: amount)
-        let secondRound = try await round([buyBlock] + (try gapBlocks(until: sellOffset)) + [stateBlock(sell, sellHeader, first: false)], numbers: numbers)
-        guard secondRound[0] == firstRound[0] else { return .unavailable(.providersDisagree) }
-        guard S.probeMatches(secondRound[1][0], sellHeader, real: real, router: router, buy: false, maxFee: maxFee, tip: tip) else { return .unavailable(.providerUnsupported) }
+        let second: (buy: [S.CallResult], pre: [S.CallResult], sale: [S.CallResult], header: S.BlockOverrides)
+        do {
+            second = try await routerSale(amount, at: sellOffset)
+        } catch let error where Self.breaksSale(error) {
+            if Task.isCancelled { throw CancellationError() }
+            return .unavailable(.saleRoundBroke)
+        }
+        guard second.buy == firstRound[0] else { return .unavailable(.providersDisagree) }
+        guard second.pre.count == 3, second.sale.count == 3 else { return .unavailable(.saleRoundBroke) }
+        guard saleProbe(second.sale, sellHeader) else { return .unavailable(.providerUnsupported) }
         let routerTax: Int
-        switch S.sold(secondRound[1]) {
+        switch S.sold(pre: second.pre, sale: second.sale) {
         case .taxBps(let tax, _): routerTax = tax
-        case .tooSmall: return buyTax >= ContractRisk.highTaxBps ? test(router: nil) : .unavailable(.amountTooSmall)
-        case .malformed: return .unavailable(.readFailed)
+        // Com taxa de compra abaixo de 50%, a cotacao honesta da volta fica perto de um quarto do
+        // valor comprado ou mais (mais de 2,5e14 wei: a compra e ao menos 0,1% de uma reserva de
+        // 1 embrulhado), longe do piso de 1e6. Abaixo do piso, so com o par mexido entre a compra e
+        // a cotacao, e ali so roda o `approve` (um `sync()` depois de mandar token ao par, por
+        // exemplo): a venda que voltaria po, venda barrada (segunda revisao, 02/12/2026).
+        case .tooSmall: return buyTax >= ContractRisk.highTaxBps ? test(router: nil) : .unavailable(.saleRoundBroke)
+        // O token consegue isto, por exemplo mexendo no par dentro do `approve` (a cotacao da
+        // volta reverte) ou fazendo a venda terminar sem os retornos esperados.
+        case .malformed: return .unavailable(.saleRoundBroke)
         case .reverted:
-            // Uma venda pequena (10%), no salto maximo: limite no teste, ou venda barrada.
-            let lastOffset = 1 + EVMSellSimulation.Draw.gaps.upperBound
-            let lateHeader = try overrides(lastOffset)
-            let small = try S.sellBlock(router, token: token, draw: draw, amount: received / BigUInt(10))
-            let late = try await round([buyBlock] + (try gapBlocks(until: lastOffset)) + [stateBlock(small, lateHeader, first: false)],
-                                       numbers: [buyHeader.number, lateHeader.number])
-            guard late[0] == firstRound[0], S.probeMatches(late[1][0], lateHeader, real: real, router: router, buy: false, maxFee: maxFee, tip: tip) else { return .sellReverted }
-            if case .taxBps(let lateTax, _) = S.sold(late[1]) {
+            // A venda inteira reverteu nas duas fontes: venda barrada ja vale se o prazo acabar
+            // durante a venda pequena.
+            provisional?.set(.sellReverted)
+            // Uma venda pequena (10%), no salto maximo: limite no teste, ou venda barrada. Qualquer
+            // falha dela, fora o cancelamento, deixa a venda barrada.
+            let late: (buy: [S.CallResult], pre: [S.CallResult], sale: [S.CallResult], header: S.BlockOverrides)
+            do {
+                late = try await routerSale(received / BigUInt(10), at: 1 + EVMSellSimulation.Draw.gaps.upperBound)
+            } catch {
+                if error is CancellationError || Task.isCancelled { throw CancellationError() }
+                return .sellReverted
+            }
+            guard late.buy == firstRound[0], saleProbe(late.sale, late.header) else { return .sellReverted }
+            if case .taxBps(let lateTax, _) = S.sold(pre: late.pre, sale: late.sale) {
                 // Leva as taxas medidas: limite de venda com taxa alta continua alto.
                 return .sellLimitedInTest(EVMSaleTest(
                     buyTaxBps: buyTax, routerSellTaxBps: lateTax, direct: .notChecked, forwarder: .notChecked, block: pin, testedValue: value,
-                    soldPerMillion: 100_000, secondsBetween: lateHeader.time - buyHeader.time, recognizable: router.profile.recognizable
+                    soldPerMillion: 100_000, secondsBetween: late.header.time - buyHeader.time, recognizable: router.profile.recognizable
                 ))
             }
             return .sellReverted
@@ -271,7 +400,7 @@ actor EVMSellSimulator {
             do {
                 let gaps = try gapBlocks(until: sellOffset)
                 let delivery = try S.deliveryBlock(route, token: token, pair: pair, draw: draw, amount: amount)
-                let third = try await round([buyBlock] + gaps + [stateBlock(delivery, sellHeader, first: false)], numbers: numbers)
+                let third = try await round([buyBlock] + gaps + [stateBlock(delivery, sellHeader, first: false)], numbers: numbers, afterBuy: true)
                 guard third[0] == firstRound[0], S.probeMatches(third[1][0], sellHeader, real: real, router: router, buy: false, maxFee: maxFee, tip: tip) else { return (.notChecked, nil) }
                 let out: BigUInt, routeTax: Int
                 switch S.delivered(third[1], route: route, pair: pair, router: router, amount: amount) {
@@ -280,7 +409,7 @@ actor EVMSellSimulator {
                 case .out(let value, let tax): (out, routeTax) = (value, tax)
                 }
                 let swap = try S.swapBlock(route, router: router, token: token, pair: pair, draw: draw, amount: amount, out: out)
-                let fourth = try await round([buyBlock] + gaps + [stateBlock(swap, sellHeader, first: false)], numbers: numbers)
+                let fourth = try await round([buyBlock] + gaps + [stateBlock(swap, sellHeader, first: false)], numbers: numbers, afterBuy: true)
                 guard fourth[0] == firstRound[0], S.probeMatches(fourth[1][0], sellHeader, real: real, router: router, buy: false, maxFee: maxFee, tip: tip) else { return (.notChecked, nil) }
                 switch S.swapped(fourth[1], route: route) {
                 // O swap tem de entregar o pedido ao remetente; a taxa da rota e a da entrega.
@@ -290,7 +419,10 @@ actor EVMSellSimulator {
                 }
             } catch {
                 if error is CancellationError || Task.isCancelled { throw CancellationError() }
-                return (.notChecked, nil)
+                // A rodada da rota quebrada pelo token (`breaksSale`, de qualquer provedor) e venda
+                // por esta rota barrada, nao "nao conferida": senao o token trocava
+                // `sellOnlyThroughRouter` (alto) por `directSaleUntested` (cautela).
+                return Self.breaksSale(error) ? (.reverted, nil) : (.notChecked, nil)
             }
         }
         async let direct = routeSale(.direct)

@@ -65,14 +65,14 @@ public enum TokenRecognitionRules {
         )
     }
 
-    /// O id ou o simbolo colide com o que a lista curada ou as moedas nativas ja usam.
+    /// O id ou o simbolo colide com o que a lista curada ou as moedas nativas ja usam. Os mesmos
+    /// protegidos da busca de moedas (`CoinCatalog.acceptable`): `TokenSafety.isProtectedAnywhere`
+    /// (com 0 e O iguais, e o USDT0) e o XAUT0, aceito so com o id do emissor (terceira revisao,
+    /// 02/12/2026; a lista propria daqui estava atrasada).
     static func collides(id: String, symbol: String) -> Bool {
-        let curatedIDs = Set(TokenRegistry.tokens.compactMap(\.coingeckoID) + Chain.all.map(\.coingeckoID))
-        if curatedIDs.contains(id) { return true }
-        var protected = Set(TokenRegistry.tokens.map { TokenSafety.normalizedSymbol($0.symbol) })
-        protected.formUnion(Chain.all.map { TokenSafety.normalizedSymbol($0.nativeSymbol) })
-        protected.formUnion(["USDT", "USDC", "BTC", "ETH", "WETH", "WBTC"])
-        return protected.contains(TokenSafety.normalizedSymbol(symbol))
+        if CoinCatalog.listedIDs.contains(id) { return true }
+        if TokenSafety.isProtectedAnywhere(symbol) { return true }
+        return TokenSafety.isListedVariant(symbol) && !CoinCatalog.issuerIDs.contains(id)
     }
 
     /// O reconhecimento guardado ainda vale para este ativo: mesmo id, rede, contrato e

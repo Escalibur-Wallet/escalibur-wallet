@@ -66,7 +66,7 @@ public enum TokenSafety {
     /// Simbolo que nenhuma moeda fora da lista usa em lugar nenhum: as stablecoins, as
     /// nativas e os de todos os tokens da lista, em qualquer rede.
     public static func isProtectedAnywhere(_ symbol: String) -> Bool {
-        let key = normalizedSymbol(symbol)
+        let key = protectedKey(symbol)
         guard !key.isEmpty else { return false }
         return protectedEverywhere.contains(key)
     }
@@ -74,9 +74,40 @@ public enum TokenSafety {
     static let protectedEverywhere: Set<String> = {
         var out = Set(TokenRegistry.tokens.map { normalizedSymbol($0.symbol) })
         out.formUnion(Chain.all.map { normalizedSymbol($0.nativeSymbol) })
-        out.formUnion(["USDT", "USDC", "BTC", "ETH", "WETH", "WBTC"])
-        return out
+        out.formUnion(alwaysProtected)
+        return Set(out.map(foldZero))
     }()
+
+    /// Protegidos sempre, em toda rede. USDT0 (01/12/2026, A2): a lista guarda o USDT0 da
+    /// Tether com o nome curto USDT, entao "USDT0" e "USD₮0" (que a normalizacao le como USDT0)
+    /// passavam limpos num contrato qualquer. Os da lista continuam isentos pelo contrato
+    /// (`imitates` sai antes, em `TokenRegistry.listed`). Em toda rede da carteira onde a
+    /// Tether publica um USDT0 (docs.usdt0.to, "Deployments", conferido em 02/12/2026:
+    /// Arbitrum, Optimism, Polygon, Plasma, Unichain e X Layer; na Ethereum so o adaptador do
+    /// USDT), ele ja esta na lista; nas outras (Base, BNB, Avalanche, Linea, Sonic, Celo), um
+    /// "USDT0" nao e da Tether. O XAUT0 nao entra aqui: o XAUt0 de verdade circula fora da
+    /// lista (Arbitrum, Polygon, Celo, Plasma, Avalanche); ver `listedVariants`.
+    static let alwaysProtected: Set<String> = ["USDT", "USDC", "BTC", "ETH", "WETH", "WBTC", "USDT0"]
+
+    /// O nome da rede OFT da Tether de um simbolo da lista, protegido so nas redes em que a
+    /// lista tem esse simbolo: o XAUt0 da Tether e o "XAUT" da lista na BNB, e na Ethereum o
+    /// XAUT original faz as vezes dele (o adaptador da rede USDT0); um "XAUt0" ali e imitacao.
+    /// Nas redes fora da lista, o XAUt0 verdadeiro nao vira "imitacao" nem sai do saldo.
+    static let listedVariants: [String: String] = ["XAUT": "XAUT0"]
+
+    /// O simbolo e um de `listedVariants` (o XAUT0), protegido so em algumas redes. A busca de
+    /// moedas, que vale para todas, o aceita so com o id do emissor (`CoinCatalog.acceptable`).
+    public static func isListedVariant(_ symbol: String) -> Bool {
+        let key = protectedKey(symbol)
+        return !key.isEmpty && listedVariants.values.contains { foldZero($0) == key }
+    }
+
+    /// A chave da comparacao com os protegidos: o simbolo normalizado com 0 e O iguais.
+    /// "USDTO", "XAUTO" (o O latino, o cirilico ou o grego, que a normalizacao ja le como O)
+    /// imitam USDT0 e XAUT0 (segunda revisao, 02/12/2026).
+    static func protectedKey(_ symbol: String) -> String { foldZero(normalizedSymbol(symbol)) }
+
+    static func foldZero(_ key: String) -> String { key.replacingOccurrences(of: "0", with: "O") }
 
     /// Redes em que um token chega sem o dono pedir.
     public static func arrivesUnsolicited(_ chain: Chain) -> Bool {
@@ -127,7 +158,7 @@ public enum TokenSafety {
     /// (USDT, USDC, DAI...), os das moedas nativas (ETH, SOL, TRX...) e os dos tokens da
     /// lista na mesma rede.
     static func imitates(symbol: String, chainID: String, kind: Asset.Kind) -> Bool {
-        let key = normalizedSymbol(symbol)
+        let key = protectedKey(symbol)
         guard !key.isEmpty, TokenRegistry.listed(chainID: chainID, kind: kind) == nil else { return false }
         if case .token(let contract) = kind, officialOutsideList.contains("\(chainID):\(contract)") { return false }
         return protectedSymbols(chainID: chainID).contains(key)
@@ -156,12 +187,15 @@ public enum TokenSafety {
         fold(symbol).unicodeScalars.contains { !$0.isASCII && $0.properties.isAlphabetic }
     }
 
+    /// Ja na chave de `protectedKey` (0 e O iguais).
     static func protectedSymbols(chainID: String) -> Set<String> {
         var out = Set(TokenRegistry.tokens.filter(\.isStablecoin).map { normalizedSymbol($0.symbol) })
         out.formUnion(Chain.all.map { normalizedSymbol($0.nativeSymbol) })
-        out.formUnion(TokenRegistry.tokens.filter { $0.chainID == chainID }.map { normalizedSymbol($0.symbol) })
-        out.formUnion(["USDT", "USDC", "BTC", "ETH", "WETH", "WBTC"])
-        return out
+        let local = Set(TokenRegistry.tokens.filter { $0.chainID == chainID }.map { normalizedSymbol($0.symbol) })
+        out.formUnion(local)
+        out.formUnion(listedVariants.filter { local.contains($0.key) }.map(\.value))
+        out.formUnion(alwaysProtected)
+        return Set(out.map(foldZero))
     }
 
     /// O simbolo como ele se le: forma de compatibilidade do Unicode (letra de largura

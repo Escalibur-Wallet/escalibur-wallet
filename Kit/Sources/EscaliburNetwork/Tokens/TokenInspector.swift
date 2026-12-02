@@ -176,7 +176,7 @@ public actor TokenInspector {
     /// A leitura do contrato e, com `simulate`, a venda simulada, em paralelo, no mesmo bloco
     /// fixado e com o prazo global (`contractDeadline`). Prazo estourado: a leitura lanca
     /// (`HTTPClient.Failure.timeout`, "nao deu para ler"); se so a simulacao nao terminou, ela
-    /// vira `.unavailable(.timedOut)`.
+    /// vira o veredito provisorio dela (`EVMSellSimulator.Provisional`) ou `.unavailable(.timedOut)`.
     private func evmEvidence(chain: Chain, address: EVMAddress, simulate: Bool) async throws -> EVMContractEvidence {
         let deadline = self.deadline
         let signal = DeadlineSignal()
@@ -188,8 +188,12 @@ public actor TokenInspector {
         let evm = self.evm, seller = self.seller
         guard let pin = try await Self.race(signal, { try await evm.pinnedBlockNumber(chain) }) else { throw HTTPClient.Failure.timeout }
         async let evidence = Self.race(signal) { try await evm.contractEvidence(chain: chain, address: address, pin: pin) }
+        // Prazo estourado no meio da simulacao: o veredito que ela ja tinha (a venda inteira que
+        // reverteu nas duas fontes vale venda barrada enquanto a pequena roda), senao tempo esgotado.
+        let provisional = EVMSellSimulator.Provisional()
         async let sale: EVMSellOutcome? = simulate
-            ? (try await Self.race(signal) { try await seller.simulate(chain: chain, token: address, pin: pin) } ?? .unavailable(.timedOut))
+            ? (try await Self.race(signal) { try await seller.simulate(chain: chain, token: address, pin: pin, provisional: provisional) }
+                ?? provisional.value ?? .unavailable(.timedOut))
             : nil
         guard var read = try await evidence else { throw HTTPClient.Failure.timeout }
         read.sale = try await sale

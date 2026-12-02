@@ -287,6 +287,13 @@ struct WalletSettingsView: View {
                             .accessibilityIdentifier("enderecos-bloqueados")
                         }
                     } else {
+                    if wallet.isObserveOnly {
+                        // O endereco observado nao e do dono: o aviso da recusa do Receber antes de qualquer copia (revisao de
+                        // 02/12/2026).
+                        Banner(kind: .caution, title: ObserveOnlyText.title, message: ObserveOnlyText.scam)
+                            .padding(.horizontal, Space.gutter).padding(.top, Space.lg)
+                            .accessibilityIdentifier("enderecos-so-observar")
+                    }
                     SettingsSection(title: String(localized: "Endereços")) {
                         ForEach(wallet.accounts, id: \.chainID) { account in
                             if let chain = Chain.find(account.chainID), chain.family == .tron, wallet.tronForeignControl == true {
@@ -311,7 +318,12 @@ struct WalletSettingsView: View {
                                 Button {
                                     // Conferido na carteira gravada, na hora do toque (rodada 9 da auditoria 8).
                                     guard session.copyableAddress(wallet.id, chains: [chain], waited: addressesWaited) == account.address else { return }
-                                    Pasteboard.copyReceiveAddress(account.address, hasPassphrase: wallet.silentWallet, session: session)
+                                    // A so de observar pela copia comum, nunca pela do Receber, que trata o endereco como do dono.
+                                    if wallet.isObserveOnly {
+                                        Pasteboard.copyAddress(account.address)
+                                    } else {
+                                        Pasteboard.copyReceiveAddress(account.address, hasPassphrase: wallet.silentWallet, session: session)
+                                    }
                                     toasts.show(String(localized: "Endereço copiado."))
                                 } label: {
                                     HStack(spacing: Space.sm) {

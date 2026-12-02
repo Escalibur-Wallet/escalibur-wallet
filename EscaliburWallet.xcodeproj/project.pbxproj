@@ -148,6 +148,7 @@
 		47F17F4666391C2106DFE153 /* Bridges.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2D88AA69992E5B71F258F14 /* Bridges.swift */; };
 		47F68D13E6EA84A3D27FA7DC /* SavedAddressesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00956B57FDDD41C22852289 /* SavedAddressesTests.swift */; };
 		4969D8FAA1778B206D93B390 /* BackupFirstArt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49EE4EBF2B576AD8F92E2DA9 /* BackupFirstArt.swift */; };
+		496D70EF44D7294C25764F73 /* CoinSearchResults.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78ECBC29BE62FB7C384F21E9 /* CoinSearchResults.swift */; };
 		496F006260BC617DA6E7B0FF /* SecureCaptureContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27A65F533EF779F32726DDF8 /* SecureCaptureContainer.swift */; };
 		4AF4546B8F90BF887CA04469 /* PriceAlerts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44AE65BCC609869DC729178D /* PriceAlerts.swift */; };
 		4BC3994052C7382630A93711 /* Portfolio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4027F05D922AF46864DCED58 /* Portfolio.swift */; };
@@ -317,6 +318,7 @@
 		93415D653E703DD5BF6B4C78 /* EscaliburChains in Frameworks */ = {isa = PBXBuildFile; productRef = 10B4A1AD96C0179B1C450517 /* EscaliburChains */; };
 		93B9E6DE2F90C83B21A8B2B1 /* LogoColor.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C49639FCBF7D664F63210A /* LogoColor.swift */; };
 		947797BAF06F92A20A544E8C /* BackupFirstArt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49EE4EBF2B576AD8F92E2DA9 /* BackupFirstArt.swift */; };
+		66148B79457A9EABAD90782B /* CoinSearchResults.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78ECBC29BE62FB7C384F21E9 /* CoinSearchResults.swift */; };
 		94C21BC26784B1AD6AE63CB8 /* NewWalletFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15276BF5A254093B41A55B40 /* NewWalletFlow.swift */; };
 		94DBFEF727803296C21B8924 /* VoiceSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1083A2AC68687CB05E28823A /* VoiceSettingsView.swift */; };
 		95162F26E032C805F7080A78 /* EnvelopeCipherCardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF8F61687E90B12A2151DEC8 /* EnvelopeCipherCardTests.swift */; };
@@ -530,6 +532,7 @@
 		F6959527BC4CC168A38CFA35 /* LockView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4DB4670DA96F1FBC6FF41CC /* LockView.swift */; };
 		F6A4B33191858614AC8C87BD /* ColdConnectModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E1A4E1A7EBACC60D93D81EA /* ColdConnectModel.swift */; };
 		F7AFF8B1CFB61D84630663B8 /* BackupFirstArt.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49EE4EBF2B576AD8F92E2DA9 /* BackupFirstArt.swift */; };
+		9E9E1B851BFA9731A15FEA30 /* CoinSearchResults.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78ECBC29BE62FB7C384F21E9 /* CoinSearchResults.swift */; };
 		F8EA2B1B268220A255B30FAB /* ImportPhraseView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98728880640B5B94955214E7 /* ImportPhraseView.swift */; };
 		F943B88B292229D96240CB44 /* privacidade-en.md in Resources */ = {isa = PBXBuildFile; fileRef = 37D84E0A686FA11B05D65064 /* privacidade-en.md */; };
 		F9AA5C1E81DED2AF9F55AA8C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 2D484651018FF5D48FD37087 /* Assets.xcassets */; };
@@ -649,6 +652,7 @@
 		46D887CE5E41B88A6BD196F4 /* CalculatorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CalculatorView.swift; sourceTree = "<group>"; };
 		48E1E19F12DB90A1312EEC10 /* ImportKeyboardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImportKeyboardTests.swift; sourceTree = "<group>"; };
 		49EE4EBF2B576AD8F92E2DA9 /* BackupFirstArt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupFirstArt.swift; sourceTree = "<group>"; };
+		78ECBC29BE62FB7C384F21E9 /* CoinSearchResults.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoinSearchResults.swift; sourceTree = "<group>"; };
 		4A0E9C686393C93E1E34895B /* PlatformGuards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlatformGuards.swift; sourceTree = "<group>"; };
 		4A24B9F4B37805A47D0B7B78 /* AssetActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssetActivity.swift; sourceTree = "<group>"; };
 		4C0CE717F87F6B5BD86CD6D6 /* MetadataCompatibilityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetadataCompatibilityTests.swift; sourceTree = "<group>"; };
@@ -1166,6 +1170,7 @@
 			isa = PBXGroup;
 			children = (
 				49EE4EBF2B576AD8F92E2DA9 /* BackupFirstArt.swift */,
+				78ECBC29BE62FB7C384F21E9 /* CoinSearchResults.swift */,
 				B2CB54D5FE5615D8A3F582F8 /* ReceiveSheet.swift */,
 			);
 			path = Receive;
@@ -1726,6 +1731,7 @@
 				BE52EC4407B570755E5B70C7 /* AssetDetailView.swift in Sources */,
 				9CC3355F890A3DA23E18DEEC /* AuthCoordinator.swift in Sources */,
 				947797BAF06F92A20A544E8C /* BackupFirstArt.swift in Sources */,
+				66148B79457A9EABAD90782B /* CoinSearchResults.swift in Sources */,
 				C3981E38B81272CCC740A72E /* BitcoinCoin3D.swift in Sources */,
 				150ADB70EF71F1C0F554A1D8 /* BridgeForm.swift in Sources */,
 				078B9BF6A0AF54BFB02DDCDD /* BridgeReviewFlow.swift in Sources */,
@@ -1889,6 +1895,7 @@
 				C2C09E74131E3BB67644DA88 /* AssetDetailView.swift in Sources */,
 				BEB16B484BDA25B48ABEEC8A /* AuthCoordinator.swift in Sources */,
 				F7AFF8B1CFB61D84630663B8 /* BackupFirstArt.swift in Sources */,
+				9E9E1B851BFA9731A15FEA30 /* CoinSearchResults.swift in Sources */,
 				850E3F256EF4900AEEE2B589 /* BitcoinCoin3D.swift in Sources */,
 				C02421DEB80C299C53DE2507 /* BridgeForm.swift in Sources */,
 				0A69172AF3860AA168CC587E /* BridgeReviewFlow.swift in Sources */,
@@ -2028,6 +2035,7 @@
 				F2B74E9DFA78D4082923023D /* AssetDetailView.swift in Sources */,
 				2468359EF9FB1503F19395D5 /* AuthCoordinator.swift in Sources */,
 				4969D8FAA1778B206D93B390 /* BackupFirstArt.swift in Sources */,
+				496D70EF44D7294C25764F73 /* CoinSearchResults.swift in Sources */,
 				13FA7D06EDFFE13DF7945CDC /* BitcoinCoin3D.swift in Sources */,
 				6E8FF2A753324946AF775721 /* BridgeForm.swift in Sources */,
 				70C2500A596690F779DABA57 /* BridgeReviewFlow.swift in Sources */,

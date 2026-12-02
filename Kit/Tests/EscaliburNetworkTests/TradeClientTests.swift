@@ -148,6 +148,17 @@ struct TradeStateCoWTests {
         #expect(throws: TradeStateError.sourcesDisagree("allowance")) { try TradeStateReader.agreedAllowance([100]) }
         #expect(throws: TradeStateError.sourcesDisagree("allowance")) { try TradeStateReader.agreedAllowance([]) }
     }
+
+    /// O MEV Blocker simula a troca na Ethereum, mas nao le o nonce, o saldo nem o Permit2 do dono (terceira revisao, 02/12/2026).
+    @Test("Leituras do endereco do dono sem o MEV Blocker; ele segue na simulacao")
+    func mevBlockerOnlySimulates() async {
+        let reader = TradeStateReader()
+        let reads = await reader.readProviders(.ethereum)
+        #expect(!reads.isEmpty && !reads.contains { $0.name == "mevblocker" || $0.baseURL.host == "rpc.mevblocker.io" })
+        #expect(Endpoints.tradeSimulation["ethereum"]?.contains { $0.name == "mevblocker" } == true)
+        // A Unichain: o RPC oficial ja e fonte de leitura geral da rede, e segue.
+        #expect(await reader.readProviders(.unichain).contains { $0.baseURL.host == "mainnet.unichain.org" })
+    }
 }
 
 struct StubSource: TradeQuoteSource {

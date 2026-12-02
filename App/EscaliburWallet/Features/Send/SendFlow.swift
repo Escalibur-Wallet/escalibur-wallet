@@ -963,10 +963,19 @@ struct SendStages: View {
 
     /// Tudo que o dono pode reconhecer de vista nesta rede: para onde ja enviou, os
     /// contatos, os enderecos das carteiras deste iPhone e o historico lido. A que so
-    /// observa fica de fora: o endereco dela nao e do dono (auditoria 4, C7-07).
+    /// observa fica de fora: o endereco dela nao e do dono (auditoria 4, C7-07). Na familia
+    /// EVM, para onde ja enviou e os contatos de todas as redes EVM: o endereco e o mesmo em
+    /// todas, e o sosia de um endereco pago na Base engana na Ethereum tambem (revisao de
+    /// 01/12/2026). Serve so para o PARECIDO: o primeiro envio continua por rede (`isFirstSend`).
     private func knownAddresses(_ chain: Chain) -> [String] {
-        (session.metadata.sentTo[chain.id] ?? []) + session.metadata.contacts.filter { $0.chainID == chain.id }.map(\.address)
-            + session.metadata.wallets.filter(\.signs).compactMap { $0.account(chain)?.address } + model.historyRecipients
+        let metadata = session.metadata
+        let here = (metadata.sentTo[chain.id] ?? []) + metadata.contacts.filter { $0.chainID == chain.id }.map(\.address)
+            + metadata.wallets.filter(\.signs).compactMap { $0.account(chain)?.address } + model.historyRecipients
+        // As outras redes de mesmo endereco depois: o parecido mostrado e o desta rede quando houver um.
+        let elsewhere = KnownAddress.sameAddressChainIDs(chain).dropFirst().flatMap { id in
+            (metadata.sentTo[id] ?? []) + metadata.contacts.filter { $0.chainID == id }.map(\.address)
+        }
+        return here + elsewhere
     }
 
     /// Quanto o Continuar espera a leitura do historico da rede (06/11/2026: na Ethereum, o explorador chegava a 20 s).
@@ -1005,8 +1014,7 @@ struct SendStages: View {
         try? await Task.sleep(for: Self.historyWait)
         guard !Task.isCancelled, model.historyChainID == chain.id, model.chain?.id == chain.id, !model.historyLoaded else { return }
         // O prazo passou sem a leitura: soma o historico guardado pela Atividade, e o desafio do primeiro envio.
-        let cached = (session.metadata.activityCache?[model.wallet.id] ?? []).compactMap(\.entry).filter { $0.chainID == chain.id }
-        model.historyRecipients = Array(Set(model.historyRecipients + Self.paidTo(cached)))
+        addCachedRecipients(chain)
         model.historyUnavailable = true
         model.historyLoaded = true
         if model.destination != nil { validate() }
@@ -1018,6 +1026,9 @@ struct SendStages: View {
         let late = model.historyLoaded
         guard let entries = read else {
             guard !late else { return }
+            // A leitura falhou antes do prazo (a Plasma, a X Layer e a Sonic, sem fonte de historico, falham na hora): o
+            // historico guardado pela Atividade entra do mesmo jeito que no caminho do prazo.
+            addCachedRecipients(chain)
             model.historyUnavailable = true
             model.historyLoaded = true
             if model.destination != nil { validate() }
@@ -1045,6 +1056,12 @@ struct SendStages: View {
         if model.lookalike == nil, AddressPoisoning.lookalike(address, among: known, chain: chain) != nil { return true }
         return model.otherID == nil
             && AddressPoisoning.sameAccountOtherID(address, among: known, tagged: Self.taggedContacts(chain, session: session), chain: chain) != nil
+    }
+
+    /// Soma a lista de quem ja recebeu o historico desta rede guardado pela Atividade.
+    private func addCachedRecipients(_ chain: Chain) {
+        let cached = (session.metadata.activityCache?[model.wallet.id] ?? []).compactMap(\.entry).filter { $0.chainID == chain.id }
+        model.historyRecipients = Array(Set(model.historyRecipients + Self.paidTo(cached)))
     }
 
     private static func paidTo(_ entries: [ActivityEntry]) -> [String] {
@@ -1646,6 +1663,9 @@ struct SendStages: View {
             destination: destination.address, tag: model.tagText.isEmpty ? nil : model.tagText,
             amount: amount, sendAll: sendAll, feeLevel: model.feeLevel, utxoUsage: model.wallet.utxoUsage[chain.id],
             knownAddresses: session.metadata.sentTo[chain.id] ?? [],
+            // So para o parecido do motor: na familia EVM, o que o dono conhece em todas as redes EVM (o primeiro envio
+            // continua com a lista desta rede).
+            lookalikeAddresses: chain.family == .evm ? knownAddresses(chain) : [],
             nonceQueue: NonceQueue.queue(session, wallet: model.wallet.id, chain: chain, address: account.address),
             // Redes UTXO: as moedas de um envio que a rede disse nao conhecer entram de novo (rodada da revisao de seguranca de 19/11/2026).
             unsureCoins: UnsureSends.coinsToSpend(in: session.metadata.unsureSends ?? [], wallet: model.wallet.id, chainID: chain.id,
@@ -1970,9 +1990,21 @@ struct SendStages: View {
             // O aviso de token fora da lista saiu do envio (pedido do dono, 14/10/2026): a
             // moeda e do saldo do dono, e o ativo do plano e conferido em `planMatches`.
             if case .unverifiedToken = warning { continue }
+            if Self.duplicatesScreenLookalike(warning, screenLookalike: model.lookalike, chain: model.chain) { continue }
             out.append(PlanWarningText.text(warning, tag: tagKind, chain: model.chain))
         }
         return out
+    }
+
+    /// O endereco parecido do motor e o mesmo da tela, ja na lista: o mesmo aviso duas vezes na revisao (revisao de 02/12/2026).
+    /// So sai quando os dois sao a mesma conta (`Address.canonicalRecipient` igual, na rede do envio). Parecido de outro
+    /// endereco, sem o da tela, sem rede, ou endereco que nao se le nesta rede: o do motor fica (terceira revisao, 02/12/2026).
+    static func duplicatesScreenLookalike(_ warning: PlanReview.Warning, screenLookalike: String?, chain: Chain?) -> Bool {
+        guard let screenLookalike, let chain, case .lookalikeAddress(let known) = warning,
+              let engine = Address.canonicalRecipient(known, chain: chain),
+              let screen = Address.canonicalRecipient(screenLookalike, chain: chain)
+        else { return false }
+        return engine == screen
     }
 
     private func send() async {
@@ -2845,16 +2877,37 @@ struct OtherIDCheck: View {
 /// C7-07): "voce ja pagou" e "salvo, nunca recebeu" pesam diferente, e o contato salvo sem
 /// nenhum envio nao pode parecer historico.
 enum KnownAddress {
+    /// As redes em que este endereco e o mesmo, esta primeiro: na familia EVM, todas as EVM; nas outras, so esta.
+    static func sameAddressChainIDs(_ chain: Chain) -> [String] {
+        chain.family == .evm ? [chain.id] + Chain.evmChains.map(\.id).filter { $0 != chain.id } : [chain.id]
+    }
+
+    /// Para onde a carteira ja enviou, nesta rede e nas de mesmo endereco. So para o aviso de endereco PARECIDO: o de
+    /// primeiro envio le `sentTo[chain.id]`, desta rede, e uma rede EVM nunca conta como "ja enviou" por outra.
+    @MainActor
+    static func sentAcross(_ chain: Chain, session: AppSession) -> [String] {
+        sameAddressChainIDs(chain).flatMap { session.metadata.sentTo[$0] ?? [] }
+    }
+
+    /// Os contatos desta rede e das de mesmo endereco. So para o aviso de endereco PARECIDO e o rotulo dele.
+    @MainActor
+    static func contactsAcross(_ chain: Chain, session: AppSession) -> [Contact] {
+        let contacts = session.metadata.contacts
+        return sameAddressChainIDs(chain).flatMap { id in contacts.filter { $0.chainID == id } }
+    }
+
     @MainActor
     static func label(_ address: String, chain: Chain, session: AppSession, history: [String] = []) -> String {
-        let sent = session.metadata.sentTo[chain.id] ?? []
+        // Na familia EVM, o pago noutra rede EVM tambem: o aviso de parecido compara com eles.
+        let sent = sentAcross(chain, session: session)
         if sent.contains(address) || history.contains(address) { return String(localized: "Você já pagou") }
         if let wallet = session.metadata.wallets.first(where: {
             $0.signs && $0.tronForeignControl != true && $0.foreignControl(on: chain) == nil && $0.controlChecked(on: chain) && $0.account(chain)?.address == address
         }) {
             return String(localized: "Sua carteira \(wallet.name)")
         }
-        if let contact = session.metadata.contacts.first(where: { $0.chainID == chain.id && $0.address == address }) {
+        // Esta rede primeiro (`contactsAcross`).
+        if let contact = contactsAcross(chain, session: session).first(where: { $0.address == address }) {
             return String(localized: "Salvo como \(contact.name), nunca recebeu daqui")
         }
         return String(localized: "Você já usou")

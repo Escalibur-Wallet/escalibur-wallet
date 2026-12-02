@@ -21,6 +21,10 @@ final class SafeKeyboardInstaller {
     /// Com o Super Security ligado, o Safe Keyboard nao desliga: sem o globo (pedido do dono,
     /// 18/10/2026).
     var isLocked: () -> Bool = { false }
+    /// A sessao, para a explicacao que o proprio teclado abre (`SafeKeyboardInfo`) ler o ajuste e o Super Security.
+    weak var session: AppSession?
+    /// A autorizacao, para o "Desativar" da explicacao pedir o PIN como nos Ajustes (revisao de 02/12/2026).
+    weak var auth: AuthCoordinator?
     /// Os campos em que o dono escolheu o teclado do iPhone pelo globo.
     private let optedOut = NSHashTable<UIView>.weakObjects()
     private var started = false
@@ -40,7 +44,13 @@ final class SafeKeyboardInstaller {
     }
 
     private func install(_ field: (UIView & UITextInput)?) {
-        guard let field, isOn(), !optedOut.contains(field) else { return }
+        guard let field else { return }
+        // Desligado depois de o campo ter ganhado este teclado (o "Desativar" da explicacao, ou nos Ajustes): ele sai do
+        // campo. Antes ficava preso ao campo enquanto ele existisse.
+        guard isOn(), !optedOut.contains(field) else {
+            if release(field) { field.reloadInputViews() }
+            return
+        }
         // O campo das palavras ja traz o teclado dele.
         if let textField = field as? UITextField, textField.inputView != nil { return }
         if let textView = field as? UITextView, textView.inputView != nil || !textView.isEditable { return }
@@ -53,6 +63,12 @@ final class SafeKeyboardInstaller {
         }
         let model = SafeTextKeyboardModel(layout: layout, target: field)
         model.offersSystemKeyboard = !isLocked()
+        // "Safe Keyboard" abre a explicacao em todo campo (pedido do dono, 01/12/2026), fora o de um alerta do sistema.
+        model.offersInfo = SafeKeyboardInfo.canPresent(from: field)
+        model.info = { [weak field] in
+            guard let field else { return }
+            SafeKeyboardInfo.present(from: field, kind: .text)
+        }
         model.systemKeyboard = { [weak self, weak field] in
             guard let self, let field else { return }
             self.optedOut.add(field)
@@ -64,6 +80,103 @@ final class SafeKeyboardInstaller {
         (field as? UITextField)?.inputView = input
         (field as? UITextView)?.inputView = input
         field.reloadInputViews()
+    }
+
+    /// Tira este teclado do campo (so este: o das palavras e do proprio campo). Devolve se havia o que tirar.
+    @discardableResult
+    func release(_ field: UIView) -> Bool {
+        if let textField = field as? UITextField, textField.inputView is SafeTextKeyboardInputView {
+            textField.inputView = nil
+            return true
+        }
+        if let textView = field as? UITextView, textView.inputView is SafeTextKeyboardInputView {
+            textView.inputView = nil
+            return true
+        }
+        return false
+    }
+}
+
+/// A explicacao do Safe Keyboard aberta pelo proprio teclado, no toque em "Safe Keyboard" (pedido do dono, 01/12/2026):
+/// no teclado de texto de todo campo e no das palavras onde a tela nao abre a dela. O teclado e um `inputView`, fora da
+/// arvore da tela, entao a folha sobe pelo UIKit, por cima do que estiver apresentado na janela do campo.
+///
+/// O campo perde o foco antes de a folha subir: com ele ainda ativo, o iOS o reativava sozinho ao fechar. O que foi
+/// digitado fica no campo, e a folha nao le nem mostra nada dele. "Continuar digitando" devolve o foco ao mesmo campo,
+/// com o mesmo teclado (o `inputView` nao muda): no Super Security, o do iPhone nunca aparece no caminho. Fechada
+/// puxando para baixo, o foco nao volta.
+@MainActor
+enum SafeKeyboardInfo {
+    private static weak var shown: UIViewController?
+    private static var lockObserver: NSObjectProtocol?
+
+    /// Num alerta do sistema (o renomear), a folha nao sobe por cima dele: ali o nome do teclado fica sem toque.
+    static func canPresent(from field: UIView) -> Bool {
+        var responder: UIResponder? = field
+        while let current = responder {
+            if current is UIAlertController { return false }
+            responder = current.next
+        }
+        return true
+    }
+
+    static func present(from field: UIView, kind: KeyboardInfoSheet.Kind) {
+        // So com o app destravado: travado, a folha ficaria por cima da tela de bloqueio.
+        guard shown == nil, let session = SafeKeyboardInstaller.shared.session, session.phase == .unlocked, canPresent(from: field),
+              var top = field.window?.rootViewController else { return }
+        while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+        // Uma folha abrindo ou fechando agora: o toque fica sem efeito, em vez de uma apresentacao recusada.
+        guard !top.isBeingPresented, !top.isBeingDismissed, top.transitionCoordinator == nil else { return }
+        field.resignFirstResponder()
+        let host = UIHostingController(rootView: AnyView(EmptyView()))
+        host.rootView = AnyView(
+            KeyboardInfoSheet(kind: kind, onClose: { [weak host, weak field] in
+                host?.dismiss(animated: true) {
+                    guard let field, field.window != nil, SafeKeyboardInstaller.shared.session?.phase == .unlocked else { return }
+                    // Desligado na folha ("Desativar"): o teclado do app sai do campo, e o foco nao volta sozinho.
+                    if SafeKeyboardInstaller.shared.isOn() {
+                        field.becomeFirstResponder()
+                    } else {
+                        SafeKeyboardInstaller.shared.release(field)
+                    }
+                }
+            })
+            .environment(session)
+            .environment(SafeKeyboardInstaller.shared.auth)
+            .preferredColorScheme(.dark)
+            .tint(Palette.ink)
+        )
+        host.modalPresentationStyle = .pageSheet
+        host.overrideUserInterfaceStyle = .dark
+        host.view.backgroundColor = UIColor(Palette.body)
+        if let sheet = host.sheetPresentationController {
+            sheet.detents = [.large()]
+            sheet.preferredCornerRadius = Radius.sheet
+        }
+        // Travar fecha a folha na hora: a tela de bloqueio troca o conteudo da raiz, e uma folha do UIKit ficaria por cima.
+        // Travado no meio da animacao de abrir, o `dismiss` seria recusado pelo UIKit e a folha sobrava: ela fecha no fim
+        // da transicao.
+        if lockObserver == nil {
+            lockObserver = NotificationCenter.default.addObserver(forName: AppSession.didLock, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { SafeKeyboardInfo.closeOnLock() }
+            }
+        }
+        shown = host
+        top.present(host, animated: true)
+    }
+
+    private static func closeOnLock() {
+        guard let host = shown else { return }
+        if let coordinator = host.transitionCoordinator {
+            coordinator.animate(alongsideTransition: nil) { _ in
+                MainActor.assumeIsolated {
+                    guard let host = SafeKeyboardInfo.shown, host.presentingViewController != nil else { return }
+                    host.dismiss(animated: false)
+                }
+            }
+        } else {
+            host.dismiss(animated: false)
+        }
     }
 }
 
@@ -80,6 +193,9 @@ final class SafeTextKeyboardModel {
     @ObservationIgnored var systemKeyboard: () -> Void = {}
     /// O globo do teclado do iPhone; fora no Super Security.
     var offersSystemKeyboard = true
+    /// "Safe Keyboard", na barra, abre a explicacao (`SafeKeyboardInfo`); fora num alerta do sistema.
+    var offersInfo = false
+    @ObservationIgnored var info: () -> Void = {}
 
     init(layout: Layout, target: (UIView & UITextInput)?) {
         self.layout = layout
@@ -176,8 +292,22 @@ struct SafeTextKeyboardView: View {
 
     private var bar: some View {
         HStack(spacing: 6) {
-            Image(systemName: "lock.fill").font(.system(size: 11, weight: .semibold))
-            Text("Safe Keyboard").typeStyle(.note)
+            // O nome do teclado abre a explicacao dele, como no teclado das palavras (pedido do dono, 01/12/2026).
+            Button { model.info() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "lock.fill").font(.system(size: 11, weight: .semibold))
+                    Text("Safe Keyboard").typeStyle(.note)
+                    if model.offersInfo {
+                        Image(systemName: "info.circle").font(.system(size: 12, weight: .semibold))
+                    }
+                }
+                .frame(height: Self.barHeight)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!model.offersInfo)
+            .accessibilityLabel(Text("Sobre o Safe Keyboard"))
+            .accessibilityIdentifier("safe-sobre")
             Spacer(minLength: 0)
             Button { model.dismiss() } label: {
                 Text("Pronto").typeStyle(.action).foregroundStyle(Palette.ink)

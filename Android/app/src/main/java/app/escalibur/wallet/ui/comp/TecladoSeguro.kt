@@ -385,8 +385,23 @@ object TecladoSeguro {
     @Composable
     private fun Barra(modelo: Modelo) {
         Row(Modifier.fillMaxWidth().height(44.dp).padding(start = Espaco.md, end = Espaco.xs), verticalAlignment = Alignment.CenterVertically) {
-            Icone(Icones.cadeadoCheio, Paleta.tintaApagada, tamanho = 11.dp)
-            Text("Safe Keyboard", style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.padding(start = 6.dp))
+            // O nome do teclado abre a explicacao dele, como no teclado das palavras. O campo perde o foco antes: o teclado
+            // desce, o que foi digitado fica no campo, e nenhum teclado sobe por baixo da folha.
+            val explica = modelo.sessao.janela == null && ExplicacaoDoTeclado.pode()
+            val sobre = t("Sobre o Safe Keyboard")
+            Row(
+                Modifier.height(44.dp).then(
+                    if (explica) Modifier.clickable {
+                        modelo.fechar()
+                        ExplicacaoDoTeclado.abrir(SobreOTeclado.texto)
+                    } else Modifier
+                ).semantics { contentDescription = sobre },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icone(Icones.cadeadoCheio, Paleta.tintaApagada, tamanho = 11.dp)
+                Text("Safe Keyboard", style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.padding(start = 6.dp))
+                if (explica) Icone(Icones.info, Paleta.tintaApagada, tamanho = 12.dp, modifier = Modifier.padding(start = 6.dp))
+            }
             Spacer(Modifier.weight(1f))
             val descricao = t("Fechar o teclado")
             Box(

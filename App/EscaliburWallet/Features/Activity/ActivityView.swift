@@ -199,7 +199,7 @@ final class ActivityFeed {
         try? session.persist()
     }
 
-    /// A rede precisa ser lida agora? Rede sem historico nesta versao (X Layer, Sonic) e
+    /// A rede precisa ser lida agora? Rede sem historico nesta versao (Plasma, X Layer, Sonic) e
     /// sempre lida: o motor responde na hora, sem rede, e o aviso dela depende disso.
     private func needsRead(_ chain: Chain, record: ActivityFetch?, balance: ChainBalance?) -> Bool {
         guard let record else { return true }

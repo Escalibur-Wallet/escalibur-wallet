@@ -105,6 +105,8 @@ struct RootView: View {
             let session = session
             SafeKeyboardInstaller.shared.isOn = { session.ownKeyboardOn }
             SafeKeyboardInstaller.shared.isLocked = { session.hardenedModeOn }
+            SafeKeyboardInstaller.shared.session = session
+            SafeKeyboardInstaller.shared.auth = auth
             PassphraseGate.shared.toasts = toasts
             session.onLock = { [auth, toasts] in
                 auth.cancel()

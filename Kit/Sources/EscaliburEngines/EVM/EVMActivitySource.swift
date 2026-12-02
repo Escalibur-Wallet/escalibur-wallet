@@ -3,8 +3,8 @@ import EscaliburCore
 import EscaliburNetwork
 import Foundation
 
-/// O historico de uma rede EVM, pelo indexador publico do `EVMReader` (Blockscout; na
-/// Avalanche e na Plasma, Routescan).
+/// O historico de uma rede EVM, pelo indexador do `EVMReader` (Blockscout; na Avalanche,
+/// Routescan; na Base, Arbitrum, Polygon e BNB Chain, Alchemy).
 ///
 /// O leitor ja tira da pagina o que qualquer um empurra para o historico de qualquer
 /// conta: recebimento de valor zero, de token fora da lista e po, e a "saida" que o dono
@@ -15,8 +15,8 @@ public struct EVMActivitySource: ActivitySource {
     public let chain: Chain
     let reader: EVMReader
 
-    /// `nil` fora das redes EVM com indexador de historico (`Endpoints.evmHistory`). X
-    /// Layer e Sonic usam `EVMUnavailableActivitySource`.
+    /// `nil` fora das redes EVM com indexador de historico (`Endpoints.evmHistory`). Plasma,
+    /// X Layer e Sonic usam `EVMUnavailableActivitySource`.
     public init?(chain: Chain) {
         self.init(chain: chain, reader: .shared)
     }
@@ -51,9 +51,11 @@ extension EVMActivitySource {
     }
 }
 
-/// Rede EVM sem indexador publico sem chave (X Layer: OKLink pede chave; Sonic: so o
-/// Etherscan v2, com chave). O motor de envio funciona; o historico diz que ainda nao
-/// existe, em vez de mostrar uma lista vazia que pareceria "nenhum movimento".
+/// Rede EVM sem indexador publico sem chave (X Layer: OKLink pede chave; Sonic e Plasma:
+/// so o Etherscan v2, com chave; na Plasma, o Routescan deixou a rede e a Alchemy nao tem
+/// os metodos de historico, 01/12/2026), e a BNB Chain no build sem a chave da Alchemy. O
+/// motor de envio funciona; o historico diz que nao existe, em vez de mostrar uma lista
+/// vazia que pareceria "nenhum movimento", ou "nao atualizou" a cada abertura.
 public struct EVMUnavailableActivitySource: ActivitySource {
     public let chain: Chain
 

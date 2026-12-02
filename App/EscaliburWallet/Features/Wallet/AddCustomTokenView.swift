@@ -418,8 +418,7 @@ struct AddCustomTokenView: View {
             }
 
             // A leitura logo antes dos botoes: a decisao fica colada as provas.
-            ContractReadingSection(asset: asset, flaggedBySource: facts.reasons.contains(.flaggedBySource), onCard: { contractCard = $0 },
-                                   style: .plain)
+            ContractReadingSection(asset: asset, flaggedBySource: facts.reasons.contains(.flaggedBySource), onCard: { contractCard = $0 })
                 .padding(.top, Space.lg)
             // Ja salva (o toque que salvou, enquanto a tela fecha, ou um segundo toque), o botao diz isso e nao salva de novo:
             // a lista vem da sessao, nao do que havia quando a tela abriu.

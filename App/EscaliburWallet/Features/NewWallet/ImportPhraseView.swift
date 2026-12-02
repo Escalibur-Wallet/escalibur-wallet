@@ -143,6 +143,9 @@ struct ImportPhraseView: View {
     @State private var systemKeyboard = false
     @State private var keyboardInfo = false
     @State private var confirmSystemKeyboard = false
+    /// "Usar o teclado do iPhone" tocado na explicacao: a mesma pergunta do globo, quando a folha terminar de fechar
+    /// (um alerta apresentado enquanto ela fecha e descartado).
+    @State private var systemKeyboardAfterInfo = false
     /// Os idiomas em que todas as palavras ja fechadas existem: as sugestoes e o teclado
     /// seguem eles (revisao do teclado proprio, M2). Nil: qualquer um.
     @State private var languages: Set<BIP39Language>?
@@ -158,6 +161,8 @@ struct ImportPhraseView: View {
     /// primeira carteira do app, quando ainda nao deu para escolher (pedido do dono,
     /// 17/10/2026; o ajuste continua desligado de fabrica). O globo troca pelo do iPhone.
     private var ownKeyboard: Bool { (session.ownKeyboardOn || verify != nil || isFirstImport) && (!systemKeyboard || session.hardenedModeOn) }
+    /// A tela exige o teclado mesmo com o ajuste desligado.
+    private var keyboardRequired: Bool { verify != nil || isFirstImport }
     /// Esta e a primeira carteira do app (ainda nao ha nenhuma).
     private var isFirstImport: Bool { session.metadata.wallets.isEmpty }
     /// A passphrase digitada nesta tela: so conferindo a copia de uma carteira que tem uma.
@@ -218,6 +223,7 @@ struct ImportPhraseView: View {
         // Travar zera as palavras na hora, tambem na tela da passphrase: suspenso, o onDisappear so viria na volta (revisao de
         // seguranca, 08/11/2026). O Android zera as grades e os campos pelo `zerarAoTravar`.
         .onReceive(NotificationCenter.default.publisher(for: AppSession.didLock)) { _ in
+            systemKeyboardAfterInfo = false
             discardPending()
             entry.wipe()
             typed = ""
@@ -445,8 +451,21 @@ struct ImportPhraseView: View {
         } message: {
             Text("Só para frases em japonês, chinês ou coreano, que o Safe Keyboard não escreve. O teclado do iPhone recebe as letras que você digitar.")
         }
-        .sheet(isPresented: $keyboardInfo) {
-            KeyboardInfoSheet(onSystemKeyboard: { systemKeyboard = true }) { keyboardInfo = false }
+        .sheet(isPresented: $keyboardInfo, onDismiss: {
+            // O do iPhone pela folha pede a mesma confirmacao do globo (revisao, B3).
+            guard systemKeyboardAfterInfo else { return }
+            systemKeyboardAfterInfo = false
+            guard session.phase == .unlocked else { return }
+            confirmSystemKeyboard = true
+        }) {
+            // Onde o teclado e exigido mesmo com o ajuste desligado, "Desativar" nao o tiraria daqui: a folha oferece o do
+            // iPhone, com o aviso do globo. Escolhendo, as palavras sao so em ingles, que o Safe Keyboard escreve, e a folha
+            // nao oferece nem um nem outro.
+            KeyboardInfoSheet(kind: .phrase,
+                              onSystemKeyboard: choose == nil && keyboardRequired ? { systemKeyboardAfterInfo = true } : nil,
+                              forced: keyboardRequired) {
+                keyboardInfo = false
+            }
         }
         // Ao fechar a lista, o iOS devolve o teclado ao campo que estava ativo antes dela, e
         // com todas preenchidas o "Sortear" ficava escondido atras dele: com a grade cheia, o

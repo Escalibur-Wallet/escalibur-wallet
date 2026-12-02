@@ -431,7 +431,7 @@ private fun PreviaDaMoeda(token: JSONObject, salva: Boolean, aoNaoAdicionar: () 
         PontoDoToken(it, Icones.enviar, Paleta.tinta, Modifier.padding(top = Espaco.md))
     }
     // A leitura logo antes dos botoes: a decisao fica colada as provas.
-    LeituraDoContrato(token.optString("id"), Modifier.padding(top = Espaco.lg), aoLer = { leitura = it }, desenho = EstiloDaLeitura.simples)
+    LeituraDoContrato(token.optString("id"), Modifier.padding(top = Espaco.lg), aoLer = { leitura = it })
     if (salva) {
         // Ja salva (o toque que salvou, enquanto a folha fecha): desligado, e o texto diz por que (o iOS faz o mesmo).
         BotaoPrimario(t("Esta moeda já está na carteira."), Modifier.padding(top = Espaco.lg), ligado = false) {}

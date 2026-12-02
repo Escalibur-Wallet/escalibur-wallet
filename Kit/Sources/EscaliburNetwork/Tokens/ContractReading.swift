@@ -332,10 +332,18 @@ public enum ContractReading {
     }
 
     /// Os motivos de venda nao testada que a tela nao mostra: o painel "Teste de compra e venda" some
-    /// (pedido do dono, 30/11/2026: "o par tem pouca liquidez"). So apresentacao: o achado continua no
-    /// `ContractRisk`, e o veredito, a cor, o aceite e o bloqueio sao os mesmos de antes.
+    /// (pedidos do dono: 30/11/2026, "o par tem pouca liquidez"; 01/12/2026, "a rede nao respondeu
+    /// direito"). So apresentacao: o achado continua no `ContractRisk`, e o veredito, a cor, o aceite e
+    /// o bloqueio sao os mesmos de antes; a linha "A venda nao foi testada nesta leitura." fica (`card`).
+    /// `saleRoundBroke` nunca esconde: e venda barrada (o `ContractRisk` ja o trata como `sellReverted`).
+    /// Sem `default`: motivo novo decide aqui se esconde.
     public static func hidesSaleTestPanel(_ reason: EVMSellUnavailable) -> Bool {
-        reason == .lowLiquidity
+        switch reason {
+        case .lowLiquidity, .readFailed: return true
+        case .saleRoundBroke: return false
+        case .noRouterOnNetwork, .notTestedOnNetwork, .noKnownPool, .amountTooSmall, .providerUnsupported, .providersDisagree, .timedOut, .notRun:
+            return false
+        }
     }
 
     /// A leitura cuja venda nao testada tem um motivo escondido (`hidesSaleTestPanel`).
@@ -349,7 +357,8 @@ public enum ContractReading {
     static func saleTest(_ risk: ContractRisk, chain: Chain?, listed: Bool, purchase: BigUInt?) -> ContractReadingCard.SaleTest? {
         let panel = kitText("Teste de compra e venda")
         for case .saleNotSimulated(let reason) in risk.findings {
-            if hidesSaleTestPanel(reason) { return nil }
+            // Venda barrada nao tem painel (o achado no topo ja diz).
+            if hidesSaleTestPanel(reason) || reason == .saleRoundBroke { return nil }
             return .init(title: panel, detail: nil, rows: [], caveatLead: nil, caveat: nil, lines: [text(reason)])
         }
         let test: EVMSaleTest
@@ -469,6 +478,8 @@ public enum ContractReading {
         case .timedOut: return kitText("Venda não testada: o tempo acabou.")
         case .readFailed: return kitText("Venda não testada: a rede não respondeu direito.")
         case .notRun: return kitText("Venda não testada.")
+        // Nao e "nao testada": o `ContractRisk` o leva a `sellReverted`; a mesma frase dele, sem texto novo.
+        case .saleRoundBroke: return kitText("A venda foi barrada no teste.")
         }
     }
 

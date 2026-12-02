@@ -246,6 +246,68 @@ struct MarketFallbackTests {
         #expect(fake.count("api.coingecko.com") == 1)
     }
 
+    static func paprikaTicker(_ id: String, symbol: String, name: String, price: Double) -> String {
+        "{\"id\":\"\(id)\",\"name\":\"\(name)\",\"symbol\":\"\(symbol)\",\"rank\":40,\"quotes\":{\"BRL\":{\"price\":\(price),\"market_cap\":1000000}}}"
+    }
+
+    /// Achado A3 (01/12/2026): o palpite pelo nome ("xyz-foo" vira "foo") punha na pagina de uma moeda da busca o preco de
+    /// outra. Fora das tabelas fixas, o palpite so vale para um id que o app ja viu (lista conferida, nativa, lista de
+    /// mercado) com o mesmo simbolo do ticker.
+    @Test("Detalhe pelo CoinPaprika: o palpite pelo nome so vale com o id conhecido e o mesmo simbolo")
+    func paprikaGuessNeedsKnownSymbol() async throws {
+        let fake = Fake(), clock = Clock()
+        let list = Data(("[" + [Self.paprikaTicker("xyz-foo", symbol: "XYZ", name: "Xyz Foo", price: 7),
+                                Self.paprikaTicker("pepe-pepe", symbol: "PEPE ", name: "Pepe", price: 0.0001)].joined(separator: ",") + "]").utf8)
+        fake.on(Self.paprika + "tickers") { _ in list }
+        let xyz = Data(Self.paprikaTicker("xyz-foo", symbol: "XYZ", name: "Xyz Foo", price: 7).utf8)
+        fake.on(Self.paprika + "tickers/xyz-foo") { _ in xyz }
+        let pepe = Data(Self.paprikaTicker("pepe-pepe", symbol: "PEPE ", name: "Pepe", price: 0.0001).utf8)
+        fake.on(Self.paprika + "tickers/pepe-pepe") { _ in pepe }
+        fake.on(Self.gecko + "coins/foo", status: 429)
+        fake.on(Self.gecko + "coins/pepe", status: 429)
+        let service = Self.service(fake, clock)
+
+        // Id que so a busca trouxe: sem preco da reserva, e nem a lista de 1,4 MB e baixada.
+        await #expect(throws: (any Error).self) { try await service.coinDetails(id: "foo", currency: "brl") }
+        #expect(fake.count("api.coinpaprika.com") == 0)
+
+        // A lista do CoinGecko mostrou "foo" (FOO) e "pepe" (PEPE).
+        clock.advance(700)
+        let markets = Data(#"[{"id":"foo","symbol":"foo","name":"Foo","current_price":1.5},{"id":"pepe","symbol":"pepe","name":"Pepe","current_price":0.0001}]"#.utf8)
+        fake.on(Self.gecko + "coins/markets") { _ in markets }
+        _ = try await service.marketSnapshot(currency: "brl")
+        // "foo" e conhecida, mas o ticker do palpite e de outra moeda (XYZ): continua sem preco, e o ticker nem e pedido.
+        await #expect(throws: (any Error).self) { try await service.coinDetails(id: "foo", currency: "brl") }
+        #expect(!fake.requests.contains { $0.path.hasSuffix("tickers/xyz-foo") })
+        // "pepe": o mesmo simbolo (sem o espaco do CoinPaprika): a reserva da o preco, como antes.
+        let details = try await service.coinDetails(id: "pepe", currency: "brl")
+        #expect(details.source == .coinpaprika && details.price == 0.0001)
+        #expect(MarketService.symbolKey(" pepe ") == "PEPE")
+        // A lista conferida e as nativas entram sem lista de mercado (o Tether Gold depende do palpite "xaut-tether-gold").
+        #expect(MarketService.bundledSymbols["tether-gold"]?.contains("XAUT") == true)
+        #expect(MarketService.bundledSymbols["cardano"]?.contains("ADA") == true)
+    }
+
+    /// Segunda revisao (02/12/2026): a lista de reserva do CoinPaprika anotava o simbolo do proprio ticker do palpite, e
+    /// o palpite se confirmava sozinho.
+    @Test("Detalhe pelo CoinPaprika: a lista de reserva do CoinPaprika nao confirma o palpite dela")
+    func paprikaListDoesNotConfirmItself() async throws {
+        let fake = Fake(), clock = Clock()
+        fake.on(Self.gecko + "coins/markets", status: 429)
+        let list = Data(("[" + Self.paprikaTicker("xyz-foo", symbol: "XYZ", name: "Xyz Foo", price: 7) + "]").utf8)
+        fake.on(Self.paprika + "tickers") { _ in list }
+        let xyz = Data(Self.paprikaTicker("xyz-foo", symbol: "XYZ", name: "Xyz Foo", price: 7).utf8)
+        fake.on(Self.paprika + "tickers/xyz-foo") { _ in xyz }
+        fake.on(Self.gecko + "coins/foo", status: 429)
+        let service = Self.service(fake, clock)
+        // A lista de reserva mostra "foo" (o palpite de "xyz-foo") com o simbolo XYZ.
+        let snapshot = try await service.marketSnapshot(currency: "brl")
+        #expect(snapshot.source == .coinpaprika && snapshot.coins.map(\.id) == ["foo"])
+        // A pagina de "foo" (que no CoinGecko pode ser outra moeda) nao leva o preco do ticker "xyz-foo".
+        await #expect(throws: (any Error).self) { try await service.coinDetails(id: "foo", currency: "brl") }
+        #expect(!fake.requests.contains { $0.path.hasSuffix("tickers/xyz-foo") })
+    }
+
     @Test("Campo que falta nao quebra o detalhe; resposta de outra moeda e recusada")
     func detailsMissingFields() throws {
         let bare = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"id":"x","market_data":{"current_price":{"brl":null}}}"#.utf8))

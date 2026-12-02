@@ -368,25 +368,40 @@ final class Envio: @unchecked Sendable {
     /// De onde o dono conhece um endereco: "voce ja pagou" e "salvo, nunca recebeu" pesam diferente.
     private func rotuloConhecido(_ address: String, chain: Chain) -> String {
         let metadata = Sessao.shared.metadata
-        let enviados = metadata.sentTo[chain.id] ?? []
+        // Na familia EVM, o pago noutra rede EVM tambem: o aviso de parecido compara com eles.
+        let redes = Self.redesDeMesmoEndereco(chain)
+        let enviados = redes.flatMap { metadata.sentTo[$0] ?? [] }
         if enviados.contains(address) || historico.contains(address) { return Textos.t("Você já pagou") }
         if let carteira = metadata.wallets.first(where: {
             !$0.isWatchOnly && $0.tronForeignControl != true && $0.foreignControl(on: chain) == nil && $0.controlChecked(on: chain) && $0.account(chain)?.address == address
         }) {
             return preencher(Textos.t("Sua carteira %@"), carteira.name)
         }
-        if let contato = metadata.contacts.first(where: { $0.chainID == chain.id && $0.address == address }) {
+        // Esta rede primeiro.
+        if let contato = redes.lazy.compactMap({ id in metadata.contacts.first(where: { $0.chainID == id && $0.address == address }) }).first {
             return preencher(Textos.t("Salvo como %@, nunca recebeu daqui"), contato.name)
         }
         return Textos.t("Você já usou")
     }
 
     /// Tudo que o dono pode reconhecer de vista nesta rede: para onde ja enviou, os contatos, as
-    /// carteiras deste aparelho (menos as de so observar) e o historico lido.
+    /// carteiras deste aparelho (menos as de so observar) e o historico lido. Na familia EVM, para
+    /// onde ja enviou e os contatos de todas as redes EVM: o endereco e o mesmo em todas (revisao de
+    /// 01/12/2026). So para o PARECIDO: o primeiro envio continua por rede (`primeiroEnvio`).
     private func conhecidos(_ chain: Chain) -> [String] {
         let metadata = Sessao.shared.metadata
-        return (metadata.sentTo[chain.id] ?? []) + metadata.contacts.filter { $0.chainID == chain.id }.map(\.address)
+        let aqui = (metadata.sentTo[chain.id] ?? []) + metadata.contacts.filter { $0.chainID == chain.id }.map(\.address)
             + metadata.wallets.filter { !$0.isWatchOnly }.compactMap { $0.account(chain)?.address } + historico
+        // As outras redes de mesmo endereco depois: o parecido mostrado e o desta rede quando houver um.
+        let noutras = Self.redesDeMesmoEndereco(chain).dropFirst().flatMap { id in
+            (metadata.sentTo[id] ?? []) + metadata.contacts.filter { $0.chainID == id }.map(\.address)
+        }
+        return aqui + noutras
+    }
+
+    /// As redes em que este endereco e o mesmo, esta primeiro: na familia EVM, todas as EVM; nas outras, so esta.
+    static func redesDeMesmoEndereco(_ chain: Chain) -> [String] {
+        chain.family == .evm ? [chain.id] + Chain.evmChains.map(\.id).filter { $0 != chain.id } : [chain.id]
     }
 
     private func contatosComTag(_ chain: Chain) -> [(address: String, tag: String)] {
@@ -438,8 +453,7 @@ final class Envio: @unchecked Sendable {
         trava.withLock {
             guard self.chain?.id == chain.id, historicoRede == chain.id, !historicoLido else { return }
             // O prazo passou sem a leitura: soma o historico guardado pela Atividade, e o trecho escondido do primeiro envio.
-            let guardado = (Sessao.shared.metadata.activityCache?[wallet.id] ?? []).compactMap(\.entry).filter { $0.chainID == chain.id }
-            historico = Array(Set(historico + Self.pagos(guardado)))
+            somarGuardado(chain)
             historicoIndisponivel = true
             historicoLido = true
             if destino != nil { validar() }
@@ -454,6 +468,9 @@ final class Envio: @unchecked Sendable {
             let tarde = historicoLido
             guard let entradas = lido else {
                 guard !tarde else { return false }
+                // A leitura falhou antes do prazo (a Plasma, a X Layer e a Sonic, sem fonte de historico, falham na hora): o
+                // historico guardado pela Atividade entra do mesmo jeito que no caminho do prazo.
+                somarGuardado(chain)
                 historicoIndisponivel = true
                 historicoLido = true
                 if destino != nil { validar() }
@@ -483,6 +500,12 @@ final class Envio: @unchecked Sendable {
         if parecido == nil, AddressPoisoning.lookalike(endereco, among: conhecidos, chain: chain) != nil { return true }
         return outroID == nil
             && AddressPoisoning.sameAccountOtherID(endereco, among: conhecidos, tagged: contatosComTag(chain), chain: chain) != nil
+    }
+
+    /// Soma a lista de quem ja recebeu o historico desta rede guardado pela Atividade. Chamar com a trava.
+    private func somarGuardado(_ chain: Chain) {
+        let guardado = (Sessao.shared.metadata.activityCache?[wallet.id] ?? []).compactMap(\.entry).filter { $0.chainID == chain.id }
+        historico = Array(Set(historico + Self.pagos(guardado)))
     }
 
     private static func pagos(_ entradas: [ActivityEntry]) -> [String] {
@@ -955,6 +978,9 @@ final class Envio: @unchecked Sendable {
             walletID: wallet.id, chain: chain, asset: holding.asset, account: conta, destination: destino.address,
             tag: tag.isEmpty ? nil : tag, amount: quantidade, sendAll: tudo, feeLevel: nivelDaTaxa,
             utxoUsage: wallet.utxoUsage[chain.id], knownAddresses: metadata.sentTo[chain.id] ?? [],
+            // So para o parecido do motor: na familia EVM, o que o dono conhece em todas as redes EVM (o primeiro envio
+            // continua com a lista desta rede).
+            lookalikeAddresses: chain.family == .evm ? conhecidos(chain) : [],
             nonceQueue: FilaDeNonces.fila(metadata, carteira: wallet.id, rede: chain, endereco: conta.address),
             // Redes UTXO: as moedas de um envio que a rede disse nao conhecer entram de novo (rodada da revisao de seguranca de 19/11/2026).
             unsureCoins: UnsureSends.coinsToSpend(in: metadata.unsureSends ?? [], wallet: wallet.id, chainID: chain.id, address: conta.address)
@@ -1145,6 +1171,12 @@ final class Envio: @unchecked Sendable {
         for aviso in plano.review.warnings {
             if aviso == .firstSendToAddress, primeiroEnvio { continue }
             if case .unverifiedToken = aviso { continue }
+            // O endereco parecido do motor, o mesmo da tela ja na lista: o mesmo aviso duas vezes (revisao de 02/12/2026), como no
+            // iOS. So sai com os dois na mesma conta (`Address.canonicalRecipient` igual na rede do envio); parecido de outro
+            // endereco, ou endereco que nao se le na rede, fica (terceira revisao, 02/12/2026).
+            if case .lookalikeAddress(let conhecido) = aviso, let parecido, let chain,
+               let doMotor = Address.canonicalRecipient(conhecido, chain: chain),
+               let daTela = Address.canonicalRecipient(parecido, chain: chain), doMotor == daTela { continue }
             saida.append(textoDoAviso(aviso))
         }
         return saida

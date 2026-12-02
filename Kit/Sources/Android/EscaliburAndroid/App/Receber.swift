@@ -218,7 +218,13 @@ enum Receber {
         let simbolo: String
         let nome: String
         let posicao: Int?
+        /// Moeda da lista verificada (a de uma rede, ou um token do `TokenRegistry`): o Mercado mostra antes do titulo "fora
+        /// da lista verificada", como o `CoinSearchResults.verifiedIDs` do iOS. Receber e a troca nao olham.
+        let verificada: Bool
     }
+
+    /// Os ids do CoinGecko da lista verificada, os mesmos do iOS.
+    static let verificadas: Set<String> = Set(Chain.all.map(\.coingeckoID)).union(TokenRegistry.tokens.compactMap(\.coingeckoID))
 
     struct Busca: Encodable {
         /// "ok", "frase" (parece o comeco das palavras de uma carteira: nada saiu do celular) ou
@@ -234,7 +240,7 @@ enum Receber {
         if PrivateKeyGuard.looksLikePrivateKey(texto) { return Busca(estado: "chave", resultados: []) }
         if pareceFrase(chave) { return Busca(estado: "frase", resultados: []) }
         func saida(_ lista: [CoinSearchResult]) -> Busca {
-            Busca(estado: "ok", resultados: lista.map { Resultado(id: $0.id, simbolo: $0.symbol, nome: $0.name, posicao: $0.rank) })
+            Busca(estado: "ok", resultados: lista.map { Resultado(id: $0.id, simbolo: $0.symbol, nome: $0.name, posicao: $0.rank, verificada: verificadas.contains($0.id)) })
         }
         // O texto como foi digitado: a porta do `CoinCatalog` olha as maiusculas.
         if let achados = try? await CoinCatalog.search(texto.trimmingCharacters(in: .whitespacesAndNewlines)) {
@@ -267,11 +273,19 @@ enum Receber {
         let ativos: [AtivoDoCatalogo]
         /// Redes em que a moeda existe e a carteira tem, mas que estao desligadas nela.
         let desligadas: [String]
+        /// Todas as redes com conta sao tokens da lista, de uma moeda so: o id dela em `moedas()` (`Moeda.id`), para abrir a
+        /// moeda verificada direto (o `verifiedCoin` do iOS). Nil nos outros casos.
+        let verificada: String?
     }
 
     struct AtivoDoCatalogo: Encodable {
         let ativo: Ativo
         let jaAdicionada: Bool
+        /// Token da lista (o USDT0 verdadeiro achado pela busca): a linha mostra so o padrao, sem o "nao verificado".
+        let verificado: Bool
+        /// A forma que ja esta na carteira (a custom ja adicionada, o token da lista): o endereco abre sem o cartao da busca
+        /// ("fora da lista verificada", o Adicionar), como o `existingNetworkRow` do iOS.
+        let existente: Bool
     }
 
     /// A lista embarcada primeiro, sem esperar; a leitura na rede (o aviso e as redes do
@@ -288,14 +302,58 @@ enum Receber {
         let moeda = try await moedaDoCatalogo(id: id, simbolo: simbolo, nome: nome)
         let metadata = Sessao.shared.metadata
         let contas = Set(metadata.selectedWallet?.accounts.map(\.chainID) ?? [])
-        let conhecidos = Set(recebiveis(metadata).map(\.id))
+        let recebidos = recebiveis(metadata)
+        let conhecidos = Set(recebidos.map(\.id))
         var ativos: [AtivoDoCatalogo] = []
+        // As redes que a carteira ja recebe pelo mesmo contrato (a moeda custom ja adicionada, ou o token da lista: o USDT0 e o
+        // XAUt0 verdadeiros), marcadas "ja adicionada" (o endereco, sem o Adicionar), e nunca o "ainda nao recebe". Sempre junto
+        // das novas: com uma rede nova e outra ja adicionada, as duas (o `existingNetworks` do iOS, revisao de 02/12/2026).
+        var existentes: [AtivoDoCatalogo] = []
+        var formasExistentes: [Asset] = []
         for rede in moeda.networks where contas.contains(rede.chainID) {
-            guard let ativo = ativoDoCatalogo(moeda, rede), !conhecidos.contains(ativo.id) else { continue }
-            ativos.append(AtivoDoCatalogo(ativo: Ativo(ativo), jaAdicionada: jaAdicionada(ativo, metadata)))
+            let doCatalogo = ativoDoCatalogo(moeda, rede)
+            let listado = doCatalogo == nil ? ativoDaLista(rede) : nil
+            guard let ativo = doCatalogo ?? listado else { continue }
+            if conhecidos.contains(ativo.id) {
+                if let existente = recebidos.first(where: { $0.id == ativo.id }), !existentes.contains(where: { $0.ativo.id == existente.id }) {
+                    existentes.append(AtivoDoCatalogo(ativo: Ativo(existente), jaAdicionada: true, verificado: existente.isVerified, existente: true))
+                    formasExistentes.append(existente)
+                }
+                continue
+            }
+            // O token da lista sempre esta entre os recebiveis da rede com conta; fora deles, nunca como moeda nova.
+            if listado != nil { continue }
+            ativos.append(AtivoDoCatalogo(ativo: Ativo(ativo), jaAdicionada: jaAdicionada(ativo, metadata), verificado: false, existente: false))
         }
+        // Todas as redes com conta sao contratos da lista, de uma moeda so: o id dela na lista de receber (`moedas()`), para a
+        // tela abrir a moeda verificada como se tocada na lista (o `verifiedCoin` do iOS).
+        let verificada = ativos.isEmpty ? moedaVerificada(formasExistentes, recebidos: recebidos) : nil
         let desligadas = moeda.networks.filter { !contas.contains($0.chainID) }.compactMap { $0.chain?.name }
-        return Redes(id: moeda.id, simbolo: moeda.symbol, nome: moeda.name, aviso: moeda.hasNotice, ativos: ativos, desligadas: desligadas)
+        return Redes(id: moeda.id, simbolo: moeda.symbol, nome: moeda.name, aviso: moeda.hasNotice, ativos: existentes + ativos,
+                     desligadas: desligadas, verificada: verificada)
+    }
+
+    /// O token da lista com o contrato desta rede da moeda, ou nil. O `ativoDoCatalogo` recusa esse contrato (o
+    /// `CustomToken.kind` lanca `.alreadyListed`), e o USDT0 e o XAUt0 verdadeiros caiam no "ainda nao recebe, nao envie"
+    /// (revisao de 02/12/2026). O mesmo `listedAsset` do iOS.
+    static func ativoDaLista(_ rede: CatalogCoin.Network) -> Asset? {
+        guard let chain = rede.chain else { return nil }
+        do {
+            _ = try CustomToken.kind(chain: chain, address: rede.contract)
+            return nil
+        } catch CustomToken.Problem.alreadyListed(let listado) {
+            return listado
+        } catch {
+            return nil
+        }
+    }
+
+    /// Os existentes, todos da lista e de uma moeda so da lista de receber: o id dessa moeda (`Moeda.id`). Com uma custom no
+    /// meio, ou tokens de moedas diferentes, nil. O mesmo `verifiedCoin` do iOS.
+    static func moedaVerificada(_ existentes: [Asset], recebidos: [Asset]) -> String? {
+        guard !existentes.isEmpty, existentes.allSatisfy(\.isVerified) else { return nil }
+        let ids = Set(existentes.map(\.id))
+        return agrupar(recebidos).first { grupo in ids.isSubset(of: Set(grupo.ativos.map(\.id))) }?.chave
     }
 
     /// A moeda da busca como ativo: token fora da lista, so para mostrar. O contrato passa pela

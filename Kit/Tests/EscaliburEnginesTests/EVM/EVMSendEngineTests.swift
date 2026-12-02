@@ -21,11 +21,11 @@ struct EVMSendEngineTests {
 
     static func request(
         asset: Asset = .native(.ethereum), to destination: EVMAddress = A.binance14, amount: BigUInt = 1_000, sendAll: Bool = false,
-        tag: String? = nil, known: [String] = [], account: DerivedAccount = A.binance8(on: .ethereum)
+        tag: String? = nil, known: [String] = [], similar: [String] = [], account: DerivedAccount = A.binance8(on: .ethereum)
     ) -> SendRequest {
         SendRequest(
             walletID: UUID(), chain: .ethereum, asset: asset, account: account, destination: destination.checksummed, tag: tag,
-            amount: amount, sendAll: sendAll, feeLevel: .normal, utxoUsage: nil, knownAddresses: known
+            amount: amount, sendAll: sendAll, feeLevel: .normal, utxoUsage: nil, knownAddresses: known, lookalikeAddresses: similar
         )
     }
 
@@ -231,6 +231,24 @@ struct EVMSendEngineTests {
         // Para quem ja recebeu, sem aviso de primeiro envio.
         let again = try await Self.engine(transport).plan(Self.request(known: [A.binance14.checksummed.lowercased()]))
         #expect(!again.review.warnings.contains(.firstSendToAddress))
+    }
+
+    @Test("Parecido com endereco pago noutra rede EVM avisa; o primeiro envio continua por rede")
+    func lookalikeAcrossEVMNetworks() async throws {
+        let transport = try F.transport()
+        // O sosia da Binance 14 so na lista das outras redes EVM (pago na Base, por exemplo): o motor avisa o parecido.
+        let lookalike = "0x28c6c0" + String(repeating: "7", count: 28) + "f21d60"
+        let plan = try await Self.engine(transport).plan(Self.request(known: [], similar: [lookalike]))
+        #expect(plan.review.warnings.contains(.lookalikeAddress(known: lookalike)))
+        #expect(plan.review.warnings.contains(.firstSendToAddress))
+        // O proprio destino pago noutra rede EVM: nem parecido, nem "ja enviou" nesta rede.
+        let elsewhere = try await Self.engine(transport).plan(Self.request(known: [], similar: [A.binance14.checksummed]))
+        #expect(elsewhere.review.warnings.contains(.firstSendToAddress))
+        #expect(!elsewhere.review.warnings.contains(where: { if case .lookalikeAddress = $0 { return true } else { return false } }))
+        // A funcao dos avisos, direto: a lista das outras redes nunca tira o primeiro envio.
+        let direct = EVMSendEngine.warnings(recipient: A.binance14, known: [], similarAmong: [A.binance14.checksummed, lookalike], chain: .ethereum)
+        #expect(direct.contains(.firstSendToAddress))
+        #expect(direct.contains(.lookalikeAddress(known: lookalike)))
     }
 
     @Test("Pedidos recusados antes de qualquer leitura: tag, conta de outra chave, token fora da lista")

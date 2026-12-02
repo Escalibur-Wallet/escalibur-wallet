@@ -6,7 +6,10 @@ import SwiftUI
 /// palavra entra cifrada.
 struct OwnKeyboardView: View {
     @Environment(AppSession.self) private var session
+    @Environment(AuthCoordinator.self) private var auth
     @State private var error: String?
+    /// Um pedido de PIN por vez: dois toques em desligar abriam dois (terceira revisao, 02/12/2026).
+    @State private var authorizing = false
 
     private var on: Bool { session.ownKeyboardOn }
 
@@ -64,7 +67,20 @@ struct OwnKeyboardView: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
+    /// Ligar e na hora. Desligar entrega o que se digita ao teclado do iPhone, que pode ser de terceiros: pede o PIN, como o
+    /// Android (`gravarSafeKeyboard`) e a conferencia do endereco (revisao de 02/12/2026).
     private func set(_ value: Bool) {
+        guard !value else { return save(true) }
+        guard !authorizing else { return }
+        authorizing = true
+        Task {
+            defer { authorizing = false }
+            guard await Self.authorizeDisable(auth, session: session, onRefusal: { error = $0 }) else { return }
+            save(false)
+        }
+    }
+
+    private func save(_ value: Bool) {
         let previous = session.metadata.settings.ownKeyboard
         session.metadata.settings.ownKeyboard = value
         do {
@@ -74,6 +90,21 @@ struct OwnKeyboardView: View {
             session.metadata.settings.ownKeyboard = previous
             self.error = String(localized: "Não foi possível salvar. Tente de novo.")
         }
+    }
+
+    /// O PIN para desligar o Safe Keyboard, nos Ajustes e na folha. Falso quando o dono desiste, o PIN e recusado (o motivo vai
+    /// para `onRefusal`) ou o app travou no meio.
+    static func authorizeDisable(_ auth: AuthCoordinator, session: AppSession, onRefusal: (String) -> Void) async -> Bool {
+        guard session.phase == .unlocked, !session.hardenedModeOn else { return false }
+        do {
+            guard try await auth.perform(session, reason: String(localized: "Desativar o Safe Keyboard"), presence: .pin, { _ in () }) != nil else {
+                return false
+            }
+        } catch {
+            onRefusal(AuthCoordinator.refusalMessage(error) ?? String(localized: "Não foi possível salvar. Tente de novo."))
+            return false
+        }
+        return session.phase == .unlocked
     }
 
     private func point(_ icon: String, _ title: String, _ detail: String) -> some View {
@@ -191,33 +222,73 @@ struct KeyboardDemo: View {
     }
 }
 
-/// O toque em "Safe Keyboard", na tela de digitar as palavras: o que o teclado e,
-/// com a animacao, e o botao de desligar. No modo reforcado ele nao desliga; o botao
-/// troca para o teclado do iPhone so nesta tela.
+/// O toque em "Safe Keyboard": o que o teclado e, e o botao de desligar. No Super Security ele
+/// nao desliga. Onde a tela exige o teclado mesmo com o ajuste desligado (a primeira carteira, a
+/// conferencia da copia), desligar nao mudaria nada: no lugar, o teclado do iPhone so nesta tela.
+/// Nada do que foi digitado aparece aqui.
 struct KeyboardInfoSheet: View {
+    /// Onde o teclado esta. Cada uma diz so o que e verdade nela (pedido do dono, 01/12/2026).
+    enum Kind {
+        /// A grade da frase (importar, escolher, conferir a copia): cifrada e sem internet.
+        case phrase
+        /// Uma palavra solta (a conferencia depois de anotar): em texto claro, com a rede ligada.
+        case word
+        /// Um campo de texto qualquer (`SafeTextKeyboard`).
+        case text
+    }
+
     @Environment(AppSession.self) private var session
-    let onSystemKeyboard: () -> Void
+    /// O pedido do PIN para "Desativar". Opcional: a folha aberta de um campo de texto (`SafeTextKeyboard`) e hospedada pelo
+    /// UIKit, so com a sessao no ambiente; sem ele, "Desativar" nao aparece (nunca desliga sem o PIN).
+    @Environment(AuthCoordinator.self) private var auth: AuthCoordinator?
+    var kind: Kind = .phrase
+    /// O teclado do iPhone so nesta tela. Nil: a acao nao aparece.
+    var onSystemKeyboard: (() -> Void)? = nil
+    /// A tela exige o teclado mesmo com o ajuste desligado (a primeira carteira, inclusive escolhendo as palavras; a
+    /// conferencia da copia): "Desativar" nao mudaria esta tela, entao nao aparece.
+    var forced = false
     let onClose: () -> Void
     @State private var error: String?
+    /// Um pedido de PIN por vez: dois toques em "Desativar" abriam dois (terceira revisao, 02/12/2026).
+    @State private var authorizing = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                KeyboardDemo(surface: Palette.void).padding(.top, Space.md)
-                Text("Safe Keyboard").typeStyle(.title).foregroundStyle(Palette.ink).padding(.top, Space.lg)
-                Text("Feito para a segurança das palavras: desenhado pelo próprio app, no lugar do teclado do iPhone.")
+                // A animacao e a do teclado das palavras: no de texto, ela mostraria outro teclado.
+                if kind != .text {
+                    KeyboardDemo(surface: Palette.void).padding(.top, Space.md)
+                }
+                Text("Safe Keyboard").typeStyle(.title).foregroundStyle(Palette.ink).padding(.top, kind == .text ? Space.md : Space.lg)
+                Text(kind == .text ? String(localized: "Desenhado pelo próprio app para os campos de texto, no lugar do teclado do iPhone.")
+                     : String(localized: "Feito para a segurança das palavras: desenhado pelo próprio app, no lugar do teclado do iPhone."))
                     .typeStyle(.body).foregroundStyle(Palette.inkSoft).padding(.top, Space.xs)
                     .fixedSize(horizontal: false, vertical: true)
                 VStack(alignment: .leading, spacing: Space.md) {
-                    point("wifi.slash", String(localized: "Sem conexão com a internet"),
-                          String(localized: "O teclado não tem conexão nenhuma, e esta tela inteira fica sem internet."))
-                    point("eye.slash", String(localized: "O teclado do iPhone não vê as letras"),
-                          String(localized: "Nada de previsão, ditado ou palavra aprendida. E as palavras nunca saem do iPhone."))
-                    point("lock.fill", String(localized: "Cifrado na tela"),
-                          String(localized: "Na tela, cada letra vira um símbolo que muda. Nada é gravado no iPhone."))
-                    Text("As sugestões e as teclas acesas mostram a palavra: digite longe de olhos e câmeras.")
-                        .typeStyle(.note).foregroundStyle(Palette.inkMuted)
-                        .fixedSize(horizontal: false, vertical: true)
+                    switch kind {
+                    case .phrase:
+                        point("wifi.slash", String(localized: "Sem conexão com a internet"),
+                              String(localized: "O teclado não tem conexão nenhuma, e esta tela inteira fica sem internet."))
+                        point("eye.slash", String(localized: "O teclado do iPhone não vê as letras"),
+                              String(localized: "Nada de previsão, ditado ou palavra aprendida. E as palavras nunca saem do iPhone."))
+                        point("lock.fill", String(localized: "Cifrado na tela"),
+                              String(localized: "Na tela, cada letra vira um símbolo que muda. Nada é gravado no iPhone."))
+                    case .word:
+                        point("eye.slash", String(localized: "O teclado do iPhone não vê as letras"),
+                              String(localized: "Nada de previsão, ditado ou palavra aprendida. E as palavras nunca saem do iPhone."))
+                        point("wifi.slash", String(localized: "Sem conexão com a internet"),
+                              String(localized: "O próprio teclado não tem conexão nenhuma. As teclas escrevem direto no campo do app."))
+                    case .text:
+                        point("eye.slash", String(localized: "O teclado do iPhone não vê as letras"),
+                              String(localized: "Sem previsão, ditado nem palavra aprendida no dicionário do aparelho."))
+                        point("wifi.slash", String(localized: "Sem conexão com a internet"),
+                              String(localized: "O próprio teclado não tem conexão nenhuma. As teclas escrevem direto no campo do app."))
+                    }
+                    if kind != .text {
+                        Text("As sugestões e as teclas acesas mostram a palavra: digite longe de olhos e câmeras.")
+                            .typeStyle(.note).foregroundStyle(Palette.inkMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(Space.base)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -236,7 +307,17 @@ struct KeyboardInfoSheet: View {
                     // (pedido do dono, 18/10/2026).
                     Text("No Super Security, o Safe Keyboard fica sempre ligado.")
                         .typeStyle(.note).foregroundStyle(Palette.inkMuted)
-                } else {
+                } else if let onSystemKeyboard {
+                    // A tela exige o teclado: desligar o ajuste nao o tiraria daqui. O aviso do globo vem junto.
+                    SecondaryButton(title: String(localized: "Usar o teclado do iPhone")) {
+                        onClose()
+                        onSystemKeyboard()
+                    }
+                    .accessibilityIdentifier("teclado-sistema-folha")
+                    Text("Só para frases em japonês, chinês ou coreano, que o Safe Keyboard não escreve. O teclado do iPhone recebe as letras que você digitar.")
+                        .typeStyle(.note).foregroundStyle(Palette.inkMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if session.ownKeyboardOn, !forced, auth != nil {
                     SecondaryButton(title: String(localized: "Desativar o Safe Keyboard")) { disable() }
                         .accessibilityIdentifier("teclado-desativar")
                 }
@@ -252,14 +333,22 @@ struct KeyboardInfoSheet: View {
     }
 
     private func disable() {
-        let previous = session.metadata.settings.ownKeyboard
-        session.metadata.settings.ownKeyboard = false
-        do {
-            try session.persist()
-            onClose()
-        } catch {
-            session.metadata.settings.ownKeyboard = previous
-            self.error = String(localized: "Não foi possível salvar. Tente de novo.")
+        // Travado no meio (a folha ainda fechando): nada e gravado. Desligar pede o PIN, como nos Ajustes e no Android (revisao
+        // de 02/12/2026).
+        guard session.phase == .unlocked, let auth, !authorizing else { return }
+        authorizing = true
+        Task {
+            defer { authorizing = false }
+            guard await OwnKeyboardView.authorizeDisable(auth, session: session, onRefusal: { error = $0 }) else { return }
+            let previous = session.metadata.settings.ownKeyboard
+            session.metadata.settings.ownKeyboard = false
+            do {
+                try session.persist()
+                onClose()
+            } catch {
+                session.metadata.settings.ownKeyboard = previous
+                self.error = String(localized: "Não foi possível salvar. Tente de novo.")
+            }
         }
     }
 

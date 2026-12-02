@@ -86,7 +86,13 @@ import app.escalibur.wallet.ui.principal.Navegacao
 import app.escalibur.wallet.ui.receber.opcional
 import app.escalibur.wallet.ui.trocar.ControleDaTroca
 import app.escalibur.wallet.ui.principal.Aba
+import app.escalibur.wallet.ui.receber.BuscaGeral
 import app.escalibur.wallet.ui.receber.CampoDeBusca
+import app.escalibur.wallet.ui.receber.FluxoDeReceber
+import app.escalibur.wallet.ui.receber.ResultadoDaBusca
+import app.escalibur.wallet.ui.receber.idsAchados
+import app.escalibur.wallet.ui.receber.lembrarBuscaGeral
+import app.escalibur.wallet.ui.receber.resultadosDaBuscaGeral
 import app.escalibur.wallet.ui.t
 import app.escalibur.wallet.ui.textos
 import app.escalibur.wallet.ui.tema.Altura
@@ -126,7 +132,11 @@ private enum class Ordem { relevancia, alta, queda, preco;
     }
 }
 
-/** Mercado: as maiores moedas por capitalizacao. So dado publico, igual para todo mundo. */
+/**
+ * Mercado: as maiores moedas por capitalizacao. So dado publico, igual para todo mundo. A busca acha qualquer moeda (pedido do
+ * dono, 01/12/2026): primeiro as da lista que casam, depois a pesquisa geral de Receber, com os mesmos estados, o mesmo teto e
+ * a mesma porta para o texto que parece segredo (o `MarketView` do iOS).
+ */
 @Composable
 fun TelaDoMercado() {
     val escopo = rememberCoroutineScope()
@@ -168,12 +178,19 @@ fun TelaDoMercado() {
     val filtradas = if (termo.isEmpty()) moedas else moedas.filter { it.simbolo.contains(termo, true) || it.nome.contains(termo, true) }
     val marcadas = (favoritas.filter { it in Favoritas.ids } + (Favoritas.ids - favoritas.toSet())).mapNotNull { id -> filtradas.firstOrNull { it.id == id } }.let { if (ordem == Ordem.relevancia) it else ordem.ordenar(it) }
     val outras = ordem.ordenar(filtradas.filter { it.id !in Favoritas.ids })
+    val buscaGeral = lembrarBuscaGeral(termo)
+    // Da lista, as que a pesquisa geral achou e o filtro por nome e simbolo nao casa (buscar "binancecoin" acha o BNB pelo id):
+    // a linha dela da lista, sem repetir as filtradas. Sem isto, ela sumia das duas partes.
+    val achadasPeloId = buscaGeral.idsAchados(termo).distinct().filter { id -> filtradas.none { it.id == id } }
+        .mapNotNull { id -> moedas.firstOrNull { it.id == id } }
+    // A achada so pelo CoinPaprika vai ao Receber, e a so de observar nao recebe pelo app (pedido do dono, 22/10/2026).
+    val observacao = App.estado.carteira?.observacao == true
 
     var puxando by remember { mutableStateOf(false) }
     PuxarParaAtualizar(puxando, { puxando = true; escopo.launch { try { carregar() } finally { puxando = false } } }, Modifier.fillMaxSize().background(Paleta.vazio)) {
     LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = LocalEspacoDaBarra.current + Espaco.xl)) {
         item { TituloDeAba(t("Mercado")) }
-        item { CampoDeBusca(busca, t("Buscar moeda"), Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.sm)) { busca = it } }
+        item { CampoDeBusca(busca, t("Buscar qualquer moeda"), Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.sm)) { busca = it.take(BuscaGeral.TETO) } }
         item {
             // Sem lista, nao ha o que ordenar: os filtros apagam e nao respondem.
             val apagado by animateFloatAsState(if (moedas.isEmpty()) 0.35f else 1f, tween(150), label = "filtros")
@@ -217,16 +234,36 @@ fun TelaDoMercado() {
                     items(marcadas, key = { "f" + it.id }) { LinhaDoMercado(it, moeda, Modifier.animateItem()) { abrir(it) } }
                     item { TituloDeSecao(t("Todas")) }
                 }
-                items(outras, key = { it.id }) { LinhaDoMercado(it, moeda, Modifier.animateItem()) { abrir(it) } }
-                rodape?.let { item { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaApagada, textAlign = TextAlign.Center,
-                                          modifier = Modifier.fillMaxWidth().padding(top = Espaco.lg)) } }
+                items(outras, key = { "m" + it.id }) { LinhaDoMercado(it, moeda, Modifier.animateItem()) { abrir(it) } }
+                items(achadasPeloId, key = { "a" + it.id }) { LinhaDoMercado(it, moeda, Modifier.animateItem()) { abrir(it) } }
             }
+        }
+        // A pesquisa geral, como em Receber: o que casa fora das maiores, depois da lista.
+        resultadosDaBuscaGeral(
+            buscaGeral, termo, moedas.map { it.id }.toSet(), filtradas.isEmpty() && achadasPeloId.isEmpty(), separarVerificadas = true,
+            textoDaFalha = t("O CoinGecko não respondeu agora. Aparecem só as moedas da lista."),
+            inerte = { observacao && it.id.startsWith("paprika:") },
+        ) { abrirResultado(it) }
+        if (moedas.isNotEmpty()) {
+            rodape?.let { item { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaApagada, textAlign = TextAlign.Center,
+                                      modifier = Modifier.fillMaxWidth().padding(top = Espaco.lg)) } }
         }
     }
     }
 }
 
 private fun abrir(moeda: MoedaDeMercado) { Navegacao.abrir { DetalheDaMoeda(moeda) } }
+
+/**
+ * Tocou numa moeda da pesquisa geral: a pagina dela no Mercado, pelo id do CoinGecko. A achada so pelo CoinPaprika (o CoinGecko
+ * em pausa) nao tem id do CoinGecko, e vai ao destino da busca de Receber.
+ */
+private fun abrirResultado(achado: ResultadoDaBusca) {
+    if (achado.id.startsWith("paprika:")) {
+        // A so de observar nao recebe pelo app: a linha ja nao abre, e o toque que chegar aqui tambem nao.
+        if (App.estado.carteira?.observacao != true) Navegacao.folha { FluxoDeReceber(resultadoInicial = achado) }
+    } else Navegacao.abrir { DetalheDaMoeda(achado) }
+}
 
 @Composable
 private fun TituloDeSecao(texto: String) {
@@ -288,9 +325,23 @@ fun BotaoFavorito(id: String?) {
     }
 }
 
-/** A pagina de uma moeda: o grafico, o mercado e, se a carteira tem, vender e comprar. */
+/** A pagina da moeda achada na pesquisa geral: so id, simbolo, nome e posicao, o resto chega pelo id do CoinGecko. */
 @Composable
-fun DetalheDaMoeda(m: MoedaDeMercado) {
+fun DetalheDaMoeda(achado: ResultadoDaBusca) {
+    val m = remember(achado.id) {
+        MoedaDeMercado(JSONObject().put("id", achado.id).put("simbolo", achado.simbolo).put("nome", achado.nome).put("preco", 0.0)
+                           .also { j -> achado.posicao?.let { j.put("posicao", it) } })
+    }
+    DetalheDaMoeda(m, achado)
+}
+
+/**
+ * A pagina de uma moeda: o grafico, o mercado e, se a carteira tem, vender e comprar. `daBusca`: achada na pesquisa geral, fora
+ * da lista das maiores: sem preco na mao (o grafico le pelo id), sem sino e sem coracao (o Mercado e os alertas so mostram as da
+ * lista), e, fora da lista verificada e sem saldo, o Receber da busca (as redes, o contrato e o Adicionar).
+ */
+@Composable
+fun DetalheDaMoeda(m: MoedaDeMercado, daBusca: ResultadoDaBusca? = null) {
     val escopo = rememberCoroutineScope()
     val moeda = App.estado.moeda
     var detalhes by remember { mutableStateOf<JSONObject?>(null) }
@@ -308,6 +359,10 @@ fun DetalheDaMoeda(m: MoedaDeMercado) {
         }.getOrDefault(null to null)
     }
     val observacao = App.estado.carteira?.observacao == true
+    // Da busca e fora da lista verificada: a pagina diz isso embaixo do titulo, e a logo fica nas letras (nada baixado nem
+    // guardado no disco), como o `unverified` do iOS.
+    val foraDaLista = daBusca?.verificada == false
+    val receber = daBusca?.takeIf { !it.verificada && troca.second == null }
     fun abrirTroca(ativo: String, vende: Boolean) {
         escopo.launch {
             if (!ControleDaTroca.preparar(ativo, vende)) return@launch
@@ -319,25 +374,41 @@ fun DetalheDaMoeda(m: MoedaDeMercado) {
         aoVoltar = { Navegacao.fechar() },
         centro = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                LogoDaMoeda(m.id, m.simbolo, 20.dp)
+                LogoDaMoeda(m.id, m.simbolo, 20.dp, naoConferido = foraDaLista)
                 Text(m.nome, style = estilo(Tipo.acao), color = Paleta.tinta, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         },
         acoes = {
-            SinoDoAlerta(m.id, m.simbolo, m.nome)
-            BotaoFavorito(m.id)
+            if (daBusca == null) {
+                SinoDoAlerta(m.id, m.simbolo, m.nome)
+                BotaoFavorito(m.id)
+            }
         },
         // Vender o que a carteira tem da moeda, na rede onde ha mais; comprar pela primeira rede com
         // troca que tem a moeda.
-        rodape = if (!observacao && (troca.first != null || troca.second != null)) ({
+        rodape = if (!observacao && (troca.first != null || troca.second != null || receber != null)) ({
             Row(horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
                 troca.second?.let { vender -> BotaoSecundario(t("Vender"), Modifier.weight(1f), altura = Altura.primaria) { abrirTroca(vender, true) } }
-                troca.first?.let { comprar -> BotaoPrimario(t("Comprar %@", m.simbolo.uppercase()), Modifier.weight(1f)) { abrirTroca(comprar, false) } }
+                val comprar = troca.first
+                if (comprar != null) {
+                    BotaoPrimario(t("Comprar %@", m.simbolo.uppercase()), Modifier.weight(1f)) { abrirTroca(comprar, false) }
+                } else if (receber != null) {
+                    BotaoSecundario(t("Receber %@", m.simbolo.uppercase()), Modifier.weight(1f), altura = Altura.primaria) {
+                        Navegacao.folha { FluxoDeReceber(resultadoInicial = receber) }
+                    }
+                }
             }
         }) else null,
     ) { espaco ->
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(espaco).padding(bottom = Espaco.xl)) {
-            SecaoDoGrafico(m.id, m.preco, m.variacao, moeda, estavel = m.id in listOf("tether", "usd-coin", "dai"))
+            if (foraDaLista) {
+                Text(t("Fora da lista verificada"), style = estilo(Tipo.nota), color = Paleta.tintaSuave,
+                     modifier = Modifier.padding(horizontal = Espaco.margem).padding(bottom = Espaco.sm))
+            }
+            // A moeda da busca nao tem preco na mao: o da fonte, quando os numeros dela chegam; antes, o do grafico.
+            val precoDaBusca = detalhes?.takeIf { it.has("price") && !it.isNull("price") }?.getDouble("price")
+            SecaoDoGrafico(m.id, if (daBusca == null) m.preco else precoDaBusca, if (daBusca == null) m.variacao else null, moeda,
+                           estavel = m.id in listOf("tether", "usd-coin", "dai"))
             FatosDoMercado(m, detalhes, carregando, moeda, Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.xl))
         }
     }
@@ -365,7 +436,8 @@ private fun FatosDoMercado(m: MoedaDeMercado, d: JSONObject?, carregando: Boolea
         if (d != null) {
             val baixa = numero("low24h")
             val alta = numero("high24h")
-            if (baixa != null && alta != null && alta > baixa) FaixaDoDia(baixa, alta, preco, moeda)
+            // A moeda da busca chega sem preco na mao (0): sem o preco da fonte, a faixa nao tem onde marcar, como no iOS.
+            if (baixa != null && alta != null && alta > baixa && preco > 0) FaixaDoDia(baixa, alta, preco, moeda)
             numero("allTimeHigh")?.let { maxima ->
                 Column(verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
                     Text(t("Máxima histórica"), style = estilo(Tipo.acao), color = Paleta.tinta)

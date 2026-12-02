@@ -1399,7 +1399,8 @@ struct TradeView: View {
             if mode == .bridge {
                 BridgeFooter(model: bridgeModel) { bridgeReviewing = $0 }
             } else if !tradeChains.isEmpty {
-            if !hasBalance(model.sell), let sell = model.sell {
+            // A de so observar nao recebe por aqui (pedido do dono, 22/10/2026): sem o "Receber", igual ao Android (`!r.observa`).
+            if !hasBalance(model.sell), let sell = model.sell, session.selectedWallet?.isObserveOnly != true {
                 AccentButton(title: String(localized: "Receber \(sell.symbol)"), systemImage: "arrow.down") { receivingAsset = sell }
             } else {
                 if coldLimit {
@@ -1492,6 +1493,9 @@ struct TradeView: View {
     }
 
     private var primaryEnabled: Bool {
+        // A so de observar nao assina: no Limite com saldo observado o "Revisar ordem" ficava ligado e o toque nao fazia nada
+        // (revisao de 02/12/2026). Igual ao Android (`ligado = r.botaoLigado && !r.observa`).
+        guard session.selectedWallet?.isObserveOnly != true else { return false }
         guard engine != nil, let amount = model.amountIn, !amount.isZero, !over else { return false }
         if mode == .limit { return engine?.supportsLimitOrders == true && limitMinimumOut != nil && limitPriceConfirmed }
         // Sem comparacao, so com o aceite, tambem em partes (pedido do dono, 05/11/2026).

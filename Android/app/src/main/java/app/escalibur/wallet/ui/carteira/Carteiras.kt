@@ -439,8 +439,15 @@ fun CopiarEndereco(carteira: Carteira, aoFechar: () -> Unit) {
             conferindo = false
             if (!ok) return@launch
             copiado = endereco
-            Transferencia.copiarEndereco(contexto, endereco, carteira.id, redes.first())
-            controleDaFolha.depois = { Avisos.mostrar(t("Endereço %@ copiado. Depois de colar, confira o endereço inteiro, inclusive o meio.", titulo)) }
+            // A so de observar pela copia comum e com o aviso comum, nunca os do Receber, que tratam o endereco como do dono
+            // (revisao de 02/12/2026), como no iOS.
+            if (carteira.observacao) {
+                Transferencia.copiar(contexto, endereco)
+                controleDaFolha.depois = { Avisos.mostrar(t("Endereço copiado")) }
+            } else {
+                Transferencia.copiarEndereco(contexto, endereco, carteira.id, redes.first())
+                controleDaFolha.depois = { Avisos.mostrar(t("Endereço %@ copiado. Depois de colar, confira o endereço inteiro, inclusive o meio.", titulo)) }
+            }
             delay(450)
             controleDaFolha.fechar()
         }
@@ -452,6 +459,14 @@ fun CopiarEndereco(carteira: Carteira, aoFechar: () -> Unit) {
             CabecalhoDaFolha(t("Copiar endereço"), { controleDaFolha.fechar() })
             Text(t("Escolha a rede. Depois de colar, confira o endereço inteiro, inclusive o meio."), style = estilo(Tipo.nota), color = Paleta.tintaSuave,
                  modifier = Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.xs))
+            if (carteira.observacao) {
+                // O endereco observado nao e do dono: o aviso da recusa do Receber antes de qualquer copia (revisao de 02/12/2026).
+                app.escalibur.wallet.ui.comp.Faixa(
+                    app.escalibur.wallet.ui.comp.TipoDeFaixa.cautela, t("Carteira só de observação"),
+                    Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.sm),
+                    mensagem = t("Este app não tem a chave deste endereço: o que chegar aqui não sai por este app. Se alguém pediu para você observar um endereço e depositar nele, é golpe."),
+                )
+            }
             Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = Espaco.margem, vertical = Espaco.md),
                    verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
                 if (evm.isNotEmpty()) {

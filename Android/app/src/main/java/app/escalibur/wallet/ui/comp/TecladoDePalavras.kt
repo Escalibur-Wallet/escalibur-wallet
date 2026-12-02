@@ -124,7 +124,7 @@ fun SugestoesDePalavra(sugestoes: List<String>, modifier: Modifier = Modifier, a
  * O teclado proprio das palavras (o WordKeyboard do iOS): so letras de a a z, apagar e seguir, sem
  * previsao, sem aprendizado e sem balao na tecla. So acendem as letras que ainda formam uma palavra da
  * lista, entao um erro de digitacao nem entra. Na ultima linha, o globo (onde a tela oferece o teclado
- * do celular), o nome do teclado (que abre a explicacao, onde a tela sabe abrir) e o Seguinte.
+ * do celular), o nome do teclado (que abre a explicacao: a da tela, ou a do proprio teclado) e o Seguinte.
  * `demo`: a animacao dos Ajustes, sem toque e sem a faixa de navegacao, com `apertada` acesa.
  */
 @Composable
@@ -143,6 +143,7 @@ fun TecladoDePalavras(
     }
     val linhas = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
     val haptico = LocalHapticFeedback.current
+    val contexto = androidx.compose.ui.platform.LocalContext.current
     BoxWithConstraints(
         modifier.fillMaxWidth().background(Paleta.corpo).then(if (demo) Modifier else Modifier.navigationBarsPadding())
             .padding(horizontal = 3.dp).padding(top = 8.dp, bottom = 6.dp),
@@ -189,19 +190,63 @@ fun TecladoDePalavras(
                     Spacer(Modifier.width(unidade * 2.5f))
                 }
                 val sobre = t("Sobre o Safe Keyboard")
+                // Onde a tela nao abre a explicacao dela (a conferencia das palavras), o proprio teclado abre (pedido do dono,
+                // 01/12/2026): antes o nome ficava sem toque ali. Na animacao dos Ajustes, nada. Com o teclado padrao de outro
+                // app, o das palavras fica mesmo desligado nos Ajustes (a conferencia da copia): a folha esconde "Desativar", que
+                // nao mudaria esta tela, como o `tecladoDeOutroApp` do Importar (revisao de 02/12/2026). Lido no toque: o padrao
+                // muda nos Ajustes do celular.
+                val abrirSobre: (() -> Unit)? = when {
+                    demo -> null
+                    aoSobre != null -> aoSobre
+                    ExplicacaoDoTeclado.pode() -> ({
+                        ExplicacaoDoTeclado.abrir(SobreOTeclado.palavra, obrigatorio = TecladoSeguro.tecladoDeTerceiros(contexto))
+                    })
+                    else -> null
+                }
                 Row(
-                    Modifier.weight(1f).height(44.dp).then(if (aoSobre != null && !demo) Modifier.clickable(onClick = aoSobre) else Modifier)
+                    Modifier.weight(1f).height(44.dp).then(if (abrirSobre != null) Modifier.clickable(onClick = abrirSobre) else Modifier)
                         .semantics { contentDescription = sobre },
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
                 ) {
                     Icone(Icones.cadeadoCheio, Paleta.tintaApagada, tamanho = 11.dp)
                     Text("Safe Keyboard", style = estilo(Tipo.nota), color = Paleta.tintaApagada, maxLines = 1, modifier = Modifier.padding(start = 6.dp))
-                    if (aoSobre != null) Icone(Icones.info, Paleta.tintaApagada, tamanho = 12.dp, modifier = Modifier.padding(start = 6.dp))
+                    if (abrirSobre != null) Icone(Icones.info, Paleta.tintaApagada, tamanho = 12.dp, modifier = Modifier.padding(start = 6.dp))
                 }
                 TeclaDePalavra(unidade * 2.5f, tituloDoSeguir, ligada = podeSeguir, forte = true, acao = toque(aoSeguir)) {
                     Text(tituloDoSeguir, style = estilo(Tipo.acao), color = it, maxLines = 1)
                 }
             }
+        }
+    }
+}
+
+/** Onde o teclado esta: cada explicacao diz so o que e verdade ali (o KeyboardInfoSheet.Kind do iOS, pedido do dono de 01/12/2026). */
+enum class SobreOTeclado {
+    /** A grade da frase (importar, escolher, conferir a copia): cifrada e sem internet. */
+    frase,
+    /** Uma palavra solta (a conferencia depois de anotar): em texto claro, com a rede ligada. */
+    palavra,
+    /** Um campo de texto qualquer (o TecladoSeguro). */
+    texto,
+}
+
+/**
+ * O toque em "Safe Keyboard" abre a explicacao em todo campo (pedido do dono, 01/12/2026): no teclado de texto e no das
+ * palavras onde a tela nao abre a dela. Fica aqui, e nao no TecladoSeguro, que nao usa pacote de tela (a trava da
+ * acessibilidade no verificar.sh). A folha sobe pela pilha de camadas da carteira destrancada, so ela: por cima do pedido de
+ * PIN ou de passphrase, da tela de atualizar, de um alerta com campo, ou com um servico de acessibilidade de fora ligado, ela
+ * ficaria escondida ou nao deve abrir, e ali o nome fica sem toque.
+ */
+object ExplicacaoDoTeclado {
+    fun pode(): Boolean = app.escalibur.wallet.ui.App.estado.fase == "unlocked" &&
+        app.escalibur.wallet.ui.Acessibilidade.suspeitosParaSegredo.isEmpty() &&
+        app.escalibur.wallet.ui.enviar.PedidoDePassphrase.pedido == null && app.escalibur.wallet.ui.Autorizacao.pedido == null &&
+        !app.escalibur.wallet.ui.atualizar.Atualizacao.naTela
+
+    /** `obrigatorio`: a tela exige o teclado mesmo com o ajuste desligado, e a folha esconde "Desativar". */
+    fun abrir(tipo: SobreOTeclado, obrigatorio: Boolean = false) {
+        app.escalibur.wallet.ui.principal.Navegacao.folha {
+            app.escalibur.wallet.ui.ajustes.FolhaDoSafeKeyboard(tipo, obrigatorio = obrigatorio) { app.escalibur.wallet.ui.principal.Navegacao.fechar() }
         }
     }
 }

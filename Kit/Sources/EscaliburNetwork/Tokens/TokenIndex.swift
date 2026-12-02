@@ -23,14 +23,16 @@ struct IndexedToken: Sendable, Equatable {
 ///   Arbitrum, Polygon, Linea, Unichain e Celo, as mesmas instancias do historico.
 ///   Paginado de 50 em 50; ate tres paginas.
 /// - Routescan (`/v2/network/mainnet/evm/{chainId}/address/{a}/erc20-holdings`):
-///   Avalanche e Plasma.
+///   Avalanche (a Plasma saiu em 01/12/2026, quando o Routescan deixou de atender a rede).
 /// - Alchemy (`alchemy_getTokenBalances` e `alchemy_getTokenMetadata`, com chave da
 ///   Escalibur): Base, Arbitrum e Polygon, onde o Blockscout responde 403, e BNB Chain,
 ///   que nao tem indexador sem chave.
 ///
 /// X Layer e Sonic nao tem indexador sem chave (conferido em 04/10/2026: nem Blockscout
-/// nem Routescan atendem, e OKLink, Etherscan v2 e Ankr pedem chave). Nelas o que esta
-/// fora da lista conferida e das moedas custom vem da lista do CoinGecko (`TokenListScan`).
+/// nem Routescan atendem, e OKLink, Etherscan v2 e Ankr pedem chave), nem a Plasma desde
+/// 01/12/2026 (a Alchemy responde o RPC dela, mas nao `alchemy_getTokenBalances`). Nelas o
+/// que esta fora da lista conferida e das moedas custom vem da lista do CoinGecko
+/// (`TokenListScan`).
 enum TokenIndex {
     static let maxTokens = 150
     static let maxPages = 3

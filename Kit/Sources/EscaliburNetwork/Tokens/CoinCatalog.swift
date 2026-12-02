@@ -454,9 +454,17 @@ public enum CoinCatalog {
         let symbol = TokenSafety.clean(rawSymbol.uppercased(), limit: TokenSafety.symbolLimit)
         let name = TokenSafety.clean(rawName, limit: TokenSafety.nameLimit)
         guard !symbol.isEmpty, !name.isEmpty, TokenSafety.textReasons(symbol: rawSymbol, name: rawName).isEmpty else { return nil }
-        guard listedIDs.contains(id) || !TokenSafety.isProtectedAnywhere(symbol) else { return nil }
+        guard listedIDs.contains(id) || issuerIDs.contains(id) || !(TokenSafety.isProtectedAnywhere(symbol) || TokenSafety.isListedVariant(symbol))
+        else { return nil }
         return (symbol, name)
     }
+
+    /// Ids do CoinGecko do proprio emissor cujo simbolo passou a ser protegido em 01/12/2026 (USDT0 e XAUT0, A2), mas
+    /// que a lista guarda com outro id (o USDT0 como "tether", o XAUt0 como "tether-gold"): sem eles, a busca sumia com
+    /// o USDT0 e o XAUt0 de verdade. O id e unico no CoinGecko, entao um token falso com o mesmo simbolo continua fora.
+    /// Desde 02/12/2026 o XAUT0 so e imitacao nas redes em que a lista tem o XAUT (`TokenSafety.listedVariants`), mas a
+    /// busca continua so com o id do emissor (`TokenSafety.isListedVariant`): ela oferece a moeda em todas as redes.
+    static let issuerIDs: Set<String> = ["usdt0", "tether-gold-tokens"]
 
     static let listedIDs = Set(TokenRegistry.tokens.compactMap(\.coingeckoID) + Chain.all.map(\.coingeckoID))
 

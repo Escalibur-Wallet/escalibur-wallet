@@ -148,7 +148,8 @@ public struct ContractRisk: Sendable, Equatable {
         /// Extensao do Token-2022 que muda o que uma transferencia faz.
         case token2022(SolanaMintExtension)
         // Simulacao de compra e venda (`EVMSellSimulation`)
-        /// Comprou, e a venda reverteu: o golpe "compra mas nao vende".
+        /// Comprou, e a venda reverteu: o golpe "compra mas nao vende". Tambem a rodada da venda
+        /// quebrada pelo token depois da compra (`EVMSellUnavailable.saleRoundBroke`).
         case sellReverted
         /// A compra reverteu.
         case buyReverted
@@ -451,6 +452,9 @@ public struct ContractRisk: Sendable, Equatable {
             return out
         case .buyReverted: return [.buyReverted]
         case .sellReverted: return [.sellReverted]
+        // A compra passou e o token quebrou a rodada da venda: o mesmo achado e o mesmo peso da
+        // venda que reverte (alto fora da lista, cautela na lista), com o texto dela.
+        case .unavailable(.saleRoundBroke): return [.sellReverted]
         case .unavailable(let reason): return [.saleNotSimulated(reason)]
         }
     }

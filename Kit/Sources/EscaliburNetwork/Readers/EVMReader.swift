@@ -969,7 +969,7 @@ public actor EVMReader {
     // MARK: Historico
 
     /// Os ultimos movimentos da conta na rede, pelo indexador publico (Blockscout; na
-    /// Avalanche e na Plasma, Routescan; na Base, Arbitrum, Polygon e BNB Chain, Alchemy).
+    /// Avalanche, Routescan; na Base, Arbitrum, Polygon e BNB Chain, Alchemy).
     /// O endereco vai no caminho do GET no Blockscout e no Routescan, que nao tem consulta
     /// por POST (docs/seguranca.md §5.3); na Alchemy, no corpo do POST.
     public func history(chain: Chain, address: EVMAddress) async throws -> ActivityPage {
@@ -1382,6 +1382,11 @@ public actor EVMReader {
         if let error = json.optionalField("error") {
             let code = (try? error.field("code", "error").int64("error.code")).map(String.init) ?? "rpc"
             let message = (try? error.field("message", "error").string("error.message")) ?? ""
+            // A chamada que reverte vem antes do limite de taxa: o texto do revert e do contrato,
+            // e um "rate limit exceeded" ou "quota" nele derrubava o provedor no circuit breaker
+            // como se fosse um 429 (segunda revisao, 02/12/2026). A transmissao segue sendo
+            // classificada abaixo.
+            if method != "eth_sendRawTransaction", code == "3" || message.lowercased().contains("revert") { throw ReaderError.executionReverted }
             // Cota esgotada ou limite de taxa do plano gratuito: e o provedor que esta
             // indisponivel, nao a pergunta que nao tem resposta. Conta como falha de
             // transporte, e o circuit breaker o tira por um minuto.
@@ -1389,7 +1394,6 @@ public actor EVMReader {
             if method == "eth_sendRawTransaction" {
                 throw ReaderError.broadcastRejected(BroadcastRejection.evm(message: message), code: ReaderError.sanitized(code))
             }
-            if code == "3" || message.lowercased().contains("revert") { throw ReaderError.executionReverted }
             throw ReaderError.providerError(code: ReaderError.sanitized(code))
         }
         guard let result = json.objectValue?["result"] else { throw ReaderError.malformed(field: method + ".result") }
@@ -1546,8 +1550,9 @@ public actor EVMReader {
         return assemble(chain: chain, owner: owner, rows: rows, tokens: tokens, internals: inner, complete: complete)
     }
 
-    /// Formato Etherscan (Routescan na Avalanche e na Plasma): `txlist`, `tokentx` e,
-    /// quando vier, `txlistinternal`.
+    /// Formato Etherscan (Routescan na Avalanche): `txlist`, `tokentx` e, quando vier,
+    /// `txlistinternal`. Status "0" com texto e erro, nunca lista vazia: o "chain not
+    /// supported" que o Routescan passou a dar na Plasma em 01/12/2026 vira "nao atualizou".
     static func parseEtherscanHistory(
         chain: Chain, owner: EVMAddress, transactions: StrictJSON, tokenTransfers: StrictJSON, complete: Bool = true,
         internals: StrictJSON? = nil

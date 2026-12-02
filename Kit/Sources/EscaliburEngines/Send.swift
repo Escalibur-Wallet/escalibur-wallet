@@ -83,6 +83,10 @@ public struct SendRequest: Sendable {
     public let utxoUsage: UTXOUsage?
     /// Enderecos para onde esta carteira ja enviou nesta rede, para os avisos do plano.
     public let knownAddresses: [String]
+    /// EVM: o que o dono conhece nas outras redes de mesmo endereco (para onde ja enviou e os contatos de todas as redes
+    /// EVM). Entra so na comparacao de endereco PARECIDO, junto de `knownAddresses`; o aviso de primeiro envio continua so
+    /// com `knownAddresses`, desta rede (revisao de 01/12/2026). As outras familias ignoram.
+    public let lookalikeAddresses: [String]
     /// EVM: a fila local de transacoes desta conta ainda em transito. Sem ela, as fontes
     /// de nonce tem de concordar exatamente.
     public let nonceQueue: PendingNonceQueue?
@@ -96,7 +100,7 @@ public struct SendRequest: Sendable {
     public init(
         walletID: UUID, chain: Chain, asset: Asset, account: DerivedAccount, destination: String, tag: String?,
         amount: BigUInt, sendAll: Bool, feeLevel: FeeLevel, utxoUsage: UTXOUsage?, knownAddresses: [String] = [],
-        nonceQueue: PendingNonceQueue? = nil, unsureCoins: [[String]] = [], signingWindow: SigningWindow = .immediate
+        lookalikeAddresses: [String] = [], nonceQueue: PendingNonceQueue? = nil, unsureCoins: [[String]] = [], signingWindow: SigningWindow = .immediate
     ) {
         self.walletID = walletID
         self.chain = chain
@@ -109,6 +113,7 @@ public struct SendRequest: Sendable {
         self.feeLevel = feeLevel
         self.utxoUsage = utxoUsage
         self.knownAddresses = knownAddresses
+        self.lookalikeAddresses = lookalikeAddresses
         self.nonceQueue = nonceQueue
         self.unsureCoins = unsureCoins
         self.signingWindow = signingWindow

@@ -1,5 +1,6 @@
 import EscaliburChains
 import EscaliburCore
+import EscaliburNetwork
 import Foundation
 import Testing
 @testable import EscaliburWallet
@@ -53,6 +54,91 @@ struct SendChallengeTests {
         // Sem destino valido nao ha desafio, nem campo escondido.
         model.destination = nil
         #expect(!model.challengeOnScreen)
+    }
+
+    /// O endereco parecido, na familia EVM, compara com o que o dono conhece em todas as redes EVM (o endereco e o mesmo),
+    /// esta rede primeiro; nas outras familias, so a propria rede (revisao de 01/12/2026).
+    @Test func lookalikePoolSpansEveryEVMNetwork() {
+        let evm = KnownAddress.sameAddressChainIDs(.base)
+        #expect(evm.first == Chain.base.id)
+        #expect(Set(evm) == Set(Chain.evmChains.map(\.id)))
+        #expect(evm.count == Chain.evmChains.count)
+        #expect(KnownAddress.sameAddressChainIDs(.stellar) == [Chain.stellar.id])
+        #expect(KnownAddress.sameAddressChainIDs(.solana) == [Chain.solana.id])
+    }
+
+    /// O endereco parecido do motor, igual ao da tela ja na lista da revisao: sai, para o aviso nao aparecer duas vezes. Parecido
+    /// de outro endereco, sem o da tela, sem rede ou com endereco que nao se le na rede: fica. Os outros avisos do motor nunca
+    /// saem por isso (revisoes de 02/12/2026).
+    @Test func engineLookalikeSkippedWhenScreenShowedOne() {
+        let known = "0x52908400098527886E0F7030069857D2E4169EE7"
+        #expect(SendStages.duplicatesScreenLookalike(.lookalikeAddress(known: known), screenLookalike: known, chain: .ethereum))
+        // EVM: so a caixa difere, a mesma conta.
+        #expect(SendStages.duplicatesScreenLookalike(.lookalikeAddress(known: known), screenLookalike: known.lowercased(), chain: .ethereum))
+        #expect(SendStages.duplicatesScreenLookalike(.lookalikeAddress(known: known), screenLookalike: known, chain: .base))
+        // Parecido com outro endereco: os dois avisos ficam.
+        #expect(!SendStages.duplicatesScreenLookalike(.lookalikeAddress(known: known), screenLookalike: "0x8617E340B3D01FA5F11F306F4090FD50E238070D", chain: .ethereum))
+        #expect(!SendStages.duplicatesScreenLookalike(.lookalikeAddress(known: known), screenLookalike: nil, chain: .ethereum))
+        #expect(!SendStages.duplicatesScreenLookalike(.lookalikeAddress(known: known), screenLookalike: known, chain: nil))
+        // Endereco que nao se le na rede: nunca esconde, mesmo com o texto igual.
+        #expect(!SendStages.duplicatesScreenLookalike(.lookalikeAddress(known: "nao-e-endereco"), screenLookalike: "nao-e-endereco", chain: .ethereum))
+        #expect(!SendStages.duplicatesScreenLookalike(.firstSendToAddress, screenLookalike: known, chain: .ethereum))
+        #expect(!SendStages.duplicatesScreenLookalike(.destinationIsContract, screenLookalike: known, chain: .ethereum))
+    }
+}
+
+/// A busca de Receber e do Mercado com moedas cujo contrato ja esta na carteira (revisao de 02/12/2026): o token da lista (o
+/// USDT0 e o XAUt0 verdadeiros) era recusado pelo `CustomToken.kind` (`alreadyListed`) e caia no "ainda nao recebe, nao envie".
+@MainActor
+struct ReceiveCatalogTests {
+    static func coin(_ networks: [(String, String)], id: String = "teste") throws -> CatalogCoin {
+        let json: [String: Any] = [
+            "id": id, "symbol": "TST", "name": "Teste", "hasNotice": false,
+            "networks": networks.map { ["chainID": $0.0, "contract": $0.1] },
+        ]
+        return try JSONDecoder().decode(CatalogCoin.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
+    static let ethereum = Chain.find("ethereum")!
+    static let arbitrum = Chain.find("arbitrum")!
+    static let usdtEthereum = "0xdac17f958d2ee523a2206206994597c13d831ec7"
+    static let usdtArbitrum = "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9"
+
+    @Test func listedContractIsAlreadyInTheWallet() throws {
+        let coin = try Self.coin([("ethereum", Self.usdtEthereum), ("arbitrum", Self.usdtArbitrum)])
+        // O caminho da moeda nova recusa o contrato da lista...
+        #expect(ReceiveSheet.catalogAsset(coin, coin.networks[0]) == nil)
+        // ...e ele volta como o token da lista.
+        let listed = try #require(ReceiveSheet.listedAsset(coin.networks[0]))
+        #expect(listed.isVerified)
+        #expect(listed.coingeckoID == "tether")
+
+        let receivable = TokenRegistry.assets(on: Self.ethereum) + TokenRegistry.assets(on: Self.arbitrum)
+        let existing = ReceiveSheet.existingAssets(coin, accounts: ["ethereum", "arbitrum"], receivable: receivable)
+        #expect(existing.count == 2)
+        #expect(existing.allSatisfy { $0.isVerified })
+        // Todas as redes sao da lista, de uma moeda so: abre a moeda verificada, com as redes dela.
+        let verified = try #require(ReceiveSheet.verifiedCoin(existing, in: ReceiveCoin.group(receivable)))
+        #expect(verified.coingeckoID == "tether")
+        #expect(Set(existing.map(\.id)).isSubset(of: Set(verified.assets.map(\.id))))
+        // Sem conta na rede, nada.
+        #expect(ReceiveSheet.existingAssets(coin, accounts: [], receivable: receivable).isEmpty)
+    }
+
+    @Test func customAlreadyAddedComesWithTheNewNetwork() throws {
+        let base = try #require(Chain.find("base"))
+        let custom = "0x1111111111111111111111111111111111111111"
+        let fresh = "0x2222222222222222222222222222222222222222"
+        let coin = try Self.coin([("base", custom), ("arbitrum", fresh)])
+        let kind = try CustomToken.kind(chain: base, address: custom)
+        let added = CustomToken.asset(chain: base, kind: kind, symbol: "TST", name: "Teste", decimals: 18)
+        let receivable = TokenRegistry.assets(on: base) + TokenRegistry.assets(on: Self.arbitrum) + [added]
+        // A rede ja adicionada volta como existente, e a nova continua sendo moeda nova: o seletor mostra as duas.
+        let existing = ReceiveSheet.existingAssets(coin, accounts: ["base", "arbitrum"], receivable: receivable)
+        #expect(existing.map(\.id) == [added.id])
+        #expect(ReceiveSheet.catalogAsset(coin, coin.networks[1]) != nil)
+        // Com uma custom no meio, nao e a moeda verificada.
+        #expect(ReceiveSheet.verifiedCoin(existing, in: ReceiveCoin.group(receivable)) == nil)
     }
 }
 

@@ -28,12 +28,17 @@ struct EVMSecondWaveReaderTests {
         #expect(list[0].name != list[1].name)
     }
 
-    @Test("Historico: indexador sem chave onde existe; X Layer e Sonic sem")
+    @Test("Historico: indexador sem chave onde existe; Plasma, X Layer e Sonic sem")
     func history() {
+        // Com a chave: a Plasma fica sem historico mesmo assim. O Routescan deixou de atender a
+        // rede em 01/12/2026 ("chain not supported"), e a Alchemy responde o RPC dela, mas nao
+        // `alchemy_getAssetTransfers` ("Unsupported method ... on plasma").
         Segredos.definir(["alchemy": "teste"])
-        #expect(Endpoints.evmHistory["plasma"]?.map(\.name) == ["routescan"])
-        #expect(Endpoints.evmHistory["plasma"]?.first?.baseURL.absoluteString
-            == "https://api.routescan.io/v2/network/mainnet/evm/9745/etherscan/api")
+        #expect(Endpoints.evmHistory["plasma"] == nil)
+        #expect(Endpoints.alchemy["plasma"] == nil)
+        #expect(Endpoints.alchemy["bnb"] != nil)
+        #expect(Endpoints.evmHistory.values.joined().allSatisfy { !$0.baseURL.absoluteString.contains("/evm/9745") })
+        #expect(Endpoints.evmHistory.values.joined().allSatisfy { $0.baseURL.host?.hasPrefix("plasma") != true })
         for id in ["unichain", "celo"] {
             #expect(Endpoints.evmHistory[id]?.map(\.name) == ["blockscout"], "\(id)")
             #expect(Endpoints.evmHistory[id]?.first?.baseURL.path == "/api/v2", "\(id)")
@@ -47,11 +52,40 @@ struct EVMSecondWaveReaderTests {
         #expect(Endpoints.evmHistory["sonic"] == nil)
     }
 
+    @Test("Tokens da Plasma: sem indexador, pela lista do CoinGecko com saldo no RPC; nem Routescan nem Alchemy")
+    func plasmaTokens() throws {
+        // Com a chave: a Alchemy nao tem `alchemy_getTokenBalances` na Plasma (01/12/2026).
+        Segredos.definir(["alchemy": "teste"])
+        #expect(Endpoints.evmTokenIndex["plasma"] == nil)
+        #expect(Endpoints.evmTokenIndex.values.allSatisfy { !$0.baseURL.absoluteString.contains("/evm/9745") })
+        #expect(Endpoints.evmTokenIndex.values.allSatisfy { $0.baseURL.host?.hasPrefix("plasma") != true })
+        // Sem indexador, a descoberta e a lista da rede no CoinGecko (so a lista, sem o endereco), como na X Layer e na Sonic.
+        #expect(TokenListScan.url(.plasma)?.absoluteString == "https://tokens.coingecko.com/plasma/all.json")
+        #expect(AllowedHosts.all.contains("tokens.coingecko.com"))
+        #expect(!AllowedHosts.all.contains("plasma-mainnet.g.alchemy.com"))
+        // O saldo de cada token da lista e lido no RPC da Plasma pelo Multicall3.
+        #expect(Multicall3.isDeployed(on: .plasma))
+        // A lista so aceita itens da rede 9745.
+        let list = Data("""
+        {"tokens": [
+          {"chainId": 9745, "address": "0x6100E367285b01F48D07953803A2d8dCA5D19873", "name": "Wrapped XPL", "symbol": "WXPL", "decimals": 18},
+          {"chainId": 56, "address": "0x55d398326f99059fF775485246999027B3197955", "name": "Tether", "symbol": "USDT", "decimals": 18}
+        ]}
+        """.utf8)
+        let parsed = try TokenListScan.parse(list, chain: .plasma)
+        #expect(parsed.map(\.symbol) == ["WXPL"])
+        // A Avalanche continua no Routescan.
+        #expect(Endpoints.evmTokenIndex["avalanche"]?.name == "routescan")
+        #expect(Endpoints.evmHistory["avalanche"]?.map(\.name) == ["routescan"])
+    }
+
     @Test("Simulacao da troca: duas fontes ou mais onde ha troca; nenhuma na X Layer e na Celo")
     func tradeSimulation() {
-        for id in ["plasma", "linea", "unichain"] {
+        for id in ["plasma", "linea"] {
             #expect((Endpoints.tradeSimulation[id]?.count ?? 0) == 2, "\(id)")
         }
+        // Unichain e Sonic com tres: o RPC oficial da Unichain passou a simular (02/12/2026).
+        #expect(Endpoints.tradeSimulation["unichain"]?.count == 3)
         #expect(Endpoints.tradeSimulation["sonic"]?.count == 3)
         #expect(Endpoints.tradeSimulation["xlayer"] == nil)
         #expect(Endpoints.tradeSimulation["celo"] == nil)
