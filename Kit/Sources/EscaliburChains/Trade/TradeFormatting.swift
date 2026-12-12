@@ -39,9 +39,136 @@ public struct TradeDecimal: Sendable, Equatable {
     public var isZero: Bool { mantissa.isZero }
 }
 
+/// O campo de numero da troca, da ordem limite e da ponte (pentest final de 07/12/2026): o que o dono ve no campo e
+/// exatamente o que o leitor le (`NumberStyle.typedAmount`, o unico leitor dos dois apps).
+///
+/// O texto guardado e "limpo" (so algarismos e, no maximo, um decimal da regiao) ou e um texto colado que o leitor nao
+/// entende, guardado como veio para a tela mostrar o campo em erro. O milhar da regiao so existe na tela (`shown`).
+///
+/// - Digitando (um caractere por vez): o ponto ou a virgula tocados viram o decimal da regiao na hora (o teclado que so tem
+///   "." no Brasil escreve ","); um segundo decimal e ignorado; o resto que nao e algarismo nao entra.
+/// - Colando (ou trocando varios caracteres de uma vez): o texto vai ao leitor. Se ele entende ("1.000" no Brasil e mil,
+///   "1.000,50", "0,05"), fica o valor limpo, e a tela mostra com o milhar ("1.000"). Se nao entende ("1.5" no Brasil), o
+///   texto fica como veio e o campo fica em erro: nada e adivinhado. Uma excecao, onde nao ha o que adivinhar: o outro
+///   sinal depois de nada ou so de zeros ("0.05", ".5", "0.0000000002") so pode ser decimal, e vira o da regiao.
+///
+/// O Android repete esta regra em Kotlin (`EntradaDeNumero`, ui/trocar/Componentes.kt): la o texto do campo e o guardado
+/// (o milhar e so visual), e `shown` e o proprio texto.
+public enum TradeAmountInput {
+    public static let maximumLength = 40
+    /// As casas com que o leitor e consultado so para saber se o texto e um numero: o campo certo le com as do ativo.
+    static let probeDecimals = 60
+
+    /// So algarismos e, no maximo, um decimal da regiao.
+    public static func isClean(_ raw: String, style: NumberStyle = .current) -> Bool {
+        let parts = raw.components(separatedBy: style.decimal)
+        return parts.count <= 2 && parts.allSatisfy { $0.allSatisfy(isDigit) }
+    }
+
+    /// O que o campo mostra: o limpo com o milhar da regiao ("10000000,5" vira "10.000.000,5"); o resto, como esta.
+    public static func shown(_ raw: String, style: NumberStyle = .current) -> String {
+        guard isClean(raw, style: style) else { return raw }
+        let parts = raw.components(separatedBy: style.decimal)
+        return style.group(parts[0]) + (parts.count == 2 ? style.decimal + parts[1] : "")
+    }
+
+    /// O texto guardado depois de uma edicao do campo. `raw`: o guardado ate aqui; `new`: o que o campo passou a ter;
+    /// `grouped`: o campo mostra `shown(raw)` (iOS) ou o proprio `raw` (Android, com o milhar so visual).
+    public static func edited(_ new: String, from raw: String, grouped: Bool, style: NumberStyle = .current) -> String {
+        let old = grouped ? shown(raw, style: style) : raw
+        if isClean(raw, style: style), let edit = singleEdit(Array(new), of: Array(old)) {
+            if let typed = edit.inserted, typed == "." || typed == "," {
+                // O separador tocado e o decimal da regiao. Ja havendo um, a tecla nao faz nada.
+                guard !raw.contains(style.decimal) else { return raw }
+                return limited(String(edit.prefix.filter(isDigit)) + style.decimal + String(edit.suffix.filter(isDigit)))
+            }
+            // Um algarismo a mais, a menos ou trocado: sai o milhar que a propria tela pos, e o que nao e numero.
+            let decimal = Character(style.decimal)
+            return limited(String(new.filter { isDigit($0) || $0 == decimal }))
+        }
+        // Colado: o leitor decide.
+        var candidate = limited(new.filter { !" \u{00A0}\u{202F}\u{2009}\n\t".contains($0) })
+        guard !candidate.isEmpty else { return candidate }
+        if style.typedAmount(candidate, decimals: probeDecimals) == nil {
+            // O leitor recusou. O unico caso em que o outro sinal so pode ser decimal: um so, sem o decimal da regiao, e
+            // antes dele nada ou so zeros ("0.05", ".5", "0.0000000002" e "00.1" no Brasil; ",5" e "0,05" em ingles).
+            // Milhar nunca comeca com zero. E o preco copiado de um site: antes ficava o campo em erro e o botao morto.
+            guard let fixed = leadingZeroDecimal(candidate, style: style), style.typedAmount(fixed, decimals: probeDecimals) != nil else {
+                return candidate
+            }
+            candidate = fixed
+        }
+        return isClean(candidate, style: style) ? candidate : candidate.replacingOccurrences(of: style.groupSeparator, with: "")
+    }
+
+    /// `text` com o outro sinal ("." onde o decimal e ",", "," onde e ".") trocado pelo decimal da regiao, so quando ele
+    /// nao pode ser milhar: aparece uma vez, nao ha decimal da regiao, e a parte antes dele e vazia ou so zeros. "1.5" e
+    /// "1.000" nao entram (ambiguos: "1.000" e mil no Brasil, e "1.5" continua recusado). `nil`: nao e o caso.
+    static func leadingZeroDecimal(_ text: String, style: NumberStyle) -> String? {
+        let other: Character
+        switch style.decimal {
+        case ",": other = "."
+        case ".": other = ","
+        default: return nil
+        }
+        guard !text.contains(style.decimal), text.filter({ $0 == other }).count == 1, let index = text.firstIndex(of: other),
+              text[..<index].allSatisfy({ $0 == "0" })
+        else { return nil }
+        return String(text[..<index]) + style.decimal + String(text[text.index(after: index)...])
+    }
+
+    /// A linha de erro embaixo de um campo de numero cujo texto o leitor nao le com as casas do campo; `nil` com o campo
+    /// vazio ou lido. Antes o campo so ficava vermelho e o botao morto, sem explicacao. O texto que nem e numero para o
+    /// leitor (colado com o separador de outra regiao): o separador certo da regiao. O numero com casas demais para o
+    /// ativo: quantas ele aceita.
+    public static func fieldNote(_ raw: String, decimals: Int, style: NumberStyle = .current) -> String? {
+        guard !raw.isEmpty, style.typedAmount(raw, decimals: decimals) == nil else { return nil }
+        guard style.typedAmount(raw, decimals: max(decimals, probeDecimals)) == nil else {
+            return kitText("Casas decimais demais. Este campo aceita até \(decimals).")
+        }
+        switch style.decimal {
+        case ",": return kitText("Não entendi este número. Use vírgula nas casas decimais.")
+        case ".": return kitText("Não entendi este número. Use ponto nas casas decimais.")
+        default: return kitText("Não entendi este número.")
+        }
+    }
+
+    private static func limited(_ text: String) -> String { String(text.prefix(maximumLength)) }
+
+    private static func isDigit(_ character: Character) -> Bool { ("0"..."9").contains(character) }
+
+    /// `new` difere de `old` por um caractere inserido, apagado ou trocado: o que veio antes, o inserido (se houve) e o
+    /// que veio depois. `nil` quando a diferenca e maior (texto colado) ou nao ha diferenca.
+    static func singleEdit(_ new: [Character], of old: [Character]) -> (prefix: [Character], inserted: Character?, suffix: [Character])? {
+        guard new != old else { return nil }
+        var start = 0
+        while start < min(new.count, old.count), new[start] == old[start] { start += 1 }
+        var endNew = new.count, endOld = old.count
+        while endNew > start, endOld > start, new[endNew - 1] == old[endOld - 1] {
+            endNew -= 1
+            endOld -= 1
+        }
+        guard endNew - start <= 1, endOld - start <= 1 else { return nil }
+        return (Array(new[..<start]), endNew - start == 1 ? new[start] : nil, Array(new[endNew...]))
+    }
+}
+
 /// Texto da revisao da troca. Valores exatos pelo `EVMText`; preco e percentual com
 /// casas limitadas e o sinal "≈" quando arredondam.
-enum TradeText {
+public enum TradeText {
+    /// Uma taxa em bps como porcentagem curta, no separador do idioma: 200 = "2%", 250 = "2,5%".
+    public static func feePercent(_ bps: UInt32) -> String { percent(bps: bps) }
+
+    /// Uma autorizacao que ja existe: o valor, ou "ilimitada" a partir de 2^255 (o `uint256.max` e quem soma por cima dele).
+    public static func allowance(_ value: BigUInt, _ asset: TradeAsset) -> String {
+        value >= BigUInt.power(of: 2, 255) ? kitText("ilimitada") : amount(value, asset)
+    }
+
+    /// Um valor exato de token, com o simbolo: "1.500.000\u{00A0}KISHU".
+    public static func tokenAmount(_ value: BigUInt, decimals: Int, symbol: String) -> String {
+        EVMText.amount(value, decimals: decimals, symbol: symbol)
+    }
+
     static func amount(_ value: BigUInt, _ asset: TradeAsset) -> String {
         EVMText.amount(value, decimals: asset.decimals, symbol: asset.symbol)
     }

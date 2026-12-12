@@ -4,11 +4,13 @@ import Foundation
 
 /// Leitura do estado da Solana que os planejadores precisam, so dados publicos.
 ///
-/// Leituras de estado de rede vao ao primeiro provedor que responde, com contingencia
-/// pelo `ProviderPool`. O que decide para onde o dinheiro vai vem de dois RPCs
-/// concordando (docs/seguranca.md §5.5): as tabelas de enderecos, que trocariam o
-/// destino de uma troca sem mudar um byte da mensagem, o destino de um envio, a conta
-/// de token dele e o mint (casas e extensoes). A simulacao da troca tambem roda em dois.
+/// O que decide para onde o dinheiro vai, quanto sai ou ate quando a transacao vale vem de dois
+/// RPCs de donos diferentes concordando (docs/seguranca.md §5.5): as tabelas de enderecos, que
+/// trocariam o destino de uma troca sem mudar um byte da mensagem, o destino de um envio, a conta
+/// de token dele e o mint (casas e extensoes), o estado do plano (o prazo do blockhash, o saldo,
+/// o aluguel minimo e a prioridade, `networkState`) e o nonce duravel da Escalibur Cold. A
+/// simulacao da troca tambem roda em dois, e o estado das contas vigiadas dela vem de dois, com o maior saldo. O que
+/// sobra num provedor so (a simulacao que mede o consumo de um envio simples) passa pelo `ProviderPool`.
 /// Consulta endereco por endereco; nada de chave, frase ou caminho passa por aqui.
 public actor SolanaNetworkReader {
     public static let shared = SolanaNetworkReader()
@@ -19,10 +21,13 @@ public actor SolanaNetworkReader {
 
     let client: HTTPClient
     let pool: ProviderPool
+    /// A cancela do operador de cota baixa, a mesma do `SolanaBroadcaster` que usa este leitor.
+    public nonisolated let gate: SolanaQuotaGate
 
-    public init(client: HTTPClient = .shared, providers: [ProviderPool.Provider] = Endpoints.solana) {
+    public init(client: HTTPClient = .shared, providers: [ProviderPool.Provider] = Endpoints.solana, gate: SolanaQuotaGate = .shared) {
         self.client = client
         self.pool = ProviderPool(providers, draws: client.drawsProviders)
+        self.gate = gate
     }
 
     // MARK: Chamadas
@@ -43,11 +48,34 @@ public actor SolanaNetworkReader {
 
     // MARK: Estado para uma transacao
 
+    /// Um blockhash acabado de sair vale 150 blocos: o prazo dele menos a altura que OUTRO dono ve agora tem de cair nesta
+    /// faixa. Abaixo de 100, o prazo veio encurtado (ou o blockhash e velho); acima de 300, esticado.
+    static let freshWindow: ClosedRange<UInt64> = 100...300
+
+    /// O que um provedor diz do estado para um plano.
+    struct StateReading: Sendable {
+        let hash: RPCBlockhash
+        /// O `context.slot` da resposta que trouxe o blockhash: ele ja existia nesse slot (`blockhashValidity`).
+        var slot: UInt64 = 0
+        let height: UInt64
+        let lamports: UInt64
+        let rent: UInt64
+        let priorityFee: UInt64
+    }
+
     /// Blockhash e `lastValidBlockHeight`, altura de bloco, saldo, rent minimo de
     /// uma conta vazia e o preco de prioridade (percentil 50 a 75 de
     /// `getRecentPrioritizationFees` sobre as contas gravaveis).
     ///
-    /// A altura vem de `getEpochInfo` do MESMO no que deu o blockhash, e a janela e
+    /// Tudo em dois provedores de donos diferentes (pentest final, A1 e A8). Um so decidia o prazo da transacao: com o
+    /// `lastValidBlockHeight` e a altura dele deslocados uns 300 blocos para baixo, o acompanhamento dizia "venceu, pode
+    /// enviar de novo" com a primeira ainda podendo entrar, e a Solana nao tem numero de sequencia que segure o segundo
+    /// envio. Agora o prazo do blockhash e conferido contra a altura que o OUTRO dono ve (`freshWindow`); fora da faixa, o
+    /// plano e recusado. Do que varia de um bloco para outro vale o lado que so pode fazer o plano recusar ou pedir menos:
+    /// a maior altura, o menor saldo, o maior aluguel minimo e a maior prioridade (que o planejador limita no teto
+    /// compilado de `SolanaLimits`).
+    ///
+    /// A altura de cada provedor vem de `getEpochInfo` do MESMO no que deu o blockhash dele, e a janela e
     /// conferida: em 26/09/2026 um dos provedores publicos devolvia o slot no lugar
     /// da altura em `getBlockHeight` com `commitment`, o que faria todo blockhash
     /// parecer vencido (ou, ao contrario, eterno).
@@ -56,42 +84,85 @@ public actor SolanaNetworkReader {
     ) async throws -> SolanaNetworkState {
         let fetchedAt = Date()
         let client = self.client
-        async let blockhash: (RPCBlockhash, UInt64) = pool.first { provider in
-            let latest: RPCContextual<RPCBlockhash> = try await SolanaRPC.call(
-                provider.baseURL, "getLatestBlockhash", [.object(["commitment": .string("confirmed")])], client: client
-            )
-            let epoch: RPCEpochInfo = try await SolanaRPC.call(
-                provider.baseURL, "getEpochInfo", [.object(["commitment": .string("confirmed")])], client: client
-            )
-            try Self.checkWindow(lastValid: latest.value.lastValidBlockHeight, current: epoch.blockHeight)
-            return (latest.value, epoch.blockHeight)
-        }
-        // A conta do dono com o programa dono dela, e nao so o saldo: conta entregue a
-        // um programa nao paga taxa, e a simulacao so diria "InvalidAccountForFee".
-        async let ownerAccount: RPCContextualOptional<RPCAccount> = call(
-            "getAccountInfo", [.string(owner.base58), .object(["encoding": .string("base64"), "commitment": .string("confirmed")])]
-        )
-        async let rent: UInt64 = call("getMinimumBalanceForRentExemption", [.number(0)])
         let accounts = Array(Set([owner] + writableAccounts).map(\.base58).sorted().prefix(128))
-        async let fees: [RPCPrioritizationFee] = call("getRecentPrioritizationFees", [.array(accounts.map { .string($0) })])
-
-        let (hash, height) = try await blockhash
-        let account = try await ownerAccount.value
-        if let account, account.owner != SolanaAccountParser.systemProgram {
-            throw SolanaAccountParseError.ownerAssignedToProgram
-        }
+        let confirmed: JSONValue = .object(["commitment": .string("confirmed")])
+        let reading = try await onTwo({ provider in
+            let url = provider.baseURL
+            async let latest: RPCContextual<RPCBlockhash> = SolanaRPC.call(url, "getLatestBlockhash", [confirmed], client: client)
+            async let epoch: RPCEpochInfo = SolanaRPC.call(url, "getEpochInfo", [confirmed], client: client)
+            // A conta do dono com o programa dono dela, e nao so o saldo: conta entregue a
+            // um programa nao paga taxa, e a simulacao so diria "InvalidAccountForFee".
+            async let ownerAccount: RPCContextualOptional<RPCAccount> = SolanaRPC.call(
+                url, "getAccountInfo", [.string(owner.base58), .object(["encoding": .string("base64"), "commitment": .string("confirmed")])],
+                client: client
+            )
+            async let rent: UInt64 = SolanaRPC.call(url, "getMinimumBalanceForRentExemption", [.number(0)], client: client)
+            async let fees: [RPCPrioritizationFee] = SolanaRPC.call(
+                url, "getRecentPrioritizationFees", [.array(accounts.map { .string($0) })], client: client
+            )
+            let answer = try await latest
+            let hash = answer.value
+            let height = try await epoch.blockHeight
+            try Self.checkWindow(lastValid: hash.lastValidBlockHeight, current: height)
+            let account = try await ownerAccount.value
+            if let account, account.owner != SolanaAccountParser.systemProgram {
+                throw SolanaAccountParseError.ownerAssignedToProgram
+            }
+            return StateReading(
+                hash: hash, slot: answer.context.slot, height: height, lamports: account?.lamports ?? 0, rent: try await rent,
+                priorityFee: SolanaAccountParser.priorityFee((try await fees).map(\.prioritizationFee), percentile: feePercentile)
+            )
+        }, merge: Self.mergeState)
+        noteReadSlot(reading.hash.blockhash, slot: reading.slot)
         return SolanaNetworkState(
-            recentBlockhash: try SolanaBlockhash(base58: hash.blockhash), lastValidBlockHeight: hash.lastValidBlockHeight,
-            currentBlockHeight: height, fetchedAt: fetchedAt, balance: BigUInt(account?.lamports ?? 0),
-            rentExemptMinimum: BigUInt(try await rent),
-            suggestedComputeUnitPrice: SolanaAccountParser.priorityFee((try await fees).map(\.prioritizationFee), percentile: feePercentile),
+            recentBlockhash: try SolanaBlockhash(base58: reading.hash.blockhash), lastValidBlockHeight: reading.hash.lastValidBlockHeight,
+            currentBlockHeight: reading.height, fetchedAt: fetchedAt, balance: BigUInt(reading.lamports),
+            rentExemptMinimum: BigUInt(reading.rent), suggestedComputeUnitPrice: reading.priorityFee,
             simulatedComputeUnits: simulatedComputeUnits
         )
     }
 
+    /// As leituras de dois donos viram um estado. O blockhash e o prazo sao os do primeiro, e o prazo tem de caber na
+    /// altura do segundo (`checkSecondWindow`); o resto, o lado prudente de cada numero.
+    static func mergeState(_ a: StateReading, _ b: StateReading) throws -> StateReading {
+        try checkSecondWindow(lastValid: a.hash.lastValidBlockHeight, other: b.height)
+        // O slot da leitura: o maior dos dois. O blockhash e o do primeiro, e ja existia no slot que ele disse; o maior so
+        // atrasa o "venceu" (`blockhashValidity` so aceita o `false` de um estado finalizado que ja passou dele).
+        return StateReading(
+            hash: a.hash, slot: max(a.slot, b.slot), height: max(a.height, b.height), lamports: min(a.lamports, b.lamports), rent: max(a.rent, b.rent),
+            priorityFee: max(a.priorityFee, b.priorityFee)
+        )
+    }
+
+    /// O slot em que cada blockhash de um plano foi lido (`context.slot` do `getLatestBlockhash`), so em memoria, como o
+    /// livro dos envios (`SolanaTransferBook`), que o copia para o registro de cada transmissao.
+    private var readSlots: [String: UInt64] = [:]
+    private var readSlotOrder: [String] = []
+    static let readSlotCapacity = 64
+
+    func noteReadSlot(_ blockhash: String, slot: UInt64) {
+        if let known = readSlots[blockhash] {
+            readSlots[blockhash] = max(known, slot)
+            return
+        }
+        readSlots[blockhash] = slot
+        readSlotOrder.append(blockhash)
+        if readSlotOrder.count > Self.readSlotCapacity { readSlots[readSlotOrder.removeFirst()] = nil }
+    }
+
+    /// O slot em que este blockhash foi lido para um plano deste processo, ou nil (o plano nao saiu deste leitor).
+    public func readSlot(of blockhash: SolanaBlockhash) -> UInt64? { readSlots[blockhash.base58] }
+
     static func checkWindow(lastValid: UInt64, current: UInt64) throws {
         guard current <= lastValid, lastValid - current <= maxBlockhashWindow else {
             throw SolanaInconsistentResponse(reason: "altura de bloco fora da janela do blockhash")
+        }
+    }
+
+    /// O prazo do blockhash de um dono contra a altura de bloco de outro.
+    static func checkSecondWindow(lastValid: UInt64, other: UInt64) throws {
+        guard other <= lastValid, freshWindow.contains(lastValid - other) else {
+            throw SolanaInconsistentResponse(reason: "prazo do blockhash nao confere com a altura de outro provedor")
         }
     }
 
@@ -121,21 +192,122 @@ public actor SolanaNetworkReader {
         return heights
     }
 
+    /// O blockhash ainda vale? `isBlockhashValid` no estado finalizado de todos os donos, uma resposta por dono, na ordem
+    /// sorteada, e pelo menos tres (ou todos os donos da lista, se forem menos), o mesmo piso do historico
+    /// (`SolanaBroadcaster.historyStatuses`): a prova do "venceu" pede os tres donos, e com dois o par fixo fechava sozinho
+    /// (revisao de 08/12/2026, M1). E a prova de que a transacao venceu que nao depende do prazo guardado no plano (pentest
+    /// final, A1): o blockhash sai dos bytes assinados. Quem chama so conclui "venceu" com todas as respostas dizendo `false`.
+    ///
+    /// O `false` do estado finalizado NAO e definitivo sozinho: o blockhash lido ha pouco em `confirmed` ainda nao chegou
+    /// ao estado finalizado do no, que responde `false` antes de responder `true` (e so depois `false` de vez). Por isso o
+    /// `false` so conta, e so fica guardado, quando o `context.slot` da resposta e maior que `readSlot`, o slot em que o
+    /// blockhash foi lido para o plano: o estado finalizado ja passou do slot em que ele existia e nao o tem mais. `false`
+    /// com slot menor ou igual, ou sem `readSlot` (o plano nao saiu deste leitor), e "sem resposta": aquele dono nao entra
+    /// na conta e o veredito fica pendente. O `true` conta sempre.
+    ///
+    /// Pergunta tambem a quem esta no banco do disjuntor, e o operador de cota baixa passa pela cancela
+    /// (`SolanaQuotaGate`), como em `SolanaBroadcaster.historyStatuses`.
+    public func blockhashValidity(_ blockhash: SolanaBlockhash, readSlot: UInt64?) async throws -> [Bool] {
+        let client = self.client
+        var answers = [Bool]()
+        var asked = Set<String>()
+        let operators = Set(pool.providers.map(\.operatorName)).count
+        for provider in await pool.everyone() where !asked.contains(provider.operatorName) {
+            guard !Task.isCancelled else { throw CancellationError() }
+            let key = "blockhash|" + blockhash.base58
+            if provider.lowQuota {
+                switch await gate.turn(provider, key: key) {
+                case .cached(let data):
+                    // So o `false` aceito fica guardado; outra coisa ali nao e resposta.
+                    if data == Data([0]) {
+                        answers.append(false)
+                        asked.insert(provider.operatorName)
+                    }
+                    continue
+                case .wait: continue
+                case .go: break
+                }
+            }
+            do {
+                let result: RPCContextual<Bool> = try await SolanaRPC.call(
+                    provider.baseURL, "isBlockhashValid", [.string(blockhash.base58), .object(["commitment": .string("finalized")])], client: client
+                )
+                await pool.reportSuccess(provider)
+                guard result.value || Self.settledInvalid(answerSlot: result.context.slot, readSlot: readSlot) else { continue }
+                answers.append(result.value)
+                asked.insert(provider.operatorName)
+                // So o `false` de um estado finalizado que ja passou do slot da leitura fica guardado: dali em diante o
+                // blockhash nao volta a valer naquele no. O `false` de antes disso ainda vira `true`.
+                if provider.lowQuota, !result.value { await gate.answered(provider, key: key, data: Data([0])) }
+            } catch {
+                if provider.lowQuota { await gate.failed(provider, error: error) }
+                await pool.reportFailure(provider, error: error)
+            }
+        }
+        guard answers.count >= min(3, max(2, operators)) else { throw ConsensusFailure(answers: answers.count) }
+        return answers
+    }
+
+    /// O `false` do `isBlockhashValid` finalizado vale como "nao volta a valer"? So com o estado finalizado da resposta
+    /// alem do slot em que o blockhash foi lido. Sem o slot da leitura, nunca.
+    static func settledInvalid(answerSlot: UInt64, readSlot: UInt64?) -> Bool {
+        guard let readSlot else { return false }
+        return answerSlot > readSlot
+    }
+
+    /// O que um provedor diz da conta de nonce: o estado, ou o problema dela (que e resposta, e nao falha do provedor).
+    enum NonceReading: Sendable, Equatable {
+        case state(SolanaEscaliburNonce)
+        case problem(SolanaDurableNonce.Problem)
+    }
+
     /// A conta de nonce da Escalibur desta carteira (Escalibur Cold): ainda nao criada, ou pronta com o valor do nonce (o
     /// "blockhash" do proximo envio). Conta de outro programa, com outra autoridade, ou com SOL sem ser conta de nonce:
     /// `SolanaDurableNonce.Problem`, e nada e montado.
     ///
-    /// Um provedor so: um valor errado so faz a rede recusar a transacao (o nonce nao confere), nada sai; "nao criada" ou
-    /// "com saldo" por engano so leva a um "Preparar" que a rede recusa.
+    /// Dois provedores de donos diferentes de acordo (pentest final, A8). Um valor errado so faria a rede recusar a
+    /// transacao, mas o registro dos envios sem resposta decide por este valor se o envio da fria ainda pode entrar
+    /// (`SolanaTransfers.nonceLookup`), e ali um provedor so nao decide. Os dois discordando (um envio entrou entre as duas
+    /// leituras, ou um deles mente): erro, e quem chama le de novo.
     public func escaliburNonce(owner: SolanaPublicKey) async throws -> SolanaEscaliburNonce {
-        guard let account = try await accountInfo(SolanaDurableNonce.address(owner: owner), encoding: "base64") else { return .missing }
+        let address = SolanaDurableNonce.address(owner: owner)
+        let client = self.client
+        let reading = try await onTwo({ provider in
+            let result: RPCContextualOptional<RPCAccount> = try await SolanaRPC.call(
+                provider.baseURL, "getAccountInfo",
+                [.string(address.base58), .object(["encoding": .string("base64"), "commitment": .string("confirmed")])], client: client
+            )
+            return Self.nonceReading(result.value, owner: owner)
+        }, merge: Self.mergeNonce)
+        switch reading {
+        case .state(let state): return state
+        case .problem(let problem): throw problem
+        }
+    }
+
+    static func nonceReading(_ account: RPCAccount?, owner: SolanaPublicKey) -> NonceReading {
+        guard let account else { return .state(.missing) }
         guard account.owner == SolanaAccountParser.systemProgram, !account.executable, case .encoded(let data) = account.data else {
-            throw SolanaDurableNonce.Problem.occupied
+            return .problem(.occupied)
         }
         // So SOL recebido, sem dados: o "Preparar" aloca a conta ali (`prepareOccupiedInstructions`).
-        if data.isEmpty { return .funded(lamports: account.lamports) }
-        guard data.count == Int(SolanaDurableNonce.accountSize) else { throw SolanaDurableNonce.Problem.occupied }
-        return .ready(try SolanaDurableNonce.state(data, owner: owner).nonce)
+        if data.isEmpty { return .state(.funded(lamports: account.lamports)) }
+        guard data.count == Int(SolanaDurableNonce.accountSize) else { return .problem(.occupied) }
+        do {
+            return .state(.ready(try SolanaDurableNonce.state(data, owner: owner).nonce))
+        } catch let problem as SolanaDurableNonce.Problem {
+            return .problem(problem)
+        } catch {
+            return .problem(.malformed)
+        }
+    }
+
+    /// As duas leituras da conta de nonce: iguais. So o saldo do endereco ainda sem dados pode diferir de um bloco para
+    /// outro, e vale o menor (o "Preparar" completa mais, nunca menos).
+    static func mergeNonce(_ a: NonceReading, _ b: NonceReading) throws -> NonceReading {
+        if case .state(.funded(let x)) = a, case .state(.funded(let y)) = b { return .state(.funded(lamports: min(x, y))) }
+        guard a == b else { throw SolanaInconsistentResponse(reason: "conta de nonce diferente nos dois provedores") }
+        return a
     }
 
     /// O minimo isento de aluguel em dois provedores diferentes, um valor de cada (o deposito do "Preparar a Solana").
@@ -154,8 +326,12 @@ public actor SolanaNetworkReader {
         return values
     }
 
+    /// O minimo isento de aluguel de uma conta com `dataSize` bytes: o maior de dois provedores diferentes (pentest final,
+    /// A8). O maior so pode fazer o plano pedir mais SOL ou recusar; um provedor so, dizendo menos, montava a criacao de
+    /// conta que a rede recusa.
     public func rentExemptMinimum(dataSize: Int) async throws -> BigUInt {
-        BigUInt(try await call("getMinimumBalanceForRentExemption", [.number(Double(dataSize))], as: UInt64.self))
+        guard let high = try await rentExemptMinimums(dataSize: dataSize).max() else { throw ConsensusFailure(answers: 0) }
+        return high
     }
 
     // MARK: Simulacao
@@ -240,30 +416,159 @@ public actor SolanaNetworkReader {
         }
     }
 
+    // MARK: Contas gravaveis da rota
+
+    /// Quantos bytes de cada conta gravavel da rota sao lidos: os 165 do layout base de uma conta de token (mint em 0..32,
+    /// dono em 32..64, saldo em 64..72), que o Token-2022 mantem, mais o byte 165, o tipo da conta no Token-2022 com
+    /// extensoes (2 = conta de token, 1 = mint). Com ele o instantaneo sai igual ao lido da conta inteira
+    /// (`SolanaAccountSnapshot.parse`); com 165 secos, um mint do Token-2022 com extensoes pareceria conta de token.
+    static let routeAccountSlice = 166
+    /// O teto de enderecos do `getMultipleAccounts`.
+    static let multipleAccountsLimit = 100
+
+    /// O estado de ANTES das contas que a instrucao da rota pode gravar (pentest final, S1): `getMultipleAccounts` com
+    /// `dataSlice` de `routeAccountSlice` bytes, em dois provedores de donos diferentes de acordo. O planejador recusa a
+    /// rota que grava numa conta de token que hoje e do dono e nao e a vendida, a comprada nem uma vigiada
+    /// (`SolanaSwapPlanner.checkRouteAccounts`). O fatiamento segura o tamanho da resposta: uma conta de pool tem
+    /// megabytes, e aqui cada uma custa umas 300 letras (100 contas, uns 40 KB).
+    ///
+    /// De acordo: a mesma existencia, o mesmo programa dono, o mesmo mint e o mesmo dono de token em cada conta. Saldo e
+    /// lamports mudam de um bloco para outro num pool e nao entram na comparacao. Discordando, ou sem dois respondendo,
+    /// erro: nada e montado.
+    public func routeAccounts(_ addresses: [SolanaPublicKey]) async throws -> [SolanaAccountSnapshot] {
+        var seen = Set<SolanaPublicKey>()
+        let unique = addresses.filter { seen.insert($0).inserted }
+        guard !unique.isEmpty else { return [] }
+        let client = self.client
+        return try await onTwo({ provider in try await Self.slicedSnapshots(unique, at: provider, client: client) }, merge: Self.mergeRouteAccounts)
+    }
+
+    /// O que um provedor diz de `addresses`, na fatia de `routeAccountSlice` bytes.
+    static func slicedSnapshots(_ addresses: [SolanaPublicKey], at provider: ProviderPool.Provider, client: HTTPClient) async throws -> [SolanaAccountSnapshot] {
+        var all = [SolanaAccountSnapshot]()
+        var rest = addresses[...]
+        while !rest.isEmpty {
+            let chunk = Array(rest.prefix(multipleAccountsLimit))
+            rest = rest.dropFirst(chunk.count)
+            let result: RPCContextual<[RPCAccount?]> = try await SolanaRPC.call(
+                provider.baseURL, "getMultipleAccounts", routeAccountsParams(chunk), client: client
+            )
+            guard result.value.count == chunk.count else { throw SolanaInconsistentResponse(reason: "contas a menos") }
+            for (address, account) in zip(chunk, result.value) {
+                guard let account else { all.append(.missing(address)); continue }
+                guard let bytes = account.data.bytes, bytes.count <= routeAccountSlice else {
+                    throw SolanaInconsistentResponse(reason: "conta fora do fatiamento pedido")
+                }
+                all.append(SolanaAccountSnapshot.parse(
+                    address: address, lamports: account.lamports, programOwner: try SolanaAccountParser.key(account.owner), data: bytes
+                ))
+            }
+        }
+        return all
+    }
+
+    /// As contas vigiadas da troca (as contas de token do dono nos mints da lista, fora os dois lados), em dois provedores
+    /// de donos diferentes de acordo na existencia, no programa, no mint e no dono, com o MAIOR saldo dos dois como o saldo
+    /// de antes (revisao de 08/12/2026). A conta vigiada que ja existia e a excecao de `checkRouteAccounts` (a rota pode
+    /// grava-la), coberta pela simulacao, que confere que o saldo nao cai abaixo do de antes. Com o saldo de antes vindo de
+    /// um provedor so, esse provedor dizia 0 para a conta de USDT do dono e a rota que a esvaziasse passava na conferencia.
+    public func guardedSnapshots(_ addresses: [SolanaPublicKey]) async throws -> [SolanaAccountSnapshot] {
+        guard !addresses.isEmpty else { return [] }
+        let client = self.client
+        return try await onTwo({ provider in try await Self.slicedSnapshots(addresses, at: provider, client: client) }, merge: Self.mergeGuarded)
+    }
+
+    static func mergeGuarded(_ a: [SolanaAccountSnapshot], _ b: [SolanaAccountSnapshot]) throws -> [SolanaAccountSnapshot] {
+        _ = try mergeRouteAccounts(a, b)
+        return zip(a, b).map { x, y in
+            guard let held = [x.tokenAmount, y.tokenAmount].compactMap({ $0 }).max() else { return x }
+            return SolanaAccountSnapshot(
+                address: x.address, exists: x.exists, lamports: max(x.lamports, y.lamports), programOwner: x.programOwner,
+                tokenMint: x.tokenMint, tokenOwner: x.tokenOwner, tokenAmount: held
+            )
+        }
+    }
+
+    static func routeAccountsParams(_ addresses: [SolanaPublicKey]) -> [JSONValue] {
+        [
+            .array(addresses.map { .string($0.base58) }),
+            .object([
+                "encoding": .string("base64"), "commitment": .string("confirmed"),
+                "dataSlice": .object(["offset": .number(0), "length": .number(Double(routeAccountSlice))]),
+            ]),
+        ]
+    }
+
+    static func mergeRouteAccounts(_ a: [SolanaAccountSnapshot], _ b: [SolanaAccountSnapshot]) throws -> [SolanaAccountSnapshot] {
+        guard a.count == b.count else { throw SolanaInconsistentResponse(reason: "contas da rota diferentes nos dois provedores") }
+        for (x, y) in zip(a, b) {
+            guard x.address == y.address, x.exists == y.exists, x.programOwner == y.programOwner, x.tokenMint == y.tokenMint,
+                  x.tokenOwner == y.tokenOwner
+            else { throw SolanaInconsistentResponse(reason: "contas da rota diferentes nos dois provedores") }
+        }
+        return a
+    }
+
     // MARK: Destino e tokens
 
     /// A mesma leitura em dois provedores diferentes, juntadas por `merge`, que recusa o
     /// que nao concorda. O destino de um envio e o mint de uma troca decidem para onde o
     /// dinheiro vai e quantas casas ele tem: um provedor so nao decide (auditoria 2, B3).
+    ///
+    /// Os dois discordando, o terceiro dono desempata (revisao de 08/12/2026, B6): vale o par que concordar com ele, e sem
+    /// par de acordo, a recusa de antes. Com a recusa seca, um dos dois mentindo negava o servico para sempre (o par e
+    /// quase fixo: o operador de cota baixa vai por ultimo). O terceiro e perguntado tambem se estiver no banco do
+    /// disjuntor, e o de cota baixa passa pela cancela (`SolanaQuotaGate`); sem vez, a recusa. Continua valendo que um so
+    /// nao decide: toda resposta aceita tem dois donos atras.
     func onTwo<T: Sendable>(
         _ read: @escaping @Sendable (ProviderPool.Provider) async throws -> T, merge: (T, T) throws -> T
     ) async throws -> T {
         var answers = [T]()
-        // Os dois donos sorteados a cada pergunta, como no consenso das outras redes (rodada 1 da auditoria 8).
-        for provider in pool.consensusOrder(await pool.available()) where answers.count < 2 {
+        var operators = Set<String>()
+        // Os dois donos sorteados a cada pergunta, como no consenso das outras redes (rodada 1 da auditoria 8). Dois
+        // enderecos do mesmo dono nao sao duas opinioes.
+        for provider in pool.consensusOrder(await pool.available()) where answers.count < 2 && !operators.contains(provider.operatorName) {
             do {
                 answers.append(try await read(provider))
+                operators.insert(provider.operatorName)
                 await pool.reportSuccess(provider)
             } catch let error as SolanaAccountParseError {
                 // Resposta que nao e o que se espera (conta de outro dono, nao e mint): e a
                 // resposta, nao falha do provedor, e nao se tenta outro para contornar.
                 throw error
             } catch {
-                await pool.reportFailure(provider)
+                // Com o motivo: a recusa por limite (429) tira o provedor por mais tempo, em vez de insistir nele.
+                await pool.reportFailure(provider, error: error)
             }
         }
         guard answers.count == 2 else { throw ConsensusFailure(answers: answers.count) }
-        return try merge(answers[0], answers[1])
+        do {
+            return try merge(answers[0], answers[1])
+        } catch let disagreement {
+            for provider in await pool.everyone() where !operators.contains(provider.operatorName) {
+                guard !Task.isCancelled else { throw disagreement }
+                operators.insert(provider.operatorName)
+                if provider.lowQuota {
+                    // Nada fica guardado: o desempate e sempre uma leitura de agora.
+                    guard case .go = await gate.turn(provider, key: "desempate") else { continue }
+                }
+                let third: T
+                do {
+                    third = try await read(provider)
+                    await pool.reportSuccess(provider)
+                } catch let error as SolanaAccountParseError {
+                    throw error
+                } catch {
+                    if provider.lowQuota { await gate.failed(provider, error: error) }
+                    await pool.reportFailure(provider, error: error)
+                    continue
+                }
+                for answer in answers {
+                    if let agreed = try? merge(answer, third) { return agreed }
+                }
+            }
+            throw disagreement
+        }
     }
 
     func accountInfo(_ address: SolanaPublicKey, at provider: ProviderPool.Provider) async throws -> RPCAccount? {
@@ -430,7 +735,7 @@ public actor SolanaNetworkReader {
         if buy.program == .token2022 {
             destinationRent = try await rentExemptMinimum(dataSize: try await mintInfo(buy.mint).tokenAccountSize)
         }
-        let guarded = try await snapshots(Self.guardedAccounts(owner: owner, excluding: [sell.mint, buy.mint]))
+        let guarded = try await guardedSnapshots(Self.guardedAccounts(owner: owner, excluding: [sell.mint, buy.mint]))
         return SolanaSwapAccounts(
             source: source, destination: destination, destinationRentMinimum: destinationRent, wrappedSOLRentMinimum: wrappedRent,
             guarded: guarded

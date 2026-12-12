@@ -11,7 +11,7 @@ import Foundation
 // calldatas escolhidas, nunca o que o provedor anuncia.
 
 /// Um pedido de troca ja conferido: conta, ativos da lista curada e a intencao.
-struct EVMTradeContext {
+struct EVMTradeContext: Sendable {
     let chain: Chain
     let account: EVMAccount
     let sell: EVMResolvedAsset
@@ -22,7 +22,7 @@ struct EVMTradeContext {
     /// cada 15 s, antes de ele decidir (auditoria de privacidade, 22/10/2026). A validacao confere
     /// a calldata contra o endereco sorteado do mesmo jeito; o plano pede a troca de novo, com o
     /// dono, so ao provedor escolhido.
-    let quoteIntent: TradeIntent
+    private(set) var quoteIntent: TradeIntent
 
     init(_ request: TradeRequest, chain: Chain, quoteAddress: (EVMAddress) -> EVMAddress = { _ in EVMTradeContext.randomAddress() }) throws {
         guard request.chain.id == chain.id else { throw EVMEngineFailure.wrongChain }
@@ -42,8 +42,18 @@ struct EVMTradeContext {
         if request.signsOnColdDevice {
             intent.routerDeadline = TradeIntent.coldRouterDeadline
             quoteIntent.routerDeadline = TradeIntent.coldRouterDeadline
+            // O firmware le a calldata dos routers locais e ainda so conhece a venda de moeda nativa sem a devolucao da
+            // sobra (`TradeIntent.refundsNativeLeftover`); a simulacao recusa a que deixaria sobra no router.
+            intent.refundsNativeLeftover = false
+            quoteIntent.refundsNativeLeftover = false
         }
         self.quoteIntent = quoteIntent
+    }
+
+    /// A taxa medida do token (`EVMTradeEngine.transferFee`) nas duas intencoes: a do dono e a que vai aos agregadores.
+    mutating func applying(_ fee: TradeTransferFee?) {
+        intent.transferFee = fee
+        quoteIntent.transferFee = fee
     }
 
     /// Um endereco que ninguem controla e que nao liga a ninguem: 20 bytes sorteados. Sem
@@ -89,10 +99,8 @@ struct EVMTradeMarket: Sendable {
 
     static func read(_ context: EVMTradeContext, services: EVMTradeServices) async throws -> EVMTradeMarket {
         let chain = context.chain
-        async let network = services.chainState.network(
-            chain: chain, owner: context.account.address, localNextNonce: nil, gasEstimate: 21_000, l1DataFee: nil,
-            destinationHasCode: true
-        )
+        // So a taxa: o nonce e o saldo do dono nao entram no ranking, e o endereco dele nao vai aos RPCs a cada rodada.
+        async let fees = services.chainState.quoteFees(chain: chain)
         async let l1 = services.chainState.l1DataFee(chain: chain, calldataSize: comparisonCalldataSize)
         let nativeID = chain.coingeckoID
         let sellID = EVMTradeContext.coingeckoID(context.sell, chain: chain)
@@ -100,8 +108,8 @@ struct EVMTradeMarket: Sendable {
         // Sem preco, a troca continua: so a sanidade contra o oraculo e a conversao do gas
         // ficam de fora. O minimo garantido nunca depende de preco.
         let prices = (try? await services.prices.usdPrices(Array(Set([nativeID] + [sellID, buyID].compactMap { $0 })))) ?? [:]
-        let state = try await network
-        let gasPrice = gasPriceWei(state, chain: chain)
+        let (baseFee, tips) = try await fees
+        let gasPrice = gasPriceWei(baseFee: baseFee, tips: tips, chain: chain)
         return make(
             context: context, gasPriceWei: gasPrice, l1Fee: try await l1 ?? 0, nativePrice: prices[nativeID],
             sellPrice: sellID.flatMap { prices[$0] }, buyPrice: buyID.flatMap { prices[$0] }
@@ -138,12 +146,22 @@ struct EVMTradeMarket: Sendable {
         )
     }
 
-    /// baseFee mais a gorjeta normal, dentro dos limites do perfil da rede: o mesmo preco
+    /// baseFee mais a gorjeta do plano, dentro dos limites do perfil da rede: o mesmo preco
     /// que o plano usaria.
     static func gasPriceWei(_ state: EVMNetworkState, chain: Chain) -> BigUInt {
-        guard let profile = EVMFeeProfile.for(chain) else { return state.baseFeePerGas + state.priorityFees.normal }
-        let tip = min(max(state.priorityFees.normal, profile.minPriorityFee), profile.maxPriorityFee)
-        return state.baseFeePerGas + tip
+        gasPriceWei(baseFee: state.baseFeePerGas, tips: state.priorityFees, chain: chain)
+    }
+
+    /// A gorjeta e a do plano (`EVMTradeEngine.planTip`), e nao sempre a normal: na Ethereum o plano usa a rapida com piso
+    /// de 0,05 gwei, e a cotacao com a normal (~0,01 gwei) dizia uma taxa varias vezes menor. Com "vender tudo" em ETH, a
+    /// reserva da taxa saia dessa cotacao (`TradeQuote.nativeReserveForMax`, a taxa estimada vezes tres) e nao cobria a
+    /// taxa maxima do plano, que recusava com saldo insuficiente (M1, 08/12/2026). Com a mesma gorjeta, tres vezes
+    /// `gas * (base + gorjeta)` cobre sempre o maximo do plano para o mesmo gas, `1,5 * gas * (2 * base + gorjeta)`.
+    static func gasPriceWei(baseFee: BigUInt, tips: EVMPriorityFees, chain: Chain) -> BigUInt {
+        let wanted = EVMTradeEngine.planTip(tips, chain: chain)
+        guard let profile = EVMFeeProfile.for(chain) else { return baseFee + wanted }
+        let tip = min(max(wanted, profile.minPriorityFee), profile.maxPriorityFee)
+        return baseFee + tip
     }
 }
 
@@ -171,7 +189,7 @@ enum EVMTradeQuoteMapping {
         let impact = legs.compactMap(\.quote.assessment.priceImpactBps).max()
         let notes = legs.compactMap { providerFeeNote($0.quote) }
         let sellsToken = legs.first?.quote.intent.sell.isNative == false
-        return TradeQuote(
+        var quote = TradeQuote(
             sell: sell, buy: buy, amountIn: amountIn,
             expectedOut: legs.reduce(BigUInt()) { $0 + $1.quote.expectedOut },
             minimumOut: legs.reduce(BigUInt()) { $0 + $1.quote.guaranteedOut },
@@ -185,7 +203,7 @@ enum EVMTradeQuoteMapping {
             legs: legs.map { leg in
                 TradeQuote.Leg(
                     provider: leg.quote.provider.displayName, fraction: Double(leg.shareBps) / 10_000,
-                    amountIn: leg.quote.intent.amountIn, expectedOut: leg.quote.expectedOut
+                    amountIn: leg.quote.intent.amountIn, expectedOut: leg.quote.expectedOut, minimumOut: leg.quote.guaranteedOut
                 )
             },
             // Cada alternativa e uma cotacao de um provedor so, pelo valor inteiro, com o
@@ -195,7 +213,8 @@ enum EVMTradeQuoteMapping {
             alternatives: ranked.filter {
                 (isSplit || !chosen.contains($0.quote.provider)) && (alternativesFrom?.contains($0.quote.provider) ?? true)
             }.map {
-                TradeQuote.Alternative(provider: $0.quote.provider.displayName, out: $0.quote.guaranteedOut)
+                TradeQuote.Alternative(provider: $0.quote.provider.displayName, out: $0.quote.guaranteedOut,
+                                       deviationBps: $0.quote.assessment.oracleDeviationBps)
             },
             // Na cotacao sem comparacao, so as que ficaram na rodada, como as alternativas.
             providersCompared: alternativesFrom.map { kept in ranked.filter { kept.contains($0.quote.provider) }.count } ?? ranked.count,
@@ -204,6 +223,9 @@ enum EVMTradeQuoteMapping {
             // So a cotacao sem comparacao de uma fonte so chega com `alternativesFrom` (EVMTradeEngine.aggregatorQuote).
             unanchored: unanchored, singleSource: unanchored && alternativesFrom != nil
         )
+        // O desvio contra a referencia (a pior perna, cada uma contra a parte dela): acima de 5%, aviso e aceite.
+        quote.marketDeviationBps = legs.compactMap(\.quote.assessment.oracleDeviationBps).max()
+        return quote
     }
 
     /// O que o proprio provedor cobra, dito como fato. A taxa da Escalibur e zero e a tela

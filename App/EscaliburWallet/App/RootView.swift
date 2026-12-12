@@ -48,10 +48,12 @@ struct RootView: View {
             session.scenePhaseChanged(phase)
             switch phase {
             case .active:
+                // Depois do travar pelo prazo (`scenePhaseChanged`): a capa sai, ou espera a tela limpa se travou.
+                PlatformGuards.sceneBecameActive()
                 Task { await PriceAlertCenter.shared.check() }
                 Task { await ReceiptWatchCenter.shared.check() }
                 Task { await LimitOrderWatch.shared.check() }
-                Task { await LimitRenewalCenter.shared.refresh(session: session) }
+                Task { await LimitRenewalCenter.shared.refresh(session: session, portfolio: portfolio) }
                 Task { await UpdateGuard.shared.check() }
                 Task { await StoreSync.shared.run(session: session) }
             case .background: Task { await PriceAlertCenter.shared.reschedule() }
@@ -112,9 +114,11 @@ struct RootView: View {
                 auth.cancel()
                 toasts.clearNow()
             }
+            session.onLockCloses = { [router] in router.closeOnLock() }
             // Na volta ao app, o travar pelo prazo e decidido antes de a capa sair: a carteira nunca aparece um instante antes
             // da tela de bloqueio ou da calculadora.
             PlatformGuards.beforeUncover = { [session] in session.lockIfDueOnReturn() }
+            PlatformGuards.walletOpen = { [session] in session.phase == .unlocked }
             session.onForget = { [portfolio] wallet in portfolio.forget(wallet) }
             SafeKeyboardInstaller.shared.start()
         }
@@ -134,7 +138,7 @@ struct RootView: View {
         if request.orderID != nil {
             router.tradeMode = .limit
             router.tab = .trade
-            Task { await LimitRenewalCenter.shared.refresh(session: session) }
+            Task { await LimitRenewalCenter.shared.refresh(session: session, portfolio: portfolio) }
             return
         }
         router.tab = .market
@@ -234,12 +238,16 @@ struct MainTabs: View {
     /// Fechado o segundo envio que a rede aceitou, a Apple pede a nota do app, uma vez so:
     /// e a pausa natural depois de a carteira ter servido (pedido do dono, 16/10/2026).
     private func askForReview() {
+        // O envio fechado pelo travar nao pede nota: o pedido da Apple, com o nome do app, sairia por cima da tela de
+        // bloqueio ou da calculadora.
+        guard session.phase == .unlocked else { return }
         let settings = session.metadata.settings
         guard (settings.completedSends ?? 0) >= 2, settings.reviewAsked != true else { return }
         session.metadata.settings.reviewAsked = true
         try? session.persist()
         Task {
             try? await Task.sleep(for: .seconds(0.6))
+            guard session.phase == .unlocked, UIApplication.shared.applicationState == .active else { return }
             requestReview()
         }
     }

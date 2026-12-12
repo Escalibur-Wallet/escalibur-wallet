@@ -345,6 +345,7 @@ struct MarketFallbackTests {
 
     // MARK: Grafico pela pool de DEX
 
+    /// Uma moeda fora da lista conferida (o exemplo era a Volt Inu, que entrou na lista em 08/12/2026).
     static let volt = Asset(chainID: "bnb", kind: .token(contract: "0x00000000000000000000000000000000000000aa"), symbol: "VOLT",
                             name: "Volt Inu", decimals: 9, coingeckoID: nil, isStablecoin: false, origin: .discovered)
 
@@ -369,17 +370,17 @@ struct MarketFallbackTests {
         let fake = Fake(), clock = Clock()
         var routes = 0
         try Self.dexRoutes(fake, clock, pools: &routes)
-        fake.on(Self.gecko + "coins/volt-inu-2/market_chart", status: 429)
+        fake.on(Self.gecko + "coins/moeda-fora-da-lista/market_chart", status: 429)
         let service = Self.service(fake, clock)
 
         // Sem contrato conhecido para o id: nao ha de onde tirar o grafico, e o erro sobe.
-        await #expect(throws: (any Error).self) { try await service.chartSnapshot(id: "volt-inu-2", currency: "usd", range: .day) }
+        await #expect(throws: (any Error).self) { try await service.chartSnapshot(id: "moeda-fora-da-lista", currency: "usd", range: .day) }
 
         // O app passa o reconhecimento (contrato -> id) ao pedir os precos: o contrato fica sabido.
-        _ = await service.tokenQuotes([Self.volt], currency: "usd", knownIDs: [Self.volt.id: "volt-inu-2"])
-        #expect(await service.contractAssets(forID: "volt-inu-2").map(\.id) == [Self.volt.id])
+        _ = await service.tokenQuotes([Self.volt], currency: "usd", knownIDs: [Self.volt.id: "moeda-fora-da-lista"])
+        #expect(await service.contractAssets(forID: "moeda-fora-da-lista").map(\.id) == [Self.volt.id])
         clock.advance(61)
-        let snapshot = try await service.chartSnapshot(id: "volt-inu-2", currency: "usd", range: .day)
+        let snapshot = try await service.chartSnapshot(id: "moeda-fora-da-lista", currency: "usd", range: .day)
         #expect(snapshot.source == .geckoTerminal && !snapshot.isStale)
         #expect(snapshot.points.count >= 30)
         #expect(snapshot.points.allSatisfy { $0.price > 0 })

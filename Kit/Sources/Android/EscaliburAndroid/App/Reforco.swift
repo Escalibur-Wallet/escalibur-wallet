@@ -278,7 +278,13 @@ enum Reforco {
             // A marca que o cofre nao sabe dizer tambem recusa.
             guard Chaves.root.calculatorModeState == .absent else { throw Nucleo.Falha(erro: "reforco.comCalculadora") }
             guard let alvo = politica(pedido["politica"]?.stringValue) else { throw Nucleo.Falha(erro: "reforco.politica") }
-            try ligar(alvo, pin: try segredo())
+            do {
+                try ligar(alvo, pin: try segredo())
+            } catch RootKeyVault.Failure.calculatorModeOn {
+                // O modo calculadora ligou entre a conferencia acima e a trava do cofre: o cofre recusou la dentro
+                // (`allowsCalculatorTicket`), e a tela mostra o mesmo texto.
+                throw Nucleo.Falha(erro: "reforco.comCalculadora")
+            }
             return try Nucleo.json(retrato())
         case "reforco.desligar":
             let voltou = try desligar(pin: try segredo())

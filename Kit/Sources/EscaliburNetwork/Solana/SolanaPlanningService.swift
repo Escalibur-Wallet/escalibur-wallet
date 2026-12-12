@@ -119,15 +119,17 @@ public actor SolanaPlanningService {
     /// `sellMint`/`buyMint` com o mint do SOL embrulhado significam SOL.
     ///
     /// `reference`: o preco de mercado de fora da Jupiter. O planejador recusa o par sem
-    /// ele (fora dois stablecoins da lista) e a cotacao mais de 5% pior que ele.
+    /// ele (fora dois stablecoins da lista) e a cotacao mais de 5% pior que ele, a menos que o desvio caiba no aceite do dono
+    /// (`acceptedBelowMarketBps`, decisao do dono em 09/12/2026).
     public func planSwap(
         walletID: UUID, owner: SolanaOwner, sellMint: SolanaPublicKey, buyMint: SolanaPublicKey, amountIn: BigUInt, slippageBps: UInt16,
-        minimumOutShown: BigUInt? = nil, reference: TradeMarketReference = .none
+        minimumOutShown: BigUInt? = nil, reference: TradeMarketReference = .none, acceptedBelowMarketBps: Int? = nil
     ) async throws -> SigningPlan {
         let sell = try await reader.swapAsset(mint: sellMint)
         let buy = try await reader.swapAsset(mint: buyMint)
         let intent = SolanaSwapIntent(
-            sell: sell, buy: buy, amountIn: amountIn, slippageBps: slippageBps, minimumOutShown: minimumOutShown, reference: reference
+            sell: sell, buy: buy, amountIn: amountIn, slippageBps: slippageBps, minimumOutShown: minimumOutShown, reference: reference,
+            acceptedBelowMarketBps: acceptedBelowMarketBps
         )
         guard let amount = amountIn.uint64 else { throw SolanaSwapError.amountTooLarge }
         let accounts = try await reader.swapAccounts(owner: owner.publicKey, sell: sell, buy: buy)
@@ -138,6 +140,10 @@ public actor SolanaPlanningService {
                 draft = try await self.draft(walletID: walletID, owner: owner, intent: intent, amount: amount, accounts: accounts, maxAccounts: maxAccounts)
             } catch SolanaSwapError.plan(.transactionTooLarge(let size)) {
                 lastError = SolanaSwapError.plan(.transactionTooLarge(size))
+                continue
+            } catch SolanaSwapError.routeWritesOtherOwnerAccount(let address) {
+                // Outra conta de token do dono como passo do meio: tenta rota com menos contas antes de recusar.
+                lastError = SolanaSwapError.routeWritesOtherOwnerAccount(address)
                 continue
             }
             let simulations = try await reader.simulateOnTwo(draft.message, accounts: draft.simulationAccounts)
@@ -157,9 +163,12 @@ public actor SolanaPlanningService {
         )
         let tables = try await reader.lookupTables(proposal.lookupTableAddresses)
         let writable = proposal.swapInstruction.accounts.filter(\.isWritable).map(\.publicKey)
+        // O estado de antes das contas que a rota pode gravar, em dois provedores (pentest final, S1).
+        let routeAccounts = try await reader.routeAccounts(writable)
         let state = try await reader.networkState(owner: owner.publicKey, writableAccounts: writable)
         return try SolanaSwapPlanner.draft(
-            walletID: walletID, owner: owner, intent: intent, proposal: proposal, lookupTables: tables, accounts: accounts, network: state
+            walletID: walletID, owner: owner, intent: intent, proposal: proposal, lookupTables: tables, accounts: accounts,
+            routeAccounts: routeAccounts, network: state
         )
     }
 }

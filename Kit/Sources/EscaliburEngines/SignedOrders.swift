@@ -135,6 +135,177 @@ public enum SignedOrders {
         return out
     }
 
+    /// Marca, na lista ja juntada, as guardadas que o livro recusou (`OpenOrder.refusedByBook`), perguntando ao
+    /// motor da rede de cada uma. A resposta, "recusada" ou nao, vale 5 minutos por ordem e e perguntada de novo.
+    ///
+    /// Por que isto existe (pergunta do dono em 08/12/2026: "Livre 102 USDC, o resto em ordens", com ordens de compra de
+    /// um token que a CoW nao negocia): a guardada conta no que esta preso porque uma API maliciosa poderia guardar a
+    /// ordem e responder "recusei". Quando o motivo e do token (a CoW nao o negocia, conferido agora por uma cotacao
+    /// publica) e o livro nao tem a ordem em duas consultas espacadas, ela nao executa la, e segurar o saldo do dono por
+    /// ate um ano nao protege nada. O risco que sobra: a assinatura vale ate o prazo; se a CoW passasse a aceitar o
+    /// token, quem tem a ordem assinada (so a CoW e este aparelho) poderia registra-la, e ela executaria pelo preco que
+    /// o dono assinou, se o saldo e a autorizacao ainda estivessem la. Por isso ela continua na lista, com o cancelamento
+    /// na cadeia, que invalida a assinatura de vez. A incerta (sem resposta do livro) continua contando.
+    public static func markingRefused(_ orders: [OpenOrder]) async -> [OpenOrder] {
+        var out = orders
+        for index in out.indices where out[index].sources == 0 {
+            let id = out[index].id.lowercased()
+            switch refusedMemory.known(id) {
+            case true?: out[index].refusedByBook = true
+            case false?: break
+            case nil:
+                guard let engine = TradeEngines.engine(for: out[index].chain) else { continue }
+                let refused = await engine.bookRefusesForGood(out[index])
+                refusedMemory.note(id, refused)
+                out[index].refusedByBook = refused
+            }
+        }
+        return out
+    }
+
+    /// O que as ordens abertas ainda vao vender de um ativo, para o "livre" da troca, da ponte e do envio: a recusada de
+    /// vez pelo livro nao conta.
+    public static func locked(_ orders: [OpenOrder], assetID: String, chainID: String) -> BigUInt {
+        let id = assetID.lowercased()
+        return orders.filter { $0.sellAssetID.lowercased() == id && $0.chain.id == chainID && !$0.refusedByBook }
+            .reduce(BigUInt()) { $0 + $1.remainingSell }
+    }
+
+    /// A etiqueta da linha de uma guardada: recusada de vez, ou sem confirmacao.
+    public static func keptLabel(_ order: OpenOrder) -> String {
+        order.refusedByBook ? kitText("Recusada pela CoW") : kitText("Sem confirmação da CoW")
+    }
+
+    /// O que o dono deve fazer com uma guardada, numa frase, no detalhe da ordem (o mesmo no iOS e no Android).
+    public static func keptNote(_ order: OpenOrder) -> String {
+        guard order.refusedByBook else {
+            return kitText("A CoW disse que recusou esta ordem, ou não respondeu com certeza. A ordem assinada vale até vencer, e só o cancelamento na cadeia garante que ela não executa.")
+        }
+        // Sem garantia de que ela nao executa (M4, 08/12/2026): quem disse que recusou foi so a CoW, e a assinatura vale
+        // ate o prazo. O texto diz o que se sabe, o que ainda pode acontecer e as duas saidas.
+        guard let expiry = order.expiresAt else { return refusedNote }
+        return kitText("A CoW respondeu que não aceitou esta ordem. A assinatura vale até \(NumberStyle.current.utcStamp(expiry)), e a ordem pode executar pelo preço assinado se a CoW voltar a aceitar. Cancelar na cadeia ou retirar a autorização impede isso.")
+    }
+
+    /// O mesmo, na tela da recusa, logo depois de a CoW recusar (a data esta na lista de ordens).
+    public static let refusedNote = kitText("A CoW respondeu que não aceitou esta ordem. A assinatura vale até o prazo da ordem, e ela pode executar pelo preço assinado se a CoW voltar a aceitar. Cancelar na cadeia ou retirar a autorização impede isso.")
+
+    /// A autorizacao que a ordem guardada usa, para o "Retirar autorização" ao lado do cancelar na cadeia (M4): o token
+    /// vendido (a embrulhada, quando a ordem vende a moeda nativa) ao VaultRelayer da CoW. O valor e so o da tela ate a
+    /// revisao: o plano da retirada le a autorizacao de agora em duas fontes. `nil` fora da CoW ou sem o token.
+    /// `sell`: o ativo vendido como a tela o conhece (da lista, ou a moeda adicionada pelo dono).
+    public static func allowance(of order: OpenOrder, sell: Asset?) -> TradeAllowance? {
+        guard order.venue == .cow, CoWProtocol.supports(order.chain) else { return nil }
+        var asset = sell
+        if order.sellAssetID == Asset.native(order.chain).id {
+            asset = CoWProtocol.wrappedNative(on: order.chain).map { wrapped in
+                TokenRegistry.find(chainID: order.chain.id, contract: wrapped.contract.checksummed)
+                    ?? Asset(chainID: order.chain.id, kind: .token(contract: wrapped.contract.checksummed), symbol: wrapped.symbol, name: wrapped.symbol,
+                             decimals: Int(wrapped.decimals), coingeckoID: nil, isStablecoin: false)
+            }
+        }
+        guard let asset, asset.chainID == order.chain.id, case .token = asset.kind else { return nil }
+        return TradeAllowance(asset: asset, spender: CoWProtocol.vaultRelayer, spenderName: "CoW Swap", amount: order.totalSell ?? order.remainingSell)
+    }
+
+    /// As autorizacoes que uma ordem aberta usa: retirar uma delas impede a ordem de executar, sem aviso do livro (M3,
+    /// 08/12/2026). A da CoW usa a do token vendido ao VaultRelayer; a da 1inch, ao router da 1inch. A tela Autorizacoes
+    /// cruza a lista com as ordens abertas e avisa na linha e na revisao da retirada.
+    public static func usedByOpenOrder(_ allowance: TradeAllowance, orders: [OpenOrder]) -> Bool {
+        guard case .token(let contract) = allowance.asset.kind, let token = try? EVMAddress(contract),
+              let chain = Chain.all.first(where: { $0.id == allowance.asset.chainID }) else { return false }
+        return orders.contains { order in
+            guard order.chain.id == chain.id, !order.remainingSell.isZero else { return false }
+            let spenders: [EVMAddress]
+            switch order.venue {
+            case .cow: spenders = [CoWProtocol.vaultRelayer]
+            case .oneInch: spenders = [OneInchProtocol.router]
+            case .both: spenders = [CoWProtocol.vaultRelayer, OneInchProtocol.router]
+            }
+            guard spenders.contains(allowance.spender) else { return false }
+            return EVMTradeEngine.token(ofAssetID: order.sellAssetID, chain: chain, buying: false) == token
+        }
+    }
+
+    /// B1 (revisao final de 08/12/2026): quanto as ordens abertas ainda precisam desta autorizacao, pela mesma regra de
+    /// `usedByOpenOrder` (a ordem nas duas usa os dois spenders; a que vende a moeda nativa usa a da embrulhada). E o piso do
+    /// "Reduzir" nos dois apps.
+    public static func openTotal(_ allowance: TradeAllowance, orders: [OpenOrder]) -> BigUInt {
+        guard case .token(let contract) = allowance.asset.kind, let token = try? EVMAddress(contract),
+              let chain = Chain.all.first(where: { $0.id == allowance.asset.chainID }) else { return 0 }
+        return orders.reduce(BigUInt()) { sum, order in
+            guard order.chain.id == chain.id, !order.remainingSell.isZero else { return sum }
+            let spenders: [EVMAddress]
+            switch order.venue {
+            case .cow: spenders = [CoWProtocol.vaultRelayer]
+            case .oneInch: spenders = [OneInchProtocol.router]
+            case .both: spenders = [CoWProtocol.vaultRelayer, OneInchProtocol.router]
+            }
+            guard spenders.contains(allowance.spender), EVMTradeEngine.token(ofAssetID: order.sellAssetID, chain: chain, buying: false) == token
+            else { return sum }
+            return sum + order.remainingSell
+        }
+    }
+
+    /// O aviso da linha e da revisao da retirada, quando ha ordem aberta que usa a autorizacao (o mesmo nos dois apps).
+    public static let allowanceInUseNote = kitText("Há ordem aberta que usa esta autorização. Retirar impede a ordem de executar.")
+
+    /// O spender de um livro de ordem limite (VaultRelayer da CoW, router da 1inch): a autorizacao a ele pode estar sendo usada
+    /// por uma ordem aberta, e a tela Autorizacoes so decide com as ordens lidas.
+    public static func isBookSpender(_ spender: EVMAddress) -> Bool {
+        spender == CoWProtocol.vaultRelayer || spender == OneInchProtocol.router
+    }
+
+    /// O que a tela Autorizacoes oferece numa linha, a mesma regra nos dois apps (A2 e B6 da caca de bugs de 09/12/2026).
+    public enum AllowanceOffer: Equatable, Sendable {
+        /// Retirar a zero: spender fora dos livros, ou de livro sem ordem aberta que use a autorizacao.
+        case revoke
+        /// Reduzir ao que as ordens abertas ainda vendem (o valor que fica), nunca abaixo.
+        case reduce(keep: BigUInt)
+        /// De livro, ja no que as ordens abertas usam (ou abaixo): nada a fazer aqui.
+        case nothing
+        /// De livro, sem a leitura das ordens desta rede agora: nem Reduzir nem Retirar ate ler (`ordersUnreadNote`).
+        case ordersUnread
+    }
+
+    /// `orders`: as ordens abertas da carteira em uso nesta rede, lidas agora (com as guardadas); nil quando a leitura nao
+    /// respondeu. Conta toda ordem aberta, inclusive a com cancelamento enviado e ainda nao definitivo: ate a rede confirmar,
+    /// ela ainda executa, e o piso que a protege e o mais seguro para o dono.
+    public static func allowanceOffer(_ allowance: TradeAllowance, orders: [OpenOrder]?) -> AllowanceOffer {
+        guard isBookSpender(allowance.spender) else { return .revoke }
+        guard let orders else { return .ordersUnread }
+        let open = openTotal(allowance, orders: orders)
+        guard !open.isZero else { return .revoke }
+        return allowance.amount > open ? .reduce(keep: open) : .nothing
+    }
+
+    /// A linha de livro cujas ordens nao deu para ler: sem Reduzir nem Retirar, com tentar de novo.
+    public static let ordersUnreadNote = kitText("Não deu para ler as ordens agora.")
+
+    static let refusedMemory = RefusedMemory()
+
+    final class RefusedMemory: @unchecked Sendable {
+        private let lock = NSLock()
+        private var answers: [String: (refused: Bool, at: Date)] = [:]
+        static let lifetime: TimeInterval = 300
+
+        func known(_ id: String, now: Date = Date()) -> Bool? {
+            lock.withLock {
+                // O "recusada" vence como o "nao": se a CoW passar a negociar o token ou a ordem aparecer no livro, a ordem
+                // volta a contar no que esta preso na consulta seguinte (M4, 08/12/2026). Antes o "recusada" ficava ate o
+                // app fechar.
+                guard let answer = answers[id], now.timeIntervalSince(answer.at) < Self.lifetime else { return nil }
+                return answer.refused
+            }
+        }
+
+        func note(_ id: String, _ refused: Bool, now: Date = Date()) {
+            lock.withLock { answers[id] = (refused, now) }
+        }
+
+        func forgetAll() { lock.withLock { answers = [:] } }
+    }
+
     /// O que a cadeia diz de uma guardada, lido pelo motor da rede dela. nil sem resposta.
     public static func onChainState(_ record: SignedOrderRecord) async -> SignedOrderChainState? {
         guard let order = record.order, let engine = TradeEngines.engine(for: order.chain) else { return nil }

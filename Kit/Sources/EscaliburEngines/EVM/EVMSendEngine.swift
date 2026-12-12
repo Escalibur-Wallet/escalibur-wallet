@@ -69,8 +69,8 @@ public struct EVMSendEngine: SendEngine {
     // MARK: Disponivel
 
     /// Nativo: o saldo menos a taxa maxima de um envio para este destino. Token: o saldo
-    /// do token, desde que o saldo nativo cubra a taxa maxima da transferencia; se nao
-    /// cobre, zero, com a nota dizendo por que.
+    /// do token; se o saldo nativo nao cobre a taxa maxima da transferencia, o saldo do
+    /// token com `feeShortfall` (nada sai ate a moeda da taxa chegar).
     public func spendable(_ request: SendRequest) async throws -> Spendable {
         do {
             let context = try EVMSendContext(request, chain: chain)
@@ -83,7 +83,11 @@ public struct EVMSendEngine: SendEngine {
                     chain: chain, account: context.account.address, intent: .native(to: context.recipient, amount: 0)
                 )
                 let amount = try EVMPlanner.maxNativeSendAmount(chain: chain, state: state, speed: speed)
-                return Spendable(amount: amount, feeNote: kitText("A taxa máxima da rede já está descontada."))
+                // Com saldo e sem caber a taxa: o saldo e a falta, em vez de zero (pedido do dono, 07/12/2026).
+                return .native(
+                    maximum: amount, free: state.nativeBalance, fee: nil, chain: chain,
+                    feeNote: kitText("A taxa máxima da rede já está descontada.")
+                )
             case .token(let token):
                 let tokenState = try await reader.tokenState(token: token, owner: context.account.address)
                 guard !tokenState.balance.isZero else { return Spendable(amount: 0) }
@@ -96,11 +100,10 @@ public struct EVMSendEngine: SendEngine {
                         amount: tokenState.balance, state: state, tokenState: tokenState, speed: speed,
                         policy: EVMEngineSupport.sendPolicy(chain)
                     )
-                } catch EVMPlanError.insufficientNativeBalance {
-                    return Spendable(
-                        amount: 0,
-                        feeNote: kitText("A taxa da rede é paga em \(chain.nativeSymbol), e o saldo de \(chain.nativeSymbol) não cobre a taxa agora.")
-                    )
+                } catch EVMPlanError.insufficientNativeBalance(let needed, let available) {
+                    // O saldo do token que a conta tem, e a falta da moeda da taxa: antes saia zero, como se o token nao
+                    // existisse (pedido do dono, 07/12/2026). O plano continua recusando.
+                    return .tokenWithoutFee(balance: tokenState.balance, chain: chain, needed: needed, available: available)
                 }
                 return Spendable(amount: tokenState.balance, feeNote: kitText("A taxa da rede é paga à parte, em \(chain.nativeSymbol)."))
             }
@@ -157,6 +160,9 @@ public struct EVMSendEngine: SendEngine {
             }
             let tokenState = try await reader.tokenState(token: token, owner: owner)
             let amount = request.sendAll ? tokenState.balance : request.amount
+            // O token que limita o valor por transferencia (KISHU): acima do limite lido agora em duas fontes, a recusa vem
+            // com o maximo, antes da estimativa de gas (que reverteria com o texto generico).
+            try await EVMEngineSupport.checkTransferLimit(token, amount: amount, reader: reader)
             let state = try await reader.networkState(chain: chain, account: owner, intent: .token(token, to: context.recipient, amount: amount))
                 .applying(request.nonceQueue)
             plan = try EVMPlanner.planTokenSend(
@@ -256,9 +262,14 @@ public struct EVMSendEngine: SendEngine {
         return try? await reader.sighting(id, chain: chain, from: from, nonce: nonce)
     }
 
-    public func minedNonce(chain: Chain, from: String) async -> UInt64? {
+    public func minedNonce(chain: Chain, from: String, above: UInt64?) async -> UInt64? {
         guard chain.id == self.chain.id, let account = try? EVMAddress(from) else { return nil }
-        return try? await reader.minedNonce(chain: chain, account: account)
+        return try? await reader.minedNonce(chain: chain, account: account, above: above)
+    }
+
+    public func inclusionProven(chain: Chain, from: String) async -> Bool {
+        guard chain.id == self.chain.id, let account = try? EVMAddress(from) else { return false }
+        return await reader.inclusionFloor(chain, account) != nil
     }
 
     /// Confirmado so com dois provedores de acordo no recibo (o leitor exige).

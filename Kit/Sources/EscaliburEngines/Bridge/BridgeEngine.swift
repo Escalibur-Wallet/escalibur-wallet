@@ -19,10 +19,13 @@ import Foundation
 public struct BridgeEngine: Sendable {
     let iris: CircleIrisClient
     let across: AcrossClient
-    let state: TradeStateReader
+    let state: any BridgeChainReading
     let reader: EVMReader
     let market: MarketService
     let tron: TronReader
+    /// A hora em que a validade da cotacao e conferida no plano (`BridgePlanner.planDeposit`). No app, o relogio do
+    /// sistema; os testes dao a hora da cotacao deles, para o resultado nao depender de quanto o teste esperou na fila.
+    let now: @Sendable () -> Date
 
     public static let shared = BridgeEngine()
 
@@ -30,8 +33,9 @@ public struct BridgeEngine: Sendable {
         self.init(iris: CircleIrisClient(), across: AcrossClient(), state: TradeStateReader(), reader: .shared, market: .shared, tron: .shared)
     }
 
-    init(iris: CircleIrisClient, across: AcrossClient, state: TradeStateReader, reader: EVMReader, market: MarketService,
-         tron: TronReader = .shared) {
+    init(iris: CircleIrisClient, across: AcrossClient, state: any BridgeChainReading, reader: EVMReader, market: MarketService,
+         tron: TronReader = .shared, now: @escaping @Sendable () -> Date = { Date() }) {
+        self.now = now
         self.iris = iris
         self.across = across
         self.state = state
@@ -62,7 +66,7 @@ public struct BridgeEngine: Sendable {
             if BridgeAsset.usesMesh(intent.asset, from: intent.from, to: intent.to) {
                 // Tudo do proprio contrato da Tether, em duas fontes; o preco do ETH so diz
                 // quanto a taxa de mensagem pesa no valor.
-                async let read = state.readMesh(intent: intent)
+                async let read = state.readMesh(intent: intent, minimum: nil)
                 async let price = intent.from.nativeETH ? usdPrice(.eth) : nil
                 return [try BridgeValidator.mesh(intent, quote: try await read, nativeUSDPrice: await price, now: now)]
             }
@@ -131,7 +135,7 @@ public struct BridgeEngine: Sendable {
             }
             let read = try await state.readBridge(for: quote, localNextNonce: nonceQueue?.nextNonce)
             let applied = read.replacingNetwork(read.network.applying(nonceQueue))
-            return try BridgePlanner.planDeposit(walletID: walletID, account: owner, quote: quote, state: applied)
+            return try BridgePlanner.planDeposit(walletID: walletID, account: owner, quote: quote, state: applied, now: now())
         } catch {
             throw BridgeEngineMessages.userFacing(error, .plan, chain: quote.intent.from.chain)
         }
@@ -267,10 +271,22 @@ extension BridgeChainState {
             network: network, token: token, implementations: implementations, destinationDomain: destinationDomain,
             destinationLocalToken: destinationLocalToken, destinationBlacklisted: destinationBlacklisted,
             ownerHasCodeAtDestination: ownerHasCodeAtDestination, simulations: simulations, approveL1DataFee: approveL1DataFee,
-            depositL1DataFee: depositL1DataFee, approveL1Gas: approveL1Gas, depositL1Gas: depositL1Gas
+            depositL1DataFee: depositL1DataFee, approveL1Gas: approveL1Gas, depositL1Gas: depositL1Gas,
+            // A leitura do UsdtOFT na hora do plano vai junto: sem ela o plano da Legacy Mesh recusava sempre, como se o
+            // contrato da Tether tivesse mudado o caminho para a Tron (pentest final de 07/12/2026).
+            mesh: mesh
         )
     }
 }
+
+/// O estado da cadeia que a ponte le (`TradeStateReader`), atras de um protocolo para o teste do plano de ponta a ponta
+/// correr sem rede. Nao decide seguranca: o que devolve passa pelo `BridgeValidator` e pelo `BridgePlanner`.
+protocol BridgeChainReading: Sendable {
+    func readMesh(intent: BridgeIntent, minimum: BigUInt?) async throws -> MeshQuote
+    func readBridge(for quote: ValidatedBridgeQuote, localNextNonce: UInt64?) async throws -> BridgeChainState
+}
+
+extension TradeStateReader: BridgeChainReading {}
 
 /// O texto que a tela mostra quando a ponte recusa ou falha. Toda recusa diz que nada foi
 /// assinado.

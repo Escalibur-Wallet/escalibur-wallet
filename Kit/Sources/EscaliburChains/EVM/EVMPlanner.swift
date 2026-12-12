@@ -30,7 +30,11 @@ public enum EVMPlanner {
     ]
 
     public static func requiresZeroFirstApproval(_ token: EVMToken) -> Bool {
-        zeroFirstApprovalTokens.contains { $0.chainID == token.chain.evmChainID && $0.contract == token.contract }
+        requiresZeroFirstApproval(chainID: token.chain.evmChainID, contract: token.contract)
+    }
+
+    public static func requiresZeroFirstApproval(chainID: UInt64?, contract: EVMAddress) -> Bool {
+        zeroFirstApprovalTokens.contains { $0.chainID == chainID && $0.contract == contract }
     }
 
     // MARK: Envio nativo
@@ -213,7 +217,7 @@ public enum EVMPlanner {
     /// allowlist: revogar nunca expoe nada, e e assim que se desfaz aprovacao antiga.
     public static func planRevoke(
         walletID: UUID, account: EVMAccount, token: EVMToken, spender: EVMAddress,
-        state: EVMNetworkState, tokenState: EVMTokenState,
+        state: EVMNetworkState, tokenState: EVMTokenState, keep: BigUInt = 0, restore: Bool = false,
         speed: EVMFeeSpeed = .normal, format: EVMTransactionFormat = .eip1559, now: Date = .now
     ) throws -> SigningPlan {
         let chain = token.chain
@@ -221,28 +225,56 @@ public enum EVMPlanner {
         guard state.chain.id == chain.id else { throw EVMPlanError.chainMismatch }
         guard tokenState.contractHasCode else { throw EVMPlanError.tokenHasNoCode }
         guard let current = tokenState.allowance else { throw EVMPlanError.missingAllowance }
-        guard !current.isZero else { throw EVMPlanError.nothingToRevoke }
+        // `keep` (08/12/2026): reduzir ao que as ordens abertas ainda precisam, nunca abaixo. So acima do que fica. O token que
+        // exige zerar antes (USDT) reduz em duas transacoes, nonces seguidos e uma assinatura: zerar e aprovar o que fica.
+        // C3 (`restore`): a autorizacao do livro ficou abaixo do que as ordens abertas usam: volta EXATAMENTE a `keep`, numa
+        // transacao so. So de baixo para cima, e no token que exige zerar antes, so a partir de zero.
+        if restore {
+            guard !keep.isZero, current < keep else { throw EVMPlanError.nothingToRevoke }
+            guard current.isZero || !requiresZeroFirstApproval(token) else { throw EVMPlanError.allowanceAlreadySet }
+        } else {
+            guard current > keep else { throw EVMPlanError.nothingToRevoke }
+        }
+        let zeroFirst = !restore && !keep.isZero && requiresZeroFirstApproval(token)
 
         let quote = try EVMFeeCalculator.quote(chain: chain, state: state, speed: speed, format: format, plainTransfer: false)
         let nonce = try EVMFeeCalculator.nonce(state)
-        try requireNative(quote.maxCost, state: state)
+        let count = zeroFirst ? 2 : 1
+        try requireNative(quote.maxCost * BigUInt(count), state: state)
 
+        var transactions: [EVMTransaction] = []
+        if zeroFirst {
+            let reset = try EVMTransaction(
+                chain: chain, account: account, nonce: nonce, fee: quote.fee, gasLimit: quote.gasLimit,
+                to: token.contract, value: 0, data: ERC20.approve(spender: spender, amount: 0)
+            )
+            try confirm(reset, decodesTo: .tokenApproval(token: token.contract, spender: spender, amount: 0), policy: EVMCallPolicy())
+            transactions.append(reset)
+        }
         let transaction = try EVMTransaction(
-            chain: chain, account: account, nonce: nonce, fee: quote.fee, gasLimit: quote.gasLimit,
-            to: token.contract, value: 0, data: ERC20.approve(spender: spender, amount: 0)
+            chain: chain, account: account, nonce: nonce + UInt64(count - 1), fee: quote.fee, gasLimit: quote.gasLimit,
+            to: token.contract, value: 0, data: ERC20.approve(spender: spender, amount: keep)
         )
-        try confirm(transaction, decodesTo: .tokenApproval(token: token.contract, spender: spender, amount: 0), policy: EVMCallPolicy())
+        try confirm(transaction, decodesTo: .tokenApproval(token: token.contract, spender: spender, amount: keep),
+                    policy: keep.isZero ? EVMCallPolicy() : EVMCallPolicy(approvedSpenders: [spender]))
 
         let review = PlanReview(
-            kind: .revoke, title: kitText("Revogar autorização de \(token.symbol)"),
+            kind: .revoke, title: restore ? kitText("Autorizar as ordens abertas de \(token.symbol)")
+                : keep.isZero ? kitText("Revogar autorização de \(token.symbol)") : kitText("Reduzir autorização de \(token.symbol)"),
             lines: [
                 .init(kitText("Rede"), chain.name),
                 .init(kitText("Autorizado a gastar"), spender.checksummed, verbatim: true),
+            ] + (keep.isZero ? [] : [
+                .init(kitText("Fica autorizado"), kitText("\(EVMText.amount(keep, decimals: Int(token.decimals), symbol: token.symbol)), o que as ordens abertas usam")),
+            ]) + (zeroFirst ? [
+                .init(kitText("Antes"), kitText("Zerar a autorização atual (exigência do \(token.symbol))")),
+                .init(kitText("Atenção"), kitText("Entre as duas transações as ordens abertas ficam sem autorização por instantes")),
+            ] : []) + [
                 .init(kitText("Contrato do token"), token.contract.checksummed, verbatim: true, role: .assetReference),
-            ] + feeLines(chain: chain, quote: quote, count: 1) + [.init(kitText("Nonce"), "\(nonce)")],
-            transactionCount: 1
+            ] + feeLines(chain: chain, quote: quote, count: count) + [.init(kitText("Nonce"), "\(nonce)")],
+            transactionCount: count
         )
-        return SigningPlan(walletID: walletID, chain: chain, review: review, transactions: [transaction], createdAt: now)
+        return SigningPlan(walletID: walletID, chain: chain, review: review, transactions: transactions + [transaction], createdAt: now)
     }
 
     // MARK: Comum

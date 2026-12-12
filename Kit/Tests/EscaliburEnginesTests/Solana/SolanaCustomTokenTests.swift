@@ -28,7 +28,7 @@ struct SolanaCustomTokenTests {
             tokenAccountRentMinimum: try F.rent("rpc-rent-165")
         ))
         await network.setSwapAsset(SolanaSwapAsset(mint: mint, program: .token, decimals: 5, symbol: "Dezx…", isVerified: false, extensions: []))
-        return SolanaSendEngine(network: network, book: SolanaTransferBook(resendInterval: 0))
+        return SolanaSendEngine(network: network, book: SolanaTransferBook(resendInterval: 0, expiryFloor: 0))
     }
 
     static func request(_ asset: Asset, to destination: SolanaPublicKey = F.exchange) -> SendRequest {

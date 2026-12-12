@@ -92,7 +92,7 @@ struct EVMTradeEngineTests {
         #expect(!quote.needsApproval)
     }
 
-    @Test("Com preco de oraculo: sanidade conferida; preco longe demais recusa todas as cotacoes")
+    @Test("Com preco de oraculo: sanidade conferida; preco longe demais cota com a marca de abaixo do mercado, sem recusa por preco")
     func oracle() async throws {
         let best = try #require(try Self.expectedRanking().first)
         // ETH pelo preco que a propria cotacao implica (6 casas): dentro da faixa.
@@ -109,9 +109,9 @@ struct EVMTradeEngineTests {
         // ETH a 1/10 do preco: pelo oraculo, 100 USDC valeriam dez vezes mais ETH.
         let refusing = H.engine(prices: ["usd-coin": "1", "ethereum": usd(ethMicros / BigUInt(10))], sources: try H.sources(EVMCallCounter()),
                                 transport: try H.baseTransport())
-        await #expect(throws: SendEngineError.message("Nenhuma cotação passou na conferência de segurança da carteira. Nada foi assinado.")) {
-            _ = try await refusing.quote(F.request())
-        }
+        // Antes: todas recusadas ("Nenhuma cotação passou na conferência..."). Decisao do dono em 08/12/2026: aviso e aceite.
+        let far = try await refusing.quote(F.request())
+        #expect(TradeMarketGap.band(far.belowMarketBps) == .severe && (8_900...9_100).contains(far.belowMarketBps ?? 0))
     }
 
     @Test("Regressao M5: sem preco de referencia, uma cotacao so vem marcada sem comparacao e so troca com o aceite; com a referencia, troca")
@@ -397,7 +397,7 @@ struct EVMTradeEngineTests {
             _ = try await engine.plan(request, quote: copy(expiresAt: .now.addingTimeInterval(-1)))
         }
         // A tela mostrou o dobro do minimo que a recotacao garante: outra troca.
-        await #expect(throws: SendEngineError.message("O preço mudou mais que a sua tolerância desde a cotação. Atualize a cotação e revise de novo.")) {
+        await #expect(throws: SendEngineError.message("O preço mudou desde a cotação. Atualize para ver o preço de agora.")) {
             _ = try await engine.plan(request, quote: copy(minimumOut: quote.minimumOut * BigUInt(2)))
         }
     }
@@ -413,12 +413,14 @@ struct EVMTradeEngineTests {
         }
     }
 
-    @Test("A rota escolhida reverte na simulacao: o plano sai pela proxima cotacao, que tambem passa pela simulacao")
-    func simulationFallsBackToAlternative() async throws {
-        // Com preco de referencia (o da propria melhor cotacao): a alternativa pode vir abaixo
-        // do minimo mostrado ate a tolerancia do dono, nunca mais que isso.
+    @Test("A rota escolhida reverte na simulacao e as outras garantem menos que o minimo mostrado: nada de plano abaixo dele; a tela diz que a rota nao passou na simulacao e pede outra cotacao")
+    func simulationFallbackHoldsShownMinimum() async throws {
+        // Com preco de referencia (o da propria melhor cotacao). Antes, a alternativa podia vir abaixo do minimo mostrado ate
+        // a tolerancia do dono, e a tela recusava esse plano com "O plano montado nao confere" (07/12/2026). O minimo mostrado
+        // vale: a rota alternativa que o alcanca esta em `EVMTradeShownMinimumTests`.
         let ranked = try Self.expectedRanking()
         let best = try #require(ranked.first).quote
+        #expect(ranked.dropFirst().allSatisfy { $0.quote.guaranteedOut < best.guaranteedOut })
         let ethMicros = BigUInt(100) * BigUInt.power(of: 10, 24) / best.expectedOut
         let text = ethMicros.decimalString
         let prices = ["usd-coin": "1", "ethereum": String(text.dropLast(6)) + "." + String(text.suffix(6))]
@@ -428,26 +430,11 @@ struct EVMTradeEngineTests {
         let engine = H.engine(state: state, prices: prices, sources: try H.sources(EVMCallCounter()), transport: try H.baseTransport())
         let quote = try await engine.quote(request)
         #expect(quote.legs.count == 1 && quote.legs[0].provider == best.provider.displayName && !quote.alternatives.isEmpty)
-        let plan = try await engine.plan(request, quote: quote)
-        let reads = await state.reads.map(\.provider)
-        let fallback = try #require(reads.last)
-        #expect(reads.first == best.provider && fallback != best.provider)
-        #expect(quote.alternatives.contains { EVMTradeQuoteMapping.provider(named: $0.provider) == fallback })
-        let swap = try #require(plan.transactions.last as? EVMTransaction)
-        #expect(swap.to == TradeAllowlist.router(for: fallback, on: .base)?.address)
-        #expect(plan.review.lines.contains { $0.label == "Provedor" && $0.value == fallback.displayName })
-        let note = try #require(plan.review.lines.first { $0.label == "Rota escolhida" })
-        #expect(note.value.hasPrefix("A cotação da \(best.provider.displayName) falharia na rede agora. Escolhemos a próxima melhor"))
-        let labels = plan.review.lines.map(\.label)
-        #expect(labels.firstIndex(of: "Rota escolhida") == labels.firstIndex(of: "Provedor").map { $0 + 1 })
-
-        // Todas revertem: o plano nao sai, com a mensagem da simulacao.
-        let none = H.engine(state: FakeTradeChain(failingSimulationProviders: Set(TradeProvider.allCases)), prices: prices,
-                            sources: try H.sources(EVMCallCounter()), transport: try H.baseTransport())
-        let again = try await none.quote(request)
-        await #expect(throws: SendEngineError.message("A simulação mostra que esta troca falharia agora. Nada foi assinado.")) {
-            _ = try await none.plan(request, quote: again)
+        await #expect(throws: SendEngineError.message("A \(best.provider.displayName) não passou na simulação agora. Atualize a cotação.")) {
+            _ = try await engine.plan(request, quote: quote)
         }
+        // So a rota mostrada chegou a ser lida e simulada: as outras pararam no minimo.
+        #expect(await state.reads.map(\.provider) == [best.provider])
     }
 
     /// Uma cotacao dividida em duas pernas de 100 USDC (Velora e KyberSwap), montada com os
@@ -627,7 +614,7 @@ struct EVMTradeEngineTests {
             EVMEngineFailure.wrongChain, EVMEngineFailure.accountMismatch, EVMEngineFailure.assetNotListed, EVMEngineFailure.tagNotSupported,
             EVMEngineFailure.recipientMismatch, EVMEngineFailure.transferReturnedFalse, EVMEngineFailure.batchMismatch,
             EVMEngineFailure.partialBroadcast, EVMEngineFailure.quoteMismatch, EVMEngineFailure.quoteExpired, EVMEngineFailure.priceMoved,
-            EVMEngineFailure.riskIncreased, EVMEngineFailure.unanchoredNotAccepted, EVMEngineFailure.belowAcceptedMinimum,
+            EVMEngineFailure.riskIncreased, EVMEngineFailure.priceImpactNotAccepted, EVMEngineFailure.unanchoredNotAccepted, EVMEngineFailure.belowAcceptedMinimum,
             EVMEngineFailure.noQuote, EVMEngineFailure.allQuotesRefused,
             EVMEngineFailure.limitOrdersUnavailable, EVMEngineFailure.limitPriceNotRepresentable, EVMEngineFailure.openOrderExists,
             EVMEngineFailure.pendingOrderMissing, EVMEngineFailure.prerequisiteFailed, EVMEngineFailure.prerequisiteTimedOut,

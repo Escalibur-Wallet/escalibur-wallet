@@ -13,6 +13,8 @@ enum Cofre {
         case ok = 0, ausente, senha, falha, duplicado, semBloqueio, cancelado, semChave, indisponivel
         /// O celular bloqueou antes de o Keystore usar a chave: nada foi conferido.
         case bloqueado
+        /// O Keystore falhou antes de devolver a semente do PIN (`Cofre.semente`): o hardware nao avaliou senha nenhuma.
+        case naoAvaliado
     }
 
     /// Depois de `Java.ligar`, no JNI_OnLoad: o que o cofre pergunta ao sistema.
@@ -86,6 +88,12 @@ enum Cofre {
         try? Java.naMaquina { java in comArgumentos(java, argumentos) { java.callStaticVoid(metodo, $0) } }
     }
 
+    /// A identidade do pacote instalado, lida pelo sistema (`Cofre.pacote` no Kotlin). Mora aqui porque o verificador so deixa
+    /// chamar o Java pelo nome a partir deste arquivo e do Nucleo.swift; o `Pacote` so interpreta a resposta.
+    static func identidadeDoPacote() -> Data? {
+        (try? chamarBytes("Cofre.pacote", [])) ?? nil
+    }
+
     /// Para o que nao e segredo (a identidade do boot, o hash do cadastro). Nil quando o Kotlin
     /// devolve null.
     static func chamarBytes(_ nome: String, _ argumentos: [Argumento]) throws -> Data? {
@@ -113,6 +121,30 @@ enum Cofre {
                 return (.ok, java.secureBytes(resultado, from: 1))
             }
         }
+    }
+
+    // MARK: A varredura dos registros sem carteira
+
+    /// Os itens da pasta do cofre (`.item`) e as sobras do gravar atomico (`.item.novo`), nome do arquivo e tamanho, sem ler
+    /// conteudo nenhum (`Cofre.listar`). Nil se a pasta nao pode ser listada ou a resposta nao e a esperada: "falhou" nunca
+    /// vira "vazio".
+    static func listar() -> [String: Int]? {
+        guard let dados = try? chamarBytes("Cofre.listar", []) else { return nil }
+        var itens: [String: Int] = [:]
+        for linha in String(decoding: dados, as: UTF8.self).split(separator: "\n") {
+            let partes = linha.split(separator: " ")
+            guard partes.count == 2, let tamanho = Int(partes[1]), tamanho >= 0, itens[String(partes[0])] == nil else { return nil }
+            itens[String(partes[0])] = tamanho
+        }
+        return itens
+    }
+
+    /// Apaga um arquivo do cofre pelo nome, so o registro sem carteira ou a sobra `.item.novo` que a varredura achou: o Kotlin
+    /// confere de novo o nome (64 hex e ".item", ou ".item.novo"), a pasta, que o processo nao gravou o arquivo, o tamanho, a
+    /// idade e, no `.item`, o cabecalho de registro de carteira. Verdadeiro so com o arquivo fora.
+    static func apagarArquivo(_ nome: String, tamanho: Int) -> Bool {
+        guard let esperado = Int32(exactly: tamanho) else { return false }
+        return (try? chamarInt("Cofre.apagarArquivo", [.texto(nome), .inteiro(esperado)])) == Codigo.ok.rawValue
     }
 }
 
@@ -188,6 +220,33 @@ public final class KeystoreStore: SecretStore, @unchecked Sendable {
     public func applicationPasswordContext(_ password: SecureBytes) throws -> LAContext? {
         password.withUnsafeBytes { LAContext(credential: Data($0)) }
     }
+
+    /// A AES do Keystore que cifra os arquivos `.item` (Cofre.kt) e trocavel.
+    public var rotatesStorageKey: Bool { true }
+
+    /// A troca da chave dos arquivos (`Cofre.girarChave`): 0, a marca do giro e a chave nova (as gravacoes daqui em diante ja
+    /// usam a nova, e cada arquivo diz no cabecalho qual chave o abre); cada conta lida e regravada, e conferida lendo de volta;
+    /// 1, so com todo `.item` da pasta na nova, a de antes sai do Keystore, e depois a marca. O Kotlin nao sabe a conta de um
+    /// arquivo (o nome e o hash dela, e ela entra no AAD), por isso quem regrava e daqui, pela conta.
+    public func rotateStorageKey(accounts: [String]) throws {
+        func step(_ etapa: Int32) throws {
+            switch Cofre.Codigo(rawValue: try Cofre.chamarInt("Cofre.girarChave", [.inteiro(etapa)])) {
+            case .ok?: return
+            case .semBloqueio?: throw StoreError.passcodeNotSet
+            default: throw StoreError.unexpected(errSecIO)
+            }
+        }
+        try step(0)
+        for account in Set(accounts).sorted() {
+            guard let data = try read(account, context: nil) else { continue }
+            try update(data, account: account)
+            // O item lido ja vem aberto (pode ser segredo): comparacao em tempo constante, e sem o memcmp do Data.==.
+            guard let relido = try read(account, context: nil), Hash.constantTimeEqual([UInt8](relido), [UInt8](data)) else {
+                throw StoreError.unexpected(errSecIO)
+            }
+        }
+        try step(1)
+    }
 }
 
 /// As chaves de hardware de cada slot no Android (o `SecureEnclaveWrapper` do iOS), com as
@@ -232,8 +291,53 @@ public final class KeystoreWrapper: KeyWrapper, @unchecked Sendable {
     public func wrap(_ secret: SecureBytes, slot: WrapSlot) throws -> Data {
         if slot == .hardenedBiometryAny, secret.count <= 32 { throw EnclaveError.failed("kand.qualquer so embrulha o miolo") }
         guard !slot.usesPassword else { throw EnclaveError.failed("o slot do PIN embrulha com a senha") }
+        // A kbio e AES desde o cofre pos-quantico: cifrar pede a biometria, so pelo de baixo, com o motivo na tela.
+        guard slot != .biometry else { throw EnclaveError.failed("o rosto embrulha com o pedido de biometria") }
         return slot.usesBiometry ? try embrulharHibrido(secret, slot: slot) : try embrulhar(secret, slot: slot)
     }
+
+    public func wrap(_ secret: SecureBytes, slot: WrapSlot, reason: String) throws -> Data {
+        guard slot == .biometry else { return try wrap(secret, slot: slot) }
+        return try embrulharPeloRosto(secret, reason: reason)
+    }
+
+    // A migracao da kbio de RSA para AES (docs/cofre-pos-quantico.md). So a kbio: os slots do PIN e o miolo do Super Security
+    // ja sao simetricos (a chave HMAC), e as camadas de fora do Super Security so embrulham o miolo.
+
+    public func upgradesWraps(_ slot: WrapSlot) -> Bool { slot == .biometry }
+
+    public func isUpgraded(_ blob: Data, slot: WrapSlot) -> Bool { slot != .biometry || blob.first == Self.versaoDoRosto }
+
+    public func prepareUpgrade(_ slot: WrapSlot) throws {
+        guard slot == .biometry else { return }
+        guard try Cofre.chamarInt("Cofre.migrarChave", [.texto(slot.rawValue), .inteiro(0)]) == Cofre.Codigo.ok.rawValue else {
+            throw EnclaveError.unavailable
+        }
+    }
+
+    public func finishUpgrade(_ slot: WrapSlot) {
+        guard slot == .biometry else { return }
+        _ = try? Cofre.chamarInt("Cofre.migrarChave", [.texto(slot.rawValue), .inteiro(1)])
+    }
+
+    public func abandonUpgrade(_ slot: WrapSlot) {
+        guard slot == .biometry else { return }
+        _ = try? Cofre.chamarInt("Cofre.migrarChave", [.texto(slot.rawValue), .inteiro(2)])
+    }
+
+    /// A AES do rosto no StrongBox cifrou e nao abriu na conferencia: uma vez, outra no TEE (`migrarChave`, etapa 3). Falso se a
+    /// ultima AES deste processo ja nao era do StrongBox.
+    public func fallBackUpgradeKey(_ slot: WrapSlot) -> Bool {
+        guard slot == .biometry else { return false }
+        return (try? Cofre.chamarInt("Cofre.migrarChave", [.texto(slot.rawValue), .inteiro(3)])) == Cofre.Codigo.ok.rawValue
+    }
+
+    /// A AES do rosto pede a biometria tambem para cifrar.
+    public var biometryWrapAsksFace: Bool { true }
+
+    /// No Android o modo calculadora nao anda junto com o Super Security (Calculadora.swift): o cofre nunca grava o bilhete
+    /// `and.calc`, e recusa dentro da trava dele o ligar de um com o outro ligado.
+    public var allowsCalculatorTicket: Bool { false }
 
     public func wrap(_ secret: SecureBytes, slot: WrapSlot, password: Data) throws -> Data {
         guard slot.usesPassword else { throw EnclaveError.failed("senha so nos slots do PIN") }
@@ -249,6 +353,7 @@ public final class KeystoreWrapper: KeyWrapper, @unchecked Sendable {
     }
 
     public func unwrap(_ blob: Data, slot: WrapSlot, reason: String?) throws -> SecureBytes {
+        if slot == .biometry, blob.first == Self.versaoDoRosto { return try desembrulharPeloRosto(blob, reason: reason) }
         if slot.usesBiometry { return try desembrulharHibrido(blob, slot: slot, reason: reason) }
         return try abrir(Cofre.chamarSegredo("Cofre.desembrulhar", [.texto(slot.rawValue), .bytes(blob), .bytes(nil), .texto(reason)]), senha: false)
     }
@@ -269,6 +374,10 @@ public final class KeystoreWrapper: KeyWrapper, @unchecked Sendable {
         case .senha: senha ? .wrongPassword : .failed("desembrulho")
         case .semChave: .keyMissing
         case .bloqueado: .locked
+        // O erro do Keystore antes da semente do PIN: como o bloqueio, nada foi conferido, e a tentativa volta (o cofre trata
+        // o `notEvaluated` como o `locked`). Antes era `failed`, e o erro de comunicacao do chip gastava tentativa com o PIN
+        // certo (pentest final, 07/12/2026).
+        case .naoAvaliado: .notEvaluated
         // Cancelar, nao reconhecer e o bloqueio do sistema: "nao desta vez". Quem decide se o
         // cadastro mudou e o RootKeyVault, pelo estado.
         case .cancelado, .indisponivel: .cancelled
@@ -317,6 +426,11 @@ public final class KeystoreWrapper: KeyWrapper, @unchecked Sendable {
 
     static let versaoHibrida: UInt8 = 1
     static let versaoDoPin: UInt8 = 2
+    /// O rk.bio com a kbio em AES (cofre pos-quantico, 06/12/2026): [3][iv 12][chave do embrulho cifrada 32 + tag 16][iv 12]
+    /// [RK cifrada][tag 16]. A RSA do formato 1 cai num computador quantico; a AES do Keystore, nao. A chave do embrulho passa
+    /// pelo Java (como a do formato 1), a RK nunca.
+    static let versaoDoRosto: UInt8 = 3
+    static let aadDoRosto = Data("escalibur-wallet/android/v3/embrulho\u{0}kbio".utf8)
 
     static func aad(_ slot: WrapSlot, pin: Bool) -> Data {
         var aad = Data("escalibur-wallet/android/v1/embrulho\u{0}\(slot.rawValue)".utf8)
@@ -375,6 +489,31 @@ public final class KeystoreWrapper: KeyWrapper, @unchecked Sendable {
         blob += chaveCifrada
         blob += corpo
         return blob
+    }
+
+    private func embrulharPeloRosto(_ secret: SecureBytes, reason: String) throws -> Data {
+        let chave = try SecureBytes.random(count: 32)
+        defer { chave.wipe() }
+        let (codigo, cifrada) = try Cofre.chamarSegredo("Cofre.cifrarComBiometria", [.texto(WrapSlot.biometry.rawValue), .segredo(chave), .texto(reason)])
+        guard codigo == .ok, let cifrada else { throw Self.erro(codigo, senha: false) }
+        defer { cifrada.wipe() }
+        guard cifrada.count == 12 + 48 else { throw EnclaveError.failed("embrulho") }
+        let corpo = try Self.selarAES(secret, chave: chave.withUnsafeBytes { SymmetricKey(data: $0) }, aad: Self.aadDoRosto)
+        return Data([Self.versaoDoRosto]) + cifrada.withUnsafeBytes { Data($0) } + corpo
+    }
+
+    private func desembrulharPeloRosto(_ blob: Data, reason: String?) throws -> SecureBytes {
+        let bytes = [UInt8](blob)
+        guard bytes.count >= 1 + 60 + 12 + 16 + 1, bytes[0] == Self.versaoDoRosto else { throw EnclaveError.failed("desembrulho") }
+        let (codigo, chave) = try Cofre.chamarSegredo("Cofre.abrirComBiometria", [
+            .texto(WrapSlot.biometry.rawValue), .bytes(Data(bytes[1..<61])), .texto(reason),
+        ])
+        guard codigo == .ok, let chave else { throw Self.erro(codigo, senha: false) }
+        defer { chave.wipe() }
+        guard chave.count == 32,
+              let segredo = Self.abrirAES(bytes[61...], chave: chave.withUnsafeBytes { SymmetricKey(data: $0) }, aad: Self.aadDoRosto)
+        else { throw EnclaveError.failed("desembrulho") }
+        return segredo
     }
 
     private func desembrulharHibrido(_ blob: Data, slot: WrapSlot, reason: String?) throws -> SecureBytes {

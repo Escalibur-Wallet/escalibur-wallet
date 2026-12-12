@@ -31,9 +31,16 @@ struct OnboardingFlow: View {
                 // Quatro digitos e escolha do dono, com o preco dito na tela (16/10/2026).
                 let fourText = String(localized: "Quatro dígitos para destravar o app e confirmar envios quando o \(KeyServices.biometryName) falhar. São mais fáceis de adivinhar que seis. Não use o código do iPhone: quem rouba o iPhone geralmente já viu esse código.")
                 let four = entry.length == 4
+                // O codigo com letras e numeros, opcional (07/12/2026): a recomendacao para saldo alto, sem barrar o curto.
+                let codeText = String(localized: "Letras e números para destravar o app e confirmar envios quando o \(KeyServices.biometryName) falhar.")
+                    + "\n" + String(localized: "Para saldo alto, use 10 caracteres ou mais.")
                 PINScreen(
-                    title: step == .choosePIN ? String(localized: "Escolha um PIN") : String(localized: "Repita o PIN"),
-                    subtitle: step == .choosePIN ? (four ? fourText : sixText)
+                    title: entry.passcode
+                        ? (step == .choosePIN ? String(localized: "Escolha um código") : String(localized: "Repita o código"))
+                        : (step == .choosePIN ? String(localized: "Escolha um PIN") : String(localized: "Repita o PIN")),
+                    subtitle: entry.passcode
+                        ? (step == .choosePIN ? codeText : String(localized: "O mesmo código."))
+                        : step == .choosePIN ? (four ? fourText : sixText)
                         : (four ? String(localized: "Os mesmos quatro dígitos.") : String(localized: "Os mesmos seis dígitos.")),
                     subtitleSpace: fourText,
                     entry: entry, working: working,
@@ -256,6 +263,9 @@ struct BiometryOfferView: View {
             entry.fail(String(localized: "Tentativas demais. Tente de novo em \(LockView.duration(seconds))."))
         } catch RootKeyVault.Failure.cancelled {
             entry.fail(String(localized: "O \(KeyServices.biometryName) não confirmou. Ele continua desligado; você pode ligar depois nos Ajustes."))
+        } catch RootKeyVault.Failure.biometryUnavailable {
+            // O servico do Face ID nao respondeu no prazo: nada foi gravado nem contado.
+            entry.fail(AuthCoordinator.biometryNoAnswerMessage)
         } catch {
             entry.fail(String(localized: "Não foi possível ligar o \(KeyServices.biometryName) agora."))
         }

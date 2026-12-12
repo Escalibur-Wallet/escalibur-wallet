@@ -92,6 +92,18 @@ public enum LimitPriceSide: String, Sendable, Equatable, Codable {
         return amount.isZero ? nil : amount
     }
 
+    /// Na venda, quanto vender para receber `minimumOut` ao preco digitado: `ceil(minimumOut / preco)`. Para cima: o
+    /// preco de cada unidade vendida fica no digitado ou abaixo dele por menos de uma unidade minima, e o minimo da ordem
+    /// (o recebido digitado) nunca pede mais que o preco do campo paga. A conta inteira sai do preco lido pelo leitor do
+    /// app (36 casas), sem ponto flutuante: antes o preco "3.000" valia 3 aqui e 3.000 no minimo da ordem.
+    public static func sellAmountIn(minimumOut: BigUInt, price: BigUInt, sellDecimals: Int, buyDecimals: Int) -> BigUInt? {
+        guard !minimumOut.isZero, !price.isZero else { return nil }
+        let numerator = minimumOut * BigUInt.power(of: 10, sellDecimals) * BigUInt.power(of: 10, priceScale)
+        let denominator = price * BigUInt.power(of: 10, buyDecimals)
+        let amount = (numerator + denominator - BigUInt(1)) / denominator
+        return amount.isZero ? nil : amount
+    }
+
     /// O preco da compra que a ordem `amountIn -> minimumOut` leva, no texto do campo (sem
     /// separador de milhar, `separator` na virgula): quanto do pago por 1 do comprado.
     ///

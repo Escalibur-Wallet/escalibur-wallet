@@ -242,17 +242,25 @@ struct CalculatorCover: View {
 
 /// O que o "=" faz com as teclas: o motor conta, e os digitos crus de uma tentativa ficam aqui,
 /// num `SecureBytes` de capacidade fixa, nunca no texto do visor. Assim um PIN que comeca com 0
-/// funciona (o visor mostra 12.345; o buffer tem 012345). Nada vai para disco: o buffer e zerado
-/// em todo "=", em AC e C, em qualquer outra tecla que nao seja digito, ao ir para o fundo e ao
-/// travar.
+/// funciona (o visor mostra 12.345; o buffer tem 012345). Nada vai para disco.
+///
+/// Uma chance por abertura (pedido do dono, 10/12/2026), a mesma regra do `CalculatorPINGate` do
+/// Kit, que o Android usa: o portao nasce ARMADO (na criacao, quando a tela da calculadora aparece
+/// ao travar ou ao abrir o app, e em `reset`, ao voltar do fundo e ao travar). Armado, so digitos
+/// entram no buffer, ate o maior tamanho de PIN; o "=" com exatamente N digitos (N um dos tamanhos
+/// do PIN) desde a abertura devolve a tentativa, e depois dele, certo ou errado, o portao DESARMA.
+/// Qualquer outra tecla tambem desarma na hora: operador, virgula, ±, %, C e AC, o apagar (e o
+/// arrastar no visor, que e o apagar), o digito alem do maior PIN e o "=" que nao fecha um PIN.
+/// Desarmado, a calculadora e so calculadora: o buffer fica vazio e zerado, nenhum "=" devolve
+/// tentativa, nada conta como erro nem alimenta as esperas. O visor e o do motor nos dois estados.
 @MainActor
 @Observable
 final class CalculatorGate {
     private(set) var engine = CalculatorEngine()
     @ObservationIgnored private var keys = SecureBytes(capacity: CalculatorGate.capacity)
-    /// Mais digitos que cabem no maior PIN: o "=" nunca e tentativa.
-    @ObservationIgnored private var overflow = false
-    /// Uma conferencia em andamento: um segundo "=" elegivel e ignorado.
+    /// A unica chance desta abertura ainda nao foi gasta: so digitos desde o ultimo `reset`, e nenhum "=".
+    @ObservationIgnored private(set) var armed = true
+    /// Uma conferencia em andamento: um "=" elegivel e ignorado (e, como todo "=", desarma).
     @ObservationIgnored var checking = false
 
     static let capacity = PINPolicy.lengths.max() ?? PINPolicy.digits
@@ -262,39 +270,47 @@ final class CalculatorGate {
     func press(_ key: CalculatorKey, pinLengths: () -> Set<Int>) -> SecureBytes? {
         switch key {
         case .digit(let d):
-            if engine.digit(d) {
-                if keys.count < Self.capacity { keys.append(UInt8(0x30 + d)) } else { overflow = true }
+            guard (0...9).contains(d) else { return nil }
+            let counted = engine.digit(d)
+            guard armed else { return nil }
+            // O digito alem do maior PIN: nenhum "=" desta abertura pode ser tentativa.
+            if counted, keys.count < Self.capacity { keys.append(UInt8(0x30 + d)) } else { disarm() }
+            return nil
+        case .equals:
+            let verdict = engine.equals(pinLengths: pinLengths())
+            // O mesmo trabalho com ou sem tentativa: o buffer desta abertura sai inteiro, e um novo, vazio, fica no lugar.
+            let held = keys
+            keys = SecureBytes(capacity: Self.capacity)
+            let wasArmed = armed
+            disarm()
+            guard wasArmed, !checking, case .pin(let length) = verdict, held.count == length else {
+                held.wipe()
+                return nil
             }
+            return held
         case .decimal: engine.decimalPoint()
         case .back: engine.backspace()
         case .clear: engine.clearKey()
         case .sign: engine.toggleSign()
         case .percent: engine.percent()
         case .op(let op): engine.apply(op)
-        case .equals:
-            let verdict = engine.equals(pinLengths: pinLengths())
-            guard case .pin(let length) = verdict, !overflow, keys.count == length, !checking else {
-                resetKeys()
-                return nil
-            }
-            let attempt = keys
-            keys = SecureBytes(capacity: Self.capacity)
-            overflow = false
-            return attempt
         }
-        if !engine.pure || engine.keyCount == 0 { resetKeys() }
+        // Qualquer tecla que nao seja digito nem "=": a chance desta abertura acabou.
+        disarm()
         return nil
     }
 
-    /// Ao ir para o fundo e ao travar: a conta e os digitos saem.
+    /// Quando a calculadora aparece de novo: ao voltar do fundo, ao travar, e depois da tela que so
+    /// quem acertou o PIN ve. A conta e os digitos saem, e o portao arma.
     func reset() {
         engine.clear()
-        resetKeys()
+        keys.wipe()
+        armed = true
     }
 
-    private func resetKeys() {
+    private func disarm() {
         keys.wipe()
-        overflow = false
+        armed = false
     }
 
     /// Quantos digitos o buffer guarda agora (so para os testes).
@@ -356,6 +372,8 @@ struct CalculatorLockScreen: View {
                 CalculatorFace(engine: gate.engine, icon: CalculatorMode.icon) { press($0) }
             }
         }
+        // Ir para o fundo e travar zeram e armam a unica chance da proxima abertura. O `.inactive`
+        // (Central de Controle, o pedido do Face ID, o seletor de apps sem sair) nao arma.
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
                 gate.reset()
@@ -372,6 +390,9 @@ struct CalculatorLockScreen: View {
         #endif
     }
 
+    /// O portao ja desarmou quando a tentativa sai dele: PIN errado, espera da escada, tela gravada
+    /// ou rosto cancelado, a proxima chance so vem depois de sair do app e voltar (ou travar). Com o
+    /// PIN certo e a tela que explica, o voltar dela arma de novo (`gate.reset()` acima).
     private func press(_ key: CalculatorKey) {
         guard let pin = gate.press(key, pinLengths: { KeyServices.pinLengths }) else { return }
         // Na espera da escada, o "=" nao chama o cofre; com a tela gravada ou espelhada, tambem

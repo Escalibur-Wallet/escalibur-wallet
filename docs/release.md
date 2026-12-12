@@ -28,6 +28,14 @@ swift tools/versoes/versoes.swift autorizar 1.0.1 8 escalibur-mac-1
 swift tools/versoes/versoes.swift conferir
 ```
 
+Desde 03/12/2026 cada assinatura sai com duas chaves, a P-256 e a pós-quântica ML-DSA-87, as duas no Secure Enclave e no mesmo Touch ID. A pós-quântica se cria uma vez, no Mac do dono, e a pública vai para `pqPublished` em `ReleaseKeys.swift` (o comando grava o hex em `~/.escalibur/versoes-<id>.publica-pq.txt`):
+
+```
+swift tools/versoes/versoes.swift criar-chave-pq escalibur-mac-1
+```
+
+O app com a conferência dupla só aceita a lista com as duas: assine de novo (qualquer comando que assina) antes de o archive levar a lista para dentro dele.
+
 O `site/versoes.json` assinado entra num commit e sai com o site, e o archive leva o mesmo arquivo dentro do app: por isso a assinatura vem antes do archive. Versão na loja fora da lista trava o app de quem ainda está na versão anterior, com o alerta de tentativa de hack. Por isso a lista assinada sai antes da versão chegar na loja: esquecer de assinar trava o app de todo mundo.
 
 Nenhum build sai sem ela (pedido do dono, 18/10/2026): o job `assinatura` do `release.yml` recusa a tag se o `site/versoes.json` do commit não trouxer a versão com aquele build, e o job `verificar` confere as assinaturas da lista contra o `ReleaseKeys`. Vale para `testflight-*` e `v*`. A ordem é: autorizar, commit do `versoes.json` na main (o site publica), e só então a tag. Depois do archive, o `montar` confere no próprio `.app` que a lista que vai dentro dele autoriza a versão e o build do `Info.plist` dele; um build montado no Mac passa pela mesma conferência antes do envio:

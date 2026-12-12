@@ -14,7 +14,10 @@ final class MarketSortTests: XCTestCase {
 
     func testSortOptions() {
         let app = XCUIApplication()
-        app.launchArguments = ["-reset", "-demo", "-tela", "mercado"]
+        // A lista do Mercado vem das respostas gravadas (`-rede-gravada`, como o CoinDetailTests): o limite do CoinGecko ao vivo
+        // derrubava este teste sem nada errado no app (11/12/2026).
+        let recorded = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/rede-gravada")
+        app.launchArguments = ["-reset", "-demo", "-tela", "mercado", "-rede-gravada", recorded.path]
         app.launch()
         XCTAssertTrue(app.staticTexts["BTC"].waitForExistence(timeout: 30), "o mercado deveria carregar")
         for (option, name) in [("Maior queda", "k1-queda"), ("Maior alta", "k2-alta"), ("Maior preço", "k3-preco")] {

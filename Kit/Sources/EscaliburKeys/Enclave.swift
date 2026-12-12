@@ -77,6 +77,221 @@ public protocol KeyWrapper: Sendable {
     /// (`SecureEnclaveWrapper.deletesByLabel`). Devolve se so a `label` esta na etiqueta.
     @discardableResult
     func discardKeys(_ slot: WrapSlot, keeping label: Data) -> Bool
+
+    // A migracao para o formato pos-quantico (docs/cofre-pos-quantico.md, 06/12/2026). Quem nao tem formato novo (simulador)
+    // fica nas versoes de baixo: nada migra.
+
+    /// Os embrulhos novos deste slot saem no formato pos-quantico deste aparelho: o cofre leva os de antes para ele.
+    func upgradesWraps(_ slot: WrapSlot) -> Bool
+    /// O embrulho ja esta no formato que este aparelho grava hoje.
+    func isUpgraded(_ blob: Data, slot: WrapSlot) -> Bool
+    /// Embrulha num slot do rosto com o pedido de biometria na tela: no Android, a chave AES do rosto pede a biometria tambem
+    /// para cifrar. No iPhone, o embrulho usa so a chave publica e nao pede nada.
+    func wrap(_ secret: SecureBytes, slot: WrapSlot, reason: String) throws -> Data
+    /// A chave do formato novo, ao lado da de agora, que continua abrindo o embrulho em vigor (no Android, a AES nova ao lado
+    /// da RSA). No iPhone a chave do slot e a mesma, e nada muda.
+    func prepareUpgrade(_ slot: WrapSlot) throws
+    /// O embrulho novo gravado e conferido: a chave de antes sai.
+    func finishUpgrade(_ slot: WrapSlot)
+    /// A migracao parou antes do ponto sem volta: a chave nova sai, a de antes fica.
+    func abandonUpgrade(_ slot: WrapSlot)
+    /// A conferencia do embrulho novo falhou por um erro que nao e o rosto: uma chave nova, so uma vez, num hardware mais comum
+    /// (no Android, a AES no TEE quando a do StrongBox falhou). Falso: nao ha outra forma, e a falha conta.
+    func fallBackUpgradeKey(_ slot: WrapSlot) -> Bool
+    /// Embrulhar no slot do rosto pede a biometria (no Android, a chave AES do rosto). No iPhone, nao: a chave publica basta.
+    var biometryWrapAsksFace: Bool { get }
+    /// O modo calculadora anda junto com o Super Security neste aparelho (o bilhete `and.calc`). No iPhone, sim. No Android,
+    /// nao: o cofre recusa, dentro da trava dele, ligar um com o outro ligado, e nunca grava o bilhete (pentest final,
+    /// 07/12/2026: a recusa so existia na ponte, fora da trava).
+    var allowsCalculatorTicket: Bool { get }
+
+    // O formato decidido uma vez por operacao (`postQuantum`), e nunca consultado de novo no meio dela: o teste da ML-KEM
+    // guardado pode vencer entre a decisao e o embrulho. Verdadeiro sem a ML-KEM agora: `EnclaveError.unavailable`, nunca o
+    // formato de antes.
+
+    /// O slot do PIN no formato decidido por quem chama.
+    func wrap(_ secret: SecureBytes, slot: WrapSlot, label: Data?, password: Data, postQuantum: Bool) throws -> Data
+    /// O slot do rosto no formato decidido por quem chama.
+    func wrap(_ secret: SecureBytes, slot: WrapSlot, reason: String, postQuantum: Bool) throws -> Data
+
+    // O canario entre boots (pentest final, 07/12/2026; docs/cofre-pos-quantico.md §5.7). A chave da camada pos-quantica do
+    // iPhone nao mora no chaveiro: o Secure Enclave a devolve cifrada (a `dataRepresentation`), e ela fica dentro do embrulho.
+    // Abrir na mesma hora o que acabou de fechar nao prova que ela reabre depois de reiniciar. O cofre so grava o formato novo
+    // depois de um embrulho de teste, feito num boot, abrir em outro (`RootKeyVault.tendPostQuantumCanaryLocked`).
+
+    /// Os embrulhos do formato novo deste aparelho dependem de uma chave guardada como dado, que so um reinicio prova: o cofre
+    /// exige o canario antes da primeira gravacao nele. Falso onde a chave nova e uma chave comum do hardware (a AES do rosto
+    /// no Keystore do Android) e nos aparelhos que nao gravam formato novo.
+    var postQuantumNeedsBootProof: Bool { get }
+    /// O canario dos slots do PIN: so a camada pos-quantica (a chave ML-KEM com o mesmo acesso da dos slots do PIN, so o uso),
+    /// sem a P-256 de fora e sem senha. Nao e segredo: embrulha bytes sorteados que nao abrem nada.
+    func sealPostQuantumCanary(_ secret: SecureBytes) throws -> Data
+    /// Abre o canario dos slots do PIN, sem interface nenhuma.
+    func openPostQuantumCanary(_ blob: Data) throws -> SecureBytes
+}
+
+public extension KeyWrapper {
+    func upgradesWraps(_ slot: WrapSlot) -> Bool { false }
+    func isUpgraded(_ blob: Data, slot: WrapSlot) -> Bool { !HybridWrap.slots.contains(slot) || HybridWrap.isHybrid(blob) }
+    func wrap(_ secret: SecureBytes, slot: WrapSlot, reason: String) throws -> Data { try wrap(secret, slot: slot) }
+    func prepareUpgrade(_ slot: WrapSlot) throws {}
+    func finishUpgrade(_ slot: WrapSlot) {}
+    func abandonUpgrade(_ slot: WrapSlot) {}
+    func fallBackUpgradeKey(_ slot: WrapSlot) -> Bool { false }
+    var biometryWrapAsksFace: Bool { false }
+    var allowsCalculatorTicket: Bool { true }
+    var postQuantumNeedsBootProof: Bool { false }
+    func sealPostQuantumCanary(_ secret: SecureBytes) throws -> Data { throw EnclaveError.unavailable }
+    func openPostQuantumCanary(_ blob: Data) throws -> SecureBytes { throw EnclaveError.unavailable }
+
+    func wrap(_ secret: SecureBytes, slot: WrapSlot, label: Data?, password: Data, postQuantum: Bool) throws -> Data {
+        try Self.checked(try wrap(secret, slot: slot, label: label, password: password), slot: slot, postQuantum: postQuantum, wrapper: self)
+    }
+
+    func wrap(_ secret: SecureBytes, slot: WrapSlot, reason: String, postQuantum: Bool) throws -> Data {
+        try Self.checked(try wrap(secret, slot: slot, reason: reason), slot: slot, postQuantum: postQuantum, wrapper: self)
+    }
+
+    /// Quem nao escolhe o formato embrulho a embrulho: o que saiu tem de ser o pedido.
+    private static func checked(_ blob: Data, slot: WrapSlot, postQuantum: Bool, wrapper: Self) throws -> Data {
+        if postQuantum {
+            guard wrapper.isUpgraded(blob, slot: slot) else { throw EnclaveError.unavailable }
+        } else {
+            guard !HybridWrap.isHybrid(blob) else { throw EnclaveError.failed("formato do embrulho") }
+        }
+        return blob
+    }
+}
+
+/// O embrulho hibrido pos-quantico (docs/cofre-pos-quantico.md §5, 06/12/2026). O ECIES P-256 de sempre, com a chave do slot no
+/// Secure Enclave (a senha do PIN, o Face ID), por fora de uma camada ML-KEM-1024:
+///
+///     embrulho = 0x51 ‖ versao ‖ ECIES_P256(K_slot, camada)
+///     camada   = acesso (1) ‖ tamanho da chave ML-KEM (2) ‖ chave ML-KEM (a `dataRepresentation` do SE, so abre neste chip)
+///                ‖ encapsulado (1568) ‖ sal (16) ‖ ChaChaPoly(K_pq, segredo)
+///     K_pq     = HKDF-SHA256(segredo da ML-KEM, sal, info), info = "escalibur-wallet/v1/pq\0" ‖ slot ‖ 0x51 ‖ versao ‖ acesso
+///
+/// Quem copia o armazenamento e tem um computador quantico quebra a P-256 e chega a camada, mas o segredo da ML-KEM so sai do
+/// Secure Enclave deste aparelho. Uma chave ML-KEM nova a cada embrulho, guardada dentro dele: nenhum item novo no chaveiro.
+/// No aparelho, a senha do PIN continua conferida pela P-256 de fora, um chute de cada vez, como antes.
+public enum HybridWrap {
+    static let marker: UInt8 = 0x51
+    /// 1: a ML-KEM so com o uso da chave privada (o PIN) ou com o rosto (`kbio`).
+    static let version: UInt8 = 1
+    /// Reservado, nunca gravado nesta versao: a ML-KEM presa a senha do PIN, se o teste no iPhone com iOS 26 mostrar que o SE a
+    /// abre (no Mac, com macOS 26.6, nunca abriu; docs/cofre-pos-quantico.md §6). Um embrulho com ela e de uma versao mais nova.
+    static let passwordBoundVersion: UInt8 = 2
+    static let infoPrefix = "escalibur-wallet/v1/pq\u{0}"
+    /// O acesso da chave ML-KEM: so o uso (o PIN fica na P-256 de fora) ou o rosto do cadastro de agora.
+    enum Access: UInt8 { case usage = 0, biometry = 1 }
+
+    /// Os slots que embrulham a RK ou o miolo do Super Security sob o PIN ou o rosto. A `kdev` e so das versoes antigas, e as
+    /// camadas de fora do Super Security (`kand.bio`, `kand.qualquer`) embrulham o miolo, que ja e hibrido.
+    static let slots: Set<WrapSlot> = [.pin, .pinPending, .biometry, .hardenedPINA, .hardenedPINB]
+
+    static func access(for slot: WrapSlot) -> Access { slot == .biometry ? .biometry : .usage }
+
+    /// O embrulho e hibrido, na versao que esta build abre.
+    public static func isHybrid(_ blob: Data) -> Bool {
+        blob.count > 2 && blob[blob.startIndex] == marker && blob[blob.startIndex + 1] == version
+    }
+
+    /// O corpo de fora (o ECIES) e se ha a camada pos-quantica por dentro. Nunca tenta como ECIES puro um embrulho com o
+    /// marcador: com uma versao acima da desta build, e de uma build mais nova (`newerFormat`, nada conferido); com a versao 0
+    /// ou sem corpo, estragado (`failed`).
+    static func split(_ blob: Data) throws -> (body: Data, hybrid: Bool) {
+        guard blob.first == marker else { return (blob, false) }
+        if isHybrid(blob) { return (Data(blob.dropFirst(2)), true) }
+        if blob.count > 2, blob[blob.startIndex + 1] > version { throw EnclaveError.newerFormat }
+        throw EnclaveError.failed("embrulho estragado")
+    }
+
+    static func framed(_ body: Data) -> Data { Data([marker, version]) + body }
+}
+
+/// A ML-KEM-1024 por baixo da camada pos-quantica: a do Secure Enclave no iPhone (`EnclaveMLKEM`), um duble nos testes.
+protocol PostQuantumKEM: Sendable {
+    /// Uma chave nova, so deste embrulho, e o segredo encapsulado para ela. `keyData` so abre neste aparelho.
+    func encapsulateToNewKey(access: HybridWrap.Access) throws -> (keyData: Data, encapsulated: Data, shared: SymmetricKey)
+    /// O segredo, pela chave de `keyData`. `context`: o do Face ID que acabou de abrir a camada de fora (a chave do rosto).
+    func decapsulate(_ encapsulated: Data, keyData: Data, access: HybridWrap.Access, context: LAContext?) throws -> SymmetricKey
+}
+
+/// A camada de dentro do embrulho hibrido (o formato esta em `HybridWrap`).
+enum PostQuantumLayer {
+    static let encapsulatedLength = 1568
+    static let saltLength = 16
+    static let maxKeyData = 8192
+
+    static func info(_ slot: WrapSlot, _ access: HybridWrap.Access) -> Data {
+        Data((HybridWrap.infoPrefix + slot.rawValue).utf8) + [HybridWrap.marker, HybridWrap.version, access.rawValue]
+    }
+
+    static func seal(_ secret: SecureBytes, slot: WrapSlot, kem: any PostQuantumKEM) throws -> SecureBytes {
+        let access = HybridWrap.access(for: slot)
+        let made = try kem.encapsulateToNewKey(access: access)
+        guard made.encapsulated.count == encapsulatedLength, (1...maxKeyData).contains(made.keyData.count) else {
+            throw EnclaveError.failed("camada pos-quantica")
+        }
+        let salt = try SecureBytes.random(count: saltLength)
+        defer { salt.wipe() }
+        let info = info(slot, access)
+        let layerKey = salt.withUnsafeBytes { HKDF<SHA256>.deriveKey(inputKeyMaterial: made.shared, salt: $0, info: info, outputByteCount: 32) }
+        let box = try secret.withUnsafeData { try ChaChaPoly.seal($0, using: layerKey, authenticating: info) }
+        let size = UInt16(made.keyData.count)
+        let out = SecureBytes(capacity: 3 + made.keyData.count + encapsulatedLength + saltLength + box.combined.count)
+        out.append(access.rawValue)
+        out.append(UInt8(size >> 8))
+        out.append(UInt8(size & 0xff))
+        for part in [made.keyData, made.encapsulated] {
+            part.withUnsafeBytes { out.append(contentsOf: $0.bindMemory(to: UInt8.self)) }
+        }
+        salt.withUnsafeBytes { out.append(contentsOf: $0.bindMemory(to: UInt8.self)) }
+        box.combined.withUnsafeBytes { out.append(contentsOf: $0.bindMemory(to: UInt8.self)) }
+        return out
+    }
+
+    /// Abre a camada. O acesso gravado tem de ser o do slot. Erro da ML-KEM ou da tag: `failed`; a recusa do rosto da chave
+    /// ML-KEM (o segundo pedido, se o contexto nao servir para ela): `cancelled`.
+    static func open(_ layer: SecureBytes, slot: WrapSlot, kem: any PostQuantumKEM, context: LAContext?) throws -> SecureBytes {
+        let access = HybridWrap.access(for: slot)
+        let parts: (keyData: Data, encapsulated: Data, salt: Data, box: ChaChaPoly.SealedBox)? = layer.withUnsafeBytes { raw in
+            guard raw.count > 3, raw[0] == access.rawValue else { return nil }
+            let size = Int(raw[1]) << 8 | Int(raw[2])
+            let start = 3 + size
+            guard (1...maxKeyData).contains(size), raw.count >= start + encapsulatedLength + saltLength + 12 + 16,
+                  let box = try? ChaChaPoly.SealedBox(combined: Data(raw[(start + encapsulatedLength + saltLength)...]))
+            else { return nil }
+            return (Data(raw[3..<start]), Data(raw[start..<start + encapsulatedLength]),
+                    Data(raw[(start + encapsulatedLength)..<(start + encapsulatedLength + saltLength)]), box)
+        }
+        guard let parts else { throw EnclaveError.failed("camada pos-quantica") }
+        let shared: SymmetricKey
+        do {
+            shared = try kem.decapsulate(parts.encapsulated, keyData: parts.keyData, access: access, context: context)
+        } catch let error as EnclaveError {
+            throw error
+        } catch {
+            throw PostQuantumLayer.classify(error)
+        }
+        let info = info(slot, access)
+        let layerKey = HKDF<SHA256>.deriveKey(inputKeyMaterial: shared, salt: parts.salt, info: info, outputByteCount: 32)
+        guard var plain = try? ChaChaPoly.open(parts.box, using: layerKey, authenticating: info) else {
+            throw EnclaveError.failed("camada pos-quantica")
+        }
+        return SecureBytes.consuming(&plain)
+    }
+
+    /// A recusa de autenticacao (o rosto cancelado ou nao reconhecido) e "nao desta vez", como no ECIES; o resto e falha.
+    static func classify(_ error: Error) -> EnclaveError {
+        let nsError = error as NSError
+        #if canImport(Security) && canImport(LocalAuthentication)
+        if nsError.domain == LAErrorDomain || nsError.code == Int(errSecUserCanceled) || nsError.code == Int(errSecAuthFailed) {
+            return .cancelled
+        }
+        #endif
+        return .failed("camada pos-quantica")
+    }
 }
 
 /// O que um desembrulho do slot do PIN abriu, e com que chave.
@@ -163,6 +378,12 @@ public enum EnclaveError: Error, Equatable, Sendable {
     /// O Secure Enclave nem chegou a avaliar a senha: a credencial nao entrou no contexto, ou nenhuma chave da etiqueta podia
     /// responder (mais chaves que o limite, nenhuma recusou). Como `locked`, nada foi conferido (rodada 2, revisao 1, M3).
     case notEvaluated
+    /// A P-256 do slot do PIN aceitou a senha e a camada pos-quantica por dentro nao abriu: o PIN esta certo. Nunca conta
+    /// tentativa nem apaga (revisoes do cofre pos-quantico de 06/12/2026).
+    case pinProven
+    /// O embrulho e de uma versao mais nova do app (o marcador do hibrido com uma versao que esta nao conhece). Nada foi
+    /// conferido: a tentativa volta. Diferente de um embrulho estragado (`failed`).
+    case newerFormat
 }
 
 #if canImport(Security)
@@ -193,16 +414,126 @@ public final class SecureEnclaveWrapper: KeyWrapper, @unchecked Sendable {
     private let tagPrefix: String
     private static let algorithm = SecKeyAlgorithm.eciesEncryptionCofactorVariableIVX963SHA256AESGCM
     private let keychain: any EnclaveKeychain
+    /// A ML-KEM da camada pos-quantica (docs/cofre-pos-quantico.md): a do SE deste aparelho, so com o iOS 26 e se ela abrir o
+    /// que fecha (`systemPostQuantum`). Nil: os embrulhos saem so em ECIES, como antes, e nada migra.
+    private let injectedPostQuantum: (any PostQuantumKEM)?
+    private let usesSystemPostQuantum: Bool
 
     public init() {
         keychain = SystemEnclaveKeychain()
         tagPrefix = Self.tagPrefix
+        injectedPostQuantum = nil
+        usesSystemPostQuantum = true
     }
 
-    /// So para os testes: o duble do chaveiro no lugar do sistema.
-    init(keychain: any EnclaveKeychain) {
+    /// So para os testes: o duble do chaveiro no lugar do sistema e, se quiser, uma ML-KEM (o duble em software ou a do SE).
+    init(keychain: any EnclaveKeychain, postQuantum: (any PostQuantumKEM)? = nil) {
         self.keychain = keychain
         tagPrefix = Self.tagPrefix
+        injectedPostQuantum = postQuantum
+        usesSystemPostQuantum = false
+    }
+
+    /// A ML-KEM que abre: a do SE sempre que o aparelho a tem. Nunca depende do teste de `sealingPostQuantum`: um processo
+    /// que acordou com o iPhone bloqueado (o SE nao cria chave nenhuma, visto neste Mac em 06/12/2026, AKS -536870174) ainda
+    /// abre o que ja e hibrido quando o dono desbloquear.
+    var postQuantum: (any PostQuantumKEM)? { usesSystemPostQuantum ? Self.systemPostQuantum : injectedPostQuantum }
+    /// A ML-KEM que fecha: a do SE so depois de ela devolver o segredo que encapsulou (`systemPostQuantumPassed`).
+    var sealingPostQuantum: (any PostQuantumKEM)? { usesSystemPostQuantum ? Self.systemPostQuantumPassed : injectedPostQuantum }
+
+    static let systemPostQuantum: (any PostQuantumKEM)? = {
+        guard #available(iOS 26.0, macOS 26.0, *), SecureEnclave.isAvailable else { return nil }
+        return EnclaveMLKEM()
+    }()
+
+    private static let selfTestLock = NSLock()
+    nonisolated(unsafe) private static var selfTestPassed = false
+    nonisolated(unsafe) private static var selfTestFailedAt: TimeInterval?
+
+    /// A ML-KEM do SE, se ela abriu o que fechou numa chave temporaria (so na memoria). O sucesso fica guardado; a falha (o
+    /// aparelho bloqueado, por exemplo), so por um minuto, e e tentada de novo depois: dentro de uma mesma operacao do cofre a
+    /// resposta nao muda (o cabecalho do Super Security diz o formato antes do embrulho). Sem o teste, nada vai para o formato
+    /// novo: um chip que criasse a chave e nao a abrisse travaria cada migracao na conferencia, a cada desbloqueio.
+    static var systemPostQuantumPassed: (any PostQuantumKEM)? {
+        guard let kem = systemPostQuantum else { return nil }
+        selfTestLock.lock(); defer { selfTestLock.unlock() }
+        if selfTestPassed { return kem }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let failed = selfTestFailedAt, now - failed < 60 { return nil }
+        guard let made = try? kem.encapsulateToNewKey(access: .usage),
+              let back = try? kem.decapsulate(made.encapsulated, keyData: made.keyData, access: .usage, context: nil),
+              Self.sameKey(made.shared, back)
+        else {
+            selfTestFailedAt = now
+            return nil
+        }
+        selfTestPassed = true
+        return kem
+    }
+
+    /// Os dois segredos, em tempo constante e sem copia: nenhum `Array` solto com o segredo na memoria.
+    static func sameKey(_ a: SymmetricKey, _ b: SymmetricKey) -> Bool {
+        a.withUnsafeBytes { x in
+            b.withUnsafeBytes { y in
+                guard x.count == y.count else { return false }
+                var diff: UInt8 = 0
+                for i in 0..<x.count { diff |= x[i] ^ y[i] }
+                return diff == 0
+            }
+        }
+    }
+
+    public func upgradesWraps(_ slot: WrapSlot) -> Bool { HybridWrap.slots.contains(slot) && sealingPostQuantum != nil }
+
+    /// A chave ML-KEM de cada embrulho e a `dataRepresentation` do Secure Enclave, guardada dentro dele: o teste de
+    /// `systemPostQuantumPassed` abre na mesma chamada o que fechou, e nao diz se ela reabre depois de reiniciar.
+    public var postQuantumNeedsBootProof: Bool { true }
+
+    /// So a camada de dentro, com a mesma ML-KEM e o mesmo acesso (`.usage`) dos slots do PIN e do miolo do Super Security.
+    public func sealPostQuantumCanary(_ secret: SecureBytes) throws -> Data {
+        guard let kem = sealingPostQuantum else { throw EnclaveError.unavailable }
+        let layer = try PostQuantumLayer.seal(secret, slot: Self.canarySlot, kem: kem)
+        defer { layer.wipe() }
+        return layer.withUnsafeBytes { Data($0) }
+    }
+
+    /// Pelo mesmo caminho do slot do PIN depois da P-256 (`decryptPIN` -> `openLayer`, sem contexto): nenhuma interface.
+    public func openPostQuantumCanary(_ blob: Data) throws -> SecureBytes {
+        guard let kem = postQuantum else { throw EnclaveError.unavailable }
+        let layer = SecureBytes(capacity: max(blob.count, 1))
+        blob.withUnsafeBytes { layer.append(contentsOf: $0.bindMemory(to: UInt8.self)) }
+        defer { layer.wipe() }
+        return try PostQuantumLayer.open(layer, slot: Self.canarySlot, kem: kem, context: nil)
+    }
+
+    /// O slot que da o acesso e o rotulo da camada do canario: o do PIN (`HybridWrap.access(for:)` = `.usage`).
+    static let canarySlot = WrapSlot.pin
+
+    /// O embrulho de um slot. `postQuantum` nil: hibrido nos slots de `HybridWrap.slots` quando ha a ML-KEM, ECIES puro no
+    /// resto. Verdadeiro: hibrido, e sem a ML-KEM agora, `unavailable` (nunca cai para o ECIES). Falso: o ECIES de antes.
+    private func seal(_ secret: SecureBytes, slot: WrapSlot, with key: SecKey, postQuantum: Bool? = nil) throws -> Data {
+        guard HybridWrap.slots.contains(slot) else {
+            if postQuantum == true { throw EnclaveError.unavailable }
+            return try encrypt(secret, with: key)
+        }
+        let kem: (any PostQuantumKEM)?
+        switch postQuantum {
+        case nil: kem = sealingPostQuantum
+        case true?:
+            guard let ready = sealingPostQuantum else { throw EnclaveError.unavailable }
+            kem = ready
+        case false?: kem = nil
+        }
+        guard let kem else { return try encrypt(secret, with: key) }
+        let layer = try PostQuantumLayer.seal(secret, slot: slot, kem: kem)
+        defer { layer.wipe() }
+        return HybridWrap.framed(try encrypt(layer, with: key))
+    }
+
+    /// A camada de dentro, ja fora do ECIES. Sem a ML-KEM aqui, o embrulho nao abre (nunca vira outro erro).
+    private func openLayer(_ layer: SecureBytes, slot: WrapSlot, context: LAContext?) throws -> SecureBytes {
+        guard HybridWrap.slots.contains(slot), let kem = postQuantum else { throw EnclaveError.failed("camada pos-quantica") }
+        return try PostQuantumLayer.open(layer, slot: slot, kem: kem, context: context)
     }
 
     #if DEBUG
@@ -212,6 +543,8 @@ public final class SecureEnclaveWrapper: KeyWrapper, @unchecked Sendable {
         precondition(experimentPrefix.hasPrefix(EnclaveSpike.prefix + "."), "so etiquetas do experimento")
         keychain = SystemEnclaveKeychain()
         tagPrefix = experimentPrefix
+        injectedPostQuantum = nil
+        usesSystemPostQuantum = false
     }
     #endif
 
@@ -370,6 +703,14 @@ public final class SecureEnclaveWrapper: KeyWrapper, @unchecked Sendable {
     }
 
     public func wrap(_ secret: SecureBytes, slot: WrapSlot) throws -> Data {
+        try wrap(secret, slot: slot, plan: nil)
+    }
+
+    public func wrap(_ secret: SecureBytes, slot: WrapSlot, reason: String, postQuantum: Bool) throws -> Data {
+        try wrap(secret, slot: slot, plan: postQuantum)
+    }
+
+    private func wrap(_ secret: SecureBytes, slot: WrapSlot, plan: Bool?) throws -> Data {
         // A kand.qualquer so embrulha o miolo, o ECIES da kand.pin, bem maior que a RK: um
         // segredo do tamanho dela nunca passa por aqui.
         if slot == .hardenedBiometryAny, secret.count <= 32 { throw EnclaveError.failed("kand.qualquer so embrulha o miolo") }
@@ -377,7 +718,7 @@ public final class SecureEnclaveWrapper: KeyWrapper, @unchecked Sendable {
         guard !slot.usesPassword else { throw EnclaveError.failed("o slot do PIN embrulha com a senha") }
         let context = Self.context(for: slot)
         defer { context.invalidate() }
-        return try encrypt(secret, with: privateKey(slot, context: context))
+        return try seal(secret, slot: slot, with: privateKey(slot, context: context), postQuantum: plan)
     }
 
     public func wrap(_ secret: SecureBytes, slot: WrapSlot, password: Data) throws -> Data {
@@ -387,13 +728,21 @@ public final class SecureEnclaveWrapper: KeyWrapper, @unchecked Sendable {
     /// Sem rotulo, so com uma chave na etiqueta: com mais de uma nao se sabe qual e a do cofre, e embrulhar para a errada
     /// faria um registro que o PIN certo nao abre.
     public func wrap(_ secret: SecureBytes, slot: WrapSlot, label: Data?, password: Data) throws -> Data {
+        try wrap(secret, slot: slot, label: label, password: password, plan: nil)
+    }
+
+    public func wrap(_ secret: SecureBytes, slot: WrapSlot, label: Data?, password: Data, postQuantum: Bool) throws -> Data {
+        try wrap(secret, slot: slot, label: label, password: password, plan: postQuantum)
+    }
+
+    private func wrap(_ secret: SecureBytes, slot: WrapSlot, label: Data?, password: Data, plan: Bool?) throws -> Data {
         guard slot.usesPassword else { throw EnclaveError.failed("senha so nos slots do PIN") }
         guard password != Self.deletionCredential else { throw EnclaveError.failed("credencial") }
         let context = try Self.context(for: slot, password: password)
         defer { Self.release(context) }
         let keys = try pinKeys(slot, label: label, context: context)
         guard keys.count == 1 else { throw EnclaveError.failed("mais de uma chave na etiqueta") }
-        return try encrypt(secret, with: keys[0].key)
+        return try seal(secret, slot: slot, with: keys[0].key, postQuantum: plan)
     }
 
     /// As chaves do slot do PIN, pelo contexto com a credencial. Nenhuma: `keyMissing`, como a busca de antes.
@@ -486,12 +835,18 @@ public final class SecureEnclaveWrapper: KeyWrapper, @unchecked Sendable {
         if status == errSecItemNotFound { return (opened, .gone) }
         guard status == errSecSuccess, let item else { return (opened, .unknown) }
         let key = item as! SecKey  // swiftlint:disable:this force_cast
+        // A vigia pode ser hibrida (o rk.bio.novo conferido no proximo rosto): a camada de dentro no mesmo contexto, mudo.
+        guard let parts = try? HybridWrap.split(watch) else { return (opened, .unknown) }
         var error: Unmanaged<CFError>?
-        guard let plain = SecKeyCreateDecryptedData(key, Self.algorithm, watch as CFData, &error) else {
+        guard let plain = SecKeyCreateDecryptedData(key, Self.algorithm, parts.body as CFData, &error) else {
             _ = error?.takeRetainedValue()
             return (opened, .unknown)
         }
-        return (opened, .opened(SecureBytes.consuming(plain)))
+        let outer = SecureBytes.consuming(plain)
+        guard parts.hybrid else { return (opened, .opened(outer)) }
+        defer { outer.wipe() }
+        guard let inner = try? openLayer(outer, slot: watchSlot, context: context) else { return (opened, .unknown) }
+        return (opened, .opened(inner))
     }
 
     /// O unico lugar que monta o contexto de uma chamada a uma chave do SE, pela chave e nao por quem chama:
@@ -541,6 +896,7 @@ public final class SecureEnclaveWrapper: KeyWrapper, @unchecked Sendable {
     static let deletionCredential = Data("escalibur-wallet/v1/apagar-chave-do-pin".utf8)
 
     private func decrypt(_ blob: Data, slot: WrapSlot, context: LAContext) throws -> SecureBytes {
+        let (body, hybrid) = try HybridWrap.split(blob)
         let key: SecKey
         do {
             key = try privateKey(slot, context: context)
@@ -548,7 +904,7 @@ public final class SecureEnclaveWrapper: KeyWrapper, @unchecked Sendable {
             throw EnclaveError.keyMissing
         }
         var error: Unmanaged<CFError>?
-        guard let plain = SecKeyCreateDecryptedData(key, Self.algorithm, blob as CFData, &error) else {
+        guard let plain = SecKeyCreateDecryptedData(key, Self.algorithm, body as CFData, &error) else {
             let nsError = (error?.takeRetainedValue() as Error?).map { $0 as NSError }
             // Qualquer recusa da autenticacao (cancelar, ligacao chegando, bloqueio por
             // tentativas, rosto nao reconhecido) e "nao desta vez", nao "a biometria
@@ -558,7 +914,18 @@ public final class SecureEnclaveWrapper: KeyWrapper, @unchecked Sendable {
             }
             throw EnclaveError.failed("desembrulho")
         }
-        return SecureBytes.consuming(plain)
+        let outer = SecureBytes.consuming(plain)
+        guard hybrid else { return outer }
+        defer { outer.wipe() }
+        // A chave do rosto: o contexto que acabou de passar pelo Face ID abre tambem a ML-KEM (`.biometryCurrentSet`), sem
+        // interface. Se ela pedisse outro rosto, falha aqui, limpa: nunca dois Face ID numa abertura. O rosto ja foi aceito pela
+        // P-256: a falha da camada de dentro nunca e "rosto recusado" (que a migracao nao conta), e sim `failed`.
+        context.interactionNotAllowed = true
+        do {
+            return try openLayer(outer, slot: slot, context: context)
+        } catch {
+            throw EnclaveError.failed("camada pos-quantica")
+        }
     }
 }
 
@@ -573,6 +940,15 @@ extension SecureEnclaveWrapper {
         case .biometry, .hardenedBiometry: return [.privateKeyUsage, .biometryCurrentSet]
         case .hardenedBiometryAny: return [.privateKeyUsage, .biometryAny]
         case .pin, .pinPending, .hardenedPINA, .hardenedPINB: return [.privateKeyUsage, .applicationPassword]
+        }
+    }
+
+    /// As flags da chave ML-KEM de cada embrulho hibrido. Nunca `.applicationPassword` (a do SE nao abre com ela, medido no Mac
+    /// em 06/12/2026): a senha do PIN fica na P-256 de fora. A do rosto segue o cadastro, como a `kbio`.
+    static func postQuantumFlags(_ access: HybridWrap.Access) -> SecAccessControlCreateFlags {
+        switch access {
+        case .usage: return [.privateKeyUsage]
+        case .biometry: return [.privateKeyUsage, .biometryCurrentSet]
         }
     }
 
@@ -666,9 +1042,16 @@ extension SecureEnclaveWrapper {
         var outcomes: [CandidateOutcome] = []
         for candidate in keys.prefix(Self.maxCandidates) {
             do {
-                return PINUnwrap(secret: try Self.decryptPIN(blob, with: candidate.key), label: candidate.label, candidates: keys.count)
+                return PINUnwrap(secret: try decryptPIN(blob, slot: slot, with: candidate.key), label: candidate.label, candidates: keys.count)
             } catch EnclaveError.wrongPassword {
                 outcomes.append(.refused)
+            } catch EnclaveError.pinProven {
+                // Esta chave aceitou a senha e o ECIES dela abriu: e a do embrulho, e nenhuma outra abriria. Decide.
+                outcomes.append(.proven)
+                break
+            } catch EnclaveError.newerFormat {
+                // O embrulho e de uma versao mais nova: nenhuma candidata o le.
+                throw EnclaveError.newerFormat
             } catch {
                 outcomes.append(.failed)
             }
@@ -676,8 +1059,9 @@ extension SecureEnclaveWrapper {
         throw Self.verdict(outcomes, total: keys.count)
     }
 
-    /// O que uma candidata que nao abriu respondeu: recusou a senha (o SE a avaliou), ou falhou por outro motivo.
-    enum CandidateOutcome: Equatable { case refused, failed }
+    /// O que uma candidata que nao abriu respondeu: recusou a senha (o SE a avaliou), aceitou a senha e a camada de dentro
+    /// nao abriu, ou falhou por outro motivo.
+    enum CandidateOutcome: Equatable { case refused, proven, failed }
 
     /// O erro quando nenhuma candidata abriu:
     /// - mais chaves que o limite e nenhuma recusou: `notEvaluated` (a do cofre pode estar entre as que ficaram de fora, e nada
@@ -688,13 +1072,29 @@ extension SecureEnclaveWrapper {
     ///   sobra plantada ao lado de uma chave que falha (rodada 2, revisao 1, B6; revisao 3, BAIXO-3);
     /// - so recusas: `wrongPassword` (conta, e e o PIN errado de sempre);
     /// - o resto: `failed` (conta, nunca e PIN errado).
+    /// - antes de tudo, uma candidata que aceitou a senha: `pinProven` (o PIN esta certo; nunca conta).
     static func verdict(_ outcomes: [CandidateOutcome], total: Int) -> EnclaveError {
+        if outcomes.contains(.proven) { return .pinProven }
         let refused = outcomes.contains(.refused)
         if total > maxCandidates, !refused { return .notEvaluated }
         if total > maxCandidates { return .failed("chaves demais na etiqueta") }
         if refused, outcomes.contains(.failed) { return .failed("desembrulho") }
         if refused { return .wrongPassword }
         return .failed("desembrulho")
+    }
+
+    /// O desembrulho de um slot do PIN, nos dois formatos. A camada pos-quantica so e aberta depois de a P-256 de fora aceitar a
+    /// senha: dali em diante, nenhum erro e PIN errado. `pinProven`: o PIN esta certo, e o cofre devolve a tentativa.
+    func decryptPIN(_ blob: Data, slot: WrapSlot, with key: SecKey) throws -> SecureBytes {
+        let (body, hybrid) = try HybridWrap.split(blob)
+        let outer = try Self.decryptPIN(body, with: key)
+        guard hybrid else { return outer }
+        defer { outer.wipe() }
+        do {
+            return try openLayer(outer, slot: slot, context: nil)
+        } catch {
+            throw EnclaveError.pinProven
+        }
     }
 
     static func decryptPIN(_ blob: Data, with key: SecKey) throws -> SecureBytes {
@@ -724,6 +1124,32 @@ extension SecureBytes {
             memset_s(UnsafeMutableRawPointer(mutating: pointer), length, 0, length)
         }
         return out
+    }
+}
+
+/// A ML-KEM-1024 do Secure Enclave (iOS 26). A chave nasce para um embrulho so e nunca vai para o chaveiro: a
+/// `dataRepresentation` (a chave cifrada pelo SE deste aparelho) fica dentro do proprio embrulho. Medido no Mac em 06/12/2026:
+/// criar, 30 ms; carregar e abrir, 5 ms; `dataRepresentation` de 1921 bytes; a representacao adulterada e recusada pelo SE.
+@available(iOS 26.0, macOS 26.0, *)
+struct EnclaveMLKEM: PostQuantumKEM {
+    func encapsulateToNewKey(access: HybridWrap.Access) throws -> (keyData: Data, encapsulated: Data, shared: SymmetricKey) {
+        var error: Unmanaged<CFError>?
+        guard let control = SecAccessControlCreateWithFlags(nil, KeychainStore.accessibility, SecureEnclaveWrapper.postQuantumFlags(access), &error) else {
+            _ = error?.takeRetainedValue()
+            throw EnclaveError.failed("controle de acesso")
+        }
+        do {
+            let key = try SecureEnclave.MLKEM1024.PrivateKey(accessControl: control)
+            let result = try key.publicKey.encapsulate()
+            return (key.dataRepresentation, result.encapsulated, result.sharedSecret)
+        } catch {
+            throw EnclaveError.unavailable
+        }
+    }
+
+    func decapsulate(_ encapsulated: Data, keyData: Data, access: HybridWrap.Access, context: LAContext?) throws -> SymmetricKey {
+        let key = try SecureEnclave.MLKEM1024.PrivateKey(dataRepresentation: keyData, authenticationContext: context)
+        return try key.decapsulate(encapsulated)
     }
 }
 

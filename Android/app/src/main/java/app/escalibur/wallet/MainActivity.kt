@@ -138,7 +138,13 @@ class MainActivity : ComponentActivity() {
         if (primeiraVindaDoProcesso) {
             primeiraVindaDoProcesso = false
         } else {
-            lifecycleScope.launch { Ciclo.voltou() }
+            lifecycleScope.launch {
+                Ciclo.voltou()
+                // O nucleo ja respondeu: o teclado volta ao modo do manifesto (`adjustResize`, sem forcar escondido).
+                if (Ciclo.primeiroPlano) {
+                    window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                }
+            }
         }
     }
 
@@ -164,6 +170,13 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        // Modo calculadora: o teclado do celular fecha ja, e nao reabre sozinho na volta por cima da capa e da calculadora,
+        // enquanto o nucleo decide se trava (relato do dono, 10/12/2026). Na volta com a carteira ainda aberta, o modo de
+        // sempre volta, e o toque no campo abre o teclado.
+        if (app.escalibur.wallet.ui.calculadora.ModoCalculadora.ligado) {
+            getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.hideSoftInputFromWindow(window.decorView.windowToken, 0)
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
         Ciclo.foiParaSegundoPlano()
         super.onStop()
     }

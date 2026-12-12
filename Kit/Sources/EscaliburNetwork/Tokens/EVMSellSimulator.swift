@@ -37,6 +37,15 @@ actor EVMSellSimulator {
         func add(_ error: Error) { lock.withLock { stored.append(error) } }
     }
 
+    /// Os provedores que falharam pela rede numa rodada (`retriable`), para a nova tentativa. `take` esvazia.
+    final class RoundFailures: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: [ProviderPool.Provider] = []
+
+        func add(_ provider: ProviderPool.Provider) { lock.withLock { stored.append(provider) } }
+        func take() -> [ProviderPool.Provider] { lock.withLock { defer { stored = [] }; return stored } }
+    }
+
     typealias Provider = ProviderPool.Provider
 
     let transport: ReaderTransport
@@ -44,10 +53,24 @@ actor EVMSellSimulator {
     let providers: [String: [Provider]]
     private var pools: [String: ProviderPool] = [:]
 
-    init(transport: ReaderTransport = HTTPClient.shared, evm: EVMReader = .shared, providers: [String: [Provider]] = Endpoints.tradeSimulation) {
+    /// As pausas antes de perguntar de novo, numa rodada de `eth_simulateV1`, a quem falhou pela rede (429, timeout): as
+    /// mesmas do `TradeStateReader.collect`. Os testes encurtam.
+    let retryPauses: [Duration]
+    static let defaultRetryPauses: [Duration] = [.milliseconds(500), .milliseconds(1_500), .milliseconds(3_000)]
+
+    /// Falha de rede que vale perguntar de novo depois de uma pausa: o limite (429), o timeout, a queda. A resposta grande
+    /// demais e o host recusado nao: o primeiro e o token, o segundo nunca muda.
+    static func retriable(_ error: Error) -> Bool {
+        guard let failure = error as? HTTPClient.Failure else { return false }
+        return failure != .tooLarge && failure != .hostNotAllowed
+    }
+
+    init(transport: ReaderTransport = HTTPClient.shared, evm: EVMReader = .shared, providers: [String: [Provider]] = Endpoints.tradeSimulation,
+         retryPauses: [Duration] = EVMSellSimulator.defaultRetryPauses) {
         self.transport = transport
         self.evm = evm
         self.providers = providers
+        self.retryPauses = retryPauses
     }
 
     private func pool(_ chain: Chain) -> ProviderPool? {
@@ -158,6 +181,7 @@ actor EVMSellSimulator {
         provisional: Provisional?
     ) async throws -> EVMSellOutcome {
         typealias S = EVMSellSimulation
+        let pauses = retryPauses
         let transport = self.transport
         let evm = self.evm
         let block = BigUInt(pin).hexString
@@ -265,19 +289,47 @@ actor EVMSellSimulator {
         /// Uma rodada: os blocos mandados, os retornos dos que interessam (por numero), iguais
         /// nas duas fontes. `afterBuy`: a compra ja passou nas fontes, e o erro de qualquer
         /// provedor que so o token provoca (`saleBreaking`) decide, mesmo com outro respondendo.
+        ///
+        /// Quem pergunta (08/12/2026, como o `TradeStateReader.collect`): todos os donos, os do banco do disjuntor por ultimo
+        /// (`ProviderPool.everyone`), em vez de so os disponiveis; antes, com o dRPC no banco e o MEV Blocker recusando uma
+        /// vez, sobrava uma fonte e a checagem falhava na hora. Quem falhou pela rede (`retriable`) e perguntado de novo depois
+        /// das pausas de `retryPauses`. Continuam exigidas duas respostas de donos distintos, e iguais. `drawn: false`: a
+        /// ordem de `everyone` ja vem sorteada entre os que nao estao no banco, e sortear de novo poria o do banco na frente.
         @Sendable func round(_ blocks: [StrictJSON], numbers: [UInt64], afterBuy: Bool) async throws -> [[S.CallResult]] {
             let payload: StrictJSON = .object(["blockStateCalls": .array(blocks), "validation": .bool(false)])
             let seen = RoundErrors()
-            let (answers, lastError) = await Quorum.gather(await pool.available(), pool: pool, count: 2) { provider in
+            let failed = RoundFailures()
+            let ask: @Sendable (Provider) async throws -> [[S.CallResult]] = { provider in
                 do {
                     return try Self.parseSimulation(try await rpc(provider, "eth_simulateV1", [payload, .string(block)]), numbers: numbers)
                 } catch {
                     seen.add(error)
+                    if Self.retriable(error) { failed.add(provider) }
                     throw error
                 }
             }
+            var (answers, lastError) = await Quorum.gather(await pool.everyone(), pool: pool, count: 2, drawn: false, ask)
             if Task.isCancelled { throw CancellationError() }
             if afterBuy, let broken = Self.saleBreaking(seen.all) { throw broken }
+            for pause in pauses where answers.count < 2 {
+                let owners = Set(answers.map(\.provider.operatorName))
+                var again: [Provider] = []
+                for provider in failed.take() where !owners.contains(provider.operatorName) && !again.contains(where: { $0.operatorName == provider.operatorName }) {
+                    again.append(provider)
+                }
+                if again.isEmpty { break }
+                try? await Task.sleep(for: pause)
+                if Task.isCancelled { throw CancellationError() }
+                for provider in again where answers.count < 2 && !answers.contains(where: { $0.provider.operatorName == provider.operatorName }) {
+                    do {
+                        answers.append((provider, try await ask(provider)))
+                        await pool.reportSuccess(provider)
+                    } catch {
+                        lastError = error
+                    }
+                }
+                if afterBuy, let broken = Self.saleBreaking(seen.all) { throw broken }
+            }
             // Daqui, como `Quorum.collect`.
             guard answers.count >= 2 else {
                 if answers.isEmpty, let lastError { throw lastError }

@@ -42,7 +42,9 @@ final class PriceAlertsTests: XCTestCase {
 
     func testEnableAndPickCoin() {
         let app = XCUIApplication()
-        app.launchArguments = ["-reset", "-demo", "-tela", "ajustes"]
+        // A lista do Mercado vem das respostas gravadas (`-rede-gravada`): o limite do CoinGecko ao vivo derrubava este teste.
+        let recorded = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/rede-gravada")
+        app.launchArguments = ["-reset", "-demo", "-tela", "ajustes", "-rede-gravada", recorded.path]
         app.launch()
         let row = app.buttons["ajustes-alertas"]
         XCTAssertTrue(row.waitForExistence(timeout: 30))
@@ -75,7 +77,9 @@ final class PriceAlertsTests: XCTestCase {
 
     func testBellOnCoinPage() {
         let app = XCUIApplication()
-        app.launchArguments = ["-reset", "-demo", "-tela", "moeda"]
+        // A lista do Mercado vem das respostas gravadas (`-rede-gravada`): o limite do CoinGecko ao vivo derrubava este teste.
+        let recorded = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/rede-gravada")
+        app.launchArguments = ["-reset", "-demo", "-tela", "moeda", "-rede-gravada", recorded.path]
         app.launch()
         let bell = app.buttons["Avisar sobre o preço desta moeda"]
         XCTAssertTrue(bell.waitForExistence(timeout: 30), "a pagina do bitcoin abre pelo caminho do alerta, com o sino")

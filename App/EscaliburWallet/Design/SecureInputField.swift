@@ -32,11 +32,15 @@ struct SecureInputField: UIViewRepresentable {
     /// Se o campo esta com o teclado, para quem desenha o cursor por cima.
     var editing: Binding<Bool>? = nil
     var onSubmit: (() -> Void)?
+    /// Sempre no Safe Keyboard, sem o globo, com o ajuste ligado ou nao: o codigo com letras no lugar do PIN (07/12/2026).
+    /// O teclado entra antes de o campo abrir, e o do iPhone nunca aparece nele.
+    var forcesSafeKeyboard = false
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> UITextField {
-        let field = UITextField()
+        // O codigo no lugar do PIN: sem colar, copiar, recortar, selecionar, trocar nem ler texto da camera.
+        let field = forcesSafeKeyboard ? NoPasteTextField() : UITextField()
         field.delegate = context.coordinator
         context.coordinator.field = field
         field.isSecureTextEntry = true
@@ -56,6 +60,7 @@ struct SecureInputField: UIViewRepresentable {
         field.font = .systemFont(ofSize: 20, weight: .medium)
         field.attributedPlaceholder = NSAttributedString(string: placeholder, attributes: [.foregroundColor: UIColor(Palette.inkDead)])
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        if forcesSafeKeyboard { SafeKeyboardInstaller.shared.forceSafeKeyboard(on: field) }
         if focusOnAppear { DispatchQueue.main.async { field.becomeFirstResponder() } }
         if reveal != nil {
             let press = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pressed(_:)))
@@ -142,6 +147,9 @@ struct SecureInputField: UIViewRepresentable {
         func textField(_ field: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
             // Revelado, o campo so mostra: editar no meio do texto a mostra nao existe.
             guard parent.reveal?.wrappedValue != true else { return false }
+            // O codigo no lugar do PIN so entra tecla a tecla pelo Safe Keyboard: um texto de mais de um caractere de uma vez
+            // (colado, arrastado de outro app, ditado, preenchido) nao entra (revisao de 07/12/2026).
+            if parent.forcesSafeKeyboard, string.count > 1 { return false }
             let buffer = parent.buffer
             // O buffer so cresce no fim. Uma troca a partir de `range.location` corta dali
             // em diante e escreve o novo: selecionar tudo e digitar apaga tudo e fica so a
@@ -193,6 +201,40 @@ struct SecureInputField: UIViewRepresentable {
     }
 }
 
+/// O campo do codigo no lugar do PIN (revisao de 07/12/2026): o menu de edicao nao oferece colar (em nenhuma forma), recortar,
+/// copiar, selecionar, trocar, nem o texto da camera, e o campo nao aceita colar pelo sistema (`pasteConfiguration`). Os itens
+/// do menu que o iOS acrescenta sem nome publico (com "_") tambem nao, e o "replace:" sai pelo nome (sem montar seletor por
+/// texto, que a regra de reflexao do verificador proibe).
+final class NoPasteTextField: UITextField {
+    private static let refused: Set<Selector> = [
+        #selector(UIResponderStandardEditActions.paste(_:)),
+        #selector(UIResponderStandardEditActions.pasteAndMatchStyle(_:)),
+        #selector(UIResponderStandardEditActions.pasteAndGo(_:)),
+        #selector(UIResponderStandardEditActions.pasteAndSearch(_:)),
+        #selector(UIResponderStandardEditActions.cut(_:)),
+        #selector(UIResponderStandardEditActions.copy(_:)),
+        #selector(UIResponderStandardEditActions.select(_:)),
+        #selector(UIResponderStandardEditActions.selectAll(_:)),
+        #selector(UIResponder.captureTextFromCamera(_:)),
+    ]
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        pasteConfiguration = nil
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        let name = NSStringFromSelector(action)
+        if Self.refused.contains(action) || name.hasPrefix("_") || name.lowercased().contains("paste") || name.lowercased().contains("replace") {
+            return false
+        }
+        return super.canPerformAction(action, withSender: sender)
+    }
+}
+
 /// O campo de senha com moldura, no padrao de campo do app.
 struct PasswordBox: View {
     let buffer: SecureBytes
@@ -208,12 +250,14 @@ struct PasswordBox: View {
     var glyphs: ((UInt64) -> String)? = nil
     /// Zera ao sair do app ou travar (`SecureInputField.wipesOnLeave`).
     var wipesOnLeave = false
+    /// Sempre no Safe Keyboard (`SecureInputField.forcesSafeKeyboard`).
+    var forcesSafeKeyboard = false
     @State private var editing = false
 
     var body: some View {
         let ciphered = glyphs != nil && length > 0 && reveal?.wrappedValue != true
         SecureInputField(buffer: buffer, wipesOnLeave: wipesOnLeave, length: $length, placeholder: placeholder, focusOnAppear: focusOnAppear, reveal: reveal,
-                         concealed: ciphered, editing: $editing, onSubmit: onSubmit)
+                         concealed: ciphered, editing: $editing, onSubmit: onSubmit, forcesSafeKeyboard: forcesSafeKeyboard)
             // O campo na altura inteira da caixa: segurar o dedo em qualquer ponto dela mostra o
             // texto, e nao so perto da linha do cursor (pedido do dono, 23/10/2026).
             .frame(maxHeight: .infinity)

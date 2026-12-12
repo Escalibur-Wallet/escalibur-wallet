@@ -87,8 +87,9 @@ struct XRPLSendEngine: SendEngine {
                 : " " + (account.ownerCount == 1
                     ? kitText("Inclui 1 objeto da conta, como linha de confiança ou oferta aberta.")
                     : kitText("Inclui \(account.ownerCount) objetos da conta, como linha de confiança ou oferta aberta."))
-            return Spendable(
-                amount: XRPLPlanner.spendable(account: account, ledger: ledger).subtractingReportingUnderflow(fee) ?? BigUInt(),
+            let free = XRPLPlanner.spendable(account: account, ledger: ledger)
+            return .native(
+                maximum: free.subtractingReportingUnderflow(fee) ?? BigUInt(), free: free, fee: fee, chain: .xrpl,
                 reserveNote: kitText("\(XRPLEngineSupport.xrp(reserve)) ficam reservados pela rede enquanto a conta existir.\(objects)"),
                 feeNote: kitText("Já descontada a taxa da rede, de \(XRPLEngineSupport.xrp(fee)).")
             )

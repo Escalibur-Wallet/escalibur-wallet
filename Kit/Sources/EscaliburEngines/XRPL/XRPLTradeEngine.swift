@@ -10,9 +10,10 @@ import Foundation
 /// de entrada (TakerGets) e recebe pelo menos o minimo (TakerPays), ou nada acontece:
 /// quem garante o minimo e a rede, pelas marcas e valores gravados na oferta, nao a
 /// cotacao. A cotacao sai do livro de ofertas lido em dois servidores no mesmo ledger, e
-/// e conferida contra o preco de referencia do mercado, como nas outras redes: mais de 5%
-/// pior recusa (revisao de 17/10/2026; antes, um livro ralo e longe do preco de mercado
-/// passava, porque o impacto so comparava com a melhor oferta do proprio livro).
+/// e conferida contra o preco de referencia do mercado, como nas outras redes (revisao de 17/10/2026; antes, um livro ralo
+/// e longe do preco de mercado passava sem aviso, porque o impacto so comparava com a melhor oferta do proprio livro). Desde
+/// 09/12/2026 (decisao do dono, o criterio da EVM), mais de 5% pior ja nao recusa: a tela avisa e pede o aceite, e o plano
+/// confere o aceite contra a referencia lida de novo.
 ///
 /// Ordem limite: o mesmo `OfferCreate`, so com tfSell, que fica no livro ate executar,
 /// vencer (`Expiration`) ou ser cancelado.
@@ -70,10 +71,9 @@ struct XRPLTradeEngine: TradeEngine {
                 )
             }
             let marketReference = await market
-            try MarketReference.requireSane(marketReference, expected: fill.out)
             let minimum = TradeMath.minimumOut(fill.out, slippageBasisPoints: request.slippageBasisPoints)
             guard !minimum.isZero else { throw SendEngineError.message(kitText("Com esta tolerância o mínimo a receber seria zero.")) }
-            return TradeQuote(
+            var quote = TradeQuote(
                 sell: request.sell, buy: request.buy, amountIn: request.amountIn,
                 expectedOut: fill.out, minimumOut: minimum,
                 priceImpactPercent: TradeMath.impactPercent(
@@ -88,6 +88,10 @@ struct XRPLTradeEngine: TradeEngine {
                 // Sem preco de referencia: a caixa de aceite do dono (checagem final de 16/11/2026, M3).
                 unanchored: marketReference.oracleOut == nil
             )
+            // O desvio contra a referencia (decisao do dono em 09/12/2026, o criterio da EVM): acima de 5% a tela avisa e pede o
+            // aceite, acima de 15% em vermelho com a perda. Antes, acima de 5% a cotacao era recusada aqui.
+            quote.marketDeviationBps = marketReference.deviationBps(expected: fill.out)
+            return quote
         } catch {
             throw XRPLEngineSupport.translate(error)
         }
@@ -106,19 +110,27 @@ struct XRPLTradeEngine: TradeEngine {
         guard !quote.unanchored || request.acceptsUnanchored else {
             throw SendEngineError.message(kitText("Não há preço de referência do mercado para comparar. Marque que entende o risco para trocar."))
         }
+        // A cotacao abaixo do preco de mercado (acima de 5%) ou com impacto a partir de 15% so vira plano com o aceite do dono que
+        // a cobre (decisoes do dono de 08/12 e 09/12/2026, como na EVM).
+        try TradeMath.requireAccepted(quote, for: request)
         try XRPLEngineSupport.owner(request.account)
-        // O mercado de agora, de novo: a cotacao pode ter passado pela sanidade e o preco
-        // andado ate o dono tocar em revisar.
-        try MarketReference.requireSane(
-            await MarketReference.reference(amountIn: request.amountIn, sell: request.sell, buy: request.buy, oracle: prices),
-            expected: quote.expectedOut
-        )
+        // O mercado de agora, de novo: a cotacao pode ter passado e o preco andado ate o dono tocar em revisar. O desvio de
+        // agora tem de caber no aceite do dono (a mesma faixa, no maximo 1 ponto pior); sem aceite, acima de 5% recusa, como
+        // antes. A oferta e tudo ou nada pelo minimo da cotacao: o livro nao e lido de novo aqui.
+        let reference = await MarketReference.reference(amountIn: request.amountIn, sell: request.sell, buy: request.buy, oracle: prices)
+        let gap = reference.deviationBps(expected: quote.expectedOut)
+        try TradeMath.requireBelowMarket(gap, request: request, reread: true)
         let plan = try await offerPlan(
             walletID: request.walletID, account: request.account, sell: sell, buy: buy, give: request.amountIn, receive: quote.minimumOut,
             expiration: Date().addingTimeInterval(request.signsOnColdDevice ? Self.coldSwapExpiration : Self.swapExpiration),
             timeInForce: .fillOrKill, window: request.signsOnColdDevice ? .coldDevice : .immediate
         )
-        return quote.unanchored ? plan.addingWarnings([.uncomparedPrice]) : plan
+        // A revisao repete o aviso de abaixo do preco de mercado, com o desvio medido aqui e, acima de 15%, a perda.
+        // O impacto a partir de 15% (09/12/2026): o aviso vermelho com a perda, pelo impacto que `requireAccepted` conferiu contra
+        // o aceite e pelo esperado da oferta, de onde sai o minimo dela. Abaixo de 15%, nada muda.
+        let warned = plan.addingWarnings(TradeImpactGap.severeReviewWarnings(percent: quote.priceImpactPercent, expectedOut: quote.expectedOut)
+            + TradeMarketGap.reviewWarnings(deviationBps: gap, expectedOut: quote.expectedOut))
+        return quote.unanchored ? warned.addingWarnings([.uncomparedPrice]) : warned
     }
 
     /// Oferta que fica no livro: entrega `amountIn`, recebe no minimo `minimumOut`

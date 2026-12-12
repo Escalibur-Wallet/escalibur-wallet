@@ -861,7 +861,9 @@ final class ColdToSignRun {
             guard session.phase == .unlocked else { break }
             let slice = Array(signed[offset..<(offset + plan.transactions.count)])
             offset += plan.transactions.count
-            NonceQueue.record(session, wallet: wallet.id, chain: chain, address: account.address, plan: plan, signed: slice, sells: item.sell.id)
+            // A gravacao da fila recusada: esta e as seguintes nao saem, e ficam na lista (B3, revisao final de 08/12/2026).
+            guard NonceQueue.record(session, wallet: wallet.id, chain: chain, address: account.address, plan: plan, signed: slice,
+                                    sells: item.sell.id) else { break }
             let outcome: ColdBatchSendReport.Outcome
             do {
                 let ids = try await engine.submit(slice, plan: plan)

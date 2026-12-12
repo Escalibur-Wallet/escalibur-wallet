@@ -158,6 +158,12 @@ object TecladoSeguro {
     /** Os campos que trazem o proprio teclado do celular (as palavras com o globo) passam direto. */
     class PedidoDoSistema(val pedido: PlatformTextInputMethodRequest, val palavras: Boolean) : PlatformTextInputMethodRequest by pedido
 
+    /**
+     * O codigo com letras e numeros no lugar do PIN (pedido do dono, 07/12/2026): sempre o Safe Keyboard, com o ajuste
+     * ligado ou nao (na tela de bloqueio os metadados ainda nem abriram), e sem o globo (e campo de senha).
+     */
+    class PedidoSoDoSafe(val pedido: PlatformTextInputMethodRequest) : PlatformTextInputMethodRequest by pedido
+
     /** Um campo de outra janela: o teclado aparece nela, nao na da tela. */
     private class PedidoDaJanela(val pedido: PlatformTextInputMethodRequest, val janela: Any) : PlatformTextInputMethodRequest by pedido
 
@@ -249,9 +255,11 @@ object TecladoSeguro {
                     var original = pedido
                     var sistema: PedidoDoSistema? = null
                     var janela: Any? = null
+                    var soDoSafe = false
                     while (true) {
                         original = when (original) {
                             is PedidoDoSistema -> original.also { sistema = it }.pedido
+                            is PedidoSoDoSafe -> original.also { soDoSafe = true }.pedido
                             is PedidoDaJanela -> original.also { janela = it.janela }.pedido
                             else -> break
                         }
@@ -281,7 +289,9 @@ object TecladoSeguro {
                     // Keyboard, com o aviso (auditoria 8, 14/11/2026).
                     val deTerceiros = deSegredo && tecladoDeTerceiros(vista.context)
                     if (deTerceiros && sistema?.palavras == true) avisarTecladoDeTerceiros()
-                    val peloCelular = !App.estado.tecladoProprio && !deTerceiros
+                    // O codigo com letras no lugar do PIN (`PedidoSoDoSafe`) nunca vai para o do celular: sem `sistema` e sem
+                    // `peloCelular`, fica no Safe Keyboard.
+                    val peloCelular = !soDoSafe && !App.estado.tecladoProprio && !deTerceiros
                     if (!bloqueado && !deTerceiros && (sistema != null || peloCelular)) {
                         if (deSegredo) segredosNoCelular++
                         try { proximo.startInputMethod(semAprendizado) } finally { if (deSegredo) segredosNoCelular-- }
@@ -307,7 +317,9 @@ object TecladoSeguro {
                 },
                 content = conteudo,
             )
-            if (atual != null && atual.janela == null) {
+            // O painel fica acima de toda a `Raiz`, tambem da capa da volta ao app: enquanto ela cobre (o nucleo decidindo se
+            // trava), ele nao aparece, e travado o campo da carteira sai da arvore com ela (relato do dono, 10/12/2026).
+            if (atual != null && atual.janela == null && app.escalibur.wallet.ui.Ciclo.primeiroPlano) {
                 val densidade = LocalDensity.current
                 Painel(atual, Modifier.align(Alignment.BottomCenter).onSizeChanged { altura = with(densidade) { it.height.toDp() } })
                 DisposableEffect(Unit) { onDispose { altura = 0.dp } }

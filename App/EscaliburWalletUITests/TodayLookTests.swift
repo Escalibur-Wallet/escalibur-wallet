@@ -42,7 +42,7 @@ final class TodayLookTests: XCTestCase {
         sleep(3)
         shot("t2-teclado", app)
         app.navigationBars.buttons.firstMatch.tap()
-        let passphrase = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Carteira com passphrase'")).firstMatch
+        let passphrase = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Passphrase'")).firstMatch
         app.swipeUp()
         XCTAssertTrue(passphrase.waitForExistence(timeout: 10))
         passphrase.tap()

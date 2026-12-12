@@ -151,7 +151,9 @@ struct CardanoReaderTests {
         #expect(try await reader.status(of: CardanoRecorded.knownTx) == .confirmed(block: nil, confirmations: 109))
         let unknown = String(repeating: "0", count: 64)
         #expect(try await reader.status(of: unknown) == .notFound)
-        #expect(try await reader.status(of: unknown, validUntilSlot: CardanoRecorded.tip - 1) == .failed(reason: "expired"))
+        // Com a folga de slots depois do limite (pentest final, A5); logo depois dele, ainda nao.
+        #expect(try await reader.status(of: unknown, validUntilSlot: CardanoRecorded.tip - 1) == .notFound)
+        #expect(try await reader.status(of: unknown, validUntilSlot: CardanoRecorded.tip - 500) == .failed(reason: "expired"))
         #expect(try await reader.status(of: unknown, validUntilSlot: CardanoRecorded.tip + 900) == .notFound)
     }
 

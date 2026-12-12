@@ -210,6 +210,8 @@ enum TradeTestSupport {
     // MARK: Estado e simulacao sinteticos
 
     static let gwei = BigUInt(1_000_000_000)
+    /// Um pool qualquer, para as simulacoes dos routers locais.
+    static let pool = T.address("0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640")
 
     static func network(_ chain: Chain, nonce: UInt64 = 7, balance: BigUInt = BigUInt(decimal: "1000000000000000000")!, l1: BigUInt? = nil) -> EVMNetworkState {
         EVMNetworkState(
@@ -248,11 +250,22 @@ enum TradeTestSupport {
         }
         let sellToken = intent.sell.contract ?? TradeConstants.eeeeSentinel
         let buyToken = intent.buy.contract ?? TradeConstants.eeeeSentinel
-        let logs = [
+        var logs = [
             transferLog(sellToken, from: intent.owner, to: quote.to, intent.amountIn),
             transferLog(buyToken, from: quote.to, to: intent.owner, received ?? quote.expectedOut),
-        ] + extraSwapLogs
+        ]
+        // Os routers locais nao guardam nada (`TradeSimulationCheck.refuseRouterLeftover`): o token vendido vai do dono
+        // direto ao pool, a moeda nativa passa pelo router e segue inteira para o pool, e quem paga o dono e o pool.
+        if [.uniswap, .pancakeswap].contains(quote.provider) {
+            logs = intent.sell.isNative
+                ? [transferLog(sellToken, from: intent.owner, to: quote.to, intent.amountIn), transferLog(sellToken, from: quote.to, to: pool, intent.amountIn)]
+                : [transferLog(sellToken, from: intent.owner, to: pool, intent.amountIn)]
+            logs.append(transferLog(buyToken, from: pool, to: intent.owner, received ?? quote.expectedOut))
+        }
+        logs += extraSwapLogs
         calls.append(TradeSimulatedCall(success: true, gasUsed: 310_000, logs: logs))
+        // A autorizacao que sobra ao spender depois da troca: a troca honesta consome o valor inteiro.
+        if request.allowanceProbe { calls.append(TradeSimulatedCall(success: true, gasUsed: 2_600, logs: [], returnData: [UInt8](repeating: 0, count: 32))) }
         return TradeSimulation(source: source, calls: calls)
     }
 

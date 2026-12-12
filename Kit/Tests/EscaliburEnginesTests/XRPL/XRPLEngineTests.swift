@@ -190,7 +190,8 @@ struct XRPLEngineTests {
         let status = await engine.status(signed.id, chain: .xrpl)
         #expect(status == .failed(reason: "O prazo venceu antes de a transação entrar num ledger. Nada foi debitado."))
         let asked = fake.calls.filter { $0.method == "tx" }
-        #expect(asked.count == 2 && asked.allSatisfy { ($0.params["max_ledger"] as? Int) == Int(N.ledger + 20) })
+        // Os dois sorteados e, por ser veredito negativo, todos os donos de novo (pentest final, A4): quatro perguntas.
+        #expect(asked.count == 4 && asked.allSatisfy { ($0.params["max_ledger"] as? Int) == Int(N.ledger + 20) })
 
         let validated = await engine.status(N.validatedTx, chain: .xrpl)
         #expect(validated == .confirmed(detail: "Validada no ledger 107.234.715, que já é final."))

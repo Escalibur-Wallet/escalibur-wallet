@@ -75,12 +75,19 @@ object Vigia {
     /** A pasta dos arquivos dos avisos: sem backup, fora dos dados cifrados da carteira. */
     fun pasta(contexto: Context) = File(contexto.noBackupFilesDir, "vigias")
 
-    private val canais = listOf(
-        "precos" to "Alertas de preço",
-        "recebimentos" to "Recebimentos",
-        "ordens" to "Ordens limite",
-        "pontes" to "Pontes",
-    )
+    private val canais = listOf("precos", "recebimentos", "ordens", "pontes")
+
+    /**
+     * O nome de cada canal nos Ajustes do Android, pelo catalogo, no idioma do app (revisao final de 08/12/2026). Antes o nome ia
+     * por uma variavel, que o conferidor dos textos nao ve: tres dos quatro nao tinham traducao e saiam em portugues. O id do
+     * canal nao muda; criar de novo o canal com o mesmo id so atualiza o nome.
+     */
+    private fun nomeDoCanal(canal: String) = when (canal) {
+        "precos" -> t("Alertas de preço")
+        "recebimentos" -> t("Recebimentos")
+        "ordens" -> t("Ordens limite")
+        else -> t("Pontes")
+    }
 
     /** O titulo que a tela bloqueada mostra no lugar do conteudo. */
     private fun publico(canal: String) = when (canal) {
@@ -92,8 +99,8 @@ object Vigia {
 
     private fun criarCanais(contexto: Context) {
         val gerente = contexto.getSystemService(NotificationManager::class.java)
-        for ((id, nome) in canais) {
-            val canal = NotificationChannel(id, t(nome), NotificationManager.IMPORTANCE_DEFAULT).apply {
+        for (id in canais) {
+            val canal = NotificationChannel(id, nomeDoCanal(id), NotificationManager.IMPORTANCE_DEFAULT).apply {
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
             gerente.createNotificationChannel(canal)
@@ -215,7 +222,16 @@ object Vigia {
             // "mostrar o valor" ligado (terceira e quarta passadas da auditoria de 03/11/2026).
             val comValor = canal == "recebimentos" && aviso.optString("tipo") in setOf("recebeu", "mais")
             val discreto = comValor && (travado || leitoresDeFora(contexto).isNotEmpty())
-            val (titulo, texto) = if (discreto) t("Entrou moeda na carteira") to t("Abra a Escalibur para ver.") else textos(aviso)
+            // Ordens e pontes: a visibilidade privada so esconde o texto se o dono pediu isso nos ajustes do Android, e o padrao
+            // do sistema mostra tudo com o celular travado ("Sua ordem limite foi executada. O saldo novo ja esta na carteira.").
+            // Travado, sai so o nome do aviso, como a previa escondida do iPhone ("Ordem limite", "Ponte"); destravado, sai o
+            // texto inteiro e some da tela bloqueada, como o recebimento (pentest de 07/12/2026).
+            val reservado = canal == "ordens" || canal == "pontes"
+            val (titulo, texto) = when {
+                discreto -> t("Entrou moeda na carteira") to t("Abra a Escalibur para ver.")
+                reservado && travado -> publico(canal) to t("Abra a Escalibur para ver.")
+                else -> textos(aviso)
+            }
             val id = aviso.optString("id")
             val publica = soNesteCelular(contexto, canal)
                 .setSmallIcon(R.drawable.ic_notificacao)
@@ -233,7 +249,7 @@ object Vigia {
                 // So neste celular: o relogio espelha a notificacao sem olhar a visibilidade, e mostraria o
                 // valor no pulso (segunda passada da auditoria de 03/11/2026).
                 .setLocalOnly(true)
-                .setVisibility(if (comValor && !travado) Notification.VISIBILITY_SECRET else Notification.VISIBILITY_PRIVATE)
+                .setVisibility(if ((comValor || reservado) && !travado) Notification.VISIBILITY_SECRET else Notification.VISIBILITY_PRIVATE)
                 .setPublicVersion(publica)
                 // O valor nao fica na gaveta: um leitor ligado depois leria as notificacoes ja postadas.
                 .apply { if (comValor && !discreto) setTimeoutAfter(600_000L) }
@@ -329,7 +345,13 @@ object Vigia {
             "recebimentos" to "mais" -> t("Mais %lld recebimentos", aviso.optInt("quantos")) to t("Abra a Atividade para ver.")
             "recebimentos" to "discreto" -> t("Entrou moeda na carteira") to t("Abra a Escalibur para ver.")
             "ordens" to "executada" -> t("Sua ordem limite foi executada") to t("A troca saiu no seu preço. O saldo novo já está na carteira.")
+            "ordens" to "executadaGemea" -> t("Sua ordem limite foi executada") to t("A troca saiu no seu preço. A outra ordem do par, na 1inch, pode ter executado também ou ainda valer. Abra a Escalibur para conferir.")
+            "ordens" to "gemea1inch" -> t("A ordem da 1inch executou") to t("A outra ordem do par, na CoW, ainda vale. Abra a Escalibur se quiser cancelá-la.")
+            // A faixa da 1inch fechou sem prova de execucao (executada, ou cancelada fora deste app): o aviso nao afirma que executou.
+            "ordens" to "gemea1inchEncerrada" -> t("A ordem da 1inch foi encerrada na rede") to t("Ela executou, ou foi cancelada fora deste app. A outra ordem do par, na CoW, ainda vale. Abra a Escalibur para conferir.")
             "ordens" to "prazo" -> t("O prazo de uma ordem limite acabou") to t("Abra a Escalibur: se ainda faltar vender, o app pergunta se refaz com o mesmo preço.")
+            // A edicao ou renovacao interrompida (o `scheduleEditReminder` do iPhone): sem ativo nem valor.
+            "ordens" to "edicaoPendente" -> t("Falta criar a ordem nova") to t("A ordem antiga já foi cancelada e a nova ainda não existe. Abra a Escalibur para criar.")
             "ordens" to "vence24h" -> t("Sua ordem limite vence em 24 horas") to t("Se ela ainda não executou, abra a Escalibur para ver ou mudar o preço.")
             "pontes" to "chegou" -> t("Sua ponte chegou") to t("Conferido na %@. Abra a Escalibur para ver.", aviso.optString("rede"))
             else -> t("Escalibur Wallet") to t("Abra a Escalibur para ver.")

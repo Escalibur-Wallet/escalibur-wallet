@@ -72,27 +72,106 @@ struct XRPLTradeTests {
         func usdPrices(_ ids: [String]) async throws -> [String: String] { prices }
     }
 
-    @Test("Revisao de 17/10/2026: livro longe do preco de mercado recusa na cotacao e no plano; perto, passa")
+    /// O mesmo RLUSD, agora com id de preco, para a referencia existir.
+    static let pricedRLUSD = Asset(chainID: "xrpl", kind: rlusd.kind, symbol: "RLUSD", name: "Ripple USD", decimals: 6,
+                                   coingeckoID: "ripple-usd", isStablecoin: true)
+
+    static func engine(xrpUSD: String) throws -> XRPLTradeEngine {
+        try #require(XRPLTradeEngine(reader: N.reader(try N.fake()), tokens: [pricedRLUSD],
+                                     prices: FixedPrices(prices: ["ripple": xrpUSD, "ripple-usd": "1"])))
+    }
+
+    @Test("Revisao de 17/10/2026 e decisao de 09/12/2026: livro longe do preco de mercado cota com o aviso e so planeja com o aceite; perto, passa")
     func farFromMarket() async throws {
-        // O mesmo RLUSD, agora com id de preco, para a referencia existir.
-        let rlusd = Asset(chainID: "xrpl", kind: Self.rlusd.kind, symbol: "RLUSD", name: "Ripple USD", decimals: 6,
-                          coingeckoID: "ripple-usd", isStablecoin: true)
-        func engine(xrpUSD: String) throws -> XRPLTradeEngine {
-            try #require(XRPLTradeEngine(reader: N.reader(try N.fake()), tokens: [rlusd],
-                                         prices: FixedPrices(prices: ["ripple": xrpUSD, "ripple-usd": "1"])))
-        }
-        let request = Self.request(buy: rlusd)
-        // O livro da uns 1,55 RLUSD por XRP. Com o XRP a US$ 1,55, passa.
-        let quote = try await engine(xrpUSD: "1.55").quote(request)
+        let request = Self.request(buy: Self.pricedRLUSD, acceptsUnanchored: false)
+        // O livro da uns 1,55 RLUSD por XRP. Com o XRP a US$ 1,55, passa sem aviso.
+        let quote = try await Self.engine(xrpUSD: "1.55").quote(request)
         // Com a referencia, sem a marca de sem comparacao e sem o aviso (checagem final de 16/11/2026).
-        #expect(!quote.unanchored)
-        let anchoredRequest = Self.request(buy: rlusd, acceptsUnanchored: false)
-        #expect(!(try await engine(xrpUSD: "1.55").plan(anchoredRequest, quote: quote)).review.warnings.contains(.uncomparedPrice))
+        #expect(!quote.unanchored && quote.belowMarketBps == nil)
+        let calm = try await Self.engine(xrpUSD: "1.55").plan(request, quote: quote)
+        #expect(!calm.review.warnings.contains(.uncomparedPrice))
+        #expect(!calm.review.warnings.contains { if case .belowMarket = $0 { true } else { false } })
         #expect((15_400_000...15_600_000).contains(quote.expectedOut))
-        // Com o XRP a US$ 2, o livro pagaria uns 22% abaixo do mercado: recusa.
-        await #expect(throws: SendEngineError.self) { _ = try await engine(xrpUSD: "2").quote(request) }
-        // E o plano confere de novo: o mercado andou depois da cotacao.
-        await #expect(throws: SendEngineError.self) { _ = try await engine(xrpUSD: "2").plan(request, quote: quote) }
+        // Com o XRP a US$ 2, o livro paga uns 22% abaixo do mercado: antes recusava; agora cota com o aviso vermelho e a perda.
+        let red = try await Self.engine(xrpUSD: "2").quote(request)
+        let gap = try #require(red.belowMarketBps)
+        #expect(TradeMarketGap.band(gap) == .severe && (red.belowMarketLoss ?? 0) > 0 && red.minimumOut == quote.minimumOut)
+        // E o plano confere de novo: o mercado andou depois da cotacao, e sem aceite nao sai.
+        await #expect(throws: SendEngineError.message("A diferença para o preço de mercado mudou desde a cotação. Atualize a cotação e confira de novo.")) {
+            _ = try await Self.engine(xrpUSD: "2").plan(request, quote: quote)
+        }
+    }
+
+    @Test("Abaixo do preco de mercado (09/12/2026, como na EVM): sem aceite recusa; com o aceite do desvio visto sai com o minimo de sempre e o aviso na revisao; o desvio que piora mais de 1 ponto, ou muda de faixa, recusa")
+    func belowMarketNeedsAcceptance() async throws {
+        var request = Self.request(buy: Self.pricedRLUSD, acceptsUnanchored: false)
+        // Com o XRP a US$ 1,70: o livro fica uns 9% abaixo, na faixa do aviso.
+        let quote = try await Self.engine(xrpUSD: "1.70").quote(request)
+        let deviation = try #require(quote.belowMarketBps)
+        #expect(TradeMarketGap.band(deviation) == .warn)
+        await #expect(throws: SendEngineError.message("Esta cotação está abaixo do preço de mercado. Marque que entende para trocar.")) {
+            _ = try await Self.engine(xrpUSD: "1.70").plan(request, quote: quote)
+        }
+        request.acceptedBelowMarketBps = deviation
+        let plan = try await Self.engine(xrpUSD: "1.70").plan(request, quote: quote)
+        expectIntent(plan, request, quote)
+        #expect(plan.review.warnings.contains(.belowMarket(bps: deviation, loss: nil)))
+        // O minimo gravado na oferta e o da cotacao, como sempre.
+        #expect(plan.review.incomingMinimum?.amount == quote.minimumOut)
+        // Dentro de 1 ponto (o XRP a US$ 1,71), sai; o mercado andou mais (US$ 1,78), recusa.
+        _ = try await Self.engine(xrpUSD: "1.71").plan(request, quote: quote)
+        await #expect(throws: SendEngineError.message("A diferença para o preço de mercado mudou desde a cotação. Atualize a cotação e confira de novo.")) {
+            _ = try await Self.engine(xrpUSD: "1.78").plan(request, quote: quote)
+        }
+        // A faixa vermelha (o XRP a US$ 2): o aceite da faixa do aviso nao cobre; o da vermelha cobre, com a perda na revisao.
+        let red = try await Self.engine(xrpUSD: "2").quote(request)
+        await #expect(throws: SendEngineError.message("A diferença para o preço de mercado mudou desde a cotação. Atualize a cotação e confira de novo.")) {
+            _ = try await Self.engine(xrpUSD: "2").plan(request, quote: red)
+        }
+        request.acceptedBelowMarketBps = red.belowMarketBps
+        let redPlan = try await Self.engine(xrpUSD: "2").plan(request, quote: red)
+        #expect(redPlan.review.warnings.contains { if case .belowMarket(_, let loss?) = $0 { loss > 0 } else { false } })
+    }
+
+    @Test("Impacto a partir de 15% (09/12/2026): o plano so sai com o aceite do impacto visto, na faixa vermelha e no maximo 1 ponto melhor")
+    func severeImpactNeedsAcceptance() async throws {
+        let engine = try Self.engine(try N.fake())
+        let base = try await engine.quote(Self.request())
+        func with(impact: Double) -> TradeQuote {
+            TradeQuote(sell: base.sell, buy: base.buy, amountIn: base.amountIn, expectedOut: base.expectedOut, minimumOut: base.minimumOut,
+                       priceImpactPercent: impact, networkFees: base.networkFees, providerFeeNote: base.providerFeeNote, legs: base.legs,
+                       alternatives: [], providersCompared: 1, needsApproval: false, expiresAt: base.expiresAt, unanchored: base.unanchored)
+        }
+        let severe = with(impact: 18)
+        await #expect(throws: SendEngineError.message("O impacto no preço desta troca é alto. Marque que entende para trocar.")) {
+            _ = try await engine.plan(Self.request(), quote: severe)
+        }
+        var request = Self.request()
+        request.acceptedPriceImpactBps = 1_800
+        let plan = try await engine.plan(request, quote: severe)
+        expectIntent(plan, request, severe)
+        // A revisao repete o aviso vermelho, com a perda medida no esperado da oferta pelo impacto conferido.
+        let loss = try #require(TradeImpactGap.loss(expectedOut: severe.expectedOut, impactBps: 1_800))
+        #expect(loss == TradeMarketGap.loss(expectedOut: severe.expectedOut, deviationBps: 1_800) && loss == severe.severeImpactLoss)
+        #expect(Self.impactWarnings(plan) == [.highPriceImpact(percent: 18, loss: loss)])
+        // O aceite mais de 1 ponto melhor que o impacto, ou da faixa de 5% a 15%, nao cobre.
+        request.acceptedPriceImpactBps = 1_650
+        await #expect(throws: SendEngineError.message("O impacto no preço subiu desde a cotação. Atualize a cotação e confirme de novo.")) {
+            _ = try await engine.plan(request, quote: severe)
+        }
+        request.acceptedPriceImpactBps = 1_000
+        await #expect(throws: SendEngineError.message("O impacto no preço subiu desde a cotação. Atualize a cotação e confirme de novo.")) {
+            _ = try await engine.plan(request, quote: severe)
+        }
+        // Abaixo de 15%, nada a aceitar no motor (o degrau de 5% e da tela, como sempre), e a revisao do XRPL segue sem aviso de
+        // impacto, como antes.
+        #expect(Self.impactWarnings(try await engine.plan(Self.request(), quote: with(impact: 10))).isEmpty)
+        #expect(Self.impactWarnings(try await engine.plan(Self.request(), quote: with(impact: 14.99))).isEmpty)
+    }
+
+    /// Os avisos de impacto no preco da revisao.
+    static func impactWarnings(_ plan: SigningPlan) -> [PlanReview.Warning] {
+        plan.review.warnings.filter { if case .highPriceImpact = $0 { true } else { false } }
     }
 
     @Test("Livro que nao cobre o valor: recusa em vez de cotar pela metade")

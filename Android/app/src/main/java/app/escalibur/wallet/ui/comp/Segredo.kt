@@ -56,7 +56,7 @@ import java.nio.CharBuffer
  * e nao so o ultimo byte dele.
  */
 @Stable
-class Segredo(limpaAoSair: Boolean = false, zeraAoTravar: Boolean = false) {
+class Segredo(limpaAoSair: Boolean = false, zeraAoTravar: Boolean = false, private val limiteDeBytes: Int? = null) {
     private var buffer = ByteArray(64)
     private var usados = 0
 
@@ -75,7 +75,7 @@ class Segredo(limpaAoSair: Boolean = false, zeraAoTravar: Boolean = false) {
         private val vivos: MutableSet<Segredo> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
 
         fun limparTodos() {
-            val todos = synchronized(vivos) { vivos.toList() }
+            val todos = synchronized(vivos) { app.escalibur.wallet.ui.comp.copiaFraca(vivos) }
             todos.forEach { it.clearText() }
         }
 
@@ -83,10 +83,13 @@ class Segredo(limpaAoSair: Boolean = false, zeraAoTravar: Boolean = false) {
         private val ateTravar: MutableSet<Segredo> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
 
         fun zerarAoTravar() {
-            val todos = synchronized(ateTravar) { ateTravar.toList() }
+            val todos = synchronized(ateTravar) { app.escalibur.wallet.ui.comp.copiaFraca(ateTravar) }
             todos.forEach { it.clearText() }
         }
     }
+
+    /** Quantos bytes ha (UTF-8): o codigo com letras no lugar do PIN vai de 4 a 64 (07/12/2026). */
+    val quantosBytes: Int get() = usados
 
     /** Quantos caracteres ha: o que a tela mostra, e o que se observa para saber o tamanho. */
     var tamanho by mutableIntStateOf(0)
@@ -128,6 +131,12 @@ class Segredo(limpaAoSair: Boolean = false, zeraAoTravar: Boolean = false) {
         val codificado = Charsets.UTF_8.newEncoder().encode(CharBuffer.wrap(letras, 0, limpos))
         letras.fill('\u0000')
         val n = codificado.remaining()
+        // Com limite (o codigo no lugar do PIN: 64 bytes, revisao de 07/12/2026), o que passaria dele nao entra: o campo para
+        // de crescer, como o buffer do iOS, em vez de aceitar e o cofre recusar depois.
+        if (limiteDeBytes != null && usados + n > limiteDeBytes) {
+            if (codificado.hasArray()) codificado.array().fill(0)
+            return
+        }
         if (usados + n > buffer.size) {
             val maior = ByteArray(maxOf(buffer.size * 2, usados + n))
             buffer.copyInto(maior, 0, 0, usados)
@@ -202,11 +211,11 @@ class Segredo(limpaAoSair: Boolean = false, zeraAoTravar: Boolean = false) {
 @Composable
 fun EntradaDeSegredo(
     segredo: Segredo, descricao: String, revelar: Boolean, estilo: TextStyle, foco: FocusRequester,
-    modifier: Modifier = Modifier, aoConcluir: (() -> Unit)? = null,
+    modifier: Modifier = Modifier, soDoSafe: Boolean = false, aoConcluir: (() -> Unit)? = null,
 ) {
     var focado by remember { mutableStateOf(false) }
     Row(
-        modifier.then(ElementoDoSegredo(segredo, aoConcluir)).focusRequester(foco).onFocusChanged { focado = it.isFocused }.focusable()
+        modifier.then(ElementoDoSegredo(segredo, aoConcluir, soDoSafe)).focusRequester(foco).onFocusChanged { focado = it.isFocused }.focusable()
             .semantics { password(); contentDescription = descricao },
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -215,11 +224,13 @@ fun EntradaDeSegredo(
     }
 }
 
-private data class ElementoDoSegredo(val segredo: Segredo, val aoConcluir: (() -> Unit)?) : ModifierNodeElement<NoDoSegredo>() {
-    override fun create() = NoDoSegredo(segredo, aoConcluir)
+/** `soDoSafe`: o codigo com letras no lugar do PIN (07/12/2026), sempre no Safe Keyboard, com o ajuste ligado ou nao. */
+private data class ElementoDoSegredo(val segredo: Segredo, val aoConcluir: (() -> Unit)?, val soDoSafe: Boolean = false) : ModifierNodeElement<NoDoSegredo>() {
+    override fun create() = NoDoSegredo(segredo, aoConcluir, soDoSafe)
     override fun update(node: NoDoSegredo) {
         node.segredo = segredo
         node.aoConcluir = aoConcluir
+        node.soDoSafe = soDoSafe
     }
 }
 
@@ -227,7 +238,7 @@ private data class ElementoDoSegredo(val segredo: Segredo, val aoConcluir: (() -
  * Com o foco, abre a sessao de texto do campo (o TecladoSeguro.Raiz decide qual teclado); sem ele, fecha.
  * As teclas de um teclado fisico nao passam pela conexao: chegam aqui, como evento de tecla.
  */
-private class NoDoSegredo(segredo: Segredo, var aoConcluir: (() -> Unit)?) :
+private class NoDoSegredo(segredo: Segredo, var aoConcluir: (() -> Unit)?, var soDoSafe: Boolean = false) :
     Modifier.Node(), PlatformTextInputModifierNode, FocusEventModifierNode, CompositionLocalConsumerModifierNode,
     KeyInputModifierNode {
     private var sessao: Job? = null
@@ -245,14 +256,15 @@ private class NoDoSegredo(segredo: Segredo, var aoConcluir: (() -> Unit)?) :
             val vista = currentValueOf(LocalView)
             sessao = coroutineScope.launch {
                 establishTextInputSession {
-                    startInputMethod(PlatformTextInputMethodRequest { info ->
+                    val pedido = PlatformTextInputMethodRequest { info ->
                         info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                         info.imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or
                             EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
                         info.initialSelStart = 0
                         info.initialSelEnd = 0
                         ConexaoDoSegredo(vista, segredo) { concluir() }
-                    })
+                    }
+                    startInputMethod(if (soDoSafe) TecladoSeguro.PedidoSoDoSafe(pedido) else pedido)
                 }
             }
         } else {
@@ -429,4 +441,18 @@ fun provaDoSegredo(vista: View): String {
     s.clearText()
     confere("zerado", s.tamanho == 0 && s.bytes().isEmpty() && s.text.isEmpty())
     return if (falhas.isEmpty()) "ok" else "falhou: " + falhas.joinToString()
+}
+
+/**
+ * A copia de um conjunto de referencias fracas (`Collections.newSetFromMap(WeakHashMap())`), para percorrer fora da trava.
+ * Nunca `toList()`: com um elemento so, o `toList` do Kotlin le o tamanho e chama `iterator().next()` sem o `hasNext()`, e
+ * se o coletor de lixo tirar o elemento entre uma coisa e outra o `next()` lanca `NoSuchElementException`. Foi o que
+ * derrubou o app no `onStop` (sair do app com um dialogo aberto, teste no emulador de 11/12/2026): o resto do
+ * `Ciclo.foiParaSegundoPlano` nao rodava. O `hasNext()` do `WeakHashMap` segura o proximo elemento ate o `next()`.
+ */
+internal fun <T> copiaFraca(conjunto: Set<T>): List<T> {
+    val copia = ArrayList<T>()
+    val percorre = conjunto.iterator()
+    while (percorre.hasNext()) copia.add(percorre.next())
+    return copia
 }

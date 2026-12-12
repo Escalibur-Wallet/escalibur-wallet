@@ -32,6 +32,8 @@ class AtivoDaTroca(j: JSONObject) {
     val conferido: Boolean = j.getBoolean("conferido")
     val custom: Boolean = j.getBoolean("custom")
     val preco: Double? = j.duplo("preco")
+    /** O nome da rede, escrito na linha da moeda de outra rede na escolha do token. */
+    val redeNome: String = j.optString("redeNome")
 }
 
 internal fun JSONObject.duplo(chave: String): Double? = if (has(chave) && !isNull(chave)) getDouble(chave) else null
@@ -47,11 +49,15 @@ class RetratoDaTroca(json: JSONObject) {
     private val e = json.getJSONObject("troca")
 
     /** `aceitaFora`: a troca aceita token fora da lista nesta rede (EVM e Solana). */
-    class Rede(val id: String, val nome: String, val coingecko: String, val aceitaFora: Boolean = false)
+    class Rede(val id: String, val nome: String, val coingecko: String, val aceitaFora: Boolean = false,
+               /** A troca tambem compra token fora da lista nesta rede (EVM); na Solana, so vende. */
+               val compraFora: Boolean = false)
 
-    private fun rede(j: JSONObject) = Rede(j.getString("id"), j.getString("nome"), j.getString("coingecko"), j.optBoolean("aceitaFora"))
+    private fun rede(j: JSONObject) = Rede(j.getString("id"), j.getString("nome"), j.getString("coingecko"), j.optBoolean("aceitaFora"), j.optBoolean("compraFora"))
 
     val alvo: String = e.getString("alvo")
+    /** Qual troca do nucleo este retrato mostra: a tela que sai encerra so a dela. */
+    val instancia: String = e.optString("instancia")
     val carteira: String? = e.opcional("carteira")
     val observa: Boolean = e.getBoolean("observa")
     /** "agora" ou "limite". */
@@ -100,7 +106,12 @@ class RetratoDaTroca(json: JSONObject) {
         val doProvedor: String = j.getString("doProvedor")
         val prazo: String? = j.opcional("prazo")
         val impacto: Double? = j.duplo("impacto")
+        /** "normal", "visivel", "confirmar" ou "severo" (a partir de 15%: o aviso vermelho e o aceite, decisao do dono em 09/12/2026). */
         val nivel: String = j.getString("nivel")
+        /** Na faixa vermelha do impacto: a porcentagem e a perda, na moeda do dono ou, sem preco, no token (`null` quando nao sai). */
+        val impactoPercentual: String? = if (j.has("impactoPercentual") && !j.isNull("impactoPercentual")) j.getString("impactoPercentual") else null
+        val impactoPerda: Double? = if (j.has("impactoPerda") && !j.isNull("impactoPerda")) j.getDouble("impactoPerda") else null
+        val impactoPerdaNoToken: String? = if (j.has("impactoPerdaNoToken") && !j.isNull("impactoPerdaNoToken")) j.getString("impactoPerdaNoToken") else null
         val partes: Partes? = j.optJSONObject("partes")?.let {
             Partes(it.getString("deUmaVez"), it.getString("emPartes"), it.opcional("ganho"), it.getString("notaDeUmaVez"))
         }
@@ -112,8 +123,25 @@ class RetratoDaTroca(json: JSONObject) {
         }
         /** So uma fonte de cotacao e sem preco de referencia: a tela avisa e pede o aceite. */
         val semComparacao: Boolean = j.getBoolean("semComparacao")
+        /** Mais de 5% abaixo do preco de mercado: a porcentagem do aviso (`null` sem aviso); acima de 15%, em vermelho e com a perda. */
+        val abaixoDoMercado: String? = if (j.has("abaixoDoMercado") && !j.isNull("abaixoDoMercado")) j.getString("abaixoDoMercado") else null
+        val abaixoDoMercadoVermelho: Boolean = j.optBoolean("abaixoDoMercadoVermelho", false)
+        val abaixoPerda: Double? = if (j.has("abaixoPerda") && !j.isNull("abaixoPerda")) j.getDouble("abaixoPerda") else null
+        val abaixoPerdaNoToken: String? = if (j.has("abaixoPerdaNoToken") && !j.isNull("abaixoPerdaNoToken")) j.getString("abaixoPerdaNoToken") else null
+        /** O desvio em bps: volta junto do aceite. */
+        val desvio: String? = if (j.has("desvio") && !j.isNull("desvio")) j.getString("desvio") else null
+        /** A perda que so a simulacao mostrou: a linha no lugar de "Taxa do token" (`null` quando a taxa veio da sonda). */
+        val naSimulacao: String? = if (j.has("naSimulacao") && !j.isNull("naSimulacao")) j.getString("naSimulacao") else null
         /** O valor a pagar desta cotacao, na menor unidade: volta junto do aceite. */
         val entrada: String = j.getString("entrada")
+        /** A rodada respondeu com parte dos provedores: a tela cota de novo em 2 s, e a completa vem do cache. */
+        val parcial: Boolean = j.optBoolean("parcial", false)
+        /** A taxa que o token cobra em cada transferencia, numa linha propria (`null` sem taxa); acima de 10%, o aceite. */
+        val taxaDoToken: String? = if (j.has("taxaDoToken") && !j.isNull("taxaDoToken")) j.getString("taxaDoToken") else null
+        val taxaPedeAceite: Boolean = j.optBoolean("taxaPedeAceite", false)
+        val taxaBps: Int = j.optInt("taxaBps", 0)
+        /** As frases dos poderes do dono do contrato do token comprado (`TokenRegistry.powerNotes`), no maximo duas. */
+        val poderes: List<String> = j.optJSONArray("poderes")?.textos() ?: emptyList()
     }
 
     class Validade(val segundos: Double?, val titulo: String)
@@ -138,6 +166,8 @@ class RetratoDaTroca(json: JSONObject) {
         val livro: String? = j.opcional("livro")
         val notaDoLivro: String? = j.opcional("notaDoLivro")
         val alertaDoLivro: Boolean = j.optBoolean("alertaDoLivro")
+        /** O livro que nao negocia o token deste par (a CoW, ou nenhum, com taxa na transferencia): o motivo. */
+        val avisoDoLivro: String? = j.opcional("avisoDoLivro")
         val semPrazo: String? = j.opcional("semPrazo")
         val custodia: String? = j.opcional("custodia")
         val conferencia: ConferenciaDoPreco? = j.optJSONObject("conferencia")?.let {
@@ -155,8 +185,11 @@ class RetratoDaTroca(json: JSONObject) {
     val erroDoPlano: String? = e.opcional("erroDoPlano")
     val naoVerificado: String? = e.opcional("naoVerificado")
     val impactoAceito: Boolean = e.getBoolean("impactoAceito")
+    val taxaDoTokenAceita: Boolean = e.optBoolean("taxaDoTokenAceita", false)
     val semComparacaoAceita: Boolean = e.getBoolean("semComparacaoAceita")
     val semComparacaoCaiu: Boolean = e.getBoolean("semComparacaoCaiu")
+    val abaixoDoMercadoAceito: Boolean = e.optBoolean("abaixoDoMercadoAceito", false)
+    val abaixoDoMercadoCaiu: Boolean = e.optBoolean("abaixoDoMercadoCaiu", false)
     val botao: String = e.getString("botao")
     val botaoLigado: Boolean = e.getBoolean("botaoLigado")
     val protecao: Boolean = e.getBoolean("protecao")
@@ -187,10 +220,38 @@ class RetratoDaTroca(json: JSONObject) {
         val erro: String? = j.opcional("erro")
         /** A troca e a ordem limite numa conta que nao recebe: o motivo, e o confirmar apagado (15/11/2026). */
         val fechada: String? = j.opcional("fechada")
+        /** A ordem nas duas: o texto da caixa de aceite, se ela foi marcada e o plano a que a marca vale (como no iOS). */
+        val aceite: String? = j.opcional("aceite")
+        val aceitou: Boolean = j.optBoolean("aceitou", false)
+        val plano: String = j.optString("plano", "")
+        /** O conteudo da revisao: muda so quando o que a tela mostra muda (o plano renovado com outra revisao, item 5, como no iOS). */
+        val epoca: String = j.optString("epoca", "")
+        /** O botao "Remover contrato desta conta" no aviso de delegacao (08/12/2026): a carteira e a rede, ou nada. */
+        val removerContrato: JSONObject? = j.optJSONObject("removerContrato")
+        /** A revisao repete o aviso de abaixo do preco de mercado do formulario (revisao final de 08/12/2026, como no iOS). */
+        val abaixoDoMercado: AbaixoDoMercado? = j.optJSONObject("abaixoDoMercado")?.let { AbaixoDoMercado(it) }
+        /** O impacto no preco a partir de 15%: a revisao repete o aviso vermelho do formulario (09/12/2026, como no iOS). */
+        val impactoSevero: ImpactoSevero? = j.optJSONObject("impactoSevero")?.let { ImpactoSevero(it) }
+    }
+
+    /** A porcentagem do impacto e a perda: na moeda do dono ou, sem preco, no token; as duas nulas quando a perda nao sai. */
+    class ImpactoSevero(j: JSONObject) {
+        val percentual: String = j.getString("percentual")
+        val perda: Double? = if (j.has("perda") && !j.isNull("perda")) j.getDouble("perda") else null
+        val perdaNoToken: String? = if (j.has("perdaNoToken") && !j.isNull("perdaNoToken")) j.getString("perdaNoToken") else null
+    }
+
+    /** A porcentagem, a faixa vermelha (acima de 15%) e, nela, a perda: na moeda do dono ou, sem preco, no token. */
+    class AbaixoDoMercado(j: JSONObject) {
+        val percentual: String = j.getString("percentual")
+        val vermelho: Boolean = j.optBoolean("vermelho", false)
+        val perda: Double? = if (j.has("perda") && !j.isNull("perda")) j.getDouble("perda") else null
+        val perdaNoToken: String? = if (j.has("perdaNoToken") && !j.isNull("perdaNoToken")) j.getString("perdaNoToken") else null
     }
 
     class Resultado(val id: String?, val explorador: String, val url: String?, val situacao: String, val detalhe: String?, val ordem: Boolean,
-                    val parcial: Boolean = false)
+                    val parcial: Boolean = false, val primeiraLeituraMs: Long = 2_000, val leituraMs: Long = 4_000,
+                    val autorizacaoQueFicou: LinhaDaAutorizacao? = null)
     class Andamento(val estado: String, val fracao: Double, val recebido: String, val garantido: String)
 
     val frases: Frases? = e.optJSONObject("frases")?.let(::Frases)
@@ -202,7 +263,8 @@ class RetratoDaTroca(json: JSONObject) {
     val revisao: Revisao? = e.optJSONObject("revisao")?.let(::Revisao)
     val resultado: Resultado? = e.optJSONObject("resultado")?.let {
         Resultado(it.opcional("id"), it.getString("explorador"), it.opcional("url"), it.getString("situacao"), it.opcional("detalhe"), it.getBoolean("ordem"),
-                  it.optBoolean("parcial"))
+                  it.optBoolean("parcial"), it.optLong("primeiraLeituraMs", 2_000), it.optLong("leituraMs", 4_000),
+                  it.optJSONObject("autorizacaoQueFicou")?.let(::LinhaDaAutorizacao))
     }
     val andamento: Andamento? = e.optJSONObject("andamento")?.let {
         Andamento(it.getString("estado"), it.getDouble("fracao"), it.getString("recebido"), it.getString("garantido"))
@@ -211,11 +273,31 @@ class RetratoDaTroca(json: JSONObject) {
     val detalheIncerto: String? = e.opcional("detalheIncerto")
     /** A CoW recusou com certeza: o motivo exato (etapa "recusada"). */
     val motivoDaRecusa: String? = e.opcional("motivoDaRecusa")
+    /** C2: a recusa e o aviso de preco abaixo do mercado na etapa 2 da edicao: a tela mostra o "Criar mesmo assim". */
+    val criarMesmoAssim: Boolean = e.optBoolean("criarMesmoAssim", false)
     /** O que ja tinha entrado na rede antes da recusa, e a ordem assinada para cancelar na cadeia. */
     val notasDaRecusa: List<String> = e.optJSONArray("notasDaRecusa")?.textos() ?: emptyList()
     /** A ordem dupla que ficou so na CoW: o que houve com a da 1inch, na tela de enviada (como no iOS). */
     val notaDaEnviada: String? = e.opcional("notaDaEnviada")
+    /** Esperando o cancelamento da ordem antiga ficar definitivo na rede (minutos): a tela nao apaga sozinha nessa espera. */
+    val esperaLonga: Boolean = e.optBoolean("esperaLonga")
+    /** Editando e so o "Refazer quando vencer" mudou: o botao ("Salvar") grava pelo "troca.salvarRefazer", sem revisao (como no iOS). */
+    val soRefazer: Boolean = e.optBoolean("soRefazer")
+    /** Depois de gravar o "Refazer quando vencer": o aviso curto, e a tela de editar fecha. */
+    val salvo: String? = e.opcional("salvo")
+    /** Editando a da 1inch ou as gemeas: so o "Refazer quando vencer" se grava. A nota da tela (no lugar da de sempre), e o
+     *  botao fica no "Salvar", apagado ate o interruptor mudar (como no iOS). Nula nas outras. */
+    val notaSoRefazer: String? = e.opcional("notaSoRefazer")
+
+    /** O passo do envio da ordem limite (como no iOS): o titulo e a contagem ("1 de 2"; nula com um passo so). */
+    /** `cancelavel`: o "Cancelar" aparece (o passo e de antes de a ordem ir a um livro, e o nucleo ainda nao aceitou o pedido). */
+    class Progresso(val titulo: String, val contagem: String?, val cancelavel: Boolean)
+    val progresso: Progresso? = e.optJSONObject("progresso")?.let {
+        Progresso(it.getString("titulo"), it.opcional("contagem"), it.optBoolean("cancelavel"))
+    }
     val ordemRecusada: String? = e.opcional("ordemRecusada")
+    /** O titulo da recusa quando nao e a da CoW (a ordem so da 1inch); nulo, o de sempre. */
+    val tituloDaRecusa: String? = e.opcional("tituloDaRecusa")
     val valorEmMoeda: Double? = e.duplo("valorEmMoeda")
 }
 
@@ -256,11 +338,15 @@ class ControleDaTroca(val alvo: String) {
     private val fila = Mutex()
 
     /** As que vao a rede: fora da fila, para nao segurar a digitacao. */
-    private val longas = setOf("troca.cotar", "troca.revisar", "troca.remontar", "troca.cancelar", "troca.retransmitir", "troca.acompanhar", "troca.lerSaldo")
+    private val longas = setOf("troca.cotar", "troca.revisar", "troca.remontar", "troca.cancelar", "troca.retirar", "troca.retransmitir", "troca.acompanhar", "troca.lerSaldo")
 
     suspend fun chamar(metodo: String, corpo: JSONObject = JSONObject()): Boolean = try {
         corpo.put("alvo", alvo)
-        val resposta = if (metodo in longas) Api.objeto(metodo, corpo) else fila.withLock { Api.objeto(metodo, corpo) }
+        val resposta = if (metodo in longas) {
+            // A revisao so parte depois das mudancas do formulario que ainda estao na fila: congela o pedido que a tela mostra.
+            if (metodo == "troca.revisar") fila.withLock { }
+            Api.objeto(metodo, corpo)
+        } else fila.withLock { Api.objeto(metodo, corpo) }
         aplicar(resposta)
         true
     } catch (erro: FalhaDoNucleo) {
@@ -286,12 +372,32 @@ class ControleDaTroca(val alvo: String) {
     fun encerrar() {
         if (alvo == "aba") return
         CoroutineScope(Dispatchers.IO).launch {
-            withContext(NonCancellable) { runCatching { Api.objeto("troca.encerrar", JSONObject().put("alvo", alvo)) } }
+            // Com a troca que esta tela tinha: o nucleo so tira da memoria essa. Numa fila, a tela seguinte ja pos a dela no
+            // mesmo alvo, e este pedido chegando depois apagava a da seguinte (pentest final de 07/12/2026).
+            val corpo = JSONObject().put("alvo", alvo)
+            retrato?.instancia?.takeIf { it.isNotEmpty() }?.let { corpo.put("instancia", it) }
+            withContext(NonCancellable) { runCatching { Api.objeto("troca.encerrar", corpo) } }
         }
     }
 
     suspend fun opcoes(vende: Boolean): List<OpcaoDeToken> =
         runCatching { Api.lista("troca.opcoes", JSONObject().put("vende", vende).put("alvo", alvo)).objetos().map(::OpcaoDeToken) }.getOrDefault(emptyList())
+
+    /**
+     * As moedas de outras redes (`ativos`, como a folha mostra para o texto) achadas na rede da venda pela lista de dentro do
+     * app, sem rede nenhuma (revisao de privacidade de 10/12/2026, o `TradeCatalog.nearby` do nucleo).
+     */
+    suspend fun sugeridasNaRede(texto: String, ativos: List<String>): List<JSONObject> = runCatching {
+        Api.lista("troca.sugeridasNaRede", JSONObject().put("alvo", alvo).put("texto", texto).put("ativos", JSONArray(ativos))).objetos()
+    }.getOrDefault(emptyList())
+
+    /**
+     * O toque na sugerida: a conferencia nas duas fontes ("ok", "recusada" ou "indisponivel"); nil se o nucleo nao respondeu.
+     * Vai so o id da moeda: o nucleo refaz os candidatos pela lista de dentro e escolhe o contrato so entre eles.
+     */
+    suspend fun conferirNaRede(moeda: String): JSONObject? = runCatching {
+        Api.objeto("troca.conferirNaRede", JSONObject().put("alvo", alvo).put("moeda", moeda))
+    }.getOrNull()
 
     companion object {
         /** As mudancas do formulario vivem alem da tela: a que saiu ainda chega ao nucleo. */
@@ -337,15 +443,39 @@ class LinhaDaOrdem(j: JSONObject) {
     /** Editar precisa dos dois ativos conhecidos e de uma ordem que a CoW lista. */
     val podeEditar: Boolean = j.optBoolean("podeEditar")
     val explicacao: String = j.getString("explicacao")
+    /** A espera da edicao, dita antes: com os minutos da rede desta ordem. */
+    val esperaDaEdicao: String? = j.opcional("esperaDaEdicao")
     /** "Refazer quando vencer" ligado nesta ordem; nulo sem prazo ou na rede sem refazer. */
     val refazer: Boolean? = if (j.has("refazer") && !j.isNull("refazer")) j.getBoolean("refazer") else null
     /** A ordem assinada que so este aparelho conhece (a CoW disse que recusou, ou nao respondeu): avisa e so cancela na cadeia. */
     val semConfirmacao: Boolean = j.optBoolean("semConfirmacao")
+    /** A etiqueta e a frase da guardada: recusada de vez pela CoW, ou sem confirmacao. */
+    val etiquetaDaGuardada: String? = j.opcional("etiquetaDaGuardada")
+    val notaDaGuardada: String? = j.opcional("notaDaGuardada")
+    /** A recusada pela CoW: a autorizacao que ela usa, para o "Retirar autorização" ao lado do cancelar na cadeia (como no iOS). */
+    val retirarAutorizacao: LinhaDaAutorizacao? = j.optJSONObject("retirarAutorizacao")?.let(::LinhaDaAutorizacao)
     /** A ordem dupla: com quem divide a venda, ou que a irma executou primeiro. */
     val notaDoLivro: String? = j.opcional("notaDoLivro")
     val perdeuParaIrma: Boolean = j.optBoolean("perdeuParaIrma")
     /** A da CoW vencida pela irma da 1inch: sem editar, e cancelar como a acao principal (como no iOS). */
     val cancelarAgora: Boolean = j.optBoolean("cancelarAgora")
+    /** As etiquetas do livro ("CoW", "1inch"), como no iOS; a do livro sem saldo agora, em cautela. */
+    val livros: List<LivroDaOrdem> = j.optJSONArray("livros")?.objetos()?.map(::LivroDaOrdem) ?: emptyList()
+    /** As gemeas de uma ordem nas duas numa linha so (02/12/2026): o id da da 1inch; a linha e a da CoW. */
+    val gemea: String? = j.opcional("gemea")
+    /** A da 1inch e as gemeas com o Editar so do "Refazer quando vencer": a nota da folha (como no iOS). Nula nas outras. */
+    val notaDoEditar: String? = j.opcional("notaDoEditar")
+}
+
+class LivroDaOrdem(j: JSONObject) {
+    val nome: String = j.getString("nome")
+    val semSaldo: Boolean = j.optBoolean("semSaldo")
+}
+
+/** Uma linha do "Renovar todas": a ordem renovada e, nas gemeas, a da 1inch, cancelada antes numa revisao propria. */
+class Renovavel(j: JSONObject) {
+    val ordem: String = j.getString("ordem")
+    val cancelarAntes: String? = j.opcional("cancelarAntes")
 }
 
 class OrdemTerminada(j: JSONObject) {
@@ -365,8 +495,12 @@ class RetratoDasOrdens(j: JSONObject) {
     val semResposta: String? = j.opcional("semResposta")
     val podeAssinar: Boolean = j.getBoolean("podeAssinar")
     /** "Renovar todas": as ordens que ele refaz, e se pergunta onde (CoW, 1inch ou as duas). */
-    val renovaveis: List<String> = j.optJSONArray("renovaveis")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList()
+    val renovaveis: List<Renovavel> = j.optJSONArray("renovaveis")?.objetos()?.map(::Renovavel) ?: emptyList()
     val renovarComLivro: Boolean = j.optBoolean("renovarComLivro")
+    /** A espera do "Renovar todas", dita antes de comecar, com os minutos das redes das ordens. */
+    val esperaDeRenovar: String? = j.opcional("esperaDeRenovar")
+    /** Item 4: "A autorizacao ficou valendo", depois de uma ordem sair da lista. */
+    val sobras: List<LinhaDaAutorizacao> = j.optJSONArray("sobras")?.objetos()?.map(::LinhaDaAutorizacao) ?: emptyList()
 }
 
 /** O livro das ordens abertas, lido pelo nucleo; uma ordem criada ou cancelada pede leitura nova. */
@@ -387,4 +521,26 @@ object ControleDasOrdens {
     }
 
     fun reler() { pedido++ }
+}
+
+/** Uma autorizacao que esta valendo (tela Autorizacoes e cartao da troca que falhou), como o `TradeAllowance` do iOS. */
+class LinhaDaAutorizacao(j: JSONObject) {
+    val id: String = j.getString("id")
+    val rede: String = j.getString("rede")
+    val redeNome: String = j.getString("redeNome")
+    val simbolo: String = j.getString("simbolo")
+    val valor: String = j.getString("valor")
+    val contrato: String = j.getString("contrato")
+    val endereco: String = j.getString("endereco")
+    val enderecoCurto: String = j.getString("enderecoCurto")
+    /** Ha ordem aberta que usa esta autorizacao: retirar impede a ordem de executar (como no iOS). Nulo sem ordem. */
+    val aviso: String? = j.opcional("aviso")
+    /** Item 4: a reducao ao que as ordens abertas usam (o valor que fica); nulo na retirada a zero. */
+    val manter: String? = j.opcional("manter")
+    /** "Retirar", "Reduzir", "Autorizar" ou nulo (nada a fazer). */
+    val acao: String? = j.opcional("acao")
+    /** C3: a volta das ordens abertas que ficaram sem autorizacao (a reducao do USDT em que so o approve(0) entrou). */
+    val restaura: Boolean = j.optBoolean("restaura", false)
+    /** A2: a de livro numa rede cujas ordens nao deu para ler agora: sem acao, com este texto e "Tentar de novo" (como no iOS). */
+    val ordensNaoLidas: String? = j.opcional("ordensNaoLidas")
 }

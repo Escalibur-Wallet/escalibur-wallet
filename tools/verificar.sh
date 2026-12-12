@@ -1795,11 +1795,22 @@ if plutil -lint "$manifesto" >/dev/null 2>&1 \
     && [ "$(/usr/libexec/PlistBuddy -c 'Print :NSPrivacyCollectedDataTypes' "$manifesto" 2>/dev/null | grep -c Dict)" = "0" ] \
     && codigo "$manifesto" | grep -q 'NSPrivacyAccessedAPICategoryUserDefaults' && codigo "$manifesto" | grep -q 'CA92.1' \
     && codigo "$manifesto" | grep -q 'NSPrivacyAccessedAPICategorySystemBootTime' && codigo "$manifesto" | grep -q '35F9.1' \
+    && codigo "$manifesto" | grep -q 'NSPrivacyAccessedAPICategoryFileTimestamp' && codigo "$manifesto" | grep -q 'C617.1' \
     && codigo EscaliburWallet.xcodeproj/project.pbxproj | grep -q 'PrivacyInfo.xcprivacy'; then
-    ok "manifesto de privacidade: sem rastreamento, sem coleta, motivos do UserDefaults e do tempo de boot, no projeto"
+    ok "manifesto de privacidade: sem rastreamento, sem coleta, motivos do UserDefaults, do tempo de boot e da data de arquivo, no projeto"
 else
     aviso "manifesto de privacidade ausente, invalido ou fora do projeto"
 fi
+# As APIs de motivo obrigatorio que o manifesto NAO declara nao podem aparecer, e a data de arquivo (declarada, C617.1:
+# arquivo do proprio conteiner) so no cache de logos do Market.swift (pentest final de 07/12/2026: o manifesto ficou atras
+# do codigo e a revisao da App Store recusa o envio). Fora do Android, que nao vai para a App Store.
+achados=$(swift_em "$APP" "$WID" "$SHARED" "$CORE" "$CHAINS" "$KEYS" "$NET" "$ENG" "$COLD" \
+    | xargs grep -nE '\.modificationDate\b|contentModificationDate|creationDateKey|fileModificationDate|NSFileModificationDate|NSFileCreationDate|getattrlist' 2>/dev/null \
+    | grep -v "^$NET/Market.swift:")
+[ -n "$achados" ] && { aviso "data de arquivo lida fora do Market.swift (API de motivo obrigatorio)"; echo "$achados"; } || ok "data de arquivo so no cache de logos do Market.swift"
+achados=$(swift_em "$APP" "$WID" "$SHARED" "$CORE" "$CHAINS" "$KEYS" "$NET" "$ENG" "$COLD" \
+    | xargs grep -nE 'volumeAvailableCapacity|volumeTotalCapacity|systemFreeSize|systemSize\b|\bstatv?fs\(|activeInputModes' 2>/dev/null)
+[ -n "$achados" ] && { aviso "API de motivo obrigatorio sem declaracao no manifesto (espaco em disco ou teclados ativos)"; echo "$achados"; } || ok "sem API de espaco em disco nem de teclados ativos (o manifesto nao as declara)"
 app_ent="$APP/Resources/EscaliburWallet.entitlements"
 chaves=$(chaves_de "$app_ent")
 grupos=$(/usr/libexec/PlistBuddy -c "Print :com.apple.security.application-groups" "$app_ent" 2>/dev/null | grep -cE '^\s+group\.')
@@ -2240,7 +2251,7 @@ SWIFT
     && python3 -I tools/codigo.py --exige Kit/Sources/Android/EscaliburAndroid/App/Sessao.swift "$sorteio_sessao" --plataforma android \
     && python3 -I tools/codigo.py --exige Kit/Sources/Android/EscaliburAndroid/App/Sessao.swift 'frase = try BIP39.completing(primeiras)' --plataforma android \
     && [ -z "$(codigo_vivo_ios "$fda" | tr -d '`' | grep -E 'SecRandomCopyBytes|kSecRandomDefault|errSecSuccess|getrandom|CCryptoBoringSSL_RAND_bytes')" ] \
-    && SORTEIO_INVENTARIO=00397aa7283edc8deb8bec72d1cdc3a71c0d11f9ff9b8c886a23c0bdb3f03965 python3 -I - <<'PY' && ok "a frase nova nasce do SecureBytes.random e ele so do SecRandomCopyBytes do sistema" || aviso "a frase nova ou o SecureBytes.random fora do sorteio do sistema"
+    && SORTEIO_INVENTARIO=c792af7b3ca1daf0f2a611bcbd28c1b864313880559be14e3f522655ed065c31 python3 -I - <<'PY' && ok "a frase nova nasce do SecureBytes.random e ele so do SecRandomCopyBytes do sistema" || aviso "a frase nova ou o SecureBytes.random fora do sorteio do sistema"
 import hashlib, os, re, subprocess, sys
 sys.path.insert(0, "tools")
 import codigo
@@ -2649,10 +2660,10 @@ exigidos=(
     "Kit/Sources/EscaliburEngines/EVM/EVMTradeEngine.swift|unanchored = market.reference.oracleOut == nil"
     "Kit/Sources/EscaliburEngines/Stellar/StellarTradeEngine.swift|unanchored: marketReference.oracleOut == nil"
     "Kit/Sources/EscaliburEngines/Stellar/StellarTradeEngine.swift|guard !quote.unanchored || request.acceptsUnanchored else {"
-    "Kit/Sources/EscaliburEngines/Stellar/StellarTradeEngine.swift|return quote.unanchored ? plan.addingWarnings([.uncomparedPrice]) : plan"
+    "Kit/Sources/EscaliburEngines/Stellar/StellarTradeEngine.swift|return quote.unanchored ? warned.addingWarnings([.uncomparedPrice]) : warned"
     "Kit/Sources/EscaliburEngines/XRPL/XRPLTradeEngine.swift|unanchored: marketReference.oracleOut == nil"
     "Kit/Sources/EscaliburEngines/XRPL/XRPLTradeEngine.swift|guard !quote.unanchored || request.acceptsUnanchored else {"
-    "Kit/Sources/EscaliburEngines/XRPL/XRPLTradeEngine.swift|return quote.unanchored ? plan.addingWarnings([.uncomparedPrice]) : plan"
+    "Kit/Sources/EscaliburEngines/XRPL/XRPLTradeEngine.swift|return quote.unanchored ? warned.addingWarnings([.uncomparedPrice]) : warned"
     "$APP/Resources/Info.plist|<string>\$(ESCALIBUR_COMMIT)</string>"
     "$APP/Resources/Info.plist|<string>\$(ESCALIBUR_TREE)</string>"
     ".github/workflows/release.yml|ESCALIBUR_COMMIT=\"\$GITHUB_SHA\" ESCALIBUR_TREE=\"\$arvore\""

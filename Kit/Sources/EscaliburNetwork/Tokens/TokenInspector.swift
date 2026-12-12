@@ -437,7 +437,7 @@ public actor TokenInspector {
                 "account": .string(issuer), "ledger_index": .string("validated"), "strict": .bool(true),
             ])
             let obligations = result.optionalField("obligations")?.objectValue ?? [:]
-            return obligations.keys.contains { $0.uppercased() == code.uppercased() }
+            return obligations.keys.contains { XRPLCodeMatcher.same($0, code) }
         }
         guard issued else { throw TokenInspectionError.unknownAsset }
         let symbol = CustomToken.xrplSymbol(code)

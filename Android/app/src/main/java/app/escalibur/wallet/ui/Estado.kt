@@ -109,6 +109,12 @@ data class EstadoDoApp(
     val calculadora: String = "desligado",
     /** O apagar depois de PINs errados pausado pelo modo calculadora (ou pela marca que o cofre nao sabe dizer). */
     val apagarPausado: Boolean = false,
+    /** O PIN gravado e o codigo com letras e numeros (07/12/2026): o campo de texto no Safe Keyboard, no lugar do teclado de numeros. */
+    val pinCodigo: Boolean = false,
+    /** A troca da chave de protecao parou no teto de falhas neste aparelho (07/12/2026): uma linha em Seguranca. */
+    val trocaDaChaveParada: Boolean = false,
+    /** A protecao extra do cofre parou sem ligar neste aparelho (07/12/2026): outra linha em Seguranca, como no iOS. */
+    val protecaoExtraParada: Boolean = false,
 ) {
     val carteira: Carteira? get() = carteiras.firstOrNull { it.id == selecionada } ?: carteiras.firstOrNull()
     val biometriaPronta: Boolean get() = biometriaDoSistema == "pronta"
@@ -122,6 +128,9 @@ data class EstadoDoApp(
             return EstadoDoApp(
                 fase = json.getString("fase"),
                 pinDigitos = json.getJSONArray("pinDigitos").let { lista -> (0 until lista.length()).map { lista.getInt(it) }.toSet() }.ifEmpty { setOf(6) },
+                pinCodigo = json.optBoolean("pinCodigo", false),
+                trocaDaChaveParada = json.optBoolean("trocaDaChaveParada", false),
+                protecaoExtraParada = json.optBoolean("protecaoExtraParada", false),
                 biometriaLigada = biometria.getBoolean("ligada"),
                 biometriaDoSistema = biometria.getString("sistema"),
                 pedePINDepoisDeReiniciar = biometria.getBoolean("pedePINDepoisDeReiniciar"),
@@ -188,6 +197,18 @@ object App {
                 app.escalibur.wallet.vigias.Vigia.limparGaveta()
                 // As logos baixadas e guardadas tambem saem com tudo.
                 app.escalibur.wallet.ui.comp.Logos.apagarDisco()
+            }
+            // Travou (ou foi apagado): o que estava por cima da carteira fecha agora e nao volta depois do PIN (relato do dono,
+            // 10/12/2026). Os dialogos e popups dela somem na hora, antes do quadro em que a carteira sai da arvore (no
+            // esmaecer de 150 ms ficavam por cima da tela do PIN), e as folhas e telas cheias saem da navegacao: sem isto,
+            // reabriam do comeco depois do PIN, por cima da carteira. As abas e as pilhas de cada aba ficam, como no iPhone.
+            // O envio em andamento nao muda: a tela dele ja saia ao travar (`envio.encerrar`), e o que ele transmitiu o
+            // nucleo acompanha.
+            if (estado.fase == "unlocked" && novo.fase != "unlocked") {
+                app.escalibur.wallet.ui.comp.JanelasProprias.travou()
+                app.escalibur.wallet.ui.principal.Navegacao.fecharAoTravar()
+            } else if (novo.fase == "unlocked" && estado.fase != "unlocked") {
+                app.escalibur.wallet.ui.comp.JanelasProprias.destravou()
             }
             estado = novo
         }

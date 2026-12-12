@@ -173,12 +173,14 @@ public enum ForeignControlCheck {
 
 public extension ForeignControl {
     /// O aviso, igual no Receber, na revisao e na previa da importacao das duas plataformas. A tela ja diz a rede.
+    /// Todo contrato instalado e tratado igual, com o endereco e o mesmo aviso: o app nao tem lista de contratos
+    /// "conhecidos" (decisao do dono, 08/12/2026). O bloqueio do Receber e da troca continua igual.
     var message: String {
         switch kind {
         case .delegation:
             if let detail, detail.count > 12 {
                 let short = String(detail.prefix(6)) + "…" + String(detail.suffix(4))
-                return kitText("Esta conta tem um contrato instalado por delegação (EIP-7702), o \(short). Quem controla esse contrato pode mover o que entrar nela. Se não foi você quem o instalou, a senha da carteira vazou: não deposite aqui e passe o saldo para outra carteira.")
+                return kitText("Esta conta tem um contrato instalado (EIP-7702), \(short). Um contrato assim pode mover o que entrar nela. Não deposite aqui e remova o contrato. Se não foi você que instalou por outra carteira, a senha da carteira vazou: mova o saldo para outra carteira.")
             }
             return kitText("Esta conta tem código de contrato nesta rede. Quem controla esse código pode mover o que entrar nela. Se não foi você, a senha da carteira vazou: não deposite aqui e passe o saldo para outra carteira.")
         case .otherKey:

@@ -70,7 +70,7 @@ struct EVMReaderTests {
         #expect(plan.transactions.count == 1)
     }
 
-    @Test("Regressao B1: baseFee e gorjetas pela mediana de dois provedores; gas pela menor estimativa")
+    @Test("Regressao B1: baseFee e gorjetas pela mediana de dois provedores; gas inflado por um so nao entra (duas estimativas que fecham)")
     func twoSourceFees() async throws {
         // O segundo provedor infla: baseFee 10x, gorjetas 10x e o gas 5x.
         let inflated = rpcResult("""
@@ -78,7 +78,9 @@ struct EVMReaderTests {
          "reward":[["\(BigUInt(1_730).hexString)","\(BigUInt(42_005_400).hexString)","\(BigUInt(1_000_000_000).hexString)"]]}
         """)
         let transport = try Self.transport(overrides: ["b.test": ["eth_feeHistory": inflated, "eth_estimateGas": rpcResult("\"0x19a28\"")]])
-        let state = try await Self.reader(transport).networkState(chain: .ethereum, account: Self.owner, intent: .native(to: Self.destination, amount: 1))
+        // Tres provedores: a estimativa de gas inflada nao fecha com a do primeiro, e o terceiro desempata (pentest final, A7).
+        let state = try await Self.reader(transport, providers: ["a", "b", "c"])
+            .networkState(chain: .ethereum, account: Self.owner, intent: .native(to: Self.destination, amount: 1))
         // A media das duas, nunca a maior: o exagero de um provedor entra pela metade, e o
         // teto do perfil limita o resto.
         #expect(state.baseFeePerGas == BigUInt(323_189_713))
@@ -190,6 +192,49 @@ struct EVMReaderTests {
         #expect(try await Self.reader(inflated, providers: ["a", "b", "c"]).minedNonce(chain: .ethereum, account: Self.owner) == 20_629)
         let alone = try Self.transport(overrides: ["b.test": ["eth_getTransactionCount": rpcResult("\"0x9999\"")]])
         await #expect(throws: ReaderError.self) { _ = try await Self.reader(alone).minedNonce(chain: .ethereum, account: Self.owner) }
+    }
+
+    @Test("Prova de inclusao: dois operadores de acordo e o terceiro em 429 bastam; o plano da conta nao fixa bloco antes do da prova (08/12/2026)")
+    func inclusionProof() async throws {
+        // A entrada da fila tem o nonce 20.628; dois operadores dizem 20.629 minerados no bloco fixado e o terceiro recusa.
+        let refused = FixtureTransport([{ request, _ in
+            if request.url.host == "c.test" { throw HTTPClient.Failure.status(429) }
+            return nil
+        }, { request, body in try Self.transport().answer(request, body) }])
+        #expect(try await Self.reader(refused, providers: ["c", "a", "b"]).minedNonce(chain: .ethereum, account: Self.owner) == 20_629)
+
+        // Depois da prova no bloco 0x18da4d2, um par atrasado (ponta 0x18da4d0) nao serve para o plano da conta: o saldo
+        // dele ainda nao conta a transacao incluida.
+        let behind = LockedFlag()
+        let transport = FixtureTransport([{ _, body in
+            guard behind.value, FixtureTransport.method(body) == "eth_blockNumber" else { return nil }
+            return rpcResult("\"0x18da4d0\"")
+        }, { request, body in try Self.transport().answer(request, body) }])
+        let reader = Self.reader(transport)
+        #expect(await reader.inclusionFloor(.ethereum, Self.owner) == nil)
+        // B3 (revisao de 08/12/2026): sem o menor nonce da fila, ou com o nonce minerado ainda nele (nada da fila entrou), a
+        // prova nao e gravada. Antes toda poda gravava o piso.
+        _ = try await reader.minedNonce(chain: .ethereum, account: Self.owner)
+        #expect(await reader.inclusionFloor(.ethereum, Self.owner) == nil)
+        _ = try await reader.minedNonce(chain: .ethereum, account: Self.owner, above: 20_629)
+        #expect(await reader.inclusionFloor(.ethereum, Self.owner) == nil)
+        _ = try await reader.minedNonce(chain: .ethereum, account: Self.owner, above: 20_628)
+        #expect(await reader.inclusionFloor(.ethereum, Self.owner) == BigUInt(0x18da4d2))
+        // No mesmo bloco (ou depois), o plano monta.
+        _ = try await reader.networkState(chain: .ethereum, account: Self.owner, intent: .native(to: Self.destination, amount: 1))
+        behind.set(true)
+        await #expect(throws: ReaderError.providersDisagree(field: "eth_blockNumber")) {
+            _ = try await reader.networkState(chain: .ethereum, account: Self.owner, intent: .native(to: Self.destination, amount: 1))
+        }
+        // Outra conta nao e segurada pela prova desta.
+        _ = try await reader.networkState(chain: .ethereum, account: Self.destination, intent: .native(to: Self.owner, amount: 1))
+    }
+
+    final class LockedFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var flag = false
+        var value: Bool { lock.withLock { flag } }
+        func set(_ new: Bool) { lock.withLock { flag = new } }
     }
 
     @Test("Saldo diferente nos dois provedores, e sem terceiro: erro de consenso")
@@ -403,15 +448,146 @@ struct EVMReaderTests {
         #expect(Set(sentTo) == ["relay1.test", "relay2.test"])
     }
 
+    @Test("C8: com um dos tres de leitura mudo, a testemunha de recibo completa os tres; sem ela, pendente; dois nao bastam")
+    func receiptWitnesses() async throws {
+        let hash = "0x16d93ffd559e10c60889377e1279bee7d2ec9de72051185807869fcad7510cfc"
+        let silentThird = FixtureTransport([{ request, _ in
+            if request.url.host == "c.test" { throw HTTPClient.Failure.status(429) }
+            return nil
+        }, { request, body in try Self.transport().answer(request, body) }])
+        let list = ["a", "b", "c"].map { ProviderPool.Provider(name: $0, baseURL: URL(string: "https://\($0).test")!) }
+        // Uma testemunha, como o app na Ethereum desde que o BlockRazor saiu (08/12/2026).
+        let witnesses = ["w1"].map { ProviderPool.Provider(name: $0, baseURL: URL(string: "https://\($0).test")!) }
+        let withWitnesses = EVMReader(transport: silentThird, rpc: ["ethereum": list], history: [:], privateRelays: testProviders("relay1", "relay2"),
+                                      receiptWitnesses: ["ethereum": witnesses])
+        #expect(try await withWitnesses.status(of: hash, chain: .ethereum) == .confirmed(block: 26_053_842, confirmations: 6_146))
+        // Sem a testemunha, o mesmo caso continua pendente (a regra dos tres nao mudou).
+        #expect(try await Self.reader(silentThird, providers: ["a", "b", "c"]).status(of: hash, chain: .ethereum) == .pending)
+        // Testemunha muda tambem: dois recibos nao confirmam.
+        let mostlySilent = FixtureTransport([{ request, _ in
+            if ["c.test", "w1.test"].contains(request.url.host ?? "") { throw HTTPClient.Failure.status(429) }
+            return nil
+        }, { request, body in try Self.transport().answer(request, body) }])
+        let quiet = EVMReader(transport: mostlySilent, rpc: ["ethereum": list], history: [:], privateRelays: testProviders("relay1", "relay2"),
+                              receiptWitnesses: ["ethereum": witnesses])
+        #expect(try await quiet.status(of: hash, chain: .ethereum) == .pending)
+        // O app: na Ethereum, so o MEV Blocker (o BlockRazor saiu antes de publicar, 08/12/2026); nas outras redes, nenhuma.
+        #expect(Endpoints.evmReceiptWitnesses["ethereum"]?.map(\.name) == ["mevblocker"])
+        #expect(Endpoints.evmReceiptWitnesses["ethereum"]?.contains { $0.baseURL.host == "eth.blockrazor.xyz" } == false)
+        #expect(Endpoints.evmReceiptWitnesses.count == 1)
+    }
+
+    /// Tres de leitura e as testemunhas pedidas: uma, como o app na Ethereum; duas, para provar a regra em si.
+    static func witnessed(_ transport: FixtureTransport, witnesses: [String] = ["w1"]) -> EVMReader {
+        EVMReader(transport: transport, rpc: ["ethereum": providers("a", "b", "c")], history: [:], privateRelays: testProviders("relay1", "relay2"),
+                  receiptWitnesses: ["ethereum": witnesses.map { providers($0)[0] }])
+    }
+
+    @Test("Revisao de 08/12: dois dos tres atras do recibo sao de leitura; a testemunha e UM de leitura nao confirmam nem dao por falha, nem com duas testemunhas")
+    func witnessesOnlyComplete() async throws {
+        let hash = "0x16d93ffd559e10c60889377e1279bee7d2ec9de72051185807869fcad7510cfc"
+        // Dois dos tres de leitura em 429: sobram um de leitura e a testemunha, dois recibos iguais.
+        let twoReadersOut = FixtureTransport([{ request, _ in
+            if ["b.test", "c.test"].contains(request.url.host ?? "") { throw HTTPClient.Failure.status(429) }
+            return nil
+        }, { request, body in try Self.transport().answer(request, body) }])
+        #expect(try await Self.witnessed(twoReadersOut).status(of: hash, chain: .ethereum) == .pending)
+        // A regra em si, com duas testemunhas (o conjunto de antes da saida do BlockRazor): tres recibos iguais, mas so um de
+        // leitura atras deles, e a testemunha so completa o terceiro: pendente.
+        #expect(try await Self.witnessed(twoReadersOut, witnesses: ["w1", "w2"]).status(of: hash, chain: .ethereum) == .pending)
+        // A falha forjada pelo mesmo grupo: pendente tambem, com uma e com duas testemunhas.
+        let realText = String(decoding: try ReaderFixtures.data("evm", "eth_getTransactionReceipt-binance8"), as: UTF8.self)
+        let failedReceipt = Data(realText.replacingOccurrences(of: "\"status\":\"0x1\"", with: "\"status\":\"0x0\"").utf8)
+        let forgedFailure = FixtureTransport([{ request, body in
+            if ["b.test", "c.test"].contains(request.url.host ?? "") { throw HTTPClient.Failure.status(429) }
+            return FixtureTransport.method(body) == "eth_getTransactionReceipt" ? failedReceipt : nil
+        }, { request, body in try Self.transport().answer(request, body) }])
+        #expect(try await Self.witnessed(forgedFailure).status(of: hash, chain: .ethereum) == .pending)
+        #expect(try await Self.witnessed(forgedFailure, witnesses: ["w1", "w2"]).status(of: hash, chain: .ethereum) == .pending)
+        // Dois de leitura com o recibo e o terceiro so testemunhando pelo hash, mais a testemunha: confirmada.
+        let viaHash = FixtureTransport([{ request, body in
+            guard request.url.host == "c.test" else { return nil }
+            switch FixtureTransport.method(body) {
+            case "eth_getTransactionReceipt": throw HTTPClient.Failure.status(429)
+            case "eth_getTransactionByHash": return Self.byHash(blockNumber: "\"0x18d8cd2\"")
+            default: return nil
+            }
+        }, { request, body in try Self.transport().answer(request, body) }])
+        #expect(try await Self.witnessed(viaHash).status(of: hash, chain: .ethereum) == .confirmed(block: 26_053_842, confirmations: 6_146))
+        // A conta pura: a regra dos tres de antes, e dois deles de leitura.
+        #expect(EVMReader.vouched(receipts: 3, placing: 0, readers: 1) == false)
+        #expect(EVMReader.vouched(receipts: 2, placing: 1, readers: 1) == false)
+        #expect(EVMReader.vouched(receipts: 3, placing: 0, readers: 2))
+        #expect(EVMReader.vouched(receipts: 2, placing: 1, readers: 2))
+        #expect(EVMReader.vouched(receipts: 2, placing: 0, readers: 2) == false)
+        #expect(EVMReader.vouched(receipts: 1, placing: 2, readers: 3) == false)
+    }
+
+    @Test("B4: o nonce minerado so vem dos operadores de leitura; as testemunhas de recibo (os relays) nem sao perguntadas")
+    func minedNonceSkipsWitnesses() async throws {
+        // Duas testemunhas (o caso mais forte: um par de acordo) contam o nonce pendente (a transacao privada que seguram): 0x9999.
+        let transport = try Self.transport(overrides: ["w1.test": ["eth_getTransactionCount": rpcResult("\"0x9999\"")],
+                                                       "w2.test": ["eth_getTransactionCount": rpcResult("\"0x9999\"")]])
+        for _ in 0..<6 {
+            #expect(try await Self.witnessed(transport, witnesses: ["w1", "w2"]).minedNonce(chain: .ethereum, account: Self.owner) == 20_629)
+        }
+        #expect(!transport.requests.contains { ["w1.test", "w2.test"].contains($0.url.host ?? "") })
+    }
+
+    @Test("Revisao de 08/12: \"desconhecida\" pergunta tambem a quem esta no banco do disjuntor")
+    func sightingAsksBenched() async throws {
+        let none = try Self.transport(overrides: ["a.test": ["eth_getTransactionByHash": Self.noTx], "b.test": ["eth_getTransactionByHash": Self.noTx],
+                                                  "c.test": ["eth_getTransactionByHash": Self.noTx]])
+        let reader = Self.reader(none, providers: ["a", "b", "c"])
+        await reader.benchForTest(chain: .ethereum, provider: "c")
+        #expect(try await reader.sighting(Self.pendingHash, chain: .ethereum, from: Self.owner.description, nonce: 5) == .unknown)
+        // O do banco e justamente o que tem a transacao: nunca "desconhecida".
+        let third = try Self.transport(overrides: ["a.test": ["eth_getTransactionByHash": Self.noTx], "b.test": ["eth_getTransactionByHash": Self.noTx],
+                                                   "c.test": ["eth_getTransactionByHash": Self.pendingTx()]])
+        let holding = Self.reader(third, providers: ["a", "b", "c"])
+        await holding.benchForTest(chain: .ethereum, provider: "c")
+        #expect(try await holding.sighting(Self.pendingHash, chain: .ethereum, from: Self.owner.description, nonce: 5) == .partial)
+    }
+
     @Test("Recibo gravado: confirmado com tres operadores atras; um `null` pergunta ao proximo e testemunha pelo hash")
     func receiptStatus() async throws {
         let hash = "0x16d93ffd559e10c60889377e1279bee7d2ec9de72051185807869fcad7510cfc"
+        let null0 = try ReaderFixtures.data("evm", "eth_getTransactionReceipt-cloudflare-null")
         let confirmed = try await Self.reader(try Self.transport(), providers: ["a", "b", "c"]).status(of: hash, chain: .ethereum)
         // Bloco 0x18d8cd2 = 26.053.842; ponta gravada 0x18da4d3 = 26.059.987.
         #expect(confirmed == .confirmed(block: 26_053_842, confirmations: 6_146))
-        // Dois recibos e o terceiro fora do ar: pendente, porque dois que combinam nao confirmam sozinhos (15/11/2026).
-        let two = try await Self.reader(try Self.transport(), providers: ["a", "b"]).status(of: hash, chain: .ethereum)
-        #expect(two == .pending)
+        // Dois recibos de sucesso iguais e o terceiro em silencio (429): pendente. Dois que combinam nao confirmam sozinhos
+        // (15/11/2026); a conta nao fica presa por isso, porque a fila solta pela prova do nonce minerado.
+        let silentThird = FixtureTransport([{ request, _ in
+            if request.url.host == "c.test" { throw HTTPClient.Failure.status(429) }
+            return nil
+        }, { request, body in try Self.transport().answer(request, body) }])
+        #expect(try await Self.reader(silentThird, providers: ["a", "b", "c"]).status(of: hash, chain: .ethereum) == .pending)
+        // O terceiro no banco do disjuntor tambem e perguntado: respondendo, sao tres recibos.
+        let benchedReader = Self.reader(try Self.transport(), providers: ["a", "b", "c"])
+        await benchedReader.benchForTest(chain: .ethereum, provider: "c")
+        #expect(try await benchedReader.status(of: hash, chain: .ethereum) == .confirmed(block: 26_053_842, confirmations: 6_146))
+        // O terceiro responde, e diferente: sem recibo e sem a transacao. Pendente, como antes.
+        let denies = try Self.transport(overrides: ["c.test": ["eth_getTransactionReceipt": null0, "eth_getTransactionByHash": Self.noTx]])
+        #expect(try await Self.reader(denies, providers: ["a", "b", "c"]).status(of: hash, chain: .ethereum) == .pending)
+        // O terceiro falha no recibo e, pelo hash, diz que a transacao ainda nao tem bloco: pendente.
+        let waitingThird = FixtureTransport([{ request, body in
+            guard request.url.host == "c.test" else { return nil }
+            switch FixtureTransport.method(body) {
+            case "eth_getTransactionReceipt": throw HTTPClient.Failure.status(429)
+            case "eth_getTransactionByHash": return Self.byHash(blockNumber: "null")
+            default: return nil
+            }
+        }, { request, body in try Self.transport().answer(request, body) }])
+        #expect(try await Self.reader(waitingThird, providers: ["a", "b", "c"]).status(of: hash, chain: .ethereum) == .pending)
+        // A falha continua pedindo tres: dois recibos de falha e o terceiro mudo, pendente.
+        let realText = String(decoding: try ReaderFixtures.data("evm", "eth_getTransactionReceipt-binance8"), as: UTF8.self)
+        let failedReceipt = Data(realText.replacingOccurrences(of: "\"status\":\"0x1\"", with: "\"status\":\"0x0\"").utf8)
+        let twoFailures = FixtureTransport([{ request, body in
+            if request.url.host == "c.test" { throw HTTPClient.Failure.status(429) }
+            return FixtureTransport.method(body) == "eth_getTransactionReceipt" ? failedReceipt : nil
+        }, { request, body in try Self.transport().answer(request, body) }])
+        #expect(try await Self.reader(twoFailures, providers: ["a", "b", "c"]).status(of: hash, chain: .ethereum) == .pending)
 
         let null = try ReaderFixtures.data("evm", "eth_getTransactionReceipt-cloudflare-null")
         let mined = Self.byHash(blockNumber: "\"0x18d8cd2\"")

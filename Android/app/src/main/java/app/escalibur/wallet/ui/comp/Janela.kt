@@ -3,6 +3,7 @@ package app.escalibur.wallet.ui.comp
 import android.os.Build
 import android.view.View
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
@@ -18,6 +19,13 @@ import androidx.compose.ui.window.DialogWindowProvider
 @Composable
 fun ProtegerJanela() {
     val vista = LocalView.current
+    // A janela entra na lista das proprias (`JanelasProprias`): some na hora ao sair do app e ao travar.
+    DisposableEffect(vista) {
+        val janela = (vista.parent as? DialogWindowProvider)?.window
+        val raiz = janela?.decorView ?: vista.rootView
+        val registro = JanelasProprias.abrir(raiz, janela, daCarteira = app.escalibur.wallet.ui.App.estado.fase == "unlocked")
+        onDispose { JanelasProprias.fechar(registro) }
+    }
     SideEffect {
         val janela = (vista.parent as? DialogWindowProvider)?.window
         // No popup nao ha `Window`: a raiz e a propria vista que o Compose pos no WindowManager.
@@ -33,6 +41,97 @@ fun ProtegerJanela() {
             janela.callback = ToqueCoberto.Filtro(original)
         }
     }
+}
+
+/**
+ * As janelas proprias do app abertas agora: cada dialogo e popup do Compose (todos comecam com `ProtegerJanela`). Elas ficam
+ * acima da janela da Activity, e a capa da volta ao app (a caixa vazia da `Raiz` enquanto o nucleo decide se trava) e a
+ * calculadora ficam embaixo delas. Com um dialogo aberto ao sair do app, ele aparecia por cima da capa na volta e, ao
+ * travar, por cima da tela do PIN durante o esmaecer (relato do dono, 10/12/2026, no iPhone; aqui, o mesmo desenho).
+ *
+ * Agora: ao sair do app (`Ciclo.foiParaSegundoPlano`, na hora, sem esperar quadro) todas somem; na volta, so voltam se a
+ * carteira continuar aberta (dentro do prazo). Ao travar (`App.aplicar`), as da carteira somem na hora e nao voltam: saem da
+ * arvore com a carteira. As abertas com o app ja travado (as da tela do PIN) voltam na volta ao app.
+ */
+object JanelasProprias {
+    class Registro internal constructor(
+        val raiz: java.lang.ref.WeakReference<View>, val janela: java.lang.ref.WeakReference<android.view.Window>?, val daCarteira: Boolean,
+    ) {
+        /** O escurecimento do fundo que o dialogo tinha antes de sumir, para voltar igual. */
+        internal var escuro: Float? = null
+    }
+
+    private val abertas = mutableListOf<Registro>()
+    /** Fora do app agora: a janela aberta neste meio tempo ja nasce escondida. */
+    private var foraDoApp = false
+    /** Travou: a da carteira que ainda abrir (a arvore saindo) ja nasce escondida. */
+    private var travado = false
+
+    fun abrir(raiz: View, janela: android.view.Window?, daCarteira: Boolean): Registro {
+        abertas.removeAll { it.raiz.get() == null }
+        val registro = Registro(java.lang.ref.WeakReference(raiz), janela?.let { java.lang.ref.WeakReference(it) }, daCarteira)
+        abertas.add(registro)
+        if (RegraDasJanelas.escondida(daCarteira, foraDoApp, travado)) mostrar(registro, raiz, escondida = true)
+        return registro
+    }
+
+    /**
+     * Some ou volta. O dialogo escondido tambem deixa de escurecer o fundo: sem isto, a capa da volta e a calculadora ficavam
+     * escurecidas pela janela invisivel ate ela sair da arvore, e isso entregava que havia algo aberto (revisao de 11/12/2026).
+     */
+    private fun mostrar(registro: Registro, raiz: View, escondida: Boolean) {
+        raiz.visibility = if (escondida) View.INVISIBLE else View.VISIBLE
+        val janela = registro.janela?.get() ?: return
+        if (escondida) {
+            if (registro.escuro == null) registro.escuro = janela.attributes.dimAmount
+            janela.setDimAmount(0f)
+        } else {
+            registro.escuro?.let { janela.setDimAmount(it) }
+            registro.escuro = null
+        }
+    }
+
+    fun fechar(registro: Registro) {
+        abertas.remove(registro)
+    }
+
+    /** O app saiu da frente: tudo some, antes da miniatura dos recentes e da volta. */
+    fun saiuDoApp() {
+        foraDoApp = true
+        aplicar()
+    }
+
+    /** O nucleo respondeu na volta: `aberta`, a carteira continua aberta (dentro do prazo). */
+    fun voltou(aberta: Boolean) {
+        foraDoApp = false
+        travado = !aberta
+        aplicar()
+    }
+
+    /** A carteira travou (ou foi apagada): as janelas dela somem na hora, e saem da arvore logo depois. */
+    fun travou() {
+        travado = true
+        aplicar()
+    }
+
+    /** A carteira abriu: as janelas novas dela aparecem. */
+    fun destravou() {
+        travado = false
+        aplicar()
+    }
+
+    private fun aplicar() {
+        abertas.removeAll { it.raiz.get() == null }
+        for (registro in abertas) {
+            val raiz = registro.raiz.get() ?: continue
+            mostrar(registro, raiz, RegraDasJanelas.escondida(registro.daCarteira, foraDoApp, travado))
+        }
+    }
+}
+
+/** A regra, sem Android, para conferir: fora do app, nenhuma; travado, nenhuma da carteira. */
+object RegraDasJanelas {
+    fun escondida(daCarteira: Boolean, foraDoApp: Boolean, travado: Boolean): Boolean = foraDoApp || (travado && daCarteira)
 }
 
 /**

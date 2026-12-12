@@ -45,16 +45,47 @@ public final class HTTPClient: NSObject, @unchecked Sendable {
     /// de execucao, ou vindo de uma resposta, nao sai do aparelho.
     private let allowedHosts: Set<String>
 
+    #if os(Android) || DEBUG
+    /// So para os testes: um transporte do Android de mentira no lugar do que o app instala ao abrir, pelo mesmo caminho
+    /// do app no Android (`performOnAndroid`).
+    private let injectedTransport: AndroidTransport.Functions?
+    /// So para os testes: quem poe cada pedido do Android na thread dele (`launchOnOwnThread`, por padrao), para o teste
+    /// saber quando cada um terminou, ou segura-lo antes de sair.
+    private let injectedLaunch: (@Sendable (@escaping @Sendable () -> Void) -> Void)?
+    #endif
+
     /// A rede de verdade (sem o `URLProtocol` dos testes): os leitores sorteiam a ordem dos donos a cada consenso.
-    public var drawsProviders: Bool { protocolClasses == nil }
+    public var drawsProviders: Bool {
+        #if os(Android) || DEBUG
+        return protocolClasses == nil && injectedTransport == nil
+        #else
+        return protocolClasses == nil
+        #endif
+    }
 
     public override convenience init() { self.init(protocolClasses: nil, allowedHosts: AllowedHosts.all) }
 
     init(protocolClasses: [AnyClass]?, allowedHosts: Set<String> = AllowedHosts.all) {
         self.protocolClasses = protocolClasses
         self.allowedHosts = allowedHosts
+        #if os(Android) || DEBUG
+        injectedTransport = nil
+        injectedLaunch = nil
+        #endif
         super.init()
     }
+
+    #if os(Android) || DEBUG
+    /// So para os testes: o caminho do Android (`performOnAndroid`) com `transport` no lugar do transporte instalado.
+    init(androidTransport transport: AndroidTransport.Functions, allowedHosts: Set<String> = AllowedHosts.all,
+         launch: (@Sendable (@escaping @Sendable () -> Void) -> Void)? = nil) {
+        protocolClasses = nil
+        self.allowedHosts = allowedHosts
+        injectedTransport = transport
+        injectedLaunch = launch
+        super.init()
+    }
+    #endif
 
     /// Criada uma vez so, sob a trava: `lazy var` nao e seguro entre threads, e duas
     /// sessoes repetiriam `taskIdentifier`, trocando a leitura de uma pela de outra.
@@ -71,8 +102,9 @@ public final class HTTPClient: NSObject, @unchecked Sendable {
     private func makeSession() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
         #if os(Android)
-        // No Android a requisicao sai pelo transporte do sistema, nunca pela libcurl do Swift
-        // SDK (AndroidTransport.swift).
+        // No Android a requisicao sai pelo transporte do sistema, direto (`performOnAndroid`), e esta sessao so serve aos
+        // testes com um `URLProtocol` de mentira. Sem ele, a trava do AndroidTransport.swift recusa tudo: nunca a libcurl
+        // do Swift SDK.
         configuration.protocolClasses = protocolClasses ?? [AndroidURLProtocol.self]
         #else
         if let protocolClasses { configuration.protocolClasses = protocolClasses }
@@ -202,6 +234,17 @@ public final class HTTPClient: NSObject, @unchecked Sendable {
     private func perform(_ request: URLRequest, limit: Int = HTTPClient.maxResponseBytes, keepsRefusal: Bool = false) async throws -> Data {
         guard let url = request.url, Self.permits(url, allowedHosts: allowedHosts) else { throw Failure.hostNotAllowed }
         guard !isQuiet else { throw Failure.offline }
+        #if os(Android)
+        // No Android, direto ao transporte do sistema, sem o URLSession (`performOnAndroid`). So os testes com um
+        // `URLProtocol` de mentira seguem pela sessao.
+        if protocolClasses == nil {
+            return try await performOnAndroid(request, url: url, through: injectedTransport ?? AndroidTransport.current, limit: limit, keepsRefusal: keepsRefusal)
+        }
+        #elseif DEBUG
+        if let injectedTransport {
+            return try await performOnAndroid(request, url: url, through: injectedTransport, limit: limit, keepsRefusal: keepsRefusal)
+        }
+        #endif
         let task = session.dataTask(with: request)
         do {
             return try await withTaskCancellationHandler {
@@ -266,6 +309,9 @@ public final class HTTPClient: NSObject, @unchecked Sendable {
             return transfers.values.map(\.task)
         }
         live.forEach { $0.cancel() }
+        #if os(Android) || DEBUG
+        abandonAndroidCalls(nil)
+        #endif
     }
 
     public func endQuiet() {
@@ -293,6 +339,11 @@ public final class HTTPClient: NSObject, @unchecked Sendable {
     private let lock = NSLock()
     /// Pela identidade da tarefa, viva ate `didCompleteWithError` tirar a entrada daqui.
     private var transfers: [ObjectIdentifier: Transfer] = [:]
+    #if os(Android) || DEBUG
+    /// Os pedidos do caminho do Android (`performOnAndroid`) pelo `id` do transporte, vivos ate a resposta, o
+    /// cancelamento ou o silencio tirarem a entrada daqui.
+    private var androidCalls: [Int64: AndroidCall] = [:]
+    #endif
 
     private func transfer(_ task: URLSessionTask) -> Transfer? {
         lock.withLock { transfers[ObjectIdentifier(task)] }
@@ -324,22 +375,9 @@ extension HTTPClient: URLSessionDataDelegate {
         completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
     ) {
         guard let transfer = transfer(dataTask) else { return completionHandler(.cancel) }
-        let refusal: Failure?
-        if let http = response as? HTTPURLResponse {
-            if (300..<400).contains(http.statusCode) { refusal = .redirectRefused }
-            else if transfer.keepsRefusal, (400..<500).contains(http.statusCode) {
-                // O corpo da recusa e lido, ate 16 KB, para quem pediu o motivo. Anunciado maior,
-                // nem chega: fica a recusa sem o motivo (auditoria de 03/11/2026).
-                lock.withLock { transfer.refusedStatus = http.statusCode }
-                refusal = http.expectedContentLength > Int64(HTTPClient.maxRefusalBytes) ? .status(http.statusCode) : nil
-            }
-            else if !(200..<300).contains(http.statusCode) { refusal = .status(http.statusCode) }
-            else if http.expectedContentLength > Int64(transfer.limit) { refusal = .tooLarge }
-            else { refusal = nil }
-        } else {
-            refusal = .invalidResponse
-        }
+        let (refusal, refusedStatus) = Self.screen(response, limit: transfer.limit, keepsRefusal: transfer.keepsRefusal)
         lock.withLock {
+            if let refusedStatus { transfer.refusedStatus = refusedStatus }
             transfer.failure = refusal
             // Nunca reserva mais que o teto desta resposta: o tamanho anunciado vem de fora.
             if refusal == nil, response.expectedContentLength > 0 {
@@ -391,15 +429,24 @@ public actor ProviderPool {
         /// A empresa que opera o no. Dois enderecos do mesmo dono (os dois servidores da
         /// Ripple) contam como um so no consenso: um dono que mente, mente nos dois.
         public let operatorName: String
+        /// Operador de cota baixa (sem chave, poucas chamadas por minuto): vai por ultimo em toda ordem do conjunto, e so e
+        /// chamado no dia a dia quando outro falha. A cota dele fica para os vereditos que pedem todos os donos (08/12/2026:
+        /// sorteado no acompanhamento da Solana, gastava a cota em segundos, ia para o banco, e o "venceu" nunca fechava).
+        public let lowQuota: Bool
 
         public init(name: String, baseURL: URL) {
             self.init(name: name, baseURL: baseURL, operatorName: name)
         }
 
-        public init(name: String, baseURL: URL, operatorName: String) {
+        public init(name: String, baseURL: URL, operatorName: String, lowQuota: Bool = false) {
             self.name = name
             self.baseURL = baseURL
             self.operatorName = operatorName
+            self.lowQuota = lowQuota
+        }
+
+        public init(name: String, baseURL: URL, lowQuota: Bool) {
+            self.init(name: name, baseURL: baseURL, operatorName: name, lowQuota: lowQuota)
         }
     }
 
@@ -428,21 +475,56 @@ public actor ProviderPool {
     /// ou um nonce sabia de antemao quais duas empresas pressionar: as duas primeiras da lista decidiam sozinhas toda
     /// vez. Sorteado, o par pressionado so responde sozinho uma vez em tres (tres donos) ou em seis (quatro), e no resto
     /// um honesto entra na primeira onda (auditoria 8, 14/11/2026).
+    ///
+    /// O operador de cota baixa (`Provider.lowQuota`) fica depois dos outros donos, sorteado so entre os iguais a ele: quem
+    /// pega os dois primeiros nao gasta a cota dele, e quem pergunta a todos chega nele por ultimo.
     public nonisolated func consensusOrder(_ list: [Provider]) -> [Provider] {
         let spread = Self.spreadingOperators(list)
         guard draws else { return spread }
         var seen = Set<String>()
         let distinct = spread.filter { seen.insert($0.operatorName).inserted }
         var generator = SystemRandomNumberGenerator()
-        return distinct.shuffled(using: &generator) + spread.dropFirst(distinct.count)
+        let drawn = distinct.filter { !$0.lowQuota }.shuffled(using: &generator) + distinct.filter(\.lowQuota).shuffled(using: &generator)
+        return drawn + spread.dropFirst(distinct.count)
     }
+
+    /// Todos os provedores do conjunto na ordem de um veredito que pede todos os donos: os disponiveis e, depois, os que
+    /// estao no banco (como `agreeing`). O banco e um palpite local de minutos atras; quem decide "venceu" ou "falhou"
+    /// pergunta de novo a quem esta nele em vez de desistir com um dono a menos.
+    ///
+    /// O host que recusou por limite (429) em QUALQUER conjunto do processo nos ultimos 5 minutos (`refusals`) vai depois
+    /// dos outros disponiveis, sorteado entre os iguais a ele (08/12/2026): o dRPC que acabou de recusar a leitura do plano
+    /// nao e o primeiro perguntado na simulacao, e vice-versa. So a ordem muda; ninguem sai da lista. So na rede de verdade
+    /// (`draws`): nos testes com transporte de mentira, cada conjunto segue sozinho.
+    public func everyone(now: Date = .now) -> [Provider] {
+        let live = available(now: now)
+        let fresh = draws ? live.filter { !Self.refusals.holds(Self.hostKey($0), now: now) } : live
+        return consensusOrder(fresh) + consensusOrder(live.filter { !fresh.contains($0) }) + providers.filter { !live.contains($0) }
+    }
+
+    /// O banco do 429 por host, um so para o processo (`everyone`). So ordena; o banco de cada conjunto (`benchedUntil`)
+    /// continua o que decide quem esta disponivel.
+    static let refusals = HostRefusals()
+
+    static func hostKey(_ provider: Provider) -> String { provider.baseURL.host?.lowercased() ?? "" }
+
+    /// Anota a recusa por limite (429) do host, para todos os conjuntos do processo (`refusals`), pelo mesmo tempo do banco
+    /// do 429. So na rede de verdade (`draws`). Quem chama ja conferiu que foi 429.
+    public nonisolated func noteLimitRefusal(_ provider: Provider, now: Date = .now) {
+        guard draws, !Task.isCancelled else { return }
+        Self.refusals.note(Self.hostKey(provider), until: now.addingTimeInterval(Self.limitBenchTime))
+    }
+
+    /// O tempo do banco do 429 (`benchTime`).
+    static let limitBenchTime: TimeInterval = 5 * 60
 
     /// A mesma ordem, mas cada dono aparece uma vez antes de qualquer repeticao.
     static func spreadingOperators(_ providers: [Provider]) -> [Provider] {
         var seen = Set<String>()
         var first: [Provider] = []
         var repeated: [Provider] = []
-        for provider in providers {
+        // O de cota baixa por ultimo, na ordem em que veio entre os iguais (ordenacao estavel).
+        for provider in providers.filter({ !$0.lowQuota }) + providers.filter(\.lowQuota) {
             if seen.insert(provider.operatorName).inserted { first.append(provider) } else { repeated.append(provider) }
         }
         return first + repeated
@@ -471,6 +553,7 @@ public actor ProviderPool {
     public func reportFailure(_ provider: Provider, error: Error, now: Date = .now) {
         guard !Task.isCancelled, !HTTPClient.shared.isQuiet else { return }
         guard let pause = Self.benchTime(for: error) else { return reportFailure(provider, now: now) }
+        if pause == Self.limitBenchTime, (error as? HTTPClient.Failure) == .status(429) { noteLimitRefusal(provider, now: now) }
         let until = now.addingTimeInterval(pause)
         benchedUntil[provider.name] = max(benchedUntil[provider.name] ?? until, until)
         failures[provider.name] = 0
@@ -481,11 +564,23 @@ public actor ProviderPool {
     /// fora do ar custa o timeout inteiro a cada pergunta.
     public static func benchTime(for error: Error) -> TimeInterval? {
         switch error as? HTTPClient.Failure {
-        case .status(429): return 5 * 60
+        case .status(429): return limitBenchTime
         case .status(430), .status(403): return 15 * 60
         case .timeout: return 2 * 60
         default: return nil
         }
+    }
+
+    /// O provedor que atrasou enquanto outro respondia (`UTXOReader.hedged`): sai como num timeout se, sem ele, ainda sobram
+    /// `keeping` donos disponiveis entre os `eligible`; senao conta so uma falha (tres seguidas tiram por 60 s). A conta e a
+    /// decisao saem juntas no ator: duas leituras lentas ao mesmo tempo nao tiram dois donos e deixam um so (medido em
+    /// 11/12/2026, com a conferencia fora do ator: mempool.space e emzy no banco juntos, a blockstream leu 38 de 40 enderecos).
+    public func benchSlow(_ provider: Provider, keeping: Int, eligible: @Sendable (Provider) -> Bool, now: Date = .now) {
+        guard !Task.isCancelled, !HTTPClient.shared.isQuiet else { return }
+        let others = available(now: now).filter { $0.operatorName != provider.operatorName && eligible($0) }
+        guard eligible(provider), Set(others.map(\.operatorName)).count >= keeping else { return reportFailure(provider, now: now) }
+        benchedUntil[provider.name] = max(benchedUntil[provider.name] ?? .distantPast, now.addingTimeInterval(Self.benchTime(for: HTTPClient.Failure.timeout) ?? 120))
+        failures[provider.name] = 0
     }
 
     /// So para os testes e para a tela: ate quando o provedor esta no banco.
@@ -531,6 +626,158 @@ public actor ProviderPool {
         throw ConsensusFailure(answers: answers.count)
     }
 }
+
+/// Ate quando cada host esta no banco do 429, no processo inteiro (`ProviderPool.refusals`).
+final class HostRefusals: @unchecked Sendable {
+    private let lock = NSLock()
+    private var until: [String: Date] = [:]
+
+    func note(_ host: String, until date: Date) { lock.withLock { until[host] = max(until[host] ?? date, date) } }
+    func holds(_ host: String, now: Date) -> Bool { lock.withLock { (until[host] ?? .distantPast) > now } }
+}
+
+extension HTTPClient {
+    /// Status e tamanho anunciado, antes de qualquer byte do corpo: a regra dos dois caminhos, o delegado do URLSession
+    /// e o transporte do Android (`performOnAndroid`). `refusedStatus`: a recusa 4xx de quem pediu o motivo
+    /// (`keepsRefusal`), cujo corpo e lido ate 16 KB.
+    static func screen(_ response: URLResponse, limit: Int, keepsRefusal: Bool) -> (refusal: Failure?, refusedStatus: Int?) {
+        guard let http = response as? HTTPURLResponse else { return (.invalidResponse, nil) }
+        if (300..<400).contains(http.statusCode) { return (.redirectRefused, nil) }
+        if keepsRefusal, (400..<500).contains(http.statusCode) {
+            // O corpo da recusa e lido, ate 16 KB, para quem pediu o motivo. Anunciado maior,
+            // nem chega: fica a recusa sem o motivo (auditoria de 03/11/2026).
+            return (http.expectedContentLength > Int64(HTTPClient.maxRefusalBytes) ? .status(http.statusCode) : nil, http.statusCode)
+        }
+        if !(200..<300).contains(http.statusCode) { return (.status(http.statusCode), nil) }
+        if http.expectedContentLength > Int64(limit) { return (.tooLarge, nil) }
+        return (nil, nil)
+    }
+}
+
+#if os(Android) || DEBUG
+/// O caminho do Android: o HTTPClient chama o transporte do sistema (`AndroidTransport`) direto, sem o URLSession do
+/// Swift SDK no meio (10/12/2026).
+///
+/// Pelo URLSession, a resposta do Java chegava por um `URLProtocol` numa fila de fundo, e o FoundationNetworking
+/// consulta o registro de tarefas (`session.behaviour(for:)`, que da `fatalError` com a tarefa fora dele) na hora, na
+/// thread de quem entrega, quando ele so pode ser lido na fila da sessao. Uma tarefa cancelada (o `task.cancel()` da
+/// leitura largada, do silencio ou do corte por tamanho) saia do registro entre a conferencia do `URLProtocol` e a
+/// entrega, e o app inteiro caia; e o registro, mexido na fila da sessao a cada tarefa criada ou terminada, era lido
+/// fora dela sem trava nenhuma. Aqui nao ha registro de outro dono: cada pedido e uma entrada em `androidCalls`, sob a
+/// trava do cliente, e quem tirar a entrada primeiro (a resposta, o cancelamento ou o silencio) e o unico que responde
+/// a quem espera. A resposta que chega depois nao acha entrada e e largada ali mesmo, com o corpo.
+///
+/// As regras sao as do iOS: host, porta e caminho (`permits`) e silencio antes de sair, os mesmos cabecalhos e prazos
+/// (`AndroidTransport.outgoing`), status, redirecionamento recusado e tamanho anunciado (`screen`), e o corpo cortado
+/// no teto. O cancelado responde como no iOS (o `URLError.cancelled`, em `failure(for:)`).
+///
+/// Cada chamada ao Java prende a thread dela ate a resposta (o JNI e sincrono), e por isso nenhuma vai para a fila global
+/// (`launchOnOwnThread`): no Android o executor do Swift Concurrency roda nas mesmas filas globais do libdispatch, com
+/// tantas threads quantos nucleos, mais uma por segundo quando todas estao presas. Quatro leituras lentas num aparelho de
+/// quatro nucleos paravam o resto do nucleo (e o proprio cancelamento, que esperava a vez na mesma fila) por segundos
+/// (emulador, 10/12/2026).
+extension HTTPClient {
+    struct AndroidCall {
+        let continuation: CheckedContinuation<Data, Error>
+        let transport: AndroidTransport.Functions
+        /// O pedido ja foi entregue ao transporte: o cancelamento precisa fechar a conexao do Java.
+        var sent = false
+    }
+
+    /// Uma fila serial so para o trabalho: a fila criada pelo app (e nao a global) e "overcommit" no libdispatch, e ganha
+    /// uma thread propria na hora, fora das do executor do Swift, ate o teto do libdispatch (255). A thread volta ao pool
+    /// quando o trabalho acaba.
+    static func launchOnOwnThread(_ work: @escaping @Sendable () -> Void) {
+        DispatchQueue(label: "app.escalibur.rede", qos: .userInitiated).async(execute: work)
+    }
+
+    /// Quantos pedidos ainda esperam resposta (so os testes olham).
+    var pendingAndroidCalls: Int { lock.withLock { androidCalls.count } }
+
+    func performOnAndroid(_ request: URLRequest, url: URL, through transport: AndroidTransport.Functions?, limit: Int, keepsRefusal: Bool) async throws -> Data {
+        // Sem transporte instalado nenhuma requisicao sai: nao ha volta para a libcurl.
+        guard let transport else { throw Failure.offline }
+        guard let outgoing = AndroidTransport.outgoing(request, limit: limit) else { throw Failure.invalidResponse }
+        let id = outgoing.id
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
+                // O silencio, o cancelamento e o registro sob a mesma trava: uma tela de segredo que abre agora tira
+                // este pedido (`beginQuiet`), ou ele nem comeca; e a tarefa cancelada antes de chegar aqui (o
+                // `onCancel` ja rodou e nao achou nada) nao sai.
+                let refused = lock.withLock { () -> Failure? in
+                    if quietHolds > 0 { return .offline }
+                    if Task.isCancelled { return Self.failure(for: URLError(.cancelled)) }
+                    androidCalls[id] = AndroidCall(continuation: continuation, transport: transport)
+                    return nil
+                }
+                if let refused { return continuation.resume(throwing: refused) }
+                (injectedLaunch ?? Self.launchOnOwnThread) {
+                    // Tirado enquanto esperava a vez (cancelado, ou uma tela de segredo abriu): nao sai do aparelho.
+                    // Daqui em diante o cancelamento e o silencio fecham a conexao do Java pelo `id`.
+                    let live = self.lock.withLock { () -> Bool in
+                        guard self.androidCalls[id] != nil else { return false }
+                        self.androidCalls[id]?.sent = true
+                        return true
+                    }
+                    guard live else { return }
+                    let result = Result { try transport.perform(outgoing) }
+                    self.finishAndroidCall(id, url: url, result: result, limit: limit, keepsRefusal: keepsRefusal)
+                }
+            }
+        } onCancel: {
+            abandonAndroidCalls(id)
+        }
+    }
+
+    /// A resposta do transporte. Sem entrada (quem pediu ja foi embora), e largada aqui.
+    private func finishAndroidCall(_ id: Int64, url: URL, result: Result<AndroidTransport.Response, Error>, limit: Int, keepsRefusal: Bool) {
+        guard let call = lock.withLock({ androidCalls.removeValue(forKey: id) }) else { return }
+        let (outcome, failure, error) = Self.androidOutcome(result, url: url, limit: limit, keepsRefusal: keepsRefusal)
+        #if DEBUG
+        NetworkDiagnostics.shared.record(host: url.host ?? "?", failure: failure, error: error)
+        #endif
+        call.continuation.resume(with: outcome)
+    }
+
+    /// O cancelamento de um pedido (`id`) ou, com `nil`, de todos (o silencio): quem espera recebe o cancelado na hora, e
+    /// a conexao do Java, se o pedido ja saiu, fecha numa thread propria (quem cancela nao espera o JNI, e o cancelamento
+    /// nao espera a vez atras das leituras presas). A resposta que ainda vier e largada. O pedido que nao saiu nem sai.
+    private func abandonAndroidCalls(_ id: Int64?) {
+        let calls = lock.withLock { () -> [(Int64, AndroidCall)] in
+            if let id { return androidCalls.removeValue(forKey: id).map { [(id, $0)] } ?? [] }
+            defer { androidCalls.removeAll() }
+            return androidCalls.map { ($0.key, $0.value) }
+        }
+        for (id, call) in calls {
+            call.continuation.resume(throwing: Self.failure(for: URLError(.cancelled)))
+            guard call.sent else { continue }
+            let transport = call.transport
+            Self.launchOnOwnThread { transport.cancel(id) }
+        }
+    }
+
+    /// O que o delegado do URLSession decidiria com a mesma resposta: a falha do transporte pelo `failure(for:)`; a
+    /// recusa pelo status e pelo tamanho anunciado (`screen`); o corpo acima do teto, `tooLarge`; a recusa 4xx com o
+    /// motivo (`keepsRefusal`), `Refusal`. `failure` e `error` sao os do `NetworkDiagnostics`.
+    static func androidOutcome(_ result: Result<AndroidTransport.Response, Error>, url: URL, limit: Int, keepsRefusal: Bool)
+        -> (result: Result<Data, Error>, failure: Failure?, error: Error?) {
+        let reply: AndroidTransport.Response
+        switch result {
+        case .failure(let error): return (.failure(failure(for: error)), nil, error)
+        case .success(let value): reply = value
+        }
+        guard let response = AndroidTransport.response(reply, for: url) else {
+            let error = URLError(.badServerResponse)
+            return (.failure(failure(for: error)), nil, error)
+        }
+        let (refusal, refusedStatus) = screen(response, limit: limit, keepsRefusal: keepsRefusal)
+        if let refusal { return (.failure(refusal), refusal, nil) }
+        if reply.body.count > (refusedStatus == nil ? limit : maxRefusalBytes) { return (.failure(Failure.tooLarge), .tooLarge, nil) }
+        if let refusedStatus { return (.failure(Refusal(status: refusedStatus, body: reply.body)), nil, nil) }
+        return (.success(reply.body), nil, nil)
+    }
+}
+#endif
 
 public struct ConsensusFailure: Error, Sendable {
     public let answers: Int
@@ -646,6 +893,17 @@ public final class NetworkDiagnostics: @unchecked Sendable {
             counts[key, default: 0] += 1
         }
         return order.map { "\($0) (\(counts[$0] ?? 0))" }
+    }
+}
+#endif
+
+#if DEBUG && !os(Android)
+extension HTTPClient {
+    /// So no build de teste do iPhone: o mesmo cliente (a lista fechada de hosts, o https, o teto da resposta, sem
+    /// redirecionamento), com `transport` no lugar da rede. Os testes de interface o usam para as respostas gravadas
+    /// (`-rede-gravada`, DebugDemo.swift); o build de distribuicao e o nucleo do Android nem compilam isto.
+    public static func debugReplacingTransport(with transport: URLProtocol.Type) -> HTTPClient {
+        HTTPClient(protocolClasses: [transport])
     }
 }
 #endif

@@ -31,6 +31,8 @@ enum TONEngineText {
         switch error {
         case ReaderError.broadcastRejected(let reason, _): return .message(rejected(reason))
         case ReaderError.broadcastMismatch: return .message(answerMismatch)
+        // Um recusou e outro ficou em silencio: o motivo aparece, sem dizer que nada saiu (revisao de 08/12/2026, B8).
+        case let error as BroadcastUnanswered: return .message(BroadcastUnansweredText.text(error.reason))
         default: return .message(broadcastUnconfirmed)
         }
     }
@@ -135,7 +137,12 @@ enum TONEngineText {
 
     static let confirmed = kitText("Confirmado na rede TON.")
 
-    /// O motivo de uma falha final, pelo que o leitor devolve.
+    /// O seqno da carteira ja passou do da mensagem e os indexadores ainda nao a mostram: nao prova que saiu nem que nao
+    /// saiu. O mesmo texto da NEAR e da Aptos para o numero da conta ja usado.
+    static let seqnoUsed = kitText("Não deu para confirmar este envio, mas a conta já usou o número dele na rede: ele pode ter saído. Confira a Atividade antes de enviar de novo.")
+
+    /// O motivo de uma falha final, pelo que o leitor devolve. "Venceu" so chega aqui com a prova do leitor: a hora da rede
+    /// alem do prazo e o seqno da carteira parado em duas fontes.
     static func failure(_ code: String) -> String {
         switch code {
         case "expired":

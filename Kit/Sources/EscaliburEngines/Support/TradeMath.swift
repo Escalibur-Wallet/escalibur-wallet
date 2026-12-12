@@ -45,6 +45,43 @@ enum TradeMath {
 
     static let priceMoved = kitText("O preço mudou desde a cotação. Atualize para ver o preço de agora.")
 
+    // MARK: Os aceites de preco, iguais em todas as redes da troca imediata
+
+    // Decisoes do dono de 08/12/2026 (a cotacao abaixo do preco de mercado) e de 09/12/2026 (o impacto acima de 15%, e o mesmo
+    // criterio de abaixo do mercado na Solana, na Stellar e no XRPL): aviso e aceite, sem recusa por preco. O aceite vem no
+    // pedido (`TradeRequest.acceptedBelowMarketBps`, `acceptedPriceImpactBps`) e o motor confere no plano, contra a cotacao
+    // que a tela mostrou e contra o que ele le de novo: sem aceite que cubra, nada e montado.
+
+    static var priceImpactNotAccepted: String { kitText("O impacto no preço desta troca é alto. Marque que entende para trocar.") }
+    /// O mesmo texto do `EVMEngineFailure.riskIncreased`.
+    static var priceImpactChanged: String { kitText("O impacto no preço subiu desde a cotação. Atualize a cotação e confirme de novo.") }
+    static var belowMarketNotAccepted: String { kitText("Esta cotação está abaixo do preço de mercado. Marque que entende para trocar.") }
+    static var belowMarketChanged: String {
+        kitText("A diferença para o preço de mercado mudou desde a cotação. Atualize a cotação e confira de novo.")
+    }
+
+    /// A cotacao que a tela mostrou pede aceite (abaixo do mercado acima de 5%, impacto a partir de 15%) e o pedido traz o
+    /// aceite que a cobre. Senao, recusa com a frase da tela.
+    static func requireAccepted(_ quote: TradeQuote, for request: TradeRequest) throws {
+        try requireBelowMarket(quote.belowMarketBps, request: request, reread: false)
+        try requireImpact(TradeImpactGap.bps(percent: quote.priceImpactPercent), request: request, reread: false)
+    }
+
+    /// O desvio contra a referencia cabe no aceite do dono (`TradeMarketGap.covers`). `reread`: o desvio foi medido de novo no
+    /// plano; fora do aceite, a frase diz que mudou desde a cotacao.
+    static func requireBelowMarket(_ deviationBps: Int?, request: TradeRequest, reread: Bool) throws {
+        guard TradeMarketGap.covers(accepted: request.acceptedBelowMarketBps, current: deviationBps) else {
+            throw SendEngineError.message(reread || request.acceptedBelowMarketBps != nil ? belowMarketChanged : belowMarketNotAccepted)
+        }
+    }
+
+    /// O impacto cabe no aceite do dono (`TradeImpactGap.covers`). `reread`: como em `requireBelowMarket`.
+    static func requireImpact(_ impactBps: Int?, request: TradeRequest, reread: Bool) throws {
+        guard TradeImpactGap.covers(accepted: request.acceptedPriceImpactBps, current: impactBps) else {
+            throw SendEngineError.message(reread || request.acceptedPriceImpactBps != nil ? priceImpactChanged : priceImpactNotAccepted)
+        }
+    }
+
     private static func double(_ value: BigUInt) -> Double? {
         Double(value.decimalString)
     }

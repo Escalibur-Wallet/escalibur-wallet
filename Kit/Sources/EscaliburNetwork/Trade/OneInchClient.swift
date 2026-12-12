@@ -12,6 +12,10 @@ import Foundation
 //   a forma tem de ser uma das duas da Escalibur (irma da CoW ou so 1inch). O que nao passa nao
 //   aparece como ordem da carteira: conta como "nao reconhecida".
 // - `GET /{rede}/order/{hash}` consulta uma, com a mesma conferencia.
+// - `GET /{rede}/fee-info` da os termos da taxa do par (a extensao FeeTaker que o livro exige). Nao e
+//   confiado: o contrato da extensao e quem recebe a taxa tem de ser os compilados da rede, a taxa fica
+//   no teto (`OneInchFeeTerms.maxFeeBps`), a de integrador tem de ser zero, e a whitelist so entra como
+//   dado (ela so decide quem tem desconto; docs/ordem-dupla.md, "A taxa da 1inch").
 //
 // O que a API diz de preenchimento ("remainingMakerAmount") so serve para mostrar; quem decide
 // que uma ordem executou e o leitor da rede (o bit do invalidador e o filledAmount da CoW).
@@ -20,22 +24,19 @@ public enum OneInchClientError: Error, Equatable, Sendable {
     case unsupportedChain
     case malformedSignature
     case badResponse(String)
-    case rejected(Int)
+    /// A 1inch recusou (4xx). `code`: o `code` da resposta (ex.: "INVALIDFEE"), so letras e numeros, ate 40.
+    case rejected(Int, code: String? = nil)
+    /// Os termos da taxa do `/fee-info` fogem do que a Escalibur aceita (o motivo, curto): nada e montado.
+    case feeTermsRefused(String)
     /// Sem a chave da 1inch neste build, ou a 1inch recusou a chave.
     case relayWithoutKey
 }
 
-/// Uma ordem da 1inch como a carteira conhece, depois de conferida.
+/// Uma ordem da 1inch como a carteira conhece, depois de conferida. A gemea de uma ordem nas duas tem a mesma forma de
+/// qualquer outra: o laco com a da CoW esta so nos registros do app (`DualLimitTwin`), nunca na API.
 public struct OneInchListedOrder: Sendable, Equatable {
-    public enum Kind: Sendable, Equatable {
-        /// Irma de uma ordem da CoW (o UID dela).
-        case sibling(cowUID: [UInt8])
-        case solo
-    }
-
     public let order: OneInchOrder
     public let orderHash: [UInt8]
-    public let kind: Kind
     /// O que a API diz que falta vender. So para mostrar.
     public let remainingMakerAmount: BigUInt?
     public let createdAt: Date?
@@ -62,8 +63,12 @@ public struct OneInchClient: Sendable {
         self.key = key
     }
 
-    func api(_ chain: Chain) throws -> URL {
-        guard OneInchProtocol.supports(chain), let id = chain.evmChainID else { throw OneInchClientError.unsupportedChain }
+    /// O endereco do livro na rede. Envio, lista e taxa: so com a 1inch ligada (`OneInchProtocol.supports`, o interruptor).
+    /// `existingOrder`: a consulta de uma ordem ja assinada pelo hash (para cancelar na rede) usa `deployed`, e nao depende do
+    /// interruptor (pentest iOS B6, 29/11/2026).
+    func api(_ chain: Chain, existingOrder: Bool = false) throws -> URL {
+        let allowed = existingOrder ? OneInchProtocol.deployed(chain) : OneInchProtocol.supports(chain)
+        guard allowed, let id = chain.evmChainID else { throw OneInchClientError.unsupportedChain }
         return base.appendingPathComponent("\(id)")
     }
 
@@ -91,7 +96,7 @@ public struct OneInchClient: Sendable {
         guard order.maker == owner, (try order.orderHash()) == plan.orderHash else { throw OneInchClientError.malformedSignature }
         // A mesma conferencia de antes de assinar, de novo antes de enviar.
         do {
-            if let uid = plan.cowUID { try order.check(owner: owner, cowUID: uid) } else { try order.checkSolo(owner: owner) }
+            try order.checkSolo(owner: owner)
         } catch { throw OneInchClientError.malformedSignature }
         let raw = signature.raw
         guard raw.count == 65, raw[64] == 27 || raw[64] == 28, signature.id == hex(plan.orderHash),
@@ -116,8 +121,112 @@ public struct OneInchClient: Sendable {
         do {
             _ = try await client.postKeepingRefusal(url, json: body, headers: try headers(), timeout: 15)
         } catch let refusal as HTTPClient.Refusal {
-            throw refusal.status == 401 ? OneInchClientError.relayWithoutKey : OneInchClientError.rejected(refusal.status)
+            throw refusal.status == 401 ? OneInchClientError.relayWithoutKey : OneInchClientError.rejected(refusal.status, code: Self.errorCode(refusal.body))
         }
+    }
+
+    /// O `code` da recusa da 1inch (`{"code":"INVALID_FEE",...}`), so letras e numeros, ate 40: nada do
+    /// texto livre da API chega a tela.
+    static func errorCode(_ body: Data) -> String? {
+        guard let json = try? StrictJSON.parse(body), case .string(let code)? = json.optionalField("code") else { return nil }
+        let clean = String(code.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(40))
+        return clean.isEmpty ? nil : clean
+    }
+
+    // MARK: Taxa
+
+    /// Os termos da taxa da 1inch para o par, do `/fee-info`, conferidos (`feeTerms(_:chain:)`).
+    public func feeTerms(chain: Chain, makerAsset: EVMAddress, takerAsset: EVMAddress, makingAmount: BigUInt,
+                         takingAmount: BigUInt) async throws -> OneInchFeeTerms {
+        var components = URLComponents(url: try api(chain).appendingPathComponent("fee-info"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [
+            URLQueryItem(name: "makerAsset", value: TradeWire.lower(makerAsset)),
+            URLQueryItem(name: "takerAsset", value: TradeWire.lower(takerAsset)),
+            URLQueryItem(name: "makerAmount", value: makingAmount.decimalString),
+            URLQueryItem(name: "takerAmount", value: takingAmount.decimalString),
+        ]
+        guard let url = components.url else { throw OneInchClientError.badResponse("url") }
+        let data: Data
+        do { data = try await client.get(url, headers: try headers(), timeout: 10) } catch HTTPClient.Failure.status(401) { throw OneInchClientError.relayWithoutKey }
+        return try Self.feeTerms(data, chain: chain)
+    }
+
+    /// Le a resposta do `/fee-info` sem confiar nela: `extensionAddress` tem de ser a FeeTaker compilada,
+    /// `protocolFeeReceiver` o compilado da rede, `feeBps` de 1 ao teto, `whitelistDiscountPercent`
+    /// inteiro de 0 a 100, nenhuma taxa de integrador, e a whitelist um mapa de enderecos (os valores, na
+    /// ordem da resposta, como `Object.values` do SDK).
+    static func feeTerms(_ data: Data, chain: Chain) throws -> OneInchFeeTerms {
+        guard let json = try? StrictJSON.parse(data), case .object(let fields) = json else { throw OneInchClientError.badResponse("fee-info") }
+        func text(_ key: String) -> String? {
+            if case .string(let value)? = fields[key] { return value }
+            return nil
+        }
+        func number(_ key: String) -> Int? {
+            guard case .number(let value)? = fields[key], value.utf8.count <= 6 else { return nil }
+            return Int(value)
+        }
+        guard let extensionAddress = address(text("extensionAddress")?.lowercased()), extensionAddress == OneInchProtocol.feeTaker else {
+            throw OneInchClientError.feeTermsRefused("extensionAddress")
+        }
+        guard let feeReceiver = address(text("protocolFeeReceiver")?.lowercased()), feeReceiver == OneInchProtocol.protocolFeeReceiver(chain) else {
+            throw OneInchClientError.feeTermsRefused("protocolFeeReceiver")
+        }
+        guard let feeBps = number("feeBps"), let discount = number("whitelistDiscountPercent") else { throw OneInchClientError.badResponse("fee-info") }
+        // A Escalibur nunca grava taxa de integrador: se a 1inch pedir uma, nada e montado.
+        if let integrator = fields["integratorFeeBps"], integrator != .null, integrator != .number("0") {
+            throw OneInchClientError.feeTermsRefused("integratorFeeBps")
+        }
+        guard case .object(let map)? = fields["whitelist"], let ordered = orderedWhitelist(data), ordered.count == map.count,
+              ordered.allSatisfy({ map[$0.key] == .string($0.value) })
+        else { throw OneInchClientError.badResponse("whitelist") }
+        var whitelist = [EVMAddress]()
+        for pair in ordered {
+            guard address(pair.key.lowercased()) != nil, let value = address(pair.value.lowercased()) else { throw OneInchClientError.badResponse("whitelist") }
+            whitelist.append(value)
+        }
+        do {
+            return try OneInchFeeTerms(feeBps: feeBps, whitelistDiscountPercent: discount, whitelist: whitelist)
+        } catch {
+            throw OneInchClientError.feeTermsRefused("feeBps")
+        }
+    }
+
+    /// Os pares do mapa `whitelist` na ordem do texto (o `StrictJSON` guarda o mapa sem ordem). So
+    /// enderecos `0x` + 40 hex dos dois lados; o resultado e conferido contra o mapa lido pelo `StrictJSON`.
+    static func orderedWhitelist(_ data: Data) -> [(key: String, value: String)]? {
+        let bytes = [UInt8](data)
+        let marker = Array("\"whitelist\"".utf8)
+        guard let start = (0...(max(0, bytes.count - marker.count))).first(where: { Array(bytes[$0..<min(bytes.count, $0 + marker.count)]) == marker })
+        else { return nil }
+        var index = start + marker.count
+        func skip() { while index < bytes.count, [0x20, 0x09, 0x0a, 0x0d].contains(bytes[index]) { index += 1 } }
+        func expect(_ byte: UInt8) -> Bool {
+            skip()
+            guard index < bytes.count, bytes[index] == byte else { return false }
+            index += 1
+            return true
+        }
+        func string() -> String? {
+            skip()
+            guard index < bytes.count, bytes[index] == UInt8(ascii: "\"") else { return nil }
+            let open = index + 1
+            guard let close = bytes[open...].firstIndex(of: UInt8(ascii: "\"")), close - open == 42 else { return nil }
+            let text = String(decoding: bytes[open..<close], as: UTF8.self)
+            guard text.hasPrefix("0x"), text.dropFirst(2).allSatisfy(\.isHexDigit) else { return nil }
+            index = close + 1
+            return text
+        }
+        guard expect(UInt8(ascii: ":")), expect(UInt8(ascii: "{")) else { return nil }
+        var pairs = [(key: String, value: String)]()
+        skip()
+        if index < bytes.count, bytes[index] == UInt8(ascii: "}") { return pairs }
+        while pairs.count <= OneInchFeeTerms.maxWhitelist {
+            guard let key = string(), expect(UInt8(ascii: ":")), let value = string() else { return nil }
+            pairs.append((key, value))
+            if expect(UInt8(ascii: "}")) { return pairs }
+            guard expect(UInt8(ascii: ",")) else { return nil }
+        }
+        return nil
     }
 
     // MARK: Consulta
@@ -131,6 +240,8 @@ public struct OneInchClient: Sendable {
         }
         let orderHash: String
         let data: OrderData
+        /// A assinatura do dono sobre o hash (65 bytes r, s, v; ou 64, a compacta do EIP-2098).
+        let signature: String?
         let remainingMakerAmount: String?
         let createDateTime: String?
     }
@@ -155,25 +266,43 @@ public struct OneInchClient: Sendable {
               let taking = BigUInt(decimal: data.takingAmount), let traits = BigUInt(decimal: data.makerTraits ?? "0"),
               item.orderHash.hasPrefix("0x"), let hash = Hex.decode(String(item.orderHash.dropFirst(2))), hash.count == 32
         else { return nil }
-        // A Escalibur grava o dono como recebedor; zero (que o contrato le como o dono) nao e forma nossa.
-        guard let receiver = address(data.receiver) else { return nil }
+        // A Escalibur grava a FeeTaker compilada como recebedor (ela repassa ao dono, gravado na extensao).
+        guard let receiver = address(data.receiver), receiver == OneInchProtocol.feeTaker else { return nil }
         let extText = data.extension ?? "0x"
         guard extText.hasPrefix("0x"), let ext = Hex.decode(String(extText.dropFirst(2))) else { return nil }
         let order = OneInchOrder(chain: chain, salt: salt, maker: maker, receiver: receiver,
                                  makerAsset: makerAsset, takerAsset: takerAsset, makingAmount: making, takingAmount: taking,
                                  makerTraits: traits, extensionData: ext)
         guard (try? order.orderHash()) == hash else { return nil }
-        let kind: OneInchListedOrder.Kind
-        if ext.isEmpty {
-            guard (try? order.checkSolo(owner: owner)) != nil else { return nil }
-            kind = .solo
-        } else {
-            guard let uid = OneInchProtocol.cowUID(ofExtension: ext), (try? order.check(owner: owner, cowUID: uid)) != nil else { return nil }
-            kind = .sibling(cowUID: uid)
-        }
-        return OneInchListedOrder(order: order, orderHash: hash, kind: kind,
+        // A extensao lida e refeita byte a byte dos proprios campos (`parseFeeExtension`): a FeeTaker e o
+        // recebedor da taxa compilados, o dono como recebedor final, a taxa no teto, sem integrador e sem predicado.
+        guard (try? order.checkSolo(owner: owner)) != nil else { return nil }
+        return OneInchListedOrder(order: order, orderHash: hash,
                                   remainingMakerAmount: item.remainingMakerAmount.flatMap { BigUInt(decimal: $0) },
                                   createdAt: CoWClient.date(item.createDateTime))
+    }
+
+    /// A assinatura listada recupera o dono sobre o digesto (o hash da ordem, o mesmo que ele assina): 65 bytes (r, s, v com v
+    /// 27, 28, 0 ou 1) ou 64 bytes (EIP-2098, o bit de cima de s e a paridade). Qualquer outra coisa nao e do dono.
+    static func signedByOwner(_ text: String?, digest: [UInt8], owner: EVMAddress) -> Bool {
+        guard let text, text.hasPrefix("0x"), let raw = Hex.decode(String(text.dropFirst(2))), digest.count == 32 else { return false }
+        let compact: [UInt8]
+        let recoveryID: UInt8
+        switch raw.count {
+        case 65:
+            guard [0, 1, 27, 28].contains(raw[64]) else { return false }
+            compact = Array(raw.prefix(64))
+            recoveryID = raw[64] >= 27 ? raw[64] - 27 : raw[64]
+        case 64:
+            var s = Array(raw[32..<64])
+            recoveryID = s[0] >> 7
+            s[0] &= 0x7f
+            compact = Array(raw.prefix(32)) + s
+        default:
+            return false
+        }
+        guard let key = try? Secp256k1.recover(digest: digest, compact: compact, recoveryID: recoveryID, compressed: true) else { return false }
+        return (try? EVMAddress(publicKey: key)) == owner
     }
 
     static func list(_ data: Data, chain: Chain, owner: EVMAddress) throws -> (OneInchOrderList, next: String?) {
@@ -185,7 +314,13 @@ public struct OneInchClient: Sendable {
         } else {
             throw OneInchClientError.badResponse("ordens")
         }
-        let orders = page.items.compactMap { verified($0, chain: chain, owner: owner) }
+        // Na lista, a ordem so conta se a assinatura for do dono sobre o hash recalculado: uma API hostil que inventasse ordens
+        // com a forma da Escalibur inflava a soma das abertas na 1inch (e a autorizacao exata ao contrato dela).
+        let orders = page.items.compactMap { item -> OneInchListedOrder? in
+            guard let listed = verified(item, chain: chain, owner: owner), signedByOwner(item.signature, digest: listed.orderHash, owner: owner)
+            else { return nil }
+            return listed
+        }
         let next = page.meta?.hasMore == true ? page.meta?.nextCursor : nil
         return (OneInchOrderList(orders: orders, unrecognized: page.items.count - orders.count), next)
     }
@@ -196,14 +331,16 @@ public struct OneInchClient: Sendable {
     }
 
     /// As ordens do dono nos status pedidos ("1,2" abertas; "1,2,3" com as encerradas, para achar a
-    /// irma que executou). Ate 5 paginas de 100; a lista da carteira e pequena.
+    /// irma que executou). Ate 5 paginas de 100; a lista da carteira e pequena. A "1,2,3" e a lista das ordens ja assinadas
+    /// (a de Ordens abertas): segue onde o contrato existe (`deployed`), fora do interruptor, para nao esconder uma ordem viva.
+    /// A "1,2" (a soma das abertas para uma ordem nova) segue no interruptor.
     public func orders(owner: EVMAddress, chain: Chain, statuses: String) async throws -> OneInchOrderList {
         guard ["1,2", "1,2,3"].contains(statuses) else { throw OneInchClientError.badResponse("status") }
         var orders = [OneInchListedOrder]()
         var unrecognized = 0
         var cursor: String?
         for _ in 0..<5 {
-            var components = URLComponents(url: try api(chain).appendingPathComponent("address/\(TradeWire.lower(owner))"), resolvingAgainstBaseURL: false)!
+            var components = URLComponents(url: try api(chain, existingOrder: statuses == "1,2,3").appendingPathComponent("address/\(TradeWire.lower(owner))"), resolvingAgainstBaseURL: false)!
             var query = [URLQueryItem(name: "statuses", value: statuses), URLQueryItem(name: "limit", value: "100")]
             if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
             components.queryItems = query
@@ -221,7 +358,7 @@ public struct OneInchClient: Sendable {
 
     /// Uma ordem pelo hash, conferida. Nil se a API nao conhece ou se nao confere.
     public func order(hash: [UInt8], owner: EVMAddress, chain: Chain) async throws -> OneInchListedOrder? {
-        let data = try await client.get(try api(chain).appendingPathComponent("order/\(Self.hex(hash))"), headers: try headers(), timeout: 10)
+        let data = try await client.get(try api(chain, existingOrder: true).appendingPathComponent("order/\(Self.hex(hash))"), headers: try headers(), timeout: 10)
         guard let item = try? JSONDecoder().decode(ListedResponse.self, from: data) else { throw OneInchClientError.badResponse("ordem") }
         guard let listed = Self.verified(item, chain: chain, owner: owner), listed.orderHash == hash else { return nil }
         return listed

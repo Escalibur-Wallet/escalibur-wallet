@@ -38,10 +38,11 @@ public struct KitText: ExpressibleByStringInterpolation, Sendable {
         var arguments: [String] = []
         public init(literalCapacity: Int, interpolationCount: Int) {}
         public mutating func appendLiteral(_ literal: String) { key += literal.replacingOccurrences(of: "%", with: "%%") }
-        public mutating func appendInterpolation(_ value: Int) { key += "%lld"; arguments.append(String(value)) }
-        public mutating func appendInterpolation(_ value: UInt) { key += "%llu"; arguments.append(String(value)) }
-        public mutating func appendInterpolation(_ value: Double) { key += "%lf"; arguments.append(String(value)) }
-        public mutating func appendInterpolation<T>(_ value: T) { key += "%@"; arguments.append(String(describing: value)) }
+        // B2 (caca de bugs de 09/12/2026): o marcador de cada tipo vem de `KitTextFormat`, o mesmo que a Apple poe na chave.
+        public mutating func appendInterpolation<T>(_ value: T) {
+            key += NumberStyle.KitTextFormat.specifier(T.self)
+            arguments.append(String(describing: value))
+        }
     }
 
     /// A traducao instalada pelo app: chave do catalogo para o texto no idioma do aparelho.
@@ -162,6 +163,41 @@ public struct NumberStyle: Sendable, Equatable {
         return groups.reversed().joined(separator: groupSeparator)
     }
 
+    /// Le o valor digitado ou colado para o inteiro da rede, sem ponto flutuante; `nil` e "nao entendi, digite de novo".
+    /// O leitor dos dois apps (`Fmt.parseAmount` no iOS, `Fmt.lerQuantidade` no Android).
+    ///
+    /// - O separador decimal e so o da regiao, no maximo um. Casas demais sao recusadas, nao arredondadas.
+    /// - O outro sinal (o ponto onde o decimal e virgula, a virgula onde e ponto) so vale como separador de milhar, e so se
+    ///   for o milhar da regiao e estiver bem formado: grupos do tamanho da regiao (3; na India, 3 e depois 2), o primeiro
+    ///   sem zero a esquerda, e nenhum depois do decimal. No Brasil "1.000", "10.000.000" e "1.000,50" sao mil, dez milhoes
+    ///   e mil e cinquenta centesimos, como a tela escreve; "1.5", "0.05", "0.050" e "1.0000" sao recusados. Nunca um sinal
+    ///   vira o outro: antes o ponto virava virgula, e "1.000" colado no Brasil era lido como 1 (pentest final de
+    ///   07/12/2026).
+    /// - Espacos (o comum, o que nao quebra e o estreito) saem; qualquer outro caractere recusa. Texto vazio recusa.
+    public func typedAmount(_ text: String, decimals: Int) -> BigUInt? {
+        let raw = text.filter { !" \u{00A0}\u{202F}\u{2009}".contains($0) }
+        guard !raw.isEmpty, decimals >= 0 else { return nil }
+        let parts = raw.components(separatedBy: decimal)
+        guard parts.count <= 2 else { return nil }
+        let fraction = parts.count == 2 ? parts[1] : ""
+        guard fraction.count <= decimals, fraction.allSatisfy(\.isASCIIDigit) else { return nil }
+        var whole = parts[0]
+        if !whole.allSatisfy(\.isASCIIDigit) {
+            // So o milhar da regiao, e so "." ou ",": o apostrofo e os outros nao sao digitados em valor.
+            guard groupSeparator == "." || groupSeparator == ",", groupSeparator != decimal else { return nil }
+            let groups = whole.components(separatedBy: groupSeparator)
+            guard groups.count >= 2, let first = groups.first, let last = groups.last,
+                  groups.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isASCIIDigit) }),
+                  first.count <= secondaryGroup, first.first != "0", last.count == primaryGroup,
+                  groups.dropFirst().dropLast().allSatisfy({ $0.count == secondaryGroup })
+            else { return nil }
+            whole = groups.joined()
+        }
+        guard !(whole.isEmpty && fraction.isEmpty) else { return nil }
+        let digits = (whole + fraction + String(repeating: "0", count: decimals - fraction.count)).drop { $0 == "0" }
+        return BigUInt(decimal: digits.isEmpty ? "0" : String(digits))
+    }
+
     /// Data e hora em UTC, com "UTC" escrito: prazo de ordem e de cotacao, que vale igual
     /// em qualquer fuso.
     public func utcStamp(_ date: Date) -> String {
@@ -175,6 +211,29 @@ public struct NumberStyle: Sendable, Equatable {
     /// Inteiro e fracao ja em algarismos: "12" e "5" viram "12,5". Sem fracao, so o inteiro.
     public func decimal(_ integer: some StringProtocol, _ fraction: some StringProtocol) -> String {
         fraction.isEmpty ? String(integer) : String(integer) + decimal + String(fraction)
+    }
+
+    /// O marcador que o compilador da Apple poe na chave do catalogo para cada tipo interpolado num texto traduzivel
+    /// (`String.LocalizationValue`, conferido com `swiftc -emit-localized-strings`): o `KitText` do Android monta a mesma chave
+    /// com ele. B2 (caca de bugs de 09/12/2026): sem os inteiros de largura fixa, `UInt32` e `UInt64` viravam `%@`, a chave nao
+    /// casava com a do catalogo (`%u`, `%llu`), e o texto saia em portugues em todos os idiomas. Compilado tambem na Apple, para
+    /// os testes do Kit conferirem as chaves contra o catalogo. Fica dentro do `NumberStyle` porque o inventario dos nomes de
+    /// topo do EscaliburCore e travado (`tools/verificar.sh`, o sorteio da frase): um nome de topo novo pararia a regra.
+    enum KitTextFormat {
+        static func specifier<T>(_ type: T.Type) -> String {
+            switch ObjectIdentifier(type) {
+            case ObjectIdentifier(Int.self), ObjectIdentifier(Int64.self): return "%lld"
+            case ObjectIdentifier(Int8.self), ObjectIdentifier(Int16.self), ObjectIdentifier(Int32.self): return "%d"
+            case ObjectIdentifier(UInt.self), ObjectIdentifier(UInt64.self): return "%llu"
+            case ObjectIdentifier(UInt8.self), ObjectIdentifier(UInt16.self), ObjectIdentifier(UInt32.self): return "%u"
+            case ObjectIdentifier(Double.self): return "%lf"
+            case ObjectIdentifier(Float.self): return "%f"
+            default: return "%@"
+            }
+        }
+        // A chave montada como o `KitText` do Android monta, para os testes no Mac, fica no alvo de testes
+        // (`KitTextKeyTests.CatalogKey`): aqui, a conformidade a `ExpressibleByStringInterpolation` trazia ao binario do Mac
+        // cinco simbolos de fora novos (simbolos.lock), so para os testes.
     }
 }
 

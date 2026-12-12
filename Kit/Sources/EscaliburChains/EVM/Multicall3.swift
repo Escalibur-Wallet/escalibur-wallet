@@ -9,8 +9,12 @@ import Foundation
 /// uma chamada (ate `maxCallsPerBatch` por lote).
 ///
 /// So leitura: `aggregate3` com `allowFailure` ligado em cada chamada, e nenhum valor
-/// enviado. Nada que decide dinheiro passa por aqui; o saldo que entra num plano de
-/// envio continua vindo de `balanceOf` direto, em dois provedores concordando.
+/// enviado. O saldo que entra num plano de envio continua vindo de `balanceOf` direto, em
+/// dois provedores concordando. Desde 08/12/2026 o plano da troca, da ordem limite e da
+/// retirada de autorizacao tambem le por aqui (`TradeStateReader.accountReadings`): o bloco,
+/// o saldo nativo, o do token, a allowance e a permissao do Permit2 num `eth_call` por fonte,
+/// com as regras de antes por cima (duas fontes de donos distintos, o menor saldo e a menor
+/// allowance, o piso da prova de inclusao). A lista da tela Autorizacoes tambem.
 ///
 /// Contrato: `0xcA11bde05977b3631167028862bE2a173976CA11`, o mesmo em todas as redes
 /// (implantacao deterministica, github.com/mds1/multicall3). Conferido em 27/09/2026 com
@@ -29,6 +33,25 @@ public enum Multicall3 {
     /// Teto de chamadas por `eth_call`. Cem `balanceOf` gastam bem menos de 2 milhoes de
     /// gas, longe do teto de `eth_call` dos RPCs publicos, e a resposta fica em ~16 KB.
     public static let maxCallsPerBatch = 100
+
+    static let getBlockNumberFunction = try! ABIFunction("getBlockNumber()")  // 42cbb15c
+    /// O precompilado ArbSys da Arbitrum e o `arbBlockNumber()` dele: o bloco da L2.
+    public static let arbSys = EVMAddress(uncheckedBytes: [UInt8](hex: "0000000000000000000000000000000000000064")!)
+    static let arbBlockNumberFunction = try! ABIFunction("arbBlockNumber()")  // a3b1b31d
+
+    /// A subchamada que devolve o numero do bloco DA REDE, o mesmo do `eth_blockNumber`.
+    ///
+    /// Na Arbitrum One (42161), `block.number` dentro de um contrato e o bloco da L1 (a Ethereum), e nao o da L2: o
+    /// `getBlockNumber()` do Multicall3 devolvia ~26,6 milhoes com o `eth_blockNumber` em ~531 milhoes (medido em
+    /// 08/12/2026). Comparado com o piso da prova de inclusao, que vem do `eth_blockNumber`, nenhuma fonte passava, e o
+    /// plano falhava por ate 2 minutos depois de qualquer transacao da conta. La a subchamada e o `arbBlockNumber()` do
+    /// ArbSys. Nas outras doze redes de `deployedChainIDs` os dois numeros sao iguais, conferido no mesmo dia com o
+    /// `getBlockNumber()` lido no bloco do proprio `eth_blockNumber`, em dois provedores de cada rede; o teste ao vivo
+    /// (`ESCALIBUR_REDE=1`) refaz a conferencia. Rede nova em `deployedChainIDs` entra nesse teste antes.
+    public static func blockNumberCall(on chain: Chain) -> Call {
+        if chain.evmChainID == 42161 { return Call(target: arbSys, data: arbBlockNumberFunction.selector) }
+        return Call(target: address, data: getBlockNumberFunction.selector)
+    }
 
     static let aggregate3Function = try! ABIFunction("aggregate3((address,bool,bytes)[])")  // 82ad56cb
     static let resultTypes: [ABIType] = [.array(.tuple([.bool, .bytes]))]

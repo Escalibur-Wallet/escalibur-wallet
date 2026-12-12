@@ -33,16 +33,20 @@ public enum EVMBroadcastRoute: Sendable, Equatable {
 /// outra rede daria nonce, saldo e taxa de outra rede, e a transacao assinada com o
 /// chainId certo seria recusada na melhor hipotese.
 public actor EVMReader {
-    public static let shared = EVMReader()
+    public static let shared = EVMReader(receiptWitnesses: Endpoints.evmReceiptWitnesses)
 
     let transport: ReaderTransport
     let rpcProviders: [String: [Provider]]
     let historyProviders: [String: [Provider]]
     let privateRelays: [Provider]
+    /// Operadores a mais so para o recibo e a transacao por hash (`Endpoints.evmReceiptWitnesses`).
+    let receiptWitnesses: [String: [Provider]]
 
     private var pools: [String: ProviderPool] = [:]
     private var chainIDChecks: [String: Task<Bool, Error>] = [:]
     private var wrongNetwork: Set<String> = []
+    /// O bloco fixado da ultima prova de inclusao de cada conta (`minedNonce`), e ate quando ele vale.
+    private var inclusionProofs: [String: (block: BigUInt, until: Date)] = [:]
     /// O que a recuperacao do historico da Alchemy ja achou nesta sessao, por rede e dono
     /// (`EVMHistoryRecovery.swift`).
     var recoveryMemos: [String: AlchemyRecoveryMemo] = [:]
@@ -51,12 +55,14 @@ public actor EVMReader {
         transport: ReaderTransport = HTTPClient.shared,
         rpc: [String: [ProviderPool.Provider]] = Endpoints.evm.merging(Endpoints.evmContingency) { $0 + $1 },
         history: [String: [ProviderPool.Provider]] = Endpoints.evmHistory,
-        privateRelays: [ProviderPool.Provider] = Endpoints.ethereumPrivateRelays
+        privateRelays: [ProviderPool.Provider] = Endpoints.ethereumPrivateRelays,
+        receiptWitnesses: [String: [ProviderPool.Provider]] = [:]
     ) {
         self.transport = transport
         self.rpcProviders = rpc
         self.historyProviders = history
         self.privateRelays = privateRelays
+        self.receiptWitnesses = receiptWitnesses
     }
 
     // MARK: Tetos e constantes
@@ -118,7 +124,7 @@ public actor EVMReader {
         try Self.check(intent, chain: chain)
         let (pool, providers) = try await eligible(chain)
         let call = try await plannedCall(intent, chain: chain, account: account, pool: pool, providers: providers)
-        let pin = try await pinnedBlock(chain, pool: pool, providers: providers)
+        let pin = try await pinnedBlock(chain, account: account, pool: pool, providers: providers)
 
         async let nonces = pendingNonces(chain, account: account, pool: pool, providers: providers)
         async let fees = feeReadings(chain, pool: pool, providers: providers)
@@ -156,7 +162,7 @@ public actor EVMReader {
         guard token.chain.family == .evm else { throw ReaderError.invalidInput("rede nao EVM") }
         let chain = token.chain
         let (pool, providers) = try await eligible(chain)
-        let pin = try await pinnedBlock(chain, pool: pool, providers: providers)
+        let pin = try await pinnedBlock(chain, account: owner, pool: pool, providers: providers)
         async let code = hasCode(chain, token.contract, block: pin, pool: pool, providers: providers)
         async let balance = callUInt256(chain, token.contract, ERC20.balanceOf(owner: owner), block: pin, field: "balanceOf", pool: pool, providers: providers)
         var allowance: BigUInt?
@@ -183,6 +189,15 @@ public actor EVMReader {
         async let symbol = textCall(chain, contract, "symbol()", block: pin, pool: pool, providers: providers)
         async let name = textCall(chain, contract, "name()", block: pin, pool: pool, providers: providers)
         return EVMTokenFacts(name: await name ?? "", symbol: await symbol ?? "", decimals: decimals, sources: sources)
+    }
+
+    /// Um getter `uint256` sem argumentos de um contrato (o limite por transferencia de um token da lista,
+    /// `TokenRegistry.transferLimitGetters`), com dois provedores concordando no mesmo bloco.
+    public func uint256View(chain: Chain, contract: EVMAddress, signature: String) async throws -> BigUInt {
+        let selector = try ABI.selector(signature)
+        let (pool, providers) = try await eligible(chain)
+        let pin = try await pinnedBlock(chain, pool: pool, providers: providers)
+        return try await callUInt256(chain, contract, selector, block: pin, field: signature, pool: pool, providers: providers)
     }
 
     /// As casas decimais de um token, com dois provedores concordando: o envio de moeda
@@ -254,12 +269,176 @@ public actor EVMReader {
         return code.map(Self.classify)
     }
 
+    /// O codigo da conta em TODOS os operadores da lista da rede, cada um no bloco mais novo dele (B8, revisao final de
+    /// 08/12/2026): os disponiveis e os que estao no banco (`ProviderPool.everyone`). So devolve um valor quando cada
+    /// operador da lista respondeu e todos disseram o mesmo. Nil no resto: quem nao respondeu nao vira "limpa". E o que
+    /// sustenta "Sem contrato instalado" e "Contrato removido": antes bastavam os disponiveis (tres, ou menos), e o
+    /// operador no banco, que podia ser o unico vendo o contrato, ficava de fora.
+    public func accountCodeOnWholeList(chain: Chain, account: EVMAddress) async throws -> AccountCode? {
+        guard chain.family == .evm, chain.evmChainID != nil, let list = rpcProviders[chain.id], !list.isEmpty else {
+            throw ReaderError.invalidInput("rede sem RPC")
+        }
+        let pool = self.pool(chain.id, list)
+        let providers = await pool.everyone().filter { !wrongNetwork.contains(Self.checkKey(chain, $0)) }
+        let transport = self.transport
+        let (answers, lastError) = await Quorum.gather(providers, pool: pool, count: providers.count) { provider in
+            try await self.verify(provider, chain: chain)
+            return try await Self.call(transport, provider.baseURL, "eth_getCode", [.string(account.checksummed), .string("latest")])
+                .hexData("eth_getCode")
+        }
+        // Cancelada no meio, nao decide com quem respondeu antes.
+        if Task.isCancelled { return nil }
+        if answers.isEmpty, let lastError { throw lastError }
+        return Self.wholeListAnswer(answers.map { (operator: $0.provider.operatorName, value: $0.value) },
+                                    operators: Set(list.map(\.operatorName))).map(Self.classify)
+    }
+
+    /// O valor em que todos os operadores da lista fecham: cada operador de `operators` respondeu, sao pelo menos dois, e
+    /// todos deram o mesmo. Nil no resto.
+    static func wholeListAnswer<T: Equatable>(_ answers: [(operator: String, value: T)], operators: Set<String>) -> T? {
+        guard let first = answers.first, operators.count >= 2, Set(answers.map(\.operator)) == operators,
+              answers.allSatisfy({ $0.value == first.value }) else { return nil }
+        return first.value
+    }
+
     static func classify(code: [UInt8]) -> AccountCode {
         if code.isEmpty { return .none }
         if code.count == 23, code.starts(with: [0xef, 0x01, 0x00]), let delegate = EVMAddress(bytes: Array(code[3...])) {
             return .delegation(delegate)
         }
         return .contract
+    }
+
+    // MARK: Remocao da delegacao EIP-7702
+
+    /// O que o plano da remocao (`EVMPlanner.planDelegationRevoke`) precisa, tudo de dois operadores: o codigo da conta
+    /// no bloco fixado, o nonce pendente e o minerado, o saldo, as taxas e o gas.
+    public struct DelegationRevokeReading: Sendable {
+        public let state: EVMNetworkState
+        /// O contrato instalado; nil sem delegacao (conta limpa ou com outro codigo).
+        public let delegate: EVMAddress?
+        public let minedNonce: UInt64
+        /// false: nenhum par de operadores estimou a transacao tipo 4, e o gas veio da formula da especificacao.
+        public let gasEstimated: Bool
+    }
+
+    /// A autorizacao de enfeite da estimativa: a de verdade so existe depois do PIN. O no cobra os 25000 da tupla
+    /// mesmo sem conseguir conferi-la ("The transaction sender will pay for all authorization tuples, regardless of
+    /// validity"), e o codigo da conta entra vazio por state override, como fica depois da tupla valida.
+    static func revokeEstimateParams(chain: Chain, account: EVMAddress) -> [StrictJSON] {
+        let me = account.checksummed
+        let tuple: StrictJSON = .object([
+            "chainId": .string(BigUInt(chain.evmChainID ?? 0).hexString), "address": .string(EVMAddress.zero.checksummed),
+            "nonce": .string("0x1"), "yParity": .string("0x0"), "r": .string("0x1"), "s": .string("0x1"),
+        ])
+        return [
+            .object(["from": .string(me), "to": .string(me), "authorizationList": .array([tuple])]),
+            .string("latest"), .object([me: .object(["code": .string("0x")])]),
+        ]
+    }
+
+    public func delegationRevokeReading(chain: Chain, account: EVMAddress) async throws -> DelegationRevokeReading {
+        guard let profile = EVMFeeProfile.for(chain), EVMRevokeAuthorization.supports(chain) else { throw ReaderError.invalidInput("rede sem tipo 4") }
+        guard let code = try await accountCode(chain: chain, account: account) else { throw ReaderError.providersDisagree(field: "eth_getCode") }
+        let mined = try await minedNonce(chain: chain, account: account)
+        let (pool, providers) = try await eligible(chain)
+        let pin = try await pinnedBlock(chain, pool: pool, providers: providers)
+        async let nonces = pendingNonces(chain, account: account, pool: pool, providers: providers)
+        async let fees = feeReadings(chain, pool: pool, providers: providers)
+        async let balance = nativeBalance(chain, account, block: pin, pool: pool, providers: providers)
+        // O tipo 4 e maior que o tipo 2 sem dados: a tupla (ate 109 bytes) e o prefixo da lista.
+        let shape = PlannedCall(to: account, value: 0, data: [UInt8](repeating: 0xff, count: 112), codeTarget: account, stateOverride: nil)
+        let l1: BigUInt? = profile.chargesL1DataFee
+            ? try await l1DataFee(chain, call: shape, mayBeZero: profile.l1DataFeeMayBeZero, pool: pool, providers: providers)
+            : nil
+        let transport = self.transport
+        let params = Self.revokeEstimateParams(chain: chain, account: account)
+        let (answers, _) = await Quorum.gather(providers, pool: pool, count: providers.count, firstWave: 2, until: { values in
+            Self.agreedGasEstimate(values) != nil
+        }, { provider in
+            try await self.verify(provider, chain: chain)
+            let result = try await Self.call(transport, provider.baseURL, "eth_estimateGas", params)
+            // Quem responde menos que o intrinseco ignorou a autorizacao: nao conta.
+            guard let gas = try result.quantity("eth_estimateGas").uint64, gas >= EVMDelegationRevoke.intrinsicGas,
+                  gas <= EVMDelegationRevoke.maxGasLimit else { throw ReaderError.implausibleValue(field: "eth_estimateGas") }
+            return gas
+        })
+        let estimate = Self.agreedGasEstimate(answers.map(\.value))
+        // A Arbitrum cobra os dados da L1 em unidades de gas, que a formula nao sabe: sem estimativa, nada e montado.
+        if estimate == nil, chain.evmChainID == 42161 { throw ReaderError.providersDisagree(field: "eth_estimateGas") }
+        let (baseFee, tips) = try await fees
+        let state = EVMNetworkState(
+            chain: chain, pendingNonces: try await nonces, baseFeePerGas: baseFee, priorityFees: tips,
+            gasEstimate: estimate ?? EVMDelegationRevoke.intrinsicGas, l1DataFee: l1,
+            nativeBalance: try await balance, destinationHasCode: true
+        )
+        var delegate: EVMAddress?
+        if case .delegation(let installed) = code { delegate = installed }
+        return DelegationRevokeReading(state: state, delegate: delegate, minedNonce: mined, gasEstimated: estimate != nil)
+    }
+
+    /// O gas que a remocao valida gasta, pela especificacao: o intrinseco (21000 + `PER_EMPTY_ACCOUNT_COST` da tupla) menos
+    /// o reembolso de `PER_EMPTY_ACCOUNT_COST - PER_AUTH_BASE_COST` (12500), com o teto de um quinto do gas usado (EIP-3529):
+    /// 46000 - min(12500, 46000 / 5) = 36800. Nenhuma execucao: a conta ja esta sem codigo quando a chamada comeca.
+    static var revokeGasWhenApplied: UInt64 {
+        let gross = EVMDelegationRevoke.intrinsicGas
+        return gross - min(25_000 - 12_500, gross / 5)
+    }
+
+    /// O que uma resposta do `eth_simulateV1` diz da tupla (revisao independente de 08/12/2026, M3): `true` so com o gas
+    /// exato da tupla valida; nil para o que nao prova nada (o no que ignora `authorizationList` roda o delegado e gasta
+    /// qualquer coisa; na Arbitrum o gas usado leva a parcela da L1). E uma checagem de vivacidade, nao uma prova.
+    ///
+    /// S1 (revisao final de 08/12/2026): a chamada que falhou (`status` 0x0) NAO e mais recusa por si so. Com a tupla valida
+    /// aplicada, a conta chega sem codigo a chamada e nada tem como falhar; a falha so aparece em dois casos: (a) o operador
+    /// responde `eth_simulateV1` mas ignora `authorizationList`, roda o contrato AINDA instalado e ele reverte, o que nao
+    /// diz nada da remocao; (b) o operador processou a tupla, achou-a invalida (cobra os 25000 dela mesmo assim, "regardless
+    /// of validity"), deixou o contrato e ele reverteu, e ai a remocao nao sairia. Antes os dois recusavam, depois do PIN, e
+    /// o caso (a) barrava uma remocao valida. Agora a recusa firme (`false`) fica so para a simulacao que mostra a tupla
+    /// processada: o gas usado alcanca o intrinseco com a tupla (`EVMDelegationRevoke.intrinsicGas`, 21000 + 25000). Abaixo
+    /// disso os 25000 nao foram cobrados, o operador ignorou a lista, e a resposta "nao prova" (nil): a remocao segue sem a
+    /// checagem, e a tela diz (`EVMDelegationRevokeText.notSimulated`). O limite conhecido: o operador que ignora a lista com
+    /// um contrato que gasta mais de 25000 antes de reverter ainda parece o caso (b). Na Arbitrum o gas usado leva a
+    /// parcela da L1 e nao separa os casos: la a falha nunca e recusa firme.
+    static func revokeSimulationVerdict(status: String?, gasUsed: UInt64?, chain: Chain) -> Bool? {
+        guard let status else { return nil }
+        guard status == "0x1" else {
+            guard let gasUsed, chain.evmChainID != 42161 else { return nil }
+            return gasUsed >= EVMDelegationRevoke.intrinsicGas ? false : nil
+        }
+        guard let gasUsed else { return nil }
+        if gasUsed == revokeGasWhenApplied { return true }
+        return nil
+    }
+
+    /// A transacao de remocao ja assinada, simulada com `eth_simulateV1` (a tupla de verdade, tirada dos bytes assinados)
+    /// antes de sair: checagem de vivacidade (`revokeSimulationVerdict`). `false`: algum operador simulou e a chamada falhou.
+    /// `true`: algum simulou com o gas exato da tupla valida, e nenhum contra. nil: ninguem simulou, ou a resposta nao prova
+    /// nada (a remocao segue, e a tela diz que nao houve a simulacao).
+    public func revokeAuthorizationApplies(chain: Chain, account: EVMAddress, authorization: [String: String]) async -> Bool? {
+        guard let (pool, providers) = try? await eligible(chain) else { return nil }
+        let me = account.checksummed
+        let tuple: StrictJSON = .object(authorization.mapValues { .string($0) })
+        let call: StrictJSON = .object(["from": .string(me), "to": .string(me), "authorizationList": .array([tuple])])
+        let params: [StrictJSON] = [.object(["blockStateCalls": .array([.object(["calls": .array([call])])]), "validation": .bool(false)]), .string("latest")]
+        let transport = self.transport
+        let (answers, _) = await Quorum.gather(providers, pool: pool, count: 2) { provider -> Bool? in
+            try await self.verify(provider, chain: chain)
+            let result = try await Self.call(transport, provider.baseURL, "eth_simulateV1", params)
+            guard let first = try result.array("eth_simulateV1").first?.objectValue?["calls"]?.arrayValue?.first?.objectValue else {
+                throw ReaderError.implausibleValue(field: "eth_simulateV1")
+            }
+            let status = try first["status"]?.string("status")
+            let used = try first["gasUsed"]?.quantity("gasUsed").uint64
+            return Self.revokeSimulationVerdict(status: status, gasUsed: used, chain: chain)
+        }
+        return Self.combineRevokeVerdicts(answers.map(\.value))
+    }
+
+    /// Algum `false` recusa; algum `true` sem nenhum contra aceita; o resto nao decide.
+    static func combineRevokeVerdicts(_ values: [Bool?]) -> Bool? {
+        if values.contains(false) { return false }
+        return values.contains(true) ? true : nil
     }
 
     /// O que um provedor respondeu ao `eth_call` da transacao exata.
@@ -640,14 +819,16 @@ public actor EVMReader {
     /// a reenviar e pagar duas vezes. No resto, pendente.
     public func status(of hash: String, chain: Chain) async throws -> TransactionStatus {
         guard let bytes = Hex.decode(hash), bytes.count == 32, hash.hasPrefix("0x") else { throw ReaderError.invalidInput("hash") }
-        let (pool, providers) = try await eligible(chain)
+        // O operador no banco (um 429 de minutos atras) tambem e perguntado: fora da conta, a rede de tres
+        // operadores ficava com dois, e o recibo de tres nunca fechava (defeito de 08/12/2026).
+        let (pool, providers) = try await receiptEveryone(chain)
         let transport = self.transport
         let gathered = try await witnessed(hash, chain: chain, providers: providers, pool: pool, needs: { _ in Self.moneyVotes }) {
             provider -> Receipt? in
             try await self.verify(provider, chain: chain)
             return try Self.parseReceipt(try await Self.call(transport, provider.baseURL, "eth_getTransactionReceipt", [.string(hash)]))
         }
-        guard case .found(let receipts, let testimonies, let silent, let support) = gathered else {
+        guard case .found(let receipts, let testimonies, let silent, let support, let origins) = gathered else {
             if case .nothing(let unknown) = gathered, unknown { return .notFound }
             return .pending
         }
@@ -657,11 +838,14 @@ public actor EVMReader {
         let against: (Receipt) -> Int = { receipt in
             silent - testimonies.count + testimonies.filter { !$0.places(block: receipt.block, blockHash: receipt.blockHash) }.count
         }
-        guard let receipt = Quorum.decided(receipts, against: against),
-              Self.vouched(receipts: receipts.filter({ $0 == receipt }).count,
-                           placing: (testimonies + support).filter({ $0.places(block: receipt.block, blockHash: receipt.blockHash) }).count) else {
-            return .pending
-        }
+        guard let receipt = Quorum.decided(receipts, against: against) else { return .pending }
+        let equal = receipts.filter({ $0 == receipt }).count
+        let placing = (testimonies + support).filter({ $0.places(block: receipt.block, blockHash: receipt.blockHash) }).count
+        // Dos tres atras do recibo, quantos sao operadores de leitura (e nao testemunhas de recibo).
+        let readers = zip(receipts, origins.values).filter { $0.0 == receipt && $0.1 }.count
+            + zip(testimonies + support, origins.testimonies + origins.support)
+            .filter { $0.0.places(block: receipt.block, blockHash: receipt.blockHash) && $0.1 }.count
+        guard Self.vouched(receipts: equal, placing: placing, readers: readers) else { return .pending }
         // A falha: alem disso, o mesmo recibo em tres operadores, todos os recibos iguais e todo `null` explicado por uma
         // testemunha que viu a transacao no mesmo bloco, porque a falha forjada leva o dono a reenviar e pagar duas vezes.
         // A testemunha nao conta como voto: ela ve o bloco, e nao o status (auditoria 8, 14/11/2026).
@@ -685,8 +869,29 @@ public actor EVMReader {
     /// transacao no mesmo bloco (a publicnode apaga o recibo de mais de uns 2 dias e segue devolvendo a transacao; sem isso, a
     /// ponte e o envio de dias atras ficavam em andamento para sempre). O honesto que falha nao testemunha: dois que combinam
     /// nao confirmam sozinhos a transacao recem-minerada (15/11/2026).
+    ///
+    /// 08/12/2026: o operador no banco tambem e perguntado (`status`), e a trava da conta deixou de depender do recibo
+    /// (`NonceQueuePruning`, pela prova do nonce minerado). A regra dos tres NAO foi afrouxada: dois recibos iguais com o
+    /// terceiro em silencio continuam pendentes.
     static func vouched(receipts: Int, placing: Int) -> Bool {
         receipts >= moneyVotes || (receipts >= 2 && receipts + placing >= moneyVotes)
+    }
+
+    /// Dos operadores atras do recibo, quantos tem de ser de leitura (`Endpoints.evm`).
+    static let readersBehind = 2
+
+    /// A regra dos tres, com as testemunhas de recibo na conta (`Endpoints.evmReceiptWitnesses`, na Ethereum so o MEV
+    /// Blocker): pelo menos dois dos que estao atras do recibo (com o recibo igual, ou vendo a transacao no mesmo
+    /// bloco) sao operadores de leitura; as testemunhas so completam o terceiro. Sem isto, com duas testemunhas, elas e UM
+    /// operador de leitura fechavam "confirmada" (ou "falhou") com os outros dois de leitura em 429: o veredito passava a
+    /// depender de um so dos tres de antes, e de dois relays que sao justamente quem recebe e segura a transacao privada.
+    /// Com dois de leitura exigidos, o nivel e o de antes das testemunhas (dois que combinam entre os de leitura nao
+    /// bastavam e seguem nao bastando: falta o terceiro), e elas so cobrem o terceiro que falha (revisao de 08/12/2026).
+    /// Com a testemunha unica de hoje (o BlockRazor saiu antes de publicar, 08/12/2026), tres atras do recibo ja trazem
+    /// dois de leitura; a regra fica, para a lista de testemunhas que crescer. Nas redes sem testemunha, todos sao de
+    /// leitura e a regra e a mesma de sempre.
+    static func vouched(receipts: Int, placing: Int, readers: Int) -> Bool {
+        vouched(receipts: receipts, placing: placing) && readers >= readersBehind
     }
 
     /// O que um provedor que respondeu sem recibo sabe da transacao pelo hash: nao existe para ele, ainda sem bloco, ou
@@ -713,7 +918,22 @@ public actor EVMReader {
         /// `support`: o que disseram pelo hash os operadores cujo recibo falhou (o 403 da publicnode na OP, um 429, o
         /// disjuntor), com algum recibo ja achado. So completam os tres atras do recibo (`vouched`) e nunca contam contra
         /// (revisao de seguranca de 15/11/2026).
-        case found([T], testimonies: [Inclusion], silent: Int, support: [Inclusion])
+        ///
+        /// `origins`: de quem veio cada valor, cada testemunho e cada apoio, na mesma ordem (`WitnessOrigins`).
+        case found([T], testimonies: [Inclusion], silent: Int, support: [Inclusion], origins: WitnessOrigins)
+    }
+
+    /// De quem veio cada resposta de `Witnessed.found`, na ordem dela: `true`, um operador de leitura da rede
+    /// (`Endpoints.evm`); `false`, uma testemunha de recibo (`Endpoints.evmReceiptWitnesses`).
+    struct WitnessOrigins: Sendable, Equatable {
+        var values: [Bool] = []
+        var testimonies: [Bool] = []
+        var support: [Bool] = []
+    }
+
+    /// O provedor e um operador de leitura da rede, e nao so testemunha de recibo.
+    func isReader(_ provider: Provider, chain: Chain) -> Bool {
+        (rpcProviders[chain.id] ?? []).contains { $0.baseURL == provider.baseURL }
     }
 
     /// Pergunta `fetch` aos provedores (revisao de seguranca de 14/11/2026). A primeira volta para quando o valor
@@ -743,10 +963,10 @@ public actor EVMReader {
             throw ReaderError.notEnoughProviders(needed: 2, got: answers.count)
         }
         var silent = answers.filter { $0.value == nil }.map(\.provider)
-        var testimonies = await inclusions(hash, chain: chain, asking: silent, pool: pool)
+        var testimonies = await inclusionAnswers(hash, chain: chain, asking: silent, pool: pool)
         if answers.allSatisfy({ $0.value == nil }) {
-            guard testimonies.contains(where: { if case .mined = $0 { return true } else { return false } }) else {
-                return .nothing(unknown: !testimonies.isEmpty && testimonies.allSatisfy { if case .unknown = $0 { return true } else { return false } })
+            guard testimonies.contains(where: { if case .mined = $0.value { return true } else { return false } }) else {
+                return .nothing(unknown: !testimonies.isEmpty && testimonies.allSatisfy { if case .unknown = $0.value { return true } else { return false } })
             }
             let asked = Set(answers.map(\.provider.operatorName))
             let rest = providers.filter { !asked.contains($0.operatorName) }
@@ -754,22 +974,33 @@ public actor EVMReader {
             answers += more
             let quiet = more.filter { $0.value == nil }.map(\.provider)
             silent += quiet
-            testimonies += await inclusions(hash, chain: chain, asking: quiet, pool: pool)
+            testimonies += await inclusionAnswers(hash, chain: chain, asking: quiet, pool: pool)
         }
         // Algum recibo achado: quem falhou no recibo testemunha pelo hash. A transacao esta num bloco, e o hash ja nao e so
         // deste aparelho (revisao de seguranca de 15/11/2026).
-        var support: [Inclusion] = []
+        var support: [(provider: Provider, value: Inclusion)] = []
         if answers.contains(where: { $0.value != nil }) {
             let answered = Set(answers.map(\.provider.operatorName))
             let failed = providers.filter { !answered.contains($0.operatorName) }
-            support = await inclusions(hash, chain: chain, asking: failed, pool: pool)
+            support = await inclusionAnswers(hash, chain: chain, asking: failed, pool: pool)
         }
-        return .found(answers.compactMap(\.value), testimonies: testimonies, silent: silent.count, support: support)
+        let found = answers.filter { $0.value != nil }
+        let origins = WitnessOrigins(
+            values: found.map { isReader($0.provider, chain: chain) }, testimonies: testimonies.map { isReader($0.provider, chain: chain) },
+            support: support.map { isReader($0.provider, chain: chain) }
+        )
+        return .found(found.compactMap(\.value), testimonies: testimonies.map(\.value), silent: silent.count, support: support.map(\.value),
+                      origins: origins)
     }
 
     /// O que cada provedor pedido diz da transacao pelo hash (`Inclusion`), em paralelo. O que falha nao entra aqui;
     /// quem chama conta contra o `null` sem testemunha (`silent - testimonies.count`).
     func inclusions(_ hash: String, chain: Chain, asking providers: [Provider], pool: ProviderPool) async -> [Inclusion] {
+        await inclusionAnswers(hash, chain: chain, asking: providers, pool: pool).map(\.value)
+    }
+
+    /// Como `inclusions`, com quem disse cada coisa.
+    func inclusionAnswers(_ hash: String, chain: Chain, asking providers: [Provider], pool: ProviderPool) async -> [(provider: Provider, value: Inclusion)] {
         guard !providers.isEmpty else { return [] }
         let transport = self.transport
         let id = hash.lowercased()
@@ -785,7 +1016,7 @@ public actor EVMReader {
                   let blockHash = try tx.optionalField("blockHash")?.hexData("tx.blockHash"), blockHash.count == 32
             else { throw ReaderError.malformed(field: "tx.blockHash") }
             return .mined(block: block, blockHash: Hex.encode(blockHash), tx: tx)
-        }.answers.map(\.value)
+        }.answers
     }
 
     /// O que a rede diz de uma transacao deste aparelho, pela fila de nonces (quinta passada da auditoria de
@@ -798,7 +1029,9 @@ public actor EVMReader {
 
     public func sighting(_ hash: String, chain: Chain, from: String, nonce: UInt64) async throws -> Sighting {
         guard let bytes = Hex.decode(hash), bytes.count == 32, hash.hasPrefix("0x") else { throw ReaderError.invalidInput("hash") }
-        let (pool, providers) = try await eligible(chain)
+        // Tambem quem esta no banco do disjuntor, como o `status`: "desconhecida" pede a resposta de TODOS os operadores, e com
+        // um deles no banco por um 429 de minutos antes ela nunca fechava (revisao de 08/12/2026).
+        let (pool, providers) = try await receiptEveryone(chain)
         let transport = self.transport
         let id = hash.lowercased(), conta = from.lowercased()
         let (answers, _) = await Quorum.gather(providers, pool: pool, count: providers.count, firstWave: 2, until: { values in
@@ -817,7 +1050,7 @@ public actor EVMReader {
         if vistas >= 2 { return .seen }
         // Desconhecida so com a resposta de todos os operadores da rede: um que falhou, deu 429 ou esta no banco do
         // circuit breaker pode ser justamente o que tem a transacao (setima passada da auditoria de 03/11/2026).
-        let todos = Set((rpcProviders[chain.id] ?? []).filter { !wrongNetwork.contains(Self.checkKey(chain, $0)) }.map(\.operatorName))
+        let todos = Set(receiptList(chain).filter { !wrongNetwork.contains(Self.checkKey(chain, $0)) }.map(\.operatorName))
         let responderam = Set(answers.map(\.provider.operatorName))
         if vistas == 0, answers.count >= 2, responderam == todos { return .unknown }
         return .partial
@@ -869,7 +1102,7 @@ public actor EVMReader {
             }
             return Seen(receipt: receipt, delivered: delivered)
         }
-        guard case .found(let values, let testimonies, let silent, _) = gathered else { return .notFound }
+        guard case .found(let values, let testimonies, let silent, _, _) = gathered else { return .notFound }
         // Contra: o `null` sem testemunha e a testemunha que diz outra coisa (como no `status`).
         let against: (Seen) -> Int = { seen in
             silent - testimonies.count + testimonies.filter { testimony in
@@ -950,7 +1183,7 @@ public actor EVMReader {
             }
             return ReceiptLogs(success: receipt.success, block: receipt.block, blockHash: receipt.blockHash, logs: logs)
         }
-        guard case .found(let values, let testimonies, let silent, let support) = gathered else { return nil }
+        guard case .found(let values, let testimonies, let silent, let support, _) = gathered else { return nil }
         let against: (ReceiptLogs) -> Int = { logs in
             silent - testimonies.count + testimonies.filter { !$0.places(block: logs.block, blockHash: logs.blockHash) }.count
         }
@@ -1069,6 +1302,40 @@ public actor EVMReader {
         let created = ProviderPool(providers, draws: transport.drawsProviders)
         pools[key] = created
         return created
+    }
+
+    /// So para os testes: poe um operador no banco do disjuntor, como depois de um 429.
+    func benchForTest(chain: Chain, provider name: String) async {
+        guard let list = rpcProviders[chain.id], let provider = list.first(where: { $0.name == name }) else { return }
+        await pool(chain.id, list).reportFailure(provider, error: HTTPClient.Failure.status(429))
+    }
+
+    /// Os RPCs de leitura da rede e, na Ethereum, as testemunhas de recibo (`Endpoints.evmReceiptWitnesses`), que so leem o
+    /// recibo e a transacao por hash.
+    func receiptList(_ chain: Chain) -> [Provider] {
+        let base = rpcProviders[chain.id] ?? []
+        let known = Set(base.map(\.baseURL))
+        return base + (receiptWitnesses[chain.id] ?? []).filter { !known.contains($0.baseURL) }
+    }
+
+    /// Os de `receiptReaders` e, depois deles, os que estao no banco do disjuntor (fora os de outra rede): o veredito que
+    /// pede todos os operadores pergunta de novo a quem esta no banco em vez de desistir com um a menos.
+    private func receiptEveryone(_ chain: Chain) async throws -> (pool: ProviderPool, providers: [Provider]) {
+        let (pool, live) = try await receiptReaders(chain)
+        let list = (receiptWitnesses[chain.id] ?? []).isEmpty ? (rpcProviders[chain.id] ?? []) : receiptList(chain)
+        let benched = list.filter { !live.contains($0) && !wrongNetwork.contains(Self.checkKey(chain, $0)) }
+        return (pool, live + benched)
+    }
+
+    /// Como `eligible`, com as testemunhas de recibo: so o recibo e a transacao por hash usam. O nonce minerado da conta
+    /// NAO: as testemunhas sao os relays que seguram a transacao privada, e podem contar o nonce pendente (`minedNonce`).
+    private func receiptReaders(_ chain: Chain) async throws -> (pool: ProviderPool, providers: [Provider]) {
+        guard (receiptWitnesses[chain.id] ?? []).isEmpty == false else { return try await eligible(chain) }
+        let list = receiptList(chain)
+        let pool = self.pool(chain.id + "|recibo", list)
+        let providers = await pool.available().filter { !wrongNetwork.contains(Self.checkKey(chain, $0)) }
+        guard !providers.isEmpty else { throw ReaderError.wrongNetwork }
+        return (pool, providers)
     }
 
     /// Os RPCs da rede que nao divergiram no chainId nesta sessao, na ordem de preferencia.
@@ -1227,7 +1494,16 @@ public actor EVMReader {
     /// Quantas transacoes da conta ja entraram num bloco ate o bloco fixado (`eth_getTransactionCount` nele), igual em
     /// dois operadores. E estado, e nao indice de transacoes: todo no completo responde, ate pela transacao de meses
     /// atras. A poda da fila de nonces da por resolvida toda entrada abaixo dele (revisao de seguranca de 14/11/2026).
-    public func minedNonce(chain: Chain, account: EVMAddress) async throws -> UInt64 {
+    ///
+    /// So os operadores de leitura (`Endpoints.evm`), nunca as testemunhas de recibo (revisao de 08/12/2026, B4): o MEV
+    /// Blocker e o relay que SEGURA a transacao privada, e o `eth_getTransactionCount` dele pode contar o nonce ainda
+    /// pendente. Num par de acordo, ele daria por incluida a troca que ainda nao entrou em bloco nenhum.
+    ///
+    /// `above`: o menor nonce da fila deste aparelho. A prova de inclusao (o piso do bloco fixado dos planos seguintes,
+    /// `inclusionFloor`) so e gravada quando o nonce minerado passou dele, isto e, quando alguma transacao da fila entrou
+    /// de fato. Antes era gravada em toda poda, e o plano seguinte ficava preso ao bloco de uma leitura que nao provava
+    /// nada (B3). Sem `above`, nada e gravado.
+    public func minedNonce(chain: Chain, account: EVMAddress, above: UInt64? = nil) async throws -> UInt64 {
         let (pool, providers) = try await eligible(chain)
         let pin = try await pinnedBlock(chain, pool: pool, providers: providers)
         let transport = self.transport
@@ -1248,8 +1524,40 @@ public actor EVMReader {
             if answers.isEmpty, let lastError { throw lastError }
             throw ReaderError.providersDisagree(field: "eth_getTransactionCount")
         }
+        // A fila de nonces solta o ativo por este numero: o plano seguinte desta conta le saldo e autorizacao neste bloco ou
+        // num posterior (`pinnedBlock(notBefore:)`), que ja contam a transacao incluida.
+        if let above, mined > above, let block = BigUInt(hex: pin) {
+            inclusionProofs[Self.proofKey(chain, account)] = (block, Date().addingTimeInterval(Self.inclusionProofLife))
+        }
         return mined
     }
+
+    /// Por quanto tempo o bloco de uma prova de inclusao segura o bloco fixado dos planos da conta. Dois minutos: o bastante
+    /// para qualquer par de operadores em dia passar dele; depois disso um par que inflasse a ponta nao prende a conta.
+    static let inclusionProofLife: TimeInterval = 120
+
+    static func proofKey(_ chain: Chain, _ account: EVMAddress) -> String { chain.id + "|" + account.checksummed.lowercased() }
+
+    /// O bloco mais baixo em que o plano desta conta pode fixar as leituras agora, se houve prova de inclusao ha pouco.
+    public func inclusionFloor(_ chain: Chain, _ account: EVMAddress) -> BigUInt? {
+        guard let proof = inclusionProofs[Self.proofKey(chain, account)], proof.until > Date() else { return nil }
+        return proof.block
+    }
+
+    /// O bloco fixado de um plano da conta, nunca antes do bloco da prova de inclusao (`minedNonce`): o saldo e a
+    /// autorizacao lidos ali ja contam a transacao que a fila deu por incluida. O par atrasado ganha tres tentativas, um
+    /// segundo entre elas (o no um bloco atras alcanca); se seguir atras, recusa, e a tela pede para tentar de novo.
+    private func pinnedBlock(_ chain: Chain, account: EVMAddress, pool: ProviderPool, providers: [Provider]) async throws -> String {
+        guard let floor = inclusionFloor(chain, account) else { return try await pinnedBlock(chain, pool: pool, providers: providers) }
+        for attempt in 0..<4 {
+            if attempt > 0 { try await Task.sleep(nanoseconds: Self.pinRetryPause) }
+            let pin = try await pinnedBlock(chain, pool: pool, providers: providers)
+            if let block = BigUInt(hex: pin), block >= floor { return pin }
+        }
+        throw ReaderError.providersDisagree(field: "eth_blockNumber")
+    }
+
+    static let pinRetryPause: UInt64 = 1_000_000_000
 
     private func feeReadings(_ chain: Chain, pool: ProviderPool, providers: [Provider]) async throws -> (BigUInt, EVMPriorityFees) {
         let transport = self.transport
@@ -1297,17 +1605,40 @@ public actor EVMReader {
         var params: [StrictJSON] = [.object(object)]
         if let override = call.stateOverride { params += [.string("latest"), override] }
         let frozen = params
-        // Duas estimativas e a menor: um provedor que infla o gas nao sobe a taxa maxima
-        // nem o saldo exigido; o plano ainda soma 20% de folga (auditoria 2, B1).
-        let estimates = try await Quorum.collect(providers, pool: pool, count: 2) { provider in
+        // Duas estimativas de donos diferentes que fecham entre si (ate 20% uma da outra), e a MAIOR das duas (pentest
+        // final, A7). Antes valia a menor de duas quaisquer: um provedor so, dizendo pouco, fazia a transacao sair com gas
+        // de menos e falhar na rede com a taxa cobrada. Agora quem diz pouco demais (ou muito demais) nao fecha com o
+        // honesto, e o proximo provedor e perguntado; sem duas que fechem, erro de leitura, e nada e montado. Quem infla
+        // dentro da faixa sobe o limite em no maximo 20% (o gas nao usado volta), sob `EVMTransaction.maxGasLimit` e os
+        // tetos de taxa do perfil da rede; o plano ainda soma os 20% de folga dele (auditoria 2, B1).
+        let (answers, lastError) = await Quorum.gather(providers, pool: pool, count: providers.count, firstWave: 2, until: { values in
+            Self.agreedGasEstimate(values) != nil
+        }, { provider in
             try await self.verify(provider, chain: chain)
             let result = try await Self.call(transport, provider.baseURL, "eth_estimateGas", frozen)
             guard let gas = try result.quantity("eth_estimateGas").uint64, gas >= 21_000, gas <= EVMTransaction.maxGasLimit else {
                 throw ReaderError.implausibleValue(field: "eth_estimateGas")
             }
             return gas
-        }.map(\.value)
-        return estimates.min() ?? 0
+        })
+        if let gas = Self.agreedGasEstimate(answers.map(\.value)) { return gas }
+        if answers.isEmpty, let lastError { throw lastError }
+        if answers.count < 2 { throw ReaderError.notEnoughProviders(needed: 2, got: answers.count) }
+        throw ReaderError.providersDisagree(field: "eth_estimateGas")
+    }
+
+    /// A maior de duas estimativas de gas que fecham entre si: a maior nao passa de 120% da menor. Com mais de um par
+    /// fechando, o par com a maior estimativa. Nil: nenhum par fecha.
+    static func agreedGasEstimate(_ estimates: [UInt64]) -> UInt64? {
+        var best: UInt64?
+        for (index, a) in estimates.enumerated() {
+            for b in estimates[(index + 1)...] {
+                let low = min(a, b), high = max(a, b)
+                guard high - low <= low / 5 else { continue }
+                best = max(best ?? 0, high)
+            }
+        }
+        return best
     }
 
     private func hasCode(_ chain: Chain, _ address: EVMAddress, block: String, pool: ProviderPool, providers: [Provider]) async throws -> Bool {

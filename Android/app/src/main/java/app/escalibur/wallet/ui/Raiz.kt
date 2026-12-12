@@ -63,6 +63,9 @@ object Ciclo {
     fun foiParaSegundoPlano() {
         primeiroPlano = false
         saidas++
+        // Os dialogos e popups do app (janelas acima da Activity, acima da capa e da calculadora) somem ja: na volta, so
+        // reaparecem se a carteira continuar aberta (`JanelasProprias`, relato do dono de 10/12/2026).
+        app.escalibur.wallet.ui.comp.JanelasProprias.saiuDoApp()
         // A copia da passphrase da folga sai ja, ate na ida ao seletor, que nao trava; e a folha da passphrase e a do PIN
         // fecham, com o que estava digitado zerado: a operacao que esperava por elas para (05/11/2026).
         app.escalibur.wallet.ui.enviar.PedidoDePassphrase.cancelar()
@@ -114,6 +117,8 @@ object Ciclo {
         }
         app.escalibur.wallet.nucleo.PalavrasNaTela.liberar()
         primeiroPlano = true
+        // Travado agora (o prazo venceu, ou "Assim que sair do app"): as janelas da carteira nao voltam, saem com ela.
+        app.escalibur.wallet.ui.comp.JanelasProprias.voltou(aberta = App.estado.fase == "unlocked")
         vinda++
     }
 
@@ -163,10 +168,11 @@ suspend fun iniciarNucleo(contexto: Context) = withContext(Dispatchers.IO) {
     val simbolos = android.icu.text.DecimalFormatSymbols.getInstance(Formato.locale)
     val padrao = android.text.format.DateFormat.getBestDateTimePattern(Formato.locale, "ddMMyyyyHHmm")
     val numeros = JSONObject().put("decimal", simbolos.decimalSeparator.toString()).put("grupo", simbolos.groupingSeparator.toString())
-        .put("grupoPrimario", 3).put("grupoSecundario", 3).put("data", padrao)
+        // Os tamanhos dos grupos do milhar, do ICU (na India, 3 e 2), os mesmos do `Formato`: o nucleo le e agrupa como a tela.
+        .put("grupoPrimario", Formato.grupoPrimario).put("grupoSecundario", Formato.grupoSecundario).put("data", padrao)
     val iniciado = Api.objeto("iniciar", JSONObject().put("pasta", pasta.absolutePath).put("recursos", recursos.absolutePath)
         .put("vigias", app.escalibur.wallet.vigias.Vigia.pasta(contexto).absolutePath)
-        .put("pacote", JSONObject().put("nome", contexto.packageName).put("versao", BuildConfig.VERSION_NAME).put("build", BuildConfig.VERSION_CODE.toString()))
+        // A identidade do pacote (nome, versao e build) nao vai daqui: o nucleo a le do sistema, pelo `Cofre.pacote`.
         .put("idioma", Textos.idioma)
         .put("textos", Textos.tabelaPlana()).put("numeros", numeros)
         // As chaves de API (1inch e Alchemy), do arquivo que o build pos no app (tools/segredos.py). Sem ele, sem as duas.
@@ -270,14 +276,21 @@ fun Raiz() {
         }
         // Entre a volta ao primeiro plano e a resposta do nucleo (que pode travar), nada da carteira
         // aparece, nem por um quadro.
-        if (!Ciclo.primeiroPlano && App.estado.fase == "unlocked") Box(Modifier.fillMaxSize().background(Paleta.vazio))
+        // No modo calculadora, a capa e o fundo da calculadora, que vem logo depois.
+        if (!Ciclo.primeiroPlano && App.estado.fase == "unlocked") {
+            Box(Modifier.fillMaxSize().background(
+                if (app.escalibur.wallet.ui.calculadora.ModoCalculadora.ligado) app.escalibur.wallet.ui.calculadora.CoresDaCalculadora.fundo else Paleta.vazio))
+        }
         // Acima da carteira e abaixo do pedido de PIN e de passphrase: um pedido aberto quando a tela chega termina por cima.
-        if (pronto && !calculadoraNaTela) app.escalibur.wallet.ui.atualizar.TelaDeAtualizar()
+        // No modo calculadora, nem durante a capa da volta: a tela de atualizar tem o nome do app.
+        val capaDaCalculadora = !Ciclo.primeiroPlano && app.escalibur.wallet.ui.calculadora.ModoCalculadora.ligado
+        if (pronto && !calculadoraNaTela && !capaDaCalculadora) app.escalibur.wallet.ui.atualizar.TelaDeAtualizar()
         CapaDaAbertura(pronto)
         app.escalibur.wallet.ui.enviar.PedidoDePassphrase.pedido?.let { app.escalibur.wallet.ui.enviar.FolhaDaPassphrase(it) }
         Autorizacao.pedido?.let { FolhaDePin(it) }
         // Travado (a tela do PIN ou a calculadora), nenhum aviso da carteira por cima: a camada sai da arvore, sem animacao.
-        if (App.estado.fase != "locked") Avisos.Camada(Modifier.align(Alignment.TopCenter))
+        // Nem durante a capa da volta, enquanto o nucleo decide se trava: o aviso ficava por cima dela.
+        if (App.estado.fase != "locked" && Ciclo.primeiroPlano) Avisos.Camada(Modifier.align(Alignment.TopCenter))
         App.estado.aviso?.let { app.escalibur.wallet.ui.comp.AlertaDeSeguranca(it) }
     }
 }
@@ -340,7 +353,7 @@ private fun FolhaDePin(pedido: Autorizacao.PedidoDePin) {
     LaunchedEffect(pedido) { pedido.erro?.let { entrada.falhar(it) } }
     androidx.activity.compose.BackHandler { entrada.limpar(); pedido.responder(null) }
     TelaDoPin(
-        titulo = t("Confirme com o PIN"),
+        titulo = if (entrada.codigo) t("Confirme com o código") else t("Confirme com o PIN"),
         subtitulo = pedido.aviso?.let { "${pedido.motivo}\n$it" } ?: pedido.motivo,
         entrada = entrada,
         aoCompletar = { pedido.responder(entrada.tirar()) },

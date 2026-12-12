@@ -7,12 +7,12 @@ import Foundation
 /// revisao no aparelho (a passphrase digitada uma vez), e a volta numa sequencia de QR numerados que o app le inteira: so
 /// com TODAS as assinaturas conferidas alguma coisa vai para a rede ou para a CoW (tudo ou nada).
 ///
-/// O formato e o do desenho do firmware (revisoes/ordem-limite-cold/lote.md, 27/11/2026): pacote v2 do tipo 03. O firmware
-/// ainda nao o implementa e pode ajustar detalhes, entao `ColdBatch.available` fica falso: o app usa o caminho de hoje, um
-/// pedido v1 por transacao, em sequencia (`ColdSignModel`), com a mesma regra de tudo ou nada. Ligar o lote e virar esta
-/// chave quando o firmware fechar e os vetores dele baterem com os testes daqui.
+/// O formato e o do desenho do firmware (revisoes/ordem-limite-cold/lote.md, 27/11/2026): pacote v2 do tipo 03. O app so
+/// manda o lote ao aparelho que o anuncia (`supported(by:)`, do `Features.escalibur_batch`); sem o anuncio, um pedido v1 por
+/// transacao, em sequencia (`ColdSignModel`), com a mesma regra de tudo ou nada. A ordem da 1inch (registro 13) so vai ao
+/// aparelho que a monta com a FeeTaker (`signsOneInch`, 2.13.1.6 ou mais novo).
 public enum ColdBatch {
-    /// O aparelho ainda nao le o pacote v2 do lote.
+    /// Sem uso no envio (quem decide e o anuncio do aparelho, `supported(by:)`); fica para os testes antigos.
     public static let available = false
 
     public static let version: UInt8 = 2
@@ -51,7 +51,7 @@ public enum ColdBatch {
         case transactionNotBatchable(Int)
         /// Duas ordens iguais (os 197 B identicos): teriam o mesmo UID na CoW, e o aparelho recusa.
         case duplicateOrders
-        /// Uma ordem da 1inch que o aparelho nao montaria igual (irma que nao esta no lote, forma fora da Escalibur).
+        /// Uma ordem da 1inch que o aparelho nao montaria igual (forma fora da Escalibur).
         case oneInchNotBatchable(Int)
         /// A volta nao e deste lote, nao tem todas as assinaturas, ou uma delas nao e do dono: nada e enviado.
         case incomplete
@@ -117,6 +117,10 @@ public enum ColdBatch {
         if let pancake = PancakeDeployment.on(chain) { out.insert(pancake.router) }
         if let shiba = ShibaSwapDeployment.on(chain) { out.insert(shiba.router) }
         // O roteador da 1inch, nas redes dela (firmware escalibur-1inch, "1inch (Aggregation Router V6)").
+        // `supports`, de proposito, e nao `deployed` (conferido na revisao final de 08/12/2026, B2): esta lista so autoriza o
+        // approve NOVO e com valor dentro do lote (`batchable` recusa o valor zero), nunca a retirada. Com o interruptor da
+        // 1inch desligado, nenhuma autorizacao nova ao router dela pode sair (`OneInchSwitchTests`). Quem mostra a autorizacao
+        // que ja existe, para retirar, e `TradeAllowanceSpenders.known`, que usa `deployed`.
         if OneInchProtocol.supports(chain) { out.insert(OneInchProtocol.router) }
         return out.union(bridgeContracts(chain))
     }
@@ -204,6 +208,22 @@ public enum ColdBatch {
         batchVersion == UInt32(version)
     }
 
+    /// A base e o primeiro build do firmware que montam a ordem da 1inch com a FeeTaker a partir do registro 13 com os termos
+    /// da taxa (2.13.1.6, `oneinch_order.py` e `lote._confere_1inch`; os vetores do teste dele batem com os daqui,
+    /// `ColdOneInchFirmwareVectorTests`). Antes dele, o aparelho so conhecia o registro de 116 bytes, sem a taxa, que o livro
+    /// recusa.
+    public static let oneInchBase = "2.13.1"
+    public static let oneInchFirstBuild: UInt32 = 6
+
+    /// O aparelho assina a ordem da 1inch (so nela ou nas duas) pelo lote: a base 2.13.1 com o build 6 ou mais, como a ultima
+    /// busca das contas informou, e o lote v2 anunciado (o registro 13 so anda no lote). A mesma comparacao da tela da foto
+    /// (`ColdPictureScreen.forFirmware`): a base exata e o build como numero. Versao mais antiga, ausente ou de outra base: so
+    /// a CoW, como antes.
+    public static func signsOneInch(base: String?, build: UInt32?, batchVersion: UInt32?) -> Bool {
+        guard supported(by: batchVersion), base == oneInchBase, let build else { return false }
+        return build >= oneInchFirstBuild
+    }
+
     /// O que vai num lote: as transacoes EVM em ordem de nonce (a autorizacao, o embrulho, a troca), depois as ordens. Todas
     /// da mesma rede, da mesma conta e da mesma carteira do aparelho.
     public struct Plan: Sendable {
@@ -212,7 +232,8 @@ public enum ColdBatch {
         public let wallet: ColdOrder.Wallet
         public let transactions: [EVMTransaction]
         public let orders: [(order: CoWOrder, message: EIP712ValidatedMessage)]
-        /// As ordens da 1inch (registro 13, firmware escalibur-1inch): cada uma com o indice da irma em `orders`, ou nil (so 1inch).
+        /// As ordens da 1inch (registro 13, firmware escalibur-1inch): cada uma com o indice da gemea em `orders` (a mesma
+        /// venda na CoW, numa ordem independente: so para o aparelho mostrar o aviso de vender o dobro), ou nil (so 1inch).
         public let oneInch: [(order: OneInchOrder, message: EIP712ValidatedMessage, sibling: Int?)]
 
         public init(chain: Chain, account: EVMAccount, wallet: ColdOrder.Wallet, transactions: [EVMTransaction],
@@ -230,7 +251,10 @@ public enum ColdBatch {
 
         /// O lote de um plano ja montado (as ordens da lista juntas, `SigningPlan.limitOrderBatch`): as transacoes na ordem
         /// do plano (a de nonce), depois as ordens. nil se o plano tem outra coisa, ou uma ordem fora da Order padrao.
-        public init?(_ plan: SigningPlan, account: EVMAccount, wallet: ColdOrder.Wallet) {
+        /// `oneInchOrders`: as ordens da 1inch do plano (`OneInchLimitOrderPlan.order`), de onde sai so o que a mensagem
+        /// tipada nao leva e o registro 13 tem de levar: os termos da taxa da extensao FeeTaker. Sem elas, um plano com
+        /// ordem da 1inch nao vira lote (nil): o aparelho nao teria como montar a mesma extensao.
+        public init?(_ plan: SigningPlan, account: EVMAccount, wallet: ColdOrder.Wallet, oneInchOrders: [OneInchOrder] = []) {
             var transactions: [EVMTransaction] = []
             var orders: [(order: CoWOrder, message: EIP712ValidatedMessage)] = []
             var oneInchMessages: [EIP712ValidatedMessage] = []
@@ -245,11 +269,14 @@ public enum ColdBatch {
                 default: return nil
                 }
             }
-            // Cada ordem da 1inch refeita como o aparelho a monta (a irma pelo UID que ele mesmo calcula), e so aceita se o
-            // digesto for o do plano.
+            // Cada ordem da 1inch refeita como o aparelho a monta, e so aceita se o digesto for o do plano. A gemea na CoW e
+            // achada pelos valores (mesmos tokens, quantidade, minimo e prazo): nada na ordem assinada aponta para ela.
             var oneInch: [(order: OneInchOrder, message: EIP712ValidatedMessage, sibling: Int?)] = []
             for message in oneInchMessages {
-                guard let found = ColdBatch.rebuild(message, owner: account.address, siblings: orders.map(\.order)) else { return nil }
+                guard let planned = oneInchOrders.first(where: { (try? $0.orderHash()).map { Hash.constantTimeEqual($0, message.digest) } == true }),
+                      let fee = planned.fee,
+                      let found = ColdBatch.rebuild(message, owner: account.address, fee: fee, siblings: orders.map(\.order))
+                else { return nil }
                 oneInch.append((found.order, message, found.sibling))
             }
             self.init(chain: plan.chain, account: account, wallet: wallet, transactions: transactions, orders: orders, oneInch: oneInch)
@@ -276,6 +303,17 @@ public enum ColdBatch {
         }
     }
 
+    /// O plano so vai pelo lote: tem uma ordem da 1inch (mensagem do dominio do router dela), que o aparelho monta inteira
+    /// sozinho (registro 13). A ordem e o cancelamento fora da cadeia da CoW (`OrderCancellations`) nao pedem lote: vao um a
+    /// um, pelo pedido de sempre (pentest final, 07/12/2026: o cancelamento caia no lote e parava em "Atualize a Escalibur
+    /// Cold para assinar ordens na 1inch").
+    public static func isRequired(for plan: SigningPlan) -> Bool {
+        plan.transactions.contains { item in
+            guard let message = item as? EIP712ValidatedMessage else { return false }
+            return message.typedData.domain["verifyingContract"].flatMap(ColdBatch.address) == OneInchProtocol.router
+        }
+    }
+
     static func address(_ value: EIP712Value) -> EVMAddress? {
         switch value {
         case .string(let text): return try? EVMAddress(text)
@@ -283,9 +321,14 @@ public enum ColdBatch {
         }
     }
 
-    /// A ordem da 1inch de uma mensagem do plano, refeita so com os campos que o registro 13 leva e a irma da CoW do proprio
-    /// lote, exatamente como o firmware faz; nil se o digesto refeito nao for o da mensagem.
-    static func rebuild(_ message: EIP712ValidatedMessage, owner: EVMAddress, siblings: [CoWOrder]) -> (order: OneInchOrder, sibling: Int?)? {
+    /// A ordem da 1inch de uma mensagem do plano, refeita so com os campos que o registro 13 leva (os termos da taxa
+    /// inclusive) e as constantes compiladas da rede (a FeeTaker e quem recebe a taxa), exatamente como o firmware tem de
+    /// fazer: os traits da Escalibur com o prazo e o nonce da mensagem, a extensao FeeTaker sem predicado e o salt da semente
+    /// da ordem (`OneInchOrder.soloSeed`), a mesma forma na ordem so da 1inch e na gemea de uma ordem nas duas. `twins`: as
+    /// ordens da CoW do lote; a gemea e a de mesmos tokens, quantidade, minimo e prazo (so para mostrar). nil se o digesto
+    /// refeito nao for o da mensagem.
+    static func rebuild(_ message: EIP712ValidatedMessage, owner: EVMAddress, fee: OneInchFeeTerms,
+                        siblings twins: [CoWOrder]) -> (order: OneInchOrder, sibling: Int?)? {
         func text(_ key: String) -> String? {
             switch message.typedData.message[key] {
             case .string(let value)?, .number(let value)?: return value
@@ -297,32 +340,40 @@ public enum ColdBatch {
               let taking = text("takingAmount").flatMap({ BigUInt(decimal: $0) }),
               let makerAsset = text("makerAsset").flatMap({ try? EVMAddress($0) }),
               let takerAsset = text("takerAsset").flatMap({ try? EVMAddress($0) }),
-              let salt = text("salt").flatMap({ BigUInt(decimal: $0) })
+              let salt = text("salt").flatMap({ BigUInt(decimal: $0) }),
+              text("receiver").flatMap({ try? EVMAddress($0) }) == OneInchProtocol.feeTaker
         else { return nil }
         let nonce = OneInchProtocol.nonce(ofTraits: traits)
-        for (index, cow) in siblings.enumerated() {
-            guard let uid = try? cow.uid(owner: owner),
-                  let order = try? OneInchOrder(sibling: cow, cowUID: uid, owner: owner, nonce: nonce),
-                  order.makerTraits == traits, order.salt == salt, order.makingAmount == making, order.takingAmount == taking,
-                  (try? order.orderHash()).map({ Hash.constantTimeEqual($0, message.digest) }) == true
-            else { continue }
-            return (order, index)
-        }
-        let solo = OneInchOrder(chain: message.chain, salt: salt, maker: owner, receiver: owner, makerAsset: makerAsset, takerAsset: takerAsset,
-                                makingAmount: making, takingAmount: taking, makerTraits: traits, extensionData: [])
-        guard (try? solo.checkSolo(owner: owner)) != nil,
-              (try? solo.orderHash()).map({ Hash.constantTimeEqual($0, message.digest) }) == true
+        let expiration = OneInchProtocol.expiration(ofTraits: traits)
+        guard let rebuiltTraits = try? OneInchProtocol.makerTraits(expiration: expiration, nonce: nonce), rebuiltTraits == traits,
+              let ext = try? OneInchProtocol.feeExtension(chain: message.chain, receiver: owner, terms: fee)
         else { return nil }
-        return (solo, nil)
+        let seed = OneInchOrder.soloSeed(owner: owner, sellToken: makerAsset, buyToken: takerAsset, making: making, taking: taking, traits: traits)
+        let order = OneInchOrder(chain: message.chain, salt: OneInchProtocol.salt(extension: ext, seed: seed), maker: owner,
+                                 receiver: OneInchProtocol.feeTaker, makerAsset: makerAsset, takerAsset: takerAsset,
+                                 makingAmount: making, takingAmount: taking, makerTraits: traits, extensionData: ext)
+        guard order.salt == salt, (try? order.checkSolo(owner: owner)) != nil,
+              (try? order.orderHash()).map({ Hash.constantTimeEqual($0, message.digest) }) == true
+        else { return nil }
+        let twin = twins.firstIndex { cow in
+            cow.sellToken == makerAsset && cow.buyToken == takerAsset && cow.sellAmount == making && cow.buyAmount == taking
+                && UInt64(cow.validTo) == expiration && cow.receiver == owner
+        }
+        return (order, twin)
     }
 
-    /// O registro 13, 116 bytes (firmware escalibur-1inch, revisoes/ordem-limite-cold/lote.md): makerAsset 20, takerAsset 20,
-    /// makingAmount 32, takingAmount 32, expiration 5, faixa 4, irma 1 (FF so 1inch; senao o numero do item da CoW, a partir
-    /// de 1, contando todos os itens depois do registro 10), reservado 2. O aparelho monta o resto sozinho.
+    /// O registro 13 (firmware 2.13.1.6, `lote.py` e `oneinch_order.read_record`; conferido byte a byte com os vetores do
+    /// teste do firmware em `ColdOneInchFirmwareVectorTests`): makerAsset 20,
+    /// takerAsset 20, makingAmount 32, takingAmount 32, expiration 5, faixa 4, gemea 1 (FF so 1inch; senao o numero do item
+    /// da CoW com a mesma venda, a partir de 1, contando todos os itens depois do registro 10: so para o aparelho mostrar que
+    /// as duas podem executar e o dobro que sairia; nao muda a ordem montada, que nao tem predicado), reservado 2; depois os termos da taxa: taxa do
+    /// resolvedor em 1e5 (2), numerador do desconto da whitelist em 1e2 (1), tamanho da whitelist (1, ate 32) e os 10 bytes
+    /// de baixo de cada endereco dela. 120 bytes mais 10 por endereco. O aparelho monta o resto sozinho, com a FeeTaker e
+    /// quem recebe a taxa compilados por rede e o proprio dono como recebedor final.
     public static func compactOneInch(_ order: OneInchOrder, siblingItem: Int?) throws -> [UInt8] {
         let expiration = OneInchProtocol.expiration(ofTraits: order.makerTraits)
         let slot = OneInchNonces.slot(ofNonce: OneInchProtocol.nonce(ofTraits: order.makerTraits))
-        guard expiration > 0, expiration < 1 << 40, OneInchNonces.slotRange.contains(slot),
+        guard expiration > 0, expiration < 1 << 40, OneInchNonces.slotRange.contains(slot), let fee = order.fee,
               let making = order.makingAmount.bigEndianBytes(padTo: 32), let taking = order.takingAmount.bigEndianBytes(padTo: 32)
         else { throw Refusal.oneInchNotBatchable(0) }
         let sibling: UInt8
@@ -334,7 +385,9 @@ public enum ColdBatch {
         }
         let expirationBytes = (0..<5).map { UInt8(truncatingIfNeeded: expiration >> (8 * (4 - $0))) }
         let slotBytes = (0..<4).map { UInt8(truncatingIfNeeded: slot >> (8 * (3 - $0))) }
-        return order.makerAsset.bytes + order.takerAsset.bytes + making + taking + expirationBytes + slotBytes + [sibling, 0, 0]
+        let feeBytes = [UInt8(fee.resolverFee >> 8), UInt8(fee.resolverFee & 0xFF), fee.whitelistDiscountNumerator, UInt8(fee.whitelist.count)]
+            + fee.whitelist.flatMap { $0 }
+        return order.makerAsset.bytes + order.takerAsset.bytes + making + taking + expirationBytes + slotBytes + [sibling, 0, 0] + feeBytes
     }
 
     /// O pacote v2 do lote: cabecalho `ESCP` versao 02 tipo 03 familia 00, o registro 10 (chainId, caminho, numero de itens),
@@ -343,13 +396,13 @@ public enum ColdBatch {
     public static func package(_ plan: Plan) throws -> [UInt8] {
         guard plan.count > 0 else { throw Refusal.empty }
         guard plan.orders.count + plan.oneInch.count <= maximumOrders, plan.transactions.count <= maximumTransactions else { throw Refusal.tooMany }
-        // Cada CoW e irma de uma 1inch so, e duas da 1inch nunca na mesma faixa (as recusas do firmware).
+        // Cada CoW e gemea de uma 1inch so, e duas da 1inch nunca na mesma faixa (as recusas do firmware).
         let siblings = plan.oneInch.compactMap(\.sibling)
         let slots = plan.oneInch.map { OneInchNonces.slot(ofNonce: OneInchProtocol.nonce(ofTraits: $0.order.makerTraits)) }
         guard Set(siblings).count == siblings.count, Set(slots).count == slots.count else { throw Refusal.duplicateOrders }
         for (index, item) in plan.oneInch.enumerated() {
             guard item.message.account == plan.account, item.message.chain.id == plan.chain.id, OneInchProtocol.supports(plan.chain),
-                  item.order.maker == plan.account.address, item.order.receiver == plan.account.address,
+                  item.order.maker == plan.account.address, (try? item.order.checkSolo(owner: plan.account.address)) != nil,
                   (try? item.order.orderHash()).map({ Hash.constantTimeEqual($0, item.message.digest) }) == true
             else { throw Refusal.oneInchNotBatchable(index) }
         }

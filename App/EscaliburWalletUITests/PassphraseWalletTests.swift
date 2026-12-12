@@ -28,7 +28,8 @@ final class PassphraseWalletTests: XCTestCase {
         let security = app.staticTexts["Segurança"]
         XCTAssertTrue(security.waitForExistence(timeout: 30))
         security.tap()
-        let row = app.staticTexts["Carteira com passphrase"]
+        // A linha da pagina Seguranca se chama so "Passphrase" (10/12/2026); a tela que ela abre segue "Carteira com passphrase".
+        let row = app.staticTexts["Passphrase"]
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.tap()
         XCTAssertTrue(app.staticTexts["Carteira com passphrase"].waitForExistence(timeout: 5))
@@ -70,13 +71,18 @@ final class PassphraseWalletTests: XCTestCase {
         type(pin: "111111", in: app)
 
         // Carteira sem movimento: a conferencia "Esta carteira ainda nao foi usada" pergunta antes (desde 01/11/2026).
+        // A busca le rede por rede, quatro de cada vez, sem prazo total: no simulador passa de 30 s (09/12/2026). Espera
+        // a pergunta, ou a Carteira (com movimento, ela abre sozinha).
         let useIt = app.buttons["Usar esta carteira"]
-        if useIt.waitForExistence(timeout: 30) {
+        let walletName = app.staticTexts["Carteira principal com passphrase"]
+        let deadline = Date().addingTimeInterval(120)
+        while !useIt.exists && !walletName.exists && Date() < deadline { sleep(1) }
+        if useIt.exists {
             shot("q1c-nao-usada", app)
             useIt.tap()
         }
         // Depois, a Carteira, com a carteira nova em uso (17/10/2026).
-        XCTAssertTrue(app.staticTexts["Carteira principal com passphrase"].waitForExistence(timeout: 30), "a carteira nova deveria abrir na Carteira")
+        XCTAssertTrue(walletName.waitForExistence(timeout: 30), "a carteira nova deveria abrir na Carteira")
         XCTAssertTrue(app.buttons["acao-receber"].exists, "deveria estar na tela Carteira")
         shot("q2-em-uso", app)
     }

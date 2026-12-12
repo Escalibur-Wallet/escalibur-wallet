@@ -13,8 +13,9 @@ import Foundation
 /// - as duas Horizons cotam, e o minimo ancora na maior: uma que cota baixo nao rebaixa o
 ///   minimo; uma que infla so faz a troca falhar, sem perda;
 /// - a rota so passa por XLM e ativos da lista curada, nunca por um livro qualquer;
-/// - com preco de referencia do mercado, a cotacao mais de 5% pior recusa e acima de 2%
-///   a revisao avisa (a mesma sanidade da troca EVM).
+/// - com preco de referencia do mercado, a cotacao mais de 5% pior so troca com o aceite do dono, conferido no plano
+///   contra a rota lida de novo (decisao do dono em 09/12/2026, o criterio da EVM; antes recusava), e acima de 2% a
+///   revisao avisa.
 /// Se a conta ainda nao aceita o ativo comprado, o `ChangeTrust` vai na mesma transacao.
 ///
 /// Ordem limite: `ManageSellOffer`, com o preco calculado localmente do minimo digitado.
@@ -64,14 +65,13 @@ struct StellarTradeEngine: TradeEngine {
             async let market = MarketReference.reference(amountIn: request.amountIn, sell: request.sell, buy: request.buy, oracle: prices)
             guard let route = Self.higher(try await both) else { throw SendEngineError.message(Self.noRoute(request)) }
             let marketReference = await market
-            try Self.sanity(marketReference, expected: route.receiveAmount)
             let minimum = TradeMath.minimumOut(route.receiveAmount, slippageBasisPoints: request.slippageBasisPoints)
             guard !minimum.isZero else { throw StellarPlanError.minimumReceiveZero }
             let reference = await small
             let impact = reference.flatMap {
                 TradeMath.impactPercent(amountIn: request.amountIn, out: route.receiveAmount, referenceIn: $0.sendAmount, referenceOut: $0.receiveAmount)
             }
-            return TradeQuote(
+            var quote = TradeQuote(
                 sell: request.sell, buy: request.buy, amountIn: request.amountIn,
                 expectedOut: route.receiveAmount, minimumOut: minimum, priceImpactPercent: impact,
                 // Uma operacao pelo piso da rede: a taxa da Stellar fica em fracoes de centavo.
@@ -83,9 +83,20 @@ struct StellarTradeEngine: TradeEngine {
                 // Sem preco de referencia: a caixa de aceite do dono (checagem final de 16/11/2026, M3).
                 unanchored: marketReference.oracleOut == nil
             )
+            // O desvio contra a referencia (decisao do dono em 09/12/2026, o criterio da EVM): acima de 5% a tela avisa e pede o
+            // aceite, acima de 15% em vermelho com a perda. Antes, acima de 5% a cotacao era recusada aqui.
+            quote.marketDeviationBps = marketReference.deviationBps(expected: route.receiveAmount)
+            return quote
         } catch {
             throw StellarEngineSupport.translate(error)
         }
+    }
+
+    /// O maior desvio contra a referencia entre os esperados (a rota lida de novo, a cotacao da tela), com o esperado dele.
+    /// `nil` sem referencia.
+    static func worstGap(_ reference: TradeMarketReference, expected: [BigUInt]) -> (deviation: Int, expected: BigUInt)? {
+        expected.compactMap { out in reference.deviationBps(expected: out).map { (deviation: $0, expected: out) } }
+            .max { $0.deviation < $1.deviation }
     }
 
     /// A cotacao de referencia do impacto. Sem ela, o impacto fica desconhecido; a troca
@@ -96,11 +107,6 @@ struct StellarTradeEngine: TradeEngine {
     private func referenceQuote(send: StellarAsset, amount: BigUInt, receive: StellarAsset) async -> StellarPathQuote? {
         guard !amount.isZero else { return nil }
         return try? await reader.quoteStrictSend(send: send, amount: amount, receive: receive)
-    }
-
-    /// Mais de 5% pior que o mercado: recusa ja na cotacao, com a frase da tela.
-    static func sanity(_ reference: TradeMarketReference, expected: BigUInt) throws {
-        try MarketReference.requireSane(reference, expected: expected)
     }
 
     // MARK: Plano
@@ -117,6 +123,9 @@ struct StellarTradeEngine: TradeEngine {
         guard !quote.unanchored || request.acceptsUnanchored else {
             throw SendEngineError.message(kitText("Não há preço de referência do mercado para comparar. Marque que entende o risco para trocar."))
         }
+        // A cotacao abaixo do preco de mercado (acima de 5%) ou com impacto a partir de 15% so vira plano com o aceite do dono que
+        // a cobre (decisoes do dono de 08/12 e 09/12/2026, como na EVM).
+        try TradeMath.requireAccepted(quote, for: request)
         let source = try StellarEngineSupport.source(request.account)
         do {
             async let owner = reader.ownerAccount(source.account)
@@ -128,19 +137,31 @@ struct StellarTradeEngine: TradeEngine {
             guard let route = Self.higher(try await fresh), route.receiveAmount >= quote.minimumOut else {
                 throw SendEngineError.message(TradeMath.priceMoved)
             }
+            // O desvio medido de novo, contra a referencia de agora: o da rota lida agora e o da cotacao da tela (de onde sai o
+            // `destMin`), o pior dos dois. Tem de caber no aceite do dono (a mesma faixa, no maximo 1 ponto pior); sem aceite,
+            // o desvio que passou a pedir aviso nao vira plano.
+            let reference = await market
+            let gap = Self.worstGap(reference, expected: [route.receiveAmount, quote.expectedOut])
+            try TradeMath.requireBelowMarket(gap?.deviation, request: request, reread: true)
             // Na Escalibur Cold, a transacao vale 10 minutos, de um relogio conferido contra o ultimo ledger.
             let context = try await planContext(walletID: request.walletID, source: source, account: account, network: network,
                                                 cold: request.signsOnColdDevice)
-            // O planejador confere a rota contra a lista e a cotacao contra a referencia.
+            // O planejador confere a rota contra a lista e a cotacao contra a referencia, com o aceite do dono.
             let plan = try StellarPlanner.planSwap(
                 send: sell, amount: request.amountIn, receive: buy, quotedReceive: quote.expectedOut,
-                slippageBasisPoints: UInt32(request.slippageBasisPoints), path: route.path, reference: await market, context: context
+                slippageBasisPoints: UInt32(request.slippageBasisPoints), path: route.path, reference: reference,
+                acceptedBelowMarketBps: request.acceptedBelowMarketBps, context: context
             )
             guard let swap = Self.swap(in: plan), swap.sendAsset == sell, swap.sendAmount == request.amountIn,
                   swap.destAsset == buy, swap.destination == StellarMuxedAccount(account: source.account),
                   swap.destMin == quote.minimumOut
             else { throw SendEngineError.message(TradeMath.priceMoved) }
-            return quote.unanchored ? plan.addingWarnings([.uncomparedPrice]) : plan
+            // A revisao repete o aviso de abaixo do preco de mercado, com o desvio medido aqui e, acima de 15%, a perda.
+            // O impacto a partir de 15% (09/12/2026): o aviso vermelho com a perda, pelo impacto que `requireAccepted` conferiu
+            // contra o aceite e pelo esperado com que ele foi medido, o `quotedReceive` da transacao. Abaixo de 15%, nada muda.
+            let warned = plan.addingWarnings(TradeImpactGap.severeReviewWarnings(percent: quote.priceImpactPercent, expectedOut: quote.expectedOut)
+                + TradeMarketGap.reviewWarnings(deviationBps: gap?.deviation, expectedOut: gap?.expected ?? quote.expectedOut))
+            return quote.unanchored ? warned.addingWarnings([.uncomparedPrice]) : warned
         } catch {
             throw StellarEngineSupport.translate(error)
         }

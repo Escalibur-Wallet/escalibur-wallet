@@ -215,7 +215,14 @@ fun Aceite(marcado: Boolean, texto: String, modifier: Modifier = Modifier, solto
 }
 
 @Composable
-fun Chip(titulo: String, selecionado: Boolean, modifier: Modifier = Modifier, acao: () -> Unit) {
+fun Chip(
+    titulo: String,
+    selecionado: Boolean,
+    modifier: Modifier = Modifier,
+    /** O que vem antes do texto (as logos dos livros da ordem limite); nada no resto do app. */
+    inicio: (@Composable () -> Unit)? = null,
+    acao: () -> Unit,
+) {
     val toque = toqueDeSelecao()
     Box(
         modifier
@@ -229,7 +236,10 @@ fun Chip(titulo: String, selecionado: Boolean, modifier: Modifier = Modifier, ac
             .padding(horizontal = Espaco.sm),
         contentAlignment = Alignment.Center,
     ) {
-        Text(titulo, style = estilo(Tipo.rotulo), color = if (selecionado) Paleta.tinta else Paleta.tintaSuave, maxLines = 1)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            inicio?.invoke()
+            Text(titulo, style = estilo(Tipo.rotulo), color = if (selecionado) Paleta.tinta else Paleta.tintaSuave, maxLines = 1)
+        }
     }
 }
 

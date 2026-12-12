@@ -228,6 +228,139 @@ fun LixeiraDePixels(modifier: Modifier = Modifier) {
     }
 }
 
+/** Os estados da cena do contrato instalado na conta (o `PixelContractScene.Mode` do iOS). */
+enum class ModoDoContrato {
+    /** Antes de conferir, ou sem resposta: o bloco e um vulto que cifra, sem saber se esta ali. */
+    espera,
+    /** Conferindo: o vulto, e uma faixa clara que desce e sobe pela conta. */
+    conferindo,
+    /** Contrato instalado: o bloco firma no encaixe (sai do vulto) e pulsa, com as pernas acendendo. */
+    instalado,
+    /** Nada instalado: o vulto se apaga e o encaixe fica vazio. */
+    limpo,
+    /** A remocao: o bloco pulsa, se solta do encaixe, sobe e se desfaz pixel a pixel. Em volta. */
+    removendo,
+}
+
+/**
+ * O contrato instalado na conta (o `PixelContractScene` do iOS, 10/12/2026), em pixels cheios como a lixeira: a conta e uma
+ * carteira, com o encaixe no alto; o contrato e um bloco com duas linhas de codigo e duas pernas que entram no encaixe. Mesma
+ * celula, mesmos cinzas que cifram de leve, mesma cadencia, quadro a quadro como no iOS. Com o movimento reduzido, um quadro
+ * parado que conta o mesmo.
+ */
+@Composable
+fun ContratoDePixels(modo: ModoDoContrato, modifier: Modifier = Modifier) {
+    val parado = movimentoReduzido()
+    val segundos by relogio(parado)
+    // Outro estado: a historia dele comeca do zero (o bloco sai do vulto, o vulto se apaga). Marcado no primeiro quadro.
+    val marco = androidx.compose.runtime.remember(modo) { floatArrayOf(-1f) }
+    Canvas(modifier) {
+        val agora = segundos
+        if (marco[0] < 0f) marco[0] = agora
+        val t = if (parado) (if (modo == ModoDoContrato.removendo) 1.95 else 4.0) else (agora - marco[0]).toDouble()
+        desenharContrato(modo, t, if (parado) 0.0 else agora.toDouble(), parado)
+    }
+}
+
+private fun bumpD(t: Double, de: Double, ate: Double): Double = if (t <= de || t >= ate) 0.0 else sin((t - de) / (ate - de) * Math.PI).pow(2)
+
+private fun DrawScope.desenharContrato(modo: ModoDoContrato, t: Double, relogio: Double, parado: Boolean) {
+    val p = 6.dp.toPx()
+    val celula = 4.9.dp.toPx()
+    val conta = listOf("#####sssssss#####", "#################", "#################", "###########------", "###########-o----",
+                       "###########------", "#################", "#################", "#################", "#################")
+    val bloco = listOf(".#######.", "##-----##", "#########", "##---####", ".#######.", "..p...p..")
+    val x0 = (size.width - 17 * p) / 2
+    // A conta embaixo, com duas linhas de folga; o bloco encaixado acima dela; o resto do alto e o caminho da remocao.
+    val topoDaConta = size.height - (conta.size + 2) * p
+    val topoDoEncaixe = topoDaConta - 5 * p
+    val xDoBloco = x0 + 4 * p
+    fun tom(a: Int, b: Int, ritmo: Double = 2.5) = cifra(a, b, relogio, ritmo, 0x7A5)
+    fun quadrado(x: Float, y: Float, tom: Double, alfa: Double = 1.0, escala: Float = 1f) =
+        pixel(x, y, celula * escala, tom, alfa.toFloat().coerceAtMost(1f), 0.22f)
+
+    // A faixa da conferencia: desce e sobe pelo bloco e pela conta; o que ela cruza clareia.
+    val varrendo = modo == ModoDoContrato.conferindo
+    val faixaTopo = topoDoEncaixe - p
+    val faixaBase = topoDaConta + conta.size * p
+    val varre = if (parado) 0.5 else (sin(t * 2 * Math.PI / 2.4 - Math.PI / 2) + 1) / 2
+    val faixaY = faixaTopo + varre.toFloat() * (faixaBase - faixaTopo)
+    fun aceso(tom: Double, y: Float): Double {
+        if (!varrendo) return tom
+        val brilho = exp(-((y - faixaY) / (1.1 * p)).toDouble().pow(2))
+        return tom + (0.95 - tom) * 0.45 * brilho
+    }
+    // O pulso do contrato instalado: a cada 2,6 s, o bloco clareia e as pernas acendem no encaixe.
+    fun pulso(desde: Double): Double {
+        if (parado || desde <= 0) return 0.0
+        val local = desde % 2.6
+        return if (local < 0.6) sin(Math.PI * local / 0.6).pow(2) else 0.0
+    }
+    // A remocao, em volta: nasce encaixado, pulsa, solta (o encaixe pisca), sobe e se desfaz.
+    val removendo = modo == ModoDoContrato.removendo
+    val volta = if (removendo) (if (parado) t else t % 4.2) else 0.0
+    val solta = if (removendo) bumpD(volta, 1.25, 1.6) else 0.0
+    val sobe = if (removendo) saidaD((volta - 1.55) / 0.8) * 6 * p + bumpD(volta, 1.3, 1.55) * 0.4 * p else 0.0
+    val brilho = when (modo) {
+        ModoDoContrato.instalado -> pulso(t - 1.0)
+        ModoDoContrato.removendo -> bumpD(volta, 0.5, 1.1)
+        else -> 0.0
+    }
+    // O encaixe acende com as pernas dentro; solto, pisca uma vez.
+    val brilhoDoEncaixe = if (modo == ModoDoContrato.instalado || removendo) 0.3 * brilho + 0.35 * solta else 0.0
+
+    // A conta.
+    conta.forEachIndexed { linha, texto ->
+        texto.forEachIndexed { coluna, marca ->
+            if (marca == '.') return@forEachIndexed
+            val y = topoDaConta + (linha + 0.5f) * p
+            val t2 = when (marca) {
+                '-' -> 0.3
+                'o' -> 0.9
+                's' -> 0.22 + 0.05 * tom(coluna, linha + 60) + brilhoDoEncaixe
+                else -> 0.56 + 0.08 * tom(coluna, linha)
+            }
+            quadrado(x0 + (coluna + 0.5f) * p, y, aceso(t2, y))
+        }
+    }
+    // O bloco: vulto, firme ou indo embora.
+    bloco.forEachIndexed { linha, texto ->
+        texto.forEachIndexed { coluna, marca ->
+            if (marca == '.') return@forEachIndexed
+            val x = xDoBloco + (coluna + 0.5f) * p
+            var y = topoDoEncaixe + (linha + 0.5f) * p
+            val vulto = 0.12 + 0.14 * tom(coluna, linha + 80, 4.0)
+            val firme = when (marca) {
+                '-' -> 0.36
+                'p' -> 0.7 + 0.25 * brilho
+                else -> 0.86 + 0.06 * tom(coluna, linha + 30) + 0.1 * brilho
+            }
+            val semente = PixelsCifrando.ruido(coluna, linha, 0x2B7)
+            when (modo) {
+                ModoDoContrato.espera, ModoDoContrato.conferindo -> quadrado(x, y, aceso(vulto, y))
+                ModoDoContrato.limpo -> {
+                    // O vulto se apaga, cada pixel no seu instante.
+                    val foi = if (parado) 1.0 else suaveD((t - 0.35 * semente) / 0.4)
+                    quadrado(x, y, vulto, 1 - foi)
+                }
+                ModoDoContrato.instalado -> {
+                    // Sai do vulto e firma, cada pixel no seu instante.
+                    val nasceu = if (parado) 1.0 else suaveD((t - 0.45 * semente) / 0.45)
+                    quadrado(x, y, vulto + (firme - vulto) * nasceu)
+                }
+                ModoDoContrato.removendo -> {
+                    val nasceu = suaveD((volta - 0.5 * semente) / 0.4)
+                    val foi = ((volta - 2.15 - 0.4 * PixelsCifrando.ruido(coluna, linha, 0x10C)) / 0.35).coerceIn(0.0, 1.0)
+                    y -= sobe.toFloat() + foi.toFloat() * 8 * density
+                    quadrado(x, y, firme, nasceu * (1 - foi), 1 - 0.7f * foi.toFloat())
+                }
+            }
+        }
+    }
+    // A faixa clara, por cima de tudo.
+    if (varrendo) for (coluna in -1..17) quadrado(x0 + (coluna + 0.5f) * p, faixaY, 0.96, 0.85)
+}
+
 /**
  * O visor do leitor de QR sem camera, em pixels: os quatro cantos da mira e um QR de pixels que cifram.
  * Uma faixa clara desce e sobe pelo codigo, e os pixels nao assentam: a camera nao le.

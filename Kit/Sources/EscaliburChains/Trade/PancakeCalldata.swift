@@ -17,12 +17,21 @@ import Foundation
 //   exactInput((bytes path, address recipient, uint256 amountIn, uint256 amountOutMinimum))
 //   swapExactTokensForTokens(uint256 amountIn, uint256 amountOutMin, address[] path, address to)
 //   unwrapWETH9(uint256 amountMinimum, address recipient)
+//   refundETH()                                          (manda o saldo nativo do router a `msg.sender`)
 //   ADDRESS_THIS = address(2); CONTRACT_BALANCE = 0 (amountIn 0 troca o saldo do router).
 //
 // O que o router garante, lido do fonte: a v3 confere `amountOutMinimum` no fim do caminho; a
 // v2 confere o aumento de saldo do destinatario contra `amountOutMin` (vale para token com
 // taxa na transferencia); `unwrapWETH9` confere `amountMinimum` antes de mandar a moeda
 // nativa. A moeda nativa vendida vai como `msg.value`, e o router embrulha so o que paga.
+//
+// A sobra da moeda nativa (pentest final de 07/12/2026, lido no fonte e visto em `eth_simulateV1` na BNB Chain): o pool da
+// v3 para no limite de preco quando a liquidez acaba e cobra so o que usou; `pay` embrulha so o cobrado ("wrap only what
+// is needed to pay"), e o resto do `msg.value` fica no router. O proprio fonte avisa, em `exactInputInternal`: "`refundETH`
+// should be called at very end of all swaps". Por isso a venda de nativo fecha com `refundETH()` como ultima chamada do
+// `multicall` (PeripheryPayments: `safeTransferETH(msg.sender, address(this).balance)`; o `multicall` chama por
+// `delegatecall`, entao `msg.sender` e quem assinou), e so essa forma passa. Com a Escalibur Cold
+// (`TradeIntent.refundsNativeLeftover` falso) vale a forma antiga, a unica que o firmware le.
 
 public enum PancakeCalldata {
     static let multicall = try! ABIFunction("multicall(uint256,bytes[])")  // 5ae401dc
@@ -30,6 +39,7 @@ public enum PancakeCalldata {
     static let exactInput = try! ABIFunction("exactInput((bytes,address,uint256,uint256))")  // b858183f
     static let swapV2 = try! ABIFunction("swapExactTokensForTokens(uint256,uint256,address[],address)")  // 472b43f3
     static let unwrapWETH9 = try! ABIFunction("unwrapWETH9(uint256,address)")  // 49404b7c
+    static let refundETH = try! ABIFunction("refundETH()")  // 12210e8a
 
     static let functions = [multicall]
     static let maxHops = 2
@@ -57,6 +67,8 @@ public enum PancakeCalldata {
         }
         var calls = [swap]
         if intent.buy.isNative { calls.append(try unwrapWETH9.encodeCall([.uint(minimumOut), .address(owner)])) }
+        // O `msg.value` que o pool nao usou volta ao dono.
+        if intent.sell.isNative, intent.refundsNativeLeftover { calls.append(try refundETH.encodeCall([])) }
         let data = try multicall.encodeCall([.uint(BigUInt(deadline)), .array(calls.map { .bytes($0) })])
         return (data, intent.sell.isNative ? amount : BigUInt())
     }
@@ -77,10 +89,17 @@ public enum PancakeCalldata {
         guard !swap.amountIn.isZero else { throw TradeRefusal.malformed("amountIn") }
         let nativeIn = !context.value.isZero
         if nativeIn, swap.tokens[0] != deployment.wrappedNative { throw TradeRefusal.malformed("tokenIn") }
+        // Vendendo a moeda nativa, a ultima chamada e o `refundETH()` (sem argumentos: devolve a `msg.sender`, o dono):
+        // obrigatorio na quente, ausente na fria (o firmware so le a forma antiga). Vendendo token, nunca ha.
+        let refunds = nativeIn && context.intent.refundsNativeLeftover
+        if refunds {
+            guard calls.count == 2, calls[1] == refundETH.selector else { throw TradeRefusal.malformed("refundETH") }
+            guard swap.recipient == owner else { throw TradeRefusal.recipientMismatch(swap.recipient) }
+        }
 
         let buyToken: EVMAddress
         let guaranteed: BigUInt
-        if calls.count == 2 {
+        if calls.count == 2, !refunds {
             // Moeda nativa para o dono: a troca deixa o embrulhado no router, que desembrulha
             // e manda, conferindo o minimo de novo.
             let unwrap = try strictCall(unwrapWETH9, calls[1], "unwrapWETH9")

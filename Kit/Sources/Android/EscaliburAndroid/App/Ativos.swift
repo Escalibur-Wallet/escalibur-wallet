@@ -229,7 +229,7 @@ enum Ativos {
         }
         let id = pedido["id"]?.stringValue ?? ""
         let (lida, marcada) = trava.withLock { (lidas[id], marcadasPelaFonte.contains(id)) }
-        guard let asset = lida ?? ativo(id), ContractReading.supports(asset) else { return nil }
+        guard let asset = lida ?? ativo(id), ContractReading.shows(asset) else { return nil }
         return (asset, marcada || Saldos.shared.foraDaLista(id)?.reasons.contains(.flaggedBySource) == true, nil)
     }
 

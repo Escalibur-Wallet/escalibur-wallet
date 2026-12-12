@@ -89,7 +89,6 @@ enum SolanaEngineMessages {
         case .quoteExpired: return kitText("A cotação venceu. Atualize o preço e tente de novo.")
         case .slippageOutOfRange: return kitText("A tolerância de preço passa do máximo que a carteira aceita na Solana. Escolha uma menor.")
         case .amountOutOfRange: return kitText("Valor fora do que uma transação da Solana aceita.")
-        case .priceImpactTooHigh: return kitText("Esta troca perderia demais para o impacto no preço. Diminua o valor.")
         case .nothingToSpend: return kitText("Não há SOL suficiente para este envio depois da taxa da rede e da reserva mínima da conta.")
         case .limitOrdersUnavailable: return kitText("Ordem limite na Solana ainda não está disponível nesta versão.")
         case .signedMismatch: return kitText("A transação assinada não confere com o plano. Nada foi enviado.")
@@ -204,10 +203,13 @@ enum SolanaEngineMessages {
             return swapSimulationFailed
         case .simulationTouchedOtherAccount:
             return kitText("A simulação mostrou outra conta de token sua perdendo saldo. Troca bloqueada. Nada foi assinado.")
+        case .routeWritesOtherOwnerAccount:
+            return kitText("A rota desta troca mexe em outra conta de token sua. Troca bloqueada. Nada foi assinado.")
         case .noPriceReference:
             return kitText("Sem preço de referência do mercado agora, esta troca fica bloqueada: a cotação da Jupiter não tem com o que ser comparada. Tente de novo em instantes.")
-        case .priceFarFromReference(let deviation):
-            return MarketReference.farText(deviationBps: deviation)
+        case .priceFarFromReference:
+            // So no plano, com a rota montada fora do aceite do dono (o motor ja diz isso antes; aqui e a mesma frase).
+            return TradeMath.belowMarketChanged
         }
     }
 
@@ -238,11 +240,25 @@ enum SolanaEngineMessages {
         switch problem {
         case .wrongChain, .malformedTransaction:
             return kitText("A transação assinada não confere. Nada foi enviado.")
-        case .preflightFailed:
+        case .preflightFailed(let reason):
+            // "Blockhash not found": o prazo venceu. E tambem a resposta de quem recebe de novo os mesmos bytes depois de um
+            // envio sem resposta, e ali a primeira transmissao pode ter entrado: sem "nada foi debitado" (revisao de
+            // 08/12/2026, B8). O texto do provedor so e lido aqui, e nao vai para a tela.
+            if blockhashExpired(reason) { return NetworkFailureText.expiredUnsure }
             return kitText("A rede simulou a transação e recusou: ela falharia agora. Nada foi debitado.")
+        case .preflightUnconfirmed:
+            // A recusa de um com o silencio de outro: o motivo aparece, sem "nada foi debitado".
+            return kitText("Um provedor simulou a transação e recusou. Outro não respondeu. Confira a Atividade antes de enviar de novo.")
         case .rejected:
-            return kitText("Nenhum provedor aceitou a transação. Nada foi debitado. Tente de novo.")
+            // Sem "nada foi debitado" nem "tente de novo": um provedor que nao respondeu pode ter recebido os bytes, e a
+            // Solana nao tem numero de sequencia que segure um segundo envio (pentest final). O mesmo texto das outras redes.
+            return kitText("Não foi possível confirmar a transmissão. Confira a Atividade antes de enviar de novo.")
         }
+    }
+
+    /// A recusa da simulacao previa por blockhash que o no nao tem mais (ou ainda nao tem).
+    static func blockhashExpired(_ reason: String) -> Bool {
+        reason.localizedCaseInsensitiveContains("blockhash not found")
     }
 
     static func text(_ failure: HTTPClient.Failure) -> String {

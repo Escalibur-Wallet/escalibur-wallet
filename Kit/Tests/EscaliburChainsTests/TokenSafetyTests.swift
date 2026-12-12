@@ -51,6 +51,196 @@ struct TokenSafetyTests {
         ).isEmpty)
     }
 
+    @Test("Quase igual a um protegido: o nome, o nome como simbolo, o comeco e a letra repetida (pentest final, C4)")
+    func nearMiss() {
+        // O nome de um protegido com outro simbolo, e o nome que e o simbolo de um protegido.
+        #expect(Self.reasons("TUSDX", "Tether USD").contains(.imitation))
+        #expect(Self.reasons("XYZ", "USD Coin").contains(.imitation))
+        #expect(Self.reasons("XYZ", "Tеther").contains(.imitation))  // "e" cirilico
+        #expect(Self.reasons("XYZ", "USDC").contains(.imitation))
+        #expect(Self.reasons("XYZ", "Wrapped Ether").contains(.imitation))
+        // O simbolo que e o nome de um protegido.
+        for symbol in ["TETHER", "BITCOIN", "ETHEREUM", "SOLANA", "Tether"] { #expect(Self.reasons(symbol, "Token").contains(.imitation), "\(symbol)") }
+        // O comeco de uma stablecoin, e a stablecoin com letra repetida.
+        for symbol in ["USD", "USDTT", "UUSDT", "USDDT", "USDCC", "USDTTT"] { #expect(Self.reasons(symbol, "Token").contains(.imitation), "\(symbol)") }
+        // Tokens de verdade com um protegido dentro do simbolo continuam limpos.
+        for (symbol, name) in [("aUSDC", "Aave USDC"), ("USDC.e", "Bridged USDC"), ("LUSD", "Liquity USD"), ("stETH", "Lido Staked Ether"),
+                               ("WBT", "WhiteBIT Coin"), ("SDT", "Stake DAO"), ("ETHFI2", "Outro"), ("US", "Us"), ("PEPE2", "Pepe Two")] {
+            #expect(Self.reasons(symbol, name).isEmpty, "\(symbol)")
+        }
+        // O da lista, pelo contrato, nunca imita a si mesmo; nem a moeda nativa.
+        let listed = Asset(chainID: "ethereum", kind: .token(contract: "0xdAC17F958D2ee523a2206206994597C13D831ec7"), symbol: "USDT", name: "Tether",
+                           decimals: 6, coingeckoID: "tether", isStablecoin: true)
+        #expect(!TokenSafety.imitates(listed) && !TokenSafety.imitates(.native(.ethereum)))
+        // A moeda custom salva e conferida de novo pelo que esta gravado (C3).
+        let custom = Asset(chainID: "base", kind: .token(contract: "0x1111111111111111111111111111111111111111"), symbol: "USDT", name: "Tether USD",
+                           decimals: 6, coingeckoID: nil, isStablecoin: false, origin: .custom)
+        let plain = Asset(chainID: "base", kind: .token(contract: "0x1111111111111111111111111111111111111111"), symbol: "PRUMO", name: "Prumo",
+                          decimals: 6, coingeckoID: nil, isStablecoin: false, origin: .custom)
+        #expect(TokenSafety.imitates(custom) && !TokenSafety.imitates(plain))
+    }
+
+    /// As regras do quase igual contra a lista embarcada (catalogo-moedas.json, as moedas do CoinGecko com contrato nas redes da
+    /// carteira): quantos pares de moeda e rede, fora da lista conferida, passam a ser imitacao sem serem pelo simbolo igual.
+    /// Medido em 07/12/2026: 28.745 pares, 132 ja marcados pelo simbolo igual e 31 novos (0,11%): simbolos que sao o nome de uma
+    /// moeda nativa ("bitcoin", "ethereum", "solana", "tron", "dogecoin", "sonic"), "usd" e "usd+", e "uusdc"/"uusdt". O teto do
+    /// teste e 0,3% dos pares.
+    @Test("Falso positivo das regras do quase igual contra a lista embarcada")
+    func nearMissFalsePositives() throws {
+        let url = URL(fileURLWithPath: caminhoNoAparelho(#filePath))
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("App/EscaliburWallet/Resources/catalogo-moedas.json")
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        let rows = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[Any]])
+        var pairs = 0, before = 0, added: [String] = []
+        for row in rows {
+            guard row.count >= 5, let symbol = row[1] as? String, let name = row[2] as? String, let platforms = row[4] as? [String: String] else { continue }
+            for (chainID, contract) in platforms where Chain.find(chainID) != nil {
+                let kind = Asset.Kind.token(contract: contract)
+                guard TokenRegistry.listed(chainID: chainID, kind: kind) == nil else { continue }
+                pairs += 1
+                if TokenSafety.protectedSymbols(chainID: chainID).contains(TokenSafety.protectedKey(symbol)) { before += 1; continue }
+                if TokenSafety.imitates(symbol: symbol, name: name, chainID: chainID, kind: kind) { added.append("\(symbol)|\(name)|\(chainID)") }
+            }
+        }
+        #expect(pairs > 20_000)
+        #expect(Double(added.count) / Double(pairs) < 0.003)
+    }
+
+    @Test("Tokens de ponte oficiais da Avalanche (.e) com o nome de um protegido nao sao imitacao; o mesmo nome em outro contrato, sim")
+    func avalancheBridged() {
+        let official: [(String, String, String)] = [
+            ("0xA7D7079b0FEaD91F3e65f86E8915Cb59c1a4C664", "USDC.e", "USD Coin"),
+            ("0xc7198437980c041c805A1EDcbA50c1Ce5db95118", "USDT.e", "Tether USD"),
+            ("0x49D5c2BdFfac6CE2BFdB6640F4F80f226bc10bAB", "WETH.e", "Wrapped Ether"),
+            ("0x50b7545627a5162F82A992c33b87aDc75187B218", "WBTC.e", "Wrapped BTC"),
+            ("0xd586E7F844cEa2F87f50152665BCbc2C279D8d70", "DAI.e", "Dai Stablecoin"),
+            ("0x19860CCB0A68fd4213aB9D8266F7bBf05A8dDe98", "BUSD.e", "Binance USD"),
+        ]
+        for (contract, symbol, name) in official {
+            // Com o contrato como a rede o devolve (com maiusculas) e em minusculas.
+            for written in [contract, contract.lowercased()] {
+                #expect(!TokenSafety.imitates(symbol: symbol, name: name, chainID: "avalanche", kind: .token(contract: written)), "\(symbol)")
+            }
+        }
+        // O mesmo simbolo e o mesmo nome em outro contrato, ou o contrato oficial em outra rede: imitacao.
+        let other = "0x000000000000000000000000000000000000dEaD"
+        #expect(TokenSafety.imitates(symbol: "USDC.e", name: "USD Coin", chainID: "avalanche", kind: .token(contract: other)))
+        #expect(TokenSafety.imitates(symbol: "USDT.e", name: "Tether USD", chainID: "avalanche", kind: .token(contract: other)))
+        #expect(TokenSafety.imitates(symbol: "USDC.e", name: "USD Coin", chainID: "base", kind: .token(contract: official[0].0)))
+    }
+
+    /// Os tokens oficiais de ponte, de embrulho da rede e de emissor isentos pelo contrato em 08/12/2026, com o simbolo e o nome
+    /// que o contrato devolve (lidos em dois RPCs). Pelo contrato exato: o mesmo simbolo e o mesmo nome noutro contrato da mesma
+    /// rede, ou o contrato isento noutra rede, continuam imitacao. Isento nao e verificado.
+    @Test("Tokens oficiais fora da lista com simbolo ou nome de um protegido: isentos pelo contrato exato, e so por ele (08/12/2026)")
+    func officialBridgedAcrossChains() throws {
+        let official: [(String, String, String, String)] = [
+            ("optimism", "0x7f5c764cbc14f9669b88837ca1490cca17c31607", "USDC", "USD Coin"),
+            ("optimism", "0x94b008aa00579c1307b0ef2c499ad98a8ce58e58", "USDT", "Tether USD"),
+            ("optimism", "0xda10009cbd5d07dd0cecc66161fc93d7c9000da1", "DAI", "Dai Stablecoin"),
+            ("base", "0x50c5725949a6f0c72e6c4a641f24049a917db0cb", "DAI", "Dai Stablecoin"),
+            ("base", "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2", "USDT", "Tether USD"),
+            ("unichain", "0x588ce4f028d8e7b53b687865d6a67b3a54c75518", "USDT", "Tether USD"),
+            ("unichain", "0x927b51f251480a681271180da4de28d44ec4afb8", "WBTC", "Wrapped BTC"),
+            ("celo", "0xd221812de1bd094f35587ee8e174b07b6167d9af", "WETH", "Wrapped Ether (Celo native bridge)"),
+            ("celo", "0x8ac2901dd8a1f17a1a4768a6ba4c3751e3995b2d", "WBTC", "Wrapped BTC (Celo native bridge)"),
+            ("unichain", "0x4200000000000000000000000000000000000006", "WETH", "Wrapped Ether"),
+            ("unichain", "0x0555e30da8f98308edb960aa94c0db47230d2b9c", "WBTC", "Wrapped BTC"),
+            ("arbitrum", "0xff970a61a04b1ca14834a43f5de4533ebddb5cc8", "USDC", "USD Coin (Arb1)"),
+            ("arbitrum", "0xda10009cbd5d07dd0cecc66161fc93d7c9000da1", "DAI", "Dai Stablecoin"),
+            ("polygon", "0x2791bca1f2de4661ed88a30c99a7a9449aa84174", "USDC", "USD Coin (PoS)"),
+            ("polygon", "0x7ceb23fd6bc0add59e62ac25578270cff1b9f619", "WETH", "Wrapped Ether"),
+            ("polygon", "0x8f3cf7ad23cd3cadbd9735aff958023239c6a063", "DAI", "(PoS) Dai Stablecoin"),
+            ("xlayer", "0x5a77f1443d16ee5761d310e38b62f77f726bc71c", "WETH", "Wrapped Ether"),
+            ("xlayer", "0x1e4a5963abfd975d8c9021ce480b42188849d41d", "USDT", "Tether USD"),
+            ("linea", "0xa219439258ca9da29e9cc4ce5596924745e12b93", "USDT", "Tether USD"),
+            ("linea", "0x4af15ec2a0bd43db75dd04e62faa3b8ef36b00d5", "DAI", "Dai Stablecoin"),
+            ("linea", "0x3aab2285ddcddad8edf438c1bab47e1a9d05a9b4", "WBTC", "Wrapped BTC"),
+            ("sonic", "0x50c42deacd8fc9773493ed674b675be577f2634b", "WETH", "Wrapped Ether on Sonic"),
+            ("sonic", "0x6047828dc181963ba44974801ff68e538da5eaf9", "USDT", "Tether USD"),
+            ("plasma", "0x9895d81bb462a195b4922ed7de0e3acd007c32cb", "WETH", "WETH"),
+            ("avalanche", "0x152b9d0fdc40c096757f570a51e494bd4b943e50", "BTC.b", "Bitcoin"),
+            ("ethereum", "0xb0f70c0bd6fd87dbeb7c10dc692a2a6106817072", "BTC.b", "Bitcoin"),
+            ("optimism", "0x73cb180bf0521828d8849bc8cf2b920918e23032", "USD+", "USD+"),
+            ("base", "0xb79dd08ea68a908a97220c76d19a6aa9cbde4376", "USD+", "USD+"),
+            ("linea", "0xb79dd08ea68a908a97220c76d19a6aa9cbde4376", "USD+", "USD+"),
+            ("bnb", "0xe80772eaf6e2e18b651f160bc9158b2a5cafca65", "USD+", "USD+"),
+            ("polygon", "0x236eec6359fb44cce8f97e99387aa7f8cd5cde1f", "USD+", "USD+"),
+            ("sonic", "0x53e24706d6642ca495498557415b1af7a025d8da", "USD+", "USD+"),
+            ("arbitrum", "0xb1084db8d3c05cebd5fa9335df95ee4b8a0edc30", "USDT+", "USDT+"),
+            ("bnb", "0x5335e87930b410b8c5bb4d43c3360aca15ec0c8c", "USDT+", "USDT+"),
+            ("linea", "0x1e1f509963a6d33e169d9497b11c7dbfe73b7f13", "USDT+", "USDT+"),
+            ("base", "0x85483696cc9970ad9edd786b2c5ef735f38d156f", "USDC+", "USDC+"),
+            ("avalanche", "0xb24ca28d4e2742907115fecda335b40dbda07a4c", "USDC", "USD Coin"),
+            ("avalanche", "0xf0ff231e3f1a50f83136717f287adab862f89431", "USDT", "USDT"),
+            ("bnb", "0xb04906e95ab5d797ada81508115611fee694c2b3", "USDC", "USD Coin"),
+            ("bnb", "0x524bc91dc82d6b90ef29f76a3ecaabafffd490bc", "USDT", "Tether USD"),
+            ("celo", "0x37f750b7cc259a2f741af45294f6a16572cf5cad", "USDC", "USD Coin"),
+            ("celo", "0x66803fb87abd4aac3cbb3fad7c3aa01f6f3fb207", "WETH", "Wrapped Ether"),
+            ("ethereum", "0x1cdd2eab61112697626f7b4bb0e23da4febf7b7c", "USDT", "USDT"),
+            ("polygon", "0x4318cb63a2b8edf2de971e2f17f77097e499459d", "USDC", "USD Coin"),
+            ("polygon", "0x9417669fbf23357d2774e9d421307bd5ea1006d2", "USDT", "Tether USD"),
+            ("polygon", "0x3553f861dec0257bada9f8ed268bf0d74e45e89c", "USDT", "USDT"),
+            ("polygon", "0x5d49c278340655b56609fdf8976eb0612af3a0c3", "WBTC", "Wrapped BTC"),
+        ]
+        let fake = "0x000000000000000000000000000000000000dEaD"
+        for (chainID, contract, symbol, name) in official {
+            let chain = try #require(Chain.find(chainID), "\(chainID)")
+            #expect(TokenRegistry.listed(chainID: chainID, kind: .token(contract: contract)) == nil, "\(chainID) \(symbol)")
+            // Sem a isencao, a regra marcava: o teste pega uma isencao que sobra sem motivo.
+            #expect(TokenSafety.imitates(symbol: symbol, name: name, chainID: chainID, kind: .token(contract: fake)), "\(chainID) \(symbol)")
+            // Com o contrato em minusculas e com o hexadecimal em maiusculas (a caixa do EIP-55 nao muda o contrato).
+            for written in [contract, "0x" + contract.dropFirst(2).uppercased()] {
+                #expect(!TokenSafety.imitates(symbol: symbol, name: name, chainID: chainID, kind: .token(contract: written)), "\(chainID) \(symbol)")
+                let reasons = TokenSafety.reasons(symbol: symbol, name: name, chainID: chainID, kind: .token(contract: written),
+                                                  amount: BigUInt(1_000_000_000), decimals: 6, unsolicited: TokenSafety.arrivesUnsolicited(chain))
+                #expect(!reasons.contains(.imitation), "\(chainID) \(symbol)")
+            }
+            // Isento nao e verificado: o ativo continua fora da lista.
+            let asset = Asset(chainID: chainID, kind: .token(contract: contract), symbol: symbol, name: name, decimals: 6, coingeckoID: nil,
+                              isStablecoin: false, origin: .discovered)
+            #expect(!asset.isVerified && !TokenSafety.imitates(asset), "\(chainID) \(symbol)")
+        }
+        // O contrato isento noutra rede (onde nao e o oficial): imitacao.
+        #expect(TokenSafety.imitates(symbol: "USDC", name: "USD Coin", chainID: "base", kind: .token(contract: "0x7f5c764cbc14f9669b88837ca1490cca17c31607")))
+        #expect(TokenSafety.imitates(symbol: "USDT", name: "Tether USD", chainID: "arbitrum", kind: .token(contract: "0x94b008aa00579c1307b0ef2c499ad98a8ce58e58")))
+        #expect(TokenSafety.imitates(symbol: "BTC.b", name: "Bitcoin", chainID: "arbitrum", kind: .token(contract: "0x152b9d0fdc40c096757f570a51e494bd4b943e50")))
+        // Os que ficaram de fora (sem as duas fontes) continuam imitacao.
+        for (chainID, contract, symbol, name) in [
+            ("arbitrum", "0x2297aebd383787a160dd0d9f71508148769342e3", "BTC.b", "Bitcoin"),
+            ("avalanche", "0x0555e30da8f98308edb960aa94c0db47230d2b9c", "WBTC", "Wrapped BTC"),
+            ("base", "0x102d758f688a4c1c5a80b116bd945d4455460282", "USD₮0", "Stargate USD₮0 (Bridged)"),
+            ("xlayer", "0x74b7f16337b8972027f6196a17a631ac6de26d22", "USDC", "USD Coin"),
+        ] {
+            #expect(TokenSafety.imitates(symbol: symbol, name: name, chainID: chainID, kind: .token(contract: contract)), "\(chainID) \(symbol)")
+        }
+    }
+
+    /// A medida com os nomes LIDOS DO CONTRATO (e nao os do CoinGecko, que a lista embarcada guarda): as stablecoins e os
+    /// embrulhados de ponte por rede EVM. So com ESCALIBUR_NOMES apontando para o JSON gerado pela leitura ao vivo
+    /// (`[{chain, contract, symbol, name, catalogName}]`). Imprime o que as regras marcam.
+    @Test("Medida: imitacao pelo nome lido do contrato nas stablecoins e embrulhados de ponte",
+          .enabled(if: ProcessInfo.processInfo.environment["ESCALIBUR_NOMES"] != nil))
+    func onChainNames() throws {
+        struct Row: Decodable { let chain: String; let contract: String; let symbol: String; let name: String; let catalogName: String }
+        let path = try #require(ProcessInfo.processInfo.environment["ESCALIBUR_NOMES"])
+        let rows = try JSONDecoder().decode([Row].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+        var flagged: [String] = [], listed = 0, byName = 0
+        for row in rows {
+            let kind = Asset.Kind.token(contract: row.contract)
+            if TokenRegistry.listed(chainID: row.chain, kind: kind) != nil { listed += 1; continue }
+            if TokenSafety.imitates(symbol: row.symbol, name: row.name, chainID: row.chain, kind: kind) {
+                // Pelo simbolo igual ao de um protegido (a regra antiga), ou so pelas regras do nome e do quase igual.
+                let bySymbol = TokenSafety.protectedSymbols(chainID: row.chain).contains(TokenSafety.protectedKey(row.symbol))
+                if !bySymbol { byName += 1 }
+                flagged.append("[\(bySymbol ? "simbolo" : "nome")] \(row.chain) \(row.contract) \(row.symbol) | \(row.name) | catalogo: \(row.catalogName)")
+            }
+        }
+        print("MEDIDA nomes na rede: \(rows.count) lidos, \(listed) da lista, \(flagged.count) marcados como imitacao, \(byName) deles so pelo nome")
+        for line in flagged.sorted() { print("MARCADO " + line) }
+    }
+
     @Test("Letra de outro alfabeto no simbolo vira imitacao onde o token chega sem pedir (pentest B2)")
     func foreignLetters() {
         for symbol in ["ꓴꓢꓓꓚ", "USDϹ", "ᴜꜱᴅᴄ", "ՍSDC", "UՏDT", "ꓰꓔꓧ"] {
@@ -144,8 +334,9 @@ struct TokenSafetyTests {
         // O USDT0 da lista com O no simbolo: isento pelo contrato.
         #expect(TokenSafety.reasons(symbol: "USDTO", name: "USDT0", chainID: "arbitrum", kind: .token(contract: "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9"),
                                     amount: BigUInt(1_000_000), decimals: 6, unsolicited: true).isEmpty)
-        // Vizinhos que nao sao protegidos continuam limpos.
-        #expect(Self.reasons("USDTOO", "Other").isEmpty && Self.reasons("USD0", "Usual USD").isEmpty)
+        // Vizinho que nao e protegido continua limpo; a letra repetida de um protegido passou a ser imitacao (pentest final, C4).
+        #expect(Self.reasons("USD0", "Usual USD").isEmpty)
+        #expect(Self.reasons("USDTOO", "Other") == [.imitation])
     }
 
     @Test("Poeira so conta onde o token chega sem pedir")
@@ -286,5 +477,19 @@ struct TokenSafetyTests {
         #expect(throws: PlanIntentCheck.Mismatch.wrongAsset) {
             try PlanIntentCheck.send(review, asset: other, amount: BigUInt(5), ceiling: BigUInt(5), chain: .ethereum)
         }
+    }
+
+    @Test("C5: o nome da ponte de cada embrulhado isento, so para os de officialBridged e pelo contrato exato")
+    func bridgeNames() {
+        for key in TokenSafety.bridgeNames.keys {
+            #expect(TokenSafety.officialBridged.contains(key) && key == key.lowercased(), "\(key)")
+        }
+        #expect(TokenSafety.bridgeName(chainID: "polygon", kind: .token(contract: "0x4318CB63A2b8edf2De971E2F17F77097e499459D")) == "Wormhole")
+        #expect(TokenSafety.bridgeName(chainID: "avalanche", kind: .token(contract: "0xA7D7079b0FEaD91F3e65f86E8915Cb59c1a4C664")) == "Avalanche Bridge")
+        // O mesmo contrato noutra rede, o do emissor (USD+) e um da lista: nada.
+        #expect(TokenSafety.bridgeName(chainID: "base", kind: .token(contract: "0x4318cb63a2b8edf2de971e2f17f77097e499459d")) == nil)
+        #expect(TokenSafety.bridgeName(chainID: "base", kind: .token(contract: "0xb79dd08ea68a908a97220c76d19a6aa9cbde4376")) == nil)
+        #expect(TokenSafety.bridgeName(chainID: "ethereum", kind: .token(contract: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48")) == nil)
+        #expect(TokenSafety.bridgeName(chainID: "ethereum", kind: .native) == nil)
     }
 }

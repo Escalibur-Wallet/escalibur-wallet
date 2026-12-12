@@ -10,13 +10,14 @@ import Testing
 /// Against the real 1inch Orderbook API. Only with ESCALIBUR_ONEINCH_LIVE=1, so the normal suite and the
 /// verifier never touch the network.
 ///
-/// Proves that the API accepts the exact orders the wallet builds (solo, and the sibling of a CoW order
-/// with the "CoW not filled" predicate), and that what the API returns passes the wallet's own checks.
+/// Proves that the API accepts the exact orders the wallet builds (solo, and the twin of a CoW order, which
+/// has the same shape: no predicate), both with the FeeTaker extension built from the pair's `/fee-info`
+/// (checked against the compiled constants), and that what the API returns passes the wallet's own checks.
 /// **No funds involved**: the maker is a fresh random key with no balance and no allowance, so the orders
 /// can never fill. The CoW order of the dual plan is only built for its UID; it is never sent.
 ///
 /// The API key is read at run time from ~/.config/escalibur/segredos.json (field `oneinch`) and only goes
-/// in the Authorization header; it is never printed or stored. At most 12 requests to 1inch, no retries.
+/// in the Authorization header; it is never printed or stored. At most 15 requests to 1inch, no retries.
 @Suite("1inch orderbook live", .enabled(if: ProcessInfo.processInfo.environment["ESCALIBUR_ONEINCH_LIVE"] == "1"), .serialized, .oneInchOn)
 struct OneInchLiveTests {
     static let usdc = EVMToken(chain: .base, contract: try! EVMAddress("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"), symbol: "USDC", decimals: 6)
@@ -37,7 +38,7 @@ struct OneInchLiveTests {
     /// Counts every request that reaches 1inch, so the run stays inside the budget.
     final class Budget: @unchecked Sendable {
         private(set) var used = 0
-        let limit = 12
+        let limit = 15
         func spend(_ what: String) {
             used += 1
             print("[1inch-live] request \(used)/\(limit): \(what)")
@@ -98,31 +99,41 @@ struct OneInchLiveTests {
         let tokenState = EVMTokenState(contractHasCode: true, balance: Self.amount, allowance: Self.amount)
         let now = Date()
 
+        // (0) The fee terms of the pair, through the app's client (pinned FeeTaker and fee receiver, capped fee).
+        budget.spend("GET fee-info (client)")
+        let fee = try await client.feeTerms(chain: .base, makerAsset: Self.usdc.contract, takerAsset: Self.weth.contract,
+                                            makingAmount: intent.sellAmount, takingAmount: intent.buyAmount)
+        print("[1inch-live] fee terms: \(fee.feeBps) bps, discount numerator \(fee.whitelistDiscountNumerator), whitelist \(fee.whitelist.map { Hex.encode($0) })")
+
         // (1) Solo, through the production planner. Allowance equal to the amount: the plan is just the message.
         let soloState = OneInchChainState(network: Self.network(), allowance: Self.amount, slot: try OneInchNonces.randomSlot(),
-                                          slotWord: 0, openSellTotal: 0)
+                                          slotWord: 0, openSellTotal: 0, fee: fee)
         let solo = try DualLimitPlanner.planSolo(walletID: UUID(), account: account, intent: intent, state: soloState,
                                                  sellTokenState: tokenState, now: now)
         #expect(solo.signingPlan.transactions.count == 1 && solo.cowUID == nil)
         let soloSignature = try Self.sign(solo, key: secret)
 
-        // (2) Dual: the CoW order as CoWPlanner builds it (never sent), and the 1inch sibling with the predicate.
+        // (2) Dual: the CoW order as CoWPlanner builds it (never sent), and its 1inch twin (no predicate: the same shape as solo).
         let cowState = CoWChainState(network: Self.network(), sellToken: tokenState)
         let dualState = OneInchChainState(network: Self.network(), allowance: Self.amount, slot: try OneInchNonces.randomSlot(),
-                                          slotWord: 0, openSellTotal: 0)
+                                          slotWord: 0, openSellTotal: 0, fee: fee)
         let dual = try DualLimitPlanner.plan(walletID: UUID(), account: account, intent: intent, cowState: cowState,
                                              oneInchState: dualState, now: now)
         let sibling = dual.oneInch
         #expect(sibling.signingPlan.transactions.count == 1 && sibling.cowUID == dual.cow.uid)
-        try sibling.order.check(owner: owner, cowUID: dual.cow.uid)
+        try sibling.order.checkSolo(owner: owner)
         let siblingSignature = try Self.sign(sibling, key: secret)
         print("[1inch-live] CoW uid (not sent) \(Hex.encode(dual.cow.uid, prefix: true))")
 
         try Self.describe("solo", solo, signature: soloSignature, owner: owner)
         try Self.describe("sibling", sibling, signature: siblingSignature, owner: owner)
 
-        // Submit each with the app's client. On a refusal, replay the same body once to read the reason.
+        #expect(solo.order.receiver == OneInchProtocol.feeTaker && solo.order.payee == owner)
+        #expect(sibling.order.receiver == OneInchProtocol.feeTaker && sibling.order.payee == owner)
+
+        // Submit each with the app's client. A refusal now carries the API `code` (OneInchClientError.rejected).
         var accepted = [String: Bool]()
+        var refusal = [String: String]()
         for (label, plan, signature) in [("solo", solo, soloSignature), ("sibling", sibling, siblingSignature)] {
             budget.spend("POST /\(chainID) \(label)")
             do {
@@ -132,6 +143,7 @@ struct OneInchLiveTests {
             } catch {
                 accepted[label] = false
                 print("[1inch-live] \(label) submit: client error \(error)")
+                // The client keeps only the `code`; replay the same body once to read the description (diagnosis only).
                 if case OneInchClientError.rejected = error {
                     var request = URLRequest(url: base.appendingPathComponent("\(chainID)"), timeoutInterval: 15)
                     request.httpMethod = "POST"
@@ -141,12 +153,21 @@ struct OneInchLiveTests {
                     request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
                     budget.spend("POST /\(chainID) \(label) replay for the error text")
                     let (status, text) = await Self.raw(request, redacting: key)
+                    refusal[label] = text
                     print("[1inch-live] \(label) replay: HTTP \(status) \(text)")
                 }
             }
         }
-        #expect(accepted["solo"] == true)
-        #expect(accepted["sibling"] == true)
+        // 29/11/2026: the FeeTaker shape passes the fee and order validation, and the orderbook then checks the maker's
+        // allowance on chain: an empty throwaway maker can only get as far as "not enough allowance" (or balance). That
+        // refusal proves the shape; a real maker gets there only after the exact approve confirmed, as the engine does.
+        let soloShapeAccepted = accepted["solo"] == true
+            || refusal["solo"].map { $0.contains("not enough allowance") || $0.contains("not enough balance") } == true
+        #expect(soloShapeAccepted)
+        // The twin has no predicate (the orderbook refused FeeTaker + predicate on 29/11/2026): it must pass exactly as solo.
+        let twinShapeAccepted = accepted["sibling"] == true
+            || refusal["sibling"].map { $0.contains("not enough allowance") || $0.contains("not enough balance") } == true
+        #expect(twinShapeAccepted, "1inch refused the CoW twin: \(refusal["sibling"] ?? "no text")")
 
         if accepted.values.contains(true) {
             try await Task.sleep(nanoseconds: 3_000_000_000)
@@ -156,9 +177,8 @@ struct OneInchLiveTests {
                 budget.spend("GET order \(label)")
                 do {
                     let listed = try await client.order(hash: plan.orderHash, owner: owner, chain: .base)
-                    print("[1inch-live] \(label) order(hash:): \(listed.map { "verified kind=\($0.kind) remaining=\($0.remainingMakerAmount?.decimalString ?? "nil")" } ?? "nil (unknown or failed verification)")")
+                    print("[1inch-live] \(label) order(hash:): \(listed.map { "verified remaining=\($0.remainingMakerAmount?.decimalString ?? "nil")" } ?? "nil (unknown or failed verification)")")
                     #expect(listed?.orderHash == plan.orderHash)
-                    if label == "solo" { #expect(listed?.kind == .solo) } else { #expect(listed?.kind == .sibling(cowUID: dual.cow.uid)) }
                     #expect(listed?.order == plan.order)
                 } catch {
                     print("[1inch-live] \(label) order(hash:): error \(error)")
@@ -171,42 +191,17 @@ struct OneInchLiveTests {
             do {
                 let list = try await client.orders(owner: owner, chain: .base, statuses: "1,2,3")
                 print("[1inch-live] orders(1,2,3): \(list.orders.count) verified, \(list.unrecognized) unrecognized")
-                for item in list.orders { print("[1inch-live]   listed \(Hex.encode(item.orderHash, prefix: true)) kind=\(item.kind)") }
-                if accepted["solo"] == true { #expect(list.orders.contains { $0.orderHash == solo.orderHash && $0.kind == .solo }) }
-                if accepted["sibling"] == true {
-                    #expect(list.orders.contains { $0.orderHash == sibling.orderHash && $0.kind == .sibling(cowUID: dual.cow.uid) })
-                }
+                for item in list.orders { print("[1inch-live]   listed \(Hex.encode(item.orderHash, prefix: true))") }
+                if accepted["solo"] == true { #expect(list.orders.contains { $0.orderHash == solo.orderHash }) }
+                if accepted["sibling"] == true { #expect(list.orders.contains { $0.orderHash == sibling.orderHash }) }
                 #expect(list.unrecognized == 0)
             } catch {
                 print("[1inch-live] orders(1,2,3): error \(error)")
                 Issue.record("orders(statuses:): \(error)")
             }
 
-            // The same list raw, to see the fields the app ignores (status, orderInvalidReason, makerBalance...).
-            var components = URLComponents(url: base.appendingPathComponent("\(chainID)/address/\(TradeWire.lower(owner))"), resolvingAgainstBaseURL: false)!
-            components.queryItems = [URLQueryItem(name: "statuses", value: "1,2,3"), URLQueryItem(name: "limit", value: "100")]
-            var request = URLRequest(url: components.url!, timeoutInterval: 15)
-            request.setValue("application/json", forHTTPHeaderField: "Accept")
-            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-            budget.spend("GET address list (raw)")
-            let (status, text) = await Self.raw(request, redacting: key)
-            print("[1inch-live] raw list: HTTP \(status) \(text)")
         }
 
-        // What the API says about fees for this pair (does the public orderbook require the FeeTaker extension?).
-        var fee = URLComponents(url: base.appendingPathComponent("\(chainID)/fee-info"), resolvingAgainstBaseURL: false)!
-        fee.queryItems = [
-            URLQueryItem(name: "makerAsset", value: TradeWire.lower(Self.usdc.contract)),
-            URLQueryItem(name: "takerAsset", value: TradeWire.lower(Self.weth.contract)),
-            URLQueryItem(name: "makerAmount", value: solo.order.makingAmount.decimalString),
-            URLQueryItem(name: "takerAmount", value: solo.order.takingAmount.decimalString),
-        ]
-        var feeRequest = URLRequest(url: fee.url!, timeoutInterval: 15)
-        feeRequest.setValue("application/json", forHTTPHeaderField: "Accept")
-        feeRequest.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        budget.spend("GET fee-info")
-        let (feeStatus, feeText) = await Self.raw(feeRequest, redacting: key)
-        print("[1inch-live] fee-info: HTTP \(feeStatus) \(feeText)")
         print("[1inch-live] requests used: \(budget.used)/\(budget.limit)")
     }
 }

@@ -177,11 +177,13 @@ struct TradeSplitTests {
         #expect(approval)
         let gas = BigUInt(min(max(kyber.gasEstimate!, 80_000), 5_000_000))
         #expect(cost == gas * 1_000_000_000 + 1_000 + BigUInt(50_000) * 1_000_000_000 + 1_000)
-        // Com allowance para a Kyber, so a Velora paga approval.
+        // Com allowance exata para a Kyber, so a Velora paga approval; maior que o valor tambem paga (reduzida para o exato).
         let withAllowance = TradeCostModel(gasPriceWei: 1_000_000_000, nativeToBuy: .identity, approveGas: 50_000,
-                                           allowances: [kyber.spender: 1_000_000_000])
+                                           allowances: [kyber.spender: intent.amountIn])
         let ranked = TradeRanking.rank([kyber, velora], costs: withAllowance)
         #expect(ranked.first { $0.quote.provider == .kyberSwap }?.needsApproval == false)
+        let larger = TradeCostModel(gasPriceWei: 1_000_000_000, nativeToBuy: .identity, approveGas: 50_000, allowances: [kyber.spender: intent.amountIn + 1])
+        #expect(TradeRanking.rank([kyber], costs: larger).first?.needsApproval == true)
         #expect(ranked.first { $0.quote.provider == .velora }?.needsApproval == true)
         // Gas absurdo deixa o liquido negativo e a cotacao vai para o fim.
         let absurd = TradeCostModel(gasPriceWei: BigUInt(decimal: "1000000000000000")!, nativeToBuy: .identity)

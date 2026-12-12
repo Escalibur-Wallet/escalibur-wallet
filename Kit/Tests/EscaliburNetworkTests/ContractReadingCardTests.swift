@@ -15,6 +15,30 @@ struct ContractReadingCardTests {
     static let base = Chain.find("base")!
     static let bnb = Chain.find("bnb")!
 
+    @Test("C6: token fora da lista em rede sem leitura ganha o cartao fixo em Atencao; lista, nativa e redes com leitura, nao")
+    func unreadNetworks() async throws {
+        func token(_ chain: String, _ kind: Asset.Kind, _ origin: Asset.Origin?) -> Asset {
+            Asset(chainID: chain, kind: kind, symbol: "TKN", name: "Token", decimals: 6, coingeckoID: nil, isStablecoin: false, origin: origin)
+        }
+        let tron = token("tron", .token(contract: "TXLAQ63Xg1NAzckPwKHvzw7CSEmLMEqcdj"), .discovered)
+        let stellar = token("stellar", .issued(code: "AQUA", issuer: "GBNZILSTVQZ4R7IKQDGHYGY2QXL5QOFJYQMXPKWRRM5PAV7Y4M67AQUA"), .custom)
+        for asset in [tron, stellar] {
+            let card = try #require(ContractReading.unreadCard(asset))
+            #expect(card.phase == .done && card.tone == .caution && !card.canRetry && !card.blocksAdding && card.saleTest == nil)
+            #expect(card.message?.isEmpty == false && card.lines.isEmpty)
+            #expect(ContractReading.shows(asset) && !ContractReading.supports(asset))
+            // Lendo ou lido, e sempre o cartao fixo, sem ir a rede.
+            #expect(ContractReading.reading(asset) == card)
+            #expect(await ContractReading.read(asset, flaggedBySource: false) == card)
+        }
+        let evm = token("base", .token(contract: Self.address.checksummed), .discovered)
+        #expect(ContractReading.unreadCard(evm) == nil && ContractReading.shows(evm))
+        #expect(ContractReading.unreadCard(.native(.tron)) == nil && !ContractReading.shows(.native(.tron)))
+        for listed in TokenRegistry.tokens where !ContractReading.supports(listed) {
+            #expect(ContractReading.unreadCard(listed) == nil, "\(listed.id)")
+        }
+    }
+
     static func test(buy: Int = 0, sell: Int? = 0, seconds: UInt64 = 240, recognizable: Bool = false,
                      direct: EVMSellOutcome.RouteSale = .passed) -> EVMSaleTest {
         EVMSaleTest(buyTaxBps: buy, routerSellTaxBps: sell, direct: direct, block: 1,
@@ -375,7 +399,17 @@ struct ContractReadingCardTests {
         #expect(bigger.riskConsent == nil)
         let high = ContractReading.card(ContractRisk(findings: [.sellReverted], subject: .token(listed: false), sale: .sellReverted),
                                         chain: Self.base, listed: false)
-        #expect(high.riskConsent == "Entendo que a leitura deu risco alto neste token e que posso não conseguir vender.")
+        // A venda barrada no teste: a troca nao compra, sem caixa de aceite (pedido do dono em 08/12/2026).
+        #expect(high.riskConsent == nil)
+        #expect(high.refusesTrade == "No teste da carteira, a venda deste token foi barrada. A troca não compra token que não se consegue vender.")
+        // Outro risco alto, sem a venda barrada: o aceite de antes continua.
+        let other = ContractReading.card(ContractRisk(findings: [.selfDestruct], subject: .token(listed: false), sale: sale), chain: Self.base,
+                                         listed: false)
+        #expect(other.tone == .high && other.riskConsent == "Entendo que a leitura deu risco alto neste token e que posso não conseguir vender."
+            && other.refusesTrade == nil)
+        // Na lista, a venda barrada so avisa.
+        #expect(ContractReading.card(ContractRisk(findings: [.sellReverted], subject: .token(listed: true), sale: .sellReverted),
+                                     chain: Self.base, listed: true).refusesTrade == nil)
         // Erro de leitura na troca: ambar, sem aceite.
         let failed = ContractReading.failedCard(worst: nil, listed: false)
         #expect(failed.tone == .caution)

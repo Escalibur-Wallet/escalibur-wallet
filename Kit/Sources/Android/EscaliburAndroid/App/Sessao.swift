@@ -147,7 +147,8 @@ final class Sessao: @unchecked Sendable {
             depoisDeDestravar = []
             // A ultima removida com o app travado no meio nao vale para a instalacao seguinte (rodada 15).
             apagarAoDestravar = false
-            try MetadataStore.save(metadados, key: chave)
+            // Os metadados comecam do zero, por cima do que sobrou de um cofre anterior (que a RK nova nao abre).
+            try MetadataStore.save(metadados, key: chave, substituindo: true)
             faseAtual = .unlocked
         }
     }
@@ -175,44 +176,93 @@ final class Sessao: @unchecked Sendable {
             defer { rostoConfirmado = nil }
             return rostoConfirmado
         }
-        if let passe { return try Chaves.root.unlockHardened(pin: pin, face: passe, use: uso) }
-        return try Chaves.root.unlockHardened(pin: pin, reason: motivo, use: uso)
+        return try abrirReforcado(pin: pin, passe: passe, motivo: motivo, uso: uso)
+    }
+
+    private func abrirReforcado(pin: SecureBytes, passe: RootKeyVault.HardenedFacePass?, motivo: String, uso: RootKeyVault.HardenedUse) throws -> SecureBytes {
+        // Abrindo o app: com a troca da RK em andamento, o rk.and passa para a nova com mais uma biometria, com este texto.
+        let reforco = uso == .openApp ? Textos.reforcarProtecao : nil
+        if let passe { return try Chaves.root.unlockHardened(pin: pin, face: passe, use: uso, upgradeReason: reforco) }
+        return try Chaves.root.unlockHardened(pin: pin, reason: motivo, use: uso, upgradeReason: reforco)
     }
 
     func destrancar(pin: SecureBytes) throws {
         defer { pin.wipe() }
-        let epoca = trava.withLock { epocaDeTravar }
-        let rk: SecureBytes
-        do {
-            rk = Chaves.root.securityMode == .hardened
-                ? try abrirReforcado(pin: pin, motivo: Textos.destravar, uso: .openApp)
-                : try Chaves.root.unlock(pin: pin)
-        } catch RootKeyVault.Failure.wiped {
-            // O ultimo PIN errado no bloqueio: os metadados vao junto aqui mesmo, como nas operacoes, e a tela segue o
-            // apagar sem depender de a dela ainda estar aberta (06/11/2026). O "sessao.apagarTudo" da tela fica de reforco.
-            apagarTudo()
-            throw RootKeyVault.Failure.wiped
+        try travaDoDestravar.withLock {
+            let epoca = trava.withLock { epocaDeTravar }
+            let passagem = fase != .unlocked
+            let rk: SecureBytes
+            do {
+                if Chaves.root.securityMode == .hardened {
+                    let passe = trava.withLock { () -> RootKeyVault.HardenedFacePass? in
+                        defer { rostoConfirmado = nil }
+                        return rostoConfirmado
+                    }
+                    // Ja destravado (outro destravar terminou enquanto este esperava): a biometria confirmada era para abrir o
+                    // app, e nada mais abre. Sai, sem gastar tentativa.
+                    if !passagem, passe != nil {
+                        Chaves.root.discardHardenedFace()
+                        return
+                    }
+                    rk = try abrirReforcado(pin: pin, passe: passe, motivo: Textos.destravar, uso: passagem ? .openApp : .operation)
+                } else {
+                    rk = try Chaves.root.unlock(pin: pin, opensApp: passagem)
+                }
+            } catch RootKeyVault.Failure.wiped {
+                // O ultimo PIN errado no bloqueio: os metadados vao junto aqui mesmo, como nas operacoes, e a tela segue o
+                // apagar sem depender de a dela ainda estar aberta (06/11/2026). O "sessao.apagarTudo" da tela fica de reforco.
+                apagarTudo()
+                throw RootKeyVault.Failure.wiped
+            }
+            defer { rk.wipe() }
+            try destravarTravado(rk: rk, epoca: epoca, passagem: passagem)
         }
-        defer { rk.wipe() }
-        try abrir(com: IndexCipher.key(from: rk), novasContas: Self.contasQueFaltam(rk: rk), epoca: epoca)
     }
 
     /// O "=" da calculadora com um PIN (o `unlockFromCalculator` do iOS): o cofre confere, pede a biometria e abre a
     /// carteira completa, como o destravar normal. Toda recusa e `RootKeyVault.CalculatorRefusal`, e nenhuma apaga.
     func destrancarPelaCalculadora(pin: SecureBytes) throws {
         defer { pin.wipe() }
-        let epoca = trava.withLock { epocaDeTravar }
-        // Motivo neutro: nunca o nome da carteira (projeto, parte B).
-        let rk = try Chaves.root.unlockFromCalculator(pin: pin, reason: Textos.t("Confirme que é você"))
-        defer { rk.wipe() }
-        try abrir(com: IndexCipher.key(from: rk), novasContas: Self.contasQueFaltam(rk: rk), epoca: epoca)
+        try travaDoDestravar.withLock {
+            // Ja destravado (outro destravar terminou enquanto este esperava): nada a abrir. O "=" da calculadora sempre abre o
+            // app no cofre, e com a sessao aberta isso nao pode rodar.
+            guard fase != .unlocked else { return }
+            let epoca = trava.withLock { epocaDeTravar }
+            // Motivo neutro: nunca o nome da carteira (projeto, parte B).
+            let rk = try Chaves.root.unlockFromCalculator(pin: pin, reason: Textos.t("Confirme que é você"))
+            defer { rk.wipe() }
+            try destravarTravado(rk: rk, epoca: epoca, passagem: true)
+        }
     }
 
     func destrancarComBiometria() throws {
-        let epoca = trava.withLock { epocaDeTravar }
-        let rk = try Chaves.root.unlockWithBiometry(reason: Textos.destravar)
-        defer { rk.wipe() }
-        try abrir(com: IndexCipher.key(from: rk), novasContas: Self.contasQueFaltam(rk: rk), epoca: epoca)
+        try travaDoDestravar.withLock {
+            let epoca = trava.withLock { epocaDeTravar }
+            let passagem = fase != .unlocked
+            // Uma vez so: o rk.bio de antes (RSA) vai para a chave AES do rosto, com a biometria para cifrar e a da conferencia
+            // (docs/cofre-pos-quantico.md).
+            let rk = try Chaves.root.unlockWithBiometry(reason: Textos.destravar, upgradeReason: passagem ? Textos.reforcarProtecao : nil,
+                                                        opensApp: passagem)
+            defer { rk.wipe() }
+            try destravarTravado(rk: rk, epoca: epoca, passagem: passagem)
+        }
+    }
+
+    /// Um destravar por vez, do cofre aberto ate a fase mudar (revisao de 06/12/2026; desde 07/12/2026 a trava cobre tambem a
+    /// abertura do cofre). Os tres caminhos (PIN, biometria e o "=" da calculadora) podem correr juntos (a biometria automatica
+    /// e o PIN digitado) ou chegar com o app ja destravado: a troca da RK, que roda dentro do cofre ao abrir o app, regravava os
+    /// metadados enquanto a outra abertura, ou a sessao ja aberta, gravava com a chave de antes. Agora so a passagem de travado
+    /// para destravado abre o app no cofre (`opensApp`), e uma de cada vez. A purga e a varredura do cofre (`contasQueFaltam`) leem os metadados do
+    /// disco e gravam por cima: com o app destravado, uma carteira gravada pela sessao no meio sumiria da copia gravada, e o
+    /// registro dela pareceria sem carteira.
+    private let travaDoDestravar = NSLock()
+
+    /// So a passagem de travado para destravado roda a purga, a varredura e as redes novas (`contasQueFaltam`). Ja destravado,
+    /// o destravar segue como antes (a mesma abertura, o mesmo estado na tela), sem elas: ja rodaram na passagem. A volta do
+    /// fundo nao muda: o `voltouAoPrimeiroPlano` que trava deixa a fase travada, e o destravar seguinte e uma passagem.
+    /// Chamado com a `travaDoDestravar` presa (NSLock nao reentra).
+    private func destravarTravado(rk: SecureBytes, epoca: Int, passagem: Bool) throws {
+        try abrir(com: IndexCipher.key(from: rk), novasContas: passagem ? Self.contasQueFaltam(rk: rk) : [:], epoca: epoca)
     }
 
     /// Cada travar() soma um. O destravar que comecou antes de um travar (o dono apertou o botao de
@@ -231,31 +281,37 @@ final class Sessao: @unchecked Sendable {
     /// atualizar (pedido do dono, 05/11/2026). A que estava fora de NFKD deixa so a marca
     /// `legacyCardanoPassphrase`, gravada antes de ela sair: sem a marca gravada, ela espera o
     /// proximo destravar. Se o cofre recusar, tambem; o registro aberto ja nao a devolve a ninguem.
+    /// A carteira conferida sem ela ganha a marca `passphrasePurged`, e o registro dela nao e mais
+    /// aberto a cada destravar (auditoria de 06/12/2026), como no iOS.
+    ///
+    /// So na passagem de travado para destravado (`destravar`), com os metadados do disco: nunca com uma lista filtrada nem
+    /// com o app ja destravado (o invariante de seguranca esta no `varrerOrfaos`).
     private static func contasQueFaltam(rk: SecureBytes) -> [UUID: [DerivedAccount]] {
         let chave = IndexCipher.key(from: rk)
         guard var metadata = try? MetadataStore.load(key: chave) else { return [:] }
         // Os fatos sobre a antiga (fora de NFKD; nao da a raiz da criacao) viram marcas, gravadas antes de ela sair: sem as
-        // marcas gravadas, ela espera o proximo destravar.
-        var achadas: [(id: UUID, antiga: Bool, conferida: Bool)] = []
-        for wallet in metadata.wallets where wallet.hasPassphrase && !wallet.isWatchOnly {
-            let digital = wallet.fingerprint.flatMap(Hex.decode)
-            if case .present(let antiga, let conferida) = try? Chaves.wallets.storedPassphrase(walletID: wallet.id, rk: rk, fingerprint: digital) {
-                achadas.append((wallet.id, antiga, conferida))
+        // marcas gravadas, ela espera o proximo destravar. So a carteira ainda nao conferida e aberta, uma vez.
+        let candidatas = metadata.wallets.filter { $0.hasPassphrase && !$0.isWatchOnly && $0.passphrasePurged != true }
+            .map { PassphrasePurgeCandidate(id: $0.id, fingerprint: $0.fingerprint.flatMap(Hex.decode)) }
+        if !candidatas.isEmpty {
+            let limpas = Chaves.wallets.purgeListed(candidatas, rk: rk) { marcas in
+                for indice in metadata.wallets.indices {
+                    guard let marca = marcas.first(where: { $0.id == metadata.wallets[indice].id }) else { continue }
+                    if marca.legacy { metadata.wallets[indice].legacyCardanoPassphrase = true }
+                    if !marca.verified { metadata.wallets[indice].passphraseUnverified = true }
+                }
+                return (try? MetadataStore.save(metadata, key: chave)) != nil
+            }
+            if !limpas.isEmpty {
+                for indice in metadata.wallets.indices where limpas.contains(metadata.wallets[indice].id) {
+                    metadata.wallets[indice].passphrasePurged = true
+                }
+                // Sem gravar, a conferencia so se repete no proximo destravar.
+                _ = try? MetadataStore.save(metadata, key: chave)
             }
         }
-        let marcas = achadas.filter { $0.antiga || !$0.conferida }
-        var marcada = true
-        if !marcas.isEmpty {
-            for indice in metadata.wallets.indices {
-                guard let marca = marcas.first(where: { $0.id == metadata.wallets[indice].id }) else { continue }
-                if marca.antiga { metadata.wallets[indice].legacyCardanoPassphrase = true }
-                if !marca.conferida { metadata.wallets[indice].passphraseUnverified = true }
-            }
-            marcada = (try? MetadataStore.save(metadata, key: chave)) != nil
-        }
-        for item in achadas where marcada || !(item.antiga || !item.conferida) {
-            _ = try? Chaves.wallets.purgePassphrase(walletID: item.id, rk: rk)
-        }
+        // E o registro sem carteira na lista, que uma versao anterior deixou ao parar no meio de gravar: uma vez por build.
+        varrerOrfaos(metadata)
         var novas: [UUID: [DerivedAccount]] = [:]
         for wallet in metadata.wallets where wallet.isWatchOnly {
             guard let evm = wallet.accounts.first(where: { Chain.find($0.chainID)?.family == .evm }) else { continue }
@@ -278,15 +334,72 @@ final class Sessao: @unchecked Sendable {
         return novas
     }
 
+    /// O registro de carteira sem carteira na lista (um gravar que parou no meio, ate 05/11/2026 com a passphrase dentro): no
+    /// Android o cofre nao lista por conta (o nome do arquivo e um hash), e ninguem o limpava (auditoria de 06/12/2026). Uma vez
+    /// por build instalado, como o `sweepOrphans` do iOS: a lista dos arquivos do cofre, nome e tamanho, sem ler nenhum; sai o
+    /// de nome de item, de nenhuma conta que o nucleo grava, com o tamanho exato de um registro de carteira, e a sobra
+    /// `.item.novo` de um gravar que parou entre escrever e trocar (`AndroidVaultFiles.orphans`). Na duvida, nada sai: sem o
+    /// arquivo de metadados de verdade (o `load` sem arquivo da a lista vazia), sem o build, sem a listagem, com o cofre que
+    /// nao soube dizer se o registro de uma carteira da lista existe, ou com um registro que existe faltando na listagem. A
+    /// carteira da lista sem registro nenhum fica fora da conferencia, e nao trava a varredura para sempre. O Kotlin confere de
+    /// novo o nome, a pasta, o que o proprio processo gravou, o tamanho, a idade (o arquivo mexido na ultima hora fica) e o
+    /// cabecalho do registro. A marca do build so e gravada quando tudo o que tinha de sair saiu; senao, o proximo destravar
+    /// tenta de novo.
+    ///
+    /// Invariante de seguranca: todo registro que tem de sobreviver precisa estar em `metadata`, os metadados gravados em disco
+    /// e lidos neste destravar. So o `contasQueFaltam`, na passagem de travado para destravado (`destravar`), chama esta
+    /// varredura. Um destravar com a lista filtrada (a ideia futura do "PIN falso", que abriria sem as carteiras com
+    /// passphrase) ou uma carteira que so existe na sessao nunca pode chamar esta varredura nem o `contasQueFaltam` com essa
+    /// lista: o registro das que ficaram de fora sairia do cofre. Quando a carteira fria chegar ao Android, ela nao tem
+    /// registro aqui: o `isWatchOnly` (ou o filtro de `presentes`) tem de deixa-la fora, como no iOS
+    /// (App/EscaliburWallet/Services/Metadata.swift, `isWatchOnly`).
+    private static func varrerOrfaos(_ metadata: Metadata) {
+        let build = Pacote.build
+        guard build != "0", let pasta = MetadataStore.directory, let lidos = MetadataStore.file,
+              FileManager.default.fileExists(atPath: lidos.path) else { return }
+        let marca = pasta.appendingPathComponent("varredura-do-cofre")
+        // Comparacao byte a byte: o Data.== vira memcmp no Release, um simbolo de fora a mais no nucleo (a marca e publica).
+        guard (try? Data(contentsOf: marca))?.elementsEqual(build.utf8) != true else { return }
+        // Os registros das carteiras da lista que o cofre diz que existem: esses tem de aparecer na listagem, o que confere o
+        // nome calculado aqui contra o do Kotlin. O "nao sei" para tudo, sem marcar.
+        guard let presentes = AndroidVaultFiles.presentRecords(wallets: metadata.wallets.filter { !$0.isWatchOnly }.map(\.id),
+                                                               probe: Chaves.wallets.probe) else { return }
+        guard let listagem = Cofre.listar() else { return }
+        let conhecidas = RootKeyVault.storeAccounts + metadata.wallets.map { WalletVault.account($0.id) }
+        guard let orfaos = AndroidVaultFiles.orphans(listing: listagem, known: conhecidas, required: presentes,
+                                                     anyOf: RootKeyVault.rootSlotAccounts) else { return }
+        // O arquivo apagado deixa sobra no f2fs: a marca da troca da RK (e da chave dos arquivos) antes, como na purga. Sem
+        // ela gravada, nada sai agora.
+        if !orfaos.records.isEmpty || !orfaos.temporaries.isEmpty {
+            guard (try? RootKeyVault.requestKeyRotation(in: Chaves.store)) != nil else { return }
+        }
+        var tudo = true
+        var apagou = false
+        for nome in orfaos.records {
+            if Cofre.apagarArquivo(nome, tamanho: AndroidVaultFiles.walletRecordFileSize) { apagou = true } else { tudo = false }
+        }
+        for nome in orfaos.temporaries {
+            guard let tamanho = listagem[nome], Cofre.apagarArquivo(nome, tamanho: tamanho) else { tudo = false; continue }
+            apagou = true
+        }
+        // O arquivo que saiu podia ser o que segurava a troca da chave dos arquivos (um `.item` fora de toda conta fica na
+        // chave de antes): o teto dela recomeca, e o proximo PIN tenta de novo (pentest final, 07/12/2026).
+        if apagou { Chaves.root.retryStorageRotation() }
+        if tudo { try? MetadataStore.gravarDuravel(Data(build.utf8), em: marca) }
+    }
+
     private func abrir(com chave: SymmetricKey, novasContas: [UUID: [DerivedAccount]], epoca: Int) throws {
         var lidos = try MetadataStore.load(key: chave)
+        // Os tokens usados numa troca passam a ser por carteira: na primeira abertura depois de atualizar, cada carteira leva a
+        // lista de antes inteira (revisao de 08/12/2026).
+        let migrou = lidos.migrarTrocadosPorCarteira()
         if !novasContas.isEmpty {
             for (id, contas) in novasContas {
                 guard let indice = lidos.wallets.firstIndex(where: { $0.id == id }) else { continue }
                 lidos.wallets[indice].accounts += contas
             }
-            try? MetadataStore.save(lidos, key: chave)
         }
+        if migrou || !novasContas.isEmpty { try? MetadataStore.save(lidos, key: chave) }
         let abriu = trava.withLock { () -> Bool in
             guard epocaDeTravar == epoca else { return false }
             metadados = lidos
@@ -463,9 +576,8 @@ final class Sessao: @unchecked Sendable {
     func ligarBiometria(pin: SecureBytes, motivo: String) throws {
         do {
             defer { pin.wipe() }
-            let rk = try Chaves.root.unlock(pin: pin)
-            defer { rk.wipe() }
-            try Chaves.root.enableBiometry(rk: rk, reason: motivo)
+            // O PIN e o ligar numa secao so, sob a trava do cofre (pentest final, 07/12/2026).
+            try Chaves.root.enableBiometry(pin: pin, reason: motivo)
         } catch RootKeyVault.Failure.wiped {
             apagarTudo()
             throw RootKeyVault.Failure.wiped
@@ -845,7 +957,9 @@ final class Sessao: @unchecked Sendable {
         // avisos dela).
         // A lista lida no comeco: travado no meio, a de agora vem vazia (rodada 15).
         let donos = Self.donosEVM(wallet).subtracting(antes.wallets.filter { $0.id != id }.flatMap(Self.donosEVM))
+        // As gemeas das ordens nas duas dela tambem: o UID da CoW traz o endereco, e a copia do segundo plano abre com o app travado.
         let guardadas = Set((antes.signedOrders ?? []).filter { $0.walletID == id }.map(\.id))
+            .union((antes.dualTwins ?? []).filter { $0.walletID == id }.map { $0.cowUID.lowercased() })
         // Os donos esquecidos antes de gravar, e as renovacoes lidas dentro da gravacao: um registro que caisse entre a
         // leitura e a marca deixava um aviso de fim do prazo que ninguem tirava (revisao da decima terceira passada).
         VigiaDeOrdens.esquecer(donos: donos, ids: guardadas)
@@ -865,6 +979,12 @@ final class Sessao: @unchecked Sendable {
             metadata.unsureSends?.removeAll { $0.wallet == id }
             metadata.limitRenewals?.removeAll { $0.walletID == id }
             metadata.signedOrders?.removeAll { $0.walletID == id }
+            metadata.dualTwins?.removeAll { $0.walletID == id }
+            if metadata.dualTwins?.isEmpty == true { metadata.dualTwins = nil }
+            metadata.oneInchOrders?.removeAll { $0.walletID == id }
+            if metadata.oneInchOrders?.isEmpty == true { metadata.oneInchOrders = nil }
+            // Os tokens que ela usou numa troca: a entrada dela no mapa, e os que so ela usou (revisao de 08/12/2026).
+            metadata.esquecerTrocados(de: id)
             Saldos.podarPorAtivo(&metadata)
             PortaDaPassphrase.esquecer(&metadata, id)
             if metadata.selectedWalletID == id { metadata.selectedWalletID = metadata.wallets.first?.id }
@@ -884,7 +1004,7 @@ final class Sessao: @unchecked Sendable {
             alterarOuDepois(tirar)
             // O que o caminho normal faz depois de gravar, ja aqui: os avisos de fim do prazo dela e as consultas em voo com os
             // enderecos dela (rodada 15).
-            for ordem in (antes.limitRenewals ?? []).filter({ $0.walletID == id }).map(\.orderID) { VigiaDeOrdens.desmarcarFimDoPrazo(ordem) }
+            for ordem in (antes.limitRenewals ?? []).filter({ $0.walletID == id }).map(\.orderID) { VigiaDeOrdens.desmarcarAvisos(doRegistro: ordem) }
             trava.withLock {
                 cancelarConferencias(de: id)
                 if carteiraDaRodada == id {
@@ -903,7 +1023,8 @@ final class Sessao: @unchecked Sendable {
         // de dentro da gravacao: relida depois, a lista podia ser a vazia de um travar() no meio
         // (caca de bugs de 25/10/2026, B5).
         // Os avisos de refazer quando vencer dela tambem saem (quinta passada de 03/11/2026).
-        for ordem in renovadas { VigiaDeOrdens.desmarcarFimDoPrazo(ordem) }
+        // E o "Falta criar a ordem nova" das trocas em curso dela (baixo 4 do fecho de 08/12/2026).
+        for ordem in renovadas { VigiaDeOrdens.desmarcarAvisos(doRegistro: ordem) }
         // O que esta na memoria sai tambem: uma leitura em curso dela nao grava mais nada.
         Saldos.shared.esquecer()
         Atividade.shared.esquecer(carteira: id)
@@ -955,6 +1076,12 @@ final class Sessao: @unchecked Sendable {
             metadata.pendingEVM = metadata.pendingEVM?.filter { !$0.key.hasPrefix(id.uuidString + "|") }
             metadata.unsureSends?.removeAll { $0.wallet == id }
             metadata.signedOrders?.removeAll { $0.walletID == id }
+            metadata.dualTwins?.removeAll { $0.walletID == id }
+            if metadata.dualTwins?.isEmpty == true { metadata.dualTwins = nil }
+            metadata.oneInchOrders?.removeAll { $0.walletID == id }
+            if metadata.oneInchOrders?.isEmpty == true { metadata.oneInchOrders = nil }
+            // Os tokens que ela usou numa troca: a entrada dela no mapa, e os que so ela usou (revisao de 08/12/2026).
+            metadata.esquecerTrocados(de: id)
             Saldos.podarPorAtivo(&metadata)
             PortaDaPassphrase.esquecer(&metadata, id)
             let volta = anterior.flatMap { anterior in metadata.wallets.contains { $0.id == anterior } ? anterior : nil }
@@ -1338,6 +1465,8 @@ final class Sessao: @unchecked Sendable {
     /// como no iOS). Devolve se apagou.
     @discardableResult
     func apagarTudo() -> Bool {
+        // As referencias dos cancelamentos da 1inch so moram na memoria do processo (dado publico, mas da carteira).
+        OneInchCancelMemory.forgetAll()
         guard Chaves.root.wipeAll() else {
             // O dono pediu para apagar: o que vive fora do cofre e mostra enderecos e saldos (os arquivos do segundo plano)
             // sai mesmo sem a confirmacao, e as consultas de hora em hora param (pentest final, 30/11/2026). A fase e os
@@ -1706,6 +1835,7 @@ enum Textos {
     static func t(_ chave: String) -> String { tabela[chave] ?? chave }
 
     static var destravar: String { t("Destravar a Escalibur") }
+    static var reforcarProtecao: String { t("Reforçar a proteção da Escalibur") }
     static var carteiraPrincipal: String { t("Carteira principal") }
     static func carteira(_ numero: Int) -> String { t("Carteira %lld").replacingOccurrences(of: "%lld", with: "\(numero)") }
     static var envelope: String { t("envelope") }

@@ -4,6 +4,79 @@ import EscaliburEngines
 import EscaliburNetwork
 import SwiftUI
 
+/// "De qual rede?": a moeda que a carteira tem em mais de uma rede, antes de enviar, trocar ou receber. Uma linha por rede,
+/// com a logo da rede, o nome e o que ha disponivel nela. A escolha fecha a folha, e a acao abre depois (o mesmo desenho do
+/// `EscolhaDaRede` do Android).
+struct NetworkChoiceSheet: View {
+    enum Purpose: String, Identifiable {
+        case send, trade, receive
+        var id: String { rawValue }
+    }
+
+    struct Option: Identifiable {
+        let asset: Asset
+        /// O disponivel nesta rede; nil sem saldo (so no Receber).
+        let amount: BigUInt?
+        var id: String { asset.id }
+    }
+
+    let purpose: Purpose
+    let symbol: String
+    let options: [Option]
+    var hidden = false
+    let onPick: (Asset) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    private var title: String {
+        switch purpose {
+        case .send: return String(localized: "De qual rede enviar?")
+        case .trade: return String(localized: "De qual rede trocar?")
+        case .receive: return String(localized: "Em qual rede receber?")
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SheetHeader(title: title) { dismiss() }
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(options) { option in
+                        if let chain = option.asset.chain {
+                            Button {
+                                onPick(option.asset)
+                                dismiss()
+                            } label: {
+                                HStack(spacing: Space.sm) {
+                                    NetworkBadge(chain: chain, size: 40, ring: .clear)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(verbatim: chain.name).typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(1)
+                                        if let amount = option.amount {
+                                            Text(verbatim: hidden ? Redaction.short : Fmt.crypto(amount, decimals: option.asset.decimals, symbol: option.asset.symbol))
+                                                .typeStyle(.note).foregroundStyle(Palette.inkSoft).lineLimit(1).minimumScaleFactor(0.6)
+                                        }
+                                    }
+                                    Spacer(minLength: Space.sm)
+                                    Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.inkMuted)
+                                }
+                                .padding(.horizontal, Space.gutter)
+                                .frame(minHeight: Height.row)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(RowStyle())
+                            .accessibilityIdentifier("rede-\(chain.id)")
+                        }
+                    }
+                }
+                .padding(.vertical, Space.xs)
+            }
+        }
+        .background(Palette.void.ignoresSafeArea())
+        .presentationDetents([.medium, .large])
+        .presentationBackground(Palette.void)
+        .presentationCornerRadius(Radius.sheet)
+    }
+}
+
 /// P3: detalhe de um ativo da carteira, numa rolagem so. A posicao e o numero
 /// grande; o preco, com o grafico, vem logo abaixo.
 struct AssetDetailView: View {
@@ -14,8 +87,82 @@ struct AssetDetailView: View {
     @Environment(\.dismiss) private var dismiss
     let row: PortfolioRow
 
-    @State private var receiving = false
     @State private var removing = false
+    /// A moeda esta em mais de uma rede: a pergunta "de qual rede?" antes de enviar, trocar ou receber. Antes os tres iam
+    /// sempre para a primeira rede da linha, e o dono nao tinha como enviar o USDC da outra (pedido do dono, 07/12/2026).
+    @State private var choosing: NetworkChoiceSheet.Purpose?
+    /// A rede escolhida na folha: a acao acontece depois que ela fecha.
+    @State private var picked: (purpose: NetworkChoiceSheet.Purpose, asset: Asset)?
+    /// O Receber aberto, com a moeda da rede escolhida. A folha nasce do proprio valor (`sheet(item:)`): com um booleano ao
+    /// lado, a primeira apresentacao podia ler a moeda de antes e abrir na primeira rede da linha (08/12/2026).
+    @State private var receiveTarget: ReceiveTarget?
+
+    private struct ReceiveTarget: Identifiable {
+        let id = UUID()
+        let asset: Asset?
+    }
+
+    /// A linha de agora (o saldo pode ter mudado desde que a tela abriu).
+    private var current: PortfolioRow { portfolio.allRows.first { $0.id == row.id } ?? row }
+    /// As redes em que a moeda tem saldo.
+    private var funded: [Holding] { current.positions.filter { !$0.amount.isZero } }
+    private var tradable: [Holding] { funded.filter { TradeAccess.allows($0.asset) } }
+
+    /// Todas as redes em que a carteira recebe esta moeda, com saldo ou nao: as da linha primeiro, depois as outras redes da
+    /// lista conferida com a mesma moeda. Moeda custom e reconhecida: so as da linha.
+    private var receivable: [Asset] {
+        var out = current.positions.map(\.asset)
+        if let id = current.coingeckoID, let wallet = session.selectedWallet {
+            let off = session.metadata.settings.disabledChainIDs
+            let listed = Chain.all.filter { $0.coingeckoID == id }.map(Asset.native) + TokenRegistry.tokens.filter { $0.coingeckoID == id }
+            for asset in listed where !out.contains(where: { $0.id == asset.id }) {
+                guard let chain = asset.chain, wallet.account(chain) != nil, !off.contains(chain.id) else { continue }
+                out.append(asset)
+            }
+        }
+        return out
+    }
+
+    private func send() {
+        if funded.count > 1 { choosing = .send } else { router.present(.send(funded.first?.asset ?? row.positions.first?.asset)) }
+    }
+
+    private func trade() {
+        if tradable.count > 1 { choosing = .trade } else if let asset = tradable.first?.asset ?? row.positions.first?.asset { openTrade(asset) }
+    }
+
+    private func receive() {
+        let assets = receivable
+        if assets.count > 1 { choosing = .receive } else { openReceive(assets.first ?? row.positions.first?.asset) }
+    }
+
+    private func openTrade(_ asset: Asset) {
+        router.tradePreset = (asset, true)
+        router.tab = .trade
+    }
+
+    private func openReceive(_ asset: Asset?) {
+        receiveTarget = ReceiveTarget(asset: asset)
+    }
+
+    private func options(_ purpose: NetworkChoiceSheet.Purpose) -> [NetworkChoiceSheet.Option] {
+        switch purpose {
+        case .send: return funded.map { .init(asset: $0.asset, amount: portfolio.available($0)) }
+        case .trade: return tradable.map { .init(asset: $0.asset, amount: portfolio.available($0)) }
+        case .receive:
+            return receivable.map { asset in .init(asset: asset, amount: funded.first { $0.asset.id == asset.id }.map(portfolio.available)) }
+        }
+    }
+
+    private func act() {
+        guard let picked else { return }
+        self.picked = nil
+        switch picked.purpose {
+        case .send: router.present(.send(picked.asset))
+        case .trade: openTrade(picked.asset)
+        case .receive: openReceive(picked.asset)
+        }
+    }
 
     private var primaryChain: Chain? { row.positions.first?.asset.chain }
     /// Moeda custom nao entra na troca: a lista de pares e a sanidade de preco sao da
@@ -79,6 +226,7 @@ struct AssetDetailView: View {
                              logoAsset: row.contractLogoAsset)
                     Text(verbatim: row.name).typeStyle(.action).foregroundStyle(Palette.ink)
                     if row.isCustom { TokenBadge(.custom) }
+                    if row.imitatesKnown { TokenBadge(.suspicious) }
                 }
             }
             ToolbarItem(placement: .topBarTrailing) { FavoriteButton(coingeckoID: row.coingeckoID) }
@@ -88,19 +236,21 @@ struct AssetDetailView: View {
             if session.selectedWallet?.isObserveOnly != true {
                 ActionFooter {
                     HStack(spacing: Space.sm) {
-                        SecondaryButton(title: String(localized: "Enviar"), height: Height.primary) { router.present(.send(row.positions.first?.asset)) }
-                        SecondaryButton(title: String(localized: "Receber"), height: Height.primary) { receiving = true }
-                        if canTrade, let asset = row.positions.first?.asset {
-                            PrimaryButton(title: String(localized: "Trocar")) {
-                                router.tradePreset = (asset, true)
-                                router.tab = .trade
-                            }
+                        SecondaryButton(title: String(localized: "Enviar"), height: Height.primary) { send() }
+                        SecondaryButton(title: String(localized: "Receber"), height: Height.primary) { receive() }
+                        if canTrade {
+                            PrimaryButton(title: String(localized: "Trocar")) { trade() }
                         }
                     }
                 }
             }
         }
-        .sheet(isPresented: $receiving) { ReceiveSheet(preselected: row.positions.first?.asset) }
+        .sheet(item: $receiveTarget) { target in ReceiveSheet(preselected: target.asset ?? row.positions.first?.asset) }
+        .sheet(item: $choosing, onDismiss: act) { purpose in
+            NetworkChoiceSheet(purpose: purpose, symbol: row.symbol, options: options(purpose), hidden: session.metadata.settings.hideBalances) { asset in
+                picked = (purpose, asset)
+            }
+        }
         .whiteAlert("Remover \(row.symbol)?", isPresented: $removing) {
             Button("Cancelar", role: .cancel) {}
             Button("Remover", role: .destructive) { removeCustom() }
@@ -116,6 +266,10 @@ struct AssetDetailView: View {
             // Recolhido numa linha; o porque abre num toque (pedido do dono, 17/10/2026).
             ExpandableCaution(title: String(localized: "Moeda custom, não verificada"), message: TokenReasonText.anyoneCanCreate,
                               identifier: "aviso-moeda-custom")
+            // O aviso de quando ela foi adicionada, que nao some depois de salva (C3).
+            if TokenSafety.imitates(asset) {
+                Banner(kind: .caution, title: String(localized: "Suspeito"), message: TokenReasonText.text(.imitation))
+            }
             // Primeiro o contrato, depois o que ele faz, colados.
             VStack(alignment: .leading, spacing: Space.sm) {
                 ContractPanel(asset: asset)
@@ -168,12 +322,18 @@ struct AssetDetailView: View {
             if !hidden, row.fiatValue == nil, portfolio.awaitingPrice(row) {
                 ShimmerBar(width: 150, height: 26).padding(.vertical, 4)
             } else {
-                Text(hidden ? Redaction.fiat : (row.fiatValue.map { Fmt.fiat($0, session.currency) } ?? String(localized: "sem preço")))
-                    .typeStyle(.figure).foregroundStyle(Palette.ink)
+                let estimate = row.outsideTotal && !hidden && row.fiatValue != nil
+                Text(hidden ? Redaction.fiat : (row.fiatValue.map { (estimate ? "≈ " : "") + Fmt.fiat($0, session.currency) } ?? String(localized: "sem preço")))
+                    .typeStyle(.figure).foregroundStyle(estimate ? Palette.inkSoft : Palette.ink)
                     .contentTransition(.numericText())
             }
             Text(hidden ? Redaction.short : Fmt.crypto(row.totalAmount, decimals: row.decimals, symbol: row.symbol, style: .full))
                 .typeStyle(.note).foregroundStyle(Palette.inkSoft)
+            // Token que chegou sozinho: o preco vem de uma fonte so e o valor nao entra no total (C1).
+            if row.outsideTotal, row.fiatValue != nil {
+                Text("Estimativa de uma fonte só, fora do saldo total.").typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 

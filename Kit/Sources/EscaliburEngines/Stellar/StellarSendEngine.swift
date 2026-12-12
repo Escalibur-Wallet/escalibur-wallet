@@ -68,14 +68,18 @@ struct StellarSendEngine: SendEngine {
             let free = account.spendable(baseReserve: network.baseReserve)
             if asset.isNative {
                 let locked = account.balance.subtractingReportingUnderflow(free) ?? BigUInt()
-                return Spendable(
-                    amount: free.subtractingReportingUnderflow(fee) ?? BigUInt(),
+                return .native(
+                    maximum: free.subtractingReportingUnderflow(fee) ?? BigUInt(), free: free, fee: fee, chain: .stellar,
                     reserveNote: kitText("\(StellarEngineSupport.xlm(locked)) ficam reservados pela rede enquanto a conta, as linhas de confiança e as ofertas dela existirem."),
                     feeNote: kitText("Já descontada a taxa máxima da rede, de \(StellarEngineSupport.xlm(fee)).")
                 )
             }
             guard let line = account.trustline(for: asset) else {
                 return Spendable(amount: BigUInt(), reserveNote: kitText("A conta ainda não aceita \(asset.code)."))
+            }
+            // Sem XLM livre para a taxa: o saldo do ativo e a falta (antes, o saldo com uma nota pequena e o botao ligado).
+            if free < fee, !line.available.isZero {
+                return .tokenWithoutFee(balance: line.available, chain: .stellar, needed: fee, available: free)
             }
             return Spendable(
                 amount: line.available,

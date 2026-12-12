@@ -363,7 +363,7 @@ class PalavraEmDigitacao {
         private val ateTravar: MutableSet<PalavraEmDigitacao> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
 
         fun zerarAoTravar() {
-            synchronized(ateTravar) { ateTravar.toList() }.forEach { it.limpar() }
+            synchronized(ateTravar) { app.escalibur.wallet.ui.comp.copiaFraca(ateTravar) }.forEach { it.limpar() }
         }
     }
 

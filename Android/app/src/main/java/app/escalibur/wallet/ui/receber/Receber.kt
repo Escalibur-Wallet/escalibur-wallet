@@ -629,6 +629,7 @@ private fun TelaDoEndereco(
                 Text(t("Quando esta carteira abriu neste aparelho, a rede mostrou outra chave no controle da conta na Tron. É o golpe da frase com saldo: o que entrar nela, quem controla essa chave leva. Por isso o app não mostra este endereço."),
                      style = estilo(Tipo.corpo), color = Paleta.tintaSuave)
                 outraCarteira?.let { Text(t("Este endereço também está na carteira %@, e lá a rede mostrou outra chave no controle.", it), style = estilo(Tipo.corpo), color = Paleta.tintaSuave) }
+                SeletorNaRecusa(formas, ativo, aoTrocar)
             }
             return@Column
         }
@@ -640,6 +641,9 @@ private fun TelaDoEndereco(
                 Text(aviso, style = estilo(Tipo.corpo), color = Paleta.tintaSuave)
                 outraCarteira?.let { Text(t("Este endereço também está na carteira %@, e lá a rede mostrou outra chave no controle.", it), style = estilo(Tipo.corpo), color = Paleta.tintaSuave) }
                 Text(t("Por isso o app não mostra este endereço."), style = estilo(Tipo.corpo), color = Paleta.tinta)
+                // Tirar o contrato, na rede em que ele foi visto (pedido do dono, 08/12/2026), como no iOS.
+                app.escalibur.wallet.ui.ajustes.BotaoDeRemoverContrato(info.optJSONObject("removerContrato"), Modifier.padding(top = Espaco.xs))
+                SeletorNaRecusa(formas, ativo, aoTrocar)
             }
             return@Column
         }
@@ -792,6 +796,17 @@ private fun SeletorDeForma(formas: List<AtivoRecebivel>, escolhida: AtivoRecebiv
     PilulaComMenu(titulo(escolhida), { SeloDaRede(escolhida.rede, escolhida.redeCoingecko, 20.dp, androidx.compose.ui.graphics.Color.Transparent) },
                   formas.map { f -> OpcaoDoMenu(f.id, titulo(f)) { SeloDaRede(f.rede, f.redeCoingecko, 28.dp, androidx.compose.ui.graphics.Color.Transparent) } },
                   escolhida.id, descricao = t("Rede: %@", titulo(escolhida))) { id -> formas.firstOrNull { it.id == id }?.let(aoEscolher) }
+}
+
+/**
+ * A recusa leva o mesmo seletor de rede do endereco: o dono troca para outra rede da moeda sem voltar (09/12/2026), como no
+ * iOS. A rede recusada continua sem endereco, sem copiar e sem QR; a escolhida passa pelas mesmas conferencias desta tela.
+ */
+@Composable
+private fun SeletorNaRecusa(formas: List<AtivoRecebivel>, escolhida: AtivoRecebivel, aoEscolher: (AtivoRecebivel) -> Unit) {
+    if (formas.size > 1) {
+        Box(Modifier.fillMaxWidth().padding(top = Espaco.md), contentAlignment = Alignment.Center) { SeletorDeForma(formas, escolhida, aoEscolher) }
+    }
 }
 
 /** O contrato do token, num desenho que nao se confunde com o endereco de deposito. */

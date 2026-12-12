@@ -183,6 +183,7 @@ private fun mensagemDoReforco(falha: FalhaDoNucleo, padrao: String): String = wh
     "cofre.cancelled" -> t("A biometria não confirmou. Nada mudou: o modo de antes continua valendo.")
     "cofre.biometryChanged" -> t("A biometria deste celular mudou durante a conferência. Nada mudou: o modo de antes continua valendo.")
     "cofre.hardenedSlotLost" -> t("A conferência do modo novo não abriu. Nada mudou: o modo de antes continua valendo.")
+    "cofre.postQuantumHeld" -> t("Não dá para ligar o Super Security agora. A proteção extra do cofre parou neste aparelho. Nada mudou. Atualize o app e tente de novo.")
     "cofre.reforcadoBloqueado" -> when (falha.dados.optString("motivo")) {
         "biometryOff" -> t("Ligue a biometria neste app antes.")
         "changePending" -> t("Uma troca de PIN não terminou. Destrave o app com o PIN e tente de novo.")

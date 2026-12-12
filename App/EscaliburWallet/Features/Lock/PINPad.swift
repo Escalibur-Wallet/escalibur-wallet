@@ -16,11 +16,15 @@ final class PINEntry {
     /// pela tecla OK: o teclado nunca gasta tentativa fechando no tamanho errado.
     private(set) var lengths: Set<Int>
     private var storedLength: Bool
-    private var buffer = SecureBytes(capacity: PINEntry.capacity)
+    /// O codigo com letras e numeros no lugar do PIN (pedido do dono, 07/12/2026): a tela mostra o campo de texto, sempre no
+    /// Safe Keyboard, e o envio e pelo botao (o tamanho e livre). Conferindo, vem do cofre; escolhendo, do dono.
+    private(set) var passcode: Bool
+    /// O buffer da digitacao: o teclado de numeros e o campo do codigo escrevem nele, nunca numa `String`.
+    private(set) var buffer = SecureBytes(capacity: PINEntry.capacity)
     var error: String?
     var shake = 0
 
-    private static let capacity = PINPolicy.lengths.max() ?? PINPolicy.digits
+    private static let capacity = max(PINPolicy.lengths.max() ?? PINPolicy.digits, PINPolicy.passcodeBytes.upperBound)
 
     /// Quantos pontos a tela mostra: o maior tamanho possivel.
     var length: Int { lengths.max() ?? PINPolicy.digits }
@@ -29,12 +33,14 @@ final class PINEntry {
     init() {
         storedLength = true
         lengths = KeyServices.pinLengths
+        passcode = KeyServices.pinIsPasscode
     }
 
     /// Para escolher um PIN novo, de `length` digitos.
     init(choosing length: Int) {
         storedLength = false
         lengths = [length]
+        passcode = false
     }
 
     /// Passa a escolher um PIN novo de `length` digitos (4 ou 6). Apaga o que foi digitado.
@@ -43,6 +49,15 @@ final class PINEntry {
         reset()
         storedLength = false
         lengths = [length]
+        passcode = false
+    }
+
+    /// Passa a escolher um codigo com letras e numeros. Apaga o que foi digitado.
+    func choosePasscode() {
+        reset()
+        storedLength = false
+        lengths = [PINPolicy.digits]
+        passcode = true
     }
 
     /// Volta a conferir o PIN gravado no cofre.
@@ -50,13 +65,23 @@ final class PINEntry {
         reset()
         storedLength = true
         lengths = KeyServices.pinLengths
+        passcode = KeyServices.pinIsPasscode
     }
 
     /// Rele os tamanhos do cofre se nada foi digitado (o app voltou para a frente).
     func refreshStoredLength() {
         guard storedLength, count == 0 else { return }
         lengths = KeyServices.pinLengths
+        passcode = KeyServices.pinIsPasscode
     }
+
+    /// O campo do codigo escreveu no buffer (`SecureInputField`): so o tamanho, em bytes, chega aqui.
+    func typed(_ length: Int) {
+        count = length
+    }
+
+    /// O codigo pode ir: de 4 caracteres para cima (nunca barra o fraco; o cofre confere a forma).
+    var canSubmit: Bool { passcode && count >= PINPolicy.passcodeBytes.lowerBound }
 
     /// O PIN digitado ja tem um tamanho valido menor que o maior: a tecla OK aparece.
     var acceptsShorter: Bool { lengths.count > 1 && lengths.contains(count) && count < length }
@@ -64,8 +89,13 @@ final class PINEntry {
     /// O erro fica na tela enquanto o PIN novo e digitado e sai quando ele fica completo:
     /// os pontos ja apagaram, e a mensagem diz o que aconteceu.
     func append(_ digit: Int) {
-        if storedLength, count == 0 { lengths = KeyServices.pinLengths }
-        guard count < length else { return }
+        if storedLength, count == 0 {
+            lengths = KeyServices.pinLengths
+            // O chaveiro mudo na abertura escondia o tipo: com o codigo de letras, a tela troca para o campo, e o toque
+            // no numero nao entra.
+            passcode = KeyServices.pinIsPasscode
+        }
+        guard !passcode, count < length else { return }
         buffer.append(UInt8(0x30 + digit))
         count = buffer.count
     }
@@ -252,6 +282,27 @@ struct PINScreen<Footer: View>: View {
     @ViewBuilder var footer: Footer
 
     var body: some View {
+        Group {
+            if entry.passcode {
+                // O codigo com letras sobe o Safe Keyboard, que ocupa quase meia tela: no iPhone pequeno (SE, mini), o rodape e o
+                // Continuar ficavam por baixo dele (revisao de 07/12/2026). Rola, com a tela inteira como altura minima: no iPhone
+                // grande, nada muda.
+                GeometryReader { proxy in
+                    ScrollView {
+                        screen.frame(minHeight: proxy.size.height)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollDismissesKeyboard(.never)
+                }
+            } else {
+                screen
+            }
+        }
+        .background(Palette.void.ignoresSafeArea())
+        .sensoryFeedback(.error, trigger: entry.shake)
+    }
+
+    private var screen: some View {
         VStack(spacing: 0) {
             // Os respiros de cima cedem primeiro: o texto do rodape cabe inteiro, sem
             // reticencias, mesmo com o subtitulo de quatro digitos (pedido do dono, 19/10/2026).
@@ -272,7 +323,7 @@ struct PINScreen<Footer: View>: View {
             ZStack {
                 if working {
                     ProgressView().tint(Palette.inkSoft)
-                } else {
+                } else if !entry.passcode {
                     PINDots(filled: entry.count, length: entry.length, failed: entry.error != nil && entry.count == 0, shake: entry.shake)
                 }
             }
@@ -285,8 +336,15 @@ struct PINScreen<Footer: View>: View {
                 .padding(.horizontal, Space.gutter)
                 .padding(.top, Space.sm)
             Spacer(minLength: Space.md)
-            PINPad(entry: entry, biometryIcon: biometryIcon, onBiometry: onBiometry, onComplete: onComplete)
-                .disabled(working)
+            if entry.passcode {
+                PasscodeInput(entry: entry, biometryIcon: biometryIcon, onBiometry: onBiometry, onComplete: onComplete)
+                    .disabled(working)
+            } else {
+                PINPad(entry: entry, biometryIcon: biometryIcon, onBiometry: onBiometry, onComplete: onComplete)
+                    .disabled(working)
+                    // A tecla apertada muda de tom, e a ordem e sorteada: na gravacao ou no espelhamento, o PIN sairia inteiro.
+                    .secretKeysProtectedFromCapture()
+            }
             footer
                 .padding(.top, Space.md)
                 .padding(.bottom, Space.xs)
@@ -295,19 +353,73 @@ struct PINScreen<Footer: View>: View {
             Spacer(minLength: Space.xs).frame(maxHeight: 56)
         }
         .frame(maxWidth: .infinity)
-        .background(Palette.void.ignoresSafeArea())
-        .sensoryFeedback(.error, trigger: entry.shake)
     }
 }
 
-/// Trocar o tamanho do PIN novo entre 6 e 4 digitos, ao escolher. Seis e o padrao.
+/// Ao escolher: trocar o tamanho do PIN novo entre 6 e 4 digitos (seis e o padrao), ou passar ao codigo com letras e
+/// numeros, opcional (pedido do dono, 07/12/2026). Com o modo calculadora ligado, o codigo nao entra: a tela pede para
+/// desligar o modo antes, e nada e desligado sozinho.
 struct PINLengthToggle: View {
+    @Environment(AppSession.self) private var session
     let entry: PINEntry
 
     var body: some View {
-        TertiaryButton(title: entry.length == 4 ? String(localized: "Usar PIN de 6 dígitos") : String(localized: "Usar PIN de 4 dígitos")) {
-            entry.choose(length: entry.length == 4 ? 6 : 4)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.md) { buttons }
+            VStack(spacing: 0) { buttons }
         }
-        .accessibilityIdentifier("pin-tamanho")
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        if entry.passcode {
+            TertiaryButton(title: String(localized: "Usar PIN de números")) { entry.choose(length: PINPolicy.digits) }
+                .accessibilityIdentifier("pin-numeros")
+        } else {
+            TertiaryButton(title: entry.length == 4 ? String(localized: "Usar PIN de 6 dígitos") : String(localized: "Usar PIN de 4 dígitos")) {
+                entry.choose(length: entry.length == 4 ? 6 : 4)
+            }
+            .accessibilityIdentifier("pin-tamanho")
+            TertiaryButton(title: String(localized: "Usar letras e números")) {
+                guard !session.calculatorMode else {
+                    entry.error = String(localized: "Para usar letras e números, desligue antes o modo calculadora em Ajustes, Segurança. A calculadora só digita números.")
+                    return
+                }
+                entry.choosePasscode()
+            }
+            .accessibilityIdentifier("pin-letras")
+        }
+    }
+}
+
+/// O codigo com letras e numeros, no lugar dos pontos e do teclado de numeros: o campo de senha que escreve no buffer
+/// seguro, sempre no Safe Keyboard (sem o globo, com o ajuste ligado ou nao), e o botao de continuar.
+private struct PasscodeInput: View {
+    let entry: PINEntry
+    var biometryIcon: String?
+    var onBiometry: (() -> Void)?
+    let onComplete: () -> Void
+
+    var body: some View {
+        VStack(spacing: Space.sm) {
+            PasswordBox(buffer: entry.buffer, length: Binding(get: { entry.count }, set: { entry.typed($0) }),
+                        placeholder: String(localized: "Letras e números"), focusOnAppear: true,
+                        onSubmit: { if entry.canSubmit { onComplete() } }, wipesOnLeave: true, forcesSafeKeyboard: true)
+                .modifier(Shake(animatableData: CGFloat(entry.shake)))
+                .animation(.easeOut(duration: 0.26), value: entry.shake)
+                .accessibilityIdentifier("pin-codigo")
+            PrimaryButton(title: String(localized: "Continuar"), enabled: entry.canSubmit, action: onComplete)
+                .accessibilityIdentifier("pin-codigo-continuar")
+            if let biometryIcon, let onBiometry {
+                Button(action: onBiometry) {
+                    Label(String(localized: "Usar \(KeyServices.biometryName)"), systemImage: biometryIcon)
+                        .typeStyle(.body)
+                        .frame(minHeight: Height.touch)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Palette.inkSoft)
+            }
+        }
+        .padding(.horizontal, Space.gutter)
     }
 }

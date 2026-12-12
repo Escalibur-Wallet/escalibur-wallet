@@ -61,6 +61,32 @@ struct AddressPoisoningTests {
         #expect(AddressPoisoning.lookalike("someone-else-wallet.near", among: ["my-own-main-wallet.near"], chain: .near) == nil)
     }
 
+    @Test("Hexadecimal: 6 iguais nas duas pontas juntas marcam em qualquer divisao; 5 no total e 4 numa ponta so, nao (pentest final, C5)")
+    func hexTotal() {
+        let real = "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045"
+        // 4+2, 2+4, 3+3, 5+1 e 1+5.
+        for fake in ["0xd8dA111111111111111111111111111111111145", "0xd811111111111111111111111111111111116045",
+                     "0xd8d1111111111111111111111111111111111045", "0xd8dA611111111111111111111111111111111115",
+                     "0xd111111111111111111111111111111111196045"] {
+            #expect(AddressPoisoning.lookalike(fake, among: [real], chain: ethereum) == real, "\(fake)")
+        }
+        // 3+2, 2+3 e 1+4: cinco no total, sem ponta de cinco.
+        for fake in ["0xd8d1111111111111111111111111111111111145", "0xd811111111111111111111111111111111111045",
+                     "0xd111111111111111111111111111111111116045"] {
+            #expect(AddressPoisoning.lookalike(fake, among: [real], chain: ethereum) == nil, "\(fake)")
+        }
+        // Sui e Aptos (64 hex), a implicita da NEAR e a TON crua: a mesma regra.
+        let sui = "0x" + "abc" + String(repeating: "a", count: 58) + "123"
+        let twin = "0x" + "abc" + String(repeating: "b", count: 58) + "123"
+        #expect(AddressPoisoning.lookalike(twin, among: [sui], chain: .sui) == sui)
+        #expect(AddressPoisoning.lookalike(twin, among: [sui], chain: .aptos) == sui)
+        #expect(AddressPoisoning.lookalike(String(twin.dropFirst(2)), among: [String(sui.dropFirst(2))], chain: .near) == String(sui.dropFirst(2)))
+        #expect(AddressPoisoning.lookalike("0:" + twin.dropFirst(2), among: ["0:" + sui.dropFirst(2)], chain: .ton) == "0:" + sui.dropFirst(2))
+        // Fora do hexadecimal nada muda: 3+3 em bech32 continua sem aviso (pede 7, ou 4 numa ponta).
+        let btc = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+        #expect(AddressPoisoning.lookalike("bc1qw50" + String(repeating: "x", count: 32) + "3t4", among: [btc], chain: bitcoin) == nil)
+    }
+
     @Test("Tron: o T inicial nao conta")
     func tron() {
         let real = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t"
@@ -161,6 +187,10 @@ struct AddressPoisoningTests {
     ///     Ethereum (hex, 5)               89               1,8
     ///     Sui (hex, 5)                    99               2,0
     ///     NEAR implicita (hex, 5)         98               2,0
+    ///
+    /// Em 07/12/2026, com as duas pontas juntas somando 6 em hexadecimal (pentest final, C5), os baldes do teste passaram a
+    /// contar tambem 3+3, 2+4 e 4+2, e o hexadecimal ficou em: Ethereum 98 (2,0), Sui 106 (2,1), NEAR implicita 106 (2,1).
+    /// As outras redes nao mudaram.
     ///
     /// Os 20 bits dao perto de 2 por milhao (uma ponta ou a outra, 2^-20 cada). Stellar,
     /// Cardano, TON e Polkadot ficam acima porque o primeiro caractere do corpo carrega
@@ -390,6 +420,10 @@ struct AddressPoisoningTests {
             let body = AddressPoisoning.body(address, chain: chain)
             buckets["<" + body.prefix(4), default: []].append(index)
             buckets[">" + body.suffix(4), default: []].append(index)
+            // As duas pontas juntas em hexadecimal (C5): 3+3 nao cai nos baldes de 4.
+            buckets["=" + body.prefix(3) + body.suffix(3), default: []].append(index)
+            buckets["=" + body.prefix(2) + "_" + body.suffix(4), default: []].append(index)
+            buckets["=" + body.prefix(4) + "_" + body.suffix(2), default: []].append(index)
         }
         var candidates = Set<Int>()
         for members in buckets.values where members.count > 1 {

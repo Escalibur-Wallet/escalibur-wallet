@@ -24,7 +24,27 @@ enum KeyServices {
         #endif
     }()
 
-    static let root = RootKeyVault(store: store, wrapper: wrapper)
+    static let root: RootKeyVault = {
+        let vault = RootKeyVault(store: store, wrapper: wrapper)
+        // O build do app no teto das migracoes do cofre: um build novo tenta de novo (`RootKeyVault.appBuild`).
+        vault.appBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        // A troca da RK depois da limpeza da passphrase antiga regrava os registros e os metadados (docs/seguranca.md §2.14).
+        vault.rotationData = RootKeyRotationData(
+            wallets: wallets,
+            readIndex: {
+                let file = MetadataStore.file
+                guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+                return try Data(contentsOf: file)
+            },
+            // Sob a trava dos metadados e fora do backup, como o gravar da sessao.
+            writeIndex: { try MetadataStore.writeRotated($0) },
+            walletIDs: { plain in (try? JSONDecoder().decode(Metadata.self, from: plain))?.wallets.map(\.id) }
+        )
+        // A troca da RK muda a chave do indice: as credenciais de pareamento da Escalibur Cold, cifradas com chaves derivadas
+        // dela, passam para a nova antes de a troca dar os dados por passados. Se falhar, a troca segue e o dono pareia de novo.
+        vault.rotationData?.onIndexKeyRotation = { old, new in try ColdServices.resealCredentials(from: old, to: new) }
+        return vault
+    }()
 
     #if DEBUG
     /// `-calculadora` (so na depuracao, no simulador): a marca do modo calculadora gravada direto, sem o PIN e sem o
@@ -44,6 +64,8 @@ enum KeyServices {
     /// Quantos digitos pode ter o PIN gravado: quase sempre um tamanho so; os dois quando
     /// nao da para saber (`RootKeyVault.pinLengths`).
     static var pinLengths: Set<Int> { root.pinLengths }
+    /// O PIN gravado e o codigo com letras e numeros (07/12/2026): a tela mostra o campo de texto no Safe Keyboard.
+    static var pinIsPasscode: Bool { root.pinIsPasscode }
     static let wallets = WalletVault(store: store)
 
     /// App de iPhone rodando num Mac com Apple Silicon: la outros programas leem teclado
@@ -57,15 +79,59 @@ enum KeyServices {
         return true
         #else
         if runningOnMac { return false }
-        var error: NSError?
-        return LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) && SecureEnclaveWrapper.isAvailable
+        return passcodeIsSet && SecureEnclaveWrapper.isAvailable
         #endif
     }
+
+    /// Uma leitura do servico de autenticacao do sistema para as telas. A pergunta e sincrona e as telas a fazem na thread
+    /// principal: aqui ela roda fora da principal, com o prazo do cofre (`SystemAuthDeadline`, 2 s), e a tela espera so ate o
+    /// prazo. No caso normal a resposta e a de agora, como antes. Com o servico mudo, vale a ultima resposta guardada (sem
+    /// nenhuma ainda, `fallback`, o lado que nao oferece nada), e a interface nao fica parada atras dele (08/12/2026).
+    final class SystemAuthReading<Value: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var last: Value?
+        private let fallback: Value
+        /// A resposta nao muda enquanto o app esta aberto (o tipo da biometria): depois da primeira, nao pergunta de novo.
+        private let once: Bool
+        private let ask: @Sendable () -> Value
+
+        init(fallback: Value, once: Bool = false, _ ask: @escaping @Sendable () -> Value) {
+            self.fallback = fallback
+            self.once = once
+            self.ask = ask
+        }
+
+        var value: Value {
+            if once, let known = stored { return known }
+            let ask = self.ask
+            if let fresh = SystemAuthDeadline.shared.read(unknown: Value?.none, { ask() }) {
+                lock.lock(); last = fresh; lock.unlock()
+                return fresh
+            }
+            return stored ?? fallback
+        }
+
+        private var stored: Value? {
+            lock.lock(); defer { lock.unlock() }
+            return last
+        }
+    }
+
+    private static let passcodeReading = SystemAuthReading(fallback: false) {
+        var error: NSError?
+        return LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: &error)
+    }
+
+    /// O iPhone tem codigo configurado (`SystemAuthReading`).
+    static var passcodeIsSet: Bool { passcodeReading.value }
 
     /// O nome da biometria deste aparelho, para os textos: iPhone SE usa Touch ID, e
     /// dizer "Face ID" nele seria errado. Sem biometria, "Face ID" (a tela que usa o
     /// nome nem aparece).
-    static let biometryName: String = {
+    static var biometryName: String { biometryNameReading.value }
+
+    /// Lido uma vez (`once`), como antes. Sem resposta do servico, "Face ID" desta vez, e a proxima tela pergunta de novo.
+    private static let biometryNameReading = SystemAuthReading(fallback: "Face ID", once: true) {
         let context = LAContext()
         var error: NSError?
         _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
@@ -74,7 +140,7 @@ enum KeyServices {
         case .opticID: return "Optic ID"
         default: return "Face ID"
         }
-    }()
+    }
 
     /// Touch ID: os textos dizem "digital" onde o Face ID diz "rosto".
     static var usesFingerprint: Bool { biometryName == "Touch ID" }
@@ -88,7 +154,9 @@ enum KeyServices {
         }
     }
 
-    static var biometryAvailable: Bool {
+    static var biometryAvailable: Bool { biometryAvailableReading.value }
+
+    private static let biometryAvailableReading = SystemAuthReading(fallback: false) {
         var error: NSError?
         return LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
     }
@@ -251,45 +319,24 @@ final class SimulatorWrapper: KeyWrapper, @unchecked Sendable {
 // A Escalibur Cold: a credencial de reconexao mora no
 // mesmo chaveiro do cofre, aqui, onde o `store` vive; fora deste arquivo ninguem toca o chaveiro (verificar.sh).
 extension KeyServices {
-    static var coldCredentials: any ColdCredentialStore { ColdKeychainCredentials(store: store) }
+    /// As credenciais de reconexao: cada item cifrado pelo selo de `ColdServices` antes de ir para o chaveiro, com nome que
+    /// nao diz de qual aparelho e (`ColdSealedCredentials`). `seal` devolve nil com o app travado, e nada e lido nem gravado.
+    static func coldCredentials(seal: @escaping @Sendable () -> ColdCredentialSeal?) -> ColdSealedCredentials {
+        ColdSealedCredentials(items: ColdKeychainItems(store: store), seal: seal)
+    }
 }
 
-/// As credenciais de reconexao no Keychain deste iPhone, pelo mesmo `KeychainStore` do cofre: item do proprio aparelho
-/// (`WhenPasscodeSetThisDeviceOnly`), sem sincronizar, fora do backup, legivel so com o iPhone desbloqueado. Um item por
-/// aparelho, com a chave estatica dele no nome. A chave estatica do app (`hostStaticPrivateKey`) e o segredo: quem a tem,
-/// com a credencial, se passa por este app diante da carteira fria (que ainda pede a tela de encostar aberta).
-struct ColdKeychainCredentials: ColdCredentialStore {
+/// Os itens das credenciais no Keychain deste iPhone, pelo mesmo `KeychainStore` do cofre: item do proprio aparelho
+/// (`WhenPasscodeSetThisDeviceOnly`), sem sincronizar, fora do backup. O conteudo chega aqui ja cifrado (pentest final,
+/// 07/12/2026): a protecao do chaveiro sozinha deixava a chave estatica do app e a credencial legiveis com o iPhone
+/// desbloqueado, sem o PIN do app. A senha de aplicativo do chaveiro nao serve aqui: pediria o PIN a cada leitura.
+private struct ColdKeychainItems: ColdCredentialItems {
     let store: KeychainStore
-    static let prefix = "cold."
 
-    private struct Item: Codable {
-        let device: String
-        let host: String
-        let credential: String
-    }
-
-    func pairingRecords() async throws -> [ColdPairingRecord] {
-        try store.accounts(prefix: Self.prefix).compactMap { account in
-            guard let data = try store.read(account, context: nil), let item = try? JSONDecoder().decode(Item.self, from: data),
-                  let device = Hex.decode(item.device), let host = Hex.decode(item.host), let credential = Hex.decode(item.credential),
-                  device.count == 32, host.count == 32 else { return nil }
-            let secret = SecureBytes(capacity: 32)
-            secret.replaceAll(with: host)
-            return ColdPairingRecord(deviceStaticPublicKey: device, hostStaticPrivateKey: secret, credential: credential)
-        }
-    }
-
-    func save(_ record: ColdPairingRecord) async throws {
-        let account = Self.prefix + Hex.encode(record.deviceStaticPublicKey)
-        let item = Item(device: Hex.encode(record.deviceStaticPublicKey),
-                        host: record.hostStaticPrivateKey.withUnsafeBytes { Hex.encode(Array($0)) },
-                        credential: Hex.encode(record.credential))
-        let data = try JSONEncoder().encode(item)
-        try? store.delete(account)
-        try store.add(data, account: account, protection: .standard, context: nil)
-    }
-
-    func remove(deviceStaticPublicKey: [UInt8]) async throws {
-        try store.delete(Self.prefix + Hex.encode(deviceStaticPublicKey))
-    }
+    func names(prefix: String) throws -> [String] { try store.accounts(prefix: prefix) }
+    func read(_ name: String) throws -> Data? { try store.read(name, context: nil) }
+    func add(_ data: Data, name: String) throws { try store.add(data, account: name, protection: .standard, context: nil) }
+    /// Regravado no lugar, sem apagar antes: se a gravacao falha, o item de antes continua.
+    func update(_ data: Data, name: String) throws { try store.update(data, account: name) }
+    func delete(_ name: String) throws { try store.delete(name) }
 }

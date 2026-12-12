@@ -83,6 +83,9 @@ public struct ContractReadingCard: Sendable, Equatable, Encodable {
     public let gate: Gate?
     /// Risco alto na revisao da troca: o texto da caixa de aceite que a confirmacao passa a pedir.
     public let riskConsent: String?
+    /// Na revisao da compra: a venda foi barrada no teste, e a troca nao compra (pedido do dono em 08/12/2026). Sem caixa de
+    /// aceite: o texto diz por que, e o Confirmar fica desligado nos dois apps.
+    public let refusesTrade: String?
 
     public var canRetry: Bool { retryTitle != nil }
     /// Risco alto: no adicionar moeda, a acao principal vira "Nao adicionar".
@@ -96,7 +99,7 @@ public struct ContractReadingCard: Sendable, Equatable, Encodable {
     /// `forDestination`: o destino de um envio, que nunca bloqueia nada e nao tem tentar de novo.
     init(
         phase: Phase, tone: Tone, title: String, message: String? = nil, lines: [Line] = [], note: String? = nil,
-        saleTest: SaleTest? = nil, forDestination: Bool = false
+        saleTest: SaleTest? = nil, forDestination: Bool = false, saleBlocked: Bool = false
     ) {
         self.phase = phase
         self.tone = tone
@@ -108,12 +111,14 @@ public struct ContractReadingCard: Sendable, Equatable, Encodable {
         heading = forDestination ? kitText("Contrato de destino") : ContractReading.heading
         retryTitle = phase == .failed && !forDestination ? kitText("Tentar de novo") : nil
         gate = tone == .high && !forDestination ? ContractReading.gate : nil
-        riskConsent = tone == .high && !forDestination
+        refusesTrade = saleBlocked && !forDestination
+            ? kitText("No teste da carteira, a venda deste token foi barrada. A troca não compra token que não se consegue vender.") : nil
+        riskConsent = tone == .high && !forDestination && refusesTrade == nil
             ? kitText("Entendo que a leitura deu risco alto neste token e que posso não conseguir vender.") : nil
     }
 
     enum Keys: String, CodingKey {
-        case phase, tone, title, message, lines, note, heading, saleTest, retryTitle, gate, riskConsent, canRetry, blocksAdding
+        case phase, tone, title, message, lines, note, heading, saleTest, retryTitle, gate, riskConsent, refusesTrade, canRetry, blocksAdding
         case spinsInMark, showsSkeleton
     }
 
@@ -130,6 +135,7 @@ public struct ContractReadingCard: Sendable, Equatable, Encodable {
         try out.encodeIfPresent(retryTitle, forKey: .retryTitle)
         try out.encodeIfPresent(gate, forKey: .gate)
         try out.encodeIfPresent(riskConsent, forKey: .riskConsent)
+        try out.encodeIfPresent(refusesTrade, forKey: .refusesTrade)
         try out.encode(canRetry, forKey: .canRetry)
         try out.encode(blocksAdding, forKey: .blocksAdding)
         try out.encode(spinsInMark, forKey: .spinsInMark)
@@ -170,9 +176,26 @@ public enum ContractReading {
         TokenRegistry.listed(chainID: asset.chainID, kind: asset.kind) != nil
     }
 
+    /// A tela mostra o cartao: a rede le o contrato, ou e um token fora da lista numa rede sem
+    /// leitura, que ganha o cartao fixo de `unreadCard`.
+    public static func shows(_ asset: Asset) -> Bool { supports(asset) || unreadCard(asset) != nil }
+
+    /// Token fora da lista numa rede em que a carteira nao le contrato (Tron, TON, XRP Ledger,
+    /// Stellar, NEAR...): um cartao fixo em Atencao, sem tentar de novo. Antes a tela ficava sem
+    /// cartao nenhum, e a falta dele lia como "nada encontrado" (pentest final, C6; decisao de
+    /// 24/11/2026: token fora da lista nunca abaixo de cautela). Nil na lista, na moeda nativa e
+    /// onde ha leitura.
+    public static func unreadCard(_ asset: Asset) -> ContractReadingCard? {
+        if case .native = asset.kind { return nil }
+        guard asset.origin != nil, !supports(asset), !listed(asset) else { return nil }
+        return ContractReadingCard(phase: .done, tone: .caution, title: title(.caution),
+                                   message: kitText("Nesta rede a carteira não lê o contrato deste token."))
+    }
+
     /// A faixa enquanto le, com a pior leitura anterior da sessao, se houver.
     public static func reading(_ asset: Asset, memory: ContractReadingMemory = .session) -> ContractReadingCard {
-        readingCard(worst: memory.worstSeen(asset.id), listed: listed(asset))
+        if let fixed = unreadCard(asset) { return fixed }
+        return readingCard(worst: memory.worstSeen(asset.id), listed: listed(asset))
     }
 
     /// Le o contrato e monta o cartao. Nil: a leitura foi cancelada (a tela saiu). `purchase`: na
@@ -181,6 +204,7 @@ public enum ContractReading {
         _ asset: Asset, flaggedBySource: Bool, purchase: BigUInt? = nil, inspector: TokenInspector = .shared,
         memory: ContractReadingMemory = .session
     ) async -> ContractReadingCard? {
+        if let fixed = unreadCard(asset) { return fixed }
         let isListed = listed(asset)
         guard let chain = asset.chain else { return failedCard(worst: nil, listed: isListed) }
         do {
@@ -259,8 +283,10 @@ public enum ContractReading {
                 lines: lines, note: note, saleTest: test
             )
         default:
+            // A venda que reverteu no teste, em token fora da lista: a revisao da compra recusa (a da lista so avisa).
+            let blocked = !listed && shown.items.contains { $0.finding.tag == .sellReverted }
             return ContractReadingCard(phase: .done, tone: tone(shown.verdict), title: title(shown.verdict), message: bare, lines: lines,
-                                       note: note, saleTest: test)
+                                       note: note, saleTest: test, saleBlocked: blocked)
         }
     }
 

@@ -122,12 +122,13 @@ public enum BridgePlanner {
         (try? isBlacklistedFunction.encodeCall([.address(owner)])) ?? []
     }
 
-    /// Os approves que faltam: nenhum para ETH nativo ou allowance que ja cobre; dois no
+    /// Os approves que faltam: nenhum para ETH nativo ou allowance que ja e exatamente o valor; dois no
     /// USDT da Ethereum com allowance acima de zero.
     public static func approvals(for quote: ValidatedBridgeQuote, currentAllowance: BigUInt?) -> [BigUInt] {
         guard case .token(let token) = quote.intent.sell, quote.spender != nil else { return [] }
         let current = currentAllowance ?? 0
-        guard current < quote.intent.amount else { return [] }
+        // Exata (decisao do dono, 08/12/2026): a que ja existe e maior e reduzida para o valor da ponte, como na troca.
+        guard current != quote.intent.amount else { return [] }
         if EVMPlanner.requiresZeroFirstApproval(token), !current.isZero { return [0, quote.intent.amount] }
         return [quote.intent.amount]
     }
@@ -333,13 +334,20 @@ enum BridgeSimulationCheck {
     static func verify(_ simulations: [TradeSimulation], request: TradeSimulationRequest, quote: ValidatedBridgeQuote) throws
         -> (approvals: [UInt64], deposit: UInt64) {
         guard Set(simulations.map(\.source)).count >= 2 else { throw BridgeRefusal.simulationUnavailable }
-        var approvalGas = [UInt64](repeating: .max, count: request.approvals.count)
-        var depositGas = UInt64.max
+        // O gas de cada chamada: a maior de duas fontes que fecham entre si, como na troca (`TradeSimulationCheck.agreedGas`;
+        // antes valia a menor, e uma fonte so dizendo pouco fazia o deposito reverter por falta de gas). Sem par, erro de leitura.
+        var approvalMeasures = [[UInt64]](repeating: [], count: request.approvals.count)
+        var depositMeasures = [UInt64]()
         for simulation in simulations {
             let (approvals, deposit) = try verify(simulation, request: request, quote: quote)
-            for index in approvals.indices { approvalGas[index] = min(approvalGas[index], approvals[index]) }
-            depositGas = min(depositGas, deposit)
+            for index in approvals.indices { approvalMeasures[index].append(approvals[index]) }
+            depositMeasures.append(deposit)
         }
+        let approvalGas = try approvalMeasures.map { measures -> UInt64 in
+            guard let gas = TradeSimulationCheck.agreedGas(measures) else { throw BridgeRefusal.simulationUnavailable }
+            return gas
+        }
+        guard let depositGas = TradeSimulationCheck.agreedGas(depositMeasures) else { throw BridgeRefusal.simulationUnavailable }
         return (approvalGas, depositGas)
     }
 

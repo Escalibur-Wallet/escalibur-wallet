@@ -232,9 +232,11 @@ struct EVMSellSimulatorTests {
         }
     }
 
+    /// Pausas curtas na nova tentativa da rodada (as do app somam 5 s).
     static func simulator(_ transport: ReaderTransport, providers: [String] = ["s1", "s2"]) -> EVMSellSimulator {
         let evm = EVMReader(transport: transport, rpc: [:], history: [:], privateRelays: [])
-        return EVMSellSimulator(transport: transport, evm: evm, providers: ["ethereum": providers.map { testProviders($0)[0] }])
+        return EVMSellSimulator(transport: transport, evm: evm, providers: ["ethereum": providers.map { testProviders($0)[0] }],
+                                retryPauses: [.milliseconds(1), .milliseconds(1), .milliseconds(1)])
     }
 
     static func run(_ market: Market) async throws -> (EVMSellOutcome, FixtureTransport) {
@@ -291,9 +293,11 @@ struct EVMSellSimulatorTests {
             #expect(risk.items == Self.risk(.sellReverted).items)
             // Na lista, o mesmo peso da venda que reverte: cautela.
             #expect(Self.risk(outcome, listed: true).items == [ContractRisk.Item(finding: .sellReverted, level: .caution)])
-            // O cartao: Risco alto, com o aceite e o bloqueio, a frase da venda barrada, sem painel nem "nao testada".
+            // O cartao: Risco alto, com o bloqueio e a recusa da compra (sem aceite: a venda barrada nao se compra, pedido do
+            // dono em 08/12/2026), a frase da venda barrada, sem painel nem "nao testada".
             let card = ContractReading.card(risk, chain: .ethereum, listed: false)
-            #expect(card.title == "Risco alto" && card.tone == .high && card.blocksAdding && card.gate != nil && card.riskConsent != nil)
+            #expect(card.title == "Risco alto" && card.tone == .high && card.blocksAdding && card.gate != nil && card.riskConsent == nil
+                && card.refusesTrade != nil)
             #expect(card.lines.map(\.text) == ["A venda foi barrada no teste."])
             #expect(card.saleTest == nil && card.message == nil)
         }
@@ -338,6 +342,51 @@ struct EVMSellSimulatorTests {
         #expect(EVMSellSimulator.saleBreaking([HTTPClient.Failure.status(500), ReaderError.providerError(code: "-38015")])
                 as? ReaderError == .providerError(code: "-38015"))
         #expect(EVMSellSimulator.saleBreaking([HTTPClient.Failure.status(500), HTTPClient.Failure.timeout]) == nil)
+    }
+
+    /// Conta as chamadas de `eth_simulateV1` de um host e recusa as primeiras `refusals` com 429.
+    final class Refuser: @unchecked Sendable {
+        let lock = NSLock()
+        var seen = 0
+        let host: String, refusals: Int
+        init(host: String, refusals: Int) { self.host = host; self.refusals = refusals }
+        func rule() -> FixtureTransport.Rule {
+            { request, body in
+                guard request.url.host == self.host, FixtureTransport.method(body) == "eth_simulateV1" else { return nil }
+                let refuse = self.lock.withLock { () -> Bool in self.seen += 1; return self.seen <= self.refusals }
+                if refuse { throw HTTPClient.Failure.status(429) }
+                return nil
+            }
+        }
+    }
+
+    @Test("08/12/2026: a rodada pergunta de novo, depois da pausa, a quem recusou por limite; o banco vai por ultimo, sem sair; continua exigindo dois donos")
+    func roundRetriesAndKeepsBenched() async throws {
+        // O s1 recusa as tres primeiras simulacoes: sem a nova tentativa, sobrava o s2 sozinho e a checagem falhava.
+        let refuser = Refuser(host: "s1.test", refusals: 3)
+        let transport = FixtureTransport([refuser.rule(), try Self.rules(Market())])
+        let simulator = Self.simulator(transport)
+        #expect(Self.test(try await simulator.simulate(chain: .ethereum, token: Self.token, pin: Self.pin)) != nil)
+        // Sem nova tentativa: tres rodadas com o s1 recusando poem ele no banco do disjuntor (tres falhas seguidas). Na
+        // quarta ele ja responde; antes ele ficava fora (`available`) e sobrava o s2 sozinho; agora vai por ultimo e entra.
+        let benching = Refuser(host: "s1.test", refusals: 3)
+        let benchingTransport = FixtureTransport([benching.rule(), try Self.rules(Market())])
+        let noRetry = EVMSellSimulator(transport: benchingTransport, evm: EVMReader(transport: benchingTransport, rpc: [:], history: [:], privateRelays: []),
+                                       providers: ["ethereum": ["s1", "s2"].map { testProviders($0)[0] }], retryPauses: [])
+        for _ in 0..<3 { #expect(try await noRetry.simulate(chain: .ethereum, token: Self.token, pin: Self.pin) == .unavailable(.readFailed)) }
+        #expect(Self.test(try await noRetry.simulate(chain: .ethereum, token: Self.token, pin: Self.pin)) != nil)
+        // Recusa que nao passa: depois das tres pausas, Atencao, como antes.
+        let always = Refuser(host: "s1.test", refusals: .max)
+        let stuck = FixtureTransport([always.rule(), try Self.rules(Market())])
+        #expect(try await Self.simulator(stuck).simulate(chain: .ethereum, token: Self.token, pin: Self.pin) == .unavailable(.readFailed))
+        #expect(always.seen >= 4)
+        // Dois enderecos do mesmo dono nao fazem as duas respostas, nem depois da nova tentativa.
+        let plain = FixtureTransport([try Self.rules(Market())])
+        let sameOwner = EVMSellSimulator(transport: plain, evm: EVMReader(transport: plain, rpc: [:], history: [:], privateRelays: []), providers: ["ethereum": [
+            ProviderPool.Provider(name: "s1", baseURL: URL(string: "https://s1.test")!, operatorName: "dono"),
+            ProviderPool.Provider(name: "s2", baseURL: URL(string: "https://s2.test")!, operatorName: "dono"),
+        ]], retryPauses: [.milliseconds(1)])
+        #expect(try await sameOwner.simulate(chain: .ethereum, token: Self.token, pin: Self.pin) == .unavailable(.readFailed))
     }
 
     @Test("Rodada da venda: tempo esgotado, provedor que nao simula, rede caida e codigos que a rede da continuam Atencao")

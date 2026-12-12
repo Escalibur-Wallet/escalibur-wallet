@@ -20,10 +20,12 @@ import json, os, re, sys
 from pathlib import Path
 
 NOMES = {"oneinch": "ESCALIBUR_ONEINCH_KEY", "alchemy": "ESCALIBUR_ALCHEMY_KEY"}
-# As chaves que esta versao leva no app, e as unicas que o --exigir cobra. A "oneinch" volta para esta lista quando
-# OneInchProtocol.enabled (Kit/Sources/EscaliburChains/Trade/OneInchProtocol.swift) for true de novo: com a 1inch
-# desligada, a chave dela nao e usada por nenhum caminho e nao vai no pacote.
-NO_APP = ("alchemy",)
+# As chaves que esta versao leva no app, e as unicas que o --exigir cobra. A "oneinch" esta aqui com
+# OneInchProtocol.enabled (Kit/Sources/EscaliburChains/Trade/OneInchProtocol.swift) ligado. Se a 1inch for desligada de
+# novo, a "oneinch" continua nesta lista ate vencer toda ordem assinada por uma versao publicada (365 dias depois da
+# ultima): a lista de ordens abertas e a busca da ordem para o cancelamento na rede ainda perguntam a api.1inch.com, e sem a
+# chave a ordem assinada fora deste aparelho sumiria da lista (revisao de seguranca de 07/12/2026).
+NO_APP = ("alchemy", "oneinch")
 FORMATO = re.compile(r"^[A-Za-z0-9_-]{16,80}$")
 DESTINOS = ("App/EscaliburWallet/Resources/Segredos/segredos.json", "Android/app/src/main/assets/segredos/segredos.json")
 

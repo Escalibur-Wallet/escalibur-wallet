@@ -15,6 +15,7 @@ import Foundation
 //   execute(bytes commands, bytes[] inputs, uint256 deadline)   (confere o prazo)
 //   V3_SWAP_EXACT_IN 0x00: (address recipient, uint256 amountIn, uint256 amountOutMin,
 //                           bytes path, bool payerIsUser)
+//   SWEEP 0x04: (address token, address recipient, uint256 amountMin)   (token zero = moeda nativa)
 //   WRAP_ETH 0x0b: (address recipient, uint256 amount)
 //   UNWRAP_WETH 0x0c: (address recipient, uint256 amountMin)
 //   V4_SWAP 0x10: (bytes actions, bytes[] params)
@@ -34,6 +35,17 @@ import Foundation
 // entregar menos que `minAmount`, sempre a `msgSender()`, que e quem assinou. O token
 // vendido sai do dono pelo Permit2 (`payerIsUser`, ou o `SETTLE_ALL` da v4); a moeda
 // nativa vai como `msg.value`.
+//
+// A sobra da moeda nativa (pentest final de 07/12/2026, lido no fonte e visto em `eth_simulateV1` na Ethereum): o pool da
+// v3 e o da v4 param no limite de preco quando a liquidez acaba e cobram so o que usaram. Com token, o Permit2 puxa do
+// dono so isso. Com a moeda nativa, o `msg.value` inteiro ja esta no router: na v3, o `WRAP_ETH` embrulha tudo e o
+// callback paga ao pool so o cobrado (`payOrPermit2Transfer(tokenIn, address(this), pool, amountToPay)`), e o embrulhado
+// que sobra fica no router; na v4, o `SETTLE_ALL` paga `_getFullDebt` e o resto do `msg.value` fica no router. Nenhum
+// comando devolve sozinho. Por isso a venda de nativo fecha com a devolucao ao dono, e so essa forma passa:
+//   v3: `UNWRAP_WETH(dono, 0)` depois da troca (`Payments.unwrapWETH9`: desembrulha o saldo inteiro e manda ao dono;
+//       com saldo zero nao faz nada);
+//   v4: `SWEEP(0, dono, 0)` depois do `V4_SWAP` (`Payments.sweep`: manda ao dono o saldo nativo inteiro).
+// Com a Escalibur Cold (`TradeIntent.refundsNativeLeftover` falso) vale a forma antiga, a unica que o firmware le.
 
 public enum UniswapCalldata {
     static let execute = try! ABIFunction("execute(bytes,bytes[],uint256)")  // 3593564c
@@ -41,6 +53,7 @@ public enum UniswapCalldata {
 
     enum Command {
         static let v3SwapExactIn: UInt8 = 0x00
+        static let sweep: UInt8 = 0x04
         static let wrapETH: UInt8 = 0x0b
         static let unwrapWETH: UInt8 = 0x0c
         static let v4Swap: UInt8 = 0x10
@@ -58,6 +71,7 @@ public enum UniswapCalldata {
 
     static let v3SwapTypes: [ABIType] = [.address, .uint(256), .uint(256), .bytes, .bool]
     static let pairTypes: [ABIType] = [.address, .uint(256)]
+    static let sweepTypes: [ABIType] = [.address, .address, .uint(256)]
     static let v4SwapTypes: [ABIType] = [.bytes, .array(.bytes)]
     static let poolKeyComponents: [ABIType] = [.address, .address, .uint(24), .int(24), .address]
     static let poolKeyType = ABIType.tuple(poolKeyComponents)
@@ -137,6 +151,11 @@ public enum UniswapCalldata {
                 commands.append(Command.unwrapWETH)
                 inputs.append(try ABI.encode([.address(owner), .uint(minimumOut)], types: pairTypes))
             }
+            // O embrulhado que o pool nao usou volta ao dono como moeda nativa.
+            if intent.sell.isNative, intent.refundsNativeLeftover {
+                commands.append(Command.unwrapWETH)
+                inputs.append(try ABI.encode([.address(owner), .uint(0)], types: pairTypes))
+            }
         case .v4(let currencies, let tiers):
             guard let input = currencies.first, let output = currencies.last else { throw TradeRefusal.malformed("rota") }
             let swap: [UInt8]
@@ -155,6 +174,11 @@ public enum UniswapCalldata {
             commands.append(Command.v4Swap)
             inputs.append(try ABI.encode([.bytes([action, Action.settleAll, Action.takeAll]), .array([.bytes(swap), .bytes(settle), .bytes(take)])],
                                          types: v4SwapTypes))
+            // O `msg.value` que o `SETTLE_ALL` nao pagou volta ao dono.
+            if intent.sell.isNative, intent.refundsNativeLeftover {
+                commands.append(Command.sweep)
+                inputs.append(try ABI.encode([.address(.zero), .address(owner), .uint(0)], types: sweepTypes))
+            }
         }
         let data = try execute.encodeCall([.bytes(commands), .array(inputs.map { .bytes($0) }), .uint(BigUInt(deadline))])
         return (data, value)
@@ -181,8 +205,16 @@ public enum UniswapCalldata {
             guard v3.payerIsUser else { throw TradeRefusal.malformed("payerIsUser") }
             guard v3.recipient == owner else { throw TradeRefusal.recipientMismatch(v3.recipient) }
             swap = (v3.tokens[0], v3.tokens[v3.tokens.count - 1], v3.amountIn, v3.minOut, v3.minOut)
-        case [Command.wrapETH, Command.v3SwapExactIn]:
-            // Nativo por token: o router embrulha o `msg.value` e paga o pool com ele.
+        case [Command.wrapETH, Command.v3SwapExactIn], [Command.wrapETH, Command.v3SwapExactIn, Command.unwrapWETH]:
+            // Nativo por token: o router embrulha o `msg.value` e paga o pool com ele. A sobra do embrulhado volta ao
+            // dono no `UNWRAP_WETH(dono, 0)` do fim: obrigatorio na quente, ausente na fria (o firmware so le a forma
+            // antiga), e nunca o contrario.
+            guard (commands.count == 3) == context.intent.refundsNativeLeftover else { throw TradeRefusal.malformed("UNWRAP_WETH") }
+            if commands.count == 3 {
+                let refund = try decodePair(inputs[2], "UNWRAP_WETH")
+                guard refund.address == owner else { throw TradeRefusal.recipientMismatch(refund.address) }
+                guard refund.amount.isZero else { throw TradeRefusal.malformed("UNWRAP_WETH") }
+            }
             let wrap = try decodePair(inputs[0], "WRAP_ETH")
             let v3 = try decodeV3(inputs[1], deployment: deployment)
             guard wrap.address == addressThis, wrap.amount == context.value, wrap.amount == v3.amountIn else {
@@ -202,8 +234,21 @@ public enum UniswapCalldata {
             guard unwrap.address == owner else { throw TradeRefusal.recipientMismatch(unwrap.address) }
             guard unwrap.amount == v3.minOut else { throw TradeRefusal.malformed("UNWRAP_WETH") }
             swap = (v3.tokens[0], .zero, v3.amountIn, unwrap.amount, v3.minOut)
-        case [Command.v4Swap]:
+        case [Command.v4Swap], [Command.v4Swap, Command.sweep]:
             let v4 = try decodeV4(inputs[0], deployment: deployment)
+            // Vendendo a moeda nativa (moeda zero na v4), o `SWEEP(0, dono, 0)` devolve o `msg.value` que o `SETTLE_ALL`
+            // nao pagou: obrigatorio na quente, ausente na fria. Vendendo token, nunca ha `SWEEP`.
+            guard (commands.count == 2) == (v4.input.isZero && context.intent.refundsNativeLeftover) else {
+                throw TradeRefusal.malformed("SWEEP")
+            }
+            if commands.count == 2 {
+                let values = try strict(sweepTypes, inputs[1], "SWEEP")
+                let token = try ABIRead.address(values[0], "SWEEP")
+                let recipient = try ABIRead.address(values[1], "SWEEP")
+                guard token.isZero else { throw TradeRefusal.malformed("SWEEP") }
+                guard recipient == owner else { throw TradeRefusal.recipientMismatch(recipient) }
+                guard try ABIRead.uint(values[2], "SWEEP").isZero else { throw TradeRefusal.malformed("SWEEP") }
+            }
             swap = (v4.input, v4.output, v4.amountIn, v4.minOut, v4.minOut)
         default:
             throw TradeRefusal.malformed("commands 0x" + Hex.encode(commands))

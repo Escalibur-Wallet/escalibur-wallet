@@ -62,8 +62,10 @@ public enum ColdTronOrder {
 }
 
 public enum ColdXRPOrder {
-    /// A taxa que a base aceita (`apps/ripple/helpers.py`: 10 drops a 1 XRP) e o maior valor.
-    static let feeRange: ClosedRange<UInt64> = 10...1_000_000
+    /// A taxa que o aparelho aceita: de 10 drops (`apps/ripple/helpers.py`) ao teto do plano (`XRPLPlanner.maxFeeDrops`,
+    /// 1.000 drops), o mesmo que a Cold 2.13.1.8 passou a recusar acima (`escalibur_forma.ripple_payment`, 11/12/2026). Antes
+    /// ia ate 1 XRP, o limite da base da Trezor, que o plano nunca alcanca.
+    static let feeRange: ClosedRange<UInt64> = 10...1_000
     static let maximumDrops: UInt64 = 100_000_000_000_000_000
     /// As marcas que a OfferCreate pode levar no aparelho: tfPassive, tfImmediateOrCancel, tfFillOrKill e tfSell
     /// (formato-xrp-stellar.md). O tfFullyCanonicalSig o aparelho liga sozinho.

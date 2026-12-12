@@ -234,11 +234,16 @@ final class UpdateRequiredWindow {
         showing = (version, mandatory, allowEmergency, unchecked)
     }
 
-    func hide() {
+    /// `animated: false`: some ja, sem o esmaecer (o modo calculadora travando, com o app talvez no fundo).
+    func hide(animated: Bool = true) {
         guard let window else { return }
-        UIView.animate(withDuration: 0.3, animations: { window.alpha = 0 }, completion: { _ in
+        if animated {
+            UIView.animate(withDuration: 0.3, animations: { window.alpha = 0 }, completion: { _ in
+                window.isHidden = true
+            })
+        } else {
             window.isHidden = true
-        })
+        }
         self.window = nil
         showing = nil
     }
@@ -277,11 +282,16 @@ final class UpdateAlarmWindow {
         Self.visible.insert(ObjectIdentifier(self))
     }
 
-    func hide() {
+    /// `animated: false`: some ja, sem o esmaecer (o modo calculadora travando, com o app talvez no fundo).
+    func hide(animated: Bool = true) {
         guard let window else { return }
-        UIView.animate(withDuration: 0.3, animations: { window.alpha = 0 }, completion: { _ in
+        if animated {
+            UIView.animate(withDuration: 0.3, animations: { window.alpha = 0 }, completion: { _ in
+                window.isHidden = true
+            })
+        } else {
             window.isHidden = true
-        })
+        }
         self.window = nil
         showing = nil
         Self.visible.remove(ObjectIdentifier(self))

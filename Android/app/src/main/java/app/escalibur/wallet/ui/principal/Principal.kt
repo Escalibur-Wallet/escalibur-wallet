@@ -162,6 +162,12 @@ object Navegacao {
         pilha.clear()
     }
 
+    /** Travou: as folhas e as telas cheias saem (o Receber, o envio, a folha de adicionar moeda) e nao voltam depois do PIN.
+     * As abas e as pilhas de cada aba ficam, como as do iPhone (`Router.closeOnLock`). */
+    fun fecharAoTravar() {
+        sobre.clear()
+    }
+
     /** O app apagado volta ao comeco: a carteira nova abre na aba Carteira, sem tela aberta em lugar nenhum. */
     fun recomecar() {
         aba = Aba.carteira
@@ -182,6 +188,13 @@ object Navegacao {
 @Composable
 fun Principal() {
     val estado = App.estado
+    // Travou e esta tela ainda esmaece (os 150 ms do `Crossfade` da Raiz): o estado ja e o travado, com a lista de carteiras
+    // vazia, e o ramo de baixo mostrava "Sua primeira carteira" por um instante (teste no emulador de 11/12/2026). Nada da
+    // carteira nem dessa oferta aparece enquanto sai.
+    if (estado.fase != "unlocked") {
+        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize())
+        return
+    }
     var ofereceuBiometria by rememberSaveable { mutableStateOf(false) }
     var primeiraVez by rememberSaveable { mutableStateOf(estado.carteiras.isEmpty()) }
     if (estado.carteiras.isEmpty() || primeiraVez) {

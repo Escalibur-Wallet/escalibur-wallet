@@ -545,4 +545,51 @@ struct CalculatorModeTests {
         // A RK nao esta no bilhete.
         _ = newFace
     }
+
+    @Test("Android: o modo e o Super Security nao ligam juntos, recusado dentro do cofre, sem pedido, tentativa nem bilhete")
+    func androidNeverTogether() throws {
+        // O Super Security ligado: ligar o modo recusa antes do PIN e do rosto.
+        let (vault, store, wrapper, _) = try makeNormal()
+        wrapper.calculatorTicketAllowed = false
+        try vault.enableHardened(pin: secure(pin), reason: "ligar", confirmReason: "conferir", check: { _ in })
+        let faces = wrapper.faces
+        let failures = vault.failureCount()
+        #expect(throws: RootKeyVault.Failure.hardenedModeActive) { try vault.enableCalculatorMode(pin: secure(pin), reason: "ligar") }
+        let face = try vault.hardenedFace(reason: "ligar")
+        #expect(throws: RootKeyVault.Failure.hardenedModeActive) { try vault.enableCalculatorMode(pin: secure(pin), face: face) }
+        #expect(store.probe("calc.modo") == .absent)
+        #expect(store.probe("and.calc") == .absent)
+        #expect(vault.failureCount() == failures)
+        #expect(wrapper.faces == faces + 1)
+        // A marca que apareceu por fora (a corrida que a ponte nao via): a troca de PIN no Super Security nao grava o bilhete.
+        try store.add(Data([1]), account: "calc.modo", protection: .standard, context: nil)
+        let record = try vault.readHardened()
+        #expect(throws: RootKeyVault.Failure.hardenedModeActive) { try vault.writeCalculatorTicketLocked(header: record.header, pin: secure(pin)) }
+        #expect(store.probe("and.calc") == .absent)
+
+        // O modo ligado (modo normal): ligar o Super Security recusa antes de tudo, e tambem com a marca que nao se le.
+        let (normal, normalStore, normalWrapper, _) = try makeCalculator()
+        normalWrapper.calculatorTicketAllowed = false
+        let before = normalWrapper.faces
+        #expect(throws: RootKeyVault.Failure.calculatorModeOn) {
+            try normal.enableHardened(pin: secure(pin), reason: "ligar", confirmReason: "conferir", check: { _ in })
+        }
+        #expect(normalWrapper.faces == before)
+        #expect(normal.securityMode == .normal)
+        #expect(normalStore.probe("rk.and") == .absent)
+        try normal.disableCalculatorMode(pin: secure(pin), reason: "desligar")
+        normalStore.unknown = ["calc.modo"]
+        #expect(throws: RootKeyVault.Failure.calculatorModeOn) {
+            try normal.enableHardened(pin: secure(pin), reason: "ligar", confirmReason: "conferir", check: { _ in })
+        }
+        normalStore.unknown = []
+        // Sem a marca, liga como sempre.
+        try normal.enableHardened(pin: secure(pin), reason: "ligar", confirmReason: "conferir", check: { _ in })
+        #expect(normal.securityMode == .hardened)
+
+        // O iPhone continua andando com os dois juntos.
+        let (iphone, iphoneStore, _, _) = try makeHardenedCalculator()
+        #expect(iphone.securityMode == .hardened)
+        #expect(iphoneStore.probe("and.calc") == .present)
+    }
 }

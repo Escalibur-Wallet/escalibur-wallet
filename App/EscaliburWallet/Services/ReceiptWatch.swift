@@ -344,7 +344,9 @@ enum BackgroundCheck {
     static func reschedule() {
         let prices = PriceAlertStore.load()
         let receipts = ReceiptWatchStore.load()
-        if (prices.enabled && !prices.coins.isEmpty) || receipts.enabled || !LimitOrderWatchStore.load().orders.isEmpty
+        // As gemeas das ordens nas duas tambem: o vigia delas roda nesta checagem, como no Android (`Vigias.precisaDeAgenda`).
+        let orders = LimitOrderWatchStore.load()
+        if (prices.enabled && !prices.coins.isEmpty) || receipts.enabled || !orders.orders.isEmpty || !(orders.migrated().twinWatch ?? []).isEmpty
             || WidgetSnapshot.read() != nil {
             PriceAlertCenter.schedule()
         } else {

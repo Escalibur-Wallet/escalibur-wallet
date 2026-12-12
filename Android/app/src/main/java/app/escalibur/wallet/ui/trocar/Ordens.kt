@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -84,10 +85,13 @@ import java.util.Date
  */
 @Composable
 fun OrdensAbertas(soComOrdens: Boolean, modifier: Modifier = Modifier) {
+    // A lista saiu da tela: a espera do "Renovar todas" para (revisao final de 08/12/2026, como no iOS).
+    DisposableEffect(Unit) { onDispose { FilaDeRenovacao.pararEspera() } }
     val dono = LocalLifecycleOwner.current
     val carteira = App.estado.carteira?.id
     var visiveis by remember(carteira) { mutableIntStateOf(10) }
     var detalhe by remember { mutableStateOf<LinhaDaOrdem?>(null) }
+    // A linha a cancelar: uma ordem, ou as gemeas (o popup pergunta quais).
     var cancelando by remember { mutableStateOf<LinhaDaOrdem?>(null) }
     var renovando by remember { mutableStateOf(false) }
     LaunchedEffect(carteira, ControleDasOrdens.pedido) {
@@ -113,6 +117,11 @@ fun OrdensAbertas(soComOrdens: Boolean, modifier: Modifier = Modifier) {
                      modifier = Modifier.clickable(role = Role.Button) { renovando = true }.padding(vertical = Espaco.xs))
             }
         }
+        // Item 4 (08/12/2026, como no iOS): a autorizacao ao livro que sobrou depois de uma ordem sair da lista.
+        val escopoDaSobra = rememberCoroutineScope()
+        o?.sobras?.forEach { sobra ->
+            CartaoDaAutorizacaoQueFicou(sobra) { escopoDaSobra.launch { runCatching { Api.objeto("ordens.esquecerSobra", JSONObject().put("id", sobra.id)) } } }
+        }
         when {
             o == null || o.carregando -> Row(Modifier.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically,
                                              horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
@@ -130,7 +139,15 @@ fun OrdensAbertas(soComOrdens: Boolean, modifier: Modifier = Modifier) {
             }
             else -> {
                 Column {
-                    for (ordem in o.ordens.take(visiveis)) LinhaDaOrdemAberta(ordem) { detalhe = ordem }
+                    for (ordem in o.ordens.take(visiveis)) {
+                        LinhaDaOrdemAberta(ordem) { detalhe = ordem }
+                        // A recusada pela CoW: a outra saida, ao lado do cancelar na cadeia (que fica na folha), como no iOS.
+                        ordem.retirarAutorizacao?.let { autorizacao ->
+                            BotaoSecundario(t("Retirar autorização"), Modifier.padding(bottom = Espaco.xs)) {
+                                Navegacao.cobrir { RevisaoDaRetirada(autorizacao.id) { ControleDasOrdens.reler() } }
+                            }
+                        }
+                    }
                     for (terminada in o.terminadas) LinhaDaTerminada(terminada)
                 }
                 // De 10 em 10.
@@ -156,35 +173,55 @@ fun OrdensAbertas(soComOrdens: Boolean, modifier: Modifier = Modifier) {
         val comecar = { livro: String -> renovando = false; FilaDeRenovacao.comecar(o.renovaveis, livro) }
         AlertaDoIos(
             t("Renovar todas as ordens"),
-            if (o.renovarComLivro) t("Cada ordem é cancelada na rede e criada de novo, com o mesmo preço e prazo novo de 30 dias, onde você escolher. Uma revisão por ordem; o cancelamento na rede custa a taxa da rede. Nas duas, cada ordem precisa vender o saldo inteiro do token.")
-            else t("Cada ordem é cancelada na rede e criada de novo na CoW, com o mesmo preço e prazo novo de 30 dias. Uma revisão por ordem; o cancelamento na rede custa a taxa da rede."),
+            // A espera, dita antes de comecar (revisao de 08/12/2026, como no iOS): com os minutos das redes das ordens.
+            (if (o.renovarComLivro) t("Cada ordem é cancelada na rede e criada de novo, com o mesmo preço e prazo novo de 30 dias, onde você escolher. Cada cancelamento tem a sua revisão e custa a taxa da rede. Se escolher Nas duas, cada ordem vira duas ordens separadas, uma na CoW e outra na 1inch: se as duas executarem, você vende o dobro.")
+            else t("Cada ordem é cancelada na rede e criada de novo na CoW, com o mesmo preço e prazo novo de 30 dias. Uma revisão por ordem; o cancelamento na rede custa a taxa da rede."))
+                + (o.esperaDeRenovar?.let { "\n\n" + it } ?: ""),
             cancelar = BotaoDeAlerta(t("Agora não")) { renovando = false },
             acoes = if (o.renovarComLivro) listOf(
-                BotaoDeAlerta(t("Só na 1inch")) { comecar("oneInch") },
                 BotaoDeAlerta(t("Só na CoW")) { comecar("cow") },
+                BotaoDeAlerta(t("Só na 1inch")) { comecar("oneInch") },
                 BotaoDeAlerta(t("Nas duas")) { comecar("both") },
             ) else listOf(BotaoDeAlerta(t("Renovar na CoW")) { comecar("cow") }),
             aoFechar = { renovando = false },
         )
     }
-    // O cancelamento pergunta num popup, no meio da tela.
+    // O cancelamento pergunta num popup, no meio da tela. Nas gemeas, quais: as duas (a da 1inch primeiro), ou so uma.
     cancelando?.let { ordem ->
-        Confirmacao(
+        val gemea = ordem.gemea
+        if (gemea == null) Confirmacao(
             t("Cancelar esta ordem?"), ordem.explicacao, t("Cancelar a ordem"),
             aoConfirmar = {
                 cancelando = null
-                Navegacao.cobrir { RevisaoDoCancelamento(ordem.id) }
+                FilaDeRenovacao.cancelar(listOf(ordem.id))
             },
             aoCancelar = { cancelando = null }, tituloDoCancelar = t("Manter a ordem"),
+        ) else AlertaDoIos(
+            t("Cancelar esta ordem?"), ordem.explicacao,
+            cancelar = BotaoDeAlerta(t("Manter a ordem")) { cancelando = null },
+            acoes = listOf(
+                BotaoDeAlerta(t("Cancelar as duas"), cor = Paleta.baixa) { cancelando = null; FilaDeRenovacao.cancelar(listOf(gemea, ordem.id)) },
+                BotaoDeAlerta(t("Cancelar só a da CoW")) { cancelando = null; FilaDeRenovacao.cancelar(listOf(ordem.id)) },
+                BotaoDeAlerta(t("Cancelar só a da 1inch")) { cancelando = null; FilaDeRenovacao.cancelar(listOf(gemea)) },
+            ),
+            aoFechar = { cancelando = null },
         )
     }
 }
 
-/** A revisao do cancelamento de uma ordem: a mesma revisao, PIN e assinatura de qualquer plano. */
+/**
+ * A revisao do cancelamento de uma ordem: a mesma revisao, PIN e assinatura de qualquer plano. `naFila`: parte do
+ * "Cancelar as duas" ou do "Renovar todas": o envio chama a proxima revisao, e fechar sem enviar para as que faltam.
+ */
 @Composable
-fun RevisaoDoCancelamento(ordem: String) {
+fun RevisaoDoCancelamento(ordem: String, naFila: Boolean = false) {
     val controle = remember { ControleDaTroca("cancelamento") }
-    RevisaoDaTroca(controle, encerra = true) { it.trabalhar("troca.cancelar", JSONObject().put("ordem", ordem)) }
+    var saiu by remember { mutableStateOf(false) }
+    if (naFila) DisposableEffect(Unit) { onDispose { if (!saiu) FilaDeRenovacao.parar() } }
+    RevisaoDaTroca(controle, encerra = true, aoSair = {
+        saiu = true
+        if (naFila) FilaDeRenovacao.proxima()
+    }) { it.trabalhar("troca.cancelar", JSONObject().put("ordem", ordem)) }
 }
 
 @Composable
@@ -196,15 +233,27 @@ private fun LinhaDaOrdemAberta(ordem: LinhaDaOrdem, acao: () -> Unit) {
         LogoDaOrdem(ordem.vende, ordem.rede, ordem.redeCoingecko)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(ordem.titulo, style = estilo(Tipo.linha), color = Paleta.tinta)
+            if (ordem.livros.isNotEmpty()) EtiquetasDoLivro(ordem.livros)
             Text(ordem.detalhe, style = estilo(Tipo.nota), color = Paleta.tintaSuave)
             ordem.preco?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave, maxLines = 1) }
             if (ordem.fracao != null) Text(vencimento(ordem.vence), style = estilo(Tipo.nota), color = Paleta.tintaApagada)
-            if (ordem.semConfirmacao) Text(t("Sem confirmação da CoW"), style = estilo(Tipo.nota), color = Paleta.cautela)
+            if (ordem.semConfirmacao) Text(ordem.etiquetaDaGuardada ?: t("Sem confirmação da CoW"), style = estilo(Tipo.nota), color = Paleta.cautela)
             ordem.notaDoLivro?.let { Text(it, style = estilo(Tipo.nota), color = if (ordem.perdeuParaIrma) Paleta.cautela else Paleta.tintaApagada) }
         }
         val fracao = ordem.fracao
         if (fracao != null) AnelDoPreenchimento(fracao, 44.dp)
         else Text(vencimento(ordem.vence), style = estilo(Tipo.nota), color = Paleta.tintaSuave, textAlign = TextAlign.End)
+    }
+}
+
+/** As etiquetas do livro numa linha: "CoW", "1inch", ou as duas nas gemeas, como no iOS. */
+@Composable
+private fun EtiquetasDoLivro(livros: List<LivroDaOrdem>) {
+    Row(Modifier.padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(Espaco.xxs)) {
+        for (livro in livros) {
+            Text(livro.nome, style = estilo(Tipo.rotulo), color = if (livro.semSaldo) Paleta.cautela else Paleta.tinta,
+                 modifier = Modifier.clip(CircleShape).background(Paleta.trilho).padding(horizontal = 8.dp, vertical = 2.dp))
+        }
     }
 }
 
@@ -288,12 +337,26 @@ private fun FolhaDaOrdem(ordem: LinhaDaOrdem, podeAssinar: Boolean, aoFechar: ()
             Text(
                 when {
                     !podeAssinar -> t("Esta carteira só acompanha: para mudar ou cancelar, abra a carteira que assina.")
-                    ordem.semConfirmacao -> t("A CoW disse que recusou esta ordem, ou não respondeu com certeza. A ordem assinada vale até vencer, e só o cancelamento na cadeia garante que ela não executa.")
-                    ordem.podeEditar -> t("Uma ordem assinada não muda. Editar abre esta ordem com os valores dela; na revisão, ela é cancelada e a nova é criada, nesta ordem.")
+                    ordem.semConfirmacao -> ordem.notaDaGuardada ?: t("A CoW disse que recusou esta ordem, ou não respondeu com certeza. A ordem assinada vale até vencer, e só o cancelamento na cadeia garante que ela não executa.")
+                    ordem.podeEditar && ordem.notaDoEditar == null -> t("Uma ordem assinada não muda. Editar abre esta ordem com os valores dela; na revisão, ela é cancelada e a nova é criada, nesta ordem.")
                     else -> ordem.explicacao
                 },
                 style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.padding(top = Espaco.sm),
             )
+            // A da 1inch e as gemeas: o Editar muda so o "Refazer quando vencer", e a folha diz isso (como no iOS).
+            if (podeAssinar && !ordem.semConfirmacao && ordem.podeEditar) {
+                ordem.notaDoEditar?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.padding(top = Espaco.sm)) }
+            }
+            // A espera da edicao, dita antes (revisao de 08/12/2026, como no iOS): com os minutos da rede desta ordem.
+            if (podeAssinar && !ordem.semConfirmacao && ordem.podeEditar) {
+                ordem.esperaDaEdicao?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave, modifier = Modifier.padding(top = Espaco.xs)) }
+            }
+            // A recusada pela CoW: retirar a autorizacao, ao lado do cancelar na cadeia (como no iOS).
+            ordem.retirarAutorizacao?.let { autorizacao ->
+                BotaoSecundario(t("Retirar autorização"), Modifier.padding(top = Espaco.md)) {
+                    fechar { Navegacao.cobrir { RevisaoDaRetirada(autorizacao.id) { ControleDasOrdens.reler() } } }
+                }
+            }
             if (ordem.podeCancelar) {
                 // A guardada so cancela: editar criaria outra ordem pela mesma CoW que nao confirmou esta.
                 if (ordem.podeEditar) BotaoSecundario(t("Editar a ordem"), Modifier.padding(top = Espaco.md)) { fechar(aoEditar) }
@@ -371,12 +434,59 @@ fun vencimento(vence: Long?): String {
 fun PerguntaDasVencidas() {
     val escopo = rememberCoroutineScope()
     var pergunta by remember { mutableStateOf<JSONObject?>(null) }
+    // M4 (08/12/2026, como no iOS): a troca de ordem cujo cancelamento a rede provou, e o aviso da que saiu.
+    var troca by remember { mutableStateOf<JSONObject?>(null) }
+    var avisoDaTroca by remember { mutableStateOf<String?>(null) }
+    fun ler(resposta: JSONObject?) {
+        pergunta = resposta?.optJSONObject("pergunta")
+        troca = resposta?.optJSONObject("troca")
+        avisoDaTroca = resposta?.opcional("avisoDaTroca")
+    }
     var continuar by remember { mutableStateOf(true) }
     var decidiu by remember { mutableStateOf(false) }
-    LaunchedEffect(App.estado.carteira?.id, Ciclo.vinda) {
+    LaunchedEffect(App.estado.carteira?.id, Ciclo.vinda, FilaDeRenovacao.trocasConferidas) {
         // Depois da carteira aparecer: a folha por cima da tela que ainda carrega assustava.
         delay(900)
-        pergunta = runCatching { Api.objeto("ordens.vencidas").optJSONObject("pergunta") }.getOrNull()
+        ler(runCatching { Api.objeto("ordens.vencidas") }.getOrNull())
+    }
+    fun trocar(metodo: String, id: String = "") {
+        escopo.launch { ler(runCatching { Api.objeto(metodo, JSONObject().put("id", id)) }.getOrNull()) }
+    }
+    troca?.let { tr ->
+        val idDaTroca = tr.getString("id")
+        Folha(tr.optString("titulo"), aoFechar = { if (decidiu) decidiu = false else trocar("ordens.adiarTroca", idDaTroca) }) { fechar ->
+            Column(Modifier.fillMaxWidth().padding(horizontal = Espaco.margem).padding(bottom = Espaco.md)) {
+                Text(tr.optString("texto"), style = estilo(Tipo.corpo), color = Paleta.tintaSuave)
+                // M3 (como no iOS): abaixo de metade do mercado, nao cria por aqui; abaixo de 98%, o toque e o aceite explicito.
+                if (!tr.optBoolean("bloqueia")) {
+                    BotaoPrimario(if (tr.optBoolean("pedeAceite")) t("Criar mesmo assim") else t("Criar a ordem nova"), Modifier.padding(top = Espaco.lg)) {
+                        decidiu = true
+                        fechar {
+                            troca = null
+                            Navegacao.cobrir { RevisaoDaTrocaRetomada(idDaTroca) }
+                        }
+                    }
+                }
+                BotaoTerciario(t("Desistir"), Modifier.fillMaxWidth()) {
+                    decidiu = true
+                    fechar { trocar("ordens.desistirTroca", idDaTroca) }
+                }
+                BotaoTerciario(t("Agora não"), Modifier.fillMaxWidth()) {
+                    decidiu = true
+                    fechar { trocar("ordens.adiarTroca", idDaTroca) }
+                }
+            }
+        }
+        return
+    }
+    avisoDaTroca?.let { aviso ->
+        Folha(t("A ordem nova não foi criada"), aoFechar = { trocar("ordens.vistoAvisoDaTroca") }) { fechar ->
+            Column(Modifier.fillMaxWidth().padding(horizontal = Espaco.margem).padding(bottom = Espaco.md)) {
+                Text(aviso, style = estilo(Tipo.corpo), color = Paleta.tintaSuave)
+                BotaoPrimario(t("Entendi"), Modifier.padding(top = Espaco.lg)) { fechar { trocar("ordens.vistoAvisoDaTroca") } }
+            }
+        }
+        return
     }
     val p = pergunta ?: return
     val id = p.getString("id")

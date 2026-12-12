@@ -52,6 +52,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -88,6 +89,8 @@ import kotlinx.coroutines.delay
 import app.escalibur.wallet.ui.objetos
 import app.escalibur.wallet.ui.Formato
 import app.escalibur.wallet.ui.comp.AcaoRapida
+import app.escalibur.wallet.ui.comp.AlertaDoIos
+import app.escalibur.wallet.ui.comp.BotaoDeAlerta
 import app.escalibur.wallet.ui.comp.BotaoSecundario
 import app.escalibur.wallet.ui.comp.Esqueleto
 import app.escalibur.wallet.ui.comp.Faixa
@@ -219,6 +222,7 @@ fun TelaDaCarteira() {
             }
             NumeroDoSaldo(total, unidade, ocultar, Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.xxs))
             LinhaDaVariacao(variacao, retrato, unidade, ocultar, Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.xxs))
+            LinhaForaDoTotal(retrato, ocultar)
 
             Row(Modifier.fillMaxWidth().padding(horizontal = Espaco.xs).padding(top = Espaco.lg)) {
                 if (!carteira.observacao) {
@@ -345,6 +349,28 @@ private fun LinhaDaVariacaoAgora(variacao: Double, retrato: Retrato, unidade: St
                       Modifier.alignByBaseline(), variacao)
         Text(if (retrato.falhas.isEmpty()) "24h" else t("24h, sem %@", retrato.falhas.joinToString(", ")), style = estilo(Tipo.nota), color = Paleta.tintaApagada,
              modifier = Modifier.alignByBaseline())
+    }
+}
+
+/**
+ * O que tem valor e nao entrou no total (tokens que chegaram sozinhos, com preco de uma fonte so): uma linha discreta sob o
+ * total, e o toque explica (revisao de 08/12/2026, como no iOS).
+ */
+@Composable
+private fun LinhaForaDoTotal(retrato: Retrato, oculto: Boolean) {
+    if (oculto || retrato.tokensForaDoTotal <= 0 || retrato.valorForaDoTotal < 0.01) return
+    var explicando by remember { mutableStateOf(false) }
+    val valor = Formato.valor(retrato.valorForaDoTotal, retrato.moeda)
+    Text(if (retrato.tokensForaDoTotal == 1) t("≈ %@ em 1 token fora do total", valor)
+         else t("≈ %@ em %lld tokens fora do total", valor, retrato.tokensForaDoTotal),
+         style = estilo(Tipo.nota), color = Paleta.tintaApagada,
+         modifier = Modifier.padding(horizontal = Espaco.margem).heightIn(min = 28.dp).clickable { explicando = true }.wrapContentHeight(Alignment.CenterVertically))
+    if (explicando) {
+        AlertaDoIos(
+            t("Fora do total"),
+            t("Tokens que chegaram sem você pedir têm preço de uma fonte só. O valor deles é uma estimativa e não entra no total. Eles ficam em Outros tokens."),
+            cancelar = BotaoDeAlerta(t("OK"), acao = { explicando = false }), acoes = emptyList(), aoFechar = { explicando = false },
+        )
     }
 }
 
@@ -505,7 +531,7 @@ fun LinhaDeAtivo(linha: Linha, oculto: Boolean, unidade: String, taxa: Double?, 
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(linha.simbolo, style = estilo(Tipo.linha), color = Paleta.tinta, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (linha.custom) SeloDeToken(TipoDeSelo.custom)
+                if (linha.custom) SeloDeToken(if (linha.imita) TipoDeSelo.suspeito else TipoDeSelo.custom)
                 val preco = linha.preco
                 if (preco != null) {
                     Text(Formato.preco(mostrado(preco), unidadeMostrada), style = estilo(Tipo.nota), color = Paleta.tintaSuave, maxLines = 1)
@@ -524,8 +550,10 @@ fun LinhaDeAtivo(linha: Linha, oculto: Boolean, unidade: String, taxa: Double?, 
             if (!oculto && valor == null && Saldos.esperandoPreco(linha)) {
                 Esqueleto(72.dp, 14.dp, Modifier.padding(vertical = 3.dp))
             } else {
-                Text(if (oculto) "••••" else valor?.let { Formato.valor(mostrado(it), unidadeMostrada) } ?: t("sem preço"),
-                     style = estilo(Tipo.linha), color = Paleta.tinta, maxLines = 1)
+                // Fora do total (token que chegou sozinho, preco de uma fonte so): o valor com "≈", em tom apagado.
+                val estimativa = linha.foraDoTotal && !oculto && valor != null
+                Text(if (oculto) "••••" else valor?.let { (if (estimativa) "≈ " else "") + Formato.valor(mostrado(it), unidadeMostrada) } ?: t("sem preço"),
+                     style = estilo(Tipo.linha), color = if (estimativa) Paleta.tintaSuave else Paleta.tinta, maxLines = 1)
             }
             Text(
                 if (oculto) "••••" else Formato.cripto(linha.total, linha.casas, linha.simbolo, if (linha.estavel) Formato.EstiloCripto.estavel else Formato.EstiloCripto.lista),
@@ -574,7 +602,7 @@ private fun OutrosTokens(outros: List<Outro>, suspeitos: List<Outro>, oculto: Bo
                 Icone(if (abertos) Icones.acima else Icones.abaixo, Paleta.tintaApagada, tamanho = 13.dp)
             }
             if (abertos) {
-                Text(t("Fora da lista verificada. Sem preço confiável, ficam fora do saldo total."), style = estilo(Tipo.nota), color = Paleta.tintaSuave,
+                Text(t("Fora da lista verificada. O valor com ≈ é estimativa de uma fonte só e fica fora do saldo total."), style = estilo(Tipo.nota), color = Paleta.tintaSuave,
                      modifier = Modifier.padding(horizontal = Espaco.margem))
                 Column(Modifier.padding(top = Espaco.xs)) { for (outro in outros) LinhaDeOutroToken(outro, oculto, moeda) }
             }
@@ -614,7 +642,8 @@ private fun LinhaDeOutroToken(outro: Outro, oculto: Boolean, moeda: String) {
             Text(outro.simbolo, style = estilo(Tipo.linha), color = Paleta.tinta, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 SeloDeToken(if (outro.suspeito) TipoDeSelo.suspeito else TipoDeSelo.naoVerificado)
-                Text(t("na %@", Redes.rede(outro.rede)?.nome ?: outro.rede), style = estilo(Tipo.nota), color = Paleta.tintaSuave, maxLines = 1)
+                Text(t("na %@", Redes.rede(outro.rede)?.nome ?: outro.rede) + (outro.ponte?.let { " · $it" } ?: ""),
+                     style = estilo(Tipo.nota), color = Paleta.tintaSuave, maxLines = 1)
             }
         }
         AoOcultar(oculto) { oculto ->
@@ -622,7 +651,9 @@ private fun LinhaDeOutroToken(outro: Outro, oculto: Boolean, moeda: String) {
             val valor = outro.valor
             when {
                 oculto -> Text("R$ ••••••", style = estilo(Tipo.linha), color = Paleta.tinta)
-                valor != null -> Text(Formato.valor(valor, moeda), style = estilo(Tipo.linha), color = Paleta.tinta, maxLines = 1)
+                // O que so chegou: estimativa de uma fonte so, fora do total, com "≈" e em tom apagado (C1).
+                valor != null -> Text((if (outro.foraDoTotal) "≈ " else "") + Formato.valor(valor, moeda), style = estilo(Tipo.linha),
+                                      color = if (outro.foraDoTotal) Paleta.tintaSuave else Paleta.tinta, maxLines = 1)
                 else -> Text(t("sem preço"), style = estilo(Tipo.nota), color = Paleta.tintaApagada, maxLines = 1)
             }
             Text(if (oculto) "••••" else Formato.cripto(outro.quantidade, outro.casas, null), style = estilo(Tipo.nota), color = Paleta.tintaSuave, maxLines = 1)
@@ -644,7 +675,7 @@ private fun Distribuicao(linhas: List<Linha>, oculto: Boolean) {
     // volta (a legenda mostra a porcentagem real), como no iOS: la uma fatia de bilionesimos (a BNB
     // Frog Inu) derrubava o grafico na troca de moeda.
     val fatias = remember(linhas) {
-        val comValor = linhas.mapNotNull { l -> l.valor?.takeIf { it.isFinite() && it > 0 }?.let { Fatia(l.id, l.simbolo, it, CorDoLogo.de(contexto, l.coingecko)) } }
+        val comValor = linhas.filter { !it.foraDoTotal }.mapNotNull { l -> l.valor?.takeIf { it.isFinite() && it > 0 }?.let { Fatia(l.id, l.simbolo, it, CorDoLogo.de(contexto, l.coingecko)) } }
             .sortedByDescending { it.valor }
         val soma = comValor.sumOf { it.valor }
         if (!soma.isFinite() || soma <= 0) return@remember emptyList()

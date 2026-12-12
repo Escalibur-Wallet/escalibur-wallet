@@ -23,8 +23,22 @@ final class SendAmountTests: XCTestCase {
         app.launch()
         let field = app.textFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 30))
-        field.tap()
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "o teclado numerico nao abriu")
+        // A folha do envio abre sozinha por cima da Carteira, e o campo entra na arvore de acessibilidade ainda no meio da
+        // subida: na rodada completa de 09/12/2026 o toque chegou 0,6 s depois, no fim da animacao, o campo nao ficou com o
+        // foco e o teclado nunca subiu (o video mostra a folha ainda assentando). Antes de tocar, a folha parada no lugar; e,
+        // se o toque ainda assim cair na transicao, outro toque (o que se confere aqui e o toque fora e o Max, nao a subida).
+        var settled = field.frame
+        for _ in 0..<20 {
+            usleep(250_000)
+            if field.frame == settled { break }
+            settled = field.frame
+        }
+        var keyboardOpened = false
+        for _ in 0..<3 where !keyboardOpened {
+            field.tap()
+            keyboardOpened = app.keyboards.firstMatch.waitForExistence(timeout: 3)
+        }
+        XCTAssertTrue(keyboardOpened, "o teclado numerico nao abriu")
         // Um toque no meio da tela, fora do campo e dos botoes.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.62)).tap()
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: app.keyboards.firstMatch)

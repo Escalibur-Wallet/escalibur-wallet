@@ -4,7 +4,8 @@ import XCTest
 /// aparecendo na Carteira, em Receber e em Enviar. A carteira de teste (frase publica
 /// "abandon ... about") recebe tokens de golpe de verdade na Base e na Tron, e tem o
 /// "OpenAI" (sem cara de golpe) na Base: e ele que vira moeda custom aqui. Le a rede de
-/// verdade, como os outros testes da carteira de teste.
+/// verdade, como os outros testes da carteira de teste; a leitura do contrato pode dar
+/// risco alto nele, e entao ele entra pelo "Adicionar mesmo assim".
 final class CustomTokenTests: XCTestCase {
     var shots: String? { ProcessInfo.processInfo.environment["ESCALIBUR_FOTOS"] }
     static let openAI = "0xd77cD3531c306204069684F48Af23F1213FE0165"
@@ -17,9 +18,11 @@ final class CustomTokenTests: XCTestCase {
         if let shots { try? app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "\(shots)/\(name).png")) }
     }
 
-    func launch(reset: Bool = true) -> XCUIApplication {
+    /// `ownAccounts`: com `-sem-outra-chave`, para as telas de endereco. As redes EVM da carteira de teste herdam a recusa do
+    /// contrato instalado (EIP-7702) na Ethereum da rede de verdade (`SecurityFlowHelpers`).
+    func launch(reset: Bool = true, ownAccounts: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = reset ? ["-reset", "-demo"] : ["-demo"]
+        app.launchArguments = (reset ? ["-reset", "-demo"] : ["-demo"]) + (ownAccounts ? ["-sem-outra-chave"] : [])
         app.launch()
         XCTAssertTrue(app.buttons["Receber"].firstMatch.waitForExistence(timeout: 30))
         return app
@@ -69,7 +72,7 @@ final class CustomTokenTests: XCTestCase {
     }
 
     func testAddCustomCoinAppearsEverywhere() {
-        let app = launch()
+        let app = launch(ownAccounts: true)
         let manage = app.buttons["gerenciar-ativos"]
         XCTAssertTrue(manage.waitForExistence(timeout: 10))
         // Enquanto os saldos chegam, o cartao do total muda de altura e o "Gerenciar"
@@ -93,12 +96,29 @@ final class CustomTokenTests: XCTestCase {
         field.typeText(Self.openAI)
         app.buttons["ler-na-rede"].tap()
         let confirm = app.buttons["adicionar-a-carteira"]
-        XCTAssertTrue(confirm.waitForExistence(timeout: 60))
+        let anyway = app.buttons["adicionar-mesmo-assim"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 60) || anyway.exists)
         XCTAssertTrue(app.staticTexts["Não verificado pela Escalibur"].exists)
         XCTAssertTrue(app.staticTexts["Base"].exists, "a rede achada pelo contrato nao e a Base")
         shot("m2-previa", app)
-        scroll(to: confirm, in: app)
-        confirm.tap()
+        // A leitura do contrato decide o botao: enquanto le, o "Adicionar a carteira" espera; com risco alto (o OpenAI, em
+        // 09/12/2026: "O dono pode tirar tokens da sua carteira"), a principal vira "Nao adicionar", e adicionar fica no
+        // "Adicionar mesmo assim", com a confirmacao.
+        // O cabecalho do cartao diz "Leitura do contrato, <veredito>"; lendo, o veredito e "Lendo o contrato".
+        let read = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'leitura-contrato' AND label BEGINSWITH 'Leitura do contrato, ' AND NOT (label CONTAINS 'Lendo')")).firstMatch
+        XCTAssertTrue(read.waitForExistence(timeout: 60), "a leitura do contrato nao terminou")
+        if anyway.exists {
+            scroll(to: anyway, in: app)
+            anyway.tap()
+            let alert = app.alerts.firstMatch
+            XCTAssertTrue(alert.waitForExistence(timeout: 5), "sem a confirmacao do risco alto")
+            shot("m3-risco-alto", app)
+            alert.buttons["Adicionar"].tap()
+        } else {
+            scroll(to: confirm, in: app)
+            confirm.tap()
+        }
         // De volta a Gerenciar ativos, com a moeda na lista de moedas custom.
         XCTAssertTrue(app.buttons["Remover OpenAI"].waitForExistence(timeout: 10))
         shot("g1-gerenciar", app)
@@ -121,7 +141,7 @@ final class CustomTokenTests: XCTestCase {
         // Receber: a moeda custom e uma linha propria, marcada. A moeda ficou salva:
         // reabre o app sem apagar.
         app.terminate()
-        let again = launch(reset: false)
+        let again = launch(reset: false, ownAccounts: true)
         receiveAndSend(again)
     }
 
@@ -135,12 +155,13 @@ final class CustomTokenTests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         shot("r5-receber-custom", app)
         row.tap()
-        // O contrato num cartao a parte, que nao se confunde com o endereco (17/10/2026).
-        XCTAssertTrue(app.descendants(matching: .any)["receber-contrato"].firstMatch.waitForExistence(timeout: 10))
+        // O endereco da Base, e o contrato num cartao a parte, que nao se confunde com ele (17/10/2026).
+        XCTAssertTrue(app.staticTexts["pela rede Base"].waitForExistence(timeout: 15), "a moeda custom nao abriu no endereco da Base")
+        XCTAssertTrue(app.descendants(matching: .any)["receber-contrato"].firstMatch.waitForExistence(timeout: 10), "sem o cartao do contrato")
         app.terminate()
 
         // Enviar: aparece no seletor, com o selo, e abre o envio.
-        let sendApp = launch(reset: false)
+        let sendApp = launch(reset: false, ownAccounts: true)
         sendApp.buttons["Enviar"].firstMatch.tap()
         sendFlow(sendApp)
     }

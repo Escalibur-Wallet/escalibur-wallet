@@ -55,11 +55,18 @@ struct AptosSendEngine: SendEngine {
             let order = try Order(request)
             let at = now()
             let state = try await reader.accountState(owner: order.sender, destination: order.destination)
-            let estimation = try AptosPlanner.estimationTransaction(owner: order.owner, to: request.destination, state: state, now: at)
+            let estimation: AptosRawTransaction
+            do {
+                estimation = try AptosPlanner.estimationTransaction(owner: order.owner, to: request.destination, state: state, now: at)
+            } catch AptosPlanError.insufficientBalance(let needed, let available) where !available.isZero {
+                // Tem APT, e nem o gas minimo cabe: o saldo e a falta (antes, erro, e a tela ficava sem resposta).
+                return .native(maximum: BigUInt(), free: available, fee: needed, chain: .aptos)
+            }
             let gasUsed = try await reader.estimateGasUsed(estimation, publicKey: order.owner.publicKey)
             let maxGas = try AptosPlanner.maxGas(forGasUsed: gasUsed, price: state.gasUnitPrice)
-            return Spendable(
-                amount: try AptosPlanner.maximumSendable(state, gasUsed: gasUsed),
+            return .native(
+                maximum: try AptosPlanner.maximumSendable(state, gasUsed: gasUsed), free: BigUInt(state.balance),
+                fee: BigUInt(maxGas) * BigUInt(state.gasUnitPrice), chain: .aptos,
                 reserveNote: nil,
                 feeNote: AptosEngineText.feeNote(maximum: maxGas * state.gasUnitPrice, createsAccount: !state.destinationExists)
             )

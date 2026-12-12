@@ -150,7 +150,10 @@ enum SolanaEngineFixtures {
         let request = try #require(transaction.signingRequests.first)
         let seed = testSeed()
         defer { seed.wipe() }
-        let signature = try Ed25519.sign(request.payload, seed: seed)
+        // Como o assinador do app (Signer.swift, `hedged: true`): no Android a Ed25519 da BoringSSL e deterministica, e dois
+        // envios iguais davam a mesma assinatura e o mesmo id, um acompanhamento caindo no estado do outro (11/12/2026). No
+        // iPhone o CryptoKit ja sorteia, e nada muda.
+        let signature = try Ed25519.sign(request.payload, seed: seed, hedged: true)
         return try transaction.assemble(with: [ProducedSignature(bytes: signature)])
     }
 }
@@ -294,6 +297,17 @@ actor RecordedSolanaNetwork: SolanaEngineNetwork {
         return value
     }
 
+    /// Cotacoes pedidas ao `/quote` (sem o dono). A gravada e a da proposta do par, sem as instrucoes.
+    var quoteRequests = 0
+    func swapQuote(sellMint: SolanaPublicKey, buyMint: SolanaPublicKey, amount: UInt64, slippageBps: UInt16) async throws -> SolanaSwapQuote {
+        quoteRequests += 1
+        guard let p = proposals[Self.pair(sellMint, buyMint)] else { throw SolanaSwapProposalError.malformed("sem gravacao") }
+        return SolanaSwapQuote(
+            inputMint: p.inputMint, outputMint: p.outputMint, inAmount: p.inAmount, outAmount: p.outAmount,
+            otherAmountThreshold: p.otherAmountThreshold, slippageBps: p.slippageBps, platformFeeBps: nil, priceImpactPercent: p.priceImpactPercent
+        )
+    }
+
     func swapProposal(
         sellMint: SolanaPublicKey, buyMint: SolanaPublicKey, amount: UInt64, slippageBps: UInt16, taker: SolanaPublicKey, maxAccounts: Int?
     ) async throws -> SolanaSwapProposal {
@@ -311,25 +325,59 @@ actor RecordedSolanaNetwork: SolanaEngineNetwork {
         }
     }
 
+    /// O estado de antes das contas gravaveis da rota: de pool (de outro programa), salvo as trocadas pelo teste.
+    var routeAccountOverrides: [SolanaPublicKey: SolanaAccountSnapshot] = [:]
+    var routeAccountsFail = false
+    func setRouteAccount(_ snapshot: SolanaAccountSnapshot) { routeAccountOverrides[snapshot.address] = snapshot }
+    func setRouteAccountsFail(_ value: Bool) { routeAccountsFail = value }
+
+    func routeAccounts(_ addresses: [SolanaPublicKey]) async throws -> [SolanaAccountSnapshot] {
+        if routeAccountsFail { throw ConsensusFailure(answers: 1) }
+        return addresses.map {
+            routeAccountOverrides[$0] ?? SolanaAccountSnapshot(address: $0, exists: true, lamports: 1_000_000, programOwner: SolanaProgramID.jupiterV6)
+        }
+    }
+
     func planSwap(
         walletID: UUID, owner: SolanaOwner, sellMint: SolanaPublicKey, buyMint: SolanaPublicKey, amountIn: BigUInt, slippageBps: UInt16,
-        minimumOutShown: BigUInt, reference: TradeMarketReference
+        minimumOutShown: BigUInt, reference: TradeMarketReference, acceptedBelowMarketBps: Int?
     ) async throws -> SigningPlan {
         shownMinimums.append(minimumOutShown)
         references.append(reference)
         let intent = SolanaSwapIntent(
             sell: try await swapAsset(mint: sellMint), buy: try await swapAsset(mint: buyMint), amountIn: amountIn, slippageBps: slippageBps,
-            minimumOutShown: minimumOutShown, reference: reference
+            minimumOutShown: minimumOutShown, reference: reference, acceptedBelowMarketBps: acceptedBelowMarketBps
         )
-        let queued = planProposals.isEmpty ? nil : planProposals.removeFirst()
-        guard let proposal = queued ?? proposals[Self.pair(sellMint, buyMint)], let accounts = swapAccountsValue else {
-            throw SolanaSwapProposalError.malformed("sem gravacao")
+        // O mesmo caminho do `SolanaPlanningService.planSwap`: proposta com o dono, tabelas e estado de antes
+        // em duas fontes, rascunho e, se nao couber num pacote ou mexer em outra conta do dono, rota menor.
+        guard let accounts = swapAccountsValue else { throw SolanaSwapProposalError.malformed("sem gravacao") }
+        var lastError: Error = SolanaSwapError.plan(.transactionTooLarge(0))
+        for maxAccounts in SolanaTradeEngine.routeAccountLimits {
+            let proposal: SolanaSwapProposal
+            if planProposals.isEmpty {
+                proposal = try await swapProposal(
+                    sellMint: sellMint, buyMint: buyMint, amount: amountIn.uint64 ?? 0, slippageBps: slippageBps, taker: owner.publicKey,
+                    maxAccounts: maxAccounts
+                )
+            } else {
+                requestedRouteLimits.append(maxAccounts)
+                proposal = planProposals.removeFirst()
+            }
+            let tables = try await lookupTables(proposal.lookupTableAddresses)
+            let writable = proposal.swapInstruction.accounts.filter(\.isWritable).map(\.publicKey)
+            do {
+                let draft = try SolanaSwapPlanner.draft(
+                    walletID: walletID, owner: owner, intent: intent, proposal: proposal, lookupTables: tables, accounts: accounts,
+                    routeAccounts: try await routeAccounts(writable), network: try F.state(balance: balance)
+                )
+                return try SolanaSwapPlanner.plan(draft, simulations: Self.both(Self.honestSimulation(draft)))
+            } catch SolanaSwapError.plan(.transactionTooLarge(let size)) {
+                lastError = SolanaSwapError.plan(.transactionTooLarge(size))
+            } catch SolanaSwapError.routeWritesOtherOwnerAccount(let address) {
+                lastError = SolanaSwapError.routeWritesOtherOwnerAccount(address)
+            }
         }
-        let draft = try SolanaSwapPlanner.draft(
-            walletID: walletID, owner: owner, intent: intent, proposal: proposal, lookupTables: tables, accounts: accounts,
-            network: try F.state(balance: balance)
-        )
-        return try SolanaSwapPlanner.plan(draft, simulations: Self.both(Self.honestSimulation(draft)))
+        throw lastError
     }
 
     /// Uma simulacao que mostra exatamente o que a rota promete nas contas do dono.
@@ -355,6 +403,11 @@ actor RecordedSolanaNetwork: SolanaEngineNetwork {
                 tokenMint: intent.buy.mint, tokenOwner: owner, tokenAmount: previous + minimum
             ))
         }
+        // As contas que a rota pode gravar, que a simulacao tambem devolve (S1): contas de pool, de outro programa.
+        let known = accounts.map(\.address) + draft.accounts.guarded.map(\.address)
+        accounts += draft.simulationAccounts.filter { !known.contains($0) }.map {
+            SolanaAccountSnapshot(address: $0, exists: true, lamports: 1_000_000, programOwner: SolanaProgramID.jupiterV6)
+        }
         return SolanaSimulationOutcome(error: nil, unitsConsumed: 150_000, accounts: accounts)
     }
 
@@ -373,10 +426,36 @@ actor RecordedSolanaNetwork: SolanaEngineNetwork {
         return SolanaBroadcastReceipt(signature: signed.id, acceptedBy: ["gravado"], rejections: [:])
     }
 
-    func signatureStatus(_ signature: String, searchHistory: Bool) async throws -> SolanaSignatureStatus? {
+    /// Os dois provedores sorteados: o primeiro com o status gravado; o segundo igual, salvo ajuste (`setSecondRecent`).
+    func signatureStatuses(_ signature: String, searchHistory: Bool) async throws -> [SolanaSignatureStatus?] {
         statusQueries.append(searchHistory)
         if statusFails { throw HTTPClient.Failure.timeout }
-        return searchHistory ? (historyStatuses[signature] ?? recentStatuses[signature]) : recentStatuses[signature]
+        let first = searchHistory ? (historyStatuses[signature] ?? recentStatuses[signature]) : recentStatuses[signature]
+        if let second = secondRecent[signature] { return [first, second] }
+        return [first, first]
+    }
+
+    /// O que o segundo provedor sorteado diz no status recente, quando difere do primeiro (`.some(nil)`: nao conhece).
+    var secondRecent: [String: SolanaSignatureStatus?] = [:]
+    func setSecondRecent(_ id: String, _ status: SolanaSignatureStatus?) { secondRecent[id] = .some(status) }
+
+    /// `isBlockhashValid` de cada dono; sem ajuste, o blockhash ja nao vale em nenhum dos tres.
+    var blockhashValid: [Bool] = [false, false, false]
+    private(set) var blockhashQueries: [SolanaBlockhash] = []
+    func setBlockhashValid(_ value: [Bool]) { blockhashValid = value }
+
+    /// O slot em que o leitor diz ter lido o blockhash do plano, e os que o acompanhamento passou a `blockhashValidity`.
+    var readSlot: UInt64? = 7
+    private(set) var validityReadSlots: [UInt64?] = []
+    func setReadSlot(_ value: UInt64?) { readSlot = value }
+    func blockhashReadSlot(_ blockhash: SolanaBlockhash) async -> UInt64? { readSlot }
+
+    func blockhashValidity(_ blockhash: SolanaBlockhash, readSlot: UInt64?) async throws -> [Bool] {
+        blockhashQueries.append(blockhash)
+        validityReadSlots.append(readSlot)
+        if statusFails { throw HTTPClient.Failure.timeout }
+        guard blockhashValid.count >= 2 else { throw ConsensusFailure(answers: blockhashValid.count) }
+        return blockhashValid
     }
 
     func blockHeight() async throws -> UInt64 { height }

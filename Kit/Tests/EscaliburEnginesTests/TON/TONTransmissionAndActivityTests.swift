@@ -39,11 +39,11 @@ struct TONTransmissionAndActivityTests {
         let deadlines = TONSendEngine.Deadlines()
         let id = try await R.engine(try Self.accepting(hash), deadlines: deadlines).broadcast([signed], chain: .ton)
         #expect(id == Hex.encode(hash))
-        // Mensagem sem o corpo de uma carteira: o prazo mais longo dos dois (o da fria), e "venceu" nunca sai cedo.
-        #expect(await deadlines.deadline(for: id) == R.now.addingTimeInterval(TONPlanner.longestValidity))
+        // Mensagem sem o corpo de uma carteira: nada fica lembrado, e o acompanhamento nunca a da por vencida.
+        #expect(await deadlines.sent(for: id) == nil)
     }
 
-    @Test("Prazo do acompanhamento: o valid_until do corpo assinado, 2 minutos aqui e 600 s na fria, em V4R2 e V5R1")
+    @Test("Prazo do acompanhamento: a carteira, o seqno e o valid_until do corpo assinado, 2 minutos aqui e 600 s na fria, em V4R2 e V5R1")
     func deadlineByOrigin() throws {
         let key = [UInt8](repeating: 0x21, count: 32)
         let destino = TONAddress(workchain: 0, hash: [UInt8](repeating: 0x55, count: 32))
@@ -52,13 +52,13 @@ struct TONTransmissionAndActivityTests {
             for (seconds, deploy) in [(120.0, false), (600.0, true)] {
                 let until = UInt32(R.now.timeIntervalSince1970 + seconds)
                 let transfer = try TONTransfer(
-                    wallet: wallet, path: DefaultPaths.path(for: .ton), seqno: 1, validUntil: until,
+                    wallet: wallet, path: DefaultPaths.path(for: .ton), seqno: 77, validUntil: until,
                     messages: [TONOutgoingMessage(destination: destino, amount: 1, bounce: false, body: nil)],
                     mode: TONSendMode.standard | TONSendMode.ignoreErrors, deploy: deploy
                 )
                 let root = try transfer.externalMessage(body: try transfer.signedBody(signature: [UInt8](repeating: 7, count: 64)))
                 #expect(TONSendEngine.validUntil(root) == until, "\(version) \(seconds)")
-                #expect(TONSendEngine.deadline(root, sentAt: R.now) == R.now.addingTimeInterval(seconds), "\(version) \(seconds)")
+                #expect(TONSendEngine.sentMessage(root) == TONSentMessage(wallet: wallet.address, seqno: 77, validUntil: until), "\(version) \(seconds)")
             }
         }
     }
@@ -98,25 +98,129 @@ struct TONTransmissionAndActivityTests {
         #expect(status == .confirmed(detail: TONEngineText.confirmed))
     }
 
-    /// Respostas montadas no teste: a tonapi responde 404 e a toncenter, lista vazia.
-    @Test("Nada nas duas APIs: pendente ate um minuto depois do prazo, entao vencida; sem prazo, nunca vence")
-    func statusExpires() async throws {
-        let (signed, hash) = try Self.message()
+    /// O seqno gravado da carteira do dono (Fixtures/ton: `0xf966`).
+    static let recordedSeqno: UInt32 = 0xF966
+
+    /// Uma mensagem de verdade da carteira gravada, com o `seqno` e o `valid_until` pedidos.
+    static func walletMessage(seqno: UInt32, validUntil: UInt32) throws -> SignedTransaction {
+        let transfer = try TONTransfer(
+            wallet: R.wallet, path: R.ownerPath, seqno: seqno, validUntil: validUntil,
+            messages: [TONOutgoingMessage(destination: R.activeDestination, amount: 1, bounce: false, body: nil)],
+            mode: TONSendMode.standard | TONSendMode.ignoreErrors, deploy: false
+        )
+        let root = try transfer.externalMessage(body: try transfer.signedBody(signature: [UInt8](repeating: 7, count: 64)))
+        let boc = TONBOC.serialize(root)
+        return SignedTransaction(chainID: "ton", raw: boc, encoded: Data(boc).base64EncodedString(), id: Hex.encode(root.hash))
+    }
+
+    /// Os dois indexadores sem a mensagem (a tonapi responde 404 e a toncenter, lista vazia), a transmissao aceita e a hora
+    /// da rede de cada fonte (`gen_utime` do ultimo bloco da masterchain; nil: a fonte nao responde).
+    static func emptyIndexers(_ signed: SignedTransaction, tonapiTime: UInt64?, toncenterTime: UInt64?) throws -> R.Transport {
         let empty = try R.data("toncenter-transactionsByMessage-vazio")
+        let hash = Hex.decode(signed.id) ?? []
         let answer = Data("{\"ok\":true,\"result\":{\"hash\":\"\(Data(hash).base64EncodedString())\"}}".utf8)
-        let transport = try R.Transport { _, path, method, _ in
+        return try R.Transport { _, path, method, _ in
             if method == "sendBocReturnHash" { return answer }
             if path.hasSuffix("/blockchain/message") { return Data("{}".utf8) }
             if path.hasSuffix("/transaction") { throw HTTPClient.Failure.status(404) }
+            if path.hasSuffix("/blockchain/masterchain-head") {
+                guard let tonapiTime else { throw HTTPClient.Failure.timeout }
+                return Data(#"{"gen_utime":\#(tonapiTime)}"#.utf8)
+            }
+            if path.hasSuffix("/masterchainInfo") {
+                guard let toncenterTime else { throw HTTPClient.Failure.timeout }
+                return Data(#"{"last":{"gen_utime":"\#(toncenterTime)"}}"#.utf8)
+            }
             return path.hasSuffix("/transactionsByMessage") ? empty : nil
         }
+    }
+
+    static func unsure(_ id: String, context: String?) -> UnsureSend {
+        UnsureSend(wallet: UUID(), chainID: "ton", address: R.wallet.address.friendly(bounceable: false), hash: id, sentAt: R.now,
+                   asset: R.ton, amount: 1, recipient: nil, context: context)
+    }
+
+    @Test("A2: nada nas duas APIs so vence com a hora da REDE alem do prazo e o seqno da carteira parado nas duas fontes")
+    func statusExpires() async throws {
+        let until = UInt32(R.now.timeIntervalSince1970) + 120
+        let signed = try Self.walletMessage(seqno: Self.recordedSeqno, validUntil: until)
+        let late = R.now.addingTimeInterval(3_600)
+        let past = UInt64(until) + 61
+
+        // O relogio do aparelho bem alem do prazo, mas a hora da rede (a menor das duas fontes) ainda nao: pendente. Antes
+        // disto, o relogio do aparelho e os dois indexadores vazios bastavam para "nada saiu da conta".
+        for (tonapi, toncenter) in [(UInt64(until) - 5, past), (past, UInt64(until) + 60), (past + 500, UInt64(until))] {
+            let transport = try Self.emptyIndexers(signed, tonapiTime: tonapi, toncenterTime: toncenter)
+            let deadlines = TONSendEngine.Deadlines()
+            let id = try await R.engine(transport, deadlines: deadlines).broadcast([signed], chain: .ton)
+            #expect(await R.engine(transport, deadlines: deadlines, now: late).status(id, chain: .ton) == .pending)
+            #expect(await R.engine(transport, deadlines: deadlines, now: late).lookup(Self.unsure(id, context: nil), chain: .ton) == .noAnswer)
+        }
+        // Sem a hora da rede de uma das fontes: pendente.
+        let blind = try Self.emptyIndexers(signed, tonapiTime: past, toncenterTime: nil)
+        let blindDeadlines = TONSendEngine.Deadlines()
+        let blindID = try await R.engine(blind, deadlines: blindDeadlines).broadcast([signed], chain: .ton)
+        #expect(await R.engine(blind, deadlines: blindDeadlines, now: late).status(blindID, chain: .ton) == .pending)
+        #expect(await R.engine(blind, deadlines: blindDeadlines, now: late).lookup(Self.unsure(blindID, context: nil), chain: .ton) == .noAnswer)
+
+        // A hora da rede passou do prazo com folga nas duas fontes e o seqno da carteira ainda e o da mensagem: venceu.
+        let transport = try Self.emptyIndexers(signed, tonapiTime: past, toncenterTime: past + 3)
         let deadlines = TONSendEngine.Deadlines()
         let id = try await R.engine(transport, deadlines: deadlines).broadcast([signed], chain: .ton)
-        let deadline = R.now.addingTimeInterval(TONPlanner.longestValidity)
-        #expect(await R.engine(transport, deadlines: deadlines, now: deadline.addingTimeInterval(30)).status(id, chain: .ton) == .pending)
-        #expect(await R.engine(transport, deadlines: deadlines, now: deadline.addingTimeInterval(90)).status(id, chain: .ton)
+        // O relogio do aparelho antes do prazo so poupa a pergunta: pendente.
+        #expect(await R.engine(transport, deadlines: deadlines, now: R.now.addingTimeInterval(30)).status(id, chain: .ton) == .pending)
+        #expect(await R.engine(transport, deadlines: deadlines, now: late).status(id, chain: .ton)
             == .failed(reason: TONEngineText.failure("expired")))
-        #expect(await R.engine(transport, now: deadline.addingTimeInterval(3_600)).status(id, chain: .ton) == .pending)
+        #expect(await R.engine(transport, deadlines: deadlines, now: late).lookup(Self.unsure(id, context: nil), chain: .ton)
+            == .failed(reason: TONEngineText.failure("expired")))
+        // Sem o registro da memoria e sem `context` (o app reabriu, registro antigo): nunca vence.
+        #expect(await R.engine(transport, now: late).status(id, chain: .ton) == .pending)
+        #expect(await R.engine(transport, now: late).lookup(Self.unsure(id, context: nil), chain: .ton) == .notFound)
+    }
+
+    @Test("A2: indexadores vazios, hora da rede alem do prazo e seqno da carteira ja adiante: nunca venceu, o numero foi usado")
+    func statusSeqnoUsed() async throws {
+        let until = UInt32(R.now.timeIntervalSince1970) + 120
+        // A mensagem usou o seqno anterior ao que a carteira tem agora nas duas fontes: ela (ou outro envio) entrou.
+        let signed = try Self.walletMessage(seqno: Self.recordedSeqno - 1, validUntil: until)
+        let late = R.now.addingTimeInterval(3_600)
+        let transport = try Self.emptyIndexers(signed, tonapiTime: UInt64(until) + 600, toncenterTime: UInt64(until) + 600)
+        let deadlines = TONSendEngine.Deadlines()
+        let id = try await R.engine(transport, deadlines: deadlines).broadcast([signed], chain: .ton)
+        #expect(await R.engine(transport, deadlines: deadlines, now: late).status(id, chain: .ton) == .pending)
+        #expect(await R.engine(transport, deadlines: deadlines, now: late).lookup(Self.unsure(id, context: nil), chain: .ton)
+            == .seenUnclear(note: TONEngineText.seqnoUsed))
+        #expect(try await R.reader(transport).status(of: id, sent: TONSentMessage(wallet: R.wallet.address, seqno: Self.recordedSeqno - 1, validUntil: until), now: late)
+            == .failed(reason: "seqnoUsed"))
+        // Depois de reabrir o app, pelo `context` do registro: a mesma resposta.
+        let context = "ton|\(Self.recordedSeqno - 1)|\(until)"
+        #expect(await R.engine(transport, now: late).lookup(Self.unsure(id, context: context), chain: .ton) == .seenUnclear(note: TONEngineText.seqnoUsed))
+        // E com o seqno parado, pelo `context`: venceu; com o seqno da mensagem a frente do da carteira, nada se conclui.
+        #expect(await R.engine(transport, now: late).lookup(Self.unsure(id, context: "ton|\(Self.recordedSeqno)|\(until)"), chain: .ton)
+            == .failed(reason: TONEngineText.failure("expired")))
+        #expect(await R.engine(transport, now: late).lookup(Self.unsure(id, context: "ton|\(Self.recordedSeqno + 1)|\(until)"), chain: .ton) == .noAnswer)
+        // As duas fontes discordando do seqno: sem resposta.
+        let split = try R.Transport { host, path, method, _ in
+            if path.hasSuffix("/transaction") { throw HTTPClient.Failure.status(404) }
+            if path.hasSuffix("/blockchain/masterchain-head") { return Data(#"{"gen_utime":\#(UInt64(until) + 600)}"#.utf8) }
+            if path.hasSuffix("/masterchainInfo") { return Data(#"{"last":{"gen_utime":"\#(UInt64(until) + 600)"}}"#.utf8) }
+            if path.hasSuffix("/methods/seqno") { return Data(#"{"success":true,"exit_code":0,"stack":[{"type":"num","num":"0xf967"}]}"#.utf8) }
+            return path.hasSuffix("/transactionsByMessage") ? try R.data("toncenter-transactionsByMessage-vazio") : nil
+        }
+        #expect(await R.engine(split, now: late).lookup(Self.unsure(id, context: "ton|\(Self.recordedSeqno)|\(until)"), chain: .ton) == .noAnswer)
+    }
+
+    @Test("A2: o plano grava o seqno e o valid_until no registro dos envios sem resposta")
+    func unsureContext() async throws {
+        let engine = R.engine(try R.Transport())
+        let plan = try await engine.plan(R.request(asset: R.ton, amount: 1_000_000))
+        let transfer = try #require(plan.transactions.first as? TONTransfer)
+        let context = try #require(engine.unsureContext(for: plan))
+        #expect(context == "ton|\(transfer.seqno)|\(transfer.validUntil)")
+        let parsed = TONSendEngine.sentMessage(Self.unsure("00", context: context))
+        #expect(parsed == TONSentMessage(wallet: R.wallet.address, seqno: transfer.seqno, validUntil: transfer.validUntil))
+        #expect(TONSendEngine.sentMessage(Self.unsure("00", context: nil)) == nil)
+        #expect(TONSendEngine.sentMessage(Self.unsure("00", context: "nonce:abc")) == nil)
     }
 
     @Test("Falha de leitura no acompanhamento: pendente")

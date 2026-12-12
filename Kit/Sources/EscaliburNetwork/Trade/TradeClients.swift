@@ -39,7 +39,7 @@ public struct VeloraClient: TradeQuoteSource {
             ("destToken", TradeWire.token(intent.buy, native: TradeWire.eeee)), ("destDecimals", "\(intent.buy.decimals)"),
             ("amount", intent.amountIn.decimalString), ("side", "SELL"), ("network", "\(chainID)"), ("version", "6.2"),
             ("includeContractMethods", "swapExactAmountIn"), ("partner", "escalibur"),
-            ("userAddress", owner), ("receiver", owner), ("slippage", "\(intent.slippageBps)"),
+            ("userAddress", owner), ("receiver", owner), ("slippage", request.toleranceBpsText),
         ])
         let data: Data
         do {
@@ -134,17 +134,71 @@ public struct KyberSwapClient: TradeQuoteSource {
         ])
         do {
             let routes = try await client.get(routesURL, headers: Self.headers, timeout: 10)
-            let body = try Self.buildBody(routes: routes, intent: intent)
+            let body = try Self.buildBody(routes: routes, intent: intent, tolerance: request.toleranceBpsText)
             let build = try await client.post(base.appendingPathComponent("\(slug)/api/v1/route/build"), json: body, headers: Self.headers, timeout: 10)
-            return try Self.parse(routes: routes, build: build)
+            var proposal = try Self.parse(routes: routes, build: build)
+            // A1 (revisao final de 08/12/2026): com token que cobra taxa, o `amountOut` da KyberSwap ja vem sem a taxa do primeiro
+            // salto; o bruto do pool e o `GrossAmountOut` da rota. So a comparacao com o oraculo o usa.
+            proposal.grossEstimate = Self.grossAmountOut(routes)
+            return proposal
         } catch let failure as HTTPClient.Failure {
             if case .status(400) = failure { throw TradeProviderError.noRoute(provider) }
             throw TradeProviderError.http(provider, failure)
         }
     }
 
+    /// O `GrossAmountOut` do ULTIMO salto de cada caminho de `data.routeSummary.route`, somado, se a KyberSwap mandou em todos
+    /// (baixo 1 do fecho de 08/12/2026). Antes valia o maior numero com esse nome no JSON inteiro: o de um salto do meio, em
+    /// outro token e com outras casas, podia passar por bruto da rota. `nil` sem a rota, com um caminho vazio, ou com um
+    /// ultimo salto sem o campo.
+    static func grossAmountOut(_ routes: Data) -> BigUInt? {
+        guard let route = try? RawJSON.value(routes, path: ["data", "routeSummary", "route"]),
+              let paths = jsonElements(Array(route)), !paths.isEmpty,
+              let regex = try? NSRegularExpression(pattern: #""GrossAmountOut"\s*:\s*"?([0-9]{1,78})"#) else { return nil }
+        var total = BigUInt()
+        for path in paths {
+            guard let hops = jsonElements(path), let last = hops.last, let text = String(bytes: last, encoding: .utf8),
+                  let match = regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).last,
+                  let range = Range(match.range(at: 1), in: text), let value = BigUInt(decimal: String(text[range])) else { return nil }
+            total = total + value
+        }
+        return total
+    }
+
+    /// Os elementos de primeiro nivel de um array JSON, crus. `nil` se os bytes nao sao um array bem fechado.
+    static func jsonElements(_ bytes: [UInt8]) -> [[UInt8]]? {
+        var index = 0
+        while index < bytes.count, [0x20, 0x09, 0x0a, 0x0d].contains(bytes[index]) { index += 1 }
+        guard index < bytes.count, bytes[index] == 0x5b else { return nil }
+        var elements = [[UInt8]]()
+        var depth = 0, start = index + 1, inString = false, escaped = false
+        while index < bytes.count {
+            let byte = bytes[index]
+            if inString {
+                if escaped { escaped = false } else if byte == 0x5c { escaped = true } else if byte == 0x22 { inString = false }
+            } else if byte == 0x22 {
+                inString = true
+            } else if byte == 0x5b || byte == 0x7b {
+                depth += 1
+            } else if byte == 0x5d || byte == 0x7d {
+                depth -= 1
+                if depth == 0 {
+                    let last = Array(bytes[start..<index])
+                    if last.contains(where: { ![0x20, 0x09, 0x0a, 0x0d].contains($0) }) { elements.append(last) }
+                    return byte == 0x5d ? elements : nil
+                }
+            } else if byte == 0x2c, depth == 1 {
+                elements.append(Array(bytes[start..<index]))
+                start = index + 1
+            }
+            index += 1
+        }
+        return nil
+    }
+
     /// O corpo do build: o `routeSummary` cru, e os campos da carteira.
-    static func buildBody(routes: Data, intent: TradeIntent) throws -> Data {
+    /// `tolerance`: em bps, como numero JSON; sem valor, a do dono.
+    static func buildBody(routes: Data, intent: TradeIntent, tolerance: String? = nil) throws -> Data {
         let summary: Data
         do {
             summary = try RawJSON.value(routes, path: ["data", "routeSummary"])
@@ -152,7 +206,7 @@ public struct KyberSwapClient: TradeQuoteSource {
             throw TradeProviderError.noRoute(.kyberSwap)
         }
         let owner = TradeWire.lower(intent.owner)
-        let tail = #","sender":"\#(owner)","recipient":"\#(owner)","slippageTolerance":\#(intent.slippageBps),"source":"escalibur"}"#
+        let tail = #","sender":"\#(owner)","recipient":"\#(owner)","slippageTolerance":\#(tolerance ?? "\(intent.slippageBps)"),"source":"escalibur"}"#
         return Data(#"{"routeSummary":"#.utf8) + summary + Data(tail.utf8)
     }
 
@@ -228,13 +282,12 @@ public struct LiFiClient: TradeQuoteSource {
         }
         let owner = TradeWire.lower(intent.owner)
         // Tolerancia como fracao decimal: 50 bps = "0.005".
-        let slippage = TradeDecimal(mantissa: BigUInt(intent.slippageBps), scale: 4)
         let url = try TradeWire.url(base, "quote", [
             ("fromChain", "\(chainID)"), ("toChain", "\(chainID)"),
             ("fromToken", TradeWire.token(intent.sell, native: TradeWire.zero)),
             ("toToken", TradeWire.token(intent.buy, native: TradeWire.zero)),
             ("fromAmount", intent.amountIn.decimalString), ("fromAddress", owner), ("toAddress", owner),
-            ("slippage", Self.fraction(slippage)), ("integrator", "escalibur"), ("allowBridges", "none"),
+            ("slippage", request.toleranceFractionText), ("integrator", "escalibur"), ("allowBridges", "none"),
         ])
         do {
             return try Self.parse(try await client.get(url, timeout: 10))
@@ -304,6 +357,7 @@ public struct De1Client: TradeQuoteSource {
 
     static let hiddenSlippageBps: UInt32 = 10
     static let minimumSlippageBps: UInt32 = 5
+    static let minimumPinnedSlippageBps: UInt32 = 1
 
     public init(client: HTTPClient = .shared, base: URL = Endpoints.trade["de1"]!.baseURL) {
         self.client = client
@@ -315,8 +369,12 @@ public struct De1Client: TradeQuoteSource {
         guard let chainID = intent.chain.evmChainID, TradeAllowlist.router(for: .de1, on: intent.chain) != nil else {
             throw TradeProviderError.unsupported(provider)
         }
-        guard intent.slippageBps >= Self.hiddenSlippageBps + Self.minimumSlippageBps else { throw TradeProviderError.unsupported(provider) }
-        let slippage = TradeDecimal(mantissa: BigUInt(intent.slippageBps - Self.hiddenSlippageBps), scale: 2)
+        // No plano, com a tolerancia fixada no minimo mostrado: bps inteiros, para baixo, e a API aceita ate 0,01% (conferido
+        // ao vivo em 07/12/2026). Com a oculta, a De¹ so fixa o minimo mostrado se a recotacao estiver 0,11% ou mais acima dele.
+        let tolerance = request.toleranceWholeBps
+        let floor = request.pinnedToleranceE8 == nil ? Self.minimumSlippageBps : Self.minimumPinnedSlippageBps
+        guard tolerance >= Self.hiddenSlippageBps + floor else { throw TradeProviderError.unsupported(provider) }
+        let slippage = TradeDecimal(mantissa: BigUInt(tolerance - Self.hiddenSlippageBps), scale: 2)
         let url = try TradeWire.url(base, "\(chainID)/swap", [
             ("inTokenAddress", TradeWire.token(intent.sell, native: TradeWire.eeee)),
             ("outTokenAddress", TradeWire.token(intent.buy, native: TradeWire.eeee)),

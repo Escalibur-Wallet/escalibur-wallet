@@ -159,7 +159,7 @@ public actor SuiReader {
                 tally.add(.failure(error), provider: provider)
             }
         }
-        return try tally.receipt(chainID: Chain.sui.id, id: id, provisional: provisional)
+        return try tally.receipt(chainID: Chain.sui.id, id: id, provisional: provisional, refusalNeedsEveryAnswer: true)
     }
 
     /// A transacao pelo digesto, em dois provedores (`BatchGetTransactions`, que diz "nao
@@ -184,13 +184,21 @@ public actor SuiReader {
         switch (readings[0], readings[1]) {
         case (.found(let a, let checkpointA), .found(let b, let checkpointB)) where a == b && checkpointA != nil && checkpointB != nil:
             if a { return .confirmed(block: min(checkpointA ?? 0, checkpointB ?? 0), confirmations: nil) }
-            guard await Quorum.everyoneSays(readings[0], await pool.available(), pool: pool, lookup) else { return .pending }
+            // Sem todos, ninguem sabe ainda: erro de leitura, e nao "pendente" (o registro dos envios sem resposta lia
+            // "pendente" como "a rede conhece" e soltava a conta, revisao de 08/12/2026).
+            // Tambem quem esta no banco do disjuntor (`ProviderPool.everyone`, B10 da revisao de 08/12/2026).
+            guard await Quorum.everyoneSays(readings[0], await pool.everyone(), pool: pool, lookup) else {
+                throw ReaderError.notEnoughProviders(needed: Quorum.floorOfEveryone(pool), got: 2)
+            }
             return .failed(reason: "execution")
         case (.found, _), (_, .found):
             return .pending
         case (.notFound, .notFound):
             if let validUntilEpoch, try await currentEpoch() > validUntilEpoch {
-                guard await Quorum.everyoneSays(Lookup.notFound, await pool.available(), pool: pool, lookup) else { return .pending }
+                // A vencida que nem todos confirmam nunca entrou para ninguem: "pendente" viraria "a rede conhece".
+                guard await Quorum.everyoneSays(Lookup.notFound, await pool.everyone(), pool: pool, lookup) else {
+                    throw ReaderError.notEnoughProviders(needed: Quorum.floorOfEveryone(pool), got: 2)
+                }
                 return .failed(reason: "expired")
             }
             return .notFound

@@ -101,6 +101,8 @@ import app.escalibur.wallet.ui.comp.Logos
 import app.escalibur.wallet.ui.comp.SeloDaRede
 import app.escalibur.wallet.ui.comp.toqueDeSelecao
 import app.escalibur.wallet.ui.receber.CampoDeBusca
+import app.escalibur.wallet.ui.receber.AtivoRecebivel
+import app.escalibur.wallet.ui.receber.opcional
 import app.escalibur.wallet.ui.t
 import app.escalibur.wallet.ui.tema.Altura
 import app.escalibur.wallet.ui.tema.Espaco
@@ -108,6 +110,10 @@ import app.escalibur.wallet.ui.tema.Paleta
 import app.escalibur.wallet.ui.tema.Raio
 import app.escalibur.wallet.ui.tema.Tipo
 import app.escalibur.wallet.ui.tema.estilo
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
@@ -157,10 +163,12 @@ internal fun CaixaDeValor(
                     val rolando = calculado && editavel && !focado && texto.isNotEmpty() && !passou
                     if (texto.isEmpty()) Text(dica, style = estiloDoValor.copy(color = Paleta.tintaMorta), maxLines = 1)
                     if (editavel) CampoDeNumero(texto, if (rolando) estiloDoValor.copy(color = Color.Transparent) else estiloDoValor,
-                                                Modifier.fillMaxWidth().onFocusChanged { focado = it.isFocused; aoFoco?.invoke(it.isFocused) }, aoDigitar)
-                    else Text(texto, style = estiloDoValor, maxLines = 1)
+                                                Modifier.fillMaxWidth().onFocusChanged { focado = it.isFocused; aoFoco?.invoke(it.isFocused) },
+                                                casas = ativo?.casas, aoDigitar = aoDigitar)
+                    else Text(MilharNaTela.agrupado(texto), style = estiloDoValor, maxLines = 1)
                     if (rolando) {
-                        TextoNumerico(texto, estiloDoValor, if (recalculando) Paleta.tintaSuave else estiloDoValor.color,
+                        // Com o milhar da regiao, como o campo mostra ao digitar.
+                        TextoNumerico(MilharNaTela.agrupado(texto), estiloDoValor, if (recalculando) Paleta.tintaSuave else estiloDoValor.color,
                                       Modifier.graphicsLayer { alpha = if (!recalculando) 1f else if (parado) 0.7f else pulso.value },
                                       texto.replace(Formato.decimal, ".").toDoubleOrNull())
                     }
@@ -170,8 +178,14 @@ internal fun CaixaDeValor(
         }
         // A linha de baixo fica sempre, mesmo vazia, como no iOS: as caixas tem a mesma altura.
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.xs)) {
-            Text(emMoeda ?: " ", style = estilo(Tipo.nota), color = if (texto.isEmpty()) Paleta.tintaApagada else Paleta.tintaSuave,
-                 modifier = Modifier.weight(1f), maxLines = 1)
+            // O texto que o leitor nao entende: a linha diz o que fazer, em vez do botao morto sem explicacao (como no iOS).
+            val erro = if (editavel && (!calculado || focado)) ativo?.let { EntradaDeNumero.nota(texto, it.casas) } else null
+            if (erro != null) {
+                Text(erro, style = estilo(Tipo.nota), color = Paleta.baixa, modifier = Modifier.weight(1f))
+            } else {
+                Text(emMoeda ?: " ", style = estilo(Tipo.nota), color = if (texto.isEmpty()) Paleta.tintaApagada else Paleta.tintaSuave,
+                     modifier = Modifier.weight(1f), maxLines = 1)
+            }
             if (recalculando) {
                 Text(t("Recalculando"), style = estilo(Tipo.nota), color = Paleta.tintaApagada, maxLines = 1,
                      modifier = Modifier.graphicsLayer { alpha = if (parado) 0.7f else pulso.value })
@@ -238,20 +252,173 @@ private fun ReguaDePorcento(porcento: Int, aoMudar: (Int) -> Unit) {
 }
 
 /**
- * O campo de um numero. O que se digita fica como esta; o texto que vem de fora (a fracao do saldo,
- * o preco de agora, outra rede) entra com o cursor no fim.
+ * A regra do campo de numero da troca, da ordem limite e da ponte (pentest final de 07/12/2026), a mesma do iOS
+ * (`TradeAmountInput`, no nucleo): o que o dono ve no campo e exatamente o que o leitor le (`Formato.lerQuantidade`).
+ *
+ * O texto guardado e "limpo" (so algarismos e, no maximo, um decimal da regiao) ou e um texto colado que o leitor nao
+ * entende, guardado como veio para o campo ficar em erro. O milhar so existe na tela (`MilharNaTela`).
+ *
+ * - Digitando (um caractere por vez): o ponto ou a virgula tocados viram o decimal da regiao na hora (o teclado que so tem
+ *   "." no Brasil escreve ","); um segundo decimal e ignorado; o que nao e algarismo nao entra.
+ * - Colando (ou trocando varios caracteres de uma vez): o texto vai ao leitor. Se ele entende ("1.000" no Brasil e mil,
+ *   "1.000,50", "0,05"), fica o valor limpo, e a tela mostra com o milhar. Se nao entende ("1.5" no Brasil), fica como veio
+ *   e o campo fica em erro: nada e adivinhado. Uma excecao, onde nao ha o que adivinhar: o outro sinal depois de nada ou
+ *   so de zeros ("0.05", ".5", "0.0000000002") so pode ser decimal, e vira o da regiao.
+ */
+internal object EntradaDeNumero {
+    private const val maximo = 40
+    /** As casas com que o leitor e consultado so para saber se o texto e um numero. */
+    private const val casasDaSonda = 60
+
+    private fun algarismo(c: Char): Boolean = c in '0'..'9'
+
+    fun limpo(cru: String): Boolean {
+        val partes = cru.split(Formato.decimal)
+        return partes.size <= 2 && partes.all { parte -> parte.all(::algarismo) }
+    }
+
+    /** O texto guardado depois de uma edicao: `cru` e o que o campo tinha, `novo` o que passou a ter. */
+    fun editado(novo: String, cru: String): String {
+        if (limpo(cru)) {
+            umaEdicao(novo, cru)?.let { (antes, inserido, depois) ->
+                if (inserido == '.' || inserido == ',') {
+                    // O separador tocado e o decimal da regiao. Ja havendo um, a tecla nao faz nada.
+                    if (cru.contains(Formato.decimal)) return cru
+                    return (antes.filter(::algarismo) + Formato.decimal + depois.filter(::algarismo)).take(maximo)
+                }
+                val decimal = Formato.decimal[0]
+                return novo.filter { algarismo(it) || it == decimal }.take(maximo)
+            }
+        }
+        // Colado: o leitor decide.
+        var candidato = novo.filterNot { it == ' ' || it == '\u00A0' || it == '\u202F' || it == '\u2009' || it == '\n' || it == '\t' }.take(maximo)
+        if (candidato.isEmpty()) return candidato
+        if (Formato.lerQuantidade(candidato, casasDaSonda) == null) {
+            // O leitor recusou. O unico caso em que o outro sinal so pode ser decimal: um so, sem o decimal da regiao, e
+            // antes dele nada ou so zeros ("0.05", ".5", "0.0000000002" e "00.1" no Brasil; ",5" e "0,05" em ingles).
+            // Milhar nunca comeca com zero. E o preco copiado de um site: antes ficava o campo em erro e o botao morto.
+            val trocado = decimalDepoisDeZeros(candidato) ?: return candidato
+            if (Formato.lerQuantidade(trocado, casasDaSonda) == null) return candidato
+            candidato = trocado
+        }
+        return if (limpo(candidato)) candidato else candidato.replace(Formato.milhar, "")
+    }
+
+    /**
+     * `texto` com o outro sinal ("." onde o decimal e ",", "," onde e ".") trocado pelo decimal da regiao, so quando ele
+     * nao pode ser milhar: aparece uma vez, nao ha decimal da regiao, e a parte antes dele e vazia ou so zeros. "1.5" e
+     * "1.000" nao entram (ambiguos: "1.000" e mil no Brasil, e "1.5" continua recusado). O mesmo do nucleo
+     * (`TradeAmountInput.leadingZeroDecimal`).
+     */
+    internal fun decimalDepoisDeZeros(texto: String): String? {
+        val outro = when (Formato.decimal) {
+            "," -> '.'
+            "." -> ','
+            else -> return null
+        }
+        if (texto.contains(Formato.decimal) || texto.count { it == outro } != 1) return null
+        val onde = texto.indexOf(outro)
+        if (!texto.substring(0, onde).all { it == '0' }) return null
+        return texto.substring(0, onde) + Formato.decimal + texto.substring(onde + 1)
+    }
+
+    /**
+     * A linha de erro embaixo de um campo de numero cujo texto o leitor nao le com as casas do campo; `null` com o campo
+     * vazio ou lido. Os mesmos textos do iOS (`TradeAmountInput.fieldNote`): o separador da regiao quando o texto nem e
+     * numero para o leitor, e as casas do campo quando sobram.
+     */
+    fun nota(texto: String, casas: Int): String? {
+        if (texto.isEmpty() || Formato.lerQuantidade(texto, casas) != null) return null
+        if (Formato.lerQuantidade(texto, maxOf(casas, casasDaSonda)) != null) return t("Casas decimais demais. Este campo aceita até %lld.", casas)
+        return when (Formato.decimal) {
+            "," -> t("Não entendi este número. Use vírgula nas casas decimais.")
+            "." -> t("Não entendi este número. Use ponto nas casas decimais.")
+            else -> t("Não entendi este número.")
+        }
+    }
+
+    /** `novo` difere de `antigo` por um caractere inserido, apagado ou trocado: o antes, o inserido (se houve) e o depois. */
+    private fun umaEdicao(novo: String, antigo: String): Triple<String, Char?, String>? {
+        if (novo == antigo) return null
+        var inicio = 0
+        while (inicio < minOf(novo.length, antigo.length) && novo[inicio] == antigo[inicio]) inicio++
+        var fimNovo = novo.length
+        var fimAntigo = antigo.length
+        while (fimNovo > inicio && fimAntigo > inicio && novo[fimNovo - 1] == antigo[fimAntigo - 1]) {
+            fimNovo--
+            fimAntigo--
+        }
+        if (fimNovo - inicio > 1 || fimAntigo - inicio > 1) return null
+        return Triple(novo.substring(0, inicio), if (fimNovo - inicio == 1) novo[inicio] else null, novo.substring(fimNovo))
+    }
+}
+
+/**
+ * O separador de milhar da regiao no campo, so na tela (como o campo do envio): "10000000" aparece "10.000.000" (e
+ * "10,000,000" em ingles; na India, "1,00,00,000", com os grupos do ICU, `Formato.separaDepois`). O texto guardado e o que se digitou; o mapa de posicoes leva o cursor para o lugar certo dos
+ * dois lados. O texto que nao e limpo (o colado que o leitor nao entende, o calculado que ja vem agrupado) aparece como esta.
+ */
+internal object MilharNaTela : VisualTransformation {
+    fun agrupado(cru: String): String = filter(AnnotatedString(cru)).text.text
+
+    override fun filter(text: AnnotatedString): TransformedText {
+        val cru = text.text
+        if (!EntradaDeNumero.limpo(cru)) return TransformedText(text, OffsetMapping.Identity)
+        val fim = cru.indexOf(Formato.decimal).let { if (it < 0) cru.length else it }
+        val inteiro = cru.substring(0, fim)
+        if (inteiro.length <= Formato.grupoPrimario) return TransformedText(text, OffsetMapping.Identity)
+        val grupo = Formato.milhar
+        // Onde cada posicao do texto digitado cai no texto mostrado.
+        val ida = IntArray(cru.length + 1)
+        val saida = StringBuilder()
+        for (i in cru.indices) {
+            ida[i] = saida.length
+            saida.append(cru[i])
+            val restam = inteiro.length - 1 - i
+            if (i < inteiro.length - 1 && Formato.separaDepois(restam)) saida.append(grupo)
+        }
+        ida[cru.length] = saida.length
+        val mostrado = saida.toString()
+        return TransformedText(AnnotatedString(mostrado), object : OffsetMapping {
+            override fun originalToTransformed(offset: Int): Int = ida[offset.coerceIn(0, cru.length)]
+            override fun transformedToOriginal(offset: Int): Int {
+                val alvo = offset.coerceIn(0, mostrado.length)
+                var original = 0
+                while (original < cru.length && ida[original + 1] <= alvo) original++
+                return original
+            }
+        })
+    }
+}
+
+/**
+ * O campo de um numero (`EntradaDeNumero`): o separador tocado vira o decimal da regiao, o milhar aparece enquanto se
+ * digita, e o colado vai ao leitor. O texto que vem de fora (a fracao do saldo, o preco de agora, outra rede) entra com o
+ * cursor no fim. `casas`: as do numero deste campo; com texto que o leitor nao entende, o campo fica em erro.
  */
 @Composable
-internal fun CampoDeNumero(texto: String, estilo: TextStyle, modifier: Modifier, aoDigitar: (String) -> Unit) {
+internal fun CampoDeNumero(texto: String, estilo: TextStyle, modifier: Modifier, casas: Int? = null, aoDigitar: (String) -> Unit) {
     var campo by remember { mutableStateOf(TextFieldValue(texto, TextRange(texto.length))) }
     LaunchedEffect(texto) { if (campo.text != texto) campo = TextFieldValue(texto, TextRange(texto.length)) }
+    val ilegivel = casas != null && campo.text.isNotEmpty() && Formato.lerQuantidade(campo.text, casas) == null
     BasicTextField(
         campo, { novo ->
-            val filtrado = novo.text.filter { it.isDigit() || it == ',' || it == '.' }.take(40)
-            campo = if (filtrado == novo.text) novo else TextFieldValue(filtrado, TextRange(filtrado.length))
-            if (filtrado != texto) aoDigitar(filtrado)
+            // So o cursor ou a selecao mudou.
+            if (novo.text == campo.text) {
+                campo = novo
+                return@BasicTextField
+            }
+            val guardado = EntradaDeNumero.editado(novo.text, campo.text)
+            campo = when {
+                guardado == novo.text -> novo
+                // O separador trocado pelo decimal da regiao: o cursor fica onde estava.
+                guardado.length == novo.text.length -> TextFieldValue(guardado, novo.selection)
+                else -> TextFieldValue(guardado, TextRange(guardado.length))
+            }
+            if (guardado != texto) aoDigitar(guardado)
         },
-        singleLine = true, textStyle = estilo, cursorBrush = SolidColor(Paleta.acento),
+        singleLine = true, textStyle = if (ilegivel && estilo.color != Color.Transparent) estilo.copy(color = Paleta.baixa) else estilo,
+        cursorBrush = SolidColor(Paleta.acento), visualTransformation = MilharNaTela,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, autoCorrectEnabled = false), modifier = modifier,
     )
 }
@@ -459,6 +626,25 @@ internal fun LinhasDaCotacao(controle: ControleDaTroca, r: RetratoDaTroca, cotac
             Text(t("Sem taxa da Escalibur. A taxa da rede aparece na revisão."), style = estilo(Tipo.nota), color = Paleta.tintaSuave)
         }
         r.abaixoDoAlvo?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.cautela) }
+        // A taxa que o proprio token cobra, numa linha so dela (nunca na tolerancia), como no iOS. Acima de 10%, o aviso e a caixa.
+        cotacao.taxaDoToken?.let { taxa ->
+            // M1 do fecho de 08/12/2026: a perda que so a simulacao da troca mostrou nao e dita como taxa do token, e pede o
+            // aceite em qualquer valor, como no iOS.
+            val simulada = cotacao.naSimulacao
+            if (simulada != null) Text(simulada, style = estilo(Tipo.nota), color = Paleta.cautela)
+            else Text(t("Taxa do token: %@", taxa), style = estilo(Tipo.nota), color = if (cotacao.taxaPedeAceite) Paleta.cautela else Paleta.tintaSuave)
+            if (cotacao.taxaPedeAceite) {
+                Text(if (simulada != null) t("A estimativa e o mínimo já descontam essa diferença.")
+                     else t("O que chega à sua carteira já vem sem a taxa. Para vender depois, ela é cobrada de novo."), style = estilo(Tipo.nota),
+                     color = Paleta.cautela)
+                Aceite(r.taxaDoTokenAceita, t("Entendo e quero trocar assim"), solto = true, habilitado = cotacao.atual) {
+                    mudar(JSONObject().put("aceitarTaxaDoToken", it).put("taxaVista", cotacao.taxaBps.toString()))
+                }
+            }
+        }
+        // Os poderes que o dono do contrato do token comprado ainda tem (token da lista): uma frase fixa por poder, no maximo
+        // duas, como no iOS. "Verificado" nao quer dizer "sem risco" (pedido do dono, 08/12/2026).
+        cotacao.poderes.forEach { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave) }
         // Em cinza, o texto secundario de sempre, sem cor de alerta (pedido do dono, 23/10/2026).
         r.naoVerificado?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave) }
         val impacto = cotacao.impacto ?: 0.0
@@ -466,10 +652,23 @@ internal fun LinhasDaCotacao(controle: ControleDaTroca, r: RetratoDaTroca, cotac
             "visivel" -> Text(t("Impacto no preço %@%%", Formato.agrupado(impacto, 2)), style = estilo(Tipo.nota), color = Paleta.baixa)
             "confirmar" -> {
                 Text(t("Esta ordem move o preço em %@%%. Dividir em ordens menores ajuda.", Formato.agrupado(impacto, 1)), style = estilo(Tipo.nota), color = Paleta.baixa)
-                Aceite(r.impactoAceito, t("Entendo e quero trocar assim"), solto = true) { mudar(JSONObject().put("aceitarImpacto", it)) }
+                // O aceite leva o impacto desenhado, e so na cotacao do pedido de agora: o nucleo grava se for o mesmo.
+                Aceite(r.impactoAceito, t("Entendo e quero trocar assim"), solto = true, habilitado = cotacao.atual) {
+                    mudar(JSONObject().put("aceitarImpacto", it).put("impactoVisto", cotacao.impacto?.toString() ?: ""))
+                }
             }
-            "bloqueado" -> Text(t("Esta troca perderia %@%% para o impacto no preço. Divida em ordens menores ou use uma ordem limite.", Formato.agrupado(impacto, 0)),
-                                style = estilo(Tipo.nota), color = Paleta.baixa)
+            // A partir de 15% (decisao do dono em 09/12/2026): o aviso vermelho com a porcentagem e a perda, e o mesmo aceite da
+            // confirmacao, como no iOS. Antes a troca era recusada aqui ("Impacto no preço alto demais").
+            "severo" -> {
+                val percentual = cotacao.impactoPercentual ?: (Formato.agrupado(impacto, 1) + "%")
+                val perda = cotacao.impactoPerda?.let { Formato.valor(it, r.moeda) } ?: cotacao.impactoPerdaNoToken
+                val aviso = if (perda != null) t("Esta troca perde %@ para o impacto no preço. Você recebe cerca de %@ a menos.", percentual, perda)
+                            else t("Esta troca perde %@ para o impacto no preço.", percentual)
+                Text(aviso, style = estilo(Tipo.nota), color = Paleta.baixa)
+                Aceite(r.impactoAceito, t("Entendo e quero trocar assim"), solto = true, habilitado = cotacao.atual) {
+                    mudar(JSONObject().put("aceitarImpacto", it).put("impactoVisto", cotacao.impacto?.toString() ?: ""))
+                }
+            }
         }
         // Sem preco de referencia, com uma fonte ou com duas (checagem final de 16/11/2026, M3): o aviso e a caixa do
         // aceite, como no iOS (pedido do dono, 05/11/2026). O aceite leva o minimo desenhado, e na cotacao de um pedido que ja mudou a caixa nao muda.
@@ -486,6 +685,24 @@ internal fun LinhasDaCotacao(controle: ControleDaTroca, r: RetratoDaTroca, cotac
             @Suppress("DEPRECATION")
             LaunchedEffect(r.semComparacaoCaiu) { if (r.semComparacaoCaiu) vista.announceForAccessibility(mudou) }
             if (r.semComparacaoCaiu) Text(mudou, style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+        }
+        // Mais de 5% abaixo do preco de mercado (decisao do dono em 08/12/2026): o aviso com a porcentagem e a caixa do aceite,
+        // sem recusa por preco, como no iOS. Acima de 15%, em vermelho (a cor de queda) e com a perda na moeda do dono.
+        cotacao.abaixoDoMercado?.let { percentual ->
+            val perda = cotacao.abaixoPerda?.let { Formato.valor(it, r.moeda) } ?: cotacao.abaixoPerdaNoToken
+            val aviso = if (cotacao.abaixoDoMercadoVermelho && perda != null)
+                t("Esta cotação está %@ abaixo do preço de mercado. Você recebe cerca de %@ a menos.", percentual, perda)
+            else t("Esta cotação está %@ abaixo do preço de mercado.", percentual)
+            Text(aviso, style = estilo(Tipo.nota), color = if (cotacao.abaixoDoMercadoVermelho) Paleta.baixa else Paleta.cautela)
+            Aceite(r.abaixoDoMercadoAceito, t("Entendo que vou receber menos que o preço de mercado."), habilitado = cotacao.atual) {
+                mudar(JSONObject().put("aceitarAbaixoDoMercado", it).put("garantidoVisto", cotacao.garantido).put("entradaVista", cotacao.entrada)
+                    .put("desvioVisto", cotacao.desvio ?: ""))
+            }
+            val mudou = t("A cotação mudou. Confira e marque de novo.")
+            val vista = LocalView.current
+            @Suppress("DEPRECATION")
+            LaunchedEffect(r.abaixoDoMercadoCaiu) { if (r.abaixoDoMercadoCaiu) vista.announceForAccessibility(mudou) }
+            if (r.abaixoDoMercadoCaiu) Text(mudou, style = estilo(Tipo.nota), color = Paleta.tintaSuave)
         }
         Row(Modifier.clickable { detalhes = !detalhes }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -546,13 +763,14 @@ private fun RelogioDaCotacao(segundos: Int, buscando: Boolean) {
 /**
  * O logo de quem executa a troca ou a ponte, das imagens do app (as mesmas do iOS): os de quem tem
  * token vem do CoinGecko (UNI, SHIB, ACX, USDT0); os de LI.FI, De¹ e Circle, do site de cada um
- * (pedido do dono, 23/10/2026). Nome desconhecido: a inicial num disco.
+ * (pedido do dono, 23/10/2026); o da 1inch, da lista de logos da Trust Wallet, remontado pelo sips no sandbox
+ * e conferido a mao (07/12/2026). Nome desconhecido: a inicial num disco.
  */
 @Composable
 fun LogoDoProvedor(nome: String, tamanho: Dp, modifier: Modifier = Modifier) {
     val contexto = LocalContext.current
     val chave = nome.lowercase()
-    val arquivo = listOf("velora" to "provedor-velora", "kyber" to "provedor-kyberswap", "cow" to "provedor-cow", "jupiter" to "provedor-jupiter",
+    val arquivo = listOf("1inch" to "provedor-1inch", "velora" to "provedor-velora", "kyber" to "provedor-kyberswap", "cow" to "provedor-cow", "jupiter" to "provedor-jupiter",
                          "pancake" to "provedor-pancakeswap", "uniswap" to "provedor-uniswap", "shiba" to "provedor-shibaswap",
                          "li.fi" to "provedor-lifi", "lifi" to "provedor-lifi", "de¹" to "provedor-de1", "de1" to "provedor-de1",
                          "across" to "provedor-across", "circle" to "provedor-circle", "cctp" to "provedor-circle", "usdt0" to "provedor-usdt0",
@@ -567,6 +785,15 @@ fun LogoDoProvedor(nome: String, tamanho: Dp, modifier: Modifier = Modifier) {
         } else {
             Text(nome.take(1).uppercase(), color = Paleta.tinta, fontWeight = FontWeight.Bold, fontSize = (tamanho.value * 0.5f).sp)
         }
+    }
+}
+
+/** As logos redondas de onde a ordem limite fica (pedido do dono, 07/12/2026): a da 1inch, a da CoW, ou as duas sobrepostas em "Nas duas". */
+@Composable
+fun LogosDoLivro(livro: String, tamanho: Dp = 16.dp) {
+    Row(horizontalArrangement = Arrangement.spacedBy(-tamanho * 0.3f), modifier = Modifier.clearAndSetSemantics {}) {
+        if (livro != "cow") LogoDoProvedor("1inch", tamanho)
+        if (livro != "oneInch") LogoDoProvedor("CoW", tamanho)
     }
 }
 
@@ -602,6 +829,9 @@ internal fun FolhaDeTokens(controle: ControleDaTroca, vende: Boolean, r: Retrato
     var adicionadas by remember { mutableIntStateOf(0) }
     LaunchedEffect(adicionadas) { opcoes = controle.opcoes(vende) }
     val catalogo = remember { BuscaDaTroca() }
+    // A rede e o contrato da moeda achada nesta rede que o Adicionar moeda esta salvando: quando ela volta pronta, com o mesmo
+    // contrato, segue para a troca (como em `RedesDaTroca`).
+    var adicionandoAqui by remember { mutableStateOf<Pair<String, String>?>(null) }
     Folha(t("Escolher token"), aoFechar) { fechar ->
         CampoDeBusca(busca, if (aoComprarDaBusca != null) t("Buscar qualquer moeda") else t("Buscar por nome"), Modifier.padding(horizontal = Espaco.margem)) { busca = it }
         val termo = busca.trim()
@@ -616,24 +846,115 @@ internal fun FolhaDeTokens(controle: ControleDaTroca, vende: Boolean, r: Retrato
         val buscandoFora = aoComprarDaBusca != null && opcoes != null && termo.length >= 2 &&
             (lista.isEmpty() || catalogo.ampliada == termo.lowercase())
         AcompanharBusca(catalogo, termo, buscandoFora)
+        // A mesma moeda nesta rede, pelas duas fontes: logo abaixo do que a carteira ja tem aqui, antes das outras redes. So
+        // onde a troca compra token fora da lista (EVM), e so com a busca de fora (nada local, ou o toque em "Buscar").
+        val redeDaVenda = r.rede?.takeIf { it.compraFora }?.id
+        val chaveNaRede = AcompanharNaRede(catalogo, termo, redeDaVenda, r.vende?.id, buscandoFora, adicionadas)
+        val idsAqui = (conferidas + fora).map { it.ativo.id }.toSet()
+        val achadosAqui = catalogo.naRede?.takeIf { chaveNaRede.isNotEmpty() && it.first == chaveNaRede }?.second
+            ?.filter { it.getJSONObject("ativo").getString("id") !in idsAqui } ?: emptyList()
+        // A moeda que a carteira tem em outra rede, achada nesta sem rede nenhuma, pela lista de dentro do app (revisao de
+        // privacidade de 10/12/2026, como no iOS). A conferencia nas duas fontes so sai no toque na linha.
+        val chaveSugerida = AcompanharSugeridas(controle, catalogo, termo, outras.map { it.ativo.id },
+                                                redeDaVenda?.takeIf { aoComprarDaBusca != null }, adicionadas)
+        // A mesma moeda ja achada pela busca de fora nao se repete.
+        val moedasAchadas = achadosAqui.mapNotNull { it.opcional("moeda") }.toSet()
+        val sugeridasAqui = catalogo.sugeridas?.takeIf { chaveSugerida.isNotEmpty() && it.first == chaveSugerida }?.second
+            ?.filter { it.getString("moeda") !in moedasAchadas } ?: emptyList()
+        var conferindo by remember { mutableStateOf<String?>(null) }
+        var notaDaSugerida by remember { mutableStateOf<Pair<String, String>?>(null) }
+        val escopo = rememberCoroutineScope()
+        LaunchedEffect(catalogo.naRede) {
+            val (rede, contrato) = adicionandoAqui ?: return@LaunchedEffect
+            val pronta = catalogo.naRede?.second?.firstOrNull {
+                val ativo = it.getJSONObject("ativo")
+                it.getBoolean("pronta") && ativo.getString("rede") == rede && ativo.opcional("contrato")?.equals(contrato, ignoreCase = true) == true
+            } ?: return@LaunchedEffect
+            adicionandoAqui = null
+            fechar { aoComprarDaBusca?.invoke(rede, pronta.getJSONObject("ativo").getString("id")) }
+        }
+        // A confirmada no toque, salva pelo Adicionar moeda: volta na lista de opcoes desta rede (como moeda custom), e segue.
+        LaunchedEffect(opcoes) {
+            val (rede, contrato) = adicionandoAqui ?: return@LaunchedEffect
+            val salva = opcoes?.firstOrNull { it.ativo.rede == rede && it.ativo.id.equals("$rede:$contrato", ignoreCase = true) }
+                ?: return@LaunchedEffect
+            adicionandoAqui = null
+            fechar { aoComprarDaBusca?.invoke(rede, salva.ativo.id) }
+        }
         LazyColumn(Modifier.fillMaxWidth().heightIn(min = 320.dp).padding(top = Espaco.xs, bottom = Espaco.md)) {
             if (opcoes == null) item {
                 Box(Modifier.fillMaxWidth().padding(Espaco.lg), contentAlignment = Alignment.Center) { Girando(Paleta.tintaSuave, 20.dp) }
             }
-            if ((fora.isNotEmpty() || outras.isNotEmpty()) && conferidas.isNotEmpty()) item { Secao(t("Verificadas")) }
+            if ((fora.isNotEmpty() || achadosAqui.isNotEmpty() || sugeridasAqui.isNotEmpty() || outras.isNotEmpty()) && conferidas.isNotEmpty()) {
+                item { Secao(t("Verificadas")) }
+            }
             items(conferidas, key = { it.ativo.id }) { opcao -> LinhaDoToken(opcao) { fechar { aoEscolher(opcao.ativo.id) } } }
-            if (fora.isNotEmpty()) {
+            if (fora.isNotEmpty() || achadosAqui.isNotEmpty() || sugeridasAqui.isNotEmpty()) {
                 item { Secao(t("Fora da lista verificada")) }
                 items(fora, key = { "fora-" + it.ativo.id }) { opcao -> LinhaDoToken(opcao) { fechar { aoEscolher(opcao.ativo.id) } } }
+                // A pesquisada nesta rede, com a rede escrita na linha: a ja salva vai direto, a nova passa pelo Adicionar moeda
+                // (nome, simbolo e casas lidos na rede); na revisao, o cartao do contrato.
+                items(achadosAqui, key = { "aqui-" + it.getJSONObject("ativo").getString("id") }) { opcao ->
+                    val ativo = AtivoRecebivel.de(opcao.getJSONObject("ativo"))
+                    LinhaDaBuscaNaRede(ativo) {
+                        if (opcao.getBoolean("pronta")) {
+                            fechar { aoComprarDaBusca?.invoke(ativo.rede, ativo.id) }
+                            return@LinhaDaBuscaNaRede
+                        }
+                        val contrato = ativo.contrato ?: return@LinhaDaBuscaNaRede
+                        adicionandoAqui = ativo.rede to contrato
+                        Navegacao.folha { app.escalibur.wallet.ui.carteira.AdicionarMoedaCustom(inicial = contrato, rede = ativo.rede) { Navegacao.fechar(); adicionadas++ } }
+                    }
+                }
+                // A achada sem rede: nada entra antes da conferencia nas duas fontes, que so sai neste toque. Confirmada, segue
+                // como a de cima (a salva vai direto; a nova passa pelo Adicionar moeda).
+                items(sugeridasAqui, key = { "sugerida-" + it.getString("id") }) { sugerida ->
+                    val id = sugerida.getString("id")
+                    // So a moeda e a rede: o contrato, quando ha mais de um candidato, so sai da conferencia do toque.
+                    val ativo = AtivoRecebivel(
+                        id, sugerida.getString("rede"), sugerida.getString("redeNome"), sugerida.getString("redeCoingecko"), "evm",
+                        sugerida.getString("simbolo"), sugerida.getString("nome"), null, false, null, false, false, "", false, null, null, null,
+                    )
+                    val nota = when {
+                        conferindo == id -> t("Conferindo o contrato…")
+                        notaDaSugerida?.first == id -> notaDaSugerida?.second
+                        else -> null
+                    }
+                    LinhaDaBuscaNaRede(ativo, nota = nota, conferindo = conferindo == id) {
+                        if (conferindo != null) return@LinhaDaBuscaNaRede
+                        conferindo = id
+                        notaDaSugerida = null
+                        escopo.launch {
+                            val resposta = controle.conferirNaRede(sugerida.getString("moeda"))
+                            conferindo = null
+                            val ok = resposta?.takeIf { it.optString("estado") == "ok" && it.has("ativo") }
+                            val confirmado = ok?.let { AtivoRecebivel.de(it.getJSONObject("ativo")) }
+                            when {
+                                ok != null && confirmado != null && ok.getBoolean("pronta") ->
+                                    fechar { aoComprarDaBusca?.invoke(confirmado.rede, confirmado.id) }
+                                confirmado?.contrato != null -> {
+                                    val contrato = confirmado.contrato ?: return@launch
+                                    adicionandoAqui = confirmado.rede to contrato
+                                    Navegacao.folha {
+                                        app.escalibur.wallet.ui.carteira.AdicionarMoedaCustom(inicial = contrato, rede = confirmado.rede) { Navegacao.fechar(); adicionadas++ }
+                                    }
+                                }
+                                resposta?.optString("estado") == "recusada" || confirmado != null -> notaDaSugerida = id to
+                                    t("As fontes não confirmaram este contrato na %@. A moeda não foi adicionada.", r.rede?.nome ?: ativo.redeNome)
+                                else -> notaDaSugerida = id to t("Não deu para conferir o contrato agora. Tente de novo.")
+                            }
+                        }
+                    }
+                }
             }
             if (outras.isNotEmpty()) {
                 item { Secao(t("Suas moedas em outras redes")) }
-                items(outras, key = { "outra-" + it.ativo.id }) { opcao -> LinhaDoToken(opcao) { fechar { aoEscolher(opcao.ativo.id) } } }
+                items(outras, key = { "outra-" + it.ativo.id }) { opcao -> LinhaDoToken(opcao, mostrarRede = true) { fechar { aoEscolher(opcao.ativo.id) } } }
             }
             // Qualquer moeda, como em Receber (pedido do dono, 06/11/2026): a rede dela e escolhida depois, e a moeda nova
             // passa antes pelo Adicionar moeda.
             if (aoComprarDaBusca != null && buscandoFora) {
-                secaoDaBusca(catalogo, termo, lista.mapNotNull { it.ativo.coingecko }.toSet(), lista.isEmpty()) { achado ->
+                secaoDaBusca(catalogo, termo, lista.mapNotNull { it.ativo.coingecko }.toSet(), lista.isEmpty() && achadosAqui.isEmpty()) { achado ->
                     Navegacao.folha {
                         RedesDaTroca(achado, r.vende?.id) { rede, id ->
                             Navegacao.fechar()
@@ -661,7 +982,7 @@ internal fun FolhaDeTokens(controle: ControleDaTroca, vende: Boolean, r: Retrato
             }
             // Qualquer token que os provedores trocam nesta rede, pelo contrato: lido na rede antes de entrar na lista.
             val rede = r.rede
-            if (rede != null && rede.aceitaFora) item {
+            if (rede != null && rede.aceitaFora && (vende || rede.compraFora)) item {
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = Altura.linha).clickable {
                         Navegacao.folha { app.escalibur.wallet.ui.carteira.AdicionarMoedaCustom(rede = rede.id) { Navegacao.fechar(); adicionadas++ } }
@@ -687,8 +1008,9 @@ private fun Secao(titulo: String) {
          modifier = Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.md, bottom = Espaco.xxs))
 }
 
+/** `mostrarRede`: o nome da rede na linha, inteiro, depois do nome da moeda ("Shiba Inu · Ethereum"), como no iOS. */
 @Composable
-private fun LinhaDoToken(opcao: OpcaoDeToken, acao: () -> Unit) {
+private fun LinhaDoToken(opcao: OpcaoDeToken, mostrarRede: Boolean = false, acao: () -> Unit) {
     val ativo = opcao.ativo
     Row(
         Modifier.fillMaxWidth().heightIn(min = Altura.linha).clickable(onClick = acao).padding(horizontal = Espaco.margem),
@@ -700,9 +1022,42 @@ private fun LinhaDoToken(opcao: OpcaoDeToken, acao: () -> Unit) {
                 Text(ativo.simbolo, style = estilo(Tipo.linha), color = Paleta.tinta, maxLines = 1)
                 if (!ativo.conferido) SeloDeToken(if (ativo.custom) TipoDeSelo.custom else TipoDeSelo.naoVerificado)
             }
-            Text(ativo.nome, style = estilo(Tipo.nota), color = Paleta.tintaSuave, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            NomeComRede(ativo.nome, ativo.redeNome.takeIf { mostrarRede && it.isNotEmpty() })
         }
         opcao.quantidade?.let { Text(Formato.cripto(it, ativo.casas), style = estilo(Tipo.nota), color = Paleta.tinta) }
+    }
+}
+
+/**
+ * A moeda pesquisada achada na rede da venda ("receber.naRedeDaTroca", ou sem rede, "troca.sugeridasNaRede"): fora da lista,
+ * com a rede escrita na linha. `nota`: uma frase embaixo do nome (a conferencia do toque); `conferindo`: a roda girando.
+ */
+@Composable
+private fun LinhaDaBuscaNaRede(ativo: AtivoRecebivel, nota: String? = null, conferindo: Boolean = false, acao: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = Altura.linha).clickable(onClick = acao).padding(horizontal = Espaco.margem),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.sm),
+    ) {
+        LogoDaMoeda(ativo.coingecko, ativo.simbolo, 36.dp, rede = ativo.rede, redeCoingecko = ativo.redeCoingecko, anel = Paleta.corpo, naoConferido = true)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(ativo.simbolo, style = estilo(Tipo.linha), color = Paleta.tinta, maxLines = 1)
+                SeloDeToken(if (ativo.custom) TipoDeSelo.custom else TipoDeSelo.naoVerificado)
+            }
+            NomeComRede(ativo.nome, ativo.redeNome)
+            if (nota != null) Text(nota, style = estilo(Tipo.nota), color = Paleta.tintaApagada)
+        }
+        if (conferindo) Girando(Paleta.tintaSuave, 20.dp)
+    }
+}
+
+/** O nome da moeda, que encolhe primeiro, e a rede inteira depois dele. */
+@Composable
+private fun NomeComRede(nome: String, rede: String?) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(nome, style = estilo(Tipo.nota), color = Paleta.tintaSuave, maxLines = 1, overflow = TextOverflow.Ellipsis,
+             modifier = Modifier.weight(1f, fill = false))
+        if (rede != null) Text(" · $rede", style = estilo(Tipo.nota), color = Paleta.tintaSuave, maxLines = 1, softWrap = false)
     }
 }
 

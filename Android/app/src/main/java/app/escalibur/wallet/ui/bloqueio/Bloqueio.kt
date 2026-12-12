@@ -81,7 +81,7 @@ import org.json.JSONObject
 @Composable
 fun TelaDeBloqueio(vinda: Int) {
     val estado = App.estado
-    val entrada = remember { EntradaDoPin(estado.pinDigitos) }
+    val entrada = remember { EntradaDoPin(estado.pinDigitos, estado.pinCodigo) }
     var trabalhando by remember { mutableStateOf(false) }
     var esqueci by remember { mutableStateOf(false) }
     var cofrePerdido by remember { mutableStateOf(false) }
@@ -89,7 +89,7 @@ fun TelaDeBloqueio(vinda: Int) {
     val depoisDeReiniciar = estado.biometriaLigada && estado.pedePINDepoisDeReiniciar
     var atraso by remember { mutableStateOf(estado.atraso) }
 
-    LaunchedEffect(estado.pinDigitos) { entrada.usarTamanhos(estado.pinDigitos) }
+    LaunchedEffect(estado.pinDigitos, estado.pinCodigo) { entrada.usarTamanhos(estado.pinDigitos, estado.pinCodigo) }
 
     // A espera depois de erros, contando na tela.
     LaunchedEffect(atraso) {
@@ -142,7 +142,7 @@ fun TelaDeBloqueio(vinda: Int) {
     }
 
     TelaDoPin(
-        titulo = t("Digite o seu PIN"),
+        titulo = if (entrada.codigo) t("Digite o seu código") else t("Digite o seu PIN"),
         subtitulo = when {
             // A espera de "Esperar 24 horas", se correndo: abrir o app vale, o saldo aparece e o resto espera.
             estado.reforcado && estado.espera > 0 -> mensagemDaEspera(estado.espera)
@@ -172,6 +172,8 @@ fun TelaDeBloqueio(vinda: Int) {
                 } catch (falha: FalhaDoNucleo) {
                     when (falha.codigo) {
                         "cofre.pinErrado" -> entrada.falhar(Autorizacao.mensagemDePinErrado(falha))
+                        // Fora da forma (tamanho, caracteres): com o codigo de letras, a mesma frase do codigo errado, como no iOS.
+                        "cofre.malformedPIN" -> entrada.falhar(if (App.estado.pinCodigo) t("Código incorreto.") else t("O PIN precisa ter 4 ou 6 números."))
                         "cofre.espera" -> entrada.falhar(t("Tentativas demais. Tente de novo em %@.", Formato.duracao(falha.segundos)))
                         "cofre.wiped" -> {
                             // O cofre ja se apagou: a gaveta sai mesmo se a limpeza do resto falhar.
@@ -197,7 +199,7 @@ fun TelaDeBloqueio(vinda: Int) {
             }
         },
     ) {
-        BotaoTerciario(t("Esqueci o PIN")) { esqueci = true }
+        BotaoTerciario(if (entrada.codigo) t("Esqueci o código") else t("Esqueci o PIN")) { esqueci = true }
     }
     if (esqueci) FolhaEsqueciOPin(cofrePerdido) { esqueci = false; cofrePerdido = false }
 }

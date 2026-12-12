@@ -82,9 +82,13 @@ struct LimitRenewalOneInchTests {
         let bothRecord = try #require(LimitRenewal(plan: both, ids: [uid, sibling], request: bothRequest))
         #expect(bothRecord.book == .both && bothRecord.orderID == uid && bothRecord.oneInchHash == sibling && bothRecord.oneInchSlot == 7)
         #expect(bothRecord.expiresAt == Date(timeIntervalSince1970: TimeInterval(cow.order.validTo)))
-        // A dupla que ficou so na CoW (a 1inch recusou): registrada como da CoW.
+        // A dupla cujo envio devolveu so o UID da CoW (a 1inch recusou a parte dela, ou nao respondeu com certeza): continua
+        // registrada como nas duas, com o hash e a faixa da 1inch do plano. Ate o pentest final de 07/12/2026 ela virava "so da
+        // CoW": a parte da 1inch ja foi assinada e vale no contrato ate o prazo, fora do livro, e o refazer, sem ler a faixa
+        // dela, refazia por cima de uma ordem que podia ter executado.
         let cowOnly = try #require(LimitRenewal(plan: both, ids: [uid], request: bothRequest))
-        #expect(cowOnly.book == .cow && cowOnly.venue == nil && cowOnly.oneInchSlot == nil)
+        #expect(cowOnly.book == .both && cowOnly.venue == .both && cowOnly.oneInchSlot == 7 && cowOnly.oneInchHash == sibling.lowercased())
+        #expect(cowOnly.orderID == uid && cowOnly.expiresAt == bothRecord.expiresAt)
         // Sem plano (a lista da fria), so o UID da CoW serve.
         #expect(LimitRenewal(plan: nil, ids: [uid], request: bothRequest)?.book == .cow)
         #expect(LimitRenewal(plan: nil, ids: [hash], request: soloRequest) == nil)
@@ -119,7 +123,7 @@ struct LimitRenewalOneInchTests {
         #expect(await any.renewalLeft(noSlot, account: account) == .unknown)
     }
 
-    @Test("Nas duas: a 1inch preenchida, nada; senao o que falta da CoW; a CoW cancelada na rede, nada; sem resposta, fica")
+    @Test("Nas duas: a 1inch preenchida ou fechada sem prova, nada; aberta, o que falta da CoW; a CoW cancelada na rede, nada; sem resposta, fica")
     func bothLeft() async throws {
         let past = UInt32(Date().addingTimeInterval(-3_600).timeIntervalSince1970)
         let uid = try Self.cowUID(validTo: past)
@@ -133,12 +137,17 @@ struct LimitRenewalOneInchTests {
         // A irma da 1inch preenchida: nada, sem perguntar a CoW.
         await chain.setWord(7, 1)
         #expect(await any.renewalLeft(record, account: account) == .done(executed: true))
-        // A 1inch aberta (ou cancelada) e a CoW vencida com metade vendida: refaz a metade.
+        // A 1inch aberta e a CoW vencida com metade vendida: refaz a metade.
         await chain.setWord(7, 0)
         await cow.setStatus(try Self.cowStatus(uid: uid, validTo: past, executed: F.amount / 2))
         #expect(await any.renewalLeft(record, account: account) == .redo(remaining: F.amount / 2, filledFraction: 0.5))
+        // A 1inch fechada sem prova (cancelada ou encerrada por fora): pode ter executado antes do cancelamento. Nada a
+        // refazer: refazer o que falta da CoW venderia de novo.
         await chain.setWord(7, 3)
-        #expect(await any.renewalLeft(record, account: account) == .redo(remaining: F.amount / 2, filledFraction: 0.5))
+        #expect(await any.renewalLeft(record, account: account) == .done(executed: false))
+        await chain.setWord(7, 5)
+        #expect(await any.renewalLeft(record, account: account) == .done(executed: false))
+        await chain.setWord(7, 0)
         // A CoW cancelada na rede: nada.
         await cow.setStatus(try Self.cowStatus(uid: uid, validTo: past, invalidated: true))
         #expect(await any.renewalLeft(record, account: account) == .done(executed: false))

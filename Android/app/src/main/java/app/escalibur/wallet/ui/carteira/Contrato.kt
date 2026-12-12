@@ -97,7 +97,7 @@ val qualquerUmCriaToken: String
 fun textoDoMotivo(motivo: String): String = when (motivo) {
     "link" -> t("O nome ou o símbolo traz um site ou um @. É o jeito mais comum de levar alguém a uma página que pede a senha da carteira.")
     "bait" -> t("O nome usa isca: resgate, prêmio, bônus, airdrop, visite.")
-    "imitation" -> t("O símbolo imita o de uma moeda conhecida, com outro contrato.")
+    "imitation" -> t("O nome ou o símbolo imita o de uma moeda conhecida, com outro contrato.")
     "dust" -> t("Chegou uma quantia mínima sem você pedir. Serve para o endereço de quem mandou aparecer no seu histórico.")
     "flaggedBySource" -> t("A própria fonte da rede marca este token como golpe.")
     else -> t("O nome tem caracteres invisíveis ou que invertem o texto.")
@@ -465,6 +465,9 @@ fun DetalheDoOutroToken(id: String) {
                 val linhaDoPreco = when {
                     outro.suspeito -> t("Sem preço: token suspeito nunca entra no saldo total.")
                     preco == null || valor == null -> t("Sem preço confiável por contrato. Fica fora do saldo total.")
+                    // O que so chegou: o preco vem de uma fonte so e nao entra no total (C1).
+                    outro.foraDoTotal -> "≈ " + t("%@ pelo preço do contrato, %@ cada.", Formato.valor(valor, moeda), Formato.preco(preco, moeda)) +
+                        " " + t("Estimativa de uma fonte só, fora do saldo total.")
                     else -> t("%@ pelo preço do contrato, %@ cada.", Formato.valor(valor, moeda), Formato.preco(preco, moeda))
                 }
                 Text(linhaDoPreco, style = estilo(Tipo.nota), color = Paleta.tintaSuave)

@@ -24,6 +24,10 @@ struct PendingEVMTransaction: Codable, Equatable {
     /// A primeira poda em que, segurada antes, deixou de estar (`NonceQueuePruning.Result.released`): o prazo recomeca
     /// dali, e nao da ultima vez em que foi segurada (decima primeira passada).
     var releasedAt: Date? = nil
+    /// Prova de inclusao na ultima poda que leu o nonce minerado (`NonceQueuePruning.Result.included`): o nonce dela ja foi
+    /// gasto num bloco, e ela nao segura mais a conta nem o ativo. Fica na fila ate o recibo ou os 30 minutos, so para o
+    /// planejador explicar um provedor atrasado (08/12/2026).
+    var included: Bool? = nil
 }
 
 /// A fila local de nonces EVM, por carteira, rede e conta (auditoria 2, M1 dos motores).
@@ -49,10 +53,16 @@ enum NonceQueue {
         return PendingNonceQueue.trailingRun(entries.map { ($0.nonce, $0.hash) })
     }
 
-    /// Anota as transacoes EVM de um plano que acabou de ser transmitido.
+    /// Anota as transacoes EVM de um plano ANTES de ele ser transmitido.
+    ///
+    /// Devolve se ficou gravado (B3, revisao final de 08/12/2026); `true` tambem quando nao ha o que anotar (fora da EVM, plano
+    /// sem transacao na cadeia). Antes a gravacao recusada era engolida (`try?`): a transacao saia sem estar na fila, e o plano
+    /// seguinte, sem saber dela, reusava o nonce ou lia o saldo de antes. Com `false`, nada ficou na memoria nem no disco, e
+    /// quem chama NAO transmite.
+    @discardableResult
     static func record(_ session: AppSession, wallet: UUID, chain: Chain, address: String, plan: SigningPlan, signed: [SignedTransaction],
-                       sells: String? = nil, privately: Bool = false) {
-        guard chain.family == .evm, plan.transactions.count == signed.count else { return }
+                       sells: String? = nil, privately: Bool = false) -> Bool {
+        guard chain.family == .evm, plan.transactions.count == signed.count else { return true }
         let now = Date()
         let key = key(wallet: wallet, chain: chain, address: address)
         // "Enviar de novo" dos mesmos bytes: a que a rede ja viu continua vista (setima passada de 03/11/2026).
@@ -63,11 +73,48 @@ enum NonceQueue {
             return PendingEVMTransaction(nonce: evm.nonce, hash: signature.id, sentAt: now, sells: sells, privateRoute: privately ? true : nil,
                                          everSeen: wasSeen ? true : nil)
         }
-        guard !fresh.isEmpty else { return }
-        var all = session.metadata.pendingEVM ?? [:]
+        guard !fresh.isEmpty else { return true }
+        let before = session.metadata.pendingEVM
+        var all = before ?? [:]
         let kept = (all[key] ?? []).filter { old in !fresh.contains { $0.nonce == old.nonce } }
         all[key] = kept + fresh
         session.metadata.pendingEVM = all
+        return saved(session, restoring: before)
+    }
+
+    /// Grava; recusada (travado, disco), a fila volta ao que era e o resultado diz.
+    private static func saved(_ session: AppSession, restoring before: [String: [PendingEVMTransaction]]?) -> Bool {
+        do {
+            try session.persist()
+            return true
+        } catch {
+            session.metadata.pendingEVM = before
+            return false
+        }
+    }
+
+    /// Anota a transacao que remove a delegacao EIP-7702 (`EVMDelegationRevokeEngine.broadcast`): o plano dela tem duas
+    /// etapas e uma transacao so, que nao e um `EVMTransaction`.
+    /// Devolve se ficou gravado, como a de cima.
+    @discardableResult
+    static func record(_ session: AppSession, wallet: UUID, chain: Chain, address: String, nonce: UInt64, hash: String, privately: Bool) -> Bool {
+        guard chain.family == .evm else { return true }
+        let key = key(wallet: wallet, chain: chain, address: address)
+        let before = session.metadata.pendingEVM
+        var all = before ?? [:]
+        let kept = (all[key] ?? []).filter { $0.nonce != nonce }
+        all[key] = kept + [PendingEVMTransaction(nonce: nonce, hash: hash, sentAt: Date(), privateRoute: privately ? true : nil)]
+        session.metadata.pendingEVM = all
+        return saved(session, restoring: before)
+    }
+
+    /// A remocao da delegacao que o operador recusou de vez (`EVMDelegationRevokeEngine.BroadcastFailure.maybeSent` false):
+    /// anotada antes de transmitir, sai da fila. A que pode ter chegado a rede fica (revisao de 08/12/2026, B1).
+    static func forget(_ session: AppSession, wallet: UUID, chain: Chain, address: String, hash: String) {
+        let key = key(wallet: wallet, chain: chain, address: address)
+        guard var entries = session.metadata.pendingEVM?[key] else { return }
+        entries.removeAll { $0.hash.lowercased() == hash.lowercased() }
+        session.metadata.pendingEVM?[key] = entries.isEmpty ? nil : entries
         try? session.persist()
     }
 
@@ -80,7 +127,8 @@ enum NonceQueue {
         guard chain.family == .evm, let entries = session.metadata.pendingEVM?[key], !entries.isEmpty,
               let engine = SendEngines.engine(for: chain) else { return }
         // Uma leitura por poda: o que esta abaixo do nonce minerado sai sem depender do recibo antigo (bug de 14/11/2026).
-        let mined = await engine.minedNonce(chain: chain, from: address)
+        // Com o menor nonce da fila: a prova de inclusao so e gravada quando o nonce minerado passou dele (B3).
+        let mined = await engine.minedNonce(chain: chain, from: address, above: NonceQueuePruning.lowestNonce(entries.map(\.nonce)))
         let result = await NonceQueuePruning.pruned(
             entries.map {
                 NonceQueuePruning.Entry(nonce: $0.nonce, hash: $0.hash, sentAt: $0.sentAt, privateRoute: $0.privateRoute == true,
@@ -97,8 +145,15 @@ enum NonceQueue {
         // Travado no meio, nada e gravado; a proxima poda refaz (caca de bugs de 25/10/2026).
         let checked = Set(entries.map { "\($0.hash)|\($0.sentAt.timeIntervalSince1970)" })
         let agoraDaPoda = Date()
+        // Sem o nonce minerado lido agora, a marca `included` gravada so segue com a prova ainda viva em memoria (B2).
+        let proven = result.minedRead ? true : await engine.inclusionProven(chain: chain, from: address)
         guard session.phase == .unlocked, var current = session.metadata.pendingEVM?[key] else { return }
         let before = current
+        // A que outra transacao da conta substituiu (o numero dela foi gasto por outra, e nenhum operador conhece o hash): a
+        // linha da Atividade deixa de dizer "Pendente" (B1). So a conferida aqui, que sai da fila nesta poda.
+        for entry in current where result.replaced.contains(entry.hash) && checked.contains("\(entry.hash)|\(entry.sentAt.timeIntervalSince1970)") {
+            ActivityFeed.shared.settleSent(hash: entry.hash, wallet: wallet, status: .failed(NonceQueuePruning.replacedText))
+        }
         current.removeAll { result.gone.contains($0.hash) && checked.contains("\($0.hash)|\($0.sentAt.timeIntervalSince1970)") }
         for index in current.indices where checked.contains("\(current[index].hash)|\(current[index].sentAt.timeIntervalSince1970)") {
             // A vista de antes desta versao (so `seen`) tambem fica marcada, antes de `seen` mudar (setima passada).
@@ -110,6 +165,10 @@ enum NonceQueue {
                 current[index].releasedAt = nil
             }
             if result.released.contains(current[index].hash) { current[index].releasedAt = agoraDaPoda }
+            // A prova de inclusao e a de agora quando o nonce minerado foi lido; sem a leitura, a marca de antes so fica
+            // enquanto a prova da conta ainda vale em memoria (`NonceQueuePruning.includedMark`).
+            current[index].included = NonceQueuePruning.includedMark(
+                before: current[index].included, hash: current[index].hash, result: result, proven: proven)
         }
         guard current != before else { return }
         session.metadata.pendingEVM?[key] = current.isEmpty ? nil : current
@@ -121,18 +180,34 @@ enum NonceQueue {
     /// rota privada ate ela sair num bloco (quarta passada da auditoria de 03/11/2026).
     static func unseen(_ session: AppSession, wallet: UUID, chain: Chain, address: String) -> Bool {
         guard chain.family == .evm else { return false }
-        return session.metadata.pendingEVM?[key(wallet: wallet, chain: chain, address: address)]?.contains { $0.seen != true } == true
+        return session.metadata.pendingEVM?[key(wallet: wallet, chain: chain, address: address)]?
+            .contains { $0.seen != true && NonceQueuePruning.holds(included: $0.included) } == true
     }
+
+    /// A poda de todas as contas desta carteira com transacao na fila: ao voltar para a carteira (`Portfolio.refresh`), a
+    /// transacao que confirmou com o app fechado ou em outra tela deixa de segurar sem o dono abrir um envio (08/12/2026).
+    static func pruneAll(_ session: AppSession, wallet: UUID) async {
+        let prefix = wallet.uuidString + "|"
+        for key in (session.metadata.pendingEVM ?? [:]).keys.sorted() where key.hasPrefix(prefix) {
+            let parts = key.split(separator: "|").map(String.init)
+            guard parts.count == 3, let chain = Chain.find(parts[1]), session.phase == .unlocked,
+                  let address = session.metadata.pendingEVM?[key]?.isEmpty == false ? parts[2] : nil else { continue }
+            await prune(session, wallet: wallet, chain: chain, address: address)
+        }
+    }
+
+    /// O texto enquanto a tela confere sozinha se a transacao anterior ja confirmou (o primeiro minuto do bloqueio).
+    static var checkingText: String { String(localized: "Conferindo se a transação anterior já confirmou.") }
 
     /// O motivo para a tela quando a conta nao pode montar outra transacao agora, ou nil.
     /// `usesNonce`: o plano tem transacao na cadeia. O que so assina (cancelar fora da cadeia, a ordem da CoW sem
     /// autorizacao) nao usa nonce e nao espera a transacao nao vista (quinta passada de 03/11/2026).
     static func blockedReason(_ session: AppSession, wallet: UUID, chain: Chain, address: String, asset: Asset?, usesNonce: Bool = true) -> String? {
         if usesNonce, unseen(session, wallet: wallet, chain: chain, address: address) {
-            return String(localized: "Uma transação anterior desta conta ainda não apareceu na rede, e a próxima não pode passar na frente dela. Tente de novo quando ela aparecer ou confirmar. Se ela tiver sido descartada, o app libera em até 30 minutos, ou em até 3 horas se a rede já tinha visto a transação. Se uma transação anterior a ela seguir esperando na rede, só libera quando essa confirmar.")
+            return String(localized: "Uma transação anterior desta conta ainda não apareceu na rede. O app libera assim que ela aparecer.")
         }
         if let asset, sellsInFlight(session, wallet: wallet, chain: chain, address: address, asset: asset.id) {
-            return String(localized: "Uma transação anterior com \(asset.symbol) ainda não confirmou na rede. Tente de novo quando ela confirmar. Se ela tiver sido descartada, o app libera em até 30 minutos, ou em até 3 horas se a rede já tinha visto a transação. Se ela seguir esperando na rede, só libera quando ela confirmar.")
+            return String(localized: "Uma transação anterior com \(asset.symbol) ainda não confirmou. O app libera assim que ela confirmar.")
         }
         return nil
     }
@@ -143,7 +218,8 @@ enum NonceQueue {
     /// uma conta: toda transacao paga o gas nela (terceira passada de 03/11/2026).
     static func sellsInFlight(_ session: AppSession, wallet: UUID, chain: Chain, address: String, asset: String) -> Bool {
         guard chain.family == .evm, let entries = session.metadata.pendingEVM?[key(wallet: wallet, chain: chain, address: address)] else { return false }
-        return asset == Asset.native(chain).id ? !entries.isEmpty : entries.contains { $0.sells == asset }
+        let holding = entries.filter { NonceQueuePruning.holds(included: $0.included) }
+        return asset == Asset.native(chain).id ? !holding.isEmpty : holding.contains { $0.sells == asset }
     }
 }
 

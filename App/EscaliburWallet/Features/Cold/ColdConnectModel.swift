@@ -201,8 +201,9 @@ final class ColdConnectModel {
         }
     }
 
-    /// "Conectar de novo", quando a Escalibur Cold nao reconhece mais este iPhone: a credencial deste aparelho sai daqui
-    /// (o app ja a tinha apagado ao ouvir o estado 0) e comeca o pareamento completo, com o PIN e o codigo no aparelho.
+    /// "Conectar de novo", quando a Escalibur Cold nao reconhece mais este iPhone: a credencial deste aparelho sai aqui, por
+    /// escolha do dono (ouvir o estado 0 nao apaga mais nada: o aparelho responde o mesmo num erro interno), e comeca o
+    /// pareamento completo, com o PIN e o codigo no aparelho.
     func reconnectFromScratch() {
         // O Super Security que bloqueia carteiras e a presenca do dono antes de apagar a credencial e parear de novo.
         guard !session.addingWordsBlocked else { return screen = .problem(.lockPolicy) }

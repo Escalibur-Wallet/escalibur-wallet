@@ -1,0 +1,6 @@
+{
+  "status": "fail",
+  "data": {
+    "error_message": "Unable to fetch address summary. Invalid address?"
+  }
+}

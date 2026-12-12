@@ -69,7 +69,8 @@ public enum ReleaseWatch {
     public static func check(
         installed: String, bundleID: String, country: String, systemVersion: String? = nil, appStoreID: Int? = nil,
         issuedFloor: Date? = nil, now: Date = Date(), client: HTTPClient = .shared,
-        keys: [String: P256.Signing.PublicKey] = ReleaseKeys.trusted, threshold: Int = ReleaseKeys.threshold
+        keys: [String: P256.Signing.PublicKey] = ReleaseKeys.trusted, threshold: Int = ReleaseKeys.threshold,
+        pqKeys: [String: [UInt8]] = ReleaseKeys.pqTrusted, pqThreshold: Int = ReleaseKeys.pqThreshold
     ) async -> (verdict: Verdict, issued: Date?) {
         guard let url = lookupURL(bundleID: bundleID, country: country),
               let lookup = try? await client.getJSON(Lookup.self, from: url) else { return (.unknown, nil) }
@@ -84,7 +85,8 @@ public enum ReleaseWatch {
         } catch {
             return (.unknown, nil)
         }
-        guard let manifest = try? ReleaseManifest.verified(data, app: bundleID, keys: keys, threshold: threshold) else { return (.tampered(store), nil) }
+        guard let manifest = try? ReleaseManifest.verified(data, app: bundleID, keys: keys, threshold: threshold,
+                                                          pqKeys: pqKeys, pqThreshold: pqThreshold) else { return (.tampered(store), nil) }
         guard manifest.authorizes(version: store) else { return (.unconfirmed(store), issued(manifest)) }
         guard let issued = issued(manifest), issuedFloor.map({ issued >= $0 }) ?? true else { return (.stale(store), nil) }
         // Na lista, mas ainda nao liberada: so passa na conferencia, sem tela, como antes das telas de atualizar.
@@ -112,10 +114,12 @@ public enum ReleaseWatch {
     /// versao, com o build quando o nome e o mesmo da instalada ("1.0.1 (1012)").
     public static func checkAndroid(
         installedVersion: String, installedBuild: Int, sdk: Int?, issuedFloor: Date? = nil, now: Date = Date(), client: HTTPClient = .shared,
-        app: String = "app.escalibur.wallet", keys: [String: P256.Signing.PublicKey] = ReleaseKeys.trusted, threshold: Int = ReleaseKeys.threshold
+        app: String = "app.escalibur.wallet", keys: [String: P256.Signing.PublicKey] = ReleaseKeys.trusted, threshold: Int = ReleaseKeys.threshold,
+        pqKeys: [String: [UInt8]] = ReleaseKeys.pqTrusted, pqThreshold: Int = ReleaseKeys.pqThreshold
     ) async -> (verdict: Verdict, issued: Date?) {
         guard let data = try? await client.get(manifestURL),
-              let manifest = try? ReleaseManifest.verified(data, app: app, keys: keys, threshold: threshold) else { return (.unknown, nil) }
+              let manifest = try? ReleaseManifest.verified(data, app: app, keys: keys, threshold: threshold,
+                                                          pqKeys: pqKeys, pqThreshold: pqThreshold) else { return (.unknown, nil) }
         guard let issued = issued(manifest), issuedFloor.map({ issued >= $0 }) ?? true else { return (.stale(installedVersion), nil) }
         // Um build liberado que a propria lista nao autoriza nao empurra ninguem.
         guard let android = manifest.android, android.build > installedBuild, let name = manifest.version(ofBuild: android.build) else {

@@ -40,6 +40,16 @@ final class CoinSearchStore {
     /// CoinGecko sem chave dura por volta de um minuto, e as tentativas cobrem esse tempo.
     static let retryDelays: [Double] = [0, 4, 10, 20, 30]
 
+    /// O cliente da leitura das redes de uma moeda (`CoinCatalog.coinAllNetworks`): o de sempre. So em depuracao,
+    /// `-rede-gravada` troca o transporte dele pelas respostas gravadas dos testes de interface (`recordedNetwork`, do modo
+    /// demo).
+    nonisolated static var coinClient: HTTPClient {
+        #if DEBUG
+        if let recorded = DebugDemo.recordedNetwork { return recorded }
+        #endif
+        return .shared
+    }
+
     static func key(_ query: String) -> String {
         query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
@@ -47,6 +57,8 @@ final class CoinSearchStore {
     /// O texto que pode ser um segredo, com a resposta da lista embarcada: um lugar so, que a proxima busca troca e o travar
     /// apaga. No dicionario, ele ficava ate o app fechar (revisao de seguranca, 09/11/2026).
     private var barred: (key: String, status: Status)?
+    /// O numero da ultima busca de cada texto (C5): so ela grava o estado da linha.
+    @ObservationIgnored private var generations: [String: Int] = [:]
     private var lockObserver: NSObjectProtocol?
 
     private init() {
@@ -88,18 +100,24 @@ final class CoinSearchStore {
         }
         barred = nil
         if case .loaded? = searches[key] { return }
+        // C5 (caca de bugs de 09/12/2026): cada busca tem um numero, por texto. A limpeza de uma busca cancelada (o texto mudou e
+        // voltou) so mexe na linha se ainda for a dela: antes, ela apagava o resultado (ou o "carregando") da busca nova com o
+        // mesmo texto, e as linhas ficavam brilhando sem tarefa.
+        let generation = (generations[key] ?? 0) &+ 1
+        generations[key] = generation
+        func set(_ status: Status?) { if generations[key] == generation { searches[key] = status } }
         searches[key] = .loading
         try? await Task.sleep(for: .milliseconds(350))
         guard !Task.isCancelled else {
-            searches[key] = nil
+            set(nil)
             return
         }
         for (attempt, delay) in Self.retryDelays.enumerated() {
             if attempt > 0 {
-                searches[key] = .retrying
+                set(.retrying)
                 try? await Task.sleep(for: .seconds(delay))
                 guard !Task.isCancelled else {
-                    searches[key] = nil
+                    set(nil)
                     return
                 }
             }
@@ -109,25 +127,25 @@ final class CoinSearchStore {
                 let reserve = found.isEmpty || found.contains { $0.id.hasPrefix(CoinCatalog.paprikaPrefix) }
                 let local = reserve ? await localSearch(key) : []
                 guard !local.isEmpty else {
-                    searches[key] = .loaded(found)
+                    set(.loaded(found))
                     return
                 }
                 let extra = found.filter { result in !local.contains { $0.symbol == result.symbol && $0.name == result.name } }
-                searches[key] = .loaded(local + extra)
+                set(.loaded(local + extra))
                 return
             }
             guard !Task.isCancelled else {
-                searches[key] = nil
+                set(nil)
                 return
             }
             // As duas fontes fora: a lista embarcada, sem logo, com as mesmas conferencias.
             let local = await localSearch(key)
             if !local.isEmpty {
-                searches[key] = .loaded(local)
+                set(.loaded(local))
                 return
             }
         }
-        searches[key] = .failed
+        set(.failed)
     }
 
     /// A moeda na lista embarcada, sem perguntar nada: a busca da troca a compara com a leitura de agora (`TradeCatalog`).
@@ -176,7 +194,7 @@ final class CoinSearchStore {
                 try? await Task.sleep(for: .seconds(delay))
                 guard !Task.isCancelled else { return }
             }
-            if let coin = try? await CoinCatalog.coinAllNetworks(id: id, symbol: symbol, name: name) {
+            if let coin = try? await CoinCatalog.coinAllNetworks(id: id, symbol: symbol, name: name, client: Self.coinClient) {
                 coins[id] = coin
                 return
             }
@@ -190,7 +208,7 @@ final class CoinSearchStore {
     /// pausa, a moeda aparece pela lista. Se a leitura chegar depois, so o aviso entra, para a
     /// tela nao trocar de rede debaixo do dedo.
     private func coin(_ id: String, local: CatalogCoin, symbol: String?, name: String?) async {
-        let online = Task { try? await CoinCatalog.coinAllNetworks(id: id, symbol: symbol, name: name) }
+        let online = Task { try? await CoinCatalog.coinAllNetworks(id: id, symbol: symbol, name: name, client: Self.coinClient) }
         enum First { case online(CatalogCoin?), late }
         let first = await withTaskGroup(of: First.self) { group -> First in
             group.addTask { .online(await online.value) }

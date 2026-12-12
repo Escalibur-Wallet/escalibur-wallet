@@ -10,9 +10,20 @@ import ImageIO
 /// A foto da tela inicial (NFC-FORMATO 7.4, DESIGN 5.6): o preparador (tamanho, dimensao, sem metadados, teto com ruido), a
 /// conferencia igual a do firmware (com a foto de fabrica do firmware como vetor, quando o repositorio esta nesta maquina),
 /// as mensagens e a entrega em partes com retomada contra um aparelho de mentira que segue o `imagem_entregar.py`.
-@Suite("Carteira fria: foto da tela inicial")
+///
+/// `.serialized`: o codificador em Swift, compilado em depuracao, leva dezenas de segundos de CPU por foto, sem nenhum ponto
+/// de suspensao. Com os testes desta suite em paralelo, nove deles ocupavam quase todas as threads do pool cooperativo por
+/// cerca de um minuto, e os testes assincronos do resto do pacote ficavam parados na fila (os que conferem a validade de
+/// uma cotacao de 60 s venciam: amostrado com `sample` em 08/12/2026). Um de cada vez, a suite ocupa uma thread so. As duas
+/// fotos que varios testes usam sao preparadas uma vez (`fotoDoDegrade`, `fotoDoRuido`).
+@Suite("Carteira fria: foto da tela inicial", .serialized)
 struct ColdPictureTests {
     // MARK: Imagens de teste
+
+    /// O degrade e o ruido ja preparados, uma vez para a suite inteira (o preparador e deterministico, conferido em
+    /// `preparador`).
+    static let fotoDoDegrade = Result { try ColdPicturePreparer.prepare(degrade()) }
+    static let fotoDoRuido = Result { try ColdPicturePreparer.prepare(ruido()) }
 
     /// Um degrade com formas, como uma foto lisa.
     static func degrade() -> ColdPicturePixels {
@@ -135,7 +146,7 @@ struct ColdPictureTests {
 
     @Test("o preparador: 380 x 520, baseline 4:2:0, so o APP0, ate 48 KB, conferido e com o SHA-256 como id")
     func preparador() throws {
-        let foto = try ColdPicturePreparer.prepare(Self.degrade())
+        let foto = try Self.fotoDoDegrade.get()
         #expect(foto.jpeg.count <= ColdPictureFormat.maximumBytes)
         #expect(foto.quality == 85)
         #expect(foto.id == Hash.sha256(foto.jpeg))
@@ -162,7 +173,7 @@ struct ColdPictureTests {
 
     @Test("as regras novas do firmware: tabelas usadas existem, SOS com os componentes do SOF0, DHT possivel")
     func tabelasReferenciadas() throws {
-        let jpeg = try ColdPicturePreparer.prepare(Self.degrade()).jpeg
+        let jpeg = try Self.fotoDoDegrade.get().jpeg
         #expect(ColdJPEGCheck.accepts(jpeg))
         let sos = try #require(jpeg.firstRange(of: [0xFF, 0xDA, 0x00, 0x0C]))
         let sof = try #require(jpeg.firstRange(of: [0xFF, 0xC0, 0x00, 0x11]))
@@ -220,7 +231,7 @@ struct ColdPictureTests {
 
     @Test("ruido puro: a qualidade desce ate caber, e nunca passa do teto")
     func ruidoCabeNoTeto() throws {
-        let foto = try ColdPicturePreparer.prepare(Self.ruido())
+        let foto = try Self.fotoDoRuido.get()
         #expect(foto.jpeg.count <= ColdPictureFormat.maximumBytes)
         #expect(foto.quality < 85)
         #expect(ColdJPEGCheck.accepts(foto.jpeg))
@@ -459,7 +470,7 @@ struct ColdPictureTests {
 
     @Test("a foto inteira num toque: pergunta, as partes de 4000 B, e o progresso ate o fim")
     func entregaNumToque() async throws {
-        let foto = try ColdPicturePreparer.prepare(Self.degrade())
+        let foto = try Self.fotoDoDegrade.get()
         let aparelho = AparelhoDaImagem()
         let progresso = Progresso()
         let entrega = try await ColdPictureSender.send(foto, over: aparelho) { await progresso.anota($0.received) }
@@ -475,7 +486,7 @@ struct ColdPictureTests {
 
     @Test("o toque cai no meio (antes e depois de o aparelho guardar a parte) e o seguinte continua do recebidos")
     func retomada() async throws {
-        let foto = try ColdPicturePreparer.prepare(Self.ruido())
+        let foto = try Self.fotoDoRuido.get()
         #expect(foto.parts >= 3)
         for perdeAResposta in [false, true] {
             let aparelho = AparelhoDaImagem()
@@ -496,7 +507,7 @@ struct ColdPictureTests {
 
     @Test("parte repetida ou adiantada nao muda nada: o app segue o recebidos do aparelho")
     func aparelhoMandaNoDeslocamento() async throws {
-        let foto = try ColdPicturePreparer.prepare(Self.ruido())
+        let foto = try Self.fotoDoRuido.get()
         let aparelho = AparelhoDaImagem()
         // O aparelho ja tem 16000 B desta foto (um toque anterior que caiu depois de guardar).
         await aparelho.jaTem(foto, ate: 16_000)
@@ -507,7 +518,7 @@ struct ColdPictureTests {
 
     @Test("cada resposta do aparelho vira o seu caso, e nada fica tentando para sempre")
     func cadaRespostaDoAparelho() async throws {
-        let foto = try ColdPicturePreparer.prepare(Self.degrade())
+        let foto = try Self.fotoDoDegrade.get()
         func entrega(_ ajuste: (AparelhoDaImagem) async -> Void) async throws -> ColdPictureDelivery {
             let aparelho = AparelhoDaImagem()
             await ajuste(aparelho)

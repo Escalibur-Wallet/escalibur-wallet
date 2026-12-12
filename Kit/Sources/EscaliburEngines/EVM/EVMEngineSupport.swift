@@ -44,18 +44,43 @@ enum EVMEngineFailure: Error, Equatable, Sendable {
     /// Com a Escalibur Cold: toda rota cotada passa do tamanho de calldata que o aparelho le.
     case coldRouteTooLarge
     case quoteExpired
-    /// O garantido da recotacao ficou abaixo do que a tela mostrou, alem da tolerancia.
+    /// O garantido da recotacao ficou abaixo do minimo que a tela mostrou.
     case priceMoved
-    /// O impacto no preco subiu desde a cotacao e agora pede a confirmacao do dono.
+    /// O impacto no preco subiu desde a cotacao e agora pede a confirmacao do dono; ou, na faixa vermelha (a partir de 15%),
+    /// saiu do aceite (`TradeImpactGap.covers`: outra faixa, ou mais de 1 ponto pior que o aceito).
     case riskIncreased
+    /// O impacto a partir de 15% (`TradeImpactGap`) chegou ao plano sem o aceite do dono (decisao do dono em 09/12/2026).
+    case priceImpactNotAccepted
     /// A cotacao sem comparacao (`TradeQuote.unanchored`) chegou ao plano sem o aceite do dono.
     case unanchoredNotAccepted
     /// Na cotacao sem comparacao, a recotacao garante menos que o minimo que o dono aceitou.
     case belowAcceptedMinimum
+    /// A cotacao mais de 5% abaixo do preco de mercado (`TradeQuote.belowMarketBps`) chegou ao plano sem o aceite do dono.
+    case belowMarketNotAccepted
+    /// O desvio contra o preco de mercado mudou de faixa ou piorou mais de 1 ponto desde o aceite (ou passou a pedir aviso).
+    case belowMarketChanged
     /// Nenhum provedor devolveu cotacao valida.
     case noQuote
     /// Houve cotacoes, mas todas foram recusadas pela validacao.
     case allQuotesRefused
+    /// O token comprado cobra mais que `TradeTransferFee.refuseBps` (30%) por transferencia: a carteira nao compra.
+    case transferFeeTooHigh(bps: UInt32)
+    /// Na sonda, o token nao pode ser mandado ao pool nem a outro endereco: nao se vende, e a carteira nao compra.
+    case transferFeeSaleBlocked
+    /// A taxa do token passa de 10% e o dono nao aceitou esta taxa (ou ela subiu desde o aceite).
+    case transferFeeNotAccepted(bps: UInt32)
+    /// Nenhum provedor que executa token com taxa tem rota agora.
+    case transferFeeNoRoute(bps: UInt32)
+    /// O valor passa do limite por transferencia que o contrato do token impoe agora (`TokenRegistry.transferLimitGetters`),
+    /// lido em duas fontes: a transferencia reverteria na rede.
+    case transferLimitExceeded(limit: BigUInt, decimals: Int, symbol: String)
+    /// C1: a simulacao entregou menos que o esperado, numa rota de quem nao executa token com taxa: o token cobra uma taxa
+    /// que a sonda nao mediu, agora guardada para a cotacao seguinte.
+    case transferFeeFoundInSimulation(bps: UInt32)
+    /// M1: a mesma perda, com os dois tokens passando pela sonda: nao e atribuida a nenhum nem guardada.
+    case simulationShortfall(bps: UInt32)
+    /// M1: a perda que veio da simulacao (`TradeTransferFee.fromSimulation`) sem o aceite do dono, que ela pede em qualquer valor.
+    case simulatedLossNotAccepted(bps: UInt32)
     case limitOrdersUnavailable
     /// O preco-alvo nao cabe num decimal exato que reproduza o minimo pedido.
     case limitPriceNotRepresentable
@@ -229,11 +254,15 @@ enum EVMEngineSupport {
         }
     }
 
+    /// `beforeEach`: so avisa, com a posicao em `ordered`, logo antes de cada transacao sair (o andamento da ordem limite).
+    /// Nao muda a ordem, os nonces nem o que conta como erro.
     static func broadcast(
-        _ ordered: [(EVMTransaction, SignedTransaction)], chain: Chain, route: EVMBroadcastRoute, reader: EVMReader
+        _ ordered: [(EVMTransaction, SignedTransaction)], chain: Chain, route: EVMBroadcastRoute, reader: EVMReader,
+        beforeEach: (Int) -> Void = { _ in }
     ) async throws -> [String] {
         var ids = [String]()
-        for (_, signed) in ordered {
+        for (index, (_, signed)) in ordered.enumerated() {
+            beforeEach(index)
             let local = Hex.encode(Hash.keccak256(signed.raw), prefix: true)
             do {
                 let receipt = try await reader.broadcast(signed, chain: chain, route: route)
@@ -302,5 +331,23 @@ enum EVMEngineText {
         var fraction = String(format: "%02d", bps % 100)
         while fraction.hasSuffix("0") { fraction.removeLast() }
         return NumberStyle.current.decimal(String(integer), fraction) + "%"
+    }
+}
+
+// MARK: Limite por transferencia do token (pedido do dono, 08/12/2026)
+
+extension EVMEngineSupport {
+    /// O limite por transferencia que o contrato do token impoe agora, pelo getter publico (`TokenRegistry.transferLimitGetters`),
+    /// com dois provedores concordando. `nil` para o token sem getter conhecido, ou sem leitura: a simulacao da transferencia
+    /// exata em duas fontes continua recusando, antes de assinar, o que reverteria.
+    static func transferLimit(of token: EVMToken, reader: EVMReader) async -> BigUInt? {
+        guard let getter = TokenRegistry.transferLimitGetter(chainID: token.chain.id, contract: token.contract.checksummed) else { return nil }
+        return try? await reader.uint256View(chain: token.chain, contract: token.contract, signature: getter)
+    }
+
+    /// Recusa o valor acima do limite do token, antes de assinar.
+    static func checkTransferLimit(_ token: EVMToken, amount: BigUInt, reader: EVMReader) async throws {
+        guard let limit = await transferLimit(of: token, reader: reader), amount > limit else { return }
+        throw EVMEngineFailure.transferLimitExceeded(limit: limit, decimals: Int(token.decimals), symbol: token.symbol)
     }
 }

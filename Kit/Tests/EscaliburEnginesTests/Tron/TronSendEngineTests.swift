@@ -249,6 +249,7 @@ struct TronSendEngineTests {
         let spendable = try await R.engine(try R.Transport()).spendable(R.request(asset: R.usdt, amount: 0, sendAll: true))
         #expect(spendable.amount == BigUInt(37_409_884_001_115))
         #expect(spendable.feeNote == TronEngineText.usdtFee(burn: 0, trxBalance: 1, memo: false))
+        #expect(spendable.feeShortfall == nil)
     }
 
     /// Resposta alterada no teste: `getaccountresource` volta `{}`.
@@ -280,6 +281,33 @@ struct TronSendEngineTests {
         }
         let spendable = try await R.engine(transport).spendable(request)
         #expect(spendable.feeNote == TronEngineText.usdtFee(burn: burn, trxBalance: state.trxBalance, memo: true))
+        #expect(spendable.feeShortfall == nil)
+    }
+
+    /// Respostas alteradas no teste: `getaccountresource` volta `{}` e o `getaccount` do dono com 1 TRX.
+    @Test("Sem TRX para a queima: o saldo de USDT e o de TRX continuam a vista, com a falta dita")
+    func withoutTRXForTheFee() async throws {
+        var account = try R.object("getaccount-dono")
+        account["balance"] = 1_000_000
+        let poor = R.encode(account)
+        let transport = try R.Transport { _, path, body in
+            if path == "/wallet/getaccountresource" { return R.noResources }
+            if path == "/wallet/getaccount", body["address"] as? String == R.owner { return poor }
+            return nil
+        }
+        let engine = try R.engine(transport)
+        let usdt = try await engine.spendable(R.request(asset: R.usdt, amount: 0, sendAll: true))
+        #expect(usdt.amount == BigUInt(37_409_884_001_115))
+        let shortfall = try #require(usdt.feeShortfall)
+        #expect(shortfall.chain == .tron && !shortfall.sendsFeeCoin && shortfall.missing.map { $0 > 5_000_000 } == true)
+        #expect(shortfall.title == "Falta TRX para a taxa")
+        #expect(usdt.feeNote == nil)
+        // O plano recusa do mesmo jeito: a tela nao tem por onde chegar a revisao.
+        await #expect(throws: (any Error).self) { _ = try await engine.plan(R.request(asset: R.usdt, amount: 1_000_000)) }
+        // TRX para conta nova: 1 TRX nao paga a ativacao e a banda (1,1 TRX).
+        let trx = try await engine.spendable(R.request(asset: R.trx, to: R.unfunded, amount: 0, sendAll: true))
+        #expect(trx.amount == 1_000_000)
+        #expect(trx.feeShortfall == FeeShortfall(chain: .tron, missing: 100_000, sendsFeeCoin: true))
     }
 
     // MARK: Frases

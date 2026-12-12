@@ -39,7 +39,7 @@ struct OtherTokensSection: View {
                 .accessibilityLabel(showOthers ? "Esconder outros tokens" : "Mostrar outros tokens, \(portfolio.others.count)")
                 .accessibilityIdentifier("mostrar-outros")
                 if showOthers {
-                    Text("Fora da lista verificada. Sem preço confiável, ficam fora do saldo total.")
+                    Text("Fora da lista verificada. O valor com ≈ é estimativa de uma fonte só e fica fora do saldo total.")
                         .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, Space.gutter)
                     // Pilha comum, nao preguicosa: a preguicosa levava a Carteira para baixo quando
@@ -110,7 +110,10 @@ struct OtherTokenRow: View {
                 Text(verbatim: token.asset.symbol).typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(1)
                 HStack(spacing: 6) {
                     TokenBadge(token.isSuspicious ? .suspicious : .unverified)
-                    Text("na \(token.asset.chain?.name ?? token.asset.chainID)").typeStyle(.note).foregroundStyle(Palette.inkSoft).lineLimit(1)
+                    // C5: o embrulhado de ponte isento de imitacao leva o nome da ponte ao lado da rede ("na Polygon · Wormhole").
+                    (Text("na \(token.asset.chain?.name ?? token.asset.chainID)")
+                        + Text(verbatim: TokenSafety.bridgeName(token.asset).map { " · " + $0 } ?? ""))
+                        .typeStyle(.note).foregroundStyle(Palette.inkSoft).lineLimit(1)
                 }
             }
             .layoutPriority(1)
@@ -119,7 +122,9 @@ struct OtherTokenRow: View {
                 if hidden {
                     Text(Redaction.fiat).typeStyle(.row).foregroundStyle(Palette.ink)
                 } else if let value = token.fiatValue {
-                    Text(Fmt.fiat(value, currency)).typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(1).minimumScaleFactor(0.6)
+                    // O que so chegou: estimativa de uma fonte so, fora do total, com "≈" e em tom apagado (C1).
+                    Text(verbatim: (token.countsInTotal ? "" : "≈ ") + Fmt.fiat(value, currency)).typeStyle(.row)
+                        .foregroundStyle(token.countsInTotal ? Palette.ink : Palette.inkSoft).lineLimit(1).minimumScaleFactor(0.6)
                 } else {
                     Text("sem preço").typeStyle(.note).foregroundStyle(Palette.inkMuted).lineLimit(1)
                 }
@@ -153,7 +158,7 @@ struct OtherTokenDetailView: View {
 
     private var asset: Asset { holding.asset }
     private var chain: Chain? { asset.chain }
-    private var quote: Quote? { holding.isSuspicious ? nil : portfolio.tokenQuotes[asset.id] }
+    private var quote: Quote? { holding.canBePriced ? portfolio.tokenQuotes[asset.id] : nil }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -167,7 +172,8 @@ struct OtherTokenDetailView: View {
                             Text(verbatim: asset.symbol).typeStyle(.title).foregroundStyle(Palette.ink).lineLimit(1)
                             TokenBadge(holding.isSuspicious ? .suspicious : .unverified)
                         }
-                        Text(verbatim: asset.name).typeStyle(.note).foregroundStyle(Palette.inkSoft).lineLimit(2)
+                        Text(verbatim: asset.name + (TokenSafety.bridgeName(asset).map { " · " + $0 } ?? ""))
+                            .typeStyle(.note).foregroundStyle(Palette.inkSoft).lineLimit(2)
                     }
                 }
 
@@ -266,7 +272,9 @@ struct OtherTokenDetailView: View {
         if holding.isSuspicious { return String(localized: "Sem preço: token suspeito nunca entra no saldo total.") }
         guard let quote else { return String(localized: "Sem preço confiável por contrato. Fica fora do saldo total.") }
         let value = Fmt.double(holding.amount, decimals: asset.decimals) * quote.price
-        return String(localized: "\(Fmt.fiat(value, session.currency)) pelo preço do contrato, \(Fmt.price(quote.price, session.currency)) cada.")
+        let line = String(localized: "\(Fmt.fiat(value, session.currency)) pelo preço do contrato, \(Fmt.price(quote.price, session.currency)) cada.")
+        // O que so chegou: o preco vem de uma fonte so e nao entra no total (C1).
+        return portfolio.countsInTotal(asset) ? line : "≈ " + line + " " + String(localized: "Estimativa de uma fonte só, fora do saldo total.")
     }
 }
 
@@ -341,7 +349,7 @@ struct ContractReadingSection<Footer: View>: View {
     @State private var attempt = 0
 
     var body: some View {
-        if fixed != nil || ContractReading.supports(asset) {
+        if fixed != nil || ContractReading.shows(asset) {
             let shown = fixed ?? card ?? ContractReading.reading(asset)
             ContractReadingCardView(card: shown, onRetry: { attempt += 1 }) { footer(shown) }
                 .task(id: "\(asset.id)#\(attempt)") { await load() }

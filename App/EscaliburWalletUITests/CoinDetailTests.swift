@@ -12,9 +12,15 @@ final class CoinDetailTests: XCTestCase {
         if let shots { try? app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "\(shots)/\(name).png")) }
     }
 
+    /// A lista do Mercado das respostas gravadas do CoinGecko (`-rede-gravada`, `RecordedNetwork` em DebugDemo.swift), e nao
+    /// da cota publica dele, que acaba neste Mac: a mesma leitura, nos bytes gravados.
+    let recorded = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/rede-gravada")
+
     func testFavoriteAndTrade() {
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recorded.appendingPathComponent("coingecko-mercado-brl.json").path),
+                      "falta a resposta gravada coingecko-mercado-brl.json (RecordedNetwork, DebugDemo.swift)")
         let app = XCUIApplication()
-        app.launchArguments = ["-reset", "-demo", "-tela", "mercado"]
+        app.launchArguments = ["-reset", "-demo", "-tela", "mercado", "-rede-gravada", recorded.path]
         app.launch()
         let solana = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'SOL'")).firstMatch
         XCTAssertTrue(solana.waitForExistence(timeout: 30))

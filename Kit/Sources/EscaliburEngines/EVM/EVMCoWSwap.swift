@@ -72,6 +72,25 @@ extension EVMTradeEngine {
     /// A CoW pelo valor cheio, ancorada na referencia quando ha. nil se a rede nao tem
     /// CoW, se ja ha ordem aberta vendendo o mesmo token, se a CoW nao cotou ou se a
     /// cotacao fica longe demais da referencia.
+    /// A CoW da cotacao sem esperar por ela (`CoWCandidateCache`).
+    func cowInBackground(_ context: EVMTradeContext, market: EVMTradeMarket) async -> EVMCoWCandidate? {
+        guard CoWProtocol.supports(chain), Self.cowTokens(context.intent) != nil else { return nil }
+        let intent = context.intent
+        let key = [chain.id, Hex.encode(intent.owner.bytes), String(describing: intent.sell), String(describing: intent.buy),
+                   String(describing: intent.amountIn), String(intent.slippageBps)].joined(separator: "|")
+        let cache = services.cowCandidates
+        let (candidate, refresh) = await cache.lookup(key)
+        if refresh, await cache.begin(chain: chain.id) {
+            let engine = self
+            let chainID = chain.id
+            Task.detached(priority: .utility) {
+                let fresh = await engine.cowCandidate(context, market: market)
+                await cache.store(key, chain: chainID, fresh)
+            }
+        }
+        return candidate
+    }
+
     func cowCandidate(_ context: EVMTradeContext, market: EVMTradeMarket) async -> EVMCoWCandidate? {
         guard CoWProtocol.supports(chain), let tokens = Self.cowTokens(context.intent) else { return nil }
         let intent = context.intent
@@ -83,7 +102,7 @@ extension EVMTradeEngine {
         async let open = try? services.openOrders.total(owner: owner, sellToken: tokens.sell, chain: chain) {
             try await cow.openSellTotal(owner: owner, sellToken: tokens.sell, chain: chain)
         }
-        async let allowance = try? services.chainState.token(chain: chain, token: tokens.sell, owner: owner, spender: CoWProtocol.vaultRelayer)
+        async let allowance = try? services.chainState.quoteAllowance(chain: chain, token: tokens.sell, owner: owner, spender: CoWProtocol.vaultRelayer)
         guard let quote = try? await cow.quote(sellToken: tokens.sell, buyToken: tokens.buy, sellAmount: intent.amountIn, owner: context.quoteIntent.owner,
                                               chain: chain, appData: .limitOrder),
               let openTotal = await open, openTotal.isZero
@@ -94,7 +113,7 @@ extension EVMTradeEngine {
 
         // Custo: a autorizacao, sempre que ela nao e exatamente o valor (o planejador
         // ajusta para o exato), e o embrulho de quem vende o nativo.
-        let current = (await allowance)?.allowance ?? 0
+        let current = (await allowance) ?? 0
         let needsApproval = current != intent.amountIn
         var gas: UInt64 = needsApproval ? market.costs.approveGas : 0
         var transactions: UInt64 = needsApproval ? 1 : 0
@@ -154,7 +173,7 @@ extension EVMTradeEngine {
         guard quote.sell == request.sell, quote.buy == request.buy, quote.amountIn == request.amountIn else {
             throw EVMEngineFailure.quoteMismatch
         }
-        guard quote.expiresAt > .now else { throw EVMEngineFailure.quoteExpired }
+        guard quote.expiresAt > services.now() else { throw EVMEngineFailure.quoteExpired }
         guard supportsLimitOrders else { throw EVMEngineFailure.limitOrdersUnavailable }
         if instant {
             guard request.signsOnColdDevice, !request.inParts, quote.execution == .order, quote.legs.count == 1,
@@ -164,6 +183,15 @@ extension EVMTradeEngine {
             guard request.inParts, quote.parts != nil else { throw EVMEngineFailure.quoteMismatch }
         }
         let minimum = instant ? quote.minimumOut : quote.minimumOut(inParts: true)
+        // B4 (revisao final de 08/12/2026): a referencia do mercado lida de novo agora. A ordem (em partes, ou a imediata da
+        // fria) so e oferecida dentro de `cowAnchorBps` da referencia e nao tem aviso nem aceite de "abaixo do mercado": se a
+        // estimativa dela passou a ficar mais de 5% abaixo da referencia de agora, o plano nao sai, e a tela cota de novo. Sem
+        // referencia (a cotacao sem comparacao, com o aceite proprio), nada a conferir aqui.
+        let expected = instant ? quote.expectedOut : quote.parts?.expectedOut ?? quote.expectedOut
+        let market = try await EVMTradeMarket.read(context, services: services)
+        if let deviation = market.reference.deviationBps(expected: expected), deviation > Self.cowAnchorBps {
+            throw EVMEngineFailure.priceMoved
+        }
         let account = context.account
         let sell = context.intent.sell
         let buy = context.intent.buy
@@ -238,14 +266,79 @@ extension TradeQuote {
             let required = minimumOut + minimumOut * BigUInt(EVMTradeEngine.partsMinimumGainBps) / EVMTradeEngine.basisPoints
             if parts.minimumOut >= required { option = parts }
         }
-        return TradeQuote(
+        var quote = TradeQuote(
             sell: sell, buy: buy, amountIn: amountIn, expectedOut: expectedOut, minimumOut: minimumOut,
             priceImpactPercent: priceImpactPercent, networkFees: networkFees, providerFeeNote: providerFeeNote, legs: legs,
             alternatives: alternatives, providersCompared: providersCompared,
             needsApproval: needsApproval, expiresAt: expiresAt, execution: execution, parts: option, unanchored: unanchored,
             singleSource: singleSource
         )
+        quote.transferFee = transferFee
+        quote.marketDeviationBps = marketDeviationBps
+        quote.isPartial = isPartial
+        return quote
     }
+}
+
+/// A CoW da cotacao imediata, fora do caminho da tela (decisao do dono, 08/12/2026). O "optimal" da CoW leva 3,8 a 4,4 s
+/// na Ethereum, Arbitrum e BNB, contra 0,2 a 0,9 s dos agregadores (medido em 08/12/2026), e na troca imediata da quente
+/// ela so oferece a troca em partes. A cotacao usa a CoW da rodada anterior do mesmo pedido, se houver, e pede outra em
+/// segundo plano; a opcao "Em partes" aparece na rodada seguinte (15 s). Uma CoW por rede de cada vez, para nao empilhar
+/// pedidos enquanto o dono digita. Com a fria e com "Em partes" escolhido, a cotacao espera a CoW, como antes. Nada daqui
+/// autoriza assinatura: o plano em partes cota a CoW de novo.
+actor CoWCandidateCache {
+    static let lifetime: TimeInterval = 45
+    static let refreshAfter: TimeInterval = 10
+    private var entries: [String: (candidate: EVMCoWCandidate?, at: Date)] = [:]
+    private var running = Set<String>()
+
+    /// A CoW guardada para o pedido e se e hora de pedir outra.
+    func lookup(_ key: String, now: Date = .now) -> (candidate: EVMCoWCandidate?, refresh: Bool) {
+        guard let entry = entries[key], now.timeIntervalSince(entry.at) < Self.lifetime else { return (nil, true) }
+        return (entry.candidate, now.timeIntervalSince(entry.at) >= Self.refreshAfter)
+    }
+
+    /// Reserva a vaga da rede; `false` se ja ha uma CoW em andamento nela.
+    func begin(chain: String) -> Bool { running.insert(chain).inserted }
+
+    func store(_ key: String, chain: String, _ candidate: EVMCoWCandidate?, now: Date = .now) {
+        running.remove(chain)
+        if entries.count > 32 { entries = entries.filter { now.timeIntervalSince($0.value.at) < Self.lifetime } }
+        entries[key] = (candidate, now)
+    }
+}
+
+/// A divisao entre provedores calculada em segundo plano (`EVMTradeEngine.splitInBackground`), com as mesmas regras do
+/// `CoWCandidateCache`: guardada 45 s, pedida de novo depois de 10 s, uma por rede de cada vez.
+actor SplitCache {
+    struct Entry: Sendable {
+        let legs: [EVMTradeLeg]
+        let requiredGain: BigUInt
+    }
+
+    private var entries: [String: (entry: Entry?, at: Date)] = [:]
+    private var running = Set<String>()
+
+    func lookup(_ key: String, now: Date = .now) -> (entry: Entry?, refresh: Bool) {
+        guard let stored = entries[key], now.timeIntervalSince(stored.at) < CoWCandidateCache.lifetime else { return (nil, true) }
+        return (stored.entry, now.timeIntervalSince(stored.at) >= CoWCandidateCache.refreshAfter)
+    }
+
+    func begin(chain: String) -> Bool { running.insert(chain).inserted }
+
+    func store(_ key: String, chain: String, _ entry: Entry?, now: Date = .now) {
+        running.remove(chain)
+        if entries.count > 32 { entries = entries.filter { now.timeIntervalSince($0.value.at) < CoWCandidateCache.lifetime } }
+        entries[key] = (entry, now)
+    }
+}
+
+/// Como a cotacao imediata da quente trata a CoW.
+enum CoWInQuote: Sendable {
+    /// Usa a da rodada anterior e pede outra em segundo plano (`CoWCandidateCache`).
+    case background
+    /// Espera a CoW e a rodada inteira dos agregadores (os testes com respostas gravadas).
+    case await
 }
 
 /// As ordens abertas do dono na CoW por token, guardadas por 5 minutos para a cotacao: a API da

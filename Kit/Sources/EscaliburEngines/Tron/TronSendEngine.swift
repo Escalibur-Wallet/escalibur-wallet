@@ -60,14 +60,19 @@ struct TronSendEngine: SendEngine {
             case .trx:
                 guard !base.trxBalance.isZero else { return Spendable(amount: 0) }
                 let maximum = try Self.maximumTRX(order, state: base, now: at)
-                return Spendable(
-                    amount: maximum.amount,
+                // Com TRX e sem caber a queima: o saldo e a falta, em vez de zero (pedido do dono, 07/12/2026).
+                return .native(
+                    maximum: maximum.amount, free: base.trxBalance, fee: maximum.burn, chain: .tron,
                     feeNote: TronEngineText.trxFee(burn: maximum.burn, activates: !base.destinationActivated, memo: order.memo != nil)
                 )
             case .usdt:
                 switch base.ownerControl.verdict {
                 case .compromised: throw SendEngineError.message(TronEngineText.compromised)
-                case .notActivated: return Spendable(amount: base.usdtBalance, feeNote: TronEngineText.usdtWithoutAccountNote)
+                case .notActivated:
+                    // Conta sem TRX nenhum: o saldo de USDT e a falta da moeda da taxa (antes, o saldo com uma nota pequena e
+                    // o botao ligado, e a recusa so na revisao).
+                    guard !base.usdtBalance.isZero else { return Spendable(amount: 0, feeNote: TronEngineText.usdtWithoutAccountNote) }
+                    return .tokenWithoutFee(balance: base.usdtBalance, chain: .tron)
                 case .soleOwner: break
                 }
                 guard !base.usdtBalance.isZero else { return Spendable(amount: 0) }
@@ -75,6 +80,11 @@ struct TronSendEngine: SendEngine {
                 let state = try await reader.networkState(owner: order.owner.address, intent: .usdt(to: order.to, amount: base.usdtBalance), now: at)
                 let amount = min(base.usdtBalance, state.usdtBalance)
                 let burn = try Self.burn(order, amount: amount, state: state, now: at)
+                // O TRX nao paga a energia e a banda: o planejador recusa (`noTRXForFees`, `insufficientTRXForFees`), e a
+                // tela diz a falta em vez de deixar seguir ate a revisao.
+                if state.trxBalance < burn {
+                    return .tokenWithoutFee(balance: amount, chain: .tron, needed: burn, available: state.trxBalance)
+                }
                 return Spendable(amount: amount, feeNote: TronEngineText.usdtFee(burn: burn, trxBalance: state.trxBalance, memo: order.memo != nil))
             }
         } catch {

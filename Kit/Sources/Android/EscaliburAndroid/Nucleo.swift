@@ -14,8 +14,11 @@ enum Nucleo {
 
     /// Sem StrongBox, so PIN de 6 digitos: a chave que confere o PIN fica no TEE, e com root um PIN de 4 cai em segundos
     /// (decisao do dono, 07/11/2026). Na duvida (o Java nao respondeu), tambem 6. O PIN recusado sai zerado.
+    /// O codigo com letras ou simbolos passa, nunca barrado por fraco. O codigo so de algarismos com menos de 6 ("12345") cai
+    /// na mesma regra do PIN de 4 (decisao do dono, 07/12/2026): antes entrava como codigo, por baixo do piso. So no cadastro e
+    /// na troca: o cofre ja criado com um codigo curto continua abrindo.
     static func pinComTamanho(_ pin: SecureBytes) throws -> SecureBytes {
-        guard pin.count == 4 else { return pin }
+        guard RootKeyVault.isDigitsBelow(6, pin) else { return pin }
         let comStrongBox = ((try? Cofre.chamarInt("Cofre.temStrongBox", [])) ?? 0) == 1
         guard comStrongBox else {
             pin.wipe()
@@ -37,10 +40,11 @@ enum Nucleo {
             if let pasta = pedido["pasta"]?.stringValue { MetadataStore.directory = URL(fileURLWithPath: pasta) }
             if let vigias = pedido["vigias"]?.stringValue { Vigias.pasta = URL(fileURLWithPath: vigias) }
             if let recursos = pedido["recursos"]?.stringValue { CoreResources.directory = recursos }
-            if let pacote = pedido["pacote"] {
-                Pacote.abrir(nome: pacote["nome"]?.stringValue ?? "", versao: pacote["versao"]?.stringValue ?? "0",
-                             build: pacote["build"]?.stringValue ?? "0", idioma: pedido["idioma"]?.stringValue ?? "pt")
-            }
+            // A identidade do pacote vem do sistema, pelo JNI, e sempre: antes vinha do "pacote" do pedido, e sem ele a
+            // conferencia nem rodava (falha aberta; pentest final, 07/12/2026). O "pacote" do pedido nao e mais lido.
+            Pacote.abrir(Pacote.identidade(), idioma: pedido["idioma"]?.stringValue ?? "pt")
+            // O build do app no teto das migracoes do cofre: um build novo tenta de novo (`RootKeyVault.appBuild`).
+            if Pacote.build != "0" { Chaves.root.appBuild = Pacote.build }
             if case .object(let tabela)? = pedido["textos"] {
                 // A tabela do idioma do aparelho: os textos do nucleo (kitText) e os do app.
                 let textos = tabela.compactMapValues(\.stringValue)
@@ -419,6 +423,15 @@ enum Nucleo {
             let id = pedido["id"]?.stringValue ?? ""
             let simbolo = pedido["simbolo"]?.stringValue, nome = pedido["nome"]?.stringValue
             return try json(esperar { await Receber.redesDaTroca(id: id, simbolo: simbolo, nome: nome, excluir: pedido["excluir"]?.stringValue) })
+        case "receber.naRedeDaTroca":
+            let resultados = (pedido["resultados"]?.arrayValue ?? []).prefix(60).compactMap { item -> CoinSearchResult? in
+                guard let id = item["id"]?.stringValue, let simbolo = item["simbolo"]?.stringValue, let nome = item["nome"]?.stringValue
+                else { return nil }
+                return CoinSearchResult(id: id, symbol: simbolo, name: nome, rank: nil, image: nil)
+            }
+            let texto = pedido["texto"]?.stringValue ?? "", rede = pedido["rede"]?.stringValue ?? ""
+            return try json(esperar { await Receber.naRedeDaTroca(resultados: Array(resultados), texto: texto, rede: rede,
+                                                                  excluir: pedido["excluir"]?.stringValue) })
 
         case let envio where envio.hasPrefix("envio."):
             return try Envio.chamar(envio, pedido)
@@ -426,6 +439,8 @@ enum Nucleo {
             return try Troca.chamar(troca, pedido)
         case let ponte where ponte.hasPrefix("ponte."):
             return try Ponte.chamar(ponte, pedido)
+        case let contratos where contratos.hasPrefix("contratos."):
+            return try ContratosInstalados.chamar(contratos, pedido)
         case let vigia where vigia.hasPrefix("vigias.") || vigia.hasPrefix("alertas.") || vigia.hasPrefix("recebimentos."):
             return try Vigias.chamar(vigia, pedido)
         case "reforco.estado", "reforco.esquecer":
@@ -781,10 +796,20 @@ enum Nucleo {
             let cred = try credencial()
             let passphrase = try passphraseOpcional(cred)
             return try Ponte.assinar(cred, passphrase: passphrase, folga: pedido["folga"]?.doubleValue.map { Int($0) })
+        case "contratos.assinar":
+            // A remocao do contrato instalado na conta (EIP-7702): a mesma credencial e passphrase dos envios.
+            let cred = try credencial()
+            let passphrase = try passphraseOpcional(cred)
+            // O numero da folha e o plano que a tela mostrava: o nucleo recusa se nao forem os de agora.
+            return try ContratosInstalados.assinar(cred, passphrase: passphrase, folga: pedido["folga"]?.doubleValue.map { Int($0) },
+                                                   numero: pedido["numero"]?.doubleValue.map { Int($0) } ?? -1,
+                                                   plano: pedido["plano"]?.stringValue ?? "")
         case "troca.assinar":
             let cred = try credencial()
             let passphrase = try passphraseOpcional(cred)
-            return try Troca.assinar(cred, passphrase: passphrase, folga: pedido["folga"]?.doubleValue.map { Int($0) }, alvo: pedido["alvo"]?.stringValue)
+            // O plano que a tela mostrava no toque: renovado em silencio com outra revisao, nada e assinado (item 5, 09/12/2026).
+            return try Troca.assinar(cred, passphrase: passphrase, folga: pedido["folga"]?.doubleValue.map { Int($0) }, alvo: pedido["alvo"]?.stringValue,
+                                     mostrado: pedido["plano"]?.stringValue)
         case "envelope.abrirCarteira":
             let id = try uuid(pedido["id"])
             let cred = try credencialForte()
@@ -939,6 +964,9 @@ enum Nucleo {
             case .hardenedBlocked(let motivo):
                 saida["erro"] = .string("cofre.reforcadoBloqueado")
                 saida["motivo"] = .string(String(describing: motivo))
+            case .hardenedSettling(let logo):
+                // Um nome estavel para cada caso: o `String(describing:)` do caso com valor traria o rotulo e o valor.
+                saida["erro"] = .string(logo ? "cofre.hardenedSettlingSoon" : "cofre.hardenedSettling")
             default:
                 saida["erro"] = .string("cofre." + String(describing: falha))
             }
@@ -1077,6 +1105,13 @@ struct Estado: Encodable {
 
     let fase: Sessao.Fase
     let pinDigitos: [Int]
+    /// O PIN gravado e o codigo com letras e numeros (07/12/2026): a tela mostra o campo de texto no Safe Keyboard.
+    let pinCodigo: Bool
+    /// A troca da chave de protecao (a RK) parou no teto de falhas neste aparelho: a linha de Ajustes, Seguranca (07/12/2026).
+    let trocaDaChaveParada: Bool
+    /// A protecao extra do cofre (a migracao da chave do rosto) parou no teto de falhas neste aparelho: outra linha em
+    /// Seguranca, como no iOS (`RootKeyVault.postQuantumStalled`, pentest final de 07/12/2026).
+    let protecaoExtraParada: Bool
     let biometria: Biometria
     let atraso: Double
     let erros: Int
@@ -1113,6 +1148,9 @@ struct Estado: Encodable {
         return Estado(
             fase: Sessao.shared.fase,
             pinDigitos: root.pinLengths.sorted(),
+            pinCodigo: root.pinIsPasscode,
+            trocaDaChaveParada: root.keyRotationStalled,
+            protecaoExtraParada: root.postQuantumStalled,
             biometria: Biometria(ligada: root.isBiometryEnabled, sistema: sistema,
                                  pedePINDepoisDeReiniciar: root.isBiometryEnabled && !root.pinEnteredThisBoot),
             atraso: root.throttleRemaining(),

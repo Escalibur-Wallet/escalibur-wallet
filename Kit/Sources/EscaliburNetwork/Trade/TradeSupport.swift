@@ -32,9 +32,47 @@ public struct TradeQuoteRequest: Sendable, Equatable {
     /// Preco do gas em wei (a De¹ exige; os outros ignoram).
     public let gasPriceWei: BigUInt
 
-    public init(intent: TradeIntent, gasPriceWei: BigUInt) {
+    /// So no plano, e so para os provedores por API: a tolerancia a pedir no lugar da do dono, em partes por 100 milhoes
+    /// (1 bp = 10.000), sempre menor que a dele. E a que faz o minimo da calldata ficar no minimo que a tela mostrou quando a
+    /// recotacao veio um pouco abaixo da cotacao da tela (`TradeAggregator.requote`). `nil`: a do dono.
+    public let pinnedToleranceE8: UInt64?
+
+    public init(intent: TradeIntent, gasPriceWei: BigUInt, pinnedToleranceE8: UInt64? = nil) {
         self.intent = intent
         self.gasPriceWei = gasPriceWei
+        self.pinnedToleranceE8 = pinnedToleranceE8
+    }
+
+    static let e8PerBps: UInt64 = 10_000
+
+    /// A tolerancia que vai a API, em partes por 100 milhoes: a do dono, ou a fixada no minimo mostrado. Com a taxa do token
+    /// na transferencia, composta com ela (`TradeTransferFee.apiToleranceE8`): a API calcula o minimo sobre o estimado bruto,
+    /// e o router dos provedores que executam esses tokens confere o minimo no que chega a carteira. O minimo da calldata
+    /// cai no liquido que o app exige, e o validador confere: nada abaixo dele passa. `nil`: a do dono, sem taxa.
+    var composedToleranceE8: UInt64? {
+        guard let fee = intent.transferFee, !fee.isZero else { return pinnedToleranceE8 }
+        return fee.apiToleranceE8(base: pinnedToleranceE8 ?? UInt64(intent.slippageBps) * Self.e8PerBps)
+    }
+
+    /// A tolerancia em bps como texto: a do dono inteira ("115"), a fixada ou composta com quatro casas ("12.3456"). A Velora e
+    /// a KyberSwap aceitam as duas formas (conferido ao vivo em 07/12/2026).
+    var toleranceBpsText: String {
+        guard let tolerance = composedToleranceE8 else { return "\(intent.slippageBps)" }
+        return LiFiClient.fraction(TradeDecimal(mantissa: BigUInt(tolerance), scale: 4))
+    }
+
+    /// A tolerancia como fracao decimal: 50 bps = "0.005"; a fixada ou composta, com oito casas (LI.FI, conferido ao vivo).
+    var toleranceFractionText: String {
+        guard let tolerance = composedToleranceE8 else { return LiFiClient.fraction(TradeDecimal(mantissa: BigUInt(intent.slippageBps), scale: 4)) }
+        return LiFiClient.fraction(TradeDecimal(mantissa: BigUInt(tolerance), scale: 8))
+    }
+
+    /// A tolerancia em bps inteiros, para baixo (a De¹ so aceita duas casas de porcento). Com a taxa do token, a composta
+    /// pode passar dos 10% do dono: a taxa e do token, nao folga de preco.
+    var toleranceWholeBps: UInt32 {
+        guard let tolerance = composedToleranceE8 else { return intent.slippageBps }
+        let cap = intent.transferFee.map { $0.isZero ? UInt64(TradeIntent.maxSlippageBps) : 9_900 } ?? UInt64(TradeIntent.maxSlippageBps)
+        return UInt32(min(tolerance / Self.e8PerBps, cap))
     }
 }
 

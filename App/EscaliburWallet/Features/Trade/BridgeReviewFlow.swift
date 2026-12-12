@@ -18,6 +18,8 @@ struct BridgeReviewFlow: View {
         /// A rota escolhida na tela (no USDC, rapida ou padrao).
         let route: BridgeRoute
         let fiat: Double?
+        /// O minimo que o formulario mostrou: a revisao cota de novo e nao aceita menos que ele, nem outra rota (C2).
+        var minimumShown: BigUInt? = nil
     }
 
     @Environment(AppSession.self) private var session
@@ -31,6 +33,11 @@ struct BridgeReviewFlow: View {
     @State private var quote: ValidatedBridgeQuote?
     @State private var plan: SigningPlan?
     @State private var error: String?
+    /// A recotacao do Across ficou um pouco abaixo do que o formulario mostrou (`BridgeRequote`): o destaque da revisao.
+    @State private var loweredNotice: String?
+    /// A revisao esta conferindo se a transacao anterior da conta ja confirmou, e o aviso da fila ficou na tela.
+    @State private var checkingQueue = false
+    @State private var queueBlocked = false
     @State private var record: BridgeRecord?
     @State private var unsureSigned: [SignedTransaction]?
     @State private var unsureDetail: String?
@@ -74,7 +81,25 @@ struct BridgeReviewFlow: View {
         }
         .interactiveDismissDisabled()
         .fullScreenCover(item: $coldSign) { sign in ColdSignFlow(model: sign) }
+        // A folha "Remover contrato desta conta" do aviso de delegacao fica aqui, e nao no botao que some com a marca (A5).
+        .removeDelegationHost()
         .task { await makePlan() }
+        .task(id: queueBlocked) { await watchQueue() }
+    }
+
+    /// Com o aviso da fila na tela: confere de novo a cada 10 segundos e, quando a conta solta, monta a ponte sozinha.
+    private func watchQueue() async {
+        guard queueBlocked, let wallet = session.selectedWallet, let account = wallet.account(intent.from.chain) else { return }
+        while !Task.isCancelled, queueBlocked, stage == .planning {
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled, queueBlocked, stage == .planning else { return }
+            await NonceQueue.prune(session, wallet: wallet.id, chain: intent.from.chain, address: account.address)
+            if NonceQueue.blockedReason(session, wallet: wallet.id, chain: intent.from.chain, address: account.address, asset: sellAsset) == nil {
+                queueBlocked = false
+                await makePlan()
+                return
+            }
+        }
     }
 
     // MARK: Etapas
@@ -93,7 +118,8 @@ struct BridgeReviewFlow: View {
             } else {
                 Spacer()
                 SwapProcessingIndicator(sell: sellAsset, buy: receiveAsset).frame(maxWidth: .infinity)
-                Text("Cotando de novo, conferindo os contratos nas duas redes e simulando antes de mostrar.")
+                Text(checkingQueue ? String(localized: "Conferindo se a transação anterior já confirmou.")
+                     : String(localized: "Cotando de novo, conferindo os contratos nas duas redes e simulando antes de mostrar."))
                     .typeStyle(.body).foregroundStyle(Palette.inkSoft)
                     .frame(maxWidth: .infinity).multilineTextAlignment(.center)
                     .padding(.top, Space.lg)
@@ -114,12 +140,21 @@ struct BridgeReviewFlow: View {
                     if let fiat {
                         Text("cerca de \(Fmt.fiat(fiat, session.currency))").typeStyle(.body).foregroundStyle(Palette.inkSoft).padding(.top, 2)
                     }
+                    if let loweredNotice {
+                        // O minimo novo, menor que o do formulario, dito antes da assinatura.
+                        Banner(kind: .caution, title: loweredNotice).padding(.top, Space.md)
+                            .accessibilityIdentifier("ponte-minimo-mudou")
+                    }
                     PlanVerbatimPlate(review: plan.review, collapsible: true).padding(.top, Space.lg)
                     PlanDetailLines(review: plan.review, extra: [(String(localized: "Carteira"), session.selectedWallet?.name ?? "")])
                         .padding(.top, Space.lg)
                     // Outra chave ou contrato no controle desta conta (auditoria 8, 14/11/2026): a operacao segue, com o aviso.
                     if let mark = session.selectedWallet?.foreignControl(on: plan.chain) {
                         Banner(kind: .failure, title: mark.message).padding(.top, Space.sm)
+                        // Tirar o contrato, na rede em que ele foi visto (pedido do dono, 08/12/2026), como no Receber.
+                        if let wallet = session.selectedWallet {
+                            RemoveDelegationButton(wallet: wallet, chain: wallet.foreignControlOrigin(on: plan.chain) ?? plan.chain).padding(.top, Space.xs)
+                        }
                     }
                     ForEach(Array(plan.review.warnings.enumerated()), id: \.offset) { _, warning in
                         Banner(kind: .caution, title: PlanWarningText.text(warning, chain: plan.chain)).padding(.top, Space.sm)
@@ -201,14 +236,46 @@ struct BridgeReviewFlow: View {
             return
         }
         await NonceQueue.prune(session, wallet: wallet.id, chain: intent.from.chain, address: account.address)
-        let queue = NonceQueue.queue(session, wallet: wallet.id, chain: intent.from.chain, address: account.address)
-        guard !sellsInFlight(wallet: wallet.id, address: account.address) else { return }
+        // A fila segurando: a revisao confere sozinha, de 5 em 5 segundos por ate um minuto, e segue quando a conta solta
+        // (revisao de 08/12/2026, como o envio). Passado o minuto, o aviso fica na tela, que continua conferindo a cada 10
+        // segundos e monta a ponte quando a conta soltar (`watchQueue`).
+        if NonceQueue.blockedReason(session, wallet: wallet.id, chain: intent.from.chain, address: account.address, asset: sellAsset) != nil {
+            checkingQueue = true
+            let deadline = ContinuousClock.now + .seconds(60)
+            while ContinuousClock.now < deadline, !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard stage == .planning, !Task.isCancelled else { break }
+                await NonceQueue.prune(session, wallet: wallet.id, chain: intent.from.chain, address: account.address)
+                if NonceQueue.blockedReason(session, wallet: wallet.id, chain: intent.from.chain, address: account.address, asset: sellAsset) == nil { break }
+            }
+            checkingQueue = false
+        }
+        guard !sellsInFlight(wallet: wallet.id, address: account.address) else {
+            queueBlocked = true
+            return
+        }
+        queueBlocked = false
         do {
             let options = try await BridgeEngine.shared.quotes(intent)
-            guard let fresh = options.first(where: { $0.route == item.route }) ?? options.first else {
+            guard !options.isEmpty else {
                 error = String(localized: "A ponte não cotou esta rota agora. Tente de novo.")
                 return
             }
+            // A rota e o minimo sao os que o formulario mostrou: sem a rota na cotacao nova, ou com o minimo menor, a revisao
+            // nao troca calada. Volta ao formulario, que cota de novo (pentest final, C2; a troca faz o mesmo com o minimo dela).
+            // No Across o valor oscila alguns wei a cada pedido (`BridgeRequote`): a queda de poeira sai com o valor que a tela
+            // mostrou; ate 5 bps, vale a cotacao nova, com o minimo novo em destaque nesta revisao; abaixo, recusa. CCTP e
+            // Legacy Mesh: qualquer minimo menor recusa, como antes.
+            let settled = options.first(where: { $0.route == item.route }).map { BridgeRequote.settle($0, shownMinimum: item.minimumShown) }
+            guard let settled, let fresh = settled.quote else {
+                error = String(localized: "A cotação mudou. Confira de novo.")
+                return
+            }
+            loweredNotice = settled.loweredNotice
+            // A fila e lida aqui, DEPOIS da espera automatica e da cotacao (revisao final de 08/12/2026, A1): a copia lida
+            // antes da espera saia velha quando a poda tirava uma transacao descartada, e o plano saia com um buraco no nonce
+            // (o approve e o deposito do CCTP nao tem prazo, e executariam tarde).
+            let queue = NonceQueue.queue(session, wallet: wallet.id, chain: intent.from.chain, address: account.address)
             let built = try await BridgeEngine.shared.plan(fresh, walletID: wallet.id, account: account, destination: destination, nonceQueue: queue)
             guard planMatches(built, quote: fresh) else {
                 error = String(localized: "O plano montado não confere com a ponte pedida. Nada foi assinado.")
@@ -395,8 +462,13 @@ struct BridgeReviewFlow: View {
             return
         }
         // Na Ethereum a ponte sai pela rota privada (protecao de MEV), e a poda espera mais por ela.
-        NonceQueue.record(session, wallet: wallet.id, chain: intent.from.chain, address: account.address, plan: plan, signed: signed,
-                          sells: sellAsset?.id, privately: intent.from.chain.evmChainID == 1)
+        // A gravacao da fila recusada: nada sai (B3, revisao final de 08/12/2026).
+        guard NonceQueue.record(session, wallet: wallet.id, chain: intent.from.chain, address: account.address, plan: plan, signed: signed,
+                                sells: sellAsset?.id, privately: intent.from.chain.evmChainID == 1) else {
+            error = String(localized: "Não foi possível preparar o envio.")
+            stage = unsureSigned == nil ? .review : .unsure
+            return
+        }
         stage = .sending
         do {
             VoiceGate.shared.noteSendTransmitted(session: session)

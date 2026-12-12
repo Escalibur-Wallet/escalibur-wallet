@@ -6,7 +6,8 @@ import SwiftUI
 /// O logo de quem executa a troca ou a ponte. Todos embarcados: os de quem tem token pelo
 /// tools/baixar-logos.py (o UNI para a Uniswap, o SHIB para a ShibaSwap, o ACX para o Across, o
 /// USDT0 para a ponte da Tether); os de LI.FI, De¹ e Circle, que nao tem token, do site de cada
-/// um, conferidos a mao (pedido do dono, 23/10/2026). Nome desconhecido: a inicial num disco.
+/// um, conferidos a mao (pedido do dono, 23/10/2026); o da 1inch, que no CoinGecko e um quadrado preto, da lista de
+/// logos da Trust Wallet, remontado pelo sips no sandbox e conferido a mao (07/12/2026). Nome desconhecido: a inicial num disco.
 struct ProviderLogo: View {
     let name: String
     var size: CGFloat = 18
@@ -15,7 +16,7 @@ struct ProviderLogo: View {
         let key = name.lowercased()
         // A da PancakeSwap e o coelho oficial dela sobre o azul da marca (pedido do dono,
         // 17/10/2026), como a da CoW.
-        for (needle, asset) in [("velora", "provedor-velora"), ("kyber", "provedor-kyberswap"), ("cow", "provedor-cow"), ("jupiter", "provedor-jupiter"),
+        for (needle, asset) in [("1inch", "provedor-1inch"), ("velora", "provedor-velora"), ("kyber", "provedor-kyberswap"), ("cow", "provedor-cow"), ("jupiter", "provedor-jupiter"),
                                 ("pancake", "provedor-pancakeswap"), ("uniswap", "provedor-uniswap"), ("shiba", "provedor-shibaswap"),
                                 ("li.fi", "provedor-lifi"), ("lifi", "provedor-lifi"), ("de¹", "provedor-de1"), ("de1", "provedor-de1"),
                                 ("across", "provedor-across"), ("circle", "provedor-circle"), ("cctp", "provedor-circle"), ("usdt0", "provedor-usdt0")]
@@ -45,6 +46,21 @@ struct ProviderLogo: View {
                     .frame(width: size, height: size)
                     .background(Circle().fill(Palette.control))
             }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// As logos redondas de onde a ordem limite fica (pedido do dono, 07/12/2026): a da 1inch, a da CoW, ou as duas
+/// sobrepostas em "Nas duas".
+struct VenueLogos: View {
+    let venue: LimitOrderVenue
+    var size: CGFloat = 16
+
+    var body: some View {
+        HStack(spacing: -size * 0.3) {
+            if venue != .cow { ProviderLogo(name: "1inch", size: size) }
+            if venue != .oneInch { ProviderLogo(name: "CoW", size: size) }
         }
         .accessibilityHidden(true)
     }
@@ -490,8 +506,11 @@ struct TradeDirectionHeader: View {
 /// que o dono adicionou: se os provedores tem rota, a troca existe. O motor confere as
 /// casas na rede e simula em duas fontes antes de qualquer assinatura.
 enum TradeAccess {
-    static func supportsUnlisted(_ chain: Chain) -> Bool {
-        (chain.family == .evm || chain.family == .solana) && TradeEngines.engine(for: chain) != nil
+    /// `buying`: o lado comprado. Na Solana o token fora da lista so pode ser vendido: o motor recusa a compra dele em todo
+    /// plano, e oferecer levava o dono ate a revisao para parar ali (pentest final, C7).
+    static func supportsUnlisted(_ chain: Chain, buying: Bool = false) -> Bool {
+        guard TradeEngines.engine(for: chain) != nil else { return false }
+        return chain.family == .evm || (chain.family == .solana && !buying)
     }
 
     static func allows(_ asset: Asset) -> Bool {
@@ -561,5 +580,222 @@ struct CoinFlipBadge: View {
                 try? await Task.sleep(for: .seconds(3.2))
             }
         }
+    }
+}
+
+// MARK: Autorizacoes (08/12/2026)
+
+/// As autorizacoes de token que estao valendo nesta carteira, nos contratos que a carteira usa (routers da troca, CoW,
+/// 1inch, Permit2, pontes), com Retirar: `approve(spender, 0)`, pela mesma revisao e assinatura da troca. A leitura e o
+/// maior de duas fontes (`TradeStateReader.allowances`), e a retirada le de novo e simula antes de montar. Os tokens lidos: os que a
+/// carteira tem, os que ja trocou e as moedas adicionadas. Na Escalibur Cold, o aparelho assina o `approve(spender, 0)`
+/// como faz com o zerar antes do USDT.
+struct AllowancesView: View {
+    @Environment(AppSession.self) private var session
+    @Environment(Portfolio.self) private var portfolio
+    @State private var found: [TradeAllowance] = []
+    @State private var loading = true
+    @State private var unread: [String] = []
+    @State private var reviewing: TradeReviewFlow.Item?
+    /// As autorizacoes que uma ordem aberta usa (`SignedOrders.usedByOpenOrder`): a linha e a revisao da retirada avisam.
+    @State private var inUse: Set<String> = []
+    /// A2 (caca de bugs de 09/12/2026): o que cada linha oferece, decidido com as ordens que o `load()` acabou de ler, da
+    /// carteira em uso (`SignedOrders.allowanceOffer`, a mesma regra do Android). Antes vinha do livro da aba Trocar, que so
+    /// ela preenche e que nao e separado por carteira.
+    @State private var offers: [String: SignedOrders.AllowanceOffer] = [:]
+
+    private var wallet: WalletMeta? { session.selectedWallet }
+    private var chains: [Chain] {
+        guard let wallet else { return [] }
+        let disabled = session.metadata.settings.disabledChainIDs
+        return TradeEngines.chains.filter { $0.family == .evm && !disabled.contains($0.id) && wallet.account($0) != nil }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(spacing: Space.xs) {
+                    Image(systemName: "checkmark.shield")
+                        .font(.system(size: 26, weight: .semibold)).foregroundStyle(Palette.ink)
+                        .frame(width: 64, height: 64).background(Circle().fill(Palette.control))
+                    Text("Autorizações").typeStyle(.title).foregroundStyle(Palette.ink).padding(.top, Space.xs)
+                    // M3 (revisao final de 08/12/2026): a tela so le os contratos que a Escalibur usa (`TradeAllowanceSpenders.known`), e diz isso.
+                    Text("Contratos que a Escalibur usa e que podem gastar um token seu. Retirar custa a taxa de uma transação.")
+                        .typeStyle(.body).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity).multilineTextAlignment(.center)
+                .padding(.horizontal, Space.gutter).padding(.top, Space.md)
+
+                if loading {
+                    ProgressView().frame(maxWidth: .infinity).padding(.top, Space.xl)
+                } else {
+                    if found.isEmpty, unread.isEmpty {
+                        Text("Nenhuma autorização aos contratos que a Escalibur usa.")
+                            .typeStyle(.body).foregroundStyle(Palette.inkSoft)
+                            .frame(maxWidth: .infinity).padding(.top, Space.xl)
+                    }
+                    ForEach(chains.filter { chain in found.contains { $0.asset.chainID == chain.id } }, id: \.id) { chain in
+                        SettingsSection(title: chain.name) {
+                            ForEach(found.filter { $0.asset.chainID == chain.id }) { allowance in row(allowance, chain: chain) }
+                        }
+                    }
+                    if !unread.isEmpty {
+                        Banner(kind: .caution, title: String(localized: "Não deu para ler agora: \(unread.joined(separator: ", "))."))
+                            .padding(.horizontal, Space.gutter).padding(.top, Space.lg)
+                        SecondaryButton(title: String(localized: "Tentar de novo")) { Task { await load() } }
+                            .padding(.horizontal, Space.gutter).padding(.top, Space.sm)
+                    }
+                }
+            }
+            .padding(.bottom, Space.lg)
+        }
+        .refreshable { await load() }
+        .background(Palette.void.ignoresSafeArea())
+        .navigationTitle("")
+        .task { await load() }
+        // Outra carteira: a lista e os botoes sao dela, lidos de novo.
+        .onChange(of: wallet?.id) { _, _ in
+            found = []
+            offers = [:]
+            inUse = []
+            unread = []
+            Task { await load() }
+        }
+        .fullScreenCover(item: $reviewing) { item in
+            TradeReviewFlow(item: item) { completed in
+                reviewing = nil
+                if completed { Task { await load() } }
+            }
+        }
+    }
+
+    private func row(_ allowance: TradeAllowance, chain: Chain) -> some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(allowance.asset.symbol).typeStyle(.row).foregroundStyle(Palette.ink)
+                Spacer(minLength: Space.sm)
+                Text(allowance.amountText).typeStyle(.note).foregroundStyle(Palette.ink)
+            }
+            Text(verbatim: "\(allowance.spenderName) · \(Fmt.address(allowance.spender.checksummed, chain: chain))")
+                .typeStyle(.note).foregroundStyle(Palette.inkSoft)
+            // Retirar esta impede uma ordem aberta de executar, e nenhum livro avisa (o mesmo texto do Android).
+            if inUse.contains(allowance.id) {
+                Text(SignedOrders.allowanceInUseNote)
+                    .typeStyle(.note).foregroundStyle(Palette.caution).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("autorizacao-ordem-aberta")
+            }
+            if wallet?.trades(on: chain) == true {
+                // Item 4 (08/12/2026): a do livro de ordem limite (VaultRelayer da CoW, router da 1inch) com ordem aberta reduz
+                // ao que elas usam, nunca abaixo; sem sobra, nada a fazer aqui. As outras, a retirada de sempre. Sem a leitura
+                // das ordens da rede, a do livro fica sem botao ate ler (A2).
+                switch offers[allowance.id] ?? .ordersUnread {
+                case .reduce(let keep):
+                    SecondaryButton(title: String(localized: "Reduzir")) {
+                        var reduced = allowance
+                        reduced.keep = keep
+                        reviewing = TradeReviewFlow.Item(kind: .revoke(reduced), chain: chain, fiat: nil, allowanceInUse: inUse.contains(allowance.id))
+                    }
+                    .padding(.top, Space.xxs)
+                case .revoke:
+                    SecondaryButton(title: String(localized: "Retirar")) {
+                        reviewing = TradeReviewFlow.Item(kind: .revoke(allowance), chain: chain, fiat: nil,
+                                                         allowanceInUse: inUse.contains(allowance.id))
+                    }
+                    .padding(.top, Space.xxs)
+                case .nothing:
+                    EmptyView()
+                case .ordersUnread:
+                    Text(SignedOrders.ordersUnreadNote)
+                        .typeStyle(.note).foregroundStyle(Palette.caution).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("autorizacao-ordens-nao-lidas")
+                    SecondaryButton(title: String(localized: "Tentar de novo")) { Task { await load() } }
+                        .padding(.top, Space.xxs)
+                }
+            }
+        }
+        .padding(.horizontal, Space.md).padding(.vertical, Space.sm)
+        .accessibilityElement(children: .contain)
+    }
+
+    /// Os tokens desta carteira numa rede: os que ela tem, os que ja trocou e as moedas adicionadas.
+    private func tokens(on chain: Chain) -> [Asset] {
+        let held = portfolio.allRows.flatMap(\.positions).map(\.asset) + portfolio.allOthers.map(\.asset)
+        let extra = session.metadata.customTokens + (session.metadata.tradedAssets ?? [])
+        return (held + extra).filter { $0.chainID == chain.id }
+    }
+
+    private func load() async {
+        guard let wallet else { return }
+        loading = found.isEmpty
+        // C4 (caca de bugs de 09/12/2026): os tokens lidos vem dos saldos. Aberta antes de eles chegarem (logo na abertura do
+        // app), a lista saia vazia e a tela dizia "Nenhuma autorizacao": agora espera os saldos, como a Troca e o Envio.
+        await portfolio.ensureLoaded(wallet, session: session)
+        guard session.selectedWallet?.id == wallet.id else { return }
+        var all = [TradeAllowance]()
+        var failedChains = [String]()
+        await withTaskGroup(of: (Chain, [TradeAllowance]?).self) { group in
+            for chain in chains {
+                guard let account = wallet.account(chain), let engine = TradeEngines.engine(for: chain) else { continue }
+                let tokens = tokens(on: chain)
+                guard !tokens.isEmpty else { continue }
+                group.addTask { (chain, try? await engine.allowances(account: account, tokens: tokens)) }
+            }
+            for await (chain, result) in group {
+                if let result { all += result } else { failedChains.append(chain.name) }
+            }
+        }
+        // As ordens abertas desta carteira nas redes com autorizacao a CoW ou a 1inch, lidas agora: a autorizacao que uma delas
+        // usa ganha o aviso, e o Reduzir e o Retirar sao decididos com elas (A2). A rede que nao responde nao usa lista velha
+        // nem de outra carteira: as linhas de livro dela ficam sem botao, com tentar de novo.
+        let orderChains = chains.filter { chain in all.contains { $0.asset.chainID == chain.id && SignedOrders.isBookSpender($0.spender) } }
+        let read = orderChains.isEmpty ? (orders: [OpenOrder](), unread: Set<String>())
+            : await OpenOrdersBook.shared.readChecked(wallet: wallet, chains: orderChains, session: session)
+        // A carteira mudou durante a leitura: o resultado era da anterior (a leitura nova ja foi pedida).
+        guard session.selectedWallet?.id == wallet.id else { return }
+        inUse = Set(all.filter { SignedOrders.usedByOpenOrder($0, orders: read.orders) }.map(\.id))
+        offers = Dictionary(all.map { allowance in
+            (allowance.id, SignedOrders.allowanceOffer(allowance, orders: read.unread.contains(allowance.asset.chainID) ? nil : read.orders))
+        }, uniquingKeysWith: { first, _ in first })
+        found = all.sorted { ($0.asset.chainID, $0.asset.symbol, $0.spenderName) < ($1.asset.chainID, $1.asset.symbol, $1.spenderName) }
+        unread = failedChains.sorted()
+        loading = false
+    }
+}
+
+
+extension AllowancesView {
+    /// O token que exige zerar antes (o USDT da Ethereum) nao reduz para outro valor numa transacao so.
+    static func zeroFirst(_ allowance: TradeAllowance, chain: Chain) -> Bool {
+        guard case .token(let contract) = allowance.asset.kind, let address = try? EVMAddress(contract),
+              let decimals = UInt8(exactly: allowance.asset.decimals) else { return true }
+        return EVMPlanner.requiresZeroFirstApproval(EVMToken(chain: chain, contract: address, symbol: allowance.asset.symbol, decimals: decimals))
+    }
+}
+
+/// O cartao "A autorizacao ficou valendo" (F3b e item 4 de 08/12/2026): a troca que falhou, o cancelamento confirmado, a
+/// ordem que venceu ou foi recusada. Com ordem ainda aberta no livro, a reducao ao que ela usa; sem nenhuma, a retirada.
+struct AllowanceLeftCard: View {
+    let left: TradeAllowance
+    let action: () -> Void
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                // C3: a volta das ordens abertas sem autorizacao (a reducao do USDT em que so o approve(0) entrou).
+                Text(left.restore ? String(localized: "As ordens abertas ficaram sem autorização.") : String(localized: "A autorização ficou valendo. Retirar?"))
+                    .typeStyle(.row).foregroundStyle(Palette.ink)
+                Text(left.restore
+                     ? String(localized: "As ordens abertas usam \(left.keepText), e \(left.spenderName) só pode gastar \(left.amountText). Autorizar custa a taxa de uma transação.")
+                     : left.keep.isZero
+                     ? String(localized: "\(left.spenderName) ainda pode gastar \(left.amountText). Retirar custa a taxa de uma transação.")
+                     : String(localized: "\(left.spenderName) ainda pode gastar \(left.amountText). As ordens abertas usam \(left.keepText): a autorização fica nesse valor. Custa a taxa de uma transação."))
+                    .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
+                SecondaryButton(title: left.restore ? String(localized: "Autorizar") : left.keep.isZero ? String(localized: "Retirar") : String(localized: "Reduzir"),
+                                surface: .body, action: action)
+                    .padding(.top, Space.xxs)
+            }
+            .multilineTextAlignment(.leading)
+        }
+        .padding(.top, Space.lg)
     }
 }

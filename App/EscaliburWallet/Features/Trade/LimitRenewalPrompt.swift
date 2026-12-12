@@ -30,8 +30,43 @@ struct LimitRenewalPrompts: ViewModifier {
         return due.filter { !parked.contains($0.id) }
     }
 
+    /// M4 (08/12/2026): a troca de ordem cujo cancelamento a rede provou, ainda sem a ordem nova. Nunca cria sozinha.
+    private var readyReplacement: LimitRenewal? {
+        center.readyReplacements.first { !center.postponedReplacements.contains($0.orderID) && $0.walletID == session.selectedWallet?.id }
+    }
+
     func body(content: Content) -> some View {
         content
+            .alert(LimitReplacements.readyQuestion, isPresented: Binding(
+                get: { reviewing == nil && queued == nil && readyReplacement != nil },
+                set: { if !$0, let shown = readyReplacement { center.postponedReplacements.insert(shown.orderID) } }
+            ), presenting: readyReplacement) { record in
+                // M3: comparada com o preco de agora. Abaixo de metade do mercado, nao cria por aqui; abaixo de 98%, o toque e o
+                // aceite explicito ("Criar mesmo assim").
+                let check = center.resumeCheck(record, session: session, portfolio: portfolio)?.0 ?? .unknown
+                if !check.blocks {
+                    Button(check.needsConsent ? String(localized: "Criar mesmo assim") : String(localized: "Criar a ordem nova")) {
+                        center.postponedReplacements.insert(record.orderID)
+                        reviewing = center.resumeItem(record, session: session, portfolio: portfolio)
+                    }
+                }
+                Button(String(localized: "Desistir"), role: .destructive) {
+                    if let old = record.replacement?.oldOrderID { center.forgetReplacement(oldOrderID: old, session: session) }
+                }
+                Button(String(localized: "Agora não"), role: .cancel) { center.postponedReplacements.insert(record.orderID) }
+            } message: { record in
+                let order = center.resumeCheck(record, session: session, portfolio: portfolio)?.1 ?? ""
+                let base = order + "\n\n" + String(localized: "A ordem nova abre na revisão, com tudo conferido de novo. Nada é criado sem você.")
+                Text(session.selectedWallet?.isCold == true ? base + "\n\n" + LimitReplacements.coldNote : base)
+            }
+            .alert(String(localized: "A ordem nova não foi criada"), isPresented: Binding(
+                get: { !center.replacementNotices.isEmpty && readyReplacement == nil && reviewing == nil },
+                set: { if !$0, !center.replacementNotices.isEmpty { center.replacementNotices.removeFirst() } }
+            )) {
+                Button(String(localized: "Entendi"), role: .cancel) {}
+            } message: {
+                Text(center.replacementNotices.first ?? "")
+            }
             .sheet(isPresented: Binding(
                 get: { queued == nil && reviewing == nil && !pending.isEmpty },
                 set: { shown in
@@ -65,7 +100,7 @@ struct LimitRenewalPrompts: ViewModifier {
                     reviewing = nil
                 }, onPlanFailed: planFailed(item))
             }
-            .task(id: session.selectedWallet?.id) { await center.refresh(session: session) }
+            .task(id: session.selectedWallet?.id) { await center.refresh(session: session, portfolio: portfolio) }
     }
 
     /// Na fria: a ordem refeita entra na lista "Para assinar", pronta para o dono encostar a Cold com as outras. Nada e
@@ -112,7 +147,7 @@ struct LimitRenewalPrompts: ViewModifier {
         let request = LimitOrderRequest(
             walletID: wallet.id, chain: due.chain, account: account, sell: due.sell, buy: due.buy, amountIn: due.amountIn,
             minimumOut: due.minimumOut, validFor: due.record.validFor, signsOnColdDevice: wallet.isCold,
-            venue: OneInchProtocol.supports(due.chain) ? venue : .cow
+            venue: LimitOrderVenue.effective(venue, chain: due.chain, sell: due.sell, buy: due.buy, cold: wallet.coldWithoutOneInch)
         )
         let fiat = due.sell.coingeckoID.flatMap { portfolio.quotes[$0]?.price }.map { Fmt.double(due.amountIn, decimals: due.sell.decimals) * $0 }
         queued = TradeReviewFlow.Item(kind: .limit(request), chain: due.chain, fiat: fiat, renewLimit: keepRenewing,
@@ -146,12 +181,21 @@ struct LimitRenewalSheet: View {
     /// (`LimitPriceSide`), como no campo em que o dono o digitou.
     private var buying: Bool { LimitPriceSide.of(sell: due.sell, buy: due.buy) == .buy }
 
-    /// "1 ETH a 2.950 USDT": o preco no sentido do campo.
+    /// "1 ETH a 2.950 USDT": o preco no sentido do campo. O preco de muitos zeros sai resumido, como na lista de ordens
+    /// (`OpenOrdersSection.limitPrice`): com seis casas fixas, o token de fracao de centavo aparecia "1 KISHU a 0 USDT"
+    /// (revisao de 08/12/2026).
     private var priceLine: (asset: String, price: String, unit: String) {
-        guard buying else { return (due.sell.symbol, Fmt.grouped(targetRate, fractionDigits: 6, trimZeros: true), due.buy.symbol) }
+        guard buying else { return (due.sell.symbol, Self.priceNumber(TradeView.priceText(targetRate), rate: targetRate), due.buy.symbol) }
         let text = LimitPriceSide.buyPriceText(amountIn: due.amountIn, minimumOut: due.minimumOut, sellDecimals: due.sell.decimals,
-                                               buyDecimals: due.buy.decimals) ?? "0"
-        return (due.buy.symbol, Fmt.grouped(Double(text) ?? 0, fractionDigits: 6, trimZeros: true), due.sell.symbol)
+                                               buyDecimals: due.buy.decimals, separator: Fmt.decimal) ?? "0"
+        return (due.buy.symbol, Fmt.compactZeros(text) ?? TradeAmountInput.shown(text), due.sell.symbol)
+    }
+
+    /// O numero do preco: os zeros resumidos quando sao muitos; o preco pequeno como esta; o resto com o milhar e ate seis casas.
+    static func priceNumber(_ text: String, rate: Double) -> String {
+        if let compact = Fmt.compactZeros(text) { return compact }
+        guard rate >= 0.001 else { return text.isEmpty ? "0" : text }
+        return Fmt.grouped(rate, fractionDigits: 6, trimZeros: true)
     }
 
     /// O mercado ja paga mais que o preco da ordem: refeita, ela sai na hora.

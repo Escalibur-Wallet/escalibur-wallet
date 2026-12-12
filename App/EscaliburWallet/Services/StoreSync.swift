@@ -45,7 +45,8 @@ final class StoreSync {
               let key = try? P256.Signing.PublicKey(rawRepresentation: b(k)) else { return current }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
-        let list = try? ReleaseManifest.verified(data, app: Bundle.main.bundleIdentifier ?? "", keys: [d(i): key], threshold: 1)
+        let list = try? ReleaseManifest.verified(data, app: Bundle.main.bundleIdentifier ?? "", keys: [d(i): key], threshold: 1,
+                                                pqKeys: ReleaseKeys.pqTrusted, pqThreshold: ReleaseKeys.pqThreshold)
         let fine = list?.versions.contains { $0.version == version && $0.builds.contains(build) } ?? false
         return fine ? nil : current
     }

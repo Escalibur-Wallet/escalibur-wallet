@@ -4,6 +4,10 @@
 //       cria a chave de assinatura no Secure Enclave deste Mac, presa a ele e ao Touch ID
 //       (ou a senha do Mac) a cada assinatura; guarda so a referencia, em ~/.escalibur, e
 //       imprime a chave publica para ReleaseKeys.swift
+//   swift tools/versoes/versoes.swift criar-chave-pq <id>
+//       a segunda chave, pos-quantica (ML-DSA-87, FIPS 204; pedido do dono, 03/12/2026): tambem no Secure Enclave
+//       deste Mac e presa ao Touch ID; guarda so a referencia, em ~/.escalibur, e imprime a chave publica para
+//       ReleaseKeys.swift (pqPublished). Desde ela, toda assinatura sai com as duas chaves, num Touch ID so
 //   swift tools/versoes/versoes.swift autorizar <versao> <build> <id>
 //       confere a lista de site/versoes.json, acrescenta a versao e assina de novo (pede o
 //       Touch ID)
@@ -35,7 +39,8 @@
 //       o build do Info.plist dele
 //
 // A chave privada nunca sai do chip: o arquivo em ~/.escalibur so serve neste Mac, e cada
-// assinatura pede a presenca do dono. Nada disto passa pelo GitHub nem pela Apple.
+// assinatura pede a presenca do dono. Nada disto passa pelo GitHub nem pela Apple. As duas chaves
+// (P-256 e ML-DSA-87) ficam no Secure Enclave e saem do mesmo Touch ID.
 import CryptoKit
 import Foundation
 import LocalAuthentication
@@ -62,8 +67,18 @@ func sair(_ texto: String) -> Never {
 
 func hex(_ dados: Data) -> String { dados.map { String(format: "%02x", $0) }.joined() }
 
-struct Envelope: Codable { var manifesto: String; var assinaturas: [Assinatura] }
+struct Envelope: Codable { var manifesto: String; var assinaturas: [Assinatura]; var pq: [AssinaturaPQ]? }
 struct Assinatura: Codable { let chave: String; let p256: String }
+/// A segunda assinatura, ML-DSA-87 (`ReleaseManifest`, 03/12/2026): os builds de antes nao leem o campo "pq".
+struct AssinaturaPQ: Codable { let chave: String; let mldsa87: String }
+/// O contexto do FIPS 204, o mesmo de `ReleaseKeys.pqContext`.
+let contextoPQ = Data("app.escalibur.wallet/versoes/1".utf8)
+
+/// A assinatura ML-DSA-87 `assinatura` e do `texto` pela chave publica `publica` (CryptoKit do macOS 26).
+func pqValida(_ publica: Data, _ assinatura: Data, _ texto: Data) -> Bool {
+    guard #available(macOS 26.0, *), let chave = try? MLDSA87.PublicKey(rawRepresentation: publica) else { return false }
+    return chave.isValidSignature(assinatura, for: texto, context: contextoPQ)
+}
 struct Versao: Codable { let versao: String; var builds: [String]; let publicada: String; var liberada: String? }
 /// Opcional no formato 1: sem obrigacao, a chave nem aparece, e o texto assinado fica como o de antes.
 struct Obrigatoria: Codable { var minima: String?; var versoes: [String]? }
@@ -100,9 +115,38 @@ func confiadas() -> (chaves: [String: P256.Signing.PublicKey], limiar: Int) {
     return (chaves, limiar)
 }
 
+/// As chaves ML-DSA-87 e o limiar compilados no app (ReleaseKeys.swift, pqPublished e pqThreshold).
+func confiadasPQ() -> (chaves: [String: Data], limiar: Int) {
+    let fonte = (try? String(contentsOf: raiz.appendingPathComponent("Kit/Sources/EscaliburCore/Release/ReleaseKeys.swift"), encoding: .utf8)) ?? ""
+    var chaves: [String: Data] = [:]
+    let padrao = try! NSRegularExpression(pattern: #"\"([a-z0-9-]+)\": \"([0-9a-f]{5184})\""#)
+    for achado in padrao.matches(in: fonte, range: NSRange(fonte.startIndex..., in: fonte)) {
+        let id = String(fonte[Range(achado.range(at: 1), in: fonte)!])
+        let texto = String(fonte[Range(achado.range(at: 2), in: fonte)!])
+        var bytes = Data()
+        var i = texto.startIndex
+        while i < texto.endIndex { let j = texto.index(i, offsetBy: 2); bytes.append(UInt8(texto[i..<j], radix: 16)!); i = j }
+        chaves[id] = bytes
+    }
+    let limiar = try! NSRegularExpression(pattern: #"static let pqThreshold = (\d+)"#)
+        .firstMatch(in: fonte, range: NSRange(fonte.startIndex..., in: fonte))
+        .flatMap { Range($0.range(at: 1), in: fonte) }.flatMap { Int(fonte[$0]) }
+    guard let limiar, limiar >= 1 else { sair("ReleaseKeys.swift sem pqThreshold") }
+    return (chaves, limiar)
+}
+
+/// As chaves ML-DSA-87 confiadas que assinam o manifesto do envelope (chaves iguais com dois nomes contam uma vez).
+func validasPQ(_ envelope: Envelope, _ chaves: [String: Data]) -> Set<Data> {
+    Set((envelope.pq ?? []).compactMap { a -> Data? in
+        guard let chave = chaves[a.chave], let bruta = Data(base64Encoded: a.mldsa87),
+              pqValida(chave, bruta, Data(envelope.manifesto.utf8)) else { return nil }
+        return chave
+    })
+}
+
 /// Grava as duas listas a partir do texto e das assinaturas validas. Uma assinatura feita
 /// com o nome antigo vale pelo nome de hoje; a do site leva os dois nomes.
-func gravar(_ texto: String, _ assinaturas: [Assinatura], _ chaves: [String: P256.Signing.PublicKey]) {
+func gravar(_ texto: String, _ assinaturas: [Assinatura], _ chaves: [String: P256.Signing.PublicKey], pq: [AssinaturaPQ] = []) {
     let antigoParaNovo = Dictionary(uniqueKeysWithValues: nomesAntigos.map { ($1, $0) })
     var porChave: [String: String] = [:]
     for a in assinaturas {
@@ -114,12 +158,20 @@ func gravar(_ texto: String, _ assinaturas: [Assinatura], _ chaves: [String: P25
     }
     let doApp = porChave.sorted { $0.key < $1.key }.map { Assinatura(chave: $0.key, p256: $0.value) }
     let doSite = doApp + doApp.compactMap { a in nomesAntigos[a.chave].map { Assinatura(chave: $0, p256: a.p256) } }
+    // As ML-DSA-87 que conferem com as chaves do app, uma por nome.
+    let chavesPQ = confiadasPQ().chaves
+    var pqPorChave: [String: String] = [:]
+    for a in pq {
+        guard let chave = chavesPQ[a.chave], let bruta = Data(base64Encoded: a.mldsa87), pqValida(chave, bruta, Data(texto.utf8)) else { continue }
+        pqPorChave[a.chave] = a.mldsa87
+    }
+    let pqs = pqPorChave.sorted { $0.key < $1.key }.map { AssinaturaPQ(chave: $0.key, mldsa87: $0.value) }
     let saida = JSONEncoder()
     saida.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
     do {
         try FileManager.default.createDirectory(at: arquivoApp.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try saida.encode(Envelope(manifesto: texto, assinaturas: doSite)).write(to: arquivo, options: .atomic)
-        try saida.encode(Envelope(manifesto: texto, assinaturas: doApp)).write(to: arquivoApp, options: .atomic)
+        try saida.encode(Envelope(manifesto: texto, assinaturas: doSite, pq: pqs.isEmpty ? nil : pqs)).write(to: arquivo, options: .atomic)
+        try saida.encode(Envelope(manifesto: texto, assinaturas: doApp, pq: pqs.isEmpty ? nil : pqs)).write(to: arquivoApp, options: .atomic)
     } catch { sair("nao gravou as listas: \(error)") }
 }
 
@@ -178,6 +230,14 @@ func conferida(_ chaves: [String: P256.Signing.PublicKey], _ limiar: Int) -> Man
     }
     guard anterior.app == app, validas(envelope, chaves).count + validasPeloNomeAntigo(envelope, chaves) >= limiar else {
         sair("site/versoes.json nao confere com ReleaseKeys.swift: nao assino por cima. Volte a lista do ultimo commit (git checkout site/versoes.json) e confira.")
+    }
+    // A pos-quantica (03/12/2026): uma lista que ja leva o campo "pq" tem de conferir nele tambem. So a lista de antes dela
+    // (sem o campo) passa sem, uma vez: a primeira assinatura com as duas chaves.
+    if envelope.pq != nil {
+        let (chavesPQ, limiarPQ) = confiadasPQ()
+        guard validasPQ(envelope, chavesPQ).count >= limiarPQ else {
+            sair("site/versoes.json leva assinatura ML-DSA-87 que nao confere com ReleaseKeys.swift: nao assino por cima.")
+        }
     }
     // Esta ferramenta reescreve o texto inteiro: um campo que ela nao conhece (de uma versao mais nova dela) sumiria calado.
     let codificador = JSONEncoder()
@@ -385,6 +445,12 @@ func assinar(_ manifesto: Manifesto, anterior: String?, id: String, motivo: Stri
     guard let texto = String(data: try! codificador.encode(manifesto), encoding: .utf8) else { sair("nao codificou") }
     let referencia = pasta.appendingPathComponent("versoes-\(id).chave")
     guard let blob = try? Data(contentsOf: referencia) else { sair("sem a chave \(id) neste Mac (\(referencia.path))") }
+    // A segunda chave, ML-DSA-87 (03/12/2026): sem ela, nada e assinado (o app novo nao aceitaria a lista).
+    let referenciaPQ = pasta.appendingPathComponent("versoes-\(id).chave-pq")
+    guard let blobPQ = try? Data(contentsOf: referenciaPQ) else {
+        sair("sem a chave pos-quantica \(id) neste Mac (\(referenciaPQ.path)): rode criar-chave-pq \(id) antes")
+    }
+    guard confiadasPQ().chaves[id] != nil else { sair("a chave pos-quantica \(id) nao esta em ReleaseKeys.swift (pqPublished)") }
     // O pedido de presenca, com o motivo escrito, antes de usar a chave: o mesmo contexto
     // libera a assinatura logo em seguida.
     let contexto = LAContext()
@@ -404,11 +470,20 @@ func assinar(_ manifesto: Manifesto, anterior: String?, id: String, motivo: Stri
     do {
         let chave = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: blob, authenticationContext: contexto)
         let assinatura = try chave.signature(for: Data(texto.utf8))
+        // O mesmo Touch ID libera a chave ML-DSA-87 do Secure Enclave.
+        guard #available(macOS 26.0, *) else { sair("a assinatura pos-quantica precisa do macOS 26") }
+        let chavePQ = try SecureEnclave.MLDSA87.PrivateKey(dataRepresentation: blobPQ, authenticationContext: contexto)
+        let assinaturaPQ = try chavePQ.signature(for: Data(texto.utf8), context: contextoPQ)
         let antigoParaNovo = Dictionary(uniqueKeysWithValues: nomesAntigos.map { ($1, $0) })
         let nome = antigoParaNovo[id] ?? id
         guard chaves[nome] != nil else { sair("a chave \(id) nao esta em ReleaseKeys.swift") }
-        gravar(texto, [Assinatura(chave: nome, p256: assinatura.rawRepresentation.base64EncodedString())], chaves)
-        print("site/versoes.json e a lista do app assinados por \(nome): \(resumo(manifesto))")
+        guard let publicaPQ = confiadasPQ().chaves[id], publicaPQ == chavePQ.publicKey.rawRepresentation,
+              pqValida(publicaPQ, assinaturaPQ, Data(texto.utf8)) else {
+            sair("a chave pos-quantica deste Mac nao e a de ReleaseKeys.swift (\(id)): nada gravado")
+        }
+        gravar(texto, [Assinatura(chave: nome, p256: assinatura.rawRepresentation.base64EncodedString())], chaves,
+               pq: [AssinaturaPQ(chave: id, mldsa87: assinaturaPQ.base64EncodedString())])
+        print("site/versoes.json e a lista do app assinados por \(nome), com P-256 e ML-DSA-87: \(resumo(manifesto))")
         // As outras assinaturas eram do texto de antes: com limiar acima de um, as outras
         // chaves assinam de novo.
         if limiar > 1 { print("falta(m) \(limiar - 1) assinatura(s) de outra chave: a lista nova so vale com elas") }
@@ -436,6 +511,25 @@ case "criar-chave":
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destino.path)
         print("chave \(argumentos[1]) criada no Secure Enclave; referencia em \(destino.path)")
         print("publica (rawRepresentation): \(hex(chave.publicKey.rawRepresentation))")
+    } catch { sair("nao criou: \(error)") }
+
+case "criar-chave-pq":
+    guard argumentos.count == 2 else { sair("uso: criar-chave-pq <id>") }
+    guard #available(macOS 26.0, *) else { sair("a chave pos-quantica no Secure Enclave precisa do macOS 26") }
+    let destino = pasta.appendingPathComponent("versoes-\(argumentos[1]).chave-pq")
+    guard !FileManager.default.fileExists(atPath: destino.path) else { sair("ja existe: \(destino.path)") }
+    var erro: Unmanaged<CFError>?
+    guard let acesso = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .userPresence], &erro) else { sair("controle de acesso recusado") }
+    do {
+        let chave = try SecureEnclave.MLDSA87.PrivateKey(accessControl: acesso)
+        try FileManager.default.createDirectory(at: pasta, withIntermediateDirectories: true)
+        try chave.dataRepresentation.write(to: destino, options: [.atomic, .completeFileProtection])
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destino.path)
+        let publica = hex(chave.publicKey.rawRepresentation)
+        let saidaPublica = pasta.appendingPathComponent("versoes-\(argumentos[1]).publica-pq.txt")
+        try Data(publica.utf8).write(to: saidaPublica, options: .atomic)
+        print("chave pos-quantica \(argumentos[1]) (ML-DSA-87) criada no Secure Enclave; referencia em \(destino.path)")
+        print("publica (2592 bytes, em hex) em \(saidaPublica.path), para ReleaseKeys.swift (pqPublished)")
     } catch { sair("nao criou: \(error)") }
 
 case "autorizar":
@@ -580,21 +674,27 @@ case "conferir":
     guard assinaram.count >= limiar, manifesto.app == app else {
         sair("site/versoes.json com \(assinaram.count) de \(limiar) assinatura(s) valida(s) das chaves de ReleaseKeys.swift")
     }
+    let (chavesPQ, limiarPQ) = confiadasPQ()
+    guard validasPQ(envelope, chavesPQ).count >= limiarPQ else {
+        sair("site/versoes.json sem as \(limiarPQ) assinatura(s) ML-DSA-87 das chaves de ReleaseKeys.swift: assine de novo com as duas chaves")
+    }
     guard let dadosApp = try? Data(contentsOf: arquivoApp), let doApp = try? JSONDecoder().decode(Envelope.self, from: dadosApp) else {
         sair("sem a lista do app (\(arquivoApp.path)): rode copiar")
     }
     guard doApp.manifesto == envelope.manifesto, validas(doApp, chaves).count >= limiar,
-          doApp.assinaturas.allSatisfy({ chaves[$0.chave] != nil }) else {
+          validasPQ(doApp, chavesPQ).count >= limiarPQ,
+          doApp.assinaturas.allSatisfy({ chaves[$0.chave] != nil }), (doApp.pq ?? []).allSatisfy({ chavesPQ[$0.chave] != nil }) else {
         sair("a lista do app nao e a de site/versoes.json, ou leva assinatura de chave que o app nao conhece: rode copiar")
     }
-    print("site/versoes.json e a lista do app assinados por \(assinaram.sorted().joined(separator: ", ")): \(manifesto.versoes.map(\.versao).joined(separator: ", "))")
+    print("site/versoes.json e a lista do app assinados por \(assinaram.sorted().joined(separator: ", ")), com P-256 e ML-DSA-87: \(manifesto.versoes.map(\.versao).joined(separator: ", "))")
 
 case "copiar":
     guard let (envelope, manifesto) = ler() else { sair("sem site/versoes.json") }
     let (chaves, limiar) = confiadas()
     guard manifesto.app == app else { sair("site/versoes.json de outro app") }
-    gravar(envelope.manifesto, envelope.assinaturas, chaves)
+    gravar(envelope.manifesto, envelope.assinaturas, chaves, pq: envelope.pq ?? [])
     guard let (novo, _) = ler(), validas(novo, chaves).count >= limiar else { sair("as assinaturas nao conferem com ReleaseKeys.swift") }
+    if validasPQ(novo, confiadasPQ().chaves).count < confiadasPQ().limiar { print("aviso: a lista ainda nao leva a assinatura ML-DSA-87: o app novo nao a aceita") }
     print("listas escritas: site (\(novo.assinaturas.map(\.chave).joined(separator: ", "))) e app")
 
 case "conferir-app":
@@ -609,12 +709,15 @@ case "conferir-app":
           let envelope = try? JSONDecoder().decode(Envelope.self, from: dados),
           let manifesto = try? JSONDecoder().decode(Manifesto.self, from: Data(envelope.manifesto.utf8)) else { sair("o app nao leva uma versoes.json legivel") }
     let (chaves, limiar) = confiadas()
-    guard manifesto.app == identificador, validas(envelope, chaves).count >= limiar else { sair("a versoes.json do app nao confere com ReleaseKeys.swift") }
+    let (chavesPQ, limiarPQ) = confiadasPQ()
+    guard manifesto.app == identificador, validas(envelope, chaves).count >= limiar, validasPQ(envelope, chavesPQ).count >= limiarPQ else {
+        sair("a versoes.json do app nao confere com ReleaseKeys.swift (P-256 e ML-DSA-87)")
+    }
     guard manifesto.versoes.contains(where: { $0.versao == versao && $0.builds.contains(build) }) else {
         sair("a versoes.json do app nao autoriza \(versao) (\(build))")
     }
     print("o app \(versao) (\(build)) leva a lista assinada que o autoriza")
 
 default:
-    sair("comandos: criar-chave <id> | autorizar <versao> <build> <id> | liberar <versao> <build> <id> | obrigatoria <minima|-> <versoes|-> <id> | liberar-android <build|-> <id> | obrigatoria-android <build|-> <id> | conferir | copiar | conferir-app <app>")
+    sair("comandos: criar-chave <id> | criar-chave-pq <id> | autorizar <versao> <build> <id> | liberar <versao> <build> <id> | obrigatoria <minima|-> <versoes|-> <id> | liberar-android <build|-> <id> | obrigatoria-android <build|-> <id> | conferir | copiar | conferir-app <app>")
 }

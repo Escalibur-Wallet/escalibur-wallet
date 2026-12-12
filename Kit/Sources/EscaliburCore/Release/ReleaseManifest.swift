@@ -11,8 +11,10 @@ import Foundation
 /// arquivo, mas nao assina outra lista; quem invadir a conta da App Store publica uma versao
 /// que nao esta na lista, e o app instalado avisa.
 ///
-/// O arquivo: `{"manifesto": "<o JSON, em texto>", "assinaturas": [{"chave", "p256"}]}`. O
-/// texto do manifesto e o que foi assinado, byte a byte: nada e reformatado antes de conferir.
+/// O arquivo: `{"manifesto": "<o JSON, em texto>", "assinaturas": [{"chave", "p256"}], "pq": [{"chave", "mldsa87"}]}`.
+/// O texto do manifesto e o que foi assinado, byte a byte: nada e reformatado antes de conferir. Desde 03/12/2026 a lista
+/// so vale com as duas assinaturas, a P-256 e a ML-DSA-87 (`ReleaseKeys`); os builds de antes nao leem "pq" e seguem
+/// conferindo so a P-256.
 public struct ReleaseManifest: Sendable, Equatable {
     public struct Version: Sendable, Equatable, Codable {
         public let version: String
@@ -123,6 +125,13 @@ public struct ReleaseManifest: Sendable, Equatable {
     private struct Envelope: Decodable {
         let manifesto: String
         let assinaturas: [Signature]
+        /// Sem o campo, nenhuma assinatura pos-quantica: a lista nao passa.
+        let pq: [PQSignature]?
+    }
+
+    private struct PQSignature: Decodable {
+        let chave: String
+        let mldsa87: String
     }
 
     private struct Signature: Decodable {
@@ -151,11 +160,13 @@ public struct ReleaseManifest: Sendable, Equatable {
         }
     }
 
-    /// Le e confere: pelo menos `threshold` chaves diferentes de `keys` assinaram o texto do
-    /// manifesto, e ele e deste app, no formato 1. Assinatura de chave desconhecida nao conta.
+    /// Le e confere: pelo menos `threshold` chaves diferentes de `keys` (P-256) E `pqThreshold` chaves diferentes de
+    /// `pqKeys` (ML-DSA-87, com o contexto `ReleaseKeys.pqContext`) assinaram o texto do manifesto, e ele e deste app, no
+    /// formato 1. Assinatura de chave desconhecida nao conta.
     public static func verified(
         _ data: Data, app: String,
-        keys: [String: P256.Signing.PublicKey] = ReleaseKeys.trusted, threshold: Int = ReleaseKeys.threshold
+        keys: [String: P256.Signing.PublicKey] = ReleaseKeys.trusted, threshold: Int = ReleaseKeys.threshold,
+        pqKeys: [String: [UInt8]] = ReleaseKeys.pqTrusted, pqThreshold: Int = ReleaseKeys.pqThreshold
     ) throws -> ReleaseManifest {
         guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data) else { throw Failure.malformed }
         let signed = Data(envelope.manifesto.utf8)
@@ -171,6 +182,17 @@ public struct ReleaseManifest: Sendable, Equatable {
             distinct.insert(key.rawRepresentation)
         }
         guard threshold > 0, distinct.count >= threshold else { throw Failure.notEnoughSignatures }
+        // A pos-quantica, pelas mesmas regras: chave conhecida, a mesma chave com dois nomes conta uma vez, e o limiar
+        // nunca e zero (uma lista sem nenhuma assinatura ML-DSA-87 nunca passa).
+        let message = [UInt8](signed)
+        var pqDistinct = Set<[UInt8]>()
+        for signature in envelope.pq ?? [] {
+            guard let key = pqKeys[signature.chave], let raw = Data(base64Encoded: signature.mldsa87),
+                  MLDSA87Verifier.isValid(signature: [UInt8](raw), message: message, context: ReleaseKeys.pqContext, publicKey: key)
+            else { continue }
+            pqDistinct.insert(key)
+        }
+        guard pqThreshold > 0, pqDistinct.count >= pqThreshold else { throw Failure.notEnoughSignatures }
         guard let body = try? JSONDecoder().decode(Body.self, from: signed) else { throw Failure.malformed }
         guard body.formato == 1 else { throw Failure.unknownFormat }
         guard body.app == app else { throw Failure.wrongApp }

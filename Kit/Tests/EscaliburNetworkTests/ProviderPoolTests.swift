@@ -106,3 +106,57 @@ struct ProviderPoolReasonTests {
         #expect(Set(both.map(\.provider.operatorName)) == ["ripple", "xrpl"])
     }
 }
+
+/// O banco do 429 por host, no processo inteiro (08/12/2026): so a ordem de `everyone` muda, e so na rede de verdade.
+@Suite("Banco do 429 por host")
+struct ProviderPoolHostRefusalTests {
+    /// Hosts unicos por teste: o banco e do processo, e outro teste nao pode ver estes.
+    static func unique(_ names: [String]) -> [ProviderPool.Provider] {
+        let tag = UUID().uuidString.lowercased().prefix(8)
+        return names.map { ProviderPool.Provider(name: $0, baseURL: URL(string: "https://\($0)-\(tag).test")!) }
+    }
+
+    @Test("O 429 num conjunto poe o host por ultimo no outro; o sorteio entre os demais continua; ninguem sai; vence em 5 minutos")
+    func sharedAcrossPools() async {
+        let list = Self.unique(["a", "b", "c", "d"])
+        let reads = ProviderPool(Array(list.prefix(3)), draws: true)
+        let simulation = ProviderPool([list[0], list[2], list[3]], draws: true)
+        let now = Date()
+        await reads.reportFailure(list[2], error: HTTPClient.Failure.status(429), now: now)
+        var firsts = Set<String>()
+        for _ in 0..<40 {
+            let order = await simulation.everyone(now: now.addingTimeInterval(1))
+            #expect(order.count == 3 && order.last?.name == "c")
+            firsts.insert(order[0].name)
+        }
+        // Os outros dois seguem sorteados na frente.
+        #expect(firsts == ["a", "d"])
+        // O conjunto que nao viu o 429 continua com o "c" disponivel: so a ordem mudou.
+        #expect(await simulation.available(now: now.addingTimeInterval(1)).contains { $0.name == "c" })
+        // Depois dos 5 minutos, volta ao sorteio.
+        var later = Set<String>()
+        for _ in 0..<40 { later.insert(await simulation.everyone(now: now.addingTimeInterval(301)).last?.name ?? "") }
+        #expect(later.count > 1)
+        // O 429 visto pelo Quorum (leituras do EVMReader) tambem anota.
+        let other = Self.unique(["x", "y", "z"])
+        let pool = ProviderPool(other, draws: true)
+        await Quorum.record(HTTPClient.Failure.status(429), other[1], pool)
+        for _ in 0..<20 { #expect(await ProviderPool([other[1], other[0], other[2]], draws: true).everyone().last?.name == "y") }
+    }
+
+    @Test("Outra falha nao anota; sem sorteio (transporte de mentira) o banco do processo nao vale")
+    func onlyRealNetworkAndOnly429() async {
+        let list = Self.unique(["a", "b", "c"])
+        let quiet = ProviderPool(list, draws: false)
+        await quiet.reportFailure(list[0], error: HTTPClient.Failure.status(429))
+        #expect(await ProviderPool(list, draws: true).everyone().count == 3)
+        var lasts = Set<String>()
+        for _ in 0..<40 { lasts.insert(await ProviderPool(list, draws: true).everyone().last?.name ?? "") }
+        #expect(lasts.count > 1)
+        let real = ProviderPool(list, draws: true)
+        await real.reportFailure(list[1], error: HTTPClient.Failure.timeout)
+        var again = Set<String>()
+        for _ in 0..<40 { again.insert(await ProviderPool(list, draws: true).everyone().last?.name ?? "") }
+        #expect(again.count > 1)
+    }
+}

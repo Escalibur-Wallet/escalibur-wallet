@@ -156,6 +156,12 @@ struct TradeStateCoWTests {
         let reads = await reader.readProviders(.ethereum)
         #expect(!reads.isEmpty && !reads.contains { $0.name == "mevblocker" || $0.baseURL.host == "rpc.mevblocker.io" })
         #expect(Endpoints.tradeSimulation["ethereum"]?.contains { $0.name == "mevblocker" } == true)
+        // O BlockRazor saiu antes de publicar (decisao do dono, 08/12/2026): a simulacao na Ethereum fica com tres donos
+        // distintos (PublicNode, MEV Blocker e dRPC), e nenhuma lista o tem.
+        #expect(Endpoints.tradeSimulation["ethereum"]?.map(\.name) == ["publicnode", "mevblocker", "drpc"])
+        #expect(Set(Endpoints.tradeSimulation["ethereum"]?.map(\.operatorName) ?? []).count == 3)
+        #expect(!(Endpoints.tradeSimulation.values.joined().contains { $0.baseURL.host == "eth.blockrazor.xyz" }))
+        #expect(!reads.contains { $0.baseURL.host == "eth.blockrazor.xyz" })
         // A Unichain: o RPC oficial ja e fonte de leitura geral da rede, e segue.
         #expect(await reader.readProviders(.unichain).contains { $0.baseURL.host == "mainnet.unichain.org" })
     }
@@ -240,6 +246,37 @@ struct TradeAggregatorTests {
             .uniswap: try S.uniswap(),
             .pancakeswap: try S.pancake(),
         ]
+    }
+
+    @Test("C5: no prazo mole com duas validas, a rodada responde o parcial e termina sozinha no cache")
+    func quoteFirstAnswersEarly() async throws {
+        let p = try Self.proposals()
+        let gate = QuoteGate()
+        let aggregator = TradeAggregator(sources: [
+            StubSource(provider: .velora, delay: .milliseconds(5), proposal: p[.velora]),
+            StubSource(provider: .kyberSwap, delay: .milliseconds(5), proposal: p[.kyberSwap]),
+            GatedSource(provider: .lifi, gate: gate, proposal: p[.lifi]),
+        ])
+        let intent = try S.baseIntent()
+        let early = await aggregator.quoteFirst(intent, costs: .free, softDeadline: .milliseconds(50), hardDeadline: .seconds(30))
+        #expect(!early.isFinal)
+        #expect(Set(early.ranked.map(\.quote.provider)) == [.velora, .kyberSwap])
+        // A lenta responde depois: a rodada termina e guarda o conjunto completo, que a recotacao seguinte recebe.
+        gate.open()
+        var full = await aggregator.quote(intent, costs: .free)
+        for _ in 0..<200 where full.ranked.count < 3 {
+            try await Task.sleep(for: .milliseconds(10))
+            full = await aggregator.quote(intent, costs: .free)
+        }
+        #expect(Set(full.ranked.map(\.quote.provider)) == [.velora, .kyberSwap, .lifi])
+
+        // Uma so valida no prazo mole: espera a rodada (o validador pede duas fontes ou a referencia).
+        let lone = TradeAggregator(sources: [
+            StubSource(provider: .velora, delay: .milliseconds(5), proposal: p[.velora]),
+            StubSource(provider: .kyberSwap, delay: .milliseconds(300), proposal: p[.kyberSwap]),
+        ])
+        let waited = await lone.quoteFirst(intent, costs: .free, softDeadline: .milliseconds(50), hardDeadline: .seconds(30))
+        #expect(waited.ranked.count == 2)
     }
 
     @Test("Todos respondem: ranking pelo garantido, na ordem")

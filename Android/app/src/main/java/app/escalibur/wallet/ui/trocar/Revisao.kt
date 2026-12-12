@@ -45,6 +45,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -55,6 +56,7 @@ import app.escalibur.wallet.ui.Formato
 import app.escalibur.wallet.ui.comp.Aceite
 import app.escalibur.wallet.ui.comp.LinhasDeRotuloEValor
 import app.escalibur.wallet.ui.comp.BotaoPrimario
+import app.escalibur.wallet.ui.carteira.CartaoDaLeitura
 import app.escalibur.wallet.ui.carteira.LeituraDoContrato
 import app.escalibur.wallet.ui.carteira.podeLerContrato
 import app.escalibur.wallet.ui.comp.BotaoSecundario
@@ -75,6 +77,8 @@ import app.escalibur.wallet.ui.tema.Paleta
 import app.escalibur.wallet.ui.tema.Raio
 import app.escalibur.wallet.ui.tema.Tipo
 import app.escalibur.wallet.ui.tema.estilo
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -101,10 +105,23 @@ fun RevisaoDaTroca(controle: ControleDaTroca, encerra: Boolean = false, aoSair: 
     val etapa = r?.etapa ?: "formulario"
     LaunchedEffect(pediu, etapa) { if (pediu && etapa == "formulario") Navegacao.fechar() }
     val transmitindo = etapa == "enviando" || etapa == "esperandoCancelamento"
+    // Esperando a rede (o cancelamento confirmar, ou ficar definitivo, que leva minutos): a tela nao apaga sozinha, porque
+    // o texto pede para deixar o app aberto (revisao de 08/12/2026, como no iOS). O bloqueio do app continua o mesmo.
+    val acesa = etapa == "esperandoCancelamento" || r?.esperaLonga == true
+    val vista = LocalView.current
+    DisposableEffect(acesa) {
+        vista.keepScreenOn = acesa
+        onDispose { vista.keepScreenOn = false }
+    }
+    // Transmitindo, esperando o cancelamento da edicao, ou com a assinatura em curso (`trabalhando`): a tela nao fecha.
+    val presa = transmitindo || controle.trabalhando
     fun fechar() {
+        if (presa) return
         val saiu = r != null && (r.etapa == "enviada" || r.etapa == "incerta" || r.cancelou)
         escopo.launch {
             controle.chamar("troca.fechar")
+            // O nucleo recusa fechar no meio da transmissao (o retrato nao volta ao formulario): a tela fica.
+            if (controle.retrato?.etapa != "formulario") return@launch
             Navegacao.fechar()
             if (saiu) {
                 ControleDasOrdens.reler()
@@ -112,9 +129,12 @@ fun RevisaoDaTroca(controle: ControleDaTroca, encerra: Boolean = false, aoSair: 
             }
         }
     }
-    BackHandler(enabled = !transmitindo) { fechar() }
+    // Sempre ligado: desligado, o gesto de voltar caia no da raiz e fechava a tela no meio da transmissao. Editando ou
+    // renovando, a ordem antiga saia cancelada e a nova nunca era criada; na fila ("Cancelar as duas", "Renovar todas"), a
+    // fila parava com a gemea da CoW aberta (pentest final de 07/12/2026). Preso, o voltar nao faz nada.
+    BackHandler(enabled = true) { fechar() }
     Column(Modifier.fillMaxSize().background(Paleta.vazio).statusBarsPadding().navigationBarsPadding()) {
-        CabecalhoDeFolha("", if (transmitindo) null else ({ fechar() }))
+        CabecalhoDeFolha("", if (presa) null else ({ fechar() }))
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Espaco.margem).padding(bottom = Espaco.xs)) {
             val frases = r?.frases
             if (r == null || frases == null) {
@@ -129,12 +149,18 @@ fun RevisaoDaTroca(controle: ControleDaTroca, encerra: Boolean = false, aoSair: 
                     if (falha != null) NaoMontou(controle, r, frases, falha) else Espera(r, frases.passo, frases.montando, null)
                 }
                 "revisao" -> Revisao(controle, r, frases)
-                "enviando" -> Espera(r, frases.passo, r.revisao?.nota ?: t("Não feche o app até terminar."), frases.enviando)
+                // A ordem limite diz em que passo do envio esta (como no iOS): o titulo do passo e a contagem embaixo dele. A
+                // etapa da edicao ("Etapa 2 de 2") continua em cima.
+                "enviando" -> Espera(r, frases.passo, r.revisao?.nota ?: t("Não feche o app até terminar."), r.progresso?.titulo ?: frases.enviando,
+                                     contagem = r.progresso?.contagem,
+                                     // O "Cancelar" (como no iOS): so nos passos de antes de a ordem ir a um livro. O nucleo decide
+                                     // num ponto so; o toque que chega depois dele nao tem efeito.
+                                     cancelar = if (r.progresso?.cancelavel == true) ({ escopo.launch { controle.chamar("troca.pararEnvio") }; Unit }) else null)
                 "esperandoCancelamento" -> Espera(r, frases.passo, t("A ordem nova é montada depois que o cancelamento da antiga confirmar."),
                                                   t("Esperando o cancelamento confirmar na rede"))
                 "enviada" -> Enviada(controle, r, frases) { fechar() }
                 "incerta" -> Incerta(controle, r, frases) { fechar() }
-                "recusada" -> Recusada(r) { fechar() }
+                "recusada" -> Recusada(r, criarMesmoAssim = if (r.criarMesmoAssim) ({ escopo.launch { controle.chamar("troca.criarMesmoAssim") }; Unit }) else null) { fechar() }
             }
         }
     }
@@ -142,7 +168,8 @@ fun RevisaoDaTroca(controle: ControleDaTroca, encerra: Boolean = false, aoSair: 
 
 /** Montando ou enviando: as duas moedas e o texto, no meio da tela. */
 @Composable
-private fun ColumnScope.Espera(r: RetratoDaTroca, passo: String?, texto: String, titulo: String?) {
+private fun ColumnScope.Espera(r: RetratoDaTroca, passo: String?, texto: String, titulo: String?, contagem: String? = null,
+                               cancelar: (() -> Unit)? = null) {
     Spacer(Modifier.weight(1f))
     passo?.let { Text(it, style = estilo(Tipo.nota), fontWeight = FontWeight.SemiBold, color = Paleta.tintaSuave, textAlign = TextAlign.Center,
                       modifier = Modifier.fillMaxWidth().padding(bottom = Espaco.md)) }
@@ -152,9 +179,13 @@ private fun ColumnScope.Espera(r: RetratoDaTroca, passo: String?, texto: String,
     }
     if (titulo != null) Text(titulo, style = estilo(Tipo.titulo), color = Paleta.tinta, textAlign = TextAlign.Center,
                              modifier = Modifier.fillMaxWidth().padding(top = Espaco.lg))
+    // O passo do envio da ordem limite: "1 de 2" embaixo do titulo (como no iOS).
+    if (contagem != null) Text(contagem, style = estilo(Tipo.nota), fontWeight = FontWeight.SemiBold, color = Paleta.tintaSuave,
+                               textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = Espaco.xs))
     Text(texto, style = estilo(Tipo.corpo), color = Paleta.tintaSuave, textAlign = TextAlign.Center,
          modifier = Modifier.fillMaxWidth().padding(top = if (titulo == null) Espaco.lg else Espaco.xs))
     Spacer(Modifier.weight(1f))
+    if (cancelar != null) BotaoSecundario(t("Cancelar"), Modifier.padding(bottom = Espaco.xs)) { cancelar() }
 }
 
 /** O cancelamento (ou a ordem nova depois dele) nao foi montado: o erro e o tentar de novo. */
@@ -199,11 +230,31 @@ private fun ColumnScope.Revisao(controle: ControleDaTroca, r: RetratoDaTroca, fr
     // A leitura do contrato do token comprado fora da lista (o `TradeContractReading` do iOS), refeita a cada revisao, e o aceite do
     // risco alto. So soma aos avisos de cima: nenhum deles sai nem muda.
     val compra = r.revisaoCompra?.takeIf { frases.tipo != "cancelar" && !it.conferido && podeLerContrato(it.id) }
-    var leitura by remember(compra?.id) { mutableStateOf<JSONObject?>(null) }
-    var aceitouRisco by remember(compra?.id) { mutableStateOf(false) }
+    // A revisao que muda (o plano renovado antes de vencer com outra revisao, item 5, como no iOS): a leitura e o aceite do
+    // risco comecam de novo, como numa remontagem. O plano renovado com a mesma revisao nao muda a `epoca`, e o aceite fica.
+    val epoca = revisao.epoca
+    var leitura by remember(compra?.id, epoca) { mutableStateOf<JSONObject?>(null) }
+    var aceitouRisco by remember(compra?.id, epoca) { mutableStateOf(false) }
     val consentimento = leitura?.optString("riskConsent")?.takeIf { leitura?.has("riskConsent") == true && it.isNotEmpty() }
-    val esperaLeitura = compra != null && (leitura == null || leitura?.optString("phase") == "reading")
-    val barraPeloRisco = compra != null && consentimento != null && !aceitouRisco
+    // A leitura que nao voltou (a chamada falhou, ou veio sem leitura depois do "lendo"): passado o prazo dela, a tela entrega
+    // o cartao de falha com o "Tentar de novo" no lugar do "lendo", e o Confirmar para de girar. Erro de leitura nao
+    // bloqueia, como no iOS. Antes o Confirmar girava para sempre (pentest final de 07/12/2026).
+    var tentativaDaLeitura by remember(compra?.id, epoca) { mutableIntStateOf(0) }
+    var leituraFalhou by remember(compra?.id, epoca) { mutableStateOf(false) }
+    val lendo = compra != null && !leituraFalhou && (leitura == null || leitura?.optString("phase") == "reading")
+    LaunchedEffect(compra?.id, epoca, tentativaDaLeitura, lendo) {
+        if (!lendo) return@LaunchedEffect
+        delay(PRAZO_DA_LEITURA_MS)
+        leituraFalhou = true
+        aceitouRisco = false
+    }
+    val esperaLeitura = lendo
+    // A venda barrada no teste: a troca nao compra, sem caixa de aceite (como no iOS, pedido do dono em 08/12/2026).
+    val recusaCompra = leitura?.optString("refusesTrade")?.takeIf { leitura?.has("refusesTrade") == true && it.isNotEmpty() }
+    val barraPeloRisco = compra != null && (recusaCompra != null || (consentimento != null && !aceitouRisco))
+    // A ordem nas duas: as duas podem executar, e o dono vende o dobro. A marca vive no nucleo, por plano: um plano novo chega
+    // sem ela, e sem ela nada e assinado (o nucleo recusa de novo), como no iOS.
+    val barraPeloAceite = revisao.aceite != null && !revisao.aceitou
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = Espaco.md, bottom = Espaco.lg)) {
         frases.passo?.let { Text(it, style = estilo(Tipo.nota), fontWeight = FontWeight.SemiBold, color = Paleta.tintaSuave, modifier = Modifier.padding(bottom = Espaco.sm)) }
         if (revisao.sai != null || revisao.entra != null) Direcao(r, revisao.sai, revisao.entra)
@@ -215,39 +266,85 @@ private fun ColumnScope.Revisao(controle: ControleDaTroca, r: RetratoDaTroca, fr
         LinhasDeRotuloEValor(revisao.linhas, Modifier.padding(top = Espaco.lg))
         // O veredito sobre o que se compra logo depois das linhas do plano, com a caixa de aceite do risco alto dentro do cartao. Os
         // avisos do plano vem depois, todos, sem mudanca: a leitura so soma.
-        if (compra != null) {
-            LeituraDoContrato(compra.id, Modifier.padding(top = Espaco.lg, bottom = Espaco.md), troca = r.alvo, aoLer = { novo ->
-                // Leitura nova ou sem risco alto: o aceite de antes nao vale para ela.
-                if (novo.optString("phase") == "reading" || !novo.has("riskConsent")) aceitouRisco = false
-                leitura = novo.takeUnless { it.optBoolean("semLeitura") } ?: JSONObject().put("phase", "done")
-            }) { mostrado ->
-                mostrado.optString("riskConsent").takeIf { mostrado.has("riskConsent") && it.isNotEmpty() }?.let {
-                    Aceite(aceitouRisco, it, Modifier.padding(top = Espaco.base), fundo = Paleta.trilho, raio = Raio.trilho, respiro = Espaco.sm) { marcou ->
-                        aceitouRisco = marcou
+        if (compra != null && leituraFalhou) {
+            // O mesmo cartao de falha do nucleo (`ContractReading.failedCard`), com os mesmos textos.
+            CartaoDaLeitura(
+                JSONObject().put("phase", "failed").put("tone", "caution").put("heading", t("Leitura do contrato"))
+                    .put("title", t("Não deu para ler agora")).put("message", t("Sem a leitura, este token fica em Atenção."))
+                    .put("lines", org.json.JSONArray()).put("retryTitle", t("Tentar de novo")),
+                Modifier.padding(top = Espaco.lg, bottom = Espaco.md),
+                aoTentarDeNovo = {
+                    leitura = null
+                    leituraFalhou = false
+                    tentativaDaLeitura += 1
+                },
+            )
+        } else if (compra != null) {
+            // Cada tentativa e uma leitura nova, do comeco.
+            key(tentativaDaLeitura, epoca) {
+                LeituraDoContrato(compra.id, Modifier.padding(top = Espaco.lg, bottom = Espaco.md), troca = r.alvo, aoLer = { novo ->
+                    // Leitura nova ou sem risco alto: o aceite de antes nao vale para ela.
+                    if (novo.optString("phase") == "reading" || !novo.has("riskConsent")) aceitouRisco = false
+                    leitura = novo.takeUnless { it.optBoolean("semLeitura") } ?: JSONObject().put("phase", "done")
+                }) { mostrado ->
+                    mostrado.optString("refusesTrade").takeIf { mostrado.has("refusesTrade") && it.isNotEmpty() }?.let {
+                        Text(it, style = estilo(Tipo.nota), color = Paleta.baixa, modifier = Modifier.padding(top = Espaco.base))
+                    }
+                    mostrado.optString("riskConsent").takeIf { mostrado.has("riskConsent") && it.isNotEmpty() }?.let {
+                        Aceite(aceitouRisco, it, Modifier.padding(top = Espaco.base), fundo = Paleta.trilho, raio = Raio.trilho, respiro = Espaco.sm) { marcou ->
+                            aceitouRisco = marcou
+                        }
                     }
                 }
+            }
+        }
+        revisao.aceite?.let { texto ->
+            Aceite(revisao.aceitou, texto, Modifier.padding(top = Espaco.md), fundo = Paleta.trilho, raio = Raio.trilho, respiro = Espaco.sm) { marcou ->
+                escopo.launch { controle.chamar("troca.aceitarRevisao", JSONObject().put("marcado", marcou).put("plano", revisao.plano)) }
             }
         }
         if (revisao.transacoes > 1) {
             Faixa(TipoDeFaixa.neutra, t("Você vai assinar %lld transações de uma vez", revisao.transacoes), Modifier.padding(top = Espaco.md),
                   mensagem = t("A autorização do token vai antes e a troca logo depois, em transações separadas. Se a troca não sair, a autorização continua valendo, só para este valor e só para o contrato desta troca."))
         }
+        // O impacto no preco a partir de 15% (09/12/2026, como no iOS): a revisao repete o aviso vermelho do formulario, com o
+        // impacto e a perda medidos na rota do plano.
+        revisao.impactoSevero?.let { impacto ->
+            val perda = impacto.perda?.let { Formato.valor(it, r.moeda) } ?: impacto.perdaNoToken
+            val aviso = if (perda != null) t("Esta troca perde %@ para o impacto no preço. Você recebe cerca de %@ a menos.", impacto.percentual, perda)
+                        else t("Esta troca perde %@ para o impacto no preço.", impacto.percentual)
+            Faixa(TipoDeFaixa.risco, aviso, Modifier.padding(top = Espaco.sm))
+        }
+        // Mais de 5% abaixo do preco de mercado: a revisao repete o aviso do formulario, com o desvio medido no plano; acima
+        // de 15%, em vermelho e com a perda na moeda do dono (revisao final de 08/12/2026, como no iOS).
+        revisao.abaixoDoMercado?.let { abaixo ->
+            val perda = abaixo.perda?.let { Formato.valor(it, r.moeda) } ?: abaixo.perdaNoToken
+            val aviso = if (abaixo.vermelho && perda != null)
+                t("Esta cotação está %@ abaixo do preço de mercado. Você recebe cerca de %@ a menos.", abaixo.percentual, perda)
+            else t("Esta cotação está %@ abaixo do preço de mercado.", abaixo.percentual)
+            Faixa(if (abaixo.vermelho) TipoDeFaixa.risco else TipoDeFaixa.cautela, aviso, Modifier.padding(top = Espaco.sm))
+        }
         for (aviso in revisao.avisos) Faixa(TipoDeFaixa.cautela, aviso, Modifier.padding(top = Espaco.sm))
+        // Tirar o contrato instalado na conta (EIP-7702), na rede em que ele foi visto (08/12/2026), como no iOS.
+        app.escalibur.wallet.ui.ajustes.BotaoDeRemoverContrato(revisao.removerContrato, Modifier.padding(top = Espaco.xs))
         // A troca e a ordem limite numa conta com outra chave no controle: o que for comprado chegaria nela (pedido do dono,
         // 15/11/2026, a forma mais segura), como no iOS. O nucleo recusa de novo na assinatura.
         revisao.fechada?.let { Faixa(TipoDeFaixa.falha, it, Modifier.padding(top = Espaco.sm)) }
         (erro ?: revisao.erro)?.let { Faixa(TipoDeFaixa.falha, it, Modifier.padding(top = Espaco.md)) }
     }
     // Risco alto: laca branca, nunca lima (tela com risco alto nao tem lima).
-    BotaoPrimario(frases.confirmar, Modifier.padding(top = Espaco.sm), ligado = revisao.fechada == null && !barraPeloRisco,
+    BotaoPrimario(frases.confirmar, Modifier.padding(top = Espaco.sm), ligado = revisao.fechada == null && !barraPeloRisco && !barraPeloAceite,
                   carregando = controle.trabalhando || esperaLeitura, claro = compra != null && consentimento != null) {
-        if (esperaLeitura || barraPeloRisco) return@BotaoPrimario
+        if (esperaLeitura || barraPeloRisco || barraPeloAceite) return@BotaoPrimario
         escopo.launch {
             erro = null
             erro = assinar(controle, r, frases, revisao.titulo)
         }
     }
 }
+
+/** Quanto a revisao espera a leitura do contrato antes de entregar o cartao de falha: o prazo da leitura no nucleo e de 20 s. */
+private const val PRAZO_DA_LEITURA_MS = 30_000L
 
 /** Os enderecos e contratos (a propria conta, o contrato da troca, quem fica autorizado), atras de um toque. */
 @Composable
@@ -307,7 +404,8 @@ private suspend fun assinar(controle: ControleDaTroca, r: RetratoDaTroca, frases
         passphrase?.let { Api.comSegredo("passphrase.entregar", JSONObject(), it.bytes) }
         if (passphrase != null && !app.escalibur.wallet.ui.Ciclo.primeiroPlano) return null
         Autorizacao.tentando(motivo) { credencial ->
-            val corpo = JSONObject().put("credencial", credencial.json()).put("alvo", controle.alvo)
+            // O plano que a tela mostra: renovado em silencio com outra revisao, o nucleo nao assina (item 5, como no iOS).
+            val corpo = JSONObject().put("credencial", credencial.json()).put("alvo", controle.alvo).put("plano", r.revisao?.plano ?: "")
             passphrase?.folga?.let { corpo.put("folga", it) }
             controle.aplicar(Api.comSegredo("troca.assinar", corpo, *credencial.partes()))
         }
@@ -340,7 +438,10 @@ private fun ColumnScope.Enviada(controle: ControleDaTroca, r: RetratoDaTroca, fr
     LaunchedEffect(Unit) { runCatching { Api.objeto("saldos.atualizar", JSONObject().put("forcar", true)) } }
     LaunchedEffect(resultado?.id) {
         if (resultado == null || frases.tipo == "limite") return@LaunchedEffect
-        repeat(120) {
+        // C9 (08/12/2026, como no iOS): a primeira leitura depois do primeiro bloco (12 s na Ethereum), depois a cada 4 s,
+        // por ate 10 minutos.
+        delay(resultado.primeiraLeituraMs)
+        repeat((600_000 / resultado.leituraMs).toInt()) {
             controle.chamar("troca.acompanhar")
             val agora = controle.retrato
             val fim = if (agora?.resultado?.ordem == true) agora.andamento?.estado.let { it != null && it != "aberta" }
@@ -349,7 +450,7 @@ private fun ColumnScope.Enviada(controle: ControleDaTroca, r: RetratoDaTroca, fr
                 runCatching { Api.objeto("saldos.atualizar", JSONObject().put("forcar", true)) }
                 return@LaunchedEffect
             }
-            delay(5_000)
+            delay(resultado.leituraMs)
         }
     }
     Spacer(Modifier.weight(1f))
@@ -370,6 +471,8 @@ private fun ColumnScope.Enviada(controle: ControleDaTroca, r: RetratoDaTroca, fr
                 Text(if (resultado.parcial) t("Parte da troca saiu antes da falha. Confira o saldo e a Atividade.")
                      else t("Moedas que cobram taxa na compra ou na venda costumam falhar assim. O que você vendia continua na carteira."),
                      style = estilo(Tipo.nota), color = Paleta.tintaApagada, textAlign = TextAlign.Center, modifier = Modifier.padding(top = Espaco.sm))
+                // F3b (08/12/2026, como no iOS): a autorizacao exata do plano ficou valendo. Retirar e uma transacao a mais, por escolha.
+                resultado.autorizacaoQueFicou?.let { ficou -> CartaoDaAutorizacaoQueFicou(ficou) }
             }
         } else if (trocaImediata && resultado?.situacao != "confirmado") {
             IndicadorDaTroca({ LogoDaTroca(r.revisaoVende) }, { LogoDaTroca(r.revisaoCompra) })
@@ -387,6 +490,8 @@ private fun ColumnScope.Enviada(controle: ControleDaTroca, r: RetratoDaTroca, fr
             if (!trocaImediata) {
                 Text(frases.mensagemDoFeito, style = estilo(Tipo.corpo), color = Paleta.tintaSuave, textAlign = TextAlign.Center,
                      modifier = Modifier.padding(top = Espaco.xs))
+                // Item 4 (08/12/2026, como no iOS): o cancelamento confirmou e a autorizacao ao livro ficou acima do que esta aberto.
+                resultado?.autorizacaoQueFicou?.let { ficou -> CartaoDaAutorizacaoQueFicou(ficou) }
                 // A dupla que ficou so na CoW: a 1inch recusou a parte dela, ou nao respondeu com certeza (como no iOS).
                 r.notaDaEnviada?.let {
                     Text(it, style = estilo(Tipo.nota), color = Paleta.cautela, textAlign = TextAlign.Center, modifier = Modifier.padding(top = Espaco.sm))
@@ -401,6 +506,11 @@ private fun ColumnScope.Enviada(controle: ControleDaTroca, r: RetratoDaTroca, fr
         }
     }
     Spacer(Modifier.weight(1f))
+    // A ordem nas duas cuja parte da 1inch foi recusada ou ficou incerta: ela ja foi assinada e vale no contrato da 1inch ate o
+    // prazo. O cancelamento na rede dela, como na ordem so da 1inch recusada (como no iOS).
+    if (frases.tipo == "limite") r.ordemRecusada?.let { ordem ->
+        BotaoSecundario(t("Cancelar ordem limite na cadeia"), Modifier.padding(bottom = Espaco.sm)) { Navegacao.cobrir { RevisaoDoCancelamento(ordem) } }
+    }
     val url = resultado?.url
     if (url != null) {
         BotaoSecundario(t("Ver no %@", resultado.explorador)) {
@@ -454,17 +564,23 @@ private fun AndamentoDaOrdem(r: RetratoDaTroca) {
  * cancelada na cadeia, o unico jeito que nao depende da CoW. Como no iOS.
  */
 @Composable
-private fun ColumnScope.Recusada(r: RetratoDaTroca, aoFechar: () -> Unit) {
+private fun ColumnScope.Recusada(r: RetratoDaTroca, criarMesmoAssim: (() -> Unit)? = null, aoFechar: () -> Unit) {
     Spacer(Modifier.weight(1f))
     Icone(Icones.fechar, Paleta.baixa, tamanho = 44.dp)
-    Text(t("A CoW diz que recusou a ordem"), style = estilo(Tipo.titulo), color = Paleta.tinta, modifier = Modifier.padding(top = Espaco.md))
+    Text(r.tituloDaRecusa ?: t("A CoW diz que recusou a ordem"), style = estilo(Tipo.titulo), color = Paleta.tinta, modifier = Modifier.padding(top = Espaco.md))
     r.motivoDaRecusa?.let { Text(it, style = estilo(Tipo.corpo), color = Paleta.tintaSuave, modifier = Modifier.padding(top = Espaco.xs)) }
     for (nota in r.notasDaRecusa) Text(nota, style = estilo(Tipo.nota), color = Paleta.tintaSuave, modifier = Modifier.padding(top = Espaco.sm))
     Spacer(Modifier.weight(1f))
     r.ordemRecusada?.let { ordem ->
         BotaoSecundario(t("Cancelar ordem limite na cadeia"), Modifier.padding(bottom = Espaco.sm)) { Navegacao.cobrir { RevisaoDoCancelamento(ordem) } }
     }
-    BotaoPrimario(t("Voltar"), acao = aoFechar)
+    // C2 (como no iOS): o preco da ordem nova abaixo do mercado de agora, na etapa 2 da edicao: so com o aceite explicito.
+    if (criarMesmoAssim != null) {
+        BotaoPrimario(t("Criar mesmo assim"), Modifier.padding(bottom = Espaco.sm), acao = criarMesmoAssim)
+        BotaoSecundario(t("Voltar"), acao = aoFechar)
+    } else {
+        BotaoPrimario(t("Voltar"), acao = aoFechar)
+    }
 }
 
 /** Assinada e enviada sem resposta certa: so os mesmos bytes podem ir de novo, nunca outra. */

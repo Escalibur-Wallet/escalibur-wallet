@@ -46,7 +46,8 @@ public struct UniswapClient: TradeQuoteSource {
         }
         guard let best else { throw TradeProviderError.noRoute(.uniswap) }
 
-        let minimum = intent.minimumOut(forExpected: best.amountOut)
+        // Na cotacao, o da tolerancia do dono; no plano, nunca abaixo do minimo que a tela mostrou.
+        let minimum = intent.plannedMinimumOut(forExpected: best.amountOut)
         let deadline = UInt64(Date().addingTimeInterval(Self.deadline(intent)).timeIntervalSince1970)
         let built: (data: [UInt8], value: BigUInt)
         do {

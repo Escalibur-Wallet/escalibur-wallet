@@ -6,8 +6,12 @@ import Crypto
 import EscaliburCore
 import Foundation
 
-/// O pacote instalado: o nome, a versao e o build que o app passa ao abrir, lidos uma vez por
-/// processo.
+/// O pacote instalado: o nome, a versao e o build, lidos do sistema pelo JNI (`Cofre.pacote`, o PackageManager) e nao do
+/// que a interface diz, uma vez por processo.
+///
+/// O que a trava garante (docs/seguranca.md, "Aviso de app adulterado no Android"): e um alarme contra o reempacotamento
+/// simples e contra um build de numero que a lista assinada nao autoriza. Quem altera o nucleo (o .so) tira esta conferencia
+/// junto: nenhuma conferencia de dentro do app resiste a quem reescreve o app.
 enum Pacote {
     struct Aviso: Encodable {
         let titulo: String
@@ -23,33 +27,124 @@ enum Pacote {
     nonisolated(unsafe) private static var marca: String?
     nonisolated(unsafe) private static var idioma = "pt"
     nonisolated(unsafe) private(set) static var versao = "0"
+    /// O build instalado (o versionCode), so digitos; "0" sem ele. A varredura do cofre roda uma vez por build (`Sessao`).
+    nonisolated(unsafe) private(set) static var build = "0"
+    /// O SHA-256 (hex) do certificado que assinou o APK, como o sistema o le; vazio sem ele. Recebido e guardado, e hoje NAO
+    /// decide nada: a comparacao espera o digesto do certificado de assinatura da Play, que o dono ainda vai fornecer. Quando
+    /// ele chegar, entra no `avaliar` (certificado diferente, marca).
+    nonisolated(unsafe) private(set) static var certificado = ""
 
-    static func abrir(nome: String, versao: String, build: String, idioma: String) {
+    struct Identidade {
+        var nome = ""
+        var versao = "0"
+        var build = "0"
+        var certificado = ""
+        /// O sistema respondeu com as quatro linhas.
+        var lida = false
+    }
+
+    /// A identidade pelo JNI. Sem resposta, ou com outra forma: a identidade vazia ("", "0", "0"), que nenhuma lista autoriza.
+    static func identidade() -> Identidade {
+        guard let dados = Cofre.identidadeDoPacote() else { return Identidade() }
+        let linhas = String(decoding: dados, as: UTF8.self).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        guard linhas.count == 4, !linhas[0].isEmpty else { return Identidade() }
+        return Identidade(nome: linhas[0], versao: linhas[1], build: linhas[2], certificado: linhas[3], lida: true)
+    }
+
+    /// Quando a identidade foi pedida ao sistema pela ultima vez, no relogio que nao volta atras (segundos desde o boot).
+    nonisolated(unsafe) private static var ultimaLeitura: TimeInterval?
+    /// Quando a identidade foi pedida pela primeira vez neste processo, no mesmo relogio.
+    nonisolated(unsafe) private static var primeiraLeitura: TimeInterval?
+    /// O intervalo minimo entre duas leituras de novo (`aviso`), para nao bater no sistema a cada retrato do estado.
+    private static let intervaloDeLeitura: TimeInterval = 1
+    /// Por quanto tempo, a partir da primeira leitura, a identidade que o sistema ainda nao respondeu trava a carteira SEM o
+    /// texto de app adulterado. Passado isso sem resposta, o texto aparece, como antes.
+    private static let carenciaDoTexto: TimeInterval = 5
+    private static let trava = NSLock()
+
+    /// Na abertura do nucleo (`iniciar`), sempre: o que a interface manda no pedido nao entra. Com a identidade vazia (o sistema
+    /// nao respondeu), o Release marca (a carteira trava) e a proxima leitura tenta de novo: uma falha passageira do sistema nao
+    /// deixa a marca ate o processo morrer, e a identidade lida uma vez vale pelo processo. A proxima leitura e a do `iniciar`
+    /// seguinte ou, antes dele, a do `aviso` (revisao de 08/12/2026).
+    static func abrir(_ identidade: Identidade, idioma: String) {
+        trava.lock(); defer { trava.unlock() }
         self.idioma = idioma
-        self.versao = "\(versao) (\(build))"
+        ler(identidade)
+    }
+
+    /// Sob `trava`. A identidade lida uma vez vale pelo processo.
+    private static func ler(_ identidade: Identidade) {
         guard !lido else { return }
-        lido = true
+        let agora = ProcessInfo.processInfo.systemUptime
+        ultimaLeitura = agora
+        if primeiraLeitura == nil { primeiraLeitura = agora }
+        lido = identidade.lida
+        versao = "\(identidade.versao) (\(identidade.build))"
+        let soDigitos = !identidade.build.isEmpty && identidade.build.utf8.allSatisfy({ (0x30...0x39).contains($0) })
+        build = soDigitos ? identidade.build : "0"
+        certificado = identidade.certificado
         #if !DEBUG
-        marca = avaliar(nome: nome, versao: versao, build: build)
+        marca = avaliar(nome: identidade.nome, versao: identidade.versao, build: identidade.build)
         #endif
+        // O build do app no teto das migracoes do cofre (`RootKeyVault.appBuild`): tambem quando a identidade so chegou
+        // numa leitura depois do `iniciar`, que antes deixava o teto sem o build ate o processo morrer.
+        if build != "0" { Chaves.root.appBuild = build }
+    }
+
+    /// O que o `aviso` precisa, copiado sob a trava: a marca, o idioma, e se a marca ja pode aparecer com o texto.
+    private struct Leitura {
+        let marca: String?
+        let idioma: String
+        /// A identidade foi lida, ou a carencia do texto passou sem o sistema responder.
+        let comTexto: Bool
+    }
+
+    /// A identidade que o sistema ainda nao respondeu neste processo e pedida de novo, no maximo uma vez por
+    /// `intervaloDeLeitura`. Antes, uma falha passageira do PackageManager no `iniciar` deixava o aviso de app adulterado na
+    /// tela ate o `iniciar` seguinte, e a Activity quase nunca e recriada (revisao de 08/12/2026).
+    ///
+    /// Devolve a copia lida sob a trava (revisao de 08/12/2026): a leitura de novo grava a marca de outra thread, e o `aviso`
+    /// a lia solta, fora da trava.
+    private static func lerDeNovoSeFaltou() -> Leitura {
+        trava.lock(); defer { trava.unlock() }
+        let agora = ProcessInfo.processInfo.systemUptime
+        if !lido {
+            if let ultimaLeitura, agora - ultimaLeitura < intervaloDeLeitura {
+                // Ainda nao e hora de pedir de novo.
+            } else {
+                ler(identidade())
+            }
+        }
+        let naCarencia = !lido && (primeiraLeitura.map { agora - $0 < carenciaDoTexto } ?? true)
+        return Leitura(marca: marca, idioma: idioma, comTexto: !naCarencia)
     }
 
     /// So o que veio no app: a lista dentro do APK.
     private static func avaliar(nome: String, versao: String, build: String) -> String? {
         let atual = "\(versao) (\(build))"
         guard let pasta = CoreResources.directory,
-              let dados = try? Data(contentsOf: URL(fileURLWithPath: pasta).appendingPathComponent(d(o)).appendingPathComponent(d(n) + "." + d(x))),
-              let chave = try? P256.Signing.PublicKey(rawRepresentation: b(k)) else { return atual }
-        let lista = try? ReleaseManifest.verified(dados, app: nome, keys: [d(i): chave], threshold: 1)
+              let dados = try? Data(contentsOf: URL(fileURLWithPath: pasta).appendingPathComponent(d(o)).appendingPathComponent(d(n) + "." + d(x)))
+        else { return atual }
+        // As chaves e o limiar da lista de versoes (`ReleaseKeys`), os mesmos da tela de atualizar: antes, uma copia embaralhada
+        // da mesma chave (a escalibur-mac-1) com o limiar 1 fixo, que ficaria para tras no dia em que a lista pedir duas.
+        let lista = try? ReleaseManifest.verified(dados, app: nome, keys: ReleaseKeys.trusted, threshold: ReleaseKeys.threshold,
+                                                pqKeys: ReleaseKeys.pqTrusted, pqThreshold: ReleaseKeys.pqThreshold)
         let certo = lista?.versions.contains { $0.version == versao && $0.builds.contains(build) } ?? false
         return certo ? nil : atual
     }
 
-    /// Destravado com a marca de pe: trava de novo. Vale a cada retrato do estado.
+    /// Destravado com a marca de pe: trava de novo. Vale a cada retrato do estado. Sem a identidade lida, tenta ler antes.
+    ///
+    /// Com a identidade ainda nao lida (o sistema nao respondeu), a carteira trava do mesmo jeito, mas sem o texto de app
+    /// adulterado, durante a carencia (`carenciaDoTexto`): antes, uma falha passageira do sistema na abertura mostrava o aviso
+    /// de adulteracao por ate um segundo (revisao de 08/12/2026). Continua fechando na duvida: nada abre sem a identidade
+    /// conferida, e se o sistema nao responder ate o fim da carencia, o texto aparece.
     static func aviso() -> Aviso? {
-        guard let marca else { return nil }
+        let leitura = lerDeNovoSeFaltou()
+        guard let marca = leitura.marca else { return nil }
         if Sessao.shared.fase == .unlocked { Sessao.shared.travar() }
-        let texto = (idioma.hasPrefix("pt") ? p : e).map(d)
+        guard leitura.comTexto else { return nil }
+        let texto = (leitura.idioma.hasPrefix("pt") ? p : e).map(d)
         return Aviso(titulo: texto[0], mensagem: texto[1].replacingOccurrences(of: "%@", with: marca), seguroTitulo: texto[2],
                      seguroTexto: texto[3], passos: [texto[4]], nota: texto[6], rodape: texto[5])
     }
@@ -155,14 +250,6 @@ enum Pacote {
     ]
     private static let x: [UInt8] = [
         51, 115, 200, 32,
-    ]
-    private static let i: [UInt8] = [
-        60, 115, 196, 47, 153, 245, 33, 159, 227, 21, 178, 231, 78, 249, 74,
-    ]
-    private static let k: [UInt8] = [
-        165, 90, 237, 102, 228, 146, 183, 187, 8, 117, 9, 43, 140, 120, 197, 212, 85, 110, 218, 209, 217, 46,
-        174, 142, 9, 173, 149, 25, 62, 208, 255, 3, 91, 183, 242, 126, 101, 173, 92, 83, 76, 227, 132, 236,
-        45, 151, 107, 252, 249, 190, 178, 89, 143, 112, 172, 55, 145, 27, 18, 150, 18, 135, 83, 78,
     ]
     private static let o: [UInt8] = [
         15, 101, 213, 61, 154, 249, 48,

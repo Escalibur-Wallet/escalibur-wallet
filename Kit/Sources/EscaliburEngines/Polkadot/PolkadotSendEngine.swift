@@ -45,8 +45,10 @@ struct PolkadotSendEngine: SendEngine {
         do {
             let order = try Order(request)
             let state = try await chainState(order, amount: 0)
-            return Spendable(
-                amount: PolkadotPlanner.maximumSendable(state),
+            return .native(
+                maximum: PolkadotPlanner.maximumSendable(state),
+                free: state.sender.reducible(existentialDeposit: PolkadotRuntime.existentialDeposit),
+                fee: PolkadotPlanner.feeWithMargin(state.fee), chain: .polkadot,
                 reserveNote: PolkadotEngineText.reserveNote(state.sender),
                 feeNote: PolkadotEngineText.feeNote(state.fee)
             )

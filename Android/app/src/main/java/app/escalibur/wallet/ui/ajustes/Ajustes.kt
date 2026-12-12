@@ -97,6 +97,8 @@ fun TelaDeAjustes() {
         GrupoDeAjustes(Modifier.padding(top = Espaco.lg)) {
             LinhaDeAjuste(Icones.carteiraContorno, t("Carteiras"), "${estado.carteiras.size}") { Navegacao.abrir { TelaDeCarteiras() } }
             LinhaDeAjuste(Icones.cadeado, t("Segurança")) { Navegacao.abrir { TelaDeSeguranca() } }
+            // Os contratos que podem gastar um token da carteira, com Retirar (08/12/2026, como no iOS).
+            LinhaDeAjuste(Icones.escudo, t("Autorizações")) { Navegacao.abrir { app.escalibur.wallet.ui.trocar.TelaDeAutorizacoes() } }
             LinhaDeAjuste(Icones.livro, t("Endereços salvos"), estado.contatos.takeIf { it > 0 }?.toString()) { Navegacao.abrir { TelaDeContatos() } }
             LinhaDeAjuste(Icones.envelopeAberto, t("Abrir um envelope")) { Navegacao.cobrir { FluxoDeAbrirEnvelope() } }
         }

@@ -105,6 +105,10 @@ enum Calculadora {
             } catch RootKeyVault.Failure.wiped {
                 Sessao.shared.apagarTudo()
                 throw RootKeyVault.Failure.wiped
+            } catch RootKeyVault.Failure.hardenedModeActive {
+                // O Super Security ligou entre a conferencia acima e a trava do cofre: o cofre recusou la dentro
+                // (`allowsCalculatorTicket`), e a tela mostra o mesmo texto.
+                throw Nucleo.Falha(erro: "calculadora.comSuperSecurity")
             }
             guarda.withLock { $0.recibo = recibo }
             // Ligar muda o bloqueio para "Assim que sair do app"; depois da para escolher outro tempo.
@@ -145,8 +149,9 @@ enum Calculadora {
         }
     }
 
-    /// A tecla e o visor que fica. No "=" de uma tentativa, os digitos crus vao para `pendente` e a resposta diz
-    /// `conferir`: a tela pede a conferencia logo depois, fora desta chamada, e o visor ja e o de um "=" de conta.
+    /// A tecla e o visor que fica. No "=" de uma tentativa (o primeiro "=" da abertura, so com os digitos de um PIN antes
+    /// dele: `CalculatorPINGate`), os digitos crus vao para `pendente` e a resposta diz `conferir`: a tela pede a
+    /// conferencia logo depois, fora desta chamada, e o visor ja e o de um "=" de conta.
     private static func apertar(_ tecla: CalculatorPINGate.Key) -> Visor {
         let tamanhos = Chaves.root.pinLengths
         return guarda.withLock { (estado: inout Memoria) -> Visor in
@@ -216,9 +221,16 @@ enum Calculadora {
 
     /// Ao ir para o fundo, ao travar e ao sair da tela: a conta, os digitos e a tentativa separada saem. A tela da
     /// biometria desligada tambem: o passe dela o cofre descarta junto com o rosto.
+    ///
+    /// E tambem o que arma o portao (uma chance por abertura, 10/12/2026): so passam por aqui o `foiParaSegundoPlano` e o
+    /// `travar` da `Sessao`, o `calculadora.zerar` da tela (a cada volta do fundo, `Ciclo.vinda`, e ao montar a tela, o
+    /// que so acontece depois de travar ou de a Activity passar pelo onStop) e o voltar da tela que so quem acertou o PIN
+    /// ve. Nenhuma tecla arma.
     static func zerar() {
         guarda.withLock { (estado: inout Memoria) in
-            estado.portao.reset()
+            // S2: a tentativa separada pelo "=" que a tela ainda nao mandou conferir sai aqui, e ninguem mais a confere: a
+            // marca da conferencia sai junto (ficava presa em `true`, e o "=" deixava de abrir a carteira).
+            estado.portao.reset(pendingDiscarded: estado.pendente != nil)
             estado.pendente?.pin.wipe()
             estado.pendente = nil
             estado.aviso = nil

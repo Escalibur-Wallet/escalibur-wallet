@@ -108,6 +108,12 @@ struct HardenedModeView: View {
                         // A espera do A1 recusa antes do fluxo de ligar.
                         do {
                             try AuthCoordinator.checkPINAndBiometry()
+                            // A protecao extra do cofre parou neste aparelho: o cofre recusaria depois das palavras e do
+                            // PIN. A frase vem antes.
+                            guard !KeyServices.root.postQuantumHeldBack else {
+                                message = AuthCoordinator.postQuantumHeldHardenedMessage
+                                return
+                            }
                             message = nil
                             enabling = true
                         } catch {
@@ -279,6 +285,12 @@ struct HardenedModeView: View {
             message = AuthCoordinator.refusalMessage(error)
             return
         }
+        // O Super Security terminando a passagem para o formato novo: desligar espera o reinicio. A frase vem antes do PIN e
+        // do rosto.
+        if let settling = AuthCoordinator.hardenedSettlingNotice {
+            message = settling
+            return
+        }
         guard case .hardened(let pin, _)? = await auth.credential(reason: String(localized: "Desligar o Super Security")) else { return }
         working = true
         defer { working = false }
@@ -288,7 +300,11 @@ struct HardenedModeView: View {
             let restored = try await session.disableHardened(pin: pin)
             // Ligar de novo comeca do padrao.
             faceChange = .continue
-            if calculator, !session.calculatorMode {
+            if calculator, !restored, session.calculatorMode {
+                // A chave nova do rosto falhou sem o dono recusar nada: o modo calculadora fica (a calculadora mostra a tela
+                // que explica antes de abrir so com o PIN), e o erro aparece aqui.
+                toasts.show(String(localized: "Super Security desligado. O \(KeyServices.biometryName) não pôde ser religado por um erro deste iPhone, e o modo calculadora continua ligado; ligue de novo em Segurança."))
+            } else if calculator, !session.calculatorMode {
                 // O modo calculadora promete PIN e rosto: sem o Face ID religado, ele saiu junto (revisao final, P2).
                 toasts.show(String(localized: "Super Security desligado. O \(KeyServices.biometryName) ficou desligado, e o modo calculadora foi desligado junto; ligue os dois de novo em Segurança."))
             } else {
@@ -667,6 +683,8 @@ struct HardenedEnableFlow: View {
             onClose(false)
         } catch RootKeyVault.Failure.hardenedSlotLost {
             message = String(localized: "A conferência do modo novo não abriu. Nada mudou: o modo de antes continua valendo.")
+        } catch RootKeyVault.Failure.postQuantumHeld {
+            message = AuthCoordinator.postQuantumHeldHardenedMessage
         } catch {
             message = AuthCoordinator.refusalMessage(error) ?? String(localized: "Não foi possível ligar agora. Nada mudou: o modo de antes continua valendo.")
         }
@@ -689,7 +707,10 @@ struct HardenedEnableFlow: View {
         case .biometryOff: return String(localized: "Ligue o \(KeyServices.biometryName) neste app antes.")
         case .changePending: return String(localized: "Uma troca de PIN não terminou. Destrave o app com o PIN e tente de novo.")
         case .legacySlot: return String(localized: "Destrave o app com o PIN uma vez e tente de novo.")
-        case .biometryUnavailable: return String(localized: "O \(KeyServices.biometryName) não está disponível agora. Tente de novo no próprio iPhone.")
+        // O servico do Face ID que nao respondeu no prazo tambem recusa assim (quarta revisao do cofre, 08/12/2026).
+        case .biometryUnavailable:
+            return AuthCoordinator.biometryUnavailableMessage(
+                otherwise: String(localized: "O \(KeyServices.biometryName) não está disponível agora. Tente de novo no próprio iPhone."))
         }
     }
 

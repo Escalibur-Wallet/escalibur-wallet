@@ -52,6 +52,8 @@ final class AuditingEnclaveKeychain: EnclaveKeychain, @unchecked Sendable {
     private var keys: [Stored] = []
     private let lock = NSLock()
     private(set) var calls: [Call] = []
+    /// O objeto de contexto de cada busca de chave, por slot: para conferir que a ML-KEM do rosto recebe o mesmo do Face ID.
+    private(set) var lookupContexts: [(slot: WrapSlot, context: ObjectIdentifier?)] = []
     var pinKeyDeletion: PINKeyDeletion
     /// Estas chaves nao saem em modo nenhum (o pior caso para uma chave do rosto, por exemplo).
     var refuseDeleting: Set<WrapSlot> = []
@@ -134,6 +136,9 @@ final class AuditingEnclaveKeychain: EnclaveKeychain, @unchecked Sendable {
         let wantsAttributes = (query[kSecReturnAttributes as String] as? Bool) == true
         let all = (query[kSecMatchLimit as String] as? String) == (kSecMatchLimitAll as String)
         _ = audit(wantsRef ? "buscar" : "sondar", slot, query)
+        if wantsRef {
+            lookupContexts.append((slot, (query[kSecUseAuthenticationContext as String] as? LAContext).map(ObjectIdentifier.init)))
+        }
         if all, wantsRef, wantsAttributes, refusesListingWithReferences { return errSecParam }
         if wantsRef, labelLookupsFail, query[kSecAttrApplicationLabel as String] != nil { return errSecItemNotFound }
         if wantsRef, let labelLookupStatus, query[kSecAttrApplicationLabel as String] != nil { return labelLookupStatus }
@@ -196,6 +201,7 @@ private func previousBuildReadsHeader(_ record: Data?) -> Bool {
     return first == 3 || first == 4
 }
 
+extension SystemAuthenticationSuites {
 /// Em serie: cada cenario liga o Face ID, e `enableBiometry` chama o `LAContext` de verdade (o hash do cadastro), de forma
 /// sincrona. Com todas as threads do pool cooperativo paradas nessa chamada ao mesmo tempo (os testes em paralelo deste
 /// arquivo e os do modo reforcado), o processo de teste travava esperando o LocalAuthentication (visto neste Mac em
@@ -738,5 +744,6 @@ struct EnclaveContextTests {
         #expect(throws: RootKeyVault.Failure.storage) { try vault.unlock(pin: secure(pin)) }
         #expect(vault.failureCount() == 1)
     }
+}
 }
 #endif

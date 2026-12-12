@@ -180,9 +180,10 @@ public actor XRPLReader {
         throw lastError
     }
 
-    /// `tx` pelo hash. Final (validado, ou vencido sem entrar) so quando dois servidores
-    /// dizem o mesmo. Com `lastLedgerSequence`, "nao achado" com a busca completa ate
-    /// ele vira `failed("expired")`: depois desse ledger a transacao nao entra mais.
+    /// `tx` pelo hash. "Confirmada" com dois donos dizendo o mesmo. O veredito negativo (entrou e falhou, ou venceu sem
+    /// entrar), que leva o dono a enviar de novo, so com todos os donos que respondem dizendo o mesmo, e pelo menos tres
+    /// (`Quorum.everyoneSays`, pentest final, A4): antes valiam dois de tres. Com `lastLedgerSequence`, "nao achado" com
+    /// a busca completa ate ele vira `failed("expired")`: depois desse ledger a transacao nao entra mais.
     public func status(of hash: String, lastLedgerSequence: UInt32? = nil) async throws -> TransactionStatus {
         guard let bytes = Hex.decode(hash), bytes.count == 32 else { throw ReaderError.invalidInput("hash") }
         var params: [String: StrictJSON] = ["transaction": .string(hash.uppercased()), "binary": .bool(false)]
@@ -192,10 +193,23 @@ public actor XRPLReader {
         }
         let frozen = params
         let transport = self.transport
-        let readings = try await Quorum.collect(await pool.available(), pool: pool, count: 2) { provider in
+        let providers = await pool.available()
+        let read: @Sendable (Provider) async throws -> TransactionStatus = { provider in
             try Self.parseTxStatus(try await Self.call(transport, provider.baseURL, "tx", frozen))
-        }.map(\.value)
-        if readings[0] == readings[1], readings[0].isFinal { return readings[0] }
+        }
+        let readings = try await Quorum.collect(providers, pool: pool, count: 2, read).map(\.value)
+        if readings[0] == readings[1], readings[0].isFinal {
+            guard case .failed = readings[0] else { return readings[0] }
+            // A falha e a vencida: todos os donos, nao so os dois sorteados. Sem todos, ninguem sabe ainda: erro de leitura, e
+            // nao "pendente". A tela segue perguntando do mesmo jeito, e o registro dos envios sem resposta fica em "sem
+            // resposta" (a conta segurada) em vez de "a rede conhece", que soltava a conta por uma transacao vencida que
+            // nunca entrou (revisao de 08/12/2026).
+            // Tambem quem esta no banco do disjuntor (`ProviderPool.everyone`, B10 da revisao de 08/12/2026).
+            guard await Quorum.everyoneSays(readings[0], await pool.everyone(), pool: pool, read) else {
+                throw ReaderError.notEnoughProviders(needed: Quorum.floorOfEveryone(pool), got: 2)
+            }
+            return readings[0]
+        }
         if readings.contains(where: { $0 != .notFound }) { return .pending }
         return .notFound
     }

@@ -26,21 +26,37 @@ public struct UnlistedHolding: Sendable, Codable, Hashable {
     /// A logo do contrato pela lista de tokens do CoinGecko, quando foi ela que achou o
     /// token (`TokenListScan`). Opcional para o cache gravado antes.
     public let logo: URL?
+    /// As casas decimais nao foram lidas no contrato (a chamada `decimals()` falhou): as que a
+    /// tela usa sao as do indexador, ou zero. Com casas de uma fonte de fora, a quantidade pode
+    /// estar errada em muitas ordens de grandeza, e o token fica sem valor em moeda (pentest
+    /// final, C1). Opcional para o cache gravado antes.
+    public let decimalsUnread: Bool?
+    /// Na EVM: a prova do canario (`BalanceService.canary`) nao fechou. O contrato nao respondeu ao canario, ou nao
+    /// confirmou o saldo do dono no mesmo lote, e nao da para afirmar que o saldo e desta conta e nao de qualquer
+    /// endereco. Aparece na carteira como antes, mas nao conta como movimento na busca de uso (`UsageCheck`). `nil`: provado,
+    /// ou de uma rede sem a prova, ou do cache gravado antes deste campo.
+    public let balanceUnproven: Bool?
 
-    public init(asset: Asset, amount: BigUInt, reasons: [TokenSafety.Reason], logo: URL? = nil) {
+    public init(asset: Asset, amount: BigUInt, reasons: [TokenSafety.Reason], logo: URL? = nil, decimalsUnread: Bool? = nil,
+                balanceUnproven: Bool? = nil) {
         self.asset = asset
         self.amount = amount
         self.reasons = reasons
         self.logo = logo
+        self.decimalsUnread = decimalsUnread
+        self.balanceUnproven = balanceUnproven
     }
 
     public var isSuspicious: Bool { !reasons.isEmpty }
+
+    /// Pode ter preco na tela: sem suspeita e com as casas lidas na rede.
+    public var canBePriced: Bool { !isSuspicious && decimalsUnread != true }
 
     /// Os motivos sao calculados no texto cru (caractere invisivel so aparece nele); a
     /// tela recebe o texto limpo.
     static func make(
         chain: Chain, kind: Asset.Kind, symbol rawSymbol: String, name rawName: String, decimals: Int, amount: BigUInt,
-        flagged: Bool = false, logo: URL? = nil
+        flagged: Bool = false, logo: URL? = nil, decimalsUnread: Bool = false, balanceUnproven: Bool = false
     ) -> UnlistedHolding {
         let reasons = TokenSafety.reasons(
             symbol: rawSymbol, name: rawName, chainID: chain.id, kind: kind, amount: amount, decimals: decimals,
@@ -54,7 +70,8 @@ public struct UnlistedHolding: Sendable, Codable, Hashable {
             decimals: decimals, coingeckoID: nil, isStablecoin: false, origin: .discovered
         )
         // Suspeito nunca ganha logo: a logo e parte da isca.
-        return UnlistedHolding(asset: asset, amount: amount, reasons: reasons, logo: reasons.isEmpty ? logo : nil)
+        return UnlistedHolding(asset: asset, amount: amount, reasons: reasons, logo: reasons.isEmpty ? logo : nil,
+                               decimalsUnread: decimalsUnread ? true : nil, balanceUnproven: balanceUnproven ? true : nil)
     }
 
     /// Primeiro os que nao levantam suspeita, depois pelo simbolo.
@@ -214,7 +231,8 @@ public actor BalanceService {
     /// A moeda nativa (`eth_getBalance`) e um `eth_call` ao Multicall3 com o `balanceOf`
     /// de todos os tokens: os da lista, as moedas custom e os que o indexador diz que a
     /// conta tem (um lote a cada `Multicall3.maxCallsPerBatch`). Para os descobertos com
-    /// saldo, mais um lote com o `decimals()`. Um token por `eth_call` multiplicaria as
+    /// saldo, mais um lote com o `decimals()` e a prova do canario (`canary`): o token que
+    /// da saldo a um endereco que ninguem usa sai da lista. Um token por `eth_call` multiplicaria as
     /// chamadas pelo tamanho da lista e esgotaria a cota dos RPCs gratuitos. So exibicao,
     /// com um provedor; o saldo de um envio vem do leitor de estado, em dois.
     private func evm(_ chain: Chain, address: String, custom: [Asset]) async throws -> ChainBalance {
@@ -252,15 +270,22 @@ public actor BalanceService {
             guard let amount, !amount.isZero else { return nil }
             return (token, amount)
         }
-        let places = await Self.uint256Calls(
-            chain: chain, calls: held.map { Multicall3.Call(target: $0.token.contract, data: ERC20.decimals()) }, pool: pool, transport: transport
+        // Por token com saldo, tres chamadas no mesmo lote (`proofBatch` nunca separa as tres): o saldo do canario, o do
+        // dono de novo e as casas decimais (`proofCalls`).
+        let proof = await Self.uint256Calls(
+            chain: chain, calls: held.flatMap { entry in Self.proofCalls(owner: owner, token: entry.token.contract) },
+            pool: pool, transport: transport, batch: Self.proofBatch
         )
-        let unlisted = zip(held, places).map { entry, onChain -> UnlistedHolding in
-            // As casas lidas na rede valem; as do indexador so na falta delas.
-            let decimals = onChain.flatMap(\.uint64).flatMap { $0 <= 36 ? Int($0) : nil } ?? entry.token.decimals ?? 0
+        let unlisted = held.enumerated().compactMap { index, entry -> UnlistedHolding? in
+            let verdict = Self.canaryVerdict(owner: proof[3 * index + 1], canary: proof[3 * index])
+            // Saldo para quem nunca existiu: nao e saldo de ninguem. Fora da carteira e da busca de uso.
+            if verdict == .faker { return nil }
+            // As casas lidas na rede valem; as do indexador so na falta delas, e ai sem valor em moeda.
+            let read = proof[3 * index + 2].flatMap(\.uint64).flatMap { $0 <= 36 ? Int($0) : nil }
             return .make(
                 chain: chain, kind: .token(contract: entry.token.contract.checksummed), symbol: entry.token.symbol, name: entry.token.name,
-                decimals: decimals, amount: entry.amount, flagged: entry.token.flagged, logo: entry.token.logo
+                decimals: read ?? entry.token.decimals ?? 0, amount: entry.amount, flagged: entry.token.flagged, logo: entry.token.logo,
+                decimalsUnread: read == nil, balanceUnproven: verdict == .unproven
             )
         }
         return ChainBalance(
@@ -287,6 +312,55 @@ public actor BalanceService {
         }
         var seen = known
         return Array(found.filter { seen.insert($0.contract.checksummed.lowercased()).inserted }.prefix(TokenIndex.maxTokens))
+    }
+
+    // MARK: A prova do canario
+
+    /// Um endereco que ninguem usa, por dono e por token: os 20 ultimos bytes de keccak256("escalibur.canario" ‖ dono ‖
+    /// contrato). Ha tokens de golpe cujo `balanceOf` devolve saldo para qualquer endereco (na BNB Chain, POSI
+    /// `0x5CA42204…6706` e TANGYUAN `0x683e9dCf…2024`, 10/12/2026): na varredura da lista de tokens eles apareciam em toda
+    /// carteira, e a busca de uso (`UsageCheck`) abria a passphrase com uma letra trocada como "ja teve movimento".
+    ///
+    /// Por que o contrato nao escapa (pensado como atacante):
+    /// - Ele so recebe o endereco consultado. Para tratar o canario como especial teria de reconhece-lo, e para isso
+    ///   precisaria do dono que o gerou: o dono nao vem na chamada (e consultado depois, no mesmo lote), e inverter o
+    ///   keccak nao da. O "zero para o canario e saldo para o resto" nao tem como saber qual e o canario.
+    /// - "Saldo so para endereco com cara de EOA nova" (sem codigo, sem saldo): o canario e uma EOA nova. Na conferencia
+    ///   que importa, a passphrase errada, o dono tambem e: o contrato responde igual aos dois. Dono com saldo nativo ou
+    ///   nonce ja e movimento pelo rastro (`EVMReader.accountFootprint`), sem depender de token.
+    /// - Resposta por `tx.origin`, `msg.sender`, bloco ou estado: o canario e o dono de novo vao no mesmo `aggregate3`,
+    ///   o mesmo bloco, a mesma origem e o mesmo remetente (o Multicall3). O `aggregate3` usa `call`, entao o contrato pode
+    ///   contar as chamadas dentro da transacao; por isso o canario vem antes do dono: a primeira chamada ao token no lote
+    ///   da prova e o canario, e na leitura de saldo (outro `eth_call`) a primeira e o dono. Quem da saldo a "primeira" da
+    ///   ao canario e cai; quem nega a primeira nao chega a ter saldo.
+    /// - O que fica de fora: um contrato que de saldo a uma fracao `p` dos enderecos por um criterio nos bits (o canario e
+    ///   um endereco qualquer, entao cai nessa fracao com a mesma chance): escapa com chance p·(1-p), no maximo 1/4. Esse
+    ///   token so aparece numa parte das carteiras, nao em todas. Na rede sem Multicall3, cada chamada e um `eth_call` e o
+    ///   mesmo bloco nao e garantido.
+    static func canary(owner: EVMAddress, token: EVMAddress) -> EVMAddress {
+        let digest = Hash.keccak256(Array("escalibur.canario".utf8) + owner.bytes + token.bytes)
+        return EVMAddress(bytes: Array(digest.suffix(20))) ?? .zero
+    }
+
+    /// As tres chamadas da prova de um token, nesta ordem: o canario, o dono de novo e as casas decimais.
+    static func proofCalls(owner: EVMAddress, token: EVMAddress) -> [Multicall3.Call] {
+        [Multicall3.Call(target: token, data: ERC20.balanceOf(owner: canary(owner: owner, token: token))),
+         Multicall3.Call(target: token, data: ERC20.balanceOf(owner: owner)),
+         Multicall3.Call(target: token, data: ERC20.decimals())]
+    }
+
+    /// O lote da prova: multiplo de 3, para as tres chamadas de um token irem sempre no mesmo `aggregate3`.
+    static let proofBatch = Multicall3.maxCallsPerBatch / 3 * 3
+
+    enum CanaryVerdict: Equatable { case proven, faker, unproven }
+
+    /// O canario com saldo e golpe; zerado, com o dono confirmado no mesmo lote, prova. O resto (canario sem resposta,
+    /// dono sem resposta ou zerado agora) nao prova nem derruba: o token continua na carteira, mas nao conta como uso.
+    static func canaryVerdict(owner: BigUInt?, canary: BigUInt?) -> CanaryVerdict {
+        guard let canary else { return .unproven }
+        guard canary.isZero else { return .faker }
+        guard let owner, !owner.isZero else { return .unproven }
+        return .proven
     }
 
     /// A varredura inteira no maximo a cada `TokenListScan.scanLifetime`; no intervalo,
@@ -666,7 +740,7 @@ public actor BalanceService {
             let kind = Asset.Kind.issued(code: code, issuer: issuer)
             let known = TokenRegistry.listed(chainID: Chain.xrpl.id, kind: kind) ?? custom.first { asset in
                 guard case .issued(let customCode, let customIssuer) = asset.kind else { return false }
-                return customIssuer == issuer && customCode.uppercased() == code.uppercased()
+                return customIssuer == issuer && XRPLCodeMatcher.same(customCode, code)
             }
             if let asset = known {
                 if let amount = value.units(decimals: asset.decimals, roundingUp: false), !amount.isZero {
@@ -954,15 +1028,106 @@ public actor BalanceService {
     }
 }
 
-/// A tonapi devolve o master do jetton em formato raw (`0:<hex>`); a lista curada
-/// guarda o formato amigavel. A comparacao exata fica com o modulo TON quando ele
-/// existir; ate la, compara pelo hash de 32 bytes contido nos dois formatos.
+/// A tonapi devolve o master do jetton em formato raw (`0:<hex>`); a lista curada e as moedas
+/// custom guardam o formato amigavel. A comparacao e do endereco inteiro, workchain e hash: so
+/// pelo hash, o mesmo hash noutra workchain passava pelo token da lista (pentest final, C9).
 enum TONAddressMatcher {
     static func same(_ asset: Asset, raw: String) -> Bool {
-        guard case .token(let friendly) = asset.kind else { return false }
-        let base = friendly.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        guard let decoded = Data(base64Encoded: base), decoded.count == 36 else { return false }
-        let hash = decoded[2..<34].map { String(format: "%02x", $0) }.joined()
-        return raw.lowercased().hasSuffix(hash)
+        guard case .token(let friendly) = asset.kind, case .success(let listed) = TONAddress.parse(friendly),
+              case .success(let read) = TONAddress.parse(raw)
+        else { return false }
+        return listed.address == read.address
+    }
+}
+
+/// O codigo de moeda do XRP Ledger, comparado como a rede compara: o de 3 caracteres e exato,
+/// com a caixa ("USD" e "usd" sao moedas diferentes do mesmo emissor); o de 40 hexadecimais sao
+/// 20 bytes, e a caixa do hexadecimal nao muda os bytes (pentest final, C8).
+enum XRPLCodeMatcher {
+    static func same(_ a: String, _ b: String) -> Bool {
+        if a.count == 40, b.count == 40 { return a.uppercased() == b.uppercased() }
+        return a == b
+    }
+}
+
+/// O que entra no total da carteira (pentest final, C1). O preco de um token que chegou sozinho
+/// vem de uma fonte so, sem piso de liquidez: um token de pool raso, listado, mandado ao dono,
+/// aparecia valendo uma fortuna e subia o total. Entram a lista conferida e as moedas nativas, a
+/// moeda que o dono adicionou e o token que ele ja usou numa troca ou ordem pelo app. O que so
+/// chegou fica com o valor na linha, marcado como estimativa, e fora da soma e da variacao.
+public enum WalletTotal {
+    public static func counts(_ asset: Asset, traded: Set<String>) -> Bool {
+        asset.origin != .discovered || traded.contains(asset.id)
+    }
+
+    /// O que uma linha da carteira (a mesma moeda em varias redes) soma no total, posicao por posicao (revisao de
+    /// 08/12/2026): a rede que conta entra, e a que so chegou fica de fora. Antes a linha inteira saia quando uma das
+    /// redes nao contava. A mesma conta no iPhone e no Android.
+    public struct Split: Sendable, Equatable {
+        /// O valor das posicoes que contam.
+        public let counted: Double
+        /// O valor estimado das que ficam de fora, e quantas sao (so as com saldo).
+        public let outside: Double
+        public let outsidePositions: Int
+        /// Nenhuma posicao conta: o valor da linha inteira e estimativa.
+        public let allOutside: Bool
+    }
+
+    public static func split(_ positions: [(asset: Asset, value: Double)], traded: Set<String>) -> Split {
+        var counted = 0.0, outside = 0.0, outsidePositions = 0, any = false
+        for position in positions {
+            if counts(position.asset, traded: traded) {
+                counted += position.value
+                any = true
+            } else {
+                outside += position.value
+                if position.value > 0 { outsidePositions += 1 }
+            }
+        }
+        return Split(counted: counted, outside: outside, outsidePositions: outsidePositions, allOutside: !positions.isEmpty && !any)
+    }
+}
+
+/// Os tokens fora da lista que cada carteira usou numa troca ou ordem pelo app (`Asset.id`), por carteira: o `traded` de
+/// `WalletTotal` de cada uma (revisao de 08/12/2026, d). Antes a lista era uma so para o aparelho e cortada em 50: o token
+/// trocado na carteira A contava no total da B que so recebeu o mesmo contrato, e o 51o tirava o mais antigo e o total caia
+/// sem aviso. O mapa nao tem teto: so cresce com troca que o dono faz, dois ids por troca no maximo. A lista de antes
+/// (`tradedAssets`, com nome, casas e logo para as ordens abertas) continua, e o corte dela nao mexe mais no total.
+/// A mesma regra no iPhone e no Android.
+public enum TradedByWallet {
+    public typealias Map = [UUID: Set<String>]
+
+    /// A migracao dos metadados de antes do mapa: cada carteira gravada leva a lista de hoje inteira (nada sai do total de
+    /// ninguem na atualizacao). Nil quando o mapa ja existe.
+    public static func migrated(_ map: Map?, legacy: [String], wallets: [UUID]) -> Map? {
+        guard map == nil else { return nil }
+        let ids = Set(legacy)
+        return Dictionary(wallets.map { ($0, ids) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// O que conta no total de `wallet`: os ids dela, e os da lista de antes que nenhuma carteira tem no mapa (gravados por
+    /// um caminho que ainda nao diz quem trocou), que valem para todas como antes. Sem o mapa (antes da migracao), a lista
+    /// de antes vale para todas.
+    public static func ids(for wallet: UUID, map: Map?, legacy: [String]) -> Set<String> {
+        guard let map else { return Set(legacy) }
+        let attributed = map.values.reduce(into: Set<String>()) { $0.formUnion($1) }
+        return (map[wallet] ?? []).union(legacy.filter { !attributed.contains($0) })
+    }
+
+    /// `wallet` usou estes ids numa troca ou ordem.
+    public static func adding(_ ids: [String], wallet: UUID, to map: Map?) -> Map {
+        var out = map ?? [:]
+        guard !ids.isEmpty else { return out }
+        out[wallet, default: []].formUnion(ids)
+        return out
+    }
+
+    /// A carteira saiu: a entrada dela sai do mapa, e da lista de antes saem os ids que so ela tinha (sem isso, eles virariam
+    /// "de ninguem" e contariam no total das outras). Devolve o mapa e a lista.
+    public static func removing(_ wallet: UUID, map: Map?, legacy: [Asset]?) -> (map: Map?, legacy: [Asset]?) {
+        guard var map, let mine = map.removeValue(forKey: wallet) else { return (map, legacy) }
+        let kept = map.values.reduce(into: Set<String>()) { $0.formUnion($1) }
+        let onlyMine = mine.subtracting(kept)
+        return (map, legacy.map { list in list.filter { !onlyMine.contains($0.id) } })
     }
 }

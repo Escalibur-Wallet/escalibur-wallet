@@ -36,6 +36,15 @@ final class Router {
 
     func present(_ flow: Flow) { self.flow = flow }
 
+    /// Travou: o que sobe por cima da carteira e mora aqui (o envio, o envelope aberto de outro app) nao volta depois do
+    /// PIN. A tela fechada perde o que tinha digitado, como no bloqueio de sempre (a folha do Receber, as de dentro do
+    /// envio). A aba e as pilhas de cada aba ficam. O envelope que chega com o app ja travado nao passa por aqui: espera o
+    /// destravar, como antes.
+    func closeOnLock() {
+        flow = nil
+        incomingEnvelope = nil
+    }
+
     /// Sem carteira, o app volta ao comeco: a proxima abre na aba Carteira, e nao na aba de
     /// onde a ultima foi removida (visto no Android, 24/10/2026).
     func restart() {
@@ -56,6 +65,9 @@ struct LimitEdit: Equatable, Identifiable {
     let via: OpenOrder.Cancellation
     let sell: Asset
     let buy: Asset
+    /// As gemeas de uma ordem nas duas: a da 1inch da mesma linha (a `order` e a da CoW). Nela e na so da 1inch, o Editar muda
+    /// so o "Refazer quando vencer" (`LimitRenewOnlyEdit.onlyRenew`).
+    var sibling: OpenOrder? = nil
 
     var id: String { order.id }
 

@@ -322,13 +322,13 @@ struct TradeValidationTests {
         let worse = try Self.validate(proposal, intent, market: TradeMarketReference(oracleOut: expected * 100 / 97))
         #expect(worse.assessment.level == .visible)
         #expect((299...300).contains(worse.assessment.oracleDeviationBps ?? 0))
-        // 6% pior: bloqueia.
-        do {
-            _ = try Self.validate(proposal, intent, market: TradeMarketReference(oracleOut: expected * 100 / 94))
-            Issue.record("6% pior que o oraculo devia bloquear")
-        } catch TradeRefusal.priceFarFromOracle(let bps) {
-            #expect((599...600).contains(bps))
-        }
+        // 6% pior: nao bloqueia mais (decisao do dono em 08/12/2026). A cotacao sai com o desvio, e a tela avisa e pede o
+        // aceite; o desvio acima do aviso nao vira "impacto" (senao recusaria por preco com outro nome acima de 15%).
+        let far = try Self.validate(proposal, intent, market: TradeMarketReference(oracleOut: expected * 100 / 94))
+        #expect((599...600).contains(far.assessment.oracleDeviationBps ?? 0) && TradeMarketGap.band(far.assessment.oracleDeviationBps) == .warn)
+        let farther = try Self.validate(proposal, intent, market: TradeMarketReference(oracleOut: expected * 100 / 70))
+        #expect(TradeMarketGap.band(farther.assessment.oracleDeviationBps) == .severe)
+        if proposal.reportedPriceImpactBps == nil { #expect(farther.assessment.priceImpactBps == nil && !farther.assessment.requiresConfirmation) }
         // Cotacao melhor que o oraculo: desvio negativo, nada a avisar.
         let better = try Self.validate(proposal, intent, market: TradeMarketReference(oracleOut: expected * 98 / 100))
         #expect(better.assessment.level == .normal)
@@ -336,12 +336,36 @@ struct TradeValidationTests {
         // Impacto informado de 2%: visivel, com aviso na revisao.
         let visible = try Self.validate(S.with(proposal, impact: .some(200)), intent)
         #expect(visible.assessment.level == .visible)
-        #expect(visible.assessment.warnings == [.highPriceImpact(percent: 2)])
+        #expect(visible.assessment.warnings(expectedOut: visible.expectedOut) == [.highPriceImpact(percent: 2, loss: nil)])
         // 6%: exige confirmacao.
         let confirm = try Self.validate(S.with(proposal, impact: .some(600)), intent)
         #expect(confirm.assessment.requiresConfirmation)
-        // 16%: bloqueia.
-        #expect(throws: TradeRefusal.priceImpactTooHigh(bps: 1_600)) { try Self.validate(S.with(proposal, impact: .some(1_600)), intent) }
+        // 16%: ja nao bloqueia (decisao do dono em 09/12/2026). A cotacao sai com o impacto, exige confirmacao, e o minimo e
+        // o de sempre; o aceite da faixa vermelha e conferido pelo motor no plano (`TradeImpactGap`).
+        let severe = try Self.validate(S.with(proposal, impact: .some(1_600)), intent)
+        #expect(severe.assessment.priceImpactBps == 1_600 && severe.assessment.requiresConfirmation)
+        #expect(TradeImpactGap.isSevere(severe.assessment.priceImpactBps))
+        // A revisao leva o aviso vermelho, com a perda medida no esperado desta cotacao (09/12/2026).
+        #expect(severe.assessment.warnings(expectedOut: severe.expectedOut)
+            == [.highPriceImpact(percent: 16, loss: TradeMarketGap.loss(expectedOut: severe.expectedOut, deviationBps: 1_600))])
+        #expect(severe.requiredMinimum == confirm.requiredMinimum && severe.guaranteedOut == confirm.guaranteedOut)
+    }
+
+    @Test("Impacto a partir de 15% (decisao do dono em 09/12/2026): a faixa vermelha, a margem de 1 ponto do aceite e a conta em bps")
+    func impactGap() {
+        #expect(!TradeImpactGap.isSevere(nil) && !TradeImpactGap.isSevere(1_499) && TradeImpactGap.isSevere(1_500))
+        // Fora da faixa vermelha, nada a aceitar no motor (os degraus de 1% e 5% sao da tela).
+        #expect(TradeImpactGap.covers(accepted: nil, current: nil) && TradeImpactGap.covers(accepted: nil, current: 1_499))
+        // Na faixa: so com aceite da faixa, e no maximo 1 ponto pior que o aceito.
+        #expect(!TradeImpactGap.covers(accepted: nil, current: 1_500))
+        #expect(TradeImpactGap.covers(accepted: 1_800, current: 1_800) && TradeImpactGap.covers(accepted: 1_800, current: 1_900))
+        #expect(TradeImpactGap.covers(accepted: 1_800, current: 1_600))
+        #expect(!TradeImpactGap.covers(accepted: 1_800, current: 1_901))
+        #expect(!TradeImpactGap.covers(accepted: 1_000, current: 1_550))
+        // A porcentagem da cotacao em bps, para baixo, sem perder 1 bps no arredondamento do Double.
+        #expect(TradeImpactGap.bps(percent: 15.01) == 1_501 && TradeImpactGap.bps(percent: 14.996) == 1_499)
+        #expect(TradeImpactGap.bps(percent: nil) == nil && TradeImpactGap.bps(percent: .nan) == nil)
+        #expect(TradeImpactGap.isSevere(TradeImpactGap.bps(percent: .infinity)))
     }
 
     @Test("Oraculo por precos em dolar: conta inteira exata")

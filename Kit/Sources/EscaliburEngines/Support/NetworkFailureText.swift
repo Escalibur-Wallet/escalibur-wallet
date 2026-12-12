@@ -17,6 +17,7 @@ enum NetworkFailureText {
     static let malformed = "Um provedor da rede respondeu fora do esperado. Por segurança, nada foi montado."
     static let inconsistent = kitText("A transação assinada não confere com o que foi revisado. Nada foi transmitido.")
     static let refused = kitText("A rede recusou a transação. Nada foi debitado.")
+    static let expiredUnsure = kitText("A rede diz que o prazo desta transação venceu. Confira a Atividade antes de enviar de novo.")
     static let wrongAccount = kitText("Esta conta não serve para esta rede.")
     static let scanLimit = kitText("A busca pelos endereços desta carteira passou do limite. Nada foi montado.")
     static let xrplAccountMissing = kitText("Esta conta ainda não existe no XRP Ledger. Ela passa a existir quando receber o primeiro XRP.")
@@ -76,7 +77,9 @@ enum NetworkFailureText {
         case .nonceTooHigh: return kitText("A rede ainda não viu a transação anterior desta conta. Tente de novo em instantes.")
         case .insufficientFunds: return kitText("Saldo insuficiente na rede para esta transação. Nada foi debitado.")
         case .underpriced: return kitText("A taxa ficou abaixo do mínimo que a rede pede agora. Revise de novo.")
-        case .expired: return kitText("O prazo da transação venceu antes de ela entrar na rede. Nada foi debitado. Revise de novo.")
+        // Sem "nada foi debitado": a recusa por prazo tambem volta quando os mesmos bytes sao transmitidos de novo depois de
+        // um envio sem resposta, e ali a primeira transmissao pode ter entrado (revisao de 08/12/2026, B8).
+        case .expired: return expiredUnsure
         case .invalidSignature: return kitText("A rede não aceitou a assinatura. Nada foi debitado.")
         case .wrongNetwork: return kitText("A transação foi montada para outra rede. Nada foi transmitido.")
         case .alreadyKnown, .other: return refused

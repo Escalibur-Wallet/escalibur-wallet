@@ -507,6 +507,7 @@ fun TelaDaCalculadora(vinda: Int) {
         }
     }
     // A cada vinda (e ao travar, que monta esta tela de novo): a calculadora zerada. O nucleo ja zerou ao ir para o fundo.
+    // Zerar tambem arma a unica chance do PIN desta abertura (CalculatorPINGate, 10/12/2026); nenhuma tecla arma.
     LaunchedEffect(vinda) {
         aviso = null
         runCatching { visor = Visor.de(Api.objeto("calculadora.zerar")) }

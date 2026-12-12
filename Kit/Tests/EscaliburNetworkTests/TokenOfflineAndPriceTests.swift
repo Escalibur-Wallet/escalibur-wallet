@@ -9,7 +9,8 @@ import EscaliburCore
 @Suite("Tokens: reconhecimento pela lista embarcada e preco com prazo")
 struct TokenOfflineAndPriceTests {
     static func catalog() throws -> CoinList {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        // No aparelho, a copia do repositorio que o testar-nucleo.sh leva (`caminhoNoAparelho`), e nao o caminho do Mac.
+        let root = URL(fileURLWithPath: caminhoNoAparelho(#filePath)).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
         let data = try Data(contentsOf: root.appendingPathComponent("App/EscaliburWallet/Resources/catalogo-moedas.json"))
         return try CoinList(data: data)
@@ -23,9 +24,14 @@ struct TokenOfflineAndPriceTests {
     @Test("Volt Inu, BNB Tiger Inu e BNB Frog Inu: o id sai do contrato, em qualquer caixa, sem perguntar nada na hora")
     func donoDe28() throws {
         let list = try Self.catalog()
+        // A Volt Inu entrou na lista conferida do app em 08/12/2026 (TokenRegistry): tem o id dele, e a lista embarcada nao o
+        // repete, como o BNB Frog Inu.
         for chain in ["bnb", "ethereum", "polygon"] {
-            #expect(list.coinID(for: Self.token(chain, "0x7f792db54b0e580cdc755178443f0430cf799aca")) == "volt-inu-2")
-            #expect(list.coinID(for: Self.token(chain, "0x7F792DB54B0E580CDC755178443F0430CF799ACA")) == "volt-inu-2")
+            for written in ["0x7f792db54b0e580cdc755178443f0430cf799aca", "0x7F792DB54B0E580CDC755178443F0430CF799ACA"] {
+                let volt = Self.token(chain, written, "VOLT")
+                #expect(TokenRegistry.listed(chainID: chain, kind: volt.kind)?.coingeckoID == "volt-inu-2")
+                #expect(list.coinID(for: volt) == nil)
+            }
         }
         // O homonimo "BNB Tiger OG" (id bnbtiger, outro contrato) nunca empresta a logo dele.
         #expect(list.coinID(for: Self.token("bnb", "0xf8584516b7d2c156c763c874d6813e06b57e4cb5", "BNBTIGER")) == "bnb-tiger-inu")
@@ -66,13 +72,15 @@ struct TokenOfflineAndPriceTests {
         #expect(TokenLogoPolicy.source(for: tiger, catalog: list, memory: memory) { $0 == "bnb-tiger-inu" } == .bundled("bnb-tiger-inu"))
         let shina = Self.token("ethereum", "0x243cacb4d5ff6814ad668c3e225246efa886ad5a", "SHI", decimals: 18)
         #expect(TokenLogoPolicy.source(for: shina, catalog: list, memory: memory) { _ in false } == .download("shina-inu"))
-        // Alto risco no leitor de contrato: as letras, mesmo com o contrato confirmado.
-        let volt = Self.token("bnb", "0x7f792db54b0e580cdc755178443f0430cf799aca", "VOLT")
-        #expect(TokenLogoPolicy.source(for: volt, catalog: list, memory: memory) { _ in true } == .bundled("volt-inu-2"))
+        // Alto risco no leitor de contrato: as letras, mesmo com o contrato confirmado (o exemplo era a Volt Inu, que entrou na
+        // lista conferida em 08/12/2026; agora o mesmo BNB Tiger Inu, noutra memoria).
+        let risky = Self.token("bnb", "0xf8584516b7d2c156c763c874d6813e06b57e4cb5", "BNBTIGER")
+        let riskMemory = ContractReadingMemory()
+        #expect(TokenLogoPolicy.source(for: risky, catalog: list, memory: riskMemory) { _ in true } == .bundled("bnb-tiger-inu"))
         let high = ContractRisk(findings: [.selfDestruct], subject: .token(listed: false))
         #expect(high.verdict == .high)
-        _ = memory.record(volt.id, high)
-        #expect(TokenLogoPolicy.source(for: volt, catalog: list, memory: memory) { _ in true } == .letters)
+        _ = riskMemory.record(risky.id, high)
+        #expect(TokenLogoPolicy.source(for: risky, catalog: list, memory: riskMemory) { _ in true } == .letters)
         // O simbolo do token imita uma moeda protegida (USDT na BNB Chain), com um contrato que a lista conhece: letras.
         let imitation = Self.token("bnb", "0xf8584516b7d2c156c763c874d6813e06b57e4cb5", "USDT")
         #expect(TokenLogoPolicy.source(for: imitation, catalog: list, memory: memory) { _ in true } == .letters)

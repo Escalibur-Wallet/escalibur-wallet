@@ -26,10 +26,19 @@ public protocol SecretStore: Sendable {
     /// nao conseguiu listar lanca erro: "falhou" nunca vira "vazio". Quem nao sabe listar (o Android,
     /// que nao usa a listagem) devolve nada.
     func accounts(prefix: String) throws -> [String]
+    /// O armazenamento cifra os itens com uma chave propria, que a troca da RK tambem troca (no Android, a AES do Keystore dos
+    /// arquivos `.item`). No iPhone, o chaveiro: falso.
+    var rotatesStorageKey: Bool { get }
+    /// Troca a chave do armazenamento: a nova nasce, cada item de `accounts` e recifrado e conferido, e so com todo item do
+    /// armazenamento na nova a de antes sai. A queda em qualquer ponto deixa cada item legivel por uma das duas, e chamar de
+    /// novo termina.
+    func rotateStorageKey(accounts: [String]) throws
 }
 
 public extension SecretStore {
     func accounts(prefix: String) throws -> [String] { [] }
+    var rotatesStorageKey: Bool { false }
+    func rotateStorageKey(accounts: [String]) throws {}
 }
 
 public enum ItemState: Sendable, Equatable { case present, absent, unknown }

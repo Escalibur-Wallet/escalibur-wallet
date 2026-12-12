@@ -11,6 +11,8 @@ import Foundation
 // Recusado sempre, antes de qualquer allowlist:
 // - tipo 4 (EIP-7702): delega a conta inteira a um contrato; com chainId 0 vale em
 //   todas as redes de uma vez. Numa amostra, 63% das autorizacoes eram de drainer.
+//   A unica transacao tipo 4 da carteira nao passa por esta guarda nem e liberada por ela: e a remocao da delegacao
+//   (`EVMDelegationRevoke`), montada sem parametro de fora e conferida pelo decodificador proprio dela.
 // - `setApprovalForAll`: entrega todos os NFTs de uma colecao.
 // - `increaseAllowance`/`increaseApproval`: approve disfarcado, fora do fluxo de
 //   valor exato.

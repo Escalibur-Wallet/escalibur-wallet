@@ -157,7 +157,13 @@ enum PlanWarningText {
         case .activatesAccount(let minimum): return String(localized: "Este envio ativa a conta de destino (mínimo \(minimum)).")
         case .unverifiedToken(let symbol): return String(localized: "\(symbol) não está na lista de tokens verificados.")
         case .unlimitedApproval: return String(localized: "Autorização sem limite.")
-        case .highPriceImpact(let percent): return String(localized: "Impacto no preço de \(Fmt.grouped(percent, fractionDigits: 1))%.")
+        case .highPriceImpact(let percent, _):
+            // A partir de 15%, a frase do formulario, sem a perda: ela precisa do ativo comprado e do preco, e a revisao da troca
+            // a monta (`TradeReviewFlow.warningText`).
+            if TradeImpactGap.isSevere(percent: percent) {
+                return String(localized: "Esta troca perde \(TradeText.feePercent(UInt32(clamping: max(0, TradeImpactGap.bps(percent: percent) ?? 0)))) para o impacto no preço.")
+            }
+            return String(localized: "Impacto no preço de \(Fmt.grouped(percent, fractionDigits: 1))%.")
         case .binancePeg(let symbol):
             let original = symbol == "USDC" ? String(localized: "USDC da Circle")
                 : symbol == "USDT" ? String(localized: "USDT da Tether") : String(localized: "ETH da rede Ethereum")
@@ -166,6 +172,10 @@ enum PlanWarningText {
             return String(localized: "Nesta rede a troca passa pela fila pública, sem proteção contra robôs: eles podem comprar antes e vender depois. O mínimo garantido continua valendo, mas o que ficar entre a estimativa e ele pode não chegar.")
         case .uncomparedPrice:
             return String(localized: "Não há preço de referência do mercado: o preço desta troca não foi comparado com o mercado.")
+        case .belowMarket(let bps, _):
+            // So a porcentagem: a perda (acima de 15%) precisa do ativo comprado e do preco, e a revisao da troca a monta
+            // (`TradeReviewFlow.warningText`).
+            return String(localized: "Esta cotação está \(TradeText.feePercent(UInt32(max(0, bps)))) abaixo do preço de mercado.")
         }
     }
 }

@@ -35,7 +35,11 @@ struct EVMOneInchEngineTests {
         services.oneInch = oneInch
         services.oneInchChain = oneInchChain
         services.pendingOneInch = EVMPendingOneInchOrders()
+        services.cancelMemory = OneInchCancelMemory()
+        services.fillMemory = OneInchFillMemory()
         services.oneInchOrders = OneInchOrdersCache(clock: { clock.now })
+        // A nova tentativa da CoW atrasada (`submitRetryingLag`) sem esperar de verdade.
+        services.pause = { _ in }
         return EVMTradeEngine(chain: .base, services: services)!
     }
 
@@ -43,7 +47,7 @@ struct EVMOneInchEngineTests {
     static func listedSolo(_ engine: EVMTradeEngine) async throws -> OneInchListedOrder {
         let plan = try await engine.planLimitOrder(Self.request(.oneInch))
         let entry = try #require(await engine.services.pendingOneInch.entry(plan.id))
-        return OneInchListedOrder(order: entry.oneInch.order, orderHash: entry.oneInch.orderHash, kind: .solo,
+        return OneInchListedOrder(order: entry.oneInch.order, orderHash: entry.oneInch.orderHash,
                                   remainingMakerAmount: nil, createdAt: nil)
     }
 
@@ -161,7 +165,7 @@ struct EVMOneInchEngineTests {
         #expect(await oneInch.submitted == [entry.oneInch.orderHash])
 
         // O envio tirou a lista do cache: a leitura seguinte pergunta de novo, e ja ve a ordem.
-        let listed = OneInchListedOrder(order: entry.oneInch.order, orderHash: entry.oneInch.orderHash, kind: .solo, remainingMakerAmount: nil, createdAt: nil)
+        let listed = OneInchListedOrder(order: entry.oneInch.order, orderHash: entry.oneInch.orderHash, remainingMakerAmount: nil, createdAt: nil)
         await oneInch.setListed([listed])
         let orders = try await engine.openOrders(account: account, includeOneInch: true)
         #expect(await oneInch.listCalls == 2)
@@ -210,16 +214,48 @@ struct EVMOneInchEngineTests {
 
     // MARK: Fix 3: recusa certa e envio incerto
 
-    @Test("So na 1inch: o 4xx e recusa certa, e o registro sai")
+    @Test("So na 1inch: o 4xx e recusa certa, com o code; a ordem ja assinada sai com o cancelamento na cadeia (pentest B6)")
     func soloRefused() async throws {
         let oneInch = FakeOneInch()
-        await oneInch.failSubmit(OneInchClientError.rejected(400))
+        await oneInch.failSubmit(OneInchClientError.rejected(400, code: "INVALIDFEE"))
         let engine = Self.engine(oneInch: oneInch, transport: try H.baseTransport())
+        let account = try EVMTestAccounts.testAccount(on: .base)
         let plan = try await engine.planLimitOrder(Self.request(.oneInch))
-        await #expect(throws: TradeRefusedForSure(reason: "A 1inch recusou a ordem. Nada foi criado nela.")) {
-            _ = try await engine.submit(try EVMTestAccounts.sign(plan), plan: plan)
+        #expect(await oneInch.feeCalls == 1)
+        let entry = try #require(await engine.services.pendingOneInch.entry(plan.id))
+        var refusal: TradeRefusedForSure?
+        do { _ = try await engine.submit(try EVMTestAccounts.sign(plan), plan: plan) } catch let error as TradeRefusedForSure { refusal = error }
+        #expect(refusal?.reason == "A 1inch recusou a ordem (INVALIDFEE). Ela já foi assinada e continua válida no contrato da 1inch até o prazo, mesmo fora do livro. Para garantir que ninguém a execute, cancele na rede: custa a taxa da rede.")
+        let order = try #require(refusal?.signedOrder)
+        #expect(order.venue == .oneInch && order.id == Hex.encode(entry.oneInch.orderHash, prefix: true) && order.cancellations == [.onchain])
+        // O registro fica: a 1inch nao lista a ordem recusada, e o cancelamento na cadeia sai da ordem assinada aqui.
+        #expect(await engine.services.pendingOneInch.entry(plan.id)?.oneInchSent == true)
+        let cancel = try await engine.planCancel(order, walletID: plan.walletID, account: account)
+        let tx = try #require(cancel.transactions.first as? EVMTransaction)
+        #expect(tx.to == OneInchProtocol.router)
+        #expect(tx.data == (try OneInchNonces.cancelCall(orders: [(traits: entry.oneInch.order.makerTraits, hash: entry.oneInch.orderHash)])))
+
+        // Sem o code, o mesmo texto sem o parentese.
+        let quiet = FakeOneInch()
+        await quiet.failSubmit(OneInchClientError.rejected(400))
+        let other = Self.engine(oneInch: quiet, transport: try H.baseTransport())
+        let second = try await other.planLimitOrder(Self.request(.oneInch))
+        var quietRefusal: TradeRefusedForSure?
+        do { _ = try await other.submit(try EVMTestAccounts.sign(second), plan: second) } catch let error as TradeRefusedForSure { quietRefusal = error }
+        #expect(quietRefusal?.reason.hasPrefix("A 1inch recusou a ordem. Ela já foi assinada") == true)
+    }
+
+    @Test("fee-info recusado (contrato ou taxa fora do compilado): nada e assinado")
+    func feeTermsRefused() async throws {
+        let oneInch = FakeOneInch()
+        await oneInch.failFee(OneInchClientError.feeTermsRefused("extensionAddress"))
+        let engine = Self.engine(oneInch: oneInch, transport: try H.baseTransport())
+        await #expect(throws: SendEngineError.message("A 1inch pediu uma taxa fora do que a Escalibur aceita para este par. Nada foi assinado. Crie a ordem só na CoW.")) {
+            _ = try await engine.planLimitOrder(Self.request(.oneInch))
         }
-        #expect(await engine.services.pendingOneInch.entry(plan.id) == nil)
+        await oneInch.failFee(HTTPClient.Failure.timeout)
+        await #expect(throws: (any Error).self) { _ = try await engine.planLimitOrder(Self.request(.both)) }
+        #expect(await oneInch.feeCalls == 2)
     }
 
     @Test("So na 1inch, sem resposta: incerto com a ordem assinada; o cancelamento na rede sai do registro; o reenvio manda a mesma ordem")
@@ -270,7 +306,7 @@ struct EVMOneInchEngineTests {
             await #expect(throws: TradeSubmissionUncertain.self) { _ = try await engine.submit(signed, plan: plan) }
             await oneInch.failSubmit(OneInchClientError.rejected(400))
             if same {
-                await oneInch.answerLookup(OneInchListedOrder(order: entry.oneInch.order, orderHash: entry.oneInch.orderHash, kind: .solo,
+                await oneInch.answerLookup(OneInchListedOrder(order: entry.oneInch.order, orderHash: entry.oneInch.orderHash,
                                                               remainingMakerAmount: nil, createdAt: nil))
                 #expect(try await engine.submit(signed, plan: plan) == [Hex.encode(entry.oneInch.orderHash, prefix: true)])
             } else {
@@ -297,7 +333,7 @@ struct EVMOneInchEngineTests {
     @Test("Nas duas, a CoW criada e a 1inch recusou ou nao respondeu: a da CoW e a criada, e a nota diz o que houve com a 1inch")
     func dualLostTheOneInchLeg() async throws {
         let cases: [(any Error, String)] = [
-            (OneInchClientError.rejected(400), "A ordem ficou só na CoW: a 1inch recusou a parte dela."),
+            (OneInchClientError.rejected(400), "A ordem ficou na CoW: a 1inch recusou a parte dela. Essa parte já foi assinada e continua válida no contrato da 1inch até o prazo, mesmo fora do livro. Para garantir que ela não execute, cancele na rede: custa a taxa da rede."),
             (HTTPClient.Failure.timeout, "A ordem está na CoW e pode estar também na 1inch, que não respondeu com certeza. Confira em Ordens abertas."),
         ]
         for (failure, note) in cases {
@@ -310,10 +346,21 @@ struct EVMOneInchEngineTests {
             let entry = try #require(await engine.services.pendingOneInch.entry(plan.id))
             let cowPlan = try #require(entry.cow)
             let result = try await engine.submit(try EVMTestAccounts.sign(plan), plan: plan, beforeOneInch: {})
-            #expect(result == TradeSubmission(ids: [Hex.encode(cowPlan.uid, prefix: true)], note: note))
+            #expect(result.ids == [Hex.encode(cowPlan.uid, prefix: true)] && result.note == note)
+            // O registro das gemeas volta mesmo assim: a da 1inch ja foi assinada e vale no contrato ate o prazo.
+            #expect(result.twin?.cowUID == Hex.encode(cowPlan.uid, prefix: true))
             // A da CoW foi criada como qualquer ordem da CoW (o UID conferido).
             #expect(await cow.submitted == [cowPlan.uid])
-            #expect(await engine.services.pendingOneInch.entry(plan.id) == nil)
+            // A da 1inch assinada volta junto (revisao de 05/12/2026), como na so da 1inch: a tela oferece o cancelamento na rede,
+            // e o registro do envio fica ate o prazo, para montar o cancelamento sem a 1inch lista-la.
+            let order = try #require(result.signedOrder)
+            #expect(order.venue == .oneInch && order.id == Hex.encode(entry.oneInch.orderHash, prefix: true) && order.cancellations == [.onchain])
+            #expect(order.siblingID == Hex.encode(cowPlan.uid, prefix: true))
+            #expect(await engine.services.pendingOneInch.entry(plan.id)?.oneInchSent == true)
+            let cancel = try await engine.planCancel(order, walletID: plan.walletID, account: try EVMTestAccounts.testAccount(on: .base))
+            let tx = try #require(cancel.transactions.first as? EVMTransaction)
+            #expect(tx.to == OneInchProtocol.router)
+            #expect(tx.data == (try OneInchNonces.cancelCall(orders: [(traits: entry.oneInch.order.makerTraits, hash: entry.oneInch.orderHash)])))
         }
     }
 
@@ -326,7 +373,14 @@ struct EVMOneInchEngineTests {
         let plan = try await engine.planLimitOrder(Self.request(.both))
         let entry = try #require(await engine.services.pendingOneInch.entry(plan.id))
         let result = try await engine.submit(try EVMTestAccounts.sign(plan), plan: plan, beforeOneInch: {})
-        #expect(result == TradeSubmission(ids: [Hex.encode(try #require(entry.cow).uid, prefix: true), Hex.encode(entry.oneInch.orderHash, prefix: true)]))
+        let cowUID = Hex.encode(try #require(entry.cow).uid, prefix: true)
+        #expect(result.ids == [cowUID, Hex.encode(entry.oneInch.orderHash, prefix: true)] && result.note == nil)
+        // O registro das gemeas: so os ids, a faixa, o prazo e os valores (nenhum cancelamento assinado junto).
+        let twin = try #require(result.twin)
+        #expect(twin.cowUID == cowUID && twin.oneInchHash == Hex.encode(entry.oneInch.orderHash, prefix: true))
+        #expect(twin.oneInchSlot == 7 && twin.sellAmount == F.amount)
+        #expect(!plan.transactions.contains { ($0 as? EIP712ValidatedMessage)?.typedData.primaryType == "OrderCancellations" })
+        #expect(await cow.cancelled.isEmpty)
     }
 
     // MARK: O cache sozinho
@@ -575,6 +629,16 @@ actor FakeOneInch: EVMOneInchService {
     func failList(_ error: (any Error)?) { listFailure = error }
     func answerLookup(_ order: OneInchListedOrder?) { lookupAnswer = order }
     func failLookup(_ error: (any Error)?) { lookupFailure = error }
+    private(set) var feeCalls = 0
+    private var feeFailure: (any Error)?
+    func failFee(_ error: (any Error)?) { feeFailure = error }
+
+    /// O /fee-info da Base de 29/11/2026, pela mesma leitura do cliente (a conferencia contra as constantes compiladas).
+    func feeTerms(chain: Chain, makerAsset: EVMAddress, takerAsset: EVMAddress, makingAmount: BigUInt, takingAmount: BigUInt) async throws -> OneInchFeeTerms {
+        feeCalls += 1
+        if let feeFailure { throw feeFailure }
+        return try OneInchClient.feeTerms(Data(#"{"whitelist":{"0x7246999fd1bab15b4ac7d1a23c3abeed63c51b86":"0x9c4dffb4f7e8217a8ac0555d67e125f8769284ba"},"feeBps":30,"whitelistDiscountPercent":0,"protocolFeeReceiver":"0x90cbe4bdd538d6e9b379bff5fe72c3d67a521de5","extensionAddress":"0xc0dfdb9e7a392c3dbbe7c6fbe8fbc1789c9fe05e","source":"74f8c15e"}"#.utf8), chain: chain)
+    }
 
     func submit(_ plan: OneInchLimitOrderPlan, signature: SignedTransaction, owner: EVMAddress) async throws {
         _ = try OneInchClient.submissionBody(plan, signature: signature, owner: owner)
@@ -583,8 +647,13 @@ actor FakeOneInch: EVMOneInchService {
         submitted.append(plan.orderHash)
     }
 
+    /// A lista do plano (`openOrders`) falha assim.
+    private var openFailure: (any Error)?
+    func failOpenOrders(_ error: (any Error)?) { openFailure = error }
+
     func openOrders(owner: EVMAddress, chain: Chain) async throws -> OneInchOrderList {
         openCalls += 1
+        if let openFailure { throw openFailure }
         return OneInchOrderList(orders: listed.filter { $0.order.maker == owner }, unrecognized: 0)
     }
 
@@ -614,20 +683,93 @@ actor FakeOneInchChain: EVMOneInchChainReading {
     private var slotFailure: (any Error)?
     func failSlot(_ error: (any Error)?) { slotFailure = error }
 
-    func readOneInch(intent: CoWLimitOrderIntent, openSellTotal: BigUInt, localNextNonce: UInt64?) async throws -> OneInchChainState {
-        OneInchChainState(network: EVMTradeFixtures.network(localNextNonce: localNextNonce, gas: 60_000, l1: EVMTradeFixtures.l1Fee),
-                          allowance: 0, slot: 7, slotWord: 0, openSellTotal: openSellTotal)
+    /// As faixas que o plano pediu para evitar no sorteio (registros locais e lista da 1inch).
+    private(set) var excludedSlots: Set<UInt64> = []
+    /// A faixa que o "sorteio" devolve (7, salvo outra).
+    private var nextSlot: UInt64 = 7
+    func setNextSlot(_ slot: UInt64) { nextSlot = slot }
+
+    func readOneInch(intent: CoWLimitOrderIntent, openSellTotal: BigUInt, fee: OneInchFeeTerms, localNextNonce: UInt64?,
+                     excludingSlots: Set<UInt64>) async throws -> OneInchChainState {
+        excludedSlots = excludingSlots
+        return OneInchChainState(network: EVMTradeFixtures.network(localNextNonce: localNextNonce, gas: 60_000, l1: EVMTradeFixtures.l1Fee),
+                                 allowance: 0, slot: nextSlot, slotWord: 0, openSellTotal: openSellTotal, fee: fee)
+    }
+
+    /// A prova do cancelamento por transacao (nil: sem prova, erro).
+    private var outcomes: [String: OneInchCancelOutcome] = [:]
+    private(set) var outcomeReads = 0
+    func setOutcome(_ transaction: String, _ outcome: OneInchCancelOutcome?) { outcomes[transaction] = outcome }
+
+    func oneInchCancelOutcome(chain: Chain, owner: EVMAddress, orderHash: [UInt8], transaction: String,
+                              base: OneInchCancelBase) async throws -> OneInchCancelOutcome {
+        outcomeReads += 1
+        guard let outcome = outcomes[transaction] else { throw TradeStateError.badResponse("prova") }
+        return outcome
+    }
+
+    /// A base que o plano do cancelamento grava (nil: a leitura falha; `ended`: a faixa ja acabou).
+    private(set) var baseReads: [[UInt64]] = []
+    var base: OneInchCancelBase? = OneInchCancelBase(number: 100, hash: "0x" + String(repeating: "ab", count: 32))
+    var baseEnded = false
+    func setBase(_ base: OneInchCancelBase?, ended: Bool = false) { self.base = base; baseEnded = ended }
+
+    func oneInchCancelBase(chain: Chain, owner: EVMAddress, slots: [UInt64]) async throws -> OneInchCancelBase {
+        baseReads.append(slots)
+        if baseEnded { throw OneInchSlotEnded() }
+        guard let base else { throw TradeStateError.badResponse("base") }
+        return base
     }
 
     func readOneInchCancellation(chain: Chain, owner: EVMAddress, call: [UInt8], localNextNonce: UInt64?) async throws -> EVMNetworkState {
         EVMTradeFixtures.network(localNextNonce: localNextNonce, gas: 120_000, l1: EVMTradeFixtures.l1Fee)
     }
 
+    /// As proximas leituras da faixa que falham, uma por chamada, antes de responder (A4).
+    private var slotFailuresLeft = 0
+    func failSlot(times: Int) { slotFailuresLeft = times }
+
     func oneInchSlotWord(chain: Chain, owner: EVMAddress, slot: UInt64) async throws -> BigUInt {
         slotReads += 1
         if let slotFailure { throw slotFailure }
+        if slotFailuresLeft > 0 {
+            slotFailuresLeft -= 1
+            throw TradeStateError.badResponse("bitInvalidatorForOrder")
+        }
         return words[slot] ?? 0
     }
 
-    func tokenBalanceCeiling(chain: Chain, token: EVMAddress, owner: EVMAddress) async throws -> BigUInt { ceiling }
+    /// As duas fontes discordam na faixa: a leitura de sempre diz "aberta" (zero), a estrita falha.
+    private var slotDisagrees = false
+    func setSlotDisagrees(_ value: Bool) { slotDisagrees = value }
+
+    func oneInchSlotWordStrict(chain: Chain, owner: EVMAddress, slot: UInt64) async throws -> BigUInt {
+        slotReads += 1
+        if let slotFailure { throw slotFailure }
+        if slotDisagrees { throw TradeStateError.sourcesDisagree("bitInvalidatorForOrder") }
+        return words[slot] ?? 0
+    }
+
+    /// A busca do `OrderFilled`: achado (o padrao, a ordem que fechou executou), nao achado, ou sem resposta (nil).
+    private var fillFound: Bool? = true
+    private(set) var fillSearches: [(from: UInt64, to: UInt64)] = []
+    func setFillFound(_ value: Bool?) { fillFound = value }
+
+    func oneInchFilled(chain: Chain, orderHash: [UInt8], from: UInt64, to: UInt64) async throws -> Bool {
+        fillSearches.append((from, to))
+        guard let fillFound else { throw TradeStateError.badResponse("execucoes") }
+        return fillFound
+    }
+
+    /// O saldo e a autorizacao que a lista ve (o "sem saldo"); sem valor, o teto e uma autorizacao que cobre tudo.
+    private var funding: [String: (balance: BigUInt, allowance: BigUInt)] = [:]
+    private(set) var fundingReads = 0
+    func setFunding(token: EVMAddress, spender: EVMAddress, balance: BigUInt, allowance: BigUInt) {
+        funding[Hex.encode(token.bytes) + Hex.encode(spender.bytes)] = (balance, allowance)
+    }
+
+    func tokenFunding(chain: Chain, token: EVMAddress, owner: EVMAddress, spender: EVMAddress) async throws -> (balance: BigUInt, allowance: BigUInt) {
+        fundingReads += 1
+        return funding[Hex.encode(token.bytes) + Hex.encode(spender.bytes)] ?? (ceiling, BigUInt.uint256Max)
+    }
 }

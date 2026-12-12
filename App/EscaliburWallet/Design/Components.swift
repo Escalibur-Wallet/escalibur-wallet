@@ -77,6 +77,37 @@ struct Banner: View {
     }
 }
 
+// MARK: Ponto
+
+/// O ponto das telas de aviso ("Remover carteira", "Remover contrato desta conta"): o icone num circulo, o titulo e o
+/// detalhe embaixo. O `Ponto` do Android.
+struct InfoPoint: View {
+    let icon: String
+    let title: String
+    var detail: String? = nil
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Space.sm) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Palette.ink)
+                .frame(width: 40, height: 40)
+                .background(Circle().fill(Palette.control))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: title).typeStyle(.row).foregroundStyle(Palette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let detail {
+                    Text(verbatim: detail).typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 // MARK: Badge de status
 
 struct StatusBadge: View {
@@ -145,16 +176,28 @@ struct SelectionGlass: ViewModifier {
 
 // MARK: Chip
 
-struct Chip: View {
+struct Chip<Leading: View>: View {
     let title: String
     var selected: Bool = false
+    /// O que vem antes do texto (as logos dos livros da ordem limite); vazio no resto do app.
+    let leading: Leading
     let action: () -> Void
+
+    init(title: String, selected: Bool = false, @ViewBuilder leading: () -> Leading, action: @escaping () -> Void) {
+        self.title = title
+        self.selected = selected
+        self.leading = leading()
+        self.action = action
+    }
 
     var body: some View {
         Button(action: action) {
-            Text(title)
-                .typeStyle(.label)
-                .foregroundStyle(selected ? Palette.ink : Palette.inkSoft)
+            HStack(spacing: 6) {
+                leading
+                Text(title)
+                    .typeStyle(.label)
+                    .foregroundStyle(selected ? Palette.ink : Palette.inkSoft)
+            }
                 .padding(.horizontal, Space.sm)
                 .frame(height: Height.chip)
                 .background {
@@ -167,6 +210,12 @@ struct Chip: View {
         .buttonStyle(.plain)
         .sensoryFeedback(.selection, trigger: selected)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+extension Chip where Leading == EmptyView {
+    init(title: String, selected: Bool = false, action: @escaping () -> Void) {
+        self.init(title: title, selected: selected, leading: { EmptyView() }, action: action)
     }
 }
 

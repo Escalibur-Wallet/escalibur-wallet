@@ -25,10 +25,17 @@
     public static byte[] abrirChave(java.lang.String, byte[], java.lang.String);
     public static byte[] abrirChaveVigiando(java.lang.String, byte[], java.lang.String, java.lang.String, byte[]);
     public static byte[] semente(java.lang.String, byte[], boolean);
+    public static int migrarChave(java.lang.String, int);
+    public static byte[] cifrarComBiometria(java.lang.String, byte[], java.lang.String);
+    public static byte[] abrirComBiometria(java.lang.String, byte[], java.lang.String);
     public static int temStrongBox();
     public static int estadoDaBiometria();
     public static byte[] cadastroDaBiometria();
     public static byte[] boot();
+    public static byte[] listar();
+    public static int apagarArquivo(java.lang.String, int);
+    public static int girarChave(int);
+    public static byte[] pacote();
 }
 
 # Os eventos do nucleo (o andamento das telas): o JNI_OnLoad procura este metodo pelo nome. Sem ele, a

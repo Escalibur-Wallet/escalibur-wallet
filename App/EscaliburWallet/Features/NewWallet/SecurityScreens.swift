@@ -86,8 +86,8 @@ struct DeviceCheck: Identifiable, Equatable {
 
     @MainActor
     static func passcode() -> DeviceCheck {
-        var error: NSError?
-        let set = LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: &error)
+        // Fora da thread principal e com prazo (`KeyServices.SystemAuthReading`): o servico mudo nao para a checagem.
+        let set = KeyServices.passcodeIsSet
         return .init(id: "codigo", title: String(localized: "Código do iPhone ativo"),
                      outcome: set ? .pass : .fail(String(localized: "Sem código, a proteção de dados do iOS não cifra os arquivos do app. Ative em Ajustes > Face ID e Código.")))
     }

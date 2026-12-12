@@ -53,6 +53,7 @@ import app.escalibur.wallet.ui.atividade.Movimento
 import app.escalibur.wallet.ui.comp.Avisos
 import app.escalibur.wallet.ui.comp.BotaoPrimario
 import app.escalibur.wallet.ui.comp.BotaoSecundario
+import app.escalibur.wallet.ui.comp.CabecalhoDaFolha
 import app.escalibur.wallet.ui.comp.CabecalhoDeFolha
 import app.escalibur.wallet.ui.comp.Icone
 import app.escalibur.wallet.ui.comp.Icones
@@ -132,8 +133,30 @@ fun DetalheDoAtivo(id: String) {
     }
     val observacao = App.estado.carteira?.observacao == true
     var podeTrocar by remember(id) { mutableStateOf(false) }
-    LaunchedEffect(id) { podeTrocar = ControleDaTroca.permite(linha.posicoes.map { it.ativo }) }
+    // As redes que podem trocar, posicao por posicao (o `tradable` do iOS): a pergunta "De qual rede trocar?" so lista essas.
+    var trocaveis by remember(id) { mutableStateOf(setOf<String>()) }
+    LaunchedEffect(id) {
+        podeTrocar = ControleDaTroca.permite(linha.posicoes.map { it.ativo })
+        trocaveis = linha.posicoes.map { it.ativo }.filter { ControleDaTroca.permite(listOf(it)) }.toSet()
+    }
     val ativo = linha.posicoes.firstOrNull()?.ativo
+    // A moeda em mais de uma rede: a pergunta "de qual rede?" antes de enviar, trocar ou receber. Antes os tres iam sempre
+    // para a primeira rede da linha (pedido do dono, 07/12/2026, como no iOS).
+    val comSaldo = linha.posicoes.filter { p -> p.quantidade.any { it != '0' } }
+    val deReceber = linha.receber.ifEmpty { linha.posicoes }
+    fun perguntar(titulo: String, redes: List<Posicao>, acao: (String) -> Unit) = Navegacao.folha(media = true) {
+        EscolhaDaRede(titulo, redes, linha.simbolo, oculto) { escolhido ->
+            Navegacao.fechar()
+            acao(escolhido)
+        }
+    }
+    fun trocar(deQual: String) {
+        escopo.launch {
+            if (!ControleDaTroca.preparar(deQual, vende = true)) return@launch
+            Navegacao.fecharTudo()
+            Navegacao.aba = Aba.trocar
+        }
+    }
     TelaComBarra(
         aoVoltar = { Navegacao.fechar() },
         centro = {
@@ -141,20 +164,25 @@ fun DetalheDoAtivo(id: String) {
                 LogoDaMoeda(linha.logo, linha.simbolo, 20.dp, naoConferido = !linha.conferido && !linha.reconhecido, logoConfirmada = linha.reconhecido)
                 Text(linha.nome, style = estilo(Tipo.acao), color = Paleta.tinta, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (linha.custom) SeloDeToken(TipoDeSelo.custom)
+                if (linha.imita) SeloDeToken(TipoDeSelo.suspeito)
             }
         },
         acoes = if (linha.coingecko != null) ({ BotaoFavorito(linha.coingecko) }) else null,
         rodape = if (observacao) null else ({
             Row(horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
-                BotaoSecundario(t("Enviar"), Modifier.weight(1f), altura = Altura.primaria) { Navegacao.cobrir { FluxoDeEnviar(ativo) } }
-                BotaoSecundario(t("Receber"), Modifier.weight(1f), altura = Altura.primaria) { Navegacao.folha { FluxoDeReceber(ativo) } }
+                BotaoSecundario(t("Enviar"), Modifier.weight(1f), altura = Altura.primaria) {
+                    if (comSaldo.size > 1) perguntar(t("De qual rede enviar?"), comSaldo) { Navegacao.cobrir { FluxoDeEnviar(it) } }
+                    else Navegacao.cobrir { FluxoDeEnviar(comSaldo.firstOrNull()?.ativo ?: ativo) }
+                }
+                BotaoSecundario(t("Receber"), Modifier.weight(1f), altura = Altura.primaria) {
+                    if (deReceber.size > 1) perguntar(t("Em qual rede receber?"), deReceber) { Navegacao.folha { FluxoDeReceber(it) } }
+                    else Navegacao.folha { FluxoDeReceber(deReceber.firstOrNull()?.ativo ?: ativo) }
+                }
                 if (podeTrocar && ativo != null) {
                     BotaoPrimario(t("Trocar"), Modifier.weight(1f)) {
-                        escopo.launch {
-                            if (!ControleDaTroca.preparar(ativo, vende = true)) return@launch
-                            Navegacao.fecharTudo()
-                            Navegacao.aba = Aba.trocar
-                        }
+                        val paraTrocar = comSaldo.filter { it.ativo in trocaveis }
+                        if (paraTrocar.size > 1) perguntar(t("De qual rede trocar?"), paraTrocar) { trocar(it) }
+                        else trocar(paraTrocar.firstOrNull()?.ativo ?: ativo)
                     }
                 }
             }
@@ -168,9 +196,15 @@ fun DetalheDoAtivo(id: String) {
                 if (!oculto && valor == null && Saldos.esperandoPreco(linha)) {
                     Esqueleto(150.dp, 26.dp, Modifier.padding(vertical = 4.dp))
                 } else {
-                    TextoNumerico(if (oculto) "R$ ••••••" else valor?.let { Formato.valor(it, moeda) } ?: t("sem preço"), estilo(Tipo.numero), Paleta.tinta, valor = valor)
+                    val estimativa = linha.foraDoTotal && !oculto && valor != null
+                    TextoNumerico(if (oculto) "R$ ••••••" else valor?.let { (if (estimativa) "≈ " else "") + Formato.valor(it, moeda) } ?: t("sem preço"),
+                                  estilo(Tipo.numero), if (estimativa) Paleta.tintaSuave else Paleta.tinta, valor = valor)
                 }
                 Text(if (oculto) "••••" else Formato.cripto(linha.total, linha.casas, linha.simbolo, Formato.EstiloCripto.cheio), style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+                // Token que chegou sozinho: o preco vem de uma fonte so e o valor nao entra no total (C1).
+                if (linha.foraDoTotal && valor != null) {
+                    Text(t("Estimativa de uma fonte só, fora do saldo total."), style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+                }
             }
             val primeira = linha.posicoes.firstOrNull()
             when {
@@ -325,6 +359,8 @@ private fun DetalhesDaCustom(linha: Linha, posicao: Posicao, moeda: String, modi
              style = estilo(Tipo.nota), color = Paleta.tintaSuave)
         // Recolhido numa linha; o porque abre num toque, como no iOS.
         CautelaQueAbre(t("Moeda custom, não verificada"), qualquerUmCriaToken)
+        // O aviso de quando ela foi adicionada, que nao some depois de salva (C3).
+        if (linha.imita) Faixa(TipoDeFaixa.cautela, t("Suspeito"), mensagem = t("O nome ou o símbolo imita o de uma moeda conhecida, com outro contrato."))
         Column(verticalArrangement = Arrangement.spacedBy(Espaco.sm)) {
             token?.let { PainelDoContrato(it) }
             LeituraDoContrato(posicao.ativo)
@@ -355,4 +391,34 @@ private fun juntar(itens: List<String>): String = when (itens.size) {
     0 -> ""
     1 -> itens[0]
     else -> t("%@ e %@", itens.dropLast(1).joinToString(", "), itens.last())
+}
+
+/**
+ * "De qual rede?": a moeda que a carteira tem em mais de uma rede, antes de enviar, trocar ou receber. Uma linha por rede, com a
+ * logo da rede, o nome e o que ha disponivel nela (nada, no Receber, onde nao ha saldo). O mesmo desenho do `NetworkChoiceSheet`
+ * do iOS.
+ */
+@Composable
+private fun EscolhaDaRede(titulo: String, redes: List<Posicao>, simbolo: String, oculto: Boolean, aoEscolher: (String) -> Unit) {
+    Column(Modifier.fillMaxWidth().background(Paleta.vazio).navigationBarsPadding()) {
+        CabecalhoDaFolha(titulo, { Navegacao.fechar() })
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = Espaco.xs)) {
+            for (posicao in redes) {
+                Row(
+                    Modifier.fillMaxWidth().clickable { aoEscolher(posicao.ativo) }.heightIn(min = Altura.linha).padding(horizontal = Espaco.margem),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.sm),
+                ) {
+                    SeloDaRede(posicao.rede, Redes.rede(posicao.rede)?.coingecko ?: "", 40.dp, anel = Paleta.vazio)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(posicao.redeNome, style = estilo(Tipo.linha), color = Paleta.tinta, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (posicao.quantidade.any { it != '0' }) {
+                            Text(if (oculto) "••••" else Formato.cripto(posicao.disponivel, posicao.casas, simbolo), style = estilo(Tipo.nota),
+                                 color = Paleta.tintaSuave, maxLines = 1)
+                        }
+                    }
+                    Icone(Icones.avancar, Paleta.tintaApagada, tamanho = 14.dp)
+                }
+            }
+        }
+    }
 }

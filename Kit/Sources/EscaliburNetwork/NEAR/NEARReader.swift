@@ -265,7 +265,7 @@ public actor NEARReader {
         }
         var tally = BroadcastTally()
         for (index, result) in results { tally.add(result, provider: targets[index]) }
-        let receipt = try tally.receipt(chainID: Chain.near.id, id: id)
+        let receipt = try tally.receipt(chainID: Chain.near.id, id: id, refusalNeedsEveryAnswer: true)
         let height = (try? await Quorum.first(await live(), pool: pool) { provider in
             try Self.header(try await self.call(provider, "block", .object(["finality": .string("final")]))).height
         }) ?? 0
@@ -316,8 +316,10 @@ public actor NEARReader {
         }.map(\.value)
         if let first = readings.first, let agreed = first, readings.allSatisfy({ $0 == agreed }) {
             // A falha leva o dono a reenviar: todos os donos que respondem, e pelo menos tres (rodada 2 da auditoria 8).
+            // Tambem quem esta no banco do disjuntor (`ProviderPool.everyone`), como na XRPL, na Tron e na Sui: so com os
+            // disponiveis, um dono no banco ficava de fora e "todos" nunca fechava (revisao de 08/12/2026).
             guard case .failed = agreed else { return agreed }
-            let all = await Quorum.everyoneSays(first, await live(), pool: pool) { provider in
+            let all = await Quorum.everyoneSays(first, await pool.everyone(), pool: pool) { provider in
                 try await self.transactionStatus(provider, id: id, signer: entry.signer)
             }
             return all ? agreed : .pending
@@ -326,7 +328,7 @@ public actor NEARReader {
         // Vencida: cada dono, no bloco final dele, ja passou da validade e nao conhece a transacao. Antes, a altura vinha de um
         // so, sempre o primeiro da lista (rodada 2).
         guard entry.height > 0 else { return .notFound }
-        let gone = await Quorum.everyoneSays(true, await live(), pool: pool) { provider -> Bool in
+        let gone = await Quorum.everyoneSays(true, await pool.everyone(), pool: pool) { provider -> Bool in
             let height = try Self.header(try await self.call(provider, "block", .object(["finality": .string("final")]))).height
             guard height > entry.height + NEARRules.validityBlocks else { return false }
             return try await self.transactionStatus(provider, id: id, signer: entry.signer) == nil

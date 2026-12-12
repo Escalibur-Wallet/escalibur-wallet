@@ -61,6 +61,9 @@ final class AppSession {
     private var backgroundedAt: TimeInterval?
     /// Fecha a folha de PIN aberta por cima ao travar (a do `AuthCoordinator`, que mora na raiz).
     @ObservationIgnored var onLock: (() -> Void)?
+    /// So ao travar (e nao a cada ida ao fundo, como `onLock`): o estado que reapresentaria uma tela por cima da carteira
+    /// depois do PIN sai (`Router.closeOnLock`). O que estava aberto nao volta (pedido do dono, 10/12/2026).
+    @ObservationIgnored var onLockCloses: (() -> Void)?
     /// O modo calculadora: travado, a raiz mostra a calculadora no lugar da tela do PIN. Relido ao
     /// abrir, ao voltar para o app e depois de ligar, desligar ou apagar (o cofre nao e observavel).
     private(set) var calculatorMode = false
@@ -186,24 +189,52 @@ final class AppSession {
         metadata = Metadata()
         // Nada de uma instalacao anterior espera o destravar desta (um envio que terminou depois de apagar tudo; revisao, 08/11/2026).
         afterUnlock = []
-        try persist()
+        // Os metadados comecam do zero, por cima do que sobrou de um cofre anterior (que a RK nova nao abre).
+        try persist(replacing: true)
         phase = .unlocked
     }
 
-    func unlock(pin: SecureBytes) async throws {
-        let epoch = lockEpoch
-        let reason = String(localized: "Destravar a Escalibur")
-        let (key, updates) = try await Offload.runWithSystemSheet {
-            defer { pin.wipe() }
-            // No modo reforcado, abrir o app tambem pede o rosto depois do PIN. E o unico uso que
-            // a espera de "Esperar 24 horas" deixa passar: o saldo aparece, o resto espera.
-            let rk = KeyServices.root.securityMode == .hardened
-                ? try KeyServices.root.unlockHardened(pin: pin, reason: reason, use: .openApp)
-                : try KeyServices.root.unlock(pin: pin)
-            defer { rk.wipe() }
-            return (IndexCipher.key(from: rk), Self.unlockUpdates(rk: rk))
+    /// Um destravar por vez, do cofre aberto ate a fase mudar (revisao de 07/12/2026, como o `travaDoDestravar` do Android). O
+    /// Face ID automatico e o PIN digitado podiam correr juntos, ou o destravar chegar com o app ja destravado: a troca da RK
+    /// (que roda dentro do cofre ao abrir o app) regravava os metadados enquanto a outra abertura, ou a sessao ja aberta,
+    /// gravava com a chave de antes. Tudo no MainActor: a fila e so uma lista.
+    @ObservationIgnored private var unlocking = false
+    @ObservationIgnored private var unlockWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private func oneUnlockAtATime<T>(_ body: () async throws -> T) async rethrows -> T {
+        if unlocking {
+            await withCheckedContinuation { unlockWaiters.append($0) }
+        } else {
+            unlocking = true
         }
-        try open(with: key, adding: updates, epoch: epoch)
+        defer {
+            if unlockWaiters.isEmpty { unlocking = false } else { unlockWaiters.removeFirst().resume() }
+        }
+        return try await body()
+    }
+
+    /// So a passagem de travado para destravado abre o app no cofre (a troca da RK) e roda a purga, a varredura e as redes novas
+    /// (`unlockUpdates`). Ja destravado, o destravar segue como antes, sem elas: ja rodaram na passagem.
+    private var unlockOpensApp: Bool { phase != .unlocked }
+
+    func unlock(pin: SecureBytes) async throws {
+        try await oneUnlockAtATime {
+            let epoch = lockEpoch
+            let reason = String(localized: "Destravar a Escalibur")
+            let upgrade = Self.upgradeReason
+            let opens = unlockOpensApp
+            let (key, updates) = try await Offload.runWithSystemSheet {
+                defer { pin.wipe() }
+                // No modo reforcado, abrir o app tambem pede o rosto depois do PIN. E o unico uso que
+                // a espera de "Esperar 24 horas" deixa passar: o saldo aparece, o resto espera.
+                let rk = KeyServices.root.securityMode == .hardened
+                    ? try KeyServices.root.unlockHardened(pin: pin, reason: reason, use: opens ? .openApp : .operation, upgradeReason: opens ? upgrade : nil)
+                    : try KeyServices.root.unlock(pin: pin, opensApp: opens)
+                defer { rk.wipe() }
+                return (IndexCipher.key(from: rk), opens ? Self.unlockUpdates(rk: rk) : UnlockUpdates())
+            }
+            try open(with: key, adding: updates, epoch: epoch)
+        }
     }
 
     /// Super Security: o rosto antes do PIN, para abrir o app (pedido do dono, 01/11/2026). O cofre
@@ -214,25 +245,46 @@ final class AppSession {
 
     /// Abre o app com o PIN e o rosto ja confirmado em `hardenedFace`.
     func unlock(pin: SecureBytes, face: RootKeyVault.HardenedFacePass) async throws {
-        let epoch = lockEpoch
-        let (key, updates) = try await Offload.run {
-            defer { pin.wipe() }
-            let rk = try KeyServices.root.unlockHardened(pin: pin, face: face, use: .openApp)
-            defer { rk.wipe() }
-            return (IndexCipher.key(from: rk), Self.unlockUpdates(rk: rk))
+        try await oneUnlockAtATime {
+            // Ja destravado (outro destravar terminou enquanto este esperava): o rosto confirmado era para abrir o app, e nada
+            // mais abre. Sai, sem gastar tentativa (como o `destrancar` do Android).
+            guard unlockOpensApp else {
+                pin.wipe()
+                KeyServices.root.discardHardenedFace()
+                return
+            }
+            let epoch = lockEpoch
+            let upgrade = Self.upgradeReason
+            let opens = unlockOpensApp
+            // Com o sheet do sistema: a migracao do cofre pos-quantico, uma vez so, confere o registro novo com mais um Face ID.
+            let (key, updates) = try await Offload.runWithSystemSheet {
+                defer { pin.wipe() }
+                let rk = try KeyServices.root.unlockHardened(pin: pin, face: face, use: opens ? .openApp : .operation, upgradeReason: opens ? upgrade : nil)
+                defer { rk.wipe() }
+                return (IndexCipher.key(from: rk), opens ? Self.unlockUpdates(rk: rk) : UnlockUpdates())
+            }
+            try open(with: key, adding: updates, epoch: epoch)
         }
-        try open(with: key, adding: updates, epoch: epoch)
     }
 
     func unlockWithBiometry() async throws {
-        let epoch = lockEpoch
-        let (key, updates) = try await Offload.runWithSystemSheet {
-            let rk = try KeyServices.root.unlockWithBiometry(reason: String(localized: "Destravar a Escalibur"))
-            defer { rk.wipe() }
-            return (IndexCipher.key(from: rk), Self.unlockUpdates(rk: rk))
+        try await oneUnlockAtATime {
+            let epoch = lockEpoch
+            let upgrade = Self.upgradeReason
+            let opens = unlockOpensApp
+            let (key, updates) = try await Offload.runWithSystemSheet {
+                let rk = try KeyServices.root.unlockWithBiometry(reason: String(localized: "Destravar a Escalibur"),
+                                                                 upgradeReason: opens ? upgrade : nil, opensApp: opens)
+                defer { rk.wipe() }
+                return (IndexCipher.key(from: rk), opens ? Self.unlockUpdates(rk: rk) : UnlockUpdates())
+            }
+            try open(with: key, adding: updates, epoch: epoch)
         }
-        try open(with: key, adding: updates, epoch: epoch)
     }
+
+    /// O texto do Face ID a mais, uma vez so, quando o cofre passa para o formato pos-quantico ao abrir o app
+    /// (docs/cofre-pos-quantico.md).
+    static var upgradeReason: String { String(localized: "Reforçar a proteção da Escalibur") }
 
     /// O que o destravar acerta nas carteiras, com a RK aberta.
     struct UnlockUpdates: Sendable {
@@ -249,31 +301,31 @@ final class AppSession {
     /// depois de atualizar (pedido do dono, 05/11/2026). A que estava fora de NFKD deixa so a
     /// marca `legacyCardanoPassphrase`, gravada antes de ela sair: sem a marca gravada, ela
     /// espera o proximo destravar. Se o chaveiro recusar, tambem; o registro aberto ja nao a
-    /// devolve a ninguem.
+    /// devolve a ninguem. A carteira conferida sem ela ganha a marca `passphrasePurged`, e o
+    /// registro dela nao e mais aberto a cada destravar (auditoria de 06/12/2026).
     nonisolated private static func unlockUpdates(rk: SecureBytes) -> UnlockUpdates {
         let key = IndexCipher.key(from: rk)
         guard var metadata = try? MetadataStore.load(key: key) else { return UnlockUpdates() }
         // Os fatos sobre a antiga (fora de NFKD; nao da a raiz da criacao) viram marcas, gravadas antes de ela sair: sem as
-        // marcas gravadas, ela espera o proximo destravar.
-        var found: [(id: UUID, legacy: Bool, verified: Bool)] = []
-        for wallet in metadata.wallets where wallet.hasPassphrase && !wallet.isWatchOnly {
-            let fingerprint = wallet.fingerprint.flatMap(Hex.decode)
-            if case .present(let legacy, let verified) = try? KeyServices.wallets.storedPassphrase(walletID: wallet.id, rk: rk, fingerprint: fingerprint) {
-                found.append((wallet.id, legacy, verified))
+        // marcas gravadas, ela espera o proximo destravar. So a carteira ainda nao conferida e aberta, uma vez.
+        let candidates = metadata.wallets.filter { $0.hasPassphrase && !$0.isWatchOnly && $0.passphrasePurged != true }
+            .map { PassphrasePurgeCandidate(id: $0.id, fingerprint: $0.fingerprint.flatMap(Hex.decode)) }
+        if !candidates.isEmpty {
+            let clean = KeyServices.wallets.purgeListed(candidates, rk: rk) { marks in
+                for index in metadata.wallets.indices {
+                    guard let mark = marks.first(where: { $0.id == metadata.wallets[index].id }) else { continue }
+                    if mark.legacy { metadata.wallets[index].legacyCardanoPassphrase = true }
+                    if !mark.verified { metadata.wallets[index].passphraseUnverified = true }
+                }
+                return (try? MetadataStore.save(metadata, key: key)) != nil
             }
-        }
-        let marks = found.filter { $0.legacy || !$0.verified }
-        var marked = true
-        if !marks.isEmpty {
-            for index in metadata.wallets.indices {
-                guard let mark = marks.first(where: { $0.id == metadata.wallets[index].id }) else { continue }
-                if mark.legacy { metadata.wallets[index].legacyCardanoPassphrase = true }
-                if !mark.verified { metadata.wallets[index].passphraseUnverified = true }
+            if !clean.isEmpty {
+                for index in metadata.wallets.indices where clean.contains(metadata.wallets[index].id) {
+                    metadata.wallets[index].passphrasePurged = true
+                }
+                // Sem gravar, a conferencia so se repete no proximo destravar.
+                _ = try? MetadataStore.save(metadata, key: key)
             }
-            marked = (try? MetadataStore.save(metadata, key: key)) != nil
-        }
-        for item in found where marked || !(item.legacy || !item.verified) {
-            _ = try? KeyServices.wallets.purgePassphrase(walletID: item.id, rk: rk)
         }
         // E a de um registro sem carteira na lista, que uma versao anterior deixou ao parar no meio de gravar. Uma vez por
         // build instalado, nao a cada destravar (revisao de 26/11/2026): a marca so e gravada quando a listagem e cada
@@ -328,8 +380,16 @@ final class AppSession {
         metadata = try MetadataStore.load(key: key)
         indexKey = key
         persistedSelection = metadata.selectedWalletID
+        #if DEBUG
+        // `-sem-outra-chave`: a marca de uma sessao de teste anterior, gravada no disco, nao fecha as telas desta.
+        demoStoredControl = [:]
+        for wallet in metadata.wallets { debugCleanDemoControl(wallet.id) }
+        #endif
         // A fria gravada por uma versao anterior sai da lista na primeira abertura depois de atualizar; a credencial fica.
         migrateSavedColdWallets()
+        // Os tokens usados numa troca passam a ser por carteira: na primeira abertura depois de atualizar, cada carteira gravada
+        // leva a lista de antes inteira (revisao de 08/12/2026).
+        if metadata.migrateTradedByWallet() { try? persist() }
         // A moeda dos precos segue a unidade de Ativos. Metadados de antes de 12/10/2026
         // podiam ter as duas diferentes (Ajustes em real, Ativos em dolar).
         if metadata.settings.choose(metadata.settings.displayUnit) {
@@ -459,6 +519,11 @@ final class AppSession {
         coldTrail = ColdSessionTrail()
         unlockedAt = nil
         forgetMemory()
+        // O envio e o envelope de outro app (no `Router`) e a tela do link da Escalibur Cold (na raiz, que nao sai ao travar)
+        // nao reabrem depois do PIN. O envio em transmissao segue sozinho: a tarefa dele nao e da tela, e a linha sem resposta
+        // ja esta anotada antes de os bytes sairem (`UnsureSendLedger`).
+        onLockCloses?()
+        ColdOpenRequests.shared.closeOnLock()
         if animated {
             withAnimation(Motion.fade) { phase = .locked }
         } else {
@@ -467,6 +532,9 @@ final class AppSession {
             withTransaction(transaction) { phase = .locked }
         }
         syncCalculatorHold()
+        // Por ultimo, com a fase ja trocada e a trava de versao fora (modo calculadora): tudo o que estava apresentado por
+        // cima da carteira fecha agora, sem animacao, e a capa so sai da tela com a tela limpa (`PrivacyShield`).
+        PlatformGuards.walletDidLock()
     }
 
     /// Trava ao voltar do segundo plano depois do tempo escolhido (padrao 1 minuto).
@@ -576,9 +644,8 @@ final class AppSession {
         do {
             try await Offload.runWithSystemSheet {
                 defer { pin.wipe() }
-                let rk = try KeyServices.root.unlock(pin: pin)
-                defer { rk.wipe() }
-                try KeyServices.root.enableBiometry(rk: rk, reason: reason)
+                // O PIN e o ligar numa secao so, sob a trava do cofre (pentest final, 07/12/2026).
+                try KeyServices.root.enableBiometry(pin: pin, reason: reason)
             }
         } catch RootKeyVault.Failure.wiped {
             // O PIN errado desta folha foi o que disparou o apagar apos erros: o cofre ja
@@ -614,17 +681,25 @@ final class AppSession {
     /// como o destravar normal. Toda recusa e `RootKeyVault.CalculatorRefusal`; a tela so explica
     /// as que tem `pinConfirmed`.
     func unlockFromCalculator(pin: SecureBytes) async throws {
-        let epoch = lockEpoch
-        // Motivo neutro: nunca o nome da carteira (projeto, parte B).
-        let reason = String(localized: "Confirme que é você")
-        let (key, updates) = try await Offload.runWithSystemSheet {
-            defer { pin.wipe() }
-            let rk = try KeyServices.root.unlockFromCalculator(pin: pin, reason: reason)
-            defer { rk.wipe() }
-            return (IndexCipher.key(from: rk), Self.unlockUpdates(rk: rk))
+        try await oneUnlockAtATime {
+            // Ja destravado (outro destravar terminou enquanto este esperava): nada a abrir. O "=" da calculadora sempre abre o
+            // app no cofre, e com a sessao aberta isso nao pode rodar.
+            guard unlockOpensApp else {
+                pin.wipe()
+                return
+            }
+            let epoch = lockEpoch
+            // Motivo neutro: nunca o nome da carteira (projeto, parte B).
+            let reason = String(localized: "Confirme que é você")
+            let (key, updates) = try await Offload.runWithSystemSheet {
+                defer { pin.wipe() }
+                let rk = try KeyServices.root.unlockFromCalculator(pin: pin, reason: reason)
+                defer { rk.wipe() }
+                return (IndexCipher.key(from: rk), Self.unlockUpdates(rk: rk))
+            }
+            try open(with: key, adding: updates, epoch: epoch)
+            reconcileCalculatorIcon()
         }
-        try open(with: key, adding: updates, epoch: epoch)
-        reconcileCalculatorIcon()
     }
 
     /// Liga o modo: o cofre com o PIN e o rosto, o icone escolhido (com o aviso do iPhone), o
@@ -1199,8 +1274,16 @@ final class AppSession {
         // So os enderecos que nenhuma carteira que fica usa (uma carteira so para ver o mesmo endereco segue com os
         // avisos dela).
         let owners = Self.evmOwners(wallet).subtracting(metadata.wallets.filter { $0.id != wallet.id }.flatMap(Self.evmOwners))
+        // As gemeas das ordens nas duas dela tambem: o UID da CoW traz o endereco, e a copia do segundo plano abre bloqueado.
         let stored = Set((metadata.signedOrders ?? []).filter { $0.walletID == wallet.id }.map(\.id))
+            .union((metadata.dualTwins ?? []).filter { $0.walletID == wallet.id }.map { $0.cowUID.lowercased() })
         metadata.signedOrders?.removeAll { $0.walletID == wallet.id }
+        metadata.dualTwins?.removeAll { $0.walletID == wallet.id }
+        if metadata.dualTwins?.isEmpty == true { metadata.dualTwins = nil }
+        metadata.oneInchOrders?.removeAll { $0.walletID == wallet.id }
+        if metadata.oneInchOrders?.isEmpty == true { metadata.oneInchOrders = nil }
+        // Os tokens que ela usou numa ordem ou troca: a entrada dela no mapa, e os que so ela usou (revisao de 08/12/2026).
+        metadata.forgetTraded(of: wallet.id)
         Self.pruneAssetMaps(&metadata)
         Task { await LimitOrderWatch.shared.forget(owners: owners, ids: stored) }
         PassphraseGate.shared.forget(self, wallet: wallet.id)
@@ -1255,6 +1338,11 @@ final class AppSession {
         metadata.pendingEVM = metadata.pendingEVM?.filter { !$0.key.hasPrefix(id.uuidString + "|") }
         metadata.unsureSends?.removeAll { $0.wallet == id }
         metadata.signedOrders?.removeAll { $0.walletID == id }
+        metadata.dualTwins?.removeAll { $0.walletID == id }
+        if metadata.dualTwins?.isEmpty == true { metadata.dualTwins = nil }
+        metadata.oneInchOrders?.removeAll { $0.walletID == id }
+        if metadata.oneInchOrders?.isEmpty == true { metadata.oneInchOrders = nil }
+        metadata.forgetTraded(of: id)
         Self.pruneAssetMaps(&metadata)
         PassphraseGate.shared.forget(self, wallet: id)
         let back = previous.flatMap { previous in metadata.wallets.contains { $0.id == previous } ? previous : nil }
@@ -1357,6 +1445,10 @@ final class AppSession {
     /// Devolve o aviso na hora (outra chave vista), ou nil quando a conferencia foi cancelada: o Receber e a ponte nao a
     /// tomam por feita (rodada 4 da auditoria 8).
     func checkTronControl(_ id: UUID) -> Task<Bool?, Never> {
+        #if DEBUG
+        // `-sem-outra-chave`: a carteira de teste, lida e limpa, sem perguntar a rede.
+        if debugCleanDemoControl(id) { return Task { false } }
+        #endif
         if let running = tronChecks[id] { return running }
         // Sem a carteira (o app travou e a lista esta vazia), nada fica guardado: a proxima chamada confere. A Tron desligada
         // nos Ajustes nao e perguntada (rodada 1 da auditoria 8).
@@ -1524,6 +1616,13 @@ final class AppSession {
     /// Devolve se a conferencia foi ate o fim (a cancelada pela pausa nao conta: o Receber e a ponte nao a tomam por feita,
     /// rodada 4 da auditoria 8).
     func checkForeignControl(_ id: UUID, chains: Set<String>? = nil) -> Task<Bool, Never> {
+        #if DEBUG
+        // `-sem-outra-chave`: a carteira de teste, lida e limpa em todas as redes, sem perguntar a rede.
+        if debugCleanDemoControl(id) {
+            if chains == nil { firstChecks.remove(id) }
+            return Task { true }
+        }
+        #endif
         if chains == nil, let running = foreignChecks[id] { return running }
         // A fria tambem: o aparelho guarda a chave, mas a conta na rede pode ter outra chave, conta ou contrato no controle.
         guard let wallet = metadata.wallets.first(where: { $0.id == id }), wallet.signs else {
@@ -1785,6 +1884,8 @@ final class AppSession {
     /// Devolve se apagou.
     @discardableResult
     func eraseEverything() -> Bool {
+        // As referencias dos cancelamentos da 1inch so moram na memoria do processo (dado publico, mas da carteira).
+        OneInchCancelMemory.forgetAll()
         guard KeyServices.root.wipeAll() else {
             // O dono pediu para apagar: o que vive fora do cofre e mostra enderecos e saldos (os arquivos do segundo plano,
             // o widget, os avisos na tela) sai mesmo sem a confirmacao, e as consultas com o app fechado param (pentest
@@ -1871,14 +1972,74 @@ final class AppSession {
     /// A espera da tela livre do ultimo apagar; um apagar novo cancela a de antes e faz a propria.
     @ObservationIgnored private var onboardingGate: Task<Void, Never>?
 
-    func persist() throws {
+    func persist(replacing: Bool = false) throws {
         // Travado no meio de uma operacao: gravar nada em silencio fazia ela parecer feita
         // (auditoria 6, A6-05).
         guard let indexKey else { throw WalletError.locked }
         if let selected = metadata.selectedWalletID, !coldIDsSeen.contains(selected) { persistedSelection = selected }
         // A fria da sessao nunca vai para o disco (decisao do dono, 29/11/2026): nem ela, nem nada dela.
-        try MetadataStore.save(metadata.persistable(coldIDs: coldIDsSeen, trail: coldTrail, fallbackSelection: persistedSelection), key: indexKey)
+        let persistable = metadata.persistable(coldIDs: coldIDsSeen, trail: coldTrail, fallbackSelection: persistedSelection)
+        #if DEBUG
+        // `-sem-outra-chave`: a carteira de teste limpa so na memoria; no disco, as marcas dela como estavam.
+        let stored = debugStoredDemoControl(persistable)
+        #else
+        let stored = persistable
+        #endif
+        try MetadataStore.save(stored, key: indexKey, replacing: replacing)
     }
+
+    #if DEBUG
+    /// O que `-sem-outra-chave` tirou da carteira de teste so na memoria: as marcas que ela tinha (as do disco, ou uma que entrou
+    /// depois nesta sessao) e as redes que ela passou a ter como lidas. O `persist` grava a carteira como ela estaria sem isto.
+    private struct DemoStoredControl {
+        var tron: Bool?
+        var marks: [String: ForeignControl]?
+        var addedRead: Set<String> = []
+    }
+
+    @ObservationIgnored private var demoStoredControl: [UUID: DemoStoredControl] = [:]
+
+    /// `-sem-outra-chave` (so com `-demo`, `DebugDemo.foreignControlClean`): a carteira de teste fica sem marca e lida em todas as
+    /// redes, so na memoria. Devolve se era ela; qualquer outra carteira passa intacta, e as conferencias dela seguem.
+    @discardableResult
+    private func debugCleanDemoControl(_ id: UUID) -> Bool {
+        guard DebugDemo.foreignControlClean, let index = metadata.wallets.firstIndex(where: { $0.id == id }),
+              DebugDemo.isDemoWallet(metadata.wallets[index]) else { return false }
+        let wallet = metadata.wallets[index]
+        var stored = demoStoredControl[id] ?? DemoStoredControl()
+        if let tron = wallet.tronForeignControl {
+            stored.tron = tron
+            metadata.wallets[index].tronForeignControl = nil
+        }
+        if let marks = wallet.foreignControl {
+            stored.marks = marks
+            metadata.wallets[index].foreignControl = nil
+        }
+        let read = wallet.foreignControlRead ?? []
+        let missing = Set(wallet.accounts.map(\.chainID)).subtracting(read)
+        if !missing.isEmpty {
+            stored.addedRead.formUnion(missing)
+            metadata.wallets[index].foreignControlRead = read.union(missing)
+        }
+        demoStoredControl[id] = stored
+        return true
+    }
+
+    /// Os metadados que vao para o disco com a carteira de teste como ela estaria sem `-sem-outra-chave`.
+    private func debugStoredDemoControl(_ metadata: Metadata) -> Metadata {
+        var stored = metadata
+        for (id, control) in demoStoredControl {
+            guard let index = stored.wallets.firstIndex(where: { $0.id == id }) else { continue }
+            stored.wallets[index].tronForeignControl = control.tron
+            stored.wallets[index].foreignControl = control.marks
+            if let read = stored.wallets[index].foreignControlRead, !control.addedRead.isEmpty {
+                let rest = read.subtracting(control.addedRead)
+                stored.wallets[index].foreignControlRead = rest.isEmpty ? nil : rest
+            }
+        }
+        return stored
+    }
+    #endif
 
     // MARK: Sessao da Escalibur Cold
 
@@ -1951,13 +2112,65 @@ final class AppSession {
         try? persist()
     }
 
-    /// Os tokens fora da lista que entraram em `tradedAssets` por uma ordem da fria ficam so na memoria da sessao.
+    /// Os tokens fora da lista que entraram em `tradedAssets` por uma ordem da fria ficam so na memoria da sessao. E a
+    /// carteira que usou leva os ids no mapa por carteira (`TradedByWallet`): so eles contam no total dela (revisao de
+    /// 08/12/2026). O da fria fica so na sessao (`Metadata.persistable`).
     func noteTraded(_ ids: [String], wallet: UUID?) {
+        if let wallet, metadata.wallets.contains(where: { $0.id == wallet }) {
+            _ = metadata.migrateTradedByWallet()
+            metadata.tradedByWallet = TradedByWallet.adding(ids, wallet: wallet, to: metadata.tradedByWallet)
+        }
         guard let wallet, coldIDsSeen.contains(wallet) else {
             coldTrail.tradedAssetIDs.subtract(ids)
             return
         }
         coldTrail.tradedAssetIDs.formUnion(ids)
+    }
+
+    /// Quantos tokens a lista `tradedAssets` guarda, com nome, casas e logo para as ordens abertas. O total nao depende dela
+    /// (o mapa por carteira nao tem teto): o corte so tira o nome de um token antigo de uma ordem que ja terminou.
+    static let tradedDescriptorLimit = 1_000
+
+    /// A troca ou ordem de `wallet` usou estes ativos: os fora da lista entram na lista com nome, casas e logo, e no mapa da
+    /// carteira (`TradedByWallet`), com todos os ids, mesmo os que outra carteira ja tinha usado. O da fria fica so na sessao.
+    /// A porta unica para `TradedAssets.remember` (OpenOrdersView) chamar.
+    func rememberTraded(_ assets: [Asset], wallet: UUID?) {
+        let unlisted = assets.filter { $0.origin != nil }
+        guard !unlisted.isEmpty else { return }
+        var list = metadata.tradedAssets ?? []
+        let fresh = unlisted.filter { asset in !list.contains(where: { $0.id == asset.id }) }
+        let cold = wallet.map { coldIDsSeen.contains($0) } == true
+        if let wallet, metadata.wallets.contains(where: { $0.id == wallet }) {
+            _ = metadata.migrateTradedByWallet()
+            metadata.tradedByWallet = TradedByWallet.adding(unlisted.map(\.id), wallet: wallet, to: metadata.tradedByWallet)
+        }
+        // O rastro da fria: so o que ela trouxe para a lista sai do disco; o que uma carteira gravada usou fica.
+        if cold { coldTrail.tradedAssetIDs.formUnion(fresh.map(\.id)) } else { coldTrail.tradedAssetIDs.subtract(unlisted.map(\.id)) }
+        for asset in fresh { list.insert(asset, at: 0) }
+        metadata.tradedAssets = Array(list.prefix(Self.tradedDescriptorLimit))
+        try? persist()
+    }
+
+    /// Os tokens trocados pela fria, refeitos so na memoria (08/12/2026). A atividade da fria nunca vai para o disco (decisao
+    /// do dono, 29/11/2026), e o que ela trocou sumia do total ao reabrir. Volta pelo que a sessao ja le, sem gravar nada:
+    /// - os ativos fora da lista das ordens abertas dela na CoW e na 1inch (`orderAssets`);
+    /// - os tokens fora da lista que ela tem com saldo e que a carteira ja conhece como trocados nesta abertura do app (a
+    ///   lista de trocados, que a quente grava) (`heldUnlisted`).
+    /// O que nao volta: a troca imediata antiga de um token que so a fria usou e que nao tem ordem aberta (nenhuma leitura
+    /// sem historico gravado o mostra); esse token aparece fora do total ate a fria trocar de novo. Devolve se mudou.
+    @discardableResult
+    func rebuildColdTraded(wallet: UUID, orderAssets: [Asset], heldUnlisted: [Asset]) -> Bool {
+        guard coldIDsSeen.contains(wallet) || metadata.wallets.first(where: { $0.id == wallet })?.isCold == true else { return false }
+        // B7 (revisao final de 08/12/2026): so o que a propria fria trocou nesta sessao (o rastro dela), nunca a lista do app inteiro.
+        let known = coldTrail.tradedAssetIDs
+        let counted = metadata.tradedIDs(for: wallet)
+        var seen = Set<String>()
+        let missing = (orderAssets + heldUnlisted.filter { known.contains($0.id) }).filter { asset in
+            asset.origin != nil && !counted.contains(asset.id) && seen.insert(asset.id).inserted
+        }
+        guard !missing.isEmpty else { return false }
+        rememberTraded(missing, wallet: wallet)
+        return true
     }
 
     /// "Fechar a sessao" nos ajustes da fria: a carteira fria sai da lista e da memoria, com o que era dela. A credencial

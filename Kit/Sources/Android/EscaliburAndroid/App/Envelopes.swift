@@ -15,8 +15,8 @@ enum Envelopes {
     nonisolated(unsafe) private static var carteira: UUID?
     /// A carteira do ultimo envelope lacrado: a data de "lacrado" so e gravada quando o arquivo sai do app (`entregue`).
     nonisolated(unsafe) private static var lacradoDe: UUID?
+    /// So as palavras: a passphrase nunca vai ao envelope (05/11/2026), e o lacre nao tem onde guarda-la.
     nonisolated(unsafe) private static var frase: SecureBytes?
-    nonisolated(unsafe) private static var passphrase: SecureBytes?
     /// As posicoes das palavras sorteadas: a senha e montada direto no buffer seguro.
     nonisolated(unsafe) private static var indices: [Int] = []
     /// A senha do envelope, depois de conferida e antes da repeticao.
@@ -113,7 +113,6 @@ enum Envelopes {
         trava.withLock {
             carteira = id
             frase = aberta
-            passphrase = nil
         }
         // Travou enquanto o cofre abria: o travar() ja zerou o lacre, e o que acabou de chegar sai
         // tambem.
@@ -311,8 +310,8 @@ enum Envelopes {
 
     struct Lacrado: Encodable { let arquivo: String; let nome: String; let fraca: Bool }
 
-    /// Confere a repeticao (em tempo constante) e lacra. A frase, a passphrase e a senha saem da
-    /// memoria aqui, de qualquer jeito.
+    /// Confere a repeticao (em tempo constante) e lacra. So as palavras vao ao envelope, sem passphrase,
+    /// como o `SealEnvelopeFlow` do iOS. A frase e a senha saem da memoria aqui, de qualquer jeito.
     static func lacrar(repeticao: SecureBytes, rotulo: String) throws -> Lacrado {
         defer { repeticao.wipe() }
         guard Sessao.shared.fase == .unlocked else { throw Sessao.Falha.travada }
@@ -323,17 +322,17 @@ enum Envelopes {
             b.withUnsafeBytes { c.append(contentsOf: $0.bindMemory(to: UInt8.self)) }
             return c
         }
-        let preparo = trava.withLock { () -> (SecureBytes, SecureBytes?, SecureBytes, UUID, Bool, Bool, Int)? in
+        let preparo = trava.withLock { () -> (SecureBytes, SecureBytes, UUID, Bool, Bool, Int)? in
             guard let frase, let senha, let carteira else { return nil }
-            return (copia(frase), passphrase.map(copia), copia(senha), carteira, sorteada, aceitouRisco, rodadaDoLacre)
+            return (copia(frase), copia(senha), carteira, sorteada, aceitouRisco, rodadaDoLacre)
         }
-        guard let (frase, passphrase, senha, id, eraSorteada, aceito, rodada) = preparo else { throw Nucleo.Falha(erro: "envelope.semCarteira") }
-        defer { frase.wipe(); passphrase?.wipe(); senha.wipe() }
+        guard let (frase, senha, id, eraSorteada, aceito, rodada) = preparo else { throw Nucleo.Falha(erro: "envelope.semCarteira") }
+        defer { frase.wipe(); senha.wipe() }
         guard Hash.constantTimeEqual(senha, repeticao) else { throw Nucleo.Falha(erro: "envelope.naoConferem") }
         let custo = kdf
         let fraca = !eraSorteada && Faixa.de(bits: PasswordStrength.bits(senha), kdf: custo) == .muitoFraca
         let arquivo = try Envelope.seal(
-            phrase: frase, passphrase: passphrase?.count == 0 ? nil : passphrase, label: String(rotulo.prefix(64)), password: senha,
+            phrase: frase, passphrase: nil, label: String(rotulo.prefix(64)), password: senha,
             parameters: custo, generatedBits: eraSorteada ? PasswordStrength.suggestionBits() : nil, acceptedRisk: aceito
         )
         // Travou ou a tela fechou durante o Argon2: nada sai.
@@ -364,10 +363,8 @@ enum Envelopes {
         trava.withLock {
             rodadaDoLacre &+= 1
             frase?.wipe()
-            passphrase?.wipe()
             senha?.wipe()
             frase = nil
-            passphrase = nil
             senha = nil
             zerarIndices()
             sorteada = false

@@ -56,7 +56,8 @@ enum BridgeReview {
         if sell.isNative {
             lines.append(.init(kitText("Autorização"), kitText("Não precisa: moeda nativa")))
         } else if approvalValues.isEmpty {
-            lines.append(.init(kitText("Autorização"), kitText("Já existe e cobre o valor")))
+            lines.append(.init(kitText("Autorização"), kitText("Já existe, exata: \(TradeText.amount(intent.amount, sell))")))
+            if let spender = quote.spender { lines.append(.init(kitText("Autorizado a gastar"), spender.checksummed, verbatim: true)) }
         } else if let spender = quote.spender {
             lines.append(.init(kitText("Autorização"), kitText("Exata: \(TradeText.amount(intent.amount, sell)), nunca ilimitada")))
             lines.append(.init(kitText("Autorizado a gastar"), spender.checksummed, verbatim: true))

@@ -88,6 +88,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.escalibur.wallet.nucleo.Api
 import app.escalibur.wallet.ui.App
+import app.escalibur.wallet.ui.Autorizacao
 import app.escalibur.wallet.ui.comp.BotaoDeCanto
 import app.escalibur.wallet.ui.comp.BotaoPrimario
 import app.escalibur.wallet.ui.comp.BotaoSecundario
@@ -102,6 +103,7 @@ import app.escalibur.wallet.ui.comp.movimentoReduzido
 import app.escalibur.wallet.ui.comp.TipoDeFaixa
 import app.escalibur.wallet.ui.legal.DocumentoLegal
 import app.escalibur.wallet.ui.legal.FolhaLegal
+import app.escalibur.wallet.ui.pin.AlternarTipoDoPin
 import app.escalibur.wallet.ui.pin.EntradaDoPin
 import app.escalibur.wallet.ui.pin.TelaDoPin
 import app.escalibur.wallet.ui.t
@@ -150,11 +152,20 @@ fun FluxoDeAbertura(aparelhoComBloqueio: Boolean) {
                 val quatro = entrada.tamanho == 4
                 val textoDeSeis = t("Seis dígitos para destravar o app e confirmar envios quando a biometria falhar. Não use o PIN da tela do celular: quem rouba o celular geralmente já viu esse código.")
                 val textoDeQuatro = t("Quatro dígitos para destravar o app e confirmar envios quando a biometria falhar. São mais fáceis de adivinhar que seis. Não use o PIN da tela do celular: quem rouba o celular geralmente já viu esse código.")
+                // O codigo com letras e numeros, opcional (07/12/2026): a recomendacao para saldo alto, sem barrar o curto.
+                val textoDoCodigo = t("Letras e números para destravar o app e confirmar envios quando a biometria falhar.") + "\n" +
+                    t("Para saldo alto, use 10 caracteres ou mais.")
                 Box {
                     TelaDoPin(
-                        titulo = if (passo == 2) t("Escolha um PIN") else t("Repita o PIN"),
-                        subtitulo = if (passo == 2) (if (quatro) textoDeQuatro else textoDeSeis)
-                        else (if (quatro) t("Os mesmos quatro dígitos.") else t("Os mesmos seis dígitos.")),
+                        titulo = when {
+                            entrada.codigo -> if (passo == 2) t("Escolha um código") else t("Repita o código")
+                            else -> if (passo == 2) t("Escolha um PIN") else t("Repita o PIN")
+                        },
+                        subtitulo = when {
+                            entrada.codigo -> if (passo == 2) textoDoCodigo else t("O mesmo código.")
+                            passo == 2 -> if (quatro) textoDeQuatro else textoDeSeis
+                            else -> if (quatro) t("Os mesmos quatro dígitos.") else t("Os mesmos seis dígitos.")
+                        },
                         reservaDoSubtitulo = textoDeQuatro,
                         entrada = entrada,
                         trabalhando = trabalhando,
@@ -178,7 +189,8 @@ fun FluxoDeAbertura(aparelhoComBloqueio: Boolean) {
                                         try {
                                             App.aplicar(Api.comSegredo("sessao.cadastrarPIN", JSONObject(), pin))
                                         } catch (falha: FalhaDoNucleo) {
-                                            entrada.falhar(t("Não foi possível guardar o PIN neste celular."))
+                                            // A recusa conhecida primeiro (o PIN curto neste celular, por exemplo), como no iOS.
+                                            entrada.falhar(Autorizacao.mensagemDeRecusa(falha) ?: t("Não foi possível guardar o PIN neste celular."))
                                             passo = 2
                                         } finally {
                                             trabalhando = false
@@ -188,13 +200,11 @@ fun FluxoDeAbertura(aparelhoComBloqueio: Boolean) {
                             }
                         },
                     ) {
-                        // PIN de 4 digitos so com StrongBox (decisao do dono, 07/11/2026): sem ele, o botao nem aparece.
-                        if (quatro || app.escalibur.wallet.nucleo.Cofre.strongBoxConhecido() == 1) {
-                            BotaoTerciario(if (quatro) t("Usar PIN de 6 dígitos") else t("Usar PIN de 4 dígitos"),
-                                           modifier = Modifier.alpha(if (passo == 2) 1f else 0f)) {
-                                if (passo == 2) entrada.escolher(if (quatro) 6 else 4)
-                            }
-                        }
+                        // So ao escolher; ao repetir, o lugar fica reservado e o teclado nao se mexe.
+                        AlternarTipoDoPin(
+                            entrada, ofereceQuatro = app.escalibur.wallet.nucleo.Cofre.strongBoxConhecido() == 1, ligado = passo == 2,
+                            modifier = Modifier.alpha(if (passo == 2) 1f else 0f),
+                        )
                         Text(
                             t("O PIN não recupera a carteira. Se você esquecer o PIN, a senha da carteira traz tudo de volta."),
                             style = estilo(Tipo.nota), color = Paleta.tintaApagada, textAlign = TextAlign.Center,

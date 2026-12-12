@@ -113,23 +113,31 @@ public enum Endpoints {
     ]
 
     /// Litecoin e Dogecoin alem do Esplora, conferidos ao vivo em 04/10/2026, sem chave:
-    /// - Blockbook da Atomic Wallet (`litecoin.atomicwallet.io`, `dogecoin.atomicwallet.io`,
-    ///   "indexer for AtomicWallet, used with Trezor's consent"): status, endereco, moedas,
-    ///   transacao com hex, historico, `estimatefee` e `sendtx`, todos em menos de 1 s;
+    /// - Blockbook da Atomic Wallet (`litecoin.atomicwallet.io`, "indexer for AtomicWallet, used
+    ///   with Trezor's consent"): status, endereco, moedas, transacao com hex, historico,
+    ///   `estimatefee` e `sendtx`, todos em menos de 1 s. O da Dogecoin
+    ///   (`dogecoin.atomicwallet.io/api/v2`) saiu em 11/12/2026: responde `404 page not found` na
+    ///   raiz e em qualquer endereco desde 10/12/2026 (o da Litecoin segue respondendo). Se voltar,
+    ///   entra de novo no fim da lista da Dogecoin, com o host no hosts.lock;
     /// - Bitcore da BitPay (`api.bitcore.io`): moedas, saldo, altura, taxa e transmissao;
     ///   sem transacao crua (as moedas dele sao conferidas pelo hex de outro provedor);
+    /// - SoChain v3 da Block.io (`sochain.com/api/v3`, so Dogecoin), conferida ao vivo em
+    ///   11/12/2026: sem chave, 2.500 pedidos por dia por IP (`x-ratelimit-limit: 2500`); resumo
+    ///   do endereco, historico e moedas em paginas de 10, e a altura. Nao transmite mais e fica
+    ///   fora da taxa, da transacao crua e do status: so le enderecos;
     /// - Blockcypher e Blockchair por ultimo: cortam por IP (429 "Limits reached." e 430
     ///   "IP temporary blacklisted" em 04/10/2026).
     /// Ficaram de fora: os Blockbook da Trezor (`ltc1`/`doge1.trezor.io` respondem 403 a
     /// apps, e `litecoinblockexplorer.net`, que e da Trezor, pede "do not use for any other
-    /// purpose"); a SoChain (API v2 desligada, v3 com chave); o gateway da Tatum (5
-    /// requisicoes por minuto sem chave); a Bitaps (timeout de 12 s no endereco); o
-    /// cryptoID (Cloudflare e chave).
+    /// purpose"); o gateway da Tatum (5 requisicoes por minuto sem chave); a Bitaps (timeout
+    /// de 12 s no endereco); o cryptoID (Cloudflare e chave). A SoChain ficou de fora ate
+    /// 11/12/2026 (API v2 desligada, v3 pedia chave).
     ///
     /// Nenhuma empresa le na frente as duas redes (auditoria de privacidade, 22/10/2026): na
-    /// Litecoin os enderecos se repartem entre o litecoinspace e a Bitcore, e a Atomic fica
-    /// depois da Blockcypher; na Dogecoin a Atomic le sozinha na frente, e a Bitcore fica depois
-    /// da Blockcypher. Status e taxa nao seguem esta ordem (`UTXOReader.completeFirst`).
+    /// Litecoin os enderecos se repartem entre o litecoinspace e a Atomic, e a Bitcore fica
+    /// depois da Blockcypher; na Dogecoin os enderecos se repartem entre a Bitcore e a SoChain
+    /// (11/12/2026, com a Atomic da Dogecoin fora do ar; antes a Atomic lia na frente e a Bitcore
+    /// lia a Litecoin). Status e taxa nao seguem esta ordem (`UTXOReader.completeFirst`).
     public static let litecoinExtra: [ProviderPool.Provider] = [
         .init(name: "blockcypher", baseURL: url("https://api.blockcypher.com/v1/ltc/main")),
         .init(name: "blockchair", baseURL: url("https://api.blockchair.com/litecoin")),
@@ -139,35 +147,52 @@ public enum Endpoints {
         .init(name: "bitcore", baseURL: url("https://api.bitcore.io/api/LTC/mainnet")),
     ]
 
-    /// O Blockbook da Atomic vem depois da Blockcypher na Litecoin (a Atomic le a Dogecoin na
-    /// frente). Ele continua sendo a testemunha da prova de bloco da Litecoin.
+    /// O Blockbook da Atomic reparte os enderecos da Litecoin com o litecoinspace (a Bitcore le a
+    /// Dogecoin na frente). Ele continua sendo a testemunha da prova de bloco da Litecoin.
     public static let litecoinBlockbook: [ProviderPool.Provider] = [
         .init(name: "atomic", baseURL: url("https://litecoin.atomicwallet.io/api/v2")),
     ]
 
+    /// Dogecoin, conferida ao vivo em 11/12/2026 (endereco sorteado sem uso, e um de 109
+    /// transacoes): Bitcore 0,2 a 0,3 s no vazio e 1,7 s no de 109 (moedas 0,2 s; endereco de
+    /// corretora com milhares de transacoes passa dos 15 s), Blockcypher 0,2 a 0,7 s mas 3 por
+    /// segundo e 100 por hora sem chave (429 em rajada, 10/12/2026), Blockchair 2 s e 30 por
+    /// minuto. A Bitcore e a SoChain repartem os enderecos na frente (`sharesAddressLoad`): cada
+    /// dono ve mais ou menos a metade dos enderecos da conta, e o endereco de um que falha ou
+    /// atrasa vai ao outro (`UTXOReader.hedged`); a Blockcypher so recebe endereco quando os dois
+    /// falham. A transacao anterior inteira, que nem a Bitcore nem a SoChain entregam, vem da
+    /// Blockcypher ou da Blockchair, conferida pelo txid. O dono da SoChain e a Block.io; o
+    /// `operatorName` fica o nome do provedor, como o da Bitcore (da BitPay).
     public static let dogecoin: [ProviderPool.Provider] = [
-        .init(name: "atomic", baseURL: url("https://dogecoin.atomicwallet.io/api/v2")),
-        .init(name: "blockcypher", baseURL: url("https://api.blockcypher.com/v1/doge/main")),
         .init(name: "bitcore", baseURL: url("https://api.bitcore.io/api/DOGE/mainnet")),
+        .init(name: "sochain", baseURL: url("https://sochain.com/api/v3")),
+        .init(name: "blockcypher", baseURL: url("https://api.blockcypher.com/v1/doge/main")),
         .init(name: "blockchair", baseURL: url("https://api.blockchair.com/dogecoin")),
     ]
 
     /// Intervalo minimo entre requisicoes por host nas redes UTXO, para o processo
     /// inteiro (`HostPacer`). Blockcypher sem chave: 3 por segundo; Blockchair sem chave:
-    /// 30 por minuto. Os outros nao publicam limite; um respiro curto evita rajada.
+    /// 30 por minuto. Os outros nao publicam limite; um respiro curto evita rajada. A SoChain
+    /// publica so a cota do dia (2.500 por IP), que intervalo nenhum protege: ela leva o mesmo
+    /// respiro do Bitcore, com quem reparte os enderecos, contra a rajada das 4 leituras
+    /// simultaneas. A cota acabada e recusa (a documentacao fala em 401; nao visto ao vivo):
+    /// conta como falha, e o endereco vai ao proximo provedor.
     public static let utxoPacing: [String: TimeInterval] = [
         "api.blockcypher.com": 0.4,
         "api.blockchair.com": 2.0,
         "api.bitcore.io": 0.15,
+        "sochain.com": 0.15,
         "litecoin.atomicwallet.io": 0.1,
-        "dogecoin.atomicwallet.io": 0.1,
     ]
 
-    /// O RPC da propria Solana na frente: a PublicNode vai na frente das redes EVM.
+    /// O RPC da propria Solana na frente: a PublicNode vai na frente das redes EVM. O Tatum sem chave aceita poucas chamadas
+    /// por minuto (medido em 08/12/2026: recusa com 429 e `retry-after: 60` depois de uma rajada curta) e fica por ultimo,
+    /// marcado como de cota baixa: no dia a dia so e chamado quando um dos outros dois falha, e a cota dele fica para os
+    /// vereditos que pedem os tres donos ("venceu", "falhou").
     public static let solana: [ProviderPool.Provider] = [
         .init(name: "solana", baseURL: url("https://api.mainnet.solana.com")),
-        .init(name: "tatum", baseURL: url("https://solana-mainnet.gateway.tatum.io")),
         .init(name: "publicnode", baseURL: url("https://solana-rpc.publicnode.com")),
+        .init(name: "tatum", baseURL: url("https://solana-mainnet.gateway.tatum.io"), lowQuota: true),
     ]
 
     /// Historico da Solana (`getSignaturesForAddress` e `getTransaction`): so quem
@@ -332,6 +357,21 @@ public enum Endpoints {
     public static let aptosIndexer = url("https://api.mainnet.aptoslabs.com/v1/graphql")
 
     // MARK: Leitores de estado, transmissao e historico
+
+    /// Operador a mais que le, na Ethereum, o recibo e a transacao por hash: o "confirmada" pede tres operadores, e a
+    /// Ethereum so tem tres de leitura (publicnode, tenderly e drpc). Com o dRPC em 429 o recibo ficava com dois e a tela
+    /// seguia pendente. Decisao do dono, 08/12/2026: o MEV Blocker, que ja recebe a troca (transmissao e simulacao), passa
+    /// a ler isso tambem; o `rpc.mevblocker.io` ja estava na versao publicada (c599a955). Sao quatro atras do recibo: os
+    /// tres de leitura e esta testemunha. A regra dos tres (`EVMReader.vouched`) nao muda, e dois dos tres atras do recibo
+    /// continuam tendo de ser operadores de leitura: a testemunha so completa o terceiro que falhou.
+    /// Fica restrita a recibo e transacao por hash. O nonce minerado da conta (`EVMReader.minedNonce`) NAO passa por
+    /// ela: e o relay que segura a transacao privada, e pode contar o nonce pendente (revisao de 08/12/2026).
+    /// 08/12/2026: o BlockRazor chegou a entrar aqui, como segunda testemunha, e saiu antes de publicar, por decisao do dono.
+    public static let evmReceiptWitnesses: [String: [ProviderPool.Provider]] = [
+        "ethereum": [
+            .init(name: "mevblocker", baseURL: url("https://rpc.mevblocker.io")),
+        ],
+    ]
 
     /// Transmissao com protecao de MEV na Ethereum, so quando o chamador pede (troca).
     /// A transacao vai direto a construtores de bloco, sem passar pelo mempool publico,
@@ -528,7 +568,14 @@ public enum Endpoints {
             .init(name: "publicnode", baseURL: url("https://ethereum-rpc.publicnode.com")),
             // O dRPC publico da 429 a partir da ~5a chamada seguida (02/12/2026): com so duas fontes, toda
             // simulacao de troca e de venda na Ethereum virava "nao testada". O MEV Blocker (ja usado para
-            // transmitir a troca) simula igual ao PublicNode e da -38015 na queima de gas; o dRPC fica de reserva.
+            // transmitir a troca) simula igual ao PublicNode e da -38015 na queima de gas.
+            // O MEV Blocker tambem recusa as vezes (2 de 6 em 05/12/2026), e a leitura da ordem limite manda ~14 consultas
+            // juntas antes da simulacao: o dRPC barra por mais de 15 s depois disso. A Tenderly (leitura da rede) responde 429
+            // sempre a `eth_simulateV1` (08/12/2026) e nao entra. Sao tres donos: cada simulacao sorteia dois
+            // (TradeStateReader.collect), e o terceiro entra quando um falha ou nao responde em 1,2 s; o 429 poe o dRPC no
+            // banco do disjuntor por 5 minutos, e ai ele vai por ultimo. Nas leituras do endereco do dono o MEV Blocker nao
+            // entra (TradeStateReader.simulationOnly). 08/12/2026: o BlockRazor chegou a entrar aqui, como quarta fonte, e
+            // saiu antes de publicar, por decisao do dono.
             .init(name: "mevblocker", baseURL: url("https://rpc.mevblocker.io")),
             .init(name: "drpc", baseURL: url("https://eth.drpc.org")),
         ],

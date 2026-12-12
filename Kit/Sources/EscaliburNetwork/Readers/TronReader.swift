@@ -207,7 +207,7 @@ public actor TronReader {
                 if case .failure(let error) = result { await Quorum.record(error, provider, pool) }
             }
         }
-        return try tally.receipt(chainID: Chain.tron.id, id: id)
+        return try tally.receipt(chainID: Chain.tron.id, id: id, refusalNeedsEveryAnswer: true)
     }
 
     /// `gettransactioninfobyid` no no solidificado, em dois provedores: final so quando os
@@ -229,7 +229,14 @@ public actor TronReader {
         }
         if let first = solid[0], solid[1] == first {
             // A falha leva a reenviar: so com todos os donos dizendo o mesmo, pelo menos tres (rodada 1 da auditoria 8).
-            if case .failed = first { return await Quorum.everyoneSays(first, providers, pool: pool, solidified) ? first : .pending }
+            // Sem todos, ninguem sabe ainda: erro de leitura, e nao "pendente" (o registro dos envios sem resposta lia
+            // "pendente" como "a rede conhece" e soltava a conta, revisao de 08/12/2026).
+            if case .failed = first {
+                // Tambem quem esta no banco do disjuntor (`ProviderPool.everyone`, B10 da revisao de 08/12/2026).
+                guard await Quorum.everyoneSays(first, await pool.everyone(), pool: pool, solidified) else {
+                    throw ReaderError.notEnoughProviders(needed: Quorum.floorOfEveryone(pool), got: 2)
+                }
+            }
             return first
         }
         if solid.contains(where: { $0 != nil }) { return .pending }
@@ -238,7 +245,11 @@ public actor TronReader {
         }
         if head != nil { return .pending }
         if let expiresAt, try await solidifiedTime().timeIntervalSince(expiresAt) > Self.expiryMargin {
-            return await Quorum.everyoneSays(nil, providers, pool: pool, solidified) ? .failed(reason: "expired") : .pending
+            // A vencida que nem todos confirmam nunca entrou para ninguem: "pendente" viraria "a rede conhece".
+            guard await Quorum.everyoneSays(nil, await pool.everyone(), pool: pool, solidified) else {
+                throw ReaderError.notEnoughProviders(needed: Quorum.floorOfEveryone(pool), got: 2)
+            }
+            return .failed(reason: "expired")
         }
         return .notFound
     }

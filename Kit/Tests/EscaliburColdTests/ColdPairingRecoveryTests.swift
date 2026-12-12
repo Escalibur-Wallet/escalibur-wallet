@@ -50,31 +50,39 @@ struct ColdPairingRecoveryTests {
         #expect(try await registroDeToques.records().map(\.id) == [toque.id])
     }
 
-    @Test("Estado 0 com credencial local, ao buscar as contas: a credencial sai e o pedido para em notPaired; parear segue")
-    func naoConheceMaisEsteIPhone() async throws {
+    @Test("Estado 0 com credencial local, ao buscar as contas: o pedido para em notPaired e a credencial FICA; parear segue")
+    func estadoZeroNaoApaga() async throws {
         let credenciais = CredenciaisEmMemoria()
         let guardado = try registro(0xA1)
         try await credenciais.save(guardado)
         try await credenciais.save(registro(0xB2))
-        await #expect(throws: ColdError.notPaired) {
-            try await ColdDevice.credentialRejected(guardado, allowPairing: false, credentials: credenciais)
-        }
-        #expect(try await credenciais.pairingRecords().map(\.deviceStaticPublicKey) == [chave(0xB2)])
-        // No pareamento (Conectar de novo), o mesmo estado 0 nao e erro: a credencial velha sai e o codigo segue.
-        try await credenciais.save(guardado)
-        try await ColdDevice.credentialRejected(guardado, allowPairing: true, credentials: credenciais)
-        #expect(try await credenciais.pairingRecords().map(\.deviceStaticPublicKey) == [chave(0xB2)])
+        // O aparelho responde estado 0 tambem num erro interno: ouvir isso nao apaga o pareamento (pentest final, 07/12/2026).
+        #expect(throws: ColdError.notPaired) { try ColdDevice.credentialRejected(allowPairing: false) }
+        #expect(try await credenciais.pairingRecords().map(\.deviceStaticPublicKey) == [chave(0xA1), chave(0xB2)])
+        // No pareamento (Conectar de novo), o mesmo estado 0 nao e erro: o codigo segue, e a credencial de antes so sai
+        // quando o registro novo e gravado por cima.
+        try ColdDevice.credentialRejected(allowPairing: true)
+        #expect(try await credenciais.pairingRecords().map(\.deviceStaticPublicKey) == [chave(0xA1), chave(0xB2)])
+        let novo = ColdPairingRecord(deviceStaticPublicKey: chave(0xA1), hostStaticPrivateKey: guardado.hostStaticPrivateKey, credential: [0x99])
+        try await credenciais.save(novo)
+        let ficaram = try await credenciais.pairingRecords()
+        #expect(ficaram.count == 2)
+        #expect(ficaram.first { $0.deviceStaticPublicKey == chave(0xA1) }?.credential == [0x99])
     }
 
-    @Test("Abrir a sessao com qualquer aparelho pareado: quem nao tem credencial aqui leva notPaired e nenhuma credencial sai")
-    func abrirSemAparelhoEsperado() async throws {
-        let credenciais = CredenciaisEmMemoria()
-        try await credenciais.save(registro(0xA1))
-        try await credenciais.save(registro(0xB2))
-        await #expect(throws: ColdError.notPaired) {
-            try await ColdDevice.credentialRejected(nil, allowPairing: false, credentials: credenciais)
+    @Test("A conversa com o aparelho nunca apaga credencial: o remove so existe nas acoes do dono")
+    func soODonoApaga() throws {
+        let pasta = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../Sources/EscaliburCold").standardizedFileURL
+        var comRemove: [String] = []
+        let arquivos = FileManager.default.enumerator(at: pasta, includingPropertiesForKeys: nil)
+        while let arquivo = arquivos?.nextObject() as? URL {
+            guard arquivo.pathExtension == "swift" else { continue }
+            let texto = try String(contentsOf: arquivo, encoding: .utf8)
+            let vivo = texto.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
+            if vivo.contains("credentials.remove(") || vivo.contains("credentials .remove(") { comRemove.append(arquivo.lastPathComponent) }
         }
-        #expect(try await credenciais.pairingRecords().map(\.deviceStaticPublicKey) == [chave(0xA1), chave(0xB2)])
+        #expect(comRemove == ["ColdPairingRecovery.swift"])
     }
 
     @Test("Nenhuma credencial casou: com a do aparelho esperado guardada, respondeu outro (wrongDevice); sem ela, notPaired")

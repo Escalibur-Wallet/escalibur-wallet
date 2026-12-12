@@ -29,6 +29,15 @@ public struct TradeQuoteSet: Sendable {
     public let isFinal: Bool
 
     public var best: TradeCandidate? { ranked.first }
+
+    /// A mesma rodada sem estes provedores, que passam a constar como falha: o motor viu, na cadeia, que o contrato atras do
+    /// router deles nao e o fixado (`EVMTradeEngine.droppingUnpinned`). Saem do ranking, da ancora e da divisao.
+    public func excluding(_ providers: Set<TradeProvider>, as failure: (TradeProvider) -> TradeProviderError) -> TradeQuoteSet {
+        var failures = failures
+        for provider in providers where ranked.contains(where: { $0.quote.provider == provider }) { failures[provider] = failure(provider) }
+        return TradeQuoteSet(intent: intent, ranked: ranked.filter { !providers.contains($0.quote.provider) }, failures: failures,
+                             pending: pending, fetchedAt: fetchedAt, isFinal: isFinal)
+    }
 }
 
 public actor TradeAggregator {
@@ -39,6 +48,11 @@ public actor TradeAggregator {
     let sources: [any TradeQuoteSource]
     let pool: ProviderPool
     private var cache: [String: TradeQuoteSet] = [:]
+    /// Os provedores fora de um par (rede, vendido, comprado) ate a hora marcada: a rota deles nao passou na simulacao do
+    /// plano agora ha pouco (`benchForPair`).
+    private var pairBench: [String: Date] = [:]
+    /// Quanto tempo o provedor cuja rota falhou na simulacao fica fora das rodadas do mesmo par.
+    public static let pairBenchLifetime: TimeInterval = 5 * 60
 
     public static func defaultSources(client: HTTPClient = .shared) -> [any TradeQuoteSource] {
         [VeloraClient(client: client), KyberSwapClient(client: client), LiFiClient(client: client), De1Client(client: client),
@@ -46,7 +60,12 @@ public actor TradeAggregator {
          ShibaSwapClient(reader: TradeStateReader(client: client))]
     }
 
-    public init(sources: [any TradeQuoteSource] = TradeAggregator.defaultSources()) {
+    /// A hora que marca cada cotacao validada (`ValidatedTradeQuote.validatedAt`, de onde sai a validade de 60 s). No app,
+    /// o relogio do sistema; os testes dao o deles, o mesmo do motor.
+    let clock: @Sendable () -> Date
+
+    public init(sources: [any TradeQuoteSource] = TradeAggregator.defaultSources(), clock: @escaping @Sendable () -> Date = { Date() }) {
+        self.clock = clock
         self.sources = sources
         self.pool = ProviderPool(sources.map { Self.poolEntry($0.provider) })
     }
@@ -84,6 +103,30 @@ public actor TradeAggregator {
         }
     }
 
+    /// A rodada que responde cedo (C5, 08/12/2026): no prazo mole, se ja ha `enough` cotacoes validas de provedores
+    /// distintos, devolve o parcial (`isFinal == false`) e deixa a rodada terminar sozinha, ate o prazo duro, guardando o
+    /// conjunto completo no cache de 10 s. A tela recota logo em seguida e recebe o completo do cache. Antes a primeira
+    /// cotacao so aparecia quando o mais lento respondia (De¹ ate 2,8 s, medido em 08/12/2026). As travas nao mudam: cada
+    /// cotacao do parcial passou pela mesma validacao, e o plano recota a escolhida com o dono.
+    public func quoteFirst(
+        _ intent: TradeIntent, market: TradeMarketReference = .none, costs: TradeCostModel,
+        providers: Set<TradeProvider>? = nil, enough: Int = 2, softDeadline: Duration = TradeAggregator.softDeadline,
+        hardDeadline: Duration = TradeAggregator.hardDeadline
+    ) async -> TradeQuoteSet {
+        let gate = FirstAnswer<TradeQuoteSet>()
+        return await withCheckedContinuation { continuation in
+            Task {
+                await gate.arm(continuation)
+                let final = await self.run(intent, market: market, costs: costs, providers: providers, soft: softDeadline, hard: hardDeadline,
+                                           useCache: true) { snapshot in
+                    guard Set(snapshot.ranked.map(\.quote.provider)).count >= enough else { return }
+                    Task { await gate.answer(snapshot) }
+                }
+                await gate.answer(final)
+            }
+        }
+    }
+
     func run(
         _ intent: TradeIntent, market: TradeMarketReference, costs: TradeCostModel, providers: Set<TradeProvider>?,
         soft: Duration, hard: Duration, useCache: Bool, onSnapshot: (@Sendable (TradeQuoteSet) -> Void)?
@@ -102,7 +145,7 @@ public actor TradeAggregator {
                 failures[source.provider] = .unsupported(source.provider)
                 continue
             }
-            guard live.contains(source.provider.rawValue) else {
+            guard live.contains(source.provider.rawValue), !isBenchedForPair(source.provider, intent: intent) else {
                 failures[source.provider] = .benched(source.provider)
                 continue
             }
@@ -118,7 +161,7 @@ public actor TradeAggregator {
                 onSnapshot(Self.assemble(intent, results, active: activeProviders, failures: initialFailures, costs: costs, isFinal: false))
             }
         }
-        let outcomes = await Self.fanOut(active, request: request, market: market, soft: soft, hard: hard, waitForAll: true, onProgress: progress)
+        let outcomes = await Self.fanOut(active, request: request, market: market, soft: soft, hard: hard, waitForAll: true, onProgress: progress, clock: clock)
         for (provider, result) in outcomes {
             switch result {
             case .success: await pool.reportSuccess(Self.poolEntry(provider))
@@ -157,19 +200,93 @@ public actor TradeAggregator {
     /// (docs/seguranca.md 5.1), e nao o prazo duro da rodada.
     public static let requoteDeadline: Duration = .seconds(10)
 
+    /// Com o minimo mostrado na intencao (`TradeIntent.shownMinimumOut`, o plano): a calldata tem de garantir pelo menos
+    /// esse numero. Os routers locais gravam o minimo direto. Os provedores por API recebem primeiro a tolerancia do dono;
+    /// se o minimo da calldata vier abaixo do mostrado e a recotacao ainda esperar entregar o mostrado, o pedido vai de novo
+    /// com a tolerancia que leva o minimo ao mostrado (`pinTolerance`), ate `pinAttempts` vezes. O decodificador confere
+    /// cada resposta: minimo abaixo do mostrado nunca passa. Sem conseguir, `TradeShownMinimumMiss`.
     public func requote(_ provider: TradeProvider, intent: TradeIntent, market: TradeMarketReference = .none,
                         gasPriceWei: BigUInt, deadline: Duration = TradeAggregator.requoteDeadline) async throws -> ValidatedTradeQuote {
         guard let source = sources.first(where: { $0.provider == provider }) else { throw TradeProviderError.unsupported(provider) }
-        let outcomes = await Self.fanOut([source], request: TradeQuoteRequest(intent: intent, gasPriceWei: gasPriceWei), market: market,
-                                         soft: deadline, hard: deadline, waitForAll: true, onProgress: nil)
-        guard let (_, result) = outcomes.first else { throw TradeProviderError.timedOut(provider) }
-        return try result.get()
+        var tolerance: UInt64?
+        var lastMiss: TradeShownMinimumMiss?
+        var attempt = 1
+        while true {
+            let request = TradeQuoteRequest(intent: intent, gasPriceWei: gasPriceWei, pinnedToleranceE8: tolerance)
+            do {
+                return try await Self.within(deadline, provider: provider) { [clock] in try await Self.validated(source, request: request, market: market, clock: clock) }
+            } catch let miss as TradeShownMinimumMiss {
+                // A calldata dos routers locais ja saiu com o minimo mostrado: aqui a recotacao nao o alcanca.
+                guard attempt < Self.pinAttempts, !provider.quotedOnChain, let next = Self.pinTolerance(miss, intent: intent, previous: tolerance) else {
+                    throw miss
+                }
+                tolerance = next
+                lastMiss = miss
+                attempt += 1
+            } catch TradeProviderError.unsupported where lastMiss != nil {
+                // O provedor nao aceita a tolerancia que fixaria o minimo (a De¹, perto demais): vale a resposta de antes.
+                throw lastMiss!
+            }
+        }
+    }
+
+    /// Quantos pedidos, no maximo, para fixar o minimo mostrado num provedor por API: o da tolerancia do dono e dois ajustes.
+    static let pinAttempts = 3
+    /// A folga, em unidades do token comprado, entre o minimo pedido e o mostrado: o 1 wei que a Augustus desconta e o
+    /// arredondamento de cada API.
+    static let pinSlack = BigUInt(2)
+
+    /// A tolerancia, em partes por 100 milhoes, que poe o minimo da calldata no minimo mostrado, para uma recotacao que
+    /// espera `miss.expected`: `(esperado - mostrado - folga) / esperado`, para baixo. Sempre menor que a do dono (o
+    /// minimo dele veio abaixo do mostrado) e que a anterior. `nil` quando a recotacao nao alcanca o mostrado, ou quando
+    /// a folga que sobra fica abaixo do piso (`TradeIntent.shownRoomFloorE8`): a troca sairia com tolerancia perto de
+    /// zero e reverteria na rede; a tela pede outra cotacao.
+    static func pinTolerance(_ miss: TradeShownMinimumMiss, intent: TradeIntent, previous: UInt64?) -> UInt64? {
+        let target = miss.shown + pinSlack
+        guard miss.canPin, !miss.expected.isZero, let room = miss.expected.subtractingReportingUnderflow(target) else { return nil }
+        guard let e8 = (room * BigUInt(100_000_000) / miss.expected).uint64, e8 >= intent.shownRoomFloorE8 else { return nil }
+        guard let previous else { return min(e8, UInt64(intent.slippageBps) * TradeQuoteRequest.e8PerBps) }
+        // Ja pedida sem tolerancia nenhuma e ainda assim abaixo: nao ha o que apertar.
+        guard previous > 0 else { return nil }
+        return min(e8, previous - 1)
+    }
+
+    /// `work` ate o prazo; depois dele, `timedOut`.
+    static func within<T: Sendable>(_ deadline: Duration, provider: TradeProvider, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        try await withThrowingTaskGroup(of: T?.self) { group in
+            group.addTask { try await work() }
+            group.addTask { try? await Task.sleep(for: deadline); return nil }
+            defer { group.cancelAll() }
+            guard let first = try await group.next(), let value = first else { throw TradeProviderError.timedOut(provider) }
+            return value
+        }
     }
 
     /// O motor viu a troca deste provedor falhar na simulacao: conta como falha no circuit
     /// breaker (tres seguidas tiram o provedor por 60 segundos).
     public func reportFailure(_ provider: TradeProvider) async {
         await pool.reportFailure(Self.poolEntry(provider))
+    }
+
+    /// A rota deste provedor para este par nao passou na simulacao do plano: ele sai das rodadas do par por
+    /// `pairBenchLifetime`. Sem isto, cotar de novo trazia o mesmo provedor na frente, e a mesma falha, ate o disjuntor
+    /// (3 seguidas). A rodada guardada do par sai junto, para a proxima cotacao ja vir sem ele. Os outros pares seguem.
+    public func benchForPair(_ provider: TradeProvider, intent: TradeIntent, now: Date = .now) {
+        let pair = Self.pairKey(intent)
+        pairBench[provider.rawValue + "|" + pair] = now.addingTimeInterval(Self.pairBenchLifetime)
+        cache = cache.filter { !$0.key.hasPrefix(pair + "|") }
+    }
+
+    func isBenchedForPair(_ provider: TradeProvider, intent: TradeIntent, now: Date = .now) -> Bool {
+        let key = provider.rawValue + "|" + Self.pairKey(intent)
+        guard let until = pairBench[key] else { return false }
+        if until > now { return true }
+        pairBench[key] = nil
+        return false
+    }
+
+    static func pairKey(_ intent: TradeIntent) -> String {
+        [intent.chain.id, "\(intent.sell)", "\(intent.buy)"].joined(separator: "|")
     }
 
     /// A entrada do circuit breaker: o nome e o do provedor, a URL e a de Endpoints.trade.
@@ -205,12 +322,12 @@ public actor TradeAggregator {
     static func fanOut(
         _ sources: [any TradeQuoteSource], request: TradeQuoteRequest, market: TradeMarketReference,
         soft: Duration, hard: Duration, waitForAll: Bool,
-        onProgress: Progress?
+        onProgress: Progress?, clock: @escaping @Sendable () -> Date = { Date() }
     ) async -> [Outcome] {
         guard !sources.isEmpty else { return [] }
         return await withTaskGroup(of: Event.self) { group in
             for source in sources {
-                group.addTask { .result(source.provider, await fetch(source, request: request, market: market)) }
+                group.addTask { .result(source.provider, await fetch(source, request: request, market: market, clock: clock)) }
             }
             group.addTask { try? await Task.sleep(for: soft); return .soft }
             group.addTask { try? await Task.sleep(for: hard); return .hard }
@@ -247,21 +364,41 @@ public actor TradeAggregator {
         }
     }
 
-    static func fetch(_ source: any TradeQuoteSource, request: TradeQuoteRequest, market: TradeMarketReference) async -> Result<ValidatedTradeQuote, TradeProviderError> {
+    static func fetch(_ source: any TradeQuoteSource, request: TradeQuoteRequest, market: TradeMarketReference,
+                      clock: @escaping @Sendable () -> Date) async -> Result<ValidatedTradeQuote, TradeProviderError> {
         do {
-            let proposal = try await source.propose(request)
-            guard proposal.provider == source.provider else { return .failure(.badResponse(source.provider, "provedor")) }
-            return .success(try TradeValidator.validate(proposal, intent: request.intent, market: market))
+            return .success(try await validated(source, request: request, market: market, clock: clock))
         } catch let error as TradeProviderError {
             return .failure(error)
-        } catch let refusal as TradeRefusal {
-            return .failure(.refused(source.provider, refusal))
-        } catch let failure as HTTPClient.Failure {
-            return .failure(.http(source.provider, failure))
-        } catch is CancellationError {
-            return .failure(.timedOut(source.provider))
         } catch {
             return .failure(.badResponse(source.provider, String(describing: type(of: error))))
+        }
+    }
+
+    /// Pede e valida. Os erros saem como `TradeProviderError`, menos o do minimo mostrado no plano
+    /// (`TradeShownMinimumMiss`), que quem recota trata.
+    static func validated(_ source: any TradeQuoteSource, request: TradeQuoteRequest, market: TradeMarketReference,
+                          clock: @escaping @Sendable () -> Date) async throws -> ValidatedTradeQuote {
+        do {
+            // Token com taxa na transferencia: quem nao executa esse token nem e perguntado (nao conta no "o melhor entre").
+            if let fee = request.intent.transferFee, !fee.isZero, !source.provider.executesTransferFeeTokens {
+                throw TradeProviderError.unsupported(source.provider)
+            }
+            let proposal = try await source.propose(request)
+            guard proposal.provider == source.provider else { throw TradeProviderError.badResponse(source.provider, "provedor") }
+            return try TradeValidator.validate(proposal, intent: request.intent, market: market, now: clock())
+        } catch let error as TradeProviderError {
+            throw error
+        } catch let miss as TradeShownMinimumMiss {
+            throw miss
+        } catch let refusal as TradeRefusal {
+            throw TradeProviderError.refused(source.provider, refusal)
+        } catch let failure as HTTPClient.Failure {
+            throw TradeProviderError.http(source.provider, failure)
+        } catch is CancellationError {
+            throw TradeProviderError.timedOut(source.provider)
+        } catch {
+            throw TradeProviderError.badResponse(source.provider, String(describing: type(of: error)))
         }
     }
 
@@ -289,9 +426,9 @@ public actor TradeAggregator {
                 for share in shares {
                     guard let partial = try? intent.withAmount(intent.amountIn * BigUInt(share) / BigUInt(10_000)) else { continue }
                     let request = TradeQuoteRequest(intent: partial, gasPriceWei: costs.gasPriceWei)
-                    group.addTask {
+                    group.addTask { [clock] in
                         let outcome = await Self.fanOut([source], request: request, market: .none, soft: Self.hardDeadline,
-                                                        hard: Self.hardDeadline, waitForAll: true, onProgress: nil)
+                                                        hard: Self.hardDeadline, waitForAll: true, onProgress: nil, clock: clock)
                         return (source.provider, share, try? outcome.first?.1.get())
                     }
                 }
@@ -318,5 +455,32 @@ public actor TradeAggregator {
         }
         let decision = TradeSplitOptimizer.optimize(curves: curves, amountIn: intent.amountIn, minimumGainAbsolute: minimumGainAbsolute)
         return decision.accepted ? try? TradeSplitPlan(intent: intent, decision: decision) : nil
+    }
+}
+
+/// A primeira resposta de uma rodada que continua depois dela (`TradeAggregator.quoteFirst`).
+actor FirstAnswer<Value: Sendable> {
+    private var continuation: CheckedContinuation<Value, Never>?
+    private var pending: Value?
+    private var done = false
+
+    func arm(_ continuation: CheckedContinuation<Value, Never>) {
+        if let pending, !done {
+            done = true
+            continuation.resume(returning: pending)
+            return
+        }
+        self.continuation = continuation
+    }
+
+    func answer(_ value: Value) {
+        guard !done else { return }
+        guard let continuation else {
+            pending = pending ?? value
+            return
+        }
+        done = true
+        self.continuation = nil
+        continuation.resume(returning: value)
     }
 }

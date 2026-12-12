@@ -52,3 +52,16 @@ Bitcore da BitPay (api.bitcore.io/api/DOGE/mainnet e /api/LTC/mainnet):
   bitcore-ltc-fee-N.json          GET /api/LTC/mainnet/fee/N
 As respostas de transmissao (sendtx, tx/send) sao montadas nos testes no formato
 documentado: {"result":"<txid>"} no Blockbook, {"txid":"<txid>"} no Bitcore.
+
+Gravadas em 2026-12-11 (UTC), SoChain v3 da Block.io (https://sochain.com/api/v3, sem chave), segundo
+dono da Dogecoin. DH5yaieqoZN36fDVciNyRueRGvGLR3mr7L e um endereco publico da lista dos mais ricos;
+D5ERdEN1gsouFSs7zsq7VYJxyWP6dP28H1 e o P2PKH do hash160 01 02 ... 14, montado so para ver o formato
+de um endereco sem uso:
+  sochain-doge-summary.json         GET /address_summary/DOGE/DH5yaieqoZN36fDVciNyRueRGvGLR3mr7L
+  sochain-doge-summary-unused.json  GET /address_summary/DOGE/D5ERdEN1gsouFSs7zsq7VYJxyWP6dP28H1
+  sochain-doge-txs.json             GET /transactions/DOGE/DH5yaieqoZN36fDVciNyRueRGvGLR3mr7L/1 (10 por pagina)
+  sochain-doge-utxo.json            GET /unspent_outputs/DOGE/DH5yaieqoZN36fDVciNyRueRGvGLR3mr7L/1 (10 por pagina)
+  sochain-doge-network-info.json    GET /network_info/DOGE
+  sochain-doge-fail-404.json        GET /address_summary/DOGE/DH5yaieqoZN36fDVciNyRueRGvGLR3mr7X (HTTP 404,
+                                    "status": "fail", checksum errado de proposito)
+A pagina depois da ultima vem com a lista vazia ("transactions": [], "outputs": []), com HTTP 200.

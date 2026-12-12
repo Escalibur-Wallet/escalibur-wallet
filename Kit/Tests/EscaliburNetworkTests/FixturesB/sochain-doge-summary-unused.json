@@ -1,0 +1,15 @@
+{
+  "status": "success",
+  "data": {
+    "txs_sent": 0,
+    "txs_received": 0,
+    "txs_total": 0,
+    "confirmed_balance": "0.00000000",
+    "unconfirmed_balance": "0.00000000",
+    "confirmed_received": "0.00000000",
+    "first_active": null,
+    "last_active": null,
+    "has_p2pk": false,
+    "unspent_p2pk": false
+  }
+}

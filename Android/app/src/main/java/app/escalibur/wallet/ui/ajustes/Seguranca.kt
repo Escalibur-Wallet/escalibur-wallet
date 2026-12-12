@@ -41,6 +41,7 @@ import app.escalibur.wallet.ui.Formato
 import app.escalibur.wallet.ui.comp.BotaoTerciario
 import app.escalibur.wallet.ui.comp.Icone
 import app.escalibur.wallet.ui.comp.Icones
+import app.escalibur.wallet.ui.pin.AlternarTipoDoPin
 import app.escalibur.wallet.ui.pin.EntradaDoPin
 import app.escalibur.wallet.ui.pin.TelaDoPin
 import app.escalibur.wallet.ui.principal.Navegacao
@@ -51,6 +52,9 @@ import app.escalibur.wallet.ui.tema.Tipo
 import app.escalibur.wallet.ui.tema.estilo
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+
+/** O endereco de uma conta EVM (0x e 40 algarismos hexadecimais). */
+private val CONTA_EVM = Regex("^0x[0-9a-fA-F]{40}$")
 
 /** S3: Seguranca. */
 @Composable
@@ -104,6 +108,11 @@ fun TelaDeSeguranca() {
                 }
             }
             LinhaDeAjuste(Icones.cadeadoGirando, t("Bloquear o app"), rotuloDoBloqueio(estado.autoTravar)) { Navegacao.abrir { BloquearApp() } }
+            // A conferencia sob demanda da delegacao EIP-7702, com a remocao por rede (pedido do dono, 08/12/2026), como no iOS:
+            // so na carteira com conta EVM.
+            if (estado.carteira?.contas?.any { CONTA_EVM.matches(it.second) } == true) {
+                LinhaDeAjuste(Icones.documento, t("Contratos instalados na conta")) { Navegacao.abrir { TelaDeContratosInstalados() } }
+            }
         }
         NotaDeAjuste(
             erro ?: if (disponivel) t("Com a biometria ligada, ver as palavras, lacrar um envelope e remover carteira pedem o PIN e a biometria. Depois de reiniciar o celular, a biometria só volta a valer depois do PIN digitado uma vez.")
@@ -128,7 +137,7 @@ fun TelaDeSeguranca() {
         )
         estado.carteira?.takeIf { !it.observacao && !it.temPassphrase }?.let { carteira ->
             GrupoDeAjustes(Modifier.padding(top = Espaco.lg)) {
-                LinhaDeAjuste(Icones.chave, t("Carteira com passphrase")) { Navegacao.abrir { FluxoDaCarteiraComPassphrase(carteira) } }
+                LinhaDeAjuste(Icones.chave, t("Passphrase")) { Navegacao.abrir { FluxoDaCarteiraComPassphrase(carteira) } }
             }
             NotaDeAjuste(t("Outra carteira, aberta pela senha de %@ com uma passphrase que só você sabe.", carteira.nome))
         }
@@ -138,6 +147,17 @@ fun TelaDeSeguranca() {
             GrupoDeAjustes(Modifier.padding(top = Espaco.lg)) {
                 LinhaDeAjuste(Icones.lixeira, t("Apagar carteira deste celular")) { removendo = carteira }
             }
+        }
+        // A troca da chave de protecao parou no teto de falhas: uma linha, sem botao (nada se perdeu, e uma versao nova do
+        // Android tenta de novo), como no iOS (07/12/2026).
+        if (estado.trocaDaChaveParada) {
+            Text(t("A troca da chave de proteção não terminou neste aparelho."), style = estilo(Tipo.nota), color = Paleta.tintaApagada,
+                 modifier = Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.lg))
+        }
+        // A protecao extra do cofre no teto de falhas: a mesma linha do iOS, no mesmo lugar, sem botao e sem alarme.
+        if (estado.protecaoExtraParada) {
+            Text(t("A proteção extra do cofre ainda não foi ligada neste aparelho."), style = estilo(Tipo.nota), color = Paleta.tintaApagada,
+                 modifier = Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.lg))
         }
         Text(if (estado.reforcado) t("Super Security: abrir o app e todo envio, troca e ordem pedem o PIN e a biometria.")
              else t("Todo envio, troca e ordem pede a biometria ou o PIN."), style = estilo(Tipo.nota), color = Paleta.tintaSuave,
@@ -162,11 +182,11 @@ private suspend fun gravarConferenciaDoEndereco(ligada: Boolean): String? = runC
 @Composable
 internal fun LigarBiometria() {
     val escopo = rememberCoroutineScope()
-    val entrada = remember { EntradaDoPin(App.estado.pinDigitos) }
+    val entrada = remember { EntradaDoPin(App.estado.pinDigitos, App.estado.pinCodigo) }
     var trabalhando by remember { mutableStateOf(false) }
     BackHandler { entrada.limpar(); Navegacao.fechar() }
     TelaDoPin(
-        titulo = t("Confirme com o PIN"), subtitulo = t("Para ligar a biometria."), entrada = entrada, trabalhando = trabalhando,
+        titulo = if (entrada.codigo) t("Confirme com o código") else t("Confirme com o PIN"), subtitulo = t("Para ligar a biometria."), entrada = entrada, trabalhando = trabalhando,
         aoCompletar = {
             val pin = entrada.tirar()
             trabalhando = true
@@ -197,7 +217,7 @@ internal fun LigarBiometria() {
 @Composable
 private fun TrocarPin() {
     val escopo = rememberCoroutineScope()
-    val entrada = remember { EntradaDoPin(App.estado.pinDigitos) }
+    val entrada = remember { EntradaDoPin(App.estado.pinDigitos, App.estado.pinCodigo) }
     var passo by remember { mutableIntStateOf(0) }
     var atual by remember { mutableStateOf<ByteArray?>(null) }
     var novo by remember { mutableStateOf<ByteArray?>(null) }
@@ -219,7 +239,8 @@ private fun TrocarPin() {
             0 -> {
                 atual = pin
                 passo = 1
-                entrada.usarTamanhos(setOf(6))
+                // O novo comeca no tipo do atual: quem ja usa letras e numeros continua nelas (o botao troca).
+                if (App.estado.pinCodigo) entrada.escolherCodigo() else entrada.usarTamanhos(setOf(6), false)
             }
             1 -> {
                 novo = pin
@@ -249,11 +270,14 @@ private fun TrocarPin() {
                         atual = null
                         novo = null
                         passo = 0
-                        entrada.usarTamanhos(App.estado.pinDigitos)
+                        entrada.usarTamanhos(App.estado.pinDigitos, App.estado.pinCodigo)
+                        val codigoAtual = App.estado.pinCodigo
                         entrada.falhar(when (falha.codigo) {
-                            "cofre.pinErrado" -> t("O PIN atual não confere.")
+                            "cofre.pinErrado" -> if (codigoAtual) t("O código atual não confere.") else t("O PIN atual não confere.")
                             "cofre.espera" -> t("Tentativas demais. Tente de novo em %@.", Formato.duracao(falha.segundos))
-                            "cofre.malformedPIN" -> t("O PIN precisa ter 4 ou 6 números.")
+                            "cofre.malformedPIN" -> if (codigoAtual) t("O código atual não confere.") else t("O PIN precisa ter 4 ou 6 números.")
+                            // No Android a guarda do slot do PIN nunca liga; o texto existe para a recusa nao sair generica.
+                            "cofre.postQuantumHeld" -> t("Não dá para trocar o PIN agora. A proteção extra do cofre parou neste aparelho. O PIN atual continua valendo. Atualize o app e tente de novo.")
                             else -> Autorizacao.mensagemDeRecusa(falha) ?: t("Não foi possível trocar. O PIN atual continua valendo.")
                         })
                         App.recarregar()
@@ -267,19 +291,17 @@ private fun TrocarPin() {
 
     BackHandler { cancelar() }
     TelaDoPin(
-        titulo = listOf(t("Digite o PIN atual"), t("Escolha o novo PIN"), t("Repita o novo PIN"))[passo],
+        titulo = if (entrada.codigo) listOf(t("Digite o código atual"), t("Escolha o novo código"), t("Repita o novo código"))[passo]
+        else listOf(t("Digite o PIN atual"), t("Escolha o novo PIN"), t("Repita o novo PIN"))[passo],
         subtitulo = if (passo == 1) {
-            if (entrada.tamanho == 4) t("Quatro dígitos são mais fáceis de adivinhar que seis. Não use o PIN da tela do celular: quem rouba o celular geralmente já viu esse código.")
+            if (entrada.codigo) t("Para saldo alto, use 10 caracteres ou mais.")
+            else if (entrada.tamanho == 4) t("Quatro dígitos são mais fáceis de adivinhar que seis. Não use o PIN da tela do celular: quem rouba o celular geralmente já viu esse código.")
             else t("Não use o PIN da tela do celular: quem rouba o celular geralmente já viu esse código.")
         } else null,
         entrada = entrada, trabalhando = trabalhando, aoCompletar = { seguir() },
     ) {
-        // PIN de 4 digitos so com StrongBox (decisao do dono, 07/11/2026).
-        if (passo == 1 && (entrada.tamanho == 4 || app.escalibur.wallet.nucleo.Cofre.strongBoxConhecido() == 1)) {
-            BotaoTerciario(if (entrada.tamanho == 4) t("Usar PIN de 6 dígitos") else t("Usar PIN de 4 dígitos")) {
-                entrada.escolher(if (entrada.tamanho == 4) 6 else 4)
-            }
-        }
+        // PIN de 4 digitos so com StrongBox (decisao do dono, 07/11/2026); o codigo com letras e numeros, opcional (07/12/2026).
+        if (passo == 1) AlternarTipoDoPin(entrada, ofereceQuatro = app.escalibur.wallet.nucleo.Cofre.strongBoxConhecido() == 1)
         BotaoTerciario(t("Cancelar")) { cancelar() }
     }
 }

@@ -27,6 +27,8 @@ enum NEAREngineText {
         switch error {
         case ReaderError.broadcastMismatch: return .message(answerMismatch)
         case ReaderError.broadcastRejected(let reason, _): return .message(rejected(reason))
+        // Um recusou e outro ficou em silencio: o motivo aparece, sem dizer que nada saiu (revisao de 08/12/2026, B8).
+        case let error as BroadcastUnanswered: return .message(BroadcastUnansweredText.text(error.reason))
         default: return .message(broadcastUnconfirmed)
         }
     }

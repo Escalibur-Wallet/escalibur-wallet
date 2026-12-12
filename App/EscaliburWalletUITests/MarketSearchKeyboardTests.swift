@@ -5,7 +5,10 @@ import XCTest
 final class MarketSearchKeyboardTests: XCTestCase {
     func testTapOutsideClosesKeyboard() {
         let app = XCUIApplication()
-        app.launchArguments = ["-reset", "-demo", "-tela", "mercado"]
+        // A lista do Mercado vem das respostas gravadas (`-rede-gravada`, como o CoinDetailTests): o limite do CoinGecko ao vivo
+        // derrubava este teste sem nada errado no app (11/12/2026).
+        let recorded = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/rede-gravada")
+        app.launchArguments = ["-reset", "-demo", "-tela", "mercado", "-rede-gravada", recorded.path]
         app.launch()
         let search = app.textFields.firstMatch
         XCTAssertTrue(app.staticTexts["XRP"].firstMatch.waitForExistence(timeout: 30))

@@ -17,7 +17,7 @@ struct SolanaSendEngineTests {
     func engine(balance: BigUInt? = nil) async throws -> (SolanaSendEngine, RecordedSolanaNetwork, SolanaTransferBook) {
         let network = try RecordedSolanaNetwork(balance: try balance ?? F.recordedBalance())
         await network.setTokenState(try F.tolyUSDCState())
-        let book = SolanaTransferBook(resendInterval: 0)
+        let book = SolanaTransferBook(resendInterval: 0, expiryFloor: 0)
         return (SolanaSendEngine(network: network, book: book), network, book)
     }
 
@@ -86,7 +86,19 @@ struct SolanaSendEngineTests {
     @Test("SOL: saldo abaixo da taxa mais a reserva, nada a enviar")
     func spendableSOLEmpty() async throws {
         let (engine, _, _) = try await engine(balance: BigUInt(600_000))
-        #expect(try await engine.spendable(request(F.sol, to: F.exchange, amount: BigUInt())).amount.isZero)
+        let empty = try await engine.spendable(request(F.sol, to: F.exchange, amount: BigUInt()))
+        #expect(empty.amount.isZero && empty.feeShortfall == nil)
+    }
+
+    @Test("SOL: saldo fora da reserva menor que a taxa, o saldo livre e a falta em vez de zero")
+    func spendableSOLBelowFee() async throws {
+        let reserve = try F.state(balance: try F.recordedBalance()).rentExemptMinimum
+        let (engine, _, _) = try await engine(balance: reserve + 100)
+        let poor = try await engine.spendable(request(F.sol, to: F.exchange, amount: BigUInt()))
+        #expect(poor.amount == 100)
+        let shortfall = try #require(poor.feeShortfall)
+        #expect(shortfall.chain == .solana && shortfall.sendsFeeCoin && shortfall.missing.map { !$0.isZero } == true)
+        #expect(poor.reserveNote != nil && poor.feeNote == nil)
     }
 
     @Test("USDC: o saldo do token, com SOL para a taxa e para a conta de token do destino")
@@ -101,15 +113,26 @@ struct SolanaSendEngineTests {
         #expect(fresh.feeNote?.contains("criação da conta de USDC do destino") == true)
     }
 
-    @Test("USDC sem SOL para a taxa e para a conta do destino: zero, com o motivo")
+    @Test("USDC sem SOL para a taxa e para a conta do destino: o saldo do token, com a falta de SOL")
     func spendableTokenWithoutSOL() async throws {
         // Saldo gravado trocado por 0,001 SOL: nao cobre o rent de uma conta de token.
         let (engine, _, _) = try await engine(balance: BigUInt(1_000_000))
         let fresh = try await engine.spendable(request(F.usdc, to: F.nova, amount: BigUInt()))
-        #expect(fresh.amount.isZero)
-        #expect(fresh.feeNote?.hasPrefix("Falta SOL para a taxa da rede e para criar a conta de USDC") == true)
+        #expect(fresh.amount == (try F.tolyUSDCState().source.amount))
+        let shortfall = try #require(fresh.feeShortfall)
+        #expect(shortfall.chain == .solana && !shortfall.sendsFeeCoin && shortfall.tokenAccountFor == "USDC")
+        #expect(shortfall.missing.map { !$0.isZero } == true)
+        #expect(shortfall.title == "Falta SOL para a taxa")
+        #expect(shortfall.message.hasPrefix("A taxa da rede Solana e a criação da conta de USDC do destino são pagas em SOL. Receba SOL nesta carteira para enviar. Faltam cerca de "))
+        #expect(fresh.feeNote == nil)
+        // Sem SOL nenhum e destino que ja tem a conta: so a taxa falta.
+        let (broke, _, _) = try await self.engine(balance: BigUInt())
+        let plain = try await broke.spendable(request(F.usdc, to: F.exchange, amount: BigUInt()))
+        #expect(plain.amount == (try F.tolyUSDCState().source.amount))
+        #expect(plain.feeShortfall?.tokenAccountFor == nil && plain.feeShortfall?.sendsFeeCoin == false)
         // Destino que ja tem a conta de token: so a taxa, que 0,001 SOL cobre.
-        #expect(try await engine.spendable(request(F.usdc, to: F.exchange, amount: BigUInt())).amount == (try F.tolyUSDCState().source.amount))
+        let covered = try await engine.spendable(request(F.usdc, to: F.exchange, amount: BigUInt()))
+        #expect(covered.amount == (try F.tolyUSDCState().source.amount) && covered.feeShortfall == nil)
     }
 
     @Test("Token cujo mint, na rede, tem casas diferentes da lista: recusado")
@@ -393,6 +416,47 @@ struct SolanaSendEngineTests {
         #expect(text?.contains(recorded.message) == false)
     }
 
+    @Test("M1 (revisao de 08/12): o slot da leitura do blockhash vai do plano ao registro e a pergunta; o \"venceu\" nunca sai antes do piso de tempo")
+    func expiryNeedsReadSlotAndFloor() async throws {
+        let network = try RecordedSolanaNetwork(balance: try F.recordedBalance())
+        await network.setTokenState(try F.tolyUSDCState())
+        // O piso de verdade (um minuto), e nao o zero dos outros testes.
+        let book = SolanaTransferBook(resendInterval: 0)
+        let engine = SolanaSendEngine(network: network, book: book)
+        let deadline = try F.lastValidBlockHeight()
+        let signed = try await signedSend(engine, network: network)
+        let id = try await engine.broadcast([signed], chain: .solana)
+        let transfer = try #require(await book.transfer(id))
+        #expect(transfer.readSlot == 7)
+        #expect(abs(transfer.knownSince.timeIntervalSinceNow) < 60)
+        // Tudo o que a rede diz fecha "venceu": o prazo passou com folga, os tres dizem que o blockhash nao vale, nenhum
+        // historico conhece. Mas o aparelho conhece o blockhash ha segundos: quem diz isso mente a altura. Pendente.
+        await network.setHeight(deadline + 1_000)
+        await network.setFinalized([deadline + 900, deadline + 900])
+        await network.setBlockhashValid([false, false, false])
+        #expect(await engine.status(id, chain: .solana) == .pending)
+        #expect(await network.blockhashQueries.isEmpty)
+        #expect(try await SolanaTransfers.confirmation(id, transfer: transfer, network: network, now: transfer.knownSince.addingTimeInterval(SolanaTransfers.expiryFloor - 1)) == .pending)
+        // Passado o piso, a mesma resposta vence, e a pergunta do blockhash leva o slot guardado.
+        #expect(try await SolanaTransfers.confirmation(id, transfer: transfer, network: network, now: transfer.knownSince.addingTimeInterval(SolanaTransfers.expiryFloor + 1)) == .expired)
+        #expect(await network.validityReadSlots == [7])
+        // Transmitir de novo os mesmos bytes nao apaga o slot nem refaz a hora.
+        await network.setReadSlot(nil)
+        _ = try await engine.broadcast([signed], chain: .solana)
+        let again = try #require(await book.transfer(id))
+        #expect(again.readSlot == 7 && again.knownSince == transfer.knownSince)
+    }
+
+    @Test("B8: a recusa por prazo vencido (\"Blockhash not found\") nao diz que nada foi debitado")
+    func expiredRefusalText() {
+        let expired = SolanaEngineMessages.text(SolanaBroadcastError.preflightFailed("Transaction simulation failed: Blockhash not found"))
+        #expect(expired == NetworkFailureText.expiredUnsure)
+        #expect(!expired.contains("Nada foi debitado") && expired.contains("Confira a Atividade antes de enviar de novo"))
+        #expect(NetworkFailureText.text(BroadcastRejection.expired) == NetworkFailureText.expiredUnsure)
+        // A recusa por outro motivo segue como era.
+        #expect(SolanaEngineMessages.text(SolanaBroadcastError.preflightFailed("custom program error: 0x1")).contains("Nada foi debitado"))
+    }
+
     @Test("Acompanhamento pelo prazo do blockhash: pendente reenvia, vencido falha, historico confirma")
     func status() async throws {
         let (engine, network, _) = try await engine()
@@ -413,38 +477,76 @@ struct SolanaSendEngineTests {
         #expect(await engine.status(pendingID, chain: .solana) == .pending)
         await network.setFinalized([deadline + 500, deadline + 10])
         #expect(await engine.status(pendingID, chain: .solana) == .pending)
-        // Passou do prazo com folga nas duas fontes e nenhum historico conhece: venceu,
-        // nada foi debitado.
+        // Pentest final, A1: o prazo guardado passou com folga nas duas fontes e nenhum historico conhece, mas o blockhash
+        // dos bytes ainda vale para um dono (o prazo do plano veio encurtado por quem o entregou): pendente, nunca "venceu".
         await network.setFinalized([deadline + 500, deadline + 400])
+        await network.setBlockhashValid([false, true, false])
+        #expect(await engine.status(pendingID, chain: .solana) == .pending)
+        await network.setBlockhashValid([true, true, true])
+        #expect(await engine.status(pendingID, chain: .solana) == .pending)
+        // Um dono so respondendo sobre o blockhash nao prova nada.
+        await network.setBlockhashValid([false])
+        #expect(await engine.status(pendingID, chain: .solana) == .pending)
+        // O blockhash perguntado e o dos bytes assinados.
+        let wire = try SolanaWireTransaction(bytes: first.raw)
+        #expect(await network.blockhashQueries.last == wire.message.recentBlockhash)
+        // Passou do prazo com folga nas duas fontes, o blockhash nao vale mais em nenhum dono e nenhum
+        // historico conhece: venceu, nada foi debitado.
+        await network.setBlockhashValid([false, false, false])
         guard case .failed(let expired) = await engine.status(pendingID, chain: .solana) else { Issue.record("deveria vencer"); return }
         #expect(expired.hasPrefix("A transação venceu"))
 
-        // So o historico do segundo provedor conhece a transacao: nao venceu, entrou.
+        // So o historico de um provedor conhece a transacao: nao venceu, e tambem nao esta confirmada (pentest final,
+        // A3): vista por um, pendente ate o segundo dizer.
         let known = try await signedSend(engine, network: network)
         let knownID = try await engine.broadcast([known], chain: .solana)
         await network.setSecondHistory(knownID, try #require(recorded.first))
-        #expect(await engine.status(knownID, chain: .solana) == .confirmed(detail: "Finalizada na rede Solana."))
+        #expect(await engine.status(knownID, chain: .solana) == .pending)
+        #expect(await engine.lookup(unsure(knownID), chain: .solana) == .seen)
+
+        // Um dos dois sorteados diz "finalizada" e o outro nao conhece, e o historico de todos tambem nao fecha em dois:
+        // pendente. Um provedor so nao encerra o acompanhamento.
+        let single = try await signedSend(engine, network: network)
+        let singleID = try await engine.broadcast([single], chain: .solana)
+        await network.setStatus(singleID, recent: recorded[0], history: nil)
+        await network.setSecondRecent(singleID, nil)
+        await network.setSecondHistory(singleID, SolanaSignatureStatus(slot: 7, confirmationStatus: "processed", error: nil))
+        #expect(await engine.status(singleID, chain: .solana) == .pending)
+        // Um "confirmada" e o outro "finalizada": dois donos dizem que entrou, confirmada.
+        await network.setSecondRecent(singleID, SolanaSignatureStatus(slot: 7, confirmationStatus: "confirmed", error: nil))
+        #expect(await engine.status(singleID, chain: .solana) == .confirmed(detail: "Confirmada na rede Solana."))
 
         // Passou do prazo, mas o historico mostra que entrou: confirmada.
         let second = try await signedSend(engine, network: network)
         let landedID = try await engine.broadcast([second], chain: .solana)
+        #expect(Set([pendingID, knownID, singleID, landedID]).count == 4, "envios iguais com o mesmo id")
         await network.setStatus(landedID, recent: nil, history: recorded[0])
-        #expect(await engine.status(landedID, chain: .solana) == .confirmed(detail: "Finalizada na rede Solana."))
+        let landed = await engine.status(landedID, chain: .solana)
+        #expect(landed == .confirmed(detail: "Finalizada na rede Solana."), "devolveu \(landed)")
 
         // Entrou e falhou: a taxa foi cobrada; o erro do no nao aparece.
         let third = try await signedSend(engine, network: network)
         let failedID = try await engine.broadcast([third], chain: .solana)
         await network.setStatus(failedID, recent: recorded[1], history: nil)
-        guard case .failed(let reason) = await engine.status(failedID, chain: .solana) else { Issue.record("deveria falhar"); return }
+        let failed = await engine.status(failedID, chain: .solana)
+        guard case .failed(let reason) = failed else { Issue.record("deveria falhar; devolveu \(failed)"); return }
         #expect(reason.hasPrefix("A transação entrou num bloco e falhou") && !reason.contains("InsufficientFundsForRent"))
 
         // Um provedor diz que falhou e o outro que entrou: pendente, nunca "falhou" de uma fonte
         // so (auditoria de 31/10/2026).
         let fourth = try await signedSend(engine, network: network)
         let disputedID = try await engine.broadcast([fourth], chain: .solana)
+        // Cada envio e uma transacao propria: com o mesmo id, o estado gravado de um passo vazava para o seguinte (11/12/2026,
+        // no Android, com a assinatura deterministica: "confirmada" e "falhou" saiam pendentes).
+        #expect(Set([pendingID, knownID, singleID, landedID, failedID, disputedID]).count == 6)
         await network.setStatus(disputedID, recent: recorded[1], history: nil)
         await network.setSecondHistory(disputedID, recorded[0])
         #expect(await engine.status(disputedID, chain: .solana) == .pending)
+    }
+
+    func unsure(_ id: String) -> UnsureSend {
+        UnsureSend(wallet: wallet, chainID: Chain.solana.id, address: F.toly.base58, hash: id, sentAt: .now, asset: F.sol,
+                   amount: 10_000_000, recipient: F.exchange.base58)
     }
 
     @Test("Acompanhamento sem leitura ou sem prazo conhecido nunca declara vencimento")

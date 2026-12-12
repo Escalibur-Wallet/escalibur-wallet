@@ -194,8 +194,9 @@ final class UpdateGuard {
 
     private func refreshLock() {
         if heldByCalculator {
-            UpdateAlarmWindow.shared.hide()
-            UpdateRequiredWindow.shared.hide()
+            // Sem o esmaecer: travado com o app no fundo, a trava sumindo ficava para a volta, por cima da calculadora.
+            UpdateAlarmWindow.shared.hide(animated: false)
+            UpdateRequiredWindow.shared.hide(animated: false)
             return
         }
         if let alarm, !emergency {

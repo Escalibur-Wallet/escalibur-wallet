@@ -15,7 +15,10 @@ struct LimitPriceTextTests {
 
     @Test func manyZerosAreCompacted() {
         #expect(Fmt.compactZeros("0,00000000001234") == "0,0₁₀1234")
-        #expect(Fmt.compactZeros("0.0000123") == "0,0₄123")
+        // O ponto colado no Brasil o leitor nao entende: nada e resumido como se tivesse sido.
+        #expect(Fmt.compactZeros("0.0000123") == nil)
+        #expect(Fmt.compactZeros("0,0000123") == "0,0₄123")
+        #expect(Fmt.compactZeros("0,0000abc") == nil)
         #expect(Fmt.compactZeros("0,001") == nil)
         #expect(Fmt.compactZeros("12,5") == nil)
         #expect(Fmt.compactZeros("0,0000") == nil)

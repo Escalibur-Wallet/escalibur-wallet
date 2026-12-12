@@ -175,7 +175,29 @@ public struct SigningPlan: Sendable {
         let updated = PlanReview(
             kind: review.kind, title: review.title, lines: review.lines, warnings: review.warnings + fresh,
             transactionCount: review.transactionCount, recipient: review.recipient, recipientTag: review.recipientTag,
-            outgoing: review.outgoing, incomingMinimum: review.incomingMinimum, beneficiary: review.beneficiary
+            outgoing: review.outgoing, incomingMinimum: review.incomingMinimum, beneficiary: review.beneficiary,
+            acknowledgement: review.acknowledgement, worstCaseOutgoing: review.worstCaseOutgoing
+        )
+        return SigningPlan(id: id, walletID: walletID, chain: chain, review: updated, transactions: transactions, createdAt: createdAt)
+    }
+
+    /// O mesmo plano com os avisos de impacto no preco trocados por `warning`, no lugar do primeiro deles. So o compositor da
+    /// troca dividida chama (`TradePlanner.combineSplit`): na faixa vermelha, um aviso so, o da troca inteira, em vez de um
+    /// por perna. Sem aviso de impacto, o plano volta igual.
+    func replacingImpactWarnings(with warning: PlanReview.Warning) -> SigningPlan {
+        guard let first = review.warnings.firstIndex(where: { if case .highPriceImpact = $0 { true } else { false } }) else { return self }
+        var warnings = review.warnings
+        warnings[first] = warning
+        warnings = warnings.enumerated().filter { index, warning in
+            if index == first { return true }
+            if case .highPriceImpact = warning { return false }
+            return true
+        }.map(\.element)
+        let updated = PlanReview(
+            kind: review.kind, title: review.title, lines: review.lines, warnings: warnings,
+            transactionCount: review.transactionCount, recipient: review.recipient, recipientTag: review.recipientTag,
+            outgoing: review.outgoing, incomingMinimum: review.incomingMinimum, beneficiary: review.beneficiary,
+            acknowledgement: review.acknowledgement, worstCaseOutgoing: review.worstCaseOutgoing
         )
         return SigningPlan(id: id, walletID: walletID, chain: chain, review: updated, transactions: transactions, createdAt: createdAt)
     }
@@ -190,7 +212,8 @@ public struct SigningPlan: Sendable {
         let updated = PlanReview(
             kind: review.kind, title: review.title, lines: lines, warnings: review.warnings,
             transactionCount: review.transactionCount, recipient: review.recipient, recipientTag: review.recipientTag,
-            outgoing: review.outgoing, incomingMinimum: review.incomingMinimum, beneficiary: review.beneficiary
+            outgoing: review.outgoing, incomingMinimum: review.incomingMinimum, beneficiary: review.beneficiary,
+            acknowledgement: review.acknowledgement, worstCaseOutgoing: review.worstCaseOutgoing
         )
         return SigningPlan(id: id, walletID: walletID, chain: chain, review: updated, transactions: transactions, createdAt: createdAt)
     }
@@ -255,6 +278,8 @@ public struct SigningPlan: Sendable {
 public struct PlanReview: Sendable, Equatable {
     public enum Kind: String, Sendable {
         case send, swap, approve, limitOrder, cancelOrder, trustline, revoke, bridge
+        /// Tirar da conta o contrato instalado por delegacao EIP-7702 (`EVMDelegationRevoke`).
+        case removeDelegation
     }
 
     public struct Line: Sendable, Equatable {
@@ -294,7 +319,11 @@ public struct PlanReview: Sendable, Equatable {
         case lookalikeAddress(known: String)
         case noDestinationTag
         case destinationIsContract
-        case highPriceImpact(percent: Double)
+        /// O impacto no preco da troca imediata. `loss`: na faixa vermelha (a partir de 15%, `TradeImpactGap.isSevere`), quanto
+        /// o dono recebe a menos que pelo preco de uma troca pequena do mesmo par, em unidades do token comprado, medido pelo
+        /// motor na rota do plano (`TradeImpactGap.reviewWarning`); a tela mostra o aviso em vermelho, com a perda na moeda do
+        /// dono quando tem o preco (09/12/2026). `nil` abaixo de 15%, ou quando a conta nao sai (impacto de 100%).
+        case highPriceImpact(percent: Double, loss: BigUInt?)
         case unlimitedApproval
         case highFee(percentOfAmount: Double)
         case unverifiedToken(symbol: String)
@@ -308,6 +337,10 @@ public struct PlanReview: Sendable, Equatable {
         /// A cotacao nao teve com o que ser comparada: so uma fonte respondeu e o preco de
         /// referencia do mercado estava fora. O dono marcou que entende o risco (05/11/2026).
         case uncomparedPrice
+        /// A troca fica abaixo do preco de referencia do mercado (acima de 5%), medido na recotacao do plano: a revisao
+        /// repete o aviso do formulario (B6, revisao final de 08/12/2026). `bps`: o desvio. `loss`: acima de 15%, a perda
+        /// contra a referencia em unidades do token comprado; a tela a mostra na moeda do dono quando tem o preco.
+        case belowMarket(bps: Int, loss: BigUInt?)
     }
 
     /// Quanto de qual ativo, em unidades da rede. O ativo e o `Asset.id` da lista
@@ -342,12 +375,24 @@ public struct PlanReview: Sendable, Equatable {
     public let incomingMinimum: Movement?
     /// Na troca e na ordem: quem recebe o que entra. Sempre a propria conta do dono.
     public let beneficiary: String?
+    /// O que o dono tem de marcar antes de assinar, na caixa de aceite do app (a ordem nas duas: as duas podem executar,
+    /// e ele venderia o dobro). nil: nada a marcar. A tela nao deixa assinar sem a marca.
+    public let acknowledgement: String?
+    /// O que pode sair no pior caso, quando e mais que `outgoing` (a ordem nas duas: as duas executam, e sai o dobro). nil:
+    /// o mesmo que `outgoing`. E o valor que a camada de voz mede (`voiceOutgoing`); a conferencia do plano segue em `outgoing`.
+    public let worstCaseOutgoing: Movement?
+
+    /// O valor que a confirmacao por voz mede: o pior caso, quando houver.
+    public var voiceOutgoing: Movement? { worstCaseOutgoing ?? outgoing }
 
     public init(
         kind: Kind, title: String, lines: [Line], warnings: [Warning] = [], transactionCount: Int = 1,
         recipient: String? = nil, recipientTag: String? = nil,
-        outgoing: Movement? = nil, incomingMinimum: Movement? = nil, beneficiary: String? = nil
+        outgoing: Movement? = nil, incomingMinimum: Movement? = nil, beneficiary: String? = nil, acknowledgement: String? = nil,
+        worstCaseOutgoing: Movement? = nil
     ) {
+        self.acknowledgement = acknowledgement
+        self.worstCaseOutgoing = worstCaseOutgoing
         self.kind = kind
         self.title = title
         self.lines = lines

@@ -1,29 +1,29 @@
 import EscaliburCore
 import Foundation
 
-// Ordem limite em dois provedores (decisao do dono, 29/11/2026): a mesma venda vai para a CoW e
-// para a 1inch, e "a que executar primeiro, leva".
-//
-// Nada aqui depende do app para nao vender duas vezes:
-// 1. CoW executou primeiro (ou foi cancelada na rede): a ordem da 1inch traz o predicado
-//    `filledAmount(uid da CoW) == 0`, que o contrato da 1inch confere ao preencher. Ela morre
-//    sozinha (OneInchProtocol.cowNotFilledPredicate).
-// 2. 1inch executou primeiro: a CoW fica sem o token. Por isso a ordem dupla so existe quando o
-//    valor vendido e o saldo inteiro do token na conta (e nenhuma outra ordem aberta vende o
-//    mesmo token): depois do preenchimento da 1inch nao sobra nada para a CoW tirar. Se o saldo
-//    subir com as duas abertas, o app avisa (`DualLimitOrderWatch.balanceRose`).
-// 3. As autorizacoes sao exatas, cada uma no valor da ordem: nem a CoW nem a 1inch conseguem
-//    tirar mais do que a ordem, mesmo com uma assinatura antiga perdida.
+// Ordem limite em dois livros (decisao do dono, 29/11/2026): a mesma venda vai para a CoW e para a 1inch como duas ordens
+// gemeas e independentes, com a mesma quantidade, o mesmo preco limite e o mesmo prazo. O dono faz muitas ordens do mesmo
+// token em precos e quantidades diferentes (uma escada), entao nao ha regra de saldo inteiro nem de "nenhuma outra ordem
+// aberta". O que isto quer dizer, sem promessa:
+// 1. Nada na rede amarra as duas. O livro publico da 1inch recusa ordem com predicado, entao a da 1inch nao morre quando a
+//    da CoW executa; e para uma conta comum (EOA) nao ha jeito na rede de a da CoW morrer quando a da 1inch executa. As
+//    duas podem executar, e entao o dono vende o dobro, ao preco limite ou melhor. A revisao diz isso e pede o aceite.
+// 2. O app nao cancela nada sozinho (decisao do dono, 07/12/2026): o dono decide se cancela a outra pela lista (a da CoW
+//    como qualquer ordem dela; a da 1inch so na rede, `cancelOrders`, com gas). Ate essa data o dono assinava junto o
+//    cancelamento da CoW, que o vigia enviava quando a da 1inch executava; saiu. A checagem de segundo plano
+//    (`DualLimitTwin`) as vezes avisa que uma executou, mas sem servidor isso nao e garantido: os textos da tela nao
+//    prometem aviso (pedido do dono, 10/12/2026).
+// 3. Cada livro so tira ate a autorizacao exata dele e ate o saldo: a autorizacao de cada um e a soma das ordens abertas
+//    nele com esta, nunca ilimitada. Sem saldo, a ordem (a da 1inch e inteira, de uma vez) simplesmente nao executa e
+//    continua assinada ate vencer (docs/ordem-dupla.md).
+// 4. A taxa da 1inch (extensao FeeTaker) vai por cima do preco: quem executa paga o `takingAmount` mais a taxa, e o dono
+//    recebe no minimo o `takingAmount` inteiro, ou o preenchimento todo volta (docs/ordem-dupla.md, "A taxa da 1inch").
 
 public enum DualLimitRefusal: Error, Equatable, Sendable {
     /// A rede nao tem a 1inch e a CoW (OneInchProtocol.supportsDual).
     case unsupportedChain
     /// So ordem limite (nao troca imediata nem em partes).
     case notALimitOrder
-    /// O valor nao e o saldo inteiro do token: com sobra, as duas poderiam executar.
-    case notWholeBalance(amount: BigUInt, balance: BigUInt)
-    /// Ha outra ordem aberta vendendo o mesmo token (na CoW ou na 1inch).
-    case otherOpenOrders
     /// Comprar a moeda nativa: a CoW entrega nativa e a 1inch entregaria embrulhada; as duas
     /// ordens tem de prometer o mesmo.
     case nativeBuyNotSupported
@@ -47,15 +47,20 @@ public struct OneInchChainState: Sendable {
     /// (`bitInvalidatorForOrder(dono, faixa)`), que tem de ser zero.
     public let slot: UInt64
     public let slotWord: BigUInt
-    /// Quanto as ordens abertas da 1inch deste dono vendem do mesmo token.
+    /// Quanto as ordens abertas da 1inch deste dono vendem do mesmo token (as que a rede diz que ainda valem): a
+    /// autorizacao exata ao contrato da 1inch e esta soma mais a ordem nova.
     public let openSellTotal: BigUInt
+    /// Os termos da taxa da 1inch para o par (`OneInchClient.feeTerms`, do `/fee-info` no momento do
+    /// plano), ja conferidos: taxa no teto, sem integrador. O contrato e quem recebe a taxa sao os compilados.
+    public let fee: OneInchFeeTerms
 
-    public init(network: EVMNetworkState, allowance: BigUInt, slot: UInt64, slotWord: BigUInt, openSellTotal: BigUInt) {
+    public init(network: EVMNetworkState, allowance: BigUInt, slot: UInt64, slotWord: BigUInt, openSellTotal: BigUInt, fee: OneInchFeeTerms) {
         self.network = network
         self.allowance = allowance
         self.slot = slot
         self.slotWord = slotWord
         self.openSellTotal = openSellTotal
+        self.fee = fee
     }
 }
 
@@ -63,7 +68,8 @@ public struct OneInchChainState: Sendable {
 /// ordem sem execucao parcial usa o bit `nonce & 0xff` da faixa, que liga quando ela e preenchida
 /// e tambem quando e cancelada. Para a rede provar qual dos dois aconteceu, cada ordem da
 /// Escalibur tem uma faixa so dela, sorteada, e usa o bit 0:
-///   - preenchida: so o bit 0 ligado;
+///   - preenchida: so o bit 0 ligado (o `cancelOrder` avulso, fora deste app, da a mesma palavra: a prova de
+///     execucao e o evento `OrderFilled`, nunca a palavra sozinha);
 ///   - cancelada pelo dono: bits 0 e 1 ligados (o cancelamento sempre liga os dois, na mesma
 ///     transacao, por `cancelOrders`).
 /// Nada fica guardado no aparelho (serve a fria, que nao guarda nada): a faixa vem da propria ordem.
@@ -87,7 +93,9 @@ public enum OneInchNonces {
     public enum SlotState: Sendable, Equatable {
         /// Bit 0 desligado: a ordem ainda pode ser preenchida.
         case open
-        /// So o bit 0: preenchida (prova na rede).
+        /// So o bit 0: preenchida, ou cancelada por um `cancelOrder(makerTraits, hash)` avulso (pelo site da 1inch), que liga
+        /// o mesmo bit sem `OrderFilled`. A palavra sozinha nao prova execucao (pentest final de 07/12/2026): quem afirma
+        /// "executou" procura o `OrderFilled` da ordem nas duas fontes. Para o refazer vale o lado seguro: nao refaz.
         case filled
         /// Bits 0 e 1: o dono cancelou pela Escalibur.
         case cancelled
@@ -133,39 +141,35 @@ public enum OneInchNonces {
 }
 
 extension OneInchOrder {
-    /// Uma ordem so da 1inch (sem irma na CoW): sem extensao, um preenchimento so, inteiro.
-    public init(solo intent: CoWLimitOrderIntent, sellToken: EVMAddress, buyToken: EVMAddress, validTo: UInt32, nonce: UInt64) throws {
+    /// Uma ordem da 1inch, so nela ou gemea de uma da CoW (a mesma forma): a extensao FeeTaker sem predicado, um
+    /// preenchimento so, inteiro. O `salt`: os 96 bits de cima de keccak(semente da ordem), os 160 de baixo de keccak(extensao).
+    public init(solo intent: CoWLimitOrderIntent, sellToken: EVMAddress, buyToken: EVMAddress, validTo: UInt32, nonce: UInt64,
+                fee: OneInchFeeTerms) throws {
         guard OneInchProtocol.supports(intent.chain) else { throw OneInchError.unsupportedChain }
-        let traits = try OneInchProtocol.soloTraits(expiration: UInt64(validTo), nonce: nonce)
-        let seed = Array("escalibur-1inch-solo".utf8) + intent.owner.bytes + sellToken.bytes + buyToken.bytes
-            + (intent.sellAmount.bigEndianBytes(padTo: 32) ?? []) + (intent.buyAmount.bigEndianBytes(padTo: 32) ?? [])
-            + (traits.bigEndianBytes(padTo: 32) ?? [])
-        self.init(chain: intent.chain, salt: BigUInt(bigEndian: Hash.keccak256(seed)), maker: intent.owner, receiver: intent.owner,
+        let traits = try OneInchProtocol.makerTraits(expiration: UInt64(validTo), nonce: nonce)
+        let ext = try OneInchProtocol.feeExtension(chain: intent.chain, receiver: intent.owner, terms: fee)
+        self.init(chain: intent.chain,
+                  salt: OneInchProtocol.salt(extension: ext, seed: Self.soloSeed(owner: intent.owner, sellToken: sellToken, buyToken: buyToken,
+                                                                                  making: intent.sellAmount, taking: intent.buyAmount, traits: traits)),
+                  maker: intent.owner, receiver: OneInchProtocol.feeTaker,
                   makerAsset: sellToken, takerAsset: buyToken, makingAmount: intent.sellAmount, takingAmount: intent.buyAmount,
-                  makerTraits: traits, extensionData: [])
+                  makerTraits: traits, extensionData: ext)
     }
 
-    /// A conferencia da ordem so da 1inch: recebe o dono, sem extensao, so os traits da Escalibur.
-    public func checkSolo(owner: EVMAddress) throws {
-        guard OneInchProtocol.supports(chain) else { throw OneInchError.unsupportedChain }
-        guard maker == owner, receiver == owner else { throw OneInchError.receiverNotOwner }
-        let expiration = OneInchProtocol.expiration(ofTraits: makerTraits)
-        let nonce = OneInchProtocol.nonce(ofTraits: makerTraits)
-        guard expiration > 0, extensionData.isEmpty,
-              (try? OneInchProtocol.soloTraits(expiration: expiration, nonce: nonce)) == makerTraits
-        else { throw OneInchError.unexpectedTraits }
+    /// A semente do `salt`: "escalibur-1inch-solo", dono, tokens, valores e traits (com a faixa sorteada, entao duas ordens
+    /// iguais da escada tem salts diferentes). A mesma na gemea de uma ordem nas duas.
+    public static func soloSeed(owner: EVMAddress, sellToken: EVMAddress, buyToken: EVMAddress, making: BigUInt, taking: BigUInt, traits: BigUInt) -> [UInt8] {
+        Array("escalibur-1inch-solo".utf8) + owner.bytes + sellToken.bytes + buyToken.bytes
+            + (making.bigEndianBytes(padTo: 32) ?? []) + (taking.bigEndianBytes(padTo: 32) ?? [])
+            + (traits.bigEndianBytes(padTo: 32) ?? [])
     }
 }
 
 extension OneInchProtocol {
-    /// Os traits da ordem sem irma: sem o bit de extensao.
-    public static func soloTraits(expiration: UInt64, nonce: UInt64) throws -> BigUInt {
-        try makerTraits(expiration: expiration, nonce: nonce) - hasExtensionFlag
-    }
-
     /// A regra da mensagem tipada da 1inch: dominio e tipo compilados, e o conteudo igual a ordem
-    /// montada. A extensao nao entra na mensagem; o `salt` a amarra (os 160 bits de baixo sao os
-    /// de keccak(extensao)), entao conferir o `salt` e conferir o predicado.
+    /// montada, que tem de passar na conferencia da Escalibur (`checkSolo`). A extensao nao entra na
+    /// mensagem; o `salt` a amarra (os 160 bits de baixo sao os de keccak(extensao)), entao conferir o
+    /// `salt` e conferir a extensao inteira: a FeeTaker, o dono como recebedor final, a taxa e a falta de predicado.
     static func orderRule(order: OneInchOrder) -> EIP712Rule {
         EIP712Rule(
             chain: order.chain, verifyingContract: router, primaryType: "Order",
@@ -177,8 +181,10 @@ extension OneInchProtocol {
                 default: return nil
                 }
             }
-            guard text("maker").flatMap({ try? EVMAddress($0) }) == owner,
-                  text("receiver").flatMap({ try? EVMAddress($0) }) == owner,
+            guard (try? order.checkSolo(owner: owner)) != nil,
+                  text("maker").flatMap({ try? EVMAddress($0) }) == owner,
+                  text("receiver").flatMap({ try? EVMAddress($0) }) == OneInchProtocol.feeTaker,
+                  order.receiver == OneInchProtocol.feeTaker, order.maker == owner,
                   text("makerAsset").flatMap({ try? EVMAddress($0) }) == order.makerAsset,
                   text("takerAsset").flatMap({ try? EVMAddress($0) }) == order.takerAsset,
                   text("makingAmount") == order.makingAmount.decimalString,
@@ -195,59 +201,142 @@ public struct OneInchLimitOrderPlan: Sendable {
     public let signingPlan: SigningPlan
     public let order: OneInchOrder
     public let orderHash: [UInt8]
-    /// O UID da irma na CoW, ou nil na ordem so da 1inch.
+    /// O UID da gemea na CoW, ou nil na ordem so da 1inch. So registro: nada na ordem assinada aponta para ela.
     public let cowUID: [UInt8]?
+    /// A taxa de cada transacao deste lado (a autorizacao ao contrato da 1inch, uma ou duas), na ordem delas.
+    public var feeQuotes: [EVMFeeQuote] = []
 }
 
 public struct DualLimitOrderPlan: Sendable {
     public let cow: CoWLimitOrderPlan
     public let oneInch: OneInchLimitOrderPlan
-    /// As duas para assinar de uma vez, nesta ordem: as transacoes da CoW (autorizacao, embrulho),
-    /// a autorizacao a 1inch, a ordem da CoW e a da 1inch. Os nonces ja seguem essa ordem.
+    /// Tudo para assinar de uma vez, nesta ordem: as transacoes da CoW (autorizacao, embrulho), a autorizacao a 1inch, a
+    /// ordem da CoW e a da 1inch. Os nonces ja seguem essa ordem. Nada mais: nenhum cancelamento vai junto.
     public let signingPlan: SigningPlan
 
-    /// Quantas transacoes vao a rede antes das ordens (todas as que nao sao a assinatura de uma ordem).
-    public var prerequisiteCount: Int { signingPlan.transactions.count - 2 }
-    public var cowSignatureIndex: Int { signingPlan.transactions.count - 2 }
-    public var oneInchSignatureIndex: Int { signingPlan.transactions.count - 1 }
+    /// Quantas mensagens assinadas fecham o plano: as duas ordens.
+    public static let messageCount = 2
+    /// Quantas transacoes vao a rede antes das ordens (todas as que nao sao mensagem assinada).
+    public var prerequisiteCount: Int { signingPlan.transactions.count - Self.messageCount }
+    public var cowSignatureIndex: Int { signingPlan.transactions.count - Self.messageCount }
+    public var oneInchSignatureIndex: Int { signingPlan.transactions.count - Self.messageCount + 1 }
 }
 
-/// Onde a ordem limite vai: so na CoW (como sempre), so na 1inch, ou nas duas ("a que executar
-/// primeiro, leva").
+/// Onde a ordem limite vai: so na CoW (como sempre), so na 1inch, ou nas duas (duas ordens gemeas e independentes).
 public enum LimitOrderVenue: String, Sendable, CaseIterable, Codable {
     case cow, oneInch, both
+
+    /// O livro de uma ordem limite nova antes de o dono escolher: nas duas (pedido do dono, 07/12/2026). O livro que vale de
+    /// fato e sempre o de `effective`.
+    public static let preferred: LimitOrderVenue = .both
+
+    /// Os livros que a escolha oferece para esta ordem, o mesmo no iOS e no Android. So a CoW: a Escalibur Cold com firmware
+    /// anterior a 2.13.1.6 (`cold`: quem chama passa a fria que ainda nao monta a 1inch, `ColdBatch.signsOneInch`), a rede sem a 1inch (`OneInchProtocol.supports`), e a edicao de uma
+    /// ordem aberta (editar substitui uma ordem so da CoW). Nas duas: a rede com as duas (`supportsDual`) e a compra que nao e
+    /// a moeda nativa (`DualLimitRefusal.nativeBuyNotSupported`). So na 1inch: tambem a venda que nao e a nativa (a 1inch
+    /// nao embrulha). Sem par escolhido, conta como token.
+    ///
+    /// `support`: o que os livros disseram deste par (`LimitOrderPairSupport`). A CoW que nao negocia o token sai, e com
+    /// ela "Nas duas"; o token comprado que cobra taxa em cada transferencia nao tem livro nenhum (lista vazia: a tela nao
+    /// oferece ordem limite, e o motor recusa).
+    public static func options(chain: Chain, sell: Asset?, buy: Asset?, cold: Bool, editing: Bool = false,
+                               support: LimitOrderPairSupport = .open) -> [LimitOrderVenue] {
+        guard support != .transferFee else { return [] }
+        let cowTrades = support == .open
+        guard !cold, !editing, OneInchProtocol.supports(chain) else { return cowTrades ? [.cow] : [] }
+        let nativeBuy = buy?.kind == .native
+        let nativeSell = sell?.kind == .native
+        var out: [LimitOrderVenue] = []
+        if cowTrades, OneInchProtocol.supportsDual(chain), !nativeBuy { out.append(.both) }
+        if !nativeBuy, !nativeSell { out.append(.oneInch) }
+        return out + (cowTrades ? [.cow] : [])
+    }
+
+    /// O livro que a ordem usa de fato: o escolhido, se esta ordem o aceita (`options`); senao, so a CoW. A tela marca este,
+    /// nunca "Nas duas" quando a ordem iria so para a CoW.
+    /// Com a CoW fora deste par (`support`), o primeiro livro que sobra; sem livro nenhum, a CoW, que o motor recusa (a
+    /// tela nao deixa criar: `options` vazio).
+    public static func effective(_ chosen: LimitOrderVenue, chain: Chain, sell: Asset?, buy: Asset?, cold: Bool,
+                                 editing: Bool = false, support: LimitOrderPairSupport = .open) -> LimitOrderVenue {
+        let offered = options(chain: chain, sell: sell, buy: buy, cold: cold, editing: editing, support: support)
+        return offered.contains(chosen) ? chosen : (support == .open ? .cow : offered.first ?? .cow)
+    }
+}
+
+/// O que os livros da ordem limite dizem de um par, antes de qualquer assinatura (pedido do dono em 08/12/2026: a ordem de
+/// compra de um token que a CoW nao negocia so falhava depois de ele assinar e pagar as autorizacoes).
+public enum LimitOrderPairSupport: String, Sendable, Codable, Equatable {
+    /// Nada a dizer: os livros da rede valem (ou a consulta nao respondeu, e tudo segue como antes).
+    case open
+    /// A CoW recusa o token (lista de bloqueio dela, ou a simulacao dela). A 1inch pode.
+    case cowRefuses
+    /// A CoW recusa, e o token VENDIDO cobra taxa em cada transferencia: na 1inch o tomador recebe menos do que a ordem
+    /// diz, e so preenche se o preco cobrir a taxa.
+    case transferFeeOnSell
+    /// A CoW recusa, e o token COMPRADO cobra taxa em cada transferencia: a FeeTaker da 1inch recebe menos do que repassa,
+    /// e o preenchimento reverte (`TransferFeeProbe`). Nenhum livro executa.
+    case transferFee
+
+    /// Editar e Renovar, antes de cancelar a ordem antiga: a CoW nao respondeu se negocia o par da ordem nova. A antiga
+    /// nao e cancelada (o mesmo texto no iOS e no Android).
+    public static let unanswered = kitText("Não deu para conferir com a CoW agora. Tente de novo.")
+
+    /// O aviso da tela e a recusa do motor; `nil` sem nada a dizer. `oneInchOffered`: "So 1inch" esta entre as opcoes
+    /// desta ordem (`LimitOrderVenue.options`).
+    public func notice(oneInchOffered: Bool) -> String? {
+        switch self {
+        case .open:
+            return nil
+        case .transferFee:
+            return kitText("Este token cobra taxa em cada transferência. A CoW e a 1inch não executam ordem limite com ele. Use a troca imediata.")
+        case .transferFeeOnSell:
+            return oneInchOffered
+                ? kitText("Este token cobra taxa em cada transferência. A CoW não negocia com ele. Pela 1inch a ordem pode demorar ou não executar.")
+                : kitText("Este token cobra taxa em cada transferência. A CoW não negocia com ele. Use a troca imediata.")
+        case .cowRefuses:
+            return oneInchOffered
+                ? kitText("A CoW não negocia este token. A ordem pode ir só pela 1inch.")
+                : kitText("A CoW não negocia este token. Use a troca imediata.")
+        }
+    }
 }
 
 public enum DualLimitPlanner {
-    /// As duas ordens da mesma venda. A da CoW e montada pelo `CoWPlanner` de sempre (mesmas
-    /// conferencias); a da 1inch e a irma dela, com o predicado.
-    /// `balanceCeiling`: o saldo do token vendido pelo maior das fontes (o `cowState` traz o menor).
+    /// As duas ordens da mesma venda. A da CoW e montada pelo `CoWPlanner` de sempre (mesmas conferencias, a autorizacao
+    /// exata na soma das ordens abertas na CoW com esta); a da 1inch e uma ordem so da 1inch com os mesmos valores e o mesmo
+    /// prazo (a autorizacao exata na soma das abertas na 1inch com esta). Nenhuma das duas sabe da outra na rede.
+    /// `backgroundWatch`: a carteira entra na checagem de segundo plano (a carteira com passphrase nao entra; no iPhone, so
+    /// com a atualizacao em segundo plano ligada). Nao muda mais o texto da revisao: ela nao promete aviso em nenhum caso
+    /// (pedido do dono, 10/12/2026).
     public static func plan(
         walletID: UUID, account: EVMAccount, intent: CoWLimitOrderIntent, cowState: CoWChainState,
-        oneInchState: OneInchChainState, balanceCeiling: BigUInt? = nil, speed: EVMFeeSpeed = .normal, now: Date = .now
+        oneInchState: OneInchChainState, backgroundWatch: Bool = true, speed: EVMFeeSpeed = .normal,
+        now: Date = .now
     ) throws -> DualLimitOrderPlan {
         let chain = intent.chain
         guard OneInchProtocol.supportsDual(chain) else { throw DualLimitRefusal.unsupportedChain }
         guard intent.style == .limit else { throw DualLimitRefusal.notALimitOrder }
         guard intent.buy.contract != nil else { throw DualLimitRefusal.nativeBuyNotSupported }
-        guard cowState.openOrdersSellTotal.isZero, oneInchState.openSellTotal.isZero else { throw DualLimitRefusal.otherOpenOrders }
-        // O saldo inteiro: depois que uma executa, nao sobra nada para a outra.
-        let wrapping = intent.sell.isNative
-        let held = max(cowState.sellToken.balance, balanceCeiling ?? 0)
-        let available = held + (wrapping ? intent.sellAmount : 0)
-        guard available == intent.sellAmount else {
-            throw DualLimitRefusal.notWholeBalance(amount: intent.sellAmount, balance: available)
-        }
 
+        // A CoW como qualquer ordem dela: com outras abertas no mesmo token (a escada), a autorizacao ao VaultRelayer e a
+        // soma exata, e a soma tem de caber no saldo.
         let cow: CoWLimitOrderPlan
         do {
-            cow = try CoWPlanner.planLimitOrder(walletID: walletID, account: account, intent: intent, state: cowState, speed: speed, now: now)
+            cow = try CoWPlanner.planLimitOrder(walletID: walletID, account: account, intent: intent, state: cowState,
+                                                stackingConfirmed: true, speed: speed, now: now)
         } catch let refusal as CoWRefusal {
             throw DualLimitRefusal.cow(refusal)
         }
+        // A 1inch como a ordem so dela: a soma das abertas nela com esta tem de caber no saldo (com o embrulho deste plano,
+        // vendendo a nativa), e a autorizacao ao contrato da 1inch e essa soma, exata.
+        let oneInchTotal = oneInchState.openSellTotal + intent.sellAmount
+        let available = cowState.sellToken.balance + (intent.sell.isNative ? intent.sellAmount : 0)
+        guard available >= oneInchTotal else {
+            throw DualLimitRefusal.cow(.insufficientBalance(needed: oneInchTotal, available: available))
+        }
         let oneInch = try planOneInch(
             walletID: walletID, account: account, intent: intent, state: oneInchState, cowPlan: cow,
-            tokenHasCode: cowState.sellToken.contractHasCode, speed: speed, now: now
+            tokenHasCode: cowState.sellToken.contractHasCode, approvalTotal: oneInchTotal, speed: speed, now: now
         )
         // A taxa maxima das transacoes dos dois lados, mais o valor embrulhado, cabe no saldo
         // nativo (o CoWPlanner conferiu so o lado dele).
@@ -259,14 +348,15 @@ public enum DualLimitPlanner {
         }
         let cowTx = cow.signingPlan.transactions
         let oneTx = oneInch.signingPlan.transactions
-        let transactions = Array(cowTx.dropLast()) + Array(oneTx.dropLast()) + [cowTx[cowTx.count - 1], oneTx[oneTx.count - 1]]
+        let transactions: [any SignableTransaction] = Array(cowTx.dropLast()) + Array(oneTx.dropLast())
+            + [cowTx[cowTx.count - 1], oneTx[oneTx.count - 1]]
         // Os nonces das transacoes seguem em sequencia (a 1inch ja comeca depois da CoW).
         let nonces = transactions.compactMap { ($0 as? EVMTransaction)?.nonce }
         guard nonces == nonces.sorted(), Set(nonces).count == nonces.count,
               nonces.isEmpty || nonces.last! - nonces.first! == UInt64(nonces.count - 1)
         else { throw DualLimitRefusal.plan(.nonceSourcesDisagree) }
         let review = dualReview(intent: intent, cow: cow.signingPlan.review, oneInch: oneInch.signingPlan.review,
-                                transactionCount: transactions.count)
+                                transactionCount: transactions.count, backgroundWatch: backgroundWatch, feeQuotes: cow.feeQuotes + oneInch.feeQuotes)
         let signing = SigningPlan(walletID: walletID, chain: chain, review: review, transactions: transactions, createdAt: now)
         return DualLimitOrderPlan(cow: cow, oneInch: oneInch, signingPlan: signing)
     }
@@ -287,9 +377,10 @@ public enum DualLimitPlanner {
                                tokenHasCode: sellTokenState.contractHasCode, approvalTotal: approvalTotal, speed: speed, now: now)
     }
 
+    /// `approvalTotal`: a autorizacao exata ao contrato da 1inch, a soma das ordens abertas nela com esta.
     static func planOneInch(
         walletID: UUID, account: EVMAccount, intent: CoWLimitOrderIntent, state: OneInchChainState, cowPlan: CoWLimitOrderPlan?,
-        tokenHasCode: Bool, approvalTotal: BigUInt? = nil, speed: EVMFeeSpeed, now: Date
+        tokenHasCode: Bool, approvalTotal: BigUInt, speed: EVMFeeSpeed, now: Date
     ) throws -> OneInchLimitOrderPlan {
         let chain = intent.chain
         guard state.network.chain.id == chain.id else { throw DualLimitRefusal.plan(.chainMismatch) }
@@ -300,14 +391,18 @@ public enum DualLimitPlanner {
         let order: OneInchOrder
         let sellToken: EVMToken
         do {
-            if let cowPlan {
-                order = try OneInchOrder(sibling: cowPlan.order, cowUID: cowPlan.uid, owner: account.address, nonce: nonce)
-                try order.check(owner: account.address, cowUID: cowPlan.uid)
-            } else {
-                guard let buy = intent.buy.contract, let token = intent.orderSellToken else { throw DualLimitRefusal.nativeBuyNotSupported }
-                let validTo = UInt32(min(Double(UInt32.max), (now.timeIntervalSince1970 + intent.validFor).rounded(.down)))
-                order = try OneInchOrder(solo: intent, sellToken: token.contract, buyToken: buy, validTo: validTo, nonce: nonce)
-                try order.checkSolo(owner: account.address)
+            guard let buy = intent.buy.contract, let token = intent.orderSellToken else { throw DualLimitRefusal.nativeBuyNotSupported }
+            // A gemea vence junto com a da CoW (o mesmo `validTo`); so na 1inch, o prazo conta de agora.
+            let validTo = cowPlan?.order.validTo
+                ?? UInt32(min(Double(UInt32.max), (now.timeIntervalSince1970 + intent.validFor).rounded(.down)))
+            order = try OneInchOrder(solo: intent, sellToken: token.contract, buyToken: buy, validTo: validTo, nonce: nonce, fee: state.fee)
+            try order.checkSolo(owner: account.address)
+            if let cow = cowPlan?.order {
+                // A mesma venda dos dois lados: tokens, quantidade, minimo, prazo e o dono como destinatario.
+                guard cow.sellToken == order.makerAsset, cow.buyToken == order.takerAsset, cow.sellAmount == order.makingAmount,
+                      cow.buyAmount == order.takingAmount, UInt64(cow.validTo) == OneInchProtocol.expiration(ofTraits: order.makerTraits),
+                      cow.receiver == account.address
+                else { throw OneInchError.unexpectedTraits }
             }
             guard let token = intent.orderSellToken, token.contract == order.makerAsset else { throw OneInchError.unexpectedTraits }
             sellToken = token
@@ -317,11 +412,12 @@ public enum DualLimitPlanner {
 
         // Os nonces das transacoes deste lado vem depois das da CoW.
         var transactions = [any SignableTransaction]()
+        var feeQuotes = [EVMFeeQuote]()
         let firstNonce: UInt64
         do {
             let cowTransactions = cowPlan?.signingPlan.transactions.filter { $0 is EVMTransaction }.count ?? 0
             firstNonce = try EVMFeeCalculator.nonce(state.network) + UInt64(cowTransactions)
-            let total = approvalTotal ?? order.makingAmount
+            let total = approvalTotal
             if state.allowance != total {
                 let shifted = EVMNetworkState(
                     chain: state.network.chain, pendingNonces: [firstNonce, firstNonce], localNextNonce: nil, localPendingCount: 0,
@@ -336,6 +432,10 @@ public enum DualLimitPlanner {
                     policy: EVMCallPolicy(approvedSpenders: [OneInchProtocol.router]), speed: speed, now: now
                 )
                 transactions += approve.transactions
+                // A mesma taxa com que `planApprove` montou cada transacao (o mesmo estado e a mesma velocidade): a revisao
+                // mostra o que a autorizacao custa.
+                let quote = try EVMFeeCalculator.quote(chain: chain, state: shifted, speed: speed, format: .eip1559, plainTransfer: false)
+                feeQuotes = Array(repeating: quote, count: approve.transactions.count)
             }
         } catch let error as EVMPlanError {
             throw DualLimitRefusal.plan(error)
@@ -347,31 +447,73 @@ public enum DualLimitPlanner {
         guard message.digest == (try order.orderHash()) else { throw DualLimitRefusal.oneInch(.unexpectedTraits) }
         transactions.append(message)
 
-        let review = oneInchReview(intent: intent, order: order, sellToken: sellToken, approves: transactions.count - 1,
-                                   sibling: cowPlan != nil, firstNonce: firstNonce)
+        let review = oneInchReview(intent: intent, order: order, owner: account.address, fee: state.fee, sellToken: sellToken,
+                                   approves: transactions.count - 1, approvalTotal: approvalTotal, openTotal: state.openSellTotal,
+                                   twin: cowPlan != nil, firstNonce: firstNonce, feeQuotes: feeQuotes)
         let plan = SigningPlan(walletID: walletID, chain: chain, review: review, transactions: transactions, createdAt: now)
-        return OneInchLimitOrderPlan(signingPlan: plan, order: order, orderHash: message.digest, cowUID: cowPlan?.uid)
+        return OneInchLimitOrderPlan(signingPlan: plan, order: order, orderHash: message.digest, cowUID: cowPlan?.uid, feeQuotes: feeQuotes)
     }
 
-    /// A revisao das duas juntas: a venda uma vez so (so uma das duas pode executar, o saldo e um
-    /// so), e as linhas de cada provedor, sob o nome dele.
-    static func dualReview(intent: CoWLimitOrderIntent, cow: PlanReview, oneInch: PlanReview, transactionCount: Int) -> PlanReview {
+    /// A taxa da rede de um plano, somada sobre todas as transacoes dele (cada uma com a sua taxa): a estimada e a maxima, os
+    /// mesmos rotulos da ordem da CoW. Sem transacao, nada.
+    static func networkFeeLines(_ quotes: [EVMFeeQuote], chain: Chain) -> [PlanReview.Line] {
+        guard !quotes.isEmpty else { return [] }
+        let native = TradeAsset.native(chain)
+        let expected = quotes.reduce(BigUInt()) { $0 + $1.expectedCost }
+        let maximum = quotes.reduce(BigUInt()) { $0 + $1.maxCost }
+        return [.init(networkFeeExpectedLabel, TradeText.amount(expected, native)),
+                .init(networkFeeMaximumLabel, TradeText.amount(maximum, native))]
+    }
+
+    static var networkFeeExpectedLabel: String { kitText("Taxa da rede (estimada)") }
+    static var networkFeeMaximumLabel: String { kitText("Taxa da rede (máxima)") }
+
+    /// O texto da revisao da ordem nas duas e do aceite (`PlanReview.acknowledgement`), iguais no iOS e no Android. Sem
+    /// promessa de aviso: sem servidor, o app nao garante avisar quando uma executa (pedido do dono, 10/12/2026).
+    public static func dualWhereText() -> String {
+        kitText("A ordem vai para a CoW e para a 1inch, como duas ordens separadas. As duas podem executar: nesse caso você vende o dobro desta quantidade ao preço limite ou melhor. Se uma executar, a outra continua valendo até o prazo ou até você cancelar.")
+    }
+
+    public static func dualAcknowledgementText(double: String) -> String {
+        kitText("Entendo que as duas ordens podem executar e que, nesse caso, vendo \(double) ao preço limite ou melhor.")
+    }
+
+    /// A revisao das duas juntas: o que pode acontecer dito primeiro, com o aceite obrigatorio, e depois as linhas de cada
+    /// livro, sob o nome dele. A venda aparece uma vez (`outgoing`), a de uma ordem; o pior caso, o dobro, esta no aceite e em
+    /// `worstCaseOutgoing` (o valor que a camada de voz mede).
+    static func dualReview(intent: CoWLimitOrderIntent, cow: PlanReview, oneInch: PlanReview, transactionCount: Int,
+                           backgroundWatch: Bool = true, feeQuotes: [EVMFeeQuote] = []) -> PlanReview {
+        let double = TradeText.amount(intent.sellAmount * BigUInt(2), intent.sell)
         var lines: [PlanReview.Line] = [
-            .init(kitText("Onde"), kitText("Na CoW e na 1inch ao mesmo tempo. A primeira que executar leva, e a outra deixa de valer")),
-            .init(kitText("Por que é seguro"), kitText("A ordem vende o saldo inteiro deste token. Depois que uma executa, não sobra nada para a outra vender, e a da 1inch tem na própria rede a condição de só valer enquanto a da CoW não executou")),
+            .init(kitText("Onde"), dualWhereText()),
+            .init(kitText("Se as duas executarem"), kitText("Você vende \(double) no total, cada metade ao preço limite ou melhor. Cada livro só tira até a autorização dele e até o saldo da carteira.")),
         ]
-        lines += cow.lines.map { PlanReview.Line(kitText("CoW: \($0.label)"), $0.value, verbatim: $0.verbatim, role: $0.role) }
-        lines += oneInch.lines.map { PlanReview.Line(kitText("1inch: \($0.label)"), $0.value, verbatim: $0.verbatim, role: $0.role) }
+        // O dono decide se cancela a outra. A linha e a mesma com ou sem a checagem de segundo plano (`backgroundWatch` nao
+        // escolhe mais texto): a checagem as vezes avisa, mas sem servidor nao e garantida, entao a revisao nao promete aviso
+        // (pedido do dono, 10/12/2026). Quem mostra qual ainda vale e a lista de ordens.
+        lines.append(.init(kitText("Se uma executar"), kitText("A outra continua valendo até o prazo ou até você cancelar. A lista de ordens mostra qual ainda vale.")))
+        lines.append(.init(kitText("Cancelar a outra"), kitText("A da CoW, pela lista de ordens. A da 1inch, só na rede, pagando a taxa da rede, mostrada antes de assinar.")))
+        // A taxa da rede uma vez so, somada sobre todas as transacoes do plano (as autorizacoes dos dois livros e o embrulho),
+        // e nao a de cada lado: a soma e o que sai da carteira (revisao de seguranca de 07/12/2026).
+        let feeLabels: Set<String> = [networkFeeExpectedLabel, networkFeeMaximumLabel]
+        lines += cow.lines.filter { !feeLabels.contains($0.label) }
+            .map { PlanReview.Line(kitText("CoW: \($0.label)"), $0.value, verbatim: $0.verbatim, role: $0.role) }
+        lines += oneInch.lines.filter { !feeLabels.contains($0.label) }
+            .map { PlanReview.Line(kitText("1inch: \($0.label)"), $0.value, verbatim: $0.verbatim, role: $0.role) }
+        lines += networkFeeLines(feeQuotes, chain: intent.chain)
         return PlanReview(
             kind: .limitOrder,
             title: kitText("Ordem limite na CoW e na 1inch: vender \(TradeText.amount(intent.sellAmount, intent.sell)) por \(intent.buy.symbol)"),
             lines: lines, warnings: cow.warnings + oneInch.warnings, transactionCount: transactionCount,
-            outgoing: cow.outgoing, incomingMinimum: cow.incomingMinimum, beneficiary: cow.beneficiary
+            outgoing: cow.outgoing, incomingMinimum: cow.incomingMinimum, beneficiary: cow.beneficiary,
+            acknowledgement: dualAcknowledgementText(double: double),
+            worstCaseOutgoing: cow.outgoing.map { PlanReview.Movement(assetID: $0.assetID, amount: $0.amount * BigUInt(2)) }
         )
     }
 
-    static func oneInchReview(intent: CoWLimitOrderIntent, order: OneInchOrder, sellToken: EVMToken, approves: Int,
-                              sibling: Bool, firstNonce: UInt64) -> PlanReview {
+    static func oneInchReview(intent: CoWLimitOrderIntent, order: OneInchOrder, owner: EVMAddress, fee: OneInchFeeTerms, sellToken: EVMToken,
+                              approves: Int, approvalTotal: BigUInt, openTotal: BigUInt, twin: Bool, firstNonce: UInt64,
+                              feeQuotes: [EVMFeeQuote] = []) -> PlanReview {
         let expiry = NumberStyle.current.utcStamp(Date(timeIntervalSince1970: TimeInterval(OneInchProtocol.expiration(ofTraits: order.makerTraits))))
         var lines: [PlanReview.Line] = [
             .init(kitText("Rede"), intent.chain.name),
@@ -379,113 +521,73 @@ public enum DualLimitPlanner {
             .init(kitText("Recebe, no mínimo"), TradeText.amount(order.takingAmount, intent.buy)),
             .init(kitText("Válida até"), expiry),
             .init(kitText("Execução"), kitText("Só inteira, de uma vez")),
-            .init(kitText("Destinatário"), order.receiver.checksummed, verbatim: true),
+            .init(kitText("Taxa da 1inch"), kitText("\(TradeText.percent(bps: fee.feeBps)), paga por quem executa a ordem, por cima do seu preço. Você recebe no mínimo o valor acima, inteiro, e a ordem só executa quando o mercado cobrir o seu preço mais a taxa")),
+            .init(kitText("Destinatário"), owner.checksummed, verbatim: true),
+            // A compra passa pela FeeTaker, que a repassa ao destinatario no mesmo preenchimento (ou tudo volta).
+            .init(kitText("Passa pelo contrato de taxa da 1inch"), OneInchProtocol.feeTaker.checksummed, verbatim: true, role: .assetReference),
             .init(kitText("Contrato da 1inch"), OneInchProtocol.router.checksummed, verbatim: true, role: .assetReference),
         ]
-        if sibling {
-            lines.append(.init(kitText("Junto com a CoW"), kitText("A primeira que executar leva. Se a CoW executar antes, esta deixa de valer sozinha, na própria rede")))
+        if twin {
+            lines.append(.init(kitText("Junto com a CoW"), kitText("A mesma venda está também na CoW, numa ordem separada. As duas podem executar.")))
         }
         if approves > 0 {
-            lines.append(.init(kitText("Autorização"), kitText("Exata: \(EVMText.amount(order.makingAmount, decimals: Int(sellToken.decimals), symbol: sellToken.symbol)), nunca ilimitada")))
+            lines.append(.init(kitText("Autorização"), kitText("Exata: \(EVMText.amount(approvalTotal, decimals: Int(sellToken.decimals), symbol: sellToken.symbol)), nunca ilimitada")))
             lines.append(.init(kitText("Autorizado a gastar"), OneInchProtocol.router.checksummed, verbatim: true))
         }
+        if !openTotal.isZero {
+            lines.append(.init(kitText("Outras ordens na 1inch"), kitText("Já há ordens abertas na 1inch vendendo \(EVMText.amount(openTotal, decimals: Int(sellToken.decimals), symbol: sellToken.symbol)). A autorização cobre exatamente a soma com esta, e as ordens juntas nunca tiram mais que isso da carteira.")))
+        }
+        // A autorizacao e uma transacao na rede: a taxa dela antes de assinar (revisao de seguranca de 07/12/2026). A ordem em
+        // si e so uma assinatura, sem taxa.
+        lines += networkFeeLines(feeQuotes, chain: intent.chain)
         lines.append(.init(kitText("Cancelar"), kitText("Só na rede, pagando taxa de rede: a 1inch não tem cancelamento grátis garantido")))
         return PlanReview(
             kind: .limitOrder, title: kitText("Ordem limite na 1inch: vender \(TradeText.amount(order.makingAmount, intent.sell)) por \(intent.buy.symbol)"),
             lines: lines, transactionCount: approves + 1,
             outgoing: intent.sell.movement(order.makingAmount), incomingMinimum: intent.buy.movement(order.takingAmount),
-            beneficiary: order.receiver.checksummed
+            beneficiary: owner.checksummed
         )
-    }
-}
-
-/// O estado de cada lado de uma ordem dupla, so de leitura confirmada da rede (o leitor passa o
-/// estado num bloco com as confirmacoes da rede, nunca o pendente).
-public struct DualLimitStatus: Sendable, Equatable {
-    public enum Side: Sendable, Equatable {
-        case open
-        /// Executou (a CoW pode ter executado so parte).
-        case filled
-        /// Deixou de valer porque a outra executou primeiro: na CoW, so com a prova de que a 1inch
-        /// preencheu; na 1inch, pelo predicado, assim que a CoW preencheu qualquer parte.
-        case lostToOther
-        /// O dono cancelou na rede.
-        case cancelled
-        /// Encerrada por fora da Escalibur.
-        case endedElsewhere
-        case expired
-    }
-
-    public let cow: Side
-    public let oneInch: Side
-
-    /// Quem levou: a primeira que executou.
-    public var winner: String? {
-        if cow == .filled { return "cow" }
-        if oneInch == .filled { return "1inch" }
-        return nil
-    }
-}
-
-public enum DualLimitOrderWatch {
-    /// `cowFilledAmount`: `filledAmount(uid)` no GPv2Settlement (0 aberta, parte ou tudo
-    /// preenchida, o maximo cancelada na rede). `oneInchSlotWord`: a palavra da faixa da ordem da
-    /// 1inch (OneInchNonces). `expired`: o prazo das duas (e o mesmo) passou, pelo bloco.
-    public static func status(cowFilledAmount: BigUInt, oneInchSlotWord: BigUInt, expired: Bool) -> DualLimitStatus {
-        let cowCancelled = cowFilledAmount == BigUInt.uint256Max
-        let cowFilled = !cowFilledAmount.isZero && !cowCancelled
-        let slot = OneInchNonces.state(ofWord: oneInchSlotWord)
-        let oneInch: DualLimitStatus.Side
-        switch slot {
-        case .filled: oneInch = .filled
-        case .cancelled: oneInch = .cancelled
-        case .endedElsewhere: oneInch = .endedElsewhere
-        case .open:
-            // O predicado: qualquer preenchimento da CoW, ou o cancelamento dela na rede (que grava o
-            // maximo), ja impede a da 1inch.
-            if cowFilled { oneInch = .lostToOther } else if cowCancelled { oneInch = .cancelled } else { oneInch = expired ? .expired : .open }
-        }
-        let cow: DualLimitStatus.Side
-        if cowCancelled { cow = .cancelled }
-        else if cowFilled { cow = .filled }
-        else if slot == .filled { cow = .lostToOther }
-        else { cow = expired ? .expired : .open }
-        return DualLimitStatus(cow: cow, oneInch: oneInch)
-    }
-
-    /// O saldo do token subiu com as duas abertas: agora as duas podem executar.
-    public static func balanceRose(balance: BigUInt, orderAmount: BigUInt) -> Bool {
-        balance > orderAmount
     }
 }
 
 // MARK: Cancelar e renovar na 1inch
 
 extension DualLimitPlanner {
+    /// O cancelamento da 1inch montado sem a base da prova.
+    public static let cancelUnprovenNote = kitText("Sem a conferência de que a ordem não executou antes. Depois deste cancelamento, renovar fica indisponível para ela.")
+
     /// Cancela na rede, numa transacao so, ate 64 ordens da 1inch do dono (`cancelOrders`, bits 0
     /// e 1 de cada faixa). A 1inch nao tem cancelamento gratis garantido: e sempre na rede.
     /// Serve ao "Cancelar" e ao "Renovar todas" (cancela as antigas; as novas sao planejadas
     /// depois, com faixas novas). `state.gasEstimate` e o desta chamada.
     public static func planOneInchCancellation(
         walletID: UUID, account: EVMAccount, chain: Chain, orders: [(order: OneInchOrder, hash: [UInt8])],
-        state: EVMNetworkState, speed: EVMFeeSpeed = .normal, now: Date = .now
+        twinOrders: [(traits: BigUInt, hash: [UInt8])] = [],
+        state: EVMNetworkState, speed: EVMFeeSpeed = .normal, now: Date = .now, unproven: Bool = false
     ) throws -> SigningPlan {
-        guard OneInchProtocol.supports(chain) else { throw DualLimitRefusal.unsupportedChain }
+        // `deployed`, nao `supports`: cancelar uma ordem ja assinada nunca depende do interruptor de lancamento.
+        guard OneInchProtocol.deployed(chain) else { throw DualLimitRefusal.unsupportedChain }
         guard state.chain.id == chain.id else { throw DualLimitRefusal.plan(.chainMismatch) }
-        guard !orders.isEmpty, orders.count <= OneInchNonces.maxPerCancellation else { throw DualLimitRefusal.oneInch(.invalidTraits) }
+        let total = orders.count + twinOrders.count
+        guard total > 0, total <= OneInchNonces.maxPerCancellation else { throw DualLimitRefusal.oneInch(.invalidTraits) }
         let owner = account.address
-        // So ordens da Escalibur, do dono, com o hash certo.
+        // So ordens da Escalibur, do dono, com o hash certo, na forma nova (FeeTaker) conferida inteira.
         for entry in orders {
             guard entry.order.chain.id == chain.id, entry.order.maker == owner, (try? entry.order.orderHash()) == entry.hash else {
                 throw DualLimitRefusal.oneInch(.receiverNotOwner)
             }
-            if let uid = OneInchProtocol.cowUID(ofExtension: entry.order.extensionData) {
-                do { try entry.order.check(owner: owner, cowUID: uid) } catch let error as OneInchError { throw DualLimitRefusal.oneInch(error) }
-            } else {
-                do { try entry.order.checkSolo(owner: owner) } catch let error as OneInchError { throw DualLimitRefusal.oneInch(error) }
-            }
+            do { try entry.order.checkSolo(owner: owner) } catch let error as OneInchError { throw DualLimitRefusal.oneInch(error) }
         }
-        let pairs = orders.map { (traits: $0.order.makerTraits, hash: $0.hash) }
+        // A gemea sem a ordem inteira (sem registro local nem lista): so os traits da forma da Escalibur (prazo e faixa, nada
+        // mais), refeitos do registro das gemeas. O contrato cancela pelo nonce dos traits; o hash vai so no evento.
+        for entry in twinOrders {
+            let expiration = OneInchProtocol.expiration(ofTraits: entry.traits)
+            let nonce = OneInchProtocol.nonce(ofTraits: entry.traits)
+            guard entry.hash.count == 32, expiration > 0, OneInchNonces.slotRange.contains(OneInchNonces.slot(ofNonce: nonce)),
+                  (try? OneInchProtocol.makerTraits(expiration: expiration, nonce: nonce)) == entry.traits
+            else { throw DualLimitRefusal.oneInch(.unexpectedTraits) }
+        }
+        let pairs = orders.map { (traits: $0.order.makerTraits, hash: $0.hash) } + twinOrders
         let data: [UInt8]
         do { data = try OneInchNonces.cancelCall(orders: pairs) } catch let error as OneInchError { throw DualLimitRefusal.oneInch(error) }
         let expected = pairs
@@ -517,13 +619,16 @@ extension DualLimitPlanner {
             }
             let review = PlanReview(
                 kind: .cancelOrder,
-                title: orders.count == 1 ? kitText("Cancelar ordem limite na 1inch") : kitText("Cancelar \(orders.count) ordens limite na 1inch"),
+                title: total == 1 ? kitText("Cancelar ordem limite na 1inch") : kitText("Cancelar \(total) ordens limite na 1inch"),
                 lines: [
                     .init(kitText("Rede"), chain.name),
                     .init(kitText("Como"), kitText("cancelOrders no contrato da 1inch, numa transação só")),
                     .init(kitText("Garantia"), kitText("Garantido depois que a transação confirmar: o contrato não aceita mais estas ordens")),
                     .init(kitText("Contrato"), OneInchProtocol.router.checksummed, verbatim: true, role: .assetReference),
-                ] + EVMPlanner.feeLines(chain: chain, quote: quote, count: 1) + [.init(kitText("Nonce"), "\(nonce)")],
+                ] + EVMPlanner.feeLines(chain: chain, quote: quote, count: 1) + [.init(kitText("Nonce"), "\(nonce)")]
+                    // A base da prova nao foi lida (a rede nao respondeu): o cancelamento sai do mesmo jeito, e a revisao diz
+                    // o que deixa de valer depois dele (pentest final de 07/12/2026).
+                    + (unproven ? [.init(kitText("Conferência"), DualLimitPlanner.cancelUnprovenNote)] : []),
                 transactionCount: 1
             )
             return SigningPlan(walletID: walletID, chain: chain, review: review, transactions: [transaction], createdAt: now)

@@ -34,6 +34,28 @@ object Formato {
     /** O separador de milhar da regiao ("." no Brasil, "," em ingles), para o campo que agrupa enquanto digita. */
     val milhar: String get() = grupo
 
+    /**
+     * Os tamanhos dos grupos do milhar da regiao, do ICU: o grupo junto do decimal (`grupoPrimario`, quase sempre 3) e os
+     * seguintes (`grupoSecundario`: 3, e 2 na India, onde cem mil e "1,00,000"). Vao ao nucleo na abertura (`Raiz.kt`) e
+     * valem para o leitor (`lerQuantidade`), para o agrupamento (`agruparInteiro`) e para o campo (`MilharNaTela`), como no
+     * iOS (`NumberStyle.primaryGroup` e `secondaryGroup`). Antes eram 3 e 3 fixos, e na India o Android lia "100,000" onde o
+     * iOS le "1,00,000" (revisao de 08/12/2026, B7).
+     */
+    val grupoPrimario: Int by lazy {
+        (NumberFormat.getNumberInstance(locale) as? DecimalFormat)?.groupingSize?.takeIf { it > 0 } ?: 3
+    }
+    val grupoSecundario: Int by lazy {
+        (NumberFormat.getNumberInstance(locale) as? DecimalFormat)?.secondaryGroupingSize?.takeIf { it > 0 } ?: grupoPrimario
+    }
+
+    /**
+     * Depois do algarismo que deixa `restam` algarismos do inteiro a direita vai um separador de milhar? A regra unica do
+     * agrupamento (a de `NumberStyle.group`, no nucleo): o primeiro grupo, a partir do decimal, tem `primario` algarismos,
+     * e os seguintes `secundario`.
+     */
+    fun separaDepois(restam: Int, primario: Int = grupoPrimario, secundario: Int = grupoSecundario): Boolean =
+        restam == primario || (restam > primario && (restam - primario) % secundario == 0)
+
     /** Onde a regiao poe o simbolo da moeda: antes ("R$ 10,00") ou depois ("10,00 €"). */
     private val simboloAntes: Boolean by lazy {
         val padrao = (NumberFormat.getCurrencyInstance(locale) as? DecimalFormat)?.toPattern() ?: "¤#"
@@ -129,20 +151,36 @@ object Formato {
     fun numero(quantidade: String, casas: Int): Double = runCatching { BigDecimal(BigInteger(quantidade), casas).toDouble() }.getOrDefault(0.0)
 
     /**
-     * Le o valor digitado ("1,5" ou "1.5") para o inteiro da rede, sem ponto flutuante. Casas demais
-     * sao recusadas, nao arredondadas. Onde a virgula separa milhar, ela nao vale como decimal.
+     * Le o valor digitado ou colado para o inteiro da rede, sem ponto flutuante: a mesma regra do nucleo
+     * (`NumberStyle.typedAmount`, que e quem le o valor do envio e da troca). O decimal e so o da regiao. O outro
+     * sinal (o ponto onde o decimal e virgula, a virgula onde e ponto) so vale como separador de milhar, e so se for
+     * o da regiao e estiver bem formado (grupos do tamanho da regiao: 3, e na India 3 e depois 2; o primeiro sem zero a
+     * esquerda, nenhum depois do decimal): no
+     * Brasil "1.000" e mil e "1.000,50" e mil e cinquenta centesimos; "1.5" e "0.05" sao recusados. Nunca um sinal
+     * vira o outro (pentest final de 07/12/2026). Casas demais sao recusadas, nao arredondadas.
      */
     fun lerQuantidade(texto: String, casas: Int): BigInteger? {
-        val cru = texto.replace(" ", "").replace(nbsp, "")
-        if (decimal == "." && cru.contains(",")) return null
-        val limpo = cru.replace(".", ",")
-        val partes = limpo.split(",")
-        if (partes.size > 2 || cru.isEmpty()) return null
-        val inteiro = partes[0].ifEmpty { "0" }
+        val cru = texto.filterNot { it == ' ' || it == '\u00A0' || it == '\u202F' || it == '\u2009' }
+        if (cru.isEmpty() || casas < 0) return null
+        val partes = cru.split(decimal)
+        if (partes.size > 2) return null
         val fracao = if (partes.size == 2) partes[1] else ""
-        if (fracao.length > casas || !inteiro.all(Char::isDigit) || !fracao.all(Char::isDigit)) return null
-        return BigInteger(inteiro + fracao + "0".repeat(casas - fracao.length))
+        if (fracao.length > casas || !fracao.all(::algarismo)) return null
+        var inteiro = partes[0]
+        if (!inteiro.all(::algarismo)) {
+            if ((grupo != "." && grupo != ",") || grupo == decimal) return null
+            val grupos = inteiro.split(grupo)
+            val bemFormado = grupos.size >= 2 && grupos.all { it.isNotEmpty() && it.all(::algarismo) } &&
+                grupos.first().length <= grupoSecundario && grupos.first().first() != '0' && grupos.last().length == grupoPrimario &&
+                grupos.drop(1).dropLast(1).all { it.length == grupoSecundario }
+            if (!bemFormado) return null
+            inteiro = grupos.joinToString("")
+        }
+        if (inteiro.isEmpty() && fracao.isEmpty()) return null
+        return BigInteger(inteiro.ifEmpty { "0" } + fracao + "0".repeat(casas - fracao.length))
     }
+
+    private fun algarismo(c: Char): Boolean = c in '0'..'9'
 
     /** O inteiro da rede em texto decimal simples, para os campos editaveis. */
     fun decimalSimples(quantidade: String, casas: Int): String {
@@ -216,8 +254,12 @@ object Formato {
     }
 
     private fun agruparInteiro(digitos: String): String {
-        val reverso = digitos.reversed().chunked(3).joinToString(grupo)
-        return reverso.reversed()
+        val saida = StringBuilder()
+        for (i in digitos.indices) {
+            saida.append(digitos[i])
+            if (separaDepois(digitos.length - 1 - i)) saida.append(grupo)
+        }
+        return saida.toString()
     }
 
     private fun dividir(quantidade: String, casas: Int): Pair<String, String> {

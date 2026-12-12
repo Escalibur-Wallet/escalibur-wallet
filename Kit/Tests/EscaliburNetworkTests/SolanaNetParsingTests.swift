@@ -247,6 +247,35 @@ struct SolanaNetBroadcastTests {
         #expect(throws: SolanaBroadcastError.rejected(["a": "id diferente: OutroId"])) {
             try SolanaBroadcaster.receipt(for: Self.signed, outcomes: [("a", .success("OutroId"))])
         }
+        // Um recusa na simulacao e o outro nao responde (os bytes podem ter chegado a ele): nao e "a simulacao recusou, nada
+        // foi debitado", e transmissao nao confirmada (pentest final).
+        #expect(throws: SolanaBroadcastError.self) {
+            do {
+                _ = try SolanaBroadcaster.receipt(for: Self.signed, outcomes: [("a", .failure(preflight)), ("b", .failure(HTTPClient.Failure.timeout))])
+            } catch let error as SolanaBroadcastError {
+                // O motivo da recusa segue no erro (o detalhe da tela), sem virar "nada foi debitado" (revisao de 08/12/2026).
+                guard case .preflightUnconfirmed = error else { Issue.record("deveria ser nao confirmada, e nao \(error)"); throw error }
+                throw error
+            }
+        }
+        // 429 e 403: o provedor recusou a conexao antes de processar, e os bytes nao passaram por ele. Com o outro recusando
+        // pela simulacao, a recusa vale: nada foi debitado. So com 429, transmissao nao confirmada.
+        for refused in [HTTPClient.Failure.status(429), .status(403)] {
+            #expect(throws: SolanaBroadcastError.preflightFailed(preflight.message)) {
+                try SolanaBroadcaster.receipt(for: Self.signed, outcomes: [("a", .failure(preflight)), ("b", .failure(refused))])
+            }
+        }
+        #expect(throws: SolanaBroadcastError.preflightUnconfirmed(preflight.message)) {
+            try SolanaBroadcaster.receipt(for: Self.signed, outcomes: [("a", .failure(preflight)), ("b", .failure(HTTPClient.Failure.status(503)))])
+        }
+        #expect(throws: SolanaBroadcastError.self) {
+            try SolanaBroadcaster.receipt(for: Self.signed, outcomes: [("a", .failure(HTTPClient.Failure.status(429))), ("b", .failure(HTTPClient.Failure.status(429)))])
+        }
+        // A reserva (o operador de cota baixa) so entra quando ninguem aceitou e algum dos dois nem deu a resposta do no.
+        #expect(SolanaBroadcaster.needsReserve(Self.signed, [("a", .failure(preflight)), ("b", .failure(HTTPClient.Failure.timeout))]))
+        #expect(SolanaBroadcaster.needsReserve(Self.signed, [("a", .failure(HTTPClient.Failure.status(429))), ("b", .failure(preflight))]))
+        #expect(!SolanaBroadcaster.needsReserve(Self.signed, [("a", .failure(preflight)), ("b", .failure(preflight))]))
+        #expect(!SolanaBroadcaster.needsReserve(Self.signed, [("a", .success("SigDaTransacao")), ("b", .failure(HTTPClient.Failure.timeout))]))
         let processed = SolanaRPCError(code: -32002, message: "Transaction simulation failed: This transaction has already been processed")
         #expect(try SolanaBroadcaster.receipt(for: Self.signed, outcomes: [("a", .failure(processed))]).acceptedBy == ["a"])
     }

@@ -62,6 +62,10 @@ struct Metadata: Codable, Equatable {
     /// Tokens fora da lista usados numa ordem ou troca (`TradedAssets`): as ordens abertas
     /// mostram nome, casas e logo deles mesmo depois que saem do saldo.
     var tradedAssets: [Asset]?
+    /// Os tokens fora da lista que cada carteira usou numa ordem ou troca (`TradedByWallet`, por `Asset.id`): o que entra no
+    /// total de cada uma (revisao de 08/12/2026). Sem teto. Nil nos metadados de antes: a abertura migra, e cada carteira
+    /// gravada leva a lista `tradedAssets` de entao (`migrateTradedByWallet`). A da fria fica so na sessao (`persistable`).
+    var tradedByWallet: [UUID: Set<String>]?
     /// Pontes entre redes (`BridgeRecord`): a transferencia assinada e o deposito, para
     /// acompanhar ate a entrega conferida no destino. Nada de segredo.
     var bridges: [BridgeRecord]?
@@ -69,9 +73,37 @@ struct Metadata: Codable, Equatable {
     /// (`SignedOrderRecord`): ate vencer ou a cadeia dizer que terminaram, aparecem em Ordens
     /// abertas com o cancelamento na cadeia. Opcional para os metadados gravados antes deste campo.
     var signedOrders: [SignedOrderRecord]?
+    /// As gemeas das ordens nas duas (`DualLimitTwin`): o laco entre a da CoW e a da 1inch, o que a rede ja mostrou e o
+    /// cancelamento da CoW assinado junto (so cancela aquela ordem). Opcional para os metadados gravados antes deste campo.
+    var dualTwins: [DualLimitTwin]?
+    /// Cada ordem da 1inch assinada aqui (`OneInchOrderRecord`), so na 1inch ou gemea: a lista e o cancelamento na rede saem
+    /// dela sem depender da API da 1inch. Gravada antes de a ordem sair; sai com a faixa fechada na rede ou o prazo passado.
+    /// Opcional para os metadados gravados antes deste campo.
+    var oneInchOrders: [OneInchOrderRecord]?
 
     var selectedWallet: WalletMeta? {
         wallets.first { $0.id == selectedWalletID } ?? wallets.first
+    }
+
+    /// Os tokens fora da lista que contam no total desta carteira (`WalletTotal`): os que ela usou numa ordem ou troca.
+    func tradedIDs(for wallet: UUID) -> Set<String> {
+        TradedByWallet.ids(for: wallet, map: tradedByWallet, legacy: (tradedAssets ?? []).map(\.id))
+    }
+
+    /// Os metadados de antes do mapa por carteira: cada carteira gravada leva a lista de entao inteira, e nada sai do total de
+    /// ninguem. Devolve se mudou (quem chama grava).
+    mutating func migrateTradedByWallet() -> Bool {
+        let ids = wallets.filter { !$0.isCold }.map(\.id)
+        guard let map = TradedByWallet.migrated(tradedByWallet, legacy: (tradedAssets ?? []).map(\.id), wallets: ids) else { return false }
+        tradedByWallet = map
+        return true
+    }
+
+    /// A carteira saiu: a entrada dela no mapa, e da lista os tokens que so ela usou.
+    mutating func forgetTraded(of wallet: UUID) {
+        let out = TradedByWallet.removing(wallet, map: tradedByWallet, legacy: tradedAssets)
+        tradedByWallet = out.map
+        tradedAssets = out.legacy
     }
 }
 
@@ -114,6 +146,10 @@ struct WalletMeta: Codable, Equatable, Identifiable, Hashable {
     /// A passphrase que uma versao anterior gravou nao dava a raiz da criacao, e saiu do cofre assim mesmo
     /// (05/11/2026): a digitada tambem nao assina nesta versao, e a tela diz isso em vez de contar erro.
     var passphraseUnverified: Bool?
+    /// O registro desta carteira com passphrase ja foi conferido sem a passphrase de uma versao anterior (limpo no destravar, ou
+    /// sem ela desde sempre): o destravar nao decifra mais a entropia dela so para procurar (auditoria de 06/12/2026). Opcional
+    /// para os metadados antigos: sem o campo, ainda nao conferido.
+    var passphrasePurged: Bool?
     /// Na importacao, a rede mostrou outra chave no controle da conta da Tron (o golpe da
     /// "frase com saldo"): o Receber da Tron nesta carteira fica fechado. O envio ja recusa
     /// pela leitura das permissoes (`TronSendEngine`). Opcional para os metadados antigos.
@@ -145,8 +181,9 @@ struct WalletMeta: Codable, Equatable, Identifiable, Hashable {
     /// metadados antigos.
     var oneInchChains: Set<String>?
 
-    /// A lista de ordens pergunta a 1inch por esta conta nesta rede.
-    func usesOneInch(on chain: Chain) -> Bool { OneInchProtocol.supports(chain) && oneInchChains?.contains(chain.id) == true }
+    /// A lista de ordens pergunta a 1inch por esta conta nesta rede. As ordens dela ja estao assinadas: vale onde o contrato
+    /// existe (`deployed`), tambem com o interruptor desligado, para nao esconder uma ordem viva.
+    func usesOneInch(on chain: Chain) -> Bool { OneInchProtocol.deployed(chain) && oneInchChains?.contains(chain.id) == true }
 
     /// Sem chave neste app: a de so observar e a carteira fria (as chaves ficam no aparelho). Toda porta que precisa da
     /// frase, da passphrase, do cofre ou do assinador deste iPhone fica fechada para as duas. Para "esta carteira e do dono e
@@ -248,6 +285,8 @@ extension Metadata {
         out.unsureSends = unsureSends?.filter { !cold.contains($0.wallet) }
         out.limitRenewals = limitRenewals?.filter { !cold.contains($0.walletID) }
         out.signedOrders = signedOrders?.filter { !cold.contains($0.walletID) }
+        out.dualTwins = dualTwins?.filter { !cold.contains($0.walletID) }
+        out.oneInchOrders = oneInchOrders?.filter { !cold.contains($0.walletID) }
         out.bridges = bridges?.filter { !cold.contains($0.walletID) }
         // Os mapas por ativo: so o que nenhuma carteira gravada tem no saldo sai (o token que as duas tem fica).
         func held(_ cache: [UUID: [String: ChainBalance]]) -> (assets: Set<String>, coins: Set<String>) {
@@ -273,6 +312,8 @@ extension Metadata {
         if !trail.tradedAssetIDs.isEmpty {
             out.tradedAssets = tradedAssets?.filter { !trail.tradedAssetIDs.contains($0.id) }
         }
+        // O que a fria usou numa ordem fica so na sessao: a entrada dela no mapa nao vai para o disco.
+        out.tradedByWallet = tradedByWallet?.filter { !cold.contains($0.key) }
         return out
     }
 }
@@ -502,10 +543,34 @@ enum MetadataStore {
         return try JSONDecoder().decode(Metadata.self, from: plain)
     }
 
-    static func save(_ metadata: Metadata, key: SymmetricKey) throws {
+    /// Uma gravacao do arquivo por vez: a da sessao, a do destravar e a da troca da RK (`writeRotated`). O conferir e o gravar
+    /// ficam juntos sob ela.
+    private static let lock = NSLock()
+
+    /// Grava por cima so do arquivo que abre com `key` (revisao de 07/12/2026): a chave de antes de uma troca da RK (uma sessao
+    /// que ficou aberta, um destravar que correu junto) recebe `WalletError.locked` e nao grava, em vez de deixar os metadados
+    /// ilegiveis quando a troca terminar. `replacing`: so o cadastro do PIN, que comeca os metadados do zero sobre o que sobrou
+    /// de um cofre anterior.
+    static func save(_ metadata: Metadata, key: SymmetricKey, replacing: Bool = false) throws {
         try prepareDirectory()
         let plain = try JSONEncoder().encode(metadata)
-        let sealed = try IndexCipher.seal(plain, key: key)
+        lock.lock(); defer { lock.unlock() }
+        var current: Data?
+        if !replacing, FileManager.default.fileExists(atPath: file.path) { current = try Data(contentsOf: file) }
+        let sealed: Data
+        do { sealed = try IndexCipher.seal(plain, key: key, over: current) } catch is IndexCipher.StaleKey { throw WalletError.locked }
+        try writeSealedLocked(sealed)
+    }
+
+    /// O arquivo que a troca da RK regravou na chave nova (`KeyServices.root`), sob a mesma trava, fora do backup.
+    static func writeRotated(_ sealed: Data) throws {
+        try prepareDirectory()
+        lock.lock(); defer { lock.unlock() }
+        try writeSealedLocked(sealed)
+    }
+
+    /// O arquivo gravado e fora do backup: o rename do `writeDurably` troca o arquivo, e a marca e posta de novo em cada um.
+    private static func writeSealedLocked(_ sealed: Data) throws {
         try writeDurably(sealed, to: file)
         var url = file
         var values = URLResourceValues()
@@ -578,7 +643,16 @@ extension WalletMeta {
     func foreignControl(on chain: Chain) -> ForeignControl? {
         if let own = foreignControl?[chain.id] { return own }
         guard chain.family == .evm, let marks = foreignControl else { return nil }
-        return marks.keys.sorted().lazy.filter { Chain.find($0)?.family == .evm }.first.flatMap { marks[$0] }
+        return Self.evmMarkOrigin(marks).flatMap { marks[$0.id] }
+    }
+
+    /// A marca EVM que vale para as outras redes EVM (M1, revisao final de 08/12/2026): a primeira delegacao numa rede em que o
+    /// app remove o contrato (`EVMDelegationRevokeEngine.supports`); sem nenhuma, a primeira marca EVM, como antes. Antes valia
+    /// sempre a primeira pelo id: o contrato visto numa rede sem remocao fechava todas as EVM e escondia o botao, mesmo com
+    /// outra rede marcada onde ele existe.
+    static func evmMarkOrigin(_ marks: [String: ForeignControl]) -> Chain? {
+        let evm = marks.keys.sorted().compactMap { Chain.find($0) }.filter { $0.family == .evm }
+        return evm.first { marks[$0.id]?.kind == .delegation && EVMDelegationRevokeEngine.supports($0) } ?? evm.first
     }
 
     /// Ja conferida para outra chave no controle, ou criada aqui (nao tem o que ler). A importada que nunca foi conferida (de
@@ -605,6 +679,6 @@ extension WalletMeta {
     func foreignControlOrigin(on chain: Chain) -> Chain? {
         if foreignControl?[chain.id] != nil { return chain }
         guard chain.family == .evm, let marks = foreignControl else { return nil }
-        return marks.keys.sorted().lazy.compactMap { Chain.find($0) }.first { $0.family == .evm }
+        return Self.evmMarkOrigin(marks)
     }
 }

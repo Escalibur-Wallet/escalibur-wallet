@@ -82,8 +82,15 @@ final class LimitOrderTests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Ordem de 0,5'")).firstMatch.exists)
         // A carteira da demo nao tem ETH: o rodape oferece receber, no lugar de revisar.
         XCTAssertTrue(app.buttons["Revisar a mudança"].exists || app.buttons["Receber ETH"].exists)
-        XCTAssertTrue(app.textFields.matching(NSPredicate(format: "value == '0,5' OR value == '0.5'")).firstMatch.exists, "o valor nao veio da ordem")
-        XCTAssertTrue(app.textFields.matching(NSPredicate(format: "value == '3000'")).firstMatch.exists, "o preco nao veio da ordem")
+        // Os campos da tela de editar, e nao os da troca por baixo dela: a aba de troca segue montada no modo limite, com o
+        // proprio "limite-preco" vazio. A rolagem da edicao e a que tem o cabecalho "editando-ordem".
+        let edit = app.scrollViews.containing(.any, identifier: "editando-ordem").firstMatch
+        XCTAssertTrue(edit.exists, "sem a rolagem da tela de editar")
+        XCTAssertTrue(edit.textFields.matching(NSPredicate(format: "value == '0,5' OR value == '0.5'")).firstMatch.exists, "o valor nao veio da ordem")
+        // O campo do preco mostra o milhar da regiao, como o do valor (`TradeAmountInput.shown`): "3.000" em portugues.
+        let price = edit.textFields["limite-preco"]
+        XCTAssertTrue(price.exists, "sem o campo do preco")
+        XCTAssertTrue(["3.000", "3000"].contains(price.value as? String ?? ""), "o preco nao veio da ordem")
         // A troca continua por baixo da edicao, com o prazo dela (30 dias): o "7 dias" escolhido
         // e o da edicao.
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == '7 dias' AND selected == true")).firstMatch.exists,

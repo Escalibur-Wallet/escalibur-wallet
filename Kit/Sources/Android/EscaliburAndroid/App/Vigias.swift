@@ -26,7 +26,7 @@ struct Aviso: Encodable {
     /// "precos", "recebimentos", "ordens" ou "pontes": o canal de notificacao do Android.
     let canal: String
     /// precos: passou, caiu, subiu, desceu, discreto, mais. recebimentos: recebeu, discreto,
-    /// mais. ordens: executada, vence24h, prazo. pontes: chegou.
+    /// mais. ordens: executada, vence24h, prazo, edicaoPendente. pontes: chegou.
     let tipo: String
     var moeda: String? = nil
     var nome: String? = nil
@@ -111,6 +111,7 @@ enum Vigias {
         let precos = AlertasDePreco.arquivo()
         let ordens = VigiaDeOrdens.arquivo()
         return (precos.enabled && !precos.coins.isEmpty) || AvisoDeRecebimento.arquivo().enabled || !ordens.orders.isEmpty || !(ordens.notices?.isEmpty ?? true)
+            || !(ordens.twins?.isEmpty ?? true) || !(ordens.twinWatch?.isEmpty ?? true)
     }
 
     /// Sobe a cada apagar tudo: a conferencia que esperava a rede para, sem mandar mais UID a CoW nem avisar (decima
@@ -582,6 +583,23 @@ struct LimitOrderWatchFile: Codable, Equatable {
 
     var orders: [Order] = []
     var notices: [Notice]?
+    /// O formato de antes (o registro inteiro das gemeas): so lido, para passar ao minimo, e nunca mais gravado.
+    var twins: [DualLimitTwin]?
+    /// A copia minima das gemeas das ordens nas duas (`DualLimitTwinWatchEntry`), como no iOS: o vigia roda tambem aqui, no
+    /// segundo plano, so para avisar, sem assinatura, hash da 1inch, ativos nem carteira (decisao do dono, 07/12/2026: o app
+    /// nao cancela nada sozinho).
+    var twinWatch: [DualLimitTwinWatchEntry]?
+
+    /// O arquivo de antes no formato minimo, como no iOS.
+    func migrado() -> LimitOrderWatchFile {
+        guard let twins else { return self }
+        var valor = self
+        let novas = DualLimitTwinWatchEntry.migrating(twins).filter { nova in !(twinWatch ?? []).contains { $0.id == nova.id } }
+        let todas = (twinWatch ?? []) + novas
+        valor.twinWatch = todas.isEmpty ? nil : todas
+        valor.twins = nil
+        return valor
+    }
 }
 
 enum VigiaDeOrdens {
@@ -593,20 +611,57 @@ enum VigiaDeOrdens {
     static let folga: TimeInterval = 60 * 60
     nonisolated(unsafe) private static var conferindo = false
 
+    /// O arquivo, ja no formato minimo: o de antes (as gemeas inteiras, ou as copias com o cancelamento da CoW assinado) e
+    /// gravado assim na primeira leitura, como no iOS: a assinatura nao fica no disco.
     static func arquivo() -> LimitOrderWatchFile {
-        Vigias.trava.withLock { Vigias.ler(LimitOrderWatchFile.self, nome) ?? LimitOrderWatchFile() }
+        Vigias.trava.withLock {
+            let lido = Vigias.ler(LimitOrderWatchFile.self, nome) ?? LimitOrderWatchFile()
+            let antigo = Vigias.arquivo(nome).flatMap { try? Data(contentsOf: $0) }.map(DualLimitTwinWatchEntry.hasLegacyFields) ?? false
+            guard lido.twins != nil || antigo else { return lido }
+            let migrado = lido.migrado()
+            Vigias.gravar(migrado, nome)
+            return migrado
+        }
     }
 
     private static func mudar(_ mudanca: (inout LimitOrderWatchFile) -> Void) {
         Vigias.trava.withLock {
-            var valor = Vigias.ler(LimitOrderWatchFile.self, nome) ?? LimitOrderWatchFile()
+            var valor = (Vigias.ler(LimitOrderWatchFile.self, nome) ?? LimitOrderWatchFile()).migrado()
             mudanca(&valor)
-            if valor.orders.isEmpty, valor.notices?.isEmpty ?? true { Vigias.apagar(nome) } else { Vigias.gravar(valor, nome) }
+            if valor.orders.isEmpty, valor.notices?.isEmpty ?? true, valor.twinWatch?.isEmpty ?? true { Vigias.apagar(nome) } else { Vigias.gravar(valor, nome) }
         }
     }
 
     static func apagar() {
         Vigias.trava.withLock { Vigias.apagar(nome) }
+    }
+
+    /// Uma ordem nas duas da carteira sem passphrase: a copia do registro das gemeas, para o vigia do segundo plano (como no iOS).
+    static func acompanharGemeas(_ gemea: DualLimitTwin, agora: Date = .now, epoca: Int) {
+        // O prazo nunca pelo relogio do aparelho (adiantado, deixava de fora do vigia uma ordem viva; pentest final de
+        // 07/12/2026): so a que a rede ja mostrou resolvida fica de fora.
+        guard !gemea.retired(now: agora, chainTime: nil) else { return }
+        let dono = String(String(gemea.cowUID.lowercased().dropFirst(2)).dropFirst(64).prefix(40))
+        mudar { arquivo in
+            guard Vigias.epocaDoApagar == epoca, !donosEsquecidos.contains(dono) else { return }
+            var lista = (arquivo.twinWatch ?? []).filter { $0.id != gemea.id }
+            lista.append(DualLimitTwinWatchEntry(gemea))
+            arquivo.twinWatch = lista
+        }
+    }
+
+    /// O que a lista aberta ou a checagem leram: as ja avisadas e as resolvidas saem, como no iOS. O prazo, so pela hora da
+    /// rede que a checagem leu (`horas`, por rede); o relogio do aparelho so tira a copia 30 dias depois do prazo (pentest
+    /// final de 07/12/2026).
+    static func atualizarGemeas(_ novas: [DualLimitTwin], horas: [String: Date] = [:], agora: Date = .now, epoca: Int) {
+        mudar { arquivo in
+            guard Vigias.epocaDoApagar == epoca, let antigas = arquivo.twinWatch, !antigas.isEmpty else { return }
+            let lista = antigas.compactMap { copia -> DualLimitTwinWatchEntry? in
+                let lida = novas.first { $0.id == copia.id }
+                return copia.retired(after: lida, now: agora, chainTime: horas[copia.chainID]) ? nil : copia
+            }
+            arquivo.twinWatch = lista.isEmpty ? nil : lista
+        }
     }
 
     /// Uma ordem da CoW, nova ou vista na lista de abertas: passa a ser acompanhada. Ja
@@ -636,7 +691,13 @@ enum VigiaDeOrdens {
     /// notificacao, que as cruzava com os eventos publicos da cadeia (setima passada da auditoria de 03/11/2026). Sem
     /// sorteio, nenhum aviso. O toque so diz que e uma ordem.
     private static func avisoDeOrdem(_ etiqueta: String) -> Aviso? {
-        guard let tipo = ["executada": "executada", "24h": "vence24h", "prazo": "prazo"][etiqueta] else { return nil }
+        // "executada-gemea": a da CoW executou e a gemea na 1inch pode ter executado tambem ou ainda valer; "gemea-1inch": a da
+        // 1inch executou e a da CoW
+        // ainda vale (como no iOS).
+        // "gemea-1inch-encerrada": a faixa da 1inch fechou so com o bit 0 e sem `OrderFilled` achado (executada, ou cancelada
+        // fora deste app), e a da CoW ainda vale: o aviso nao afirma que executou (pentest final de 07/12/2026).
+        guard let tipo = ["executada": "executada", "24h": "vence24h", "prazo": "prazo", "executada-gemea": "executadaGemea",
+                          "gemea-1inch": "gemea1inch", "gemea-1inch-encerrada": "gemea1inchEncerrada"][etiqueta] else { return nil }
         guard let sorteio = Vigias.etiquetaSorteada() else { return nil }
         return Aviso(id: "ordem-limite.\(etiqueta).\(sorteio)", canal: "ordens", tipo: tipo, ordem: tipo == "prazo" ? "" : "1")
     }
@@ -694,6 +755,50 @@ enum VigiaDeOrdens {
             lista.removeAll { $0.key == chave }
             lista.append(.init(key: chave, at: em))
             arquivo.notices = lista
+        }
+    }
+
+    /// D (08/12/2026, o `scheduleEditReminder` do iOS): a edicao ou renovacao com a ordem antiga cancelada e a nova ainda nao
+    /// criada. Um aviso por troca, sem ativo nem valor, no mesmo canal e no mesmo arquivo dos de fim do prazo; sai na primeira
+    /// conferencia do vigia depois de `em` (o fim da espera do cancelamento). Fora a carteira com passphrase (quem chama
+    /// confere) e o modo calculadora (a guarda do `publicar`).
+    ///
+    /// Baixo 4 do fecho de 08/12/2026: a chave e uma por troca, o prefixo mais o resumo com a chave da instalacao da ordem
+    /// antiga (o mesmo HMAC dos avisos de fim do prazo: nao revela ativo nem carteira, e nao se desfaz por dicionario). Com a
+    /// chave fixa de antes, duas trocas dividiam um aviso so (a segunda remarcava a hora da primeira, e criar a nova de uma
+    /// apagava o aviso da outra), e remover a carteira nao o tirava. A etiqueta da notificacao continua sorteada.
+    static let prefixoDaEdicao = "edicao-pendente"
+
+    static func chaveDaEdicao(_ antiga: String, epoca: Int? = nil) -> String? {
+        resumo(antiga.lowercased(), epoca: epoca).map { prefixoDaEdicao + "." + $0 }
+    }
+
+    static func marcarEdicaoPendente(antiga: String, em: Date, epoca: Int) {
+        guard Vigias.epocaAgora == epoca, let chave = chaveDaEdicao(antiga, epoca: epoca) else { return }
+        mudar { arquivo in
+            guard Vigias.epocaDoApagar == epoca else { return }
+            var lista = arquivo.notices ?? []
+            lista.removeAll { $0.key == chave }
+            lista.append(.init(key: chave, at: em))
+            arquivo.notices = lista
+        }
+    }
+
+    /// A troca saiu do registro (a nova criada, a desistencia, o cancelamento que falhou, a carteira removida): o aviso dela sai.
+    /// A chave fixa de antes deste formato sai junto: ela nao diz de qual troca era.
+    static func desmarcarEdicaoPendente(antiga: String) {
+        // Sem aviso de edicao guardado, nada a tirar: o resumo recriaria a chave dos avisos (como no `desmarcarFimDoPrazo`).
+        guard arquivo().notices?.contains(where: { $0.key.hasPrefix(prefixoDaEdicao) }) == true else { return }
+        let chaves = Set([chaveDaEdicao(antiga), prefixoDaEdicao].compactMap { $0 })
+        mudar { $0.notices?.removeAll { chaves.contains($0.key) } }
+    }
+
+    /// Os avisos de um registro da lista `limitRenewals` (a carteira removida): o de fim do prazo e, no registro de troca em
+    /// curso, o de "Falta criar a ordem nova".
+    static func desmarcarAvisos(doRegistro orderID: String) {
+        desmarcarFimDoPrazo(orderID)
+        if orderID.hasPrefix(LimitRenewal.replacementPrefix) {
+            desmarcarEdicaoPendente(antiga: String(orderID.dropFirst(LimitRenewal.replacementPrefix.count)))
         }
     }
 
@@ -760,14 +865,22 @@ enum VigiaDeOrdens {
             arquivo.orders.removeAll { ordem in
                 ids.contains(ordem.id.lowercased()) || donos.contains(dono(daOrdem: ordem.id))
             }
+            arquivo.twinWatch?.removeAll { gemea in ids.contains(gemea.cowUID.lowercased()) || donos.contains(dono(daOrdem: gemea.cowUID)) }
         }
     }
 
     /// A lista de ordens abertas viu a ordem sair com o andamento final. Executada avisa (se ainda
     /// estava acompanhada: o aviso sai uma vez so); o resto so sai do arquivo.
-    static func assentar(_ id: String, executada: Bool, epoca: Int) {
+    static func assentar(_ id: String, executada: Bool, umInchAberta: Bool = false, epoca: Int) {
         guard Vigias.epocaAgora == epoca else { return }
-        if esquecer(id), executada, let aviso = avisoDeOrdem("executada") { Vigias.enfileirar(aviso, epoca: epoca) }
+        if esquecer(id), executada, let aviso = avisoDeOrdem(umInchAberta ? "executada-gemea" : "executada") { Vigias.enfileirar(aviso, epoca: epoca) }
+    }
+
+    /// A lista de ordens abertas viu uma ordem so da 1inch sair com o `OrderFilled` dela achado na rede: o aviso de executada,
+    /// uma vez (a lista so chama na leitura em que a ordem sai). So das carteiras sem passphrase (quem chama confere).
+    static func avisarExecutada(epoca: Int) {
+        guard Vigias.epocaAgora == epoca, let aviso = avisoDeOrdem("executada") else { return }
+        Vigias.enfileirar(aviso, epoca: epoca)
     }
 
     /// O aviso de 24 horas das que estao perto do fim, e a pergunta a CoW pelo andamento de cada
@@ -778,12 +891,24 @@ enum VigiaDeOrdens {
         let epoca = Vigias.epocaAgora
         let lido = arquivo()
         let ordens = lido.orders
-        guard !ordens.isEmpty || !(lido.notices?.isEmpty ?? true), Vigias.trava.withLock({ () -> Bool in
+        guard !ordens.isEmpty || !(lido.notices?.isEmpty ?? true) || !(lido.twinWatch?.isEmpty ?? true), Vigias.trava.withLock({ () -> Bool in
             guard !conferindo else { return false }
             conferindo = true
             return true
         }) else { return [] }
         defer { Vigias.trava.withLock { conferindo = false } }
+        // O vigia das gemeas, como no iOS, so para avisar: nada e enviado. As mesmas RPCs e a mesma CoW de sempre; roda onde o
+        // contrato da 1inch existe, tambem com o interruptor desligado numa versao futura (as ordens ja estao assinadas). A da
+        // 1inch executada com a da CoW aberta vira aviso, uma vez (so as carteiras sem passphrase estao aqui).
+        var comDono: [(dono: String, aviso: Aviso)] = []
+        var umInchAberta = Set<String>()
+        if let gemeas = lido.twinWatch, !gemeas.isEmpty {
+            let relatorio = await DualLimitTwinWatch.live(gemeas.map(\.twin), now: agora)
+            // A gemea na 1inch nao provadamente encerrada (revisao de 07/12/2026, como no iOS).
+            umInchAberta = relatorio.oneInchMayLive
+            comDono += avisosDasGemeas(relatorio.events, epoca: epoca)
+            atualizarGemeas(relatorio.twins, horas: relatorio.chainTimes, agora: agora, epoca: epoca)
+        }
         var saida: [Aviso] = []
         // O fim do prazo das que o dono pediu para refazer: nao precisa de rede. So depois da migracao dos avisos (o
         // primeiro destravar depois de atualizar): antes dela, o arquivo ainda tem os da carteira com passphrase
@@ -793,16 +918,22 @@ enum VigiaDeOrdens {
         if !venceram.isEmpty {
             let chaves = Set(venceram.map(\.key))
             var tiradas = 0
+            var edicoes = 0
             mudar { arquivo in
                 guard Vigias.epocaDoApagar == epoca else { return }
+                // Uma por troca em curso (`chaveDaEdicao`); a chave fixa de antes conta como uma.
+                edicoes = arquivo.notices?.filter { $0.key.hasPrefix(prefixoDaEdicao) && chaves.contains($0.key) }.count ?? 0
                 let antes = arquivo.notices?.count ?? 0
                 arquivo.notices?.removeAll { chaves.contains($0.key) }
-                tiradas = antes - (arquivo.notices?.count ?? 0)
+                tiradas = antes - (arquivo.notices?.count ?? 0) - edicoes
             }
-            saida += (0..<tiradas).compactMap { _ in avisoDeOrdem("prazo") }
+            // A etiqueta sorteada e a do fim do prazo (o formato fechado do canal); o texto e o da edicao pendente.
+            for _ in 0..<edicoes {
+                if let base = avisoDeOrdem("prazo") { saida.append(Aviso(id: base.id, canal: base.canal, tipo: "edicaoPendente", ordem: "1")) }
+            }
+            saida += (0..<max(tiradas, 0)).compactMap { _ in avisoDeOrdem("prazo") }
         }
         // Os avisos de ordem levam o dono: a carteira removida durante a pergunta a rede nao avisa no fim.
-        var comDono: [(dono: String, aviso: Aviso)] = []
         let perto = ordens.filter { !$0.warned && $0.expiresAt > agora && $0.expiresAt.timeIntervalSince(agora) <= antecedencia }
         if !perto.isEmpty {
             // So as que ainda estao no arquivo e sem aviso, conferidas na mesma trava em que sao marcadas: a ordem da
@@ -836,7 +967,9 @@ enum VigiaDeOrdens {
             switch andamento.status {
             case .fulfilled:
                 // So a que ainda estava acompanhada: removida a carteira durante a pergunta, nao avisa.
-                if esquecer(ordem.id), let aviso = avisoDeOrdem("executada") { comDono.append((dono(daOrdem: ordem.id), aviso)) }
+                // Com a gemea na 1inch nao provadamente encerrada, o aviso diz que ela pode ter executado tambem ou ainda valer.
+                let etiqueta = umInchAberta.contains(ordem.id.lowercased()) ? "executada-gemea" : "executada"
+                if esquecer(ordem.id), let aviso = avisoDeOrdem(etiqueta) { comDono.append((dono(daOrdem: ordem.id), aviso)) }
             case .cancelled, .expired:
                 esquecer(ordem.id)
             case .open, .presignaturePending, .unknown:
@@ -849,6 +982,29 @@ enum VigiaDeOrdens {
             guard Vigias.epocaDoApagar == epoca else { return [] }
             return saida + comDono.filter { !donosEsquecidos.contains($0.dono) }.map(\.aviso)
         }
+    }
+
+    /// Os avisos do vigia das gemeas, cada um uma vez por gemea (a marca fica na copia minima, na mesma trava), como no iOS.
+    private static func avisosDasGemeas(_ eventos: [DualLimitTwinWatch.Event], epoca: Int) -> [(dono: String, aviso: Aviso)] {
+        var marcados: [(uid: String, etiqueta: String)] = []
+        mudar { arquivo in
+            guard Vigias.epocaDoApagar == epoca, var lista = arquivo.twinWatch else { return }
+            for evento in eventos {
+                switch evento {
+                case .oneInchFilled(let uid):
+                    guard let indice = lista.firstIndex(where: { $0.id.lowercased() == uid }), lista[indice].fillNotified != true else { continue }
+                    lista[indice].fillNotified = true
+                    marcados.append((uid, "gemea-1inch"))
+                case .oneInchEnded(let uid):
+                    // Encerrada na rede sem prova de execucao: um aviso so, com o texto que nao afirma que executou.
+                    guard let indice = lista.firstIndex(where: { $0.id.lowercased() == uid }), lista[indice].fillNotified != true else { continue }
+                    lista[indice].fillNotified = true
+                    marcados.append((uid, "gemea-1inch-encerrada"))
+                }
+            }
+            arquivo.twinWatch = lista
+        }
+        return marcados.compactMap { marcado in avisoDeOrdem(marcado.etiqueta).map { (dono(daOrdem: marcado.uid), $0) } }
     }
 }
 

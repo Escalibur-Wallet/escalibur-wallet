@@ -45,8 +45,13 @@ struct CardanoSendEngine: SendEngine {
             var notes: [String] = []
             if locked > 0 { notes.append(CardanoEngineText.lockedNote(locked)) }
             if plain > CardanoPlanner.maxInputs { notes.append(CardanoEngineText.tooManyCoinsNote) }
-            return Spendable(
-                amount: maximum, reserveNote: notes.isEmpty ? nil : notes.joined(separator: " "), feeNote: CardanoEngineText.feeNote
+            // Tem ADA livre e nada sai: a taxa (ou o minimo que cada envio leva) nao cabe. O saldo livre e a falta, com a nota
+            // da taxa e do minimo junto, em vez de zero (pedido do dono, 07/12/2026).
+            let free = state.utxos.filter(\.isPlainADA).reduce(BigUInt()) { $0 + BigUInt($1.lovelace) }
+            if maximum.isZero, !free.isZero { notes.append(CardanoEngineText.feeNote) }
+            return .native(
+                maximum: maximum, free: free, fee: nil, chain: .cardano,
+                reserveNote: notes.isEmpty ? nil : notes.joined(separator: " "), feeNote: CardanoEngineText.feeNote
             )
         } catch {
             throw CardanoEngineText.userError(error)

@@ -37,25 +37,38 @@ protocol SolanaEngineNetwork: Sendable {
 
     func swapAsset(mint: SolanaPublicKey) async throws -> SolanaSwapAsset
     func swapAccounts(owner: SolanaPublicKey, sell: SolanaSwapAsset, buy: SolanaSwapAsset) async throws -> SolanaSwapAccounts
+    /// A cotacao do `/swap/v2/quote`, sem o endereco do dono e ainda sem nenhuma confianca.
+    func swapQuote(sellMint: SolanaPublicKey, buyMint: SolanaPublicKey, amount: UInt64, slippageBps: UInt16) async throws -> SolanaSwapQuote
     /// A proposta do `/swap/v2/build`, ainda sem nenhuma confianca.
     func swapProposal(
         sellMint: SolanaPublicKey, buyMint: SolanaPublicKey, amount: UInt64, slippageBps: UInt16, taker: SolanaPublicKey, maxAccounts: Int?
     ) async throws -> SolanaSwapProposal
     /// Cada tabela lida de dois RPCs que concordam.
     func lookupTables(_ addresses: [SolanaPublicKey]) async throws -> [SolanaAddressLookupTable]
+    /// O estado de antes das contas que a instrucao da rota pode gravar, em dois RPCs que concordam.
+    func routeAccounts(_ addresses: [SolanaPublicKey]) async throws -> [SolanaAccountSnapshot]
+    /// `acceptedBelowMarketBps`: o desvio abaixo da referencia que o dono aceitou (`TradeRequest.acceptedBelowMarketBps`); a
+    /// rota montada so passa se o desvio dela couber nele (`SolanaSwapIntent.acceptedBelowMarketBps`).
     func planSwap(
         walletID: UUID, owner: SolanaOwner, sellMint: SolanaPublicKey, buyMint: SolanaPublicKey, amountIn: BigUInt, slippageBps: UInt16,
-        minimumOutShown: BigUInt, reference: TradeMarketReference
+        minimumOutShown: BigUInt, reference: TradeMarketReference, acceptedBelowMarketBps: Int?
     ) async throws -> SigningPlan
 
     // MARK: Transmissao e acompanhamento
 
     func send(_ signed: SignedTransaction) async throws -> SolanaBroadcastReceipt
-    func signatureStatus(_ signature: String, searchHistory: Bool) async throws -> SolanaSignatureStatus?
+    /// O status em dois provedores de donos diferentes, um por dono (nil: aquele nao conhece).
+    func signatureStatuses(_ signature: String, searchHistory: Bool) async throws -> [SolanaSignatureStatus?]
     func blockHeight() async throws -> UInt64
     /// A altura finalizada em dois provedores.
     func finalizedBlockHeights() async throws -> [UInt64]
-    /// O status no historico de dois provedores, um por provedor.
+    /// `isBlockhashValid` no estado finalizado de todos os donos, um por dono (pelo menos tres, ou todos os da lista). O
+    /// `false` so conta vindo de um estado finalizado alem de `readSlot`, o slot em que o blockhash foi lido
+    /// (`SolanaNetworkReader.blockhashValidity`); sem `readSlot`, nenhum `false` conta.
+    func blockhashValidity(_ blockhash: SolanaBlockhash, readSlot: UInt64?) async throws -> [Bool]
+    /// O slot em que o blockhash foi lido para um plano deste processo (`SolanaNetworkReader.readSlot`), ou nil.
+    func blockhashReadSlot(_ blockhash: SolanaBlockhash) async -> UInt64?
+    /// O status no historico de todos os donos, um por dono (pelo menos tres, ou todos os da lista).
     func historyStatuses(_ signature: String) async throws -> [SolanaSignatureStatus?]
 
     // MARK: Historico
@@ -134,6 +147,10 @@ struct SolanaLiveNetwork: SolanaEngineNetwork {
         try await reader.swapAccounts(owner: owner, sell: sell, buy: buy)
     }
 
+    func swapQuote(sellMint: SolanaPublicKey, buyMint: SolanaPublicKey, amount: UInt64, slippageBps: UInt16) async throws -> SolanaSwapQuote {
+        try await jupiter.quote(inputMint: sellMint, outputMint: buyMint, amount: amount, slippageBps: slippageBps)
+    }
+
     func swapProposal(
         sellMint: SolanaPublicKey, buyMint: SolanaPublicKey, amount: UInt64, slippageBps: UInt16, taker: SolanaPublicKey, maxAccounts: Int?
     ) async throws -> SolanaSwapProposal {
@@ -144,13 +161,17 @@ struct SolanaLiveNetwork: SolanaEngineNetwork {
         try await reader.lookupTables(addresses)
     }
 
+    func routeAccounts(_ addresses: [SolanaPublicKey]) async throws -> [SolanaAccountSnapshot] {
+        try await reader.routeAccounts(addresses)
+    }
+
     func planSwap(
         walletID: UUID, owner: SolanaOwner, sellMint: SolanaPublicKey, buyMint: SolanaPublicKey, amountIn: BigUInt, slippageBps: UInt16,
-        minimumOutShown: BigUInt, reference: TradeMarketReference
+        minimumOutShown: BigUInt, reference: TradeMarketReference, acceptedBelowMarketBps: Int?
     ) async throws -> SigningPlan {
         try await planning.planSwap(
             walletID: walletID, owner: owner, sellMint: sellMint, buyMint: buyMint, amountIn: amountIn, slippageBps: slippageBps,
-            minimumOutShown: minimumOutShown, reference: reference
+            minimumOutShown: minimumOutShown, reference: reference, acceptedBelowMarketBps: acceptedBelowMarketBps
         )
     }
 
@@ -158,8 +179,16 @@ struct SolanaLiveNetwork: SolanaEngineNetwork {
         try await broadcaster.send(signed)
     }
 
-    func signatureStatus(_ signature: String, searchHistory: Bool) async throws -> SolanaSignatureStatus? {
-        try await broadcaster.status(of: signature, searchHistory: searchHistory)
+    func signatureStatuses(_ signature: String, searchHistory: Bool) async throws -> [SolanaSignatureStatus?] {
+        try await broadcaster.statuses(of: signature, searchHistory: searchHistory)
+    }
+
+    func blockhashValidity(_ blockhash: SolanaBlockhash, readSlot: UInt64?) async throws -> [Bool] {
+        try await reader.blockhashValidity(blockhash, readSlot: readSlot)
+    }
+
+    func blockhashReadSlot(_ blockhash: SolanaBlockhash) async -> UInt64? {
+        await reader.readSlot(of: blockhash)
     }
 
     func blockHeight() async throws -> UInt64 {

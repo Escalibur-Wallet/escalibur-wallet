@@ -112,15 +112,29 @@ struct EVMLimitOrderTests {
         let old = [UInt8](repeating: 0xCD, count: 32) + owner.bytes + [0x70, 0x00, 0x00, 0x00]
         let cow = FakeCoW(openTotal: F.amount)
         await cow.setStatus(Self.status(uid: old, owner: owner))
-        let engine = H.engine(cow: cow, sources: [], transport: try H.baseTransport())
+        let state = FakeTradeChain()
+        let engine = H.engine(state: state, cow: cow, sources: [], transport: try H.baseTransport())
         // Sem dizer qual substitui: a antiga conta, e a revisao fala das outras ordens.
         let stacked = try await engine.planLimitOrder(Self.request())
         #expect(stacked.review.lines.contains { $0.label == "Outras ordens" && $0.value.hasPrefix("Já há ordens abertas vendendo") })
-        // Dizendo: ela sai da soma, e a autorizacao fica so no valor da nova.
+        // Dizendo: ela sai da soma, e a autorizacao fica so no valor da nova. Desde o pentest final de 07/12/2026 a nova so e
+        // montada com a prova de que a antiga nao executou antes do cancelamento (`PentestFinalLimitTests`): aqui, cancelada
+        // na rede (o maximo), com a base e nenhum `Trade` desde ela.
         let base = try Self.request()
+        let tx = "0x" + String(repeating: "ee", count: 32)
+        await state.setFilled(Hex.encode(old, prefix: true), BigUInt.uint256Max)
+        await state.setCoWOutcome(tx, .cancelledFirst)
+        let cancel = CoWCancelReference(uid: old, transaction: tx,
+                                        base: CoWCancelBase(number: 100, hash: "0x" + String(repeating: "ab", count: 32), filled: 0))
         let request = LimitOrderRequest(walletID: base.walletID, chain: base.chain, account: base.account, sell: base.sell, buy: base.buy,
                                         amountIn: base.amountIn, minimumOut: base.minimumOut, validFor: base.validFor,
-                                        replacing: Hex.encode(old, prefix: true))
+                                        replacing: Hex.encode(old, prefix: true), replacingCoWCancel: cancel)
+        // Sem o cancelamento e a base, a etapa 2 recusa.
+        await #expect(throws: SendEngineError.message(EVMTradeEngine.cowCancelUnproven)) {
+            _ = try await engine.planLimitOrder(LimitOrderRequest(walletID: base.walletID, chain: base.chain, account: base.account, sell: base.sell,
+                                                                  buy: base.buy, amountIn: base.amountIn, minimumOut: base.minimumOut,
+                                                                  validFor: base.validFor, replacing: Hex.encode(old, prefix: true)))
+        }
         let plan = try await engine.planLimitOrder(request)
         #expect(plan.review.lines.contains { $0.label == "Outras ordens" && $0.value.hasPrefix("A lista de ordens abertas vem só da CoW") })
         let approve = try #require(plan.transactions.first as? EVMTransaction)
@@ -167,15 +181,19 @@ struct EVMLimitOrderTests {
 
     @Test("Ate cancelar: a CoW exige prazo, e a ordem vale o maximo pratico dela, dito na revisao")
     func untilCancelled() async throws {
-        let engine = H.engine(cow: FakeCoW(), sources: [], transport: try H.baseTransport())
-        let before = Date()
+        // O relogio do plano fixo (`limitClock`): o prazo sai exato, por mais que o teste espere na fila. A fracao de
+        // segundo confere que o validTo e o instante do plano mais a validade, arredondado para baixo.
+        let now = Date(timeIntervalSince1970: 1_800_000_000.75)
+        var engine = H.engine(cow: FakeCoW(), sources: [], transport: try H.baseTransport())
+        var services = engine.services
+        services.limitClock = { now }
+        engine = try #require(EVMTradeEngine(chain: .base, services: services))
         let plan = try await engine.planLimitOrder(Self.request(validFor: nil))
         let order = try #require(plan.transactions.last as? EIP712ValidatedMessage)
         guard case .number(let text)? = order.typedData.message["validTo"], let validTo = TimeInterval(text) else {
             Issue.record("validTo"); return
         }
-        let expected = before.timeIntervalSince1970 + CoWProtocol.untilCancelledValidity
-        #expect(validTo >= expected.rounded(.down) && validTo <= expected + 5)
+        #expect(validTo == 1_800_000_000 + CoWProtocol.untilCancelledValidity)
         #expect(CoWProtocol.untilCancelledValidity < 31_536_000)
         #expect(plan.review.lines.contains { $0.label == "Válida até" && $0.value.contains("o prazo mais longo que a CoW aceita") })
     }

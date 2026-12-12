@@ -213,11 +213,35 @@ struct EVMSendEngineTests {
         #expect(spendable.amount == BigUInt(hex: "087a7a94")!)
         #expect(spendable.feeNote == "A taxa da rede é paga à parte, em ETH.")
 
-        // Sem ETH para a taxa, nada sai, e a nota diz por que.
+        #expect(spendable.feeShortfall == nil)
+
+        // Sem ETH para a taxa: o saldo do token continua a vista, e a falta da moeda da taxa vem dita (pedido do dono, 07/12/2026).
         transport.prepend { call in call.method == "eth_getBalance" ? EVMFixtures.result("\"0x0\"") : nil }
         let empty = try await engine.spendable(Self.request(asset: Self.usdcAsset, amount: 0, sendAll: true))
-        #expect(empty.amount == 0)
-        #expect(empty.feeNote == "A taxa da rede é paga em ETH, e o saldo de ETH não cobre a taxa agora.")
+        #expect(empty.amount == BigUInt(hex: "087a7a94")!)
+        let shortfall = try #require(empty.feeShortfall)
+        #expect(shortfall.chain == .ethereum && shortfall.symbol == "ETH" && !shortfall.sendsFeeCoin)
+        #expect(shortfall.missing.map { !$0.isZero } == true)
+        #expect(shortfall.title == "Falta ETH para a taxa")
+        #expect(shortfall.message.hasPrefix("A taxa da rede Ethereum é paga em ETH. Receba ETH nesta carteira para enviar. Faltam cerca de "))
+        #expect(empty.feeNote == nil)
+        // O plano continua recusando: a tela nao tem por onde chegar a revisao.
+        await #expect(throws: (any Error).self) { _ = try await engine.plan(Self.request(asset: Self.usdcAsset, amount: 1_000_000)) }
+    }
+
+    @Test("Disponivel do nativo com saldo menor que a taxa: o saldo e a falta, em vez de zero")
+    func nativeBelowFee() async throws {
+        let transport = try F.transport()
+        let engine = Self.engine(transport)
+        transport.prepend { call in call.method == "eth_getBalance" ? EVMFixtures.result("\"0x64\"") : nil }
+        let poor = try await engine.spendable(Self.request(sendAll: true))
+        #expect(poor.amount == 100)
+        #expect(poor.feeShortfall == FeeShortfall(chain: .ethereum, missing: nil, sendsFeeCoin: true))
+        #expect(poor.feeShortfall?.message == "O saldo de ETH não cobre a taxa da rede agora.")
+        // Sem saldo nenhum, zero, sem falta: ele nao tem a moeda.
+        transport.prepend { call in call.method == "eth_getBalance" ? EVMFixtures.result("\"0x0\"") : nil }
+        let none = try await engine.spendable(Self.request(sendAll: true))
+        #expect(none.amount == 0 && none.feeShortfall == nil)
     }
 
     @Test("Aviso de endereco parecido com um para onde o dono ja enviou")
@@ -351,5 +375,44 @@ struct EVMSendEngineTests {
         // Hash malformado ou rede errada: pendente, nunca "confirmado".
         #expect(await Self.engine(try F.transport()).status("0x12", chain: .ethereum) == .pending)
         #expect(await Self.engine(try F.transport()).status(hash, chain: .base) == .pending)
+    }
+
+    // MARK: Limite por transferencia do token (pedido do dono, 08/12/2026)
+
+    @Test("KISHU: o envio acima do limite por transferencia (lido no getter `_maxTxAmount` em duas fontes) e recusado antes de assinar, com o maximo")
+    func kishuTransferLimit() async throws {
+        let kishu = try #require(TokenRegistry.find(chainID: "ethereum", contract: "0xA2b4C0Af19cC16a6CfAcCe81F192B024d625817D"))
+        #expect(TokenRegistry.transferLimitGetter(chainID: "ethereum", contract: "0xa2b4c0af19cc16a6cfacce81f192b024d625817d") == "_maxTxAmount()")
+        let getter = Hex.encode(try ABI.selector("_maxTxAmount()"), prefix: true)
+        func transport(limit: String) throws -> EVMFixtureTransport {
+            let transport = try F.transport()
+            transport.prepend { call in
+                guard call.method == "eth_call", let data = (call.firstObject?["data"] as? String)?.lowercased(), data.hasPrefix(getter) else { return nil }
+                return EVMFixtures.result("\"0x" + String(repeating: "0", count: 64 - limit.count) + limit + "\"")
+            }
+            return transport
+        }
+        // Limite de 1.000 unidades (0,000001 KISHU): 5.000 passam do limite.
+        let over = try transport(limit: "3e8")
+        do {
+            _ = try await Self.engine(over).plan(Self.request(asset: kishu, amount: 5_000))
+            Issue.record("esperava a recusa pelo limite")
+        } catch {
+            let text = Self.message(error) ?? ""
+            #expect(text.contains("limita o valor por transferência") && text.contains("KISHU"), "\(text)")
+        }
+        // O getter foi lido em dois operadores, e nada foi estimado nem simulado depois.
+        #expect(Set(over.calls("eth_call").filter { (($0.firstObject?["data"] as? String) ?? "").lowercased().hasPrefix(getter) }.map(\.host)).count == 2)
+        #expect(over.calls("eth_estimateGas").isEmpty)
+        // Abaixo do limite, a recusa (se houver) e outra.
+        do {
+            _ = try await Self.engine(try transport(limit: "3e8")).plan(Self.request(asset: kishu, amount: 500))
+        } catch {
+            #expect(!(Self.message(error) ?? "").contains("limita o valor por transferência"))
+        }
+        // O USDC nao tem getter: nenhuma leitura a mais.
+        let usdc = try F.transport()
+        _ = try? await Self.engine(usdc).plan(Self.request(asset: Self.usdcAsset, amount: 10_000))
+        #expect(!usdc.calls("eth_call").contains { (($0.firstObject?["data"] as? String) ?? "").lowercased().hasPrefix(getter) })
     }
 }

@@ -142,37 +142,61 @@ struct ReceiveCatalogTests {
     }
 }
 
-/// Colar um valor no envio (caca de bugs do iPhone de 27/10/2026): "0.05" no Brasil virava 5, porque o
-/// "." saia como milhar. Digitar continua tirando o milhar que a propria tela pos.
+/// O campo do valor do envio usa a regra dos campos da troca e do Android (`TradeAmountInput`, 08/12/2026). Colar "0.05" no
+/// Brasil nunca vira 5 (caca de bugs do iPhone de 27/10/2026), e o ponto tocado no teclado fisico e o decimal da regiao.
 @MainActor
 struct SendAmountPasteTests {
     let style = NumberStyle.current
     var other: String { style.decimal == "," ? "." : "," }
 
-    @Test("Colado com o separador que nao e o da regiao: vai cru, e nunca vira 5")
+    /// O campo do envio: mostra `shown(raw)` e guarda `edited(novo, from: raw, grouped: true)`.
+    func field(_ new: String, raw: String = "") -> String { TradeAmountInput.edited(new, from: raw, grouped: true) }
+
+    @Test("Colado com o separador que nao e o da regiao e zero na frente: so pode ser decimal, e nunca vira 5")
     func pastedForeignDecimal() {
-        let pasted = "0" + other + "05"
-        let text = SendStages.amountInput(pasted, shown: "")
-        #expect(text == pasted)
-        #expect(Fmt.parseAmount(text, decimals: 8) != BigUInt(500_000_000))
+        let text = field("0" + other + "05")
+        #expect(text == "0" + style.decimal + "05")
+        #expect(Fmt.parseAmount(text, decimals: 8) == BigUInt(5_000_000))
+        // "1.5" colado no Brasil segue ambiguo: o leitor recusa, e o campo fica em vermelho (pentest final de 07/12/2026).
+        let ambiguous = field("1" + other + "5")
+        #expect(Fmt.parseAmount(ambiguous, decimals: 8) == nil)
+    }
+
+    @Test("Colado so com o milhar da regiao, bem formado: e milhar, como a tela escreve")
+    func pastedGroupedWhole() {
+        let text = field("1" + style.groupSeparator + "000")
+        // Onde o milhar e ponto ou virgula; nas outras regioes o leitor recusa.
+        if [".", ","].contains(style.groupSeparator) {
+            #expect(Fmt.parseAmount(text, decimals: 2) == BigUInt(100_000))
+        } else {
+            #expect(Fmt.parseAmount(text, decimals: 2) == nil || style.groupSeparator.allSatisfy(\.isWhitespace))
+        }
     }
 
     @Test("Colado no formato da regiao, com milhar e decimal: o milhar sai")
     func pastedLocalGrouped() {
-        let pasted = "1" + style.groupSeparator + "234" + style.decimal + "56"
-        #expect(SendStages.amountInput(pasted, shown: "") == "1234" + style.decimal + "56")
+        guard [".", ","].contains(style.groupSeparator) else { return }
+        #expect(field("1" + style.groupSeparator + "234" + style.decimal + "56") == "1234" + style.decimal + "56")
     }
 
     @Test("Digitando e apagando no fim: o milhar da tela sai, e o numero e o inteiro")
     func typingAndDeleting() {
         var model = ""
-        for digit in "10000" {
-            let shown = SendStages.groupedInput(model)
-            model = SendStages.amountInput(shown + String(digit), shown: shown)
-        }
+        for digit in "10000" { model = field(TradeAmountInput.shown(model) + String(digit), raw: model) }
         #expect(model == "10000")
-        let shown = SendStages.groupedInput(model)
-        model = SendStages.amountInput(String(shown.dropLast()), shown: shown)
+        model = field(String(TradeAmountInput.shown(model).dropLast()), raw: model)
         #expect(model == "1000")
+    }
+
+    @Test("\"1\", \".\", \"5\" no teclado fisico: 1,5 no Brasil (antes o ponto era apagado e o envio virava 15)")
+    func typedDotIsTheDecimal() {
+        var model = ""
+        for key in ["1", ".", "5"] { model = field(TradeAmountInput.shown(model) + key, raw: model) }
+        #expect(model == "1" + style.decimal + "5")
+        #expect(Fmt.parseAmount(model, decimals: 8) == BigUInt(150_000_000))
+        // A virgula tambem, e um segundo separador nao faz nada.
+        var comma = ""
+        for key in ["1", ",", "5", ".", "2"] { comma = field(TradeAmountInput.shown(comma) + key, raw: comma) }
+        #expect(comma == "1" + style.decimal + "52")
     }
 }

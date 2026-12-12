@@ -62,11 +62,19 @@ struct EndpointsFamilyTests {
         #expect(!(reads.values.joined().contains { $0.baseURL.host == "1rpc.io" }))
     }
 
-    @Test("A Litecoin reparte entre o litecoinspace e a Bitcore, e a Dogecoin fica com a Atomic")
+    /// Trocadas em 11/12/2026: o Blockbook da Atomic da Dogecoin saiu do ar (404 em tudo desde 10/12/2026), e a SoChain
+    /// (Block.io) entrou para repartir a Dogecoin com a Bitcore.
+    @Test("A Litecoin reparte entre o litecoinspace e a Atomic, e a Dogecoin entre a Bitcore e a SoChain")
     func utxoLeaders() {
         let leaders = Self.leaders()
-        #expect(leaders["litecoin"] == ["litecoinspace", "bitcore"])
-        #expect(leaders["dogecoin"] == ["atomic"])
+        #expect(leaders["litecoin"] == ["litecoinspace", "atomic"])
+        #expect(leaders["dogecoin"] == ["bitcore", "sochain"])
+        #expect(!UTXOReader.providers(for: .dogecoin).contains { $0.baseURL.host == "dogecoin.atomicwallet.io" })
+        #expect(UTXOReader.providers(for: .dogecoin).map(\.name) == ["bitcore", "sochain", "blockcypher", "blockchair"])
+        #expect(UTXOReader.providers(for: .litecoin).map(\.name) == ["litecoinspace", "atomic", "blockcypher", "bitcore", "blockchair"])
+        // O aviso de recebimento de cada rede so com os donos que nao leem a outra na frente.
+        #expect(Set(UTXOReader.receiptProviders(chain: .litecoin, UTXOReader.providers(for: .litecoin)).map(\.name)) == ["litecoinspace", "atomic"])
+        #expect(Set(UTXOReader.receiptProviders(chain: .dogecoin, UTXOReader.providers(for: .dogecoin)).map(\.name)) == ["bitcore", "blockcypher"])
         #expect(leaders["solana"] == ["solana"])
         #expect(leaders["aptos"] == ["sentio"])
     }

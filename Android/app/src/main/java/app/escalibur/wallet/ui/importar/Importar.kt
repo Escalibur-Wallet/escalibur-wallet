@@ -217,7 +217,7 @@ class EntradaDaFrase(quantas: Int = 12, limpaAoSair: Boolean = false, zeraAoTrav
         private val vivas: MutableSet<EntradaDaFrase> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
 
         fun limparTodas() {
-            val todas = synchronized(vivas) { vivas.toList() }
+            val todas = synchronized(vivas) { app.escalibur.wallet.ui.comp.copiaFraca(vivas) }
             todas.forEach { it.zerar() }
         }
 
@@ -235,8 +235,8 @@ class EntradaDaFrase(quantas: Int = 12, limpaAoSair: Boolean = false, zeraAoTrav
         private val ateTravar: MutableSet<EntradaDaFrase> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
 
         fun zerarAoTravar() {
-            synchronized(frasesAteTravar) { frasesAteTravar.toList() }.forEach { it.fill(0) }
-            synchronized(ateTravar) { ateTravar.toList() }.forEach { it.zerar() }
+            synchronized(frasesAteTravar) { app.escalibur.wallet.ui.comp.copiaFraca(frasesAteTravar) }.forEach { it.fill(0) }
+            synchronized(ateTravar) { app.escalibur.wallet.ui.comp.copiaFraca(ateTravar) }.forEach { it.zerar() }
         }
 
         val TAMANHOS = listOf(12, 15, 18, 21, 24)

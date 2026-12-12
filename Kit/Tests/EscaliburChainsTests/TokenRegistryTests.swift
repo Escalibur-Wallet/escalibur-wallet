@@ -182,4 +182,50 @@ struct TokenRegistryTests {
         #expect(throws: (any Error).self) { try Multicall3.decodeBalances(encoded + [0], expected: 3) }
         #expect(throws: (any Error).self) { try Multicall3.decodeBalances([UInt8](repeating: 0xFF, count: 64), expected: 1) }
     }
+
+    // MARK: Volt Inu e os poderes do contrato (pedido do dono, 08/12/2026)
+
+    @Test("Volt Inu na lista: o mesmo contrato na Ethereum, na BNB e na Polygon, 9 casas, id do CoinGecko, sem taxa marcada")
+    func voltInu() throws {
+        let contract = "0x7f792db54B0e580Cdc755178443f0430Cf799aCa"
+        for chainID in ["ethereum", "bnb", "polygon"] {
+            let volt = try #require(TokenRegistry.find(chainID: chainID, contract: contract.lowercased()), "\(chainID)")
+            #expect(volt.symbol == "VOLT" && volt.name == "Volt Inu" && volt.decimals == 9 && volt.coingeckoID == "volt-inu-2")
+            #expect(volt.isVerified && !volt.isStablecoin)
+            #expect(!TokenRegistry.chargesTransferFee(chainID: chainID, contract: contract))
+            #expect(TokenRegistry.powers(chainID: chainID, contract: contract).isEmpty)
+            #expect(TokenRegistry.powerNotes(for: volt).isEmpty)
+            // O da lista nao e imitacao; "VOLT" noutro contrato da mesma rede e.
+            #expect(!TokenSafety.imitates(symbol: "VOLT", name: "Volt Inu", chainID: chainID, kind: volt.kind))
+            #expect(TokenSafety.imitates(symbol: "VOLT", name: "Volt", chainID: chainID, kind: .token(contract: "0x000000000000000000000000000000000000dEaD")))
+            #expect(TokenSafety.imitates(symbol: "V0LT", name: "Volt", chainID: chainID, kind: .token(contract: "0x000000000000000000000000000000000000dEaD")))
+            let reasons = TokenSafety.reasons(symbol: "VOLT", name: "Volt Inu", chainID: chainID, kind: .token(contract: "0x000000000000000000000000000000000000dEaD"),
+                                              amount: BigUInt(1_000_000_000_000), decimals: 9, unsolicited: true)
+            #expect(reasons.contains(.imitation))
+        }
+        // Fora das redes listadas, o contrato nao e da lista.
+        #expect(TokenRegistry.find(chainID: "base", contract: contract) == nil)
+    }
+
+    @Test("Poderes do contrato: KISHU com limite por transferencia e o getter; BNBFROG e Volt Inu sem poder restante; no maximo duas frases")
+    func contractPowers() throws {
+        let kishu = try #require(TokenRegistry.find(chainID: "ethereum", contract: "0xA2b4C0Af19cC16a6CfAcCe81F192B024d625817D"))
+        #expect(TokenRegistry.powers(chainID: "ethereum", contract: "0xA2B4C0AF19CC16A6CFACCE81F192B024D625817D") == [.transferLimit])
+        #expect(TokenRegistry.powerNotes(for: kishu) == [TokenRegistry.ContractPower.transferLimit.note])
+        let frog = try #require(TokenRegistry.find(chainID: "bnb", contract: "0x64da67A12a46f1DDF337393e2dA12eD0A507Ad3D"))
+        #expect(TokenRegistry.powerNotes(for: frog).isEmpty)
+        // Cada chave e de um token da lista, em minusculas, e o getter so existe com o poder.
+        for key in TokenRegistry.contractPowers.keys {
+            let parts = key.split(separator: ":").map(String.init)
+            #expect(parts.count == 2 && key == key.lowercased() && TokenRegistry.find(chainID: parts[0], contract: parts[1]) != nil, "\(key)")
+        }
+        for key in TokenRegistry.transferLimitGetters.keys {
+            #expect(TokenRegistry.contractPowers[key]?.contains(.transferLimit) == true, "\(key)")
+        }
+        // Moeda fora da lista com o mesmo contrato nao ganha frase (a frase e da lista).
+        let custom = Asset(chainID: "ethereum", kind: kishu.kind, symbol: "KISHU", name: "Kishu Inu", decimals: 9, coingeckoID: nil,
+                           isStablecoin: false, origin: .custom)
+        #expect(TokenRegistry.powerNotes(for: custom).isEmpty)
+        #expect(TokenRegistry.ContractPower.allCases.allSatisfy { !$0.note.isEmpty && !$0.note.contains("—") })
+    }
 }

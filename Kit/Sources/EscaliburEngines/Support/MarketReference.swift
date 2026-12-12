@@ -7,8 +7,9 @@ import Foundation
 //
 // A cotacao vem do provedor da rota (Horizon, Jupiter, agregadores EVM); a referencia vem
 // do `MarketService` (CoinGecko), outro caminho. Com ela, a cotacao mais de 5% pior que o
-// mercado recusa e acima de 2% a tela avisa (docs/seguranca.md 4.3 item 7). E sanidade,
-// nao garantia: a garantia continua sendo o minimo gravado na transacao.
+// mercado so troca com o aceite do dono, conferido no plano (`TradeMarketGap`; na EVM desde 08/12/2026, na Solana, na
+// Stellar e no XRPL desde 09/12/2026, decisoes do dono; antes recusava), e acima de 2% a revisao avisa (docs/seguranca.md
+// 4.3 item 7). E sanidade, nao garantia: a garantia continua sendo o minimo gravado na transacao.
 
 /// Precos em dolar, como texto decimal, por id do CoinGecko.
 protocol TradePriceOracle: Sendable {
@@ -70,19 +71,7 @@ enum MarketReference {
         return TradeMarketReference(amountIn: amountIn, sellDecimals: sell.decimals, buyDecimals: buy.decimals, sellPriceUSD: sellPrice, buyPriceUSD: buyPrice)
     }
 
-    /// Mais de 5% pior que o mercado: recusa, com a frase da tela. Sem referencia, segue;
-    /// a garantia continua sendo o minimo gravado na transacao.
-    static func requireSane(_ reference: TradeMarketReference, expected: BigUInt) throws {
-        do {
-            try reference.check(expected: expected)
-        } catch TradeRefusal.priceFarFromOracle(let deviation) {
-            throw SendEngineError.message(farText(deviationBps: deviation))
-        }
-    }
-
-    /// A frase da recusa por preco longe da referencia.
-    static func farText(deviationBps: Int) -> String {
-        let percent = EngineFormat.decimal(BigUInt(UInt64(max(0, deviationBps))), decimals: 2)
-        return kitText("A cotação está \(percent)% pior que o preço de referência do mercado. Troca bloqueada.")
-    }
+    // `requireSane` e a frase "A cotação está X% pior que o preço de referência do mercado. Troca bloqueada." sairam em
+    // 09/12/2026: a Stellar, o XRPL e a Solana ja nao recusam por esse desvio, com o aviso e o aceite da EVM
+    // (`TradeMath.requireBelowMarket`).
 }

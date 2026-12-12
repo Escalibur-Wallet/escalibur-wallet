@@ -213,6 +213,8 @@ enum Quorum {
         // A consulta cancelada por quem pediu (a pausa da rodada, a tela que fechou) nao e falha do operador: contada, tirava
         // da lista por 5 min um operador que respondia (rodada 3 da auditoria 8).
         guard !Task.isCancelled else { return }
+        // O 429 tambem vai para o banco por host do processo (`ProviderPool.refusals`): so muda a ordem dos outros conjuntos.
+        if (error as? HTTPClient.Failure) == .status(429) { pool.noteLimitRefusal(provider) }
         switch error {
         case is HTTPClient.Failure, ReaderError.malformed, ReaderError.wrongNetwork, ReaderError.responseMismatch:
             await pool.reportFailure(provider)
@@ -438,7 +440,19 @@ extension BroadcastRejection {
 struct BroadcastTally {
     var accepted: [String] = []
     var rejections: [(BroadcastRejection, String)] = []
+    /// O ultimo provedor em silencio de verdade (prazo vencido, conexao caida, 5xx, resposta ilegivel): pode ter recebido e
+    /// repassado os bytes.
     var lastError: Error?
+    /// O ultimo provedor que recusou a conexao antes de processar (429, 403): nao recebeu os bytes. Nao e silencio.
+    var notReceived: Error?
+
+    /// O provedor recusou por limite (429) ou bloqueio (403) antes de processar o pedido: os bytes nao passaram por ele.
+    static func neverReceived(_ error: Error) -> Bool {
+        switch error as? HTTPClient.Failure {
+        case .status(429), .status(403): return true
+        default: return false
+        }
+    }
 
     mutating func add(_ result: Result<String, Error>, provider: Provider) {
         switch result {
@@ -449,17 +463,36 @@ struct BroadcastTally {
         case .failure(ReaderError.broadcastRejected(let reason, let code)):
             rejections.append((reason, code))
         case .failure(let error):
-            lastError = error
+            if Self.neverReceived(error) { notReceived = error } else { lastError = error }
         }
     }
 
-    func receipt(chainID: String, id: String, provisional: String? = nil) throws -> BroadcastReceipt {
+    /// `refusalNeedsEveryAnswer`: a recusa so vale como recusa quando nenhum provedor ficou sem responder. Com um recusando e
+    /// outro em silencio (fora do ar, prazo vencido), o que ficou em silencio pode ter recebido e repassado os bytes: sai
+    /// `BroadcastUnanswered`, com o motivo da recusa, e os motores dizem "nao foi possivel confirmar a transmissao, confira a
+    /// Atividade" em vez de "a rede recusou, nada saiu", que afirmava o que ninguem sabia (pentest final de 07/12/2026). Quem
+    /// liga: TON, Tron, Polkadot, NEAR, Cardano, Aptos e Sui. A EVM fica como estava: os motores dela reagem ao MOTIVO da
+    /// recusa (nonce baixo, ja conhecida, fundos) para decidir o passo seguinte, e la a recusa de um no e a resposta.
+    ///
+    /// O 429 e o 403 nao sao silencio (revisao de 08/12/2026): o provedor nem processou o pedido. Com um recusando pelo no
+    /// e outro em 429, a recusa vale como recusa, com o motivo. So com 429 e 403, sai o erro deles, como antes.
+    func receipt(chainID: String, id: String, provisional: String? = nil, refusalNeedsEveryAnswer: Bool = false) throws -> BroadcastReceipt {
         if !accepted.isEmpty {
             return BroadcastReceipt(chainID: chainID, id: id, acceptedBy: accepted, provisionalResult: provisional)
         }
+        if refusalNeedsEveryAnswer, let (reason, code) = rejections.first, lastError != nil {
+            throw BroadcastUnanswered(reason: reason, code: code)
+        }
         if let (reason, code) = rejections.first { throw ReaderError.broadcastRejected(reason, code: code) }
-        throw lastError ?? ReaderError.notEnoughProviders(needed: 1, got: 0)
+        throw lastError ?? notReceived ?? ReaderError.notEnoughProviders(needed: 1, got: 0)
     }
+}
+
+/// Um provedor recusou a transmissao e outro ficou em silencio: nao prova que nada saiu. Leva o motivo da recusa para o
+/// detalhe da tela ("Um provedor recusou... Outro nao respondeu. Confira a Atividade antes de enviar de novo.").
+public struct BroadcastUnanswered: Error, Equatable, Sendable {
+    public let reason: BroadcastRejection
+    public let code: String
 }
 
 // MARK: Limite de taxa dos provedores sem chave

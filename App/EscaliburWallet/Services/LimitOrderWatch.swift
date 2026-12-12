@@ -20,6 +20,13 @@ import UserNotifications
 //
 // Este arquivo nao toca no cofre, no chaveiro nem nos metadados cifrados, e verificar.sh
 // confere: as ordens chegam de fora, pelo app destravado (`track`).
+//
+// A copia das gemeas das ordens nas duas (`twinWatch`) tambem mora aqui, sem integridade: quem escreve no
+// arquivo muda o que ele diz. Por isso ela e minima (`DualLimitTwinWatchEntry`: o UID da CoW, a rede, a faixa,
+// o prazo e se o aviso ja saiu), serve so para avisar, e nada dela volta aos metadados cifrados. Nenhuma
+// assinatura mora aqui (decisao do dono, 07/12/2026: o app nao cancela nada sozinho). O arquivo de antes
+// (`twins`, o registro inteiro, ou as copias com o cancelamento da CoW assinado) e gravado de novo sem isso
+// na primeira leitura.
 
 /// O que o aviso guarda: as ordens abertas a acompanhar.
 struct LimitOrderWatchFile: Codable, Equatable {
@@ -31,6 +38,22 @@ struct LimitOrderWatchFile: Codable, Equatable {
     }
 
     var orders: [Order] = []
+    /// O formato de antes (o registro inteiro das gemeas): so lido, para passar ao minimo, e nunca mais gravado.
+    var twins: [DualLimitTwin]?
+    /// A copia minima das gemeas das ordens nas duas (`DualLimitTwinWatchEntry`): o vigia roda tambem aqui, com o iPhone
+    /// bloqueado, so para avisar. So dado publico.
+    var twinWatch: [DualLimitTwinWatchEntry]?
+
+    /// O arquivo de antes no formato minimo: as gemeas inteiras viram as copias minimas, e o campo antigo some.
+    func migrated() -> LimitOrderWatchFile {
+        guard let twins else { return self }
+        var value = self
+        let fresh = DualLimitTwinWatchEntry.migrating(twins).filter { entry in !(twinWatch ?? []).contains { $0.id == entry.id } }
+        let all = (twinWatch ?? []) + fresh
+        value.twinWatch = all.isEmpty ? nil : all
+        value.twins = nil
+        return value
+    }
 }
 
 /// O arquivo das ordens acompanhadas, num diretorio proprio com protecao ate o primeiro
@@ -43,15 +66,19 @@ enum LimitOrderWatchStore {
 
     static var file: URL { directory.appendingPathComponent("ordens.json") }
 
-    static func load() -> LimitOrderWatchFile {
+    static func load() -> LimitOrderWatchFile { loadChecking().value }
+
+    /// O arquivo e se ele ainda traz as chaves de antes (o cancelamento da CoW assinado): quem le grava de novo sem elas.
+    static func loadChecking() -> (value: LimitOrderWatchFile, legacy: Bool) {
         guard let data = try? Data(contentsOf: file), let decoded = try? JSONDecoder().decode(LimitOrderWatchFile.self, from: data) else {
-            return LimitOrderWatchFile()
+            return (LimitOrderWatchFile(), false)
         }
-        return decoded
+        return (decoded, decoded.twins != nil || DualLimitTwinWatchEntry.hasLegacyFields(data))
     }
 
     static func save(_ value: LimitOrderWatchFile) throws {
-        guard !value.orders.isEmpty else {
+        let value = value.migrated()
+        guard !value.orders.isEmpty || !(value.twinWatch ?? []).isEmpty else {
             erase()
             return
         }
@@ -102,7 +129,15 @@ actor LimitOrderWatch {
 
     func file() -> LimitOrderWatchFile {
         if let current { return current }
-        let loaded = LimitOrderWatchStore.load()
+        let (loaded, legacy) = LimitOrderWatchStore.loadChecking()
+        // O arquivo de antes (as gemeas inteiras, ou as copias com o cancelamento da CoW assinado) passa ao minimo ja na
+        // leitura, e e gravado assim: a assinatura nao fica no disco.
+        if legacy {
+            let migrated = loaded.migrated()
+            current = migrated
+            try? LimitOrderWatchStore.save(migrated)
+            return migrated
+        }
         current = loaded
         return loaded
     }
@@ -139,6 +174,37 @@ actor LimitOrderWatch {
         store(value)
     }
 
+    /// Uma ordem nas duas da carteira sem passphrase: a copia minima do registro das gemeas, para o vigia do segundo plano.
+    func trackTwin(_ twin: DualLimitTwin, now: Date = .now, epoch lida: Int) {
+        // O prazo nunca pelo relogio do aparelho (adiantado, deixava de fora do vigia uma ordem viva; pentest final de
+        // 07/12/2026): so a que a rede ja mostrou resolvida fica de fora.
+        guard lida == epoch, !twin.retired(now: now, chainTime: nil), !forgottenOwners.contains(Self.owner(ofUID: twin.cowUID) ?? "") else { return }
+        var value = file()
+        var list = (value.twinWatch ?? []).filter { $0.id != twin.id }
+        list.append(DualLimitTwinWatchEntry(twin))
+        value.twinWatch = list
+        store(value)
+    }
+
+    /// As copias minimas que o vigia do segundo plano le.
+    func twins() -> [DualLimitTwinWatchEntry] { file().twinWatch ?? [] }
+
+    /// O que a lista aberta ou a checagem leram: as ja avisadas e as resolvidas saem. O prazo, so pela hora da rede que a
+    /// checagem leu (`chainTimes`, por rede); o relogio do aparelho so tira a copia 30 dias depois do prazo (pentest final de
+    /// 07/12/2026, o mesmo do Android).
+    func updateTwins(_ fresh: [DualLimitTwin], chainTimes: [String: Date] = [:], now: Date = .now) {
+        var value = file()
+        let old = value.twinWatch ?? []
+        guard !old.isEmpty else { return }
+        let list = old.compactMap { entry -> DualLimitTwinWatchEntry? in
+            let read = fresh.first { $0.id == entry.id }
+            return entry.retired(after: read, now: now, chainTime: chainTimes[entry.chainID]) ? nil : entry
+        }
+        guard list != old else { return }
+        value.twinWatch = list.isEmpty ? nil : list
+        store(value)
+    }
+
     /// Os donos de carteiras removidas nesta sessao: `track` recusa as ordens deles (quinta passada de 03/11/2026).
     private var forgottenOwners: Set<String> = []
 
@@ -148,6 +214,15 @@ actor LimitOrderWatch {
         guard !owners.isEmpty else { return }
         let gone = file().orders.map(\.id).filter { owners.contains(Self.owner(ofUID: $0) ?? "") }
         for id in gone { forget(id) }
+        dropTwins { owners.contains(Self.owner(ofUID: $0.cowUID) ?? "") }
+    }
+
+    private func dropTwins(where gone: (DualLimitTwinWatchEntry) -> Bool) {
+        var value = file()
+        guard let twins = value.twinWatch, twins.contains(where: gone) else { return }
+        let kept = twins.filter { !gone($0) }
+        value.twinWatch = kept.isEmpty ? nil : kept
+        store(value)
     }
 
     /// Os avisos de 24 horas marcados de novo, no formato de agora (a migracao dos avisos, setima passada).
@@ -169,6 +244,7 @@ actor LimitOrderWatch {
             ids.contains(id.lowercased()) || owners.contains(Self.owner(ofUID: id) ?? "")
         }
         for id in gone { forget(id) }
+        dropTwins { ids.contains($0.cowUID.lowercased()) || owners.contains(Self.owner(ofUID: $0.cowUID) ?? "") }
         // O aviso de executada que saiu entre o remover e este esquecer (o remover chama aqui numa tarefa) sai da
         // Central tambem (revisao da decima terceira passada).
         if !owners.isEmpty || !ids.isEmpty { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
@@ -207,22 +283,37 @@ actor LimitOrderWatch {
     }
 
     /// A lista de ordens abertas viu a ordem sair com o andamento final. Executada avisa
-    /// (se ainda estava acompanhada: o aviso sai uma vez so); o resto so sai do arquivo.
-    func settle(_ id: String, filled: Bool, epoch lida: Int) async {
+    /// (se ainda estava acompanhada: o aviso sai uma vez so); o resto so sai do arquivo. `oneInchOpen`: a gemea desta na
+    /// 1inch ainda vale na rede, e o aviso diz que ela tem de ser cancelada.
+    func settle(_ id: String, filled: Bool, oneInchOpen: Bool = false, epoch lida: Int) async {
         guard lida == epoch else { return }
         let watched = file().orders.contains { $0.id == id }
         forget(id)
-        if filled, watched { await postFilled(id: id) }
+        if filled, watched { await postFilled(id: id, oneInchOpen: oneInchOpen) }
     }
 
     /// Pergunta a CoW pelo andamento de cada ordem acompanhada. Sem resposta, fica para a
     /// proxima vez.
     func check(now: Date = .now) async {
         let orders = file().orders
-        guard !orders.isEmpty, !checking else { return }
+        let entries = twins()
+        guard !orders.isEmpty || !entries.isEmpty, !checking else { return }
         checking = true
         defer { checking = false }
         let start = epoch
+        // O vigia das gemeas (o mesmo `DualLimitTwinWatch` da lista aberta; a mesma CoW e as mesmas RPCs de sempre), so para
+        // avisar: nada e enviado. Roda onde o contrato da 1inch existe, tambem com o interruptor desligado numa versao futura:
+        // as ordens ja estao assinadas. A da 1inch executada com a da CoW aberta vira aviso, uma vez (so as carteiras sem
+        // passphrase estao aqui); a da CoW executada com a gemea da 1inch nao provadamente encerrada (aberta, executada, ou
+        // fechada sem prova) muda o texto do aviso de executada (revisao de 07/12/2026).
+        var oneInchOpen = Set<String>()
+        if !entries.isEmpty {
+            let report = await DualLimitTwinWatch.live(entries.map(\.twin), now: now)
+            guard epoch == start else { return }
+            oneInchOpen = report.oneInchMayLive
+            await notify(report.events, epoch: start)
+            updateTwins(report.twins, chainTimes: report.chainTimes, now: now)
+        }
         let client = CoWClient()
         for order in orders {
             // Apagou tudo no meio: a lista lida antes nao vai mais a CoW (o UID traz o dono).
@@ -241,11 +332,40 @@ actor LimitOrderWatch {
             guard epoch == start else { return }
             switch status.status {
             case .fulfilled:
-                await settle(order.id, filled: true, epoch: start)
+                await settle(order.id, filled: true, oneInchOpen: oneInchOpen.contains(order.id.lowercased()), epoch: start)
             case .cancelled, .expired:
                 forget(order.id)
             case .open, .presignaturePending, .unknown:
                 if status.invalidated || TimeInterval(status.validTo) <= now.timeIntervalSince1970 { forget(order.id) }
+            }
+        }
+    }
+
+    /// Os avisos do vigia das gemeas, cada um uma vez por gemea (a marca fica na copia minima).
+    private func notify(_ events: [DualLimitTwinWatch.Event], epoch start: Int) async {
+        for event in events {
+            guard epoch == start else { return }
+            var value = file()
+            guard var list = value.twinWatch else { return }
+            switch event {
+            case .oneInchFilled(let uid):
+                guard let index = list.firstIndex(where: { $0.id.lowercased() == uid }), list[index].fillNotified != true else { continue }
+                list[index].fillNotified = true
+                value.twinWatch = list
+                store(value)
+                await post(id: uid, kind: "gemea-1inch", title: String(localized: "A ordem da 1inch executou"),
+                           body: String(localized: "A outra ordem do par, na CoW, ainda vale. Abra a Escalibur se quiser cancelá-la."),
+                           epoch: start)
+            case .oneInchEnded(let uid):
+                // A faixa da 1inch fechou sem prova de execucao (executada, ou cancelada fora deste app): um aviso so, com o
+                // texto que nao afirma que executou (pentest final de 07/12/2026, o mesmo do Android).
+                guard let index = list.firstIndex(where: { $0.id.lowercased() == uid }), list[index].fillNotified != true else { continue }
+                list[index].fillNotified = true
+                value.twinWatch = list
+                store(value)
+                await post(id: uid, kind: "gemea-1inch", title: String(localized: "A ordem da 1inch foi encerrada na rede"),
+                           body: String(localized: "Ela executou, ou foi cancelada fora deste app. A outra ordem do par, na CoW, ainda vale. Abra a Escalibur para conferir."),
+                           epoch: start)
             }
         }
     }
@@ -279,23 +399,37 @@ actor LimitOrderWatch {
     }
 
     /// O aviso de executada, do ator: o id sai antes de qualquer espera, e um apagar tudo durante ela nao deixa o aviso
-    /// na tela (decima passada da auditoria de 03/11/2026).
-    func postFilled(id: String) async {
-        let start = epoch
-        // O dono conferido antes e depois de cada espera: a carteira removida durante ela nao avisa (revisao da decima
-        // terceira passada).
+    /// na tela (decima passada da auditoria de 03/11/2026). Com a gemea da 1inch nao provadamente encerrada, o texto diz que
+    /// ela pode ter executado tambem ou ainda valer (revisao de 07/12/2026).
+    func postFilled(id: String, oneInchOpen: Bool = false) async {
+        await post(id: id, kind: "executada", title: String(localized: "Sua ordem limite foi executada"),
+                   body: oneInchOpen
+                       ? String(localized: "A troca saiu no seu preço. A outra ordem do par, na 1inch, pode ter executado também ou ainda valer. Abra a Escalibur para conferir.")
+                       : String(localized: "A troca saiu no seu preço. O saldo novo já está na carteira."),
+                   epoch: epoch)
+    }
+
+    /// A lista de ordens abertas viu uma ordem so da 1inch sair com o `OrderFilled` dela achado na rede: o aviso de executada,
+    /// uma vez (a lista so chama na leitura em que a ordem sai; o mesmo do Android). O hash da 1inch nao traz o dono, como o
+    /// UID da CoW traz: quem chama e a lista da carteira em uso, sem passphrase.
+    func postOneInchFilled(id: String, epoch lida: Int) async {
+        guard lida == epoch else { return }
+        await post(id: id, kind: "executada", title: String(localized: "Sua ordem limite foi executada"),
+                   body: String(localized: "A troca saiu no seu preço. O saldo novo já está na carteira."), epoch: lida)
+    }
+
+    /// Um aviso de ordem, com as guardas de sempre: o dono conferido antes e depois de cada espera (a carteira removida
+    /// durante ela nao avisa), a permissao, o modo calculadora e a epoca.
+    private func post(id: String, kind: String, title: String, body: String, epoch start: Int) async {
+        guard start == epoch else { return }
         let owner = Self.owner(ofUID: id) ?? ""
         guard !forgottenOwners.contains(owner) else { return }
-        let identifier = "ordem-limite.executada.\(LimitRenewalCenter.digest(id))"
+        let identifier = "ordem-limite.\(kind).\(LimitRenewalCenter.digest(id))"
         let center = UNUserNotificationCenter.current()
         guard await center.notificationSettings().authorizationStatus == .authorized, epoch == start, !forgottenOwners.contains(owner) else { return }
         // Modo calculadora: nenhum aviso sai (a guarda unica, `CalculatorMode`).
         guard await CalculatorMode.notificationsAllowedAnywhere(), epoch == start else { return }
-        let request = UNNotificationRequest(
-            identifier: identifier,
-            content: Self.content(id: id, title: String(localized: "Sua ordem limite foi executada"), body: String(localized: "A troca saiu no seu preço. O saldo novo já está na carteira.")),
-            trigger: nil
-        )
+        let request = UNNotificationRequest(identifier: identifier, content: Self.content(id: id, title: title, body: body), trigger: nil)
         try? await center.add(request)
         if epoch != start || forgottenOwners.contains(owner) { center.removeDeliveredNotifications(withIdentifiers: [identifier]) }
     }

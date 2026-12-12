@@ -60,8 +60,9 @@ struct TONSendEngine: SendEngine {
                 let state = try await reader.chainState(
                     wallet: order.wallet, intent: .ton(to: request.destination, amount: request.amount, comment: order.comment), now: at
                 )
-                return Spendable(
-                    amount: Self.maximumTON(state),
+                // Com TON e sem caber a taxa com a margem: o saldo e a falta, em vez de zero (pedido do dono, 07/12/2026).
+                return .native(
+                    maximum: Self.maximumTON(state), free: state.balance, fee: state.estimatedFee + state.estimatedFee, chain: .ton,
                     reserveNote: TONEngineText.margin(state.estimatedFee),
                     feeNote: TONEngineText.tonFee(state.estimatedFee, activatesWallet: state.accountStatus == .uninitialized)
                 )
@@ -71,6 +72,11 @@ struct TONSendEngine: SendEngine {
                 let state = try await reader.chainState(
                     wallet: order.wallet, intent: .usdt(to: request.destination, amount: jetton.balance, comment: order.comment), now: at
                 )
+                // O TON nao cobre o que vai junto e a taxa: o planejador recusa (`insufficientBalance`), e a tela diz a falta.
+                let needed = TONJetton.attachedTON + state.estimatedFee
+                if state.balance < needed {
+                    return .tokenWithoutFee(balance: jetton.balance, chain: .ton, needed: needed, available: state.balance)
+                }
                 return Spendable(
                     amount: jetton.balance,
                     feeNote: TONEngineText.usdtFee(attached: TONJetton.attachedTON, fee: state.estimatedFee, balance: state.balance)
@@ -145,7 +151,6 @@ struct TONSendEngine: SendEngine {
               Hex.encode(root.hash) == message.id.lowercased()
         else { throw SendEngineError.message(TONEngineText.notOurTransaction) }
         let id = Hex.encode(root.hash)
-        let sentAt = now()
         let receipt: BroadcastReceipt
         do {
             receipt = try await reader.broadcast(message)
@@ -153,27 +158,22 @@ struct TONSendEngine: SendEngine {
             throw TONEngineText.broadcastError(error)
         }
         guard receipt.id == id else { throw SendEngineError.message(TONEngineText.answerMismatch) }
-        await deadlines.record(id, expiresAt: Self.deadline(root, sentAt: sentAt))
+        if let sent = Self.sentMessage(root) { await deadlines.record(id, sent: sent) }
         return id
     }
 
-    /// O prazo do acompanhamento: o `valid_until` gravado no corpo assinado (2 minutos assinada aqui, 600 s na Escalibur
-    /// Cold), lido da propria mensagem. Corpo que nao e o de uma carteira V4R2 ou V5R1 da forma que o app monta, ou um prazo
-    /// fora do razoavel para a hora da transmissao: o mais longo dos dois, que nunca faz "venceu" sair cedo.
-    static func deadline(_ root: TONCell, sentAt: Date) -> Date {
-        let fallback = sentAt.addingTimeInterval(TONPlanner.longestValidity)
-        guard let until = validUntil(root) else { return fallback }
-        let date = Date(timeIntervalSince1970: TimeInterval(until))
-        guard date >= sentAt.addingTimeInterval(-300), date <= fallback.addingTimeInterval(60) else { return fallback }
-        return date
-    }
+    /// O `valid_until` da mensagem externa (2 minutos assinada aqui, 600 s na Escalibur Cold), lido do corpo assinado.
+    static func validUntil(_ root: TONCell) -> UInt32? { sentMessage(root)?.validUntil }
 
-    /// O `valid_until` da mensagem externa (`TONTransfer.externalMessage`): o corpo por referencia, V5R1 com o op "sign" e
-    /// 642 bits (a assinatura no fim), V4R2 com a assinatura na frente e 616 bits mais 8 por mensagem.
-    static func validUntil(_ root: TONCell) -> UInt32? {
+    /// O que o acompanhamento precisa da mensagem externa (`TONTransfer.externalMessage`), lido dos proprios bytes: a
+    /// carteira de destino dela (a do dono), o `valid_until` e o `seqno`. O corpo vem por referencia: V5R1 com o op "sign" e
+    /// 642 bits (a assinatura no fim), V4R2 com a assinatura na frente e 616 bits mais 8 por mensagem; nos dois, o
+    /// `valid_until` e o `seqno` vem um depois do outro. Corpo que nao e o de uma carteira V4R2 ou V5R1 da forma que o
+    /// app monta: nil, e o acompanhamento nunca a da por vencida.
+    static func sentMessage(_ root: TONCell) -> TONSentMessage? {
         do {
             var slice = root.beginParse()
-            guard try slice.loadUInt(bits: 2) == 0b10, try slice.loadAddress() == nil, try slice.loadAddress() != nil else { return nil }
+            guard try slice.loadUInt(bits: 2) == 0b10, try slice.loadAddress() == nil, let wallet = try slice.loadAddress() else { return nil }
             _ = try slice.loadCoins()
             if try slice.loadBit() {
                 guard try slice.loadBit() else { return nil }
@@ -184,37 +184,69 @@ struct TONSendEngine: SendEngine {
             var reader = body.beginParse()
             if body.bitCount == 642 {
                 guard try reader.loadUInt(bits: 32) == 0x7369_676E else { return nil }
-                _ = try reader.loadUInt(bits: 32)
-                return UInt32(exactly: try reader.loadUInt(bits: 32))
+            } else {
+                guard body.bitCount >= 624, (body.bitCount - 616) % 8 == 0 else { return nil }
+                _ = try reader.loadBytes(64)
             }
-            guard body.bitCount >= 624, (body.bitCount - 616) % 8 == 0 else { return nil }
-            _ = try reader.loadBytes(64)
             _ = try reader.loadUInt(bits: 32)
-            return UInt32(exactly: try reader.loadUInt(bits: 32))
+            guard let until = UInt32(exactly: try reader.loadUInt(bits: 32)), let seqno = UInt32(exactly: try reader.loadUInt(bits: 32)) else {
+                return nil
+            }
+            return TONSentMessage(wallet: wallet, seqno: seqno, validUntil: until)
         } catch {
             return nil
         }
     }
 
     /// A transacao da carteira que processou a mensagem, nas duas APIs. Enquanto nao ha
-    /// resultado final, ou a leitura falha, pendente: a tela continua perguntando.
+    /// resultado final, ou a leitura falha, pendente: a tela continua perguntando. "Venceu" so com a prova do leitor (a
+    /// hora da rede alem do prazo e o seqno da carteira parado nas duas fontes); o seqno ja usado sem a transacao nos
+    /// indexadores tambem fica pendente: a tela nao diz que nada saiu nem convida a enviar de novo.
     func status(_ id: String, chain: Chain) async -> TransferStatus {
         guard chain.id == Chain.ton.id else { return .pending }
-        let deadline = await deadlines.deadline(for: id)
-        guard let status = try? await reader.status(of: id, expiresAt: deadline, now: now()) else { return .pending }
+        let sent = await deadlines.sent(for: id)
+        guard let status = try? await reader.status(of: id, sent: sent, now: now()) else { return .pending }
         switch status {
         case .notFound, .pending: return .pending
         case .confirmed: return .confirmed(detail: TONEngineText.confirmed)
-        case .failed(let reason): return .failed(reason: TONEngineText.failure(reason))
+        case .failed(let reason): return reason == "seqnoUsed" ? .pending : .failed(reason: TONEngineText.failure(reason))
         }
     }
 
-    /// Para o registro dos envios sem resposta.
+    /// O prefixo do `UnsureSend.context` da TON: "ton|seqno|valid_until".
+    static let contextPrefix = "ton"
+
+    /// O que o `lookup` precisa depois de o app reabrir: o `seqno` e o `valid_until` da mensagem (a carteira e a conta do
+    /// registro). Com eles, "venceu" sai da hora da rede e do seqno da carteira em duas fontes, e nunca da ausencia da
+    /// mensagem nos indexadores (pentest final, A2).
+    func unsureContext(for plan: SigningPlan) -> String? {
+        guard plan.transactions.count == 1, let transfer = plan.transactions.first as? TONTransfer else { return nil }
+        return "\(Self.contextPrefix)|\(transfer.seqno)|\(transfer.validUntil)"
+    }
+
+    /// A mensagem do registro: da memoria deste processo, ou do `context` gravado com a conta que enviou.
+    static func sentMessage(_ send: UnsureSend) -> TONSentMessage? {
+        let parts = (send.context ?? "").split(separator: "|", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0] == contextPrefix, let seqno = UInt32(parts[1]), let until = UInt32(parts[2]),
+              case .success(let parsed) = TONAddress.parse(send.address)
+        else { return nil }
+        return TONSentMessage(wallet: parsed.address, seqno: seqno, validUntil: until)
+    }
+
+    /// Para o registro dos envios sem resposta. Com a mensagem conhecida (da memoria ou do `context`), "os indexadores nao
+    /// conhecem" nunca solta a conta sozinho: enquanto o prazo nao passou na hora da rede, ou o seqno nao fecha, e "sem
+    /// resposta". O seqno ja usado sem a transacao nos indexadores deixa de segurar a conta com a nota que manda conferir,
+    /// e nunca diz que nada saiu. Sem a mensagem (registro de versao antiga), vale a regra comum do registro.
     func lookup(_ send: UnsureSend, chain: Chain) async -> SendLookup {
         guard chain.id == Chain.ton.id else { return .noAnswer }
-        let deadline = await deadlines.deadline(for: send.hash)
-        guard let status = try? await reader.status(of: send.hash, expiresAt: deadline, now: now()) else { return .noAnswer }
-        return SendLookup(status) { TONEngineText.failure($0) }
+        let memory = await deadlines.sent(for: send.hash)
+        let sent = memory ?? Self.sentMessage(send)
+        guard let status = try? await reader.status(of: send.hash, sent: sent, now: now()) else { return .noAnswer }
+        switch status {
+        case .notFound: return sent == nil ? .notFound : .noAnswer
+        case .failed(reason: "seqnoUsed"): return .seenUnclear(note: TONEngineText.seqnoUsed)
+        default: return SendLookup(status) { TONEngineText.failure($0) }
+        }
     }
 
     // MARK: O pedido conferido
@@ -330,26 +362,26 @@ struct TONSendEngine: SendEngine {
 }
 
 extension TONSendEngine {
-    /// O prazo de cada mensagem transmitida nesta execucao do app, para `status` saber
-    /// quando "nao encontrada" vira "venceu". So na memoria e so as mais recentes: depois
-    /// de reabrir o app, uma mensagem sem registro fica pendente ate aparecer, o que
-    /// nunca declara falha cedo demais.
+    /// O que cada mensagem transmitida nesta execucao do app leva nos bytes (carteira, seqno e `valid_until`), para
+    /// `status` saber quando "nao encontrada" pode virar "venceu". So na memoria e so as mais recentes: depois
+    /// de reabrir o app, vale o `context` do registro dos envios sem resposta; sem nenhum dos dois, a mensagem fica
+    /// pendente ate aparecer, o que nunca declara falha cedo demais.
     actor Deadlines {
         static let shared = Deadlines()
         static let capacity = 64
 
-        private var entries: [(id: String, expiresAt: Date)] = []
+        private var entries: [(id: String, sent: TONSentMessage)] = []
 
-        func record(_ id: String, expiresAt: Date) {
+        func record(_ id: String, sent: TONSentMessage) {
             let key = id.lowercased()
             entries.removeAll { $0.id == key }
-            entries.append((key, expiresAt))
+            entries.append((key, sent))
             if entries.count > Self.capacity { entries.removeFirst(entries.count - Self.capacity) }
         }
 
-        func deadline(for id: String) -> Date? {
+        func sent(for id: String) -> TONSentMessage? {
             let key = id.lowercased()
-            return entries.last { $0.id == key }?.expiresAt
+            return entries.last { $0.id == key }?.sent
         }
     }
 }

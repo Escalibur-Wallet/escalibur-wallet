@@ -1,6 +1,10 @@
-#if os(Android)
+// No Android, o caminho de toda requisicao do HTTPClient. Nos testes (DEBUG) compila tambem no Mac, para o mesmo caminho
+// (`HTTPClient.performOnAndroid`) rodar la com um transporte de mentira; o Release do iOS nem compila isto.
+#if os(Android) || DEBUG
 import Foundation
+#if canImport(FoundationNetworking)
 import FoundationNetworking
+#endif
 
 /// O transporte do HTTPClient no Android.
 ///
@@ -12,6 +16,11 @@ import FoundationNetworking
 ///
 /// O HTTPClient continua decidindo tudo o que decide no iOS: hosts, portas, caminhos, tamanho
 /// da resposta, recusa de redirecionamento e silencio. O transporte so leva e traz.
+///
+/// O HTTPClient chama o transporte direto (`HTTPClient.performOnAndroid`), sem o URLSession do Swift SDK no meio
+/// (10/12/2026): o URLProtocol que levava a resposta ao URLSession consultava o registro de tarefas dele fora da fila
+/// dele, e uma tarefa cancelada no meio da entrega derrubava o app inteiro ("Trying to access a behaviour for a task
+/// that in not in the registry", TaskRegistry.swift:118 do FoundationNetworking).
 public enum AndroidTransport {
     public struct Request: Sendable {
         /// Para cancelar no meio (`HTTPClient.beginQuiet` cancela o que estiver no ar).
@@ -90,76 +99,38 @@ public enum AndroidTransport {
             return lastID
         }
     }
-}
 
-/// O `URLProtocol` que o HTTPClient usa no Android no lugar do da libcurl. Entrega ao URLSession
-/// a resposta inteira de uma vez; o HTTPClient confere status, tamanho e corpo como no iOS.
-final class AndroidURLProtocol: URLProtocol {
-    private let lock = NSLock()
-    private var stopped = false
-    private var id: Int64?
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        guard let transport = AndroidTransport.current else {
-            return finish(.failure(URLError(.notConnectedToInternet)))
-        }
-        guard let url = request.url else { return finish(.failure(URLError(.badURL))) }
-        let id = AndroidTransport.nextID()
-        lock.withLock { self.id = id }
-
+    /// O pedido que sai para o transporte, do `URLRequest` que o HTTPClient montou: os cabecalhos dele, mais o
+    /// User-Agent e o idioma constantes quando ele nao os tem, o prazo de cada leitura dele, o prazo total do
+    /// HTTPClient (`resourceTimeout`) e o teto desta resposta mais um byte (`limit`), para o HTTPClient ver que passou e
+    /// recusar. O `id` nasce aqui, antes de o pedido sair: quem cancela ja o tem.
+    ///
+    /// `@inline(never)`, como `response`: o FoundationNetworking que eles usam fica neste objeto, o do lock por objeto
+    /// (simbolos-swift-android.lock); no Release o otimizador os levava para o HTTPClient.o.
+    @inline(never)
+    static func outgoing(_ request: URLRequest, limit: Int) -> Request? {
+        guard let url = request.url else { return nil }
         var headers = request.allHTTPHeaderFields ?? [:]
         // O HttpsURLConnection mandaria "Dalvik/... (Linux; Android ...; modelo)": o aparelho
         // fala com os provedores como no iOS, sem entregar versao nem modelo.
         if headers["User-Agent"] == nil { headers["User-Agent"] = HTTPClient.userAgent }
         if headers["Accept-Language"] == nil { headers["Accept-Language"] = "en" }
-        let outgoing = AndroidTransport.Request(
-            id: id, method: request.httpMethod ?? "GET", url: url.absoluteString, headers: headers,
-            body: request.httpBody ?? Self.read(request.httpBodyStream),
+        return Request(
+            id: nextID(), method: request.httpMethod ?? "GET", url: url.absoluteString, headers: headers,
+            body: request.httpBody ?? read(request.httpBodyStream),
             timeout: request.timeoutInterval, deadline: HTTPClient.resourceTimeout,
-            limit: HTTPClient.maxResponseBytes + 1
+            limit: min(limit, HTTPClient.maxResponseBytes) + 1
         )
-        // O URLProtocol do FoundationNetworking nao e Sendable; este so muda estado sob a trava.
-        let this = Unchecked(self)
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { try transport.perform(outgoing) }
-            this.value.finish(result.map { response in
-                (HTTPURLResponse(url: url, statusCode: response.status, httpVersion: "HTTP/1.1", headerFields: response.headers), response.body)
-            })
-        }
     }
 
-    override func stopLoading() {
-        let id = lock.withLock { () -> Int64? in
-            stopped = true
-            return self.id
-        }
-        if let id { AndroidTransport.current?.cancel(id) }
+    /// A resposta do transporte como o HTTPClient a confere (`HTTPClient.screen`): o status e o tamanho anunciado
+    /// (`Content-Length`, em qualquer caixa) pelas mesmas regras do iOS.
+    @inline(never)
+    static func response(_ reply: Response, for url: URL) -> HTTPURLResponse? {
+        HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: reply.headers)
     }
 
-    /// Depois de `stopLoading` nada mais chega ao URLSession: ele ja fechou a tarefa.
-    private func finish(_ result: Result<(HTTPURLResponse?, Data), Error>) {
-        guard lock.withLock({ !stopped }) else { return }
-        switch result {
-        case .success((let response?, let body)):
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            if !body.isEmpty { client?.urlProtocol(self, didLoad: body) }
-            client?.urlProtocolDidFinishLoading(self)
-        case .success((nil, _)):
-            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
-        case .failure(let error):
-            client?.urlProtocol(self, didFailWithError: error)
-        }
-    }
-
-    private struct Unchecked: @unchecked Sendable {
-        let value: AndroidURLProtocol
-        init(_ value: AndroidURLProtocol) { self.value = value }
-    }
-
-    /// O corpo de um POST, se o URLSession o passou como fluxo.
+    /// O corpo de um POST, se veio como fluxo.
     private static func read(_ stream: InputStream?) -> Data? {
         guard let stream else { return nil }
         stream.open()
@@ -174,4 +145,17 @@ final class AndroidURLProtocol: URLProtocol {
         return data
     }
 }
+
+#if os(Android)
+/// A trava do URLSession do HTTPClient no Android: nenhuma requisicao sai por ele. A do app vai direto ao transporte
+/// (`HTTPClient.performOnAndroid`), e a sessao so existe para os testes com um `URLProtocol` de mentira; um pedido que
+/// chegasse aqui sem eles falha na hora, sem nunca cair na libcurl do Swift SDK. Responde dentro do `startLoading`, na
+/// fila da propria sessao, como o URLSession espera de quem fala com ele.
+final class AndroidURLProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)) }
+    override func stopLoading() {}
+}
+#endif
 #endif

@@ -26,6 +26,19 @@ public enum PINPolicy {
         lengths.contains(digits.count) && digits.allSatisfy { $0 <= 9 }
     }
 
+    /// O codigo com letras e numeros (pedido do dono, 07/12/2026): opcional, no lugar do PIN, digitado no Safe Keyboard. De 4 a
+    /// 64 bytes em UTF-8, contados depois do NFKC (`RootKeyVault.normalizedPIN`, a forma que o Argon2 recebe), qualquer caractere visivel (letras, numeros,
+    /// simbolos, acentos); so os de controle ficam de fora.
+    /// Nunca barrado por fraco: 4 caracteres valem, como o PIN de 4. O que tem so 4 ou 6 algarismos e um PIN comum.
+    public static let passcodeBytes = 4...64
+
+    /// O tamanho a partir do qual a tela deixa de recomendar mais (so um conselho, para saldo alto; nunca barra nada).
+    public static let passcodeAdvisedLength = 10
+
+    public static func isWellFormedPasscode(_ bytes: [UInt8]) -> Bool {
+        passcodeBytes.contains(bytes.count) && bytes.allSatisfy { $0 >= 0x20 && $0 != 0x7F }
+    }
+
     /// A escada de atraso, em segundos, depois de `failures` erros seguidos.
     ///
     /// Do nono erro em diante a espera dobra a cada erro, de 3 horas ate 7 dias (auditoria

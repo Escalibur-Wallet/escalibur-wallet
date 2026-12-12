@@ -1,6 +1,7 @@
 import EscaliburChains
 import EscaliburCore
 import EscaliburEngines
+import EscaliburNetwork
 import SwiftUI
 
 /// As ordens limite abertas desta carteira em todas as redes com ordem limite, lidas da
@@ -90,18 +91,52 @@ final class OpenOrdersBook {
         return Date().timeIntervalSince(sent) < 600
     }
 
+    /// As ordens abertas de uma carteira nas redes pedidas, lidas agora e so para conferir (a tela Autorizacoes cruza a
+    /// lista dela com as ordens, M3 de 08/12/2026): nada e gravado, e a lista desta tela nao muda. A rede que nao responde
+    /// fica com o que a tela de ordens leu por ultimo. As guardadas (`SignedOrders`) entram junto.
+    func read(wallet: WalletMeta, chains: [Chain], session: AppSession) async -> [OpenOrder] {
+        let read = await readChecked(wallet: wallet, chains: chains, session: session)
+        let ids = Set(read.orders.map { $0.id.lowercased() })
+        return read.orders + orders.filter { read.unread.contains($0.chain.id) && !ids.contains($0.id.lowercased()) }
+    }
+
+    /// A mesma leitura, sem a lista desta tela no lugar da rede que nao respondeu (A2, caca de bugs de 09/12/2026): a lista
+    /// desta tela nao e separada por carteira. `unread`: os ids das redes cuja leitura falhou; nelas, so as guardadas.
+    func readChecked(wallet: WalletMeta, chains: [Chain], session: AppSession) async -> (orders: [OpenOrder], unread: Set<String>) {
+        let results = await withTaskGroup(of: (Chain, [OpenOrder]?).self) { group in
+            for chain in chains {
+                guard let engine = TradeEngines.engine(for: chain), engine.supportsLimitOrders, let account = wallet.account(chain) else { continue }
+                let oneInch = wallet.usesOneInch(on: chain)
+                let twins = DualLimitTwinStore.twins(wallet: wallet.id, chain: chain, session: session)
+                let records = DualLimitTwinStore.oneInchRecords(wallet: wallet.id, chain: chain, session: session)
+                group.addTask {
+                    (chain, try? await engine.openOrders(account: account, includeOneInch: oneInch, twins: twins, oneInchRecords: records).orders)
+                }
+            }
+            var out: [(Chain, [OpenOrder]?)] = []
+            for await result in group { out.append(result) }
+            return out
+        }
+        var found = [OpenOrder]()
+        var unread = Set<String>()
+        for (chain, read) in results {
+            if let read { found += read } else { unread.insert(chain.id) }
+        }
+        return (SignedOrders.merged(found, records: session.metadata.signedOrders, wallet: wallet.id), unread)
+    }
+
     /// O que ainda falta vender nas ordens abertas que vendem este ativo (as com
     /// cancelamento enviado contam ate a rede confirmar: ate la elas ainda executam).
     func lockedSell(_ asset: Asset) -> BigUInt {
-        let id = asset.id.lowercased()
-        return orders.filter { $0.sellAssetID.lowercased() == id && $0.chain.id == asset.chainID }
-            .reduce(BigUInt()) { $0 + $1.remainingSell }
+        // A guardada que o livro recusou de vez nao conta (`SignedOrders.locked`, o mesmo do Android).
+        SignedOrders.locked(orders, assetID: asset.id, chainID: asset.chainID)
     }
 }
 
 struct OpenOrdersSection: View {
     @Environment(AppSession.self) private var session
     @Environment(Portfolio.self) private var portfolio
+    @Environment(ToastCenter.self) private var toasts
     /// Muda quando uma ordem foi criada ou cancelada fora daqui: a lista rele.
     var refresh: Int = 0
     /// Na troca imediata: a secao so aparece quando ha ordem (a troca pela CoW e uma
@@ -123,16 +158,24 @@ struct OpenOrdersSection: View {
     }
 
     static let pollInterval: Duration = .seconds(6)
-    @State private var choosing: OpenOrder?
+    /// A linha a cancelar: uma ordem, ou as gemeas de uma ordem nas duas (o popup pergunta quais).
+    @State private var choosing: OpenOrderRow?
     @State private var reviewing: TradeReviewFlow.Item?
-    /// A folha com os detalhes da ordem tocada (pedido do dono, 17/10/2026).
-    @State private var detail: OpenOrder?
+    /// A folha com os detalhes da linha tocada (pedido do dono, 17/10/2026).
+    @State private var detail: OpenOrderRow?
     @Environment(Router.self) private var router
     /// Redes que nao responderam na ultima leitura (as outras continuam na lista).
     @State private var unread: [Chain] = []
-    /// "Renovar todas": a pergunta de onde, e as revisoes que faltam, uma por ordem (ou par duplo).
+    /// A lista da 1inch nao respondeu na ultima leitura: as ordens dela assinadas fora deste aparelho podem faltar.
+    @State private var oneInchUnread = false
+    /// "Renovar todas": a pergunta de onde, e as revisoes que faltam, uma por ordem (nas gemeas, o cancelamento da 1inch
+    /// e depois a renovacao da CoW). Cancelar as duas usa a mesma fila.
     @State private var askingRenewAll = false
     @State private var renewQueue: [TradeReviewFlow.Item] = []
+    /// A espera da fase B do "Renovar todas" (B4, revisao final de 08/12/2026): para quando a lista de ordens sai da tela.
+    @State private var renewalWait: Task<Void, Never>?
+    /// Item 4 (08/12/2026): autorizacoes ao livro que sobraram depois de uma ordem vencer, executar ou sair da lista.
+    @State private var leftovers: [TradeAllowance] = []
 
     /// As redes com ordem limite em que a carteira tem conta, ligadas em Ajustes.
     private var chains: [Chain] {
@@ -157,13 +200,32 @@ struct OpenOrdersSection: View {
     /// CoW parar de lista-la.
     /// Quantas ordens abertas a lista tem agora (sem as com cancelamento enviado). Sem
     /// nenhuma, o titulo fica sem o "(0)".
+    /// As gemeas de uma ordem nas duas contam uma vez: e uma linha so.
     private var count: Int? {
-        if case .loaded(let orders) = load, !shown(orders).isEmpty { return shown(orders).count }
+        if case .loaded(let orders) = load, !shown(orders).isEmpty { return rows(orders).count }
         return nil
     }
 
     private func shown(_ orders: [OpenOrder]) -> [OpenOrder] {
         orders.filter { !OpenOrdersBook.shared.isCancelling($0.id) }
+    }
+
+    /// As linhas da lista: as gemeas de uma ordem nas duas numa linha so, com a CoW e a 1inch como etiquetas (pedido do
+    /// dono, 02/12/2026).
+    private func rows(_ orders: [OpenOrder]) -> [OpenOrderRow] {
+        OpenOrderRow.rows(shown(orders))
+    }
+
+    private func cancelItem(_ order: OpenOrder) -> TradeReviewFlow.Item? {
+        Self.safest(order.cancellations).map { TradeReviewFlow.Item(kind: .cancel(order, $0), chain: order.chain, fiat: nil) }
+    }
+
+    /// Uma revisao por ordem, uma depois da outra (a mesma fila do "Renovar todas").
+    private func startQueue(_ items: [TradeReviewFlow.Item]) {
+        var items = items
+        guard !items.isEmpty else { return }
+        reviewing = items.removeFirst()
+        renewQueue = items
     }
 
     var body: some View {
@@ -183,7 +245,15 @@ struct OpenOrdersSection: View {
                 }
                 content
             }
+            ForEach(leftovers, id: \.id) { left in
+                AllowanceLeftCard(left: left) {
+                    leftovers.removeAll { $0.id == left.id }
+                    reviewing = TradeReviewFlow.Item(kind: .revoke(left), chain: Chain.all.first { $0.id == left.asset.chainID } ?? .ethereum, fiat: nil)
+                }
+            }
         }
+        // A lista saiu da tela: a espera do "Renovar todas" para. A abertura seguinte retoma pela pergunta.
+        .onDisappear { renewalWait?.cancel() }
         .task(id: "\(session.selectedWallet?.id.uuidString ?? "")-\(refresh)") {
             await reload(initial: true)
             while !Task.isCancelled {
@@ -194,15 +264,22 @@ struct OpenOrdersSection: View {
         }
         // O cancelamento pergunta num popup, no meio da tela (pedido do dono, 17/10/2026).
         .whiteAlert("Cancelar esta ordem?", isPresented: Binding(get: { choosing != nil }, set: { if !$0 { choosing = nil } }),
-               presenting: choosing) { order in
-            if let via = Self.safest(order.cancellations) {
-                Button("Cancelar a ordem", role: .destructive) {
-                    reviewing = TradeReviewFlow.Item(kind: .cancel(order, via), chain: order.chain, fiat: nil)
+               presenting: choosing) { row in
+            switch row {
+            case .single(let order):
+                if let item = cancelItem(order) {
+                    Button("Cancelar a ordem", role: .destructive) { startQueue([item]) }
                 }
+            case .pair(let cow, let oneInch):
+                // As duas: a da 1inch primeiro, depois a da CoW. Uma revisao para cada, cada uma com a taxa da rede.
+                Button(DualLimitTexts.cancelBoth, role: .destructive) { startQueue([cancelItem(oneInch), cancelItem(cow)].compactMap { $0 }) }
+                Button(DualLimitTexts.cancelOnlyCoW) { startQueue([cancelItem(cow)].compactMap { $0 }) }
+                Button(DualLimitTexts.cancelOnlyOneInch) { startQueue([cancelItem(oneInch)].compactMap { $0 }) }
             }
             Button("Manter a ordem", role: .cancel) {}
-        } message: { order in
-            Text(Self.explanation(Self.safest(order.cancellations)))
+        } message: { row in
+            // As gemeas: duas revisoes, a da 1inch so na rede e com taxa (o mesmo texto do Android).
+            Text(row.orders.count > 1 ? DualLimitTexts.cancelPairExplanation : Self.explanation(Self.safest(row.lead.cancellations)))
         }
         .fullScreenCover(item: $reviewing) { item in
             TradeReviewFlow(item: item) { completed in
@@ -219,24 +296,32 @@ struct OpenOrdersSection: View {
                 } else if !completed {
                     renewQueue = []
                 }
+                // Fase A acabou (a ultima revisao de cancelamento): UMA espera para todas, e a fase B pela pergunta.
+                if item.renewPhaseA, renewQueue.isEmpty {
+                    renewalWait?.cancel()
+                    renewalWait = Task { await waitRenewals(chain: item.chain) }
+                }
             }
         }
-        .confirmationDialog("Renovar todas as ordens", isPresented: $askingRenewAll, titleVisibility: .visible) {
+        // Onde renovar: um popup no meio da tela, como o do cancelamento (pedido do dono, 02/12/2026).
+        .whiteAlert("Renovar todas as ordens", isPresented: $askingRenewAll) {
             if renewVenues {
-                Button("Só na 1inch") { startRenewAll(.oneInch) }
-                Button("Só na CoW") { startRenewAll(.cow) }
-                Button("Nas duas") { startRenewAll(.both) }
+                Button(DualLimitTexts.onlyCoW) { startRenewAll(.cow) }
+                Button(DualLimitTexts.onlyOneInch) { startRenewAll(.oneInch) }
+                Button(DualLimitTexts.both) { startRenewAll(.both) }
             } else {
                 Button("Renovar na CoW") { startRenewAll(.cow) }
             }
             Button("Agora não", role: .cancel) {}
         } message: {
-            Text(renewVenues
-                 ? "Cada ordem é cancelada na rede e criada de novo, com o mesmo preço e prazo novo de 30 dias, onde você escolher. Uma revisão por ordem; o cancelamento na rede custa a taxa da rede. Nas duas, cada ordem precisa vender o saldo inteiro do token."
-                 : "Cada ordem é cancelada na rede e criada de novo na CoW, com o mesmo preço e prazo novo de 30 dias. Uma revisão por ordem; o cancelamento na rede custa a taxa da rede.")
+            // A espera, dita antes de comecar (revisao de 08/12/2026): com os minutos das redes das ordens.
+            let wait = CancellationWait.notice(chains: renewable.map(\.lead.chain)).map { "\n\n" + $0 } ?? ""
+            Text((renewVenues
+                 ? String(localized: "Cada ordem é cancelada na rede e criada de novo, com o mesmo preço e prazo novo de 30 dias, onde você escolher. Cada cancelamento tem a sua revisão e custa a taxa da rede. Se escolher Nas duas, cada ordem vira duas ordens separadas, uma na CoW e outra na 1inch: se as duas executarem, você vende o dobro.")
+                 : String(localized: "Cada ordem é cancelada na rede e criada de novo na CoW, com o mesmo preço e prazo novo de 30 dias. Uma revisão por ordem; o cancelamento na rede custa a taxa da rede.")) + wait)
         }
-        .sheet(item: $detail) { order in
-            detailSheet(order)
+        .sheet(item: $detail) { row in
+            detailSheet(row)
                 .presentationDetents([.medium, .large])
                 .presentationBackground(Palette.body)
                 .presentationCornerRadius(Radius.sheet)
@@ -245,46 +330,56 @@ struct OpenOrdersSection: View {
 
     // MARK: Renovar todas
 
-    /// As ordens que o "Renovar todas" refaz: as da EVM (CoW e 1inch) da carteira que assina. Um par duplo
-    /// conta uma vez, pela da CoW: cancelar a da CoW na rede derruba a da 1inch pela condicao da propria
-    /// rede. A vencida pela irma nao se renova (so se cancela).
-    private var renewable: [OpenOrder] {
+    /// As linhas que o "Renovar todas" refaz: as da EVM (CoW e 1inch) da carteira que assina. As gemeas de uma ordem nas duas
+    /// sao uma linha so, e a renovacao cancela as duas (antes cancelava so a da CoW, e a da 1inch continuava valendo ao lado
+    /// das novas). As que ja executaram, ou cuja gemea ja executou, nao se renovam (so se cancelam).
+    private var renewable: [OpenOrderRow] {
         guard case .loaded(let all) = load else { return [] }
-        let orders = shown(all)
-        let cowIDs = Set(orders.filter { $0.venue == .cow }.map(\.id))
-        return orders.filter { order in
-            guard order.chain.family == .evm, !order.lostToSibling, order.sources > 0,
-                  order.cancellations.contains(.onchain) else { return false }
-            if order.venue == .oneInch, let sibling = order.siblingID, cowIDs.contains(sibling) { return false }
-            return true
-        }
+        return rows(all).filter { $0.orders.allSatisfy(Self.renewableOrder) }
+    }
+
+    static func renewableOrder(_ order: OpenOrder) -> Bool {
+        order.chain.family == .evm && (order.twin == nil || order.twin == .bothOpen) && order.sources > 0
+            && order.cancellations.contains(.onchain)
     }
 
     /// A escolha do livro: nas redes da 1inch (a Cold assina a da 1inch pelo lote).
     private var renewVenues: Bool {
-        renewable.contains { OneInchProtocol.supports($0.chain) }
+        session.selectedWallet?.isCold != true && renewable.contains { OneInchProtocol.supports($0.lead.chain) }
     }
 
     private func startRenewAll(_ venue: LimitOrderVenue) {
         guard let wallet = session.selectedWallet else { return }
         var items = [TradeReviewFlow.Item]()
-        for order in renewable {
+        // A ordem que nao da para renovar (o ativo que a carteira nao resolve, nada mais a vender, a gemea sem cancelamento)
+        // fica como estava, e a tela diz: antes ela saia da fila calada (pentest final de 07/12/2026, como no Android).
+        var skipped = false
+        for row in renewable {
+            let order = row.lead
             let (sell, buy) = assets(order)
-            guard let sell, let buy, let account = wallet.account(order.chain), !order.remainingSell.isZero else { continue }
-            let chosen = OneInchProtocol.supports(order.chain) ? venue : .cow
+            guard let sell, let buy, let account = wallet.account(order.chain), !order.remainingSell.isZero else { skipped = true; continue }
+            // As gemeas: primeiro a revisao que cancela a da 1inch na rede; a da CoW sai na revisao da renovacao, antes da nova.
+            if case .pair(_, let oneInch) = row {
+                guard let cancel = cancelItem(oneInch) else { skipped = true; continue }
+                items.append(cancel)
+            }
+            let chosen = LimitOrderVenue.effective(venue, chain: order.chain, sell: sell, buy: buy, cold: wallet.coldWithoutOneInch)
             let request = LimitOrderRequest(walletID: wallet.id, chain: order.chain, account: account, sell: sell, buy: buy,
                                             amountIn: order.remainingSell, minimumOut: order.minimumBuy, validFor: 30 * 86_400,
                                             signsOnColdDevice: wallet.isCold, venue: chosen)
             var item = TradeReviewFlow.Item(kind: .limit(request), chain: order.chain, fiat: nil)
+            // Escolheu a 1inch (ou as duas) e esta ordem nao cabe nela: a revisao diz que vai so para a CoW (revisao de
+            // 07/12/2026), em vez de mudar de livro em silencio.
+            if venue != .cow, chosen == .cow { item.venueNote = DualLimitTexts.onlyCoWThisOne }
             item.cancelFirst = TradeReviewFlow.Replacement(order: order, via: .onchain)
+            item.renewPhaseA = true
             item.replacesRenewal = order.id
             // A ordem com refazer ligado passa o refazer para a nova, no livro escolhido agora (29/11/2026).
-            item.renewLimit = LimitRenewalCenter.shared.isRenewing(order.id, session: session)
+            item.renewLimit = row.orders.contains { LimitRenewalCenter.shared.isRenewing($0.id, session: session) }
             items.append(item)
         }
-        guard !items.isEmpty else { return }
-        reviewing = items.removeFirst()
-        renewQueue = items
+        if skipped { toasts.show(String(localized: "Esta ordem não pôde ser renovada. As outras continuam como estavam."), kind: .failure) }
+        startQueue(items)
     }
 
     @ViewBuilder
@@ -306,9 +401,9 @@ struct OpenOrdersSection: View {
                 .typeStyle(.note).foregroundStyle(Palette.inkMuted).fixedSize(horizontal: false, vertical: true)
             unreadNote
         case .loaded(let all):
-            let orders = shown(all)
+            let orders = rows(all)
             VStack(spacing: 0) {
-                ForEach(orders.prefix(visible)) { order in row(order) }
+                ForEach(orders.prefix(visible)) { row in openRow(row) }
                 ForEach(finished) { item in finishedRow(item) }
             }
             // De 10 em 10 (pedido do dono, 18/10/2026).
@@ -337,11 +432,39 @@ struct OpenOrdersSection: View {
             Text("Sem resposta agora: \(unread.map(\.name).joined(separator: ", ")). A lista tenta de novo sozinha.")
                 .typeStyle(.note).foregroundStyle(Palette.inkMuted).fixedSize(horizontal: false, vertical: true)
         }
+        // A 1inch sem responder: as linhas dela sao as dos registros deste aparelho e das gemeas (revisao de seguranca de
+        // 07/12/2026), o mesmo texto do Android.
+        if oneInchUnread {
+            Text(DualLimitTexts.oneInchListFailed)
+                .typeStyle(.note).foregroundStyle(Palette.caution).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("ordens-1inch-sem-resposta")
+        }
     }
 
     private func assets(_ order: OpenOrder) -> (sell: Asset?, buy: Asset?) {
         (TradedAssets.resolve(order.sellAssetID, listed: order.sell, chain: order.chain, session: session, portfolio: portfolio),
          TradedAssets.resolve(order.buyAssetID, listed: order.buy, chain: order.chain, session: session, portfolio: portfolio))
+    }
+
+    /// O Editar so do "Refazer quando vencer" da linha: a da 1inch, ou as gemeas nas duas (a da CoW com a da 1inch), quando o
+    /// interruptor pode ser gravado (`LimitRenewOnlyEdit.offersEdit`, as mesmas regras do Android). nil: a linha fica como
+    /// sempre (so o cancelar).
+    private func renewOnlyEdit(_ row: OpenOrderRow) -> LimitEdit? {
+        let order = row.lead
+        guard canSign, let wallet = session.selectedWallet, wallet.trades(on: order.chain), let account = wallet.account(order.chain),
+              let via = Self.safest(order.cancellations) else { return nil }
+        let sibling: OpenOrder?
+        switch row {
+        case .pair(_, let oneInch): sibling = oneInch
+        case .single: sibling = nil
+        }
+        let (sell, buy) = assets(order)
+        guard let sell, let buy,
+              LimitRenewOnlyEdit.offersEdit(order: order, sibling: sibling, walletID: wallet.id, account: account, sell: sell, buy: buy,
+                                            twins: DualLimitTwinStore.twins(wallet: wallet.id, chain: order.chain, session: session),
+                                            oneInchRecords: DualLimitTwinStore.oneInchRecords(wallet: wallet.id, chain: order.chain, session: session))
+        else { return nil }
+        return LimitEdit(order: order, via: via, sell: sell, buy: buy, sibling: sibling)
     }
 
     private func logo(_ asset: Asset?, chain: Chain) -> some View {
@@ -354,70 +477,131 @@ struct OpenOrdersSection: View {
     /// gravado na ordem. Na compra (pagando com stablecoin ou BNB), no sentido do campo:
     /// quanto do pago por uma unidade do comprado, o mesmo numero que o dono digitou.
     static func limitPrice(_ order: OpenOrder, sell: Asset?, buy: Asset?) -> String? {
+        guard let parts = limitPriceParts(order, sell: sell, buy: buy) else { return nil }
+        return String(localized: "Preço: 1 \(parts.base) = \(parts.amount) \(parts.quote)")
+    }
+
+    /// B3 (caca de bugs de 09/12/2026): so o valor do preco ("1 ETH = 3.000 USDC"), sem o rotulo, para a linha "Preco" do
+    /// detalhe. Antes a tela tirava o prefixo traduzido "Preco: " do texto inteiro, e em frances, japones e chines as duas
+    /// traducoes nao casavam (espaco que nao quebra, espaco sobrando): o rotulo aparecia duas vezes.
+    static func limitPriceValue(_ order: OpenOrder, sell: Asset?, buy: Asset?) -> String? {
+        guard let parts = limitPriceParts(order, sell: sell, buy: buy) else { return nil }
+        return "1 \(parts.base) = \(parts.amount) \(parts.quote)"
+    }
+
+    /// A moeda de referencia, o valor e a moeda do preco, pelo lado que a tela usa (`LimitPriceSide`).
+    private static func limitPriceParts(_ order: OpenOrder, sell: Asset?, buy: Asset?) -> (base: String, amount: String, quote: String)? {
         guard let sell, let buy, !order.remainingSell.isZero else { return nil }
         if LimitPriceSide.of(sell: sell, buy: buy) == .buy {
             guard let text = LimitPriceSide.buyPriceText(amountIn: order.remainingSell, minimumOut: order.minimumBuy, sellDecimals: sell.decimals,
                                                          buyDecimals: buy.decimals, separator: Fmt.decimal) else { return nil }
-            return String(localized: "Preço: 1 \(buy.symbol) = \(Fmt.compactZeros(text) ?? text) \(sell.symbol)")
+            return (buy.symbol, Fmt.compactZeros(text) ?? text, sell.symbol)
         }
         let sold = Fmt.double(order.remainingSell, decimals: sell.decimals)
         let bought = Fmt.double(order.minimumBuy, decimals: buy.decimals)
         guard sold > 0, bought > 0 else { return nil }
         let text = TradeView.priceText(bought / sold)
-        return String(localized: "Preço: 1 \(sell.symbol) = \(Fmt.compactZeros(text) ?? text) \(buy.symbol)")
+        return (sell.symbol, Fmt.compactZeros(text) ?? text, buy.symbol)
     }
 
-    private func row(_ order: OpenOrder) -> some View { openRow(order) }
-
-    private func openRow(_ order: OpenOrder) -> some View {
-        let (sell, buy) = assets(order)
-        return Button { detail = order } label: {
-            HStack(spacing: Space.sm) {
-                logo(sell, chain: order.chain)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Vende \(Self.amount(order.totalSell ?? order.remainingSell, sell)) na \(order.chain.name)").typeStyle(.row).foregroundStyle(Palette.ink)
-                    if let received = order.receivedBuy, !received.isZero {
-                        Text("Recebido \(Self.amount(received, buy)), falta vender \(Self.amount(order.remainingSell, sell))")
-                            .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        Text("por no mínimo \(Self.amount(order.minimumBuy, buy))").typeStyle(.note).foregroundStyle(Palette.inkSoft)
-                    }
-                    if let price = Self.limitPrice(order, sell: sell, buy: buy) {
-                        Text(price).typeStyle(.note).foregroundStyle(Palette.inkSoft).lineLimit(1).minimumScaleFactor(0.8)
-                    }
-                    if order.filledFraction != nil {
-                        OrderExpiryText(date: order.expiresAt).typeStyle(.note).foregroundStyle(Palette.inkMuted)
-                    }
-                    if order.sources == 0 {
-                        Text("Sem confirmação da CoW").typeStyle(.note).foregroundStyle(Palette.caution)
-                    }
-                    if let note = Self.venueNote(order) {
-                        Text(note).typeStyle(.note).foregroundStyle(order.lostToSibling || order.dualOverBalance ? Palette.caution : Palette.inkMuted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                Spacer(minLength: Space.sm)
-                if let fraction = order.filledFraction {
-                    FillRing(fraction: fraction, size: 44)
-                } else {
-                    OrderExpiryText(date: order.expiresAt).typeStyle(.note).foregroundStyle(Palette.inkSoft).multilineTextAlignment(.trailing)
-                }
+    /// As etiquetas do livro, numa linha: "CoW", "1inch", ou as duas nas gemeas. A do livro sem saldo agora, em cautela.
+    private func venueTags(_ row: OpenOrderRow) -> some View {
+        HStack(spacing: Space.xxs) {
+            ForEach(row.tags, id: \.name) { tag in
+                Text(tag.name).typeStyle(.label)
+                    .foregroundStyle(tag.unfunded ? Palette.caution : Palette.ink)
+                    .padding(.horizontal, 8).padding(.vertical, 2)
+                    .background(Capsule().fill(Palette.rail))
             }
-            .frame(minHeight: Height.row)
-            .padding(.vertical, Space.xxs)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityHint("Ver os detalhes da ordem")
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// A nota da linha: nas gemeas, o risco de vender o dobro (e o "sem saldo", se algum livro nao cobre agora).
+    static func rowNote(_ row: OpenOrderRow) -> String? {
+        guard case .pair(let cow, let oneInch) = row else { return venueNote(row.lead) }
+        let unfunded = cow.unfunded || oneInch.unfunded ? [DualLimitTexts.unfunded] : []
+        return (unfunded + [DualLimitTexts.pairNote]).joined(separator: " ")
+    }
+
+    private func openRow(_ row: OpenOrderRow) -> some View {
+        let order = row.lead
+        let (sell, buy) = assets(order)
+        return VStack(alignment: .leading, spacing: 0) {
+            Button { detail = row } label: {
+                HStack(spacing: Space.sm) {
+                    logo(sell, chain: order.chain)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Vende \(Self.amount(order.totalSell ?? order.remainingSell, sell)) na \(order.chain.name)").typeStyle(.row).foregroundStyle(Palette.ink)
+                        if !row.tags.isEmpty { venueTags(row) }
+                        if let received = order.receivedBuy, !received.isZero {
+                            Text("Recebido \(Self.amount(received, buy)), falta vender \(Self.amount(order.remainingSell, sell))")
+                                .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text("por no mínimo \(Self.amount(order.minimumBuy, buy))").typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                        }
+                        if let price = Self.limitPrice(order, sell: sell, buy: buy) {
+                            Text(price).typeStyle(.note).foregroundStyle(Palette.inkSoft).lineLimit(1).minimumScaleFactor(0.8)
+                        }
+                        if order.filledFraction != nil {
+                            OrderExpiryText(date: order.expiresAt).typeStyle(.note).foregroundStyle(Palette.inkMuted)
+                        }
+                        if order.sources == 0 {
+                            Text(SignedOrders.keptLabel(order)).typeStyle(.note).foregroundStyle(Palette.caution)
+                        }
+                        if let note = Self.rowNote(row) {
+                            Text(note).typeStyle(.note).foregroundStyle(Self.needsAction(order) ? Palette.caution : Palette.inkMuted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Spacer(minLength: Space.sm)
+                    if let fraction = order.filledFraction {
+                        FillRing(fraction: fraction, size: 44)
+                    } else {
+                        OrderExpiryText(date: order.expiresAt).typeStyle(.note).foregroundStyle(Palette.inkSoft).multilineTextAlignment(.trailing)
+                    }
+                }
+                .frame(minHeight: Height.row)
+                .padding(.vertical, Space.xxs)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Ver os detalhes da ordem")
+            // A recusada pela CoW: a outra saida, ao lado do cancelar na cadeia (que fica na folha da ordem).
+            if let allowance = refusedAllowance(order, sell: sell) {
+                SecondaryButton(title: String(localized: "Retirar autorização")) { revoke(allowance, chain: order.chain) }
+                    .padding(.bottom, Space.xs)
+                    .accessibilityIdentifier("ordem-retirar-autorizacao")
+            }
+        }
+    }
+
+    /// A autorizacao que a ordem recusada pela CoW usa (o token vendido ao VaultRelayer), numa carteira que assina: retirar
+    /// impede a ordem de executar, como o cancelamento na cadeia (M4, 08/12/2026, o mesmo do Android).
+    private func refusedAllowance(_ order: OpenOrder, sell: Asset?) -> TradeAllowance? {
+        guard order.refusedByBook, order.sources == 0, canSign, session.selectedWallet?.trades(on: order.chain) == true else { return nil }
+        return SignedOrders.allowance(of: order, sell: sell)
+    }
+
+    /// A revisao da retirada, com o aviso de que ha ordem aberta que usa a autorizacao (esta, e as outras do mesmo token).
+    private func revoke(_ allowance: TradeAllowance, chain: Chain) {
+        reviewing = TradeReviewFlow.Item(kind: .revoke(allowance), chain: chain, fiat: nil,
+                                         allowanceInUse: SignedOrders.usedByOpenOrder(allowance, orders: OpenOrdersBook.shared.orders))
     }
 
     // MARK: Detalhes
 
     /// A folha da ordem: o que ela vende e recebe, o preco, o andamento, quando foi criada e
     /// quando vence, onde esta, e os botoes de mudar e de cancelar.
-    private func detailSheet(_ order: OpenOrder) -> some View {
+    /// Nas gemeas, a folha mostra a venda uma vez, os dois livros em "Onde", e o cancelar pergunta quais.
+    private func detailSheet(_ row: OpenOrderRow) -> some View {
+        let order = row.lead
+        let isPair = row.orders.count > 1
         let (sell, buy) = assets(order)
-        let cancellable = canSign && Self.safest(order.cancellations) != nil
+        let cancellable = canSign && row.orders.allSatisfy { Self.safest($0.cancellations) != nil }
+        // Na da 1inch e nas gemeas: o Editar so do "Refazer quando vencer", quando o interruptor desta ordem pode ser gravado.
+        let onlyRenewEdit = cancellable ? renewOnlyEdit(row) : nil
         return VStack(alignment: .leading, spacing: 0) {
             SheetHeader(title: String(localized: "Ordem limite")) { detail = nil }
             ScrollView {
@@ -432,7 +616,7 @@ struct OpenOrdersSection: View {
                         if let fraction = order.filledFraction { FillRing(fraction: fraction, size: 44) }
                     }
                     VStack(spacing: 0) {
-                        if let price = Self.limitPrice(order, sell: sell, buy: buy) { detailRow(String(localized: "Preço"), price.replacingOccurrences(of: String(localized: "Preço: "), with: "")) }
+                        if let price = Self.limitPriceValue(order, sell: sell, buy: buy) { detailRow(String(localized: "Preço"), price) }
                         if let received = order.receivedBuy, !received.isZero {
                             detailRow(String(localized: "Já recebido"), Self.amount(received, buy))
                             detailRow(String(localized: "Falta vender"), Self.amount(order.remainingSell, sell))
@@ -448,12 +632,12 @@ struct OpenOrdersSection: View {
                         .frame(minHeight: 40)
                         if order.expiresAt != nil, LimitRenewalCenter.supports(order.chain) {
                             detailRow(String(localized: "Refazer quando vencer"),
-                                      LimitRenewalCenter.shared.isRenewing(order.id, session: session)
+                                      row.orders.contains { LimitRenewalCenter.shared.isRenewing($0.id, session: session) }
                                           ? String(localized: "Sim, com o mesmo preço") : String(localized: "Não"))
                         }
                         detailRow(String(localized: "Rede"), order.chain.name)
-                        detailRow(String(localized: "Onde"), Self.venue(order))
-                        if let note = Self.venueNote(order) { detailRow(String(localized: "Junto"), note) }
+                        detailRow(String(localized: "Onde"), row.orders.map(Self.venue).joined(separator: " · "))
+                        if let note = Self.rowNote(row) { detailRow(String(localized: "Junto"), note) }
                     }
                     .padding(.horizontal, Space.md)
                     .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Palette.rail))
@@ -463,13 +647,37 @@ struct OpenOrdersSection: View {
                             .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
                             .fixedSize(horizontal: false, vertical: true)
                     } else if order.sources == 0 {
-                        Text("A CoW disse que recusou esta ordem, ou não respondeu com certeza. A ordem assinada vale até vencer, e só o cancelamento na cadeia garante que ela não executa.")
+                        // O que fazer com ela, numa frase (`SignedOrders.keptNote`, o mesmo do Android).
+                        Text(SignedOrders.keptNote(order))
                             .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
                             .fixedSize(horizontal: false, vertical: true)
-                    } else if cancellable, !order.lostToSibling {
+                    } else if isPair {
+                        // As gemeas: o que o cancelar faz (duas revisoes, a da 1inch so na rede), o mesmo texto do Android.
+                        Text(DualLimitTexts.cancelPairExplanation)
+                            .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if cancellable, !Self.needsAction(order), onlyRenewEdit == nil {
                         Text("Uma ordem assinada não muda. Editar abre esta ordem com os valores dela; na revisão, ela é cancelada e a nova é criada, nesta ordem.")
                             .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
                             .fixedSize(horizontal: false, vertical: true)
+                        // A espera, dita antes (revisao de 08/12/2026): com os minutos da rede desta ordem.
+                        if let wait = CancellationWait.notice(chains: [order.chain]) {
+                            Text(wait).typeStyle(.note).foregroundStyle(Palette.inkSoft).padding(.top, Space.xs)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("ordem-editar-espera")
+                        }
+                    } else if onlyRenewEdit != nil {
+                        // A da 1inch com o Editar so do interruptor: o que o cancelar faz, como no Android.
+                        Text(Self.explanation(Self.safest(order.cancellations)))
+                            .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    // O Editar da da 1inch e das gemeas muda so o interruptor: a nota diz isso, o mesmo texto do Android.
+                    if canSign, order.sources > 0, onlyRenewEdit != nil {
+                        Text(LimitRenewOnlyEdit.onlyRenewNote)
+                            .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("ordem-editar-so-refazer")
                     }
                 }
                 .padding(.horizontal, Space.gutter)
@@ -477,10 +685,19 @@ struct OpenOrdersSection: View {
             }
             if cancellable {
                 VStack(spacing: Space.sm) {
+                    // A recusada pela CoW: retirar a autorizacao, ao lado do cancelar na cadeia.
+                    if !isPair, let allowance = refusedAllowance(order, sell: sell) {
+                        SecondaryButton(title: String(localized: "Retirar autorização")) {
+                            detail = nil
+                            // Depois que a folha sai: uma revisao por cima da folha que fecha derruba a revisao.
+                            Task { try? await Task.sleep(for: .milliseconds(700)); revoke(allowance, chain: order.chain) }
+                        }
+                        .accessibilityIdentifier("ordem-retirar-autorizacao-folha")
+                    }
                     // A guardada so cancela: editar criaria outra ordem pela mesma CoW que nao confirmou esta. A da 1inch
                     // e a dupla tambem so cancelam aqui: editar substitui uma ordem so da CoW.
                     // A vencida pela irma tambem nao: o que ela pede e o cancelamento, que vem como a acao principal.
-                    if order.sources > 0, order.venue == .cow, order.siblingID == nil, !order.lostToSibling {
+                    if !isPair, order.sources > 0, order.venue == .cow, order.siblingID == nil, !Self.needsAction(order) {
                         SecondaryButton(title: String(localized: "Editar a ordem")) {
                             detail = nil
                             let (sell, buy) = assets(order)
@@ -490,11 +707,24 @@ struct OpenOrdersSection: View {
                         }
                         .accessibilityIdentifier("ordem-editar")
                     }
-                    if order.lostToSibling {
-                        PrimaryButton(title: String(localized: "Cancelar a ordem")) { detail = nil; choosing = order }
-                            .accessibilityIdentifier("ordem-cancelar")
+                    // A da 1inch e as gemeas nas duas: o Editar abre a mesma tela, e so o "Refazer quando vencer" se grava
+                    // (`LimitRenewOnlyEdit`, o mesmo do Android). Sem rede, sem taxa e sem assinatura.
+                    if let onlyRenewEdit {
+                        SecondaryButton(title: String(localized: "Editar a ordem")) {
+                            detail = nil
+                            router.limitEdit = onlyRenewEdit
+                            router.tab = .trade
+                        }
+                        .accessibilityIdentifier("ordem-editar")
+                    }
+                    if Self.needsAction(order) {
+                        // A gemea executou: cancelar esta e o que evita vender o dobro. Na da 1inch, so na rede (o custo na revisao).
+                        PrimaryButton(title: order.venue == .oneInch ? DualLimitTexts.cancelOneInch : String(localized: "Cancelar a ordem")) {
+                            detail = nil; choosing = row
+                        }
+                        .accessibilityIdentifier("ordem-cancelar")
                     } else {
-                        Button { detail = nil; choosing = order } label: {
+                        Button { detail = nil; choosing = row } label: {
                             Text("Cancelar a ordem").typeStyle(.action).foregroundStyle(Palette.down)
                                 .frame(maxWidth: .infinity).frame(height: Height.secondary)
                         }
@@ -520,20 +750,19 @@ struct OpenOrdersSection: View {
         order.venue == .oneInch ? "1inch" : venue(order.chain)
     }
 
-    /// A ordem dupla: com quem ela divide a venda, ou que a irma executou primeiro (so com prova na rede).
+    /// A ordem nas duas e o "sem saldo": os textos do Kit (`DualLimitTexts`, os mesmos do Android), so com prova na rede.
     static func venueNote(_ order: OpenOrder) -> String? {
-        if order.lostToSibling {
-            // A da CoW continua assinada e valendo ate o prazo: se o token voltar para a carteira, ela vende pelo preco antigo
-            // (pentest de 29/11/2026).
-            return String(localized: "A 1inch executou primeiro. Esta ordem continua assinada: se este token voltar para a carteira, ela ainda pode vender. Cancele agora.")
-        }
-        guard order.siblingID != nil else { return nil }
-        if order.dualOverBalance {
-            return String(localized: "O saldo deste token subiu. Com as duas abertas, as duas podem executar: cancele uma delas.")
-        }
-        return order.venue == .oneInch
-            ? String(localized: "Também na CoW. A primeira que executar leva.")
-            : String(localized: "Também na 1inch. A primeira que executar leva.")
+        let twin = DualLimitTexts.note(order)
+        guard order.unfunded else { return twin }
+        return [DualLimitTexts.unfunded, twin].compactMap { $0 }.joined(separator: " ")
+    }
+
+    /// A outra do par executou e esta ainda vale: o cancelamento vem como a acao principal (o app nao cancela sozinho).
+    static func needsAction(_ order: OpenOrder) -> Bool {
+        // A gemea da 1inch encerrada fora deste app, sem prova possivel: cancelar esta e o que evita vender o dobro.
+        // A faixa da gemea fechada so com o bit 0, sem prova de execucao: o mesmo (ela pode ter executado).
+        order.twin == .stillValidOnOneInch || order.twin == .oneInchFilledCowOpen || order.twin == .oneInchClosedUnprovable
+            || order.twin == .oneInchEndedMaybeFilled
     }
 
     /// Onde a ordem esta: o livro da CoW nas redes EVM, o livro do proprio ledger nas outras.
@@ -587,6 +816,8 @@ struct OpenOrdersSection: View {
         // A epoca dos avisos antes de qualquer leitura: um apagar tudo durante elas nao recria o arquivo das ordens.
         let epocaDosAvisos = await LimitOrderWatch.shared.currentEpoch()
         await OpenOrdersBook.shared.settleCancellations()
+        // Os registros que a gravacao recusou no envio: mais uma tentativa, e a leitura usa os da memoria ate dar certo.
+        DualLimitTwinStore.saveUnsaved(session: session)
         let before: [OpenOrder]
         if case .loaded(let orders) = load { before = orders } else { before = [] }
         // A 1inch so na conta que ja mandou uma ordem a ela nesta rede (pentest de 29/11/2026). A fria nao guarda nada: na
@@ -612,16 +843,37 @@ struct OpenOrdersSection: View {
         }
         let marks = session.metadata.wallets.first { $0.id == wallet.id } ?? wallet
         // Todas as redes ao mesmo tempo; a que nao responde nao segura as outras.
-        let results = await withTaskGroup(of: (Chain, [OpenOrder]?).self) { group in
+        // Com os registros das gemeas das ordens nas duas: o motor liga as duas, le a rede e devolve os registros. O que
+        // executou ou fechou vem so da leitura da rede; nada vem da copia do segundo plano, que so recebe o que voltou.
+        var twinsByChain = [String: [DualLimitTwin]]()
+        var recordsByChain = [String: [OneInchOrderRecord]]()
+        for (chain, _, _) in targets {
+            twinsByChain[chain.id] = DualLimitTwinStore.twins(wallet: wallet.id, chain: chain, session: session)
+            recordsByChain[chain.id] = DualLimitTwinStore.oneInchRecords(wallet: wallet.id, chain: chain, session: session)
+        }
+        let results = await withTaskGroup(of: (Chain, OpenOrdersRead?).self) { group in
             for (chain, engine, account) in targets {
                 let oneInch = marks.usesOneInch(on: chain)
-                group.addTask { (chain, try? await engine.openOrders(account: account, includeOneInch: oneInch)) }
+                let twins = twinsByChain[chain.id] ?? []
+                let records = recordsByChain[chain.id] ?? []
+                group.addTask { (chain, try? await engine.openOrders(account: account, includeOneInch: oneInch, twins: twins, oneInchRecords: records)) }
             }
-            var out: [(Chain, [OpenOrder]?)] = []
+            var out: [(Chain, OpenOrdersRead?)] = []
             for await result in group { out.append(result) }
             return out
         }
-        let answered = results.compactMap { chain, orders in orders.map { (chain, $0) } }
+        let reads = results.compactMap { chain, read in read.map { (chain, $0) } }
+        // Junta por id: so os registros das redes que responderam contam como lidos; o resto fica como esta.
+        let readIDs = Set(reads.flatMap { chain, _ in (twinsByChain[chain.id] ?? []).map(\.id) })
+        DualLimitTwinStore.applyRead(read: readIDs, fresh: reads.flatMap(\.1.twins), session: session)
+        await LimitOrderWatch.shared.updateTwins(reads.flatMap(\.1.twins))
+        // Os registros da 1inch encerrados na rede (ou vencidos) saem; a lista da 1inch que falhou vira a nota da secao.
+        DualLimitTwinStore.applyOneInchRead(closed: reads.reduce(into: Set<String>()) { $0.formUnion($1.1.oneInchClosed) }, session: session)
+        oneInchUnread = reads.contains { $0.1.oneInchListFailed }
+        // A gemea na 1inch nao provadamente encerrada (aberta, executada, ou fechada sem prova), para o aviso de executada da
+        // CoW: ele diz que a da 1inch pode ter executado tambem ou ainda valer (revisao de 07/12/2026).
+        let oneInchStillOpen = Set(reads.flatMap(\.1.twins).filter { !$0.oneInchClosedProved }.map { $0.cowUID.lowercased() })
+        let answered = reads.map { ($0.0, $0.1.orders) }
         let failedChains = results.filter { $0.1 == nil }.map(\.0)
         guard !answered.isEmpty || targets.isEmpty else {
             if initial { load = .failed(String(localized: "Não foi possível ler as ordens agora. Tente de novo.")) }
@@ -636,16 +888,32 @@ struct OpenOrdersSection: View {
         // cadeia dizer que terminaram, entram como abertas e contam no que esta preso.
         await refreshSigned(wallet: wallet.id)
         orders = SignedOrders.merged(orders, records: session.metadata.signedOrders, wallet: wallet.id)
+        // A guardada que a CoW recusou de vez (nao negocia o token, e nao tem a ordem): fica na lista, sem prender o saldo.
+        orders = await SignedOrders.markingRefused(orders)
         orders = OpenOrder.newestFirst(orders)
         // A que saiu da lista (numa rede que respondeu) terminou: le o andamento final.
         let current = Set(orders.map(\.id))
         let answeredIDs = Set(answered.map(\.0.id))
         for gone in before where answeredIDs.contains(gone.chain.id) && !current.contains(gone.id) && !finished.contains(where: { $0.id == gone.id }) {
             guard let engine = TradeEngines.engine(for: gone.chain), let account = wallet.account(gone.chain) else { continue }
+            // A ordem da 1inch que saiu da lista: "Executada" so com o `OrderFilled` dela achado na rede (a faixa fechada
+            // sozinha nao diz que executou). Antes ela sumia sem linha: o andamento so aceitava o UID da CoW (pentest final de
+            // 07/12/2026, o mesmo do Android). O aviso de executada sai aqui para a ordem so da 1inch, uma vez; a gemea tem o
+            // dela.
+            if gone.venue == .oneInch {
+                guard let slot = DualLimitTwinStore.oneInchSlot(of: gone, session: session),
+                      let progress = try? await engine.oneInchProgress(gone, slot: slot, account: account), progress.isFinal else { continue }
+                if progress.state != .cancelled { finished.append(FinishedOrder(order: gone, progress: progress)) }
+                if progress.state == .filled, gone.siblingID == nil, !wallet.silentWallet {
+                    await LimitOrderWatch.shared.postOneInchFilled(id: gone.id, epoch: epocaDosAvisos)
+                }
+                continue
+            }
             // Executada ou vencida fica um tempo na lista com o resultado; cancelada sai de vez.
             if let progress = try? await engine.orderProgress(id: gone.id, account: account), progress.isFinal {
                 if progress.state != .cancelled { finished.append(FinishedOrder(order: gone, progress: progress)) }
-                await LimitOrderWatch.shared.settle(gone.id, filled: progress.state == .filled, epoch: epocaDosAvisos)
+                await LimitOrderWatch.shared.settle(gone.id, filled: progress.state == .filled,
+                                                    oneInchOpen: oneInchStillOpen.contains(gone.id.lowercased()), epoch: epocaDosAvisos)
             }
         }
         // Ordem da CoW aberta (criada aqui antes destes avisos, ou em outro aparelho):
@@ -657,6 +925,48 @@ struct OpenOrdersSection: View {
         unread = failedChains.sorted { (order[$0.id] ?? .max) < (order[$1.id] ?? .max) }
         load = .loaded(orders)
         OpenOrdersBook.shared.update(orders)
+        await checkLeftovers(gone: before.filter { answeredIDs.contains($0.chain.id) && !current.contains($0.id) }, open: orders, wallet: wallet)
+        // M4: abrir a lista de ordens tambem confere as trocas em curso (a pergunta vem pelo `LimitRenewalPrompts`).
+        await LimitRenewalCenter.shared.refreshReplacements(session: session)
+    }
+
+    /// "Renovar todas" (M4, 08/12/2026): uma espera so para todos os cancelamentos da fase A, a maior da rede
+    /// (`OneInchFinality.waitMinutes`), conferindo a cada 15 s. Cada troca provada entra na pergunta "Criar a ordem nova
+    /// agora?" (fase B), uma por vez. Se o app morrer aqui, a abertura seguinte retoma pela mesma pergunta.
+    private func waitRenewals(chain: Chain) async {
+        guard let wallet = session.selectedWallet else { return }
+        // B4: a MAIOR espera entre as redes das trocas pendentes (como o Android). Antes valia a da rede da ultima ordem da
+        // fila: com a ultima na Base e outra na Arbitrum, a espera acabava antes de a da Arbitrum ficar definitiva.
+        let chains = LimitReplacements.pending(session.metadata.limitRenewals ?? [], wallet: wallet.id)
+            .compactMap { record in Chain.all.first { $0.id == record.chainID } } + [chain]
+        let minutes = chains.map { OneInchFinality.waitMinutes($0).high }.max() ?? OneInchFinality.waitMinutes(chain).high
+        let deadline = Date().addingTimeInterval(TimeInterval(minutes * 60 + 120))
+        while Date() < deadline, !Task.isCancelled, session.selectedWallet?.id == wallet.id {
+            await LimitRenewalCenter.shared.refreshReplacements(session: session)
+            guard !Task.isCancelled else { return }
+            let pending = LimitReplacements.pending(session.metadata.limitRenewals ?? [], wallet: wallet.id)
+            let ready = Set(LimitRenewalCenter.shared.readyReplacements.map(\.orderID))
+            if pending.allSatisfy({ ready.contains($0.orderID) }) { return }
+            try? await Task.sleep(for: .seconds(15))
+        }
+    }
+
+    /// Item 4 (08/12/2026): a ordem que saiu da lista (venceu, executou, foi recusada ou cancelada em outro lugar) pode deixar a
+    /// autorizacao ao livro acima do que ainda esta aberto nele. Um cartao por token e livro, que leva a revisao da reducao
+    /// (ou da retirada, sem ordem aberta). Nada e assinado daqui.
+    private func checkLeftovers(gone: [OpenOrder], open: [OpenOrder], wallet: WalletMeta) async {
+        guard wallet.signs else { return }
+        var seen = Set<String>()
+        var found: [TradeAllowance] = []
+        for order in gone where order.chain.family == .evm {
+            guard seen.insert("\(order.chain.id)|\(order.sellAssetID)|\(order.venue)").inserted, let sell = order.sell,
+                  let engine = TradeEngines.engine(for: order.chain), let account = wallet.account(order.chain) else { continue }
+            let spender = order.venue == .oneInch ? OneInchProtocol.router : CoWProtocol.vaultRelayer
+            let total = SignedOrders.openTotal(TradeAllowance(asset: sell, spender: spender, spenderName: "", amount: 0), orders: open)
+            if let left = await engine.limitAllowanceLeft(account: account, sell: sell, venue: order.venue, openTotal: total) { found.append(left) }
+        }
+        let fresh = found.filter { left in !leftovers.contains { $0.id == left.id } }
+        leftovers += fresh
     }
 
     /// Le na cadeia o que as ordens assinadas guardadas ja liquidaram, e tira a vencida e a terminada.
@@ -735,18 +1045,10 @@ struct OpenOrdersSection: View {
 /// usado numa ordem ou troca.
 @MainActor
 enum TradedAssets {
-    static let limit = 50
-
-    /// `wallet`: quem usou. O token que so a fria usou fica na memoria da sessao, e sai dos metadados gravados.
+    /// `wallet`: quem usou. O token que so a fria usou fica na memoria da sessao, e sai dos metadados gravados
+    /// (`AppSession.rememberTraded`, que tambem grava no mapa da carteira).
     static func remember(_ assets: [Asset], session: AppSession, wallet: UUID?) {
-        let unlisted = assets.filter { $0.origin != nil }
-        guard !unlisted.isEmpty else { return }
-        var list = session.metadata.tradedAssets ?? []
-        let fresh = unlisted.filter { asset in !list.contains(where: { $0.id == asset.id }) }
-        session.noteTraded(wallet.map { session.coldIDsSeen.contains($0) } == true ? fresh.map(\.id) : unlisted.map(\.id), wallet: wallet)
-        for asset in fresh { list.insert(asset, at: 0) }
-        session.metadata.tradedAssets = Array(list.prefix(limit))
-        try? session.persist()
+        session.rememberTraded(assets, wallet: wallet)
     }
 
     static func resolve(_ id: String, listed: Asset?, chain: Chain, session: AppSession, portfolio: Portfolio) -> Asset? {

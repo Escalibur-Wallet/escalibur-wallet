@@ -22,6 +22,13 @@ public enum AddressPoisoning {
     /// caracteres iguais numa ponta saem uma vez em um milhao de pares, em hexadecimal
     /// (16^5 = 2^20).
     static let singleEnd = 5
+    /// Em hexadecimal (EVM, Sui, Aptos, a conta implicita da NEAR e a grafia crua da TON), as
+    /// duas pontas juntas com 6 caracteres iguais ja marcam, em qualquer divisao: 4+2, 2+4, 3+3
+    /// e 5+1 passavam, entre o 3+3 de 7 e a ponta so de 5 (pentest final, C5). Sao 24 bits: ao
+    /// acaso, cada divisao sai uma vez em 16 milhoes de pares, e as taxas medidas (no teste
+    /// `randomPairs`) ficam onde estavam. Quatro numa ponta so continuam sem aviso: 16 bits, 3
+    /// pares em 100 mil ao acaso, o dobro do teto do teste, e aviso a toa ensina a ignorar aviso.
+    static let hexTotal = 6
     /// A mesma ponta so, com 32 simbolos ou mais (bech32, base58, base32 da Stellar,
     /// base64 da TON): quatro caracteres ja sao os mesmos 20 bits (32^4 = 2^20). O sosia que
     /// casa so os 4 do fim, os que a tela mostra, custa o mesmo milhao de tentativas que
@@ -77,6 +84,7 @@ public enum AddressPoisoning {
             if shortNames, chain.family == .near, !candidate.isEmpty, candidate == target.body { return true }
             if chain.family == .near, !isHex64(candidate), !isHex64(target.body), similarNames(candidate, target.body, shortNames: shortNames) { return true }
             guard let single = singleEndLength(chain, candidate, target.body) else { return false }
+            if single == singleEnd, head + tail >= hexTotal { return true }
             return max(head, tail) >= single
         }
     }

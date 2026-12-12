@@ -17,8 +17,10 @@ import Foundation
 /// - a genese, conferida uma vez por provedor contra a compilada.
 ///
 /// Uma fonte so, com o motivo: o saldo da tela (exibicao; o plano rele nos dois), o
-/// resultado da transacao no acompanhamento (o sidecar da Parity, depois de um no achar a
-/// transacao num bloco finalizado) e o historico (informativo, do indexador da Nova).
+/// sucesso da transacao no acompanhamento (o sidecar da Parity, depois de dois RPCs acharem a
+/// transacao no mesmo bloco finalizado; a falha de fonte unica nunca vira "falhou") e o
+/// historico (informativo, do indexador da Nova). "Venceu" so com o numero da conta parado
+/// segundo todos os operadores que respondem, e pelo menos tres.
 public actor PolkadotReader {
     public static let shared = PolkadotReader()
 
@@ -156,6 +158,24 @@ public actor PolkadotReader {
         }
     }
 
+    /// "Venceu" so com todos (pentest final, A4): o nonce da conta no bloco `point` ainda nao passou do da transacao segundo
+    /// todos os donos que respondem, e pelo menos tres (`Quorum.everyoneSays`). Com dois de quatro (`accountNonce`), o par
+    /// sorteado a cada consulta acabava sendo o combinado. Cada dono confere tambem que o hash de `point` e o do numero
+    /// dele na cadeia que ele ve: sem isso, dois combinados davam o hash de um bloco antigo (de antes de a transacao entrar)
+    /// com um numero alem da era, e os honestos respondiam "parado" pelo estado desse bloco antigo. A conta que nem existe
+    /// mais no bloco nao esta parada: algo saiu.
+    func everyoneSeesNonceUnused(_ owner: PolkadotAddress, nonce: UInt32, at point: PolkadotCheckpoint) async -> Bool {
+        let at = Hex.encode(point.hash, prefix: true)
+        // Tambem quem esta no banco do disjuntor (`ProviderPool.everyone`, como na XRPL, na Tron e na Sui, revisao de
+        // 08/12/2026): so com os disponiveis, um dono no banco ficava de fora e "venceu" nunca fechava.
+        return await Quorum.everyoneSays(true, await pool.everyone(), pool: pool) { provider in
+            guard try await self.blockHash(provider, point.number) == point.hash else { return false }
+            let raw = try Self.optionalHex(try await self.call(provider, "state_getStorage", [.string(Self.accountKey(owner)), .string(at)]), "storage")
+            guard raw != nil else { return false }
+            return try Self.accountInfo(raw).nonce <= nonce
+        }
+    }
+
     /// Quantos blocos finalizados as duas pontas podem diferir.
     static let maxHeadGap: UInt64 = 10
 
@@ -259,8 +279,9 @@ public actor PolkadotReader {
         }
         var tally = BroadcastTally()
         for (index, result) in results { tally.add(result, provider: targets[index]) }
-        let receipt = try tally.receipt(chainID: Chain.polkadot.id, id: id)
-        if let finalized = try? await Quorum.first(await live(), pool: pool, { try await self.finalizedNumber($0) }) {
+        let receipt = try tally.receipt(chainID: Chain.polkadot.id, id: id, refusalNeedsEveryAnswer: true)
+        // O finalizado de dois provedores (`checkpoint`), e nao de um so (pentest final, A6).
+        if let finalized = try? await checkpoint().number {
             // Centrado no finalizado de agora: um provedor ate meio periodo atrasado (ou
             // adiantado) ainda acha o nascimento certo. Antes, um bloco de atraso jogava a busca
             // na era anterior, e a tela dizia "venceu, nada saiu" de um envio que entrou
@@ -283,7 +304,9 @@ public actor PolkadotReader {
     public func status(sender: PolkadotAddress, nonce: UInt32, death: UInt64) async throws -> TransactionStatus {
         let point = try await checkpoint()
         guard let current = try await accountNonce(sender, at: point), current <= nonce else { return .failed(reason: "nonceUsed") }
-        return point.number > death ? .failed(reason: "expired") : .pending
+        guard point.number > death else { return .pending }
+        // "Venceu" so com todos os donos vendo o numero parado nesse bloco (A4); senao, nada se conclui ainda.
+        return await everyoneSeesNonceUnused(sender, nonce: nonce, at: point) ? .failed(reason: "expired") : .pending
     }
 
     func track(_ id: String, birth: UInt64, death: UInt64, sender: PolkadotAddress? = nil, nonce: UInt32? = nil) {
@@ -310,22 +333,30 @@ public actor PolkadotReader {
         }
     }
 
-    /// A transacao nos blocos finalizados desde o nascimento da era. Achada, o resultado
+    /// A transacao nos blocos finalizados desde o nascimento da era. O finalizado e o de dois provedores (`checkpoint`,
+    /// pentest final, A6), e cada bloco da varredura e lido em dois RPCs que tem de dar a mesma lista de transacoes (A3):
+    /// um provedor so nao escolhe ate onde a varredura vai nem diz em que bloco ela esta. Achada, o resultado
     /// vem do sidecar, conferido pelo hash na mesma posicao: sucesso confirma, e a falha fica
     /// pendente (fonte unica, `unproven`). Nao achada com o finalizado ja
-    /// alem da era: venceu, a rede nao aceita mais. Sem registro (o app foi reaberto), nao
-    /// ha de onde procurar, e fica `notFound`.
+    /// alem da era: venceu, a rede nao aceita mais, e so com todos os donos vendo o numero da conta parado (A4). Sem
+    /// registro (o app foi reaberto), nao ha de onde procurar, e fica `notFound`.
+    ///
+    /// O limite que sobra: "confirmada" tem a inclusao provada por dois RPCs, mas o sucesso da transferencia ainda vem so do
+    /// sidecar. Um sidecar que minta "sucesso" de uma transacao que entrou e falhou faz a tela dizer "confirmada" de um
+    /// envio que so pagou a taxa; nao leva a pagar duas vezes. A segunda prova e o evento `System.ExtrinsicSuccess` lido
+    /// do armazenamento `System.Events` do bloco em dois RPCs, que pede decodificar os eventos com os metadados do runtime.
     public func status(of id: String) async throws -> TransactionStatus {
         let key = id.lowercased()
         guard key.hasPrefix("0x"), key.count == 66, Hex.decode(key) != nil else { throw ReaderError.invalidInput("id") }
         guard var scan = scans[key] else { return .notFound }
         let providers = await live()
-        let finalized = try await Quorum.first(providers, pool: pool) { try await self.finalizedNumber($0) }
+        let point = try await checkpoint()
+        let finalized = point.number
         if scan.found == nil {
             let last = min(finalized, scan.death, scan.next + Self.scanBatch - 1)
             while scan.next <= last, scan.found == nil {
                 let number = scan.next
-                let ids = try await Quorum.first(providers, pool: pool) { provider in
+                let ids = try await Quorum.agree(providers, pool: pool, field: "chain_getBlock") { provider in
                     let hash = try await self.blockHash(provider, number)
                     let block = try await self.call(provider, "chain_getBlock", [.string(Hex.encode(hash, prefix: true))])
                     return try Self.extrinsicIDs(block)
@@ -333,7 +364,12 @@ public actor PolkadotReader {
                 if let index = ids.firstIndex(of: key) { scan.found = (number, index) }
                 scan.next += 1
             }
-            scans[key] = scan
+            // A varredura suspende entre as chamadas: grava so o avanco, sem desfazer o que outra consulta ja anotou.
+            if var stored = scans[key] {
+                stored.next = max(stored.next, scan.next)
+                if stored.found == nil { stored.found = scan.found }
+                scans[key] = stored
+            }
         }
         guard let found = scan.found else {
             guard finalized > scan.death && scan.next > scan.death else { return .pending }
@@ -342,15 +378,15 @@ public actor PolkadotReader {
             // e a tela nao pode dizer que nada saiu (auditoria de 31/10/2026). O bloco desse nonce
             // tambem tem de estar alem da era: um provedor que diga um finalizado antigo nao escolhe
             // o bloco de antes da transacao entrar (revisao de seguranca de 01/11/2026).
-            if let sender = scan.sender, let nonce = scan.nonce {
-                let point = try await checkpoint()
-                guard point.number > scan.death else { return .pending }
-                // A conta que nem existe mais nesse bloco foi esvaziada: algo saiu, nunca "nada saiu".
-                guard let current = try await accountNonce(sender, at: point), current <= nonce else {
-                    return .failed(reason: "nonceUsed")
-                }
+            // Sem a conta e o numero nao ha essa prova, e a varredura sozinha nunca diz "venceu" (a transmissao sempre os
+            // anota; antes, sem eles, a ausencia nos blocos bastava).
+            guard let sender = scan.sender, let nonce = scan.nonce else { return .pending }
+            // A conta que nem existe mais nesse bloco foi esvaziada: algo saiu, nunca "nada saiu".
+            guard let current = try await accountNonce(sender, at: point), current <= nonce else {
+                return .failed(reason: "nonceUsed")
             }
-            return .failed(reason: "expired")
+            // E o numero parado segundo todos os donos, nao so dois (pentest final, A4): sem isso, pendente.
+            return await everyoneSeesNonceUnused(sender, nonce: nonce, at: point) ? .failed(reason: "expired") : .pending
         }
         let url = sidecar.adding(path: "blocks/\(found.block)").adding(query: [("noFees", "true"), ("eventDocs", "false"), ("extrinsicDocs", "false")])
         let success = try Self.parseSidecarSuccess(try await transport.send(.get(url, timeout: 30)), index: found.index, id: key)

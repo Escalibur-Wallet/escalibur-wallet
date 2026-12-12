@@ -61,6 +61,15 @@ public struct CoWOrderStatus: Sendable, Equatable {
     }
 }
 
+/// O que a CoW disse de um par (`CoWClient.pairSupport`).
+public enum CoWPairSupport: Sendable, Equatable {
+    case supported
+    /// O `errorType` da recusa (so letras e numeros).
+    case unsupported(String)
+    /// Sem resposta que sirva: nada e afirmado.
+    case unknown
+}
+
 /// A cotacao de uma venda pela CoW, conferida contra o pedido.
 public struct CoWQuote: Sendable, Equatable {
     /// O que a ordem vende: o valor cheio pedido (a taxa de rede sai do preco).
@@ -145,6 +154,42 @@ public struct CoWClient: Sendable {
         let protocolFee = response.protocolFeeBps.flatMap { Int($0) }.flatMap { (0...100).contains($0) ? $0 : nil }
         return CoWQuote(sellAmount: sellAmount, buyAmount: bought, feeAmount: fee, protocolFeeBps: protocolFee,
                         verified: response.verified ?? false)
+    }
+
+    // MARK: O par e negociado?
+
+    struct SupportRequest: Encodable {
+        let sellToken, buyToken, from: String
+        let kind = "sell"
+        let sellAmountBeforeFee: String
+        let signingScheme = "eip712"
+        let priceQuality = "fast"
+    }
+
+    /// Os `errorType` com que a CoW diz que nao negocia um token do par: a lista de bloqueio dela (`UnsupportedToken`,
+    /// visto ao vivo em 08/12/2026 com o KISHU: "token is deny listed"), a origem ou o destino que ela nao aceita, e a
+    /// transferencia que falha na simulacao dela.
+    public static let unsupportedPairErrors: Set<String> = [
+        "UnsupportedToken", "UnsupportedBuyTokenDestination", "UnsupportedSellTokenSource", "TransferSimulationFailed",
+    ]
+
+    /// Pergunta a CoW se ela negocia o par, por uma cotacao publica (`POST /quote`), antes de qualquer assinatura. `from`:
+    /// um endereco sorteado, nunca o do dono. A recusa do token vem antes de qualquer conta de preco (com 1 wei tambem), e
+    /// qualquer outra resposta (cotou, sem liquidez, valor menor que a taxa) quer dizer que o token passa. Sem resposta, ou
+    /// com erro do servidor: `unknown`, e nada e bloqueado por isso.
+    public func pairSupport(sellToken: EVMAddress, buyToken: EVMAddress, sellAmount: BigUInt, from: EVMAddress, chain: Chain) async -> CoWPairSupport {
+        let request = SupportRequest(sellToken: TradeWire.lower(sellToken), buyToken: TradeWire.lower(buyToken), from: TradeWire.lower(from),
+                                     sellAmountBeforeFee: sellAmount.decimalString)
+        do {
+            guard let url = try? api(chain).appendingPathComponent("quote"), let body = try? JSONEncoder().encode(request) else { return .unknown }
+            _ = try await client.postKeepingRefusal(url, json: body, timeout: 8)
+            return .supported
+        } catch let refusal as HTTPClient.Refusal {
+            guard let type = Self.errorType(refusal.body) else { return .unknown }
+            return Self.unsupportedPairErrors.contains(type) ? .unsupported(type) : .supported
+        } catch {
+            return .unknown
+        }
     }
 
     // MARK: appData
@@ -312,6 +357,20 @@ public struct CoWClient: Sendable {
         guard status.uid == uid else { throw CoWClientError.uidMismatch }
         if let expected, !status.matches(expected) { throw CoWClientError.orderMismatch }
         return status
+    }
+
+    /// O livro nao tem esta ordem (`GET /orders/{uid}` responde 404)? `true`: nao tem; `false`: tem (qualquer resposta com
+    /// a ordem, mesmo que nao confira); `nil`: sem resposta que sirva.
+    public func orderAbsent(uid: [UInt8], chain: Chain) async -> Bool? {
+        guard let url = try? api(chain).appendingPathComponent("orders/\(Self.hex(uid))") else { return nil }
+        do {
+            _ = try await client.get(url, timeout: 10)
+            return false
+        } catch HTTPClient.Failure.status(404) {
+            return true
+        } catch {
+            return nil
+        }
     }
 
     /// Soma do que ainda falta vender nas ordens abertas do dono para um token: a regra

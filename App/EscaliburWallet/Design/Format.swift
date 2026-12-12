@@ -237,20 +237,14 @@ enum Fmt {
         return Double("\(whole).\(fraction.isEmpty ? "0" : String(fraction.prefix(18)))") ?? 0
     }
 
-    /// Le o valor digitado ("1,5" ou "1.5") para o inteiro da rede, sem passar por
-    /// ponto flutuante. Casas demais sao recusadas, nao arredondadas. Onde a virgula separa
-    /// milhar (ingles, japones), ela nao vale como decimal: "1,000" colado seria lido como 1.
+    /// Le o valor digitado ou colado para o inteiro da rede, sem passar por ponto flutuante (`NumberStyle.typedAmount`, o
+    /// mesmo leitor do Android). Casas demais sao recusadas, nao arredondadas. O sinal que nao e o decimal da regiao so vale
+    /// como separador de milhar bem formado, e nunca vira decimal: no Brasil "1.000" e mil (antes era lido como 1), "1.000,50"
+    /// e mil e cinquenta centesimos, e "1.5" e recusado, com a tela pedindo o valor de novo (pentest final de 07/12/2026); em
+    /// ingles, o espelho ("1,000.50" vale, "1,5" nao). Campo vazio e zero, como sempre foi.
     static func parseAmount(_ text: String, decimals: Int) -> BigUInt? {
-        let raw = text.replacingOccurrences(of: " ", with: "")
-        if decimal == ".", raw.contains(",") { return nil }
-        let cleaned = raw.replacingOccurrences(of: ".", with: ",")
-        let parts = cleaned.split(separator: ",", omittingEmptySubsequences: false)
-        guard parts.count <= 2 else { return nil }
-        let whole = parts[0].isEmpty ? "0" : String(parts[0])
-        let fraction = parts.count == 2 ? String(parts[1]) : ""
-        guard fraction.count <= decimals else { return nil }
-        let digits = whole + fraction + String(repeating: "0", count: decimals - fraction.count)
-        return BigUInt(decimal: String(digits.drop { $0 == "0" }).isEmpty ? "0" : String(digits.drop { $0 == "0" }))
+        if text.allSatisfy({ $0 == " " }) { return 0 }
+        return NumberStyle.current.typedAmount(text, decimals: decimals)
     }
 
     /// O inteiro da rede em texto decimal simples ("0.5"), para os campos editaveis.
@@ -381,10 +375,13 @@ enum Fmt {
 
     /// O preco digitado com muitos zeros depois da virgula, resumido: "0,00000000001234"
     /// vira "0,0₁₀1234". Nil quando ha menos de 4 zeros (ja se le de relance).
+    /// So com o texto que o leitor do app entende, com o decimal da regiao: antes o ponto virava virgula aqui, e o preco
+    /// colado "0.0000123", que o leitor recusa no Brasil, aparecia resumido como se tivesse sido entendido (revisao de
+    /// 08/12/2026).
     static func compactZeros(_ text: String) -> String? {
-        let normalized = text.replacingOccurrences(of: ".", with: ",")
-        let parts = normalized.split(separator: ",", omittingEmptySubsequences: false)
-        guard parts.count == 2, parts[0].allSatisfy({ $0 == "0" }), parts[1].allSatisfy(\.isNumber) else { return nil }
+        let parts = text.components(separatedBy: decimal)
+        guard parts.count == 2, parts[0].allSatisfy({ $0 == "0" }), !parts[1].isEmpty, parts[1].allSatisfy({ $0.isASCII && $0.isNumber })
+        else { return nil }
         let zeros = parts[1].prefix { $0 == "0" }.count
         let rest = parts[1].dropFirst(zeros)
         guard zeros >= 4, !rest.isEmpty else { return nil }

@@ -437,6 +437,103 @@ struct SolanaTradeReferenceTests {
         let calm = try F.draft(F.solToUSDC())
         let quiet = try SolanaSwapPlanner.plan(calm, simulations: F.both(try F.honestSimulation(calm)), now: F.now)
         #expect(!quiet.review.lines.contains { $0.label == "Preço de referência" })
+        #expect(!quiet.review.warnings.contains { if case .belowMarket = $0 { true } else { false } })
+    }
+
+    @Test("Decisao de 09/12/2026: a rota mais de 5% abaixo da referencia so passa com o aceite que a cobre; a revisao repete o aviso; o minimo nao muda")
+    func belowMarketAccepted() throws {
+        // 6,45% abaixo: com o aceite do desvio visto (ou ate 1 ponto melhor que ele), o rascunho sai.
+        let far = TradeMarketReference(oracleOut: 6_500_000)
+        let draft = try F.draft(F.solToUSDC(reference: far, acceptedBelowMarketBps: 645))
+        let plan = try SolanaSwapPlanner.plan(draft, simulations: F.both(try F.honestSimulation(draft)), now: F.now)
+        #expect(plan.review.warnings.contains(.belowMarket(bps: 645, loss: nil)))
+        // O minimo gravado e o mesmo de sempre: a formula da rota, conferida nos bytes.
+        #expect(plan.review.incomingMinimum?.amount == BigUInt(JupiterRoute.minimumOut(quoted: 6_080_466, slippageBps: 50)))
+        _ = try F.draft(F.solToUSDC(reference: far, acceptedBelowMarketBps: 560))
+        // Aceite mais de 1 ponto melhor que o desvio de agora, ou de outra faixa: recusa.
+        #expect(throws: SolanaSwapError.priceFarFromReference(deviationBps: 645)) {
+            try F.draft(F.solToUSDC(reference: far, acceptedBelowMarketBps: 540))
+        }
+        // 20% abaixo: a faixa vermelha. O aceite da faixa de aviso nao cobre; o da vermelha cobre, e a revisao leva a perda.
+        let severe = TradeMarketReference(oracleOut: 7_600_583)
+        #expect(throws: SolanaSwapError.priceFarFromReference(deviationBps: 2_000)) {
+            try F.draft(F.solToUSDC(reference: severe, acceptedBelowMarketBps: 1_450))
+        }
+        let red = try F.draft(F.solToUSDC(reference: severe, acceptedBelowMarketBps: 2_000))
+        let redPlan = try SolanaSwapPlanner.plan(red, simulations: F.both(try F.honestSimulation(red)), now: F.now)
+        #expect(redPlan.review.warnings.contains(.belowMarket(bps: 2_000, loss: TradeMarketGap.loss(expectedOut: 6_080_466, deviationBps: 2_000))))
+    }
+
+    @Test("S1: rota que grava numa conta de token que ANTES e do dono e recusada, mesmo fechada ou entregue a outro dentro da transacao; conta de pool, de outro dono ou ainda nao criada passa")
+    func routeWritesOtherOwnerAccount() throws {
+        let owner = try F.owner().publicKey
+        let testCase = F.solToUSDC()
+        let proposal = try F.proposal(testCase.name)
+        let honestDraft = try F.draft(testCase)
+        let writable = proposal.swapInstruction.accounts.filter(\.isWritable).map(\.publicKey)
+        let third = try #require(writable.first { $0 != owner && $0 != honestDraft.sourceAccount && $0 != honestDraft.destinationAccount })
+        let bonk = try SolanaPublicKey(base58: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263")
+        func token(_ holder: SolanaPublicKey, program: SolanaPublicKey = SolanaProgramID.token, amount: UInt64 = 900) -> SolanaAccountSnapshot {
+            SolanaAccountSnapshot(address: third, exists: true, lamports: 2_039_280, programOwner: program, tokenMint: bonk, tokenOwner: holder, tokenAmount: amount)
+        }
+        /// O estado de antes com a terceira conta trocada (nil: sem estado para ela).
+        func before(_ replaced: SolanaAccountSnapshot?) -> [SolanaAccountSnapshot] {
+            F.poolAccounts(proposal).filter { $0.address != third } + (replaced.map { [$0] } ?? [])
+        }
+        // As contas gravaveis da rota nao entram mais na simulacao (a resposta traria os dados inteiros de cada pool): so o
+        // dono e a conta comprada.
+        #expect(honestDraft.simulationAccounts == [owner, honestDraft.destinationAccount])
+        #expect(!honestDraft.simulationAccounts.contains(third))
+
+        // Conta de token do dono antes, no Token classico e no Token-2022, com ou sem saldo: recusa ja no rascunho.
+        for snapshot in [token(owner), token(owner, program: SolanaProgramID.token2022), token(owner, amount: 0)] {
+            #expect(throws: SolanaSwapError.routeWritesOtherOwnerAccount(third)) { try F.draft(testCase, routeAccounts: before(snapshot)) }
+        }
+        // Conta de token de outro dono (a de um pool), conta de outro programa e conta que ainda nao existe: passam.
+        _ = try F.draft(testCase, routeAccounts: before(token(F.stranger)))
+        _ = try F.draft(testCase, routeAccounts: before(.missing(third)))
+        // Sem o estado de antes da conta (as duas fontes nao fecharam, ou ela faltou): recusa.
+        #expect(throws: SolanaSwapError.simulationMissingAccount(third)) { try F.draft(testCase, routeAccounts: before(nil)) }
+        #expect(throws: (any Error).self) { try F.draft(testCase, routeAccounts: []) }
+
+        // Os dois furos do estado final. A conta do dono e esvaziada e FECHADA dentro da transacao (no fim nao existe), ou
+        // tem o dono trocado (no fim e de outro): a simulacao nao mostraria nada do dono ali, e a rota passava. Pelo
+        // estado de antes ela nem chega a simulacao.
+        let closedAfter = SolanaAccountSnapshot.missing(third)
+        let handedAfter = token(F.stranger, amount: 0)
+        for after in [closedAfter, handedAfter] {
+            // O que a regra antiga via: nada do dono no fim.
+            #expect(!(after.exists && after.tokenOwner == owner))
+            #expect(throws: SolanaSwapError.routeWritesOtherOwnerAccount(third)) { try F.draft(testCase, routeAccounts: before(token(owner))) }
+        }
+
+        // A vigiada que ja existia (mint da lista): a carteira tem o saldo de antes, e ela pode ser o passo do meio se nao cair.
+        let held = token(owner, amount: 1_000)
+        let guardedCase = F.Case(name: testCase.name, intent: testCase.intent, accounts: SolanaSwapAccounts(
+            source: nil, destination: .missing, destinationRentMinimum: F.tokenRent, wrappedSOLRentMinimum: F.tokenRent, guarded: [held]
+        ))
+        let guarded = try F.draft(guardedCase, routeAccounts: before(held))
+        #expect(guarded.simulationAccounts.contains(third))
+        let rest = try F.honestSimulation(guarded).accounts.filter { $0.address != third }
+        func plan(_ after: SolanaAccountSnapshot) throws {
+            _ = try SolanaSwapPlanner.plan(guarded, simulations: F.both(SolanaSimulationOutcome(error: nil, unitsConsumed: 150_000, accounts: rest + [after])), now: F.now)
+        }
+        try plan(held)
+        // Perdeu saldo, foi fechada ou mudou de dono dentro da transacao: recusa.
+        for after in [token(owner, amount: 999), closedAfter, token(F.stranger, amount: 1_000)] {
+            #expect(throws: SolanaSwapError.simulationTouchedOtherAccount(third)) { try plan(after) }
+        }
+        // A vigiada vazia tambem: fechada ou entregue a outro, o que entrasse nela depois iria para esse outro.
+        let empty = token(owner, amount: 0)
+        let emptyCase = F.Case(name: testCase.name, intent: testCase.intent, accounts: SolanaSwapAccounts(
+            source: nil, destination: .missing, destinationRentMinimum: F.tokenRent, wrappedSOLRentMinimum: F.tokenRent, guarded: [empty]
+        ))
+        let emptyDraft = try F.draft(emptyCase, routeAccounts: before(empty))
+        let emptyRest = try F.honestSimulation(emptyDraft).accounts.filter { $0.address != third }
+        _ = try SolanaSwapPlanner.plan(emptyDraft, simulations: F.both(SolanaSimulationOutcome(error: nil, unitsConsumed: 150_000, accounts: emptyRest + [empty])), now: F.now)
+        #expect(throws: SolanaSwapError.simulationTouchedOtherAccount(third)) {
+            try SolanaSwapPlanner.plan(emptyDraft, simulations: F.both(SolanaSimulationOutcome(error: nil, unitsConsumed: 150_000, accounts: emptyRest + [token(F.stranger, amount: 0)])), now: F.now)
+        }
     }
 
     @Test("Regressao A2: a simulacao olha as outras contas de token do dono nos mints da lista")

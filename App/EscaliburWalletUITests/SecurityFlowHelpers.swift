@@ -44,3 +44,10 @@ extension XCUIApplication {
         start.press(forDuration: 0.1, thenDragTo: end)
     }
 }
+
+// A carteira de teste ("abandon ... about") e publica, e a rede mostra outra chave ou contrato no controle de varias contas
+// dela (visto em 09/12/2026): um contrato instalado (EIP-7702) na Ethereum, que fecha todas as redes EVM; outra chave no XRP
+// Ledger; o dono trocado na Solana e na Tron. O Receber recusa o endereco dessas redes (`receber-outra-chave`), e a ponte
+// recusa o destino. Os testes que precisam do endereco dessas redes abrem com `-sem-outra-chave` (so na compilacao de
+// depuracao e so junto com `-demo`): a carteira de teste conta como conferida e limpa, so na memoria da sessao. Nenhum teste
+// de interface prova a recusa: ela dependeria do estado ao vivo de uma carteira publica, que outras pessoas mudam.

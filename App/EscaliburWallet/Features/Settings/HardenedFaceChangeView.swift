@@ -267,6 +267,11 @@ struct HardenedFaceChangeView: View {
             message = AuthCoordinator.refusalMessage(error)
             return
         }
+        // O Super Security terminando a passagem para o formato novo: trocar a politica espera o reinicio, antes do PIN.
+        if let settling = AuthCoordinator.hardenedSettlingNotice {
+            message = settling
+            return
+        }
         guard case .hardened(let pin, _)? = await auth.credential(reason: Self.changeReason) else { return }
         working = policy
         defer { working = nil }
@@ -422,6 +427,13 @@ struct HardenedLockFlow: View {
             try KeyServices.root.checkHardenedAllowed()
         } catch {
             message = AuthCoordinator.refusalMessage(error)
+            attempt += 1
+            return
+        }
+        // O Super Security terminando a passagem para o formato novo: ir para o bloqueio espera o reinicio, antes das palavras
+        // e do PIN.
+        if let settling = AuthCoordinator.hardenedSettlingNotice {
+            message = settling
             attempt += 1
             return
         }

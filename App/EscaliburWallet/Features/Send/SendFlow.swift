@@ -53,6 +53,10 @@ final class SendModel {
     var historySettled = false
     /// A revisao esperando a leitura: a tela diz por que demora.
     var checkingHistory = false
+    /// A tela esta conferindo sozinha se a transacao anterior da conta ja confirmou (o primeiro minuto do bloqueio da fila).
+    var checkingQueue = false
+    /// O bloqueio da fila segue na tela: a conferencia continua de tempos em tempos e apaga o aviso quando a conta solta.
+    var queueBlocked = false
     /// Quando a leitura desta rede comecou: o teto da espera da revisao conta daqui, e nao de cada toque.
     var historyStartedAt: ContinuousClock.Instant?
 
@@ -85,6 +89,11 @@ final class SendModel {
     /// A tag ou o memo que o QR ou o link trazia: ja no campo, e dito na tela para o dono
     /// conferir (auditoria 4, B5).
     var linkTag: String?
+    /// De que destino e a tag do campo (`TagOwner`): o endereco trocado a mao nao herda a tag do contato ou do codigo de
+    /// antes (pentest de 07/12/2026).
+    var tagOwner = TagOwner()
+    /// A tag do destino de antes acabou de sair do campo: a tela diz, ate o dono digitar outra.
+    var tagCleared = false
     /// O prazo do pedido de pagamento lido (o `exp` da TON) e o endereco a que ele vale (rodada 3 da auditoria 8).
     var linkExpiry: (address: String, expiresAt: UInt64)?
     var skippedTag = false
@@ -249,6 +258,8 @@ final class SendModel {
         tagText = ""
         linkTag = nil
         linkExpiry = nil
+        tagOwner.reset()
+        tagCleared = false
     }
 
     /// Endereco M da Stellar: o id do cliente ja vai nele, e um memo junto seria um
@@ -433,7 +444,9 @@ struct SendAssetPicker: View {
         let holdings = Chain.all.compactMap { portfolio.balance($0) }.flatMap(\.holdings).filter { !$0.amount.isZero }
         let filtered = query.isEmpty ? holdings : holdings.filter { $0.asset.symbol.localizedCaseInsensitiveContains(query) }
         VStack(alignment: .leading, spacing: 0) {
-            if holdings.isEmpty && portfolio.loading {
+            // So os saldos seguram a tela: as cotacoes e o reconhecimento dos tokens chegam depois, sem mudar o que ha para
+            // enviar. Com algum saldo ainda lendo ou repetindo, nunca "nada para enviar" (09/12/2026).
+            if holdings.isEmpty && portfolio.readingBalances {
                 Text("Escolha o que enviar").typeStyle(.title).foregroundStyle(Palette.ink).padding(.horizontal, Space.gutter)
                 HStack(spacing: Space.sm) {
                     ProgressView().tint(Palette.inkSoft)
@@ -463,7 +476,7 @@ struct SendAssetPicker: View {
                                     VStack(alignment: .leading, spacing: 2) {
                                         HStack(spacing: 6) {
                                             Text(verbatim: holding.asset.symbol).typeStyle(.row).foregroundStyle(Palette.ink)
-                                            if holding.asset.isCustom { TokenBadge(.custom) }
+                                            if let badge = TokenBadge(custom: holding.asset) { badge }
                                         }
                                         Text(unavailable == nil
                                              ? "na \(holding.asset.chain?.name ?? "") · \(Fmt.crypto(portfolio.available(holding), decimals: holding.asset.decimals))"
@@ -520,10 +533,13 @@ struct SendStages: View {
     @Environment(AppSession.self) private var session
     @Environment(AuthCoordinator.self) private var auth
     @Environment(Portfolio.self) private var portfolio
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable var model: SendModel
     let close: () -> Void
     @State private var scanning = false
     @State private var pickingWallet = false
+    /// O Receber aberto de dentro do valor, ja na moeda que paga a taxa desta rede (`Spendable.feeShortfall`).
+    @State private var receivingFee = false
     /// O slider da tela de valor, de 0 a 1 do disponivel.
     @State private var sliderFraction: Double = 0
     /// O teclado do valor: tocar fora fecha, e o OK em cima dele tambem.
@@ -567,6 +583,8 @@ struct SendStages: View {
             }
         }
         .sheet(isPresented: $pickingWallet) { ownWalletsSheet }
+        // A folha "Remover contrato desta conta" do aviso de delegacao fica aqui, e nao no botao que some com a marca (A5).
+        .removeDelegationHost()
     }
 
     /// As outras carteiras deste app com conta nesta rede: o endereco vem da propria
@@ -575,18 +593,32 @@ struct SendStages: View {
     /// nao tem copia conferida tambem: ela nao recebe por caminho nenhum (auditoria 4, C7-01).
     private var ownWallets: [(wallet: WalletMeta, address: String)] {
         guard let chain = model.chain else { return [] }
+        return otherWallets(chain).compactMap { $0.block == nil ? ($0.wallet, $0.address) : nil }
+    }
+
+    /// As barradas, com o motivo: aparecem na mesma lista, apagadas e sem toque (pedido do dono, 07/12/2026: elas sumiam sem
+    /// explicacao). Nenhuma regra mudou; so ficaram visiveis.
+    private var blockedWallets: [(wallet: WalletMeta, block: OwnWalletBlock)] {
+        guard let chain = model.chain else { return [] }
+        return otherWallets(chain).compactMap { item in item.block.map { (item.wallet, $0) } }
+    }
+
+    /// Todas as outras carteiras deste app, cada uma com a primeira regra que a barra (`OwnWalletBlock`, a mesma do Android).
+    private func otherWallets(_ chain: Chain) -> [(wallet: WalletMeta, address: String, block: OwnWalletBlock?)] {
         let current = session.selectedWallet?.id
-        return session.metadata.wallets.compactMap { wallet in
-            guard wallet.id != current, wallet.signs, wallet.hasBackup, let address = wallet.account(chain)?.address, !address.isEmpty,
-                  // A carteira com a Tron em outra chave nao e sua em rede nenhuma: quem trocou a
-                  // chave tem as palavras (revisao de seguranca de 01/11/2026).
-                  wallet.tronForeignControl != true,
-                  // Nem a conta com outra chave ou contrato no controle nesta rede: o que entrar nela pode sair sem a
-                  // assinatura do dono, e aqui ele nao ve o aviso do Receber (auditoria 8, 14/11/2026).
-                  wallet.foreignControl(on: chain) == nil,
-                  // Nem a importada que nunca foi conferida (rodada 5 da auditoria 8).
-                  wallet.controlChecked(on: chain) else { return nil }
-            return (wallet, address)
+        return session.metadata.wallets.filter { $0.id != current }.map { wallet in
+            let address = wallet.account(chain)?.address ?? ""
+            let block = OwnWalletBlock.first(
+                signs: wallet.signs, hasAccount: !address.isEmpty, hasBackup: wallet.hasBackup,
+                // A carteira com a Tron em outra chave nao e sua em rede nenhuma: quem trocou a
+                // chave tem as palavras (revisao de seguranca de 01/11/2026).
+                // Nem a conta com outra chave ou contrato no controle nesta rede: o que entrar nela pode sair sem a
+                // assinatura do dono, e aqui ele nao ve o aviso do Receber (auditoria 8, 14/11/2026).
+                foreignControl: wallet.tronForeignControl == true || wallet.foreignControl(on: chain) != nil,
+                // Nem a importada que nunca foi conferida (rodada 5 da auditoria 8).
+                controlChecked: wallet.controlChecked(on: chain)
+            )
+            return (wallet, address, block)
         }
     }
 
@@ -595,7 +627,7 @@ struct SendStages: View {
             SheetHeader(title: String(localized: "Minhas carteiras")) { pickingWallet = false }
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.xs) {
-                    if ownWallets.isEmpty {
+                    if ownWallets.isEmpty, blockedWallets.isEmpty {
                         Text(model.chain.map { $0.id == "xrpl" ? String(localized: "Nenhuma outra carteira deste app tem conta no \($0.name).") : String(localized: "Nenhuma outra carteira deste app tem conta na \($0.name).") }
                              ?? String(localized: "Nenhuma outra carteira deste app tem conta nesta rede."))
                             .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
@@ -632,6 +664,24 @@ struct SendStages: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("minha-carteira-\(item.wallet.name)")
                     }
+                    // As que nao podem receber por aqui: apagadas, sem toque, com o motivo embaixo.
+                    ForEach(blockedWallets, id: \.wallet.id) { item in
+                        HStack(spacing: Space.sm) {
+                            Image(systemName: "wallet.bifold")
+                                .font(.system(size: 17, weight: .semibold)).foregroundStyle(Palette.inkMuted)
+                                .frame(width: 36, height: 36).background(Circle().fill(Palette.rail))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: item.wallet.name).typeStyle(.row).foregroundStyle(Palette.inkMuted)
+                                Text(verbatim: item.block.reason).typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                        }
+                        .padding(Space.sm)
+                        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Palette.body.opacity(0.5)))
+                        .accessibilityElement(children: .combine)
+                        .accessibilityIdentifier("minha-carteira-barrada-\(item.wallet.name)")
+                    }
                 }
                 .padding(.horizontal, Space.gutter)
                 .padding(.top, Space.md)
@@ -650,7 +700,7 @@ struct SendStages: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text("Enviar \(model.holding?.asset.symbol ?? "")").typeStyle(.title).foregroundStyle(Palette.ink)
-                    if model.holding?.asset.isCustom == true { TokenBadge(.custom) }
+                    if let badge = TokenBadge(custom: model.holding?.asset) { badge }
                 }
                 if let chain = model.chain { Text("pela rede \(chain.name)").typeStyle(.note).foregroundStyle(Palette.inkSoft) }
             }
@@ -861,6 +911,9 @@ struct SendStages: View {
                     armNEAR(contact.address)
                     model.destinationText = contact.address
                     model.tagText = contact.tag ?? ""
+                    model.tagCleared = false
+                    // A tag do contato e deste endereco: a validacao que vem em seguida nao a apaga.
+                    if let chain = model.chain { model.tagOwner.claim(contact.address, chain: chain) }
                     guardTag(model.tagText)
                     validate()
                 } label: {
@@ -1094,6 +1147,7 @@ struct SendStages: View {
         // auditoria 4, B-1): o campo fica com a do codigo, ou vazio.
         model.tagText = ""
         model.linkTag = nil
+        model.tagCleared = false
         // O prazo do pedido vale enquanto o destino for o do link (rodada 3 da auditoria 8).
         model.linkExpiry = problem == nil ? reading.expiresAt.map { (address: address, expiresAt: $0) } : nil
         validate()
@@ -1170,6 +1224,15 @@ struct SendStages: View {
                 return
             }
             model.destination = destination
+            // A tag que esta no campo e do destino em que ela entrou (o contato tocado, o codigo lido, o que o dono digitou):
+            // com OUTRO destino validado, ela sai, e a tela diz. Antes, o endereco colado por cima herdava a tag do contato,
+            // e numa corretora o deposito cairia na conta de outro cliente (pentest de 07/12/2026). A tag que vem no proprio
+            // endereco (X-address) entra logo abaixo.
+            if model.tagOwner.settle(validated: destination.address, embedded: destination.tag.map { String($0) }, typed: text, chain: chain) {
+                if !model.tagText.isEmpty, destination.tag == nil { model.tagCleared = true }
+                model.tagText = ""
+                model.linkTag = nil
+            }
             if let tag = destination.tag { model.tagText = String(tag) }
             // Rede sem tag, ou endereco M da Stellar: nenhuma tag vai junto, mesmo uma que
             // tenha vindo de um contato ou de um codigo lido antes.
@@ -1331,6 +1394,7 @@ struct SendStages: View {
                 if let notice = model.tagNotice {
                     Text(notice).typeStyle(.note).foregroundStyle(Palette.down).fixedSize(horizontal: false, vertical: true)
                 }
+                if model.tagCleared, model.tagText.isEmpty { tagClearedNote }
                 if let linkTag = model.linkTag, linkTag == model.tagText {
                     Text("Veio do código que você leu. Confira com quem pediu.")
                         .typeStyle(.note).foregroundStyle(Palette.caution).fixedSize(horizontal: false, vertical: true)
@@ -1338,6 +1402,13 @@ struct SendStages: View {
             }
             .padding(.top, Space.lg)
         }
+    }
+
+    /// A tag, o memo ou o comentario do destino de antes saiu do campo quando o endereco mudou.
+    private var tagClearedNote: some View {
+        Text(TagOwner.clearedNote(model.chain?.destinationTag ?? .none))
+            .typeStyle(.note).foregroundStyle(Palette.caution).fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("tag-apagada")
     }
 
     /// O nome como a exchange mostra, para o dono achar o mesmo campo dos dois lados.
@@ -1428,6 +1499,7 @@ struct SendStages: View {
             if let notice = model.tagNotice {
                 Text(notice).typeStyle(.note).foregroundStyle(Palette.down).padding(.top, Space.xs).fixedSize(horizontal: false, vertical: true)
             }
+            if model.tagCleared, model.tagText.isEmpty { tagClearedNote.padding(.top, Space.xs) }
             Spacer()
             PrimaryButton(title: String(localized: "Continuar"), enabled: !model.tagText.isEmpty && tagProblem == nil) {
                 model.skippedTag = false
@@ -1452,6 +1524,7 @@ struct SendStages: View {
             model.tagNotice = PhraseGuard.tagMessage
         } else if !text.isEmpty {
             model.tagNotice = nil
+            model.tagCleared = false
         }
     }
 
@@ -1475,21 +1548,32 @@ struct SendStages: View {
         let fiat = model.amount.map { Fmt.double($0, decimals: holding.asset.decimals) * (price ?? 0) }
         // Antes da consulta do motor, o saldo menos a reserva da rede: a reserva nao sai.
         let limit = model.spendable?.amount ?? portfolio.available(holding)
-        let over = model.amount.map { $0 > limit } ?? false
+        // Falta a moeda que paga a taxa (`Spendable.feeShortfall`): o disponivel e o saldo de verdade, e nada sai ate ela chegar.
+        // O campo, o Max e o deslizante ficam desligados: digitar um valor que nao pode sair so confundia (pedido do dono, 07/12/2026).
+        let shortfall = model.spendable?.feeShortfall
+        let over = shortfall == nil && (model.amount.map { $0 > limit } ?? false)
         return VStack(alignment: .leading, spacing: 0) {
             header
             // Com o separador de milhar da regiao enquanto digita (pedido do dono, 23/10/2026): o
             // campo mostra "10.000.000" e o pedido guarda so os algarismos e o decimal.
-            let shown = Self.groupedInput(model.sendAll ? Fmt.plainDecimal(model.spendable?.amount ?? limit, decimals: holding.asset.decimals) : model.amountText)
+            // A regra do campo e a dos campos da troca e do Android (`TradeAmountInput`): o ponto e a virgula tocados sao o
+            // decimal da regiao (antes "1", ".", "5" no teclado fisico virava 15 no Brasil), e o colado vai ao leitor.
+            let raw = model.sendAll ? Fmt.plainDecimal(model.spendable?.amount ?? limit, decimals: holding.asset.decimals) : model.amountText
+            let shown = TradeAmountInput.shown(raw)
+            // O texto que o leitor recusa (colado num formato que nao e o da regiao): em vermelho, como no Android.
+            let unreadable = !model.sendAll && !model.amountText.isEmpty && model.amount == nil
             HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
-                TextField("0", text: Binding(get: { shown }, set: { model.sendAll = false; model.amountText = Self.amountInput($0, shown: shown) }))
+                TextField("0", text: Binding(get: { shown }, set: {
+                    model.sendAll = false
+                    model.amountText = TradeAmountInput.edited($0, from: raw, grouped: true)
+                }))
                     .font(.system(size: Self.amountFontSize(shown), weight: .bold).monospacedDigit())
-                    .foregroundStyle(over ? Palette.down : Palette.ink)
+                    .foregroundStyle(over || unreadable ? Palette.down : Palette.ink)
                     .keyboardType(.decimalPad)
                     .focused($amountFocused)
                     // Enquanto a revisao espera o historico e monta o plano, o valor fica o do toque: as ordens abertas
                     // ja foram conferidas com ele, e o plano e comparado com ele (rodada 19 da revisao de seguranca).
-                    .disabled(model.working)
+                    .disabled(model.working || shortfall != nil)
                     .fixedSize()
                 Text(holding.asset.symbol).typeStyle(.heading).foregroundStyle(Palette.inkSoft).lineLimit(1)
             }
@@ -1511,10 +1595,13 @@ struct SendStages: View {
                         .padding(.horizontal, Space.sm).frame(height: 28)
                         .background(Capsule(style: .continuous).fill(Palette.rail))
                 }
-                .disabled(model.working)
+                .disabled(model.working || shortfall != nil)
+                .opacity(shortfall == nil ? 1 : 0.4)
             }
             .padding(.top, Space.lg)
             amountSlider(limit: limit, decimals: holding.asset.decimals)
+                .disabled(shortfall != nil)
+                .opacity(shortfall == nil ? 1 : 0.4)
             if !model.locked.isZero {
                 Button { model.showingLockedOrders = true } label: {
                     HStack(spacing: Space.xxs) {
@@ -1533,6 +1620,12 @@ struct SendStages: View {
             if let note = model.spendable?.feeNote {
                 Text(note).typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.xxs)
             }
+            if let shortfall {
+                // No lugar da nota pequena da taxa: o aviso claro de que falta a moeda dela.
+                Banner(kind: .caution, title: shortfall.title, message: shortfall.message)
+                    .padding(.top, Space.md)
+                    .accessibilityIdentifier("envio-falta-taxa")
+            }
             if let minimum = model.destinationInfo?.activationMinimum, let chain = model.chain {
                 let minimumText = Fmt.crypto(minimum, decimals: holding.asset.decimals, symbol: holding.asset.symbol)
                 Text(chain.id == "xrpl"
@@ -1548,15 +1641,59 @@ struct SendStages: View {
                 Text("Conferindo o histórico da rede").typeStyle(.note).foregroundStyle(Palette.inkSoft)
                     .frame(maxWidth: .infinity).padding(.bottom, Space.xs)
             }
-            PrimaryButton(title: over ? String(localized: "Saldo insuficiente") : String(localized: "Revisar"), enabled: (model.amount.map { !$0.isZero } ?? false) && !over, loading: model.working) {
+            if model.checkingQueue {
+                Text(verbatim: NonceQueue.checkingText).typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                    .frame(maxWidth: .infinity).padding(.bottom, Space.xs)
+                    .accessibilityIdentifier("envio-conferindo-fila")
+            }
+            PrimaryButton(title: shortfall?.title ?? (over ? String(localized: "Saldo insuficiente") : String(localized: "Revisar")),
+                          enabled: shortfall == nil && (model.amount.map { !$0.isZero } ?? false) && !over, loading: model.working) {
                 // Parte do valor esta numa ordem de venda: antes, a tela de liberar.
                 if lockedOver { model.showingLockedOrders = true } else { Task { await review() } }
+            }
+            if let shortfall {
+                // O Receber ja na moeda da taxa desta rede; ao fechar, o disponivel e lido de novo.
+                Button { receivingFee = true } label: {
+                    Text(verbatim: shortfall.receiveTitle).typeStyle(.action).frame(maxWidth: .infinity).frame(height: Height.secondary)
+                }
+                .buttonStyle(SecondaryStyle())
+                .padding(.top, Space.sm)
+                .accessibilityIdentifier("envio-receber-taxa")
             }
         }
         // Tocar fora do campo fecha o teclado numerico, que nao tem tecla de fechar; e o OK
         // em cima dele faz o mesmo (pedido do dono, 16/10/2026).
         .contentShape(Rectangle())
         .onTapGesture { amountFocused = false }
+        // A tela do valor ja abre com o campo escolhido e o teclado em cima (pedido do dono, 07/12/2026), como no Android.
+        // Um instante depois da transicao: o foco pedido no meio dela se perde. Com tudo ja escolhido ("Enviar tudo") ou a
+        // revisao em andamento, o teclado nao sobe sozinho.
+        .task {
+            try? await Task.sleep(for: .milliseconds(350))
+            // Sem a moeda da taxa, o teclado nao sobe: nao ha valor a digitar.
+            if !model.working, !model.sendAll, model.amountText.isEmpty, model.spendable?.feeShortfall == nil { amountFocused = true }
+        }
+        // A falta da taxa chegou com o teclado ja aberto (a leitura da rede demora mais que a abertura da tela): ele desce, e
+        // o "Enviar tudo" sai. Enquanto ela durar, o disponivel e lido de novo de tempos em tempos: quando a moeda da taxa
+        // chega com a tela aberta, o aviso some sozinho.
+        // So com o app na frente (a tarefa recomeca na volta, com uma leitura na hora), e mais devagar depois de 2 minutos: a
+        // tela esquecida aberta nao fica perguntando o saldo a rede a cada 15 s.
+        .task(id: FeeWait(waiting: shortfall != nil, active: scenePhase == .active)) {
+            guard shortfall != nil else { return }
+            amountFocused = false
+            model.sendAll = false
+            guard scenePhase == .active else { return }
+            let started = ContinuousClock.now
+            await refreshSpendable()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(ContinuousClock.now - started < .seconds(120) ? 15 : 30))
+                if Task.isCancelled || model.working { continue }
+                await refreshSpendable()
+            }
+        }
+        .sheet(isPresented: $receivingFee, onDismiss: { Task { await refreshSpendable() } }) {
+            ReceiveSheet(preselected: model.chain.map { .native($0) })
+        }
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
@@ -1573,6 +1710,9 @@ struct SendStages: View {
             #endif
         }
         .task(id: model.chain?.id) { await loadSellingOrders() }
+        // O aviso da transacao anterior na tela: a conferencia segue sozinha e o aviso some quando a conta solta, sem o dono
+        // sair e voltar (08/12/2026).
+        .task(id: model.queueBlocked) { await watchQueue() }
         .sheet(isPresented: $model.showingLockedOrders) {
             LockedOrdersSheet(model: model, limit: limit) { await loadSellingOrders() }
         }
@@ -1591,54 +1731,18 @@ struct SendStages: View {
         #if DEBUG
         if DebugDemo.screen == "envio-preso" { return }
         #endif
-        guard let chain = model.chain, let account = model.account, let holding = model.holding,
-              let engine = TradeEngines.engine(for: chain), engine.supportsLimitOrders,
-              // A 1inch so na conta que ja a usou nesta rede (pentest de 29/11/2026), como a lista da troca.
-              let orders = try? await engine.openOrders(account: account, includeOneInch: session.selectedWallet?.usesOneInch(on: chain) == true)
-        else { return }
+        guard let chain = model.chain, let account = model.account, let holding = model.holding, let wallet = session.selectedWallet,
+              let engine = TradeEngines.engine(for: chain), engine.supportsLimitOrders else { return }
+        // Com os registros locais da 1inch e os das gemeas, como a lista de ordens (pentest final de 07/12/2026, o mesmo do
+        // Android): sem eles, a ordem da 1inch que a API nao lista ficava fora do reservado. So leitura: nada e gravado aqui.
+        let twins = DualLimitTwinStore.twins(wallet: wallet.id, chain: chain, session: session)
+        let records = DualLimitTwinStore.oneInchRecords(wallet: wallet.id, chain: chain, session: session)
+        // A 1inch so na conta que ja a usou nesta rede (pentest de 29/11/2026), como a lista da troca.
+        guard let orders = try? await engine.openOrders(account: account, includeOneInch: wallet.usesOneInch(on: chain), twins: twins,
+                                                        oneInchRecords: records).orders else { return }
         let id = holding.asset.id.lowercased()
-        model.sellingOrders = orders.filter { $0.sellAssetID.lowercased() == id && $0.chain.id == chain.id }
-    }
-
-    /// "10000000,5" vira "10.000.000,5" (o separador da regiao); o que nao e numero volta igual.
-    static func groupedInput(_ raw: String) -> String {
-        let style = NumberStyle.current
-        let parts = raw.components(separatedBy: style.decimal)
-        guard parts.count <= 2, let whole = parts.first, whole.allSatisfy({ $0.isASCII && $0.isNumber }) else { return raw }
-        return style.group(whole) + (parts.count == 2 ? style.decimal + parts[1] : "")
-    }
-
-    /// O contrario: sem o separador de milhar, que o leitor do valor nao aceita.
-    static func ungroupedInput(_ text: String) -> String {
-        text.replacingOccurrences(of: NumberStyle.current.groupSeparator, with: "")
-    }
-
-    /// O texto do campo para o pedido. Um caractere a mais, a menos ou trocado no que a tela mostrou e
-    /// digitacao: sai o milhar que a propria tela pos. Texto colado (ou trocado de uma vez) vai cru ao
-    /// leitor, que entende "0.05" e "0,05": antes, no Brasil, o "." de "0.05" saia como milhar e o envio
-    /// virava 5 (caca de bugs do iPhone de 27/10/2026). Colado com os dois separadores na ordem da
-    /// regiao ("1.234,56"), o milhar sai.
-    static func amountInput(_ new: String, shown: String) -> String {
-        let style = NumberStyle.current
-        if isSingleEdit(new, of: shown) { return ungroupedInput(new) }
-        if let decimal = new.range(of: style.decimal), new[..<decimal.lowerBound].contains(style.groupSeparator),
-           !new[decimal.upperBound...].contains(style.groupSeparator) {
-            return ungroupedInput(new)
-        }
-        return new
-    }
-
-    /// `new` difere de `old` por no maximo um caractere inserido, apagado ou trocado.
-    static func isSingleEdit(_ new: String, of old: String) -> Bool {
-        let a = Array(new), b = Array(old)
-        var start = 0
-        while start < min(a.count, b.count), a[start] == b[start] { start += 1 }
-        var endA = a.count, endB = b.count
-        while endA > start, endB > start, a[endA - 1] == b[endB - 1] {
-            endA -= 1
-            endB -= 1
-        }
-        return endA - start <= 1 && endB - start <= 1
+        // So as que ainda podem vender (a gemea ja executada aparece na lista de ordens, e nao reserva nada).
+        model.sellingOrders = orders.filter { $0.sellAssetID.lowercased() == id && $0.chain.id == chain.id && $0.twin != .executedTwin }
     }
 
     /// O numero grande encolhe com a quantidade de algarismos: um saldo de bilhoes com
@@ -1688,9 +1792,88 @@ struct SendStages: View {
         return true
     }
 
+    /// A espera da moeda da taxa: com a falta na tela e o app na frente.
+    private struct FeeWait: Equatable {
+        let waiting: Bool
+        let active: Bool
+    }
+
+    /// Quanto a revisao espera a transacao anterior confirmar antes de mostrar o aviso, e de quanto em quanto confere.
+    private static let queueWait: Duration = .seconds(60)
+    private static let queuePoll: Duration = .seconds(5)
+
+    private func queueReason(chain: Chain, address: String) -> String? {
+        NonceQueue.blockedReason(session, wallet: model.wallet.id, chain: chain, address: address, asset: model.holding?.asset)
+    }
+
+    /// O pedido que a tela mostra agora (`SendReviewRequest`).
+    private var shownRequest: SendReviewRequest {
+        SendReviewRequest(destination: model.destination?.address, assetID: model.holding?.asset.id, chainID: model.chain?.id,
+                          amountText: model.amountText, sendAll: model.sendAll)
+    }
+
+    /// true: a fila de nonces nao segura (ou soltou durante a espera). false: segue segurando depois de um minuto; o aviso
+    /// vai para a tela e `watchQueue` continua conferindo. Chamar depois do `prune`. `asked`: o pedido de quando o Continuar
+    /// foi tocado; mudou durante a espera, a conferencia para (false, sem aviso).
+    private func queueFreed(chain: Chain, address: String, asked: SendReviewRequest) async -> Bool {
+        guard queueReason(chain: chain, address: address) != nil else {
+            model.queueBlocked = false
+            return true
+        }
+        model.checkingQueue = true
+        defer { model.checkingQueue = false }
+        let deadline = ContinuousClock.now + Self.queueWait
+        while ContinuousClock.now < deadline, !Task.isCancelled {
+            try? await Task.sleep(for: Self.queuePoll)
+            guard model.stage == .amount, shownRequest == asked, !Task.isCancelled else { return false }
+            await NonceQueue.prune(session, wallet: model.wallet.id, chain: chain, address: address)
+            guard model.stage == .amount, shownRequest == asked, !Task.isCancelled else { return false }
+            if queueReason(chain: chain, address: address) == nil {
+                model.queueBlocked = false
+                return true
+            }
+        }
+        guard let reason = queueReason(chain: chain, address: address) else { return true }
+        model.error = reason
+        model.queueBlocked = true
+        return false
+    }
+
+    /// Com o aviso da fila na tela: confere de novo a cada 10 s nos dois primeiros minutos e a cada 30 s depois
+    /// (`QueueWatchPace`), e apaga o aviso quando a conta solta. Para ao sair da tela do valor (a tarefa e da tela) e nao
+    /// corre junto com uma revisao em andamento.
+    private func watchQueue() async {
+        guard model.queueBlocked else { return }
+        let started = ContinuousClock.now
+        while !Task.isCancelled, model.queueBlocked {
+            let elapsed = ContinuousClock.now - started
+            try? await Task.sleep(for: .seconds(QueueWatchPace.seconds(elapsed: TimeInterval(elapsed.components.seconds))))
+            guard !Task.isCancelled, model.stage == .amount, let chain = model.chain, let account = model.account else { return }
+            if model.working || scenePhase != .active { continue }
+            let shown = queueReason(chain: chain, address: account.address)
+            await NonceQueue.prune(session, wallet: model.wallet.id, chain: chain, address: account.address)
+            guard !Task.isCancelled else { return }
+            if queueReason(chain: chain, address: account.address) == nil {
+                // So apaga o aviso que e o da fila: outro erro que tenha entrado no lugar fica.
+                if model.error == shown { model.error = nil }
+                model.queueBlocked = false
+            }
+        }
+    }
+
     private func loadSpendable() async {
         guard let engine, let holding = model.holding, let probe = request(amount: holding.amount, sendAll: true) else { return }
         model.spendable = try? await engine.spendable(probe)
+    }
+
+    /// O disponivel lido de novo com a tela aberta (a volta do Receber, a espera da moeda da taxa). Uma leitura que falha nao
+    /// apaga a anterior: o aviso da falta da taxa nao pisca, e o botao nao acende sem a rede ter dito que da para enviar. So
+    /// vale para o mesmo destino e a mesma moeda de quando a leitura comecou.
+    private func refreshSpendable() async {
+        guard let engine, let holding = model.holding, let probe = request(amount: holding.amount, sendAll: true) else { return }
+        guard let fresh = try? await engine.spendable(probe) else { return }
+        guard model.stage == .amount, model.holding?.asset.id == holding.asset.id, model.destination?.address == probe.destination else { return }
+        model.spendable = fresh
     }
 
     private func review() async {
@@ -1699,8 +1882,15 @@ struct SendStages: View {
         model.error = nil
         defer { model.working = false }
         // A fila de nonces sem o que a rede ja confirmou, antes de entrar no pedido.
+        // O pedido de quando o Continuar foi tocado: a conferencia automatica de baixo espera ate um minuto, e so segue para
+        // a revisao se a tela ainda mostrar o mesmo destino, ativo, rede e valor (B12).
+        let asked = shownRequest
         await NonceQueue.prune(session, wallet: model.wallet.id, chain: chain, address: account.address)
         await UnsureSendLedger.prune(session, wallet: model.wallet.id, chain: chain, address: account.address)
+        // A fila ainda segura: a transacao anterior costuma confirmar em segundos. A tela confere sozinha por ate um minuto
+        // antes de mostrar o aviso de espera.
+        guard await queueFreed(chain: chain, address: account.address, asked: asked) else { return }
+        guard model.stage == .amount, shownRequest == asked else { return }
         guard !sellsInFlight(chain: chain, address: account.address) else { return }
         // A leitura do historico ainda corre: a revisao espera por ela (o Continuar so esperou o prazo), para um parecido
         // achado tarde aparecer antes da assinatura, e nao depois (revisao de seguranca de 06/11/2026). Quase sempre ela
@@ -1720,6 +1910,8 @@ struct SendStages: View {
             model.stage = .destination
             return
         }
+        // Falta a moeda da taxa: nada vai a revisao (o botao ja esta desligado, e o motor recusaria o plano).
+        guard model.spendable?.feeShortfall == nil else { return }
         // O valor de agora, e nao o de antes da espera: o dono pode ter mexido nele.
         guard let amount = model.amount, !amount.isZero else { return }
         guard let request = request(amount: amount, sendAll: model.sendAll) else { return }
@@ -1820,6 +2012,11 @@ struct SendStages: View {
                     }
                     ForEach(Array(warnings(plan).enumerated()), id: \.offset) { _, warning in
                         Banner(kind: .caution, title: warning).padding(.top, Space.sm)
+                    }
+                    // A conta com contrato instalado (EIP-7702): tirar o contrato, na rede em que ele foi visto (08/12/2026).
+                    if let chain = model.chain, let wallet = session.metadata.wallets.first(where: { $0.id == model.wallet.id }),
+                       wallet.foreignControl(on: chain) != nil {
+                        RemoveDelegationButton(wallet: wallet, chain: wallet.foreignControlOrigin(on: chain) ?? chain).padding(.top, Space.xs)
                     }
                     if model.wallet.isCold { ColdSignerCard().padding(.top, Space.lg) }
                 }
@@ -2207,9 +2404,13 @@ struct SendStages: View {
         // O que o plano consome (nonce EVM, indice de troco UTXO) fica anotado antes da
         // transmissao: se ela sair sem resposta, o proximo envio nao repete nenhum dos
         // dois. Anotar de novo numa retransmissao nao muda nada.
-        if let address = model.account?.address {
-            NonceQueue.record(session, wallet: model.wallet.id, chain: chain, address: address, plan: plan, signed: signed,
-                              sells: model.holding?.asset.id)
+        // A gravacao da fila recusada: nada sai (B3, revisao final de 08/12/2026). Os bytes assinados ficam aqui.
+        if let address = model.account?.address,
+           !NonceQueue.record(session, wallet: model.wallet.id, chain: chain, address: address, plan: plan, signed: signed,
+                              sells: model.holding?.asset.id) {
+            model.error = String(localized: "Não foi possível preparar o envio.")
+            model.stage = model.unsureSigned == nil ? .review : .unsure
+            return
         }
         // Sobre o uso gravado, e nao o da foto da tela, como o Android (rodada 8 da auditoria 8).
         session.update(model.wallet.id) { stored in
@@ -2307,15 +2508,22 @@ struct SendStages: View {
         .task(id: model.resultID) { await watchUnsure() }
     }
 
+    /// Pergunta a rede ate o resultado. Rede lenta: a cada 15 s, por 10 minutos. Rede rapida: a cada 3 s nos 2 primeiros
+    /// minutos e a cada 6 s ate os 6 minutos. Antes parava em 2 minutos, e o "venceu" da Solana (o prazo do blockhash mais a
+    /// folga, uns 2 minutos e meio com tudo respondendo) chegava depois: a tela ficava em "pendente" para sempre (08/12/2026).
     private func track(engine: any SendEngine, id: String, chain: Chain) async {
-        for _ in 0..<40 {
+        let slow = chain.typicalConfirmationSeconds > 60
+        var elapsed = 0
+        while elapsed < (slow ? 600 : 360), !Task.isCancelled {
             let status = await engine.status(id, chain: chain)
             model.status = status
             if status != .pending {
                 settled(status, id: id, chain: chain)
                 return
             }
-            try? await Task.sleep(for: .seconds(chain.typicalConfirmationSeconds > 60 ? 15 : 3))
+            let pause = slow ? 15 : (elapsed < 120 ? 3 : 6)
+            try? await Task.sleep(for: .seconds(pause))
+            elapsed += pause
         }
     }
 
@@ -2329,6 +2537,10 @@ struct SendStages: View {
             ActivityFeed.shared.settleSent(hash: id, wallet: walletID, status: .confirmed)
         }
         session.metadata.activityFetched?[walletID]?[chain.id] = nil
+        // A fila de nonces solta a conta na hora em que a tela ve a confirmacao, sem esperar o proximo envio (08/12/2026).
+        if chain.family == .evm, let address = model.account?.address {
+            Task { await NonceQueue.prune(session, wallet: walletID, chain: chain, address: address) }
+        }
         // So a carteira que esta na tela, e so esta rede: com outra escolhida, ler a que enviou punha o historico dela na
         // Atividade da outra, e ligava as duas para quem ve a rede (revisao de seguranca, 08/11/2026).
         Task {

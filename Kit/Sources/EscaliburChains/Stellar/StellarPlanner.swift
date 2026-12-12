@@ -273,12 +273,14 @@ public enum StellarPlanner {
     /// rede aceitaria entregar o minimo por ali (regressao da auditoria 2, A1).
     ///
     /// `reference` e o preco de mercado para `sendAmount`: a cotacao mais de 5% pior que
-    /// ele recusa, e acima de 2% a revisao diz quanto.
+    /// ele recusa, a menos que o desvio caiba no aceite do dono (`acceptedBelowMarketBps`, `TradeMarketGap.covers`: a mesma
+    /// faixa, no maximo 1 ponto pior; decisao do dono em 09/12/2026, o criterio da EVM), e acima de 2% a revisao diz quanto.
     public static func planSwap(
         send sendAsset: StellarAsset, amount sendAmount: BigUInt,
         receive receiveAsset: StellarAsset, quotedReceive: BigUInt,
         slippageBasisPoints: UInt32, path: [StellarAsset] = [],
         reference: TradeMarketReference = .none,
+        acceptedBelowMarketBps: Int? = nil,
         context: StellarPlanContext
     ) throws -> SigningPlan {
         try check(context)
@@ -295,7 +297,7 @@ public enum StellarPlanner {
         }
         let deviation: Int?
         do {
-            deviation = try reference.check(expected: quotedReceive)
+            deviation = try reference.check(expected: quotedReceive, accepted: acceptedBelowMarketBps)
         } catch TradeRefusal.priceFarFromOracle(let bps) {
             throw StellarPlanError.priceFarFromReference(deviationBasisPoints: bps)
         }

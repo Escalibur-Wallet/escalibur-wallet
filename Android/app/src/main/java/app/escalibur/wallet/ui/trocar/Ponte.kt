@@ -153,6 +153,8 @@ class RetratoDaPonte(json: JSONObject) {
     val etapa: String = e.getString("etapa")
     val revisao: RetratoDaTroca.Revisao? = e.optJSONObject("revisao")?.let { RetratoDaTroca.Revisao(it) }
     val falhaDaMontagem: String? = e.opcional("falhaDaMontagem")
+    /** A revisao esta conferindo se a transacao anterior da conta ja confirmou: o texto da espera muda. */
+    val conferindoFila: Boolean = e.optBoolean("conferindoFila")
     val valorEmMoeda: Double? = e.duplo("valorEmMoeda")
     val detalheIncerto: String? = e.opcional("detalheIncerto")
     val registro: LinhaDaPonte? = e.optJSONObject("registro")?.let(::LinhaDaPonte)
@@ -178,7 +180,11 @@ object ControleDaPonte {
     private val escopo = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     suspend fun chamar(metodo: String, corpo: JSONObject = JSONObject()): Boolean = try {
-        val resposta = if (metodo in longas) Api.objeto(metodo, corpo) else fila.withLock { Api.objeto(metodo, corpo) }
+        val resposta = if (metodo in longas) {
+            // A revisao so parte depois das mudancas do formulario que ainda estao na fila: congela o pedido que a tela mostra.
+            if (metodo == "ponte.revisar") fila.withLock { }
+            Api.objeto(metodo, corpo)
+        } else fila.withLock { Api.objeto(metodo, corpo) }
         aplicar(resposta)
         true
     } catch (erro: FalhaDoNucleo) {
@@ -433,15 +439,22 @@ fun RevisaoDaPonte() {
         }
     }
     val transmitindo = etapa == "enviando"
+    // Transmitindo, ou com a assinatura em curso (`trabalhando`): a tela nao fecha.
+    val presa = transmitindo || controle.trabalhando
     fun fechar() {
+        if (presa) return
         escopo.launch {
             controle.chamar("ponte.fechar")
+            // O nucleo recusa fechar no meio da transmissao (o retrato nao volta ao formulario): a tela fica.
+            if (controle.retrato?.etapa != "formulario") return@launch
             Navegacao.fechar()
         }
     }
-    BackHandler(enabled = !transmitindo) { fechar() }
+    // Sempre ligado: desligado, o gesto de voltar caia no da raiz e fechava a tela no meio da transmissao (pentest final
+    // de 07/12/2026). Preso, o voltar nao faz nada.
+    BackHandler(enabled = true) { fechar() }
     Column(Modifier.fillMaxSize().background(Paleta.vazio).statusBarsPadding().navigationBarsPadding()) {
-        CabecalhoDeFolha("", if (transmitindo) null else ({ fechar() }))
+        CabecalhoDeFolha("", if (presa) null else ({ fechar() }))
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Espaco.margem).padding(bottom = Espaco.xs)) {
             if (r == null) return@Column
             when (etapa) {
@@ -453,7 +466,9 @@ fun RevisaoDaPonte() {
                         Spacer(Modifier.weight(1f))
                         BotaoPrimario(t("Tentar de novo"), carregando = controle.trabalhando) { escopo.launch { controle.trabalhar("ponte.remontar") } }
                     } else {
-                        EsperaDaPonte(r, null, t("Cotando de novo, conferindo os contratos nas duas redes e simulando antes de mostrar."))
+                        // A fila de nonces segurando: a revisao confere sozinha e segue quando a conta solta (como no envio).
+                        EsperaDaPonte(r, null, if (r.conferindoFila) t("Conferindo se a transação anterior já confirmou.")
+                                               else t("Cotando de novo, conferindo os contratos nas duas redes e simulando antes de mostrar."))
                     }
                 }
                 "revisao" -> {
@@ -474,6 +489,7 @@ fun RevisaoDaPonte() {
                             }
                         }
                         for (aviso in revisao.avisos) Faixa(TipoDeFaixa.cautela, aviso, Modifier.padding(top = Espaco.sm))
+                        app.escalibur.wallet.ui.ajustes.BotaoDeRemoverContrato(revisao.removerContrato, Modifier.padding(top = Espaco.xs))
                         (erro ?: revisao.erro)?.let { Faixa(TipoDeFaixa.falha, it, Modifier.padding(top = Espaco.md)) }
                     }
                     BotaoPrimario(t("Confirmar ponte"), Modifier.padding(top = Espaco.sm), carregando = controle.trabalhando) {

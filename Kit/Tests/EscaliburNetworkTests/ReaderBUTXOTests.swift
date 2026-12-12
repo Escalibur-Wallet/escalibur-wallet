@@ -96,6 +96,436 @@ struct ReaderBUTXOTests {
         await #expect(throws: ChainReaderError.mismatchedResponse) { try await reader.discover(account, gapLimit: 3) }
     }
 
+    // MARK: Sonda de uso (10/12/2026)
+
+    /// Esplora nos tres provedores de teste: `used` com historico, `failing` com 500 em todos.
+    static func probeTransport(account: UTXOAccount, used: [(Bool, Int)] = [], failing: [(Bool, Int)] = []) throws -> ReaderBFakeTransport {
+        let usedSet = Set(try used.map { try account.address(change: $0.0, index: UInt32($0.1)).address })
+        let failingSet = Set(try failing.map { try account.address(change: $0.0, index: UInt32($0.1)).address })
+        let template = String(decoding: try T.fixture("esplora-address.json"), as: UTF8.self)
+        let transport = ReaderBFakeTransport()
+        for host in ["esplora-a.test", "esplora-b.test", "esplora-c.test"] {
+            transport.onPrefix("\(host)/api/address/") { url, _ in
+                let address = url.lastPathComponent
+                if failingSet.contains(address) { throw HTTPClient.Failure.status(500) }
+                return Data(template
+                    .replacingOccurrences(of: T.abandonReceive0, with: address)
+                    .replacingOccurrences(of: "\"tx_count\":176", with: "\"tx_count\":\(usedSet.contains(address) ? 2 : 0)")
+                    .utf8)
+            }
+        }
+        return transport
+    }
+
+    static func probeAddresses(_ account: UTXOAccount) throws -> [String] {
+        try [account.address(change: false, index: 0).address, account.address(change: true, index: 0).address]
+            + (1..<20).map { try account.address(change: false, index: UInt32($0)).address }
+    }
+
+    @Test("Sonda de uso: vazia so com o recebimento 0 a 19 e o troco 0 lidos, um endereco por consulta, sem a xpub")
+    func usageProbeEmpty() async throws {
+        let account = try T.abandonAccount()
+        let transport = try Self.probeTransport(account: account)
+        let reader = try UTXOReader(chain: .bitcoin, transport: transport, providers: T.esploraProviders)
+        // Sem a segunda pergunta (`hedge`): com a maquina carregada, uma resposta de mentira passava dos 2 s e o mesmo
+        // endereco ia a um segundo provedor (falha falsa na suite inteira, 12/12/2026). A segunda pergunta tem os testes dela.
+        #expect(try await reader.usageProbe(account, hedge: nil) == false)
+        let asked = transport.requests.map(\.url.lastPathComponent)
+        let expected = Set(try Self.probeAddresses(account))
+        #expect(asked.count == 21 && Set(asked) == expected)
+        let keyHex = Hex.encode(account.accountKey.publicKey)
+        #expect(transport.requests.allSatisfy { !$0.url.absoluteString.contains("pub") && !$0.url.absoluteString.contains(keyHex) })
+        // Repartidos entre os provedores, como a varredura.
+        #expect(Set(transport.requests.compactMap(\.url.host)).count == 3)
+        // Os valores medidos em 10/12/2026.
+        #expect(UTXOReader.usageProbeParallelism(for: .bitcoin) == 12)
+        #expect(UTXOReader.usageProbeParallelism(for: .litecoin) == 4 && UTXOReader.usageProbeParallelism(for: .dogecoin) == 4)
+        #expect(UTXOReader.usageProbeHedge == .seconds(2))
+    }
+
+    /// As respostas na ordem da sonda (`order`): o endereco da posicao k so responde depois de todos os de antes dele terem
+    /// respondido. Sem isso, a contagem dependia do agendador: com varios no ar, os de depois do usado podiam responder antes
+    /// dele e abrir vagas para mais enderecos (a falha de 10/12/2026 na suite inteira, que passava sozinha). A espera e um
+    /// sinal do proprio teste (as posicoes respondidas), e cede ao cancelamento: o que o grupo cancela depois do usado sai sem
+    /// ser contado nem respondido. `sent`: os enderecos que sairam, cada um uma vez.
+    final class InOrderTransport: ChainReaderTransport, @unchecked Sendable {
+        let base: ReaderBFakeTransport
+        let order: [String: Int]
+        private let lock = NSLock()
+        private var answered = Set<Int>()
+        private var log: [String] = []
+        init(base: ReaderBFakeTransport, order: [String]) {
+            self.base = base
+            self.order = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+        var sent: [String] { lock.withLock { log } }
+        func fetch(_ url: URL) async throws -> Data {
+            try Task.checkCancellation()
+            let address = url.lastPathComponent
+            guard let position = order[address] else { return try await base.fetch(url) }
+            lock.withLock { log.append(address) }
+            while !lock.withLock({ (0..<position).allSatisfy(answered.contains) }) {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            let data = try await base.fetch(url)
+            lock.withLock { _ = answered.insert(position) }
+            return data
+        }
+        func send(_ url: URL, body: Data, contentType: String, timeout: TimeInterval) async throws -> Data {
+            try await base.send(url, body: body, contentType: contentType, timeout: timeout)
+        }
+    }
+
+    @Test("Sonda de uso: para no primeiro endereco com historico", arguments: [1, 4, UTXOReader.usageProbeParallelism(for: .bitcoin)])
+    func usageProbeStopsAtFirstUsed(parallelism: Int) async throws {
+        let account = try T.abandonAccount()
+        // Recebimento 5: o setimo da ordem (recebimento 0, troco 0, recebimento 1 a 19).
+        let order = try Self.probeAddresses(account)
+        let transport = InOrderTransport(base: try Self.probeTransport(account: account, used: [(false, 5)]), order: order)
+        let reader = try UTXOReader(chain: .bitcoin, transport: transport, providers: T.esploraProviders)
+        // Sem o `hedge` (o teste dele e outro): nenhum relogio decide quantos pedidos saem.
+        #expect(try await reader.usageProbe(account, parallelism: parallelism, hedge: nil) == true)
+        // Ate o usado, mais os que ja estavam no ar com ele; nunca a lista inteira. Um pedido por endereco, na ordem.
+        let sent = transport.sent
+        #expect(sent.count >= 7 && sent.count <= 7 + parallelism - 1, "\(sent.count) pedidos com \(parallelism) por vez")
+        #expect(Set(sent).count == sent.count && Set(order.prefix(7)).isSubset(of: Set(sent)))
+        #expect(Set(sent).isSubset(of: Set(order.prefix(7 + parallelism - 1))))
+        if parallelism == 1 { #expect(sent == Array(order.prefix(7))) }
+
+        let first = InOrderTransport(base: try Self.probeTransport(account: account, used: [(false, 0)]), order: order)
+        #expect(try await UTXOReader(chain: .bitcoin, transport: first, providers: T.esploraProviders)
+            .usageProbe(account, parallelism: 1, hedge: nil) == true)
+        #expect(first.sent == [order[0]])
+    }
+
+    @Test("Sonda de uso: o troco 0 com historico conta, e o troco 1 em diante nao e lido")
+    func usageProbeChangeZero() async throws {
+        let account = try T.abandonAccount()
+        let change = try Self.probeTransport(account: account, used: [(true, 0)])
+        #expect(try await UTXOReader(chain: .bitcoin, transport: change, providers: T.esploraProviders).usageProbe(account) == true)
+        let later = try Self.probeTransport(account: account, used: [(true, 1)])
+        #expect(try await UTXOReader(chain: .bitcoin, transport: later, providers: T.esploraProviders).usageProbe(account) == false)
+        #expect(!later.requests.contains { $0.url.lastPathComponent == (try? account.address(change: true, index: 1).address) })
+    }
+
+    @Test("Sonda de uso: um endereco que falha em todos os provedores lanca, nunca vazia", arguments: [1, UTXOReader.usageProbeParallelism(for: .bitcoin)])
+    func usageProbeFailure(parallelism: Int) async throws {
+        let account = try T.abandonAccount()
+        let transport = try Self.probeTransport(account: account, failing: [(false, 12)])
+        let reader = try UTXOReader(chain: .bitcoin, transport: transport, providers: T.esploraProviders)
+        await #expect(throws: HTTPClient.Failure.status(500)) { try await reader.usageProbe(account, parallelism: parallelism) }
+        // Com historico num endereco antes do que falha, a resposta e "usada".
+        let used = try Self.probeTransport(account: account, used: [(false, 3)], failing: [(false, 12)])
+        let usedReader = try UTXOReader(chain: .bitcoin, transport: used, providers: T.esploraProviders)
+        #expect(try await usedReader.usageProbe(account, parallelism: 1) == true)
+    }
+
+    /// Um provedor que nunca responde (so volta cancelado), como o mempool.emzy.de no timeout; os outros, os de `base`.
+    final class StalledHostTransport: ChainReaderTransport, @unchecked Sendable {
+        let base: ReaderBFakeTransport
+        let stalled: String
+        private let lock = NSLock()
+        private var stalledLog: [String] = []
+        init(base: ReaderBFakeTransport, stalled: String) { self.base = base; self.stalled = stalled }
+        var stalledRequests: Int { lock.withLock { stalledLog.count } }
+        /// O ultimo pedaco do caminho de cada pedido ao provedor mudo (o endereco, nas leituras por endereco).
+        var stalledAddresses: [String] { lock.withLock { stalledLog } }
+        func fetch(_ url: URL) async throws -> Data {
+            if url.host == stalled {
+                lock.withLock { stalledLog.append(url.lastPathComponent) }
+                try await Task.sleep(for: .seconds(600))
+                throw HTTPClient.Failure.timeout
+            }
+            return try await base.fetch(url)
+        }
+        func send(_ url: URL, body: Data, contentType: String, timeout: TimeInterval) async throws -> Data {
+            try await base.send(url, body: body, contentType: contentType, timeout: timeout)
+        }
+    }
+
+    @Test("Sonda de uso: o endereco preso num provedor mudo vai ao seguinte depois do `hedge`", .timeLimit(.minutes(10)))
+    func usageProbeHedge() async throws {
+        let account = try T.abandonAccount()
+        let empty = StalledHostTransport(base: try Self.probeTransport(account: account), stalled: "esplora-b.test")
+        let reader = try UTXOReader(chain: .bitcoin, transport: empty, providers: T.esploraProviders)
+        // Sem o `hedge`, os enderecos do esplora-b esperavam os 600 s; com ele, a resposta sai dos outros dois.
+        #expect(try await reader.usageProbe(account, hedge: .milliseconds(50)) == false)
+        #expect(empty.stalledRequests > 0)
+
+        let used = StalledHostTransport(base: try Self.probeTransport(account: account, used: [(false, 4)]), stalled: "esplora-b.test")
+        let usedReader = try UTXOReader(chain: .bitcoin, transport: used, providers: T.esploraProviders)
+        #expect(try await usedReader.usageProbe(account, hedge: .milliseconds(50)) == true)
+    }
+
+    @Test("Sonda de uso: a carteira de observacao le so o endereco dela")
+    func usageProbeAddressOnly() async throws {
+        let account = try T.abandonAccount()
+        let transport = try Self.probeTransport(account: account, used: [(false, 0)])
+        let reader = try UTXOReader(chain: .bitcoin, transport: transport, providers: T.esploraProviders)
+        #expect(try await reader.usageProbe(address: T.abandonReceive0) == true)
+        #expect(try await reader.usageProbe(address: try account.address(change: false, index: 1).address) == false)
+        #expect(transport.requests.count == 2)
+    }
+
+    // MARK: Varredura com o hedge (11/12/2026)
+
+    /// O provedor mudo nunca responde, e o hedge sempre vence por ele; os outros respondem na hora. Meio segundo: com a suite
+    /// inteira rodando, uma resposta na hora nunca demora isso, e nenhum endereco que respondeu ganha segunda pergunta (com
+    /// 20 ms, ganhava, e a contagem de pedidos variava).
+    static let scanHedge: Duration = .milliseconds(500)
+
+    /// Os enderecos que cada host recebeu, do registro do dublê.
+    static func addresses(_ transport: ReaderBFakeTransport, host: String) -> [String] {
+        transport.requests.filter { $0.url.host == host }.map(\.url.lastPathComponent)
+    }
+
+    @Test("Varredura: o provedor mudo nao segura a varredura, o endereco atrasado vai a um segundo provedor so, e o mudo sai")
+    func discoveryHedgeMuteProvider() async throws {
+        let account = try T.abandonAccount()
+        let base = try Self.probeTransport(account: account)
+        let transport = StalledHostTransport(base: base, stalled: "esplora-b.test")
+        var reader = try UTXOReader(chain: .bitcoin, transport: transport, providers: T.esploraProviders)
+        // Sem depender da carga da maquina: a segunda resposta conta como rapida (`benchLatency`).
+        reader.benchLatency = .seconds(600)
+        // O mudo nunca responde: sem o hedge, a varredura esperaria por ele para sempre.
+        let found = try await reader.discover(account, hedge: Self.scanHedge)
+        #expect(found.used.isEmpty && found.scanned.count == 40)
+        #expect(found.nextReceive.index == 0 && found.nextChange.index == 0)
+
+        // O mudo recebeu so o endereco dele do primeiro lote (recebimento 0 a 3, um por provedor na ordem: o 1 e dele). A
+        // segunda pergunta venceu, e ele foi para o banco com os dois outros donos ainda repartindo.
+        let delayed = try account.address(change: false, index: 1).address
+        #expect(transport.stalledAddresses == [delayed])
+        #expect(await reader.pool.benched(T.esploraProviders[1]) != nil)
+        #expect(await reader.pool.benched(T.esploraProviders[0]) == nil)
+        #expect(await reader.pool.benched(T.esploraProviders[2]) == nil)
+
+        // Os outros dois leram cada endereco uma vez, e o atrasado so mais uma: no seguinte da ordem dele.
+        let a = Self.addresses(base, host: "esplora-a.test"), c = Self.addresses(base, host: "esplora-c.test")
+        #expect(a.count + c.count == 40 && Set(a + c).count == 40, "\(a.count) \(c.count) \(Set(a + c).count)")
+        #expect(c.contains(delayed) && !a.contains(delayed))
+        // A reparticao: um terco no primeiro lote, metade depois do banco, mais o atrasado. Ninguem ve a conta inteira.
+        #expect(a.count <= 40 / 2 + 1 && c.count <= 40 / 2 + 1, "\(a.count) e \(c.count)")
+    }
+
+    @Test("Dois provedores lentos ao mesmo tempo: so um vai para o banco, e os dois que sobram continuam repartindo")
+    func slowBenchKeepsTwoOwners() async throws {
+        let pool = ProviderPool(T.esploraProviders)
+        let sharing: @Sendable (ProviderPool.Provider) -> Bool = { UTXOBackend.of($0).sharesAddressLoad }
+        await pool.benchSlow(T.esploraProviders[2], keeping: 2, eligible: sharing)
+        await pool.benchSlow(T.esploraProviders[0], keeping: 2, eligible: sharing)
+        #expect(await pool.benched(T.esploraProviders[2]) != nil)
+        // O segundo so conta uma falha: tirado, sobraria a blockstream sozinha com a conta inteira.
+        #expect(await pool.benched(T.esploraProviders[0]) == nil)
+        #expect(await pool.available().count == 2)
+        // Tres seguidas tiram mesmo assim (a regra das falhas de sempre).
+        await pool.benchSlow(T.esploraProviders[0], keeping: 2, eligible: sharing)
+        await pool.benchSlow(T.esploraProviders[0], keeping: 2, eligible: sharing)
+        #expect(await pool.benched(T.esploraProviders[0]) != nil)
+    }
+
+    @Test("Varredura: com so mais um dono repartindo, o mudo nao vai para o banco de vez, e cada endereco dele vai a um outro so")
+    func discoveryHedgeTwoProviders() async throws {
+        let account = try T.abandonAccount()
+        let base = try Self.probeTransport(account: account)
+        let transport = StalledHostTransport(base: base, stalled: "esplora-b.test")
+        let providers = Array(T.esploraProviders.prefix(2))
+        var reader = try UTXOReader(chain: .bitcoin, transport: transport, providers: providers)
+        // Sem depender da carga da maquina: a segunda resposta conta como rapida (`benchLatency`).
+        reader.benchLatency = .seconds(600)
+        let found = try await reader.discover(account, hedge: Self.scanHedge)
+        #expect(found.used.isEmpty && found.scanned.count == 40)
+        // Cada atrasado conta uma falha (tres seguidas tiram por 60 s): o mudo recebe os do comeco e para de receber, em vez
+        // de ir para o banco no primeiro e mandar a conta inteira para o outro desde ali.
+        let muted = transport.stalledAddresses
+        #expect(muted.count >= 3 && muted.count < 20 && Set(muted).count == muted.count, "\(muted.count)")
+        #expect(await reader.pool.benched(providers[1]) != nil)
+        // Cada endereco atrasado foi ao outro exatamente uma vez, e nenhum endereco foi pedido duas vezes a ele.
+        let a = Self.addresses(base, host: "esplora-a.test")
+        #expect(a.count == 40 && Set(a).count == 40 && Set(muted).isSubset(of: Set(a)), "\(a.count) \(Set(a).count) \(muted.count)")
+    }
+
+    @Test("Varredura com o hedge: o endereco que falha em todos os provedores lanca, nunca sai vazia")
+    func discoveryHedgeAllFail() async throws {
+        let account = try T.abandonAccount()
+        let failing = try Self.probeTransport(account: account, failing: [(false, 12)])
+        let reader = try UTXOReader(chain: .bitcoin, transport: failing, providers: T.esploraProviders)
+        await #expect(throws: HTTPClient.Failure.status(500)) { try await reader.discover(account, hedge: Self.scanHedge) }
+        // O troco tambem: o troco 7 falha em todos.
+        let change = try Self.probeTransport(account: account, failing: [(true, 7)])
+        let changeReader = try UTXOReader(chain: .bitcoin, transport: change, providers: T.esploraProviders)
+        await #expect(throws: HTTPClient.Failure.status(500)) { try await changeReader.discover(account, hedge: Self.scanHedge) }
+        // Mudo num e falha nos outros: a segunda pergunta falha e a primeira segue esperando o mudo (no app, ate o timeout
+        // dele). Cortada, a varredura sai com erro, nunca vazia.
+        let stalled = StalledHostTransport(base: try Self.probeTransport(account: account, failing: [(false, 1)]), stalled: "esplora-b.test")
+        let stuck = try UTXOReader(chain: .bitcoin, transport: stalled, providers: T.esploraProviders)
+        let attempt = Task { try await stuck.discover(account, gapLimit: 3, hedge: Self.scanHedge) }
+        while stalled.stalledRequests == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        attempt.cancel()
+        await #expect(throws: (any Error).self) { _ = try await attempt.value }
+    }
+
+    /// A Dogecoin na ordem do app (`Endpoints.dogecoin`), em hosts de mentira: Bitcore sem moedas, SoChain com o resumo de
+    /// endereco sem uso gravado, Blockcypher sem transacao.
+    static func dogeTransport() throws -> ReaderBFakeTransport {
+        let transport = ReaderBFakeTransport()
+        let unused = try T.fixture("sochain-doge-summary-unused.json")
+        transport.onPrefix("bitcore.test/api/DOGE/mainnet/address/") { _, _ in Data("[]".utf8) }
+        transport.onPrefix("sochain.test/api/v3/address_summary/DOGE/") { _, _ in unused }
+        transport.onPrefix("cypher.test/v1/doge/main/addrs/") { url, _ in
+            Data(#"{"address":"\#(url.lastPathComponent)","final_n_tx":0}"#.utf8)
+        }
+        return transport
+    }
+
+    static let dogeProviders = [
+        T.provider("bitcore", "https://bitcore.test/api/DOGE/mainnet"),
+        T.provider("sochain", "https://sochain.test/api/v3"),
+        T.provider("blockcypher", "https://cypher.test/v1/doge/main"),
+        T.provider("blockchair", "https://chair.test/dogecoin"),
+    ]
+
+    /// Desde 11/12/2026 (SoChain no lugar da Atomic da Dogecoin): antes a Bitcore lia sozinha e a Blockcypher recebia os
+    /// atrasados.
+    @Test("Dogecoin: a Bitcore e a SoChain repartem a varredura na frente; com a Bitcore muda, a SoChain le o resto")
+    func dogecoinDiscoveryOrder() async throws {
+        #expect(Endpoints.dogecoin.map(\.name) == Self.dogeProviders.map(\.name))
+        let account = try T.abandonAccount(chain: .dogecoin, kind: .p2pkh)
+        let healthy = try Self.dogeTransport()
+        let found = try await UTXOReader(chain: .dogecoin, transport: healthy, providers: Self.dogeProviders).discover(account)
+        #expect(found.scanned.count == 40 && found.used.isEmpty)
+        #expect(Set(healthy.requests.compactMap(\.url.host)) == ["bitcore.test", "sochain.test"])
+        // Cada dono ve a metade: os indices pares na Bitcore, os impares na SoChain, sem endereco repetido entre os dois.
+        let bitcore = Self.addresses(healthy, host: "bitcore.test")
+        let sochain = Self.addresses(healthy, host: "sochain.test")
+        #expect(bitcore.count == 20 && sochain.count == 20 && Set(bitcore).isDisjoint(with: Set(sochain)))
+        #expect(Set(bitcore + sochain) == Set(found.scanned.map(\.address)))
+        #expect(Set(found.scanned.filter { $0.index % 2 == 0 }.map(\.address)) == Set(bitcore))
+
+        // A Bitcore muda: o hedge leva cada endereco dela a SoChain, um a um, e nunca a Blockcypher, a Blockchair nem de
+        // volta a Bitcore.
+        let base = try Self.dogeTransport()
+        let mute = StalledHostTransport(base: base, stalled: "bitcore.test")
+        let reader = try UTXOReader(chain: .dogecoin, transport: mute, providers: Self.dogeProviders)
+        let slow = try await reader.discover(account, hedge: Self.scanHedge)
+        #expect(slow.scanned.count == 40)
+        let soChain = Self.addresses(base, host: "sochain.test")
+        #expect(soChain.count == 40 && Set(soChain).count == 40, "\(soChain.count) \(Set(soChain).count) \(mute.stalledAddresses.count)")
+        #expect(Set(mute.stalledAddresses).isSubset(of: Set(soChain)) && Set(mute.stalledAddresses).count == mute.stalledAddresses.count)
+        #expect(!base.requests.contains { ["cypher.test", "chair.test"].contains($0.url.host ?? "") })
+    }
+
+    /// Uma descoberta com os enderecos usados escolhidos, de recebimento e de troco, para o historico.
+    static func discovery(_ account: UTXOAccount, receive: [UInt32], change: [UInt32]) throws -> UTXODiscovery {
+        let used = try receive.map { try account.address(change: false, index: $0) } + change.map { try account.address(change: true, index: $0) }
+        let nextReceive = try account.address(change: false, index: (receive.max() ?? 0) + 1)
+        let nextChange = try account.address(change: true, index: (change.max() ?? 0) + 1)
+        return UTXODiscovery(
+            account: account, gapLimit: 20, used: used, scanned: used + [nextReceive, nextChange], nextReceive: nextReceive, nextChange: nextChange
+        )
+    }
+
+    /// Os hosts que receberam algum pedido com o endereco no caminho, por endereco usado.
+    static func hosts(_ transport: ReaderBFakeTransport, of discovery: UTXODiscovery) -> [String: Set<String>] {
+        Dictionary(uniqueKeysWithValues: discovery.used.map { address in
+            (address.address, Set(transport.requests.filter { $0.url.pathComponents.contains(address.address) }.compactMap(\.url.host)))
+        })
+    }
+
+    /// Na Dogecoin ninguem da o historico com a transacao inteira (`servesFullHistory`). Antes de 11/12/2026 o `prefer` sem
+    /// ninguem que o servisse cortava o giro, e o historico de todo endereco usado ia a Bitcore: um dono so via a conta.
+    @Test("Dogecoin: o historico reparte os enderecos usados como a varredura, pares na Bitcore e impares na SoChain")
+    func dogecoinHistoryOrder() async throws {
+        let account = try T.abandonAccount(chain: .dogecoin, kind: .p2pkh)
+        let discovery = try Self.discovery(account, receive: [0, 1, 2, 3, 4, 5], change: [0, 1, 2])
+        let transport = try Self.dogeTransport()
+        // Historico vazio nos dois donos: a Bitcore ja responde `[]` em todo endereco (`dogeTransport`); a SoChain, no
+        // envelope dela, pagina 1 sem transacao.
+        transport.onPrefix("sochain.test/api/v3/transactions/DOGE/") { _, _ in
+            Data(#"{"status":"success","data":{"transactions":[]}}"#.utf8)
+        }
+        // A altura (`tipHeight`) vai aos tres primeiros, sem endereco nenhum.
+        transport.on("bitcore.test/api/DOGE/mainnet/block/tip", data: try T.fixture("bitcore-doge-tip.json"))
+        transport.on("sochain.test/api/v3/network_info/DOGE", data: try T.fixture("sochain-doge-network-info.json"))
+        transport.on("cypher.test/v1/doge/main", data: try T.fixture("blockcypher-doge-chain.json"))
+        let reader = try UTXOReader(chain: .dogecoin, transport: transport, providers: Self.dogeProviders)
+        _ = try await reader.history(discovery)
+
+        // Cada endereco usado foi a um dono so, o mesmo da varredura: indice par na Bitcore, impar na SoChain (recebimento e
+        // troco pela mesma regra). Nenhum foi aos dois, nem a Blockcypher ou a Blockchair.
+        let hosts = Self.hosts(transport, of: discovery)
+        for address in discovery.used {
+            let owner = address.index % 2 == 0 ? "bitcore.test" : "sochain.test"
+            #expect(hosts[address.address] == [owner], "\(address.path): \(hosts[address.address] ?? [])")
+        }
+        // E foi o historico que cada um leu: um pedido por endereco, no caminho do historico de cada provedor.
+        let even = discovery.used.filter { $0.index % 2 == 0 }.count
+        let bitcore = transport.requests.filter { $0.url.host == "bitcore.test" && $0.url.lastPathComponent == "txs" }
+        let sochain = transport.requests.filter { $0.url.host == "sochain.test" && $0.url.path.contains("/transactions/DOGE/") }
+        #expect(bitcore.count == even && sochain.count == discovery.used.count - even, "\(bitcore.count) \(sochain.count)")
+        // A Blockcypher so deu a altura; a Blockchair nem foi perguntada.
+        #expect(transport.requests.allSatisfy { $0.url.host != "chair.test" && ($0.url.host != "cypher.test" || $0.url.path == "/v1/doge/main") })
+    }
+
+    /// O giro com `prefer` de quem tem quem o sirva, como antes de 11/12/2026: os que servem giram entre si, e quem nao
+    /// serve, mesmo repartindo a carga (Bitcore), nunca le na frente.
+    @Test("Bitcoin e Litecoin: o historico gira so entre os que dao a transacao inteira, e os outros nunca leem na frente")
+    func historyOrderWithPreferred() async throws {
+        // Bitcoin na ordem do app (tres Esplora), e com uma Bitcore de mentira na frente da lista.
+        #expect(UTXOReader.providers(for: .bitcoin).map(\.name) == T.esploraProviders.map(\.name))
+        let bitcoin = try Self.discovery(try T.abandonAccount(), receive: [0, 1, 2, 3, 4, 5], change: [0, 1, 2])
+        let btcBitcore = T.provider("bitcore", "https://btc-bc.test/api/BTC/mainnet")
+        for providers in [T.esploraProviders, [btcBitcore] + T.esploraProviders] {
+            let transport = ReaderBFakeTransport()
+            for host in ["esplora-a.test", "esplora-b.test", "esplora-c.test"] {
+                transport.on("\(host)/api/blocks/tip/height", text: try T.text("esplora-tip-height.txt"))
+                transport.onPrefix("\(host)/api/address/") { _, _ in Data("[]".utf8) }
+            }
+            let reader = try UTXOReader(chain: .bitcoin, transport: transport, providers: providers)
+            _ = try await reader.history(bitcoin)
+            let hosts = Self.hosts(transport, of: bitcoin)
+            for address in bitcoin.used {
+                let owner = ["esplora-a.test", "esplora-b.test", "esplora-c.test"][Int(address.index) % 3]
+                #expect(hosts[address.address] == [owner], "\(providers.count) \(address.path): \(hosts[address.address] ?? [])")
+            }
+        }
+
+        // Litecoin na ordem do app: litecoinspace e Atomic giram; a Bitcore reparte a carga mas nao da a transacao inteira.
+        let litecoin = [
+            T.provider("litecoinspace", "https://ltc-space.test/api"), T.provider("atomic", "https://ltc-bb.test/api/v2"),
+            T.provider("blockcypher", "https://ltc-cy.test/v1/ltc/main"), T.provider("bitcore", "https://ltc-bc.test/api/LTC/mainnet"),
+            T.provider("blockchair", "https://ltc-ch.test/litecoin"),
+        ]
+        #expect(UTXOReader.providers(for: .litecoin).map(\.name) == litecoin.map(\.name))
+        let discovery = try Self.discovery(try T.abandonAccount(chain: .litecoin), receive: [0, 1, 2, 3, 4, 5], change: [0, 1, 2])
+        func ltcTransport() throws -> ReaderBFakeTransport {
+            let transport = ReaderBFakeTransport()
+            transport.on("ltc-space.test/api/blocks/tip/height", text: try T.text("esplora-tip-height.txt"))
+            transport.onPrefix("ltc-space.test/api/address/") { _, _ in Data("[]".utf8) }
+            transport.onPrefix("ltc-bb.test/api/v2/address/") { url, _ in
+                Data(#"{"address":"\#(url.lastPathComponent)","transactions":[]}"#.utf8)
+            }
+            return transport
+        }
+        let healthy = try ltcTransport()
+        _ = try await UTXOReader(chain: .litecoin, transport: healthy, providers: litecoin).history(discovery)
+        let hosts = Self.hosts(healthy, of: discovery)
+        for address in discovery.used {
+            let owner = address.index % 2 == 0 ? "ltc-space.test" : "ltc-bb.test"
+            #expect(hosts[address.address] == [owner], "\(address.path): \(hosts[address.address] ?? [])")
+        }
+
+        // Com a Atomic no banco sobra um so que serve: ele le tudo, e a Bitcore continua fora do giro.
+        let alone = try ltcTransport()
+        var reader = try UTXOReader(chain: .litecoin, transport: alone, providers: litecoin)
+        // Sem depender da carga da maquina: a segunda resposta conta como rapida (`benchLatency`).
+        reader.benchLatency = .seconds(600)
+        await reader.pool.reportFailure(litecoin[1], error: HTTPClient.Failure.status(429))
+        #expect(await reader.pool.benched(litecoin[1]) != nil)
+        _ = try await reader.history(discovery)
+        #expect(Self.hosts(alone, of: discovery).values.allSatisfy { $0 == ["ltc-space.test"] })
+    }
+
     // MARK: Moedas
 
     static func coinTransport(utxo: Data? = nil, hex: String? = nil) throws -> ReaderBFakeTransport {

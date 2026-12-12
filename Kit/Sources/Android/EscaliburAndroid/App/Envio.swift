@@ -38,6 +38,9 @@ final class Envio: @unchecked Sendable {
 
     static func encerrar() { trava.withLock { corrente = nil } }
 
+    /// Este envio ainda e o da tela (nao foi encerrado pelo fechar).
+    private var naTela: Bool { Self.trava.withLock { Self.corrente === self } }
+
     /// Em revisao, transmitindo ou sem resposta: fechar a tela agora esconderia o id do envio, e o dono
     /// poderia mandar de novo (caca de bugs de 27/10/2026).
     var critico: Bool { trava.withLock { [.revisao, .enviando, .incerto].contains(etapa) } }
@@ -88,6 +91,10 @@ final class Envio: @unchecked Sendable {
     private var historicoTerminado = false
     /// A revisao esperando a leitura: a tela diz por que demora.
     private var conferindoHistorico = false
+    /// A revisao conferindo sozinha se a transacao anterior da conta ja confirmou (o primeiro minuto do bloqueio da fila).
+    private var conferindoFila = false
+    /// O aviso da fila segue na tela: a tela chama `conferirFila` de tempos em tempos, e o aviso some quando a conta solta.
+    private var filaBloqueada = false
     /// Sobe a cada validacao: a tela zera os campos dos desafios junto com o nucleo.
     private var rodadaDoDesafio = 0
     /// Quando a leitura desta rede comecou: o teto da espera da revisao conta daqui, e nao de cada toque.
@@ -95,6 +102,11 @@ final class Envio: @unchecked Sendable {
     private var primeiroEnvio = false
     private var tag = ""
     private var tagDoLink: String?
+    /// De que destino e a tag do campo (`TagOwner`, a mesma regra do iOS): o endereco trocado a mao nao herda a tag do contato
+    /// ou do codigo de antes (pentest de 07/12/2026).
+    private var donoDaTag = TagOwner()
+    /// A tag do destino de antes acabou de sair do campo: a tela diz, ate o dono digitar outra.
+    private var tagApagada = false
     /// O prazo do pedido de pagamento lido (o `exp` da TON) e o endereco a que ele vale, conferido na assinatura (rodada 3 da
     /// auditoria 8), como no iOS.
     private var prazoDoLink: (endereco: String, expira: UInt64)?
@@ -133,6 +145,8 @@ final class Envio: @unchecked Sendable {
         struct Ativo: Encodable {
             let id: String, simbolo: String, nome: String, rede: String, redeNome: String, redeCoingecko: String
             let coingecko: String?, casas: Int, custom: Bool, conferido: Bool, quantidade: String, disponivel: String
+            /// A moeda custom imita uma protegida: o selo vira "Suspeito" (pentest final, C3).
+            var imita = false
         }
         /// `caixaConta`: o desafio confere maiusculas e minusculas (`AddressPoisoning.caseMatters`), e a tela avisa.
         struct Parecido: Encodable { let conhecido: String; let rotulo: String; let trechoColado: Trecho?; let trechoConhecido: Trecho?; let caixaConta: Bool }
@@ -146,7 +160,10 @@ final class Envio: @unchecked Sendable {
             let caixaConta: Bool
         }
         struct Sugestao: Encodable { let ativo: String; let simbolo: String; let redeNome: String }
-        struct Disponivel: Encodable { let quantidade: String; let notaDeReserva: String?; let notaDeTaxa: String? }
+        /// Falta a moeda que paga a taxa (`Spendable.feeShortfall`): a `quantidade` e o saldo de verdade, e nada sai ate ela chegar.
+        /// Os textos vem do nucleo comum, iguais aos do iOS; `ativo` e a moeda da rede, para o Receber abrir ja nela.
+        struct FaltaDaTaxa: Encodable { let titulo: String; let mensagem: String; let receber: String; let ativo: String }
+        struct Disponivel: Encodable { let quantidade: String; let notaDeReserva: String?; let notaDeTaxa: String?; let faltaDaTaxa: FaltaDaTaxa? }
         struct LinhaDaPlaca: Encodable { let rotulo: String; let valor: String; let endereco: Bool }
         struct Linha: Encodable { let rotulo: String; let valor: String }
         struct Plano: Encodable {
@@ -157,6 +174,8 @@ final class Envio: @unchecked Sendable {
             let versao: Int
             /// A renovacao mudou o valor ou a taxa: a tela avisa e pede para confirmar de novo.
             let mudou: Bool
+            /// O botao "Remover contrato desta conta" no aviso de delegacao (pedido do dono, 08/12/2026), como no iOS. nil sem ele.
+            var removerContrato: ContratosInstalados.Alvo? = nil
         }
         struct Resultado: Encodable {
             let id: String; let situacao: String; let detalhe: String?; let explorador: String?; let urlDoExplorador: String?
@@ -175,6 +194,8 @@ final class Envio: @unchecked Sendable {
         let primeiroEnvio: Bool
         let historicoLido: Bool
         let conferindoHistorico: Bool
+        var conferindoFila = false
+        var filaBloqueada = false
         let rodadaDoDesafio: Int
         let parecido: Parecido?
         let outroID: OutroID?
@@ -210,13 +231,19 @@ final class Envio: @unchecked Sendable {
         let tempoDeConfirmacao: Int
         let contatos: [Contato]
         let minhasCarteiras: [MinhaCarteira]
+        /// As que nao podem receber por aqui, com o motivo: na mesma lista, apagadas e sem toque (pedido do dono, 07/12/2026).
+        let carteirasBarradas: [CarteiraBarrada]
         let variasCarteiras: Bool
+        /// A tag, o memo ou o comentario do destino de antes saiu do campo: o texto do aviso, ou nil.
+        let tagApagada: String?
     }
 
     struct Contato: Encodable { let nome: String; let endereco: String; let tag: String? }
     /// `liga`: uma e com passphrase e a outra nao; o envio fica na blockchain e liga as duas (revisao de
     /// seguranca de 24/10/2026), e a tela avisa antes de escolher.
     struct MinhaCarteira: Encodable { let id: String; let nome: String; let endereco: String; let liga: Bool }
+    /// `codigo`: o caso do `OwnWalletBlock`; `motivo`: o texto dele, o mesmo do iOS.
+    struct CarteiraBarrada: Encodable { let id: String; let nome: String; let codigo: String; let motivo: String }
 
     func estado() -> Estado {
         trava.withLock { montarEstado() }
@@ -232,7 +259,8 @@ final class Envio: @unchecked Sendable {
         let ativo = Estado.Ativo(
             id: asset.id, simbolo: asset.symbol, nome: asset.name, rede: chain.id, redeNome: chain.name, redeCoingecko: chain.coingeckoID,
             coingecko: asset.coingeckoID, casas: asset.decimals, custom: asset.isCustom, conferido: asset.isVerified,
-            quantidade: holding.amount.decimalString, disponivel: (disponivel?.amount ?? livre).decimalString
+            quantidade: holding.amount.decimalString, disponivel: (disponivel?.amount ?? livre).decimalString,
+            imita: asset.isCustom && TokenSafety.imitates(asset)
         )
         let parecidoDTO: Estado.Parecido? = parecido.flatMap { conhecido in
             destino.map { destino in
@@ -263,7 +291,7 @@ final class Envio: @unchecked Sendable {
             }
             return Estado.Resultado(id: id, situacao: nome, detalhe: detalhe, explorador: chain.explorerName, urlDoExplorador: chain.explorerURL(tx: id)?.absoluteString)
         }
-        return Estado(
+        var estado = Estado(
             etapa: etapa, ativo: ativo, familia: chain.family.rawValue, tipoDeTag: chain.destinationTag.rawValue,
             textoDoDestino: textoDoDestino, destino: destino?.address, tagDoEndereco: destino?.tag.map(String.init), problema: problema,
             sugestao: sugestaoDeRede.flatMap { s in s.asset.chain.map { Estado.Sugestao(ativo: s.asset.id, simbolo: s.asset.symbol, redeNome: $0.name) } },
@@ -282,7 +310,14 @@ final class Envio: @unchecked Sendable {
             nomeNaoConfere: nomeNaoConfere,
             campoEscondido: nomeColadoSemDesafio,
             avisoDaTag: avisoDaTag,
-            disponivel: disponivel.map { Estado.Disponivel(quantidade: $0.amount.decimalString, notaDeReserva: $0.reserveNote, notaDeTaxa: $0.feeNote) },
+            disponivel: disponivel.map { lido in
+                Estado.Disponivel(
+                    quantidade: lido.amount.decimalString, notaDeReserva: lido.reserveNote, notaDeTaxa: lido.feeNote,
+                    faltaDaTaxa: lido.feeShortfall.map {
+                        Estado.FaltaDaTaxa(titulo: $0.title, mensagem: $0.message, receber: $0.receiveTitle, ativo: Asset.native($0.chain).id)
+                    }
+                )
+            },
             ativacao: infoDoDestino?.activationMinimum.map { Fmt.cripto($0, casas: asset.decimals, simbolo: asset.symbol) },
             valor: textoDoValor, tudo: tudo, plano: plano.map(planoDTO), erro: erro, resultado: resultado, detalheIncerto: detalheIncerto,
             linhaDoEnvio: linhaDoEnvio(), tempoDeConfirmacao: chain.typicalConfirmationSeconds,
@@ -291,8 +326,15 @@ final class Envio: @unchecked Sendable {
                 MinhaCarteira(id: $0.wallet.id.uuidString, nome: $0.wallet.name, endereco: $0.address,
                               liga: $0.wallet.hasPassphrase != (metadata.selectedWallet?.hasPassphrase ?? false))
             },
-            variasCarteiras: metadata.wallets.count > 1
+            carteirasBarradas: outrasCarteiras(chain, metadata).compactMap { item in
+                item.barra.map { CarteiraBarrada(id: item.wallet.id.uuidString, nome: item.wallet.name, codigo: $0.rawValue, motivo: $0.reason) }
+            },
+            variasCarteiras: metadata.wallets.count > 1,
+            tagApagada: tagApagada && tag.isEmpty ? TagOwner.clearedNote(chain.destinationTag) : nil
         )
+        estado.conferindoFila = conferindoFila
+        estado.filaBloqueada = filaBloqueada
+        return estado
     }
 
     private func trecho(_ segmento: AddressPoisoning.Segment) -> Trecho { Trecho(inicio: segmento.start, tamanho: segmento.length) }
@@ -595,6 +637,7 @@ final class Envio: @unchecked Sendable {
             textoDoDestino = endereco
             tag = ""
             tagDoLink = nil
+            tagApagada = false
             prazoDoLink = problema == nil ? leitura?.expiresAt.map { (endereco: endereco, expira: $0) } : nil
             validar()
             if problema == nil, let tagLida = leitura?.tag, !tagLida.isEmpty, let chain, chain.destinationTag != .none, destino != nil, !muxed {
@@ -667,6 +710,15 @@ final class Envio: @unchecked Sendable {
                 return
             }
             destino = destination
+            // A tag que esta no campo e do destino em que ela entrou (o contato tocado, o codigo lido, o que o dono digitou): com
+            // OUTRO destino validado, ela sai, e a tela diz. Antes, o endereco colado por cima herdava a tag do contato, e numa
+            // corretora o deposito cairia na conta de outro cliente (pentest de 07/12/2026, a mesma regra do iOS). A tag que vem
+            // no proprio endereco (X-address) entra logo abaixo.
+            if donoDaTag.settle(validated: destination.address, embedded: destination.tag.map { String($0) }, typed: texto, chain: chain) {
+                if !tag.isEmpty, destination.tag == nil { tagApagada = true }
+                tag = ""
+                tagDoLink = nil
+            }
             if let tagDoEndereco = destination.tag { tag = String(tagDoEndereco) }
             if chain.destinationTag == .none || muxed { tag = ""; tagDoLink = nil }
             let metadata = Sessao.shared.metadata
@@ -751,7 +803,10 @@ final class Envio: @unchecked Sendable {
             avisoDaTag = Textos.t("Este campo tinha uma frase ou uma chave de carteira, e foi apagado. O que vai aqui fica público na rede.")
         } else {
             tag = String(texto.prefix(120))
-            if !texto.isEmpty { avisoDaTag = nil }
+            if !texto.isEmpty {
+                avisoDaTag = nil
+                tagApagada = false
+            }
         }
     }
 
@@ -788,17 +843,25 @@ final class Envio: @unchecked Sendable {
     /// As outras carteiras deste app com conta nesta rede: o endereco vem da propria carteira. A
     /// que so observa fica de fora (nao e chave do dono), e a sem copia conferida tambem.
     private func minhasCarteiras(_ chain: Chain, _ metadata: Metadata) -> [(wallet: WalletMeta, address: String)] {
-        metadata.wallets.compactMap { carteira in
-            guard carteira.id != wallet.id, !carteira.isWatchOnly, carteira.hasBackup, let address = carteira.account(chain)?.address, !address.isEmpty,
-                  // A carteira com a Tron em outra chave nao e sua em rede nenhuma: quem trocou a
-                  // chave tem as palavras (revisao de seguranca de 01/11/2026).
-                  carteira.tronForeignControl != true,
-                  // Nem a conta com outra chave ou contrato no controle nesta rede: o que entrar nela pode sair sem a
-                  // assinatura do dono, e aqui ele nao ve o aviso do Receber (auditoria 8, 14/11/2026).
-                  carteira.foreignControl(on: chain) == nil,
-                  // Nem a importada que nunca foi conferida (rodada 5 da auditoria 8), como no iOS.
-                  carteira.controlChecked(on: chain) else { return nil }
-            return (carteira, address)
+        outrasCarteiras(chain, metadata).compactMap { $0.barra == nil ? ($0.wallet, $0.address) : nil }
+    }
+
+    /// Todas as outras carteiras deste app, cada uma com a primeira regra que a barra (`OwnWalletBlock`, a mesma do iOS). As
+    /// regras sao as de sempre; a barrada so passou a aparecer na lista, apagada, com o motivo (pedido do dono, 07/12/2026).
+    private func outrasCarteiras(_ chain: Chain, _ metadata: Metadata) -> [(wallet: WalletMeta, address: String, barra: OwnWalletBlock?)] {
+        metadata.wallets.filter { $0.id != wallet.id }.map { carteira in
+            let address = carteira.account(chain)?.address ?? ""
+            let barra = OwnWalletBlock.first(
+                signs: !carteira.isWatchOnly, hasAccount: !address.isEmpty, hasBackup: carteira.hasBackup,
+                // A carteira com a Tron em outra chave nao e sua em rede nenhuma: quem trocou a
+                // chave tem as palavras (revisao de seguranca de 01/11/2026).
+                // Nem a conta com outra chave ou contrato no controle nesta rede: o que entrar nela pode sair sem a
+                // assinatura do dono, e aqui ele nao ve o aviso do Receber (auditoria 8, 14/11/2026).
+                foreignControl: carteira.tronForeignControl == true || carteira.foreignControl(on: chain) != nil,
+                // Nem a importada que nunca foi conferida (rodada 5 da auditoria 8), como no iOS.
+                controlChecked: carteira.controlChecked(on: chain)
+            )
+            return (carteira, address, barra)
         }
     }
 
@@ -807,6 +870,9 @@ final class Envio: @unchecked Sendable {
         trava.withLock {
             armarNome(endereco)
             textoDoDestino = endereco
+            tagApagada = false
+            // A tag do contato e deste endereco: a validacao que vem em seguida nao a apaga.
+            if let chain { donoDaTag.claim(endereco, chain: chain) }
             guardarTag(tag ?? "")
             validar()
         }
@@ -863,6 +929,8 @@ final class Envio: @unchecked Sendable {
             tag = ""
             tagDoLink = nil
             prazoDoLink = nil
+            donoDaTag.reset()
+            tagApagada = false
             // O erro e a sugestao de rede do texto de antes saem com ele (o iOS revalida pelo onChange).
             validar()
         }
@@ -961,8 +1029,12 @@ final class Envio: @unchecked Sendable {
 
     func mudarValor(_ texto: String, tudo: Bool) {
         trava.withLock {
+            // So na etapa do valor: a digitacao que chega atrasada (a fila da tela) com a revisao ja aberta nao troca o valor por
+            // baixo do plano (pentest de 07/12/2026).
+            guard etapa == .valor else { return }
             textoDoValor = String(texto.prefix(48))
-            self.tudo = tudo
+            // Sem a moeda da taxa, "tudo" seria o saldo inteiro, que nao sai.
+            self.tudo = tudo && disponivel?.feeShortfall == nil
         }
     }
 
@@ -987,11 +1059,21 @@ final class Envio: @unchecked Sendable {
         )
     }
 
-    func carregarDisponivel() async {
-        let (motor, sonda) = trava.withLock { (motor, pedido(quantidade: holding.amount, tudo: true)) }
+    /// `manter`: a releitura com a tela aberta (a volta do Receber, a espera da moeda da taxa). A leitura que falha nao apaga a
+    /// anterior: o aviso da falta da taxa nao pisca, e o botao nao acende sem a rede ter dito que da para enviar.
+    func carregarDisponivel(manter: Bool = false) async {
+        let (motor, sonda, ativo) = trava.withLock { (motor, pedido(quantidade: holding.amount, tudo: true), holding.asset.id) }
         guard let motor, let sonda else { return }
         let lido = try? await motor.spendable(sonda)
-        trava.withLock { disponivel = lido }
+        trava.withLock {
+            if manter {
+                guard let lido, holding.asset.id == ativo, destino?.address == sonda.destination else { return }
+                disponivel = lido
+            } else {
+                disponivel = lido
+            }
+            if disponivel?.feeShortfall != nil { tudo = false }
+        }
     }
 
     func revisar() async {
@@ -1024,12 +1106,21 @@ final class Envio: @unchecked Sendable {
             // confirmada no primeiro envio, endereco parecido conferido (revisao de seguranca do Android
             // de 26/10/2026).
             guard etapa == .valor || etapa == .revisao, infoDoDestino != nil, montarEstado().podeContinuar else { return nil }
+            // Falta a moeda da taxa: nada vai a revisao (o botao ja esta desligado, e o motor recusaria o plano).
+            guard disponivel?.feeShortfall == nil else { return nil }
             guard let motor, let chain, let conta, let quantidade, !quantidade.isZero else { return nil }
             return (motor, chain, conta, quantidade)
         }
         guard let (motor, chain, conta, _) = preparo else { return }
+        // O pedido de quando o Continuar foi tocado: a conferencia automatica de baixo espera ate um minuto, e so segue para
+        // a revisao se a tela ainda mostrar o mesmo destino, ativo, rede e valor (B12, como no iOS).
+        let (pedidoDoToque, etapaDoToque) = trava.withLock { (pedidoNaTela, etapa) }
         await FilaDeNonces.podar(carteira: wallet.id, rede: chain, endereco: conta.address)
         await EnviosSemResposta.podar(carteira: wallet.id, rede: chain, endereco: conta.address)
+        // A fila ainda segura: a transacao anterior costuma confirmar em segundos. A tela confere sozinha por ate um minuto
+        // antes de mostrar o aviso de espera (o `queueFreed` do iOS, 08/12/2026).
+        guard await filaSoltou(rede: chain, endereco: conta.address, pedido: pedidoDoToque) else { return }
+        guard trava.withLock({ etapa == etapaDoToque && pedidoNaTela == pedidoDoToque }) else { return }
         guard !emTransito(rede: chain, endereco: conta.address) else { return }
         // O pedido e o destino, o valor e o "tudo" de agora: o plano e comparado com eles, e nao com o que a tela tiver depois.
         guard let (pedido, destinoDoPedido, quantidadeDoPedido, tudoDoPedido) = trava.withLock({
@@ -1057,6 +1148,73 @@ final class Envio: @unchecked Sendable {
             // o nonce de uma transacao viva, como a troca pela rota privada (auditoria 8, 14/11/2026).
             trava.withLock { erro = (error as? LocalizedError)?.errorDescription ?? Textos.t("Não foi possível preparar o envio.") }
         }
+    }
+
+    /// Quanto a revisao espera a transacao anterior confirmar antes de mostrar o aviso, e de quanto em quanto confere.
+    static let esperaDaFila: TimeInterval = 60
+    static let passoDaFila: UInt64 = 5_000_000_000
+
+    private func motivoDaFila(rede: Chain, endereco: String) -> String? {
+        FilaDeNonces.motivoDoBloqueio(carteira: wallet.id, rede: rede, endereco: endereco, ativo: trava.withLock { holding.asset })
+    }
+
+    /// O pedido que a tela mostra agora (`SendReviewRequest`). Chamar com a trava.
+    private var pedidoNaTela: SendReviewRequest {
+        SendReviewRequest(destination: destino?.address, assetID: holding.asset.id, chainID: chain?.id, amountText: textoDoValor, sendAll: tudo)
+    }
+
+    /// true: a fila de nonces nao segura (ou soltou durante a espera). false: segue segurando depois de um minuto; o aviso
+    /// vai para a tela, que continua conferindo (`conferirFila`). Chamar depois de `podar`. `pedido`: o de quando o Continuar
+    /// foi tocado; mudou durante a espera, a conferencia para (false, sem aviso), como no iOS.
+    private func filaSoltou(rede: Chain, endereco: String, pedido: SendReviewRequest) async -> Bool {
+        guard motivoDaFila(rede: rede, endereco: endereco) != nil else {
+            trava.withLock { filaBloqueada = false }
+            return true
+        }
+        trava.withLock { conferindoFila = true }
+        avisar()
+        defer {
+            trava.withLock { conferindoFila = false }
+            avisar()
+        }
+        let limite = Date().addingTimeInterval(Self.esperaDaFila)
+        // B1 (caca de bugs de 09/12/2026): durante esta espera a tela deixa sair (voltar e X, como no iOS). O voltar muda a etapa;
+        // o X encerra o envio: nos dois, a espera para na proxima volta, sem aviso.
+        func segue() -> Bool { naTela && trava.withLock({ etapa == .valor && pedidoNaTela == pedido }) }
+        while Date() < limite {
+            try? await Task.sleep(nanoseconds: Self.passoDaFila)
+            guard segue() else { return false }
+            await FilaDeNonces.podar(carteira: wallet.id, rede: rede, endereco: endereco)
+            guard segue() else { return false }
+            if motivoDaFila(rede: rede, endereco: endereco) == nil {
+                trava.withLock { filaBloqueada = false }
+                return true
+            }
+        }
+        guard let motivo = motivoDaFila(rede: rede, endereco: endereco) else { return true }
+        trava.withLock {
+            erro = motivo
+            filaBloqueada = true
+        }
+        return false
+    }
+
+    /// Com o aviso da fila na tela: a tela chama a cada 10 s nos dois primeiros minutos e a cada 30 s depois (o `watchQueue`
+    /// do iOS, `QueueWatchPace`). Solta a conta, o aviso some.
+    func conferirFila() async {
+        guard let (rede, conta) = trava.withLock({ () -> (Chain, DerivedAccount)? in
+            guard filaBloqueada, etapa == .valor, let chain, let conta else { return nil }
+            return (chain, conta)
+        }) else { return }
+        let mostrado = motivoDaFila(rede: rede, endereco: conta.address)
+        await FilaDeNonces.podar(carteira: wallet.id, rede: rede, endereco: conta.address)
+        guard motivoDaFila(rede: rede, endereco: conta.address) == nil else { return }
+        trava.withLock {
+            // So apaga o aviso que e o da fila: outro erro que tenha entrado no lugar fica.
+            if erro == mostrado { erro = nil }
+            filaBloqueada = false
+        }
+        avisar()
     }
 
     /// Uma transacao anterior desta conta com o mesmo ativo (troca, envio, ponte) ainda nao confirmou:
@@ -1097,7 +1255,8 @@ final class Envio: @unchecked Sendable {
         return Estado.Plano(titulo: plano.review.title, placa: placa, linhas: linhas, avisos: avisos(plano),
                             saida: (plano.review.outgoing?.amount ?? quantidade ?? BigUInt()).decimalString,
                             venceEm: (plano.createdAt.timeIntervalSince1970 + SigningPlan.lifetime) * 1000,
-                            versao: versaoDaRevisao, mudou: revisaoMudou)
+                            versao: versaoDaRevisao, mudou: revisaoMudou,
+                            removerContrato: ContratosInstalados.alvo(Sessao.shared.metadata.wallets.first { $0.id == wallet.id }, em: plano.chain))
     }
 
     /// Monta o plano de novo com o mesmo pedido, sem sair da revisao (pedido do dono, 23/10/2026:
@@ -1203,7 +1362,14 @@ final class Envio: @unchecked Sendable {
         case .activatesAccount(let minimo): return preencher(Textos.t("Este envio ativa a conta de destino (mínimo %@)."), minimo)
         case .unverifiedToken(let simbolo): return preencher(Textos.t("%@ não está na lista de tokens verificados."), simbolo)
         case .unlimitedApproval: return Textos.t("Autorização sem limite.")
-        case .highPriceImpact(let percentual): return preencher(Textos.t("Impacto no preço de %@%%."), Fmt.agrupado(percentual, casas: 1))
+        case .highPriceImpact(let percentual, _):
+            // A partir de 15%, a frase do formulario, sem a perda: a revisao da troca leva o aviso a parte, com a perda
+            // (`Estado.Revisao.impactoSevero`), como no iOS.
+            if TradeImpactGap.isSevere(percent: percentual) {
+                return preencher(Textos.t("Esta troca perde %@ para o impacto no preço."),
+                                 TradeText.feePercent(UInt32(clamping: max(0, TradeImpactGap.bps(percent: percentual) ?? 0))))
+            }
+            return preencher(Textos.t("Impacto no preço de %@%%."), Fmt.agrupado(percentual, casas: 1))
         case .binancePeg(let simbolo):
             let original = simbolo == "USDC" ? Textos.t("USDC da Circle") : simbolo == "USDT" ? Textos.t("USDT da Tether") : Textos.t("ETH da rede Ethereum")
             return preencher(Textos.t("Na BNB, o %@ é o da Binance (Binance-Peg). Ele vale enquanto a Binance mantiver o lastro e o resgate: não é o %@."), simbolo, original)
@@ -1211,6 +1377,9 @@ final class Envio: @unchecked Sendable {
             return Textos.t("Nesta rede a troca passa pela fila pública, sem proteção contra robôs: eles podem comprar antes e vender depois. O mínimo garantido continua valendo, mas o que ficar entre a estimativa e ele pode não chegar.")
         case .uncomparedPrice:
             return Textos.t("Não há preço de referência do mercado: o preço desta troca não foi comparado com o mercado.")
+        case .belowMarket(let bps, _):
+            // So a porcentagem: a revisao da troca leva o aviso a parte, com a perda (`Estado.Revisao.abaixoDoMercado`).
+            return preencher(Textos.t("Esta cotação está %@ abaixo do preço de mercado."), TradeText.feePercent(UInt32(max(0, bps))))
         }
     }
 
@@ -1318,9 +1487,15 @@ final class Envio: @unchecked Sendable {
             }
             return
         }
-        if let endereco = conta?.address {
-            FilaDeNonces.anotar(carteira: wallet.id, rede: chain, endereco: endereco, plano: plano, assinado: assinado,
-                                 vende: trava.withLock { holding.asset.id })
+        // A gravacao da fila recusada: nada sai (B3, revisao final de 08/12/2026, como no iOS). Os bytes assinados ficam aqui.
+        if let endereco = conta?.address,
+           !FilaDeNonces.anotar(carteira: wallet.id, rede: chain, endereco: endereco, plano: plano, assinado: assinado,
+                                vende: trava.withLock { holding.asset.id }) {
+            trava.withLock {
+                erro = Textos.t("Não foi possível preparar o envio.")
+                etapa = assinadoIncerto == nil ? .revisao : .incerto
+            }
+            return
         }
         let usoAtual = Sessao.shared.metadata.wallets.first { $0.id == wallet.id }?.utxoUsage[chain.id]
         if let uso = motor.usage(after: plano, current: usoAtual) {
@@ -1422,6 +1597,10 @@ final class Envio: @unchecked Sendable {
         }
         let carteira = wallet.id
         Sessao.shared.alterarOuDepois { metadata in metadata.activityFetched?[carteira]?[chain.id] = nil }
+        // A fila de nonces solta a conta na hora em que a tela ve a confirmacao, sem esperar o proximo envio (08/12/2026).
+        if chain.family == .evm, let endereco = trava.withLock({ conta?.address }) {
+            await FilaDeNonces.podar(carteira: carteira, rede: chain, endereco: endereco)
+        }
         // As leituras sao da carteira escolhida: travado, ou com outra carteira na tela, nada a reler (o iOS faz igual).
         func aindaNela() -> Bool { Sessao.shared.fase == .unlocked && Sessao.shared.metadata.selectedWalletID == carteira }
         guard aindaNela() else { return }
@@ -1528,18 +1707,11 @@ enum Fmt {
         return estilo.decimal(estilo.group(inteiro), parte) + " " + simbolo
     }
 
-    /// Le o valor digitado ("1,5" ou "1.5") para o inteiro da rede, sem ponto flutuante. Casas
-    /// demais sao recusadas, nao arredondadas.
+    /// Le o valor digitado ou colado para o inteiro da rede, sem ponto flutuante: o mesmo leitor do iOS
+    /// (`NumberStyle.typedAmount`). O ponto onde o decimal e virgula (e a virgula onde e ponto) so vale como milhar bem
+    /// formado; "1.5" no Brasil e recusado, e "1.000" e mil (pentest final de 07/12/2026). Casas demais sao recusadas.
     static func lerQuantidade(_ texto: String, casas: Int) -> BigUInt? {
-        let cru = texto.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "\u{00A0}", with: "")
-        if NumberStyle.current.decimal == ".", cru.contains(",") { return nil }
-        let partes = cru.replacingOccurrences(of: ".", with: ",").split(separator: ",", omittingEmptySubsequences: false)
-        guard !cru.isEmpty, partes.count <= 2 else { return nil }
-        let inteiro = partes[0].isEmpty ? "0" : String(partes[0])
-        let fracao = partes.count == 2 ? String(partes[1]) : ""
-        guard fracao.count <= casas, inteiro.allSatisfy(\.isNumber), fracao.allSatisfy(\.isNumber) else { return nil }
-        let digitos = (inteiro + fracao + String(repeating: "0", count: casas - fracao.count)).drop { $0 == "0" }
-        return BigUInt(decimal: digitos.isEmpty ? "0" : String(digitos))
+        NumberStyle.current.typedAmount(texto, decimals: casas)
     }
 
     /// "0x71C7A3…976F": o prefixo que a rede impoe inteiro, e 6 mais 4 do corpo.
@@ -1579,6 +1751,9 @@ struct PendingEVMTransaction: Codable, Equatable {
     /// A primeira poda em que, segurada antes, deixou de estar (`NonceQueuePruning.Result.released`): o prazo recomeca
     /// dali, e nao da ultima vez em que foi segurada (decima primeira passada).
     var releasedAt: Date? = nil
+    /// Prova de inclusao na ultima poda que leu o nonce minerado (`NonceQueuePruning.Result.included`): o nonce dela ja foi
+    /// gasto num bloco, e ela nao segura mais a conta nem o ativo, como no iOS (08/12/2026).
+    var included: Bool? = nil
 }
 
 /// A fila local de nonces EVM, por carteira, rede e conta (o `NonceQueue` do iOS).
@@ -1593,17 +1768,22 @@ enum FilaDeNonces {
         return PendingNonceQueue.trailingRun(entradas.map { ($0.nonce, $0.hash) })
     }
 
+    /// Devolve se ficou gravado (B3, revisao final de 08/12/2026, como o `NonceQueue.record` do iOS); `true` tambem quando nao
+    /// ha o que anotar. Antes ia pelo `alterarOuDepois`, que engole a gravacao recusada: a transacao saia sem estar na fila, e
+    /// o plano seguinte reusava o nonce ou lia o saldo de antes. Com `false`, nada ficou anotado, e quem chama NAO transmite.
+    @discardableResult
     static func anotar(carteira: UUID, rede: Chain, endereco: String, plano: SigningPlan, assinado: [SignedTransaction], vende: String? = nil,
-                       privada: Bool = false) {
-        guard rede.family == .evm, plano.transactions.count == assinado.count else { return }
+                       privada: Bool = false) -> Bool {
+        guard rede.family == .evm, plano.transactions.count == assinado.count else { return true }
         let agora = Date()
         let novas = zip(plano.transactions, assinado).compactMap { transacao, assinatura -> PendingEVMTransaction? in
             guard let evm = transacao as? EVMTransaction else { return nil }
             return PendingEVMTransaction(nonce: evm.nonce, hash: assinatura.id, sentAt: agora, sells: vende, privateRoute: privada ? true : nil)
         }
-        guard !novas.isEmpty else { return }
+        guard !novas.isEmpty else { return true }
         let chave = chave(carteira: carteira, rede: rede, endereco: endereco)
-        Sessao.shared.alterarOuDepois { metadata in
+        do {
+            try Sessao.shared.alterar { (metadata: inout Metadata) -> Void in
             var todas = metadata.pendingEVM ?? [:]
             let velhas = todas[chave] ?? []
             // "Enviar de novo" dos mesmos bytes: a que a rede ja viu continua vista, como no iOS (setima passada).
@@ -1612,9 +1792,13 @@ enum FilaDeNonces {
                 if velhas.contains(where: { $0.hash == nova.hash && ($0.everSeen == true || $0.seen == true) }) { nova.everSeen = true }
                 return nova
             }
-            let mantidas = velhas.filter { velha in !herdadas.contains { $0.nonce == velha.nonce } }
-            todas[chave] = mantidas + herdadas
-            metadata.pendingEVM = todas
+                let mantidas = velhas.filter { velha in !herdadas.contains { $0.nonce == velha.nonce } }
+                todas[chave] = mantidas + herdadas
+                metadata.pendingEVM = todas
+            }
+            return true
+        } catch {
+            return false
         }
     }
 
@@ -1627,7 +1811,8 @@ enum FilaDeNonces {
         // a rede ja viu (terceira e quarta passadas
         // de 03/11/2026). Uma leitura por poda do nonce minerado: o que esta abaixo dele sai sem depender do recibo
         // antigo (bug de 14/11/2026).
-        let minerado = await motor.minedNonce(chain: rede, from: endereco)
+        // Com o menor nonce da fila: a prova de inclusao so e gravada quando o nonce minerado passou dele (B3).
+        let minerado = await motor.minedNonce(chain: rede, from: endereco, above: NonceQueuePruning.lowestNonce(entradas.map(\.nonce)))
         let resultado = await NonceQueuePruning.pruned(
             entradas.map {
                 NonceQueuePruning.Entry(nonce: $0.nonce, hash: $0.hash, sentAt: $0.sentAt, privateRoute: $0.privateRoute == true,
@@ -1644,8 +1829,15 @@ enum FilaDeNonces {
         // (caca de bugs de 25/10/2026).
         let conferidas = Set(entradas.map { "\($0.hash)|\($0.sentAt.timeIntervalSince1970)" })
         let agoraDaPoda = Date()
+        // Sem o nonce minerado lido agora, a marca `included` gravada so segue com a prova ainda viva em memoria (B2).
+        let provada = resultado.minedRead ? true : await motor.inclusionProven(chain: rede, from: endereco)
+        var substituidas: [String] = []
         try? Sessao.shared.alterar { metadata in
             guard var atuais = metadata.pendingEVM?[chave] else { return }
+            // A que outra transacao da conta substituiu: a linha da Atividade deixa de dizer "Pendente" (B1, como no iOS).
+            substituidas = atuais.filter {
+                resultado.replaced.contains($0.hash) && conferidas.contains("\($0.hash)|\($0.sentAt.timeIntervalSince1970)")
+            }.map(\.hash)
             atuais.removeAll { resultado.gone.contains($0.hash) && conferidas.contains("\($0.hash)|\($0.sentAt.timeIntervalSince1970)") }
             for indice in atuais.indices where conferidas.contains("\(atuais[indice].hash)|\(atuais[indice].sentAt.timeIntervalSince1970)") {
                 // A vista de antes desta versao (so `seen`) tambem fica marcada, antes de `seen` mudar (setima passada).
@@ -1657,8 +1849,15 @@ enum FilaDeNonces {
                     atuais[indice].releasedAt = nil
                 }
                 if resultado.released.contains(atuais[indice].hash) { atuais[indice].releasedAt = agoraDaPoda }
+                // A prova de inclusao e a de agora quando o nonce minerado foi lido; sem a leitura, a marca de antes so fica
+                // enquanto a prova da conta ainda vale em memoria (`NonceQueuePruning.includedMark`).
+                atuais[indice].included = NonceQueuePruning.includedMark(
+                    before: atuais[indice].included, hash: atuais[indice].hash, result: resultado, proven: provada)
             }
             metadata.pendingEVM?[chave] = atuais.isEmpty ? nil : atuais
+        }
+        for hash in substituidas {
+            Atividade.shared.assentarEnviado(hash: hash, carteira: carteira, situacao: .failed(NonceQueuePruning.replacedText))
         }
     }
 
@@ -1667,17 +1866,32 @@ enum FilaDeNonces {
     /// do iOS, quarta passada da auditoria de 03/11/2026).
     static func naoVista(carteira: UUID, rede: Chain, endereco: String) -> Bool {
         guard rede.family == .evm else { return false }
-        return Sessao.shared.metadata.pendingEVM?[chave(carteira: carteira, rede: rede, endereco: endereco)]?.contains { $0.seen != true } == true
+        return Sessao.shared.metadata.pendingEVM?[chave(carteira: carteira, rede: rede, endereco: endereco)]?
+            .contains { $0.seen != true && NonceQueuePruning.holds(included: $0.included) } == true
     }
+
+    /// A poda de todas as contas desta carteira com transacao na fila (o `pruneAll` do iOS): na leitura dos saldos, a
+    /// transacao que confirmou com o app fechado ou em outra tela deixa de segurar sem o dono abrir um envio (08/12/2026).
+    static func podarTodas(carteira: UUID) async {
+        let prefixo = carteira.uuidString + "|"
+        for chave in (Sessao.shared.metadata.pendingEVM ?? [:]).keys.sorted() where chave.hasPrefix(prefixo) {
+            let partes = chave.split(separator: "|").map(String.init)
+            guard partes.count == 3, let rede = Chain.find(partes[1]) else { continue }
+            await podar(carteira: carteira, rede: rede, endereco: partes[2])
+        }
+    }
+
+    /// O texto enquanto a tela confere sozinha se a transacao anterior ja confirmou (o primeiro minuto do bloqueio).
+    static var conferindo: String { Textos.t("Conferindo se a transação anterior já confirmou.") }
 
     /// O motivo para a tela quando a conta nao pode montar outra transacao agora, ou nil (o `blockedReason` do iOS).
     /// `usaNonce`: o plano tem transacao na cadeia; o que so assina nao espera a transacao nao vista (como no iOS).
     static func motivoDoBloqueio(carteira: UUID, rede: Chain, endereco: String, ativo: Asset?, usaNonce: Bool = true) -> String? {
         if usaNonce, naoVista(carteira: carteira, rede: rede, endereco: endereco) {
-            return Textos.t("Uma transação anterior desta conta ainda não apareceu na rede, e a próxima não pode passar na frente dela. Tente de novo quando ela aparecer ou confirmar. Se ela tiver sido descartada, o app libera em até 30 minutos, ou em até 3 horas se a rede já tinha visto a transação. Se uma transação anterior a ela seguir esperando na rede, só libera quando essa confirmar.")
+            return Textos.t("Uma transação anterior desta conta ainda não apareceu na rede. O app libera assim que ela aparecer.")
         }
         if let ativo, vendeEmTransito(carteira: carteira, rede: rede, endereco: endereco, ativo: ativo.id) {
-            return preencher(Textos.t("Uma transação anterior com %@ ainda não confirmou na rede. Tente de novo quando ela confirmar. Se ela tiver sido descartada, o app libera em até 30 minutos, ou em até 3 horas se a rede já tinha visto a transação. Se ela seguir esperando na rede, só libera quando ela confirmar."), ativo.symbol)
+            return preencher(Textos.t("Uma transação anterior com %@ ainda não confirmou. O app libera assim que ela confirmar."), ativo.symbol)
         }
         return nil
     }
@@ -1688,7 +1902,8 @@ enum FilaDeNonces {
     static func vendeEmTransito(carteira: UUID, rede: Chain, endereco: String, ativo: String) -> Bool {
         guard rede.family == .evm, let entradas = Sessao.shared.metadata.pendingEVM?[chave(carteira: carteira, rede: rede, endereco: endereco)]
         else { return false }
-        return ativo == Asset.native(rede).id ? !entradas.isEmpty : entradas.contains { $0.sells == ativo }
+        let seguram = entradas.filter { NonceQueuePruning.holds(included: $0.included) }
+        return ativo == Asset.native(rede).id ? !seguram.isEmpty : seguram.contains { $0.sells == ativo }
     }
 }
 
@@ -1820,6 +2035,8 @@ extension Envio {
     struct AtivoParaEnviar: Encodable {
         let id: String, simbolo: String, nome: String, rede: String, redeNome: String, redeCoingecko: String, coingecko: String?
         let casas: Int, custom: Bool, conferido: Bool, quantidade: String, disponivel: String, valor: Double?, indisponivel: String?
+        /// A moeda custom imita uma protegida: o selo vira "Suspeito" (pentest final, C3).
+        var imita = false
     }
 
     /// Uma linha por ativo por rede, porque todo envio acontece numa rede.
@@ -1835,7 +2052,8 @@ extension Envio {
                 id: item.asset.id, simbolo: item.asset.symbol, nome: item.asset.name, rede: chain.id, redeNome: chain.name,
                 redeCoingecko: chain.coingeckoID, coingecko: item.asset.coingeckoID, casas: item.asset.decimals, custom: item.asset.isCustom,
                 conferido: item.asset.isVerified, quantidade: item.amount.decimalString, disponivel: livre.decimalString, valor: valor,
-                indisponivel: item.asset.isCustom ? CustomToken.sendUnavailableReason(chain) : nil
+                indisponivel: item.asset.isCustom ? CustomToken.sendUnavailableReason(chain) : nil,
+                imita: item.asset.isCustom && TokenSafety.imitates(item.asset)
             )
         }
     }
@@ -1872,11 +2090,14 @@ extension Envio {
             }
             envio.voltar(para: etapa)
         case "envio.valor": envio.mudarValor(pedido["texto"]?.stringValue ?? "", tudo: pedido["tudo"]?.boolValue ?? false)
-        case "envio.disponivel": Nucleo.esperarSemErro { await envio.carregarDisponivel() }
+        case "envio.disponivel":
+            let manter = pedido["manter"]?.boolValue ?? false
+            Nucleo.esperarSemErro { await envio.carregarDisponivel(manter: manter) }
         case "envio.ordens":
             let ativo = envio.holding.asset
             Nucleo.esperarSemErro { await Ordens.shared.lerDoEnvio(ativo) }
         case "envio.revisar": Nucleo.esperarSemErro { await envio.revisar() }
+        case "envio.conferirFila": Nucleo.esperarSemErro { await envio.conferirFila() }
         case "envio.renovar": Nucleo.esperarSemErro { _ = await envio.renovar() }
         case "envio.retransmitir": Nucleo.esperarSemErro { await envio.retransmitir() }
         case "envio.acompanhar": Nucleo.esperarSemErro { await envio.acompanhar() }

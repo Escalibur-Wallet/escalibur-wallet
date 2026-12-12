@@ -68,7 +68,7 @@ final class LimitRenewalCenter {
     /// A ordem da lista com refazer ligado: a da CoW e a so da 1inch pelo id, a irma da 1inch de uma dupla pelo hash dela.
     func isRenewing(_ orderID: String, session: AppSession) -> Bool {
         let id = orderID.lowercased()
-        return session.metadata.limitRenewals?.contains { $0.orderID.lowercased() == id || $0.oneInchHash?.lowercased() == id } == true
+        return session.metadata.limitRenewals?.contains { !$0.isReplacement && ($0.orderID.lowercased() == id || $0.oneInchHash?.lowercased() == id) } == true
     }
 
     /// Depois de a ordem ir para a rede: guarda os dados e agenda o aviso do fim do prazo. O livro e o prazo saem da ordem
@@ -85,6 +85,219 @@ final class LimitRenewalCenter {
         session.metadata.limitRenewals = list
         try? session.persist()
         if notify { Self.scheduleNotice(record) }
+    }
+
+    /// Editar mudando so o "Refazer quando vencer" (`LimitRenewOnlyEdit`, 09/12/2026): grava ou tira o registro da ordem aberta,
+    /// sem cancelar nem assinar nada, e sem rede. A gravacao recusada volta como erro, e a lista fica como estava. O aviso do
+    /// fim do prazo segue a mesma regra do envio (`notify`: a carteira com passphrase fica sem ele).
+    func applyRenewOnly(_ change: LimitRenewOnlyEdit.Change, session: AppSession, notify: Bool) throws {
+        guard session.phase == .unlocked else { throw WalletError.locked }
+        let before = session.metadata.limitRenewals
+        session.metadata.limitRenewals = LimitRenewOnlyEdit.applying(change, to: before ?? [])
+        do { try session.persist() } catch {
+            session.metadata.limitRenewals = before
+            throw error
+        }
+        switch change {
+        case .turnOn(let record):
+            if notify { Self.scheduleNotice(record) }
+        case .turnOff(let orderID):
+            Self.forgetNotices([orderID])
+            due.removeAll { $0.id.lowercased() == orderID.lowercased() }
+        }
+    }
+
+    // MARK: Edicao ou renovacao em curso (M4 partes 2 e 3, 08/12/2026)
+
+    /// As trocas cujo cancelamento a rede ja provou: a pergunta "Criar a ordem nova agora?" (`LimitRenewalPrompts`).
+    private(set) var readyReplacements: [LimitRenewal] = []
+    /// O que saiu com aviso (executou antes, cancelamento falhou, prova que nao veio): mostrado uma vez.
+    var replacementNotices: [String] = []
+    /// As que o dono adiou nesta abertura: a pergunta volta na proxima.
+    var postponedReplacements: Set<String> = []
+
+    /// Grava o registro antes de o cancelamento sair. Recusada, o erro sobe e nada e enviado. A fria fica so na sessao (os
+    /// metadados dela nunca vao ao disco); a carteira com passphrase grava como os registros de refazer de sempre, sem aviso
+    /// do sistema.
+    func saveReplacement(next: LimitOrderRequest, old: OpenOrder, cancelTransaction: String?, renew: Bool = false, session: AppSession) throws {
+        guard session.phase == .unlocked else { throw SendEngineError.message(LimitReplacements.notSaved) }
+        let slot = old.venue == .oneInch ? DualLimitTwinStore.oneInchSlot(of: old, session: session)
+            : old.siblingID.flatMap { _ in DualLimitTwinStore.twin(cowUID: old.id, session: session)?.oneInchSlot }
+        let record = LimitReplacements.record(walletID: next.walletID, chainID: next.chain.id, sellAssetID: next.sell.id,
+                                              buyAssetID: next.buy.id, amountIn: next.amountIn, minimumOut: next.minimumOut,
+                                              validFor: next.validFor, venue: next.venue, old: old, cancelTransaction: cancelTransaction,
+                                              oneInchSlot: slot, renewLimit: renew)
+        let before = session.metadata.limitRenewals
+        _ = try LimitReplacements.adding(record, to: before ?? []) { list in
+            session.metadata.limitRenewals = list
+            do { try session.persist() } catch {
+                session.metadata.limitRenewals = before
+                throw error
+            }
+        }
+    }
+
+    func noteReplacementCoWCancel(oldOrderID: String, reference: CoWCancelReference, session: AppSession) {
+        guard let list = session.metadata.limitRenewals else { return }
+        session.metadata.limitRenewals = LimitReplacements.updatingCoWCancel(oldOrderID: oldOrderID, transaction: reference.transaction,
+                                                                            base: reference.base, in: list)
+        try? session.persist()
+    }
+
+    /// M1 das ordens (revisao final de 08/12/2026): os ids da ordem NOVA (`LimitRenewal.plannedOrderIDs`, do plano assinado)
+    /// vao para o registro da troca ANTES do envio da etapa 2. O app que fecha entre o envio e a resposta deixa o id gravado, e
+    /// a retomada pergunta a rede por ele em vez de perguntar ao dono (a ordem saia em dobro). A gravacao recusada nao segura
+    /// o envio: o id fica no registro em memoria, e a retomada sem ele cai na leitura das ordens abertas (`settle`).
+    func noteAttempt(oldOrderID: String, ids: [String], session: AppSession) {
+        guard !ids.isEmpty, let list = session.metadata.limitRenewals else { return }
+        session.metadata.limitRenewals = LimitReplacements.notingAttempt(oldOrderID: oldOrderID, ids: ids, in: list)
+        try? session.persist()
+    }
+
+    /// A recusa firme da ordem nova (`TradeRefusedForSure`): os ids tentados saem do registro.
+    func clearAttempt(oldOrderID: String, ids: [String], session: AppSession) {
+        guard !ids.isEmpty, let list = session.metadata.limitRenewals else { return }
+        session.metadata.limitRenewals = LimitReplacements.clearingAttempt(oldOrderID: oldOrderID, ids: ids, in: list)
+        try? session.persist()
+    }
+
+    /// A ultima conferencia das trocas em curso pela rede (`LimitReplacements.settle`): a lista de ordens chama a cada poucos
+    /// segundos, e a mesma conferencia vale por um minuto para a mesma carteira e os mesmos registros.
+    @ObservationIgnored private var lastSettle: (at: Date, wallet: UUID, records: [LimitRenewal], result: LimitReplacements.Settled)?
+    /// Quando a ordem tentada de cada troca foi vista ausente (`Settled.absent`), pelo id da antiga.
+    @ObservationIgnored private var absentAttempts: [String: Date] = [:]
+
+    /// C4 (B4): as trocas que `alreadyCreated` achou com a ordem nova ja criada e cuja retirada a gravacao recusou. A retirada e
+    /// tentada de novo na proxima leitura, e a pergunta "Criar a ordem nova?" nunca aparece para elas (nesta abertura do app).
+    private var createdReplacements: Set<String> = []
+
+    /// Tira o registro da troca. A gravacao que falha nao e engolida: o registro volta para a memoria, para a proxima leitura
+    /// tentar de novo, e o resultado diz se saiu.
+    ///
+    /// `newIDs` (M3 do fecho de 08/12/2026): os ids da ordem NOVA que a etapa 2 acabou de enviar. O registro sai e eles ficam
+    /// nos outros registros de troca da carteira como ordens que nao sao deles (`LimitReplacements.finishing`); com a gravacao
+    /// recusada, ficam no proprio registro (na memoria), e a proxima leitura sabe que a nova ja saiu.
+    @discardableResult
+    func forgetReplacement(oldOrderID: String, newIDs: [String] = [], session: AppSession) -> Bool {
+        readyReplacements.removeAll { $0.replacement?.oldOrderID == oldOrderID }
+        guard let list = session.metadata.limitRenewals else { return true }
+        session.metadata.limitRenewals = LimitReplacements.finishing(oldOrderID: oldOrderID, newIDs: newIDs, in: list)
+        do {
+            try session.persist()
+            // Baixo 5: sem troca em curso, o aviso agendado "Falta criar a ordem nova" nao tem mais o que lembrar.
+            if LimitReplacements.pendingAny(session.metadata.limitRenewals ?? []).isEmpty { Self.cancelEditReminder() }
+            return true
+        } catch {
+            session.metadata.limitRenewals = LimitReplacements.notingNewOrder(oldOrderID: oldOrderID, ids: newIDs, in: list)
+            return false
+        }
+    }
+
+    /// Le a prova de cada troca em curso da carteira escolhida (`CancellationWait.replacementState`): pronta, entra na pergunta;
+    /// saiu com aviso, o registro sai e o aviso fica; esperando, calado. Na abertura destravada e ao abrir a lista de ordens.
+    func refreshReplacements(session: AppSession) async {
+        guard session.phase == .unlocked, let wallet = session.selectedWallet, wallet.signs else { return }
+        var ready: [LimitRenewal] = []
+        let pending = LimitReplacements.pending(session.metadata.limitRenewals ?? [], wallet: wallet.id)
+        guard !pending.isEmpty else {
+            readyReplacements = []
+            return
+        }
+        // M3 e M1 das ordens (revisao final de 08/12/2026): a prova e o id da ordem nova. Com o id tentado anotado antes do
+        // envio, quem responde e a rede (`orderPresence`); sem ele, a ordem aberta igual, contra as ordens da rede do registro
+        // LIDAS AGORA (antes vinha a lista em memoria da tela de ordens, vazia na abertura do app). Sem resposta, espera.
+        struct Source: Sendable {
+            let engine: any TradeEngine
+            let account: DerivedAccount
+            let oneInch: Bool
+            let twins: [DualLimitTwin]
+            let records: [OneInchOrderRecord]
+        }
+        var sources = [String: Source]()
+        for chainID in Set(pending.map(\.chainID)) {
+            guard let chain = Chain.all.first(where: { $0.id == chainID }), let engine = TradeEngines.engine(for: chain),
+                  let account = wallet.account(chain) else { continue }
+            sources[chainID] = Source(engine: engine, account: account, oneInch: wallet.usesOneInch(on: chain),
+                                      twins: DualLimitTwinStore.twins(wallet: wallet.id, chain: chain, session: session),
+                                      records: DualLimitTwinStore.oneInchRecords(wallet: wallet.id, chain: chain, session: session))
+        }
+        let reading = sources
+        let settled: LimitReplacements.Settled
+        if let last = lastSettle, last.wallet == wallet.id, last.records == pending, Date().timeIntervalSince(last.at) < 60 {
+            settled = last.result
+        } else {
+            settled = await LimitReplacements.settle(pending, absentSince: absentAttempts, presence: { record in
+                guard let source = reading[record.chainID], let ids = record.replacement?.attemptedOrderIDs else { return .unknown }
+                return await source.engine.orderPresence(ids: ids, account: source.account, oneInchRecords: source.records)
+            }, openOrders: { chainID in
+                guard let source = reading[chainID], source.engine.supportsLimitOrders else { return nil }
+                return try? await source.engine.openOrders(account: source.account, includeOneInch: source.oneInch, twins: source.twins,
+                                                           oneInchRecords: source.records).orders
+            })
+            let seen = Date()
+            for old in settled.absent where absentAttempts[old] == nil { absentAttempts[old] = seen }
+            absentAttempts = absentAttempts.filter { settled.absent.contains($0.key) }
+            lastSettle = (seen, wallet.id, pending, settled)
+        }
+        guard session.phase == .unlocked, session.selectedWallet?.id == wallet.id else { return }
+        for record in pending {
+            // B4: a ordem nova ja saiu: o registro sai, sem perguntar. C4: com a gravacao recusada, fica lembrada como criada
+            // (nunca vira pergunta) e a retirada e tentada de novo na proxima leitura.
+            if let old = record.replacement?.oldOrderID, createdReplacements.contains(old) || settled.created.contains(old) {
+                if forgetReplacement(oldOrderID: old, session: session) { createdReplacements.remove(old) } else { createdReplacements.insert(old) }
+                continue
+            }
+            // Sem resposta da rede sobre a ordem nova: nada e perguntado nesta leitura.
+            if let old = record.replacement?.oldOrderID, settled.waiting.contains(old) { continue }
+            guard let chain = Chain.all.first(where: { $0.id == record.chainID }), let engine = TradeEngines.engine(for: chain),
+                  let account = wallet.account(chain) else { continue }
+            switch await CancellationWait.replacementState(record, engine: engine, account: account, chain: chain) {
+            case .waiting: continue
+            case .ready: ready.append(record)
+            case .gone(let notice):
+                if let old = record.replacement?.oldOrderID { forgetReplacement(oldOrderID: old, session: session) }
+                replacementNotices.append(notice)
+            }
+        }
+        guard session.selectedWallet?.id == wallet.id else { return }
+        readyReplacements = ready
+    }
+
+    /// M3: a ordem nova comparada com o preco de agora (os precos da carteira, na moeda do dono).
+    func resumeCheck(_ record: LimitRenewal, session: AppSession, portfolio: Portfolio) -> (LimitResumeCheck, String)? {
+        guard let chain = Chain.all.first(where: { $0.id == record.chainID }),
+              let sell = TradedAssets.resolve(record.sellAssetID, listed: Self.listed(record.sellAssetID, chain: chain), chain: chain, session: session, portfolio: portfolio),
+              let buy = TradedAssets.resolve(record.buyAssetID, listed: Self.listed(record.buyAssetID, chain: chain), chain: chain, session: session, portfolio: portfolio)
+        else { return nil }
+        let price = { (asset: Asset) in asset.coingeckoID.flatMap { portfolio.quotes[$0]?.price } }
+        let check = LimitResumeCheck.of(amountIn: record.amountIn, minimumOut: record.minimumOut, sellDecimals: sell.decimals,
+                                        buyDecimals: buy.decimals, sellPrice: price(sell), buyPrice: price(buy))
+        let text = check.text(sell: sell.symbol, amount: Fmt.crypto(record.amountIn, decimals: sell.decimals, symbol: "", style: .full),
+                              buy: buy.symbol, minimum: Fmt.crypto(record.minimumOut, decimals: buy.decimals, symbol: "", style: .full))
+        return (check, text)
+    }
+
+    /// A revisao da ordem nova na etapa 2, a partir do registro. As conferencias de hoje sao refeitas la (suporte do par,
+    /// prova de que a antiga nao executou, saldo, autorizacao, preco). Nunca cria nem assina sozinha.
+    func resumeItem(_ record: LimitRenewal, session: AppSession, portfolio: Portfolio) -> TradeReviewFlow.Item? {
+        guard let wallet = session.selectedWallet, wallet.id == record.walletID, let chain = Chain.all.first(where: { $0.id == record.chainID }),
+              let account = wallet.account(chain), let old = LimitReplacements.oldOrder(record, chain: chain),
+              let sell = TradedAssets.resolve(record.sellAssetID, listed: Self.listed(record.sellAssetID, chain: chain), chain: chain,
+                                              session: session, portfolio: portfolio),
+              let buy = TradedAssets.resolve(record.buyAssetID, listed: Self.listed(record.buyAssetID, chain: chain), chain: chain,
+                                             session: session, portfolio: portfolio)
+        else { return nil }
+        let request = LimitOrderRequest(walletID: wallet.id, chain: chain, account: account, sell: sell, buy: buy, amountIn: record.amountIn,
+                                        minimumOut: record.minimumOut,
+                                        validFor: record.validFor == CoWProtocol.untilCancelledValidity ? nil : record.validFor,
+                                        signsOnColdDevice: wallet.isCold,
+                                        venue: record.book)
+        var item = TradeReviewFlow.Item(kind: .limit(request), chain: chain, fiat: nil)
+        item.cancelFirst = TradeReviewFlow.Replacement(order: old, via: .onchain)
+        item.resumeFrom = record
+        item.renewLimit = record.replacement?.renewLimit == true
+        item.replacesRenewal = record.replacement?.oldOrderID
+        return item
     }
 
     func forget(_ orderID: String, session: AppSession) {
@@ -104,7 +317,10 @@ final class LimitRenewalCenter {
     /// Le na rede as ordens vencidas da carteira escolhida. Executada ou cancelada sai da
     /// lista; vencida com algo a vender vira pergunta; sem resposta da rede, fica para a
     /// proxima vez.
-    func refresh(session: AppSession) async {
+    ///
+    /// `portfolio`: de onde sai o token fora da lista que a carteira tem (`TradedAssets.resolve`). Sem ele, o token fora da
+    /// lista ainda sai dos adicionados e dos ja negociados.
+    func refresh(session: AppSession, portfolio: Portfolio? = nil) async {
         // A Escalibur Cold tambem refaz a ordem vencida: a pergunta abre a mesma revisao, e ela assina no aparelho.
         guard session.phase == .unlocked, let wallet = session.selectedWallet, wallet.signs else { return }
         #if DEBUG
@@ -114,14 +330,24 @@ final class LimitRenewalCenter {
         let mine = generation
         let now = Date()
         var found: [DueRenewal] = []
-        for record in session.metadata.limitRenewals ?? [] where record.walletID == wallet.id && record.expiresAt <= now {
-            guard let chain = Chain.all.first(where: { $0.id == record.chainID }), let engine = TradeEngines.engine(for: chain), let account = wallet.account(chain),
-                  let sell = Self.listed(record.sellAssetID, chain: chain), let buy = Self.listed(record.buyAssetID, chain: chain)
+        for record in session.metadata.limitRenewals ?? [] where record.walletID == wallet.id && record.expiresAt <= now && !record.isReplacement
+            && !LimitReplacements.inReplacement(record.orderID, list: session.metadata.limitRenewals ?? []) {
+            // So a rede sem motor ou a carteira sem conta nela esquecem o registro.
+            guard let chain = Chain.all.first(where: { $0.id == record.chainID }), let engine = TradeEngines.engine(for: chain), let account = wallet.account(chain)
             else {
                 forget(record.orderID, session: session)
                 continue
             }
-            // Pela rede, em qualquer livro (`renewalLeft`): sem resposta, fica para a proxima vez.
+            // M1 (revisao final de 08/12/2026): o token fora da lista (o adicionado, o que a carteira tem, o ja negociado) e
+            // resolvido como na retomada da troca (`resumeCheck`, `resumeItem`). Antes so valia o da lista, e o "Refazer quando
+            // vencer" de uma ordem com token fora dela era esquecido calado (o Android ja perguntava). Sem resolver agora, o
+            // registro fica para a proxima leitura.
+            guard let sell = Self.resolved(record.sellAssetID, chain: chain, session: session, portfolio: portfolio),
+                  let buy = Self.resolved(record.buyAssetID, chain: chain, session: session, portfolio: portfolio)
+            else { continue }
+            // Pela rede, em qualquer livro (`renewalLeft`): sem resposta, fica para a proxima vez. O relogio do aparelho (o
+            // `expiresAt <= now` acima) e so o filtro de quais registros vale a pena ler: quem diz que a ordem venceu e a hora
+            // da rede, dentro do `renewalLeft` (pentest final de 07/12/2026).
             switch await engine.renewalLeft(record, account: account, now: now) {
             case .unknown, .open:
                 continue
@@ -134,6 +360,8 @@ final class LimitRenewalCenter {
                 ))
             }
         }
+        // As trocas de ordem que morreram na espera (M4): a pergunta, ou o aviso de que sairam.
+        await refreshReplacements(session: session)
         // A ultima leitura, da carteira que ainda e a escolhida e ainda existe, com o app destravado.
         guard generation == mine, session.phase == .unlocked, session.selectedWallet?.id == wallet.id,
               session.metadata.wallets.contains(where: { $0.id == wallet.id }) else { return }
@@ -154,6 +382,13 @@ final class LimitRenewalCenter {
         TokenRegistry.assets(on: chain).first { $0.id == id }
     }
 
+    /// O ativo de um registro: o da lista ou, fora dela, o adicionado, o que a carteira tem (com `portfolio`) ou o ja negociado.
+    static func resolved(_ id: String, chain: Chain, session: AppSession, portfolio: Portfolio?) -> Asset? {
+        if let listed = listed(id, chain: chain) { return listed }
+        if let portfolio { return TradedAssets.resolve(id, listed: nil, chain: chain, session: session, portfolio: portfolio) }
+        return session.metadata.customTokens.first { $0.id == id } ?? session.metadata.tradedAssets?.first { $0.id == id }
+    }
+
     // MARK: Aviso
 
     /// Um resumo do UID, e nao o UID: o pedido de notificacao fica no armazenamento do sistema, fora do cofre, e o
@@ -171,6 +406,31 @@ final class LimitRenewalCenter {
     }
 
     static func noticeID(_ orderID: String) -> String { "ordem-limite.\(digest(orderID))" }
+
+    /// O aviso da edicao interrompida: a ordem antiga foi cancelada e o app saiu da frente (ou travou) antes de a nova ser
+    /// criada. Um so, sem ativo nem valor (a tela bloqueada nao conta o que a carteira tem). `afterMinutes`: o tempo que a
+    /// rede leva para o cancelamento ficar definitivo; zero, agora.
+    static let editReminderID = "ordem-limite.edicao-pendente"
+
+    static func scheduleEditReminder(afterMinutes minutes: Int) {
+        // Modo calculadora: nenhum aviso sai (a guarda unica, `CalculatorMode`).
+        guard CalculatorMode.notificationsAllowed else { return }
+        let content = UNMutableNotificationContent()
+        content.title = String(localized: "Falta criar a ordem nova")
+        content.body = String(localized: "A ordem antiga já foi cancelada e a nova ainda não existe. Abra a Escalibur para criar.")
+        content.sound = .default
+        content.categoryIdentifier = category
+        content.userInfo = ["ordem": "1"]
+        let request = UNNotificationRequest(
+            identifier: editReminderID, content: content,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: TimeInterval(max(1, minutes * 60)), repeats: false)
+        )
+        UNUserNotificationCenter.current().add(request)
+    }
+
+    static func cancelEditReminder() {
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [editReminderID])
+    }
 
     /// O aviso nao diz ativo nem valor: a tela bloqueada nao conta o que a carteira tem.
     static func scheduleNotice(_ record: LimitRenewal) {
@@ -234,6 +494,212 @@ enum NoticeMigration {
             await LimitOrderWatch.shared.rescheduleWarnings()
             guard still() else { return }
             NoticeKey.mark(marker)
+        }
+    }
+}
+
+/// Os registros das gemeas das ordens nas duas nos metadados (`DualLimitTwin`, do Kit): entram no envio, saem quando vencem.
+/// A lista de ordens abertas grava o que o motor devolve (`openOrders(account:includeOneInch:twins:)`).
+@MainActor
+enum DualLimitTwinStore {
+    /// Grava o registro das gemeas. A gravacao recusada volta como erro: a tela de concluida diz que o registro nao ficou
+    /// (revisao de seguranca de 07/12/2026), em vez de a ordem parecer acompanhada sem estar.
+    static func add(_ twin: DualLimitTwin, session: AppSession) throws {
+        var list = session.metadata.dualTwins ?? []
+        list.removeAll { $0.id == twin.id }
+        list.append(twin)
+        session.metadata.dualTwins = list
+        try session.persist()
+    }
+
+    /// O que gravar antes de a ordem da 1inch sair (`TradeEngine.oneInchSigning`): o registro da ordem, o das gemeas (nas
+    /// duas) e a marca de que a carteira usou a 1inch nesta rede, numa gravacao so, com o aparelho destravado. Erro: nada
+    /// ficou gravado, e quem chama avisa.
+    static func addSigning(_ signing: OneInchSigning, chain: Chain, session: AppSession) throws {
+        session.metadata.oneInchOrders = OneInchOrderRecords.adding(signing.record, to: session.metadata.oneInchOrders)
+        if let twin = signing.twin {
+            var list = session.metadata.dualTwins ?? []
+            list.removeAll { $0.id == twin.id }
+            list.append(twin)
+            session.metadata.dualTwins = list
+        }
+        if let index = session.metadata.wallets.firstIndex(where: { $0.id == signing.record.walletID }) {
+            var chains = session.metadata.wallets[index].oneInchChains ?? []
+            chains.insert(chain.id)
+            session.metadata.wallets[index].oneInchChains = chains
+        }
+        try session.persist()
+    }
+
+    /// Os registros das ordens da 1inch da carteira nesta rede, para o motor: os dos metadados e os que a gravacao recusou,
+    /// da memoria (`OneInchSigningMemory`).
+    static func oneInchRecords(wallet: UUID, chain: Chain, session: AppSession) -> [OneInchOrderRecord] {
+        allOneInchRecords(session).filter { $0.walletID == wallet && $0.chainID == chain.id }
+    }
+
+    /// Todos os registros das gemeas: os dos metadados e os que a gravacao recusou, da memoria (`OneInchSigningMemory`, o
+    /// mesmo do Android). Sem o registro, a da CoW apareceria como uma ordem simples, com o Editar, enquanto a da 1inch vive
+    /// (pentest final de 07/12/2026).
+    static func allTwins(_ session: AppSession) -> [DualLimitTwin] {
+        OneInchSigningMemory.shared.twins(adding: session.metadata.dualTwins ?? [])
+    }
+
+    static func allOneInchRecords(_ session: AppSession) -> [OneInchOrderRecord] {
+        OneInchSigningMemory.shared.records(adding: session.metadata.oneInchOrders ?? [])
+    }
+
+    /// O registro das gemeas da ordem da CoW com este UID.
+    static func twin(cowUID: String, session: AppSession) -> DualLimitTwin? {
+        allTwins(session).first { $0.cowUID.lowercased() == cowUID.lowercased() }
+    }
+
+    /// Os registros que a gravacao recusou no envio vao de novo aos metadados (agora, ou no proximo destravar); o que ja esta
+    /// la sai da memoria. O de carteira removida sai sem gravar. A lista de ordens chama a cada leitura.
+    static func saveUnsaved(session: AppSession) {
+        let pending = OneInchSigningMemory.shared.pending()
+        guard !pending.isEmpty else { return }
+        for item in pending {
+            let signing = item.signing, chain = item.chain
+            let saved = session.metadata.oneInchOrders?.contains { $0.orderHash == signing.record.orderHash } == true
+                && (signing.twin == nil || session.metadata.dualTwins?.contains { $0.id == signing.twin?.id } == true)
+            if saved || !session.metadata.wallets.contains(where: { $0.id == signing.record.walletID }) {
+                OneInchSigningMemory.shared.forget(hash: signing.record.orderHash)
+                continue
+            }
+            session.whenUnlocked { session in
+                guard session.metadata.wallets.contains(where: { $0.id == signing.record.walletID }) else { return }
+                try? addSigning(signing, chain: chain, session: session)
+            }
+        }
+    }
+
+    /// O cancelamento da CoW na rede que saiu (`TradeSubmission.cowCancels`): a transacao e a base no registro das gemeas, se
+    /// a ordem tem um, para o vigia provar que ela nao executou antes. So destravado; a gravacao recusada volta como erro. A
+    /// etapa 2 da edicao usa a copia da propria tela de qualquer jeito.
+    static func noteCoWCancel(_ reference: CoWCancelReference, session: AppSession) throws {
+        let uid = reference.uidText
+        guard var list = session.metadata.dualTwins, let index = list.firstIndex(where: { $0.cowUID.lowercased() == uid }) else { return }
+        guard session.phase == .unlocked else { throw WalletError.locked }
+        list[index].note(cowCancel: reference)
+        session.metadata.dualTwins = list
+        try session.persist()
+    }
+
+    /// A prova do cancelamento da CoW lida (`CancellationWait.untilCoWCancelled`): fica no registro das gemeas, se ha um.
+    static func noteCoWProved(uid: String, session: AppSession) {
+        let uid = uid.lowercased()
+        session.whenUnlocked { session in
+            guard var list = session.metadata.dualTwins, let index = list.firstIndex(where: { $0.cowUID.lowercased() == uid }) else { return }
+            list[index].cowCancelProved = true
+            session.metadata.dualTwins = list
+            try? session.persist()
+        }
+    }
+
+    /// Os registros que a leitura mostrou encerrados (a faixa fechada na rede ou o prazo passado) saem; o resto fica.
+    static func applyOneInchRead(closed: Set<String>, session: AppSession) {
+        guard !closed.isEmpty else { return }
+        session.whenUnlocked { session in
+            let old = session.metadata.oneInchOrders ?? []
+            let list = OneInchOrderRecords.afterRead(old, closed: closed, wallets: Set(session.metadata.wallets.map(\.id)))
+            guard list != old else { return }
+            session.metadata.oneInchOrders = list.isEmpty ? nil : list
+            try? session.persist()
+        }
+    }
+
+    /// O cancelamento da 1inch que saiu (`TradeSubmission.oneInchCancels`): a transacao e a base, no registro das gemeas e no
+    /// da ordem com este hash, para a prova de que ele chegou antes de qualquer execucao (a renovacao e o vigia). So
+    /// destravado; a gravacao recusada volta como erro, e a tela diz isso (revisao de 07/12/2026). A copia na memoria
+    /// (`OneInchCancelMemory`) fica de qualquer jeito.
+    static func noteOneInchCancel(_ reference: OneInchCancelReference, session: AppSession) throws {
+        OneInchCancelMemory.remember(reference)
+        guard session.phase == .unlocked else { throw WalletError.locked }
+        let hash = reference.hashText
+        if var list = session.metadata.dualTwins, let index = list.firstIndex(where: { $0.oneInchHash.lowercased() == hash }) {
+            list[index].oneInchCancelTx = reference.transaction
+            list[index].oneInchCancelBase = reference.base
+            list[index].oneInchCancelProved = nil
+            session.metadata.dualTwins = list
+        }
+        session.metadata.oneInchOrders = OneInchOrderRecords.noting(cancel: reference.transaction, base: reference.base, hash: hash,
+                                                                    in: session.metadata.oneInchOrders)
+        try session.persist()
+    }
+
+    /// A prova lida (`CancellationWait.untilOneInchClosed`): fica no registro das gemeas e no da ordem, e a faixa fechada
+    /// basta dali em diante. A gravacao recusada volta como erro: a prova e refeita na proxima vez.
+    static func noteOneInchProved(hash: String, session: AppSession) throws {
+        OneInchCancelMemory.markProved(hash: hash)
+        guard session.phase == .unlocked else { throw WalletError.locked }
+        let hash = hash.lowercased()
+        if var list = session.metadata.dualTwins, let index = list.firstIndex(where: { $0.oneInchHash.lowercased() == hash }) {
+            list[index].oneInchCancelProved = true
+            session.metadata.dualTwins = list
+        }
+        if var records = session.metadata.oneInchOrders, let index = records.firstIndex(where: { $0.orderHash == hash }) {
+            records[index].cancelProved = true
+            session.metadata.oneInchOrders = records
+        }
+        try session.persist()
+    }
+
+    /// O cancelamento da 1inch desta ordem para a prova: o que esta tela enviou (`sent`), o do registro das gemeas, o do
+    /// registro da ordem e o da memoria (`OneInchCancelMemory`), nesta ordem; o primeiro com a base vale. Provado em qualquer
+    /// um deles com a mesma transacao, vale provado.
+    static func cancelReference(hash: String, session: AppSession, sent: [OneInchCancelReference] = []) -> OneInchCancelReference? {
+        let hash = hash.lowercased()
+        let twin = allTwins(session).first { $0.oneInchHash.lowercased() == hash }
+        let record = oneInchRecord(hash: hash, session: session)
+        let candidates = sent.filter { $0.hashText == hash }
+            + [twin.flatMap(OneInchCancelReference.init(twin:)), record.flatMap(OneInchCancelReference.init(record:)),
+               OneInchCancelMemory.reference(hash: hash)].compactMap { $0 }
+        guard var chosen = candidates.first(where: { $0.base != nil }) ?? candidates.first else { return nil }
+        if candidates.contains(where: { $0.transaction.lowercased() == chosen.transaction.lowercased() && $0.proved }) { chosen.proved = true }
+        return chosen
+    }
+
+    /// A faixa de uma ordem da 1inch da lista: do registro local, ou dos traits da ordem (a da lista ou a refeita da gemea).
+    static func oneInchSlot(of order: OpenOrder, session: AppSession) -> UInt64? {
+        if let record = oneInchRecord(hash: order.id, session: session) { return record.slot }
+        guard let traits = order.oneInchOrder?.makerTraits ?? order.oneInchTwinTraits else { return nil }
+        let slot = OneInchNonces.slot(ofNonce: OneInchProtocol.nonce(ofTraits: traits))
+        return OneInchNonces.slotRange.contains(slot) ? slot : nil
+    }
+
+    /// O registro da ordem da 1inch com este hash, se o app guardou.
+    static func oneInchRecord(hash: String, session: AppSession) -> OneInchOrderRecord? {
+        allOneInchRecords(session).first { $0.orderHash == hash.lowercased() }
+    }
+
+    /// Tira os registros de uma ordem da 1inch que nao saiu do aparelho. A gravacao recusada volta como erro: a tela diz que
+    /// ela pode aparecer na lista ate vencer (revisao de 07/12/2026).
+    static func removeUnsent(_ signing: OneInchSigning, session: AppSession) throws {
+        OneInchSigningMemory.shared.forget(hash: signing.record.orderHash)
+        guard session.phase == .unlocked else { throw WalletError.locked }
+        session.metadata.oneInchOrders?.removeAll { $0.orderHash == signing.record.orderHash }
+        if session.metadata.oneInchOrders?.isEmpty == true { session.metadata.oneInchOrders = nil }
+        if let twin = signing.twin { session.metadata.dualTwins?.removeAll { $0.id == twin.id } }
+        if session.metadata.dualTwins?.isEmpty == true { session.metadata.dualTwins = nil }
+        try session.persist()
+    }
+
+    /// As da carteira nesta rede, para o motor.
+    static func twins(wallet: UUID, chain: Chain, session: AppSession) -> [DualLimitTwin] {
+        allTwins(session).filter { $0.walletID == wallet && $0.chainID == chain.id }
+    }
+
+    /// O que o motor devolveu: `read`, os ids que foram a ele (so das redes que responderam); `fresh`, os que voltaram (sem os
+    /// aposentados). Junta por id aos guardados agora (`DualLimitTwin.afterRead`, o mesmo do Android): o lido e devolvido e
+    /// atualizado (o que a rede ja mostrou so cresce), o lido e aposentado sai, e o resto fica (uma gemea gravada durante a
+    /// leitura nao some). Nada volta de uma carteira removida durante a leitura.
+    static func applyRead(read: Set<String>, fresh: [DualLimitTwin], session: AppSession) {
+        session.whenUnlocked { session in
+            let old = session.metadata.dualTwins ?? []
+            let list = DualLimitTwin.afterRead(old, read: read, returned: fresh, wallets: Set(session.metadata.wallets.map(\.id)))
+            guard list != old else { return }
+            session.metadata.dualTwins = list.isEmpty ? nil : list
+            try? session.persist()
         }
     }
 }

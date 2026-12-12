@@ -20,6 +20,33 @@ enum DebugDemo {
     static var arguments: [String] { ProcessInfo.processInfo.arguments }
     static var enabled: Bool { arguments.contains("-demo") }
 
+    /// `-sem-outra-chave` (so junto com `-demo`): a carteira de teste conta como conferida e limpa em todas as redes. Na rede
+    /// de verdade, outras pessoas controlam varias contas dela (o contrato EIP-7702 na Ethereum, que fecha todas as EVM, outra
+    /// chave no XRP Ledger, o dono trocado na Solana e na Tron), e os testes que precisam do endereco nunca passariam. So na
+    /// memoria desta sessao (`AppSession.debugCleanDemoControl`): nada disto vai para o disco, e outra carteira nao muda.
+    static var foreignControlClean: Bool { enabled && arguments.contains("-sem-outra-chave") }
+
+    /// `-rede-gravada <pasta>` (so junto com `-demo`): a lista do Mercado e as redes de uma moeda (`CoinSearchStore.coin`)
+    /// leem as respostas gravadas do CoinGecko e do CoinPaprika na pasta (App/EscaliburWalletUITests/Fixtures/rede-gravada),
+    /// e nao a rede: os testes de interface que dependem delas nao caem quando a cota publica dos dois acaba neste Mac. So o
+    /// transporte muda: o HTTPClient (a lista de hosts, o teto da resposta), a leitura e as conferencias sao as de sempre, nos
+    /// bytes gravados. Qualquer outro pedido por este cliente falha como sem internet (`RecordedNetwork`).
+    static let recordedNetwork: HTTPClient? = {
+        guard enabled, RecordedNetwork.folder != nil else { return nil }
+        return HTTPClient.debugReplacingTransport(with: RecordedNetwork.self)
+    }()
+
+    /// O Mercado das respostas gravadas: um so na sessao, com o cache dele, como o `MarketService.shared`.
+    static let recordedMarket: MarketService? = recordedNetwork.map { MarketService(client: $0) }
+
+    /// A conta EVM da frase de teste (m/44'/60'/0'/0/0), a mesma nas fixtures dos testes do app. A carteira de teste e a que tem
+    /// esta conta: a importada pelo `-demo` e a fria do `-fria`, que leva as contas dela.
+    static let evmAddress = "0x9858effd232b4033e47d90003d41ec34ecaeda94"
+
+    static func isDemoWallet(_ wallet: WalletMeta) -> Bool {
+        wallet.accounts.contains { Chain.find($0.chainID)?.family == .evm && $0.address.lowercased() == evmAddress }
+    }
+
     /// Espera a Carteira assentar antes de abrir uma tela por cima: apresentada durante a
     /// troca da abertura para as abas, a tela as vezes nao abria (testes de interface).
     static func settle() async {
@@ -219,6 +246,14 @@ enum DebugDemo {
                 router.tab = .market
                 router.pendingCoinID = "bitcoin"
             case "trocar", "trocar-grande", "trocar-xrp", "trocar-recebe", "trocar-shina", "trocar-sem-comparacao": router.tab = .trade
+            // `-tela trocar-usdt-bnb` com `-saldo-shib`: 1 milhao de SHIB de exemplo na Ethereum, so na tela, para a busca do que
+            // comprar na BNB Chain achar a SHIB de la sem rede (revisao de privacidade de 10/12/2026).
+            case "trocar-usdt-bnb":
+                router.tab = .trade
+                if arguments.contains("-saldo-shib"),
+                   let shib = TokenRegistry.tokens.first(where: { $0.chainID == "ethereum" && $0.coingeckoID == "shiba-inu" }) {
+                    portfolio?.debugHoldings["ethereum"] = [Holding(asset: shib, amount: BigUInt(1_000_000) * BigUInt.power(of: 10, 18))]
+                }
             case "limite", "limite-xrp", "limite-recebe", "limite-compra", "limite-venda", "limite-bnb", "limite-compra-bnb":
                 router.tab = .trade
                 router.tradeMode = .limit
@@ -384,6 +419,10 @@ struct DemoEnvelopes: ViewModifier {
     /// e a leitura do contrato num estado fixo.
     @State private var addReading = false
     @State private var tradeStage: TradeReviewFlow.Stage?
+    /// `-tela contratos` e `-tela contratos-vazio`: Ajustes, Seguranca, Contratos instalados na conta, com leituras de mentira.
+    @State private var contracts = false
+    /// `-tela contratos-remover`: a remocao de um contrato na Base, na revisao, com linhas de exemplo.
+    @State private var contractRemoval: RemoveDelegationTarget?
     @State private var shown = false
 
     /// Uma carteira sorteada agora, so com os enderecos (nada e gravado): a que nunca foi usada.
@@ -474,6 +513,8 @@ struct DemoEnvelopes: ViewModifier {
                 }
             }
             .fullScreenCover(item: $sealing) { wallet in SealEnvelopeFlow(wallet: wallet) { sealing = nil } }
+            .fullScreenCover(isPresented: $contracts) { NavigationStack { InstalledContractsView() } }
+            .fullScreenCover(item: $contractRemoval) { RemoveDelegationSheet(target: $0) { _ in } }
             .fullScreenCover(isPresented: $widgetPreview) { WidgetPreviewScreen() }
             .fullScreenCover(isPresented: $opening) { OpenEnvelopeFlow(initialURL: DebugDemo.envelopeURL) { opening = false } }
             .fullScreenCover(item: $newWallet) { screen in
@@ -540,8 +581,51 @@ struct DemoEnvelopes: ViewModifier {
                 if DebugDemo.screen == "carregando" { tradeStage = .planning }
                 if ["enviando", "enviando-ethereum"].contains(DebugDemo.screen) { tradeStage = .sending }
                 if DebugDemo.screen == "ordem-criada" { tradeStage = .done }
+                if ["contratos", "contratos-vazio"].contains(DebugDemo.screen) { contracts = true }
+                if DebugDemo.screen == "contratos-remover", let account = first.account(.base) {
+                    contractRemoval = RemoveDelegationTarget(walletID: first.id, chain: .base, account: account)
+                }
                 newWallet = DebugDemo.screen.flatMap(DemoNewWallet.init(rawValue:))
             }
+    }
+}
+
+/// `-tela contratos`, `-tela contratos-vazio` e `-tela contratos-remover`: a tela de Contratos instalados na conta e a
+/// remocao com leituras de mentira, sem ir a rede. Em `contratos`, a Base tem um contrato instalado, a Avalanche nao
+/// responde e as outras estao limpas; em `contratos-vazio`, todas limpas. Na remocao, a revisao tem linhas de exemplo e o
+/// deslizar nao assina nada (nao ha plano).
+enum DemoContracts {
+    static var active: Bool { DebugDemo.screen?.hasPrefix("contratos") == true }
+    static let delegate = "0x63c0c19a282a1B52b07dD5a65b58948A07DAE32B"
+
+    /// A leitura de mentira de uma rede, depois de uma espera (para o andamento aparecer); nil fora da demonstracao.
+    static func read(_ chain: Chain) async -> EVMDelegationRevokeEngine.Reading? {
+        guard active else { return nil }
+        let index = Chain.all.firstIndex { $0.id == chain.id } ?? 0
+        try? await Task.sleep(for: .milliseconds(650 + 230 * (index % 4)))
+        if DebugDemo.screen == "contratos-vazio" { return .clean }
+        switch chain.id {
+        case "base": return (try? EVMAddress(delegate)).map { .delegated($0) } ?? .clean
+        case "avalanche": return .unknown
+        default: return .clean
+        }
+    }
+
+    /// A revisao de exemplo, com as linhas na ordem do plano de verdade (`EVMPlanner.planDelegationRevoke`).
+    static func review(_ target: RemoveDelegationTarget) -> PlanReview? {
+        guard active else { return nil }
+        let chain = target.chain
+        let contract = (try? EVMAddress(delegate))?.checksummed ?? delegate
+        let account = (try? EVMAddress(target.account.address))?.checksummed ?? target.account.address
+        return PlanReview(kind: .removeDelegation, title: EVMDelegationRevokeText.title, lines: [
+            .init(kitText("Rede"), chain.name),
+            .init(kitText("Conta"), account, verbatim: true),
+            .init(kitText("Contrato instalado"), contract, verbatim: true),
+            .init(kitText("O que esta transação faz"), kitText("Tira o contrato da conta nesta rede. Não move saldo.")),
+            .init(kitText("Taxa estimada"), "0,0000041\u{00A0}\(chain.nativeSymbol)"),
+            .init(kitText("Taxa máxima"), "0,0000093\u{00A0}\(chain.nativeSymbol)"),
+            .init(kitText("Nonce"), "12"),
+        ])
     }
 }
 
@@ -888,6 +972,76 @@ struct KeychainListingProbe: View {
         guard let items = d.items, let wallets = d.wallets else { return "listagem \(mode): erro \(d.status)" }
         return "listagem \(mode)\(path): \(wallets) carteiras, \(items) itens, codigo \(d.status)"
     }
+}
+
+/// O transporte de `-rede-gravada` (`DebugDemo.recordedNetwork`): responde so os pedidos GET destes enderecos, exatamente
+/// como o app os monta, com o arquivo da resposta real; o resto (outro endereco, outro metodo, arquivo que falta) falha
+/// como sem internet. Os arquivos ficam em App/EscaliburWalletUITests/Fixtures/rede-gravada, gravados com o curl destes
+/// mesmos enderecos (publicos, sem chave e sem nada do dono): `curl -fsS --proto '=https' -o <arquivo> '<endereco>'`.
+final class RecordedNetwork: URLProtocol, @unchecked Sendable {
+    /// Endereco, como sai do app, e o arquivo da resposta.
+    static let answers: [String: String] = [
+        // A lista do Mercado (MarketService.geckoMarkets), em real: o simulador dos testes e pt_BR.
+        "https://api.coingecko.com/api/v3/coins/markets?vs_currency=brl&order=market_cap_desc&per_page=100&page=1&sparkline=true&price_change_percentage=24h&precision=full":
+            "coingecko-mercado-brl.json",
+        // As redes da SHIB pelas duas fontes (CoinCatalog.coinAllNetworks): a moeda no CoinGecko, a busca e a moeda no CoinPaprika.
+        "https://api.coingecko.com/api/v3/coins/shiba-inu?localization=false&tickers=false&market_data=false&community_data=false&developer_data=false&sparkline=false":
+            "coingecko-moeda-shiba-inu.json",
+        "https://api.coinpaprika.com/v1/search/?q=SHIB&c=currencies&limit=20": "coinpaprika-busca-shib.json",
+        "https://api.coinpaprika.com/v1/coins/shib-shiba-inu": "coinpaprika-moeda-shib-shiba-inu.json",
+    ]
+
+    /// A pasta das respostas, do argumento `-rede-gravada <pasta>`.
+    static let folder: URL? = {
+        let arguments = DebugDemo.arguments
+        guard let index = arguments.firstIndex(of: "-rede-gravada"), arguments.indices.contains(index + 1) else { return nil }
+        return URL(fileURLWithPath: arguments[index + 1], isDirectory: true)
+    }()
+
+    /// `-rede-gravada-atraso <segundos>` (de 0 a 10): cada resposta gravada espera esse tempo antes de chegar, para o teste de
+    /// interface ver, sem corrida, o estado de espera de quem pergunta (o "Conferindo o contrato…" da troca, 11/12/2026).
+    static let delay: TimeInterval = {
+        let arguments = DebugDemo.arguments
+        guard let index = arguments.firstIndex(of: "-rede-gravada-atraso"), arguments.indices.contains(index + 1),
+              let seconds = TimeInterval(arguments[index + 1]) else { return 0 }
+        return min(max(seconds, 0), 10)
+    }()
+
+    private let lock = NSLock()
+    private var stopped = false
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard Self.delay > 0 else { return answer() }
+        // A resposta volta na thread que chamou `startLoading`, como o `URLProtocol` pede.
+        nonisolated(unsafe) let thread = Thread.current
+        DispatchQueue.global().asyncAfter(deadline: .now() + Self.delay) { [self] in
+            perform(#selector(answerLater), on: thread, with: nil, waitUntilDone: false, modes: [RunLoop.Mode.common.rawValue])
+        }
+    }
+
+    @objc private func answerLater() {
+        guard !lock.withLock({ stopped }) else { return }
+        answer()
+    }
+
+    private func answer() {
+        guard request.httpMethod == "GET", let url = request.url, let name = Self.answers[url.absoluteString], let folder = Self.folder,
+              let body = try? Data(contentsOf: folder.appendingPathComponent(name)),
+              let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                             headerFields: ["Content-Type": "application/json", "Content-Length": String(body.count)])
+        else {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() { lock.withLock { stopped = true } }
 }
 #endif
 

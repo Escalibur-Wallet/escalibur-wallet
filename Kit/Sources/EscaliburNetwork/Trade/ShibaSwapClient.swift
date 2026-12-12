@@ -40,7 +40,9 @@ public struct ShibaSwapClient: TradeQuoteSource {
         }
         guard let best else { throw TradeProviderError.noRoute(.shibaswap) }
 
-        let minimum = intent.minimumOut(forExpected: best.amountOut)
+        // Na cotacao, o da tolerancia do dono; no plano, nunca abaixo do minimo que a tela mostrou.
+        // Com a taxa do token, sobre o que chega a carteira: o router (`...SupportingFeeOnTransferTokens`) mede o saldo de `to`.
+        let minimum = intent.plannedMinimumOut(forExpected: intent.transferFee?.delivered(best.amountOut) ?? best.amountOut)
         let deadline = UInt64(Date().addingTimeInterval(min(intent.routerDeadline, TradeValidator.maxDeadline)).timeIntervalSince1970)
         let built: (data: [UInt8], value: BigUInt)
         do {

@@ -100,8 +100,9 @@ let package = Package(
             ] + fortify
         ),
         // A swift-crypto da Apple (Sources/SwiftCrypto, travada por digesto em swift-crypto.lock),
-        // so fora das plataformas Apple: o mesmo CryptoKit, sobre a BoringSSL, para o build
-        // Android. No iOS e no macOS o nucleo usa o CryptoKit do sistema, e nada disto compila.
+        // fora das plataformas Apple: o mesmo CryptoKit, sobre a BoringSSL, para o build Android.
+        // No iOS e no macOS o nucleo usa o CryptoKit do sistema; ali a BoringSSL compila so para
+        // a conferencia ML-DSA-87 da lista de versoes (EscaliburCore/Release, 03/12/2026).
         .target(
             name: "CCryptoBoringSSL",
             path: "Sources/SwiftCrypto/CCryptoBoringSSL",
@@ -150,9 +151,10 @@ let package = Package(
         .target(
             name: "EscaliburCore",
             dependencies: [
-                "CSecp256k1", "CArgon2",
+                // A BoringSSL tambem no iPhone e no Mac desde 03/12/2026, so para conferir a assinatura ML-DSA-87 da lista de
+                // versoes (Release/MLDSA87Verifier.swift): o CryptoKit so traz ML-DSA no iOS 26, e o app vai do 17.
+                "CSecp256k1", "CArgon2", "CCryptoBoringSSL",
                 .target(name: "Crypto", condition: .when(platforms: foraDaApple)),
-                .target(name: "CCryptoBoringSSL", condition: .when(platforms: foraDaApple)),
             ],
             path: "Sources/EscaliburCore",
             resources: [.copy("Resources/Wordlists"), .copy("Resources/Forca")]
@@ -184,7 +186,7 @@ let package = Package(
         ),
         .testTarget(
             name: "EscaliburCoreTests",
-            dependencies: ["EscaliburCore", .target(name: "Crypto", condition: .when(platforms: foraDaApple))],
+            dependencies: ["CCryptoBoringSSL", "EscaliburCore", .target(name: "Crypto", condition: .when(platforms: foraDaApple))],
             path: "Tests/EscaliburCoreTests",
             resources: [.copy("Fixtures")]
         ),
@@ -201,7 +203,7 @@ let package = Package(
         ),
         .testTarget(
             name: "EscaliburNetworkTests",
-            dependencies: ["EscaliburNetwork", .target(name: "Crypto", condition: .when(platforms: foraDaApple))],
+            dependencies: ["CCryptoBoringSSL", "EscaliburNetwork", .target(name: "Crypto", condition: .when(platforms: foraDaApple))],
             path: "Tests/EscaliburNetworkTests",
             resources: [.copy("Fixtures"), .copy("FixturesB"), .copy("FixturesSolana")]
         ),

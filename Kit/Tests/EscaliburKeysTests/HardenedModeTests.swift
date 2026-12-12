@@ -1000,7 +1000,7 @@ struct HardenedModeTests {
         #expect(vault.failureCount() == 0)
     }
 
-    @Test("A kand.qualquer so embrulha o miolo: o duble acusa e recusa a RK e qualquer coisa que nao seja o ECIES da kand.pin; o SE recusa 32 bytes")
+    @Test("A kand.qualquer so embrulha o miolo: o duble acusa e recusa a RK e qualquer coisa que nao seja o ECIES da kand.pin")
     func anyOnlyWrapsMiddle() throws {
         let wrapper = SoftwareWrapper()
         try wrapper.createKey(.hardenedBiometryAny)
@@ -1011,9 +1011,6 @@ struct HardenedModeTests {
         withKnownIssue("o duble registra a quebra da invariante") {
             _ = try wrapper.wrap(SecureBytes.from(Array(repeating: 1, count: 160)), slot: .hardenedBiometryAny)
         }
-        #if canImport(Security)
-        #expect(throws: EnclaveError.self) { try SecureEnclaveWrapper().wrap(rk, slot: .hardenedBiometryAny) }
-        #endif
     }
 
     // MARK: Desligar e o A1
@@ -1278,7 +1275,7 @@ struct HardenedModeTests {
     }
 
     @Test("Descartar o rosto com o Face ID na tela volta na hora, e o rosto que confirma depois nao vale (auditoria de 03/11/2026)")
-    func discardWhileFaceOnScreen() throws {
+    func discardWhileFaceOnScreen() async throws {
         let (vault, _, wrapper, rk) = try makeHardened(.continue)
         let onScreen = DispatchSemaphore(value: 0)
         let answer = DispatchSemaphore(value: 0)
@@ -1297,8 +1294,8 @@ struct HardenedModeTests {
         }.start()
         // Prazos largos: os outros testes do cofre rodam ao mesmo tempo e pesam. Com o descarte preso
         // na trava do cofre, ele nao terminaria nunca enquanto o rosto estivesse na tela.
-        let shown = onScreen.wait(timeout: .now() + 60)
-        if shown != .success { _ = finished.wait(timeout: .now() + 60) }
+        let shown = await waitOffPool(onScreen, timeout: .now() + 60)
+        if shown != .success { _ = await waitOffPool(finished, timeout: .now() + 60) }
         #expect(shown == .success, "o rosto nao chegou a tela: \(String(describing: outcome.error))")
         // O app foi para o fundo com o pedido na tela: o descarte nao espera o Face ID. No Android a
         // resposta da biometria chega pela thread principal, que e a que descarta.
@@ -1307,9 +1304,9 @@ struct HardenedModeTests {
             vault.discardHardenedFace()
             discarded.signal()
         }.start()
-        #expect(discarded.wait(timeout: .now() + 20) == .success, "o descarte esperou o Face ID que estava na tela")
+        #expect(await waitOffPool(discarded, timeout: .now() + 20) == .success, "o descarte esperou o Face ID que estava na tela")
         answer.signal()
-        #expect(finished.wait(timeout: .now() + 60) == .success)
+        #expect(await waitOffPool(finished, timeout: .now() + 60) == .success)
         #expect(outcome.error as? RootKeyVault.Failure == .cancelled)
         wrapper.duringFace = nil
         #expect(vault.failureCount() == 0)
@@ -1344,3 +1341,16 @@ struct HardenedModeTests {
         #expect(bytes(try vault.unlockHardened(pin: secure(pin), face: again, use: .operation)) == rk)
     }
 }
+
+#if canImport(Security)
+extension SystemAuthenticationSuites {
+    @Suite("Modo reforcado no SecureEnclaveWrapper de verdade")
+    struct HardenedEnclaveTests {
+        @Test("O SecureEnclaveWrapper recusa embrulhar 32 bytes (uma RK) com a kand.qualquer")
+        func anyRefusesRootKey() throws {
+            let rk = try SecureBytes.random(count: 32)
+            #expect(throws: EnclaveError.self) { try SecureEnclaveWrapper().wrap(rk, slot: .hardenedBiometryAny) }
+        }
+    }
+}
+#endif

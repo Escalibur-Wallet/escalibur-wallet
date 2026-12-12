@@ -150,10 +150,17 @@ trap '"$ADB" shell "rm -rf $D" > /dev/null 2>&1 || true' EXIT
 "$ADB" push -q "$SDK_LIBS"/*.so "$NDK_LIBS/libc++_shared.so" "$D/"
 (cd "$P" && "$ADB" push -q ./*-test-runner ./*Tests.so "$D/" && for b in *.bundle; do "$ADB" push -q "$b" "$D/"; done)
 
-tar --exclude="*.mp4" --exclude="Moeda3D" -czf build/repo-teste.tgz Kit/Tests Kit/Sources site/versoes.json project.yml App/EscaliburWallet
+# As respostas gravadas da rede do teste de interface (rede-gravada, 412 KB) vao junto: a busca da troca do Engines as le
+# (TradeChainSearchTests, 11/12/2026).
+tar --exclude="*.mp4" --exclude="Moeda3D" -czf build/repo-teste.tgz Kit/Tests Kit/Sources site/versoes.json project.yml App/EscaliburWallet \
+    App/EscaliburWalletUITests/Fixtures/rede-gravada
 "$ADB" push -q build/repo-teste.tgz "$D/"
 "$ADB" shell "cd $D && rm -rf repo && mkdir repo && tar -xzf repo-teste.tgz -C repo && rm repo-teste.tgz"
 rm build/repo-teste.tgz
+# A casa dos testes, gravavel e dentro da pasta da rodada (10/12/2026): o adb shell vem com HOME=/, e a Foundation de fora da
+# Apple poe o Caches em $HOME/.cache (ou em XDG_CACHE_HOME). Os testes das logos guardadas (ImageLoader.storeLogo) caiam em
+# /.cache, so leitura. No app o nucleo nao guarda logo no disco: quem guarda e o Kotlin, no no_backup do app (Marcas.kt).
+"$ADB" shell "mkdir -p $D/casa/.cache"
 
 falhou=0
 for t in "${TESTES[@]}"; do
@@ -163,8 +170,14 @@ for t in "${TESTES[@]}"; do
     # Nos vetores, o fluxo de eventos do swift-testing tambem: e por ele que o pulado, o cancelado e a falha conhecida
     # aparecem, inclusive o caso cancelado de um teste com argumentos, que o texto mostra como passado.
     [ -n "$FILTRO" ] && filtro="--filter '$FILTRO' --event-stream-output-path $D/eventos-$t.jsonl --event-stream-version 6.4"
-    "$ADB" shell "cd $D && ESCALIBUR_RAIZ=$D/repo ESCALIBUR_RAIZ_MAC=$K LD_LIBRARY_PATH=$D ./$t-test-runner --testing-library swift-testing $filtro 2>&1" > "$L" 2>&1 || falhou=1
+    "$ADB" shell "cd $D && HOME=$D/casa XDG_CACHE_HOME=$D/casa/.cache ESCALIBUR_RAIZ=$D/repo ESCALIBUR_RAIZ_MAC=$K LD_LIBRARY_PATH=$D ./$t-test-runner --testing-library swift-testing $filtro 2>&1" > "$L" 2>&1 || falhou=1
     echo "== $t: $(tail -1 "$L" | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-120)"
+    # O runner que para no meio (um fatalError, um sinal) deixa so "Trap" na ultima linha, e o resto da suite nem roda.
+    ultima=$(tail -1 "$L" | sed 's/\x1b\[[0-9;]*m//g')
+    case "$ultima" in
+        *"Test run with "*) ;;
+        *) echo "== $t: o runner parou antes do fim: $(sed 's/\x1b\[[0-9;]*m//g' "$L" | grep -m1 -E 'Fatal error|fatal error|Signal|signal' | cut -c1-200 || true)" >&2; falhou=1 ;;
+    esac
     grep "recorded an issue" "$L" | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-260 | head -10 || true
     # Os vetores rodaram todos: uma suite renomeada deixava o filtro vazio, e "0 testes passaram" contava como verde
     # (decima terceira passada). Vetor novo pede atualizar o numero aqui.

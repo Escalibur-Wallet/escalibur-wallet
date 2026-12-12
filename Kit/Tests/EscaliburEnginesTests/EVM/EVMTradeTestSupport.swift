@@ -101,13 +101,17 @@ enum EVMTradeFixtures {
     static let transferTopic = Hash.keccak256(Array("Transfer(address,address,uint256)".utf8))
     static let approvalTopic = Hash.keccak256(Array("Approval(address,address,uint256)".utf8))
     static let nativePseudoToken = EVMAddress(bytes: [UInt8](repeating: 0xEE, count: 20))!
+    /// Um pool qualquer, para as simulacoes dos routers locais.
+    static let pool = try! EVMAddress("0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640")
 
     static func topic(_ address: EVMAddress) -> [UInt8] { [UInt8](repeating: 0, count: 12) + address.bytes }
     static func word(_ value: BigUInt) -> [UInt8] { value.bigEndianBytes(padTo: 32)! }
 
     /// O que um no honesto devolveria: o approve exato e a troca, com o vendido saindo do
     /// dono e o comprado entrando.
-    static func simulation(_ quote: ValidatedTradeQuote, allowance: BigUInt?, source: String, success: Bool = true) -> TradeSimulation {
+    /// `receivedBps`: quanto do estimado chega ao dono nesta fonte (10.000: tudo).
+    static func simulation(_ quote: ValidatedTradeQuote, allowance: BigUInt?, source: String, success: Bool = true,
+                           receivedBps: UInt64 = 10_000) -> TradeSimulation {
         let intent = quote.intent
         var calls = [TradeSimulatedCall]()
         for value in TradePlanner.approvals(for: quote, currentAllowance: allowance) {
@@ -117,10 +121,19 @@ enum EVMTradeFixtures {
         }
         let sell = intent.sell.contract ?? nativePseudoToken
         let buy = intent.buy.contract ?? nativePseudoToken
-        calls.append(TradeSimulatedCall(success: success, gasUsed: 310_000, logs: [
-            TradeSimulatedLog(address: sell, topics: [transferTopic, topic(intent.owner), topic(quote.to)], data: word(intent.amountIn)),
-            TradeSimulatedLog(address: buy, topics: [transferTopic, topic(quote.to), topic(intent.owner)], data: word(quote.expectedOut)),
-        ]))
+        // Os routers locais nao guardam nada (`TradeSimulationCheck.refuseRouterLeftover`): o vendido vai do dono ao pool
+        // (a moeda nativa, pelo router, inteira) e quem paga o dono e o pool.
+        let local = [.uniswap, .pancakeswap].contains(quote.provider)
+        let payer = local ? pool : quote.to
+        var logs = [TradeSimulatedLog(address: sell, topics: [transferTopic, topic(intent.owner), topic(local && !intent.sell.isNative ? pool : quote.to)],
+                                      data: word(intent.amountIn))]
+        if local, intent.sell.isNative {
+            logs.append(TradeSimulatedLog(address: sell, topics: [transferTopic, topic(quote.to), topic(pool)], data: word(intent.amountIn)))
+        }
+        logs.append(TradeSimulatedLog(address: buy, topics: [transferTopic, topic(payer), topic(intent.owner)], data: word(quote.expectedOut * BigUInt(receivedBps) / BigUInt(10_000))))
+        calls.append(TradeSimulatedCall(success: success, gasUsed: 310_000, logs: logs))
+        // A autorizacao que sobra ao spender depois da troca (`TradeSimulationRequest.allowanceProbe`): zero.
+        if intent.sell.contract != nil { calls.append(TradeSimulatedCall(success: true, gasUsed: 2_600, logs: [], returnData: [UInt8](repeating: 0, count: 32))) }
         return TradeSimulation(source: source, calls: calls)
     }
 }
@@ -168,11 +181,33 @@ actor FakeTradeChain: EVMTradeChainReading {
         self.failingSequenceLeg = failingSequenceLeg
     }
 
+    /// O que a sonda da taxa devolve, uma leitura por chamada (a ultima se repete). Vazio: nada medido.
+    var feeReadings: [TransferFeeReading?] = []
+    private(set) var feeReads = 0
+    func setFeeReadings(_ readings: [TransferFeeReading?]) { feeReadings = readings }
+
+    func transferFee(chain: Chain, token: EVMAddress) async throws -> TransferFeeReading? {
+        defer { feeReads += 1 }
+        guard !feeReadings.isEmpty else { return nil }
+        return feeReadings[min(feeReads, feeReadings.count - 1)]
+    }
+
+    /// Quanto do estimado chega ao dono na simulacao, por fonte ("publicnode", "drpc") e por provedor (nas duas fontes).
+    var sourceReceivedBps: [String: UInt64] = [:]
+    var providerReceivedBps: [TradeProvider: UInt64] = [:]
+    /// O mesmo, so na simulacao em sequencia da divisao (as duas fontes).
+    var sequenceReceivedBps: UInt64?
+    func setReceived(source: String, bps: UInt64) { sourceReceivedBps[source] = bps }
+    func setReceived(provider: TradeProvider, bps: UInt64) { providerReceivedBps[provider] = bps }
+    func setSequenceReceived(bps: UInt64?) { sequenceReceivedBps = bps }
+    func receivedBps(_ source: String, _ provider: TradeProvider) -> UInt64 { sourceReceivedBps[source] ?? providerReceivedBps[provider] ?? 10_000 }
+
     func simulateSequence(_ legs: [TradeSimulationLeg]) async throws -> [TradeSimulation] {
         sequences.append(legs.map(\.quote.provider))
         return ["publicnode", "drpc"].map { source in
             TradeSimulation(source: source, calls: legs.enumerated().flatMap { index, leg in
-                EVMTradeFixtures.simulation(leg.quote, allowance: allowance, source: source, success: index != failingSequenceLeg).calls
+                EVMTradeFixtures.simulation(leg.quote, allowance: allowance, source: source, success: index != failingSequenceLeg,
+                                            receivedBps: sequenceReceivedBps ?? receivedBps(source, leg.quote.provider)).calls
             })
         }
     }
@@ -184,11 +219,76 @@ actor FakeTradeChain: EVMTradeChainReading {
 
     func l1DataFee(chain: Chain, calldataSize: Int) async throws -> BigUInt? { EVMTradeFixtures.l1Fee }
 
+    func setTokenBalance(_ balance: BigUInt) { tokenBalance = balance }
+
+    /// Os tokens cuja transferencia comum perde valor (a sonda da taxa na transferencia); os outros, sem resposta.
+    var taxedTokens: [EVMAddress: Bool] = [:]
+    private(set) var transferProbes: [EVMAddress] = []
+    func setTaxed(_ token: EVMAddress, _ loses: Bool?) { taxedTokens[token] = loses }
+
+    func transferLosesAmount(chain: Chain, token: EVMAddress) async throws -> Bool? {
+        transferProbes.append(token)
+        return taxedTokens[token]
+    }
+
     /// O `filledAmount` de cada UID na cadeia; sem entrada, zero.
     var filled: [String: BigUInt] = [:]
     func setFilled(_ uid: String, _ amount: BigUInt) { filled[uid] = amount }
 
     func cowFilledAmount(chain: Chain, uid: [UInt8]) async throws -> BigUInt { filled["0x" + Hex.encode(uid)] ?? 0 }
+
+    // As leituras da prova do cancelamento da CoW e do refazer (pentest final de 07/12/2026).
+
+    /// As duas fontes discordam no `filledAmount` (a leitura estrita falha).
+    var filledDisagrees = false
+    func setFilledDisagrees(_ value: Bool) { filledDisagrees = value }
+
+    /// As proximas leituras estritas que falham (um operador um bloco atras), uma por chamada (A4).
+    var filledFailuresLeft = 0
+    private(set) var strictFilledReads = 0
+    func failFilled(times: Int) { filledFailuresLeft = times }
+
+    func cowFilledAmountStrict(chain: Chain, uid: [UInt8]) async throws -> BigUInt {
+        strictFilledReads += 1
+        if filledFailuresLeft > 0 {
+            filledFailuresLeft -= 1
+            throw TradeStateError.sourcesDisagree("filledAmount")
+        }
+        if filledDisagrees { throw TradeStateError.sourcesDisagree("filledAmount") }
+        return filled["0x" + Hex.encode(uid)] ?? 0
+    }
+
+    /// A base que o plano do cancelamento da CoW grava (nil: a leitura falha).
+    var cowBase: CoWCancelBase? = CoWCancelBase(number: 100, hash: "0x" + String(repeating: "ab", count: 32), filled: 0)
+    private(set) var cowBaseReads = 0
+    func setCoWBase(_ base: CoWCancelBase?) { cowBase = base }
+
+    func cowCancelBase(chain: Chain, uid: [UInt8]) async throws -> CoWCancelBase {
+        cowBaseReads += 1
+        guard let cowBase else { throw TradeStateError.badResponse("base") }
+        return cowBase
+    }
+
+    /// A prova do cancelamento da CoW por transacao (nil: sem prova, erro, como fontes discordando).
+    private var cowOutcomes: [String: OneInchCancelOutcome] = [:]
+    private(set) var cowOutcomeReads = 0
+    func setCoWOutcome(_ transaction: String, _ outcome: OneInchCancelOutcome?) { cowOutcomes[transaction] = outcome }
+
+    func cowCancelOutcome(chain: Chain, owner: EVMAddress, uid: [UInt8], transaction: String, base: CoWCancelBase) async throws -> OneInchCancelOutcome {
+        cowOutcomeReads += 1
+        guard let outcome = cowOutcomes[transaction] else { throw TradeStateError.badResponse("execucoes discordam") }
+        return outcome
+    }
+
+    /// O ultimo bloco (nil: a leitura falha). Cada leitura anda 10 blocos, como a rede.
+    var blockNumber: UInt64? = 1_000_000
+    func setBlockNumber(_ number: UInt64?) { blockNumber = number }
+
+    func latestBlockNumber(chain: Chain) async throws -> UInt64 {
+        guard let now = blockNumber else { throw TradeStateError.badResponse("eth_blockNumber") }
+        blockNumber = now + 10
+        return now
+    }
 
     /// O tempo do ultimo bloco; sem valor, o do relogio.
     var blockTime: UInt64?
@@ -204,14 +304,27 @@ actor FakeTradeChain: EVMTradeChainReading {
         reads.append((quote.provider, localNextNonce))
         let simulations = ["publicnode", "drpc"].map {
             EVMTradeFixtures.simulation(quote, allowance: allowance, source: $0,
-                                        success: $0 != failingSimulationSource && !failingSimulationProviders.contains(quote.provider))
+                                        success: $0 != failingSimulationSource && !failingSimulationProviders.contains(quote.provider),
+                                        receivedBps: receivedBps($0, quote.provider))
         }
         return TradeChainState(
             network: EVMTradeFixtures.network(localNextNonce: localNextNonce),
             sellToken: EVMTokenState(contractHasCode: true, balance: tokenBalance, allowance: allowance),
-            routerHasCode: true, routerPin: quote.router.pin.expected, simulations: simulations,
-            approveL1DataFee: EVMTradeFixtures.l1Fee, swapL1DataFee: EVMTradeFixtures.l1Fee
+            routerHasCode: true, routerPin: changedPinProviders.contains(quote.provider) ? EVMTradeFixtures.pool : quote.router.pin.expected,
+            simulations: simulations, approveL1DataFee: EVMTradeFixtures.l1Fee, swapL1DataFee: EVMTradeFixtures.l1Fee
         )
+    }
+
+    // O pin do router (pentest final de 07/12/2026): o provedor trocou a faceta ou a implementacao depois desta versao.
+
+    /// Os provedores cujo router aponta, na cadeia, para codigo diferente do fixado.
+    var changedPinProviders: Set<TradeProvider> = []
+    /// `false`: a leitura do pin na cotacao falha (o no fora do ar), e so o plano ve a troca do contrato.
+    var pinReadableAtQuote = true
+    private(set) var quotePinChecks = 0
+    func setChangedPins(_ providers: Set<TradeProvider>, readableAtQuote: Bool = true) {
+        changedPinProviders = providers
+        pinReadableAtQuote = readableAtQuote
     }
 
     private(set) var cancellationReads: [[UInt8]] = []
@@ -264,6 +377,27 @@ actor FakeCoW: EVMCoWService {
 
     func setStatus(_ status: CoWOrderStatus) { statuses[status.uid] = status }
 
+    /// O que a CoW diz do par (`pairSupport`); o padrao: sem resposta, como o cliente gravado.
+    var pairAnswer: CoWPairSupport = .unknown
+    private(set) var pairQuestions: [(sell: EVMAddress, buy: EVMAddress, amount: BigUInt, from: EVMAddress)] = []
+    func setPairAnswer(_ answer: CoWPairSupport) { pairAnswer = answer }
+
+    /// O que o livro responde a "tem esta ordem?", uma resposta por consulta (a ultima repete); vazio: sem resposta.
+    var absentAnswers: [Bool?] = []
+    private(set) var absentQuestions = 0
+    func setAbsent(_ answers: [Bool?]) { absentAnswers = answers }
+
+    func orderAbsent(uid: [UInt8], chain: Chain) async -> Bool? {
+        absentQuestions += 1
+        guard !absentAnswers.isEmpty else { return nil }
+        return absentAnswers.count > 1 ? absentAnswers.removeFirst() : absentAnswers[0]
+    }
+
+    func pairSupport(sellToken: EVMAddress, buyToken: EVMAddress, sellAmount: BigUInt, from: EVMAddress, chain: Chain) async -> CoWPairSupport {
+        pairQuestions.append((sellToken, buyToken, sellAmount, from))
+        return pairAnswer
+    }
+
     func order(uid: [UInt8], chain: Chain, expected: CoWOrder?) async throws -> CoWOrderStatus {
         guard let status = statuses[uid] else { throw CoWClientError.badResponse("ordem") }
         return status
@@ -276,8 +410,17 @@ actor FakeCoW: EVMCoWService {
     func rejectSubmit(_ type: String?) { submitRejection = type }
     func failSubmit(_ error: (any Error)?) { submitFailure = error }
 
+    /// As proximas respostas do envio, uma por tentativa, antes da de sempre: recusas com estes `errorType` (a CoW atrasada
+    /// em relacao a rede, `submitRetryingLag`).
+    private var queuedRejections: [String] = []
+    func rejectNext(_ types: [String]) { queuedRejections = types }
+    /// Quantas vezes a ordem foi enviada (cada tentativa, aceita ou recusada).
+    private(set) var submitAttempts = 0
+
     func submit(_ plan: CoWLimitOrderPlan, signature: SignedTransaction) async throws -> [UInt8] {
         _ = try CoWClient.submissionBody(plan, signature: signature)
+        submitAttempts += 1
+        if !queuedRejections.isEmpty { throw CoWClientError.rejected(queuedRejections.removeFirst()) }
         if let submitRejection { throw CoWClientError.rejected(submitRejection) }
         if let submitFailure { throw submitFailure }
         submitted.append(plan.uid)
@@ -288,9 +431,18 @@ actor FakeCoW: EVMCoWService {
     private(set) var answeredUID: [UInt8]?
     func answerUID(_ uid: [UInt8]?) { answeredUID = uid }
 
-    func openSellTotal(owner: EVMAddress, sellToken: EVMAddress, chain: Chain) async throws -> BigUInt { openTotal }
+    /// A lista da CoW falha assim (sem resposta da API).
+    private(set) var openTotalFailure: (any Error)?
+    func failOpenTotal(_ error: (any Error)?) { openTotalFailure = error }
+
+    func openSellTotal(owner: EVMAddress, sellToken: EVMAddress, chain: Chain) async throws -> BigUInt {
+        if let openTotalFailure { throw openTotalFailure }
+        return openTotal
+    }
 
     func setOpen(_ orders: [CoWOrderStatus]) { open = orders }
+    func setStatuses(_ value: [[UInt8]: CoWOrderStatus]) { statuses = value }
+    func setOpenTotal(_ total: BigUInt) { openTotal = total }
 
     func openOrders(owner: EVMAddress, chain: Chain) async throws -> [CoWOrderStatus] { open.filter { $0.owner == owner } }
 
@@ -366,17 +518,33 @@ enum EVMTradeHarness {
         oracleDelay: Duration = .zero, oracle: (any EVMPriceOracle)? = nil, sources: [any TradeQuoteSource], transport: EVMFixtureTransport,
         quoteAddress: @escaping @Sendable (EVMAddress) -> EVMAddress = { $0 },
         // Tres: o "confirmado" da autorizacao pede tres operadores atras do recibo (15/11/2026).
-        providers: [ProviderPool.Provider] = testProviders("a", "b", "c")
+        providers: [ProviderPool.Provider] = testProviders("a", "b", "c"),
+        // As respostas gravadas esperam a CoW na mesma rodada; o app a pede em segundo plano (`CoWCandidateCache`).
+        cowInQuote: CoWInQuote = .await,
+        // A hora do motor e do agregador. Os testes que conferem a validade da cotacao dao uma hora parada.
+        clock: @escaping @Sendable () -> Date = { Date() }
     ) -> EVMTradeEngine {
         let reader = EVMReader(transport: transport, rpc: [chain.id: providers], history: [:],
                                privateRelays: testProviders("relay1", "relay2"))
-        let services = EVMTradeServices(
-            aggregator: TradeAggregator(sources: sources), chainState: state, reader: reader, cow: cow,
+        var services = EVMTradeServices(
+            aggregator: TradeAggregator(sources: sources, clock: clock), chainState: state, reader: reader, cow: cow,
             prices: oracle ?? FakeOracle(prices: prices, delay: oracleDelay),
             pendingOrders: EVMPendingLimitOrders(), confirmation: EVMConfirmationPolicy(interval: .milliseconds(1), attempts: 3),
             // As respostas gravadas foram montadas para o dono: a cotacao usa o proprio dono.
             quoteAddress: quoteAddress
         )
+        services.cowInQuote = cowInQuote
+        services.now = clock
+        // A nova tentativa da CoW atrasada (`submitRetryingLag`) sem esperar de verdade.
+        services.pause = { _ in }
         return EVMTradeEngine(chain: chain, services: services)!
+    }
+}
+
+extension FakeTradeChain: EVMRouterPinReading {
+    func quotePinMatches(chain: Chain, router: EVMAddress, query: TradePinQuery, expected: EVMAddress) async throws -> Bool {
+        quotePinChecks += 1
+        guard pinReadableAtQuote else { throw TradeStateError.notEnoughSources("pin") }
+        return !changedPinProviders.contains { TradeAllowlist.router(for: $0, on: chain)?.address == router }
     }
 }

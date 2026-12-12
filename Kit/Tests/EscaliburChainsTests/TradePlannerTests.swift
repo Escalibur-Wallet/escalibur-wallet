@@ -147,6 +147,40 @@ struct TradePlannerTests {
         #expect(throws: SigningPlan.CompositionError.sendInsideTrade) { try TradePlanner.combineSplit([first, send], quotes: [velora, kyber]) }
     }
 
+    @Test("Impacto a partir de 15% na revisao: o aviso vermelho com a perda da rota; na divisao, um so, o maior impacto sobre o esperado somado")
+    func severeImpactReviewWarning() throws {
+        let account = try T.account(T.testKey)
+        func validated(_ provider: TradeProvider, _ name: String, impact: Int) throws -> ValidatedTradeQuote {
+            try TradeValidator.validate(S.with(S.proposal(provider, name), impact: .some(impact)), intent: S.baseIntent(), now: S.recordedAt)
+        }
+        func leg(_ quote: ValidatedTradeQuote, nonce: UInt64) throws -> SigningPlan {
+            try TradePlanner.planSwap(walletID: Self.wallet, account: account, quote: quote,
+                                      state: S.chainState(quote, allowance: 0, nonce: nonce), riskConfirmed: true, now: S.recordedAt)
+        }
+        // Uma rota so, a 18%: a perda medida no esperado dela.
+        let severe = try validated(.velora, "velora-base-usdc-eth", impact: 1_800)
+        let loss = try #require(TradeImpactGap.loss(expectedOut: severe.expectedOut, impactBps: 1_800))
+        #expect(loss == TradeMarketGap.loss(expectedOut: severe.expectedOut, deviationBps: 1_800) && loss > 0)
+        let single = try leg(severe, nonce: 7)
+        #expect(single.review.warnings == [.highPriceImpact(percent: 18, loss: loss)])
+        // 15% em ponto: ja e a faixa vermelha; 14,99%, ainda o aviso de sempre.
+        #expect(try leg(try validated(.velora, "velora-base-usdc-eth", impact: 1_500), nonce: 7).review.warnings
+            == [.highPriceImpact(percent: 15, loss: TradeImpactGap.loss(expectedOut: severe.expectedOut, impactBps: 1_500))])
+        #expect(try leg(try validated(.velora, "velora-base-usdc-eth", impact: 1_499), nonce: 7).review.warnings
+            == [.highPriceImpact(percent: 14.99, loss: nil)])
+
+        // Divisao com uma perna na faixa vermelha: um aviso so, o maior impacto e a perda sobre o esperado somado.
+        let calm = try validated(.kyberSwap, "kyber-base-usdc-eth-build", impact: 300)
+        let joined = try TradePlanner.combineSplit([single, try leg(calm, nonce: 9)], quotes: [severe, calm])
+        let total = severe.expectedOut + calm.expectedOut
+        #expect(joined.review.warnings == [.highPriceImpact(percent: 18, loss: TradeImpactGap.loss(expectedOut: total, impactBps: 1_800))])
+
+        // Abaixo de 15% nas duas pernas: o aviso de cada uma, como antes.
+        let mild = try validated(.velora, "velora-base-usdc-eth", impact: 700)
+        let below = try TradePlanner.combineSplit([try leg(mild, nonce: 7), try leg(calm, nonce: 9)], quotes: [mild, calm])
+        #expect(below.review.warnings == [.highPriceImpact(percent: 7, loss: nil), .highPriceImpact(percent: 3, loss: nil)])
+    }
+
     @Test("Regressao 27/10/2026: o limite cobre o gas de antes do reembolso, que a simulacao ja desconta")
     func grossGasCoversRefund() {
         // O deposito do Across de USDT na Arbitrum: a simulacao disse 70.982, a L1 2.885, e a execucao
@@ -157,19 +191,72 @@ struct TradePlannerTests {
         #expect(TradePlanner.grossGas(.max) > EVMTransaction.maxGasLimit)
     }
 
-    @Test("Regressao B1: o gas vem da menor das duas simulacoes; uma fonte que infla nao sobe a taxa maxima")
-    func lowerSimulatedGas() throws {
+    @Test("Regressao B1 e A7: o gas vem da maior de duas simulacoes que fecham entre si; a fonte que infla 5 vezes nao sobe a taxa maxima, e a que diz pouco nao baixa o limite")
+    func agreedSimulatedGas() throws {
         let account = try T.account(T.testKey)
         let quote = try Self.quote(.kyberSwap, "kyber-base-usdc-eth-build", S.baseIntent())
         let honest = S.simulation(quote, source: "publicnode", allowance: 0)
-        let inflated = TradeSimulation(source: "drpc", calls: honest.calls.map {
-            TradeSimulatedCall(success: $0.success, gasUsed: $0.gasUsed * 5, logs: $0.logs)
-        })
-        let plan = try TradePlanner.planSwap(walletID: Self.wallet, account: account, quote: quote,
-                                             state: S.chainState(quote, allowance: 0, simulations: [inflated, honest]), now: S.recordedAt)
-        // 310.000 e 46.000 da simulacao honesta, x 5/4, x 1,2.
-        #expect((plan.transactions[1] as! EVMTransaction).gasLimit == 465_000)
-        #expect((plan.transactions[0] as! EVMTransaction).gasLimit == 69_000)
+        func scaled(_ source: String, _ numerator: UInt64, _ denominator: UInt64) -> TradeSimulation {
+            TradeSimulation(source: source, calls: honest.calls.map {
+                TradeSimulatedCall(success: $0.success, gasUsed: $0.gasUsed * numerator / denominator, logs: $0.logs, returnData: $0.returnData)
+            })
+        }
+        func plan(_ simulations: [TradeSimulation]) throws -> SigningPlan {
+            try TradePlanner.planSwap(walletID: Self.wallet, account: account, quote: quote,
+                                      state: S.chainState(quote, allowance: 0, simulations: simulations), now: S.recordedAt)
+        }
+        // Uma fonte so inflando (ou dizendo pouco) nao fecha com a honesta: com duas fontes, erro de leitura, e nada e montado.
+        #expect(throws: TradeRefusal.simulationUnavailable) { _ = try plan([scaled("drpc", 5, 1), honest]) }
+        #expect(throws: TradeRefusal.simulationUnavailable) { _ = try plan([scaled("drpc", 1, 5), honest]) }
+        // Com mais um operador (a rede pergunta), as duas que fecham decidem: 310.000 e 46.000, x 5/4, x 1,2.
+        for liar in [scaled("drpc", 5, 1), scaled("drpc", 1, 5)] {
+            let built = try plan([liar, honest, scaled("onfinality", 1, 1)])
+            #expect((built.transactions[1] as! EVMTransaction).gasLimit == 465_000)
+            #expect((built.transactions[0] as! EVMTransaction).gasLimit == 69_000)
+        }
+        // Dentro da faixa de 20%, vale a maior das duas.
+        let near = try plan([scaled("drpc", 11, 10), honest])
+        #expect((near.transactions[1] as! EVMTransaction).gasLimit == 511_500)
+    }
+
+    @Test("S1: numa rede com exatamente dois operadores de simulacao, duas medidas ate 35% uma da outra fecham, e vale a maior; com tres, 20%")
+    func twoOperatorGasBand() throws {
+        let account = try T.account(T.testKey)
+        let quote = try Self.quote(.kyberSwap, "kyber-base-usdc-eth-build", S.baseIntent())
+        let honest = S.simulation(quote, source: "publicnode", allowance: 0)
+        func scaled(_ source: String, _ numerator: UInt64, _ denominator: UInt64, operators: Int) -> TradeSimulation {
+            TradeSimulation(source: source, calls: honest.calls.map {
+                TradeSimulatedCall(success: $0.success, gasUsed: $0.gasUsed * numerator / denominator, logs: $0.logs, returnData: $0.returnData)
+            }, operators: operators)
+        }
+        func plan(_ simulations: [TradeSimulation]) throws -> SigningPlan {
+            try TradePlanner.planSwap(walletID: Self.wallet, account: account, quote: quote,
+                                      state: S.chainState(quote, allowance: 0, simulations: simulations), now: S.recordedAt)
+        }
+        // 30% de diferenca: com tres operadores na rede nao fecha; com dois, fecha, pela maior (310.000 x 1,3 x 5/4 x 1,2).
+        #expect(throws: TradeRefusal.simulationUnavailable) {
+            _ = try plan([scaled("drpc", 13, 10, operators: 3), scaled("publicnode", 1, 1, operators: 3)])
+        }
+        let built = try plan([scaled("drpc", 13, 10, operators: 2), scaled("publicnode", 1, 1, operators: 2)])
+        #expect((built.transactions[1] as! EVMTransaction).gasLimit == 604_500)
+        // Acima de 35%, nem com dois.
+        #expect(throws: TradeRefusal.simulationUnavailable) {
+            _ = try plan([scaled("drpc", 14, 10, operators: 2), scaled("publicnode", 1, 1, operators: 2)])
+        }
+    }
+
+    @Test("B1: o saldo nativo que nem cobre o valor enviado na troca recusa pelo saldo, antes da simulacao, que reverteria por isso")
+    func nativeBalanceBeforeSimulation() throws {
+        let account = try T.account(T.testKey)
+        let quote = try Self.quote(.velora, "velora-arbitrum-eth-usdc", S.arbIntent())
+        let value = BigUInt(decimal: "40000000000000000")!
+        let reverted = ["publicnode", "drpc"].map { source in
+            TradeSimulation(source: source, calls: [TradeSimulatedCall(success: false, gasUsed: 30_000, logs: [], error: "insufficient funds")])
+        }
+        #expect(throws: TradeRefusal.plan(.insufficientNativeBalance(needed: value, available: value - 1))) {
+            _ = try TradePlanner.planSwap(walletID: Self.wallet, account: account, quote: quote,
+                                          state: S.chainState(quote, simulations: reverted, nativeBalance: value - 1), now: S.recordedAt)
+        }
     }
 
     @Test("Venda de nativo: so a troca, com msg.value, e a autorizacao dita 'nao precisa'")
@@ -186,14 +273,26 @@ struct TradePlannerTests {
         }
     }
 
-    @Test("Allowance que ja cobre: sem approve; allowance parcial: approve do valor exato")
+    @Test("F1 e F7: allowance exata: sem approve, e a revisao diz quanto e para quem; maior: reduzida para o exato e dito; parcial: approve do exato")
     func existingAllowance() throws {
         let account = try T.account(T.testKey)
         let quote = try Self.quote(.velora, "velora-base-usdc-eth", S.baseIntent())
+        let exact = try TradePlanner.planSwap(walletID: Self.wallet, account: account, quote: quote,
+                                              state: S.chainState(quote, allowance: 100_000_000), now: S.recordedAt)
+        #expect(exact.transactions.count == 1)
+        let hundred = TradeText.amount(100_000_000, quote.intent.sell)
+        #expect(Self.line(exact, "Autorização") == "Já existe, exata: \(hundred)")
+        #expect(Self.line(exact, "Autorizado a gastar") == quote.spender.checksummed)
+        // Maior que o valor (de uma troca que nao saiu, ou de outra carteira): reduzida para o exato antes da troca.
         let covered = try TradePlanner.planSwap(walletID: Self.wallet, account: account, quote: quote,
                                                 state: S.chainState(quote, allowance: 500_000_000), now: S.recordedAt)
-        #expect(covered.transactions.count == 1)
-        #expect(Self.line(covered, "Autorização") == "Já existe e cobre o valor")
+        #expect(covered.transactions.count == 2)
+        #expect((covered.transactions[0] as! EVMTransaction).data == ERC20.approve(spender: quote.spender, amount: 100_000_000))
+        #expect(Self.line(covered, "Autorização") == "Exata: \(hundred), nunca ilimitada")
+        #expect(Self.line(covered, "Autorização atual") == "\(TradeText.amount(500_000_000, quote.intent.sell)), reduzida para o exato")
+        let unlimited = try TradePlanner.planSwap(walletID: Self.wallet, account: account, quote: quote,
+                                                  state: S.chainState(quote, allowance: .uint256Max), now: S.recordedAt)
+        #expect(Self.line(unlimited, "Autorização atual") == "ilimitada, reduzida para o exato")
         let partial = try TradePlanner.planSwap(walletID: Self.wallet, account: account, quote: quote,
                                                 state: S.chainState(quote, allowance: 1), now: S.recordedAt)
         #expect(partial.transactions.count == 2)
@@ -250,11 +349,18 @@ struct TradePlannerTests {
                                     extraSwapLogs: [S.approvalLog(S.baseUSDC.contract, owner: S.owner, spender: S.stranger, .uint256Max)])
         #expect(throws: TradeRefusal.simulationUnexpectedApproval(token: S.baseUSDC.contract, spender: S.stranger)) { try plan([honest, approval]) }
         var reverted = S.simulation(quote, source: "b", allowance: 0)
-        reverted = TradeSimulation(source: "b", calls: [reverted.calls[0], TradeSimulatedCall(success: false, gasUsed: 90_000, logs: [])])
+        reverted = TradeSimulation(source: "b", calls: [reverted.calls[0], TradeSimulatedCall(success: false, gasUsed: 90_000, logs: []), reverted.calls[2]])
         #expect(throws: TradeRefusal.simulationFailed(call: 1)) { try plan([honest, reverted]) }
         // Simulou so a troca, sem o approve que o plano vai assinar.
-        let noApprove = TradeSimulation(source: "b", calls: [honest.calls[1]])
+        let noApprove = TradeSimulation(source: "b", calls: [honest.calls[1], honest.calls[2]])
         #expect(throws: TradeRefusal.simulationShape) { try plan([honest, noApprove]) }
+        // F2: a troca que nao puxa o valor inteiro deixaria autorizacao valendo: a leitura final tem de dar zero.
+        let left = TradeSimulation(source: "b", calls: [honest.calls[0], honest.calls[1],
+            TradeSimulatedCall(success: true, gasUsed: 2_600, logs: [], returnData: [UInt8](repeating: 0, count: 31) + [7])])
+        #expect(throws: TradeRefusal.simulationAllowanceLeft(found: 7)) { try plan([honest, left]) }
+        // Sem a leitura final (simulacao antiga, sem o terceiro passo): forma errada, nada montado.
+        let noProbe = TradeSimulation(source: "b", calls: [honest.calls[0], honest.calls[1]])
+        #expect(throws: TradeRefusal.simulationShape) { try plan([honest, noProbe]) }
     }
 
     @Test("Pin: faceta da LI.FI e implementacao da De¹ tem de ser as compiladas")
@@ -305,7 +411,7 @@ struct TradePlannerTests {
         }
         let confirmed = try TradePlanner.planSwap(walletID: Self.wallet, account: account, quote: risky, state: S.chainState(risky),
                                                   riskConfirmed: true, now: S.recordedAt)
-        #expect(confirmed.review.warnings == [.highPriceImpact(percent: 7)])
+        #expect(confirmed.review.warnings == [.highPriceImpact(percent: 7, loss: nil)])
         #expect(Self.line(confirmed, "Impacto no preço") == "7%")
     }
 

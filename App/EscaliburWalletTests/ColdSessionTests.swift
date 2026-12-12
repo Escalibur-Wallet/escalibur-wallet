@@ -98,9 +98,11 @@ struct ColdSessionTests {
         guard !FileManager.default.fileExists(atPath: signature.path) else { return false }
         let probeDevice = [UInt8](repeating: 0x5D, count: 32)
         guard let host = try? SecureBytes.random(count: 32) else { return false }
+        // Com o selo de uma chave so desta sondagem: as credenciais da sessao so abrem com o app destravado.
+        let credentials = ColdServices.credentials(indexKey: SymmetricKey(size: .bits256))
         do {
-            try await ColdServices.credentials.save(ColdPairingRecord(deviceStaticPublicKey: probeDevice, hostStaticPrivateKey: host, credential: [1]))
-            try? await ColdServices.credentials.remove(deviceStaticPublicKey: probeDevice)
+            try await credentials.save(ColdPairingRecord(deviceStaticPublicKey: probeDevice, hostStaticPrivateKey: host, credential: [1]))
+            try? await credentials.remove(deviceStaticPublicKey: probeDevice)
             return false
         } catch StoreError.unexpected(errSecMissingEntitlement) {
             return true
@@ -108,6 +110,10 @@ struct ColdSessionTests {
             return false
         }
     }
+
+    /// Cada teste abre com uma chave sorteada, e os metadados so sao gravados por cima de um arquivo que abre com a chave da
+    /// sessao (`MetadataStore.save`, 07/12/2026): o arquivo que outro teste deixou, de outra chave, sai antes.
+    private static func startFromNoFile() { MetadataStore.deleteFile() }
 
     /// Os dois arquivos da versao anterior, como estavam.
     private static func writeLegacyFiles() throws {
@@ -128,16 +134,64 @@ struct ColdSessionTests {
         let hot = Self.hot(), cold = Self.savedCold()
         try Self.writeLegacyFiles()
         let record = ColdPairingRecord(deviceStaticPublicKey: Self.device, hostStaticPrivateKey: try SecureBytes.random(count: 32), credential: [1, 2])
-        try await ColdServices.credentials.save(record)
-        defer { Task { try? await ColdServices.credentials.remove(deviceStaticPublicKey: Self.device) } }
+        // Cifrada com a chave desta sessao de teste, como o app grava destravado.
+        let sealed = ColdServices.credentials(indexKey: key)
+        try await sealed.save(record)
 
         let session = AppSession()
+        Self.startFromNoFile()
         session.openForTesting(key: key, metadata: Self.legacyMetadata(hot: hot, cold: cold))
         session.migrateSavedColdWallets()
         ColdServices.keyChanged(key)
         #expect(session.metadata.wallets.map(\.id) == [hot.id])
         #expect(try await ColdServices.credentials.pairingRecords().contains { $0.deviceStaticPublicKey == Self.device })
         session.lock()
+        // Travado, as credenciais da sessao nao abrem; com outra chave do indice, o item nao e lido nem apagado.
+        await #expect(throws: ColdCredentialsLocked()) { _ = try await ColdServices.credentials.pairingRecords() }
+        #expect(try await ColdServices.credentials(indexKey: SymmetricKey(size: .bits256)).pairingRecords()
+            .contains { $0.deviceStaticPublicKey == Self.device } == false)
+        #expect(try await sealed.pairingRecords().contains { $0.deviceStaticPublicKey == Self.device })
+        try await sealed.remove(deviceStaticPublicKey: Self.device)
+        #expect(try await sealed.pairingRecords().contains { $0.deviceStaticPublicKey == Self.device } == false)
+    }
+
+    /// A credencial que a versao anterior deixou em claro no chaveiro ("cold." e a chave do aparelho no nome) passa para o
+    /// item cifrado no destravar, com outro nome, e a antiga sai (pentest final, 07/12/2026).
+    @Test("Migracao: a credencial em claro no chaveiro vira item cifrado de nome opaco",
+          .disabled("build sem assinatura (CODE_SIGNING_ALLOWED=NO): o chaveiro do simulador recusa com errSecMissingEntitlement") {
+              await ColdSessionTests.keychainRefusedUnsigned()
+          })
+    func credencialEmClaroViraCifrada() async throws {
+        let key = SymmetricKey(size: .bits256)
+        let device = [UInt8](repeating: 0x6E, count: 32)
+        let host = [UInt8](repeating: 0x21, count: 32)
+        let legacy = "cold." + Hex.encode(device)
+        let json = #"{"device":"\#(Hex.encode(device))","host":"\#(Hex.encode(host))","credential":"0102"}"#
+        try? KeyServices.store.delete(legacy)
+        try KeyServices.store.add(Data(json.utf8), account: legacy, protection: .standard, context: nil)
+        let sealed = ColdServices.credentials(indexKey: key)
+        defer { try? KeyServices.store.delete(legacy) }
+
+        // Antes de migrar, a antiga ja vale.
+        #expect(try await sealed.pairingRecords().contains { $0.deviceStaticPublicKey == device })
+        let migration = try await sealed.migrateLegacy()
+        #expect(migration.moved >= 1)
+        #expect(try KeyServices.store.read(legacy, context: nil) == nil)
+        let name = ColdSealedCredentials.prefix + ColdCredentialKeys.seal(indexKey: key).name(device)
+        let stored = try #require(try KeyServices.store.read(name, context: nil))
+        #expect(!name.contains(Hex.encode(device)) && !name.contains("cold"))
+        let text = String(decoding: stored, as: UTF8.self)
+        #expect(!text.contains(Hex.encode(host)) && !text.contains(Hex.encode(device)))
+        let back = try #require(try await sealed.pairingRecords().first { $0.deviceStaticPublicKey == device })
+        #expect(back.hostStaticPrivateKey.withUnsafeBytes { Array($0) } == host && back.credential == [1, 2])
+
+        // Gravar de novo o mesmo aparelho altera o item no lugar, e esquecer apaga.
+        let again = SecureBytes(capacity: 32)
+        again.replaceAll(with: host)
+        try await sealed.save(ColdPairingRecord(deviceStaticPublicKey: device, hostStaticPrivateKey: again, credential: [9]))
+        #expect(try await sealed.pairingRecords().first { $0.deviceStaticPublicKey == device }?.credential == [9])
+        try await sealed.remove(deviceStaticPublicKey: device)
+        #expect(try KeyServices.store.read(name, context: nil) == nil)
     }
 
     @Test("Migracao: a fria gravada sai da lista e do disco com o que era dela; a quente fica; os arquivos saem")
@@ -147,6 +201,7 @@ struct ColdSessionTests {
         try Self.writeLegacyFiles()
 
         let session = AppSession()
+        Self.startFromNoFile()
         session.openForTesting(key: key, metadata: Self.legacyMetadata(hot: hot, cold: cold))
         session.migrateSavedColdWallets()
 
@@ -179,6 +234,7 @@ struct ColdSessionTests {
         metadata.wallets = [hot]
         metadata.selectedWalletID = hot.id
         let session = AppSession()
+        Self.startFromNoFile()
         session.openForTesting(key: key, metadata: metadata)
         let cold = try openColdSession(session)
         #expect(session.coldSession?.id == cold.id && session.selectedWallet?.id == cold.id)
@@ -198,6 +254,7 @@ struct ColdSessionTests {
         metadata.wallets = [hot]
         metadata.settings.autoLockSeconds = 60
         let session = AppSession()
+        Self.startFromNoFile()
         session.openForTesting(key: key, metadata: metadata)
         _ = try openColdSession(session)
         session.backgroundedForTesting(secondsAgo: 10)
@@ -216,6 +273,7 @@ struct ColdSessionTests {
         metadata.wallets = [hot]
         metadata.selectedWalletID = hot.id
         let session = AppSession()
+        Self.startFromNoFile()
         session.openForTesting(key: key, metadata: metadata)
         let cold = try openColdSession(session)
         session.metadata.balanceCache[cold.id] = Self.balance([Self.coldOnlyToken])
@@ -223,6 +281,82 @@ struct ColdSessionTests {
         #expect(session.coldSession == nil)
         #expect(session.selectedWallet?.id == hot.id)
         #expect(session.metadata.balanceCache[cold.id] == nil)
+        session.lock()
+    }
+
+    @Test("Trocados por carteira (08/12/2026): a migracao leva a lista de antes a cada carteira; o da quente vai para o disco so dela, o da fria fica so na sessao")
+    func trocadosPorCarteira() throws {
+        func token(_ byte: String, _ symbol: String) -> Asset {
+            Asset(chainID: "ethereum", kind: .token(contract: "0x" + String(repeating: byte, count: 20)), symbol: symbol, name: symbol,
+                  decimals: 18, coingeckoID: nil, isStablecoin: false, origin: .discovered)
+        }
+        let legacy = token("7a", "ANTES"), hotToken = token("7b", "QUENTE"), coldToken = token("7c", "FRIA")
+        let key = SymmetricKey(size: .bits256)
+        let hot = Self.hot(), other = Self.hot()
+        var metadata = Metadata()
+        metadata.wallets = [hot, other]
+        metadata.selectedWalletID = hot.id
+        metadata.tradedAssets = [legacy]
+        // Os metadados de antes: cada carteira leva a lista de entao inteira, uma vez.
+        let migrated = metadata.migrateTradedByWallet()
+        #expect(migrated)
+        #expect(metadata.tradedIDs(for: hot.id) == [legacy.id] && metadata.tradedIDs(for: other.id) == [legacy.id])
+        let again = metadata.migrateTradedByWallet()
+        #expect(!again)
+        let session = AppSession()
+        Self.startFromNoFile()
+        session.openForTesting(key: key, metadata: metadata)
+        // A troca da quente conta so nela.
+        session.rememberTraded([hotToken], wallet: hot.id)
+        #expect(session.metadata.tradedIDs(for: hot.id) == [legacy.id, hotToken.id])
+        #expect(session.metadata.tradedIDs(for: other.id) == [legacy.id])
+        // A fria troca um token so dela e um que a quente ja usou: os dois contam nela, na sessao.
+        let cold = try openColdSession(session)
+        session.rememberTraded([coldToken, hotToken], wallet: cold.id)
+        #expect(session.metadata.tradedIDs(for: cold.id) == [coldToken.id, hotToken.id])
+        try session.persist()
+        let saved = try JSONDecoder().decode(Metadata.self, from: try Self.savedMetadata(key))
+        #expect(saved.tradedByWallet?[cold.id] == nil)
+        #expect(saved.tradedByWallet?[hot.id] == [legacy.id, hotToken.id] && saved.tradedByWallet?[other.id] == [legacy.id])
+        #expect(saved.tradedAssets?.contains { $0.id == coldToken.id } == false && saved.tradedAssets?.contains { $0.id == hotToken.id } == true)
+        // A carteira que sai leva a entrada dela e os tokens que so ela usou.
+        var removed = saved
+        removed.forgetTraded(of: hot.id)
+        #expect(removed.tradedByWallet?[hot.id] == nil && removed.tradedAssets?.contains { $0.id == hotToken.id } == false)
+        #expect(removed.tradedIDs(for: other.id) == [legacy.id])
+        session.lock()
+    }
+
+    @Test("Trocados da fria refeitos na reabertura (08/12/2026): pelas ordens abertas e pelos tokens com saldo ja conhecidos como trocados; nada vai ao disco")
+    func trocadosDaFriaRefeitos() throws {
+        func token(_ byte: String, _ symbol: String) -> Asset {
+            Asset(chainID: "ethereum", kind: .token(contract: "0x" + String(repeating: byte, count: 20)), symbol: symbol, name: symbol,
+                  decimals: 18, coingeckoID: nil, isStablecoin: false, origin: .discovered)
+        }
+        let known = token("8a", "CONHECIDO"), ordered = token("8b", "ORDEM"), stranger = token("8c", "ESTRANHO")
+        let key = SymmetricKey(size: .bits256)
+        let hot = Self.hot()
+        var metadata = Metadata()
+        metadata.wallets = [hot]
+        metadata.selectedWalletID = hot.id
+        metadata.tradedAssets = [known]
+        let session = AppSession()
+        Self.startFromNoFile()
+        session.openForTesting(key: key, metadata: metadata)
+        let cold = try openColdSession(session)
+        // A quente nao refaz nada por aqui.
+        #expect(!session.rebuildColdTraded(wallet: hot.id, orderAssets: [ordered], heldUnlisted: [stranger]))
+        // Da ordem aberta, o token entra; do saldo, so o que a propria fria trocou nesta sessao (B7): o conhecido de outra
+        // carteira nao conta.
+        #expect(session.rebuildColdTraded(wallet: cold.id, orderAssets: [ordered], heldUnlisted: [known, stranger]))
+        let ids = session.metadata.tradedIDs(for: cold.id)
+        #expect(ids.contains(ordered.id) && !ids.contains(known.id) && !ids.contains(stranger.id))
+        // Ja contados: nada muda.
+        #expect(!session.rebuildColdTraded(wallet: cold.id, orderAssets: [ordered], heldUnlisted: [known, stranger]))
+        try session.persist()
+        let saved = try JSONDecoder().decode(Metadata.self, from: try Self.savedMetadata(key))
+        #expect(saved.tradedByWallet?[cold.id] == nil)
+        #expect(saved.tradedAssets?.contains { $0.id == ordered.id } == false)
         session.lock()
     }
 
@@ -234,6 +368,7 @@ struct ColdSessionTests {
         metadata.wallets = [hot]
         metadata.selectedWalletID = hot.id
         let session = AppSession()
+        Self.startFromNoFile()
         session.openForTesting(key: key, metadata: metadata)
         let cold = try openColdSession(session)
         // Tudo o que uma sessao toca: saldo, historico, transacao em transito, envio, token usado, ordem a refazer, ponte,

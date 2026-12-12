@@ -12,6 +12,38 @@ public struct CoinSearchResult: Sendable, Hashable, Identifiable {
     public let rank: Int?
     /// A logo pequena, so no host de imagens do CoinGecko.
     public let image: URL?
+
+    public init(id: String, symbol: String, name: String, rank: Int?, image: URL?) {
+        self.id = id
+        self.symbol = symbol
+        self.name = name
+        self.rank = rank
+        self.image = image
+    }
+}
+
+/// As redes de uma moeda em cada fonte, separadas: o CoinGecko pelo id e o CoinPaprika pelo mesmo simbolo e nome. A busca
+/// da troca na rede da venda so aceita o contrato em que as duas concordam (`TradeCatalog.onChain`, 10/12/2026).
+public struct CoinSources: Sendable, Hashable {
+    /// O CoinGecko, pelo id da moeda (com o aviso de ataque, migracao ou golpe). Nil: nao respondeu.
+    public let gecko: CatalogCoin?
+    /// O CoinPaprika, achado pelo mesmo simbolo e nome, com as redes sem a marca `byName`. Nil: nao respondeu ou nao achou.
+    public let paprika: CatalogCoin?
+    /// As duas fontes responderam: o CoinGecko com a moeda, e o CoinPaprika com a busca (achando a moeda ou nao) e, achando,
+    /// com ela. False: alguma estava fora do ar, com limite (429, 402) ou respondeu o que nao se le. Na conferencia do toque
+    /// (`TradeChainSearch.confirm`), e "tente de novo", nunca "nao existe".
+    public let answered: Bool
+    /// As redes em que o CoinPaprika lista MAIS de um contrato para a moeda (`paprika` guarda so o primeiro de cada rede). A
+    /// conferencia do toque (`TradeChainSearch.confirm`) nao escolhe nessas.
+    public let paprikaSeveral: Set<String>
+
+    /// `answered` nil: as duas leituras vieram.
+    public init(gecko: CatalogCoin?, paprika: CatalogCoin?, answered: Bool? = nil, paprikaSeveral: Set<String> = []) {
+        self.gecko = gecko
+        self.paprika = paprika
+        self.answered = answered ?? (gecko != nil && paprika != nil)
+        self.paprikaSeveral = paprikaSeveral
+    }
 }
 
 /// Uma moeda com as redes em que a carteira recebe ela, lida quando o dono toca nela.
@@ -131,6 +163,34 @@ public struct CoinList: Sendable {
     }
 
     public var count: Int { entries.count }
+
+    /// A lista do CoinGecko que vai dentro do app tem exatamente este contrato nesta rede, numa moeda com o mesmo simbolo,
+    /// com qualquer id: a versao de ponte que o CoinGecko lista a parte (a "Binance-Peg SHIB", id `binance-peg-shib`, e o
+    /// contrato da SHIB na BNB Chain que o CoinPaprika lista na propria SHIB). So confirma o contrato que outra fonte deu:
+    /// nome, logo e preco nao saem daqui, porque o simbolo protegido de outro id nao passa em `coin(id:)` (10/12/2026).
+    public func geckoLists(contract: String, chain: Chain, symbol: String) -> Bool {
+        guard let shaped = CoinCatalog.shape(contract, chain: chain) else { return false }
+        let wanted = Self.fold(symbol)
+        return entries.contains { entry in
+            guard entry.foldedSymbol == wanted, let listed = entry.contracts[chain.id], let other = CoinCatalog.shape(listed, chain: chain)
+            else { return false }
+            return chain.family == .evm ? other.lowercased() == shaped.lowercased() : other == shaped
+        }
+    }
+
+    /// Os contratos que esta lista tem nesta rede para a moeda `id` e para toda moeda de mesmo simbolo (a versao de ponte que
+    /// o CoinGecko lista a parte, e tambem a copia), no formato da rede, minusculos na EVM. Sem pedir nada a ninguem: e a
+    /// descoberta da troca na rede da venda (`TradeCatalog.nearby`, revisao de privacidade de 10/12/2026). Mais de um e
+    /// ambiguo, e a troca nao oferece nenhum. Conta tambem a entrada que `coin(id:)` recusaria: so torna a regra mais estrita.
+    public func contracts(on chain: Chain, id: String, symbol: String) -> Set<String> {
+        let wanted = Self.fold(symbol)
+        var found = Set<String>()
+        for entry in entries where entry.id == id || entry.foldedSymbol == wanted {
+            guard let raw = entry.contracts[chain.id], let shaped = CoinCatalog.shape(raw, chain: chain) else { continue }
+            found.insert(chain.family == .evm ? shaped.lowercased() : shaped)
+        }
+        return found
+    }
 
     /// A lista embarcada confirma que este token e a moeda `id`: a rede dele tem exatamente esse contrato na lista. O token
     /// reconhecido pelo CoinGecko so ganha a logo embarcada assim: uma resposta adulterada na hora nao escolhe a logo de
@@ -288,14 +348,9 @@ public enum CoinCatalog {
     /// CoinPaprika sozinho. O id continua o do CoinGecko, e a moeda e aceita por ele.
     public static func coinAllNetworks(id: String, symbol: String?, name: String?, client: HTTPClient = .shared) async throws -> CatalogCoin {
         guard !id.hasPrefix(paprikaPrefix), let symbol, let name else { return try await coin(id: id, client: client) }
-        async let geckoCoin = try? coin(id: id, client: client)
-        var reserve: CatalogCoin?
-        if let match = try? await paprikaMatch(symbol: symbol, name: name, client: client) {
-            reserve = try? parsePaprikaCoin(try await client.get(paprika.appendingPathComponent("coins/\(match)"), timeout: 10),
-                                            id: paprikaPrefix + match, acceptAs: id)
-        }
-        let base = await geckoCoin
-        reserve = reserve.map { found in
+        let read = await sources(id: id, symbol: symbol, name: name, client: client)
+        let base = read.gecko
+        let reserve = read.paprika.map { found in
             CatalogCoin(id: found.id, symbol: found.symbol, name: found.name,
                         networks: found.networks.map { network in var marked = network; marked.byName = true; return marked },
                         hasNotice: found.hasNotice)
@@ -303,6 +358,27 @@ public enum CoinCatalog {
         guard let first = base ?? reserve else { throw HTTPClient.Failure.offline }
         let joined = reserve.map { first.merged(with: $0, addingNetworks: true) } ?? first
         return CatalogCoin(id: id, symbol: joined.symbol, name: joined.name, networks: joined.networks, hasNotice: base?.hasNotice ?? false)
+    }
+
+    /// As duas leituras de `coinAllNetworks`, sem juntar: o CoinGecko pelo id e o CoinPaprika pelo mesmo simbolo e nome, ao
+    /// mesmo tempo. Cada uma e nil quando nao responde. Vai as fontes so o id da moeda e o simbolo dela, nunca um endereco.
+    /// `answered` separa a fonte fora do ar (ou com limite) do CoinPaprika que respondeu sem a moeda.
+    public static func sources(id: String, symbol: String, name: String, client: HTTPClient = .shared) async -> CoinSources {
+        guard !id.hasPrefix(paprikaPrefix) else { return CoinSources(gecko: nil, paprika: nil, answered: false) }
+        async let geckoCoin = try? coin(id: id, client: client)
+        var reserve: CatalogCoin?
+        var reserveAnswered = false
+        var several: Set<String> = []
+        do {
+            if let match = try await paprikaMatch(symbol: symbol, name: name, client: client) {
+                let data = try await client.get(paprika.appendingPathComponent("coins/\(match)"), timeout: 10)
+                reserve = try parsePaprikaCoin(data, id: paprikaPrefix + match, acceptAs: id)
+                several = paprikaSeveral(data)
+            }
+            reserveAnswered = true
+        } catch {}
+        let base = await geckoCoin
+        return CoinSources(gecko: base, paprika: reserve, answered: base != nil && reserveAnswered, paprikaSeveral: several)
     }
 
     /// O id do CoinPaprika da moeda de mesmo simbolo e mesmo nome (sem acento e sem caixa).
@@ -433,6 +509,23 @@ public enum CoinCatalog {
         }
         networks.sort { (order[$0.chainID] ?? .max) < (order[$1.chainID] ?? .max) }
         return CatalogCoin(id: id, symbol: symbol, name: name, networks: networks, hasNotice: false)
+    }
+
+    /// As redes em que a moeda do CoinPaprika lista mais de um contrato diferente (no formato da rede, minusculo na EVM),
+    /// contando tambem o da lista verificada: `parsePaprikaCoin` guarda so o primeiro de cada rede, e a conferencia do toque
+    /// nao escolhe entre eles (10/12/2026).
+    static func paprikaSeveral(_ data: Data) -> Set<String> {
+        struct Response: Decodable {
+            struct Contract: Decodable { let contract: String; let platform: String }
+            let contracts: [Contract]?
+        }
+        guard let response = try? JSONDecoder().decode(Response.self, from: data) else { return [] }
+        var seen: [String: Set<String>] = [:]
+        for item in response.contracts ?? [] {
+            guard let chain = paprikaChains[item.platform], let shaped = shape(item.contract, chain: chain) else { continue }
+            seen[chain.id, default: []].insert(chain.family == .evm ? shaped.lowercased() : shaped)
+        }
+        return Set(seen.filter { $0.value.count > 1 }.keys)
     }
 
     /// A plataforma do CoinPaprika de cada rede, como os contratos da moeda dizem. A da BNB

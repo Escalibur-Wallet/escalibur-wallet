@@ -137,6 +137,99 @@ struct EVMEnginesLiveTests {
             + "impacto \(quote.priceImpactPercent.map { "\($0)%" } ?? "-"), plano com \(plan.transactions.count) transacao(oes)")
     }
 
+    @Test("USDC por SHIB na Ethereum, autorizar e trocar (o caso do aparelho do dono em 07/12/2026): o plano que sai passa na conferencia da tela; o que nao sai diz por que, e nunca e \"o plano nao confere\"")
+    func tradeEthereumShib() async throws {
+        let engine = try #require(TradeEngines.engine(for: .ethereum))
+        let shib = try #require(TokenRegistry.assets(on: .ethereum).first { $0.symbol == "SHIB" })
+        var planned = 0
+        for amount in [BigUInt(109_148_457), BigUInt(54_574_228), BigUInt(54_574_228)] {
+            let request = TradeRequest(walletID: UUID(), chain: .ethereum, account: A.binance8(on: .ethereum), sell: try Self.usdc(.ethereum),
+                                       buy: shib, amountIn: amount, slippageBasisPoints: 115)
+            let quote = try await engine.quote(request)
+            #expect(quote.minimumOut > 0 && quote.minimumOut <= quote.expectedOut)
+            do {
+                let plan = try await engine.plan(request, quote: quote)
+                // A conferencia da tela (`PlanIntentCheck.trade` com o minimo mostrado): a mesma dos dois apps.
+                expectIntent(plan, request, quote)
+                #expect(plan.review.kind == .swap && plan.review.outgoing?.amount == amount)
+                #expect(plan.review.incomingMinimum.map { $0.amount >= quote.minimumOut } == true)
+                planned += 1
+                Self.note("ethereum USDC por SHIB \(amount): pernas \(quote.legs.map(\.provider)), minimo mostrado \(quote.minimumOut), "
+                    + "minimo do plano \(plan.review.incomingMinimum?.amount ?? 0), \(plan.transactions.count) transacao(oes), "
+                    + "rota \(plan.review.lines.first { $0.label == "Rota escolhida" }?.value ?? "a da cotacao")")
+            } catch let error as SendEngineError {
+                // O preco que andou entre a cotacao e o plano, ou os nos publicos sem resposta: a tela diz isso.
+                Self.note("ethereum USDC por SHIB \(amount): pernas \(quote.legs.map(\.provider)), sem plano: \(error.errorDescription ?? "")")
+                #expect(error.errorDescription?.contains("não confere com a troca pedida") != true)
+            }
+        }
+        Self.note("ethereum USDC por SHIB: \(planned) de 3 planos")
+    }
+
+    @Test("USDC por SHIB na Ethereum, repetido: com o minimo mostrado gravado na transacao, todo plano sai (antes, perto de metade parava em \"O preco mudou\")")
+    func tradeEthereumShibRepeated() async throws {
+        let engine = try #require(TradeEngines.engine(for: .ethereum))
+        let shib = try #require(TokenRegistry.assets(on: .ethereum).first { $0.symbol == "SHIB" })
+        let attempts = 8
+        var planned = 0, priceMoved = 0, tighter = 0
+        for round in 0..<attempts {
+            // Valores diferentes: a rodada guardada (10 s) nao responde pela seguinte.
+            let amount = BigUInt(100_000_000 + UInt64(round) * 3_141_593)
+            let request = TradeRequest(walletID: UUID(), chain: .ethereum, account: A.binance8(on: .ethereum), sell: try Self.usdc(.ethereum),
+                                       buy: shib, amountIn: amount, slippageBasisPoints: 115)
+            let quote = try await engine.quote(request)
+            // O dono olha a cotacao por alguns segundos antes de revisar: o preco anda nesse meio tempo.
+            try await Task.sleep(for: .seconds(4))
+            do {
+                let plan = try await engine.plan(request, quote: quote)
+                expectIntent(plan, request, quote)
+                let minimum = try #require(plan.review.incomingMinimum).amount
+                #expect(minimum >= quote.minimumOut)
+                planned += 1
+                if minimum == quote.minimumOut || minimum - quote.minimumOut <= quote.minimumOut / BigUInt(1_000_000) { tighter += 1 }
+                Self.note("USDC por SHIB \(round + 1)/\(attempts): pernas \(quote.legs.map(\.provider)), minimo mostrado \(quote.minimumOut), "
+                    + "minimo do plano \(minimum), rota \(plan.review.lines.first { $0.label == "Rota escolhida" }?.value ?? "a da cotacao")")
+            } catch let error as SendEngineError {
+                let text = error.errorDescription ?? ""
+                if text.hasPrefix("O preço mudou") { priceMoved += 1 }
+                Self.note("USDC por SHIB \(round + 1)/\(attempts): pernas \(quote.legs.map(\.provider)), sem plano: \(text)")
+                #expect(!text.contains("não confere com a troca pedida"))
+            }
+        }
+        Self.note("USDC por SHIB repetido: \(planned) de \(attempts) planos; \(tighter) com o minimo mostrado (a recotacao veio abaixo da tela); "
+            + "\(priceMoved) com \"O preço mudou\"")
+        // Com o piso da folga (revisao de 08/12/2026: o maior entre 5 bps e um quarto da tolerancia), a recotacao que espera
+        // so um fio acima do minimo mostrado diz "O preco mudou" em vez de sair com tolerancia perto de zero. O esperado e
+        // a grande maioria virar plano; o que nao vira so pode ser por esse motivo.
+        #expect(planned + priceMoved == attempts)
+        #expect(planned * 2 > attempts)
+    }
+
+    @Test("USDC por SHIB na Ethereum, um plano por provedor da rodada: cada um grava o minimo mostrado ou diz por que nao")
+    func tradeEthereumShibEachProvider() async throws {
+        let engine = try #require(TradeEngines.engine(for: .ethereum))
+        let shib = try #require(TokenRegistry.assets(on: .ethereum).first { $0.symbol == "SHIB" })
+        let request = TradeRequest(walletID: UUID(), chain: .ethereum, account: A.binance8(on: .ethereum), sell: try Self.usdc(.ethereum),
+                                   buy: shib, amountIn: BigUInt(87_654_321), slippageBasisPoints: 115)
+        let quote = try await engine.quote(request)
+        var quotes = [quote]
+        for alternative in quote.alternatives { if let chosen = quote.choosing(alternative) { quotes.append(chosen) } }
+        try await Task.sleep(for: .seconds(4))
+        for shown in quotes where shown.legs.count == 1 {
+            do {
+                let plan = try await engine.plan(request, quote: shown)
+                expectIntent(plan, request, shown)
+                let minimum = try #require(plan.review.incomingMinimum).amount
+                #expect(minimum >= shown.minimumOut)
+                Self.note("por provedor, \(shown.legs[0].provider): minimo mostrado \(shown.minimumOut), minimo do plano \(minimum), "
+                    + "executa \(plan.review.lines.first { $0.label == "Provedor" }?.value ?? "?")")
+            } catch let error as SendEngineError {
+                Self.note("por provedor, \(shown.legs[0].provider): sem plano: \(error.errorDescription ?? "")")
+                #expect(error.errorDescription?.contains("não confere com a troca pedida") != true)
+            }
+        }
+    }
+
     @Test("Ordem limite na Base: estado real, embrulho e autorizacao simulados, sem assinar nem enviar")
     func limitOrderBase() async throws {
         let engine = try #require(TradeEngines.engine(for: .base))

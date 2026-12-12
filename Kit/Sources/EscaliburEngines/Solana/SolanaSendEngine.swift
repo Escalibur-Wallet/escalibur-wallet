@@ -91,16 +91,17 @@ struct SolanaSendEngine: SendEngine {
         let fee = try SolanaPlanner.sendSOLFee(network: state)
         let reserve = state.rentExemptMinimum
         let amount = state.balance.subtractingReportingUnderflow(fee + reserve) ?? BigUInt()
-        return Spendable(
-            amount: amount,
+        // Com SOL fora da reserva e sem caber a taxa: o saldo livre e a falta, em vez de zero (pedido do dono, 07/12/2026).
+        return .native(
+            maximum: amount, free: state.balance.subtractingReportingUnderflow(reserve) ?? BigUInt(), fee: fee, chain: .solana,
             reserveNote: kitText("\(SolanaAmountText.sol(reserve)) ficam na conta: é a reserva mínima que a rede exige para ela continuar existindo."),
             feeNote: kitText("Taxa da rede de até \(SolanaAmountText.sol(fee)) já descontada.")
         )
     }
 
     /// Token: o saldo inteiro do token, desde que o SOL cubra a taxa e, se o destino
-    /// ainda nao tiver conta deste token, o rent dela. Sem SOL para isso, zero, com o
-    /// motivo na nota. E estimativa: quem decide e o planejador, com o estado da hora.
+    /// ainda nao tiver conta deste token, o rent dela. Sem SOL para isso, o saldo do
+    /// token com `feeShortfall`. E estimativa: quem decide e o planejador, com o estado da hora.
     func spendableToken(owner: SolanaOwner, mint: SolanaPublicKey, listed: Asset, destination: SolanaPublicKey?) async throws -> Spendable {
         let token = try await network.tokenState(owner: owner.publicKey, mint: mint)
         // Moeda custom nunca e "verificada"; as casas da rede tem de ser as salvas.
@@ -135,18 +136,21 @@ struct SolanaSendEngine: SendEngine {
             covered = false
         }
         let symbol = listed.symbol
-        let note: String
-        switch (covered, createsAccount) {
-        case (true, true):
-            note = kitText("A taxa da rede e a criação da conta de \(symbol) do destino, até \(SolanaAmountText.sol(needed)), saem do seu saldo de SOL.")
-        case (true, false):
-            note = kitText("A taxa da rede, até \(SolanaAmountText.sol(fee)), sai do seu saldo de SOL.")
-        case (false, true):
-            note = kitText("Falta SOL para a taxa da rede e para criar a conta de \(symbol) do destino. Deposite SOL nesta carteira para enviar \(symbol).")
-        case (false, false):
-            note = kitText("Falta SOL para a taxa da rede. Deposite SOL nesta carteira para enviar \(symbol).")
+        guard covered else {
+            // O saldo do token que a conta tem, e a falta de SOL: antes saia zero, como se o token nao existisse (pedido do
+            // dono, 07/12/2026). O que falta: a taxa (e o deposito da conta do destino), e, se sobraria um resto abaixo da
+            // reserva, a reserva tambem.
+            guard !token.source.amount.isZero else { return Spendable(amount: BigUInt()) }
+            let target = state.balance >= needed ? needed + state.rentExemptMinimum : needed
+            return .tokenWithoutFee(
+                balance: token.source.amount, chain: .solana, needed: target, available: state.balance,
+                tokenAccountFor: createsAccount ? symbol : nil
+            )
         }
-        return Spendable(amount: covered ? token.source.amount : BigUInt(), reserveNote: nil, feeNote: note)
+        let note = createsAccount
+            ? kitText("A taxa da rede e a criação da conta de \(symbol) do destino, até \(SolanaAmountText.sol(needed)), saem do seu saldo de SOL.")
+            : kitText("A taxa da rede, até \(SolanaAmountText.sol(fee)), sai do seu saldo de SOL.")
+        return Spendable(amount: token.source.amount, reserveNote: nil, feeNote: note)
     }
 
     // MARK: Plano

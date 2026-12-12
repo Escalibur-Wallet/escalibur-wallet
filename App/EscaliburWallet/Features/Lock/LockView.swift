@@ -34,7 +34,7 @@ struct LockView: View {
 
     var body: some View {
         PINScreen(
-            title: String(localized: "Digite o seu PIN"),
+            title: entry.passcode ? String(localized: "Digite o seu código") : String(localized: "Digite o seu PIN"),
             subtitle: session.hardenedModeOn
                 ? hardenedSubtitle
                 : (restartNeedsPIN
@@ -49,7 +49,7 @@ struct LockView: View {
             working: working,
             onComplete: { Task { await submit() } }
         ) {
-            TertiaryButton(title: String(localized: "Esqueci o PIN")) { forgotPIN = true }
+            TertiaryButton(title: entry.passcode ? String(localized: "Esqueci o código") : String(localized: "Esqueci o PIN")) { forgotPIN = true }
         }
         // O alerta de preco abre o app em segundo plano, as vezes com o iPhone
         // bloqueado: ai nao ha rosto para ler e o chaveiro nao responde. O Face ID
@@ -122,7 +122,10 @@ struct LockView: View {
     }
 
     private func tryBiometry() async {
-        guard session.biometryEnabled, KeyServices.root.throttleRemaining() <= 0 else { return }
+        guard session.biometryEnabled, !working, KeyServices.root.throttleRemaining() <= 0 else { return }
+        // O teclado fica parado enquanto o Face ID abre: o PIN digitado no meio esperava a mesma abertura (revisao de 07/12/2026).
+        working = true
+        defer { working = false }
         do {
             try await session.unlockWithBiometry()
         } catch RootKeyVault.Failure.pinRequiredAfterRestart {
@@ -142,6 +145,9 @@ struct LockView: View {
         case .throttled(let seconds):
             entry.fail(String(localized: "Tentativas demais. Tente de novo em \(Self.duration(seconds))."))
             showThrottleIfNeeded()
+        case .malformedPIN:
+            // Fora da forma do slot (so numeros num codigo de letras): nao gastou tentativa.
+            entry.fail(KeyServices.pinIsPasscode ? String(localized: "Código incorreto.") : String(localized: "O PIN precisa ter 4 ou 6 números."))
         case .wiped:
             session.eraseEverything()
         case .biometryNotConfirmed(let remaining):

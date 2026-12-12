@@ -1,5 +1,7 @@
 package app.escalibur.wallet.ui.enviar
 
+import app.escalibur.wallet.ui.trocar.EntradaDeNumero
+import app.escalibur.wallet.ui.trocar.MilharNaTela
 import app.escalibur.wallet.ui.comp.MoedaQueVira
 import app.escalibur.wallet.ui.comp.DestinoDoEnvio
 import app.escalibur.wallet.ui.comp.IndicadorDaTroca
@@ -7,6 +9,7 @@ import app.escalibur.wallet.ui.trocar.RevisaoDoCancelamento
 import app.escalibur.wallet.ui.trocar.LinhaDaOrdemQueCancela
 import app.escalibur.wallet.ui.trocar.Folha
 import app.escalibur.wallet.ui.comp.PlacaLaqueada
+import app.escalibur.wallet.ui.carteira.Saldos
 import app.escalibur.wallet.ui.carteira.TipoDeSelo
 import app.escalibur.wallet.ui.comp.Girando
 import android.content.ClipboardManager
@@ -53,6 +56,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -77,6 +82,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.text.SpanStyle
@@ -156,6 +163,8 @@ private class AtivoParaEnviar(j: JSONObject) {
     val coingecko: String? = j.opcional("coingecko")
     val casas: Int = j.getInt("casas")
     val custom: Boolean = j.getBoolean("custom")
+    /** A moeda custom imita uma protegida: o selo vira "Suspeito" (C3). */
+    val imita: Boolean = j.optBoolean("imita")
     val conferido: Boolean = j.getBoolean("conferido")
     val disponivel: String = j.getString("disponivel")
     val valor: Double? = if (j.has("valor")) j.getDouble("valor") else null
@@ -202,11 +211,25 @@ private fun ColumnScope.EscolhaDoAtivo(aoBloquear: (String, String) -> Unit, aoE
     var ativos by remember { mutableStateOf<List<AtivoParaEnviar>?>(null) }
     var busca by remember { mutableStateOf("") }
     val unidade = App.estado.moeda
-    LaunchedEffect(Unit) {
+    // O retrato de agora, sem ler a rede: a leitura em curso (da Carteira) segue e cada saldo que chega atualiza a lista, como
+    // no iOS. Antes a lista saia uma vez so, do que ja estava guardado.
+    LaunchedEffect(Unit) { Saldos.mostrar() }
+    val retrato = Saldos.retrato
+    LaunchedEffect(retrato) {
         ativos = runCatching { Api.lista("envio.ativos").objetos().map(::AtivoParaEnviar) }.getOrDefault(emptyList())
     }
     CabecalhoDeFolha("", { Navegacao.fechar() })
     val lista = ativos ?: return
+    // So os saldos seguram a tela: as cotacoes e o reconhecimento chegam depois, sem mudar o que ha para enviar. Com algum
+    // saldo ainda lendo ou repetindo, nunca "nada para enviar" (09/12/2026, o mesmo do iOS).
+    if (lista.isEmpty() && retrato.lendoSaldos) {
+        Text(t("Escolha o que enviar"), style = estilo(Tipo.titulo), color = Paleta.tinta, modifier = Modifier.padding(horizontal = Espaco.margem))
+        Row(Modifier.padding(Espaco.margem), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
+            Girando(Paleta.tintaSuave, 20.dp)
+            Text(t("Lendo os saldos desta carteira."), style = estilo(Tipo.corpo), color = Paleta.tintaSuave)
+        }
+        return
+    }
     if (lista.isEmpty()) {
         // Como no iOS: a ilustracao logo abaixo do fechar, o texto embaixo dela e o Receber no rodape.
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Espaco.margem).padding(top = Espaco.md, bottom = Espaco.xs),
@@ -237,7 +260,7 @@ private fun ColumnScope.EscolhaDoAtivo(aoBloquear: (String, String) -> Unit, aoE
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(item.simbolo, style = estilo(Tipo.linha), color = Paleta.tinta)
-                        if (item.custom) SeloDeToken(TipoDeSelo.custom)
+                        if (item.custom) SeloDeToken(if (item.imita) TipoDeSelo.suspeito else TipoDeSelo.custom)
                     }
                     Text(
                         if (item.indisponivel == null) t("na %@ · %@", item.redeNome, Formato.cripto(item.disponivel, item.casas))
@@ -266,10 +289,16 @@ private fun ColumnScope.Etapas(controle: ControleDoEnvio, r: RetratoDoEnvio, vol
         else -> null
     }
     // Durante "Conferindo o historico da rede" o voltar fica parado, como no iOS (rodada 19 da revisao de seguranca).
-    BackHandler(enabled = !enviando) { if (!r.conferindoHistorico) voltar?.invoke() ?: Navegacao.fechar() }
+    // Sempre ligado: desligado, o gesto caia no voltar da raiz, que fechava a tela no meio da transmissao; o envio saia da
+    // memoria, o dono nao via "Enviado" e, sem resposta, perdia o "Transmitir de novo" (pentest de 07/12/2026). Transmitindo ou
+    // com uma chamada da rede em andamento (a assinatura roda com `trabalhando`), o voltar nao faz nada.
+    // B1 (caca de bugs de 09/12/2026): a espera da fila no Revisar ("Conferindo se a transacao anterior ja confirmou", ate 60 s)
+    // nao prende a tela: o voltar e o X ficam ligados, como no iOS, e o nucleo para a espera quando a etapa muda ou o envio fecha.
+    val ocupado = enviando || (controle.trabalhando && !r.conferindoFila)
+    BackHandler(enabled = true) { if (!ocupado && !r.conferindoHistorico) voltar?.invoke() ?: Navegacao.fechar() }
     // Como no iOS: com etapa anterior (a tag, o valor, a revisao), o voltar a esquerda e o fechar a
     // direita (pedido do dono, 23/10/2026: o valor nao tinha como voltar ao endereco).
-    CabecalhoDeFolha("", if (enviando) null else ({ Navegacao.fechar() }),
+    CabecalhoDeFolha("", if (ocupado) null else ({ Navegacao.fechar() }),
                      aoVoltar = if (r.etapa in setOf("tag", "valor", "revisao") && !r.conferindoHistorico) voltar else null)
     Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Espaco.margem).padding(top = Espaco.md, bottom = Espaco.xs)) {
         when (r.etapa) {
@@ -290,7 +319,7 @@ private fun Cabecalho(r: RetratoDoEnvio) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(t("Enviar %@", r.simbolo), style = estilo(Tipo.titulo), color = Paleta.tinta)
-                if (r.custom) SeloDeToken(TipoDeSelo.custom)
+                if (r.custom) SeloDeToken(if (r.imita) TipoDeSelo.suspeito else TipoDeSelo.custom)
             }
             Text(t("pela rede %@", r.redeNome), style = estilo(Tipo.nota), color = Paleta.tintaSuave)
         }
@@ -574,6 +603,8 @@ private fun TagOpcional(r: RetratoDoEnvio, tag: String, aoMudar: (String) -> Uni
         CampoDaTag(tag, if (r.tipoDeTag == "xrplTag") "Ex.: 123456789" else t("Cole aqui, se tiver"), r.tipoDeTag == "xrplTag", Altura.campo, aoMudar)
         r.problemaDaTag?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.baixa) }
         r.avisoDaTag?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.baixa) }
+        // A tag do destino de antes saiu quando o endereco mudou (como no iOS).
+        r.tagApagada?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.cautela) }
         if (r.tagDoLink) Text(t("Veio do código que você leu. Confira com quem pediu."), style = estilo(Tipo.nota), color = Paleta.cautela)
     }
 }
@@ -821,7 +852,7 @@ private fun FolhaDeCarteiras(r: RetratoDoEnvio, aoFechar: () -> Unit, aoEscolher
             CabecalhoDeFolha(t("Minhas carteiras"), aoFechar)
             Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = Espaco.margem).padding(top = Espaco.md),
                    verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
-                if (r.minhasCarteiras.isEmpty()) {
+                if (r.minhasCarteiras.isEmpty() && r.carteirasBarradas.isEmpty()) {
                     Text(if (r.rede == "xrpl") t("Nenhuma outra carteira deste app tem conta no %@.", r.redeNome)
                          else t("Nenhuma outra carteira deste app tem conta na %@.", r.redeNome),
                          style = estilo(Tipo.nota), color = Paleta.tintaSuave)
@@ -842,6 +873,21 @@ private fun FolhaDeCarteiras(r: RetratoDoEnvio, aoFechar: () -> Unit, aoEscolher
                                                     style = estilo(Tipo.nota), color = Paleta.cautela, modifier = Modifier.padding(top = 2.dp))
                         }
                         Icone(Icones.avancar, Paleta.tintaApagada, tamanho = 13.dp)
+                    }
+                }
+                // As que nao podem receber por aqui: apagadas, sem toque, com o motivo embaixo (como no iOS).
+                for (barrada in r.carteirasBarradas) {
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(Raio.cartao)).background(Paleta.corpo.copy(alpha = 0.5f)).padding(Espaco.sm),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.sm),
+                    ) {
+                        Box(Modifier.size(36.dp).clip(CircleShape).background(Paleta.trilho), contentAlignment = Alignment.Center) {
+                            Icone(Icones.carteira, Paleta.tintaApagada, tamanho = 17.dp)
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(barrada.nome, style = estilo(Tipo.linha), color = Paleta.tintaApagada)
+                            Text(barrada.motivo, style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+                        }
                     }
                 }
             }
@@ -892,6 +938,7 @@ private fun ColumnScope.EtapaDaTag(controle: ControleDoEnvio, r: RetratoDoEnvio)
     }
     r.problemaDaTag?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.baixa, modifier = Modifier.padding(top = Espaco.xs)) }
     r.avisoDaTag?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.baixa, modifier = Modifier.padding(top = Espaco.xs)) }
+    r.tagApagada?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.cautela, modifier = Modifier.padding(top = Espaco.xs)) }
     Spacer(Modifier.weight(1f))
     BotaoPrimario(t("Continuar"), ligado = tag.isNotEmpty() && r.problemaDaTag == null) {
         escopo.launch { controle.chamar("envio.tag", JSONObject().put("texto", tag).put("pular", false)) }
@@ -911,16 +958,65 @@ private fun ColumnScope.EtapaDoValor(controle: ControleDoEnvio, r: RetratoDoEnvi
     var valor by remember { mutableStateOf(r.valor) }
     val limite = runCatching { BigInteger(r.disponivel) }.getOrDefault(BigInteger.ZERO)
     val pedido: BigInteger? = if (r.tudo) limite else Formato.lerQuantidade(valor, r.casas)
-    val passou = !r.tudo && pedido != null && pedido > limite
+    // Falta a moeda que paga a taxa: o disponivel e o saldo de verdade, e o campo, o Max e o deslizante ficam desligados (digitar
+    // um valor que nao pode sair so confundia; pedido do dono, 07/12/2026, como no iOS).
+    val falta = r.faltaDaTaxa
+    val passou = falta == null && !r.tudo && pedido != null && pedido > limite
     // O que esta reservado em ordens de venda abertas deste ativo: o valor que passa do livre abre a folha de liberar.
     val reservado = r.ordens?.reservado ?: BigInteger.ZERO
     val livre = (limite - reservado).max(BigInteger.ZERO)
     val passaDoLivre = reservado.signum() > 0 && pedido != null && pedido > livre
     var mostrandoOrdens by remember { mutableStateOf(false) }
     val foco = remember { FocusRequester() }
+    val teclado = LocalSoftwareKeyboardController.current
+    val gerenteDeFoco = LocalFocusManager.current
     LaunchedEffect(Unit) {
-        runCatching { foco.requestFocus() }
+        // Sem a moeda da taxa (ja lida numa passagem anterior), o teclado nao sobe: nao ha valor a digitar. E so com o campo
+        // vazio, sem "Enviar tudo" e sem trabalho em curso (revisao final de 08/12/2026, a mesma regra do iOS): voltando da
+        // revisao com o valor ja escolhido, o teclado nao sobe sozinho por cima dele.
+        if (r.faltaDaTaxa == null && valor.isEmpty() && !r.tudo && !controle.trabalhando) runCatching { foco.requestFocus() }
         controle.chamar("envio.disponivel")
+    }
+    // A falta da taxa chegou com o teclado ja aberto: ele desce. Enquanto ela durar, o disponivel e lido de novo de tempos em
+    // tempos: quando a moeda da taxa chega com a tela aberta, o aviso some sozinho.
+    // So com o app na frente (na volta, uma leitura na hora), e mais devagar depois de 2 minutos: a tela esquecida aberta nao
+    // fica perguntando o saldo a rede a cada 15 s (como no iOS).
+    var naFrente by remember { mutableStateOf(true) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { naFrente = true }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { naFrente = false }
+    LaunchedEffect(falta != null, naFrente) {
+        if (falta == null) return@LaunchedEffect
+        gerenteDeFoco.clearFocus()
+        teclado?.hide()
+        if (!naFrente) return@LaunchedEffect
+        val inicio = System.nanoTime()
+        if (!controle.trabalhando) controle.chamar("envio.disponivel", JSONObject().put("manter", true))
+        while (true) {
+            delay(if (System.nanoTime() - inicio < 120_000_000_000L) 15_000 else 30_000)
+            if (!controle.trabalhando) controle.chamar("envio.disponivel", JSONObject().put("manter", true))
+        }
+    }
+    // O aviso da transacao anterior na tela: a conferencia segue sozinha e o aviso some quando a conta solta, sem o dono sair
+    // e voltar (08/12/2026, o `watchQueue` do iOS). A cada 10 s nos dois primeiros minutos e a cada 30 s depois, os numeros
+    // do `QueueWatchPace` do nucleo: a tela esquecida aberta nao fica perguntando a rede a cada 10 s.
+    LaunchedEffect(r.filaBloqueada, naFrente) {
+        if (!r.filaBloqueada || !naFrente) return@LaunchedEffect
+        val inicioDaFila = System.nanoTime()
+        while (true) {
+            delay(if (System.nanoTime() - inicioDaFila < 120_000_000_000L) 10_000 else 30_000)
+            if (!controle.trabalhando) controle.chamar("envio.conferirFila")
+        }
+    }
+    // A volta do Receber (aberto pelo botao da falta da taxa): le de novo na hora.
+    // A tela que estava no topo quando o Receber abriu (esta): de volta a ela, a folha fechou.
+    var antesDoReceber by remember { mutableStateOf<Any?>(null) }
+    val topo = Navegacao.doTopo
+    LaunchedEffect(antesDoReceber, topo) {
+        if (antesDoReceber != null && topo === antesDoReceber) {
+            // No escopo da tela: zerar a marca relanca este efeito, e a chamada nao pode ser cancelada com ele.
+            antesDoReceber = null
+            escopo.launch { controle.chamar("envio.disponivel", JSONObject().put("manter", true)) }
+        }
     }
     // As ordens limite abertas que vendem este ativo, lidas so na rede dele.
     LaunchedEffect(r.rede, r.ativoID) { controle.chamar("envio.ordens") }
@@ -929,7 +1025,7 @@ private fun ColumnScope.EtapaDoValor(controle: ControleDoEnvio, r: RetratoDoEnvi
         // Enquanto a revisao espera o historico e monta o plano, o valor fica o do toque: as ordens abertas ja foram
         // conferidas com ele, e o plano e comparado com ele (rodada 19 da revisao de seguranca, 06/11/2026). Vale para o campo, o
         // Max e o deslizante, que passam todos por aqui.
-        if (controle.trabalhando) return
+        if (controle.trabalhando || falta != null) return
         valor = texto
         escopo.launch { controle.chamar("envio.valor", JSONObject().put("texto", texto).put("tudo", tudo)) }
     }
@@ -939,10 +1035,12 @@ private fun ColumnScope.EtapaDoValor(controle: ControleDoEnvio, r: RetratoDoEnvi
     val tamanho = if (mostrado.length <= 11) 40f else maxOf(18f, 40f * 11 / mostrado.length)
     val densidade = LocalDensity.current
     val fonte = with(densidade) { (tamanho / fontScale).sp }
-    val estiloDoValor = TextStyle(fontSize = fonte, fontWeight = FontWeight.Bold, color = if (passou) Paleta.baixa else Paleta.tinta, fontFeatureSettings = "tnum")
+    // Texto que o leitor nao entende (colado): o campo fica em erro, e nada e adivinhado.
+    val ilegivel = !r.tudo && valor.isNotEmpty() && pedido == null
+    val estiloDoValor = TextStyle(fontSize = fonte, fontWeight = FontWeight.Bold, color = if (passou || ilegivel) Paleta.baixa else Paleta.tinta, fontFeatureSettings = "tnum")
     // O campo do tamanho do numero: o simbolo vem logo depois, como no iOS.
     val medidor = rememberTextMeasurer()
-    val largura = with(densidade) { medidor.measure(MilharAoDigitar.agrupado(mostrado).ifEmpty { "0" }, estiloDoValor).size.width.toDp() } + 4.dp
+    val largura = with(densidade) { medidor.measure(MilharNaTela.agrupado(mostrado).ifEmpty { "0" }, estiloDoValor).size.width.toDp() } + 4.dp
     Row(Modifier.padding(top = Espaco.xl), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(Espaco.xs)) {
         Box(Modifier.weight(1f, fill = false)) {
             if (mostrado.isEmpty()) Text("0", style = estiloDoValor.copy(color = Paleta.tintaMorta))
@@ -950,12 +1048,16 @@ private fun ColumnScope.EtapaDoValor(controle: ControleDoEnvio, r: RetratoDoEnvi
             // tela agrupa; o texto e o cursor continuam os do que foi digitado.
             BasicTextField(
                 mostrado, { novo ->
-                    // Ponto ou virgula digitados viram o decimal da regiao: o milhar so existe na tela.
-                    mudar(novo.map { if (it == ',' || it == '.') Formato.decimal[0] else it }.filter { it.isDigit() || it == Formato.decimal[0] }.joinToString("").take(40), false)
+                    // A regra unica dos campos de numero (`EntradaDeNumero`, a mesma da troca, da ordem limite e da ponte, e a do
+                    // iPhone): o ponto ou a virgula DIGITADOS viram o decimal da regiao; o texto COLADO vai ao leitor sem
+                    // conversao ("1.000" no Brasil e mil e aparece "1.000"; "1.5" fica como veio, em erro). Antes todo ponto
+                    // colado virava decimal, e "1.000" colado no Brasil valia 1 (pentest final de 07/12/2026).
+                    if (novo != mostrado) mudar(EntradaDeNumero.editado(novo, mostrado), false)
                 },
                 singleLine = true, textStyle = estiloDoValor, cursorBrush = SolidColor(Paleta.acento),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, autoCorrectEnabled = false),
-                visualTransformation = MilharAoDigitar, modifier = Modifier.width(largura).focusRequester(foco),
+                visualTransformation = MilharNaTela, modifier = Modifier.width(largura).focusRequester(foco),
+                enabled = falta == null,
             )
         }
         Text(r.simbolo, style = estilo(Tipo.cabecalho), color = Paleta.tintaSuave, maxLines = 1, modifier = Modifier.padding(bottom = 6.dp))
@@ -967,14 +1069,14 @@ private fun ColumnScope.EtapaDoValor(controle: ControleDoEnvio, r: RetratoDoEnvi
     Row(Modifier.fillMaxWidth().padding(top = Espaco.lg), verticalAlignment = Alignment.CenterVertically) {
         Text(t("Disponível %@", Formato.cripto(r.disponivel, r.casas, r.simbolo, Formato.EstiloCripto.cheio)), style = estilo(Tipo.nota),
              color = if (passou) Paleta.baixa else Paleta.tintaSuave, modifier = Modifier.weight(1f))
-        Box(Modifier.height(28.dp).clip(CircleShape).background(Paleta.trilho).clickable {
+        Box(Modifier.height(28.dp).graphicsLayer { alpha = if (falta == null) 1f else 0.4f }.clip(CircleShape).background(Paleta.trilho).clickable(enabled = falta == null) {
             mudar(valor, true)
             if (!r.motorRespondeu) escopo.launch { controle.chamar("envio.disponivel") }
         }.padding(horizontal = Espaco.sm), contentAlignment = Alignment.Center) {
             Text(t("Máx"), style = estilo(Tipo.rotulo), color = Paleta.tinta)
         }
     }
-    Deslizante(limite, pedido, r.tudo, r.casas) { fracao, parte ->
+    Deslizante(limite, pedido, r.tudo, r.casas, ligado = falta == null) { fracao, parte ->
         if (fracao >= 0.995f) mudar(valor, true) else mudar(if (parte.signum() == 0) "" else Formato.decimalSimples(parte.toString(), r.casas), false)
     }
     if (reservado.signum() > 0) {
@@ -987,6 +1089,8 @@ private fun ColumnScope.EtapaDoValor(controle: ControleDoEnvio, r: RetratoDoEnvi
     }
     r.notaDeReserva?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.padding(top = Espaco.xs)) }
     r.notaDeTaxa?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.padding(top = Espaco.xxs)) }
+    // No lugar da nota pequena da taxa: o aviso claro de que falta a moeda dela.
+    falta?.let { Faixa(TipoDeFaixa.cautela, it.titulo, Modifier.padding(top = Espaco.md), mensagem = it.mensagem) }
     r.ativacao?.let { minimo ->
         Text(if (r.rede == "xrpl") t("Esta conta ainda não existe no %@. Para ativá-la, o primeiro envio precisa ser de %@ ou mais.", r.redeNome, minimo)
              else t("Esta conta ainda não existe na %@. Para ativá-la, o primeiro envio precisa ser de %@ ou mais.", r.redeNome, minimo),
@@ -998,12 +1102,24 @@ private fun ColumnScope.EtapaDoValor(controle: ControleDoEnvio, r: RetratoDoEnvi
         Text(t("Conferindo o histórico da rede"), style = estilo(Tipo.nota), color = Paleta.tintaSuave, textAlign = TextAlign.Center,
              modifier = Modifier.fillMaxWidth().padding(bottom = Espaco.xs))
     }
+    if (r.conferindoFila) {
+        Text(t("Conferindo se a transação anterior já confirmou."), style = estilo(Tipo.nota), color = Paleta.tintaSuave,
+             textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(bottom = Espaco.xs))
+    }
     BotaoPrimario(
-        if (passou) t("Saldo insuficiente") else t("Revisar"),
-        ligado = pedido != null && pedido.signum() > 0 && !passou, carregando = controle.trabalhando,
+        falta?.titulo ?: if (passou) t("Saldo insuficiente") else t("Revisar"),
+        ligado = falta == null && pedido != null && pedido.signum() > 0 && !passou, carregando = controle.trabalhando,
     ) {
         // Parte do valor esta numa ordem de venda: antes, a folha de liberar.
         if (passaDoLivre) mostrandoOrdens = true else escopo.launch { controle.trabalhar("envio.revisar") }
+    }
+    falta?.let {
+        // O Receber ja na moeda da taxa desta rede; na volta, o disponivel e lido de novo.
+        BotaoSecundario(it.receber, Modifier.fillMaxWidth().padding(top = Espaco.sm)) {
+            val daqui = Navegacao.doTopo
+            Navegacao.folha { FluxoDeReceber(it.ativo) }
+            antesDoReceber = daqui
+        }
     }
     if (mostrandoOrdens && r.ordens != null) {
         FolhaDasOrdens(controle, r, limite, livre, pedido, aoFechar = { mostrandoOrdens = false }) { texto -> mudar(texto, false) }
@@ -1051,46 +1167,9 @@ private fun FolhaDasOrdens(
     }
 }
 
-/**
- * O separador de milhar da regiao no campo do valor, so na tela: "10000000" aparece "10.000.000" (e
- * "10,000,000" em ingles). O texto guardado e o que se digitou; o mapa de posicoes leva o cursor para o
- * lugar certo dos dois lados.
- */
-private object MilharAoDigitar : VisualTransformation {
-    fun agrupado(cru: String): String = filter(AnnotatedString(cru)).text.text
-
-    override fun filter(text: AnnotatedString): TransformedText {
-        val cru = text.text
-        val fim = cru.indexOf(Formato.decimal).let { if (it < 0) cru.length else it }
-        val inteiro = cru.substring(0, fim)
-        if (inteiro.length <= 3 || !inteiro.all { it.isDigit() }) return TransformedText(text, OffsetMapping.Identity)
-        val grupo = Formato.milhar
-        // Onde cada posicao do texto digitado cai no texto mostrado.
-        val ida = IntArray(cru.length + 1)
-        val saida = StringBuilder()
-        for (i in cru.indices) {
-            ida[i] = saida.length
-            saida.append(cru[i])
-            val restam = inteiro.length - 1 - i
-            if (i < inteiro.length - 1 && restam % 3 == 0) saida.append(grupo)
-        }
-        ida[cru.length] = saida.length
-        val mostrado = saida.toString()
-        return TransformedText(AnnotatedString(mostrado), object : OffsetMapping {
-            override fun originalToTransformed(offset: Int): Int = ida[offset.coerceIn(0, cru.length)]
-            override fun transformedToOriginal(offset: Int): Int {
-                val alvo = offset.coerceIn(0, mostrado.length)
-                var original = 0
-                while (original < cru.length && ida[original + 1] <= alvo) original++
-                return original
-            }
-        })
-    }
-}
-
 /** O valor pelo deslizante, de 0 ao disponivel. No fim, vira "enviar tudo" (o motor desconta a taxa). */
 @Composable
-private fun Deslizante(limite: BigInteger, pedido: BigInteger?, tudo: Boolean, casas: Int, aoMudar: (Float, BigInteger) -> Unit) {
+private fun Deslizante(limite: BigInteger, pedido: BigInteger?, tudo: Boolean, casas: Int, ligado: Boolean = true, aoMudar: (Float, BigInteger) -> Unit) {
     val total = Formato.numero(limite.toString(), casas)
     val fracao = when {
         tudo -> 1f
@@ -1098,7 +1177,7 @@ private fun Deslizante(limite: BigInteger, pedido: BigInteger?, tudo: Boolean, c
         else -> minOf(Formato.numero(pedido.toString(), casas) / total, 1.0).toFloat()
     }
     Column(Modifier.padding(top = Espaco.md)) {
-        val ligado = limite.signum() > 0
+        @Suppress("NAME_SHADOWING") val ligado = ligado && limite.signum() > 0
         fun escolher(nova: Float) {
             val milesimos = BigInteger.valueOf(Math.round(nova.coerceIn(0f, 1f) * 1000.0))
             aoMudar(nova.coerceIn(0f, 1f), paraBaixo(limite * milesimos / BigInteger.valueOf(1000)))
@@ -1185,6 +1264,8 @@ private fun ColumnScope.EtapaDaRevisao(controle: ControleDoEnvio, r: RetratoDoEn
             if (destinoNoCartao && aviso == avisoDoContrato) continue
             Faixa(TipoDeFaixa.cautela, aviso, Modifier.padding(top = Espaco.sm))
         }
+        // A conta com contrato instalado (EIP-7702): tirar o contrato, na rede em que ele foi visto (08/12/2026), como no iOS.
+        app.escalibur.wallet.ui.ajustes.BotaoDeRemoverContrato(plano.removerContrato, Modifier.padding(top = Espaco.xs))
         if (plano.mudou) {
             Faixa(TipoDeFaixa.neutra, t("Os dados da rede foram renovados e o valor ou a taxa mudaram. Confira e confirme de novo."),
                   Modifier.padding(top = Espaco.md))
@@ -1259,10 +1340,17 @@ private fun ColumnScope.EtapaDoStatus(controle: ControleDoEnvio, r: RetratoDoEnv
     // Enviado: pergunta a rede pela confirmacao, ate ela responder.
     LaunchedEffect(r.etapa, resultado?.id) {
         if (r.etapa != "enviado" || resultado == null) return@LaunchedEffect
-        repeat(40) {
+        // Rede lenta: a cada 15 s, por 10 minutos. Rede rapida: a cada 3 s nos 2 primeiros minutos e a cada 6 s ate os 6
+        // minutos (como no iOS). Antes parava em 2 minutos, e o "venceu" da Solana chegava depois: a tela ficava em
+        // "pendente" para sempre (08/12/2026).
+        val lenta = r.tempoDeConfirmacao > 60
+        var passado = 0L
+        while (passado < (if (lenta) 600_000L else 360_000L)) {
             controle.chamar("envio.acompanhar")
             if (controle.retrato?.resultado?.situacao != "pendente") return@LaunchedEffect
-            delay(if (r.tempoDeConfirmacao > 60) 15_000L else 3_000L)
+            val pausa = if (lenta) 15_000L else if (passado < 120_000L) 3_000L else 6_000L
+            delay(pausa)
+            passado += pausa
         }
     }
     Spacer(Modifier.weight(1f))

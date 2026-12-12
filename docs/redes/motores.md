@@ -51,8 +51,11 @@ Taxa da Escalibur: zero em todas as trocas, com teste por provedor.
   (`EVMFeeProfile`; na BNB, 1 gwei). O envio de token avisa taxa acima de 3% do valor,
   pelo preço de mercado; sem preço, sem aviso.
 - **Troca EVM**: em regra, o mínimo ancora fora do provedor. Com preço de referência do mercado
-  (CoinGecko, ou a paridade entre dois stablecoins da lista), a cotação mais de 5% pior
-  bloqueia, e acima de 2% a revisão diz quanto. Sem referência, a troca usa duas
+  (CoinGecko, ou a paridade entre dois stablecoins da lista), acima de 2% a revisão diz quanto, e a
+  cotação mais de 5% pior não é recusada por preço (decisão do dono em 08/12/2026): a tela avisa com a
+  porcentagem e só revisa com o aceite do dono; acima de 15% o aviso fica vermelho, com a perda em moeda.
+  O aceite prende carteira, par, execução, mínimo e valor a pagar, e cai se o desvio muda de faixa ou
+  piora mais de 1 ponto; o plano recusa sem ele (`TradeMarketGap`, `TradeBelowMarketAcceptance`). Sem referência, a troca usa duas
   cotações válidas e só escolhe a que garante o mínimo calculado da maior estimativa
   entre elas; no plano, a recotação tem de garantir pelo menos o mínimo que a tela
   mostrou. Com uma fonte só e sem referência, a cotação vem marcada sem comparação e só

@@ -47,8 +47,16 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.focus.FocusRequester
+import app.escalibur.wallet.ui.comp.BotaoPrimario
+import app.escalibur.wallet.ui.comp.BotaoTerciario
+import app.escalibur.wallet.ui.comp.EntradaDeSegredo
 import app.escalibur.wallet.ui.comp.Icone
 import app.escalibur.wallet.ui.comp.Icones
+import app.escalibur.wallet.ui.comp.Segredo
+import app.escalibur.wallet.ui.comp.acimaDoTeclado
+import app.escalibur.wallet.ui.tema.Raio
 import app.escalibur.wallet.ui.t
 import app.escalibur.wallet.ui.tema.Altura
 import app.escalibur.wallet.ui.tema.Espaco
@@ -64,9 +72,19 @@ import kotlin.math.sin
  * PIN fecha sozinho no maior e o menor vai pela tecla OK.
  */
 @Stable
-class EntradaDoPin(tamanhos: Set<Int>) {
+class EntradaDoPin(tamanhos: Set<Int>, codigo: Boolean = false) {
     var tamanhos by mutableStateOf(tamanhos)
         private set
+
+    /**
+     * O codigo com letras e numeros no lugar do PIN (pedido do dono, 07/12/2026): a tela mostra o campo de senha, sempre no
+     * Safe Keyboard, e o envio e pelo botao (o tamanho e livre). Conferindo, vem do cofre; escolhendo, do dono.
+     */
+    var codigo by mutableStateOf(codigo)
+        private set
+
+    /** O que se digita no codigo: bytes que o app zera, nunca String. Para de crescer nos 64 bytes do cofre. */
+    val texto = Segredo(limiteDeBytes = 64)
 
     init { synchronized(vivas) { vivas.add(this) } }
 
@@ -76,7 +94,7 @@ class EntradaDoPin(tamanhos: Set<Int>) {
         private val vivas: MutableSet<EntradaDoPin> = java.util.Collections.newSetFromMap(java.util.WeakHashMap())
 
         fun limparTodas() {
-            val todas = synchronized(vivas) { vivas.toList() }
+            val todas = synchronized(vivas) { app.escalibur.wallet.ui.comp.copiaFraca(vivas) }
             todas.forEach { it.limpar() }
         }
     }
@@ -88,6 +106,8 @@ class EntradaDoPin(tamanhos: Set<Int>) {
     private var digitos = ByteArray(6)
 
     val tamanho: Int get() = tamanhos.maxOrNull() ?: 6
+    /** O codigo pode ir: de 4 a 64 bytes (nunca barra o fraco; o cofre confere a forma). */
+    val podeEnviar: Boolean get() = codigo && texto.tamanho > 0 && texto.quantosBytes in 4..64
     val aceitaMenor: Boolean get() = tamanhos.size > 1 && quantos in tamanhos && quantos < tamanho
     val completo: Boolean get() = quantos == tamanho
 
@@ -95,14 +115,26 @@ class EntradaDoPin(tamanhos: Set<Int>) {
         if (novo != 4 && novo != 6) return
         limpar()
         tamanhos = setOf(novo)
+        codigo = false
     }
 
-    fun usarTamanhos(novos: Set<Int>) {
-        if (quantos == 0) tamanhos = novos
+    /** Passa a escolher um codigo com letras e numeros. Apaga o que foi digitado. */
+    fun escolherCodigo() {
+        limpar()
+        tamanhos = setOf(6)
+        codigo = true
+    }
+
+    /** Os tamanhos e o tipo do PIN do cofre, com nada digitado (o app voltou, ou o cofre mudou). */
+    fun usarTamanhos(novos: Set<Int>, codigoDoCofre: Boolean) {
+        if (quantos == 0 && texto.tamanho == 0) {
+            tamanhos = novos
+            codigo = codigoDoCofre
+        }
     }
 
     fun digitar(digito: Int) {
-        if (quantos >= tamanho) return
+        if (codigo || quantos >= tamanho) return
         digitos[quantos] = (0x30 + digito).toByte()
         quantos++
     }
@@ -115,9 +147,10 @@ class EntradaDoPin(tamanhos: Set<Int>) {
 
     /** Entrega o PIN digitado (quem recebe zera) e comeca do zero. */
     fun tirar(): ByteArray {
-        val pin = digitos.copyOf(quantos)
+        val pin = if (codigo) texto.bytes() else digitos.copyOf(quantos)
         digitos.fill(0)
         quantos = 0
+        texto.clearText()
         erro = null
         return pin
     }
@@ -127,11 +160,13 @@ class EntradaDoPin(tamanhos: Set<Int>) {
         tremida++
         digitos.fill(0)
         quantos = 0
+        texto.clearText()
     }
 
     fun limpar() {
         digitos.fill(0)
         quantos = 0
+        texto.clearText()
         erro = null
     }
 }
@@ -257,7 +292,8 @@ fun TelaDoPin(
     val haptico = LocalHapticFeedback.current
     LaunchedEffect(entrada.tremida) { if (entrada.tremida > 0) haptico.performHapticFeedback(HapticFeedbackType.Reject) }
     Column(
-        modifier.fillMaxSize().background(Paleta.vazio).seguraToques().statusBarsPadding().navigationBarsPadding(),
+        // O codigo com letras sobe o Safe Keyboard: a tela fica acima dele, com o campo e o Continuar a vista (07/12/2026).
+        modifier.fillMaxSize().background(Paleta.vazio).seguraToques().statusBarsPadding().navigationBarsPadding().acimaDoTeclado(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(Modifier.weight(1f).heightIn(min = Espaco.xs))
@@ -277,7 +313,7 @@ fun TelaDoPin(
         Box(Modifier.height(24.dp), contentAlignment = Alignment.Center) {
             if (trabalhando) {
                 Girando(Paleta.tintaSuave, 20.dp)
-            } else {
+            } else if (!entrada.codigo) {
                 PontosDoPin(entrada.quantos, entrada.tamanho, entrada.erro != null && entrada.quantos == 0, entrada.tremida)
             }
         }
@@ -286,11 +322,83 @@ fun TelaDoPin(
             modifier = Modifier.heightIn(min = 40.dp).padding(horizontal = Espaco.margem).padding(top = Espaco.sm),
         )
         Spacer(Modifier.weight(0.4f).heightIn(min = Espaco.md))
-        TecladoDoPin(entrada, !trabalhando, iconeDeBiometria, aoUsarBiometria, aoCompletar)
+        if (entrada.codigo) {
+            CampoDoCodigo(entrada, !trabalhando, aoUsarBiometria.takeIf { iconeDeBiometria != null }, aoCompletar)
+        } else {
+            TecladoDoPin(entrada, !trabalhando, iconeDeBiometria, aoUsarBiometria, aoCompletar)
+        }
         Column(
             Modifier.fillMaxWidth().padding(top = Espaco.md, bottom = Espaco.xs),
             horizontalAlignment = Alignment.CenterHorizontally, content = rodape,
         )
         Spacer(Modifier.height(Espaco.lg))
+    }
+}
+
+/**
+ * O codigo com letras e numeros, no lugar dos pontos e do teclado de numeros (pedido do dono, 07/12/2026): o campo de senha
+ * que escreve em bytes zeraveis, sempre no Safe Keyboard (sem o globo, com o ajuste ligado ou nao), e o botao de continuar.
+ */
+@Composable
+private fun CampoDoCodigo(entrada: EntradaDoPin, ligado: Boolean, aoUsarBiometria: (() -> Unit)?, aoCompletar: () -> Unit) {
+    val foco = remember { FocusRequester() }
+    val deslocamento = remember { Animatable(0f) }
+    LaunchedEffect(entrada.tremida) {
+        if (entrada.tremida > 0) {
+            deslocamento.snapTo(0f)
+            deslocamento.animateTo(1f, tween(260))
+        }
+    }
+    LaunchedEffect(ligado) { if (ligado) runCatching { foco.requestFocus() } }
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = Espaco.margem),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Espaco.sm),
+    ) {
+        Box(
+            Modifier.fillMaxWidth().height(Altura.primaria)
+                .offset(x = (10 * sin(deslocamento.value * Math.PI * 6)).dp)
+                .background(Paleta.corpo, RoundedCornerShape(Raio.cartao))
+                .border(1.dp, Paleta.borda, RoundedCornerShape(Raio.cartao))
+                .clickable(remember { MutableInteractionSource() }, indication = null, enabled = ligado) { foco.requestFocus() }
+                .padding(horizontal = Espaco.md),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (entrada.texto.text.isEmpty()) Text(t("Letras e números"), style = estilo(Tipo.mono), color = Paleta.tintaMorta)
+            EntradaDeSegredo(
+                entrada.texto, t("Letras e números"), false, estilo(Tipo.mono).copy(color = Paleta.tinta), foco, Modifier.fillMaxWidth(),
+                soDoSafe = true,
+            ) { if (entrada.podeEnviar && ligado) aoCompletar() }
+        }
+        BotaoPrimario(t("Continuar"), ligado = ligado && entrada.podeEnviar) { aoCompletar() }
+        if (aoUsarBiometria != null) BotaoTerciario(t("Usar a biometria")) { if (ligado) aoUsarBiometria() }
+    }
+}
+
+/**
+ * Ao escolher: trocar o tamanho do PIN novo entre 6 e 4 digitos, ou passar ao codigo com letras e numeros, opcional (pedido
+ * do dono, 07/12/2026). Com o modo calculadora ligado, o codigo nao entra: a tela pede para desligar o modo antes, e nada e
+ * desligado sozinho.
+ */
+@Composable
+fun AlternarTipoDoPin(entrada: EntradaDoPin, ofereceQuatro: Boolean, ligado: Boolean = true, modifier: Modifier = Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        if (entrada.codigo) {
+            BotaoTerciario(t("Usar PIN de números")) { if (ligado) entrada.escolher(6) }
+        } else {
+            // PIN de 4 digitos so com StrongBox (decisao do dono, 07/11/2026): sem ele, o botao nem aparece.
+            if (ofereceQuatro || entrada.tamanho == 4) {
+                BotaoTerciario(if (entrada.tamanho == 4) t("Usar PIN de 6 dígitos") else t("Usar PIN de 4 dígitos")) {
+                    if (ligado) entrada.escolher(if (entrada.tamanho == 4) 6 else 4)
+                }
+            }
+            BotaoTerciario(t("Usar letras e números")) {
+                if (!ligado) return@BotaoTerciario
+                if (app.escalibur.wallet.ui.App.estado.calculadora != "desligado") {
+                    entrada.erro = t("Para usar letras e números, desligue antes o modo calculadora em Ajustes, Segurança. A calculadora só digita números.")
+                } else {
+                    entrada.escolherCodigo()
+                }
+            }
+        }
     }
 }

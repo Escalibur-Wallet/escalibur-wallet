@@ -20,14 +20,114 @@ protocol EVMTradeChainReading: Sendable {
     /// As pernas da divisao simuladas em sequencia, num bloco so, em duas fontes.
     func simulateSequence(_ legs: [TradeSimulationLeg]) async throws -> [TradeSimulation]
     func readCoW(intent: CoWLimitOrderIntent, openOrdersSellTotal: BigUInt, localNextNonce: UInt64?) async throws -> CoWChainState
+    /// O mesmo, com o total das ordens abertas lido ao mesmo tempo que a rede (09/12/2026). O erro do total vem primeiro.
+    func readCoW(intent: CoWLimitOrderIntent, openTotal: @escaping @Sendable () async throws -> BigUInt,
+                 localNextNonce: UInt64?) async throws -> CoWChainState
     func readCancellation(chain: Chain, owner: EVMAddress, uid: [UInt8], localNextNonce: UInt64?) async throws -> EVMNetworkState
     /// Quanto da ordem da CoW a cadeia ja liquidou (o maximo depois do cancelamento), o menor de duas fontes.
     func cowFilledAmount(chain: Chain, uid: [UInt8]) async throws -> BigUInt
     /// O tempo do ultimo bloco, o menor de duas fontes.
     func latestBlockTimestamp(chain: Chain) async throws -> UInt64
+    /// As leituras da prova do cancelamento da CoW e do "Refazer quando vencer" (os padroes, logo abaixo, recusam).
+    func cowFilledAmountStrict(chain: Chain, uid: [UInt8]) async throws -> BigUInt
+    func cowCancelBase(chain: Chain, uid: [UInt8]) async throws -> CoWCancelBase
+    func cowCancelOutcome(chain: Chain, owner: EVMAddress, uid: [UInt8], transaction: String, base: CoWCancelBase) async throws -> OneInchCancelOutcome
+    func latestBlockNumber(chain: Chain) async throws -> UInt64
+    /// A transferencia comum do token perde valor (`TradeStateReader.transferLosesAmount`)? `nil`: nada e afirmado.
+    func transferLosesAmount(chain: Chain, token: EVMAddress) async throws -> Bool?
+    /// A taxa que o token cobra em cada transferencia (`TradeStateReader.transferFee`). `nil`: nada medido.
+    func transferFee(chain: Chain, token: EVMAddress) async throws -> TransferFeeReading?
+    /// So para cotar: baseFee e gorjetas, sem o endereco do dono (`TradeStateReader.quoteFees`).
+    func quoteFees(chain: Chain) async throws -> (baseFee: BigUInt, tips: EVMPriorityFees)
+    /// So para cotar: a allowance de exibicao, guardada um pouco (`TradeStateReader.quoteAllowance`). O plano le de novo.
+    func quoteAllowance(chain: Chain, token: EVMAddress, owner: EVMAddress, spender: EVMAddress) async throws -> BigUInt
+    /// A conta transmitiu: o que a cotacao guardou dela deixa de valer.
+    func forgetQuoteReadings(owner: EVMAddress) async
+    /// Tela Autorizacoes: a allowance de cada par, o maior de duas fontes (`TradeStateReader.allowances`).
+    func allowances(chain: Chain, owner: EVMAddress, pairs: [(token: EVMAddress, spender: EVMAddress)]) async throws -> [BigUInt]
+    /// Retirar: conta e token para `EVMPlanner.planRevoke` (`TradeStateReader.readRevoke`).
+    func readRevoke(chain: Chain, owner: EVMAddress, token: EVMAddress, spender: EVMAddress,
+                    localNextNonce: UInt64?, keep: BigUInt) async throws -> (network: EVMNetworkState, token: EVMTokenState)
+    /// C3: a volta da autorizacao do livro ao que as ordens abertas usam (`TradeStateReader.readRevoke` com `restore`).
+    func readRestore(chain: Chain, owner: EVMAddress, token: EVMAddress, spender: EVMAddress,
+                     localNextNonce: UInt64?, keep: BigUInt) async throws -> (network: EVMNetworkState, token: EVMTokenState)
 }
 
-extension TradeStateReader: EVMTradeChainReading {}
+extension TradeStateReader: EVMTradeChainReading {
+    func readRestore(chain: Chain, owner: EVMAddress, token: EVMAddress, spender: EVMAddress,
+                     localNextNonce: UInt64?, keep: BigUInt) async throws -> (network: EVMNetworkState, token: EVMTokenState) {
+        try await readRevoke(chain: chain, owner: owner, token: token, spender: spender, localNextNonce: localNextNonce, keep: keep, restore: true)
+    }
+}
+
+/// As leituras da prova do cancelamento da CoW e do "Refazer quando vencer" (pentest final de 07/12/2026). Separadas com um
+/// padrao que recusa: o leitor que nao as tem (os testes com respostas gravadas) nunca prova nada.
+extension EVMTradeChainReading {
+    /// O padrao dos leitores de teste: o total primeiro, depois a leitura de sempre.
+    func readCoW(intent: CoWLimitOrderIntent, openTotal: @escaping @Sendable () async throws -> BigUInt,
+                 localNextNonce: UInt64?) async throws -> CoWChainState {
+        try await readCoW(intent: intent, openOrdersSellTotal: try await openTotal(), localNextNonce: localNextNonce)
+    }
+
+    /// Os padroes dos leitores de teste: uma allowance por par, pela leitura do token, e a conta com o gas de um approve.
+    func allowances(chain: Chain, owner: EVMAddress, pairs: [(token: EVMAddress, spender: EVMAddress)]) async throws -> [BigUInt] {
+        var out = [BigUInt]()
+        for pair in pairs { out.append(try await token(chain: chain, token: pair.token, owner: owner, spender: pair.spender).allowance ?? 0) }
+        return out
+    }
+
+    func readRevoke(chain: Chain, owner: EVMAddress, token: EVMAddress, spender: EVMAddress,
+                    localNextNonce: UInt64?, keep: BigUInt) async throws -> (network: EVMNetworkState, token: EVMTokenState) {
+        let l1 = try await l1DataFee(chain: chain, calldataSize: ERC20.approve(spender: spender, amount: keep).count)
+        let state = try await network(chain: chain, owner: owner, localNextNonce: localNextNonce, gasEstimate: 60_000, l1DataFee: l1,
+                                      destinationHasCode: true)
+        return (state, try await self.token(chain: chain, token: token, owner: owner, spender: spender))
+    }
+
+    func readRestore(chain: Chain, owner: EVMAddress, token: EVMAddress, spender: EVMAddress,
+                     localNextNonce: UInt64?, keep: BigUInt) async throws -> (network: EVMNetworkState, token: EVMTokenState) {
+        try await readRevoke(chain: chain, owner: owner, token: token, spender: spender, localNextNonce: localNextNonce, keep: keep)
+    }
+
+    /// Os padroes dos leitores sem as leituras de cotacao (os testes com respostas gravadas): o caminho de sempre.
+    func quoteFees(chain: Chain) async throws -> (baseFee: BigUInt, tips: EVMPriorityFees) {
+        let state = try await network(chain: chain, owner: EVMAddress.zero, localNextNonce: nil, gasEstimate: 21_000, l1DataFee: nil,
+                                      destinationHasCode: true)
+        return (state.baseFeePerGas, state.priorityFees)
+    }
+
+    func quoteAllowance(chain: Chain, token: EVMAddress, owner: EVMAddress, spender: EVMAddress) async throws -> BigUInt {
+        try await self.token(chain: chain, token: token, owner: owner, spender: spender).allowance ?? 0
+    }
+
+    func forgetQuoteReadings(owner: EVMAddress) async {}
+
+    /// O `filledAmount(uid)` estrito (as duas fontes iguais). O padrao: o de sempre.
+    func cowFilledAmountStrict(chain: Chain, uid: [UInt8]) async throws -> BigUInt {
+        try await cowFilledAmount(chain: chain, uid: uid)
+    }
+
+    /// A base do cancelamento da CoW. Sem ela, o cancelamento sai do mesmo jeito, e a etapa 2 da edicao recusa.
+    func cowCancelBase(chain: Chain, uid: [UInt8]) async throws -> CoWCancelBase {
+        throw TradeStateError.badResponse("base do cancelamento")
+    }
+
+    /// Sem a prova, erro: quem chama nunca trata o maximo como "cancelada sem executar".
+    func cowCancelOutcome(chain: Chain, owner: EVMAddress, uid: [UInt8], transaction: String, base: CoWCancelBase) async throws -> OneInchCancelOutcome {
+        throw TradeStateError.badResponse("cancelamento da CoW")
+    }
+
+    /// O ultimo bloco, o menor de duas fontes.
+    func latestBlockNumber(chain: Chain) async throws -> UInt64 {
+        throw TradeStateError.badResponse("eth_blockNumber")
+    }
+
+    /// Sem a sonda (os testes com respostas gravadas), nada e afirmado.
+    func transferLosesAmount(chain: Chain, token: EVMAddress) async throws -> Bool? { nil }
+
+    /// Sem a sonda da taxa (os testes com respostas gravadas), nada e medido.
+    func transferFee(chain: Chain, token: EVMAddress) async throws -> TransferFeeReading? { nil }
+}
 
 /// A API da CoW (`CoWClient`): cotacao da troca imediata, registro do appData, envio da
 /// ordem assinada (com o UID conferido), andamento de uma ordem, soma das ordens abertas
@@ -41,37 +141,217 @@ protocol EVMCoWService: Sendable {
     func openSellTotal(owner: EVMAddress, sellToken: EVMAddress, chain: Chain) async throws -> BigUInt
     func openOrders(owner: EVMAddress, chain: Chain) async throws -> [CoWOrderStatus]
     func cancel(uids: [[UInt8]], chain: Chain, owner: EVMAddress, signature: SignedTransaction) async throws
+    /// A CoW negocia o par? Por uma cotacao publica, com endereco sorteado (`CoWClient.pairSupport`).
+    func pairSupport(sellToken: EVMAddress, buyToken: EVMAddress, sellAmount: BigUInt, from: EVMAddress, chain: Chain) async -> CoWPairSupport
+    /// O livro nao tem a ordem (404)? `nil`: sem resposta que sirva (`CoWClient.orderAbsent`).
+    func orderAbsent(uid: [UInt8], chain: Chain) async -> Bool?
+}
+
+extension EVMCoWService {
+    func orderAbsent(uid: [UInt8], chain: Chain) async -> Bool? { nil }
+
+    /// O padrao (os testes com respostas gravadas): sem resposta, e nada e bloqueado.
+    func pairSupport(sellToken: EVMAddress, buyToken: EVMAddress, sellAmount: BigUInt, from: EVMAddress, chain: Chain) async -> CoWPairSupport {
+        .unknown
+    }
 }
 
 extension CoWClient: EVMCoWService {}
 
-/// O livro da 1inch pelo relay (`OneInchClient`): envio da ordem assinada e as ordens do dono,
+/// O que os livros disseram de cada par nos ultimos minutos (`EVMTradeEngine.limitOrderSupport`): a tela pergunta ao
+/// escolher o par e o motor pergunta de novo ao montar, e a segunda nao precisa ir a rede. A consulta sem resposta nao e
+/// guardada.
+/// A taxa medida de cada token fora da lista, por rede e contrato, guardada na sessao (`EVMTradeEngine.transferFee`): a
+/// cotacao a cada 15 s nao refaz a sonda. O plano mede de novo e guarda o que mediu (vale a do plano).
+actor TransferFeeCache {
+    static let lifetime: TimeInterval = 30 * 60
+    private var entries = [String: (reading: TransferFeeReading, at: Date)]()
+
+    func value(_ key: String, now: Date = .now) -> TransferFeeReading? {
+        guard let entry = entries[key], now.timeIntervalSince(entry.at) < Self.lifetime, now >= entry.at else { return nil }
+        return entry.reading
+    }
+
+    func store(_ reading: TransferFeeReading, key: String, now: Date = .now) {
+        entries[key] = (reading, now)
+    }
+
+    func remove(_ key: String) {
+        entries[key] = nil
+    }
+}
+
+actor LimitSupportCache {
+    static let lifetime: TimeInterval = 5 * 60
+    private var entries = [String: (support: LimitOrderPairSupport, at: Date)]()
+
+    func value(_ key: String, now: Date = .now) -> LimitOrderPairSupport? {
+        guard let entry = entries[key], now.timeIntervalSince(entry.at) < Self.lifetime, now >= entry.at else { return nil }
+        return entry.support
+    }
+
+    func store(_ support: LimitOrderPairSupport, key: String, now: Date = .now) {
+        entries[key] = (support, now)
+    }
+}
+
+/// O livro da 1inch direto na api.1inch.com (`OneInchClient`, sem relay): envio da ordem assinada e as ordens do dono,
 /// cada uma refeita e conferida no aparelho.
 protocol EVMOneInchService: Sendable {
     func submit(_ plan: OneInchLimitOrderPlan, signature: SignedTransaction, owner: EVMAddress) async throws
     func openOrders(owner: EVMAddress, chain: Chain) async throws -> OneInchOrderList
     func orders(owner: EVMAddress, chain: Chain, statuses: String) async throws -> OneInchOrderList
     func order(hash: [UInt8], owner: EVMAddress, chain: Chain) async throws -> OneInchListedOrder?
+    /// Os termos da taxa do par (`/fee-info`), conferidos contra as constantes compiladas.
+    func feeTerms(chain: Chain, makerAsset: EVMAddress, takerAsset: EVMAddress, makingAmount: BigUInt, takingAmount: BigUInt) async throws -> OneInchFeeTerms
 }
 
 extension OneInchClient: EVMOneInchService {}
 
 /// O que o lado da 1inch le da rede (`TradeStateReader`).
 protocol EVMOneInchChainReading: Sendable {
-    func readOneInch(intent: CoWLimitOrderIntent, openSellTotal: BigUInt, localNextNonce: UInt64?) async throws -> OneInchChainState
+    func readOneInch(intent: CoWLimitOrderIntent, openSellTotal: BigUInt, fee: OneInchFeeTerms, localNextNonce: UInt64?,
+                     excludingSlots: Set<UInt64>) async throws -> OneInchChainState
+    /// O lado da 1inch com o token da mesma leitura (`OneInchSideReading`); `account`: a conta tambem (so na 1inch). Nas
+    /// duas, a conta vem da leitura da CoW (09/12/2026).
+    func readOneInchSide(intent: CoWLimitOrderIntent, openSellTotal: BigUInt, fee: OneInchFeeTerms, localNextNonce: UInt64?,
+                         excludingSlots: Set<UInt64>, account: Bool) async throws -> OneInchSideReading
+    /// Nas duas: o lado da 1inch e a leitura da CoW (`cowReader`) ao mesmo tempo, o lado da 1inch esperado primeiro. O leitor de
+    /// verdade le a conta uma vez para os dois (`TradeStateReader.readDualLimit`; no app, `cowReader` e ele mesmo).
+    func readDualLimit(intent: CoWLimitOrderIntent, cowOpenTotal: @escaping @Sendable () async throws -> BigUInt, oneInchOpenSellTotal: BigUInt,
+                       fee: OneInchFeeTerms, localNextNonce: UInt64?, excludingSlots: Set<UInt64>,
+                       cowReader: any EVMTradeChainReading) async throws -> (cow: CoWChainState, oneInch: OneInchSideReading)
     func readOneInchCancellation(chain: Chain, owner: EVMAddress, call: [UInt8], localNextNonce: UInt64?) async throws -> EVMNetworkState
     func oneInchSlotWord(chain: Chain, owner: EVMAddress, slot: UInt64) async throws -> BigUInt
-    func tokenBalanceCeiling(chain: Chain, token: EVMAddress, owner: EVMAddress) async throws -> BigUInt
+    /// O saldo e a autorizacao a `spender`, pelo maior de duas fontes (o "sem saldo para executar agora" da lista).
+    func tokenFunding(chain: Chain, token: EVMAddress, owner: EVMAddress, spender: EVMAddress) async throws -> (balance: BigUInt, allowance: BigUInt)
+    /// O que houve com a ordem quando o cancelamento do dono (`transaction`) entrou na rede: a prova contra a corrida em que
+    /// a ordem executa logo antes do cancelamento, dos `OrderFilled` desde a base ate o bloco dele, com o bloco definitivo
+    /// (as duas fontes concordando; senao, erro).
+    func oneInchCancelOutcome(chain: Chain, owner: EVMAddress, orderHash: [UInt8], transaction: String,
+                              base: OneInchCancelBase) async throws -> OneInchCancelOutcome
+    /// A base do cancelamento: o bloco, fixado pelo hash, em que as duas fontes leram a faixa de cada ordem aberta.
+    func oneInchCancelBase(chain: Chain, owner: EVMAddress, slots: [UInt64]) async throws -> OneInchCancelBase
+    /// A faixa estrita (as duas fontes iguais; senao, erro) e a busca do `OrderFilled` de uma ordem numa faixa de blocos.
+    func oneInchSlotWordStrict(chain: Chain, owner: EVMAddress, slot: UInt64) async throws -> BigUInt
+    func oneInchFilled(chain: Chain, orderHash: [UInt8], from: UInt64, to: UInt64) async throws -> Bool
 }
 
-extension TradeStateReader: EVMOneInchChainReading {}
+extension TradeStateReader: EVMOneInchChainReading {
+    func readDualLimit(intent: CoWLimitOrderIntent, cowOpenTotal: @escaping @Sendable () async throws -> BigUInt, oneInchOpenSellTotal: BigUInt,
+                       fee: OneInchFeeTerms, localNextNonce: UInt64?, excludingSlots: Set<UInt64>,
+                       cowReader: any EVMTradeChainReading) async throws -> (cow: CoWChainState, oneInch: OneInchSideReading) {
+        try await readDualLimit(intent: intent, cowOpenTotal: cowOpenTotal, oneInchOpenSellTotal: oneInchOpenSellTotal,
+                                localNextNonce: localNextNonce, excludingSlots: excludingSlots)
+    }
+
+    func readOneInchSide(intent: CoWLimitOrderIntent, openSellTotal: BigUInt, fee: OneInchFeeTerms, localNextNonce: UInt64?,
+                         excludingSlots: Set<UInt64>, account: Bool) async throws -> OneInchSideReading {
+        try await readOneInchSide(intent: intent, openSellTotal: openSellTotal, localNextNonce: localNextNonce, excludingSlots: excludingSlots,
+                                  account: account)
+    }
+}
+
+extension EVMOneInchChainReading {
+    /// O padrao dos leitores de teste: os dois lados ao mesmo tempo, cada um pelo seu leitor, o da 1inch esperado primeiro.
+    func readDualLimit(intent: CoWLimitOrderIntent, cowOpenTotal: @escaping @Sendable () async throws -> BigUInt, oneInchOpenSellTotal: BigUInt,
+                       fee: OneInchFeeTerms, localNextNonce: UInt64?, excludingSlots: Set<UInt64>,
+                       cowReader: any EVMTradeChainReading) async throws -> (cow: CoWChainState, oneInch: OneInchSideReading) {
+        async let one = readOneInchSide(intent: intent, openSellTotal: oneInchOpenSellTotal, fee: fee, localNextNonce: localNextNonce,
+                                        excludingSlots: excludingSlots, account: false)
+        async let cow = cowReader.readCoW(intent: intent, openTotal: cowOpenTotal, localNextNonce: localNextNonce)
+        let side = try await one
+        return (try await cow, side)
+    }
+
+    /// O padrao dos leitores de teste: a leitura de sempre, sem o token (o motor le o token a parte, como antes).
+    func readOneInchSide(intent: CoWLimitOrderIntent, openSellTotal: BigUInt, fee: OneInchFeeTerms, localNextNonce: UInt64?,
+                         excludingSlots: Set<UInt64>, account: Bool) async throws -> OneInchSideReading {
+        let state = try await readOneInch(intent: intent, openSellTotal: openSellTotal, fee: fee, localNextNonce: localNextNonce,
+                                          excludingSlots: excludingSlots)
+        return OneInchSideReading(allowance: state.allowance, slot: state.slot, slotWord: state.slotWord, gasEstimate: state.network.gasEstimate,
+                                  l1DataFee: state.network.l1DataFee, routerHasCode: state.network.destinationHasCode,
+                                  network: account ? state.network : nil, token: nil)
+    }
+
+    /// Sem a prova, erro: quem chama nunca trata a palavra 3 como cancelada.
+    func oneInchCancelOutcome(chain: Chain, owner: EVMAddress, orderHash: [UInt8], transaction: String,
+                              base: OneInchCancelBase) async throws -> OneInchCancelOutcome {
+        throw TradeStateError.badResponse("cancelamento da 1inch")
+    }
+
+    /// Sem a base, o cancelamento sai sem ela (`planOneInchCancel`), e renovar fica indisponivel para a ordem.
+    func oneInchCancelBase(chain: Chain, owner: EVMAddress, slots: [UInt64]) async throws -> OneInchCancelBase {
+        throw TradeStateError.badResponse("base do cancelamento")
+    }
+
+    /// A faixa estrita (as duas fontes iguais). O padrao: a de sempre.
+    func oneInchSlotWordStrict(chain: Chain, owner: EVMAddress, slot: UInt64) async throws -> BigUInt {
+        try await oneInchSlotWord(chain: chain, owner: owner, slot: slot)
+    }
+
+    /// Algum `OrderFilled` desta ordem na faixa de blocos, as duas fontes concordando. Sem a busca, erro: nada e afirmado.
+    func oneInchFilled(chain: Chain, orderHash: [UInt8], from: UInt64, to: UInt64) async throws -> Bool {
+        throw TradeStateError.badResponse("execucoes")
+    }
+}
+
+/// Onde este processo viu cada ordem da 1inch aberta pela ultima vez (o bloco), na memoria: a busca do `OrderFilled` de uma
+/// faixa que fechou so com o bit 0 comeca dali, e nao do comeco da rede (pentest final de 07/12/2026). O bit so liga: aberta
+/// numa leitura feita depois do bloco B quer dizer aberta em B. Nunca vai a disco; ao fechar o app, a busca seguinte le so a
+/// janela recente (`EVMTradeEngine.fillSearchWindow`).
+final class OneInchFillMemory: @unchecked Sendable {
+    static let shared = OneInchFillMemory()
+
+    private let lock = NSLock()
+    private var seen: [String: UInt64] = [:]
+
+    private static func key(_ chain: Chain, _ owner: EVMAddress, _ slot: UInt64) -> String { "\(chain.id)|\(owner)|\(slot)" }
+
+    /// A ordem aberta numa leitura feita depois do bloco `block`, ou a busca que leu ate ele sem achar: so cresce.
+    func note(chain: Chain, owner: EVMAddress, slot: UInt64, block: UInt64) {
+        lock.withLock {
+            let key = Self.key(chain, owner, slot)
+            if seen.count > 4_096 { seen.removeAll() }
+            seen[key] = max(seen[key] ?? 0, block)
+        }
+    }
+
+    func block(chain: Chain, owner: EVMAddress, slot: UInt64) -> UInt64? {
+        lock.withLock { seen[Self.key(chain, owner, slot)] }
+    }
+
+    /// O mais longe que a busca volta de um ponto de partida antigo (o mesmo teto da prova do cancelamento).
+    static let maxSpan: UInt64 = 100_000
+    private var done = Set<String>()
+
+    /// A busca desta ordem ja leu ate o ultimo bloco sem achar: nao volta neste processo.
+    func noteSearched(chain: Chain, owner: EVMAddress, slot: UInt64) {
+        lock.withLock {
+            if done.count > 4_096 { done.removeAll() }
+            done.insert(Self.key(chain, owner, slot))
+        }
+    }
+
+    func searched(chain: Chain, owner: EVMAddress, slot: UInt64) -> Bool {
+        lock.withLock { done.contains(Self.key(chain, owner, slot)) }
+    }
+
+    /// Ao apagar tudo.
+    func forgetAll() {
+        lock.withLock {
+            seen = [:]
+            done = []
+        }
+    }
+}
 
 /// As ordens da 1inch e as duplas entre o plano e o envio, como o registro da CoW.
 actor EVMPendingOneInchOrders {
     static let shared = EVMPendingOneInchOrders()
 
     struct Entry {
-        /// Nas duas: o plano da CoW e o da 1inch. So na 1inch: so o da 1inch.
+        /// Nas duas: o plano da CoW e o da 1inch (as gemeas). So na 1inch: so o da 1inch.
         let cow: CoWLimitOrderPlan?
         let oneInch: OneInchLimitOrderPlan
         let storedAt: Date
@@ -107,6 +387,32 @@ actor EVMPendingOneInchOrders {
     }
 
     func finish(_ id: UUID) { plans[id] = nil }
+
+    /// As bases dos cancelamentos da 1inch montados (`planOneInchCancel`), pelo id do plano: o envio as devolve com a
+    /// transacao (`TradeSubmission.oneInchCancels`), e o app grava as duas juntas.
+    private var cancelBases: [UUID: (base: OneInchCancelBase?, hashes: [[UInt8]], storedAt: Date)] = [:]
+
+    /// O cancelamento na rede de uma ordem da CoW montado (`planCancel`), pelo id do plano: o UID e a base (nil se a rede
+    /// nao respondeu). O envio os devolve com a transacao (`TradeSubmission.cowCancels`).
+    private var cowCancels: [UUID: (uid: [UInt8], base: CoWCancelBase?, storedAt: Date)] = [:]
+
+    func storeCoWCancel(id: UUID, uid: [UInt8], base: CoWCancelBase?, now: Date = .now) {
+        cowCancels = cowCancels.filter { now.timeIntervalSince($0.value.storedAt) < 86_400 }
+        cowCancels[id] = (uid, base, now)
+    }
+
+    func cowCancel(_ id: UUID) -> (uid: [UInt8], base: CoWCancelBase?)? {
+        cowCancels[id].map { ($0.uid, $0.base) }
+    }
+
+    func storeCancel(id: UUID, base: OneInchCancelBase?, hashes: [[UInt8]], now: Date = .now) {
+        cancelBases = cancelBases.filter { now.timeIntervalSince($0.value.storedAt) < 86_400 }
+        cancelBases[id] = (base, hashes, now)
+    }
+
+    func cancel(_ id: UUID) -> (base: OneInchCancelBase?, hashes: [[UInt8]])? {
+        cancelBases[id].map { ($0.base, $0.hashes) }
+    }
 
     /// A ordem da 1inch assinada aqui com este hash e este dono, que ja saiu (ou pode ter saido) sem resposta certa: o
     /// cancelamento na cadeia a monta daqui quando a 1inch nao a lista.
@@ -196,6 +502,11 @@ actor OneInchOrdersCache {
         if entries.count > 64 { entries.removeAll() }
         entries[key] = (list, clock())
         return list
+    }
+
+    /// A ultima leitura desta chave falhou (a lista devolvida, se houve, e a velha): a lista diz que a 1inch nao respondeu.
+    func failing(owner: EVMAddress, chain: Chain) -> Bool {
+        failures[Self.key(owner, chain)] != nil
     }
 
     func invalidate(owner: EVMAddress, chain: Chain) {
@@ -308,12 +619,39 @@ struct EVMTradeServices: Sendable {
     var quoteAddress: @Sendable (EVMAddress) -> EVMAddress = { _ in EVMTradeContext.randomAddress() }
     /// As ordens abertas do dono na CoW, guardadas para a cotacao.
     var openOrders = CoWOpenOrdersCache()
+    /// A CoW da cotacao imediata da quente, pedida em segundo plano (`CoWCandidateCache`).
+    var cowCandidates = CoWCandidateCache()
+    var cowInQuote: CoWInQuote = .background
+    /// A divisao entre provedores da cotacao imediata da quente, em segundo plano (`SplitCache`).
+    var splits = SplitCache()
     /// A 1inch (ordem limite so na 1inch ou nas duas).
     var oneInch: any EVMOneInchService = OneInchClient()
     var oneInchChain: any EVMOneInchChainReading = TradeStateReader()
     var pendingOneInch: EVMPendingOneInchOrders = .shared
+    /// Os cancelamentos da 1inch que a gravacao recusou (`OneInchCancelMemory`): o do processo no app.
+    var cancelMemory: OneInchCancelMemory = .shared
+    /// Onde cada ordem da 1inch foi vista aberta (`OneInchFillMemory`): o do processo no app.
+    var fillMemory: OneInchFillMemory = .shared
     /// A lista da 1inch guardada por 5 minutos (`OneInchOrdersCache`).
     var oneInchOrders = OneInchOrdersCache()
+    /// O que os livros disseram de cada par (`LimitSupportCache`).
+    var limitSupport = LimitSupportCache()
+    /// A taxa medida dos tokens fora da lista (`TransferFeeCache`).
+    var transferFees = TransferFeeCache()
+    /// C1: a taxa que a simulacao do dono achou num token que a sonda nao mediu (`EVMTradeEngine.unmeasuredFee`).
+    var simulatedFees = TransferFeeCache()
+    /// O intervalo entre as duas consultas ao livro que dizem que ele nao tem a ordem guardada (`bookRefusesForGood`).
+    var absentRecheck: Duration = .seconds(3)
+    /// A pausa entre as tentativas de enviar a mesma ordem assinada a CoW logo depois de a autorizacao confirmar
+    /// (`EVMTradeEngine.lagRetryInterval`). No app, a espera de verdade; os testes dao a deles, sem esperar.
+    var pause: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    /// A hora em que a validade da cotacao e conferida (o plano, a ordem da CoW e a divisao guardada). No app, o relogio do
+    /// sistema; os testes dao o deles (o mesmo do `TradeAggregator`), para o resultado nao depender de quanto o teste
+    /// esperou na fila.
+    var now: @Sendable () -> Date = { Date() }
+    /// A hora do plano da ordem limite (o prazo do plano e o `validTo`). No app, o relogio do sistema; os testes que comparam
+    /// dois planos byte a byte dao a deles.
+    var limitClock: @Sendable () -> Date = { Date() }
 
     static let live: EVMTradeServices = {
         let chain = TradeStateReader()

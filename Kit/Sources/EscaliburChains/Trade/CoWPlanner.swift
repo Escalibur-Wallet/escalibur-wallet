@@ -145,6 +145,9 @@ public struct CoWLimitOrderPlan: Sendable {
     /// O UID calculado aqui. A API tem de devolver exatamente este.
     public let uid: [UInt8]
     public let appData: CoWAppData
+    /// A taxa de cada transacao do plano (a autorizacao, o embrulho), na ordem delas: a revisao da ordem nas duas soma estas
+    /// com as da 1inch numa taxa so.
+    public var feeQuotes: [EVMFeeQuote] = []
     /// Posicao da assinatura da ordem dentro do plano (a ultima).
     public var orderSignatureIndex: Int { signingPlan.transactions.count - 1 }
     /// Transacoes que precisam confirmar antes de enviar a ordem.
@@ -245,7 +248,7 @@ public enum CoWPlanner {
             : swapReview(intent: intent, order: order, sellToken: sellToken, feeQuotes: feeQuotes, approvalTotal: approvalTotal,
                          needsApproval: current != approvalTotal, reducing: current > approvalTotal, wrapping: wrapping)
         let plan = SigningPlan(walletID: walletID, chain: chain, review: review, transactions: transactions, createdAt: now)
-        return CoWLimitOrderPlan(signingPlan: plan, order: order, owner: account.address, uid: uid, appData: appData)
+        return CoWLimitOrderPlan(signingPlan: plan, order: order, owner: account.address, uid: uid, appData: appData, feeQuotes: feeQuotes)
     }
 
     /// A regra da mensagem tipada da ordem: dominio e tipo compilados, e o conteudo igual
@@ -345,7 +348,7 @@ public enum CoWPlanner {
     /// `invalidateOrder(uid)` no GPv2Settlement. `state.gasEstimate` e o desta chamada.
     public static func planOnchainCancellation(
         walletID: UUID, account: EVMAccount, chain: Chain, uid: [UInt8], state: EVMNetworkState,
-        speed: EVMFeeSpeed = .normal, now: Date = .now
+        speed: EVMFeeSpeed = .normal, now: Date = .now, unproven: Bool = false
     ) throws -> SigningPlan {
         guard CoWProtocol.supports(chain) else { throw CoWRefusal.unsupportedChain }
         guard CoWProtocol.owner(ofUID: uid) == account.address else { throw CoWRefusal.invalidUID }
@@ -379,7 +382,10 @@ public enum CoWPlanner {
                     .init(kitText("Garantia"), kitText("Garantido depois que a transação confirmar: o contrato marca a ordem como executada")),
                     .init(kitText("Contrato"), CoWProtocol.settlement.checksummed, verbatim: true, role: .assetReference),
                     .init(kitText("Ordem"), Hex.encode(uid, prefix: true), verbatim: true),
-                ] + EVMPlanner.feeLines(chain: chain, quote: quote, count: 1) + [.init(kitText("Nonce"), "\(nonce)")],
+                ] + EVMPlanner.feeLines(chain: chain, quote: quote, count: 1) + [.init(kitText("Nonce"), "\(nonce)")]
+                    // A base da prova nao foi lida (a rede nao respondeu): o cancelamento sai do mesmo jeito, e a revisao diz
+                    // o que deixa de valer depois dele (pentest final de 07/12/2026).
+                    + (unproven ? [.init(kitText("Conferência"), CoWPlanner.cancelUnprovenNote)] : []),
                 transactionCount: 1
             )
             return SigningPlan(walletID: walletID, chain: chain, review: review, transactions: [transaction], createdAt: now)
@@ -389,6 +395,9 @@ public enum CoWPlanner {
             throw CoWRefusal.plan(.gasLimitAboveCap)
         }
     }
+
+    /// O cancelamento da CoW montado sem a base da prova.
+    public static let cancelUnprovenNote = kitText("Sem a conferência de que a ordem não executou antes. Depois deste cancelamento, a ordem nova não é montada na mesma tela: crie de novo, se quiser.")
 
     // MARK: Revisao
 

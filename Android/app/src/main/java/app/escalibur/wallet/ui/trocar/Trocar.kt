@@ -1,5 +1,6 @@
 package app.escalibur.wallet.ui.trocar
 
+import app.escalibur.wallet.ui.comp.Avisos
 import app.escalibur.wallet.ui.comp.OpcaoDoMenu
 import app.escalibur.wallet.ui.comp.PilulaComMenu
 import app.escalibur.wallet.ui.comp.Interruptor
@@ -161,7 +162,9 @@ fun TelaDeTrocar() {
                 } finally {
                     controle.buscando = false
                 }
-                for (segundo in 15 downTo 1) {
+                // A rodada que respondeu com parte dos provedores e refeita logo: a completa vem do cache (08/12/2026).
+                val espera = if (controle.retrato?.cotacao?.parcial == true) 2 else 15
+                for (segundo in espera downTo 1) {
                     controle.proxima = segundo
                     delay(1000)
                 }
@@ -258,32 +261,75 @@ fun TelaDeRefazerOrdem(ordem: String, continuar: Boolean) {
  * escolhido. Uma revisao por ordem; terminada uma, abre a proxima. Fechar sem concluir para a fila.
  */
 object FilaDeRenovacao {
-    private val fila = ArrayDeque<String>()
+    /** Um passo: cancelar uma ordem, ou renovar uma (a revisao cancela a antiga e cria a nova). */
+    private class Passo(val ordem: String, val renovar: Boolean)
+    private val fila = ArrayDeque<Passo>()
     private var livro = "cow"
+    /** M4 (como no iOS): o "Renovar todas" em curso; terminada a fase A, UMA espera e as perguntas da fase B. */
+    private var renovando = false
+    /** Muda quando a espera da fase B termina: a pergunta da abertura le de novo. */
+    var trocasConferidas by mutableIntStateOf(0)
 
-    fun comecar(ordens: List<String>, livroEscolhido: String) {
-        fila.clear(); fila.addAll(ordens); livro = livroEscolhido
+    /** Nas gemeas, a da 1inch e cancelada antes numa revisao propria; a da CoW sai na revisao da renovacao, como no iOS. */
+    fun comecar(ordens: List<Renovavel>, livroEscolhido: String) {
+        fila.clear()
+        for (r in ordens) {
+            r.cancelarAntes?.let { fila.addLast(Passo(it, renovar = false)) }
+            fila.addLast(Passo(r.ordem, renovar = true))
+        }
+        livro = livroEscolhido
+        renovando = true
+        proxima(atraso = false)
+    }
+
+    /** Cancelar uma ordem, ou as gemeas uma depois da outra (a da 1inch primeiro): uma revisao para cada. */
+    fun cancelar(ordens: List<String>) {
+        fila.clear(); ordens.forEach { fila.addLast(Passo(it, renovar = false)) }
         proxima(atraso = false)
     }
 
     fun proxima(atraso: Boolean = true) {
-        val ordem = fila.removeFirstOrNull() ?: return
+        val passo = fila.removeFirstOrNull() ?: run {
+            if (renovando) {
+                renovando = false
+                CoroutineScope(Dispatchers.IO).launch {
+                    runCatching { Api.objeto("ordens.esperarTrocas") }
+                    trocasConferidas += 1
+                }
+            }
+            return
+        }
         val escolhido = livro
         CoroutineScope(Dispatchers.Main).launch {
             // Uma tela por cima da outra que sai derruba a segunda, como no iOS.
             if (atraso) delay(700)
-            Navegacao.cobrir { TelaDeRenovarOrdem(ordem, escolhido) }
+            if (passo.renovar) Navegacao.cobrir { TelaDeRenovarOrdem(passo.ordem, escolhido) }
+            else Navegacao.cobrir { RevisaoDoCancelamento(passo.ordem, naFila = true) }
         }
     }
 
-    fun parar() { fila.clear() }
+    fun parar() { fila.clear(); renovando = false }
+
+    /**
+     * A lista de ordens saiu da tela (revisao final de 08/12/2026, como no iOS): a espera do "Renovar todas" para no nucleo. Ela
+     * ficava conferindo a rede por ate 40 minutos sem tela nenhuma. A abertura seguinte retoma pela pergunta.
+     */
+    fun pararEspera() {
+        CoroutineScope(Dispatchers.IO).launch { runCatching { Api.objeto("ordens.pararEsperaDasTrocas") } }
+    }
 }
 
 @Composable
 fun TelaDeRenovarOrdem(ordem: String, livro: String) {
     TelaDaOrdemPronta("edicao", t("Renovar a ordem"),
                       t("Na revisão, a ordem atual é cancelada na rede e a nova é criada em seguida, com prazo de 30 dias."),
-                      aoDesistir = { FilaDeRenovacao.parar() }, aoConcluir = { FilaDeRenovacao.proxima() }) {
+                      aoDesistir = { FilaDeRenovacao.parar() }, aoConcluir = { FilaDeRenovacao.proxima() },
+                      // A ordem que o nucleo nao deixa renovar fica como estava, a tela diz, e a fila segue para a proxima: antes
+                      // o "Renovar todas" parava calado nela (pentest final de 07/12/2026).
+                      aoRecusar = {
+                          Avisos.mostrar(t("Esta ordem não pôde ser renovada. As outras continuam como estavam."), Avisos.Tipo.falha)
+                          FilaDeRenovacao.proxima()
+                      }) {
         it.chamar("troca.renovar", JSONObject().put("ordem", ordem).put("livro", livro))
     }
 }
@@ -291,6 +337,8 @@ fun TelaDeRenovarOrdem(ordem: String, livro: String) {
 /** A ordem limite montada pelo nucleo (a editada ou a refeita), na tela propria. */
 @Composable
 private fun TelaDaOrdemPronta(alvo: String, titulo: String, nota: String, aoDesistir: suspend () -> Unit = {}, aoConcluir: () -> Unit = {},
+                              /** O nucleo recusou montar a ordem: a tela fecha; quem chama diz o que houve (a tela nao desistiu). */
+                              aoRecusar: (() -> Unit)? = null,
                               iniciar: suspend (ControleDaTroca) -> Boolean) {
     val controle = remember { ControleDaTroca(alvo) }
     var escolhendoToken by remember { mutableStateOf<Boolean?>(null) }
@@ -301,7 +349,18 @@ private fun TelaDaOrdemPronta(alvo: String, titulo: String, nota: String, aoDesi
             if (!saiu) CoroutineScope(Dispatchers.IO).launch { aoDesistir() }
         }
     }
-    LaunchedEffect(Unit) { if (!iniciar(controle)) Navegacao.fechar() }
+    LaunchedEffect(Unit) {
+        if (!iniciar(controle)) {
+            if (aoRecusar != null) {
+                // Recusada, nao desistida: o `onDispose` nao chama o `aoDesistir`.
+                saiu = true
+                Navegacao.fechar()
+                aoRecusar()
+            } else {
+                Navegacao.fechar()
+            }
+        }
+    }
     OuvirEventos(controle)
     val r = controle.retrato
     val foco = LocalFocusManager.current
@@ -315,9 +374,14 @@ private fun TelaDaOrdemPronta(alvo: String, titulo: String, nota: String, aoDesi
                    .padding(horizontal = Espaco.margem).padding(bottom = Espaco.lg)) {
             Column(verticalArrangement = Arrangement.spacedBy(Espaco.xxs)) {
                 r.limite?.editando?.let { Text(it, style = estilo(Tipo.linha), color = Paleta.tinta) }
-                Text(nota, style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+                // So o "Refazer quando vencer" mudou: nada e cancelado (o "Salvar" so grava), e a nota da revisao sai (como no iOS).
+                // Na da 1inch e nas gemeas, o Editar so grava o interruptor: a nota diz isso (o mesmo texto do iOS).
+                val notaSoRefazer = r.notaSoRefazer
+                if (alvo == "edicao" && notaSoRefazer != null) Text(notaSoRefazer, style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+                else if (!(alvo == "edicao" && r.soRefazer)) Text(nota, style = estilo(Tipo.nota), color = Paleta.tintaSuave)
             }
-            FormularioLimite(r, controle::definir, aoEscolherToken = { escolhendoToken = it })
+            // Editando ou renovando, o par e o da ordem (o nucleo trava par e rede): a lista de moedas nem abre, como no iOS.
+            FormularioLimite(r, controle::definir, aoEscolherToken = { if (r.limite?.editando == null) escolhendoToken = it })
         }
         RodapeDaTroca(controle, r) {
             saiu = true
@@ -334,13 +398,28 @@ private fun TelaDaOrdemPronta(alvo: String, titulo: String, nota: String, aoDesi
 /** O botao principal: revisar, ou receber quando nao ha saldo do que se vende. */
 @Composable
 private fun RodapeDaTroca(controle: ControleDaTroca, r: RetratoDaTroca, aoSair: () -> Unit = {}) {
+    val escopo = rememberCoroutineScope()
     Rodape {
         val vende = r.vende
-        if (!r.temSaldo && vende != null && !r.observa) {
+        // So o "Refazer quando vencer" mudou: o "Salvar" fica, mesmo sem saldo do que se vende (nada sai da carteira).
+        if (!r.temSaldo && vende != null && !r.observa && !r.soRefazer && r.notaSoRefazer == null) {
             BotaoDeDestaque(t("Receber %@", vende.simbolo), icone = Icones.receber) { Navegacao.folha { FluxoDeReceber(vende.id) } }
         } else {
             BotaoPrimario(r.botao, ligado = r.botaoLigado && !r.observa, carregando = controle.buscando && r.cotacao == null && r.podeCotar) {
-                Navegacao.cobrir { RevisaoDaTroca(controle, aoSair = aoSair) { it.trabalhar("troca.revisar") } }
+                if (r.soRefazer) {
+                    // Editando e so o "Refazer quando vencer" mudou (como no iOS): grava o registro da ordem aberta, sem revisao,
+                    // sem cancelar e sem assinar. Gravou: o aviso curto e a tela de editar fecha; nao gravou, o erro fica no formulario.
+                    escopo.launch {
+                        controle.chamar("troca.salvarRefazer")
+                        controle.retrato?.salvo?.let {
+                            Avisos.mostrar(it)
+                            ControleDasOrdens.reler()
+                            aoSair()
+                        }
+                    }
+                } else {
+                    Navegacao.cobrir { RevisaoDaTroca(controle, aoSair = aoSair) { it.trabalhar("troca.revisar") } }
+                }
             }
         }
     }
@@ -540,13 +619,15 @@ private fun ColumnScope.FormularioLimite(r: RetratoDaTroca, mudar: (JSONObject) 
             }
         }
     }
+    // O livro que nao negocia este token, dito antes de qualquer assinatura (como no iOS).
+    limite.avisoDoLivro?.let { Faixa(TipoDeFaixa.falha, it, Modifier.padding(top = Espaco.sm)) }
     // Onde a ordem fica, nas redes com a 1inch: logo abaixo dos prazos, como no iOS.
     if (limite.livros.isNotEmpty()) {
         Column(Modifier.padding(top = Espaco.sm), verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
             Text(t("Onde a ordem fica"), style = estilo(Tipo.nota), color = Paleta.tintaSuave)
             Row(horizontalArrangement = Arrangement.spacedBy(Espaco.xs)) {
                 for (opcao in limite.livros) {
-                    Chip(opcao.titulo, opcao.id == limite.livro) { mudar(JSONObject().put("livro", opcao.id)) }
+                    Chip(opcao.titulo, opcao.id == limite.livro, inicio = { LogosDoLivro(opcao.id) }) { mudar(JSONObject().put("livro", opcao.id)) }
                 }
             }
             limite.notaDoLivro?.let {
@@ -571,11 +652,15 @@ private fun CaixaDoPreco(limite: RetratoDaTroca.Limite, preco: String, simbolo: 
             val estiloDoPreco = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum", color = Paleta.tinta)
             Box(Modifier.weight(1f).alignByBaseline()) {
                 if (preco.isEmpty()) Text("0", style = estiloDoPreco.copy(color = Paleta.tintaMorta))
-                CampoDeNumero(preco, estiloDoPreco, Modifier.fillMaxWidth(), aoDigitar)
+                // As 36 casas do preco (`LimitPriceSide.priceScale`): o texto que o leitor nao entende fica em erro.
+                CampoDeNumero(preco, estiloDoPreco, Modifier.fillMaxWidth(), casas = 36, aoDigitar = aoDigitar)
             }
             Text(simbolo, style = estilo(Tipo.acao), color = Paleta.tintaSuave, modifier = Modifier.alignByBaseline())
         }
-        limite.precoCompacto?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave) }
+        // O texto que o leitor nao entende: a linha diz o que fazer. O resumo dos zeros so sai do texto lido (como no iOS).
+        val erroDoPreco = EntradaDeNumero.nota(preco, 36)
+        if (erroDoPreco != null) Text(erroDoPreco, style = estilo(Tipo.nota), color = Paleta.baixa)
+        else limite.precoCompacto?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave) }
         Row(horizontalArrangement = Arrangement.spacedBy(Espaco.xs)) {
             for (percentual in listOf(0, 5, 10, 20)) {
                 Chip(if (percentual == 0) t("Atual") else "${if (limite.compra) "-" else "+"}$percentual%", false) { aoAlvo(percentual) }

@@ -139,7 +139,7 @@ enum SolanaEngineProblem: Error, Equatable, Sendable, CaseIterable {
     case quoteExpired
     case slippageOutOfRange
     case amountOutOfRange
-    case priceImpactTooHigh
+    // `priceImpactTooHigh` saiu em 09/12/2026: o impacto a partir de 15% pede o aceite do dono (`TradeMath.requireImpact`).
     case nothingToSpend
     case limitOrdersUnavailable
     case signedMismatch
@@ -194,18 +194,33 @@ actor SolanaTransferBook {
     /// Intervalo minimo entre dois reenvios dos mesmos bytes.
     let resendInterval: TimeInterval
 
-    init(capacity: Int = 32, resendInterval: TimeInterval = 2) {
+    /// O piso de tempo do "venceu" (`SolanaTransfers.expiryFloor`); so os testes passam outro.
+    let expiryFloor: TimeInterval
+
+    init(capacity: Int = 32, resendInterval: TimeInterval = 2, expiryFloor: TimeInterval = SolanaTransfers.expiryFloor) {
         self.capacity = capacity
         self.resendInterval = resendInterval
+        self.expiryFloor = expiryFloor
     }
 
     struct Transfer: Sendable {
         let signed: SignedTransaction
+        /// O blockhash dos bytes assinados (relido deles, `SolanaSignedEnvelope`): o acompanhamento pergunta a rede se ele
+        /// ainda vale antes de dizer "venceu", sem depender so do prazo guardado.
+        let blockhash: SolanaBlockhash
         let lastValidBlockHeight: UInt64?
+        /// O slot em que o blockhash foi lido para o plano (`context.slot` do `getLatestBlockhash`): o `false` do
+        /// `isBlockhashValid` finalizado so conta de um estado que ja passou dele (revisao de 08/12/2026, M1). nil: o
+        /// plano nao saiu do leitor deste processo, e o acompanhamento nunca declara vencimento.
+        var readSlot: UInt64? = nil
+        /// Desde quando este aparelho conhece o blockhash (o plano, ou a transmissao sem plano), pelo relogio dele. O
+        /// "venceu" nunca sai antes de `SolanaTransfers.expiryFloor` contado daqui.
+        var knownSince: Date = .distantPast
         var lastSent: Date
     }
 
     private var validity: [SolanaBlockhash: UInt64] = [:]
+    private var firstKnown: [SolanaBlockhash: Date] = [:]
     private var validityOrder: [SolanaBlockhash] = []
     private var transfers: [String: Transfer] = [:]
     private var transferOrder: [String] = []
@@ -213,28 +228,42 @@ actor SolanaTransferBook {
     /// Lembra o prazo de cada transacao do plano. Duas leituras do mesmo blockhash
     /// com prazos diferentes ficam com o maior: dizer "venceu" cedo demais levaria o
     /// dono a enviar de novo com a primeira ainda podendo entrar.
-    func planned(_ plan: SigningPlan) {
+    func planned(_ plan: SigningPlan, at date: Date = .now) {
         for case let transaction as SolanaTransaction in plan.transactions {
             let blockhash = transaction.message.recentBlockhash
             if let known = validity[blockhash] {
                 validity[blockhash] = max(known, transaction.lastValidBlockHeight)
             } else {
                 validity[blockhash] = transaction.lastValidBlockHeight
+                firstKnown[blockhash] = date
                 validityOrder.append(blockhash)
-                if validityOrder.count > capacity { validity[validityOrder.removeFirst()] = nil }
+                if validityOrder.count > capacity {
+                    let old = validityOrder.removeFirst()
+                    validity[old] = nil
+                    firstKnown[old] = nil
+                }
             }
         }
     }
 
     /// Registra uma transmissao aceita. O prazo vem do plano que a montou; sem ele,
     /// o acompanhamento nunca declara vencimento.
-    func sent(_ envelope: SolanaSignedEnvelope, signed: SignedTransaction, lastValidBlockHeight: UInt64? = nil, at date: Date = .now) {
-        let deadline = lastValidBlockHeight ?? validity[envelope.message.recentBlockhash]
-        if transfers[envelope.id] == nil {
+    /// `readSlot`: o slot em que o blockhash foi lido (`SolanaEngineNetwork.blockhashReadSlot`). Transmitir de novo os
+    /// mesmos bytes nao apaga o slot nem a hora de antes.
+    func sent(
+        _ envelope: SolanaSignedEnvelope, signed: SignedTransaction, lastValidBlockHeight: UInt64? = nil, readSlot: UInt64? = nil, at date: Date = .now
+    ) {
+        let blockhash = envelope.message.recentBlockhash
+        let deadline = lastValidBlockHeight ?? validity[blockhash]
+        let before = transfers[envelope.id]
+        if before == nil {
             transferOrder.append(envelope.id)
             if transferOrder.count > capacity { transfers[transferOrder.removeFirst()] = nil }
         }
-        transfers[envelope.id] = Transfer(signed: signed, lastValidBlockHeight: deadline, lastSent: date)
+        transfers[envelope.id] = Transfer(
+            signed: signed, blockhash: blockhash, lastValidBlockHeight: deadline, readSlot: readSlot ?? before?.readSlot,
+            knownSince: before?.knownSince ?? firstKnown[blockhash] ?? date, lastSent: date
+        )
     }
 
     func transfer(_ id: String) -> Transfer? { transfers[id] }

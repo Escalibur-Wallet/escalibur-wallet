@@ -132,7 +132,7 @@ enum TesteCofre {
         }
         if biometria {
             medir("7 ligar a biometria") {
-                try vault.enableBiometry(rk: rk!, reason: "Ligar a biometria")
+                try vault.enableBiometry(pin: pin("246810"), reason: "Ligar a biometria")
                 return "ligada: \(vault.isBiometryEnabled)"
             }
             medir("8 abrir pela biometria") {

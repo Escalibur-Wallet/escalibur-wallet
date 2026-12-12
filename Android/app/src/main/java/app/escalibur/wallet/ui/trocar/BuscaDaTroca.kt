@@ -56,6 +56,52 @@ internal class BuscaDaTroca {
     var resposta by mutableStateOf<Pair<String, JSONObject?>?>(null)
     /** O texto que o dono pediu para buscar em todas as moedas, com a lista daqui achando algo. */
     var ampliada by mutableStateOf<String?>(null)
+    /** A moeda pesquisada na rede da venda ("receber.naRedeDaTroca"), com a chave do pedido (texto, rede, outro lado). */
+    var naRede by mutableStateOf<Pair<String, List<JSONObject>>?>(null)
+    /** As moedas de outras redes achadas na rede da venda sem rede ("troca.sugeridasNaRede"), com a chave do pedido. */
+    var sugeridas by mutableStateOf<Pair<String, List<JSONObject>>?>(null)
+}
+
+/**
+ * A moeda que a carteira tem em outra rede, achada na rede da venda sem rede nenhuma (revisao de privacidade de 10/12/2026):
+ * o nucleo ("troca.sugeridasNaRede", o `TradeCatalog.nearby` do iOS) procura na lista do CoinGecko que vai dentro do app,
+ * a cada texto, e nada sai do celular. A trava de 06/11/2026 fica inteira: a busca de fora continua so com nada local ou com
+ * o toque em "Buscar ... em todas as moedas". `ids`: as moedas de outras redes que a folha mostra para o texto; `rede`: a da
+ * venda, onde a troca compra fora da lista (nil: nada). Devolve a chave do pedido de agora ("" sem pedido).
+ */
+@Composable
+internal fun AcompanharSugeridas(controle: ControleDaTroca, busca: BuscaDaTroca, termo: String, ids: List<String>, rede: String?,
+                                 adicionadas: Int): String {
+    val chave = if (rede != null && termo.length >= 2 && ids.isNotEmpty()) "${termo.lowercase()}|$rede|${ids.joinToString(",")}|$adicionadas" else ""
+    LaunchedEffect(chave) {
+        if (chave.isEmpty()) return@LaunchedEffect
+        busca.sugeridas = chave to controle.sugeridasNaRede(termo, ids)
+    }
+    return chave
+}
+
+/**
+ * A moeda pesquisada na rede da venda, pelas duas fontes (bug do dono, 10/12/2026: USDT na BEP-20, busca "Shiba", so
+ * aparecia a SHIB da Ethereum). O nucleo ("receber.naRedeDaTroca", o `TradeChainSearch` do iOS) le de cada resultado da busca
+ * so o id no CoinGecko e o simbolo no CoinPaprika, e so com a busca de fora ligada (`ligada`: nada local combinando, ou o
+ * toque em "Buscar ... em todas as moedas", a trava de 06/11/2026). Sai quando os resultados da busca chegam (ja com a pausa da digitacao); o
+ * texto novo troca a chave, e a resposta de um pedido antigo nao aparece. Fontes fora: nada, e a lista local segue na tela.
+ * Devolve a chave do pedido de agora ("" sem pedido).
+ */
+@Composable
+internal fun AcompanharNaRede(busca: BuscaDaTroca, termo: String, rede: String?, excluir: String?, ligada: Boolean, adicionadas: Int): String {
+    val resultados = busca.resposta?.takeIf { it.first == termo.lowercase() }?.second
+        ?.takeIf { it.optString("estado") == "ok" }?.optJSONArray("resultados")
+    val chave = if (ligada && rede != null && resultados != null && resultados.length() > 0)
+        "${termo.lowercase()}|$rede|${excluir.orEmpty()}|$adicionadas" else ""
+    LaunchedEffect(chave) {
+        if (chave.isEmpty()) return@LaunchedEffect
+        val pedido = JSONObject().put("texto", termo).put("rede", rede).put("resultados", resultados)
+        if (excluir != null) pedido.put("excluir", excluir)
+        val r = runCatching { Api.objeto("receber.naRedeDaTroca", pedido) }.getOrNull() ?: return@LaunchedEffect
+        busca.naRede = chave to r.getJSONArray("opcoes").objetos()
+    }
+    return chave
 }
 
 /** Uma pergunta por texto, depois de uma pausa curta na digitacao, como em Receber. */

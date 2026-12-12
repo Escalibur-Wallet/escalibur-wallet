@@ -22,6 +22,12 @@ struct PortfolioRow: Identifiable, Hashable {
     var recognized: TokenIdentity? = nil
     /// A lista embarcada confirma o contrato de cada rede da linha reconhecida para o id dela (`CoinList.confirms`).
     var recognizedLogoConfirmed = false
+    /// As posicoes da linha que ficam fora do total (os ids dos ativos): o token que chegou sem o dono pedir e ele nunca
+    /// trocou pelo app, com preco de uma fonte so (`WalletTotal`, pentest final, C1). Por posicao, e nao pela linha: a moeda
+    /// em duas redes, uma que conta e outra que so chegou, soma a que conta (revisao de 08/12/2026; antes a linha inteira saia).
+    var uncounted: Set<String> = []
+    /// Nenhuma posicao da linha conta: o valor dela e so estimativa, fora do total e da variacao da carteira.
+    var outsideTotal: Bool { !uncounted.isEmpty && positions.allSatisfy { uncounted.contains($0.asset.id) } }
 
     /// As casas da linha: as maiores entre as redes (o USDT tem 6 na Ethereum e 18 na BNB).
     var decimals: Int { positions.map(\.asset.decimals).max() ?? 0 }
@@ -39,6 +45,21 @@ struct PortfolioRow: Identifiable, Hashable {
         guard let price else { return nil }
         return positions.reduce(0) { $0 + Fmt.double($1.amount, decimals: $1.asset.decimals) * price }
     }
+
+    /// O que a linha soma no total: so as posicoes que contam. Nada quando o valor inteiro e estimativa.
+    var countedValue: Double? {
+        guard let price, !outsideTotal else { return nil }
+        return positions.filter { !uncounted.contains($0.asset.id) }.reduce(0) { $0 + Fmt.double($1.amount, decimals: $1.asset.decimals) * price }
+    }
+    /// O valor das posicoes fora do total, e quantas sao.
+    var uncountedValue: Double {
+        guard let price else { return 0 }
+        return positions.filter { uncounted.contains($0.asset.id) }.reduce(0) { $0 + Fmt.double($1.amount, decimals: $1.asset.decimals) * price }
+    }
+    var uncountedPositions: Int { price == nil ? 0 : positions.filter { uncounted.contains($0.asset.id) && !$0.amount.isZero }.count }
+    /// A moeda que o dono adicionou imita uma protegida (o nome ou o simbolo de uma stablecoin, de uma nativa ou de um token
+    /// da lista nesta rede): o aviso de quando ela foi adicionada continua em toda linha (pentest final, C3).
+    var imitatesKnown: Bool { isCustom && positions.contains { TokenSafety.imitates($0.asset) } }
 
     /// Logo: o da moeda; se o ativo so existe numa rede que nao e a dele, leva selo.
     var logoName: String? { coingeckoID.map { "logo-\($0)" } }
@@ -61,15 +82,20 @@ struct OtherToken: Identifiable, Hashable {
     let holding: UnlistedHolding
     let price: Double?
     let change24h: Double?
+    /// Ja usado numa troca ou ordem pelo app: entra no total. O que so chegou fica de fora (`WalletTotal`).
+    var countsInTotal = false
 
     var id: String { holding.asset.id }
     var asset: Asset { holding.asset }
     var isSuspicious: Bool { holding.isSuspicious }
 
+    /// Sem valor: suspeito, ou com as casas decimais que a rede nao confirmou.
     var fiatValue: Double? {
-        guard let price, !isSuspicious else { return nil }
+        guard let price, holding.canBePriced else { return nil }
         return Fmt.double(holding.amount, decimals: holding.asset.decimals) * price
     }
+
+    var countedValue: Double? { countsInTotal ? fiatValue : nil }
 }
 
 @MainActor
@@ -81,6 +107,11 @@ final class Portfolio {
     private(set) var total: Double = 0
     private(set) var change24hFiat: Double = 0
     private(set) var loading = false
+    /// Os saldos da carteira da tela, as novas tentativas incluidas, ja chegaram nesta leitura: o que falta dela (cotacoes,
+    /// preco por contrato, reconhecimento) nao muda o que ha para enviar (09/12/2026).
+    private var balancesSettled = false
+    /// Algum saldo ainda pode chegar: o Enviar so diz "nada para enviar" sem isto, sem esperar as cotacoes.
+    var readingBalances: Bool { loading && !balancesSettled }
     private(set) var failedChains: [Chain] = []
     /// Tokens fora da lista em redes que so dizem quantos sao (Sui), escondidos.
     private(set) var unknownTokens = 0
@@ -304,6 +335,7 @@ final class Portfolio {
             return
         }
         sessionCustomIDs = session.metadata.customTokens.map(\.id)
+        sessionTradedIDs = Array(session.metadata.tradedIDs(for: wallet.id))
         recognizedTokens = session.metadata.recognizedTokens ?? [:]
         // As logos ja conhecidas entram antes de a tela pedir: aparecem na hora.
         let known = session.metadata.tokenLogos ?? [:]
@@ -330,6 +362,7 @@ final class Portfolio {
         }
         if walletID != wallet.id {
             walletID = wallet.id
+            balancesSettled = false
             converted = [:]
             balances = session.metadata.balanceCache[wallet.id] ?? [:]
             quotes = session.metadata.quoteCache.filter { !$0.key.hasPrefix(Self.contractQuotePrefix) }
@@ -376,6 +409,7 @@ final class Portfolio {
         // fim, com a lista nova, em vez de se perder.
         guard !loading else { pendingRefresh = true; return }
         loading = true
+        balancesSettled = false
         startPriceWait()
         // A leitura e da carteira, nao da tela que pediu: numa tarefa propria, que a
         // troca de aba nao cancela. Antes, sair da tela no meio cancelava os pedidos que
@@ -392,6 +426,9 @@ final class Portfolio {
             pendingRefresh = false
             loading = false
             await saveLogos(session: session)
+            // A fila de nonces desta carteira: a transacao que confirmou com o app em segundo plano ou em outra tela deixa de
+            // segurar a conta na volta, sem o dono abrir um envio (08/12/2026).
+            if session.phase == .unlocked { await NonceQueue.pruneAll(session, wallet: wallet.id) }
         }
         await job.value
     }
@@ -462,11 +499,13 @@ final class Portfolio {
         // As redes com saldo primeiro: sao elas que fazem o total.
         .sorted { (known[$0.0.id]?.holdings.isEmpty == false ? 1 : 0) > (known[$1.0.id]?.holdings.isEmpty == false ? 1 : 0) }
         defer { lastRead[wallet.id] = .now }
+        balancesSettled = false
 
         var fresh: [String: ChainBalance] = [:]
         var failed: [Chain] = []
         let custom = session.metadata.customTokens
         sessionCustomIDs = custom.map(\.id)
+        sessionTradedIDs = Array(session.metadata.tradedIDs(for: wallet.id))
         // As cotacoes saem junto com os saldos, nao depois deles.
         let ids = Set(Chain.all.map(\.coingeckoID) + TokenRegistry.tokens.compactMap(\.coingeckoID))
         let base = session.metadata.settings.currency
@@ -542,6 +581,8 @@ final class Portfolio {
                 }
             }
         }
+        // Os saldos desta leitura terminaram, as tres tentativas incluidas: daqui para baixo so precos e reconhecimento.
+        if walletID == wallet.id { balancesSettled = true }
 
         let newQuotes = await quoted
         var prices = await referencePrices.value
@@ -575,6 +616,7 @@ final class Portfolio {
             recompute(wallet)
         }
         await recognize(wallet, session: session)
+        await rebuildColdTraded(wallet, session: session)
 
         // A leitura terminou depois das esperas: so grava no cache se a carteira ainda e a da tela e ainda existe. Trocar de
         // carteira no meio gravava os saldos da outra no cache desta, e remover a carteira com a leitura em voo trazia o
@@ -587,6 +629,28 @@ final class Portfolio {
         prune(session)
         try? session.persist()
     }
+
+    /// A fria: os trocados dela vivem so na memoria e somem ao reabrir (`AppSession.rebuildColdTraded`). A cada leitura, os
+    /// tokens com saldo que a carteira ja conhece como trocados; uma vez por sessao da fria, as ordens abertas dela na CoW e
+    /// na 1inch (a mesma leitura da tela de ordens, sem gravar). Nada vai para o disco.
+    private func rebuildColdTraded(_ wallet: WalletMeta, session: AppSession) async {
+        guard wallet.isCold else { return }
+        var orderAssets: [Asset] = []
+        if coldOrdersRead.insert(wallet.id).inserted {
+            let chains = Chain.all.filter { TradeEngines.engine(for: $0)?.supportsLimitOrders == true && wallet.account($0) != nil }
+            let orders = await OpenOrdersBook.shared.read(wallet: wallet, chains: chains, session: session)
+            orderAssets = orders.flatMap { [$0.sell, $0.buy].compactMap { $0 } }
+        }
+        guard walletID == wallet.id else { return }
+        let held = balances.values.flatMap { ($0.unlisted ?? []).filter { !$0.isSuspicious }.map(\.asset) }
+        if session.rebuildColdTraded(wallet: wallet.id, orderAssets: orderAssets, heldUnlisted: held) {
+            sessionTradedIDs = Array(session.metadata.tradedIDs(for: wallet.id))
+            recompute(wallet)
+        }
+    }
+
+    /// As frias desta abertura do app cujas ordens ja foram lidas para refazer os trocados.
+    @ObservationIgnored private var coldOrdersRead: Set<UUID> = []
 
     /// No cache de cotacoes, o preco por contrato vai com este prefixo antes do
     /// `Asset.id`, para nunca se confundir com um id do CoinGecko.
@@ -603,7 +667,7 @@ final class Portfolio {
         for chain in Chain.all {
             guard let balance = balances[chain.id] else { continue }
             custom += balance.holdings.filter { $0.asset.isCustom && !$0.amount.isZero }.map(\.asset)
-            for holding in balance.unlisted ?? [] where !holding.isSuspicious {
+            for holding in balance.unlisted ?? [] where holding.canBePriced {
                 if TokenSafety.officialOutsideList.contains(holding.asset.id) { official.append(holding.asset) } else { others.append(holding.asset) }
             }
         }
@@ -680,6 +744,7 @@ final class Portfolio {
         var unlisted: [UnlistedHolding] = []
         // Moeda custom removida pelo dono sai da tela na hora, mesmo com o cache antigo.
         let custom = Set(sessionCustomIDs)
+        let traded = Set(sessionTradedIDs)
         for chain in Chain.all {
             guard let balance = balances[chain.id] else { continue }
             if let list = balance.unlisted { unlisted += list } else { unknown += balance.unknownTokenCount }
@@ -702,8 +767,9 @@ final class Portfolio {
         }
 
         let tokens = unlisted.map { holding in
-            let quote = holding.isSuspicious ? nil : tokenQuotes[holding.asset.id]
-            return OtherToken(holding: holding, price: quote?.price, change24h: quote?.change24h)
+            let quote = holding.canBePriced ? tokenQuotes[holding.asset.id] : nil
+            return OtherToken(holding: holding, price: quote?.price, change24h: quote?.change24h,
+                              countsInTotal: WalletTotal.counts(holding.asset, traded: traded))
         }
         // Reconhecidos pelo CoinGecko pelo contrato exato viram linha de Ativos, juntos so
         // entre si (chave "rec:" e o id), nunca com uma linha da lista conferida. Suspeito
@@ -732,7 +798,9 @@ final class Portfolio {
                 price: priced?.price, change24h: priced?.change24h, recognized: group.identity,
                 recognizedLogoConfirmed: EmbeddedCatalog.loaded.map { list in
                     !group.tokens.isEmpty && group.tokens.allSatisfy { list.confirms(id: group.identity.coingeckoID, asset: $0.asset) }
-                } ?? false
+                } ?? false,
+                // Reconhecido pelo contrato continua sendo um token que chegou: so entra no total o que o dono ja trocou.
+                uncounted: Set(group.tokens.filter { !$0.countsInTotal }.map(\.id))
             )
         }
         allRows = (curatedRows + recognizedRows).sorted { ($0.fiatValue ?? 0) > ($1.fiatValue ?? 0) }
@@ -744,11 +812,16 @@ final class Portfolio {
         others = allOthers.filter { !wallet.hiddenAssetIDs.contains($0.id) }
         suspicious = tokens.filter(\.isSuspicious)
 
-        // O total so soma o que tem preco: os ativos visiveis e os outros tokens com
-        // preco por contrato. Sem preco confiavel, fora.
-        let priced = rows.compactMap(\.fiatValue) + others.compactMap(\.fiatValue)
+        // O total so soma o que tem preco e o dono pos na carteira: a lista conferida, as moedas custom e os tokens que ele ja
+        // trocou pelo app. O token que so chegou tem preco de uma fonte so (pode ser isca) e fica fora da soma e da variacao,
+        // com o valor na linha como estimativa (pentest final, C1).
+        let priced = rows.compactMap(\.countedValue) + others.compactMap(\.countedValue)
         total = priced.reduce(0, +)
-        let moves = rows.map { ($0.fiatValue, $0.change24h) } + others.map { ($0.fiatValue, $0.change24h) }
+        // O que tem valor e ficou de fora: a Carteira diz quanto e em quantos tokens, sob o total (08/12/2026).
+        let outside = others.filter { !$0.countsInTotal && ($0.fiatValue ?? 0) > 0 }
+        outsideValue = rows.reduce(0) { $0 + $1.uncountedValue } + outside.reduce(0) { $0 + ($1.fiatValue ?? 0) }
+        outsideCount = rows.reduce(0) { $0 + ($1.uncountedValue > 0 ? $1.uncountedPositions : 0) } + outside.count
+        let moves = rows.map { ($0.countedValue, $0.change24h) } + others.map { ($0.countedValue, $0.change24h) }
         change24hFiat = moves.reduce(0) { sum, item in
             guard let value = item.0, let change = item.1 else { return sum }
             return sum + value - value / (1 + change / 100)
@@ -756,8 +829,18 @@ final class Portfolio {
         unknownTokens = unknown
     }
 
+    /// O valor estimado dos tokens que ficaram fora do total, e quantos sao (so os que estao a mostra na Carteira).
+    private(set) var outsideValue: Double = 0
+    private(set) var outsideCount = 0
+
+    /// O ativo entra no total da carteira (`WalletTotal`): o detalhe do token diz quando o valor e so estimativa.
+    func countsInTotal(_ asset: Asset) -> Bool { WalletTotal.counts(asset, traded: Set(sessionTradedIDs)) }
+
     /// As moedas custom salvas agora (ids), lidas a cada recalculo.
     private var sessionCustomIDs: [String] = []
+    /// Os tokens fora da lista que ESTA carteira ja usou numa troca ou ordem (`Metadata.tradedIDs`, por carteira desde
+    /// 08/12/2026), lidos junto com as moedas custom.
+    private var sessionTradedIDs: [String] = []
 
     /// Chamado quando o dono adiciona ou remove uma moeda custom.
     /// Pergunta ao CoinGecko pelos tokens fora da lista, sem suspeita, que ainda nao tem
@@ -838,7 +921,10 @@ final class Portfolio {
 
     func customChanged(_ wallet: WalletMeta?, session: AppSession) {
         sessionCustomIDs = session.metadata.customTokens.map(\.id)
-        if let wallet { recompute(wallet) }
+        if let wallet {
+            sessionTradedIDs = Array(session.metadata.tradedIDs(for: wallet.id))
+            recompute(wallet)
+        }
     }
 
     var change24hPercent: Double {

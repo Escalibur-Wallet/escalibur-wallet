@@ -22,7 +22,8 @@ struct CalculatorModeRow: View {
 
     private var row: some View {
         SettingsRow(icon: "plus.forwardslash.minus", title: String(localized: "Modo calculadora"),
-                    value: session.calculatorMode ? String(localized: "Ligado") : String(localized: "Desligado"))
+                    value: session.calculatorMode ? String(localized: "Ligado")
+                        : KeyServices.pinIsPasscode ? String(localized: "Indisponível") : String(localized: "Desligado"))
     }
 }
 
@@ -50,6 +51,8 @@ struct CalculatorIntroFlow: View {
 
     enum Refusal: Identifiable {
         case notEnrolled, notEnabled
+        /// O codigo com letras no lugar do PIN (07/12/2026): a calculadora so digita numeros.
+        case passcode
         var id: Self { self }
     }
 
@@ -141,8 +144,9 @@ struct CalculatorIntroFlow: View {
                 }
             }
             title(String(localized: "Como voltar para a carteira"))
-            paragraph(String(localized: "Digite o seu PIN na calculadora e toque em =. Depois confirme com o \(KeyServices.biometryName)."))
-            paragraph(String(localized: "Na calculadora, um PIN errado nunca apaga a carteira e não mostra aviso: ela só mostra o número. Depois de alguns erros seguidos, a calculadora ignora o PIN por um tempo, também sem aviso: 5 segundos, depois 15, depois 1 minuto, e o tempo cresce a cada erro. Enquanto o modo calculadora estiver ligado, o apagar depois de erros fica pausado. Ele volta a valer quando você desligar o modo."))
+            paragraph(String(localized: "Abra a calculadora e digite o seu PIN antes de qualquer outra tecla. Toque em =. Depois confirme com o \(KeyServices.biometryName)."))
+            paragraph(String(localized: "Se errar um dígito, saia do app e volte: a calculadora só aceita o PIN como a primeira coisa digitada."))
+            paragraph(String(localized: "Na calculadora, um PIN errado nunca apaga a carteira e não mostra aviso: ela só mostra o número. Só o primeiro número digitado ao abrir a calculadora pode contar como tentativa. As contas que vêm depois nunca contam como erro. Depois de alguns erros seguidos, a calculadora ignora o PIN por um tempo, também sem aviso: 5 segundos, depois 15, depois 1 minuto, e o tempo cresce a cada erro. Enquanto o modo calculadora estiver ligado, o apagar depois de erros fica pausado. Ele volta a valer quando você desligar o modo."))
             if session.hardenedModeOn {
                 paragraph(String(localized: "Com o Super Security, a calculadora confere o PIN primeiro e só então pede o \(KeyServices.biometryName). Enviar e ver as palavras continuam pedindo os dois."))
             }
@@ -162,7 +166,7 @@ struct CalculatorIntroFlow: View {
             title(String(localized: "Cuidados"))
             rows([
                 (KeyServices.biometryIcon, String(localized: "Se o \(KeyServices.biometryName) mudar ou for apagado, a carteira só abre pela calculadora 24 horas depois, com o PIN.")),
-                ("eye", String(localized: "Quem olha por cima vê os números que você digita, e o VoiceOver fala os números em voz alta.")),
+                ("eye", String(localized: "Quem olha por cima vê os números que você digita.")),
                 ("square.text.square", String(localized: "Tire o widget da tela, se usar.")),
                 ("arrow.turn.down.right", String(localized: "Para desligar: entre na carteira, Ajustes, Segurança, Modo calculadora.")),
             ])
@@ -203,6 +207,11 @@ struct CalculatorIntroFlow: View {
     private func turnOn() async {
         error = nil
         errorDetail = nil
+        // Com o codigo de letras, o modo fica indisponivel, com a explicacao; nada muda sozinho.
+        guard !KeyServices.pinIsPasscode else {
+            refusal = .passcode
+            return
+        }
         guard KeyServices.biometryAvailable else {
             refusal = .notEnrolled
             return
@@ -232,12 +241,16 @@ struct CalculatorIntroFlow: View {
 
     private func refusalSheet(_ which: Refusal) -> some View {
         VStack(alignment: .leading, spacing: Space.xs) {
-            Text(which == .notEnrolled
+            Text(which == .passcode
+                 ? String(localized: "O modo calculadora precisa do PIN de números")
+                 : which == .notEnrolled
                  ? String(localized: "Cadastre o \(KeyServices.biometryName) nos Ajustes do iPhone antes de ligar.")
                  : String(localized: "Ligue o \(KeyServices.biometryName) em Ajustes, Segurança, antes de ligar."))
                 .typeStyle(.heading).foregroundStyle(Palette.ink)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(which == .notEnrolled
+            Text(which == .passcode
+                 ? String(localized: "A calculadora só digita números, e o seu código não é um PIN de 4 ou 6 números. Para usar o modo, troque antes por um PIN de números em Ajustes, Segurança, Mudar o PIN.")
+                 : which == .notEnrolled
                  ? String(localized: "No iPhone: Ajustes, \(KeyServices.biometryName) e Código.")
                  : String(localized: "Na calculadora, o PIN e depois o \(KeyServices.biometryName) abrem a carteira."))
                 .typeStyle(.body).foregroundStyle(Palette.inkSoft)

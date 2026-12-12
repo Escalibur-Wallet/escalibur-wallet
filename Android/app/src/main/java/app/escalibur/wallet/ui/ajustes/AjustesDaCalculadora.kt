@@ -82,7 +82,12 @@ import org.json.JSONObject
 @Composable
 fun LinhaDoModoCalculadora() {
     val ligado = ModoCalculadora.ligado
-    LinhaDeAjuste(Icones.maisBarraMenos, t("Modo calculadora"), if (ligado) t("Ligado") else t("Desligado")) {
+    val valor = when {
+        ligado -> t("Ligado")
+        App.estado.pinCodigo -> t("Indisponível")
+        else -> t("Desligado")
+    }
+    LinhaDeAjuste(Icones.maisBarraMenos, t("Modo calculadora"), valor) {
         if (ligado) Navegacao.abrir { AjustesDoModoCalculadora() } else Navegacao.cobrir { ExplicacaoDoModoCalculadora(soLeitura = false) }
     }
 }
@@ -91,7 +96,8 @@ fun LinhaDoModoCalculadora() {
 private enum class Etapa { modo, muda, icone, entrar, visivel, cuidados }
 
 /** Por que ligar foi recusado antes do PIN. */
-private enum class RecusaDoLigar { semCadastro, semBiometria, superSecurity }
+/** `codigo`: o codigo com letras no lugar do PIN (07/12/2026); a calculadora so digita numeros. */
+private enum class RecusaDoLigar { semCadastro, semBiometria, superSecurity, codigo }
 
 /**
  * As seis etapas antes de ligar: o modo, o que muda, a escolha do icone, como voltar para a carteira, o que nao fica
@@ -119,6 +125,8 @@ fun ExplicacaoDoModoCalculadora(soLeitura: Boolean) {
     fun ligar() {
         erro = null
         val estado = App.estado
+        // Com o codigo de letras, o modo fica indisponivel, com a explicacao; nada muda sozinho.
+        if (estado.pinCodigo) return recusar(RecusaDoLigar.codigo)
         if (estado.reforcado) return recusar(RecusaDoLigar.superSecurity)
         if (estado.biometriaDoSistema == "semCadastro" || estado.biometriaDoSistema == "indisponivel") return recusar(RecusaDoLigar.semCadastro)
         if (!estado.biometriaLigada) return recusar(RecusaDoLigar.semBiometria)
@@ -146,6 +154,7 @@ fun ExplicacaoDoModoCalculadora(soLeitura: Boolean) {
                 when (falha.codigo) {
                     "cofre.biometryNotEnabled" -> recusar(RecusaDoLigar.semBiometria)
                     "calculadora.comSuperSecurity" -> recusar(RecusaDoLigar.superSecurity)
+                    "cofre.calculatorNeedsDigitPIN" -> recusar(RecusaDoLigar.codigo)
                     else -> erro = Autorizacao.mensagemDeRecusa(falha) ?: t("Não foi possível ligar agora. Nada mudou; tente de novo.")
                 }
             } finally {
@@ -219,8 +228,9 @@ fun ExplicacaoDoModoCalculadora(soLeitura: Boolean) {
                         }
                     }
                     Titulo(t("Como voltar para a carteira"))
-                    Paragrafo(t("Digite o seu PIN na calculadora e toque em =. Depois confirme com a biometria."))
-                    Paragrafo(t("Na calculadora, um PIN errado nunca apaga a carteira e não mostra aviso: ela só mostra o número. Depois de alguns erros seguidos, a calculadora ignora o PIN por um tempo, também sem aviso: 5 segundos, depois 15, depois 1 minuto, e o tempo cresce a cada erro. Enquanto o modo calculadora estiver ligado, o apagar depois de erros fica pausado. Ele volta a valer quando você desligar o modo."))
+                    Paragrafo(t("Abra a calculadora e digite o seu PIN antes de qualquer outra tecla. Toque em =. Depois confirme com a biometria."))
+                    Paragrafo(t("Se errar um dígito, saia do app e volte: a calculadora só aceita o PIN como a primeira coisa digitada."))
+                    Paragrafo(t("Na calculadora, um PIN errado nunca apaga a carteira e não mostra aviso: ela só mostra o número. Só o primeiro número digitado ao abrir a calculadora pode contar como tentativa. As contas que vêm depois nunca contam como erro. Depois de alguns erros seguidos, a calculadora ignora o PIN por um tempo, também sem aviso: 5 segundos, depois 15, depois 1 minuto, e o tempo cresce a cada erro. Enquanto o modo calculadora estiver ligado, o apagar depois de erros fica pausado. Ele volta a valer quando você desligar o modo."))
                 }
                 Etapa.visivel -> {
                     Ilustracao { MiniaturaDaTelaInicial(icone) }
@@ -239,7 +249,7 @@ fun ExplicacaoDoModoCalculadora(soLeitura: Boolean) {
                     Titulo(t("Cuidados"))
                     Linhas(listOf(
                         Icones.digital to t("Se a biometria do celular mudar ou for apagada, a carteira só abre pela calculadora 24 horas depois, com o PIN."),
-                        Icones.olho to t("Quem olha por cima vê os números que você digita, e o TalkBack fala os números em voz alta."),
+                        Icones.olho to t("Quem olha por cima vê os números que você digita."),
                         Icones.alertaContorno to t("Com um serviço de acessibilidade que não veio com o celular ligado, a Escalibur abre fechada, com o nome dela, no lugar da calculadora."),
                         Icones.setaQueDesce to t("Para desligar: entre na carteira, Ajustes, Segurança, Modo calculadora."),
                     ))
@@ -271,6 +281,8 @@ private fun FolhaDaRecusaDoLigar(qual: RecusaDoLigar) {
             t("Para usar a biometria aqui, cadastre uma digital ou o rosto nas configurações do celular.")
         RecusaDoLigar.semBiometria -> t("Ligue a biometria em Ajustes, Segurança, antes de ligar.") to
             t("Na calculadora, o PIN e depois a biometria abrem a carteira.")
+        RecusaDoLigar.codigo -> t("O modo calculadora precisa do PIN de números") to
+            t("A calculadora só digita números, e o seu código não é um PIN de 4 ou 6 números. Para usar o modo, troque antes por um PIN de números em Ajustes, Segurança, Mudar o PIN.")
         RecusaDoLigar.superSecurity -> t("Desligue o Super Security antes de ligar.") to
             t("No Android, a calculadora só confere o PIN antes da biometria guardando um teste do PIN fora do Super Security. Com root no celular, esse teste deixaria adivinhar o PIN sem a sua biometria, e o Super Security existe para impedir isso.")
     }

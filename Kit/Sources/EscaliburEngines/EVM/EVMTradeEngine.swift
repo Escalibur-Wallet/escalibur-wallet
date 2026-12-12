@@ -9,7 +9,8 @@ import Foundation
 ///   cada calldata validada contra a intencao, ranking pelo liquido do garantido, e
 ///   proposta de divisao entre provedores quando o impacto passa de ~30 bps. Uma divisao
 ///   so fica se, recotada perna a perna, ainda ganha da melhor cotacao unica.
-/// - **Plano**: cada perna e recotada no provedor escolhido e validada de novo; o estado
+/// - **Plano**: cada perna e recotada no provedor escolhido, com o minimo que a tela mostrou gravado na transacao
+///   (`TradeIntent.shownMinimumOut`), e validada de novo; o estado
 ///   (nonce e baseFee de duas fontes, saldo e allowance, codigo e pin do router, e a
 ///   simulacao `eth_simulateV1` em duas fontes) vem do `TradeStateReader`; o
 ///   `TradePlanner` monta a autorizacao exata, quando falta, e a troca.
@@ -46,7 +47,7 @@ public struct EVMTradeEngine: TradeEngine {
 
     public var limitCustodyNote: String {
         guard supportsLimitOrders else { return kitText("Ordens limite ainda não estão disponíveis na \(chain.name).") }
-        return kitText("O valor fica na sua carteira até a ordem executar. Para cancelar, toque nela em Ordens abertas, logo abaixo: a carteira envia uma transação que invalida a ordem de vez, com a taxa da rede.")
+        return kitText("O valor fica na sua carteira até a ordem executar.")
     }
 
     // MARK: Cotacao
@@ -60,16 +61,47 @@ public struct EVMTradeEngine: TradeEngine {
     }
 
     func makeQuote(_ request: TradeRequest) async throws -> TradeQuote {
-        let context = try EVMTradeContext(request, chain: chain, quoteAddress: services.quoteAddress)
+        var context = try EVMTradeContext(request, chain: chain, quoteAddress: services.quoteAddress)
+        // A taxa do token fora da lista corre junto com a leitura do mercado (guardada na sessao, por rede e contrato).
+        let probed = context
+        async let feeRead = transferFee(probed, fresh: false)
+        // O vendido acima do limite por transferencia do token (KISHU), antes de cotar.
+        try await checkTransferLimits(context, amountIn: request.amountIn, expectedOut: nil)
         let market = try await EVMTradeMarket.read(context, services: services)
-        async let cowRound = cowCandidate(context, market: market)
+        context.applying(try await feeRead)
+        let fee = context.intent.transferFee.flatMap { $0.isZero ? nil : $0 }
+        do {
+            var quote = try await quoteRound(request, context: context, market: market)
+            quote.transferFee = fee
+            try await checkTransferLimits(context, amountIn: nil, expectedOut: quote.expectedOut)
+            return quote
+        } catch EVMEngineFailure.noQuote where fee != nil {
+            // Ninguem que executa token com taxa cotou: o motivo real, e nunca "suba a tolerancia". Cotacao recusada pela
+            // conferencia (preco longe do mercado, minimo abaixo) fica com a recusa de sempre: o motivo e outro.
+            throw EVMEngineFailure.transferFeeNoRoute(bps: fee!.maxBps)
+        }
+    }
+
+    /// A rodada de cotacao com a intencao pronta (a taxa do token ja aplicada).
+    func quoteRound(_ request: TradeRequest, context: EVMTradeContext, market: EVMTradeMarket) async throws -> TradeQuote {
+        // A fria e a troca em partes escolhida esperam a CoW (ela pode ser a escolhida); a troca imediata da quente nao.
+        let waitsForCoW = request.signsOnColdDevice || request.inParts || services.cowInQuote == .await
+        // B5 (revisao final de 08/12/2026): com a taxa do token medida, nada da CoW (nem em partes, nem a ordem imediata da fria):
+        // o solver recebe menos que o assinado e a ordem nao executa.
+        let feeMeasured = context.intent.transferFee.map { !$0.isZero } == true
+        async let cowRound = feeMeasured ? nil : (waitsForCoW ? cowCandidate(context, market: market) : cowInBackground(context, market: market))
         // Aos agregadores vai o endereco sorteado da rodada, nunca o do dono (`quoteIntent`). Com a fria, as fontes que o
         // aparelho le nesta rede (`TradeRequest.coldProviders`); numa rede que o aparelho nao tem, nem cota.
         if request.signsOnColdDevice, chain.evmChainID.map(TradeRequest.coldEVMChainIDs.contains) != true {
             throw EVMEngineFailure.coldNetworkMissing
         }
-        let set = await services.aggregator.quote(context.quoteIntent, market: market.reference, costs: market.costs,
-                                                  providers: request.signsOnColdDevice ? TradeRequest.coldProviders(on: chain) : nil)
+        // A quente responde no prazo mole com duas fontes ou mais (`quoteFirst`); a fria espera a rodada inteira.
+        let providers = request.signsOnColdDevice ? TradeRequest.coldProviders(on: chain) : nil
+        let round = request.signsOnColdDevice || services.cowInQuote == .await
+            ? await services.aggregator.quote(context.quoteIntent, market: market.reference, costs: market.costs, providers: providers)
+            : await services.aggregator.quoteFirst(context.quoteIntent, market: market.reference, costs: market.costs, providers: providers)
+        // O router cujo contrato, na cadeia, ja nao e o fixado sai aqui, antes do ranking e da divisao.
+        let set = await droppingUnpinned(round)
         let cow = await cowRound
 
         // Com a fria: a melhor entre a CoW (a ordem imediata, 30 minutos) e a troca pelas fontes da quente.
@@ -77,7 +109,7 @@ public struct EVMTradeEngine: TradeEngine {
 
         // Os agregadores: a melhor cotacao ancorada, ou a divisao entre eles.
         var single: (quote: TradeQuote, net: TradeSignedAmount, ranked: [TradeCandidate])?
-        var failure: Error = Self.emptyRound(set.failures)
+        var failure: Error = Self.roundFailure(set.failures)
         if !set.ranked.isEmpty {
             do {
                 single = try await aggregatorQuote(set, context: context, market: market, request: request)
@@ -92,7 +124,41 @@ public struct EVMTradeEngine: TradeEngine {
         // garante mais que a escolhida.
         let anchoredCoW = cow.flatMap { Self.cowAnchored($0, aggregatorExpected: set.ranked.map(\.quote.expectedOut)) ? $0 : nil }
         guard let single else { throw failure }
-        return single.quote.adding(cow: anchoredCoW)
+        var quote = single.quote.adding(cow: anchoredCoW)
+        quote.isPartial = !round.isFinal
+        return quote
+    }
+
+    /// Tira da rodada a cotacao cujo router aponta, na cadeia, para codigo diferente do fixado (a faceta de um diamond ou a
+    /// implementacao de um proxy que o provedor trocou depois desta versao do app). Sem isto ela passava no validador,
+    /// ganhava o ranking e so era recusada ao revisar, com "O contrato do provedor nao confere..." no lugar da troca
+    /// (pentest final de 07/12/2026). A trava continua no plano (`TradePlanner.planSwap`), que le de novo em duas fontes:
+    /// aqui a leitura que falha nao tira ninguem, e nada daqui autoriza assinatura.
+    func droppingUnpinned(_ set: TradeQuoteSet) async -> TradeQuoteSet {
+        guard let pins = services.chainState as? any EVMRouterPinReading else { return set }
+        let chain = self.chain
+        let pinned = set.ranked.map(\.quote).filter { $0.router.pin.expected != nil }
+        guard !pinned.isEmpty else { return set }
+        let changed = await withTaskGroup(of: TradeProvider?.self) { group in
+            for quote in pinned {
+                group.addTask {
+                    guard let expected = quote.router.pin.expected,
+                          let matches = try? await pins.quotePinMatches(chain: chain, router: quote.to, query: quote.pinQuery, expected: expected)
+                    else { return nil }
+                    return matches ? nil : quote.provider
+                }
+            }
+            var found = Set<TradeProvider>()
+            for await provider in group {
+                if let provider { found.insert(provider) }
+            }
+            return found
+        }
+        guard !changed.isEmpty else { return set }
+        // Sem contar falha no disjuntor: esta leitura repete a cada cotacao da tela (inclusive a da rodada guardada), e tres
+        // seguidas tiravam o provedor de todos os pares por um contrato que so mudou neste router. Sair da rodada basta; a
+        // falha conta uma vez, no plano (`EVMRouterPinFailure`).
+        return set.excluding(changed) { .refused($0, .routerPinMissing) }
     }
 
     /// A troca imediata com a Escalibur Cold: a troca pelas fontes da quente (agregadores, routers locais e a divisao entre
@@ -102,7 +168,7 @@ public struct EVMTradeEngine: TradeEngine {
     func coldQuote(_ set: TradeQuoteSet, cow: EVMCoWCandidate?, context: EVMTradeContext, market: EVMTradeMarket,
                    request: TradeRequest) async throws -> TradeQuote {
         var single: (quote: TradeQuote, net: TradeSignedAmount, ranked: [TradeCandidate])?
-        var failure: Error = Self.emptyRound(set.failures)
+        var failure: Error = Self.roundFailure(set.failures)
         if !set.ranked.isEmpty {
             do {
                 single = try await aggregatorQuote(set, context: context, market: market, request: request)
@@ -124,10 +190,15 @@ public struct EVMTradeEngine: TradeEngine {
     static func coldCoWQuote(_ cow: EVMCoWCandidate, request: TradeRequest, routers: TradeQuote?, unanchored: Bool) -> TradeQuote {
         var alternatives: [TradeQuote.Alternative] = []
         if let routers {
-            if routers.legs.count == 1 { alternatives.append(.init(provider: routers.legs[0].provider, out: routers.minimumOut)) }
+            // B3 (revisao final de 08/12/2026): cada alternativa leva o desvio DELA contra a referencia (`Alternative.deviationBps`).
+            // Antes a cotacao da CoW saia sem desvio, e o router escolhido na rota (`choosing`) tambem: a troca 8% abaixo do
+            // mercado ia para a revisao da fria sem o aviso nem o aceite.
+            if routers.legs.count == 1 {
+                alternatives.append(.init(provider: routers.legs[0].provider, out: routers.minimumOut, deviationBps: routers.marketDeviationBps))
+            }
             alternatives += routers.alternatives.filter { alternative in !alternatives.contains { $0.provider == alternative.provider } }
         }
-        return TradeQuote(
+        var quote = TradeQuote(
             sell: request.sell, buy: request.buy, amountIn: request.amountIn, expectedOut: cow.quote.buyAmount, minimumOut: cow.guaranteed,
             priceImpactPercent: nil, networkFees: [], providerFeeNote: nil,
             legs: [.init(provider: coldCoWProvider, fraction: 1, amountIn: request.amountIn, expectedOut: cow.quote.buyAmount)],
@@ -135,6 +206,9 @@ public struct EVMTradeEngine: TradeEngine {
             needsApproval: cow.needsApproval, expiresAt: Date().addingTimeInterval(ValidatedTradeQuote.lifetime), execution: .order,
             parts: nil, unanchored: unanchored, singleSource: routers == nil
         )
+        // O desvio da propria CoW (a cotacao dela contra a referencia; ancorada, fica dentro de `cowAnchorBps`).
+        quote.marketDeviationBps = cow.deviationBps
+        return quote
     }
 
     /// O nome da perna da ordem imediata da CoW na cotacao.
@@ -179,10 +253,19 @@ public struct EVMTradeEngine: TradeEngine {
 
         var legs = [EVMTradeLeg(quote: best.quote, shareBps: 10_000)]
         // A divisao manda uma perna por fonte; com a fria, cada transacao e um pedido, em sequencia.
-        if let gain = market.minimumSplitGain, TradeSplitOptimizer.shouldConsider(best),
-           let split = await services.aggregator.proposeSplit(set, market: market.reference, costs: market.costs, minimumGainAbsolute: gain),
-           let resolved = await resolve(split, against: best, market: market, costs: costs) {
-            legs = resolved
+        // M2 (fecho de 08/12/2026): com taxa de transferencia medida para o par, nada de divisao. As travas da taxa (o minimo
+        // nunca mais frouxo que o recebido simulado, a perda que a sonda nao mediu) valem inteiras na rota unica.
+        let feeMeasured = context.intent.transferFee.map { !$0.isZero } == true
+        if !feeMeasured, let gain = market.minimumSplitGain, TradeSplitOptimizer.shouldConsider(best) {
+            if request.signsOnColdDevice || services.cowInQuote == .await {
+                if let split = await services.aggregator.proposeSplit(set, market: market.reference, costs: market.costs, minimumGainAbsolute: gain),
+                   let resolved = await resolve(split, against: best, market: market, costs: costs) {
+                    legs = resolved
+                }
+            } else if let cached = await splitInBackground(set, best: best, gain: gain, context: context, market: market, costs: costs) {
+                // C10 (08/12/2026): a divisao calculada em segundo plano entra na rodada seguinte, sem segurar a cotacao unica.
+                legs = cached
+            }
         }
         let quote = EVMTradeQuoteMapping.quote(
             sell: request.sell, buy: request.buy, amountIn: request.amountIn, legs: legs, ranked: ranked, allowances: allowances,
@@ -195,6 +278,12 @@ public struct EVMTradeEngine: TradeEngine {
             cost = cost + TradeRanking.cost(of: leg.quote, costs: costs).inBuy
         }
         return (quote, .difference(guaranteed, cost), ranked)
+    }
+
+    /// A rodada sem cotacao valida. Ate 09/12/2026 a cotacao recusada pelo impacto acima de 15% tinha o motivo proprio aqui;
+    /// agora ela nao e recusada (aviso vermelho e aceite, `TradeImpactGap`), e sobra o motivo da rodada vazia.
+    static func roundFailure(_ failures: [TradeProvider: TradeProviderError]) -> any Error {
+        emptyRound(failures)
     }
 
     /// Nenhuma cotacao valida: se houve resposta e todas foram recusadas pela validacao, a
@@ -217,7 +306,8 @@ public struct EVMTradeEngine: TradeEngine {
         return await withTaskGroup(of: (EVMAddress, BigUInt?).self) { group in
             for spender in spenders {
                 group.addTask {
-                    (spender, try? await chainState.token(chain: chain, token: token.contract, owner: owner, spender: spender).allowance)
+                    // Guardada um pouco entre as rodadas (`quoteAllowance`): so ranking e exibicao.
+                    (spender, try? await chainState.quoteAllowance(chain: chain, token: token.contract, owner: owner, spender: spender))
                 }
             }
             var found = [EVMAddress: BigUInt]()
@@ -226,6 +316,43 @@ public struct EVMTradeEngine: TradeEngine {
             }
             return found
         }
+    }
+
+    /// A divisao entre provedores sem segurar a cotacao (C10, 08/12/2026): a proposta e a recotacao de cada perna levam
+    /// ate 4 s mais 10 s. A rodada usa a divisao da rodada anterior do mesmo pedido quando ela ainda vale (cada perna dentro
+    /// do prazo da cotacao validada) e ainda ganha da melhor cotacao unica DESTA rodada pelo minimo exigido; e pede outra em
+    /// segundo plano. As pernas sao as mesmas cotacoes validadas de antes; o plano recota cada uma com o dono.
+    func splitInBackground(_ set: TradeQuoteSet, best: TradeCandidate, gain: BigUInt, context: EVMTradeContext, market: EVMTradeMarket,
+                           costs: TradeCostModel) async -> [EVMTradeLeg]? {
+        let intent = context.intent
+        let key = [chain.id, Hex.encode(intent.owner.bytes), String(describing: intent.sell), String(describing: intent.buy),
+                   String(describing: intent.amountIn), String(intent.slippageBps)].joined(separator: "|")
+        let cache = services.splits
+        let (cached, refresh) = await cache.lookup(key)
+        if refresh, await cache.begin(chain: chain.id) {
+            let engine = self
+            let chainID = chain.id
+            let aggregator = services.aggregator
+            Task.detached(priority: .utility) {
+                var found: SplitCache.Entry?
+                if let split = await aggregator.proposeSplit(set, market: market.reference, costs: market.costs, minimumGainAbsolute: gain),
+                   let legs = await engine.resolve(split, against: best, market: market, costs: costs) {
+                    found = SplitCache.Entry(legs: legs, requiredGain: split.decision.requiredGain)
+                }
+                await cache.store(key, chain: chainID, found)
+            }
+        }
+        guard let cached, let singleNet = best.netOut.nonNegative else { return nil }
+        let now = services.now()
+        guard cached.legs.allSatisfy({ now.timeIntervalSince($0.quote.validatedAt) < ValidatedTradeQuote.lifetime - 15 }) else { return nil }
+        var guaranteed = BigUInt()
+        var cost = BigUInt()
+        for leg in cached.legs {
+            guaranteed = guaranteed + leg.quote.guaranteedOut
+            cost = cost + TradeRanking.cost(of: leg.quote, costs: costs).inBuy
+        }
+        guard let net = guaranteed.subtractingReportingUnderflow(cost), net >= singleNet + cached.requiredGain else { return nil }
+        return cached.legs
     }
 
     /// Recota cada perna da divisao no valor exato. A divisao so fica se todas as pernas
@@ -277,66 +404,354 @@ public struct EVMTradeEngine: TradeEngine {
     func makePlan(_ request: TradeRequest, quote: TradeQuote) async throws -> SigningPlan {
         // A cotacao sem comparacao so vira plano com o aceite do dono, na troca imediata e em partes.
         guard !quote.unanchored || request.acceptsUnanchored else { throw EVMEngineFailure.unanchoredNotAccepted }
-        try await checkUnlistedDecimals([request.sell, request.buy])
-        if request.inParts { return try await makeCoWSwapPlan(request, quote: quote) }
+        // As casas dos tokens fora da lista conferidas em paralelo com o resto (item 7 de 08/12/2026): o plano so sai com elas.
+        if request.inParts {
+            try await checkUnlistedDecimals([request.sell, request.buy])
+            // B5: em partes e so da CoW; com token que cobra taxa, nao sai.
+            if quote.transferFee.map({ !$0.isZero }) == true { throw EVMEngineFailure.quoteMismatch }
+            return try await makeCoWSwapPlan(request, quote: quote)
+        }
+        async let decimalsChecked: Void = checkUnlistedDecimals([request.sell, request.buy])
+        let plan = try await makeRouterPlan(request, quote: quote)
+        try await decimalsChecked
+        return plan
+    }
+
+    func makeRouterPlan(_ request: TradeRequest, quote: TradeQuote) async throws -> SigningPlan {
         // A ordem imediata da CoW: so existe na cotacao da fria.
         if quote.execution == .order {
             guard request.signsOnColdDevice else { throw EVMEngineFailure.quoteMismatch }
             return try await makeCoWSwapPlan(request, quote: quote, instant: true)
         }
-        let context = try EVMTradeContext(request, chain: chain)
+        var context = try EVMTradeContext(request, chain: chain)
         let intent = context.intent
         guard quote.sell == request.sell, quote.buy == request.buy, quote.amountIn == request.amountIn else {
             throw EVMEngineFailure.quoteMismatch
         }
-        guard quote.expiresAt > .now else { throw EVMEngineFailure.quoteExpired }
+        guard quote.expiresAt > services.now() else { throw EVMEngineFailure.quoteExpired }
+        // A cotacao abaixo do preco de mercado (acima de 5%) so vira plano com o aceite do dono para aquele desvio; a
+        // recotacao e conferida de novo contra o aceite (`planLegs`). Decisao do dono em 08/12/2026.
+        guard TradeMarketGap.covers(accepted: request.acceptedBelowMarketBps, current: quote.belowMarketBps) else {
+            throw request.acceptedBelowMarketBps == nil ? EVMEngineFailure.belowMarketNotAccepted : EVMEngineFailure.belowMarketChanged
+        }
         let legs = try Self.legs(of: quote, total: intent.amountIn)
+        // O limite por transferencia do token (KISHU), lido de novo agora: acima dele, nada e montado.
+        // B5 (revisao final de 08/12/2026): a taxa do token comprado vem da COTACAO (`quote.transferFee`). O contexto ainda nao
+        // tem a taxa aqui (`context.applying` roda adiante), e o bruto que o par manda saia sem ela: a compra perto do limite
+        // por transferencia passava nesta conferencia e revertia na rede.
+        try await checkTransferLimits(context, amountIn: intent.amountIn, expectedOut: quote.expectedOut, buyFeeBps: quote.transferFee?.buyBps)
         // Com a fria: cada perna por uma fonte que o aparelho le nesta rede (a cotacao ja veio assim; aqui e a segunda trava).
         if request.signsOnColdDevice {
             let allowed = TradeRequest.coldProviders(on: chain)
             guard legs.allSatisfy({ allowed.contains($0.provider) }) else { throw EVMEngineFailure.coldNetworkMissing }
         }
 
-        // Impacto: acima do degrau de bloqueio nao ha plano. No degrau de confirmacao, a
-        // tela so chega aqui depois do "sim" do dono para a cotacao que mostrou; se a
-        // recotacao passar a exigir confirmacao sem a tela ter mostrado, o plano recusa.
+        // Impacto: a partir de 15% (decisao do dono em 09/12/2026) o plano so sai com o aceite do dono para o impacto que a
+        // tela mostrou (`TradeImpactGap.covers`); a recotacao e conferida de novo contra o aceite (`planLegs`). Antes, acima
+        // desse degrau nao havia plano. No degrau de confirmacao (5%), a tela so chega aqui depois do "sim" do dono para a
+        // cotacao que mostrou; se a recotacao passar a exigir confirmacao sem a tela ter mostrado, o plano recusa.
         let level = PriceImpact.level(quote.priceImpactPercent)
-        guard level != .blocked else { throw EVMEngineFailure.riskIncreased }
-        let riskConfirmed = level == .confirm
+        guard TradeImpactGap.covers(accepted: request.acceptedPriceImpactBps, current: TradeImpactGap.bps(percent: quote.priceImpactPercent)) else {
+            throw request.acceptedPriceImpactBps == nil ? EVMEngineFailure.priceImpactNotAccepted : EVMEngineFailure.riskIncreased
+        }
+        let riskConfirmed = level.needsAcceptance
 
+        // A taxa do token (item 7 de 08/12/2026). A recotacao e a leitura de estado comecam ja, com a taxa medida na cotacao
+        // (guardada na sessao), enquanto a sonda mede de novo em paralelo. Vale a do plano: igual, o plano montado sai; diferente,
+        // ele e descartado e montado de novo com a medida agora. O aceite acima de 10% e sempre conferido contra a do plano.
+        // Sem taxa guardada (outra sessao, guarda vencida), espera a medida antes, como antes.
+        let probed = context
+        async let freshRead = transferFee(probed, mode: .fresh)
+        let cached = try await transferFee(probed, mode: .cacheOnly)
         // Recotacao de cada perna no provedor escolhido, validada de novo pelo agregador.
         let market = try await EVMTradeMarket.read(context, services: services)
+        if Self.unlistedToken(context.sell, chain: chain) != nil || Self.unlistedToken(context.buy, chain: chain) != nil, let cached {
+            var guess = context
+            guess.applying(cached)
+            let early = guess
+            async let earlyPlan: Result<SigningPlan, Error> = {
+                do { return .success(try await self.planned(legs, request: request, quote: quote, context: early, market: market,
+                                                            riskConfirmed: riskConfirmed)) } catch { return .failure(error) }
+            }()
+            let fresh = try await freshRead
+            if fresh == cached {
+                try Self.checkTransferFeeConsent(fresh, accepted: request.acceptedTransferFeeBps)
+                return try await earlyPlan.get()
+            }
+            _ = await earlyPlan
+            context.applying(fresh)
+        } else {
+            context.applying(try await freshRead)
+        }
+        try Self.checkTransferFeeConsent(context.intent.transferFee, accepted: request.acceptedTransferFeeBps)
+        return try await planned(legs, request: request, quote: quote, context: context, market: market, riskConfirmed: riskConfirmed)
+    }
+
+    /// O vendido (`amountIn`) e o comprado (`expectedOut`, com a taxa do token somada de volta: o par manda o bruto) contra o
+    /// limite por transferencia do contrato, lido agora em duas fontes (`EVMEngineSupport.checkTransferLimit`). So os tokens
+    /// da lista com getter conhecido leem a rede; os outros passam direto.
+    /// `buyFeeBps`: a taxa do comprado quando o contexto ainda nao a tem (o plano, antes de `context.applying`).
+    func checkTransferLimits(_ context: EVMTradeContext, amountIn: BigUInt?, expectedOut: BigUInt?, buyFeeBps: UInt32? = nil) async throws {
+        if case .token(let token) = context.sell, let amountIn {
+            try await EVMEngineSupport.checkTransferLimit(token, amount: amountIn, reader: services.reader)
+        }
+        if case .token(let token) = context.buy, let expectedOut {
+            let fee = buyFeeBps ?? context.intent.transferFee?.buyBps ?? 0
+            let gross = fee > 0 && fee < 10_000 ? expectedOut * BigUInt(10_000) / BigUInt(UInt64(10_000 - fee)) : expectedOut
+            try await EVMEngineSupport.checkTransferLimit(token, amount: gross, reader: services.reader)
+        }
+    }
+
+    /// A1: a calldata frouxa demais para o que a simulacao entrega. Uma nova tentativa com o minimo no alvo; frouxa de novo,
+    /// recusa (o preco mudou).
+    func planned(_ legs: [(provider: TradeProvider, amountIn: BigUInt, shareBps: Int)], request: TradeRequest, quote: TradeQuote,
+                 context: EVMTradeContext, market: EVMTradeMarket, riskConfirmed: Bool) async throws -> SigningPlan {
         do {
-            return try await planLegs(legs, request: request, quote: quote, context: context, market: market, riskConfirmed: riskConfirmed)
+            return try await plannedLoosening(legs, request: request, quote: quote, context: context, market: market, riskConfirmed: riskConfirmed)
+        } catch let found as EVMUnmeasuredTransferFee {
+            // C1 e M1: a perda que duas fontes de simulacao mostraram, guardada na sessao para ESTE par (`simulatedFees`); a
+            // tela atualiza a cotacao, diz "Na simulação chegou X% a menos" e pede o aceite. Com os dois tokens passando pela
+            // sonda nao da para dizer de qual e: nada e guardado, e a recusa diz so o que a simulacao mostrou.
+            guard let token = found.token else { throw EVMEngineFailure.simulationShortfall(bps: found.bps) }
+            await services.simulatedFees.store(.measured(buyBps: found.bps, sellBps: found.bps), key: Self.simulatedFeeKey(token, intent: context.intent))
+            throw EVMEngineFailure.transferFeeFoundInSimulation(bps: found.bps)
+        }
+    }
+
+    func plannedLoosening(_ legs: [(provider: TradeProvider, amountIn: BigUInt, shareBps: Int)], request: TradeRequest, quote: TradeQuote,
+                          context: EVMTradeContext, market: EVMTradeMarket, riskConfirmed: Bool) async throws -> SigningPlan {
+        do {
+            return try await plannedOnce(legs, request: request, quote: quote, context: context, market: market, riskConfirmed: riskConfirmed)
+        } catch let loose as EVMLooseMinimum where legs.count == 1 {
+            let raised = quote.raisingMinimum(to: loose.target)
+            // Com taxa do token: o estimado do provedor ja vinha sem ela (ou sem parte dela), e o modelo descontou de novo. A
+            // segunda tentativa usa a fracao que a simulacao mediu, para o validador nao recusar o minimo subido por estar
+            // acima de um estimado descontado duas vezes (`TradeTransferFee.estimateKeepE8`).
+            var measured = context
+            if let fee = Self.simulatedKeep(context.intent.transferFee, expected: loose.expected, received: loose.received) {
+                measured.applying(fee)
+            }
+            do {
+                return try await plannedOnce(legs, request: request, quote: raised, context: measured, market: market, riskConfirmed: riskConfirmed)
+            } catch let error where Self.looseRetryMissed(error) {
+                // Frouxa de novo, ou o provedor nao alcanca o minimo subido (baixo 3 do fecho de 08/12/2026): antes de dizer que
+                // o preco mudou, as alternativas da rodada, cada uma recotada, validada, simulada, presa ao minimo mostrado e
+                // passando pela mesma trava do minimo frouxo.
+                let otherwise = quote.unanchored ? EVMEngineFailure.belowAcceptedMinimum : EVMEngineFailure.priceMoved
+                return try await rerouted(.looseMinimum(legs[0].provider), excluding: [legs[0].provider], otherwise: otherwise, belowShown: nil,
+                                          amountIn: legs[0].amountIn, request: request, quote: quote, context: context, market: market,
+                                          riskConfirmed: riskConfirmed)
+            }
+        }
+    }
+
+    /// A taxa do token com a fracao do estimado que a simulacao mostrou chegar, quando ela e MAIOR que a do modelo: o bruto do
+    /// provedor e `expected / modelo`, e a fracao medida e `received / bruto`, para baixo e nunca acima de 1. `nil` sem taxa,
+    /// ou quando a simulacao nao entregou mais que o modelo previa (nada a corrigir: so sobe).
+    static func simulatedKeep(_ fee: TradeTransferFee?, expected: BigUInt, received: BigUInt) -> TradeTransferFee? {
+        guard var fee, !fee.isZero, fee.estimateKeepE8 == nil, fee.modelKeepE8 > 0, !expected.isZero else { return nil }
+        let whole = BigUInt(100_000_000)
+        let gross = expected * whole / BigUInt(fee.modelKeepE8)
+        guard !gross.isZero, let keep = (min(received, gross) * whole / gross).uint64, keep > fee.modelKeepE8 else { return nil }
+        fee.estimateKeepE8 = min(keep, 100_000_000)
+        return fee
+    }
+
+    /// A segunda tentativa da trava do minimo frouxo nao saiu por causa do minimo: frouxa de novo, ou abaixo do minimo subido.
+    static func looseRetryMissed(_ error: any Error) -> Bool {
+        if error is EVMLooseMinimum { return true }
+        switch error as? EVMEngineFailure {
+        case .priceMoved?, .belowAcceptedMinimum?: return true
+        default: return false
+        }
+    }
+
+    /// As pernas recotadas, validadas e simuladas, com as rotas de reserva quando a escolhida falha (`rerouted`).
+    func plannedOnce(_ legs: [(provider: TradeProvider, amountIn: BigUInt, shareBps: Int)], request: TradeRequest, quote: TradeQuote,
+                 context: EVMTradeContext, market: EVMTradeMarket, riskConfirmed: Bool) async throws -> SigningPlan {
+        var suspectedLoss: EVMUnmeasuredTransferFee?
+        let intent = context.intent
+        do {
+            do {
+                return try await planLegs(legs, request: request, quote: quote, context: context, market: market, riskConfirmed: riskConfirmed)
+            } catch let shortfall as EVMSimulationShortfall {
+                // B2: a rota escolhida falhou na conferencia da simulacao com uma perda que pode ser taxa do token. As
+                // alternativas decidem: a mesma perda numa delas, taxa do token; senao, o comportamento de sempre (a
+                // alternativa que passa executa, e o provedor e punido).
+                suspectedLoss = shortfall.suspected
+                throw shortfall.underlying
+            }
+        } catch is EVMTightMinimumFailure where legs.count == 1 {
+            // A simulacao recusou a troca com o minimo mostrado mais apertado que a tolerancia do dono: o preco caiu desde a
+            // cotacao e ja nao entrega o que a tela mostrou. Nao e falha do provedor (nao conta no disjuntor nem o tira do
+            // par). As alternativas ainda sao tentadas, presas ao mesmo minimo; sem nenhuma, a tela diz que o preco mudou.
+            return try await rerouted(.simulationFailed(legs[0].provider), excluding: [legs[0].provider],
+                                      otherwise: quote.unanchored ? EVMEngineFailure.belowAcceptedMinimum : EVMEngineFailure.priceMoved,
+                                      belowShown: nil, amountIn: legs[0].amountIn, suspected: suspectedLoss,
+                                      request: request, quote: quote, context: context, market: market, riskConfirmed: riskConfirmed)
+        } catch is EVMTightMinimumFailure {
+            // Numa divisao, a perna que ja nao entrega a parte dela do minimo mostrado: o preco mudou.
+            throw quote.unanchored ? EVMEngineFailure.belowAcceptedMinimum : EVMEngineFailure.priceMoved
         } catch let refusal as TradeRefusal where legs.count == 1 && Self.failedInSimulation(refusal) {
             // O provedor escolhido montou uma troca que a simulacao recusou (a De¹ na Base, que
             // promete e nao entrega, visto ao vivo em 17/10/2026). Em vez de parar no erro, as
             // alternativas da mesma rodada, na ordem: cada uma recotada, validada, simulada em
             // duas fontes e presa ao minimo que a tela mostrou. A revisao diz qual executa.
+            // Sem alternativa que alcance o minimo mostrado, a tela diz o que houve: a rota nao passou na simulacao. Antes
+            // dizia que o preco mudou, que nao era a verdade.
+            let plan = try await rerouted(.simulationFailed(legs[0].provider), excluding: [legs[0].provider], otherwise: refusal,
+                                          belowShown: SendEngineError.message(Self.failedSimulationNow(legs[0].provider)), amountIn: legs[0].amountIn,
+                                          commonCause: refusal, suspected: suspectedLoss,
+                                          request: request, quote: quote, context: context, market: market, riskConfirmed: riskConfirmed)
+            // So aqui o provedor e punido: outra rota passou na simulacao com o mesmo estado, entao a falha era da rota dele.
+            // Conta uma falha no disjuntor e fica fora das proximas rodadas deste par por alguns minutos
+            // (`TradeAggregator.pairBench`): cotar de novo nao traz a mesma rota que acabou de falhar. Quando nenhuma passa
+            // (o token comprado cobra taxa na transferencia, esta pausado, o estado e o do dono), ninguem e punido: antes o
+            // provedor saia do par e, em tres vezes, de todos os pares, por um erro que nao era dele.
             await services.aggregator.reportFailure(legs[0].provider)
-            for alternative in quote.alternatives {
-                guard let provider = EVMTradeQuoteMapping.provider(named: alternative.provider), provider != legs[0].provider,
-                      !request.signsOnColdDevice || TradeRequest.coldProviders(on: chain).contains(provider) else { continue }
-                if let plan = try? await planLegs([(provider, legs[0].amountIn, 10_000)], request: request, quote: quote, context: context,
-                                                  market: market, riskConfirmed: riskConfirmed) {
-                    return TradePlanner.rerouted(plan, .simulationFailed(legs[0].provider), to: provider)
-                }
-            }
-            throw refusal
+            await services.aggregator.benchForPair(legs[0].provider, intent: intent)
+            return plan
+        } catch let failure as EVMRouterPinFailure {
+            // O contrato atras do router de uma perna nao e o fixado (o provedor trocou a faceta ou a implementacao depois
+            // desta versao). Nada e assinado para ele; a troca inteira vai pela proxima cotacao da rodada, recotada,
+            // validada, simulada e presa ao minimo que a tela mostrou, e o provedor conta uma falha. A revisao diz qual
+            // executa. Sem alternativa que passe, a recusa de sempre.
+            await services.aggregator.reportFailure(failure.provider)
+            return try await rerouted(.routerPinFailed(failure.provider), excluding: [failure.provider], otherwise: failure.refusal,
+                                      belowShown: EVMEngineFailure.priceMoved, amountIn: intent.amountIn, request: request, quote: quote, context: context, market: market,
+                                      riskConfirmed: riskConfirmed)
         } catch let failure as EVMSplitSequenceFailure {
             // A divisao nao se sustenta em sequencia (a segunda perna, depois da primeira,
             // receberia menos que o garantido dela). Vale a troca inteira por um provedor so,
             // na ordem do ranking: recotada, validada, simulada e presa ao minimo que a tela
-            // mostrou, menos a tolerancia. A revisao diz qual executa.
-            for alternative in quote.alternatives {
-                guard let provider = EVMTradeQuoteMapping.provider(named: alternative.provider),
-                      !request.signsOnColdDevice || TradeRequest.coldProviders(on: chain).contains(provider) else { continue }
-                if let plan = try? await planLegs([(provider, intent.amountIn, 10_000)], request: request, quote: quote, context: context,
-                                                  market: market, riskConfirmed: riskConfirmed) {
-                    return TradePlanner.rerouted(plan, .splitInterfered(legs.map(\.provider)), to: provider)
+            // mostrou. A revisao diz qual executa.
+            return try await rerouted(.splitInterfered(legs.map(\.provider)), excluding: [], otherwise: failure.refusal,
+                                      belowShown: EVMEngineFailure.priceMoved, amountIn: intent.amountIn,
+                                      request: request, quote: quote, context: context, market: market, riskConfirmed: riskConfirmed)
+        }
+    }
+
+    /// A troca inteira pela primeira alternativa da rodada que passa, na ordem: recotada, validada, simulada em duas fontes e
+    /// presa ao minimo que a tela mostrou (`planLegs`). A revisao diz qual executa e por que. Sem nenhuma: se alguma so nao
+    /// passou por nao alcancar o minimo mostrado, `belowShown` (o que a tela diz nesse caso; `nil`: o mesmo que `refusal`);
+    /// senao, `refusal`, a recusa da rota que o dono viu. Na cotacao sem comparacao fica sempre `refusal`: la o minimo e o
+    /// que o dono aceitou na caixa, e dizer que ele caiu seria falar do aceite, quando o que falhou foi a rota.
+    func rerouted(
+        _ reason: TradeReroute, excluding excluded: Set<TradeProvider>, otherwise refusal: any Error, belowShown: (any Error)?, amountIn: BigUInt,
+        commonCause: TradeRefusal? = nil, suspected: EVMUnmeasuredTransferFee? = nil,
+        request: TradeRequest, quote: TradeQuote, context: EVMTradeContext, market: EVMTradeMarket, riskConfirmed: Bool
+    ) async throws -> SigningPlan {
+        var belowShownMinimum = false
+        // As alternativas que tambem falharam na simulacao, e as que pararam por outro motivo (`commonCause`).
+        var simulationRefusals = [TradeRefusal]()
+        var otherStops = 0
+        for alternative in quote.alternatives {
+            guard let provider = EVMTradeQuoteMapping.provider(named: alternative.provider), !excluded.contains(provider),
+                  !request.signsOnColdDevice || TradeRequest.coldProviders(on: chain).contains(provider) else { continue }
+            do {
+                let plan = try await planLegs([(provider, amountIn, 10_000)], request: request, quote: quote, context: context,
+                                              market: market, riskConfirmed: riskConfirmed)
+                return TradePlanner.rerouted(plan, reason, to: provider)
+            } catch let shortfall as EVMSimulationShortfall {
+                // B2: a alternativa tambem falhou na conferencia com uma perda suspeita. A mesma perda da rota escolhida
+                // (`sameLoss`): e do token, nao de um provedor, e vale a MENOR das duas. Outra perda: conta como a recusa dela.
+                if let suspected, let bps = Self.sameLoss(suspected.bps, shortfall.suspected.bps) {
+                    throw EVMUnmeasuredTransferFee(token: suspected.token, bps: bps)
                 }
+                if shortfall.underlying is EVMTightMinimumFailure {
+                    if !quote.unanchored { belowShownMinimum = true }
+                } else if let refusal = shortfall.underlying as? TradeRefusal {
+                    simulationRefusals.append(refusal)
+                } else {
+                    otherStops += 1
+                }
+            } catch EVMEngineFailure.priceMoved {
+                belowShownMinimum = true
+            } catch is EVMTightMinimumFailure {
+                // A alternativa alcanca o minimo mostrado na recotacao, mas nao na simulacao: tambem e o minimo.
+                if !quote.unanchored { belowShownMinimum = true }
+            } catch let refusal as TradeRefusal where Self.failedInSimulation(refusal) {
+                simulationRefusals.append(refusal)
+            } catch let found as EVMUnmeasuredTransferFee {
+                // C1: a taxa achada numa alternativa vale para o token, nao para a rota.
+                throw found
+            } catch {
+                otherStops += 1
             }
-            throw failure.refusal
+        }
+        if belowShownMinimum, let belowShown { throw belowShown }
+        // A rota escolhida e todas as alternativas falharam na simulacao pelo mesmo motivo: o motivo e do token ou do
+        // estado, nao de um provedor, e a tela diz isso.
+        if let commonCause, !simulationRefusals.isEmpty, otherStops == 0,
+           let text = Self.commonSimulationCause([commonCause] + simulationRefusals) {
+            throw SendEngineError.message(text)
+        }
+        throw refusal
+    }
+
+    /// O motivo comum de varias recusas da simulacao, em texto de tela; `nil` quando nao sao do mesmo tipo.
+    static func commonSimulationCause(_ refusals: [TradeRefusal]) -> String? {
+        guard !refusals.isEmpty else { return nil }
+        let tooLittle = refusals.allSatisfy { if case .simulationReceivedTooLittle = $0 { true } else { false } }
+        if tooLittle {
+            return kitText("Nenhuma rota entregou o prometido na simulação. O token pode cobrar taxa na compra ou na venda. Atualize a cotação: a carteira mede a taxa e mostra o valor que chega.")
+        }
+        let reverted = refusals.allSatisfy {
+            switch $0 {
+            case .simulationFailed, .simulationBelowMinimum: true
+            default: false
+            }
+        }
+        if reverted {
+            return kitText("Esta troca falha na simulação por todas as rotas. O token pode estar pausado ou bloquear a venda. Nada foi assinado.")
+        }
+        return nil
+    }
+
+    /// A rota que a tela mostrou nao passou na simulacao, e nenhuma outra alcanca o minimo mostrado.
+    static func failedSimulationNow(_ provider: TradeProvider) -> String {
+        kitText("A \(provider.displayName) não passou na simulação agora. Atualize a cotação.")
+    }
+
+    /// A simulacao recusou a troca de uma perna cujo minimo mostrado esta mais apertado que a tolerancia do dono
+    /// (`ValidatedTradeQuote.shownMinimumBinds`): o preco caiu desde a cotacao, e a troca ja nao entrega o que a tela mostrou.
+    /// C1 (M2 ii): a simulacao do dono entregou menos que o esperado da recotacao, alem de max(50 bps, metade da tolerancia), numa
+/// rota de quem nao executa token com taxa (`TradeProvider.executesTransferFeeTokens`), com um token que passa pela sonda e
+/// sem taxa medida: `bps` e a diferenca medida, `token` o comprado (ou, sem ele, o vendido).
+struct EVMUnmeasuredTransferFee: Error {
+    /// `nil`: os dois tokens passam pela sonda, e a perda nao e atribuida a nenhum.
+    let token: EVMAddress?
+    let bps: UInt32
+}
+
+/// B2 (revisao final de 08/12/2026): a rota falhou na conferencia da simulacao (`underlying`: a recusa, ou o minimo apertado) e
+/// a simulacao mostrou uma perda que pode ser taxa do token (`suspected`). Sozinha nao decide nada: so vira taxa do token
+/// quando outra rota mostra a mesma perda (`EVMTradeEngine.rerouted`).
+struct EVMSimulationShortfall: Error {
+    let underlying: any Error
+    let suspected: EVMUnmeasuredTransferFee
+}
+
+/// A1: o garantido da calldata ficou mais frouxo que "recebido simulado menos a tolerancia do dono" (`TradeSimulationReceipt`).
+struct EVMLooseMinimum: Error {
+    let provider: TradeProvider
+    let target: BigUInt
+    /// O recebido simulado (o maior entre fontes que fecham) e o estimado da recotacao, para medir quanto do estimado do
+    /// provedor chega de fato (`simulatedKeep`).
+    let received: BigUInt
+    let expected: BigUInt
+}
+
+struct EVMTightMinimumFailure: Error {
+        let provider: TradeProvider
+        let refusal: TradeRefusal
+    }
+
+    /// A recusa da simulacao que um minimo apertado explica: a troca reverteria, ou entregaria menos que o minimo.
+    static func failedForMinimum(_ refusal: TradeRefusal) -> Bool {
+        switch refusal {
+        case .simulationFailed, .simulationBelowMinimum, .simulationReceivedTooLittle: return true
+        default: return false
         }
     }
 
@@ -349,10 +764,25 @@ public struct EVMTradeEngine: TradeEngine {
     static func failedInSimulation(_ refusal: TradeRefusal) -> Bool {
         switch refusal {
         case .simulationFailed, .simulationBelowMinimum, .simulationShape, .simulationSpentTooMuch, .simulationReceivedTooLittle,
-             .simulationUnexpectedTransfer, .simulationUnexpectedApproval:
+             .simulationUnexpectedTransfer, .simulationUnexpectedApproval, .simulationLeftAtRouter, .simulationAllowanceLeft:
             return true
         default:
             return false
+        }
+    }
+
+    /// O router de uma perna sem codigo, ou com faceta ou implementacao diferente da fixada. `provider`: de quem.
+    struct EVMRouterPinFailure: Error {
+        let provider: TradeProvider
+        let refusal: TradeRefusal
+    }
+
+    /// A recusa e do contrato atras do router (sem codigo, pin sem leitura ou diferente do fixado): nada e assinado para
+    /// ele, e a troca pode ir por outra rota.
+    static func failedRouterPin(_ refusal: TradeRefusal) -> Bool {
+        switch refusal {
+        case .routerHasNoCode, .routerPinMissing, .routerPinMismatch: return true
+        default: return false
         }
     }
 
@@ -363,16 +793,40 @@ public struct EVMTradeEngine: TradeEngine {
         context: EVMTradeContext, market: EVMTradeMarket, riskConfirmed: Bool
     ) async throws -> SigningPlan {
         let intent = context.intent
-        let requoted = try await requote(legs, intent: intent, market: market)
+        // Cada perna leva, como minimo da transacao, o minimo que a tela mostrou (numa divisao, a parte dela), e nao um minimo
+        // recalculado da recotacao: o numero que o dono viu ja inclui a tolerancia dele, e o preco oscila para os dois lados
+        // entre a cotacao e o plano. Recalculado, o minimo novo caia abaixo do mostrado em perto de metade das trocas, e o
+        // motor recusava com "O preco mudou" (visto no aparelho do dono em 07/12/2026, USDC por SHIB na Ethereum). Agora so
+        // recusa quando a recotacao nem espera entregar o minimo mostrado, ou quando o provedor nao consegue garanti-lo.
+        let shown = Self.shownMinimums(of: quote, legs: legs)
+        let requoted: [EVMTradeLeg]
+        do {
+            requoted = try await requote(legs, shownMinimums: shown, intent: intent, market: market)
+        } catch is TradeShownMinimumMiss {
+            throw quote.unanchored ? EVMEngineFailure.belowAcceptedMinimum : EVMEngineFailure.priceMoved
+        }
 
-        // O garantido novo nao pode ter caido abaixo do que a tela mostrou por mais que a
-        // tolerancia do dono: isso seria outra troca, nao a que ele revisou. Sem preco de
-        // referencia agora, a recotacao de um provedor so nao tem ancora de fora: o
-        // garantido tem de ser pelo menos o minimo que a tela mostrou, ancorado na rodada. Na
-        // cotacao sem comparacao, o minimo mostrado e o que o dono aceitou, mesmo que a referencia
-        // tenha voltado.
+        // A folga: com o minimo mostrado valendo e a recotacao esperando so um fio acima dele, a transacao iria com
+        // tolerancia perto de zero e reverteria na rede (fora da Ethereum, com a taxa paga). Abaixo do piso
+        // (`TradeIntent.shownMinimumLeavesRoom`), o plano nao sai: a tela pede outra cotacao. Vale para os routers locais,
+        // que gravam o minimo direto, e para os provedores por API (a segunda trava do `pinTolerance`).
+        guard requoted.allSatisfy({ $0.quote.intent.shownMinimumLeavesRoom(forExpected: $0.quote.expectedOut) }) else {
+            throw quote.unanchored ? EVMEngineFailure.belowAcceptedMinimum : EVMEngineFailure.priceMoved
+        }
+
+        // O desvio da recotacao contra a referencia lida agora: tem de caber no aceite do dono (a mesma faixa, no maximo 1
+        // ponto pior). Sem aceite, a recotacao que passou a pedir aviso nao vira plano: a tela recota e mostra o aviso.
+        let gap = requoted.compactMap(\.quote.assessment.oracleDeviationBps).max()
+        guard TradeMarketGap.covers(accepted: request.acceptedBelowMarketBps, current: gap) else { throw EVMEngineFailure.belowMarketChanged }
+        // O impacto da recotacao (o maior entre as pernas, como a cotacao mostra) tambem tem de caber no aceite do dono na faixa
+        // vermelha (decisao do dono em 09/12/2026): sem aceite, ou mais de 1 ponto pior que o aceito, nao vira plano.
+        let impact = requoted.compactMap(\.quote.assessment.priceImpactBps).max()
+        guard TradeImpactGap.covers(accepted: request.acceptedPriceImpactBps, current: impact) else { throw EVMEngineFailure.riskIncreased }
+
+        // A segunda trava: o garantido decodificado, somado, nunca abaixo do minimo que a tela mostrou. E o mesmo numero que
+        // a tela confere no plano (`PlanIntentCheck.trade` com `TradeQuote.minimumOut`).
         let guaranteed = requoted.reduce(BigUInt()) { $0 + $1.quote.guaranteedOut }
-        let floor = quote.unanchored || market.reference.oracleOut == nil ? quote.minimumOut : intent.minimumOut(forExpected: quote.minimumOut)
+        let floor = quote.minimumOut
         guard guaranteed >= floor else { throw quote.unanchored ? EVMEngineFailure.belowAcceptedMinimum : EVMEngineFailure.priceMoved }
 
         // Uma perna depois da outra: nonce, saldo nativo e saldo do token vendido seguem de
@@ -393,13 +847,50 @@ public struct EVMTradeEngine: TradeEngine {
                 quote: leg.quote,
                 request: TradePlanner.simulationRequest(for: leg.quote, currentAllowance: fetched.sellToken?.allowance, permit2: fetched.permit2)
             ))
+            // C1 (M2 ii): o token cobra uma taxa que a sonda nao mediu (so em outro par, ou sem par de referencia), e a rota e de
+            // quem nao executa token com taxa. A diferenca medida vira a taxa da cotacao seguinte (so os que executam disputam).
+            // M1: so com duas fontes de simulacao diferentes fechando entre si (`TradeSimulationReceipt.received`), e pelo
+            // MAIOR recebido; uma fonte sozinha nao decide nada aqui.
+            // B2 (revisao final de 08/12/2026): a perda so vira "taxa do token" DEPOIS de a conferencia da simulacao passar
+            // (`planSwap`, abaixo). Antes era lancada aqui, antes dela: o provedor que promete e nao entrega (o recebido abaixo
+            // do garantido dele) virava taxa do token por 30 minutos, e ninguem era punido. Agora, com a conferencia
+            // recusando, a recusa segue com a perda como suspeita (`EVMSimulationShortfall`): as alternativas sao tentadas, e
+            // so quando uma delas mostra a mesma perda ela vale como taxa do token.
+            let suspected = requoted.count == 1 ? Self.unmeasuredFee(fetched.simulations, request: simulationLegs[index].request,
+                                                                     quote: leg.quote, context: context, chain: chain) : nil
             let read = fetched.replacingNetwork(fetched.network.applying(request.nonceQueue, plannedNext: nextNonce, plannedAhead: plannedAhead))
             let state = Self.remaining(read, spentNative: spentNative, spentSell: spentSell)
             let step = requoted.count > 1 ? TradeSplitStep(index: index, count: requoted.count, shareBps: leg.shareBps) : nil
-            let plan = try TradePlanner.planSwap(
-                walletID: request.walletID, account: context.account, quote: leg.quote, state: state,
-                riskConfirmed: riskConfirmed, split: step
-            )
+            let plan: SigningPlan
+            do {
+                plan = try TradePlanner.planSwap(
+                    walletID: request.walletID, account: context.account, quote: leg.quote, state: Self.privateRouteTip(state),
+                    riskConfirmed: riskConfirmed, split: step, speed: Self.swapSpeed(chain), now: services.now()
+                )
+            } catch let refusal as TradeRefusal where Self.failedRouterPin(refusal) {
+                throw EVMRouterPinFailure(provider: leg.quote.provider, refusal: refusal)
+            } catch let refusal as TradeRefusal where leg.quote.shownMinimumBinds && Self.failedForMinimum(refusal) {
+                let tight = EVMTightMinimumFailure(provider: leg.quote.provider, refusal: refusal)
+                if let suspected { throw EVMSimulationShortfall(underlying: tight, suspected: suspected) }
+                throw tight
+            } catch let refusal as TradeRefusal where suspected != nil && Self.failedInSimulation(refusal) {
+                throw EVMSimulationShortfall(underlying: refusal, suspected: suspected!)
+            }
+            // A conferencia passou (o recebido cobre o garantido) e a perda contra o esperado passa do limiar: a taxa do token.
+            if let suspected { throw suspected }
+            // A1 (revisao final de 08/12/2026): o minimo da calldata nunca mais frouxo que "recebido simulado menos a tolerancia do
+            // DONO", seja qual for o modelo da taxa do token do provedor, a taxa medida, ou o router isento. Frouxo: a calldata
+            // e pedida de novo com o minimo nesse alvo (`planned`), ou a rota e recusada.
+            // M1: o recebido e o MAIOR entre fontes que fecham (10 bps); sem fecharem, nada e decidido e o plano nao sai
+            // (recusa por leitura). Na divisao a trava vale sobre a soma, depois da simulacao em sequencia (M2).
+            if requoted.count == 1 {
+                guard let received = TradeSimulationReceipt.received(fetched.simulations, request: simulationLegs[index].request, quote: leg.quote)
+                else { throw TradeRefusal.simulationUnavailable }
+                let target = TradeSimulationReceipt.target(received: received, intent: leg.quote.intent)
+                if TradeSimulationReceipt.isLoose(guaranteed: leg.quote.guaranteedOut, target: target) {
+                    throw EVMLooseMinimum(provider: leg.quote.provider, target: target, received: received, expected: leg.quote.expectedOut)
+                }
+            }
             let transactions = plan.transactions.compactMap { $0 as? EVMTransaction }
             guard transactions.count == plan.transactions.count, let last = transactions.last else { throw EVMEngineFailure.batchMismatch }
             nextNonce = last.nonce + 1
@@ -408,7 +899,11 @@ public struct EVMTradeEngine: TradeEngine {
             if !intent.sell.isNative { spentSell = spentSell + leg.quote.intent.amountIn }
             plans.append(plan)
         }
-        let warning: [PlanReview.Warning] = Self.sandwichExposed(chain) ? [.publicMempool] : []
+        // B6 (revisao final de 08/12/2026): a REVISAO, onde o dono assina (e de onde o plano vai para a Escalibur Cold),
+        // repete o aviso de abaixo do preco de mercado, com o desvio medido na recotacao deste plano e, acima de 15%, a perda
+        // em unidades do comprado. Antes o aviso ficava so no formulario.
+        let warning: [PlanReview.Warning] = (Self.sandwichExposed(chain) ? [.publicMempool] : [])
+            + Self.belowMarketWarning(deviationBps: gap, expectedOut: requoted.reduce(BigUInt()) { $0 + $1.quote.expectedOut })
         guard plans.count > 1 else { return plans[0].addingWarnings(warning) }
 
         // Cada perna passou pela simulacao sozinha; agora todas em sequencia, num bloco so,
@@ -417,6 +912,12 @@ public struct EVMTradeEngine: TradeEngine {
         do {
             let simulations = try await services.chainState.simulateSequence(simulationLegs)
             try TradeSimulationSequence.verify(simulations, legs: simulationLegs)
+            // M2 (fecho de 08/12/2026): a trava do minimo frouxo na divisao, sobre a soma. O recebido de cada perna somado, em
+            // fontes que fecham; a soma dos garantidos mais frouxa que "recebido menos a tolerancia do dono" derruba a divisao,
+            // e a troca cai na rota unica, que tem a trava inteira. Sem fontes fechando, o mesmo.
+            guard let received = TradeSimulationReceipt.receivedInSequence(simulations, legs: simulationLegs),
+                  !TradeSimulationReceipt.isLoose(guaranteed: guaranteed, target: TradeSimulationReceipt.target(received: received, intent: intent))
+            else { throw EVMSplitSequenceFailure(refusal: .simulationReceivedTooLittle(found: guaranteed, required: floor)) }
         } catch let refusal as TradeRefusal where Self.failedInSimulation(refusal) {
             throw EVMSplitSequenceFailure(refusal: refusal)
         }
@@ -425,15 +926,27 @@ public struct EVMTradeEngine: TradeEngine {
         return try TradePlanner.combineSplit(plans, quotes: requoted.map(\.quote)).addingWarnings(warning)
     }
 
+    /// O aviso da revisao para o plano abaixo do preco de mercado: na faixa do aviso (acima de 5%), a porcentagem; na
+    /// vermelha (acima de 15%), tambem a perda contra a referencia, em unidades do token comprado.
+    /// O mesmo das outras redes (`TradeMarketGap.reviewWarnings`).
+    static func belowMarketWarning(deviationBps: Int?, expectedOut: BigUInt) -> [PlanReview.Warning] {
+        TradeMarketGap.reviewWarnings(deviationBps: deviationBps, expectedOut: expectedOut)
+    }
+
     /// Token fora da lista (o que a carteira tem, ou a moeda adicionada): as casas que a
     /// tela usou para o valor tem de ser as da rede agora, em dois provedores. O minimo
     /// garantido e em unidades cruas e nao depende delas; o valor digitado e o que a tela
     /// mostra, sim.
     func checkUnlistedDecimals(_ assets: [Asset]) async throws {
-        for asset in assets where asset.origin != nil {
-            guard case .token(let contract) = asset.kind, let address = try? EVMAddress(contract) else { continue }
-            let onChain = try await services.reader.tokenDecimals(chain: chain, contract: address)
-            guard onChain == asset.decimals else { throw EVMEngineFailure.unlistedDecimalsChanged }
+        // Os ativos ao mesmo tempo (09/12/2026), com o erro de antes: o do primeiro na ordem (`OrderedReads`).
+        let wanted: [(address: EVMAddress, decimals: Int)] = assets.compactMap { asset in
+            guard asset.origin != nil, case .token(let contract) = asset.kind, let address = try? EVMAddress(contract) else { return nil }
+            return (address, asset.decimals)
+        }
+        let reader = services.reader, chain = self.chain
+        _ = try await OrderedReads.run(count: wanted.count, width: wanted.count) { index in
+            let onChain = try await reader.tokenDecimals(chain: chain, contract: wanted[index].address)
+            guard onChain == wanted[index].decimals else { throw EVMEngineFailure.unlistedDecimalsChanged }
         }
     }
 
@@ -454,15 +967,43 @@ public struct EVMTradeEngine: TradeEngine {
         return out
     }
 
+    /// O minimo mostrado de cada perna: o da cotacao inteiro quando ha uma so; numa divisao, a parte que a cotacao gravou
+    /// para cada uma (`TradeQuote.Leg.minimumOut`) ou, sem ela, a proporcao do que a tela esperava de cada perna, com o
+    /// resto na ultima. A soma e sempre exatamente o minimo mostrado.
+    static func shownMinimums(of quote: TradeQuote, legs: [(provider: TradeProvider, amountIn: BigUInt, shareBps: Int)]) -> [BigUInt] {
+        guard legs.count > 1 else { return [quote.minimumOut] }
+        let shown = legs.map { leg in
+            quote.legs.first { EVMTradeQuoteMapping.provider(named: $0.provider) == leg.provider && $0.amountIn == leg.amountIn }
+        }
+        // A parte que a cotacao gravou para cada perna (o garantido dela na rodada), quando soma o minimo mostrado.
+        let recorded = shown.compactMap { $0?.minimumOut }
+        if recorded.count == legs.count, recorded.reduce(BigUInt(), { $0 + $1 }) == quote.minimumOut { return recorded }
+        let expected = shown.map { $0?.expectedOut ?? 0 }
+        let total = expected.reduce(BigUInt()) { $0 + $1 }
+        var out = [BigUInt]()
+        var assigned = BigUInt()
+        for index in legs.indices {
+            // Sem o esperado de cada perna (cotacao de outra forma), a proporcao e a do valor vendido.
+            let part = index == legs.count - 1 ? (quote.minimumOut.subtractingReportingUnderflow(assigned) ?? 0)
+                : total.isZero ? quote.minimumOut * BigUInt(UInt64(legs[index].shareBps)) / BigUInt(10_000) : quote.minimumOut * expected[index] / total
+            assigned = assigned + part
+            out.append(part)
+        }
+        return out
+    }
+
     func requote(
-        _ legs: [(provider: TradeProvider, amountIn: BigUInt, shareBps: Int)], intent: TradeIntent, market: EVMTradeMarket
+        _ legs: [(provider: TradeProvider, amountIn: BigUInt, shareBps: Int)], shownMinimums: [BigUInt], intent: TradeIntent, market: EVMTradeMarket
     ) async throws -> [EVMTradeLeg] {
         let aggregator = services.aggregator
+        guard shownMinimums.count == legs.count else { throw EVMEngineFailure.quoteMismatch }
         return try await withThrowingTaskGroup(of: (Int, ValidatedTradeQuote).self) { group in
             for (index, leg) in legs.enumerated() {
-                let legIntent = legs.count == 1 ? intent : try intent.withAmount(leg.amountIn)
+                var legIntent = legs.count == 1 ? intent : try intent.withAmount(leg.amountIn)
+                legIntent.shownMinimumOut = shownMinimums[index]
+                let pinned = legIntent
                 group.addTask {
-                    (index, try await aggregator.requote(leg.provider, intent: legIntent, market: market.reference.portion(leg.amountIn, of: intent.amountIn),
+                    (index, try await aggregator.requote(leg.provider, intent: pinned, market: market.reference.portion(leg.amountIn, of: intent.amountIn),
                                                          gasPriceWei: market.gasPriceWei))
                 }
             }
@@ -514,11 +1055,326 @@ public struct EVMTradeEngine: TradeEngine {
 
     public func planLimitOrder(_ request: LimitOrderRequest) async throws -> SigningPlan {
         do {
+            if let slot = request.replacingOneInchSlot {
+                // A montagem nao espera: o bloco do cancelamento ainda nao definitivo e o mesmo que sem prova. A tela espera
+                // antes (`CancellationWait.untilOneInchClosed`).
+                if try await requireOneInchClosed(slot: slot, account: request.account, cancel: request.replacingOneInchCancel) == .waitingFinality {
+                    throw SendEngineError.message(CancellationWait.oneInchNotFinal)
+                }
+            }
+            // Editando ou renovando uma ordem da CoW: a nova so e montada com a prova de que a antiga nao executou alem do que
+            // a tela mostrava (pentest final de 07/12/2026). A tela espera antes (`CancellationWait.untilCoWCancelled`).
+            if let replacing = request.replacing, replacing.hasPrefix("0x"), let uid = Hex.decode(replacing), uid.count == CoWProtocol.uidLength {
+                let cancel = request.replacingCoWCancel.flatMap { $0.uid == uid ? $0 : nil }
+                if try await requireCoWCancelled(cancel: cancel, account: request.account, shownSold: request.replacingShownSold) == .waitingFinality {
+                    throw SendEngineError.message(CancellationWait.cowNotFinal)
+                }
+            }
+            // Antes de qualquer leitura do dono e de qualquer assinatura: os livros negociam este par? Antes, a recusa da CoW
+            // so chegava depois de o dono assinar e pagar as autorizacoes, e nas duas a ordem da 1inch nem saia.
+            try await requireLimitSupport(request)
             if request.venue != .cow { return try await makeOneInchOrder(request) }
             return try await makeLimitOrder(request).signingPlan
         } catch {
             throw EVMEngineMessages.userFacing(error, .limitOrder, chain: chain)
         }
+    }
+
+    /// O que os livros dizem do par (`LimitOrderPairSupport`), por leitura publica: uma cotacao a CoW com endereco sorteado
+    /// e, so quando ela recusa o token, a sonda da taxa na transferencia (`TransferFeeProbe`), no comprado e no vendido.
+    /// A CoW sem resposta, ou a rede sem CoW: `open`, e tudo segue como antes. Na duvida entre "a CoW recusa por outro
+    /// motivo" e "taxa na transferencia" (sonda sem resposta), so o que e certo: a CoW recusa.
+    public func limitOrderSupport(sell: Asset, buy: Asset, amountIn: BigUInt?) async -> LimitOrderPairSupport {
+        await limitOrderSupportIfAnswered(sell: sell, buy: buy) ?? .open
+    }
+
+    /// O mesmo, com a falta de resposta da CoW dita (`nil`) em vez de virar `open`. E o que o Editar e o Renovar perguntam
+    /// antes de cancelar a ordem antiga: sem resposta, a antiga nao e cancelada (a nova podia ser recusada depois, e o
+    /// dono ficava sem ordem). A pergunta vai com UMA unidade do vendido, nunca com o valor digitado: a recusa do token
+    /// vem antes de qualquer conta de preco, e o valor da ordem do dono nao precisa ir a CoW antes de ele decidir.
+    public func limitOrderSupportIfAnswered(sell: Asset, buy: Asset) async -> LimitOrderPairSupport? {
+        guard supportsLimitOrders, CoWProtocol.supports(chain),
+              let sellAsset = try? EVMEngineSupport.resolve(sell, on: chain, allowUnlisted: true).tradeAsset(on: chain),
+              let buyAsset = try? EVMEngineSupport.resolve(buy, on: chain, allowUnlisted: true).tradeAsset(on: chain),
+              sellAsset != buyAsset, let sellToken = sellAsset.contract ?? CoWProtocol.wrappedNative(on: chain)?.contract
+        else { return .open }
+        let buyToken = buyAsset.contract ?? CoWProtocol.buyNativeToken
+        let key = [chain.id, Hex.encode(sellToken.bytes), Hex.encode(buyToken.bytes)].joined(separator: "|")
+        if let cached = await services.limitSupport.value(key) { return cached }
+        let amount = BigUInt.power(of: 10, sellAsset.decimals)
+        let answer = await services.cow.pairSupport(sellToken: sellToken, buyToken: buyToken, sellAmount: amount,
+                                                    from: EVMTradeContext.randomAddress(), chain: chain)
+        let support: LimitOrderPairSupport
+        switch answer {
+        case .unknown:
+            return nil
+        case .supported:
+            support = .open
+        case .unsupported:
+            if let contract = buyAsset.contract, (try? await services.chainState.transferLosesAmount(chain: chain, token: contract)) == true {
+                support = .transferFee
+            } else if let contract = sellAsset.contract, (try? await services.chainState.transferLosesAmount(chain: chain, token: contract)) == true {
+                support = .transferFeeOnSell
+            } else {
+                support = .cowRefuses
+            }
+        }
+        await services.limitSupport.store(support, key: key)
+        return support
+    }
+
+    /// Recusa, antes de montar, a ordem que o livro pedido nao executa: qualquer livro com a CoW quando ela nao negocia o
+    /// token, e todos quando o token comprado cobra taxa em cada transferencia. Editar e renovar tambem passam por aqui;
+    /// cancelar, nunca.
+    func requireLimitSupport(_ request: LimitOrderRequest) async throws {
+        let support = await limitOrderSupport(sell: request.sell, buy: request.buy, amountIn: request.amountIn)
+        guard support != .open else { return }
+        let offered = LimitOrderVenue.options(chain: chain, sell: request.sell, buy: request.buy, cold: request.coldWithoutOneInch, support: support)
+        guard !offered.contains(request.venue) else { return }
+        throw SendEngineError.message(support.notice(oneInchOffered: offered.contains(.oneInch)) ?? Self.cowDoesNotTrade)
+    }
+
+    static let cowDoesNotTrade = kitText("A CoW não negocia este token. Use a troca imediata.")
+
+    /// A ordem guardada (assinada, e a CoW disse que recusou) foi recusada pelo livro? Tres leituras publicas, todas tem de
+    /// dizer sim: a CoW recusa o token do par agora (cotacao publica, endereco sorteado), e o livro nao tem a ordem em
+    /// duas consultas espacadas (`GET /orders/{uid}` com 404). Qualquer duvida, `false`: ela continua contando como presa.
+    ///
+    /// As tres vem so da api.cow.fi, e nada aqui e garantia de que a ordem nao executa (M4, 08/12/2026): a assinatura
+    /// vale ate o prazo. Por isso so a recusa da lista de bloqueio dela (`UnsupportedToken`) solta o saldo; a origem ou o
+    /// destino que ela nao aceita e a transferencia que falha na simulacao dela mudam de uma hora para outra, e a ordem
+    /// continua presa. A resposta vale 5 minutos (`SignedOrders.RefusedMemory`) e e perguntada de novo. A pergunta do par
+    /// vai com uma unidade do vendido, e nao com o valor da ordem.
+    public func bookRefusesForGood(_ order: OpenOrder) async -> Bool {
+        guard order.sources == 0, order.chain.id == chain.id, CoWProtocol.supports(chain), order.id.hasPrefix("0x"),
+              let uid = Hex.decode(order.id), uid.count == CoWProtocol.uidLength,
+              let sell = Self.token(ofAssetID: order.sellAssetID, chain: chain, buying: false),
+              let buy = Self.token(ofAssetID: order.buyAssetID, chain: chain, buying: true), !order.remainingSell.isZero
+        else { return false }
+        guard await services.cow.pairSupport(sellToken: sell, buyToken: buy, sellAmount: Self.probeUnit(ofAssetID: order.sellAssetID, chain: chain),
+                                             from: EVMTradeContext.randomAddress(), chain: chain) == .unsupported(Self.denyListed)
+        else { return false }
+        guard await services.cow.orderAbsent(uid: uid, chain: chain) == true else { return false }
+        try? await Task.sleep(for: services.absentRecheck)
+        return await services.cow.orderAbsent(uid: uid, chain: chain) == true
+    }
+
+    /// A ordem nova de uma troca em curso existe? (Revisao final de 08/12/2026, M1 das ordens.) Por id:
+    /// - UID da CoW (56 bytes, deste dono): `GET /orders/{uid}`. Qualquer resposta com a ordem, existe; 404, ausente;
+    /// - hash da 1inch (32 bytes): a faixa da ordem na rede (do registro local) fechada de qualquer jeito, existe (alguem a
+    ///   executou ou o dono a cancelou: ela foi usada). Aberta ou sem registro: a ordem pelo hash na API e, sem ela, a
+    ///   lista das ordens do dono em todos os estados. Achada, existe; a lista respondida sem ela, ausente.
+    /// Um existindo basta; todos ausentes, ausente; o resto, sem resposta. Nada aqui assina nem envia.
+    public func orderPresence(ids: [String], account: DerivedAccount, oneInchRecords: [OneInchOrderRecord]) async -> OrderPresence {
+        guard let owner = try? EVMEngineSupport.account(account, chain: chain).address, !ids.isEmpty else { return .unknown }
+        var answers = [OrderPresence]()
+        for id in ids {
+            guard id.hasPrefix("0x"), let bytes = Hex.decode(id) else {
+                answers.append(.unknown)
+                continue
+            }
+            if bytes.count == CoWProtocol.uidLength {
+                guard CoWProtocol.supports(chain), CoWProtocol.owner(ofUID: bytes) == owner else {
+                    answers.append(.unknown)
+                    continue
+                }
+                switch await services.cow.orderAbsent(uid: bytes, chain: chain) {
+                case false?: return .exists
+                case true?: answers.append(.absent)
+                case nil: answers.append(.unknown)
+                }
+            } else if bytes.count == 32, OneInchProtocol.deployed(chain) {
+                let hash = id.lowercased()
+                if let slot = oneInchRecords.first(where: { $0.orderHash == hash && $0.chainID == chain.id })?.slot,
+                   let state = try? await oneInchSlotStateStrict(account: account, slot: slot), state != .open {
+                    return .exists
+                }
+                if (try? await services.oneInch.order(hash: bytes, owner: owner, chain: chain)) != nil { return .exists }
+                guard let listed = try? await services.oneInch.orders(owner: owner, chain: chain, statuses: "1,2,3") else {
+                    answers.append(.unknown)
+                    continue
+                }
+                if listed.orders.contains(where: { $0.orderHash == bytes }) { return .exists }
+                answers.append(.absent)
+            } else {
+                answers.append(.unknown)
+            }
+        }
+        return answers.allSatisfy { $0 == .absent } ? .absent : .unknown
+    }
+
+    /// O unico `errorType` da CoW que solta o saldo da guardada: o token esta na lista de bloqueio dela.
+    static let denyListed = "UnsupportedToken"
+
+    /// Uma unidade do ativo, para a pergunta do par: pelas casas da lista; fora dela (ou na moeda nativa), 18.
+    static func probeUnit(ofAssetID id: String, chain: Chain) -> BigUInt {
+        let listed = TokenRegistry.assets(on: chain).first { $0.id.lowercased() == id.lowercased() }
+        return BigUInt.power(of: 10, listed?.decimals ?? 18)
+    }
+
+    /// O contrato de um ativo pelo id que a lista de ordens usa (`assetID`): o da lista, ou "rede:0xContrato". A moeda
+    /// nativa: na compra, o endereco que a CoW usa para ela; na venda, a embrulhada (a ordem vende a embrulhada).
+    static func token(ofAssetID id: String, chain: Chain, buying: Bool) -> EVMAddress? {
+        if id == Asset.native(chain).id { return buying ? CoWProtocol.buyNativeToken : CoWProtocol.wrappedNative(on: chain)?.contract }
+        if let listed = TokenRegistry.assets(on: chain).first(where: { $0.id.lowercased() == id.lowercased() }),
+           case .token(let contract) = listed.kind {
+            return try? EVMAddress(contract)
+        }
+        guard let colon = id.lastIndex(of: ":") else { return nil }
+        return try? EVMAddress(String(id[id.index(after: colon)...]))
+    }
+
+    /// Renovando as gemeas, ou uma ordem so da 1inch: a da 1inch antiga tem de estar encerrada na rede antes de a nova ser
+    /// montada. A transacao minerada nao basta: revertida, a antiga continuaria valendo ao lado da nova. Executada, a venda ja
+    /// saiu e nada novo e montado. Sem resposta da rede, o erro dela, e nada e montado.
+    /// A palavra fechada (3, ou encerrada por fora) tambem e a de uma ordem executada logo antes do cancelamento (a corrida
+    /// de quem ve o cancelamento na fila publica): sozinha ela nunca libera a renovacao (revisao de seguranca de 07/12/2026).
+    /// Libera so com a prova do cancelamento do dono (`cancel`: a transacao e a base guardadas no registro): nenhum
+    /// `OrderFilled` desta ordem da base ate o bloco do cancelamento, com esse bloco definitivo. A prova gravada uma vez
+    /// (`cancel.proved`) basta com a faixa fechada. Encerrada por fora sem o cancelamento do dono (sem base): recusa.
+    func requireOneInchClosed(slot: UInt64, account: DerivedAccount, cancel: OneInchCancelReference?) async throws -> OneInchCancelCheck {
+        guard OneInchProtocol.deployed(chain), OneInchNonces.slotRange.contains(slot) else { throw EVMEngineFailure.invalidOrderReference }
+        let owner = try EVMEngineSupport.account(account, chain: chain).address
+        // A4: a leitura que falha nao e veredito (a espera le de novo ate o prazo).
+        let word: BigUInt
+        do {
+            word = try await services.oneInchChain.oneInchSlotWord(chain: chain, owner: owner, slot: slot)
+        } catch {
+            throw CancelProofReadFailure(EVMEngineMessages.userFacing(error, .limitOrder, chain: chain).errorDescription
+                                         ?? Self.oneInchCancelUnproven)
+        }
+        let state = OneInchNonces.state(ofWord: word)
+        switch state {
+        case .cancelled, .endedElsewhere:
+            // A prova ja lida e gravada: o bit 0 ligado impede qualquer execucao depois dela.
+            if cancel?.proved == true { return .closed(provedNow: false) }
+            guard let cancel, let base = cancel.base else {
+                throw SendEngineError.message(state == .endedElsewhere ? Self.oneInchEndedElsewhereUnproven : Self.oneInchCancelUnproven)
+            }
+            let outcome: OneInchCancelOutcome
+            do {
+                outcome = try await services.oneInchChain.oneInchCancelOutcome(chain: chain, owner: owner, orderHash: cancel.orderHash,
+                                                                              transaction: cancel.transaction, base: base)
+            } catch {
+                throw CancelProofReadFailure(Self.oneInchCancelUnproven)
+            }
+            switch outcome {
+            case .cancelledFirst: return .closed(provedNow: true)
+            case .pendingFinality: return .waitingFinality
+            case .filledFirst: throw SendEngineError.message(Self.oneInchFilledBeforeCancel)
+            }
+        case .open:
+            throw SendEngineError.message(kitText("A ordem antiga da 1inch ainda vale na rede: o cancelamento dela não deu certo ou ainda não confirmou. A nova não foi montada. Cancele a da 1inch e tente de novo."))
+        case .filled:
+            // So o bit 0, sem os bits do cancelamento deste app: executada, ou cancelada por um `cancelOrder` avulso (o site
+            // da 1inch). A palavra sozinha nao prova execucao, e o texto nao a afirma (pentest final de 07/12/2026). Nada e
+            // montado de qualquer jeito: sem prova de que nao executou, renovar venderia de novo.
+            throw SendEngineError.message(Self.oneInchEndedNotByApp)
+        }
+    }
+
+    static let oneInchEndedNotByApp = kitText("A ordem antiga da 1inch foi encerrada na rede sem o cancelamento deste app: executou, ou foi cancelada por fora. A nova não foi montada. Confira o saldo e, se quiser, crie a ordem de novo.")
+
+    static let oneInchEndedElsewhereUnproven = kitText("A ordem antiga da 1inch foi encerrada fora deste app, e não dá para provar que ela não executou antes. A nova não foi montada. Confira o histórico da carteira e, se quiser, crie a ordem nova sem renovar.")
+
+    @discardableResult
+    public func requireOneInchClosed(account: DerivedAccount, slot: UInt64, cancel: OneInchCancelReference?) async throws -> OneInchCancelCheck {
+        do {
+            return try await requireOneInchClosed(slot: slot, account: account, cancel: cancel)
+        } catch let failure as CancelProofReadFailure {
+            throw failure
+        } catch {
+            throw EVMEngineMessages.userFacing(error, .limitOrder, chain: chain)
+        }
+    }
+
+    /// Editando ou renovando uma ordem da CoW: a antiga tem de estar cancelada na rede, e sem ter executado alem do que a
+    /// tela mostrava quando o dono abriu a edicao (`shownSold`). O `invalidateOrder` grava o maximo em `filledAmount` sem
+    /// olhar o que havia: depois dele a rede nao diz mais se a ordem executou. A prova (pentest final de 07/12/2026):
+    /// 1. cancelada agora, nas duas fontes (o maximo impede qualquer execucao depois);
+    /// 2. a base lida ao montar o cancelamento (`CoWCancelBase`, o `filledAmount` num bloco fixado, igual nas duas fontes)
+    ///    nao passa de `shownSold`;
+    /// 3. nenhum `Trade` da ordem da base ate o bloco do `invalidateOrder`, com esse bloco definitivo (`cowCancelOutcome`);
+    /// 4. a API da CoW tambem nao mostra mais que `shownSold` (a conferencia cruzada).
+    /// Executou (inteira ou em parte): recusa, e nada propoe valor sozinho. Sem prova (sem a base, fontes mudas ou
+    /// discordando): recusa. O cancelamento em si nunca passa por aqui.
+    func requireCoWCancelled(cancel: CoWCancelReference?, account: DerivedAccount, shownSold: BigUInt) async throws -> CoWCancelCheck {
+        guard supportsLimitOrders else { throw EVMEngineFailure.limitOrdersUnavailable }
+        let owner = try EVMEngineSupport.account(account, chain: chain).address
+        guard let cancel, cancel.uid.count == CoWProtocol.uidLength, CoWProtocol.owner(ofUID: cancel.uid) == owner else {
+            throw SendEngineError.message(Self.cowCancelUnproven)
+        }
+        let latest: BigUInt
+        do {
+            latest = try await services.chainState.cowFilledAmountStrict(chain: chain, uid: cancel.uid)
+        } catch {
+            // A4: um operador sem resposta ou um bloco atras (as duas fontes nao batem) nao e veredito.
+            throw CancelProofReadFailure(Self.cowCancelUnproven)
+        }
+        guard latest == BigUInt.uint256Max else { throw SendEngineError.message(Self.cowStillValid) }
+        if cancel.proved { return .proved(provedNow: false) }
+        // Sem a base, ou com a ordem ja cancelada na base (o maximo ja tinha apagado o que houve): nada se prova.
+        guard let base = cancel.base, base.filled != BigUInt.uint256Max else { throw SendEngineError.message(Self.cowCancelUnproven) }
+        guard base.filled <= shownSold else { throw SendEngineError.message(Self.cowExecutedBeforeCancel) }
+        let outcome: OneInchCancelOutcome
+        do {
+            outcome = try await services.chainState.cowCancelOutcome(chain: chain, owner: owner, uid: cancel.uid,
+                                                                    transaction: cancel.transaction, base: base)
+        } catch {
+            throw CancelProofReadFailure(Self.cowCancelUnproven)
+        }
+        switch outcome {
+        case .filledFirst: throw SendEngineError.message(Self.cowExecutedBeforeCancel)
+        case .pendingFinality: return .waitingFinality
+        case .cancelledFirst: break
+        }
+        let status: CoWOrderStatus
+        do {
+            status = try await services.cow.order(uid: cancel.uid, chain: chain, expected: nil)
+        } catch {
+            throw CancelProofReadFailure(Self.cowCancelUnproven)
+        }
+        guard status.owner == owner else { throw SendEngineError.message(Self.cowCancelUnproven) }
+        guard status.executedSellAmount <= shownSold else { throw SendEngineError.message(Self.cowExecutedBeforeCancel) }
+        return .proved(provedNow: true)
+    }
+
+    @discardableResult
+    public func requireCoWCancelled(account: DerivedAccount, cancel: CoWCancelReference?, shownSold: BigUInt) async throws -> CoWCancelCheck {
+        do {
+            return try await requireCoWCancelled(cancel: cancel, account: account, shownSold: shownSold)
+        } catch let failure as CancelProofReadFailure {
+            throw failure
+        } catch {
+            throw EVMEngineMessages.userFacing(error, .limitOrder, chain: chain)
+        }
+    }
+
+    static let cowExecutedBeforeCancel = kitText("A ordem antiga executou antes do cancelamento. Confira o saldo e crie a ordem de novo, se quiser.")
+    static let cowCancelUnproven = kitText("Não deu para conferir se a ordem antiga executou antes do cancelamento. A nova não foi montada. Confira o saldo e crie a ordem de novo, se quiser.")
+    static let cowStillValid = kitText("A ordem antiga ainda vale na rede: o cancelamento dela não deu certo ou ainda não confirmou. A nova não foi montada.")
+
+    public func oneInchOrders(plan: SigningPlan) async -> [OneInchOrder] {
+        guard plan.chain.id == chain.id, let entry = await services.pendingOneInch.entry(plan.id) else { return [] }
+        return [entry.oneInch.order]
+    }
+
+    public func oneInchLeftDevice(plan: SigningPlan) async -> Bool {
+        guard let entry = await services.pendingOneInch.entry(plan.id) else { return true }
+        return entry.oneInchSent
+    }
+
+    static let oneInchFilledBeforeCancel = kitText("A ordem antiga da 1inch executou antes do cancelamento. A nova não foi montada.")
+    static let oneInchCancelUnproven = kitText("A ordem antiga da 1inch foi encerrada na rede, mas o app não conseguiu confirmar que ela não executou antes do cancelamento. A nova não foi montada. Confira o saldo e tente de novo em alguns minutos.")
+
+    /// O que ainda falta vender da ordem que a edicao substitui, se a CoW ainda a lista como aberta deste dono e deste token.
+    /// Sem resposta, nil (nada sai da soma), como antes.
+    static func replacedRemaining(_ replacing: String?, cow: any EVMCoWService, chain: Chain, owner: EVMAddress,
+                                  sellToken: EVMAddress) async -> BigUInt? {
+        guard let replacing, let uid = Hex.decode(replacing), uid.count == CoWProtocol.uidLength,
+              let old = try? await cow.order(uid: uid, chain: chain, expected: nil),
+              old.owner == owner, old.sellToken == sellToken, old.status == .open, !old.invalidated else { return nil }
+        return old.remainingSellAmount
     }
 
     func makeLimitOrder(_ request: LimitOrderRequest) async throws -> CoWLimitOrderPlan {
@@ -545,23 +1401,27 @@ public struct EVMTradeEngine: TradeEngine {
         // saldo, e a revisao diz que ha outras ordens e o total autorizado. Assinar essa
         // revisao e o "sim" do dono (docs/seguranca.md 4.5). A lista vem so da API da CoW
         // (o livro nao esta na cadeia); o teto na cadeia e a autorizacao (auditoria 2, B4).
-        var open = try await services.cow.openSellTotal(owner: account.address, sellToken: sellToken.contract, chain: chain)
-        // Editando: a ordem substituida ja foi cancelada na cadeia, mas a CoW ainda a conta como aberta
-        // ate indexar o cancelamento. Sem tira-la, o plano pedia saldo e autorizacao para as duas
-        // (segunda passada da auditoria de 03/11/2026).
-        if let replacing = request.replacing, let uid = Hex.decode(replacing), uid.count == CoWProtocol.uidLength,
-           let old = try? await services.cow.order(uid: uid, chain: chain, expected: nil),
-           old.owner == account.address, old.sellToken == sellToken.contract, old.status == .open, !old.invalidated {
-            open = open.subtractingReportingUnderflow(old.remainingSellAmount) ?? BigUInt()
+        // A lista da CoW (e a ordem substituida) e lida ao mesmo tempo que a rede (09/12/2026): o total entra no leitor como
+        // uma leitura a mais, esperada antes de todas, e o erro dela sai primeiro, como antes.
+        let cow = services.cow, chain = self.chain, owner = account.address, token = sellToken.contract
+        let replacing = request.replacing, batch = request.batch, sellsNative = intent.sell.isNative
+        let openTotal: @Sendable () async throws -> BigUInt = {
+            // Editando: a ordem substituida ja foi cancelada na cadeia, mas a CoW ainda a conta como aberta
+            // ate indexar o cancelamento. Sem tira-la, o plano pedia saldo e autorizacao para as duas
+            // (segunda passada da auditoria de 03/11/2026). As duas consultas a CoW ao mesmo tempo; a da substituida nunca falha.
+            async let listed = cow.openSellTotal(owner: owner, sellToken: token, chain: chain)
+            async let replaced = Self.replacedRemaining(replacing, cow: cow, chain: chain, owner: owner, sellToken: token)
+            var open = try await listed
+            if let remaining = await replaced { open = open.subtractingReportingUnderflow(remaining) ?? BigUInt() }
+            // Varias ordens assinadas juntas na fria: as outras da lista contam como abertas, e so o primeiro plano de cada
+            // token autoriza a soma. Vender o nativo vai sozinha (o embrulho e por ordem).
+            if let batch {
+                guard !sellsNative else { throw EVMEngineFailure.quoteMismatch }
+                open = open + batch.othersSelling
+            }
+            return open
         }
-
-        // Varias ordens assinadas juntas na fria: as outras da lista contam como abertas, e so o primeiro plano de cada
-        // token autoriza a soma. Vender o nativo vai sozinha (o embrulho e por ordem).
-        if let batch = request.batch {
-            guard !intent.sell.isNative else { throw EVMEngineFailure.quoteMismatch }
-            open = open + batch.othersSelling
-        }
-        let read = try await services.chainState.readCoW(intent: intent, openOrdersSellTotal: open, localNextNonce: request.nonceQueue?.nextNonce)
+        let read = try await services.chainState.readCoW(intent: intent, openTotal: openTotal, localNextNonce: request.nonceQueue?.nextNonce)
         var sellTokenState = read.sellToken
         if request.batch?.allowanceCoveredByEarlier == true {
             sellTokenState = EVMTokenState(contractHasCode: read.sellToken.contractHasCode, balance: read.sellToken.balance,
@@ -578,9 +1438,12 @@ public struct EVMTradeEngine: TradeEngine {
             wrapGasEstimate: read.wrapGasEstimate, wrapL1DataFee: read.wrapL1DataFee, openOrdersSellTotal: read.openOrdersSellTotal
         )
         // O prazo do plano e o validTo da ordem contam de agora, depois das leituras.
-        let now = Date()
+        let now = services.limitClock()
+        // A autorizacao e o embrulho com a gorjeta da troca (`swapSpeed`: rapida so na Ethereum, dentro dos mesmos tetos do
+        // perfil), para a ordem nao esperar blocos a mais. A lista da fria (`batch`) fica como estava.
         let plan = try CoWPlanner.planLimitOrder(walletID: request.walletID, account: account, intent: intent, state: state,
-                                                 stackingConfirmed: true, now: now)
+                                                 stackingConfirmed: true, speed: request.batch == nil ? Self.swapSpeed(chain) : .normal,
+                                                 now: now)
         await services.pendingOrders.store(plan, now: now)
         return plan
     }
@@ -596,6 +1459,24 @@ public struct EVMTradeEngine: TradeEngine {
     /// `beforeOneInch`: logo antes de a ordem sair para a 1inch (`submitOneInchOrder`).
     public func submit(_ signed: [SignedTransaction], plan: SigningPlan,
                        beforeOneInch: @escaping @Sendable () async -> Void) async throws -> TradeSubmission {
+        try await submit(signed, plan: plan, beforeOneInch: beforeOneInch, progress: { _ in })
+    }
+
+    /// `progress`: em que passo o envio da ordem limite esta (`LimitSubmitProgress`). So avisa: nada no envio muda por ele. A
+    /// troca pela CoW (a "em partes") nao avisa, e a tela dela continua com o titulo da troca.
+    public func submit(_ signed: [SignedTransaction], plan: SigningPlan, beforeOneInch: @escaping @Sendable () async -> Void,
+                       progress: @escaping @Sendable (LimitSubmitProgress) -> Void) async throws -> TradeSubmission {
+        try await submit(signed, plan: plan, beforeOneInch: beforeOneInch, progress: progress, stop: nil)
+    }
+
+    /// `stop`: o "Cancelar" da tela de envio da ordem limite (`LimitSubmitStop`), conferido num ponto so, logo antes do
+    /// primeiro envio a um livro (`submitLimitOrder`, `submitOneInchOrder`). Fora da ordem limite, nao conta.
+    public func submit(_ signed: [SignedTransaction], plan: SigningPlan, beforeOneInch: @escaping @Sendable () async -> Void,
+                       progress: @escaping @Sendable (LimitSubmitProgress) -> Void, stop: LimitSubmitStop?) async throws -> TradeSubmission {
+        // O que a cotacao guardou desta conta (a allowance de exibicao) deixa de valer: o que sai agora pode mudar.
+        if let owner = (plan.transactions.first as? EVMTransaction)?.account.address ?? (plan.transactions.first as? EIP712ValidatedMessage)?.account.address {
+            await services.chainState.forgetQuoteReadings(owner: owner)
+        }
         do {
             guard plan.chain.id == chain.id else { throw EVMEngineFailure.wrongChain }
             switch plan.review.kind {
@@ -605,14 +1486,34 @@ public struct EVMTradeEngine: TradeEngine {
                 return TradeSubmission(ids: try await submitSwap(signed, plan: plan))
             case .limitOrder:
                 if let entry = await services.pendingOneInch.entry(plan.id) {
-                    return try await submitOneInchOrder(signed, plan: plan, entry: entry, beforeOneInch: beforeOneInch)
+                    return try await submitOneInchOrder(signed, plan: plan, entry: entry, beforeOneInch: beforeOneInch, progress: progress,
+                                                        stop: stop)
                 }
-                return TradeSubmission(ids: [try await submitLimitOrder(signed, plan: plan)])
+                // So na CoW: cada transacao de antes e um passo, e o envio a CoW o ultimo.
+                let prerequisites = plan.transactions.filter { !($0 is EIP712ValidatedMessage) }.count
+                let steps = LimitSubmitSteps(total: prerequisites + 1, report: progress)
+                return TradeSubmission(ids: [try await submitLimitOrder(signed, plan: plan, steps: steps,
+                                                                        send: (.sending, prerequisites + 1), stop: stop)])
             case .cancelOrder:
                 if (plan.transactions.first as? EVMTransaction)?.to == OneInchProtocol.router {
-                    return TradeSubmission(ids: try await submitOneInchCancellation(signed, plan: plan))
+                    return try await submitOneInchCancellation(signed, plan: plan)
                 }
-                return TradeSubmission(ids: try await submitCancellation(signed, plan: plan))
+                let ids = try await submitCancellation(signed, plan: plan)
+                // O `invalidateOrder` da CoW: a transacao com a base lida ao montar, para a prova de que a ordem nao executou
+                // antes (a etapa 2 da edicao e o vigia das gemeas).
+                var cowCancels = [CoWCancelReference]()
+                if plan.transactions.first is EVMTransaction, let transaction = ids.last,
+                   let stored = await services.pendingOneInch.cowCancel(plan.id) {
+                    cowCancels = [CoWCancelReference(uid: stored.uid, transaction: transaction, base: stored.base)]
+                }
+                return TradeSubmission(ids: ids, cowCancels: cowCancels)
+            case .revoke:
+                // `approve(spender, 0)`, uma transacao so, pela rota publica: nao ha preco para um robo explorar, e a rota
+                // publica nao descarta calada.
+                let transactions = plan.transactions.compactMap { $0 as? EVMTransaction }
+                guard transactions.count == 1, plan.transactions.count == 1 else { throw EVMEngineFailure.batchMismatch }
+                let ordered = try EVMEngineSupport.pairs(signed, transactions)
+                return TradeSubmission(ids: try await EVMEngineSupport.broadcast(ordered, chain: chain, route: .publicMempool, reader: services.reader))
             default: throw EVMEngineFailure.batchMismatch
             }
         } catch let refusal as TradeRefusedForSure {
@@ -651,27 +1552,65 @@ public struct EVMTradeEngine: TradeEngine {
 
     /// Transmite a autorizacao (e o embrulho do nativo), espera confirmar, registra o
     /// appData e envia a ordem assinada. A CoW recusa ordem sem saldo e allowance.
-    func submitLimitOrder(_ signed: [SignedTransaction], plan: SigningPlan) async throws -> String {
+    ///
+    /// `steps` e `send`: o andamento para a tela (o passo do envio a CoW e a posicao dele); sem eles, calado (a troca pela CoW).
+    /// `confirmedNow`: nas duas, as transacoes de antes acabaram de confirmar no `submitOneInchOrder` (a nova tentativa da
+    /// CoW atrasada, `submitRetryingLag`).
+    /// `stop`: o "Cancelar" da tela (`LimitSubmitStop`), so na ordem so da CoW (nas duas, quem confere e o
+    /// `submitOneInchOrder`, antes da CoW). A ordem que ja foi (ou pode ter ido) a CoW nunca para por ele.
+    func submitLimitOrder(_ signed: [SignedTransaction], plan: SigningPlan, steps: LimitSubmitSteps = .silent,
+                          send: (step: LimitSubmitProgress.Step, index: Int) = (.sending, 1), confirmedNow: Bool = false,
+                          stop: LimitSubmitStop? = nil) async throws -> String {
         guard let entry = await services.pendingOrders.entry(plan.id) else { throw EVMEngineFailure.pendingOrderMissing }
+        let stop = entry.orderSent ? nil : stop
         let order = entry.plan
         guard order.signingPlan.transactions.count == plan.transactions.count, signed.count == plan.transactions.count,
               plan.transactions.last is EIP712ValidatedMessage, let signature = signed.last
         else { throw EVMEngineFailure.batchMismatch }
         let prerequisites = plan.transactions.dropLast().compactMap { $0 as? EVMTransaction }
         guard prerequisites.count == order.prerequisiteCount else { throw EVMEngineFailure.batchMismatch }
+        var appDataDone = entry.appDataDone
+        var justConfirmed = confirmedNow
+        // A espera da confirmacao terminou antes, pelo "Cancelar" aceito: as transacoes de antes nao contam como confirmadas.
+        var waitCut = false
         if !prerequisites.isEmpty, !entry.prerequisitesDone {
             // No reenvio, o que ja entrou num bloco nao vai de novo (a rede responderia nonce baixo): o
             // recibo em duas fontes basta (terceira passada da auditoria de 03/11/2026).
             var pending: [(EVMTransaction, SignedTransaction)] = []
-            for pair in try EVMEngineSupport.pairs(Array(signed.dropLast()), prerequisites) {
+            var positions: [Int] = []
+            for (offset, pair) in try EVMEngineSupport.pairs(Array(signed.dropLast()), prerequisites).enumerated() {
                 if entry.prerequisitesSent, case .confirmed? = try? await services.reader.status(of: pair.1.id, chain: chain) { continue }
                 pending.append(pair)
+                positions.append(offset + 1)
             }
             await services.pendingOrders.markPrerequisitesSent(plan.id)
-            let ids = pending.isEmpty ? [] : try await EVMEngineSupport.broadcast(pending, chain: chain, route: .publicMempool, reader: services.reader)
-            for id in ids { try await waitForConfirmation(id) }
-            await services.pendingOrders.markPrerequisitesDone(plan.id)
+            let sending = pending, places = positions
+            let ids = sending.isEmpty ? [] : try await EVMEngineSupport.broadcast(
+                sending, chain: chain, route: .publicMempool, reader: services.reader,
+                beforeEach: { steps.emit(prerequisiteStep(sending[$0].0), at: places[$0]) }
+            )
+            if !ids.isEmpty {
+                steps.emit(.confirming, at: positions.last ?? 1)
+                // O appData (um documento constante) vai a CoW enquanto a rede confirma. So o registro que deu certo conta;
+                // o que falhou e feito de novo abaixo, depois da confirmacao, e a recusa sai como sempre.
+                let wait = try await confirmAll(ids, registering: appDataDone ? nil : order.appData, stop: stop)
+                if wait.registered {
+                    await services.pendingOrders.markAppDataDone(plan.id)
+                    appDataDone = true
+                }
+                waitCut = !wait.confirmed
+                justConfirmed = wait.confirmed
+            }
+            if !waitCut { await services.pendingOrders.markPrerequisitesDone(plan.id) }
         }
+        // O ponto da decisao do "Cancelar" (`LimitSubmitStop`): o unico, logo antes de a ordem ir a CoW. Aceito antes daqui, nada
+        // vai ao livro e a ordem guardada sai, pelo caminho da recusa certa antes de a ordem sair do aparelho (o appData recusado
+        // no primeiro envio). A espera cortada so acontece com o pedido aceito, e nunca segue adiante.
+        if let stop, waitCut || !stop.pass() {
+            await services.pendingOrders.finish(plan.id)
+            throw stoppedBeforeBook(prerequisites)
+        }
+        steps.emit(send.step, at: send.index)
         // Daqui em diante a autorizacao e o embrulho ja estao na rede: a recusa da CoW diz isso.
         let confirmed = confirmedNotes(prerequisites, plan: order)
         // Toda saida depois que a ordem assinada foi (ou pode ter ido) a CoW leva a ordem, para o app
@@ -680,7 +1619,7 @@ public struct EVMTradeEngine: TradeEngine {
         let signedOrder = Self.signedOrder(order, chain: chain)
         let refusedSigned = confirmed + [kitText("A ordem já foi assinada, e quem diz que ela foi recusada é a CoW. Para ter certeza de que ela não executa, cancele na cadeia: custa a taxa da rede e não depende da CoW.")]
         let uncertainSigned = confirmed + [kitText("A ordem já foi assinada e pode estar com a CoW. Para ter certeza de que ela não executa, cancele na cadeia: custa a taxa da rede e não depende da CoW.")]
-        if !entry.appDataDone {
+        if !appDataDone {
             do {
                 try await services.cow.registerAppData(order.appData, chain: chain)
             } catch CoWClientError.rejected(let type) {
@@ -697,7 +1636,7 @@ public struct EVMTradeEngine: TradeEngine {
         await services.pendingOrders.markOrderSent(plan.id)
         let uid: [UInt8]
         do {
-            uid = try await services.cow.submit(order, signature: signature)
+            uid = try await submitRetryingLag(order, signature: signature, retry: justConfirmed)
         } catch CoWClientError.rejected("DuplicatedOrder") {
             // A CoW diz que ja tem uma ordem com este UID. Conta como criada so se a consulta pelo UID
             // devolver esta mesma ordem (dono, tokens, valores, prazo).
@@ -752,17 +1691,122 @@ public struct EVMTradeEngine: TradeEngine {
         )
     }
 
-    func waitForConfirmation(_ id: String) async throws {
+    /// true: confirmou. false: o "Cancelar" foi aceito (`stop`) e a espera terminou antes, sem dizer nada da transacao (ela
+    /// continua na rede, e a fila de nonces continua acompanhando). O pedido e conferido a cada volta, antes de cada leitura.
+    @discardableResult
+    func waitForConfirmation(_ id: String, stop: LimitSubmitStop? = nil) async throws -> Bool {
         let policy = services.confirmation
         for attempt in 0..<policy.attempts {
+            if stop?.requested == true { return false }
             if attempt > 0 { try await Task.sleep(for: policy.interval) }
+            if stop?.requested == true { return false }
             switch try? await services.reader.status(of: id, chain: chain) {
-            case .confirmed?: return
+            case .confirmed?: return true
             case .failed?: throw EVMEngineFailure.prerequisiteFailed
             case .pending?, .notFound?, nil: continue
             }
         }
         throw EVMEngineFailure.prerequisiteTimedOut
+    }
+
+    /// As transacoes de antes da ordem, esperadas ao mesmo tempo, cada uma pela mesma regra (`waitForConfirmation`: o recibo
+    /// em tres operadores, o mesmo prazo). Todas tem de confirmar; a primeira que falha ou passa do prazo para tudo, como
+    /// antes, e a espera das outras e cancelada. A ordem de envio (os nonces) nao muda: elas ja sairam, uma depois da outra.
+    /// `stop`: o "Cancelar" aceito termina a espera de todas (false); nada e dado como confirmado.
+    @discardableResult
+    func waitForConfirmations(_ ids: [String], stop: LimitSubmitStop? = nil) async throws -> Bool {
+        guard ids.count > 1 else {
+            for id in ids {
+                guard try await waitForConfirmation(id, stop: stop) else { return false }
+            }
+            return true
+        }
+        return try await withThrowingTaskGroup(of: Bool.self) { group in
+            for id in ids { group.addTask { try await waitForConfirmation(id, stop: stop) } }
+            var all = true
+            do {
+                for try await confirmed in group {
+                    if !confirmed { all = false }
+                }
+            } catch {
+                group.cancelAll()
+                throw error
+            }
+            return all
+        }
+    }
+
+    /// A espera das transacoes de antes e, ao mesmo tempo, o registro do appData da CoW (`registering`; nil: nada a
+    /// registrar). Devolve se o registro deu certo. O erro do registro nao sai daqui: quem chama registra de novo depois da
+    /// confirmacao, pelo caminho de sempre, e nenhuma recusa e dita antes de a espera terminar. Se a espera falha, o erro
+    /// dela sai, como antes, e o registro em curso e cancelado.
+    /// `confirmed`: false so com o "Cancelar" aceito (`stop`), que termina a espera antes.
+    func confirmAll(_ ids: [String], registering appData: CoWAppData?,
+                    stop: LimitSubmitStop? = nil) async throws -> (registered: Bool, confirmed: Bool) {
+        async let registered = registerQuietly(appData)
+        let confirmed = try await waitForConfirmations(ids, stop: stop)
+        return (await registered, confirmed)
+    }
+
+    static let stoppedReason = kitText("A ordem não foi enviada a nenhum livro, e a assinatura dela foi descartada.")
+
+    /// O "Cancelar" aceito antes do ponto: a recusa certa, com o que ja foi a rede antes (nao e desfeito) numa linha so.
+    func stoppedBeforeBook(_ prerequisites: [EVMTransaction]) -> TradeRefusedForSure {
+        let approved = prerequisites.contains { $0.value.isZero }
+        let wrapped = CoWProtocol.wrappedNative(on: chain).flatMap { token in
+            prerequisites.contains { $0.to == token.contract && !$0.value.isZero } ? token : nil
+        }
+        var notes: [String] = []
+        if let wrapped {
+            let native = Asset.native(chain).symbol
+            notes.append(approved
+                ? kitText("O que já foi para a rede fica lá, e a taxa foi paga: o \(native) vira \(wrapped.symbol) e fica na carteira, e a autorização fica no valor exato desta ordem. A próxima ordem deste token ajusta esse valor.")
+                : kitText("O que já foi para a rede fica lá, e a taxa foi paga: o \(native) vira \(wrapped.symbol) e fica na carteira."))
+        } else if approved {
+            notes.append(kitText("A autorização já enviada fica na rede, no valor exato desta ordem, e a taxa dela foi paga. A próxima ordem deste token ajusta esse valor."))
+        }
+        return TradeRefusedForSure(reason: Self.stoppedReason, notes: notes, stoppedByOwner: true)
+    }
+
+    private func registerQuietly(_ appData: CoWAppData?) async -> Bool {
+        guard let appData else { return false }
+        do {
+            try await services.cow.registerAppData(appData, chain: chain)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Quantas vezes a mesma ordem assinada vai de novo, e com que intervalo, quando a CoW responde "sem autorizacao" ou
+    /// "sem saldo" logo depois de a autorizacao (ou o embrulho) confirmar: o no da CoW pode estar atras dos nossos tres
+    /// operadores. Os mesmos bytes, nada assinado de novo; so esses dois motivos.
+    static let lagRetries = 2
+    static let lagRetryInterval: Duration = .seconds(3)
+    static let lagRefusals: Set<String> = ["InsufficientAllowance", "InsufficientBalance"]
+
+    /// O envio da ordem assinada a CoW. `retry`: as transacoes de antes acabaram de confirmar nesta chamada; so entao a recusa
+    /// por autorizacao ou saldo e tentada de novo, ate `lagRetries` vezes. Qualquer outra resposta (outra recusa, o
+    /// DuplicatedOrder, a falta de resposta) sai na hora, e a ultima recusa sai como a de sempre.
+    func submitRetryingLag(_ order: CoWLimitOrderPlan, signature: SignedTransaction, retry: Bool) async throws -> [UInt8] {
+        var retries = 0
+        while true {
+            do {
+                return try await services.cow.submit(order, signature: signature)
+            } catch CoWClientError.rejected(let type) where retry && retries < Self.lagRetries && Self.lagRefusals.contains(type) {
+                retries += 1
+                try await services.pause(Self.lagRetryInterval)
+            }
+        }
+    }
+
+    /// O passo do andamento de uma transacao de antes: o embrulho do nativo (deposito com valor no contrato embrulhado, como
+    /// `confirmedNotes`) ou a autorizacao.
+    func prerequisiteStep(_ transaction: EVMTransaction) -> LimitSubmitProgress.Step {
+        if let wrapped = CoWProtocol.wrappedNative(on: chain), transaction.to == wrapped.contract, !transaction.value.isZero {
+            return .wrapping(native: Asset.native(chain).symbol, wrapped: wrapped.symbol)
+        }
+        return .approving
     }
 
     // MARK: Ordens abertas
@@ -790,9 +1834,86 @@ public struct EVMTradeEngine: TradeEngine {
 
     /// A faixa do invalidador da 1inch desta conta, na rede (as duas fontes do leitor).
     public func oneInchSlotState(account: DerivedAccount, slot: UInt64) async throws -> OneInchNonces.SlotState {
-        guard OneInchProtocol.supports(chain), OneInchNonces.slotRange.contains(slot) else { throw EVMEngineFailure.invalidOrderReference }
+        guard OneInchProtocol.deployed(chain), OneInchNonces.slotRange.contains(slot) else { throw EVMEngineFailure.invalidOrderReference }
         let owner = try EVMEngineSupport.account(account, chain: chain).address
         return OneInchNonces.state(ofWord: try await services.oneInchChain.oneInchSlotWord(chain: chain, owner: owner, slot: slot))
+    }
+
+    /// O mesmo, estrito: fontes discordando, erro (o "Refazer quando vencer" nunca le a duvida como "aberta").
+    public func oneInchSlotStateStrict(account: DerivedAccount, slot: UInt64) async throws -> OneInchNonces.SlotState {
+        guard OneInchProtocol.deployed(chain), OneInchNonces.slotRange.contains(slot) else { throw EVMEngineFailure.invalidOrderReference }
+        let owner = try EVMEngineSupport.account(account, chain: chain).address
+        return OneInchNonces.state(ofWord: try await services.oneInchChain.oneInchSlotWordStrict(chain: chain, owner: owner, slot: slot))
+    }
+
+    public func cowFilledStrict(id: String, account: DerivedAccount) async throws -> BigUInt {
+        guard supportsLimitOrders, id.hasPrefix("0x"), let uid = Hex.decode(id), uid.count == CoWProtocol.uidLength,
+              CoWProtocol.owner(ofUID: uid) == (try EVMEngineSupport.account(account, chain: chain).address)
+        else { throw EVMEngineFailure.invalidOrderReference }
+        return try await services.chainState.cowFilledAmountStrict(chain: chain, uid: uid)
+    }
+
+    /// A janela da busca do `OrderFilled` sem um ponto de partida (o app acabou de abrir): os ultimos blocos. E quantos
+    /// blocos uma passada le, do ponto de partida em diante (a passada seguinte continua).
+    static let fillSearchWindow: UInt64 = 5_000
+    static let fillSearchPerPass: UInt64 = 10_000
+
+    /// A busca do `OrderFilled` de uma ordem da 1inch cuja faixa fechou so com o bit 0 (a palavra 1 nao prova execucao: o
+    /// `cancelOrder` avulso liga o mesmo bit). Do bloco em que este processo a viu aberta pela ultima vez
+    /// (`OneInchFillMemory`), ou dos ultimos `fillSearchWindow` blocos, ate o ultimo das duas fontes. true: achado nas duas
+    /// fontes, executou. false: nao achado no que foi lido (nada se afirma). nil: sem resposta.
+    func searchOneInchFill(owner: EVMAddress, orderHash: [UInt8], slot: UInt64) async -> Bool? {
+        guard orderHash.count == 32 else { return nil }
+        let memory = services.fillMemory
+        if memory.searched(chain: chain, owner: owner, slot: slot) { return false }
+        guard let head = try? await services.chainState.latestBlockNumber(chain: chain) else { return nil }
+        let window = head > Self.fillSearchWindow ? head - Self.fillSearchWindow : 0
+        let oldest = head > OneInchFillMemory.maxSpan ? head - OneInchFillMemory.maxSpan : 0
+        let from = max(memory.block(chain: chain, owner: owner, slot: slot).map { $0 + 1 } ?? window, oldest)
+        // O ultimo bloco das duas fontes ainda e o da leitura em que a ordem estava aberta (uma fonte atrasada): nada a ler
+        // agora, e a busca volta na proxima passada.
+        guard from <= head else { return nil }
+        let to = min(head, from + Self.fillSearchPerPass - 1)
+        do {
+            if try await services.oneInchChain.oneInchFilled(chain: chain, orderHash: orderHash, from: from, to: to) { return true }
+        } catch {
+            return nil
+        }
+        memory.note(chain: chain, owner: owner, slot: slot, block: to)
+        // Lido ate o ultimo bloco sem achar: a busca nao volta neste processo (a faixa ja estava fechada nas duas fontes).
+        if to == head { memory.noteSearched(chain: chain, owner: owner, slot: slot) }
+        return false
+    }
+
+    public func oneInchProgress(_ order: OpenOrder, slot: UInt64, account: DerivedAccount) async throws -> OrderProgress {
+        do {
+            guard OneInchProtocol.deployed(chain), order.venue == .oneInch, order.chain.id == chain.id, OneInchNonces.slotRange.contains(slot),
+                  order.id.hasPrefix("0x"), let hash = Hex.decode(order.id), hash.count == 32
+            else { throw EVMEngineFailure.invalidOrderReference }
+            let owner = try EVMEngineSupport.account(account, chain: chain).address
+            let word = try await services.oneInchChain.oneInchSlotWordStrict(chain: chain, owner: owner, slot: slot)
+            let total = order.totalSell ?? order.remainingSell
+            func progress(_ state: OrderProgress.State) -> OrderProgress {
+                // Inteira, de uma vez: executada, vendeu tudo e recebeu pelo menos o minimo gravado.
+                OrderProgress(id: order.id, state: state, totalSell: total, soldSell: state == .filled ? total : 0,
+                              receivedBuy: state == .filled ? order.minimumBuy : 0, minimumBuy: order.minimumBuy, expiresAt: order.expiresAt)
+            }
+            switch OneInchNonces.state(ofWord: word) {
+            case .open:
+                // O prazo pela hora da rede; sem ela, segue aberta.
+                if let expiresAt = order.expiresAt, let clock = await chainTime(),
+                   clock.timeIntervalSince1970 > expiresAt.timeIntervalSince1970 + SignedOrders.expiryMargin { return progress(.expired) }
+                return progress(.open)
+            case .cancelled:
+                return progress(.cancelled)
+            case .filled, .endedElsewhere:
+                // So com o `OrderFilled` achado: a faixa fechada sozinha nao diz que executou.
+                guard await searchOneInchFill(owner: owner, orderHash: hash, slot: slot) == true else { throw EVMEngineFailure.invalidOrderReference }
+                return progress(.filled)
+            }
+        } catch {
+            throw EVMEngineMessages.userFacing(error, .orderProgress, chain: chain)
+        }
     }
 
     /// A descoberta da sessao da fria: a lista da 1inch deste dono nesta rede (a mesma do cache de 5 minutos, `OneInchOrdersCache`)
@@ -846,10 +1967,18 @@ public struct EVMTradeEngine: TradeEngine {
                 guard order.id.hasPrefix("0x"), let uid = Hex.decode(order.id), uid.count == CoWProtocol.uidLength else {
                     throw EVMEngineFailure.invalidOrderReference
                 }
+                // A base da prova (pentest final de 07/12/2026): o `filledAmount` num bloco fixado, igual nas duas fontes, logo
+                // antes do `invalidateOrder`, que grava o maximo por cima. Sem ela (a rede nao respondeu), o cancelamento sai
+                // do mesmo jeito, com a nota na revisao: nada segura o cancelamento de uma ordem que ja existe.
+                async let baseRead: CoWCancelBase? = try? await services.chainState.cowCancelBase(chain: chain, uid: uid)
                 let state = try await services.chainState.readCancellation(
                     chain: chain, owner: owner.address, uid: uid, localNextNonce: nonceQueue?.nextNonce
                 ).applying(nonceQueue)
-                return try CoWPlanner.planOnchainCancellation(walletID: walletID, account: owner, chain: chain, uid: uid, state: state)
+                let base = await baseRead
+                let plan = try CoWPlanner.planOnchainCancellation(walletID: walletID, account: owner, chain: chain, uid: uid, state: state,
+                                                                  unproven: base == nil)
+                await services.pendingOneInch.storeCoWCancel(id: plan.id, uid: uid, base: base)
+                return plan
             } catch {
                 throw EVMEngineMessages.userFacing(error, .cancellation, chain: chain)
             }
@@ -937,4 +2066,290 @@ extension TradeChainState {
             permit2: permit2, permit2L1DataFee: permit2L1DataFee, permit2L1Gas: permit2L1Gas
         )
     }
+}
+
+/// A leitura do pin do router ja na cotacao (`EVMTradeEngine.droppingUnpinned`). Fora do `EVMTradeChainReading` de proposito:
+/// o leitor que nao a tem (os testes com respostas gravadas) so nao tira ninguem da rodada, e o plano confere do mesmo jeito.
+protocol EVMRouterPinReading: Sendable {
+    /// O que a cadeia devolve para a consulta de pin e o esperado, em duas fontes concordando.
+    func quotePinMatches(chain: Chain, router: EVMAddress, query: TradePinQuery, expected: EVMAddress) async throws -> Bool
+}
+
+extension TradeStateReader: EVMRouterPinReading {}
+
+// MARK: Taxa do token na transferencia (pedido do dono, 08/12/2026)
+
+extension EVMTradeEngine {
+    /// O contrato de um token que passa pela sonda da taxa: fora da lista verificada, ou da lista marcado como token com taxa
+    /// (`TokenRegistry.transferFeeContracts`, o KISHU desde 08/12/2026). `nil` para a moeda nativa e os outros da lista: as
+    /// trocas de USDC, USDT, WETH e afins nao ganham leitura a mais.
+    static func unlistedToken(_ asset: EVMResolvedAsset, chain: Chain) -> EVMAddress? {
+        guard case .token(let token) = asset else { return nil }
+        let checksummed = token.contract.checksummed
+        guard TokenRegistry.find(chainID: chain.id, contract: checksummed) == nil
+                || TokenRegistry.chargesTransferFee(chainID: chain.id, contract: checksummed) else { return nil }
+        return token.contract
+    }
+
+    /// A taxa que o token vendido e o comprado cobram em cada transferencia, quando algum esta fora da lista: a sonda em duas
+    /// fontes (`TradeStateReader.transferFee`), guardada na sessao. `fresh` (o plano): mede de novo e guarda.
+    ///
+    /// As travas da compra: o token que nao pode ser mandado ao pool na sonda (nao se vende) e o que cobra mais de 30% na
+    /// compra ou na venda nao sao comprados. Na venda do que o dono ja tem nada e barrado aqui: a simulacao decide. `nil`:
+    /// os dois da lista, ou nada medido (sem par, fontes que discordam): segue como antes, e a simulacao em duas fontes
+    /// continua sendo a trava.
+    enum FeeReadMode: Sendable { case cached, fresh, cacheOnly }
+
+    func transferFee(_ context: EVMTradeContext, fresh: Bool) async throws -> TradeTransferFee? {
+        try await transferFee(context, mode: fresh ? .fresh : .cached)
+    }
+
+    /// `cacheOnly`: so o que a sessao guardou, sem ler a rede; algum token fora da lista sem leitura guardada, `nil`.
+    func transferFee(_ context: EVMTradeContext, mode: FeeReadMode) async throws -> TradeTransferFee? {
+        let sellToken = Self.unlistedToken(context.sell, chain: chain)
+        let buyToken = Self.unlistedToken(context.buy, chain: chain)
+        guard sellToken != nil || buyToken != nil else { return nil }
+        let intent = context.intent
+        async let soldRead = feeReading(sellToken, intent: intent, mode: mode)
+        async let boughtRead = feeReading(buyToken, intent: intent, mode: mode)
+        let (sold, bought) = await (soldRead, boughtRead)
+        if mode == .cacheOnly, (sellToken != nil && sold == nil) || (buyToken != nil && bought == nil) { return nil }
+        var buyBps: UInt32 = 0
+        switch bought?.reading {
+        case .saleBlocked?: throw EVMEngineFailure.transferFeeSaleBlocked
+        case .measured(let buy, let sell)?:
+            let worst = max(buy, sell)
+            if worst > TradeTransferFee.refuseBps { throw EVMEngineFailure.transferFeeTooHigh(bps: worst) }
+            buyBps = buy
+        case nil: break
+        }
+        var sellBps: UInt32 = 0
+        if case .measured(_, let sell)? = sold?.reading { sellBps = sell }
+        guard sold?.reading.fee != nil || bought?.reading.fee != nil else { return nil }
+        var fee = TradeTransferFee(sellBps: sellBps, buyBps: buyBps)
+        // M1: a origem. O lado cujo numero veio da simulacao do dono, e nao da sonda em duas fontes.
+        fee.fromSimulation = (sold?.simulated == true && sellBps > 0) || (bought?.simulated == true && buyBps > 0)
+        return fee
+    }
+
+    /// C1: a taxa que a sonda nao mediu, pela simulacao do dono (`EVMUnmeasuredTransferFee`). `nil`: a taxa ja e conhecida, o
+    /// provedor executa token com taxa, nenhum token passa pela sonda, a simulacao nao entregou (a recusa de sempre), as
+    /// fontes nao sao duas diferentes fechando entre si (M1), ou a diferenca cabe em max(50 bps, metade da tolerancia).
+    /// A perda e medida pelo MAIOR recebido (a menor perda). Com os dois tokens passando pela sonda, `token` e `nil`.
+    static func unmeasuredFee(_ simulations: [TradeSimulation], request: TradeSimulationRequest, quote: ValidatedTradeQuote,
+                              context: EVMTradeContext, chain: Chain) -> EVMUnmeasuredTransferFee? {
+        let bought = unlistedToken(context.buy, chain: chain), sold = unlistedToken(context.sell, chain: chain)
+        guard context.intent.transferFee.map({ $0.isZero }) ?? true, !quote.provider.executesTransferFeeTokens,
+              bought != nil || sold != nil,
+              let received = TradeSimulationReceipt.received(simulations, request: request, quote: quote),
+              let bps = unmeasuredLossBps(expected: quote.expectedOut, received: received, slippageBps: quote.intent.slippageBps)
+        else { return nil }
+        return EVMUnmeasuredTransferFee(token: bought != nil && sold != nil ? nil : (bought ?? sold), bps: bps)
+    }
+
+    /// Duas rotas mostraram a mesma perda (B2)? A diferenca cabe em max(50 bps, um quarto da maior). Devolve a MENOR das duas
+    /// (a menor perda, como o maior recebido entre fontes); `nil` quando nao sao a mesma.
+    static func sameLoss(_ a: UInt32, _ b: UInt32) -> UInt32? {
+        let high = max(a, b), low = min(a, b)
+        return high - low <= max(unmeasuredFeeFloorBps, high / 4) ? low : nil
+    }
+
+    /// A perda do recebido simulado contra o esperado, em bps (para cima nunca: corta), quando passa de max(50 bps, metade
+    /// da tolerancia do dono); `nil` abaixo disso.
+    static func unmeasuredLossBps(expected: BigUInt, received: BigUInt, slippageBps: UInt32) -> UInt32? {
+        guard !expected.isZero, received < expected, let lost = ((expected - received) * BigUInt(10_000) / expected).uint64 else { return nil }
+        let threshold = max(UInt64(unmeasuredFeeFloorBps), UInt64(slippageBps / 2))
+        guard lost > threshold else { return nil }
+        return UInt32(min(lost, 10_000))
+    }
+
+    static let unmeasuredFeeFloorBps: UInt32 = 50
+
+    /// Acima de 10% por transferencia, o plano so sai com o aceite do dono para esta taxa ou uma maior (a medida no plano).
+    /// M1: a perda que veio da simulacao (`TradeTransferFee.fromSimulation`) pede o aceite em qualquer valor.
+    static func checkTransferFeeConsent(_ fee: TradeTransferFee?, accepted: UInt32?) throws {
+        guard let fee, fee.needsConsent, (accepted ?? 0) < fee.maxBps else { return }
+        throw fee.fromSimulation ? EVMEngineFailure.simulatedLossNotAccepted(bps: fee.maxBps) : EVMEngineFailure.transferFeeNotAccepted(bps: fee.maxBps)
+    }
+
+    /// A chave da sonda: rede e contrato.
+    static func probeKey(_ token: EVMAddress, chain: Chain) -> String { chain.id + "|" + Hex.encode(token.bytes) }
+
+    /// A chave da perda achada na simulacao: rede, contrato e PAR (vendido e comprado). O que a simulacao de um par mostrou
+    /// nao vale para os outros pares do token.
+    static func simulatedFeeKey(_ token: EVMAddress, intent: TradeIntent) -> String {
+        [probeKey(token, chain: intent.chain), Hex.encode(intent.sell.contract?.bytes ?? []), Hex.encode(intent.buy.contract?.bytes ?? [])]
+            .joined(separator: "|")
+    }
+
+    /// A leitura da taxa de um token e se o numero veio da simulacao (`simulatedFees`) e nao da sonda.
+    func feeReading(_ token: EVMAddress?, intent: TradeIntent, mode: FeeReadMode) async -> (reading: TransferFeeReading, simulated: Bool)? {
+        guard let token else { return nil }
+        let key = Self.probeKey(token, chain: chain)
+        let simulatedKey = Self.simulatedFeeKey(token, intent: intent)
+        let cache = services.transferFees
+        let simulated = await services.simulatedFees.value(simulatedKey)
+        if mode != .fresh, let cached = await cache.value(key) { return Self.worse(cached, simulated) }
+        if mode == .cacheOnly { return simulated.map { ($0, true) } }
+        guard let read = try? await services.chainState.transferFee(chain: chain, token: token) else { return simulated.map { ($0, true) } }
+        await cache.store(read, key: key)
+        // Uma sonda nova, em duas fontes, que mede zero apaga o que a simulacao tinha deixado (fecho de 08/12/2026).
+        if read == .measured(buyBps: 0, sellBps: 0), simulated != nil {
+            await services.simulatedFees.remove(simulatedKey)
+            return (read, false)
+        }
+        return Self.worse(read, simulated)
+    }
+
+    /// C1: a perda que a simulacao do dono achou (`simulatedFees`) vale sobre a sonda que mediu menos, e o resultado leva a
+    /// marca da origem quando e ela que sobe o numero.
+    static func worse(_ probed: TransferFeeReading, _ simulated: TransferFeeReading?) -> (reading: TransferFeeReading, simulated: Bool) {
+        guard let simulated, case .measured(let buy, let sell) = probed, case .measured(let simBuy, let simSell) = simulated else { return (probed, false) }
+        return (.measured(buyBps: max(buy, simBuy), sellBps: max(sell, simSell)), simBuy > buy || simSell > sell)
+    }
+}
+
+// MARK: Gorjeta da rota privada (C9, 08/12/2026)
+
+extension EVMTradeEngine {
+    /// Na Ethereum a troca vai pelos relays privados, e quem decide se ela entra no bloco seguinte e a gorjeta. A mediana do
+    /// percentil 50 dos ultimos 10 blocos (~0,01 gwei, medido em 08/12/2026) deixava a troca e a autorizacao para depois.
+    /// Agora: o percentil 75, com piso de 0,05 gwei, dentro do teto que ja existia (`EVMFeeProfile`: 10 gwei de gorjeta e
+    /// 500 gwei no total, que o planejamento continua aplicando). Custa centavos (0,05 gwei em 300 mil de gas: 0,000015 ETH).
+    /// Nas outras redes nada muda.
+    static let privateRouteTipFloor = BigUInt(50_000_000)
+
+    static func swapSpeed(_ chain: Chain) -> EVMFeeSpeed { chain.evmChainID == 1 ? .fast : .normal }
+
+    /// A gorjeta que o plano da troca usa nesta rede, antes dos limites do perfil: a da velocidade do plano (`swapSpeed`)
+    /// e, na Ethereum, nunca abaixo do piso da rota privada. A cotacao usa a mesma (`EVMTradeMarket.gasPriceWei`).
+    static func planTip(_ tips: EVMPriorityFees, chain: Chain) -> BigUInt {
+        switch swapSpeed(chain) {
+        case .fast: return chain.evmChainID == 1 ? max(tips.fast, privateRouteTipFloor) : tips.fast
+        case .normal: return tips.normal
+        case .slow: return tips.slow
+        }
+    }
+
+    static func privateRouteTip(_ state: TradeChainState) -> TradeChainState {
+        let network = state.network
+        let tip = planTip(network.priorityFees, chain: network.chain)
+        guard network.chain.evmChainID == 1, network.priorityFees.fast != tip else { return state }
+        let fees = EVMPriorityFees(slow: network.priorityFees.slow, normal: network.priorityFees.normal, fast: tip)
+        return state.replacingNetwork(EVMNetworkState(
+            chain: network.chain, pendingNonces: network.pendingNonces, localNextNonce: network.localNextNonce,
+            localPendingCount: network.localPendingCount, baseFeePerGas: network.baseFeePerGas, priorityFees: fees,
+            gasEstimate: network.gasEstimate, l1DataFee: network.l1DataFee, nativeBalance: network.nativeBalance,
+            destinationHasCode: network.destinationHasCode
+        ))
+    }
+}
+
+// MARK: Autorizacoes (tela Autorizacoes e cartao depois da troca que falha, 08/12/2026)
+
+extension EVMTradeEngine {
+    public func allowances(account: DerivedAccount, tokens: [Asset]) async throws -> [TradeAllowance] {
+        guard account.chainID == chain.id, let owner = try? EVMAddress(account.address) else { throw EVMEngineFailure.accountMismatch }
+        let spenders = TradeAllowanceSpenders.known(on: chain)
+        var seen = Set<String>()
+        let held: [(asset: Asset, contract: EVMAddress)] = tokens.compactMap { asset in
+            guard asset.chainID == chain.id, case .token(let contract) = asset.kind, let address = try? EVMAddress(contract),
+                  seen.insert(address.checksummed).inserted else { return nil }
+            return (asset, address)
+        }
+        var pairs = [(token: EVMAddress, spender: EVMAddress)]()
+        var labels = [(asset: Asset, spender: EVMAddress, name: String)]()
+        for token in held {
+            for spender in spenders {
+                pairs.append((token.contract, spender.address))
+                labels.append((token.asset, spender.address, spender.name))
+            }
+        }
+        // Em lotes, para o `eth_call` nao passar do limite de gas dos provedores.
+        var amounts = [BigUInt]()
+        var start = 0
+        while start < pairs.count {
+            let end = min(start + 150, pairs.count)
+            amounts += try await services.chainState.allowances(chain: chain, owner: owner, pairs: Array(pairs[start..<end]))
+            start = end
+        }
+        return zip(labels, amounts).compactMap { label, amount in
+            amount.isZero ? nil : TradeAllowance(asset: label.asset, spender: label.spender, spenderName: label.name, amount: amount)
+        }
+    }
+
+    /// A autorizacao ao livro da ordem limite que sobra depois de um cancelamento, ou de uma ordem que venceu ou foi recusada
+    /// (item 4, 08/12/2026): a lida agora (o MAIOR de duas fontes, como na tela Autorizacoes) acima de `openTotal`, a soma do
+    /// que ainda esta aberto naquele livro vendendo o token. Devolve a reducao a `openTotal` (zero sem ordem aberta), ou `nil`
+    /// sem sobra, sem leitura, ou no token que exige zerar antes com ordem ainda aberta (ai fica como esta, sem cartao).
+    public func limitAllowanceLeft(account: DerivedAccount, sell: Asset, venue: LimitOrderVenue, openTotal: BigUInt) async -> TradeAllowance? {
+        guard venue != .both, case .token(let contract) = sell.kind, let token = try? EVMAddress(contract), sell.chainID == chain.id,
+              let owner = try? EVMEngineSupport.account(account, chain: chain).address,
+              let decimals = UInt8(exactly: sell.decimals) else { return nil }
+        let spender = venue == .oneInch ? OneInchProtocol.router : CoWProtocol.vaultRelayer
+        guard let amounts = try? await services.chainState.allowances(chain: chain, owner: owner, pairs: [(token, spender)]),
+              let amount = amounts.first, amount > openTotal else { return nil }
+        _ = decimals
+        return TradeAllowance(asset: sell, spender: spender, spenderName: venue == .oneInch ? "1inch" : "CoW Swap", amount: amount, keep: openTotal)
+    }
+
+    /// C3 (B3): depois da reducao do token que exige zerar antes (USDT, duas transacoes) confirmar, a autorizacao ao livro relida
+    /// em duas fontes concordando. Abaixo de `openTotal` (a soma do que as ordens abertas daquele livro ainda vendem, calculada
+    /// agora por quem chama), a volta a `openTotal` EXATO (`restore`); senao, ou sem leitura, `nil`. Nunca acima da soma.
+    /// `ceiling`: o `keep` da reducao que confirmou; acima dele nao ha volta (baixo 7 do fecho de 08/12/2026).
+    public func limitAllowanceShort(account: DerivedAccount, sell: Asset, spender: EVMAddress, spenderName: String, openTotal: BigUInt,
+                                    ceiling: BigUInt) async -> TradeAllowance? {
+        guard !openTotal.isZero, openTotal <= ceiling, [CoWProtocol.vaultRelayer, OneInchProtocol.router].contains(spender), case .token(let contract) = sell.kind,
+              let address = try? EVMAddress(contract), sell.chainID == chain.id, let decimals = UInt8(exactly: sell.decimals),
+              let owner = try? EVMEngineSupport.account(account, chain: chain).address else { return nil }
+        let token = EVMToken(chain: chain, contract: address, symbol: sell.symbol, decimals: decimals)
+        guard let state = try? await services.reader.tokenState(token: token, owner: owner, spender: spender),
+              let current = state.allowance, current < openTotal else { return nil }
+        var back = TradeAllowance(asset: sell, spender: spender, spenderName: spenderName, amount: current, keep: openTotal, restore: true)
+        back.restoreCeiling = ceiling
+        return back
+    }
+
+    public func planRevoke(_ allowance: TradeAllowance, walletID: UUID, account: DerivedAccount, nonceQueue: PendingNonceQueue?) async throws -> SigningPlan {
+        do {
+            let signer = try EVMEngineSupport.account(account, chain: chain)
+            guard allowance.asset.chainID == chain.id, case .token(let contract) = allowance.asset.kind, let address = try? EVMAddress(contract),
+                  let decimals = UInt8(exactly: allowance.asset.decimals) else { throw EVMEngineFailure.assetNotListed }
+            let token = EVMToken(chain: chain, contract: address, symbol: allowance.asset.symbol, decimals: decimals)
+            // B2: reduzir (manter um valor) so a autorizacao de livro de ordem limite; o teto e conferido na leitura (`readRevoke`).
+            if !allowance.keep.isZero, ![CoWProtocol.vaultRelayer, OneInchProtocol.router].contains(allowance.spender) {
+                throw EVMEngineFailure.assetNotListed
+            }
+            // C3: a volta ao que as ordens abertas usam, so de baixo para cima e so ate `keep` (conferido na leitura e no plano).
+            if allowance.restore {
+                // Baixo 7: o teto tambem no motor. Sem o `keep` da reducao, ou com a volta acima dele, nada e montado.
+                guard !allowance.keep.isZero, let ceiling = allowance.restoreCeiling, allowance.keep <= ceiling else {
+                    throw EVMEngineFailure.assetNotListed
+                }
+                let read = try await services.chainState.readRestore(chain: chain, owner: signer.address, token: address, spender: allowance.spender,
+                                                                     localNextNonce: nonceQueue?.nextNonce, keep: allowance.keep)
+                return try EVMPlanner.planRevoke(walletID: walletID, account: signer, token: token, spender: allowance.spender,
+                                                 state: read.network.applying(nonceQueue), tokenState: read.token, keep: allowance.keep, restore: true)
+            }
+            let read = try await services.chainState.readRevoke(chain: chain, owner: signer.address, token: address, spender: allowance.spender,
+                                                                localNextNonce: nonceQueue?.nextNonce, keep: allowance.keep)
+            return try EVMPlanner.planRevoke(walletID: walletID, account: signer, token: token, spender: allowance.spender,
+                                             state: read.network.applying(nonceQueue), tokenState: read.token, keep: allowance.keep)
+        } catch {
+            throw EVMEngineMessages.userFacing(error, .sendPlan, chain: chain)
+        }
+    }
+}
+
+/// O andamento de um envio de ordem limite (`LimitSubmitProgress`): quantos passos ela tem e para onde o aviso vai. So avisa.
+struct LimitSubmitSteps: Sendable {
+    let total: Int
+    let report: @Sendable (LimitSubmitProgress) -> Void
+
+    func emit(_ step: LimitSubmitProgress.Step, at index: Int) {
+        report(LimitSubmitProgress(step: step, index: index, total: total))
+    }
+
+    /// A troca pela CoW e quem nao pediu o andamento.
+    static let silent = LimitSubmitSteps(total: 1, report: { _ in })
 }

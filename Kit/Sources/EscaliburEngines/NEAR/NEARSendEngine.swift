@@ -48,8 +48,9 @@ struct NEARSendEngine: SendEngine {
             let order = try Order(request)
             let state = try await chainState(order)
             let cost = NEARTransferCost.transfer(to: order.destination, destinationExists: state.destination != nil, rules: state.rules)
-            return Spendable(
-                amount: NEARPlanner.maximumSendable(to: order.destination, state: state),
+            return .native(
+                maximum: NEARPlanner.maximumSendable(to: order.destination, state: state),
+                free: state.sender.liquid(storageAmountPerByte: state.rules.storageAmountPerByte), fee: cost.reserved, chain: .near,
                 reserveNote: NEAREngineText.reserveNote(state.sender, rules: state.rules),
                 feeNote: NEAREngineText.feeNote(cost)
             )

@@ -87,10 +87,14 @@ public struct SolanaSwapIntent: Sendable, Equatable {
     /// oraculo do app). Sem ele, so dois stablecoins da lista trocam (a paridade e a
     /// referencia); qualquer outro par recusa.
     public let reference: TradeMarketReference
+    /// O desvio abaixo da referencia que o dono aceitou na tela (`TradeRequest.acceptedBelowMarketBps`). Decisao do dono em
+    /// 09/12/2026, o criterio da EVM: a rota mais de 5% pior que a referencia so e montada se o desvio dela couber no aceite
+    /// (`TradeMarketGap.covers`: a mesma faixa, no maximo 1 ponto pior). `nil`: sem aceite, e acima de 5% recusa.
+    public let acceptedBelowMarketBps: Int?
 
     public init(
         sell: SolanaSwapAsset, buy: SolanaSwapAsset, amountIn: BigUInt, slippageBps: UInt16, minimumOutShown: BigUInt? = nil,
-        reference: TradeMarketReference = .none
+        reference: TradeMarketReference = .none, acceptedBelowMarketBps: Int? = nil
     ) {
         self.sell = sell
         self.buy = buy
@@ -98,6 +102,7 @@ public struct SolanaSwapIntent: Sendable, Equatable {
         self.slippageBps = slippageBps
         self.minimumOutShown = minimumOutShown
         self.reference = reference
+        self.acceptedBelowMarketBps = acceptedBelowMarketBps
     }
 }
 
@@ -186,9 +191,12 @@ public enum SolanaSwapError: Error, Equatable, Sendable {
     case simulationUnavailable
     /// Outra conta de token do dono perde saldo na simulacao.
     case simulationTouchedOtherAccount(SolanaPublicKey)
+    /// A rota pede para gravar numa conta de token que ANTES da transacao e do dono, nao e a vendida nem a comprada, e de
+    /// que a carteira nao tem o saldo de antes para conferir (pentest final, S1).
+    case routeWritesOtherOwnerAccount(SolanaPublicKey)
     /// Par que nao e de dois stablecoins, sem preco de referencia de fora da Jupiter.
     case noPriceReference
-    /// A cotacao fica mais de 5% pior que o preco de referencia.
+    /// A rota fica mais de 5% pior que o preco de referencia, fora do aceite do dono (`SolanaSwapIntent.acceptedBelowMarketBps`).
     case priceFarFromReference(deviationBps: Int)
 }
 
@@ -238,7 +246,8 @@ public enum SolanaSwapPlanner {
 
     public static func draft(
         walletID: UUID, owner: SolanaOwner, intent: SolanaSwapIntent, proposal: SolanaSwapProposal,
-        lookupTables: [SolanaAddressLookupTable], accounts: SolanaSwapAccounts, network: SolanaNetworkState, now: Date = .now
+        lookupTables: [SolanaAddressLookupTable], accounts: SolanaSwapAccounts, routeAccounts: [SolanaAccountSnapshot],
+        network: SolanaNetworkState, now: Date = .now
     ) throws -> SolanaSwapDraft {
         do {
             try SolanaPlanner.checkOwner(owner)
@@ -281,6 +290,11 @@ public enum SolanaSwapPlanner {
         }
         try checkRoute(route, intent: intent, amountIn: amountIn, proposal: proposal, owner: me, source: sourceAccount, destination: destinationAccount)
         let deviation = try checkReference(intent, quoted: route.quotedOutAmount)
+
+        try checkRouteAccounts(
+            proposal.swapInstruction, before: routeAccounts, owner: me, source: sourceAccount, destination: destinationAccount,
+            guarded: accounts.guarded
+        )
 
         // Contas de token do dono.
         if !sell.isNativeSOL {
@@ -333,6 +347,9 @@ public enum SolanaSwapPlanner {
         for guarded in accounts.guarded where !simulationAccounts.contains(guarded.address) {
             simulationAccounts.append(guarded.address)
         }
+        // As contas gravaveis da rota NAO entram na simulacao: a resposta traria os dados inteiros de cada uma (pools de
+        // megabytes, acima do teto de 4 MB do `HTTPClient`), e o estado final nao ve a conta fechada ou entregue dentro da
+        // transacao. Elas sao conferidas pelo estado de ANTES (`checkRouteAccounts`).
         return SolanaSwapDraft(
             message: message, simulationTransactionBase64: SolanaSimulationEncoding.unsignedTransactionBase64(message),
             simulationAccounts: simulationAccounts, route: route, walletID: walletID, owner: owner, intent: intent, proposal: proposal,
@@ -503,21 +520,65 @@ public enum SolanaSwapPlanner {
         }
     }
 
+    /// A cotacao do `/quote` (pedida sem o endereco do dono), conferida antes de ir a
+    /// tela: os mints e o valor pedidos, a tolerancia pedida, nenhuma taxa de plataforma,
+    /// o minimo igual a formula que a rota aplica na cadeia e o preco de referencia de fora
+    /// da Jupiter. Devolve o minimo a mostrar e o desvio contra a referencia; o plano monta a rota com o dono e recusa
+    /// garantir menos que o minimo (`minimumOutShown`). O desvio nao recusa a cotacao (decisao do dono em 09/12/2026, o
+    /// criterio da EVM): acima de 5% a tela avisa e pede o aceite, e o plano confere o aceite (`checkReference`).
+    public static func checkOffer(
+        _ offer: SolanaSwapQuote, intent: SolanaSwapIntent, sellMint: SolanaPublicKey, buyMint: SolanaPublicKey, amountIn: UInt64
+    ) throws -> (minimum: UInt64, deviationBps: Int?) {
+        guard offer.inputMint == sellMint, offer.outputMint == buyMint else { throw SolanaSwapError.routeMintMismatch }
+        guard offer.inAmount == amountIn else { throw SolanaSwapError.inAmountMismatch(expected: amountIn, found: offer.inAmount) }
+        guard offer.slippageBps == intent.slippageBps else {
+            throw SolanaSwapError.slippageMismatch(expected: intent.slippageBps, found: offer.slippageBps)
+        }
+        guard offer.platformFeeBps == nil || offer.platformFeeBps == escaliburFeeBps else {
+            throw SolanaSwapError.platformFee(offer.platformFeeBps ?? 0)
+        }
+        let minimum = JupiterRoute.minimumOut(quoted: offer.outAmount, slippageBps: intent.slippageBps)
+        guard minimum > 0 else { throw SolanaSwapError.zeroMinimum }
+        guard minimum == offer.otherAmountThreshold else {
+            throw SolanaSwapError.minimumMismatch(proposal: offer.otherAmountThreshold, route: minimum)
+        }
+        let deviation = try referenceDeviation(intent, quoted: offer.outAmount)
+        return (minimum, deviation)
+    }
+
+    /// A taxa de rede que a cotacao mostra: o limite maximo de CU ao preco sugerido, com o
+    /// teto da carteira. A real, medida na simulacao do plano, sai menor.
+    public static func quoteFee(_ network: SolanaNetworkState) -> BigUInt {
+        let units = SolanaLimits.maxComputeUnitLimit
+        return SolanaPlanner.networkFee(price: SolanaPlanner.cappedPrice(network.suggestedComputeUnitPrice, units: units), units: units)
+    }
+
     /// O preco de referencia de fora da Jupiter (auditoria 2, A2): a Jupiter propoe rota,
     /// cotacao e minimo, e sem outra fonte ela escolheria sozinha quanto o dono recebe.
-    /// Com referencia, a cotacao mais de 5% pior recusa; dois stablecoins da lista usam a
-    /// paridade; qualquer outro par sem referencia recusa.
+    /// Com referencia, a rota mais de 5% pior so e montada com o aceite do dono que a cobre (`TradeMarketGap.covers`; antes
+    /// de 09/12/2026, recusava sempre); dois stablecoins da lista usam a paridade; qualquer outro par sem referencia recusa.
     static func checkReference(_ intent: SolanaSwapIntent, quoted: UInt64) throws -> Int? {
+        do {
+            return try reference(intent).check(expected: BigUInt(quoted), accepted: intent.acceptedBelowMarketBps)
+        } catch TradeRefusal.priceFarFromOracle(let deviation) {
+            throw SolanaSwapError.priceFarFromReference(deviationBps: deviation)
+        }
+    }
+
+    /// O desvio da cotacao contra a referencia, sem recusar por ele (a cotacao da tela). Sem referencia, fora dois
+    /// stablecoins da lista, recusa, como sempre.
+    static func referenceDeviation(_ intent: SolanaSwapIntent, quoted: UInt64) throws -> Int? {
+        try reference(intent).deviationBps(expected: BigUInt(quoted))
+    }
+
+    /// A referencia da troca: a do oraculo ou, entre dois stablecoins da lista, a paridade. Sem nenhuma, recusa.
+    static func reference(_ intent: SolanaSwapIntent) throws -> TradeMarketReference {
         var reference = intent.reference
         if reference.oracleOut == nil, let sell = listedStable(intent.sell), let buy = listedStable(intent.buy) {
             reference = TradeMarketReference(amountIn: intent.amountIn, sellDecimals: sell.decimals, buyDecimals: buy.decimals, sellPriceUSD: "1", buyPriceUSD: "1")
         }
         guard reference.oracleOut != nil else { throw SolanaSwapError.noPriceReference }
-        do {
-            return try reference.check(expected: BigUInt(quoted))
-        } catch TradeRefusal.priceFarFromOracle(let deviation) {
-            throw SolanaSwapError.priceFarFromReference(deviationBps: deviation)
-        }
+        return reference
     }
 
     /// O stablecoin da lista curada com este mint, com as mesmas casas.
@@ -658,12 +719,39 @@ public enum SolanaSwapPlanner {
         }
 
         // As outras contas de token do dono: a troca nao mexe nelas para baixo.
+        // Tambem a vigiada vazia: fechada ou entregue a outro dono dentro da transacao, o que entrasse nela depois iria para
+        // esse outro (ela e a excecao de `checkRouteAccounts`, e esta conferencia e o que a cobre).
         for before in draft.accounts.guarded where before.address != draft.sourceAccount && before.address != draft.destinationAccount {
-            guard before.exists, let held = before.tokenAmount, held > 0 else { continue }
+            guard before.exists, let held = before.tokenAmount else { continue }
             let after = try snapshot(before.address)
             guard after.exists, after.tokenMint == before.tokenMint, after.tokenOwner == me, let now = after.tokenAmount, now >= held else {
                 throw SolanaSwapError.simulationTouchedOtherAccount(before.address)
             }
+        }
+    }
+
+    /// As contas que a rota pode gravar, pelo estado de ANTES (pentest final, S1). A instrucao da Jupiter e aceita pelo
+    /// programa e pelos argumentos, e as contas que sobram vao para os pools: uma rota trocada (API comprometida) podia por
+    /// ali outra conta de token do dono, que um pool debitaria com a assinatura dele, fora dos mints vigiados.
+    ///
+    /// `before`: o estado de cada conta gravavel da instrucao lido antes da transacao, em dois provedores de acordo
+    /// (`SolanaNetworkReader.routeAccounts`). Conta de token (Token ou Token-2022) cujo dono ANTES e o usuario, que nao e
+    /// a vendida nem a comprada, recusa a rota. O estado final da simulacao nao serve para isto: a conta esvaziada e
+    /// FECHADA, ou com o dono trocado, dentro da propria transacao, no fim nao existe ou nao e mais do dono, e passava.
+    /// A excecao e a conta vigiada de um mint da lista que ja existia: dela a carteira tem o saldo de antes, e a simulacao
+    /// confere que ela continua do dono, com o mesmo mint e sem perder saldo (`checkSimulation`). Conta gravavel sem
+    /// estado de antes recusa: sem as duas fontes, nada e montado.
+    static func checkRouteAccounts(
+        _ instruction: SolanaInstruction, before: [SolanaAccountSnapshot], owner me: SolanaPublicKey, source: SolanaPublicKey,
+        destination: SolanaPublicKey, guarded: [SolanaAccountSnapshot]
+    ) throws {
+        let known = Set(guarded.filter { $0.exists && $0.tokenOwner == me }.map(\.address))
+        for meta in instruction.accounts where meta.isWritable {
+            let address = meta.publicKey
+            guard address != me, address != source, address != destination else { continue }
+            guard let state = before.first(where: { $0.address == address }) else { throw SolanaSwapError.simulationMissingAccount(address) }
+            guard state.exists, state.tokenOwner == me, !known.contains(address) else { continue }
+            throw SolanaSwapError.routeWritesOtherOwnerAccount(address)
         }
     }
 
@@ -705,8 +793,12 @@ public enum SolanaSwapPlanner {
         if !buy.isVerified { warnings.append(.unverifiedToken(symbol: buy.symbol)) }
         if !permanentRent.isZero { warnings.append(.activatesAccount(minimum: SolanaAmountText.sol(permanentRent))) }
         if let impact = draft.proposal.priceImpactPercent, impact > priceImpactWarningPercent {
-            warnings.append(.highPriceImpact(percent: impact))
+            // A partir de 15%, com a perda medida no esperado desta rota montada (09/12/2026): a revisao fica vermelha.
+            warnings.append(TradeImpactGap.reviewWarning(percent: impact, expectedOut: BigUInt(draft.route.quotedOutAmount)))
         }
+        // A rota abaixo do preco de mercado (acima de 5%, com o aceite do dono): a revisao repete o aviso do formulario, com o
+        // desvio medido nesta rota e, acima de 15%, a perda (decisao do dono em 09/12/2026, como na EVM).
+        warnings += TradeMarketGap.reviewWarnings(deviationBps: draft.referenceDeviationBps, expectedOut: BigUInt(draft.route.quotedOutAmount))
         if sell.isNativeSOL {
             let feePercent = SolanaPlanner.percent(fee, of: intent.amountIn)
             if feePercent > highFeePercent { warnings.append(.highFee(percentOfAmount: feePercent)) }

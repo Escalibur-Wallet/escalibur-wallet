@@ -274,6 +274,93 @@ public struct ValidatedBridgeQuote: Sendable, Equatable {
     }
 }
 
+/// A recotacao da revisao contra o que o formulario mostrou (`BridgeItem.minimumShown`).
+///
+/// O `outputAmount` do Across oscila alguns wei a cada pedido, e a revisao recusava "A cotacao mudou" a toda hora (visto
+/// em 08/12/2026). No Across quem escolhe o `outputAmount` do deposito e o depositante, e o relayer preenche se a
+/// diferenca entre o que entra e o que sai (a taxa dele) ainda paga o gas e o capital (docs do Across, "Fees"); o
+/// deposito que ninguem preenche so volta ao dono depois do prazo (2 h aqui) e do reembolso (mais umas 2 h). Por isso:
+/// - a queda de poeira (ate `pinPartsPerMillion`, 0,001% do mostrado): o deposito sai com exatamente o que a tela
+///   mostrou. Para o relayer e um fio da taxa dele; para o dono, o numero que ele viu;
+/// - a queda ate `bandBps` (5 bps): fixar custaria ao relayer uma fatia inteira da taxa, e o deposito podia ficar sem
+///   preenchimento. Vale a cotacao nova, e a revisao mostra o "Chega, no minimo" novo em destaque, antes da assinatura;
+/// - abaixo disso: "A cotacao mudou", como antes.
+/// CCTP e Legacy Mesh nao mudam: qualquer minimo menor que o mostrado recusa.
+public enum BridgeRequote {
+    public static let pinPartsPerMillion: UInt64 = 10
+    public static let bandBps: UInt64 = 5
+
+    public enum Outcome: Sendable {
+        /// A recotacao garante pelo menos o mostrado: vale ela.
+        case same(ValidatedBridgeQuote)
+        /// Across, queda de poeira: o deposito com o `outputAmount` que a tela mostrou.
+        case pinned(ValidatedBridgeQuote)
+        /// Across, queda dentro da faixa: a cotacao nova, com o minimo menor que o mostrado (`shown`) em destaque na revisao.
+        case lower(ValidatedBridgeQuote, shown: BigUInt)
+        /// Fora da faixa, ou outra rota: a tela pede para conferir de novo.
+        case changed
+
+        /// A cotacao que vira plano; `nil` em `changed`.
+        public var quote: ValidatedBridgeQuote? {
+            switch self {
+            case .same(let quote), .pinned(let quote), .lower(let quote, _): return quote
+            case .changed: return nil
+            }
+        }
+
+        /// O minimo que a tela tinha mostrado, quando o novo e menor.
+        public var loweredFrom: BigUInt? {
+            if case .lower(_, let shown) = self { return shown }
+            return nil
+        }
+
+        /// O destaque da revisao quando o minimo novo e menor que o mostrado, com os dois valores; `nil` nos outros casos.
+        public var loweredNotice: String? {
+            guard case .lower(let quote, let shown) = self else { return nil }
+            let receive = quote.intent.receive
+            return kitText("A cotação caiu um pouco. Agora chega, no mínimo, \(TradeText.amount(quote.minimumReceived, receive)). Antes eram \(TradeText.amount(shown, receive)).")
+        }
+    }
+
+    public static func settle(_ fresh: ValidatedBridgeQuote, shownMinimum shown: BigUInt?) -> Outcome {
+        guard let shown, fresh.minimumReceived < shown else { return .same(fresh) }
+        guard fresh.route == .across, !shown.isZero, let drop = shown.subtractingReportingUnderflow(fresh.minimumReceived) else { return .changed }
+        if drop * BigUInt(1_000_000) <= shown * BigUInt(pinPartsPerMillion), let pinned = try? fresh.pinningAcrossOutput(shown) {
+            return .pinned(pinned)
+        }
+        return drop * BigUInt(10_000) <= shown * BigUInt(bandBps) ? .lower(fresh, shown: shown) : .changed
+    }
+}
+
+extension ValidatedBridgeQuote {
+    /// O mesmo deposito do Across com outro `outputAmount` (o que a tela mostrou, um fio acima da recotacao): a taxa do
+    /// dono cai o mesmo fio, entao os tetos de taxa que a recotacao venceu continuam vencidos; o que chega nunca passa do
+    /// que sai. Tudo o mais (prazos, tokens, quem recebe) e o da recotacao.
+    func pinningAcrossOutput(_ output: BigUInt) throws -> ValidatedBridgeQuote {
+        guard route == .across, case .across(let transfer) = call, output >= transfer.outputAmount else { throw BridgeRefusal.quoteMismatch("valor") }
+        let inputDecimals = intent.asset.decimals(on: intent.from)
+        let outputDecimals = intent.asset.decimals(on: intent.to)
+        let delivered = BridgeAsset.rescale(output, from: outputDecimals, to: inputDecimals)
+        guard delivered <= intent.amount, !delivered.isZero,
+              BridgeAsset.fits(output, outputDecimals: outputDecimals, within: intent.amount, inputDecimals: inputDecimals)
+        else { throw BridgeRefusal.quoteMismatch("valor") }
+        let fee = intent.amount - delivered
+        guard fee <= bridgeFee else { throw BridgeRefusal.quoteMismatch("valor") }
+        let pinned = AcrossTransfer(
+            originChainID: transfer.originChainID, destinationChainID: transfer.destinationChainID, owner: transfer.owner,
+            recipient: transfer.recipient, inputToken: transfer.inputToken, outputToken: transfer.outputToken,
+            inputAmount: transfer.inputAmount, outputAmount: output, exclusiveRelayer: transfer.exclusiveRelayer,
+            quoteTimestamp: transfer.quoteTimestamp, fillDeadline: transfer.fillDeadline, exclusivityDeadline: transfer.exclusivityDeadline,
+            nativeInput: transfer.nativeInput
+        )
+        return ValidatedBridgeQuote(
+            intent: intent, route: route, call: .across(pinned), to: to, value: pinned.value, data: try AcrossCalldata.encode(pinned),
+            spender: spender, minimumReceived: output, expectedReceived: output, bridgeFee: fee, estimatedSeconds: estimatedSeconds,
+            createdAt: createdAt
+        )
+    }
+}
+
 /// O que a cotacao precisa vencer para virar transacao.
 public enum BridgeValidator {
     /// Taxa rapida do CCTP: ate 2 bps (vistos 1 a 1,4). Padrao: zero.

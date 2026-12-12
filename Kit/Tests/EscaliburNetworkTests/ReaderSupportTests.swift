@@ -1,6 +1,9 @@
-import EscaliburChains
+@testable import EscaliburChains
 import EscaliburCore
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import Testing
 @testable import EscaliburNetwork
 
@@ -145,6 +148,76 @@ struct ReaderSupportTests {
         var rejected = BroadcastTally()
         rejected.add(.failure(ReaderError.broadcastRejected(.insufficientFunds, code: "-32000")), provider: providers[0])
         #expect(throws: ReaderError.broadcastRejected(.insufficientFunds, code: "-32000")) { _ = try rejected.receipt(chainID: "ethereum", id: "0x1") }
+    }
+
+    @Test("Transmissao fora da EVM: um recusa e outro fica em silencio nao e recusa (ninguem sabe se saiu); todos recusando, sim; a EVM segue com o motivo")
+    func tallyRefusalNeedsEveryAnswer() throws {
+        let providers = testProviders("a", "b")
+        let refusal = ReaderError.broadcastRejected(.insufficientFunds, code: "-32000")
+        // Um recusou, o outro nao respondeu.
+        for silent in [true, false] {
+            var tally = BroadcastTally()
+            tally.add(.failure(refusal), provider: providers[silent ? 0 : 1])
+            tally.add(.failure(HTTPClient.Failure.timeout), provider: providers[silent ? 1 : 0])
+            // Fora da EVM: transmissao nao confirmada, com o motivo da recusa para o detalhe da tela (08/12/2026; antes saia o
+            // erro de quem ficou em silencio, e o motivo se perdia).
+            #expect(throws: BroadcastUnanswered(reason: .insufficientFunds, code: "-32000")) {
+                _ = try tally.receipt(chainID: "ton", id: "x", refusalNeedsEveryAnswer: true)
+            }
+            // Na EVM o motivo continua chegando ao motor (nonce baixo, fundos).
+            #expect(throws: refusal) { _ = try tally.receipt(chainID: "ethereum", id: "0x1") }
+        }
+        // 429 e 403 nao sao silencio: o provedor nem processou. Com o outro recusando, e recusa, com o motivo; o 5xx segue
+        // como silencio.
+        for (status, isRefusal) in [(429, true), (403, true), (503, false), (500, false)] {
+            var tally = BroadcastTally()
+            tally.add(.failure(refusal), provider: providers[0])
+            tally.add(.failure(HTTPClient.Failure.status(status)), provider: providers[1])
+            if isRefusal {
+                #expect(throws: refusal) { _ = try tally.receipt(chainID: "ton", id: "x", refusalNeedsEveryAnswer: true) }
+            } else {
+                #expect(throws: BroadcastUnanswered.self) { _ = try tally.receipt(chainID: "ton", id: "x", refusalNeedsEveryAnswer: true) }
+            }
+            #expect(throws: refusal) { _ = try tally.receipt(chainID: "ethereum", id: "0x1") }
+        }
+        // So 429: o erro deles, como antes (os motores dizem para esperar e tentar de novo). Com silencio junto, o do silencio.
+        var limited = BroadcastTally()
+        limited.add(.failure(HTTPClient.Failure.status(429)), provider: providers[0])
+        limited.add(.failure(HTTPClient.Failure.status(429)), provider: providers[1])
+        #expect(throws: HTTPClient.Failure.status(429)) { _ = try limited.receipt(chainID: "ton", id: "x", refusalNeedsEveryAnswer: true) }
+        limited.add(.failure(HTTPClient.Failure.timeout), provider: providers[0])
+        #expect(throws: HTTPClient.Failure.timeout) { _ = try limited.receipt(chainID: "ton", id: "x", refusalNeedsEveryAnswer: true) }
+        // Todos responderam e todos recusaram: recusa, com o motivo do primeiro.
+        var all = BroadcastTally()
+        all.add(.failure(refusal), provider: providers[0])
+        all.add(.failure(ReaderError.broadcastRejected(.other, code: "x")), provider: providers[1])
+        #expect(throws: refusal) { _ = try all.receipt(chainID: "ton", id: "x", refusalNeedsEveryAnswer: true) }
+        // Um aceitou: aceita, com ou sem silencio do outro.
+        var accepted = BroadcastTally()
+        accepted.add(.success("x"), provider: providers[0])
+        accepted.add(.failure(HTTPClient.Failure.timeout), provider: providers[1])
+        #expect(try accepted.receipt(chainID: "ton", id: "x", refusalNeedsEveryAnswer: true).acceptedBy == ["a"])
+        // Ninguem respondeu: o erro da rede, como antes.
+        var nobody = BroadcastTally()
+        nobody.add(.failure(HTTPClient.Failure.offline), provider: providers[0])
+        #expect(throws: HTTPClient.Failure.offline) { _ = try nobody.receipt(chainID: "ton", id: "x", refusalNeedsEveryAnswer: true) }
+    }
+
+    @Test("Gas da simulacao: a rede so para de perguntar quando duas fontes fecham em toda chamada; a regra e a mesma do leitor EVM")
+    func simulationGasCloses() {
+        func simulation(_ source: String, _ gas: [UInt64], success: Bool = true) -> TradeSimulation {
+            TradeSimulation(source: source, calls: gas.map { TradeSimulatedCall(success: success, gasUsed: $0, logs: []) })
+        }
+        #expect(TradeStateReader.gasCloses([simulation("a", [46_000, 300_000]), simulation("b", [46_000, 310_000])]))
+        // Uma fonte dizendo pouco na troca: nao fecha, e a rede pergunta a mais um operador.
+        #expect(!TradeStateReader.gasCloses([simulation("a", [46_000, 300_000]), simulation("b", [46_000, 60_000])]))
+        #expect(TradeStateReader.gasCloses([simulation("a", [46_000, 300_000]), simulation("b", [46_000, 60_000]), simulation("c", [46_000, 305_000])]))
+        // Forma errada ou chamada que falhou: a conferencia recusa pelo motivo dela, sem mais perguntas.
+        #expect(TradeStateReader.gasCloses([simulation("a", [46_000]), simulation("b", [46_000, 60_000])]))
+        #expect(TradeStateReader.gasCloses([simulation("a", [300_000]), simulation("b", [60_000], success: false)]))
+        for measures in [[21_000, 21_000], [100_000, 120_000], [100_000, 120_001], [60_000, 100_000], [60_000, 100_000, 104_000], [100_000], []] as [[UInt64]] {
+            #expect(TradeSimulationCheck.agreedGas(measures) == EVMReader.agreedGasEstimate(measures), "\(measures)")
+        }
     }
 
     @Test("Mensagens de erro de no EVM classificadas sem guardar o texto")

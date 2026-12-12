@@ -1,3 +1,4 @@
+import EscaliburCore
 import SwiftUI
 
 /// As versoes do firmware da Escalibur Cold publicadas, com a impressao digital de cada uma: compiladas no app, como a
@@ -14,7 +15,8 @@ enum ColdFirmwareCatalog {
     }
 
     /// Da mais antiga para a mais nova: a ultima e a que o app mostra. A 2.13.1.1 (28/11/2026), a 2.13.1.2
-    /// (29/11/2026, `ba5edbddf`) e a 2.13.1.3 (30/11/2026, `f169dfc14`, com a tela Receber do celular).
+    /// (29/11/2026, `ba5edbddf`), a 2.13.1.3 (30/11/2026, `f169dfc14`, com a tela Receber do celular) e a 2.13.1.5
+    /// (09/12/2026, `70a9b112e`, as correcoes do pentest final; a 2.13.1.4 nunca foi publicada).
     static let published: [Release] = [
         Release(version: "2.13.1.1",
                 fingerprint: "0d3f0d7065259cf01fe05a7fb0ba93c7f36d37c124367dfb87903b616ee0fe75",
@@ -25,9 +27,20 @@ enum ColdFirmwareCatalog {
         Release(version: "2.13.1.3",
                 fingerprint: "b9c3893bcb7e180d4c1d427b7f1ac2090a887870bb4afb67b475a58f449cb1d8",
                 firmwareCode: "a99b56fda21a589082dac08997b17727d2ce2ef9dcdceed6065956bb63ab7479"),
+        Release(version: "2.13.1.5",
+                fingerprint: "1bf7b33abba6eed46fbd317afe94bb151ccd2cc26ece98a7639acc1e27419fac",
+                firmwareCode: "dd3e2de28c3f9d734800e3c2140b8c264dd3da2dc08e6448befdcac3d8b3d269"),
     ]
 
     static var latest: Release? { published.last }
+
+    /// O aparelho informa uma versao mais nova que a ultima deste catalogo (o app ficou para tras): a impressao digital que
+    /// o app tem e de uma versao anterior a do aparelho, e nao serve de referencia para ela (pentest final, 07/12/2026).
+    /// "Versao antiga" e o que nao e numero de versao nunca contam como mais novos.
+    static func deviceIsAhead(reported: String?, latest: Release? = ColdFirmwareCatalog.latest) -> Bool {
+        guard let reported, let latest else { return false }
+        return ReleaseManifest.isNewer(reported, than: latest.version)
+    }
 }
 
 extension WalletMeta {
@@ -51,16 +64,32 @@ struct ColdFirmwareView: View {
     let reported: String?
     var latest: ColdFirmwareCatalog.Release? = ColdFirmwareCatalog.latest
 
+    /// O aparelho esta numa versao que este app ainda nao conhece: nenhuma impressao e mostrada.
+    private var ahead: Bool { ColdFirmwareCatalog.deviceIsAhead(reported: reported, latest: latest) }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 VStack(spacing: Space.xs) {
                     fact(String(localized: "Versão informada pelo aparelho"), reported ?? String(localized: "Ainda não informada"))
-                    fact(String(localized: "Versão mais nova publicada"), latest?.version ?? String(localized: "Nenhuma ainda"))
+                    fact(ahead ? String(localized: "Versão mais nova que este app conhece") : String(localized: "Versão mais nova publicada"),
+                         latest?.version ?? String(localized: "Nenhuma ainda"))
                 }
                 .padding(.top, Space.md)
 
-                if let latest {
+                if ahead {
+                    // A impressao que o app tem e de uma versao anterior a do aparelho: nao aparece como referencia.
+                    HStack(alignment: .top, spacing: Space.sm) {
+                        Image(systemName: "info.circle").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.inkSoft).padding(.top, 2)
+                        Text("Seu aparelho informa uma versão mais nova que a que este app conhece. Atualize o app para ver a impressão digital dela.")
+                            .typeStyle(.note).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(Space.md)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(ColdCard())
+                    .padding(.top, Space.lg)
+                    .accessibilityIdentifier("fria-firmware-mais-novo")
+                } else if let latest {
                     Text("Impressão digital publicada da \(latest.version)").typeStyle(.note).foregroundStyle(Palette.inkSoft).padding(.top, Space.lg)
                     Text(verbatim: Self.groups(latest.fingerprint))
                         .font(.system(size: 13, weight: .medium, design: .monospaced)).foregroundStyle(Palette.ink)
@@ -89,6 +118,7 @@ struct ColdFirmwareView: View {
                     }
                 }
 
+                if !ahead {
                 HStack(alignment: .top, spacing: Space.sm) {
                     Image(systemName: "info.circle").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.inkSoft).padding(.top, 2)
                     VStack(alignment: .leading, spacing: 2) {
@@ -101,6 +131,7 @@ struct ColdFirmwareView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(ColdCard())
                 .padding(.top, Space.lg)
+                }
 
                 Text("A atualização é feita no aparelho, em Aparelho, Atualizar firmware, com o cabo ligado a um computador.")
                     .typeStyle(.note).foregroundStyle(Palette.inkSoft).padding(.top, Space.md).fixedSize(horizontal: false, vertical: true)

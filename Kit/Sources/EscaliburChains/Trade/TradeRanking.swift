@@ -123,7 +123,8 @@ public enum TradeRanking {
         var needsApproval = false
         if case .token(let token) = intent.sell {
             let current = costs.allowances[quote.spender] ?? 0
-            if current < intent.amountIn {
+            // Diferente do exato (maior tambem): o plano reduz para o exato (08/12/2026), e a autorizacao custa.
+            if current != intent.amountIn {
                 needsApproval = true
                 let count: UInt64 = EVMPlanner.requiresZeroFirstApproval(token) && !current.isZero ? 2 : 1
                 wei = wei + BigUInt(costs.approveGas * count) * costs.gasPriceWei + costs.l1FeePerTransactionWei * BigUInt(count)

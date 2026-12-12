@@ -37,6 +37,12 @@ data class Linha(
     val grafico: String? = coingecko,
     /** A logo embarcada: a da moeda da lista ou, no reconhecido, a da moeda que ele e quando a lista embarcada confirma o contrato. */
     val logo: String? = coingecko,
+    /** Token que chegou sozinho e o dono nunca trocou: o valor e estimativa de uma fonte so, fora do total (C1). */
+    val foraDoTotal: Boolean = false,
+    /** A moeda custom imita uma protegida: o selo vira "Suspeito" (C3). */
+    val imita: Boolean = false,
+    /** As redes em que a carteira recebe esta moeda, com saldo ou nao: a pergunta "Em qual rede receber?". Vazio: as da linha. */
+    val receber: List<Posicao> = emptyList(),
 )
 
 /** Um token fora da lista conferida. */
@@ -48,6 +54,10 @@ data class Outro(
     val idDoCatalogo: String? = null,
     /** A logo embarcada que o token pode mostrar, conferida pelo nucleo (sem alto risco, suspeita nem imitacao). */
     val logoConfirmada: String? = null,
+    /** O valor e estimativa de uma fonte so, fora do total: o token so chegou (C1). */
+    val foraDoTotal: Boolean = true,
+    /** C5: o nome da ponte do embrulhado isento de imitacao, ao lado da rede ("na Polygon · Wormhole"), como no iOS. */
+    val ponte: String? = null,
 )
 
 @Immutable
@@ -57,6 +67,12 @@ data class Retrato(
     val atualizado: Date?, val semRede: Boolean, val tokensDesconhecidos: Int, val moeda: String, val bitcoin: Map<String, Double>,
     /** Os outros sem suspeita, escondidos ou nao: o Gerenciar ativos lista todos. */
     val todosOsOutros: List<Outro> = emptyList(),
+    /** O valor estimado dos tokens a mostra que ficaram fora do total, e quantos sao: a linha discreta sob o total. */
+    val valorForaDoTotal: Double = 0.0,
+    val tokensForaDoTotal: Int = 0,
+    /** Algum saldo desta leitura ainda pode chegar (as novas tentativas incluidas): sem isto, o Enviar ja pode dizer "nada para
+     *  enviar", sem esperar as cotacoes (09/12/2026). Antes do primeiro retrato, vale o `carregando`. */
+    val lendoSaldos: Boolean = carregando,
 ) {
     /** Um valor na moeda do app levado para outra unidade, pela cotacao do bitcoin. */
     fun converter(valor: Double, unidade: String): Double? {
@@ -74,10 +90,7 @@ data class Retrato(
         private fun linha(json: JSONObject) = Linha(
             id = json.getString("id"), simbolo = json.getString("simbolo"), nome = json.getString("nome"),
             coingecko = json.optString("coingecko").takeIf { it.isNotEmpty() && it != "null" }, estavel = json.optBoolean("estavel"),
-            posicoes = json.getJSONArray("posicoes").objetos().map {
-                Posicao(it.getString("rede"), it.getString("redeNome"), it.getString("ativo"), it.getString("quantidade"),
-                        it.getString("disponivel"), it.getInt("casas"), it.optString("contrato").takeIf { c -> c.isNotEmpty() && c != "null" })
-            },
+            posicoes = json.getJSONArray("posicoes").objetos().map(::posicao),
             preco = if (json.has("preco")) json.getDouble("preco") else null,
             variacao24h = if (json.has("variacao24h")) json.getDouble("variacao24h") else null,
             valor = if (json.has("valor")) json.getDouble("valor") else null,
@@ -85,6 +98,13 @@ data class Retrato(
             custom = json.optBoolean("custom"), conferido = json.optBoolean("conferido", true),
             grafico = json.optString("grafico").takeIf { it.isNotEmpty() && it != "null" },
             logo = json.optString("logo").takeIf { it.isNotEmpty() && it != "null" },
+            foraDoTotal = json.optBoolean("foraDoTotal"), imita = json.optBoolean("imita"),
+            receber = json.optJSONArray("receber").objetos().map(::posicao),
+        )
+
+        private fun posicao(json: JSONObject) = Posicao(
+            json.getString("rede"), json.getString("redeNome"), json.getString("ativo"), json.getString("quantidade"),
+            json.getString("disponivel"), json.getInt("casas"), json.optString("contrato").takeIf { c -> c.isNotEmpty() && c != "null" },
         )
 
         private fun outro(json: JSONObject) = Outro(
@@ -94,6 +114,8 @@ data class Retrato(
             suspeito = json.optBoolean("suspeito"), variacao24h = if (json.has("variacao24h")) json.getDouble("variacao24h") else null,
             idDoCatalogo = json.optString("idDoCatalogo").takeIf { it.isNotEmpty() },
             logoConfirmada = json.optString("logoConfirmada").takeIf { it.isNotEmpty() },
+            foraDoTotal = json.optBoolean("foraDoTotal", true),
+            ponte = json.optString("ponte").takeIf { it.isNotEmpty() && it != "null" },
         )
 
         fun de(json: JSONObject): Retrato {
@@ -112,6 +134,8 @@ data class Retrato(
                 moeda = json.optString("moeda", "usd"),
                 bitcoin = bitcoin?.keys()?.asSequence()?.associateWith { bitcoin.getDouble(it) } ?: emptyMap(),
                 todosOsOutros = json.optJSONArray("todosOsOutros")?.objetos()?.map(::outro).orEmpty(),
+                valorForaDoTotal = json.optDouble("valorForaDoTotal", 0.0), tokensForaDoTotal = json.optInt("tokensForaDoTotal"),
+                lendoSaldos = json.optBoolean("lendoSaldos", json.optBoolean("carregando")),
             )
         }
     }

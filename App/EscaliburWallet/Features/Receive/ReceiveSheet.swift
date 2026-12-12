@@ -114,6 +114,13 @@ struct ReceiveSheet: View {
     @State private var coldCheck: ColdCheckRoute?
     @State private var path = NavigationPath()
     @State private var openedInitial = false
+    /// O endereco ja conferido no toque do Compartilhar: a folha do sistema abre com ele.
+    @State private var sharing: SharedAddress?
+
+    struct SharedAddress: Identifiable {
+        let id = UUID()
+        let text: String
+    }
 
     struct AddPick: Identifiable {
         let id = UUID()
@@ -197,6 +204,8 @@ struct ReceiveSheet: View {
         .fullScreenCover(item: $coldCheck) { route in
             ColdCheckAddressFlow(model: ColdCheckModel(chain: route.chain, address: route.address, wallet: wallet)) { coldCheck = nil }
         }
+        // A folha "Remover contrato desta conta" do aviso de delegacao fica aqui, e nao no botao que some com a marca (A5).
+        .removeDelegationHost()
     }
 
     /// A moeda tocada na busca do Mercado, ja na tela das redes, sem animar a entrada. Uma vez so, e nunca com a carteira
@@ -691,14 +700,21 @@ struct ReceiveSheet: View {
                                 catalog: (coin: CatalogCoin, network: CatalogCoin.Network)? = nil,
                                 moreNetworks: ReceiveCoin? = nil) -> some View {
         Group {
+            // A recusa leva o mesmo seletor de rede do endereco: o dono troca para outra rede da moeda sem voltar (09/12/2026). A rede
+            // recusada continua sem endereco, sem copiar e sem QR; a escolhida passa por estas mesmas conferencias.
+            let switcher = (asset: asset, siblings: siblings, key: key)
             if let mark = wallet?.foreignControl(on: chain) {
-                foreignBlocked(mark, chain: chain)
+                foreignBlocked(mark, chain: chain, switcher: switcher)
             } else if wallet.map({ !$0.receives(on: chain) }) == true {
-                tronForeignBlocked()
+                tronForeignBlocked(chain: chain, switcher: switcher)
             } else if let wallet, let owner = session.markedElsewhere(wallet, on: chain) {
                 // O mesmo endereco em outra carteira deste aparelho, com a marca: a so de observacao dele tambem nao mostra
                 // (pedido do dono, 15/11/2026, a forma mais segura).
-                if let mark = owner.foreignControl(on: chain) { foreignBlocked(mark, chain: chain, owner: owner) } else { tronForeignBlocked(owner: owner) }
+                if let mark = owner.foreignControl(on: chain) {
+                    foreignBlocked(mark, chain: chain, owner: owner, switcher: switcher)
+                } else {
+                    tronForeignBlocked(owner: owner, chain: chain, switcher: switcher)
+                }
             } else if let wallet, !wallet.showsReceiveAddress(on: chain, waited: releasedChain == releaseKey(chain),
                                                               chainOff: session.metadata.settings.disabledChainIDs.contains(chain.id)) {
                 // A quente mostra ja a rede ja lida, e a ainda nao lida depois da espera, mesmo sem resposta da rede, com o aviso;
@@ -802,7 +818,9 @@ struct ReceiveSheet: View {
     /// Outra chave, conta ou contrato no controle desta conta nesta rede (auditoria 8, 14/11/2026): o endereco nao aparece,
     /// como na Tron. O aviso diz o que foi visto e o que fazer.
     /// `owner`: a outra carteira deste aparelho com o mesmo endereco, onde a marca foi vista.
-    private func foreignBlocked(_ mark: ForeignControl, chain: Chain, owner: WalletMeta? = nil) -> some View {
+    /// `switcher`: a moeda, as formas dela e a chave da escolha, para o seletor de rede (`receber-rede`) embaixo do aviso.
+    private func foreignBlocked(_ mark: ForeignControl, chain: Chain, owner: WalletMeta? = nil,
+                                switcher: (asset: Asset, siblings: [Asset], key: String)) -> some View {
         VStack(alignment: .leading, spacing: Space.sm) {
             if preselected != nil { HStack { Spacer(); closeButton } }
             Text(chain.name).typeStyle(.title).foregroundStyle(Palette.ink)
@@ -821,6 +839,11 @@ struct ReceiveSheet: View {
             }
             Text("Por isso o app não mostra este endereço.").typeStyle(.body).foregroundStyle(Palette.ink)
                 .fixedSize(horizontal: false, vertical: true)
+            // Tirar o contrato, na rede em que ele foi visto (pedido do dono, 08/12/2026).
+            if let holder = owner ?? wallet {
+                RemoveDelegationButton(wallet: holder, chain: holder.foreignControlOrigin(on: chain) ?? chain).padding(.top, Space.xs)
+            }
+            addressNetworkMenu(asset: switcher.asset, chain: chain, siblings: switcher.siblings, key: switcher.key).padding(.top, Space.md)
             Spacer()
         }
         .padding(.horizontal, Space.gutter).padding(.top, Space.md)
@@ -835,7 +858,7 @@ struct ReceiveSheet: View {
 
     /// A conta da Tron desta carteira tem outra chave no controle, visto na importacao ou ao abrir com passphrase
     /// (revisao da auditoria 4, C7-05; 08/11/2026): o endereco nao aparece.
-    private func tronForeignBlocked(owner: WalletMeta? = nil) -> some View {
+    private func tronForeignBlocked(owner: WalletMeta? = nil, chain: Chain, switcher: (asset: Asset, siblings: [Asset], key: String)) -> some View {
         VStack(alignment: .leading, spacing: Space.sm) {
             if preselected != nil { HStack { Spacer(); closeButton } }
             Text("Esta conta na Tron é controlada por outra chave").typeStyle(.title).foregroundStyle(Palette.ink)
@@ -844,6 +867,7 @@ struct ReceiveSheet: View {
                 .typeStyle(.body).foregroundStyle(Palette.inkSoft)
                 .fixedSize(horizontal: false, vertical: true)
             if let owner { markedElsewhereNote(owner) }
+            addressNetworkMenu(asset: switcher.asset, chain: chain, siblings: switcher.siblings, key: switcher.key).padding(.top, Space.md)
             Spacer()
         }
         .padding(.horizontal, Space.gutter).padding(.top, Space.md)
@@ -982,11 +1006,22 @@ struct ReceiveSheet: View {
                 // endereco nao pode ir para o Mac (carteira com passphrase, Super Security), como a copia
                 // (segunda passada da auditoria de 03/11/2026).
                 if Pasteboard.macAllowed(session, hasPassphrase: session.selectedWallet?.silentWallet) {
-                    ShareLink(item: address) {
+                    // Um botao, e nao o ShareLink: o endereco e conferido de novo na carteira gravada na hora do toque, como o
+                    // Copiar acima e os dois botoes do Android (pentest de 07/12/2026). O ShareLink abria a folha com o endereco de
+                    // quando a tela foi desenhada, sem passar pela conferencia.
+                    Button {
+                        guard let id = session.selectedWallet?.id,
+                              session.copyableAddress(id, chains: [chain], waited: releasedChain == releaseKey(chain)) == address else { return }
+                        sharing = SharedAddress(text: address)
+                    } label: {
                         Text("Compartilhar").typeStyle(.action).frame(maxWidth: .infinity).frame(height: Height.secondary)
                     }
                     .buttonStyle(SecondaryStyle())
                     .padding(.top, Space.sm)
+                    .accessibilityIdentifier("receber-compartilhar")
+                    .sheet(item: $sharing) { shared in
+                        AddressShareSheet(text: shared.text).presentationDetents([.medium, .large]).ignoresSafeArea()
+                    }
                 }
                 if let coin = moreNetworks { moreNetworksLink(coin).padding(.top, Space.sm) }
             }
@@ -1410,4 +1445,16 @@ enum ReceiveText {
     }
 
     static func clockDoubted(_ chain: Chain) -> Bool { chain == .xrpl && XRPLReader.shared.clockDoubted }
+}
+
+/// A folha de compartilhar do sistema com o endereco, a mesma que o ShareLink abria (com o Copiar dela): so abre depois de o
+/// endereco conferir no toque (`ReceiveSheet`, pentest de 07/12/2026).
+private struct AddressShareSheet: UIViewControllerRepresentable {
+    let text: String
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: [text], applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

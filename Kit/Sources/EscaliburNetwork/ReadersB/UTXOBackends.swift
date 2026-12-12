@@ -6,14 +6,19 @@ import Foundation
 //
 // - Esplora (mempool.space, blockstream.info, mempool.emzy.de, litecoinspace.org):
 //   a API completa, com transacao crua, historico por endereco e transmissao em texto.
-// - Blockbook (o indexador da Trezor, na instancia da Atomic Wallet para Litecoin e
-//   Dogecoin): tambem completa. Saldo, contagem e moedas por endereco, a transacao com
+// - Blockbook (o indexador da Trezor, na instancia da Atomic Wallet para Litecoin; a da
+//   Dogecoin saiu do ar em 10/12/2026): tambem completa. Saldo, contagem e moedas por endereco, a transacao com
 //   o hex inteiro, historico com entradas e saidas, taxa do no (`estimatesmartfee`) e
 //   transmissao. Valores em texto decimal, em satoshis.
 // - Bitcore (api.bitcore.io, da BitPay, Litecoin e Dogecoin): moedas por endereco,
 //   saldo, altura, taxa do no e transmissao. Nao entrega a transacao crua: as moedas
 //   dela sao conferidas pelo hex de outro provedor, e o historico sai como efeito por
 //   endereco, sem data.
+// - SoChain v3 (sochain.com, da Block.io, so Dogecoin; sem chave, 2.500 pedidos por dia por
+//   IP): resumo do endereco, historico como efeito por endereco, moedas e altura. Nao
+//   transmite (o `broadcast_transaction` saiu da v3), nao da taxa que o leitor use e nao
+//   entra na transacao crua nem no status: so le enderecos, como o Bitcore. Valores em
+//   texto decimal de moeda inteira ("12.50000000"), convertidos sem ponto flutuante.
 // - Blockcypher (Dogecoin e Litecoin): referencias por endereco, transacao crua com
 //   `includeHex`, taxa em tres niveis por kB. Sem chave: 3 por segundo e 100 por hora.
 // - Blockchair (Dogecoin e Litecoin): painel por endereco, transacao crua, taxa sugerida
@@ -28,6 +33,7 @@ enum UTXOBackend: Equatable, Sendable {
     case esplora(blockstream: Bool)
     case blockbook
     case bitcore
+    case sochain
     case blockcypher
     case blockchair
 
@@ -38,29 +44,36 @@ enum UTXOBackend: Equatable, Sendable {
         case "blockstream": return .esplora(blockstream: true)
         case "atomic": return .blockbook
         case "bitcore": return .bitcore
+        case "sochain": return .sochain
         default: return .esplora(blockstream: false)
         }
     }
 
-    /// Entrega a transacao crua inteira, que prova o valor de cada moeda pelo txid.
-    var servesRawTransactions: Bool { self != .bitcore }
+    /// Entrega a transacao crua inteira, que prova o valor de cada moeda pelo txid. A SoChain
+    /// manda o hex junto de cada moeda, mas a transacao por txid nao foi conferida: fica de fora.
+    var servesRawTransactions: Bool { self != .bitcore && self != .sochain }
 
     /// Historico com a transacao inteira (entradas e saidas), nao so o efeito.
     var servesFullHistory: Bool {
         switch self {
         case .esplora, .blockbook: return true
-        case .bitcore, .blockcypher, .blockchair: return false
+        case .bitcore, .sochain, .blockcypher, .blockchair: return false
         }
     }
 
     /// Cota folgada sem chave: pode receber parte dos enderecos de cada leitura.
-    /// Blockcypher e Blockchair so entram quando os outros falham.
+    /// Blockcypher e Blockchair so entram quando os outros falham. A SoChain (2.500 por dia
+    /// por IP) reparte a Dogecoin com o Bitcore: cada dono ve so parte dos enderecos.
     var sharesAddressLoad: Bool {
         switch self {
-        case .esplora, .blockbook, .bitcore: return true
+        case .esplora, .blockbook, .bitcore, .sochain: return true
         case .blockcypher, .blockchair: return false
         }
     }
+
+    /// Transmite e da taxa. A SoChain v3 nao transmite mais, e a taxa dela nao e a do no:
+    /// fica fora das duas listas (`UTXOReader.feeLevels`, `UTXOReader.broadcast`).
+    var servesFeesAndBroadcast: Bool { self != .sochain }
 }
 
 /// Uma moeda como o provedor anuncia: so a pista de onde procurar. O valor anunciado
@@ -456,6 +469,85 @@ struct BitcoreTransaction: Decodable, Sendable {
 
 struct BitcoreSent: Decodable, Sendable { let txid: String }
 
+// MARK: SoChain
+
+/// O envelope da SoChain v3: `{"status":"success","data":{...}}`. Qualquer outro `status`
+/// ("fail", com `data.error_message`) e falha, nunca dado: um endereco que a SoChain nao
+/// soube ler nao vira "sem uso".
+struct SoChainResponse<Payload: Decodable & Sendable>: Decodable, Sendable {
+    let data: Payload
+
+    enum CodingKeys: String, CodingKey { case status, data }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard try c.decode(String.self, forKey: .status) == "success" else {
+            throw DecodingError.dataCorruptedError(forKey: .status, in: c, debugDescription: "")
+        }
+        data = try c.decode(Payload.self, forKey: .data)
+    }
+}
+
+/// `GET address_summary/DOGE/{a}`. Nao ecoa o endereco nem a rede. Valores em moeda inteira,
+/// em texto; `unconfirmed_balance` pode ser negativo (gasto na mempool).
+struct SoChainAddressSummary: Decodable, Sendable {
+    let txsSent: UInt64
+    let txsReceived: UInt64
+    let txsTotal: UInt64
+    let confirmedBalance: String
+    let unconfirmedBalance: String
+
+    enum CodingKeys: String, CodingKey {
+        case txsSent = "txs_sent"
+        case txsReceived = "txs_received"
+        case txsTotal = "txs_total"
+        case confirmedBalance = "confirmed_balance"
+        case unconfirmedBalance = "unconfirmed_balance"
+    }
+}
+
+/// `GET transactions/DOGE/{a}/{pagina}`: 10 por pagina, da mais nova para a mais velha, sem
+/// ecoar o endereco. `block` nulo ou ausente: na mempool (nao visto ao vivo, tratado assim).
+struct SoChainTransactionsPage: Decodable, Sendable {
+    struct Transaction: Decodable, Sendable {
+        let hash: String
+        let valueSent: String
+        let valueReceived: String
+        let balanceChange: String
+        let time: UInt64?
+        let block: Int64?
+
+        enum CodingKeys: String, CodingKey {
+            case hash, time, block
+            case valueSent = "value_sent"
+            case valueReceived = "value_received"
+            case balanceChange = "balance_change"
+        }
+    }
+    let transactions: [Transaction]
+}
+
+/// `GET unspent_outputs/DOGE/{a}/{pagina}`: 10 por pagina, cada moeda com o endereco e o
+/// script (conferidos contra o pedido) e o hex da transacao (nao usado: a prova do valor vem
+/// de outro provedor, pelo txid).
+struct SoChainUnspentPage: Decodable, Sendable {
+    struct Output: Decodable, Sendable {
+        let hash: String
+        let index: Int64
+        let script: String
+        let address: String
+        let value: String
+        let block: Int64?
+    }
+    let outputs: [Output]
+}
+
+/// `GET network_info/DOGE`: so a altura e lida.
+struct SoChainNetworkInfo: Decodable, Sendable {
+    let blockCount: UInt64
+    enum CodingKeys: String, CodingKey { case blockCount = "block_count" }
+}
+
 // MARK: Cliente de um provedor
 
 /// Um provedor UTXO, falando o dialeto dele.
@@ -492,6 +584,101 @@ struct UTXOProviderClient: Sendable {
         return negative ? -Int64(magnitude) : Int64(magnitude)
     }
 
+    /// Moeda inteira em texto ("12.50000000", SoChain) para a menor unidade (8 casas), so
+    /// com texto e inteiro: sem sinal, sem expoente, no maximo 8 casas e dentro de 64 bits.
+    static func coinUnits(_ text: String, field: String) throws -> UInt64 {
+        let value = try DecimalUnits.parse(text, decimals: 8, field: field)
+        guard let units = UInt64(value.decimalString) else { throw ChainReaderError.malformedResponse(field: field) }
+        return units
+    }
+
+    /// O mesmo com sinal (`unconfirmed_balance` e `balance_change` da SoChain).
+    static func signedCoinUnits(_ text: String, field: String) throws -> Int64 {
+        let negative = text.hasPrefix("-")
+        let magnitude = try coinUnits(negative ? String(text.dropFirst()) : text, field: field)
+        guard magnitude <= UInt64(Int64.max) else { throw ChainReaderError.malformedResponse(field: field) }
+        return negative ? -Int64(magnitude) : Int64(magnitude)
+    }
+
+    // MARK: SoChain
+
+    /// Itens por pagina da SoChain v3 (medido em 11/12/2026: 10 em `transactions` e em
+    /// `unspent_outputs`, e a pagina depois da ultima vem vazia).
+    static let soChainPageSize = 10
+    /// Paginas de moedas por endereco: 200 moedas, o mesmo teto da Blockcypher (`limit=200`).
+    /// Um provedor que diz "tem mais" para sempre para aqui, como os outros param no `limit`.
+    static let soChainUnspentPages = 20
+    /// Paginas de historico por endereco: 50 transacoes, o mesmo da Blockcypher e da Blockchair.
+    static let soChainHistoryPages = 5
+
+    /// O codigo da rede no caminho. So a Dogecoin esta conferida; outra rede nao pergunta.
+    private func soChainNetwork() throws -> String {
+        guard chain == .dogecoin else { throw Unsupported() }
+        return "DOGE"
+    }
+
+    private func soChain<P: Decodable & Sendable>(_ type: P.Type, _ path: String) async throws -> P {
+        try await get(SoChainResponse<P>.self, path).data
+    }
+
+    private func soChainSummary(_ address: String) async throws -> SoChainAddressSummary {
+        try await soChain(SoChainAddressSummary.self, "address_summary/\(try soChainNetwork())/\(address)")
+    }
+
+    /// As moedas, pagina a pagina ate uma incompleta, no maximo `soChainUnspentPages`. Cada uma
+    /// tem de ser do endereco pedido, com o script dele (o script so fecha na rede certa).
+    private func soChainUnspent(_ address: String) async throws -> [UTXOUnspentClaim] {
+        let network = try soChainNetwork()
+        let script = Hex.encode(try UTXOScript.scriptPubKey(for: address, chain: chain))
+        var claims: [UTXOUnspentClaim] = []
+        var seen = Set<UTXOOutpoint>()
+        for page in 1...Self.soChainUnspentPages {
+            let outputs = try await soChain(SoChainUnspentPage.self, "unspent_outputs/\(network)/\(address)/\(page)").outputs
+            for output in outputs {
+                guard output.address == address, output.script.lowercased() == script else { throw ChainReaderError.mismatchedResponse }
+                guard output.index >= 0, output.index <= Int64(UInt32.max) else {
+                    throw ChainReaderError.malformedResponse(field: "outputs.index")
+                }
+                let outpoint = UTXOOutpoint(txid: try ReaderDecode.txid(output.hash, field: "outputs.hash"), vout: UInt32(output.index))
+                let value = try Self.coinUnits(output.value, field: "outputs.value")
+                let height = try output.block.flatMap { try Self.height($0) }
+                // A mesma moeda em duas paginas (chegou bloco no meio da leitura) conta uma vez.
+                guard seen.insert(outpoint).inserted else { continue }
+                claims.append(UTXOUnspentClaim(outpoint: outpoint, claimedValue: value, height: height))
+            }
+            if outputs.count < Self.soChainPageSize { break }
+        }
+        return claims
+    }
+
+    /// O efeito de cada transacao no endereco, pagina a pagina ate uma incompleta, no maximo
+    /// `soChainHistoryPages`. `balance_change` tem de ser o recebido menos o enviado.
+    private func soChainHistory(_ address: String) async throws -> [UTXOAddressDelta] {
+        let network = try soChainNetwork()
+        var deltas: [UTXOAddressDelta] = []
+        var seen = Set<String>()
+        for page in 1...Self.soChainHistoryPages {
+            let transactions = try await soChain(SoChainTransactionsPage.self, "transactions/\(network)/\(address)/\(page)").transactions
+            for tx in transactions {
+                _ = try ReaderDecode.txid(tx.hash, field: "transactions.hash")
+                let received = try Self.coinUnits(tx.valueReceived, field: "transactions.value_received")
+                let sent = try Self.coinUnits(tx.valueSent, field: "transactions.value_sent")
+                let change = try Self.signedCoinUnits(tx.balanceChange, field: "transactions.balance_change")
+                guard received <= UInt64(Int64.max), sent <= UInt64(Int64.max),
+                      Int64(received) - Int64(sent) == change
+                else { throw ChainReaderError.malformedResponse(field: "transactions.balance_change") }
+                let height = try tx.block.flatMap { try Self.height($0) }
+                guard seen.insert(tx.hash).inserted else { continue }
+                deltas.append(UTXOAddressDelta(
+                    txid: tx.hash, height: height, date: tx.time.map { Date(timeIntervalSince1970: TimeInterval($0)) },
+                    received: received, spent: sent
+                ))
+            }
+            if transactions.count < Self.soChainPageSize { break }
+        }
+        return deltas
+    }
+
     // MARK: Historico por endereco
 
     /// Quantas transacoes o endereco tem (confirmadas e na mempool). So o numero:
@@ -510,6 +697,17 @@ struct UTXOProviderClient: Sendable {
             let coins = try await get([BitcoreCoin].self, "address/\(address)", [URLQueryItem(name: "limit", value: "1")])
             guard coins.allSatisfy({ $0.address == address }) else { throw ChainReaderError.mismatchedResponse }
             return UInt64(coins.count)
+        case .sochain:
+            // `txs_total` pode nao contar a mempool (nao conferido ao vivo): o recebimento ainda
+            // na fila de um endereco novo aparece so no `unconfirmed_balance`, e conta como uso.
+            let summary = try await soChainSummary(address)
+            let confirmed = try Self.coinUnits(summary.confirmedBalance, field: "confirmed_balance")
+            let unconfirmed = try Self.signedCoinUnits(summary.unconfirmedBalance, field: "unconfirmed_balance")
+            let count = max(summary.txsTotal, summary.txsSent, summary.txsReceived)
+            if count > 0 { return count }
+            // Saldo confirmado sem nenhuma transacao nao fecha: resposta malformada, nunca "sem uso".
+            guard confirmed == 0 else { throw ChainReaderError.malformedResponse(field: "txs_total") }
+            return unconfirmed != 0 ? 1 : 0
         case .blockcypher:
             let info = try await get(BlockcypherAddress.self, "addrs/\(address)", [URLQueryItem(name: "limit", value: "1")])
             guard info.address == address else { throw ChainReaderError.mismatchedResponse }
@@ -571,6 +769,12 @@ struct UTXOProviderClient: Sendable {
                                  try info.unconfirmedBalance.map { try Self.signedSats($0, field: "unconfirmedBalance") } ?? 0, field: "unconfirmedBalance")
         case .bitcore:
             total = try await get(BitcoreBalance.self, "address/\(address)/balance").balance
+        case .sochain:
+            let summary = try await soChainSummary(address)
+            let confirmed = try Self.coinUnits(summary.confirmedBalance, field: "confirmed_balance")
+            guard confirmed <= UInt64(Int64.max) else { throw ChainReaderError.malformedResponse(field: "confirmed_balance") }
+            total = try Self.sum(Int64(confirmed), try Self.signedCoinUnits(summary.unconfirmedBalance, field: "unconfirmed_balance"),
+                                 field: "unconfirmed_balance")
         case .blockcypher:
             struct Balance: Decodable { let address: String; let final_balance: Int64 }
             let info = try await get(Balance.self, "addrs/\(address)/balance")
@@ -618,6 +822,8 @@ struct UTXOProviderClient: Sendable {
                     claimedValue: coin.value, height: try Self.height(coin.mintHeight)
                 )
             }
+        case .sochain:
+            return try await soChainUnspent(address)
         case .blockcypher:
             let info = try await get(
                 BlockcypherAddress.self, "addrs/\(address)",
@@ -693,7 +899,7 @@ struct UTXOProviderClient: Sendable {
             let tx = try await get(BlockbookTransaction.self, "tx/\(txid.hex)")
             guard let hex = tx.hex else { throw ChainReaderError.malformedResponse(field: "hex") }
             return try ReaderDecode.hexBytes(hex, field: "hex")
-        case .bitcore:
+        case .bitcore, .sochain:
             throw Unsupported()
         case .blockcypher:
             let tx = try await get(
@@ -721,6 +927,8 @@ struct UTXOProviderClient: Sendable {
             height = UInt64(try await get(BlockbookStatus.self, "").blockbook.bestHeight)
         case .bitcore:
             height = try await get(BitcoreBlock.self, "block/tip").height
+        case .sochain:
+            height = try await soChain(SoChainNetworkInfo.self, "network_info/\(try soChainNetwork())").blockCount
         case .blockcypher:
             height = UInt64(try await get(BlockcypherChain.self, "").height)
         case .blockchair:
@@ -778,6 +986,9 @@ struct UTXOProviderClient: Sendable {
             let targets = Self.nodeFeeTargets
             let fast = try await at(targets.fast)
             return UTXOFeeQuote(source: provider.name, fastest: fast, levels: (try await at(targets.slow), try await at(targets.normal), fast))
+        case .sochain:
+            // A previsao de blocos da SoChain nao e o `estimatesmartfee` do no: fora do consenso de taxa.
+            throw Unsupported()
         case .blockcypher:
             // Por 1000 bytes, nao vbytes. No Dogecoin e o mesmo; no Litecoin segwit
             // superestima um pouco, o que so sobe o teto.
@@ -830,6 +1041,8 @@ struct UTXOProviderClient: Sendable {
             let body = try JSONEncoder().encode(["rawTx": hex])
             let data = try await transport.send(try url("tx/send"), body: body, contentType: "application/json", timeout: 15)
             return try ReaderDecode.json(BitcoreSent.self, from: data).txid
+        case .sochain:
+            throw Unsupported()
         case .blockcypher:
             let body = try JSONEncoder().encode(["tx": hex])
             let data = try await transport.send(try url("txs/push"), body: body, contentType: "application/json", timeout: 15)
@@ -872,6 +1085,10 @@ struct UTXOProviderClient: Sendable {
                 guard tx.txid == txid.hex else { throw ChainReaderError.mismatchedResponse }
                 guard let height = try Self.height(tx.blockHeight) else { return .pending }
                 return confirmed(height)
+            case .sochain:
+                // So enderecos: o status de um envio fica com quem ja respondia (o "nao encontrada"
+                // da SoChain nao foi conferido, e ele decide o registro dos envios sem resposta).
+                throw Unsupported()
             case .blockcypher:
                 let tx = try await get(BlockcypherTransaction.self, "txs/\(txid.hex)", [URLQueryItem(name: "limit", value: "1")])
                 guard tx.hash == txid.hex else { throw ChainReaderError.mismatchedResponse }
@@ -936,6 +1153,8 @@ struct UTXOProviderClient: Sendable {
                 byTx[coin.spentTxid] = spent
             }
             return .deltas(byTx.map { UTXOAddressDelta(txid: $0.key, height: $0.value.height, date: nil, received: $0.value.received, spent: $0.value.spent) })
+        case .sochain:
+            return .deltas(try await soChainHistory(address))
         case .blockcypher:
             let info = try await get(BlockcypherAddress.self, "addrs/\(address)", [URLQueryItem(name: "limit", value: "50")])
             guard info.address == address else { throw ChainReaderError.mismatchedResponse }

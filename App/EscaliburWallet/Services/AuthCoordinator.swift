@@ -217,7 +217,9 @@ final class AuthCoordinator {
         case .biometryRequired:
             return String(localized: "O \(KeyServices.biometryName) deste iPhone mudou desde que foi ligado aqui. Para isto, ligue o \(KeyServices.biometryName) de novo em Ajustes, Segurança; por segurança, volta a funcionar 24 horas depois.")
         case .biometryUnavailable:
-            return String(localized: "O \(KeyServices.biometryName) não está disponível agora. Confira se ele está ligado para a Escalibur em Ajustes do iPhone e tente de novo. Pelo Espelhamento do iPhone, isto não funciona.")
+            return biometryUnavailableMessage(otherwise: String(localized: "O \(KeyServices.biometryName) não está disponível agora. Confira se ele está ligado para a Escalibur em Ajustes do iPhone e tente de novo. Pelo Espelhamento do iPhone, isto não funciona."))
+        case .hardenedSettling(let soon):
+            return hardenedSettlingMessage(openSoonAfterRestart: soon)
         case .biometryLockedOut:
             return String(localized: "O iPhone bloqueou o \(KeyServices.biometryName) depois de tentativas demais. Bloqueie e desbloqueie o iPhone com o código, e tente de novo.")
         case .hardenedSlotLost:
@@ -225,8 +227,14 @@ final class AuthCoordinator {
                 return String(localized: "O \(KeyServices.biometryName) deste iPhone mudou desde que o bloqueio foi ligado. As carteiras não abrem mais aqui: só as palavras de cada carteira trazem de volta.")
             }
             return String(localized: "A chave do \(KeyServices.biometryName) das carteiras deste iPhone não existe mais, como depois de redefinir o \(KeyServices.biometryName). As carteiras não abrem mais aqui: só as palavras de cada carteira trazem de volta.")
+        case .passcodeNeedsCalculatorOff:
+            return String(localized: "Para usar letras e números, desligue antes o modo calculadora em Ajustes, Segurança. A calculadora só digita números.")
+        case .calculatorNeedsDigitPIN:
+            return String(localized: "A calculadora só digita números, e o seu código não é um PIN de 4 ou 6 números. Para usar o modo, troque antes por um PIN de números em Ajustes, Segurança, Mudar o PIN.")
         case .calculatorModeOn:
             return String(localized: "Desligue o modo calculadora antes de desligar o \(KeyServices.biometryName): com o modo ligado, a carteira abre com o PIN e o \(KeyServices.biometryName).")
+        case .biometryKeyFailed:
+            return String(localized: "Não foi possível criar a chave do \(KeyServices.biometryName) neste iPhone agora. Nada mudou: tente de novo mais tarde.")
         case .hardenedFaceKeyFailed:
             return String(localized: "O \(KeyServices.biometryName) deste iPhone não conseguiu abrir a chave das carteiras, e isso não contou como tentativa. Tente de novo. Se o \(KeyServices.biometryName) foi redefinido, as carteiras daqui podem não abrir mais: só as palavras de cada carteira trazem de volta.")
         default:
@@ -234,16 +242,65 @@ final class AuthCoordinator {
         }
     }
 
+    /// `RootKeyVault.Failure.postQuantumHeld` ao trocar o PIN: a protecao extra do cofre parou neste aparelho e o cofre
+    /// recusa regravar o slot do PIN. A mesma frase antes de pedir o PIN (`postQuantumHeldBack`) e na recusa do cofre.
+    static var heldBackOnCodeChangeNotice: String {
+        String(localized: "Não dá para trocar o PIN agora. A proteção extra do cofre parou neste aparelho. O PIN atual continua valendo. Atualize o app e tente de novo.")
+    }
+
+    /// O mesmo, ao ligar o Super Security.
+    static var postQuantumHeldHardenedMessage: String {
+        String(localized: "Não dá para ligar o Super Security agora. A proteção extra do cofre parou neste aparelho. Nada mudou. Atualize o app e tente de novo.")
+    }
+
+    /// `RootKeyVault.Failure.hardenedSettling`: o Super Security acabou de passar para o formato novo e o registro de antes
+    /// ainda esta guardado ate o novo abrir depois de reiniciar. Trocar o PIN, trocar "Quando o Face ID mudar" e desligar o
+    /// modo esperam esse reinicio. `openSoonAfterRestart`: o iPhone ja reiniciou, mas o app abriu tarde demais para contar.
+    static func hardenedSettlingMessage(openSoonAfterRestart: Bool) -> String {
+        openSoonAfterRestart
+            ? String(localized: "O Super Security ainda está terminando de reforçar a proteção. Reinicie o iPhone e abra o app logo em seguida, antes de fazer outra coisa. Depois tente de novo. Nada mudou.")
+            : String(localized: "O Super Security está terminando de reforçar a proteção. Reinicie o iPhone, abra o app e tente de novo. Nada mudou.")
+    }
+
+    /// A mesma frase antes de pedir o PIN ou o rosto, pela leitura publica do cofre (`hardenedSettling`). Nil quando a acao
+    /// pode seguir. `hardenedSettlingLate` diz se um reinicio ja passou sem contar: ai a frase e a de "abra logo em seguida".
+    static var hardenedSettlingNotice: String? {
+        let root = KeyServices.root
+        return root.hardenedSettling ? hardenedSettlingMessage(openSoonAfterRestart: root.hardenedSettlingLate) : nil
+    }
+
+    /// O servico do Face ID nao respondeu no prazo (`SystemAuthDeadline`): o cofre recusou sem contar nada.
+    static var biometryNoAnswerMessage: String {
+        String(localized: "O \(KeyServices.biometryName) não respondeu agora. Tente de novo em instantes. Nada mudou.")
+    }
+
+    /// `biometryUnavailable` (e `hardenedBlocked(.biometryUnavailable)`) tem duas causas: o Face ID fora do app agora, ou,
+    /// desde a quarta revisao do cofre (08/12/2026), o servico do Face ID que nao respondeu no prazo (ligar o Face ID, ligar o
+    /// modo calculadora, o rosto antes do PIN, abrir em "Esperar 24 horas", desligar em "Continuar normal", ligar o Super
+    /// Security). Com o servico ainda mudo, ou com a biometria disponivel para o app, foi ele: "nao respondeu, tente de novo".
+    /// Sem a biometria para o app, `otherwise`, o texto que manda conferir os Ajustes do iPhone.
+    static func biometryUnavailableMessage(otherwise: @autoclosure () -> String) -> String {
+        if SystemAuthDeadline.shared.isWaitingOnService || KeyServices.biometryAvailable { return biometryNoAnswerMessage }
+        return otherwise()
+    }
+
     /// O aviso de PIN errado, o mesmo na tela de bloqueio e dentro das operacoes.
+    /// O aviso de PIN errado, com a palavra do tipo gravado: o codigo com letras diz "Código" (revisao de 07/12/2026).
     static func wrongPINMessage(_ remaining: UInt32?) -> String {
         let failures = KeyServices.root.failureCount()
+        let code = KeyServices.pinIsPasscode
         if let remaining, remaining <= 3 {
-            return String(localized: "PIN incorreto. Depois de mais \(remaining), as carteiras deste iPhone são apagadas.")
+            return code
+                ? String(localized: "Código incorreto. Depois de mais \(remaining), as carteiras deste iPhone são apagadas.")
+                : String(localized: "PIN incorreto. Depois de mais \(remaining), as carteiras deste iPhone são apagadas.")
         }
         if failures >= 2 {
-            return String(localized: "PIN incorreto. Mais um erro e o app pede uma espera de \(LockView.duration(PINPolicy.delay(afterFailures: failures + 1))).")
+            let wait = LockView.duration(PINPolicy.delay(afterFailures: failures + 1))
+            return code
+                ? String(localized: "Código incorreto. Mais um erro e o app pede uma espera de \(wait).")
+                : String(localized: "PIN incorreto. Mais um erro e o app pede uma espera de \(wait).")
         }
-        return String(localized: "PIN incorreto.")
+        return code ? String(localized: "Código incorreto.") : String(localized: "PIN incorreto.")
     }
 
     /// Soma um a cada `cancel` (o app travou ou saiu): a operacao que esperava pelo rosto ou pelo PIN
@@ -273,7 +330,7 @@ struct PINRequestSheet: View {
     private var entry: PINEntry { request.entry }
 
     var body: some View {
-        PINScreen(title: String(localized: "Confirme com o PIN"), subtitle: request.notice.map { "\(request.reason)\n\($0)" } ?? request.reason, entry: entry, onComplete: {
+        PINScreen(title: entry.passcode ? String(localized: "Confirme com o código") : String(localized: "Confirme com o PIN"), subtitle: request.notice.map { "\(request.reason)\n\($0)" } ?? request.reason, entry: entry, onComplete: {
             coordinator.finish(request, with: .pin(entry.take()))
         }) {
             TertiaryButton(title: String(localized: "Cancelar")) { coordinator.finish(request, with: nil) }

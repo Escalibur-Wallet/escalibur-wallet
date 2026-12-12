@@ -85,12 +85,14 @@ enum SolanaTradeFixtures {
     static let solToUSDCReference = TradeMarketReference(oracleOut: 6_080_000)
 
     static func solToUSDC(
-        slippage: UInt16 = 50, minimumShown: BigUInt? = nil, buy: SolanaSwapAsset = usdc, reference: TradeMarketReference = solToUSDCReference
+        slippage: UInt16 = 50, minimumShown: BigUInt? = nil, buy: SolanaSwapAsset = usdc, reference: TradeMarketReference = solToUSDCReference,
+        acceptedBelowMarketBps: Int? = nil
     ) -> Case {
         Case(
             name: "build-sol-usdc",
             intent: SolanaSwapIntent(
-                sell: .sol, buy: buy, amountIn: BigUInt(50_000_000), slippageBps: slippage, minimumOutShown: minimumShown, reference: reference
+                sell: .sol, buy: buy, amountIn: BigUInt(50_000_000), slippageBps: slippage, minimumOutShown: minimumShown, reference: reference,
+                acceptedBelowMarketBps: acceptedBelowMarketBps
             ),
             accounts: SolanaSwapAccounts(source: nil, destination: .missing, destinationRentMinimum: tokenRent, wrappedSOLRentMinimum: tokenRent)
         )
@@ -121,11 +123,24 @@ enum SolanaTradeFixtures {
         )
     }
 
-    static func draft(_ testCase: Case, proposal: SolanaSwapProposal? = nil, network: SolanaNetworkState? = nil, tables: [SolanaAddressLookupTable]? = nil) throws -> SolanaSwapDraft {
-        try SolanaSwapPlanner.draft(
-            walletID: UUID(), owner: try owner(), intent: testCase.intent, proposal: try proposal ?? self.proposal(testCase.name),
-            lookupTables: try tables ?? self.tables(), accounts: testCase.accounts, network: try network ?? self.network(), now: now
+    /// `routeAccounts`: o estado de antes das contas gravaveis da rota; sem ajuste, todas de pool (`poolAccounts`).
+    static func draft(
+        _ testCase: Case, proposal: SolanaSwapProposal? = nil, network: SolanaNetworkState? = nil, tables: [SolanaAddressLookupTable]? = nil,
+        routeAccounts: [SolanaAccountSnapshot]? = nil
+    ) throws -> SolanaSwapDraft {
+        let proposal = try proposal ?? self.proposal(testCase.name)
+        return try SolanaSwapPlanner.draft(
+            walletID: UUID(), owner: try owner(), intent: testCase.intent, proposal: proposal,
+            lookupTables: try tables ?? self.tables(), accounts: testCase.accounts, routeAccounts: routeAccounts ?? poolAccounts(proposal),
+            network: try network ?? self.network(), now: now
         )
+    }
+
+    /// As contas gravaveis da instrucao da rota como contas de pool (de outro programa), o estado de antes de uma rota honesta.
+    static func poolAccounts(_ proposal: SolanaSwapProposal) -> [SolanaAccountSnapshot] {
+        proposal.swapInstruction.accounts.filter(\.isWritable).map {
+            SolanaAccountSnapshot(address: $0.publicKey, exists: true, lamports: 1_000_000, programOwner: SolanaProgramID.jupiterV6)
+        }
     }
 
     /// Uma simulacao que confirma exatamente o que a rota promete.
@@ -153,7 +168,15 @@ enum SolanaTradeFixtures {
                 tokenMint: intent.buy.mint, tokenOwner: owner, tokenAmount: previous + minimum
             ))
         }
+        accounts += routeAccounts(draft, besides: accounts.map(\.address) + draft.accountsForTest.guarded.map(\.address))
         return SolanaSimulationOutcome(error: nil, unitsConsumed: units, accounts: accounts)
+    }
+
+    /// As contas que a rota pode gravar e a simulacao tambem devolve (S1): aqui, contas de pool, de outro programa.
+    static func routeAccounts(_ draft: SolanaSwapDraft, besides: [SolanaPublicKey]) -> [SolanaAccountSnapshot] {
+        draft.simulationAccounts.filter { !besides.contains($0) }.map {
+            SolanaAccountSnapshot(address: $0, exists: true, lamports: 1_000_000, programOwner: SolanaProgramID.jupiterV6)
+        }
     }
 
     /// A mesma simulacao de um provedor com outro nome, para montar as duas fontes.

@@ -10,8 +10,11 @@ import Foundation
 /// calculado dos bytes. O acompanhamento segue o prazo do blockhash: enquanto a rede
 /// nao ve a transacao e o prazo nao passou, ela esta pendente e os mesmos bytes sao
 /// reenviados (o `sendTransaction` vai com `maxRetries: 0`, e o no nao reenvia por
-/// conta propria); passou do `lastValidBlockHeight` com folga na altura finalizada de
-/// dois provedores, sem aparecer no historico de nenhum dos dois, ela nunca mais entra.
+/// conta propria). "Venceu" so com tudo isto junto (`confirmation`): passou um minuto
+/// no relogio do aparelho, o prazo passou com folga na altura finalizada de dois
+/// provedores, o blockhash dos bytes ja nao vale no estado finalizado de nenhum dos tres
+/// donos (um estado que ja passou do slot em que ele foi lido), e o historico de nenhum
+/// dono conhece a transacao. "Confirmada" so com dois donos dizendo.
 enum SolanaTransfers {
     static func transmit(
         _ signed: SignedTransaction, envelope: SolanaSignedEnvelope, network: any SolanaEngineNetwork, book: SolanaTransferBook,
@@ -21,7 +24,8 @@ enum SolanaTransfers {
         // O transmissor so aceita a assinatura que ele mesmo tirou dos bytes; conferir
         // de novo aqui mantem o id da tela independente de qualquer resposta.
         guard receipt.signature == envelope.id else { throw SolanaEngineProblem.signedMismatch }
-        await book.sent(envelope, signed: signed, lastValidBlockHeight: lastValidBlockHeight)
+        let readSlot = await network.blockhashReadSlot(envelope.message.recentBlockhash)
+        await book.sent(envelope, signed: signed, lastValidBlockHeight: lastValidBlockHeight, readSlot: readSlot)
         return envelope.id
     }
 
@@ -31,7 +35,7 @@ enum SolanaTransfers {
         let transfer = await book.transfer(id)
         let state: SolanaConfirmation
         do {
-            state = try await confirmation(id, deadline: transfer?.lastValidBlockHeight, known: transfer != nil, network: network)
+            state = try await confirmation(id, transfer: transfer, network: network, floor: book.expiryFloor)
         } catch {
             return .pending
         }
@@ -62,11 +66,11 @@ enum SolanaTransfers {
     /// esta atrasado faria o dono pagar duas vezes, numa rede sem numero de sequencia):
     /// - com o envio no livro (o processo que transmitiu segue vivo), a conferencia do `status` decide, e "ainda nao viu"
     ///   conta como sem resposta: vencido o prazo, o caminho de duas fontes diz "venceu" com prova;
-    /// - sem o livro (o app reabriu, e o prazo nao esta mais na memoria), so o historico de duas fontes: as duas sem a
-    ///   transacao, a rede nao conhece; uma com ela, o que as duas fecham.
+    /// - sem o livro (o app reabriu, e o prazo nao esta mais na memoria), so o historico de todos os donos: todos sem a
+    ///   transacao, a rede nao conhece; algum com ela, o que eles fecham (`agreed`).
     static func lookup(_ id: String, network: any SolanaEngineNetwork, book: SolanaTransferBook) async -> SendLookup {
         if let transfer = await book.transfer(id) {
-            guard let state = try? await confirmation(id, deadline: transfer.lastValidBlockHeight, known: true, network: network)
+            guard let state = try? await confirmation(id, transfer: transfer, network: network, floor: book.expiryFloor)
             else { return .noAnswer }
             return lookup(state)
         }
@@ -116,28 +120,54 @@ enum SolanaTransfers {
     /// transacao perto do limite. 150 blocos sao cerca de um minuto.
     static let expiryMargin: UInt64 = SolanaBroadcaster.expiryMargin
 
-    /// O estado pela regra de `SolanaConfirmationTracker`. Sem prazo conhecido (a
-    /// transacao nao foi transmitida nesta sessao), a busca vai direto ao historico e
-    /// nunca conclui que venceu.
+    /// Onde a transacao esta. Sem prazo conhecido (a transacao nao foi transmitida nesta
+    /// sessao), a busca vai direto ao historico e nunca conclui que venceu.
     ///
-    /// "Venceu, pode enviar de novo" so com duas fontes (auditoria 2, M4): a altura
-    /// finalizada nos dois provedores passou do prazo com folga, e o historico dos dois
-    /// nao conhece a transacao. Com uma fonte so, um no que mente ou esta atrasado faria
-    /// o dono pagar duas vezes.
-    static func confirmation(_ id: String, deadline: UInt64?, known: Bool, network: any SolanaEngineNetwork) async throws -> SolanaConfirmation {
-        if let status = try await network.signatureStatus(id, searchHistory: !known) {
-            let seen = SolanaConfirmationTracker.evaluate(status: status, currentBlockHeight: 0, lastValidBlockHeight: .max)
-            // "Falhou" so com dois provedores dizendo o mesmo (auditoria de 31/10/2026): um RPC so
-            // dizendo que falhou faria o dono enviar de novo e pagar duas vezes.
-            if case .failed = seen { return agreed(try await network.historyStatuses(id)) }
-            return seen
+    /// "Confirmada" so com dois donos dizendo (pentest final, A3): os dois sorteados de acordo fecham; um vendo e o outro
+    /// nao, o historico de todos decide, e ela so conta como vista ate dois confirmarem. "Falhou" so com todos (auditoria
+    /// de 31/10/2026): um RPC so dizendo que falhou faria o dono enviar de novo e pagar duas vezes.
+    ///
+    /// "Venceu, pode enviar de novo" so com prova de que a primeira nao entra mais (auditoria 2, M4, pentest final, A1, e
+    /// revisao de 08/12/2026, M1), nesta ordem:
+    /// 0. passaram `expiryFloor` segundos, no relogio do aparelho, desde que ele conhece o blockhash: antes disso nenhum
+    ///    blockhash venceu de verdade, e quem diz que sim mente a altura;
+    /// 1. a altura finalizada de dois provedores passou do prazo do plano com folga (o prazo ja foi conferido contra um
+    ///    segundo dono ao montar, `SolanaNetworkReader.networkState`);
+    /// 2. o blockhash dos bytes assinados nao vale mais no estado finalizado dos tres donos (ou de todos os da lista, se
+    ///    forem menos), cada `false` vindo de um estado que ja passou do slot em que o blockhash foi lido
+    ///    (`SolanaNetworkReader.blockhashValidity`): a prova que nao depende do numero guardado. O `false` de antes disso
+    ///    e so o estado finalizado que ainda nao chegou no blockhash, e vira `true` em seguida. Com dois bastando e esse
+    ///    `false` contando, o par fixo que entregasse o prazo encurtado e segurasse os bytes fechava "venceu" com a
+    ///    transacao ainda valida;
+    /// 3. o historico de todos os donos nao conhece a transacao.
+    /// Faltando qualquer resposta, pendente.
+    static func confirmation(
+        _ id: String, transfer: SolanaTransferBook.Transfer?, network: any SolanaEngineNetwork, now: Date = .now,
+        floor: TimeInterval = expiryFloor
+    ) async throws -> SolanaConfirmation {
+        let recent = try await network.signatureStatuses(id, searchHistory: transfer == nil)
+        if recent.contains(where: { $0 != nil }) {
+            // Os dois sorteados conhecem e nenhum fala em falha: o que os dois fecham. Senao (um so conhece, ou ha falha), o
+            // historico de todos os donos.
+            if recent.count >= 2, recent.allSatisfy({ $0 != nil }) {
+                switch agreed(recent) {
+                case .processed(let slot): return .processed(slot: slot)
+                case .confirmed(let slot): return .confirmed(slot: slot)
+                case .finalized(let slot): return .finalized(slot: slot)
+                case .pending, .failed, .expired: break
+                }
+            }
+            return agreed(try await network.historyStatuses(id))
         }
-        guard let deadline else { return .pending }
+        guard let transfer, let deadline = transfer.lastValidBlockHeight else { return .pending }
+        guard now.timeIntervalSince(transfer.knownSince) >= floor else { return .pending }
         let height = try await network.blockHeight()
         guard height > deadline else { return .pending }
         let (limit, overflow) = deadline.addingReportingOverflow(expiryMargin)
         guard !overflow, let finalized = try await network.finalizedBlockHeights().min(), finalized > limit else { return .pending }
-        // O prazo passou nas duas fontes. Antes de dizer que venceu, o historico das duas:
+        let validity = try await network.blockhashValidity(transfer.blockhash, readSlot: transfer.readSlot)
+        guard validity.count >= 2, validity.allSatisfy({ !$0 }) else { return .pending }
+        // O prazo passou e o blockhash nao vale mais. Antes de dizer que venceu, o historico de todos:
         // ela pode ter entrado e saido do cache de status recentes.
         let histories = try await network.historyStatuses(id)
         guard histories.count >= 2 else { return .pending }
@@ -145,15 +175,32 @@ enum SolanaTransfers {
         return .expired
     }
 
-    /// O historico de dois provedores. "Falhou" so com os dois dizendo falhou; um falhou e o outro
-    /// sem a transacao (ou com ela entrando), pendente: a tela continua perguntando. "Entrou" basta
-    /// um: o pior caso e a tela dizer cedo que saiu, nunca o dono pagar duas vezes.
+    /// O "venceu" nunca sai antes disto, contado de quando o aparelho passou a conhecer o blockhash (o plano), no relogio
+    /// dele. Um blockhash vale 150 blocos e o veredito ainda espera a folga de mais 150 na altura finalizada: medido ao
+    /// vivo em 08/12/2026, a rede anda a uns 4,65 blocos por segundo (150 blocos, 32 s) e o estado finalizado vem junto do
+    /// confirmado, entao o "venceu" de verdade nunca fecha antes de uns 65 s. O piso nao atrasa nenhum "venceu" honesto, e
+    /// tira do par que mente a altura a janela em que o terceiro dono, honesto, ainda responderia `false` so porque o
+    /// estado finalizado dele nao chegou no blockhash (com um minuto de folga, so um no parado ha mais de um minuto). E a
+    /// defesa que nao depende de numero nenhum vindo da rede: o slot da leitura tambem vem do par.
+    static let expiryFloor: TimeInterval = 60
+
+    /// O que varios donos dizem da mesma assinatura, um status por dono.
+    /// - "Falhou" so com todos dizendo falhou; um falhou e outro sem a transacao (ou com ela entrando), pendente: a tela
+    ///   continua perguntando.
+    /// - "Confirmada" (ou "finalizada") so com dois donos dizendo (pentest final, A3). Antes bastava um, e um provedor so
+    ///   encerrava o acompanhamento.
+    /// - Vista por algum, sem dois confirmando: `processed`, que a tela mostra como pendente e o registro dos envios sem
+    ///   resposta como "a rede conhece".
     static func agreed(_ statuses: [SolanaSignatureStatus?]) -> SolanaConfirmation {
         let seen = statuses.map { SolanaConfirmationTracker.evaluate(status: $0, currentBlockHeight: 0, lastValidBlockHeight: .max) }
         guard seen.count >= 2 else { return .pending }
         let failed = seen.filter { if case .failed = $0 { true } else { false } }
         if !failed.isEmpty { return failed.count == seen.count ? failed[0] : .pending }
-        return seen.first { if case .confirmed = $0 { true } else { false } }
-            ?? seen.first { if case .finalized = $0 { true } else { false } } ?? .pending
+        let finalized = seen.filter { if case .finalized = $0 { true } else { false } }
+        if finalized.count >= 2 { return finalized[0] }
+        let settled = statuses.compactMap { $0 }.filter { $0.confirmationStatus == "confirmed" || $0.confirmationStatus == "finalized" }
+        if settled.count >= 2 { return .confirmed(slot: settled[0].slot) }
+        if let known = statuses.compactMap({ $0 }).first { return .processed(slot: known.slot) }
+        return .pending
     }
 }

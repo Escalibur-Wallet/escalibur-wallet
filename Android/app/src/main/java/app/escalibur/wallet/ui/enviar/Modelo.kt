@@ -57,6 +57,8 @@ class RetratoDoEnvio(json: JSONObject) {
     val coingecko: String? = a.opcional("coingecko")
     val casas: Int = a.getInt("casas")
     val custom: Boolean = a.getBoolean("custom")
+    /** A moeda custom imita uma protegida: o selo vira "Suspeito" (C3). */
+    val imita: Boolean = a.optBoolean("imita")
     val conferido: Boolean = a.getBoolean("conferido")
     val quantidade: String = a.getString("quantidade")
     val disponivelDaTela: String = a.getString("disponivel")
@@ -73,6 +75,10 @@ class RetratoDoEnvio(json: JSONObject) {
     val historicoLido: Boolean = e.getBoolean("historicoLido")
     /** A revisao esperando a leitura do historico: a tela diz por que demora. */
     val conferindoHistorico: Boolean = e.optBoolean("conferindoHistorico")
+    /** A revisao conferindo sozinha se a transacao anterior da conta ja confirmou (o primeiro minuto do bloqueio da fila). */
+    val conferindoFila: Boolean = e.optBoolean("conferindoFila")
+    /** O aviso da fila segue na tela: a tela confere de novo de tempos em tempos. */
+    val filaBloqueada: Boolean = e.optBoolean("filaBloqueada")
     /** Sobe a cada validacao: os campos dos desafios zeram junto com o nucleo. */
     val rodadaDoDesafio: Int = e.optInt("rodadaDoDesafio")
 
@@ -117,6 +123,11 @@ class RetratoDoEnvio(json: JSONObject) {
     val motorRespondeu: Boolean = d != null
     val notaDeReserva: String? = d?.opcional("notaDeReserva")
     val notaDeTaxa: String? = d?.opcional("notaDeTaxa")
+    /** Falta a moeda que paga a taxa: o disponivel e o saldo de verdade, e nada sai ate ela chegar. `ativo`: a moeda da rede, para o Receber. */
+    class FaltaDaTaxa(val titulo: String, val mensagem: String, val receber: String, val ativo: String)
+    val faltaDaTaxa: FaltaDaTaxa? = d?.optJSONObject("faltaDaTaxa")?.let {
+        FaltaDaTaxa(it.getString("titulo"), it.getString("mensagem"), it.getString("receber"), it.getString("ativo"))
+    }
     val ativacao: String? = e.opcional("ativacao")
     val valor: String = e.getString("valor")
     val tudo: Boolean = e.getBoolean("tudo")
@@ -129,6 +140,8 @@ class RetratoDoEnvio(json: JSONObject) {
         /** Sobe quando a renovacao mudou o valor ou a taxa: o aceite e o deslizar recomecam. */
         val versao: Int,
         val mudou: Boolean,
+        /** O botao "Remover contrato desta conta" no aviso de delegacao (08/12/2026): a carteira e a rede, ou nada. */
+        val removerContrato: org.json.JSONObject? = null,
     )
 
     val plano: Plano? = e.optJSONObject("plano")?.let { p ->
@@ -137,7 +150,7 @@ class RetratoDoEnvio(json: JSONObject) {
             p.getJSONArray("placa").objetos().map { LinhaDaPlaca(it.getString("rotulo"), it.getString("valor"), it.getBoolean("endereco")) },
             p.getJSONArray("linhas").objetos().map { it.getString("rotulo") to it.getString("valor") },
             p.getJSONArray("avisos").textos(), p.getString("saida"),
-            p.optDouble("venceEm", 0.0).toLong(), p.optInt("versao"), p.optBoolean("mudou"),
+            p.optDouble("venceEm", 0.0).toLong(), p.optInt("versao"), p.optBoolean("mudou"), p.optJSONObject("removerContrato"),
         )
     }
     val erro: String? = e.opcional("erro")
@@ -159,7 +172,14 @@ class RetratoDoEnvio(json: JSONObject) {
     val minhasCarteiras: List<MinhaCarteira> = e.getJSONArray("minhasCarteiras").objetos().map {
         MinhaCarteira(it.getString("id"), it.getString("nome"), it.getString("endereco"), it.optBoolean("liga"))
     }
+    /** As que nao podem receber por aqui, com o motivo: na mesma lista, apagadas e sem toque. */
+    class CarteiraBarrada(val id: String, val nome: String, val motivo: String)
+    val carteirasBarradas: List<CarteiraBarrada> = e.optJSONArray("carteirasBarradas").objetos().map {
+        CarteiraBarrada(it.getString("id"), it.getString("nome"), it.getString("motivo"))
+    }
     val variasCarteiras: Boolean = e.getBoolean("variasCarteiras")
+    /** A tag, o memo ou o comentario do destino de antes saiu do campo: o aviso, ou nulo. */
+    val tagApagada: String? = e.opcional("tagApagada")
 }
 
 /**
@@ -184,13 +204,21 @@ class ControleDoEnvio {
     private val fila = Mutex()
 
     /** As que vao a rede (historico, destino, plano): fora da fila, para nao segurar a digitacao. */
-    private val longas = setOf("envio.historico", "envio.continuar", "envio.disponivel", "envio.revisar", "envio.retransmitir", "envio.acompanhar")
+    private val longas = setOf(
+        "envio.historico", "envio.continuar", "envio.disponivel", "envio.revisar", "envio.retransmitir", "envio.acompanhar",
+        "envio.conferirFila",
+        // As ordens abertas e a renovacao da revisao tambem leem a rede: dentro da fila, seguravam a digitacao do valor atras
+        // delas (pentest de 07/12/2026).
+        "envio.ordens", "envio.renovar",
+    )
 
     /** Uma chamada "envio.*". Devolve se o nucleo aceitou. */
     suspend fun chamar(metodo: String, corpo: JSONObject = JSONObject()): Boolean = try {
         // O Continuar espera as chamadas rapidas que ja estao na fila (a ultima letra, a ultima resposta do desafio): passando na
         // frente, armava o comeco do nome da NEAR ou dizia "nao confere" a uma resposta velha (revisao de seguranca, 09/11/2026).
-        if (metodo == "envio.continuar") fila.withLock { }
+        // O Revisar tambem: passando na frente da ultima digitacao do valor, abria a revisao com o valor de antes (pentest de
+        // 07/12/2026).
+        if (metodo == "envio.continuar" || metodo == "envio.revisar") fila.withLock { }
         val resposta = if (metodo in longas) Api.objeto(metodo, corpo) else fila.withLock { Api.objeto(metodo, corpo) }
         aplicar(resposta)
         true

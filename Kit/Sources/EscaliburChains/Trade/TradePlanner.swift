@@ -116,7 +116,10 @@ public enum TradePlanner {
     public static func approvals(for quote: ValidatedTradeQuote, currentAllowance: BigUInt?) -> [BigUInt] {
         guard case .token(let token) = quote.intent.sell else { return [] }
         let current = currentAllowance ?? 0
-        guard current < quote.intent.amountIn else { return [] }
+        // Exata a cada troca (decisao do dono, 08/12/2026): a que ja existe e maior, de outra carteira, versao ou troca que
+        // nao saiu, e reduzida para o valor desta troca, e a simulacao prova que termina em zero (`allowanceProbe`). Antes
+        // ela era reaproveitada calada e ficava valendo depois da troca.
+        guard current != quote.intent.amountIn else { return [] }
         if EVMPlanner.requiresZeroFirstApproval(token), !current.isZero { return [0, quote.intent.amountIn] }
         return [quote.intent.amountIn]
     }
@@ -154,7 +157,27 @@ public enum TradePlanner {
             calls.append(.init(from: owner, to: EIP712ValidatedMessage.permit2, value: 0, data: data))
         }
         calls.append(.init(from: owner, to: quote.to, value: quote.value, data: quote.data))
-        return TradeSimulationRequest(calls: calls, approvals: values, permit2: grant)
+        // Por ultimo, a autorizacao que sobra ao spender: a conferencia exige zero (`TradeSimulationCheck`).
+        var probe = false
+        if let token = quote.intent.sell.contract {
+            calls.append(.init(from: owner, to: token, value: 0, data: ERC20.allowance(owner: owner, spender: quote.spender)))
+            probe = true
+        }
+        return TradeSimulationRequest(calls: calls, approvals: values, permit2: grant, allowanceProbe: probe)
+    }
+
+    /// As linhas da taxa do token na transferencia: uma por token que cobra ("Taxa do token: 2% em cada transferência"); com
+    /// os dois cobrando, cada uma diz de qual.
+    public static func transferFeeLines(_ intent: TradeIntent) -> [PlanReview.Line] {
+        guard let fee = intent.transferFee, !fee.isZero else { return [] }
+        // M1: a perda que so a simulacao mostrou nao e dita como taxa do token.
+        if fee.fromSimulation { return [.init(kitText("Na simulação"), kitText("Chegou \(TradeText.feePercent(fee.maxBps)) a menos"))] }
+        let both = fee.sellBps > 0 && fee.buyBps > 0
+        return [(fee.sellBps, intent.sell.symbol), (fee.buyBps, intent.buy.symbol)].compactMap { bps, symbol in
+            guard bps > 0 else { return nil }
+            let text = kitText("\(TradeText.feePercent(bps)) em cada transferência")
+            return .init(both ? kitText("Taxa do \(symbol)") : kitText("Taxa do token"), text)
+        }
     }
 
     /// Monta o plano de troca. `riskConfirmed` e o "sim" explicito do dono quando a
@@ -188,6 +211,12 @@ public enum TradePlanner {
                 throw TradeRefusal.insufficientTokenBalance(needed: intent.amountIn, available: tokenState.balance)
             }
             approvalValues = approvals(for: quote, currentAllowance: allowance)
+        }
+
+        // O saldo nativo que nem cobre o valor enviado na troca: a simulacao reverteria por isso, e a recusa cairia na
+        // rota (e no provedor) em vez de dizer o saldo. A conta inteira, com as taxas, continua no fim.
+        guard state.network.nativeBalance >= quote.value else {
+            throw TradeRefusal.plan(.insufficientNativeBalance(needed: quote.value, available: state.network.nativeBalance))
         }
 
         // A simulacao, de duas fontes, com exatamente estas chamadas.
@@ -290,7 +319,8 @@ public enum TradePlanner {
 
         let review = swapReview(
             quote: quote, approvalValues: approvalValues, approveQuote: approveQuote, swapQuote: swapQuote,
-            firstNonce: transactions.first?.nonce ?? nonce, split: split, permit2: grant.map { ($0, permit2Quote) }
+            firstNonce: transactions.first?.nonce ?? nonce, split: split, permit2: grant.map { ($0, permit2Quote) },
+            currentAllowance: state.sellToken?.allowance
         )
         return SigningPlan(walletID: walletID, chain: chain, review: review, transactions: transactions, createdAt: now)
     }
@@ -301,7 +331,7 @@ public enum TradePlanner {
     /// reembolso nunca passa de 1/5 do gas bruto (EIP-3529), entao o bruto cabe em `usado * 5/4`; a
     /// margem de 1,2 da taxa vem por cima. Sem isso, o deposito do Across de USDT na Arbitrum
     /// (27/10/2026) assinou 88.640 de limite para um pico de 89.500 e reverteu duas vezes.
-    static func grossGas(_ simulated: UInt64) -> UInt64 {
+    public static func grossGas(_ simulated: UInt64) -> UInt64 {
         // Acima do teto a taxa recusa de qualquer jeito; o `min` so evita estouro na conta.
         let used = min(simulated, EVMTransaction.maxGasLimit + 1)
         return (used * 5 + 3) / 4
@@ -319,7 +349,8 @@ public enum TradePlanner {
 
     static func swapReview(
         quote: ValidatedTradeQuote, approvalValues: [BigUInt], approveQuote: EVMFeeQuote?, swapQuote: EVMFeeQuote,
-        firstNonce: UInt64, split: TradeSplitStep?, permit2: (grant: EVMPermit2Approval, fee: EVMFeeQuote?)? = nil
+        firstNonce: UInt64, split: TradeSplitStep?, permit2: (grant: EVMPermit2Approval, fee: EVMFeeQuote?)? = nil,
+        currentAllowance: BigUInt? = nil
     ) -> PlanReview {
         let intent = quote.intent
         let chain = intent.chain
@@ -340,10 +371,15 @@ public enum TradePlanner {
         if intent.sell.isNative {
             lines.append(.init(kitText("Autorização"), kitText("Não precisa: moeda nativa")))
         } else if approvalValues.isEmpty {
-            lines.append(.init(kitText("Autorização"), kitText("Já existe e cobre o valor")))
+            // A que ja existe e exatamente o valor: a revisao diz quanto e para quem.
+            lines.append(.init(kitText("Autorização"), kitText("Já existe, exata: \(TradeText.amount(intent.amountIn, intent.sell))")))
+            lines.append(.init(kitText("Autorizado a gastar"), quote.spender.checksummed, verbatim: true))
         } else {
             lines.append(.init(kitText("Autorização"), kitText("Exata: \(TradeText.amount(intent.amountIn, intent.sell)), nunca ilimitada")))
             lines.append(.init(kitText("Autorizado a gastar"), quote.spender.checksummed, verbatim: true))
+            if let current = currentAllowance, current > intent.amountIn {
+                lines.append(.init(kitText("Autorização atual"), kitText("\(TradeText.allowance(current, intent.sell)), reduzida para o exato")))
+            }
             if approvalValues.count == 2 {
                 lines.append(.init(kitText("Antes"), kitText("Zerar a autorização atual (exigência do \(intent.sell.symbol))")))
             }
@@ -362,6 +398,8 @@ public enum TradePlanner {
         let l1 = swapQuote.l1DataFee + (approveQuote?.l1DataFee ?? 0) * approveCount + (permit2?.fee?.l1DataFee ?? 0)
         if !l1.isZero { lines.append(.init(kitText("Parte da taxa paga à L1"), TradeText.amount(l1, native))) }
         lines.append(.init(kitText("Taxa do provedor"), providerFeeText(quote)))
+        // A taxa que o proprio token cobra, numa linha so dela (nunca na tolerancia): o minimo acima ja vem sem ela.
+        lines += transferFeeLines(intent)
         let fee = quote.decoded.integratorFee
         if fee.isNone {
             lines.append(.init(kitText("Taxa da Escalibur"), kitText("Sem taxa da Escalibur")))
@@ -400,7 +438,8 @@ public enum TradePlanner {
         let decoded = quote.decoded
         let title = kitText("Trocar \(TradeText.amount(decoded.amountIn, intent.sell)) por \(intent.buy.symbol)")
         return PlanReview(
-            kind: .swap, title: title, lines: lines, warnings: quote.assessment.warnings, transactionCount: count,
+            // O impacto desta rota recotada e, a partir de 15%, a perda medida no esperado dela (09/12/2026).
+            kind: .swap, title: title, lines: lines, warnings: quote.assessment.warnings(expectedOut: quote.expectedOut), transactionCount: count,
             outgoing: intent.sell.movement(decoded.amountIn), incomingMinimum: intent.buy.movement(decoded.guaranteedOut),
             beneficiary: decoded.recipient.checksummed
         )
@@ -447,6 +486,12 @@ public enum TradeReroute: Sendable, Equatable {
     case simulationFailed(TradeProvider)
     /// A divisao entre estes provedores nao se sustentou na simulacao em sequencia.
     case splitInterfered([TradeProvider])
+    /// O contrato atras do router deste provedor nao e o que a carteira fixou (faceta ou implementacao trocada depois
+    /// desta versao do app): nada e assinado para ele.
+    case routerPinFailed(TradeProvider)
+    /// A calldata deste provedor ficou com o minimo mais frouxo que o recebido simulado menos a tolerancia do dono, duas
+    /// vezes (`EVMLooseMinimum`): a troca vai por outra rota que passa nas mesmas travas.
+    case looseMinimum(TradeProvider)
 }
 
 extension TradePlanner {
@@ -461,6 +506,10 @@ extension TradePlanner {
         case .splitInterfered(let shown):
             let names = shown.map(\.displayName).joined(separator: " e ")
             text = kitText("Dividir entre \(names) não funcionaria agora. Escolhemos a melhor cotação inteira, a da \(provider.displayName), que passou na simulação.")
+        case .routerPinFailed(let shown):
+            text = kitText("O contrato da \(shown.displayName) não confere com o que a carteira conhece. Escolhemos a próxima melhor cotação, a da \(provider.displayName), que passou na simulação.")
+        case .looseMinimum(let shown):
+            text = kitText("A \(shown.displayName) não garantiu o mínimo que esta troca pede. Escolhemos a próxima melhor cotação, a da \(provider.displayName), que passou na simulação.")
         }
         return plan.addingLine(.init(kitText("Rota escolhida"), text), after: kitText("Provedor"))
     }
@@ -527,10 +576,15 @@ extension TradePlanner {
             .init(kitText("Taxa da Escalibur"), kitText("Sem taxa da Escalibur")),
         ]
         let title = kitText("Trocar \(TradeText.amount(total, sell)) por \(buy.symbol) em \(plans.count) etapas")
-        return try SigningPlan.sequence(
+        let combined = try SigningPlan.sequence(
             plans, kind: .swap, title: title, lead: lead, stepPrefix: true, omitting: [kitText("Rede"), kitText("Divisão"), kitText("Taxa da Escalibur")],
             outgoing: sell.movement(total), incomingMinimum: buy.movement(guaranteed), beneficiary: owner.checksummed
         )
+        // Na faixa vermelha (a partir de 15%, 09/12/2026), um aviso so, como a cotacao mostrou: o maior impacto entre as pernas
+        // (o que o motor confere contra o aceite) e a perda sobre o esperado somado. Abaixo dela, o aviso de cada perna, como antes.
+        let impact = quotes.compactMap(\.assessment.priceImpactBps).max()
+        guard let impact, TradeImpactGap.isSevere(impact) else { return combined }
+        return combined.replacingImpactWarnings(with: TradeImpactGap.reviewWarning(percent: Double(impact) / 100, expectedOut: expected))
     }
 }
 

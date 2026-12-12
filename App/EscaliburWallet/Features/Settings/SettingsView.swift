@@ -29,6 +29,10 @@ struct SettingsView: View {
                         NavigationLink { SecuritySettingsView() } label: {
                             SettingsRow(icon: "lock", title: String(localized: "Segurança"))
                         }
+                        // Os contratos que podem gastar um token da carteira, com Retirar (08/12/2026). A de so observar ve sem Retirar.
+                        NavigationLink { AllowancesView() } label: {
+                            SettingsRow(icon: "checkmark.shield", title: String(localized: "Autorizações"))
+                        }
                         NavigationLink { ContactsView() } label: {
                             SettingsRow(icon: "book.closed", title: String(localized: "Endereços salvos"), value: session.metadata.contacts.isEmpty ? nil : "\(session.metadata.contacts.count)")
                         }
@@ -444,6 +448,11 @@ struct SecuritySettingsView: View {
     @State private var biometryOn = KeyServices.root.isBiometryEnabled
     @State private var biometryError: String?
     @State private var addressError: String?
+    /// A troca da chave de protecao (a RK, depois da limpeza da passphrase antiga) parou no teto de falhas: uma linha, sem
+    /// botao (nada se perdeu, e uma versao nova do iOS tenta de novo).
+    @State private var keyRotationStalled = false
+    /// A protecao pos-quantica do cofre parou sem ligar neste aparelho (`RootKeyVault.postQuantumStalled`): uma linha, sem botao.
+    @State private var postQuantumStalled = false
 
     /// Quando a conferencia do endereco foi ligada nesta abertura do app, no relogio que nao volta.
     private static var addressOnAt: TimeInterval?
@@ -488,6 +497,18 @@ struct SecuritySettingsView: View {
                         // Na espera de "Esperar 24 horas", trocar o PIN espera: recusa antes do teclado.
                         do {
                             if session.hardenedModeOn { try KeyServices.root.checkHardenedAllowed() }
+                            // A protecao extra do cofre parou neste aparelho: o cofre recusaria a troca depois dos tres
+                            // passos do PIN. A frase vem antes do teclado.
+                            guard !KeyServices.root.postQuantumHeldBack else {
+                                biometryError = AuthCoordinator.heldBackOnCodeChangeNotice
+                                return
+                            }
+                            // O Super Security terminando a passagem para o formato novo: o cofre recusaria a troca ate o
+                            // reinicio. A frase vem antes do teclado.
+                            if let settling = AuthCoordinator.hardenedSettlingNotice {
+                                biometryError = settling
+                                return
+                            }
                             biometryError = nil
                             changingPIN = true
                         } catch {
@@ -524,6 +545,13 @@ struct SecuritySettingsView: View {
                     }
                     NavigationLink { AutoLockView() } label: {
                         SettingsRow(icon: "lock.rotation", title: String(localized: "Bloquear o app"), value: AutoLockView.label(session.metadata.settings.autoLockSeconds, calculator: session.calculatorMode))
+                    }
+                    // A conferencia sob demanda da delegacao EIP-7702, com a remocao por rede (pedido do dono, 08/12/2026).
+                    if session.selectedWallet?.accounts.contains(where: { Chain.find($0.chainID)?.family == .evm }) == true {
+                        NavigationLink { InstalledContractsView() } label: {
+                            SettingsRow(icon: "doc.text.magnifyingglass", title: String(localized: "Contratos instalados na conta"))
+                        }
+                        .accessibilityIdentifier("ajustes-contratos-instalados")
                     }
                 }
                 .padding(.top, Space.md)
@@ -568,7 +596,7 @@ struct SecuritySettingsView: View {
                 if let wallet = session.selectedWallet, !wallet.isWatchOnly, !wallet.hasPassphrase {
                     SettingsGroup {
                         NavigationLink { PassphraseWalletView(base: wallet) } label: {
-                            SettingsRow(icon: "key.horizontal", title: String(localized: "Carteira com passphrase"))
+                            SettingsRow(icon: "key.horizontal", title: String(localized: "Passphrase"))
                         }
                     }
                     .padding(.top, Space.lg)
@@ -591,6 +619,24 @@ struct SecuritySettingsView: View {
                     .padding(.top, Space.lg)
                 }
 
+                if keyRotationStalled {
+                    Text("A troca da chave de proteção não terminou neste aparelho.")
+                        .typeStyle(.note).foregroundStyle(Palette.inkMuted)
+                        .padding(.horizontal, Space.gutter).padding(.top, Space.lg)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("seguranca-troca-da-chave")
+                }
+
+                // A migracao do cofre para o formato novo no teto de falhas, ou o canario que nao abriu depois de reiniciar: o
+                // cofre segue no formato de antes, que funciona. Sem alarme e sem nada a fazer (pentest final, 07/12/2026).
+                if postQuantumStalled {
+                    Text("A proteção extra do cofre ainda não foi ligada neste aparelho.")
+                        .typeStyle(.note).foregroundStyle(Palette.inkMuted)
+                        .padding(.horizontal, Space.gutter).padding(.top, Space.lg)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("seguranca-protecao-extra")
+                }
+
                 Text(session.hardenedModeOn
                      ? String(localized: "Super Security: abrir o app e todo envio, troca e ordem pedem o PIN e o \(KeyServices.biometryName).")
                      : String(localized: "Todo envio, troca e ordem pede \(KeyServices.biometryName) ou PIN."))
@@ -601,6 +647,10 @@ struct SecuritySettingsView: View {
             }
         }
         .background(Palette.void.ignoresSafeArea())
+        .task {
+            keyRotationStalled = KeyServices.root.keyRotationStalled
+            postQuantumStalled = KeyServices.root.postQuantumStalled
+        }
         .navigationTitle("Segurança")
         .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(isPresented: $biometryPIN, onDismiss: { biometryOn = KeyServices.root.isBiometryEnabled }) { EnableBiometrySheet { biometryPIN = false } }
@@ -768,6 +818,10 @@ struct EnableBiometrySheet: View {
                     entry.fail(String(localized: "Tentativas demais. Tente de novo em \(LockView.duration(seconds))."))
                 } catch RootKeyVault.Failure.cancelled {
                     entry.fail(String(localized: "O \(KeyServices.biometryName) não confirmou. Ele continua desligado."))
+                } catch RootKeyVault.Failure.biometryUnavailable {
+                    // Ligar so recusa assim quando o servico do Face ID nao respondeu no prazo (o hash do cadastro sem
+                    // resposta): nada foi gravado nem contado.
+                    entry.fail(AuthCoordinator.biometryNoAnswerMessage)
                 } catch {
                     entry.fail(String(localized: "Não foi possível ligar o \(KeyServices.biometryName) agora."))
                 }
@@ -791,9 +845,13 @@ struct ChangePINFlow: View {
 
     var body: some View {
         PINScreen(
-            title: [String(localized: "Digite o PIN atual"), String(localized: "Escolha o novo PIN"), String(localized: "Repita o novo PIN")][step],
+            title: entry.passcode
+                ? [String(localized: "Digite o código atual"), String(localized: "Escolha o novo código"), String(localized: "Repita o novo código")][step]
+                : [String(localized: "Digite o PIN atual"), String(localized: "Escolha o novo PIN"), String(localized: "Repita o novo PIN")][step],
             subtitle: step == 1
-                ? (entry.length == 4
+                ? (entry.passcode
+                    ? String(localized: "Para saldo alto, use 10 caracteres ou mais.")
+                    : entry.length == 4
                     ? String(localized: "Quatro dígitos são mais fáceis de adivinhar que seis. Não use o código do iPhone: quem rouba o iPhone geralmente já viu esse código.")
                     : String(localized: "Não use o código do iPhone: quem rouba o iPhone geralmente já viu esse código."))
                 : nil,
@@ -815,11 +873,14 @@ struct ChangePINFlow: View {
     /// Antes do ponto sem volta, qualquer falha deixa o PIN atual valendo.
     static func message(for error: Error) -> String {
         switch error as? RootKeyVault.Failure {
-        case .wrongPIN: return String(localized: "O PIN atual não confere.")
+        case .wrongPIN: return KeyServices.pinIsPasscode ? String(localized: "O código atual não confere.") : String(localized: "O PIN atual não confere.")
         case .throttled(let seconds): return String(localized: "Tentativas demais. Tente de novo em \(LockView.duration(seconds)).")
-        case .malformedPIN: return String(localized: "O PIN precisa ter 4 ou 6 números.")
+        case .malformedPIN: return KeyServices.pinIsPasscode ? String(localized: "O código atual não confere.") : String(localized: "O PIN precisa ter 4 ou 6 números.")
         case .biometryNotConfirmed: return String(localized: "O \(KeyServices.biometryName) não confirmou. O PIN atual continua valendo.")
-        case .biometryLockedOut, .biometryUnavailable, .hardenedSlotLost, .biometryHold, .biometryNotEnrolled, .hardenedFaceKeyFailed:
+        case .passcodeNeedsCalculatorOff: return AuthCoordinator.refusalMessage(error) ?? String(localized: "Não foi possível trocar. O PIN atual continua valendo.")
+        case .postQuantumHeld: return AuthCoordinator.heldBackOnCodeChangeNotice
+        case .biometryLockedOut, .biometryUnavailable, .hardenedSlotLost, .biometryHold, .biometryNotEnrolled, .hardenedFaceKeyFailed,
+             .hardenedSettling:
             return AuthCoordinator.refusalMessage(error) ?? String(localized: "Não foi possível trocar. O PIN atual continua valendo.")
         default: return String(localized: "Não foi possível trocar. O PIN atual continua valendo.")
         }
@@ -831,7 +892,8 @@ struct ChangePINFlow: View {
         case 0:
             current = pin
             step = 1
-            entry.choose(length: PINPolicy.digits)
+            // O novo comeca no tipo do atual: quem ja usa letras e numeros continua nelas (o botao troca).
+            if KeyServices.pinIsPasscode { entry.choosePasscode() } else { entry.choose(length: PINPolicy.digits) }
         case 1:
             newPIN = pin
             step = 2
@@ -1147,7 +1209,9 @@ struct RemoveWalletScreen: View {
                                   String(localized: "É a única carteira deste iPhone. Removida, o app volta a ser como recém-instalado: o PIN, os ajustes e os contatos são apagados."))
                         }
                     }
-                    .padding(.top, Space.md)
+                    // So um ponto (a carteira de observacao): mais folga depois do cabecalho, que sobra tela
+                    // (pedido do dono, 10/12/2026). Com varios pontos, o aperto de sempre, para caberem.
+                    .padding(.top, wallet.isWatchOnly ? Space.lg : Space.md)
                 }
                 .padding(.horizontal, Space.gutter)
                 // Colado no alto, para o ultimo ponto caber acima do deslizar (pedido do dono, 02/11/2026).
@@ -1194,21 +1258,7 @@ struct RemoveWalletScreen: View {
     }
 
     private func point(_ icon: String, _ title: String, _ detail: String) -> some View {
-        HStack(alignment: .top, spacing: Space.sm) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(Palette.ink)
-                .frame(width: 40, height: 40)
-                .background(Circle().fill(Palette.control))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).typeStyle(.row).foregroundStyle(Palette.ink)
-                Text(detail).typeStyle(.note).foregroundStyle(Palette.inkSoft)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-        .accessibilityElement(children: .combine)
+        InfoPoint(icon: icon, title: title, detail: detail)
     }
 }
 

@@ -42,6 +42,9 @@ public struct TradeProposal: Sendable, Equatable {
     public let routeSources: Set<String>?
     /// Impacto de preco em bps, pelos valores em dolar que o provedor informa.
     public let reportedPriceImpactBps: Int?
+    /// A1: o que o pool paga antes de qualquer taxa do token, quando o provedor manda (o `GrossAmountOut` da KyberSwap). So a
+    /// comparacao com o oraculo usa; nunca o minimo nem o ranking.
+    public var grossEstimate: BigUInt?
 
     public init(
         provider: TradeProvider, chainID: UInt64?, from: EVMAddress?, to: EVMAddress, value: BigUInt, data: [UInt8],
@@ -111,13 +114,15 @@ public struct TradeMarketReference: Sendable, Equatable {
     }
 
     /// A sanidade das trocas de todas as redes (docs/seguranca.md 4.3 item 7): pior que a
-    /// referencia em mais de 5% recusa; devolve o desvio para a tela avisar acima de 2%.
-    /// Referencia e cotacao chegam por caminhos que o app nao controla, entao isto e
-    /// sanidade, nao garantia: a garantia e o minimo gravado na transacao.
+    /// referencia em mais de 5% recusa, a menos que o dono tenha aceitado esse desvio na tela (`accepted`, a regra de
+    /// `TradeMarketGap.covers`: a mesma faixa, no maximo 1 ponto pior; decisao do dono em 09/12/2026 para a Solana, a
+    /// Stellar e o XRPL, como na EVM). Sem aceite, o de sempre: acima de 5% recusa. Devolve o desvio para a tela avisar
+    /// acima de 2%. Referencia e cotacao chegam por caminhos que o app nao controla, entao isto e sanidade, nao garantia:
+    /// a garantia e o minimo gravado na transacao.
     @discardableResult
-    public func check(expected: BigUInt) throws -> Int? {
+    public func check(expected: BigUInt, accepted: Int? = nil) throws -> Int? {
         guard let deviation = deviationBps(expected: expected) else { return nil }
-        guard deviation <= TradeRiskAssessment.oracleBlockBps else { throw TradeRefusal.priceFarFromOracle(deviationBps: deviation) }
+        guard TradeMarketGap.covers(accepted: accepted, current: deviation) else { throw TradeRefusal.priceFarFromOracle(deviationBps: deviation) }
         return deviation
     }
 
@@ -125,6 +130,116 @@ public struct TradeMarketReference: Sendable, Equatable {
     public static func warns(_ deviation: Int?) -> Bool {
         guard let deviation else { return false }
         return deviation > TradeRiskAssessment.oracleWarnBps
+    }
+}
+
+/// A cotacao abaixo do preco de referencia, na troca imediata EVM (decisao do dono em 08/12/2026): aviso e aceite, sem
+/// recusa por preco. Ate 5% nada; de 5% a 15% o aviso com a porcentagem e a caixa de aceite; acima de 15% o aviso em
+/// vermelho, com a perda em moeda. O aceite vale para a faixa e para o desvio vistos: cai se a cotacao nova muda de faixa
+/// ou piora alem de `marginBps`.
+public enum TradeMarketGap {
+    public enum Band: Int, Sendable, Comparable {
+        case none, warn, severe
+        public static func < (lhs: Band, rhs: Band) -> Bool { lhs.rawValue < rhs.rawValue }
+    }
+
+    public static let warnBps = 500
+    public static let severeBps = 1_500
+    /// Quanto o desvio pode piorar desde o aceite sem derruba-lo: 1 ponto percentual.
+    public static let marginBps = 100
+
+    public static func band(_ deviationBps: Int?) -> Band {
+        guard let deviationBps, deviationBps > warnBps else { return .none }
+        return deviationBps > severeBps ? .severe : .warn
+    }
+
+    /// O aceite dado a `accepted` cobre a cotacao com `current`? Sem aviso em `current`, sim. Com aviso: a mesma faixa e
+    /// o desvio no maximo `marginBps` pior que o aceito.
+    public static func covers(accepted: Int?, current: Int?) -> Bool {
+        let now = band(current)
+        guard now != .none else { return true }
+        guard let accepted, let current, band(accepted) == now else { return false }
+        return current <= accepted + marginBps
+    }
+
+    /// A perda contra a referencia, em unidades do token comprado, de uma cotacao que entrega `expectedOut` com desvio
+    /// `deviationBps`: `referencia - esperado`, com `referencia = esperado / (1 - desvio)`.
+    public static func loss(expectedOut: BigUInt, deviationBps: Int) -> BigUInt {
+        guard deviationBps > 0, deviationBps < 10_000 else { return 0 }
+        return expectedOut * BigUInt(UInt64(deviationBps)) / BigUInt(UInt64(10_000 - deviationBps))
+    }
+
+    /// O aviso da revisao para o plano abaixo do preco de mercado, igual em todas as redes da troca imediata: na faixa do
+    /// aviso (acima de 5%), a porcentagem; na vermelha (acima de 15%), tambem a perda contra a referencia, em unidades do
+    /// token comprado. `deviationBps` e o desvio medido no plano; `expectedOut`, o esperado com que ele foi medido.
+    public static func reviewWarnings(deviationBps: Int?, expectedOut: BigUInt) -> [PlanReview.Warning] {
+        guard let deviationBps else { return [] }
+        switch band(deviationBps) {
+        case .none: return []
+        case .warn: return [.belowMarket(bps: deviationBps, loss: nil)]
+        case .severe: return [.belowMarket(bps: deviationBps, loss: loss(expectedOut: expectedOut, deviationBps: deviationBps))]
+        }
+    }
+}
+
+/// O impacto no preco acima de 15%, na troca imediata (decisao do dono em 09/12/2026): aviso vermelho e aceite, sem recusa.
+/// Antes a troca era recusada (`priceImpactTooHigh`, o botao "Impacto no preço alto demais"). Como o aceite de abaixo do
+/// mercado (`TradeMarketGap`), o aceite vale para o impacto visto: cai se a cotacao nova sai da faixa vermelha ou piora mais de
+/// `marginBps`. O motor confere no plano (`TradeRequest.acceptedPriceImpactBps`), nao so a tela. Os degraus de 1% (aviso) e de
+/// 5% (confirmacao na tela) continuam como estavam.
+public enum TradeImpactGap {
+    /// A faixa vermelha: a partir de 15%, o mesmo degrau de `PriceImpact.level` na tela.
+    public static let severeBps = 1_500
+    /// Quanto o impacto pode piorar desde o aceite sem derruba-lo: 1 ponto percentual.
+    public static let marginBps = TradeMarketGap.marginBps
+
+    public static func isSevere(_ bps: Int?) -> Bool {
+        guard let bps else { return false }
+        return bps >= severeBps
+    }
+
+    /// O aceite dado ao impacto `accepted` cobre o impacto `current`? Fora da faixa vermelha, sim (os outros degraus sao da
+    /// tela). Nela: o aceite tambem da faixa vermelha, e o impacto de agora no maximo `marginBps` pior que o aceito.
+    public static func covers(accepted: Int?, current: Int?) -> Bool {
+        guard isSevere(current), let current else { return true }
+        guard let accepted, isSevere(accepted) else { return false }
+        return current <= accepted + marginBps
+    }
+
+    /// O impacto em bps a partir da porcentagem que a cotacao leva (`TradeQuote.priceImpactPercent`), para baixo, com uma
+    /// folga de arredondamento do `Double` (15,01% vira 1.501, nunca 1.500). `nil` sem impacto conhecido; infinito satura
+    /// (e cai na faixa vermelha).
+    public static func bps(percent: Double?) -> Int? {
+        guard let percent, !percent.isNaN else { return nil }
+        let scaled = (percent * 100 + 1e-6).rounded(.down)
+        return Int(max(-1_000_000, min(scaled, 1_000_000)))
+    }
+
+    /// A porcentagem esta na faixa vermelha, pela mesma conta em bps do aceite e da tela.
+    public static func isSevere(percent: Double) -> Bool {
+        isSevere(bps(percent: percent))
+    }
+
+    /// Na faixa vermelha: quanto o dono recebe a menos que pelo preco de uma troca pequena do mesmo par, em unidades do token
+    /// comprado, de uma rota que entrega `expectedOut` com impacto `impactBps` (a mesma conta da perda contra a referencia,
+    /// `TradeMarketGap.loss`). `nil` fora da faixa vermelha, ou quando a conta nao sai (impacto de 100%).
+    public static func loss(expectedOut: BigUInt, impactBps: Int?) -> BigUInt? {
+        guard isSevere(impactBps), let impactBps else { return nil }
+        let loss = TradeMarketGap.loss(expectedOut: expectedOut, deviationBps: impactBps)
+        return loss.isZero ? nil : loss
+    }
+
+    /// O aviso da revisao para o impacto `percent` da rota do plano, que entrega `expectedOut`: na faixa vermelha, com a perda
+    /// (`loss`), que a tela mostra em vermelho; abaixo dela, so a porcentagem, o aviso de sempre. O motor passa o impacto que
+    /// ele confere contra o aceite do dono (`TradeImpactGap.covers`), e o esperado com que esse impacto foi medido.
+    public static func reviewWarning(percent: Double, expectedOut: BigUInt) -> PlanReview.Warning {
+        .highPriceImpact(percent: percent, loss: loss(expectedOut: expectedOut, impactBps: bps(percent: percent)))
+    }
+
+    /// So a faixa vermelha, nas redes em que a revisao nao mostrava o impacto (Stellar e XRPL): abaixo de 15%, nada muda.
+    public static func severeReviewWarnings(percent: Double?, expectedOut: BigUInt) -> [PlanReview.Warning] {
+        guard let percent, isSevere(percent: percent) else { return [] }
+        return [reviewWarning(percent: percent, expectedOut: expectedOut)]
     }
 }
 
@@ -141,10 +256,10 @@ public struct TradeRiskAssessment: Sendable, Equatable {
         public static func < (lhs: Level, rhs: Level) -> Bool { lhs.rawValue < rhs.rawValue }
     }
 
-    // Degraus de docs/seguranca.md 4.3 e do pedido do dono.
+    // Degraus de docs/seguranca.md 4.3 e do pedido do dono. Acima de 15% o impacto ja nao recusa: aviso vermelho e aceite
+    // (`TradeImpactGap`, decisao do dono em 09/12/2026).
     public static let impactVisibleBps = 100
     public static let impactConfirmBps = 500
-    public static let impactBlockBps = 1_500
     public static let oracleWarnBps = 200
     public static let oracleBlockBps = 500
 
@@ -156,21 +271,32 @@ public struct TradeRiskAssessment: Sendable, Equatable {
 
     public var requiresConfirmation: Bool { level == .confirm }
 
-    public var warnings: [PlanReview.Warning] {
+    /// O aviso do impacto na revisao, para a rota que entrega `expectedOut` (o esperado da cotacao validada que o impacto
+    /// acompanha): acima de 1%, a porcentagem; a partir de 15%, tambem a perda (`TradeImpactGap.reviewWarning`).
+    public func warnings(expectedOut: BigUInt) -> [PlanReview.Warning] {
         guard let impact = priceImpactBps, impact > Self.impactVisibleBps else { return [] }
-        return [.highPriceImpact(percent: Double(impact) / 100)]
+        return [TradeImpactGap.reviewWarning(percent: Double(impact) / 100, expectedOut: expectedOut)]
     }
 
-    /// Avalia, ou lanca se passa do degrau de bloqueio.
+    /// Avalia o risco de mercado. Nada aqui recusa por preco: o impacto acima de 15% (decisao do dono em 09/12/2026) e o
+    /// desvio acima de 5% (08/12/2026) seguem com aviso e aceite, conferidos pelo motor no plano.
     static func assess(expectedOut: BigUInt, oracleOut: BigUInt?, reportedImpactBps: Int?) throws -> TradeRiskAssessment {
         var deviation: Int?
         if let oracle = oracleOut, !oracle.isZero {
             deviation = TradeMath.deviationBps(actual: expectedOut, reference: oracle)
         }
-        if let deviation, deviation > oracleBlockBps { throw TradeRefusal.priceFarFromOracle(deviationBps: deviation) }
-        // Sem impacto informado, o desvio do oraculo e a melhor medida que existe.
-        let impact = reportedImpactBps.map { max(0, $0) } ?? deviation.map { max(0, $0) }
-        if let impact, impact > impactBlockBps { throw TradeRefusal.priceImpactTooHigh(bps: impact) }
+        // Decisao do dono em 08/12/2026: na troca imediata EVM, a cotacao pior que a referencia NAO e recusada por preco.
+        // Acima de 5% a tela avisa com a porcentagem e pede o aceite (`TradeMarketGap`, `TradeQuote.belowMarketBps`); acima
+        // de 15% o aviso fica vermelho, com a perda em moeda. O dono ve exatamente quanto recebe, e o minimo mostrado fica
+        // fixado. Antes: `priceFarFromOracle` acima de 5%, o que travava a compra de KISHU (pool 6% a 10% abaixo da
+        // referencia) e a venda de Volt Inu. As outras redes continuam com `TradeMarketReference.check`.
+        //
+        // Sem impacto informado, o desvio do oraculo e a melhor medida que existe, mas so ate o degrau do aviso: acima dele
+        // o desvio tem o caminho proprio (aviso e aceite), e nao vira "impacto" para nao pedir aceite duas vezes com outro nome.
+        // Decisao do dono em 09/12/2026: o impacto acima de 15% (o que o PROVEDOR informa) tambem nao recusa mais aqui. A tela
+        // avisa em vermelho com a perda e pede o aceite; o motor confere o aceite contra a recotacao no plano
+        // (`TradeImpactGap.covers`, `EVMTradeEngine.planLegs`). Antes: `priceImpactTooHigh`.
+        let impact = reportedImpactBps.map { max(0, $0) } ?? deviation.flatMap { $0 > TradeMarketGap.warnBps ? nil : max(0, $0) }
 
         var level = Level.normal
         if let impact, impact > impactVisibleBps { level = max(level, .visible) }
@@ -194,7 +320,7 @@ public struct ValidatedTradeQuote: Sendable, Equatable {
     public let decoded: DecodedSwap
     /// O estimado para a tela: o anunciado, limitado pelo teto do router quando ha.
     public let expectedOut: BigUInt
-    /// O minimo que o app exigiu: `expected * (1 - tolerancia)`.
+    /// O minimo que o app exigiu: `expected * (1 - tolerancia)` e, no plano, nunca abaixo do que a tela mostrou.
     public let requiredMinimum: BigUInt
     public let assessment: TradeRiskAssessment
     public let gasEstimate: UInt64?
@@ -205,6 +331,14 @@ public struct ValidatedTradeQuote: Sendable, Equatable {
     /// O que chega, no minimo, pelo codigo do router. E o numero que ranqueia.
     public var guaranteedOut: BigUInt { decoded.guaranteedOut }
     public var spender: EVMAddress { router.spender }
+
+    /// No plano, o minimo mostrado na tela ficou acima do que a tolerancia do dono daria sobre a recotacao: a transacao
+    /// tem menos folga que a tolerancia, porque o preco caiu desde a cotacao. Uma simulacao que falha nesta condicao fala
+    /// do preco, nao do provedor.
+    public var shownMinimumBinds: Bool {
+        guard let shown = intent.shownMinimumOut else { return false }
+        return shown > intent.minimumOut(forExpected: expectedOut)
+    }
 
     public func isExpired(now: Date = .now) -> Bool {
         now.timeIntervalSince(validatedAt) > Self.lifetime || now < validatedAt.addingTimeInterval(-5)
@@ -242,14 +376,17 @@ public enum TradeValidator {
         guard let router = TradeAllowlist.router(for: proposal.provider, on: chain) else {
             throw TradeRefusal.providerNotOnChain(proposal.provider)
         }
+        // Token com taxa na transferencia: so o router que confere o minimo no que chega a carteira.
+        let fee = intent.transferFee.flatMap { $0.isZero ? nil : $0 }
+        if fee != nil, !proposal.provider.executesTransferFeeTokens { throw TradeRefusal.transferFeeUnsupported(proposal.provider) }
         guard proposal.to == router.address else { throw TradeRefusal.routerNotAllowed(proposal.to) }
         if let spender = proposal.spender, spender != router.spender { throw TradeRefusal.spenderNotAllowed(spender) }
         guard proposal.data.count >= 4 else { throw TradeRefusal.callRefused(.malformedCalldata) }
         let selector = Array(proposal.data.prefix(4))
         guard router.selectors.contains(selector) else { throw TradeRefusal.selectorNotAllowed(selector) }
 
-        let fee = TradeFeeSchedule.escaliburFee(provider: proposal.provider, chain: chain)
-        let context = TradeDecodeContext(intent: intent, router: router, fee: fee, value: proposal.value)
+        let integrator = TradeFeeSchedule.escaliburFee(provider: proposal.provider, chain: chain)
+        let context = TradeDecodeContext(intent: intent, router: router, fee: integrator, value: proposal.value)
         let decoded = try decode(proposal, router: router, context: context)
 
         // Tokens e valor.
@@ -265,7 +402,7 @@ public enum TradeValidator {
         guard decoded.recipient == intent.owner else { throw TradeRefusal.recipientMismatch(decoded.recipient) }
 
         // Taxas.
-        guard decoded.integratorFee == fee else { throw TradeRefusal.integratorFeeMismatch }
+        guard decoded.integratorFee == integrator else { throw TradeRefusal.integratorFeeMismatch }
         let ceiling = TradeFeeSchedule.providerFeeCeilingBps(proposal.provider)
         if !decoded.providerFeeAmount.isZero {
             let bps = TradeMath.ceilBps(decoded.providerFeeAmount, of: intent.amountIn)
@@ -292,21 +429,40 @@ public enum TradeValidator {
         // preenchendo `deadline`, e aqui ele tem de estar entre agora e 20 minutos.
         try checkDeadline(decoded.deadline, now: now)
 
-        // O minimo: calculado pelo app, com a tolerancia do dono, a partir do estimado.
-        var expected = proposal.expectedOut
-        if let cap = decoded.outputCap, cap < expected { expected = cap }
+        // O minimo: calculado pelo app, com a tolerancia do dono, a partir do estimado. Com a taxa do token, o estimado e o
+        // que chega a carteira (`TradeTransferFee.delivered`): o minimo do dono vale sobre ele, e o router destes provedores
+        // confere o minimo da calldata no saldo de quem recebe, entao o garantido decodificado ja e liquido.
+        var gross = proposal.expectedOut
+        if let cap = decoded.outputCap, cap < gross { gross = cap }
+        let expected = fee?.delivered(gross) ?? gross
         let required = intent.minimumOut(forExpected: expected)
         guard !decoded.guaranteedOut.isZero else { throw TradeRefusal.zeroMinimumOut }
         guard decoded.guaranteedOut + roundingSlack >= required else {
             throw TradeRefusal.minimumOutTooLow(found: decoded.guaranteedOut, required: required)
         }
+        // No plano, alem disso: o minimo decodificado nunca fica abaixo do que a tela mostrou, sem folga, e a recotacao tem
+        // de esperar entregar pelo menos esse numero. Maior que o mostrado passa: e melhor para o dono.
+        var minimum = required
+        if let shown = intent.shownMinimumOut {
+            guard expected >= shown, decoded.guaranteedOut >= shown else {
+                throw TradeShownMinimumMiss(expected: expected, guaranteed: decoded.guaranteedOut, shown: shown)
+            }
+            if shown > minimum { minimum = shown }
+        }
 
+        // A sanidade contra o oraculo compara o preco do mercado, antes da taxa do token: a taxa e mostrada a parte.
+        // A1: o bruto do pool, quando o provedor manda e ele e maior (a KyberSwap ja desconta a taxa do primeiro salto). Com
+        // folga de 3% acima do estimado no maximo: um bruto inventado nao passa a sanidade sozinho.
+        var oracleGross = gross
+        if fee != nil, let reported = received.grossEstimate, reported > gross, reported <= gross * BigUInt(10_300) / BigUInt(10_000) {
+            oracleGross = reported
+        }
         let assessment = try TradeRiskAssessment.assess(
-            expectedOut: expected, oracleOut: market.oracleOut, reportedImpactBps: proposal.reportedPriceImpactBps
+            expectedOut: oracleGross, oracleOut: market.oracleOut, reportedImpactBps: proposal.reportedPriceImpactBps
         )
         return ValidatedTradeQuote(
             intent: intent, router: router, to: proposal.to, value: proposal.value, data: proposal.data,
-            decoded: decoded, expectedOut: expected, requiredMinimum: required, assessment: assessment,
+            decoded: decoded, expectedOut: expected, requiredMinimum: minimum, assessment: assessment,
             gasEstimate: proposal.gasEstimate, routeSources: proposal.routeSources, validatedAt: now
         )
     }
@@ -317,7 +473,7 @@ public enum TradeValidator {
     /// numero que o proprio provedor anuncia: um provedor que cota baixo rebaixa o proprio
     /// minimo. Por isso a troca so segue com uma ancora de fora (ou, com uma fonte so, marcada
     /// sem comparacao e com o aceite do dono, `unanchored`):
-    /// - com preco de referencia, cada cotacao ja passou pela sanidade (5% pior bloqueia);
+    /// - com preco de referencia, cada cotacao leva o desvio contra ela (acima de 5%, aviso e aceite do dono: `TradeMarketGap`);
     /// - sem referencia, cotacoes validas de pelo menos duas fontes, e so ficam as que garantem
     ///   o minimo calculado da maior estimativa entre elas. As diretas (Uniswap, PancakeSwap,
     ///   ShibaSwap) saem do mesmo RPC e contam como uma fonte so (auditoria 6, A6-06).

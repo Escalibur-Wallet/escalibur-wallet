@@ -34,6 +34,10 @@ final class ColdOpenRequests {
 
     func clear() { pendingSince = nil }
 
+    /// Travou: a tela que o pedido abriu fecha. Ela mora na raiz, que nao sai ao travar, e ficaria por cima da tela de
+    /// bloqueio ou da calculadora. Um pedido que ainda espera continua esperando o destravar.
+    func closeOnLock() { presented = nil }
+
     /// O pedido abre a sua tela: sai da espera.
     func present(_ screen: Screen) {
         pendingSince = nil

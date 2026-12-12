@@ -1,6 +1,7 @@
 import EscaliburChains
 import EscaliburCore
 import EscaliburEngines
+import EscaliburNetwork
 import SwiftUI
 
 /// O estado da ponte na tela de Trocar: redes, moeda, valor e as opcoes cotadas.
@@ -32,9 +33,11 @@ final class BridgeFormModel {
     var sellDecimals: Int { fromBridge.map { asset.decimals(on: $0) } ?? 18 }
     var receiveDecimals: Int { toBridge.map { asset.decimals(on: $0) } ?? 18 }
 
+    /// O valor pelo leitor unico do app (`Fmt.parseAmount`), como a troca e o envio: no Brasil "1.000" e mil (antes, aqui,
+    /// valia 1) e "1.5" e recusado (pentest final de 07/12/2026). Campo vazio: sem valor.
     var amount: BigUInt? {
-        guard let parsed = TradeDecimal(amountText), parsed.scale <= sellDecimals else { return nil }
-        return parsed.mantissa * BigUInt.power(of: 10, sellDecimals - parsed.scale)
+        guard !amountText.allSatisfy({ $0 == " " }) else { return nil }
+        return Fmt.parseAmount(amountText, decimals: sellDecimals)
     }
 
     /// A opcao escolhida, ou a primeira cotada.
@@ -89,6 +92,21 @@ final class BridgeFormModel {
     }
 }
 
+/// O saldo que a ponte pode levar: o disponivel (sem a reserva da rede) menos o que ainda falta vender nas ordens abertas
+/// do ativo, a mesma conta do "livre" da troca (`TradeView.free`).
+@MainActor
+enum BridgeBalance {
+    static func held(_ asset: Asset?, on chain: Chain, portfolio: Portfolio) -> Holding? {
+        guard let asset else { return nil }
+        return portfolio.balance(chain)?.holdings.first { $0.asset.id == asset.id }
+    }
+
+    static func free(_ asset: Asset?, on chain: Chain, portfolio: Portfolio) -> BigUInt {
+        guard let asset, let held = held(asset, on: chain, portfolio: portfolio) else { return 0 }
+        return portfolio.available(held).subtractingReportingUnderflow(OpenOrdersBook.shared.lockedSell(asset)) ?? BigUInt()
+    }
+}
+
 /// A ponte: levar a mesma moeda da sua conta numa rede para a sua conta em outra.
 struct BridgeForm: View {
     @Environment(AppSession.self) private var session
@@ -116,6 +134,8 @@ struct BridgeForm: View {
             details.padding(.top, Space.lg)
             BridgeList().padding(.top, Space.lg)
         }
+        // A folha "Remover contrato desta conta" do aviso de delegacao fica aqui, e nao no botao que some com a marca (A5).
+        .removeDelegationHost()
         .sheet(isPresented: $pickingAsset) {
             BridgeAssetSheet(model: model) { asset in
                 model.manual = true
@@ -214,6 +234,10 @@ struct BridgeForm: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         } else if let error = model.error {
             Banner(kind: .neutral, title: error)
+            // A conta de destino com contrato instalado (EIP-7702): tirar o contrato, na rede em que ele foi visto (08/12/2026).
+            if let wallet = session.selectedWallet, wallet.foreignControl(on: model.to) != nil {
+                RemoveDelegationButton(wallet: wallet, chain: wallet.foreignControlOrigin(on: model.to) ?? model.to).padding(.top, Space.xs)
+            }
         } else {
             Text(model.from == .bnb || model.to == .bnb
                  ? "Leva a moeda para a sua conta em outra rede, pelo Across. Na BNB, o USDC, o USDT e o ETH são os da Binance (Binance-Peg): valem enquanto a Binance mantiver o lastro, e não são os da Circle nem os da Tether. Sem taxa da Escalibur."
@@ -250,22 +274,28 @@ struct BridgeForm: View {
 
     // MARK: Saldo
 
-    private var holding: BigUInt {
-        guard let asset = model.sellAsset else { return 0 }
-        return portfolio.balance(model.from)?.holdings.first { $0.asset.id == asset.id }?.amount ?? 0
-    }
+    /// O que da para levar: o livre, como na troca (`BridgeBalance.free`). Antes era o saldo cru, e o "Max" levava o que
+    /// estava preso em ordens abertas (pentest final de 07/12/2026).
+    private var holding: BigUInt { BridgeBalance.free(model.sellAsset, on: model.from, portfolio: portfolio) }
 
     private var over: Bool { (model.amount ?? 0) > holding }
 
     private var balanceText: String? {
         guard let asset = model.sellAsset else { return nil }
-        return String(localized: "Saldo \(Fmt.crypto(holding, decimals: asset.decimals, symbol: asset.symbol, style: .list))")
+        let amount = Fmt.crypto(holding, decimals: asset.decimals, symbol: asset.symbol, style: .list)
+        // Os mesmos textos da troca: o que esta em ordens abertas ou na reserva da rede nao e saldo para levar.
+        if !OpenOrdersBook.shared.lockedSell(asset).isZero { return String(localized: "Livre \(amount), o resto em ordens") }
+        if let held = BridgeBalance.held(asset, on: model.from, portfolio: portfolio), held.amount > portfolio.available(held) {
+            return String(localized: "Disponível \(amount)")
+        }
+        return String(localized: "Saldo \(amount)")
     }
 
     private var fractionAction: ((Double) -> Void)? {
         guard !holding.isZero else { return nil }
         return { fraction in
-            var part = fraction >= 1 ? holding : holding * BigUInt(UInt64(fraction * 100)) / BigUInt(100)
+            // A fracao arredondada, como na troca: 0,29 * 100 em ponto flutuante da 28,999..., e truncada virava 28%.
+            var part = fraction >= 1 ? holding : holding * BigUInt(UInt64((fraction * 100).rounded())) / BigUInt(100)
             // ETH nativo: deixa o gas do deposito na conta (na BNB o ETH e token, e o gas e BNB).
             if let from = model.fromBridge, model.asset.isNativeInput(on: from), fraction >= 1 {
                 let reserve = BigUInt(decimal: model.from == .ethereum ? "5000000000000000" : "300000000000000")!
@@ -382,13 +412,14 @@ struct BridgeFooter: View {
             guard let quote = model.selected else { return }
             let price = model.sellAsset?.coingeckoID.flatMap { portfolio.quotes[$0]?.price }
             onReview(.init(intent: quote.intent, route: quote.route,
-                           fiat: price.map { Fmt.double(quote.intent.amount, decimals: model.sellDecimals) * $0 }))
+                           fiat: price.map { Fmt.double(quote.intent.amount, decimals: model.sellDecimals) * $0 },
+                           minimumShown: quote.minimumReceived))
         }
     }
 
     private var over: Bool {
-        guard let asset = model.sellAsset, let amount = model.amount else { return false }
-        return amount > (portfolio.balance(model.from)?.holdings.first { $0.asset.id == asset.id }?.amount ?? 0)
+        guard let amount = model.amount else { return false }
+        return amount > BridgeBalance.free(model.sellAsset, on: model.from, portfolio: portfolio)
     }
 
     private var title: String {

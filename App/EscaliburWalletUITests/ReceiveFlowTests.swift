@@ -12,9 +12,10 @@ final class ReceiveFlowTests: XCTestCase {
         if let shots { try? app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "\(shots)/\(name).png")) }
     }
 
+    /// Com `-sem-outra-chave`: a Tron da carteira de teste tem outro dono na rede de verdade (`SecurityFlowHelpers`).
     func testCoinThenNetworkThenAddress() {
         let app = XCUIApplication()
-        app.launchArguments = ["-reset", "-demo"]
+        app.launchArguments = ["-reset", "-demo", "-sem-outra-chave"]
         app.launch()
         let receive = app.buttons["Receber"].firstMatch
         XCTAssertTrue(receive.waitForExistence(timeout: 30))
@@ -48,10 +49,12 @@ final class ReceiveFlowTests: XCTestCase {
         shot("r4-copiado", app)
     }
 
-    /// Token emitido (RLUSD no XRP Ledger): a tela avisa da linha de confianca.
+    /// Token emitido (RLUSD no XRP Ledger): a tela avisa da linha de confianca. Com `-sem-outra-chave`: o XRP Ledger da
+    /// carteira de teste tem outra chave no controle na rede de verdade (`SecurityFlowHelpers`). A conta dela nao tem linha
+    /// de confianca do RLUSD (conferido em 09/12/2026), e por isso o aviso aparece.
     func testIssuedTokenTrustLineNote() {
         let app = XCUIApplication()
-        app.launchArguments = ["-reset", "-demo"]
+        app.launchArguments = ["-reset", "-demo", "-sem-outra-chave"]
         app.launch()
         let receive = app.buttons["Receber"].firstMatch
         XCTAssertTrue(receive.waitForExistence(timeout: 30))
@@ -64,9 +67,10 @@ final class ReceiveFlowTests: XCTestCase {
         let xrpl = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'XRP Ledger'")).firstMatch
         if xrpl.waitForExistence(timeout: 5) { xrpl.tap() }
         XCTAssertTrue(app.staticTexts["Receber RLUSD"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["pela rede XRP Ledger"].waitForExistence(timeout: 15), "o endereco do XRP Ledger nao apareceu")
         app.swipeUp()
         let note = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Para receber RLUSD, esta conta precisa antes de uma linha de confiança'")).firstMatch
-        XCTAssertTrue(note.waitForExistence(timeout: 5))
+        XCTAssertTrue(note.waitForExistence(timeout: 5), "sem o aviso da linha de confianca")
         shot("r4-rlusd-linha", app)
     }
 
@@ -110,7 +114,14 @@ final class ReceiveFlowTests: XCTestCase {
         let send = app.buttons["Enviar"].firstMatch
         XCTAssertTrue(send.waitForExistence(timeout: 30))
         send.tap()
-        XCTAssertTrue(app.staticTexts["Ainda não há ativos para enviar"].waitForExistence(timeout: 30), "sem a tela de nada para enviar")
+        // Sem saldo nenhum, o Enviar so diz que nao ha nada depois de ler todas as redes (com as duas tentativas de quem falhou):
+        // ate la, "Lendo os saldos desta carteira.". Com um provedor lento, passa de 30 s (09/12/2026, 18:36). Espera a
+        // leitura acabar, e so entao exige a tela de nada para enviar.
+        let reading = app.staticTexts["Lendo os saldos desta carteira."]
+        let deadline = Date().addingTimeInterval(120)
+        while reading.exists && Date() < deadline { sleep(1) }
+        XCTAssertFalse(reading.exists, "a leitura dos saldos nao terminou em 2 minutos")
+        XCTAssertTrue(app.staticTexts["Ainda não há ativos para enviar"].waitForExistence(timeout: 10), "sem a tela de nada para enviar")
         sleep(2)
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = "e1-enviar-vazio"

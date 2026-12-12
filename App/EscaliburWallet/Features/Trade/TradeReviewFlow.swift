@@ -17,6 +17,8 @@ struct TradeReviewFlow: View {
         case limit(LimitOrderRequest)
         /// Cancelar uma ordem aberta, pelo jeito escolhido.
         case cancel(OpenOrder, OpenOrder.Cancellation)
+        /// Retirar uma autorizacao de token: `approve(spender, 0)` (tela Autorizacoes e cartao depois da troca que falha).
+        case revoke(TradeAllowance)
     }
 
     struct Item: Identifiable {
@@ -32,6 +34,16 @@ struct TradeReviewFlow: View {
         /// Editando uma ordem aberta (pedido do dono, 17/10/2026): etapa 1, cancelar esta;
         /// etapa 2, a ordem nova de `kind`.
         var cancelFirst: Replacement? = nil
+        /// Retomando uma edicao ou renovacao que morreu na espera (M4, 08/12/2026): o registro com o cancelamento ja enviado.
+        /// A revisao abre na etapa 2, com as referencias do cancelamento vindas dele, e refaz todas as conferencias.
+        var resumeFrom: LimitRenewal? = nil
+        /// "Renovar todas", fase A (M4, 08/12/2026): esta revisao so cancela e grava o registro; as novas vem todas depois de
+        /// uma espera so, pela pergunta "Criar a ordem nova agora?" (fase B).
+        var renewPhaseA = false
+        /// "Renovar todas" com a 1inch escolhida e esta ordem fora dela: a revisao diz que vai so para a CoW.
+        var venueNote: String? = nil
+        /// Retirada: ha ordem aberta que usa esta autorizacao (`SignedOrders.usedByOpenOrder`); a revisao avisa.
+        var allowanceInUse = false
     }
 
     /// A ordem que a edicao substitui, e o jeito de cancelar.
@@ -43,6 +55,7 @@ struct TradeReviewFlow: View {
     @Environment(AppSession.self) private var session
     @Environment(AuthCoordinator.self) private var auth
     @Environment(Portfolio.self) private var portfolio
+    @Environment(\.scenePhase) private var scenePhase
     let item: Item
     let onClose: (_ completed: Bool) -> Void
     /// A troca ou a ordem que nao foi montada: o erro volta para a tela da troca, no lugar
@@ -66,6 +79,9 @@ struct TradeReviewFlow: View {
     @State private var unsureDetail: String?
     /// A CoW recusou com certeza e disse por que: nada foi criado (01/11/2026).
     @State private var refusedReason: String?
+    /// A3 (caca de bugs de 09/12/2026): o titulo da tela de recusa quando quem parou foi o proprio app, e nao a CoW (a etapa 2
+    /// da edicao com o preco abaixo da metade do mercado). nil: o titulo da recusa do livro.
+    @State private var refusedTitle: String?
     /// O que ja tinha entrado na rede antes da recusa, e a ordem assinada que a CoW diz ter recusado:
     /// a palavra e dela, e so o cancelamento na cadeia nao depende dela (auditoria de 03/11/2026).
     @State private var refusedNotes: [String] = []
@@ -74,6 +90,8 @@ struct TradeReviewFlow: View {
     @State private var doneNote: String?
     /// A troca imediata enviada, como a rede responde, todas as transacoes do plano.
     @State private var swapOutcome: TradeOutcome = .pending
+    /// F3b: a retirada da autorizacao que a troca que falhou deixou valendo.
+    @State private var revoking: Item?
     @State private var cancellingRefused: Item?
     /// Edicao: a etapa 1 (cancelar a atual) ja saiu, e a etapa da vez e a ordem nova.
     @State private var cancelled = false
@@ -82,6 +100,55 @@ struct TradeReviewFlow: View {
     /// A leitura do contrato do token comprado fora da lista, refeita a cada revisao, e o aceite do risco alto.
     @State private var contractCard: ContractReadingCard?
     @State private var riskAccepted = false
+    /// O aceite que o plano pede (`PlanReview.acknowledgement`: a ordem nas duas pode vender o dobro). Vale para este plano so.
+    @State private var acknowledged = false
+    /// Renovando: o cancelamento da 1inch antiga esta num bloco ainda nao definitivo, e a tela espera (revisao de 07/12/2026).
+    @State private var waitingFinal = false
+    /// O cancelamento da 1inch que esta tela enviou (etapa 1), com a base: a etapa 2 confere a prova por ele mesmo que a
+    /// gravacao tenha sido recusada.
+    @State private var oneInchCancelSent: [OneInchCancelReference] = []
+    /// Editando ou renovando: o cancelamento da CoW que esta tela enviou (etapa 1), com a base: a etapa 2 so monta a ordem
+    /// nova com a prova de que a antiga nao executou antes dele (pentest final de 07/12/2026, o mesmo do Android).
+    @State private var cowCancelSent: [CoWCancelReference] = []
+    /// A etapa 2 espera o bloco do cancelamento da CoW ficar definitivo.
+    @State private var waitingCoWFinal = false
+    /// Notas da conferencia da 1inch (a prova lida e nao gravada), para a tela de concluida.
+    @State private var proofNotes: [String] = []
+    /// Editando: o cancelamento da ordem antiga ja saiu deste aparelho. Dali ate a ordem nova sair, a espera nao morre
+    /// calada: a tela fica acesa enquanto espera, fechar pede confirmacao, e sair do app ou travar agenda um aviso local.
+    @State private var cancelSent = false
+    /// A revisao esta conferindo se a transacao anterior da conta ja confirmou (`queueHeld`).
+    @State private var checkingQueue = false
+    @State private var askingToLeave = false
+    /// C2 (M3): a etapa 2 da edicao parada num preco abaixo do mercado de agora (sem ser a metade): o texto com a porcentagem e
+    /// a ordem antiga, ate o dono decidir. `belowAccepted`: o "Criar mesmo assim" desta revisao.
+    @State private var belowMarket: (text: String, order: OpenOrder)?
+    @State private var belowAccepted = false
+    /// O passo do envio da ordem limite (`LimitSubmitProgress`, 09/12/2026): o titulo e a contagem da tela de envio.
+    @State private var sendProgress: LimitSubmitProgress?
+    /// O "Cancelar" da tela de envio da ordem limite (`LimitSubmitStop`, 09/12/2026): o pedido deste envio (nil fora da
+    /// ordem limite nova, no reenvio e na etapa 2 da edicao ou renovacao) e se o motor ja aceitou.
+    @State private var sendStop: LimitSubmitStop?
+    @State private var stopAccepted = false
+    /// Item 5 (09/12/2026): a assinatura em curso (a voz, a passphrase, o Face ID): o plano nao e renovado no meio dela.
+    @State private var confirming = false
+    /// O conteudo da revisao: muda so quando o plano renovado antes de vencer traz outra revisao, e entao a leitura do contrato
+    /// comeca de novo, como numa remontagem. O renovado com a mesma revisao nao muda isto, e os aceites ficam.
+    @State private var reviewEpoch = 0
+    /// Quanto depois de montado o plano da ordem limite e renovado em silencio (o prazo dele e `SigningPlan.lifetime`, 60 s).
+    static let quietRefreshAfter: TimeInterval = SigningPlan.lifetime - 10
+
+    /// A edicao esta no meio: a antiga foi cancelada e a nova ainda nao saiu.
+    private var editPending: Bool {
+        item.cancelFirst != nil && cancelSent && !(cancelled && [.done, .unsure, .refused].contains(stage))
+    }
+
+    /// Esperando a rede (o cancelamento confirmar, ou ficar definitivo): a tela nao apaga sozinha, porque o app suspenso
+    /// para de esperar. O bloqueio do app continua o mesmo: so o descanso de tela do iPhone e adiado, e so nesta espera.
+    private var keepsAwake: Bool { stage == .waitingCancel || waitingFinal || waitingCoWFinal }
+
+    /// A carteira deste plano recebe avisos de ordem (a com passphrase fica de fora, como nos outros avisos).
+    private var remindable: Bool { session.selectedWallet?.silentWallet == false }
 
     /// O que esta tela assina agora: na edicao, primeiro o cancelamento, depois a ordem nova.
     private var kind: Kind {
@@ -108,22 +175,113 @@ struct TradeReviewFlow: View {
         switch kind {
         case .swap(let request, _): sold = (request.sell, request.amountIn)
         case .limit(let request): sold = (request.sell, request.amountIn)
-        case .cancel: sold = nil
+        case .cancel, .revoke: sold = nil
         }
         guard let sold else { return nil }
         return ContractReading.nativeEquivalent(amount: sold.amount, sell: sold.asset, chain: item.chain,
                                                 sellPrice: portfolio.price(of: sold.asset), nativePrice: portfolio.price(of: .native(item.chain)))
     }
     private var isLimit: Bool { if case .limit = kind { return true }; return false }
-    private var isCancel: Bool { if case .cancel = kind { return true }; return false }
+    /// Cancelar uma ordem ou retirar uma autorizacao: nada e vendido nem recebido.
+    private var isCancel: Bool {
+        switch kind {
+        case .cancel, .revoke: return true
+        case .swap, .limit: return false
+        }
+    }
+    private var isRevoke: Bool { if case .revoke = kind { return true }; return false }
+    /// B3 (revisao final de 08/12/2026): reduzir ao que as ordens abertas usam tem textos proprios.
+    private var isReduction: Bool { if case .revoke(let allowance) = kind { return !allowance.keep.isZero }; return false }
+    /// C3: a volta da autorizacao do livro ao que as ordens abertas usam.
+    private var isRestore: Bool { if case .revoke(let allowance) = kind { return allowance.restore }; return false }
+    /// C3 (B3): a reducao do token que exige zerar antes (USDT) confirmou e a autorizacao relida ficou abaixo do que as ordens
+    /// abertas usam (o `approve(0)` entrou e o `approve(valor)` nao): o cartao "As ordens abertas ficaram sem autorizacao."
+    @State private var restoreNeeded: TradeAllowance?
 
-    /// Os textos de cada etapa, por tipo: troca, ordem limite ou cancelamento.
-    private func text(swap: String, limit: String, cancel: String) -> String {
+    /// C3: depois de as transacoes da reducao confirmarem (ou o prazo da espera passar), a autorizacao relida em duas fontes.
+    /// Abaixo do que as ordens abertas usam agora, a volta ao valor delas, nunca mais que a soma.
+    private func checkReductionShort() {
+        guard case .revoke(let allowance) = kind, !allowance.keep.isZero, !allowance.restore,
+              AllowancesView.zeroFirst(allowance, chain: item.chain), let engine = TradeEngines.engine(for: item.chain),
+              let account = session.selectedWallet?.account(item.chain), session.selectedWallet?.trades(on: item.chain) == true else { return }
+        let chain = item.chain
+        let sent = ids
+        Task {
+            for id in sent { _ = await CancellationWait.untilConfirmed(id, chain: chain) }
+            // A regra unica (B6, caca de bugs de 09/12/2026): a ordem com cancelamento enviado ainda conta. Nunca acima do `keep`.
+            let open = SignedOrders.isBookSpender(allowance.spender) ? min(SignedOrders.openTotal(allowance, orders: OpenOrdersBook.shared.orders), allowance.keep) : 0
+            restoreNeeded = await engine.limitAllowanceShort(account: account, sell: allowance.asset, spender: allowance.spender,
+                                                             spenderName: allowance.spenderName, openTotal: open, ceiling: allowance.keep)
+        }
+    }
+
+    /// A troca falhou e a autorizacao exata do plano ficou valendo, numa carteira que assina (F3b).
+    /// Item 4 (08/12/2026): depois de o cancelamento confirmar (na cadeia, pela transacao; fora dela, a resposta da CoW), a
+    /// autorizacao ao livro da ordem acima da soma do que ainda esta aberto nele vendendo o token. O plano do cancelamento nao
+    /// muda: a reducao e uma revisao a parte, por escolha do dono.
+    private func checkCancelLeft(_ order: OpenOrder, transaction: String?) {
+        guard let sell = order.sell, let engine = TradeEngines.engine(for: order.chain),
+              let account = session.selectedWallet?.account(order.chain), session.selectedWallet?.trades(on: order.chain) == true else { return }
+        let chain = order.chain
+        Task {
+            if let transaction, await CancellationWait.untilConfirmed(transaction, chain: chain) != .confirmed { return }
+            // B1: o que as ordens abertas ainda precisam, pela regra de `usedByOpenOrder`.
+            let spender = order.venue == .oneInch ? OneInchProtocol.router : CoWProtocol.vaultRelayer
+            let remaining = OpenOrdersBook.shared.orders.filter { $0.id != order.id && !OpenOrdersBook.shared.isCancelling($0.id) }
+            let open = SignedOrders.openTotal(TradeAllowance(asset: sell, spender: spender, spenderName: "", amount: 0), orders: remaining)
+            cancelLeft = await engine.limitAllowanceLeft(account: account, sell: sell, venue: order.venue, openTotal: open)
+        }
+    }
+    @State private var cancelLeft: TradeAllowance?
+
+    private var allowanceLeft: TradeAllowance? {
+        guard case .swap(let request, _) = kind, session.selectedWallet?.trades(on: item.chain) == true else { return nil }
+        return TradeOutcome.allowanceLeft(plan, sell: request.sell, outcome: swapOutcome)
+    }
+
+    /// Os textos de cada etapa, por tipo: troca, ordem limite, cancelamento ou retirada de autorizacao.
+    private func text(swap: String, limit: String, cancel: String, revoke: String? = nil) -> String {
         switch kind {
         case .swap: return swap
         case .limit: return limit
         case .cancel: return cancel
+        case .revoke: return revoke ?? cancel
         }
+    }
+
+    /// Os avisos de preco na faixa vermelha: abaixo do preco de mercado acima de 15%, e o impacto no preco a partir de 15%
+    /// (09/12/2026).
+    private static func isSevereGap(_ warning: PlanReview.Warning) -> Bool {
+        switch warning {
+        case .belowMarket(let bps, _): return TradeMarketGap.band(bps) == .severe
+        case .highPriceImpact(let percent, _): return TradeImpactGap.isSevere(percent: percent)
+        default: return false
+        }
+    }
+
+    /// O texto de cada aviso do plano. O de abaixo do preco de mercado (B6, revisao final de 08/12/2026) e o do impacto a partir
+    /// de 15% (09/12/2026) repetem os do formulario: a porcentagem e, na faixa vermelha, a perda na moeda do dono (sem preco, em
+    /// unidades do token comprado).
+    private func warningText(_ warning: PlanReview.Warning, plan: SigningPlan) -> String {
+        if case .belowMarket(let bps, let loss?) = warning, let lost = lossText(loss) {
+            let percent = TradeText.feePercent(UInt32(max(0, bps)))
+            return String(localized: "Esta cotação está \(percent) abaixo do preço de mercado. Você recebe cerca de \(lost) a menos.")
+        }
+        if case .highPriceImpact(let percent, let loss?) = warning, TradeImpactGap.isSevere(percent: percent), let lost = lossText(loss) {
+            let shown = TradeText.feePercent(UInt32(clamping: max(0, TradeImpactGap.bps(percent: percent) ?? 0)))
+            return String(localized: "Esta troca perde \(shown) para o impacto no preço. Você recebe cerca de \(lost) a menos.")
+        }
+        return PlanWarningText.text(warning, chain: plan.chain)
+    }
+
+    /// A perda de um aviso vermelho, na moeda do dono pelo preco do comprado; sem preco, em unidades do token. nil sem o
+    /// ativo comprado.
+    private func lossText(_ loss: BigUInt) -> String? {
+        guard let buy = assets.buy else { return nil }
+        if let price = buy.coingeckoID.flatMap({ portfolio.quotes[$0]?.price }) {
+            return Fmt.fiat(Fmt.double(loss, decimals: buy.decimals) * price, session.currency)
+        }
+        return TradeText.tokenAmount(loss, decimals: buy.decimals, symbol: buy.symbol)
     }
 
     private var assets: (sell: Asset?, buy: Asset?) {
@@ -134,6 +292,7 @@ struct TradeReviewFlow: View {
             // A ordem pode ser de token fora da lista: o que a carteira conhece dele.
             return (TradedAssets.resolve(order.sellAssetID, listed: order.sell, chain: order.chain, session: session, portfolio: portfolio),
                     TradedAssets.resolve(order.buyAssetID, listed: order.buy, chain: order.chain, session: session, portfolio: portfolio))
+        case .revoke(let allowance): return (allowance.asset, nil)
         }
     }
 
@@ -161,7 +320,10 @@ struct TradeReviewFlow: View {
                 // Transmitindo, ou esperando o cancelamento da edicao confirmar (a ordem antiga ja saiu), nao fecha.
                 if stage != .sending && stage != .waitingCancel {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button { onClose(stage == .done || cancelled) } label: {
+                        Button {
+                            // A antiga ja foi cancelada e a nova ainda nao saiu: fechar agora deixa o dono sem ordem no mercado.
+                            if editPending, stage == .planning || stage == .review { askingToLeave = true } else { onClose(stage == .done || cancelled) }
+                        } label: {
                             Image(systemName: "xmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.inkSoft)
                         }
                         .accessibilityLabel("Fechar")
@@ -170,12 +332,63 @@ struct TradeReviewFlow: View {
             }
         }
         .interactiveDismissDisabled()
+        .whiteAlert("A ordem nova ainda não foi criada", isPresented: $askingToLeave) {
+            Button("Continuar esperando", role: .cancel) {}
+            Button("Fechar mesmo assim", role: .destructive) {
+                LimitRenewalCenter.cancelEditReminder()
+                cancelSent = false
+                onClose(cancelled)
+            }
+        } message: {
+            Text("A ordem antiga já foi cancelada. Se fechar agora, a nova não é criada e você fica sem ordem no mercado. Para criar depois, abra a ordem limite e monte de novo.")
+        }
+        // C2: a ordem nova abaixo do mercado de agora, na etapa 2 da mesma sessao: so com o aceite explicito, como na retomada.
+        // "Agora nao" fecha sem criar; o registro fica, e a pergunta volta na proxima abertura (com o mesmo aceite).
+        .alert(LimitReplacements.readyQuestion, isPresented: Binding(get: { belowMarket != nil }, set: { _ in })) {
+            Button(String(localized: "Criar mesmo assim")) {
+                guard let order = belowMarket?.order else { return }
+                belowMarket = nil
+                belowAccepted = true
+                Task { await continueEdit(after: order) }
+            }
+            Button(String(localized: "Agora não"), role: .cancel) {
+                belowMarket = nil
+                LimitRenewalCenter.cancelEditReminder()
+                cancelSent = false
+                onClose(true)
+            }
+        } message: {
+            Text(belowMarket?.text ?? "")
+        }
+        .onChange(of: stage) { _, now in if now == .done { checkReductionShort() } }
+        .onChange(of: keepsAwake, initial: true) { _, awake in UIApplication.shared.isIdleTimerDisabled = awake }
+        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        // Saiu do app no meio da edicao: suspenso, o app para de esperar. Um aviso local chama o dono de volta no tempo
+        // que a rede leva; voltou, o aviso sai.
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background:
+                if editPending, remindable {
+                    LimitRenewalCenter.scheduleEditReminder(afterMinutes: cancelled || stage == .waitingCancel ? OneInchFinality.waitMinutes(item.chain).high : 1)
+                }
+            case .active: LimitRenewalCenter.cancelEditReminder()
+            default: break
+            }
+        }
+        // O app travou no meio da edicao: esta tela sai, e a espera com ela. O aviso diz que a ordem nova nao foi criada.
+        .onReceive(NotificationCenter.default.publisher(for: AppSession.didLock)) { _ in
+            if editPending, remindable { LimitRenewalCenter.scheduleEditReminder(afterMinutes: 0) }
+        }
         .fullScreenCover(item: $coldSign) { sign in ColdSignFlow(model: sign) }
+        .sheet(item: $revoking) { next in TradeReviewFlow(item: next) { _ in revoking = nil } }
+        // A folha "Remover contrato desta conta" do aviso de delegacao fica aqui, e nao no botao que some com a marca (A5).
+        .removeDelegationHost()
         // O cancelamento na cadeia da ordem que a CoW diz ter recusado: a mesma revisao das ordens abertas.
         .fullScreenCover(item: $cancellingRefused) { cancel in
             TradeReviewFlow(item: cancel, onClose: { done in
                 cancellingRefused = nil
-                if done { onClose(cancelled) }
+                // Da tela de concluida (a ordem nas duas com a parte da 1inch recusada ou incerta), a ordem nova foi criada.
+                if done { onClose(stage == .done ? true : cancelled) }
             })
         }
         .task {
@@ -185,6 +398,12 @@ struct TradeReviewFlow: View {
                 return
             }
             #endif
+            if let record = item.resumeFrom, let replacement = record.replacement {
+                cancelled = true
+                cancelSent = true
+                if let reference = replacement.cowCancel { cowCancelSent = [reference] }
+                if let reference = replacement.oneInchCancel { oneInchCancelSent = [reference] }
+            }
             await makePlan()
         }
     }
@@ -197,7 +416,8 @@ struct TradeReviewFlow: View {
     private var planning: some View {
         VStack(alignment: .leading, spacing: Space.md) {
             if let error {
-                Text(text(swap: String(localized: "A troca não foi montada"), limit: String(localized: "A ordem não foi montada"), cancel: String(localized: "O cancelamento não foi montado")))
+                Text(text(swap: String(localized: "A troca não foi montada"), limit: String(localized: "A ordem não foi montada"), cancel: String(localized: "O cancelamento não foi montado"),
+                          revoke: String(localized: "A retirada não foi montada")))
                     .typeStyle(.title).foregroundStyle(Palette.ink)
                 Banner(kind: .failure, title: error)
                 Spacer()
@@ -206,8 +426,12 @@ struct TradeReviewFlow: View {
             } else {
                 Spacer()
                 SwapProcessingIndicator(sell: assets.sell, buy: assets.buy, cancelling: isCancel).frame(maxWidth: .infinity)
-                Text(text(swap: String(localized: "Recotando e simulando a troca antes de mostrar."), limit: String(localized: "Montando a ordem e conferindo os dados da rede."),
-                          cancel: String(localized: "Montando o cancelamento e conferindo a ordem na rede.")))
+                // Com os minutos da rede, e o pedido de deixar o app aberto (revisao de 08/12/2026).
+                Text(checkingQueue ? String(localized: "Conferindo se a transação anterior já confirmou.")
+                     : waitingFinal || waitingCoWFinal ? CancellationWait.waitingText(chain: item.chain)
+                     : text(swap: String(localized: "Recotando e simulando a troca antes de mostrar."), limit: String(localized: "Montando a ordem e conferindo os dados da rede."),
+                            cancel: String(localized: "Montando o cancelamento e conferindo a ordem na rede."),
+                            revoke: String(localized: "Conferindo a autorização na rede.")))
                     .typeStyle(.body).foregroundStyle(Palette.inkSoft)
                     .frame(maxWidth: .infinity).multilineTextAlignment(.center)
                     .padding(.top, Space.lg)
@@ -235,6 +459,11 @@ struct TradeReviewFlow: View {
                     if let fiat {
                         Text("cerca de \(Fmt.fiat(fiat, session.currency))").typeStyle(.body).foregroundStyle(Palette.inkSoft).padding(.top, 2)
                     }
+                    // Editando ou renovando: a espera dita ANTES de o dono assinar o cancelamento (revisao de 08/12/2026).
+                    if item.cancelFirst != nil, !cancelled, let wait = CancellationWait.notice(chains: [item.chain]) {
+                        Banner(kind: .caution, title: wait).padding(.top, Space.md)
+                            .accessibilityIdentifier("edicao-aviso-espera")
+                    }
                     PlanVerbatimPlate(review: plan.review, collapsible: true).padding(.top, Space.lg)
                     PlanDetailLines(review: plan.review, extra: [(String(localized: "De"), session.selectedWallet?.name ?? "")]
                         + (item.renewLimit ? [(String(localized: "Quando vencer"), String(localized: "O app avisa e pergunta se refaz, com o mesmo preço"))] : []))
@@ -243,8 +472,19 @@ struct TradeReviewFlow: View {
                     // todos, sem mudanca: a leitura so soma.
                     if readsContract, let buy = assets.buy {
                         TradeContractReading(buy: buy, purchase: purchase, card: $contractCard, accepted: $riskAccepted)
+                            .id(reviewEpoch)
                             .padding(.top, Space.lg)
                             .padding(.bottom, Space.md)
+                    }
+                    // "Renovar todas" com a 1inch escolhida: esta ordem vai so para a CoW (revisao de 07/12/2026).
+                    if isLimit, let venueNote = item.venueNote {
+                        Banner(kind: .neutral, title: venueNote).padding(.top, Space.md)
+                    }
+                    // A ordem nas duas: as duas podem executar, e o dono vende o dobro. Sem a marca, nada e assinado.
+                    if let acknowledgement = plan.review.acknowledgement {
+                        ConsentCheckbox(checked: $acknowledged, text: acknowledgement, surface: Palette.rail, radius: Radius.track, inset: Space.sm)
+                            .padding(.top, Space.md)
+                            .accessibilityIdentifier("aceite-ordem-nas-duas")
                     }
                     // Na ordem limite, o aviso das duas assinaturas sai (pedido do dono, 17/10/2026).
                     if !isLimit, plan.review.transactionCount > 1 {
@@ -256,12 +496,21 @@ struct TradeReviewFlow: View {
                     // ficam fechadas: o que for comprado chegaria nesta conta (pedido do dono, 15/11/2026, a forma mais segura).
                     if let mark = session.selectedWallet?.foreignControl(on: plan.chain) {
                         Banner(kind: .failure, title: mark.message).padding(.top, Space.sm)
+                        // Tirar o contrato, na rede em que ele foi visto (pedido do dono, 08/12/2026), como no Receber.
+                        if let wallet = session.selectedWallet {
+                            RemoveDelegationButton(wallet: wallet, chain: wallet.foreignControlOrigin(on: plan.chain) ?? plan.chain).padding(.top, Space.xs)
+                        }
                     }
                     if let closed = closedReason(plan) {
                         Banner(kind: .failure, title: closed).padding(.top, Space.sm)
                     }
                     ForEach(Array(plan.review.warnings.enumerated()), id: \.offset) { _, warning in
-                        Banner(kind: .caution, title: PlanWarningText.text(warning, chain: plan.chain)).padding(.top, Space.sm)
+                        Banner(kind: Self.isSevereGap(warning) ? .failure : .caution, title: warningText(warning, plan: plan)).padding(.top, Space.sm)
+                    }
+                    // Retirar a autorizacao que uma ordem aberta usa: a ordem deixa de executar, e nenhum livro avisa.
+                    if isRevoke, item.allowanceInUse {
+                        Banner(kind: .caution, title: SignedOrders.allowanceInUseNote).padding(.top, Space.sm)
+                            .accessibilityIdentifier("retirada-ordem-aberta")
                     }
                 }
                 if signsOnCold { ColdSignerCard(trade: true).padding(.top, Space.lg) }
@@ -271,29 +520,59 @@ struct TradeReviewFlow: View {
         }
         .safeAreaInset(edge: .bottom) {
             PrimaryButton(title: signsOnCold ? String(localized: "Continuar na Escalibur Cold")
-                            : text(swap: String(localized: "Confirmar troca"), limit: String(localized: "Criar ordem limite"), cancel: String(localized: "Cancelar a ordem")),
-                          enabled: (plan.map { closedReason($0) == nil } ?? true) && !contractBlocks,
+                            : text(swap: String(localized: "Confirmar troca"), limit: String(localized: "Criar ordem limite"), cancel: String(localized: "Cancelar a ordem"),
+                                   revoke: isRestore ? String(localized: "Autorizar") : isReduction ? String(localized: "Reduzir autorização") : String(localized: "Retirar autorização")),
+                          enabled: (plan.map { closedReason($0) == nil } ?? true) && !contractBlocks && !acknowledgementBlocks,
                           loading: readsContract && TradeContractReading.waits(contractCard),
                           // Risco alto aceito: laca branca, nunca lima (tela com risco alto nao tem lima).
                           light: readsContract && contractCard?.riskConsent != nil) {
-                Task { await confirm() }
+                // A revisao que a tela mostra neste toque: o plano renovado em silencio com outra revisao nao e assinado.
+                let shown = plan?.review
+                Task { await confirm(shown: shown) }
             }
                 .padding(.top, Space.sm)
                 .padding(.bottom, Space.xs)
                 .background(Palette.void)
         }
+        // Item 5: a ordem limite renova o plano pouco antes de ele vencer, com a revisao na tela.
+        .task(id: plan?.id) { await refreshBeforeExpiry() }
     }
 
     private var sending: some View {
         VStack(alignment: .leading, spacing: Space.md) {
             Spacer()
+            // Editando: a etapa da edicao fica em cima, como na revisao (e como no Android); o passo do envio e a contagem dele,
+            // embaixo do titulo.
+            if let stepLine {
+                Text(stepLine).typeStyle(.note).fontWeight(.semibold).foregroundStyle(Palette.inkSoft)
+                    .frame(maxWidth: .infinity).multilineTextAlignment(.center)
+                    .accessibilityIdentifier("etapa-edicao-envio")
+            }
             SwapProcessingIndicator(sell: assets.sell, buy: assets.buy, cancelling: isCancel).frame(maxWidth: .infinity)
-            Text(text(swap: String(localized: "Enviando a troca"), limit: String(localized: "Enviando a ordem"), cancel: String(localized: "Enviando o cancelamento"))).typeStyle(.title).foregroundStyle(Palette.ink)
+            Text(isLimit ? sendProgress?.title ?? String(localized: "Enviando a ordem")
+                 : text(swap: String(localized: "Enviando a troca"), limit: String(localized: "Enviando a ordem"), cancel: String(localized: "Enviando o cancelamento"),
+                      revoke: isRestore ? String(localized: "Autorizando") : isReduction ? String(localized: "Reduzindo a autorização") : String(localized: "Retirando a autorização"))).typeStyle(.title).foregroundStyle(Palette.ink)
+                .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity).padding(.top, Space.lg)
+                .accessibilityIdentifier("envio-passo")
+            if isLimit, let count = sendProgress?.count {
+                Text(count).typeStyle(.note).fontWeight(.semibold).foregroundStyle(Palette.inkSoft)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("envio-contagem")
+            }
             Text(sendingNote).typeStyle(.body).foregroundStyle(Palette.inkSoft)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity)
             Spacer()
+            // O "Cancelar": so nos passos de antes de a ordem ir a um livro (a autorizacao, o embrulho, a espera). O motor decide
+            // num ponto so; o toque que chega depois dele nao tem efeito, e a tela mostra o resultado de verdade.
+            if isLimit, let stop = sendStop, sendProgress?.cancellable == true, !stopAccepted {
+                SecondaryButton(title: String(localized: "Cancelar")) {
+                    if stop.request() { stopAccepted = true }
+                }
+                .accessibilityIdentifier("envio-cancelar")
+                .padding(.bottom, Space.xs)
+            }
         }
     }
 
@@ -342,6 +621,14 @@ struct TradeReviewFlow: View {
     private var plainDone: some View {
         VStack(spacing: 0) {
             Spacer()
+            // A ordem nas duas cuja parte da 1inch foi recusada ou ficou incerta: ela ja foi assinada e vale no contrato da 1inch
+            // ate o prazo. O cancelamento na rede dela, como na ordem so da 1inch recusada (o mesmo botao do Android).
+            if isLimit, let refusedOrder {
+                SecondaryButton(title: String(localized: "Cancelar ordem limite na cadeia")) {
+                    cancellingRefused = Item(kind: .cancel(refusedOrder, .onchain), chain: refusedOrder.chain, fiat: nil)
+                }
+                .padding(.bottom, Space.sm)
+            }
             if !isLimit, !isOffchainCancel, let last = ids.last, let url = item.chain.explorerURL(tx: last) {
                 Link(destination: url) {
                     Text("Ver no \(item.chain.explorerName)").typeStyle(.action)
@@ -355,13 +642,18 @@ struct TradeReviewFlow: View {
             VStack(spacing: 0) {
                 // A moeda da ordem e o checkmark, girando como uma moeda jogada.
                 CoinFlipBadge(asset: assets.sell)
-                Text(text(swap: String(localized: "Troca enviada"), limit: String(localized: "Ordem limite criada"), cancel: String(localized: "Ordem cancelada")))
+                Text(text(swap: String(localized: "Troca enviada"), limit: String(localized: "Ordem limite criada"), cancel: String(localized: "Ordem cancelada"),
+                          revoke: isRestore ? String(localized: "Autorização refeita") : isReduction ? String(localized: "Autorização reduzida") : String(localized: "Autorização retirada")))
                     .typeStyle(.title).foregroundStyle(Palette.ink).padding(.top, Space.lg)
                     .multilineTextAlignment(.center)
                 Text(doneMessage)
                     .typeStyle(.body).foregroundStyle(Palette.inkSoft).padding(.top, Space.xs)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                // Item 4 (08/12/2026): o cancelamento confirmou e a autorizacao ao livro ficou acima do que ainda esta aberto.
+                if let left = cancelLeft { AllowanceLeftCard(left: left) { revoking = Item(kind: .revoke(left), chain: item.chain, fiat: nil) } }
+                // C3: a reducao em duas transacoes deixou as ordens abertas sem autorizacao.
+                if let short = restoreNeeded { AllowanceLeftCard(left: short) { revoking = Item(kind: .revoke(short), chain: item.chain, fiat: nil) } }
                 // A dupla que ficou so na CoW: a 1inch recusou a parte dela, ou nao respondeu com certeza.
                 if isLimit, let doneNote {
                     Text(doneNote)
@@ -397,6 +689,23 @@ struct TradeReviewFlow: View {
                     Text(partial ? String(localized: "Parte da troca saiu antes da falha. Confira o saldo e a Atividade.")
                                  : String(localized: "Moedas que cobram taxa na compra ou na venda costumam falhar assim. O que você vendia continua na carteira."))
                         .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
+                    // F3b (08/12/2026): a autorizacao exata do plano ficou valendo. Retirar e uma transacao a mais, por escolha.
+                    if let left = allowanceLeft {
+                        Card {
+                            VStack(alignment: .leading, spacing: Space.xs) {
+                                Text("A autorização ficou valendo. Retirar?").typeStyle(.row).foregroundStyle(Palette.ink)
+                                Text("\(left.spenderName) ainda pode gastar \(left.amountText). Retirar custa a taxa de uma transação.")
+                                    .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
+                                SecondaryButton(title: String(localized: "Retirar"), surface: .body) {
+                                    revoking = Item(kind: .revoke(left), chain: item.chain, fiat: nil,
+                                                    allowanceInUse: SignedOrders.usedByOpenOrder(left, orders: OpenOrdersBook.shared.orders))
+                                }
+                                .padding(.top, Space.xxs)
+                            }
+                            .multilineTextAlignment(.leading)
+                        }
+                        .padding(.top, Space.lg)
+                    }
                 case .done(let detail):
                     CoinFlipBadge(asset: assets.sell)
                     Text("Troca concluída").typeStyle(.title).foregroundStyle(Palette.ink).padding(.top, Space.lg)
@@ -431,24 +740,26 @@ struct TradeReviewFlow: View {
         .task(id: all.joined()) { await followSwap(all) }
     }
 
-    /// Pergunta a rede por todas as transacoes do plano a cada 5 segundos, por ate 10 minutos, ate todas
-    /// confirmarem ou uma falhar (`TradeOutcome`, a mesma regra do Android).
+    /// Pergunta a rede pelas transacoes do plano ate todas confirmarem ou uma falhar (`TradeOutcome`, a mesma regra do
+    /// Android), por ate 10 minutos. C9 (08/12/2026): a primeira leitura depois do primeiro bloco (12 s na Ethereum, 2 s nas
+    /// outras), depois a cada 4 s, a troca antes; confirmada a troca, a autorizacao antes dela nem e lida.
     private func followSwap(_ transactions: [String]) async {
         guard let engine = SendEngines.engine(for: item.chain) else { return }
         var statuses: [String: TransferStatus] = [:]
-        for _ in 0..<120 {
-            for id in transactions where statuses[id] == nil {
-                let now = await engine.status(id, chain: item.chain)
-                if case .pending = now { continue }
-                statuses[id] = now
-            }
+        try? await Task.sleep(for: TradeOutcome.firstRead(item.chain))
+        let deadline = ContinuousClock.now + .seconds(600)
+        while ContinuousClock.now < deadline {
+            if Task.isCancelled { return }
+            // A lista do que falta e refeita a cada resposta (`TradeOutcome.readPass`, o mesmo do Android).
+            let chain = item.chain
+            statuses = await TradeOutcome.readPass(plan, ids: transactions, statuses: statuses) { await engine.status($0, chain: chain) }
             let outcome = TradeOutcome.of(plan, ids: transactions, statuses: statuses)
             if outcome != .pending {
                 swapOutcome = outcome
                 portfolio.show(session.selectedWallet, session: session, force: true)
                 return
             }
-            try? await Task.sleep(for: .seconds(5))
+            try? await Task.sleep(for: TradeOutcome.readEvery)
             if Task.isCancelled { return }
         }
     }
@@ -460,7 +771,9 @@ struct TradeReviewFlow: View {
         // `-tela enviando-ethereum`: a nota da autorizacao antes, sem plano montado.
         if DebugDemo.screen == "enviando-ethereum" { return String(localized: "Esta ordem precisa de uma confirmação na Ethereum antes. Leva uns 15 a 30 segundos. Não feche o app até terminar.") }
         #endif
-        guard let plan, plan.transactions.last is EIP712ValidatedMessage, plan.transactions.count > 1 else {
+        // So com uma transacao na rede antes da ordem (`LimitSendingNote`, o mesmo do Android): a ordem nas duas sem autorizacao
+        // tem duas mensagens e nenhuma confirmacao a esperar.
+        guard let plan, LimitSendingNote.waitsForConfirmation(plan) else {
             return String(localized: "Não feche o app até terminar.")
         }
         // Na Ethereum, um bloco a cada 12 s: a espera, dita, nao parece travamento (pedido do dono, 06/11/2026).
@@ -476,11 +789,16 @@ struct TradeReviewFlow: View {
     }
 
     private var doneMessage: String {
+        if item.renewPhaseA {
+            return String(localized: "Cancelamento enviado. As ordens novas vêm depois que todos os cancelamentos confirmarem: a carteira pergunta uma por uma.")
+        }
         switch kind {
         case .swap: return String(localized: "O saldo novo aparece quando a rede confirmar.")
         case .limit: return String(localized: "A ordem fica aberta até executar, vencer ou você cancelar.")
         case .cancel(_, .offchain): return String(localized: "A CoW recebeu o pedido. Se um solver já estava executando a ordem, ela ainda pode sair.")
         case .cancel(_, .onchain): return String(localized: "A ordem deixa de valer quando a rede confirmar a transação.")
+        case .revoke: return isReduction ? String(localized: "A autorização fica no valor das ordens abertas quando a rede confirmar.")
+            : String(localized: "A autorização deixa de valer quando a rede confirmar a transação.")
         }
     }
 
@@ -491,8 +809,27 @@ struct TradeReviewFlow: View {
         switch kind {
         case .swap(let request, _): return request.sell
         case .limit(let request): return request.sell
-        case .cancel: return nil
+        case .cancel, .revoke: return nil
         }
+    }
+
+    /// A fila de nonces segura esta conta para o ativo vendido? Espera ate um minuto, conferindo a cada 5 segundos, com
+    /// "Conferindo se a transação anterior já confirmou." na tela. `nil`: nao segura, ou soltou na espera. Senao, o motivo.
+    private func queueHeld(wallet: UUID, address: String) async -> String? {
+        func reason() -> String? {
+            NonceQueue.blockedReason(session, wallet: wallet, chain: item.chain, address: address, asset: soldAsset, usesNonce: false)
+        }
+        guard reason() != nil else { return nil }
+        checkingQueue = true
+        defer { checkingQueue = false }
+        let deadline = ContinuousClock.now + .seconds(60)
+        while ContinuousClock.now < deadline, !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(5))
+            guard stage == .planning, !Task.isCancelled else { break }
+            await NonceQueue.prune(session, wallet: wallet, chain: item.chain, address: address)
+            if reason() == nil { return nil }
+        }
+        return reason()
     }
 
     private func planFailed(_ message: String) {
@@ -505,22 +842,41 @@ struct TradeReviewFlow: View {
             return
         }
         error = nil
+        // Plano novo, aceite novo: o do plano e o do risco alto do contrato, com a leitura dele. O aceite do risco so caia
+        // se a secao da leitura emitisse "lendo" de novo; aqui ele cai sempre (pentest final de 07/12/2026).
+        acknowledged = false
+        riskAccepted = false
+        contractCard = nil
         stage = .planning
         guard let wallet = session.selectedWallet, let account = wallet.account(item.chain) else {
             planFailed(String(localized: "Esta carteira não tem conta nesta rede."))
             return
         }
-        // A rede da conta conferida de novo antes, como o Receber: a compra chegaria nesta conta (15/11/2026).
-        if !isCancel { await session.checkBeforeReceiving(wallet.id, on: item.chain) }
+        // A rede da conta conferida de novo antes, como o Receber: a compra chegaria nesta conta (15/11/2026). Corre junto
+        // com a poda e o plano (C6, 08/12/2026) e e esperada antes de a revisao aparecer: o plano so chega a tela com ela
+        // feita, e o Assinar continua preso a `closedReason`.
+        let cancelling = isCancel
+        let walletID = wallet.id
+        let chain = item.chain
+        async let receivingChecked: Bool = cancelling ? true : session.checkBeforeReceiving(walletID, on: chain)
         // A fila de nonces EVM desta conta, sem o que a rede ja confirmou, entra no
         // pedido: o planejador sabe o que este aparelho ja transmitiu.
         await NonceQueue.prune(session, wallet: wallet.id, chain: item.chain, address: account.address)
-        let queue = NonceQueue.queue(session, wallet: wallet.id, chain: item.chain, address: account.address)
+        // A fila e lida DEPOIS de cada espera, na hora de montar (revisao final de 08/12/2026, A1): a copia lida antes da
+        // espera automatica saia velha quando a poda tirava, no meio da espera, uma transacao descartada, e o planejador
+        // devolvia o nonce seguinte com um buraco (a transacao ficava presa e podia executar tarde). `afterWait`: houve
+        // espera longa depois da ultima poda (a prova do cancelamento), e a fila e podada de novo antes de ser lida.
+        func queueNow(afterWait: Bool = false) async -> PendingNonceQueue? {
+            if afterWait { await NonceQueue.prune(session, wallet: walletID, chain: chain, address: account.address) }
+            return NonceQueue.queue(session, wallet: walletID, chain: chain, address: account.address)
+        }
         // Uma transacao anterior desta conta que a rede ainda nao viu, ou que tira o mesmo ativo e ainda nao
         // confirmou: o plano pularia o nonce dela, ou leria o saldo de antes dela (auditoria de 03/11/2026). A
         // transacao nao vista so pesa no plano com transacao na cadeia: conferida de novo depois de montar.
-        if let reason = NonceQueue.blockedReason(session, wallet: wallet.id, chain: item.chain, address: account.address, asset: soldAsset,
-                                                 usesNonce: false) {
+        // A fila segurando: a revisao confere sozinha, de 5 em 5 segundos por ate um minuto, e segue quando a conta solta
+        // (revisao de 08/12/2026, como o envio). Antes o dono via o texto e tinha de tocar de novo, minutos depois de uma
+        // troca ja confirmada. Passado o minuto, o aviso volta para a tela da troca, que continua conferindo.
+        if let reason = await queueHeld(wallet: wallet.id, address: account.address) {
             planFailed(reason)
             return
         }
@@ -528,24 +884,107 @@ struct TradeReviewFlow: View {
             let built: SigningPlan
             switch kind {
             case .swap(let r, let quote):
-                let request = TradeRequest(walletID: r.walletID, chain: r.chain, account: r.account, sell: r.sell, buy: r.buy,
-                                           amountIn: r.amountIn, slippageBasisPoints: r.slippageBasisPoints, nonceQueue: queue,
+                var request = TradeRequest(walletID: r.walletID, chain: r.chain, account: r.account, sell: r.sell, buy: r.buy,
+                                           amountIn: r.amountIn, slippageBasisPoints: r.slippageBasisPoints, nonceQueue: await queueNow(),
                                            inParts: r.inParts, acceptsUnanchored: r.acceptsUnanchored, signsOnColdDevice: wallet.isCold)
+                request.acceptedTransferFeeBps = r.acceptedTransferFeeBps
+                request.acceptedBelowMarketBps = r.acceptedBelowMarketBps
+                request.acceptedPriceImpactBps = r.acceptedPriceImpactBps
                 built = try await engine.plan(request, quote: quote)
             case .limit(let r):
                 // Editando, depois do cancelamento confirmado: a ordem antiga sai da soma das abertas.
                 // Na fria, o XRP Ledger e a Stellar gravam o prazo da fria na transacao (a revisao no aparelho leva minutos).
-                let request = LimitOrderRequest(walletID: r.walletID, chain: r.chain, account: r.account, sell: r.sell, buy: r.buy,
+                // Renovando as gemeas: a da 1inch antiga tem de estar cancelada na rede antes da nova (o mesmo do Android).
+                let old = cancelled ? item.cancelFirst?.order : nil
+                let oldTwin = old.flatMap { old -> DualLimitTwin? in
+                    guard old.venue == .cow, old.siblingID != nil else { return nil }
+                    return DualLimitTwinStore.twin(cowUID: old.id, session: session)
+                }
+                // A da 1inch antiga (a gemea, ou a ordem so da 1inch renovada): a faixa e o cancelamento enviado, para a mesma
+                // conferencia contra a corrida (revisao de 07/12/2026). Antes, a ordem so da 1inch renovava sem ela.
+                var oneInchSlot = oldTwin?.oneInchSlot
+                var oneInchCancel = oldTwin.flatMap { DualLimitTwinStore.cancelReference(hash: $0.oneInchHash, session: session, sent: oneInchCancelSent) }
+                if let old, old.venue == .oneInch {
+                    oneInchSlot = DualLimitTwinStore.oneInchSlot(of: old, session: session)
+                    oneInchCancel = DualLimitTwinStore.cancelReference(hash: old.id, session: session, sent: oneInchCancelSent)
+                    guard oneInchSlot != nil else {
+                        planFailed(DualLimitTexts.oldOneInchUnknown)
+                        return
+                    }
+                }
+                if let slot = oneInchSlot {
+                    if try await checkOneInchClosed(engine, account: account, slot: slot, cancel: oneInchCancel) { oneInchCancel?.proved = true }
+                }
+                // A ordem antiga da CoW: a nova so e montada com a prova de que ela nao executou alem do que a lista mostrava
+                // quando o dono abriu a edicao (o `invalidateOrder` grava o maximo por cima do que havia). Espera o bloco do
+                // cancelamento ficar definitivo. Executou, ou sem prova: o motor recusa com o texto, e nada novo e montado
+                // (pentest final de 07/12/2026, o mesmo do Android).
+                var cowCancel: CoWCancelReference?
+                var shownSold = BigUInt()
+                if let old, old.venue == .cow, old.chain.family == .evm, old.id.hasPrefix("0x"),
+                   let uid = Hex.decode(old.id), uid.count == CoWProtocol.uidLength {
+                    shownSold = (old.totalSell ?? old.remainingSell).subtractingReportingUnderflow(old.remainingSell) ?? BigUInt()
+                    cowCancel = cowCancelSent.first { $0.uid == uid }
+                        ?? DualLimitTwinStore.twin(cowUID: old.id, session: session).flatMap(CoWCancelReference.init(twin:))
+                    if try await checkCoWCancelled(engine, account: account, cancel: cowCancel, shownSold: shownSold) { cowCancel?.proved = true }
+                }
+                // A carteira com passphrase (e a fria) fica fora da checagem de segundo plano: a revisao da ordem nas duas diz isso.
+                // O iPhone com a atualizacao em segundo plano desligada tambem: a checagem nao roda (revisao de seguranca de
+                // 07/12/2026). Os registros da 1inch da carteira entram na soma das abertas e no sorteio da faixa nova.
+                let backgroundOn = UIApplication.shared.backgroundRefreshStatus == .available
+                let queue = await queueNow(afterWait: old != nil)
+                var request = LimitOrderRequest(walletID: r.walletID, chain: r.chain, account: r.account, sell: r.sell, buy: r.buy,
                                                 amountIn: r.amountIn, minimumOut: r.minimumOut, validFor: r.validFor, nonceQueue: queue,
-                                                replacing: cancelled ? item.cancelFirst?.order.id : nil, signsOnColdDevice: wallet.isCold,
-                                                venue: r.venue)
+                                                replacing: old?.id, signsOnColdDevice: wallet.isCold,
+                                                venue: r.venue, replacingOneInchSlot: oneInchSlot,
+                                                backgroundWatch: !wallet.silentWallet && backgroundOn,
+                                                replacingOneInchCancel: oneInchCancel,
+                                                oneInchRecords: DualLimitTwinStore.oneInchRecords(wallet: wallet.id, chain: r.chain, session: session),
+                                                replacingCoWCancel: cowCancel, replacingShownSold: shownSold)
+                // A fria com o firmware que monta a ordem da 1inch (2.13.1.6 com o lote v2): o motor aceita a 1inch para ela.
+                request.coldSignsOneInch = wallet.coldSignsOneInch
                 built = try await engine.planLimitOrder(request)
             case .cancel(let order, let via):
-                built = try await engine.planCancel(order, walletID: wallet.id, account: account, via: via, nonceQueue: queue,
+                // Antes de cancelar a antiga: os livros negociam o par da ordem nova, no livro pedido? Sem isso, a antiga saia
+                // cancelada e a nova era recusada na etapa 2 (a CoW que nao negocia o token), e o dono ficava sem ordem
+                // (revisao de 08/12/2026, o mesmo do Android). Cancelar sozinho nunca passa por aqui.
+                if item.cancelFirst != nil, !cancelled, case .limit(let next) = item.kind {
+                    // Aqui a falta de resposta nao vira "aberto": sem saber se a CoW negocia o par, a antiga nao e cancelada.
+                    guard let support = await engine.limitOrderSupportIfAnswered(sell: next.sell, buy: next.buy) else {
+                        planFailed(LimitOrderPairSupport.unanswered)
+                        return
+                    }
+                    let offered = LimitOrderVenue.options(chain: next.chain, sell: next.sell, buy: next.buy, cold: wallet.coldWithoutOneInch, support: support)
+                    if support != .open, !offered.contains(next.venue) {
+                        planFailed(support.notice(oneInchOffered: offered.contains(.oneInch)) ?? String(localized: "Não foi possível montar agora. Tente de novo."))
+                        return
+                    }
+                }
+                // Editando ou renovando as gemeas: antes de cancelar a da CoW (o primeiro passo), a da 1inch antiga tem de estar
+                // encerrada na rede, com a mesma conferencia do segundo passo (revisao de seguranca de 07/12/2026). Senao a da
+                // CoW sairia e a nova nao seria montada.
+                if item.cancelFirst != nil, !cancelled, order.venue == .cow, order.siblingID != nil,
+                   let twin = DualLimitTwinStore.twin(cowUID: order.id, session: session) {
+                    // O cancelamento da 1inch que acabou de sair ("Renovar todas" o manda antes): espera ele confirmar. A da
+                    // 1inch ainda aberta, executada, ou encerrada sem prova possivel: o erro vem aqui, antes de cancelar a da
+                    // CoW. O bloco ainda nao definitivo nao segura mais este passo (pentest final de 07/12/2026, o mesmo do
+                    // Android): a da CoW ficava viva de 13 a 40 minutos a espera da prova da 1inch, e podia executar nesse
+                    // tempo. As duas provas (a da 1inch e a da CoW) rodam na etapa 2, depois dos dois cancelamentos, antes da
+                    // ordem nova.
+                    let reference = DualLimitTwinStore.cancelReference(hash: twin.oneInchHash, session: session, sent: oneInchCancelSent)
+                    if let transaction = reference?.transaction, reference?.proved != true {
+                        _ = await CancellationWait.untilConfirmed(transaction, chain: item.chain)
+                    }
+                    _ = try await engine.requireOneInchClosed(account: account, slot: twin.oneInchSlot, cancel: reference)
+                }
+                built = try await engine.planCancel(order, walletID: wallet.id, account: account, via: via,
+                                                    nonceQueue: await queueNow(afterWait: item.cancelFirst != nil && !cancelled),
                                                     signsOnColdDevice: wallet.isCold)
+            case .revoke(let allowance):
+                built = try await engine.planRevoke(allowance, walletID: wallet.id, account: account, nonceQueue: await queueNow())
             }
-            guard planMatches(built) else {
-                planFailed(String(localized: "O plano montado não confere com a troca pedida. Nada foi assinado."))
+            if let mismatch = planMismatch(built) {
+                planFailed(mismatch)
                 return
             }
             if let reason = NonceQueue.blockedReason(session, wallet: wallet.id, chain: item.chain, address: account.address, asset: nil,
@@ -553,6 +992,7 @@ struct TradeReviewFlow: View {
                 planFailed(reason)
                 return
             }
+            _ = await receivingChecked
             plan = built
             stage = .review
         } catch {
@@ -567,30 +1007,91 @@ struct TradeReviewFlow: View {
     /// que o valor; garante pelo menos o minimo mostrado do ativo comprado; e o que
     /// entra vai para a propria conta (auditoria 2, M1). O resto foi validado pelo
     /// planejador da rede (minimo decodificado da transacao, contrato na lista).
-    private func planMatches(_ plan: SigningPlan) -> Bool {
-        guard let wallet = session.selectedWallet, plan.walletID == wallet.id, plan.chain.id == item.chain.id else { return false }
+    private func planMatches(_ plan: SigningPlan) -> Bool { planMismatch(plan) == nil }
+
+    /// Item 5 (pedido do dono, 09/12/2026): na ordem limite nova, com a revisao na tela, o plano e montado de novo em silencio
+    /// pouco antes de vencer (`quietRefreshAfter`). As mesmas leituras e conferencias da montagem (a poda e a fila de nonces, o
+    /// `planMismatch`, a conta conferida de novo). A mesma revisao (as linhas, os valores, as taxas, os avisos e o texto do
+    /// aceite): troca calada, e os aceites ficam. Diferente: a tela mostra a nova, e o aceite e o do risco caem, como numa
+    /// remontagem. Falhou: nada muda, e o confirmar remonta como sempre quando o plano vence. A edicao e a renovacao (a antiga
+    /// ja cancelada) e a Escalibur Cold ficam de fora.
+    private func refreshBeforeExpiry() async {
+        guard isLimit, !signsOnCold, item.cancelFirst == nil, item.resumeFrom == nil, !cancelled, stage == .review, let shown = plan else { return }
+        let wait = shown.createdAt.addingTimeInterval(Self.quietRefreshAfter).timeIntervalSinceNow
+        if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+        guard !Task.isCancelled, stage == .review, plan?.id == shown.id, !confirming, coldSign == nil,
+              let fresh = await quietLimitPlan() else { return }
+        guard !Task.isCancelled, stage == .review, plan?.id == shown.id, !confirming, coldSign == nil else { return }
+        if fresh.review != shown.review {
+            acknowledged = false
+            riskAccepted = false
+            contractCard = nil
+            reviewEpoch += 1
+        }
+        plan = fresh
+    }
+
+    /// O plano da ordem limite nova montado de novo, pelo mesmo pedido e as mesmas conferencias de `makePlan`, sem mudar a tela.
+    /// nil quando nao sai (a fila segurando, a rede, o plano que nao confere).
+    private func quietLimitPlan() async -> SigningPlan? {
+        guard case .limit(let r) = kind, let engine, let wallet = session.selectedWallet, let account = wallet.account(item.chain) else { return nil }
+        let walletID = wallet.id, chain = item.chain
+        async let receivingChecked: Bool = session.checkBeforeReceiving(walletID, on: chain)
+        await NonceQueue.prune(session, wallet: walletID, chain: chain, address: account.address)
+        guard NonceQueue.blockedReason(session, wallet: walletID, chain: chain, address: account.address, asset: soldAsset, usesNonce: false) == nil
+        else { return nil }
+        let backgroundOn = UIApplication.shared.backgroundRefreshStatus == .available
+        var request = LimitOrderRequest(walletID: r.walletID, chain: r.chain, account: r.account, sell: r.sell, buy: r.buy,
+                                        amountIn: r.amountIn, minimumOut: r.minimumOut, validFor: r.validFor,
+                                        nonceQueue: NonceQueue.queue(session, wallet: walletID, chain: chain, address: account.address),
+                                        signsOnColdDevice: wallet.isCold, venue: r.venue,
+                                        backgroundWatch: !wallet.silentWallet && backgroundOn,
+                                        oneInchRecords: DualLimitTwinStore.oneInchRecords(wallet: walletID, chain: r.chain, session: session))
+        request.coldSignsOneInch = wallet.coldSignsOneInch
+        guard let built = try? await engine.planLimitOrder(request), planMismatch(built) == nil,
+              NonceQueue.blockedReason(session, wallet: walletID, chain: chain, address: account.address, asset: nil,
+                                       usesNonce: built.transactions.contains { $0 is EVMTransaction }) == nil else { return nil }
+        _ = await receivingChecked
+        return built
+    }
+
+    /// Por que o plano nao e o que a tela pediu, no texto que a tela mostra; `nil` quando confere. A conferencia e a mesma de
+    /// sempre e nada dela afrouxou: o minimo e o que a cotacao mostrou (`TradeQuote.minimumOut`), o mesmo numero que o motor
+    /// exige da recotacao. So o texto muda quando a troca garante menos que esse minimo: e o preco que andou, e a tela pede
+    /// outra cotacao em vez de dizer que o plano nao confere (visto no aparelho do dono em 07/12/2026).
+    private func planMismatch(_ plan: SigningPlan) -> String? {
+        let mismatch = String(localized: "O plano montado não confere com a troca pedida. Nada foi assinado.")
+        guard let wallet = session.selectedWallet, plan.walletID == wallet.id, plan.chain.id == item.chain.id else { return mismatch }
         do {
             switch kind {
             case .swap(let request, let quote):
-                guard plan.review.kind == .swap else { return false }
-                try PlanIntentCheck.trade(plan.review, sell: request.sell, amountIn: request.amountIn, buy: request.buy,
-                                          minimumOut: quote.minimumOut(inParts: request.inParts), owner: request.account.address,
-                                          chain: item.chain)
+                guard plan.review.kind == .swap else { return mismatch }
+                do {
+                    try PlanIntentCheck.trade(plan.review, sell: request.sell, amountIn: request.amountIn, buy: request.buy,
+                                              minimumOut: quote.minimumOut(inParts: request.inParts), owner: request.account.address,
+                                              chain: item.chain)
+                } catch PlanIntentCheck.Mismatch.belowMinimum {
+                    return String(localized: "O preço mudou desde a cotação. Atualize para ver o preço de agora.")
+                }
             case .limit(let request):
-                guard plan.review.kind == .limitOrder else { return false }
+                guard plan.review.kind == .limitOrder else { return mismatch }
                 try PlanIntentCheck.trade(plan.review, sell: request.sell, amountIn: request.amountIn, buy: request.buy,
                                           minimumOut: request.minimumOut, owner: request.account.address, chain: item.chain)
             case .cancel:
                 // Cancelar nao move valor: o plano tem de ser so um cancelamento.
-                guard plan.review.kind == .cancelOrder, plan.review.outgoing == nil || plan.review.outgoing?.amount == 0 else { return false }
+                guard plan.review.kind == .cancelOrder, plan.review.outgoing == nil || plan.review.outgoing?.amount == 0 else { return mismatch }
+            case .revoke(let allowance):
+                // Retirar ou reduzir: so `approve` ao contrato do token pedido, sem valor (`TradeAllowance.matches`, igual no Android).
+                guard allowance.matches(plan) else { return mismatch }
             }
-            return true
+            return nil
         } catch {
-            return false
+            return mismatch
         }
     }
 
     private var contractBlocks: Bool { readsContract && TradeContractReading.blocks(contractCard, accepted: riskAccepted) }
+    private var acknowledgementBlocks: Bool { plan?.review.acknowledgement != nil && !acknowledged }
 
     /// O valor vendido em moeda do dono, do que o plano move: e o que a voz e o
     /// "cerca de" usam. Sem plano, a estimativa da tela anterior.
@@ -602,8 +1103,9 @@ struct TradeReviewFlow: View {
 
     /// O mesmo valor para a voz, so do plano e com a cotacao da fonte: a estimativa da tela anterior e o preco convertido
     /// na troca de moeda nao decidem se a voz e pedida (sem valor, ela e pedida).
+    /// Na ordem nas duas, o pior caso (`voiceOutgoing`): as duas executam, e sai o dobro.
     private var voiceFiat: Double? {
-        guard let outgoing = plan?.review.outgoing, let sell = assets.sell, sell.coingeckoID != nil,
+        guard let outgoing = plan?.review.voiceOutgoing, let sell = assets.sell, sell.coingeckoID != nil,
               let price = portfolio.firmPrice(of: sell) else { return nil }
         return Fmt.double(outgoing.amount, decimals: sell.decimals) * price
     }
@@ -617,8 +1119,12 @@ struct TradeReviewFlow: View {
         return session.tradeClosedReason(walletID: plan.walletID, chain: plan.chain)
     }
 
-    private func confirm() async {
-        guard let plan, let engine else { return }
+    /// `shown`: a revisao que a tela mostrava no toque. O plano renovado em silencio com a mesma revisao vale; com outra, nada e
+    /// assinado (a tela ja mostra a nova, e o dono confere de novo).
+    private func confirm(shown: PlanReview?) async {
+        guard let plan, let engine, plan.review == shown else { return }
+        confirming = true
+        defer { confirming = false }
         guard !plan.isExpired() else {
             await makePlan()
             error = String(localized: "Os dados da rede venceram. Confira de novo.")
@@ -627,6 +1133,8 @@ struct TradeReviewFlow: View {
         guard planMatches(plan) else { return }
         // A leitura do contrato do token comprado: espera o veredito e, com risco alto, o aceite.
         if readsContract, TradeContractReading.waits(contractCard) || contractBlocks { return }
+        // O aceite da ordem nas duas.
+        if plan.review.acknowledgement != nil, !acknowledged { return }
         // A conta que deixou de receber depois da revisao (a marca que chegou com a tela aberta): nada e assinado.
         if let closed = closedReason(plan) {
             error = closed
@@ -642,7 +1150,7 @@ struct TradeReviewFlow: View {
         // A carteira fria: o mesmo plano, as mesmas conferencias de antes, e quem confirma e o dono no aparelho (PIN, revisao,
         // a passphrase so la, e o deslizar). Sem voz, Face ID nem passphrase no app.
         if signsOnCold {
-            startCold(plan, engine: engine)
+            await startCold(plan, engine: engine)
             return
         }
         // Cancelar nao tira valor da carteira: a voz fica para o que tira.
@@ -658,7 +1166,9 @@ struct TradeReviewFlow: View {
         // Carteira com passphrase: a passphrase antes do Face ID ou do PIN, conferida dentro do assinador. Ela nunca fica
         // salva e sai zerada logo depois de assinar (pedido do dono, 05/11/2026; ver `PassphraseGate.sign`). Cancelar uma
         // ordem tambem assina, e sem a passphrase o cofre nao tem como.
-        let cancelPrompt: ((WalletMeta) -> String)? = isCancel
+        let cancelPrompt: ((WalletMeta) -> String)? = isRevoke
+            ? { String(localized: "Para retirar a autorização de \($0.name), digite a passphrase. Depois vem o \(KeyServices.biometryName) ou o PIN, como sempre.") }
+            : isCancel
             ? { String(localized: "Para cancelar a ordem de \($0.name), digite a passphrase. Depois vem o \(KeyServices.biometryName) ou o PIN, como sempre.") }
             : nil
         let signed: [SignedTransaction]
@@ -674,7 +1184,8 @@ struct TradeReviewFlow: View {
             self.error = (error as? Signer.Failure) == .passphraseMismatch ? PassphraseGate.mismatchMessage
                 : AuthCoordinator.refusalMessage(error) ?? (error as? LocalizedError)?.errorDescription
                 ?? text(swap: String(localized: "A troca não saiu. Nada foi debitado."), limit: String(localized: "A ordem não saiu. Nada foi debitado."),
-                        cancel: String(localized: "O cancelamento não saiu. A ordem continua aberta."))
+                        cancel: String(localized: "O cancelamento não saiu. A ordem continua aberta."),
+                        revoke: String(localized: "A retirada não saiu. A autorização continua valendo."))
             stage = .review
             return
         }
@@ -685,7 +1196,7 @@ struct TradeReviewFlow: View {
     /// do aparelho de que as contas foram lidas. O que volta e conferido contra o plano (`ColdOrderCheck`), e so depois de
     /// todas as assinaturas conferidas o envio normal da tela transmite: os avisos, a renovacao, a edicao e o acompanhamento
     /// sao os mesmos da quente.
-    private func startCold(_ plan: SigningPlan, engine: any TradeEngine) {
+    private func startCold(_ plan: SigningPlan, engine: any TradeEngine) async {
         guard let wallet = session.selectedWallet, wallet.id == plan.walletID else { return }
         // A rede que o aparelho nao tem (Unichain, Sonic, X Layer): ele nao mostraria a rede nem os tokens dela.
         guard ColdOrderBuilder.deviceKnows(plan.chain) else {
@@ -693,8 +1204,9 @@ struct TradeReviewFlow: View {
             return
         }
         // A ordem da 1inch (so nela ou junto com a CoW): so pelo lote, em que o aparelho monta a ordem inteira sozinho (registro 13).
-        if plan.transactions.contains(where: { ($0 as? EIP712ValidatedMessage).map { CoWOrder(validated: $0) == nil } ?? false }) {
-            startColdBatch(plan, wallet: wallet, engine: engine)
+        // O cancelamento fora da cadeia da CoW nao e ordem da 1inch: segue um a um, como a ordem da CoW (`ColdBatch.isRequired`).
+        if ColdBatch.isRequired(for: plan) {
+            await startColdBatch(plan, wallet: wallet, engine: engine)
             return
         }
         let orders: [ColdOrder]
@@ -744,10 +1256,13 @@ struct TradeReviewFlow: View {
 
     /// O plano inteiro num lote da Escalibur Cold (a ordem da 1inch so vai assim). As assinaturas voltam conferidas
     /// (`ColdBatch.signed`) e postas na ordem do plano antes do envio de sempre.
-    private func startColdBatch(_ plan: SigningPlan, wallet: WalletMeta, engine: any TradeEngine) {
-        guard ColdBatch.supported(by: wallet.coldBatchVersion),
+    private func startColdBatch(_ plan: SigningPlan, wallet: WalletMeta, engine: any TradeEngine) async {
+        // As ordens da 1inch do plano, como o motor as montou (com os termos da taxa): o lote refaz cada uma como o aparelho
+        // (`ColdBatch.rebuild`) e so segue com o digesto igual ao revisado. O aparelho tem de montar a 1inch (2.13.1.6).
+        let oneInchOrders = await engine.oneInchOrders(plan: plan)
+        guard ColdBatch.supported(by: wallet.coldBatchVersion), wallet.coldSignsOneInch || oneInchOrders.isEmpty,
               let owner = plan.transactions.compactMap({ ($0 as? EIP712ValidatedMessage)?.account }).first,
-              let batchPlan = ColdBatch.Plan(plan, account: owner, wallet: wallet.coldOrderWallet),
+              let batchPlan = ColdBatch.Plan(plan, account: owner, wallet: wallet.coldOrderWallet, oneInchOrders: oneInchOrders),
               let package = try? ColdBatch.package(batchPlan)
         else {
             self.error = String(localized: "Atualize a Escalibur Cold para assinar ordens na 1inch. Nada foi assinado.")
@@ -780,29 +1295,84 @@ struct TradeReviewFlow: View {
     /// Envia o que foi assinado. Erro aqui nao quer dizer que nada saiu: a resposta pode
     /// ter se perdido depois de a rede (ou a CoW) receber. A tela diz isso e so oferece
     /// enviar de novo os mesmos bytes, que tem o mesmo id e nao pagam duas vezes.
-    private func transmit(_ signed: [SignedTransaction], plan: SigningPlan, engine: any TradeEngine) async {
+    /// `resending`: o "Enviar de novo" de um envio incerto; a ordem pode ja estar num livro, e o "Cancelar" nao e oferecido.
+    private func transmit(_ signed: [SignedTransaction], plan: SigningPlan, engine: any TradeEngine, resending: Bool = false) async {
         // A epoca dos avisos antes de tudo: um apagar tudo durante o envio nao acompanha a ordem (decima primeira
         // passada), e a leitura, que espera o ator, fica antes da trava, e nao entre ela e o envio (decima segunda).
         let noticeEpoch = await LimitOrderWatch.shared.currentEpoch()
+        // O que gravar antes de a ordem da 1inch sair, lido antes da trava (a leitura espera o motor).
+        let signing = await engine.oneInchSigning(plan: plan, signed: signed)
         // Travou entre assinar e enviar: nada sai (ver o envio). Destravado, o dono envia de novo.
         guard session.phase == .unlocked else {
             error = WalletError.locked.errorDescription
             stage = unsureSigned == nil ? .review : .unsure
             return
         }
-        // A carteira com passphrase fica fora dos avisos de ordem, decidido aqui, antes de enviar, pela carteira do
-        // plano: travado durante o envio, a carteira escolhida vira nil, e `nil != true` acompanhava a ordem dela
-        // (sexta passada da auditoria de 03/11/2026). Sem a carteira, fica de fora.
-        // A fria (so na sessao) fica fora dos avisos, como a carteira com passphrase.
-        let orderNotices = session.metadata.wallets.first(where: { $0.id == plan.walletID })?.silentWallet == false
+        // A fila de nonces ANTES de qualquer outra anotacao e de qualquer envio (B3, revisao final de 08/12/2026): a gravacao
+        // recusada nao e mais engolida. Sem ela nada sai, e nada mais e gravado (o registro da 1inch, o da troca de ordem).
         if let wallet = session.selectedWallet, let account = wallet.account(item.chain) {
             // A troca imediata na Ethereum sai pela rota privada (protecao de MEV), e a poda espera mais por ela. A
             // "em partes" e da CoW: a autorizacao e o embrulho dela saem pela publica.
             var swapOnEthereum = false
             if case .swap(let request, _) = kind { swapOnEthereum = item.chain.evmChainID == 1 && !request.inParts }
-            NonceQueue.record(session, wallet: wallet.id, chain: item.chain, address: account.address, plan: plan, signed: signed,
-                              sells: soldAsset?.id, privately: swapOnEthereum)
+            // O cancelamento da 1inch na Ethereum tambem sai pela rota privada (revisao de 07/12/2026).
+            if case .cancel(let order, .onchain) = kind, order.venue == .oneInch { swapOnEthereum = item.chain.evmChainID == 1 }
+            guard NonceQueue.record(session, wallet: wallet.id, chain: item.chain, address: account.address, plan: plan, signed: signed,
+                                    sells: soldAsset?.id, privately: swapOnEthereum) else {
+                error = String(localized: "Não foi possível montar agora. Tente de novo.")
+                stage = unsureSigned == nil ? .review : .unsure
+                return
+            }
         }
+        // O registro da ordem da 1inch (e, nas duas, o das gemeas), gravado aqui, destravado e antes de qualquer envio: a
+        // lista e o cancelamento na rede saem dele sem a API da 1inch, e o app travado no meio do envio nao o deixa so na
+        // memoria (revisao de seguranca de 07/12/2026). A gravacao recusada nao segura o envio: a tela de concluida avisa.
+        var recordNotSaved = false
+        if let signing {
+            do { try DualLimitTwinStore.addSigning(signing, chain: plan.chain, session: session) } catch {
+                recordNotSaved = true
+                // Ate gravar, o registro vale da memoria (`OneInchSigningMemory`, o mesmo do Android): sem ele a da CoW
+                // apareceria como uma ordem simples, com o Editar, enquanto a da 1inch vive (pentest final de 07/12/2026).
+                OneInchSigningMemory.shared.remember(signing, chain: plan.chain)
+            }
+        }
+        // A carteira com passphrase fica fora dos avisos de ordem, decidido aqui, antes de enviar, pela carteira do
+        // plano: travado durante o envio, a carteira escolhida vira nil, e `nil != true` acompanhava a ordem dela
+        // (sexta passada da auditoria de 03/11/2026). Sem a carteira, fica de fora.
+        // A fria (so na sessao) fica fora dos avisos, como a carteira com passphrase.
+        let orderNotices = session.metadata.wallets.first(where: { $0.id == plan.walletID })?.silentWallet == false
+        // M4 (08/12/2026): editando ou renovando, o registro da troca vai para a lista cifrada ANTES de o cancelamento sair.
+        // Gravacao recusada: o cancelamento nao e enviado, e a ordem antiga continua aberta.
+        if item.cancelFirst != nil, !cancelled, case .cancel(let old, let via) = kind, case .limit(let next) = item.kind {
+            do {
+                try LimitRenewalCenter.shared.saveReplacement(next: next, old: old, cancelTransaction: via == .onchain ? signed.last?.id : nil,
+                                                              renew: item.renewLimit, session: session)
+            } catch {
+                refusedReason = LimitReplacements.notSaved
+                refusedNotes = []
+                refusedOrder = nil
+                stage = .refused
+                return
+            }
+        }
+        // M1 das ordens (revisao final de 08/12/2026): na etapa 2 de uma edicao ou renovacao, os ids da ordem NOVA (do plano
+        // assinado) vao para o registro da troca ANTES do envio. Antes, so depois da resposta: o app fechado no meio (ou a
+        // resposta incerta) deixava o registro sem id, e a retomada perguntava "Criar a ordem nova?" com a primeira ja criada.
+        let attemptedIDs = LimitRenewal.plannedOrderIDs(plan)
+        if case .limit = kind, cancelled, let old = item.cancelFirst?.order {
+            LimitRenewalCenter.shared.noteAttempt(oldOrderID: old.id, ids: attemptedIDs, session: session)
+        }
+        // O passo do envio da ordem limite (`LimitSubmitProgress`): o motor avisa, na ordem, e a tela de envio mostra.
+        sendProgress = nil
+        let (progressUpdates, progressSink) = AsyncStream.makeStream(of: LimitSubmitProgress.self)
+        Task { for await step in progressUpdates { sendProgress = step } }
+        defer { progressSink.finish() }
+        // O "Cancelar" so na ordem limite nova (nem no reenvio, nem na etapa 2 da edicao ou da renovacao: a antiga ja foi
+        // cancelada, e parar ali deixaria o dono sem a antiga e sem a nova).
+        let stop: LimitSubmitStop? = isLimit && !resending && item.cancelFirst == nil && item.resumeFrom == nil && !cancelled ? LimitSubmitStop() : nil
+        sendStop = stop
+        stopAccepted = false
+        defer { sendStop = nil }
         stage = .sending
         do {
             if !isCancel { VoiceGate.shared.noteSendTransmitted(session: session) }
@@ -811,9 +1381,58 @@ struct TradeReviewFlow: View {
             let session = self.session, walletID = plan.walletID, chain = plan.chain
             let submission = try await engine.submit(signed, plan: plan, beforeOneInch: {
                 await MainActor.run { session.whenUnlocked { $0.noteOneInchUsed(wallet: walletID, chain: chain) } }
-            })
+            }, progress: { progressSink.yield($0) }, stop: stop)
             ids = submission.ids
-            doneNote = submission.note
+            // A ordem da 1inch (e, nas duas, as gemeas): ja gravada antes do envio; de novo, inteira (o registro da 1inch e o
+            // das gemeas), so se aquela gravacao falhou. Recusada de novo, a nota fica (revisao de 07/12/2026).
+            if recordNotSaved || (submission.twin != nil && signing?.twin == nil) {
+                do {
+                    if let signing { try DualLimitTwinStore.addSigning(signing, chain: plan.chain, session: session) }
+                    if let twin = submission.twin, signing?.twin == nil { try DualLimitTwinStore.add(twin, session: session) }
+                    recordNotSaved = false
+                    if let signing { OneInchSigningMemory.shared.forget(hash: signing.record.orderHash) }
+                } catch {
+                    recordNotSaved = true
+                    // Recusada duas vezes: fica na memoria (a lista e a edicao leem dela) e na fila do proximo destravar; a
+                    // lista tenta gravar de novo a cada leitura (`DualLimitTwinStore.saveUnsaved`).
+                    if let signing {
+                        OneInchSigningMemory.shared.remember(signing, chain: plan.chain)
+                        DualLimitTwinStore.saveUnsaved(session: session)
+                    }
+                }
+            }
+            // O cancelamento da 1inch: a transacao e a base no registro, para a prova (a renovacao e o vigia). A gravacao
+            // recusada vira nota; a copia na memoria vale ate o app fechar (revisao de 07/12/2026).
+            var cancelNotSaved = false
+            if case .cancel(let order, _) = kind, order.venue == .oneInch {
+                var sent = submission.oneInchCancels
+                if sent.isEmpty, let transaction = ids.last, let hash = Hex.decode(order.id), hash.count == 32 {
+                    sent = [OneInchCancelReference(orderHash: hash, transaction: transaction, base: nil)]
+                }
+                oneInchCancelSent = sent
+                for reference in sent {
+                    do { try DualLimitTwinStore.noteOneInchCancel(reference, session: session) } catch { cancelNotSaved = true }
+                }
+            }
+            // O cancelamento da CoW na rede: a transacao e a base, para a prova de que a ordem nao executou antes (a etapa 2
+            // da edicao, por esta copia, e o vigia das gemeas, pelo registro), o mesmo do Android.
+            if case .cancel(let order, _) = kind, order.venue == .cow, !submission.cowCancels.isEmpty {
+                cowCancelSent = submission.cowCancels
+                if item.cancelFirst != nil, let reference = submission.cowCancels.first {
+                    LimitRenewalCenter.shared.noteReplacementCoWCancel(oldOrderID: order.id, reference: reference, session: session)
+                }
+                for reference in submission.cowCancels {
+                    do { try DualLimitTwinStore.noteCoWCancel(reference, session: session) } catch { cancelNotSaved = true }
+                }
+            }
+            doneNote = ([submission.note, recordNotSaved ? DualLimitTexts.recordNotSaved : nil, cancelNotSaved ? DualLimitTexts.cancelNotSaved : nil]
+                        + proofNotes).compactMap { $0 }.joined(separator: "\n\n")
+            if doneNote?.isEmpty == true { doneNote = nil }
+            refusedOrder = submission.signedOrder
+            // A ordem nas duas: o registro das gemeas, para a lista e o aviso do segundo plano.
+            if let twin = submission.twin {
+                if orderNotices { Task { await LimitOrderWatch.shared.trackTwin(twin, epoch: noticeEpoch) } }
+            }
             unsureSigned = nil
             // Saiu: o que fica anotado vale mesmo que o app tenha travado durante o envio.
             switch kind {
@@ -824,6 +1443,13 @@ struct TradeReviewFlow: View {
             // que some da lista); falhou, a ordem volta.
             case .cancel(let order, let via):
                 OpenOrdersBook.shared.markCancelling(order.id, transaction: via == .onchain ? ids.last : nil, chain: order.chain)
+                if item.cancelFirst == nil { checkCancelLeft(order, transaction: via == .onchain ? ids.last : nil) }
+            case .revoke: break
+            }
+            // A ordem nova saiu: o registro da troca em curso sai junto.
+            // M3: os ids da nova vao junto, para ela nunca passar por nova de outra troca (o "Renovar todas" com ordens iguais).
+            if case .limit = kind, cancelled, let old = item.cancelFirst?.order {
+                LimitRenewalCenter.shared.forgetReplacement(oldOrderID: old.id, newIDs: ids, session: session)
             }
             if case .limit(let request) = kind, let orderID = ids.first {
                 let old = item.replacesRenewal, renew = item.renewLimit
@@ -853,6 +1479,7 @@ struct TradeReviewFlow: View {
             // Edicao: o cancelamento saiu; a etapa 2 monta a ordem nova na mesma tela, depois de ele
             // confirmar na rede (o pedido a CoW fora da cadeia nao tem transacao para esperar).
             if item.cancelFirst != nil, !cancelled, case .cancel(let order, let via) = kind {
+                cancelSent = true
                 OpenOrdersBook.shared.markCancelling(order.id)
                 if via == .onchain, let transaction = ids.last {
                     stage = .waitingCancel
@@ -861,6 +1488,7 @@ struct TradeReviewFlow: View {
                     case .failed(let reason):
                         // A transacao do cancelamento falhou: a ordem antiga continua aberta, e nada novo e montado.
                         OpenOrdersBook.shared.unmarkCancelling(order.id)
+                        LimitRenewalCenter.shared.forgetReplacement(oldOrderID: order.id, session: session)
                         refusedReason = reason
                         refusedNotes = []
                         refusedOrder = nil
@@ -876,17 +1504,26 @@ struct TradeReviewFlow: View {
                         Task {
                             guard case .confirmed = await CancellationWait.untilConfirmed(transaction, chain: item.chain),
                                   stage == .unsure, !cancelled else { return }
-                            await continueEdit(after: order)
+                            await afterCancel(order)
                         }
                         return
                     }
                 }
-                await continueEdit(after: order)
+                await afterCancel(order)
                 return
             }
             stage = .done
             portfolio.show(session.selectedWallet, session: session, force: true)
         } catch let refusal as TradeRefusedForSure {
+            // O cancelamento da etapa 1 recusado: a ordem antiga continua, e o registro da troca sai.
+            if item.cancelFirst != nil, !cancelled, case .cancel(let old, _) = kind {
+                LimitRenewalCenter.shared.forgetReplacement(oldOrderID: old.id, session: session)
+            }
+            // A ordem nova recusada de vez: os ids tentados saem do registro da troca, e a retomada volta a perguntar.
+            if case .limit = kind, cancelled, let old = item.cancelFirst?.order {
+                LimitRenewalCenter.shared.clearAttempt(oldOrderID: old.id, ids: attemptedIDs, session: session)
+            }
+            let dropNotes = await dropUnsentOneInch(signing, plan: plan, engine: engine)
             // A CoW diz que recusou, com o motivo: enviar de novo nao muda nada. O que entrou na rede
             // antes e a ordem assinada ficam na tela, e a ordem continua acompanhada.
             ids = []
@@ -897,24 +1534,28 @@ struct TradeReviewFlow: View {
             // (decima primeira passada).
             refusedNotes = refusal.notes + (!cancelled || item.cancelFirst == nil ? [] : item.cancelFirst?.via == .onchain
                 ? [String(localized: "A ordem anterior já tinha sido cancelada.")]
-                : [String(localized: "O pedido de cancelamento da ordem anterior foi aceito pela CoW. Confira em Ordens abertas.")])
+                : [String(localized: "O pedido de cancelamento da ordem anterior foi aceito pela CoW. Confira em Ordens abertas.")]) + dropNotes
             refusedOrder = refusal.signedOrder
+            // O dono cancelou antes de a ordem ir a um livro: o mesmo fim da recusa certa, com o titulo dele.
+            refusedTitle = refusal.stoppedByOwner ? String(localized: "Envio cancelado") : nil
             if let order = refusal.signedOrder { watchRefused(order, walletID: plan.walletID, notices: orderNotices, epoch: noticeEpoch) }
             // Os ativos ficam lembrados: a ordem guardada mostra nome e casas mesmo depois de sair do saldo.
             if case .limit(let request) = kind { session.whenUnlocked { TradedAssets.remember([request.sell, request.buy], session: $0, wallet: plan.walletID) } }
             stage = .refused
         } catch let uncertain as TradeSubmissionUncertain {
+            let dropNotes = await dropUnsentOneInch(signing, plan: plan, engine: engine)
             // A ordem assinada saiu para a CoW sem resposta certa: o mesmo incerto, mais o que ja entrou
             // na rede, o acompanhamento e o cancelamento na cadeia (segunda passada da auditoria de 03/11/2026).
             ids = signed.map(\.id)
             unsureSigned = signed
             unsureDetail = uncertain.detail
-            refusedNotes = uncertain.notes
+            refusedNotes = uncertain.notes + dropNotes
             refusedOrder = uncertain.signedOrder
             watchRefused(uncertain.signedOrder, walletID: plan.walletID, notices: orderNotices, epoch: noticeEpoch)
             if case .limit(let request) = kind { session.whenUnlocked { TradedAssets.remember([request.sell, request.buy], session: $0, wallet: plan.walletID) } }
             stage = .unsure
         } catch {
+            refusedNotes = await dropUnsentOneInch(signing, plan: plan, engine: engine)
             ids = signed.map(\.id)
             unsureSigned = signed
             unsureDetail = (error as? LocalizedError)?.errorDescription
@@ -922,9 +1563,88 @@ struct TradeReviewFlow: View {
         }
     }
 
+    /// A da 1inch antiga encerrada na rede com a prova (`CancellationWait.untilOneInchClosed`): espera o bloco do cancelamento
+    /// ficar definitivo, com o texto da espera na tela. A prova lida agora vai ao registro; a gravacao recusada vira nota (a
+    /// copia na memoria vale ate o app fechar). Devolve se a prova esta lida.
+    private func checkOneInchClosed(_ engine: any TradeEngine, account: DerivedAccount, slot: UInt64,
+                                    cancel: OneInchCancelReference?) async throws -> Bool {
+        defer { waitingFinal = false }
+        let provedNow = try await CancellationWait.untilOneInchClosed(engine, account: account, slot: slot, cancel: cancel, waiting: {
+            await MainActor.run { waitingFinal = true }
+        })
+        if provedNow, let cancel {
+            do { try DualLimitTwinStore.noteOneInchProved(hash: cancel.hashText, session: session) } catch {
+                if !proofNotes.contains(DualLimitTexts.proofNotSaved) { proofNotes.append(DualLimitTexts.proofNotSaved) }
+            }
+        }
+        return provedNow || cancel?.proved == true
+    }
+
+    /// A ordem antiga da CoW cancelada na rede com a prova de que nao executou antes (`CancellationWait.untilCoWCancelled`):
+    /// espera o bloco do cancelamento ficar definitivo, com o texto da espera na tela. A prova lida vai ao registro das
+    /// gemeas, se a ordem tem um. Devolve se a prova esta lida.
+    private func checkCoWCancelled(_ engine: any TradeEngine, account: DerivedAccount, cancel: CoWCancelReference?,
+                                   shownSold: BigUInt) async throws -> Bool {
+        defer { waitingCoWFinal = false }
+        let provedNow = try await CancellationWait.untilCoWCancelled(engine, account: account, cancel: cancel, shownSold: shownSold, waiting: {
+            await MainActor.run { waitingCoWFinal = true }
+        })
+        if provedNow, let cancel { DualLimitTwinStore.noteCoWProved(uid: cancel.uidText, session: session) }
+        return provedNow || cancel?.proved == true
+    }
+
+    /// O envio parou antes de a ordem da 1inch sair do aparelho (a autorizacao falhou, a CoW recusou a dela): o registro
+    /// gravado antes do envio sai, para a lista nao mostrar uma ordem que ninguem recebeu. O "Enviar de novo" grava outra vez.
+    /// Sem saber se saiu, fica.
+    /// A remocao recusada (travado, gravacao falhou) volta como nota para a tela (revisao de 07/12/2026).
+    private func dropUnsentOneInch(_ signing: OneInchSigning?, plan: SigningPlan, engine: any TradeEngine) async -> [String] {
+        guard let signing, !(await engine.oneInchLeftDevice(plan: plan)) else { return [] }
+        do {
+            try DualLimitTwinStore.removeUnsent(signing, session: session)
+            return []
+        } catch {
+            return [DualLimitTexts.unsentRecordNotRemoved]
+        }
+    }
+
     /// Edicao: o cancelamento da ordem antiga confirmou (ou foi o pedido a CoW, que nao tem transacao);
     /// a etapa 2 monta a ordem nova na mesma tela.
+    /// Depois do cancelamento: na edicao, a etapa 2 na mesma tela; na fase A do "Renovar todas", para aqui.
+    private func afterCancel(_ order: OpenOrder) async {
+        if item.renewPhaseA {
+            stage = .done
+            return
+        }
+        await continueEdit(after: order)
+    }
+
     private func continueEdit(after order: OpenOrder) async {
+        // M3 (revisao final de 08/12/2026): a etapa 2 da mesma sessao compara o preco da ordem nova com o de agora. Abaixo de
+        // metade do mercado, para aqui (o registro fica para a pergunta, que manda criar de novo pela troca).
+        if case .limit(let next) = item.kind {
+            let price = { (asset: Asset) in asset.coingeckoID.flatMap { portfolio.quotes[$0]?.price } }
+            let check = LimitResumeCheck.of(amountIn: next.amountIn, minimumOut: next.minimumOut, sellDecimals: next.sell.decimals,
+                                            buyDecimals: next.buy.decimals, sellPrice: price(next.sell), buyPrice: price(next.buy))
+            let text = check.text(sell: next.sell.symbol, amount: Fmt.crypto(next.amountIn, decimals: next.sell.decimals, symbol: "", style: .full),
+                                  buy: next.buy.symbol, minimum: Fmt.crypto(next.minimumOut, decimals: next.buy.decimals, symbol: "", style: .full))
+            if check.blocks {
+                // A3: a CoW nao foi consultada; quem parou foi o app. E a antiga JA foi cancelada: o "Voltar" avisa quem abriu.
+                refusedTitle = String(localized: "A ordem nova não foi criada")
+                refusedReason = text
+                refusedNotes = []
+                refusedOrder = nil
+                cancelled = true
+                stage = .refused
+                return
+            }
+            // C2: abaixo do mercado de agora, sem ser a metade: o mesmo aviso com a porcentagem e o aceite explicito que a retomada
+            // tem ("Criar mesmo assim"). Sem ele, a ordem nova nao e montada.
+            // Baixo 6 do fecho de 08/12/2026: sem preco de mercado agora (`.unknown`), o mesmo aceite, como na retomada.
+            if check.needsConsent, !belowAccepted {
+                belowMarket = (text, order)
+                return
+            }
+        }
         Task { await LimitOrderWatch.shared.forget(order.id) }
         cancelled = true
         plan = nil
@@ -940,8 +1660,10 @@ struct TradeReviewFlow: View {
         VStack(alignment: .leading, spacing: 0) {
             Spacer()
             Image(systemName: "xmark.circle").font(.system(size: 44)).foregroundStyle(Palette.down)
-            Text(text(swap: String(localized: "A CoW diz que recusou a ordem"), limit: String(localized: "A CoW diz que recusou a ordem"),
-                      cancel: String(localized: "O cancelamento não saiu. A ordem continua aberta.")))
+            // A recusa da 1inch nao e a da CoW: o titulo diz quem recusou (a ordem so da 1inch, ja assinada, pentest B6).
+            Text(refusedTitle ?? (refusedOrder?.venue == .oneInch ? String(localized: "A 1inch recusou a ordem")
+                 : text(swap: String(localized: "A CoW diz que recusou a ordem"), limit: String(localized: "A CoW diz que recusou a ordem"),
+                        cancel: String(localized: "O cancelamento não saiu. A ordem continua aberta."))))
                 .typeStyle(.title).foregroundStyle(Palette.ink).padding(.top, Space.md)
                 .fixedSize(horizontal: false, vertical: true)
             if let refusedReason {
@@ -991,7 +1713,8 @@ struct TradeReviewFlow: View {
             Spacer()
             Image(systemName: "questionmark.circle").font(.system(size: 44)).foregroundStyle(Palette.caution)
             Text(text(swap: String(localized: "Não deu para confirmar a troca"), limit: String(localized: "Não deu para confirmar a ordem"),
-                      cancel: String(localized: "Não deu para confirmar o cancelamento")))
+                      cancel: String(localized: "Não deu para confirmar o cancelamento"),
+                      revoke: String(localized: "Não deu para confirmar a retirada")))
                 .typeStyle(.title).foregroundStyle(Palette.ink).padding(.top, Space.md)
             Text("A resposta não veio com certeza, e o que foi assinado pode já estar a caminho. Não monte de novo: enviar de novo usa os mesmos dados e não paga duas vezes. Confira na Atividade antes de qualquer outra operação.")
                 .typeStyle(.body).foregroundStyle(Palette.inkSoft).padding(.top, Space.xs)
@@ -1023,7 +1746,7 @@ struct TradeReviewFlow: View {
             }
             PrimaryButton(title: String(localized: "Enviar de novo")) {
                 guard let signed = unsureSigned, let plan, let engine else { return }
-                Task { await transmit(signed, plan: plan, engine: engine) }
+                Task { await transmit(signed, plan: plan, engine: engine, resending: true) }
             }
             .padding(.top, Space.sm)
             TertiaryButton(title: String(localized: "Fechar e acompanhar na Atividade")) { onClose(true) }.frame(maxWidth: .infinity)
@@ -1050,6 +1773,11 @@ struct TradeContractReading: View {
             if new.phase == .reading || new.riskConsent == nil { accepted = false }
             card = new
         }, fixed: fixed) { shown in
+            // A venda barrada no teste: a troca nao compra, sem caixa de aceite (pedido do dono em 08/12/2026, igual no Android).
+            if let refusal = shown.refusesTrade {
+                Text(refusal).typeStyle(.note).foregroundStyle(Palette.down).fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, Space.base)
+            }
             if let consent = shown.riskConsent {
                 ConsentCheckbox(checked: $accepted, text: consent, surface: Palette.rail, radius: Radius.track, inset: Space.sm)
                     .padding(.top, Space.base)
@@ -1061,7 +1789,9 @@ struct TradeContractReading: View {
     /// A confirmacao espera a leitura (o prazo dela e de 20 s).
     static func waits(_ card: ContractReadingCard?) -> Bool { card == nil || card?.phase == .reading }
     /// Com risco alto, a confirmacao so com o aceite marcado.
-    static func blocks(_ card: ContractReadingCard?, accepted: Bool) -> Bool { card?.riskConsent != nil && !accepted }
+    static func blocks(_ card: ContractReadingCard?, accepted: Bool) -> Bool {
+        card?.refusesTrade != nil || (card?.riskConsent != nil && !accepted)
+    }
 }
 
 extension AppSession {
@@ -1075,4 +1805,15 @@ extension AppSession {
         }
         return wallet.controlChecked(on: chain) ? nil : String(localized: "Esta conta ainda não foi conferida nesta rede. Tente de novo em instantes.")
     }
+}
+
+extension WalletMeta {
+    /// A Escalibur Cold desta carteira monta a ordem da 1inch com a FeeTaker (so nela ou nas duas): o firmware 2.13.1.6 ou
+    /// mais novo com o lote v2, pelo que o aparelho informou na ultima busca das contas (`ColdBatch.signsOneInch`).
+    var coldSignsOneInch: Bool {
+        isCold && ColdBatch.signsOneInch(base: coldFirmwareBase, build: coldFirmwareBuild, batchVersion: coldBatchVersion)
+    }
+
+    /// A fria que ainda nao monta a 1inch: a ordem limite fica so na CoW (`LimitOrderVenue.options` com `cold`).
+    var coldWithoutOneInch: Bool { isCold && !coldSignsOneInch }
 }

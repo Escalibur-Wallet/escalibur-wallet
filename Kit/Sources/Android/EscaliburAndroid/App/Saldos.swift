@@ -34,6 +34,20 @@ final class Saldos: @unchecked Sendable {
         let reconhecido: Bool
         let custom: Bool
         let conferido: Bool
+        /// Token que chegou sozinho e o dono nunca trocou pelo app: o valor e estimativa de uma fonte so, fora do total
+        /// e da variacao (`WalletTotal`, pentest final, C1, o `outsideTotal` do iOS).
+        var foraDoTotal = false
+        /// O que a linha soma no total, posicao por posicao (`WalletTotal.split`): a rede que conta entra e a que so chegou
+        /// fica de fora. nil: a linha inteira conta (lista conferida, custom).
+        var valorNoTotal: Double? = nil
+        /// O valor estimado das posicoes que ficaram de fora, e quantas sao.
+        var valorFora: Double = 0
+        var posicoesFora: Int = 0
+        /// A moeda custom imita uma protegida: o selo vira "Suspeito" em toda linha (C3, o `imitatesKnown` do iOS).
+        var imita = false
+        /// As redes em que a carteira recebe esta moeda, com saldo ou nao (as da linha primeiro): a pergunta "Em qual rede
+        /// receber?" da pagina da moeda (o `receivable` do iOS). Vazio: so as da linha.
+        var receber: [Posicao] = []
     }
 
     struct Posicao: Encodable {
@@ -62,6 +76,10 @@ final class Saldos: @unchecked Sendable {
         let idDoCatalogo: String?
         /// A logo embarcada que este token pode mostrar (`TokenLogoPolicy`): nunca com alto risco, suspeito ou imitacao.
         let logoConfirmada: String?
+        /// O valor e estimativa de uma fonte so, fora do total: o token so chegou, nunca passou por uma troca do dono (C1).
+        var foraDoTotal = true
+        /// C5: o nome da ponte do embrulhado isento de imitacao (`TokenSafety.bridgeName`), ao lado da rede, como no iOS.
+        var ponte: String? = nil
     }
 
     struct Retrato: Encodable {
@@ -76,6 +94,9 @@ final class Saldos: @unchecked Sendable {
         let variacao24h: Double
         let variacao24hPct: Double
         let carregando: Bool
+        /// Algum saldo desta leitura ainda pode chegar (as novas tentativas incluidas): o Enviar so diz "nada para enviar"
+        /// sem isto, sem esperar as cotacoes e o reconhecimento (o `readingBalances` do iOS, 09/12/2026).
+        let lendoSaldos: Bool
         let falhas: [String]
         let atualizado: Date?
         let semRede: Bool
@@ -83,6 +104,10 @@ final class Saldos: @unchecked Sendable {
         let moeda: String
         /// O preco do bitcoin nas outras moedas, para o total em outra unidade.
         let bitcoin: [String: Double]
+        /// O valor estimado dos tokens a mostra que ficaram fora do total, e quantos sao: a linha discreta sob o total
+        /// (o `outsideValue` e o `outsideCount` do iOS).
+        var valorForaDoTotal: Double = 0
+        var tokensForaDoTotal: Int = 0
     }
 
     private let trava = NSLock()
@@ -100,6 +125,8 @@ final class Saldos: @unchecked Sendable {
     /// ainda sao da anterior ate a leitura nova chegar, e o retrato diz isso para a tela converter.
     private var moedaDasCotacoes: String?
     private var carregando = false
+    /// Os saldos da carteira em uso ja chegaram nesta leitura, as novas tentativas incluidas (o `balancesSettled` do iOS).
+    private var saldosLidos = false
     private var pendente = false
     private var falhas: [Chain] = []
     private var atualizado: Date?
@@ -194,6 +221,7 @@ final class Saldos: @unchecked Sendable {
         trava.withLock {
             if carteiraID != wallet.id {
                 carteiraID = wallet.id
+                saldosLidos = false
                 saldos = metadata.balanceCache[wallet.id] ?? [:]
                 cotacoes = metadata.quoteCache.filter { !$0.key.hasPrefix(Self.prefixoDeContrato) }
                 convertidas = [:]
@@ -220,6 +248,7 @@ final class Saldos: @unchecked Sendable {
             }
             guard !carregando else { pendente = true; return false }
             carregando = true
+            saldosLidos = false
             return true
         }
         guard seguir else { return }
@@ -234,6 +263,9 @@ final class Saldos: @unchecked Sendable {
             carregando = false
         }
         emitir()
+        // A fila de nonces desta carteira (o `pruneAll` do iOS): a transacao que confirmou com o app em segundo plano ou em
+        // outra tela deixa de segurar a conta na volta, sem o dono abrir um envio (08/12/2026).
+        if Sessao.shared.fase == .unlocked { await FilaDeNonces.podarTodas(carteira: wallet.id) }
     }
 
     /// Le uma rede so, agora (o `refreshChain` do iOS): a troca le de novo o saldo da rede ao abrir
@@ -271,6 +303,7 @@ final class Saldos: @unchecked Sendable {
         }
         .sorted { (conhecidos[$0.0.id]?.holdings.isEmpty == false ? 1 : 0) > (conhecidos[$1.0.id]?.holdings.isEmpty == false ? 1 : 0) }
         defer { trava.withLock { ultimaLeitura[wallet.id] = .now } }
+        trava.withLock { saldosLidos = false }
 
         let custom = metadata.customTokens
         let ids = Set(Chain.all.map(\.coingeckoID) + TokenRegistry.tokens.compactMap(\.coingeckoID))
@@ -312,6 +345,13 @@ final class Saldos: @unchecked Sendable {
             falharam = []
             await lerGrupo(denovo)
         }
+        // Os saldos desta leitura terminaram: daqui para baixo so precos e reconhecimento, e o Enviar ja pode responder.
+        let mesmaCarteira = trava.withLock { () -> Bool in
+            guard carteiraID == wallet.id else { return false }
+            saldosLidos = true
+            return true
+        }
+        if mesmaCarteira { emitir() }
 
         let novasCotacoes = await cotadas
         var precos = await referencias
@@ -515,7 +555,7 @@ final class Saldos: @unchecked Sendable {
         for rede in Chain.all {
             guard let saldo = saldos[rede.id] else { continue }
             custom += saldo.holdings.filter { $0.asset.isCustom && !$0.amount.isZero }.map(\.asset)
-            for item in saldo.unlisted ?? [] where !item.isSuspicious {
+            for item in saldo.unlisted ?? [] where item.canBePriced {
                 if TokenSafety.officialOutsideList.contains(item.asset.id) { oficiais.append(item.asset) } else { outros.append(item.asset) }
             }
         }
@@ -605,7 +645,7 @@ final class Saldos: @unchecked Sendable {
         trava.withLock {
             guard let wallet, carteiraID == wallet.id else {
                 return Retrato(carteira: nil, linhas: [], todasAsLinhas: [], outros: [], todosOsOutros: [], suspeitos: [], total: 0, variacao24h: 0, variacao24hPct: 0,
-                               carregando: carregando, falhas: [], atualizado: nil, semRede: semRede, tokensDesconhecidos: 0,
+                               carregando: carregando, lendoSaldos: carregando && !saldosLidos, falhas: [], atualizado: nil, semRede: semRede, tokensDesconhecidos: 0,
                                moeda: metadata.settings.currency, bitcoin: precosDoBitcoin)
             }
             return montar(wallet, metadata)
@@ -620,6 +660,8 @@ final class Saldos: @unchecked Sendable {
         var desconhecidos = 0
         var foraDaLista: [UnlistedHolding] = []
         let custom = Set(metadata.customTokens.map(\.id))
+        // Os que ESTA carteira usou numa troca (por carteira desde 08/12/2026).
+        let trocados = metadata.trocados(carteira: wallet.id)
         let reconhecidos = metadata.recognizedTokens ?? [:]
         for rede in Chain.all {
             guard let saldo = saldos[rede.id] else { continue }
@@ -634,10 +676,26 @@ final class Saldos: @unchecked Sendable {
         let conferidas = ordem.compactMap { chave -> Linha? in
             guard let itens = agrupados[chave], let primeiro = itens.first?.asset else { return nil }
             let cotacao = primeiro.coingeckoID.map { cotacoes[$0] } ?? cotacoesPorContrato[primeiro.id]
-            return linha(id: chave, simbolo: primeiro.symbol, nome: primeiro.name, coingecko: primeiro.coingeckoID,
-                         estavel: primeiro.isStablecoin, itens: itens, cotacao: cotacao, reconhecido: false)
+            var feita = linha(id: chave, simbolo: primeiro.symbol, nome: primeiro.name, coingecko: primeiro.coingeckoID,
+                              estavel: primeiro.isStablecoin, itens: itens, cotacao: cotacao, reconhecido: false)
+            if let id = primeiro.coingeckoID {
+                // As outras redes da lista conferida com a mesma moeda, onde a carteira tem conta e a rede esta ligada.
+                let desligadas = metadata.settings.disabledChainIDs
+                let daLista = Chain.all.filter { $0.coingeckoID == id }.map(Asset.native) + TokenRegistry.tokens.filter { $0.coingeckoID == id }
+                let outras = daLista.filter { ativo in
+                    guard let rede = ativo.chain, !itens.contains(where: { $0.asset.id == ativo.id }) else { return false }
+                    return wallet.account(rede) != nil && !desligadas.contains(rede.id)
+                }
+                var vistos = Set<String>()
+                feita.receber = feita.posicoes + outras.filter { vistos.insert($0.id).inserted }.map { ativo in
+                    Posicao(rede: ativo.chainID, redeNome: ativo.chain?.name ?? ativo.chainID, ativo: ativo.id, quantidade: "0", disponivel: "0",
+                            casas: ativo.decimals, contrato: Self.contrato(ativo))
+                }
+            }
+            return feita
         }
-        let tokens = foraDaLista.map { item -> (UnlistedHolding, Quote?) in (item, item.isSuspicious ? nil : cotacoesPorContrato[item.asset.id]) }
+        // Sem valor: suspeito, ou com as casas decimais que a rede nao confirmou (`canBePriced`).
+        let tokens = foraDaLista.map { item -> (UnlistedHolding, Quote?) in (item, item.canBePriced ? cotacoesPorContrato[item.asset.id] : nil) }
         var grupos: [String: (TokenIdentity, [(UnlistedHolding, Quote?)])] = [:]
         var ordemReconhecidos: [String] = []
         var simples: [(UnlistedHolding, Quote?)] = []
@@ -660,20 +718,40 @@ final class Saldos: @unchecked Sendable {
             let confirmada = lista.map { lista in
                 !itens.isEmpty && itens.allSatisfy { TokenLogoPolicy.logoID(for: $0.0.asset, catalog: lista) == identidade.coingeckoID }
             } ?? false
-            return linha(id: chave, simbolo: identidade.symbol, nome: identidade.name, coingecko: nil, grafico: identidade.coingeckoID,
-                         logo: confirmada ? identidade.coingeckoID : nil, estavel: false,
-                         itens: itens.map { Holding(asset: $0.0.asset, amount: $0.0.amount) }, cotacao: cotada, reconhecido: true)
+            var reconhecida = linha(id: chave, simbolo: identidade.symbol, nome: identidade.name, coingecko: nil, grafico: identidade.coingeckoID,
+                                    logo: confirmada ? identidade.coingeckoID : nil, estavel: false,
+                                    itens: itens.map { Holding(asset: $0.0.asset, amount: $0.0.amount) }, cotacao: cotada, reconhecido: true)
+            // Reconhecido pelo contrato continua sendo um token que chegou: so entra no total o que o dono ja trocou.
+            // Por posicao (`WalletTotal.split`): a rede que conta entra, e a linha so e estimativa inteira quando nenhuma conta.
+            let preco = cotada?.price ?? 0
+            let partes = WalletTotal.split(itens.map { ($0.0.asset, Self.decimal($0.0.amount, casas: $0.0.asset.decimals) * preco) }, traded: trocados)
+            reconhecida.foraDoTotal = partes.allOutside
+            if cotada != nil {
+                reconhecida.valorNoTotal = partes.counted
+                reconhecida.valorFora = partes.outside
+                reconhecida.posicoesFora = partes.outsidePositions
+            }
+            return reconhecida
         }
         let todas = (conferidas + reconhecidas).sorted { ($0.valor ?? 0) > ($1.valor ?? 0) }
         let linhas = todas.filter { !wallet.hiddenAssetIDs.contains($0.id) }
-        let todosOsOutros = simples.map { outro($0.0, $0.1) }
+        let todosOsOutros = simples.map { outro($0.0, $0.1, noTotal: WalletTotal.counts($0.0.asset, traded: trocados)) }
             .sorted { (($0.valor ?? 0), $1.simbolo.lowercased()) > (($1.valor ?? 0), $0.simbolo.lowercased()) }
         let outros = todosOsOutros.filter { !wallet.hiddenAssetIDs.contains($0.id) }
         let suspeitos = tokens.filter { $0.0.isSuspicious }.map { outro($0.0, nil) }
 
-        let precificados = linhas.compactMap(\.valor) + outros.compactMap(\.valor)
+        // O total so soma o que tem preco e o dono pos na carteira: a lista conferida, as moedas custom e os tokens que ele ja
+        // trocou pelo app. O que so chegou fica fora da soma e da variacao, com o valor na linha como estimativa (C1, como no iOS).
+        let linhasDoTotal = linhas.filter { !$0.foraDoTotal }
+        let outrosDoTotal = outros.filter { !$0.foraDoTotal }
+        let precificados = linhasDoTotal.compactMap { $0.valorNoTotal ?? $0.valor } + outrosDoTotal.compactMap(\.valor)
         let total = precificados.reduce(0, +)
-        let movimentos = linhas.map { ($0.valor, $0.variacao24h) } + outros.map { ($0.valor, cotacoesPorContrato[$0.id]?.change24h) }
+        let movimentos = linhasDoTotal.map { ($0.valorNoTotal ?? $0.valor, $0.variacao24h) }
+            + outrosDoTotal.map { ($0.valor, cotacoesPorContrato[$0.id]?.change24h) }
+        // O que tem valor e ficou de fora: a Carteira diz quanto e em quantos tokens, sob o total (08/12/2026, como no iOS).
+        let outrosDeFora = outros.filter { $0.foraDoTotal && ($0.valor ?? 0) > 0 }
+        let valorDeFora = linhas.reduce(0.0) { $0 + $1.valorFora } + outrosDeFora.reduce(0.0) { $0 + ($1.valor ?? 0) }
+        let tokensDeFora = linhas.reduce(0) { $0 + ($1.valorFora > 0 ? $1.posicoesFora : 0) } + outrosDeFora.count
         let variacao = movimentos.reduce(0.0) { soma, item in
             guard let valor = item.0, let mudanca = item.1 else { return soma }
             return soma + valor - valor / (1 + mudanca / 100)
@@ -682,8 +760,9 @@ final class Saldos: @unchecked Sendable {
         return Retrato(
             carteira: wallet.id.uuidString, linhas: linhas, todasAsLinhas: todas, outros: outros, todosOsOutros: todosOsOutros, suspeitos: suspeitos, total: total,
             variacao24h: variacao, variacao24hPct: antes > 0 ? variacao / antes * 100 : 0, carregando: carregando,
-            falhas: falhas.map(\.name), atualizado: atualizado, semRede: semRede, tokensDesconhecidos: desconhecidos,
-            moeda: moedaDasCotacoes ?? metadata.settings.currency, bitcoin: precosDoBitcoin
+            lendoSaldos: carregando && !saldosLidos, falhas: falhas.map(\.name), atualizado: atualizado, semRede: semRede, tokensDesconhecidos: desconhecidos,
+            moeda: moedaDasCotacoes ?? metadata.settings.currency, bitcoin: precosDoBitcoin,
+            valorForaDoTotal: valorDeFora, tokensForaDoTotal: tokensDeFora
         )
     }
 
@@ -702,18 +781,21 @@ final class Saldos: @unchecked Sendable {
                                contrato: Self.contrato(item.asset))
             },
             preco: cotacao?.price, variacao24h: cotacao?.change24h, valor: valor, casas: casas, total: total.decimalString,
-            reconhecido: reconhecido, custom: primeiro?.isCustom ?? false, conferido: itens.allSatisfy { $0.asset.isVerified }
+            reconhecido: reconhecido, custom: primeiro?.isCustom ?? false, conferido: itens.allSatisfy { $0.asset.isVerified },
+            imita: primeiro?.isCustom == true && itens.contains { TokenSafety.imitates($0.asset) }
         )
     }
 
-    private func outro(_ item: UnlistedHolding, _ cotacao: Quote?) -> Outro {
+    private func outro(_ item: UnlistedHolding, _ cotacao: Quote?, noTotal: Bool = false) -> Outro {
         Outro(
-            id: item.asset.id, simbolo: item.asset.symbol, nome: item.asset.name, rede: item.asset.chainID,
+            id: item.asset.id, simbolo: item.asset.symbol, nome: item.asset.name + (TokenSafety.bridgeName(item.asset).map { " · " + $0 } ?? ""),
+            rede: item.asset.chainID,
             quantidade: item.amount.decimalString, casas: item.asset.decimals, preco: cotacao?.price, variacao24h: cotacao?.change24h,
             valor: cotacao.map { Self.decimal(item.amount, casas: item.asset.decimals) * $0.price }, suspeito: item.isSuspicious,
             logo: item.logo?.absoluteString,
             idDoCatalogo: item.isSuspicious ? nil : Receber.lista()?.coinID(for: item.asset),
-            logoConfirmada: TokenLogoPolicy.logoID(for: item.asset, catalog: Receber.lista(), suspicious: item.isSuspicious)
+            logoConfirmada: TokenLogoPolicy.logoID(for: item.asset, catalog: Receber.lista(), suspicious: item.isSuspicious),
+            foraDoTotal: !noTotal, ponte: TokenSafety.bridgeName(item.asset)
         )
     }
 

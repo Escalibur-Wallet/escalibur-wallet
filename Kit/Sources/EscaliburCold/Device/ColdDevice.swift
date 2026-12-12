@@ -184,7 +184,7 @@ public actor ColdDevice {
         guard state.count == 1, state[0] <= 2 else { throw ColdError.protocolViolation("estado de pareamento invalido") }
 
         if state[0] == 0 {
-            try await Self.credentialRejected(known, allowPairing: allowPairing, credentials: credentials)
+            try Self.credentialRejected(allowPairing: allowPairing)
             phase = .pairing
             let record = try await pairByCode(hostStatic: hostStatic, maskedStaticKey: masked, deviceEphemeralKey: deviceEphemeral)
             try await finishCredentialPhase()
@@ -207,11 +207,13 @@ public actor ColdDevice {
         return hasExpected ? .wrongDevice : .notPaired
     }
 
-    /// Estado 0: o aparelho nao aceitou a credencial (foi apagado, restaurado ou invalidou as credenciais), ou este app nao
-    /// mandou nenhuma. A credencial guardada nao vale mais e sai daqui; sem `allowPairing`, o pedido para em `notPaired`
-    /// (a Escalibur Cold nao reconhece mais este iPhone), e com ele segue o pareamento por codigo.
-    static func credentialRejected(_ known: ColdPairingRecord?, allowPairing: Bool, credentials: any ColdCredentialStore) async throws {
-        if let known { try await credentials.remove(deviceStaticPublicKey: known.deviceStaticPublicKey) }
+    /// Estado 0: o aparelho nao aceitou a credencial (foi apagado, restaurado ou invalidou as credenciais), este app nao
+    /// mandou nenhuma, ou o aparelho teve um erro interno ao conferir (o firmware responde o mesmo estado). Por isso a
+    /// credencial guardada NAO sai daqui (pentest final, 07/12/2026): um estado 0 passageiro apagava um pareamento bom. Sem
+    /// `allowPairing`, o pedido para em `notPaired` e o item fica; com ele segue o pareamento por codigo, e o `save` do
+    /// registro novo grava por cima do mesmo item (a de antes so sai quando a nova existe). Apagar e so por acao do dono:
+    /// esquecer a carteira, `ColdPairingRecovery.forgetOrphans` e o "Conectar de novo" da tela.
+    static func credentialRejected(allowPairing: Bool) throws {
         guard allowPairing else { throw ColdError.notPaired }
     }
 

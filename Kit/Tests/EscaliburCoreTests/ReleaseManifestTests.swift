@@ -18,18 +18,29 @@ struct ReleaseManifestTests {
         return #"{"app":"\#(app)","emitido":"2026-10-18T12:00:00Z","formato":1,"versoes":[\#(itens)]}"#
     }
 
-    static func arquivo(_ texto: String, assinantes: [(String, P256.Signing.PrivateKey)]) throws -> Data {
+    /// O arquivo com as assinaturas P-256 de `assinantes` e as ML-DSA-87 de `pq` (por padrao, a chave "p" de teste).
+    static func arquivo(_ texto: String, assinantes: [(String, P256.Signing.PrivateKey)],
+                        pq: [(String, PQTeste)] = [("p", .a)], contextoPQ: [UInt8] = ReleaseKeys.pqContext) throws -> Data {
         let assinaturas = try assinantes.map { id, chave in
             ["chave": id, "p256": try chave.signature(for: Data(texto.utf8)).rawRepresentation.base64EncodedString()]
         }
-        return try JSONSerialization.data(withJSONObject: ["manifesto": texto, "assinaturas": assinaturas])
+        let pqs = pq.map { id, chave in
+            ["chave": id, "mldsa87": Data(chave.assinar(Array(texto.utf8), contexto: contextoPQ)).base64EncodedString()]
+        }
+        return try JSONSerialization.data(withJSONObject: ["manifesto": texto, "assinaturas": assinaturas, "pq": pqs])
+    }
+
+    /// A conferencia com a chave ML-DSA-87 "p" de teste confiada, salvo quando o teste diz outra.
+    static func verificar(_ dados: Data, app: String, keys: [String: P256.Signing.PublicKey], threshold: Int,
+                          pqKeys: [String: [UInt8]] = ["p": PQTeste.a.publica], pqThreshold: Int = 1) throws -> ReleaseManifest {
+        try ReleaseManifest.verified(dados, app: app, keys: keys, threshold: threshold, pqKeys: pqKeys, pqThreshold: pqThreshold)
     }
 
     @Test("Assinada por uma chave confiavel: le as versoes e diz quem assinou")
     func valida() throws {
         let chave = P256.Signing.PrivateKey()
         let dados = try Self.arquivo(Self.manifesto(["1.0.0", "1.0.1"]), assinantes: [("a", chave)])
-        let lista = try ReleaseManifest.verified(dados, app: Self.app, keys: ["a": chave.publicKey], threshold: 1)
+        let lista = try Self.verificar(dados, app: Self.app, keys: ["a": chave.publicKey], threshold: 1)
         #expect(lista.authorizes(version: "1.0.1") && !lista.authorizes(version: "1.0.2"))
         #expect(lista.signedBy == ["a"])
     }
@@ -40,39 +51,131 @@ struct ReleaseManifestTests {
         let texto = Self.manifesto()
         // Assinada por quem nao esta na lista.
         #expect(throws: ReleaseManifest.Failure.notEnoughSignatures) {
-            try ReleaseManifest.verified(try Self.arquivo(texto, assinantes: [("a", estranha)]), app: Self.app, keys: ["a": boa.publicKey], threshold: 1)
+            try Self.verificar(try Self.arquivo(texto, assinantes: [("a", estranha)]), app: Self.app, keys: ["a": boa.publicKey], threshold: 1)
         }
         // O texto mudou depois da assinatura (uma versao a mais enfiada na lista).
         var mexido = try JSONSerialization.jsonObject(with: try Self.arquivo(texto, assinantes: [("a", boa)])) as! [String: Any]
         mexido["manifesto"] = Self.manifesto(["1.0.0", "6.6.6"])
         #expect(throws: ReleaseManifest.Failure.notEnoughSignatures) {
-            try ReleaseManifest.verified(try JSONSerialization.data(withJSONObject: mexido), app: Self.app, keys: ["a": boa.publicKey], threshold: 1)
+            try Self.verificar(try JSONSerialization.data(withJSONObject: mexido), app: Self.app, keys: ["a": boa.publicKey], threshold: 1)
         }
         // Duas de duas pedidas, uma so assinou; a mesma chave duas vezes conta uma.
         let segunda = P256.Signing.PrivateKey()
         let chaves = ["a": boa.publicKey, "b": segunda.publicKey]
         #expect(throws: ReleaseManifest.Failure.notEnoughSignatures) {
-            try ReleaseManifest.verified(try Self.arquivo(texto, assinantes: [("a", boa), ("a", boa)]), app: Self.app, keys: chaves, threshold: 2)
+            try Self.verificar(try Self.arquivo(texto, assinantes: [("a", boa), ("a", boa)]), app: Self.app, keys: chaves, threshold: 2)
         }
-        #expect(try ReleaseManifest.verified(try Self.arquivo(texto, assinantes: [("a", boa), ("b", segunda)]), app: Self.app, keys: chaves, threshold: 2).signedBy == ["a", "b"])
+        #expect(try Self.verificar(try Self.arquivo(texto, assinantes: [("a", boa), ("b", segunda)]), app: Self.app, keys: chaves, threshold: 2).signedBy == ["a", "b"])
         // Limiar zero nunca aceita.
         #expect(throws: ReleaseManifest.Failure.notEnoughSignatures) {
-            try ReleaseManifest.verified(try Self.arquivo(texto, assinantes: []), app: Self.app, keys: chaves, threshold: 0)
+            try Self.verificar(try Self.arquivo(texto, assinantes: []), app: Self.app, keys: chaves, threshold: 0)
         }
+    }
+
+    @Test("Pos-quantica (03/12/2026): sem ML-DSA-87, de chave estranha, de outro texto ou contexto, ou limiar zero: recusa")
+    func posQuantica() throws {
+        let p256 = P256.Signing.PrivateKey()
+        let texto = Self.manifesto()
+        let chaves = ["a": p256.publicKey]
+        // Com as duas: passa.
+        #expect(try Self.verificar(try Self.arquivo(texto, assinantes: [("a", p256)]), app: Self.app, keys: chaves, threshold: 1).signedBy == ["a"])
+        // A P-256 certa sem nenhuma ML-DSA-87 (a lista de um build de antes, ou quem quebrou a P-256): nao passa.
+        #expect(throws: ReleaseManifest.Failure.notEnoughSignatures) {
+            try Self.verificar(try Self.arquivo(texto, assinantes: [("a", p256)], pq: []), app: Self.app, keys: chaves, threshold: 1)
+        }
+        let semCampo = try JSONSerialization.data(withJSONObject: ["manifesto": texto, "assinaturas": [
+            ["chave": "a", "p256": try p256.signature(for: Data(texto.utf8)).rawRepresentation.base64EncodedString()]]])
+        #expect(throws: ReleaseManifest.Failure.notEnoughSignatures) {
+            try Self.verificar(semCampo, app: Self.app, keys: chaves, threshold: 1)
+        }
+        // ML-DSA-87 de chave que o app nao conhece, com o nome da confiada.
+        #expect(throws: ReleaseManifest.Failure.notEnoughSignatures) {
+            try Self.verificar(try Self.arquivo(texto, assinantes: [("a", p256)], pq: [("p", .estranha)]), app: Self.app, keys: chaves, threshold: 1)
+        }
+        // Com outro contexto (a mesma chave assinando outra coisa nao vale para a lista).
+        #expect(throws: ReleaseManifest.Failure.notEnoughSignatures) {
+            try Self.verificar(try Self.arquivo(texto, assinantes: [("a", p256)], contextoPQ: Array("outro".utf8)), app: Self.app, keys: chaves, threshold: 1)
+        }
+        // A ML-DSA-87 de outro texto, com a P-256 do texto certo.
+        var trocada = try JSONSerialization.jsonObject(with: try Self.arquivo(texto, assinantes: [("a", p256)])) as! [String: Any]
+        let outra = try JSONSerialization.jsonObject(with: try Self.arquivo(Self.manifesto(["6.6.6"]), assinantes: [("a", p256)])) as! [String: Any]
+        trocada["pq"] = outra["pq"]
+        #expect(throws: ReleaseManifest.Failure.notEnoughSignatures) {
+            try Self.verificar(try JSONSerialization.data(withJSONObject: trocada), app: Self.app, keys: chaves, threshold: 1)
+        }
+        // Duas de duas: a mesma chave com dois nomes conta uma; duas chaves passam.
+        let duas = ["p": PQTeste.a.publica, "q": PQTeste.b.publica]
+        #expect(throws: ReleaseManifest.Failure.notEnoughSignatures) {
+            try Self.verificar(try Self.arquivo(texto, assinantes: [("a", p256)], pq: [("p", .a), ("q", .a)]), app: Self.app, keys: chaves, threshold: 1,
+                               pqKeys: ["p": PQTeste.a.publica, "q": PQTeste.a.publica], pqThreshold: 2)
+        }
+        #expect(try Self.verificar(try Self.arquivo(texto, assinantes: [("a", p256)], pq: [("p", .a), ("q", .b)]), app: Self.app, keys: chaves, threshold: 1,
+                                   pqKeys: duas, pqThreshold: 2).signedBy == ["a"])
+        // Limiar zero nunca aceita, nem com assinatura boa.
+        #expect(throws: ReleaseManifest.Failure.notEnoughSignatures) {
+            try Self.verificar(try Self.arquivo(texto, assinantes: [("a", p256)]), app: Self.app, keys: chaves, threshold: 1, pqThreshold: 0)
+        }
+        // Base64 quebrado ou assinatura cortada: nao conta.
+        var cortada = try JSONSerialization.jsonObject(with: try Self.arquivo(texto, assinantes: [("a", p256)])) as! [String: Any]
+        let original = (cortada["pq"] as! [[String: String]])[0]["mldsa87"]!
+        cortada["pq"] = [["chave": "p", "mldsa87": String(original.dropLast(8))], ["chave": "p", "mldsa87": "@@@"]]
+        #expect(throws: ReleaseManifest.Failure.notEnoughSignatures) {
+            try Self.verificar(try JSONSerialization.data(withJSONObject: cortada), app: Self.app, keys: chaves, threshold: 1)
+        }
+    }
+
+    @Test("ML-DSA-87: a assinatura do Secure Enclave do Mac confere pela BoringSSL do app; qualquer mudanca nao")
+    func secureEnclave() throws {
+        let pasta = try #require(Bundle.module.url(forResource: "mldsa87-secure-enclave", withExtension: nil, subdirectory: "Fixtures"))
+        let publica = [UInt8](try Data(contentsOf: pasta.appendingPathComponent("publica.bin")))
+        let assinatura = [UInt8](try Data(contentsOf: pasta.appendingPathComponent("assinatura.bin")))
+        // Assinada em 03/12/2026 por uma chave descartavel do Secure Enclave (CryptoKit SecureEnclave.MLDSA87), mensagem
+        // "teste", contexto "escalibur-versoes-1".
+        let mensagem = Array("teste".utf8), contexto = Array("escalibur-versoes-1".utf8)
+        #expect(MLDSA87Verifier.isValid(signature: assinatura, message: mensagem, context: contexto, publicKey: publica))
+        #expect(!MLDSA87Verifier.isValid(signature: assinatura, message: Array("testf".utf8), context: contexto, publicKey: publica))
+        #expect(!MLDSA87Verifier.isValid(signature: assinatura, message: mensagem, context: [], publicKey: publica))
+        var mexida = assinatura
+        mexida[100] ^= 1
+        #expect(!MLDSA87Verifier.isValid(signature: mexida, message: mensagem, context: contexto, publicKey: publica))
+        #expect(!MLDSA87Verifier.isValid(signature: Array(assinatura.dropLast()), message: mensagem, context: contexto, publicKey: publica))
+        #expect(!MLDSA87Verifier.isValid(signature: assinatura, message: mensagem, context: contexto, publicKey: Array(publica.dropLast())))
+        #expect(!MLDSA87Verifier.isValid(signature: assinatura, message: mensagem, context: [UInt8](repeating: 1, count: 256), publicKey: publica))
+    }
+
+    @Test("ML-DSA-87: o CryptoKit do Mac assina e a BoringSSL do app confere (o mesmo FIPS 204)")
+    func cryptoKitInterop() throws {
+        #if canImport(CryptoKit)
+        if #available(macOS 26.0, iOS 26.0, *) {
+            let chave = try MLDSA87.PrivateKey()
+            let texto = Array(Self.manifesto().utf8)
+            let assinatura = [UInt8](try chave.signature(for: texto, context: ReleaseKeys.pqContext))
+            #expect(MLDSA87Verifier.isValid(signature: assinatura, message: texto, context: ReleaseKeys.pqContext,
+                                            publicKey: [UInt8](chave.publicKey.rawRepresentation)))
+        }
+        #endif
+    }
+
+    @Test("As chaves ML-DSA-87 do app: 2592 bytes cada, e o contexto fixo")
+    func chavesPQ() {
+        #expect(ReleaseKeys.pqTrusted.count == ReleaseKeys.pqPublished.count)
+        #expect(ReleaseKeys.pqTrusted.values.allSatisfy { $0.count == MLDSA87Verifier.publicKeyBytes })
+        #expect(ReleaseKeys.pqThreshold >= 1)
+        #expect(ReleaseKeys.pqContext == Array("app.escalibur.wallet/versoes/1".utf8))
     }
 
     @Test("Lista de outro app, formato desconhecido ou arquivo ilegivel: recusa")
     func outroApp() throws {
         let chave = P256.Signing.PrivateKey()
         #expect(throws: ReleaseManifest.Failure.wrongApp) {
-            try ReleaseManifest.verified(try Self.arquivo(Self.manifesto(app: "outro.app"), assinantes: [("a", chave)]), app: Self.app, keys: ["a": chave.publicKey], threshold: 1)
+            try Self.verificar(try Self.arquivo(Self.manifesto(app: "outro.app"), assinantes: [("a", chave)]), app: Self.app, keys: ["a": chave.publicKey], threshold: 1)
         }
         let formato2 = Self.manifesto().replacingOccurrences(of: #""formato":1"#, with: #""formato":2"#)
         #expect(throws: ReleaseManifest.Failure.unknownFormat) {
-            try ReleaseManifest.verified(try Self.arquivo(formato2, assinantes: [("a", chave)]), app: Self.app, keys: ["a": chave.publicKey], threshold: 1)
+            try Self.verificar(try Self.arquivo(formato2, assinantes: [("a", chave)]), app: Self.app, keys: ["a": chave.publicKey], threshold: 1)
         }
         #expect(throws: ReleaseManifest.Failure.malformed) {
-            try ReleaseManifest.verified(Data("<html>404</html>".utf8), app: Self.app, keys: ["a": chave.publicKey], threshold: 1)
+            try Self.verificar(Data("<html>404</html>".utf8), app: Self.app, keys: ["a": chave.publicKey], threshold: 1)
         }
     }
 
@@ -82,7 +185,7 @@ struct ReleaseManifestTests {
         func lista(_ obrigatoria: String?) throws -> ReleaseManifest {
             var texto = Self.manifesto(["1.0.0", "1.0.1", "1.0.2"])
             if let obrigatoria { texto = texto.replacingOccurrences(of: #""formato":1,"#, with: #""formato":1,"obrigatoria":\#(obrigatoria),"#) }
-            return try ReleaseManifest.verified(try Self.arquivo(texto, assinantes: [("a", chave)]), app: Self.app, keys: ["a": chave.publicKey], threshold: 1)
+            return try Self.verificar(try Self.arquivo(texto, assinantes: [("a", chave)]), app: Self.app, keys: ["a": chave.publicKey], threshold: 1)
         }
         #expect(try lista(nil).mandatory == nil)
         let minima = try #require(try lista(#"{"minima":"1.0.2"}"#).mandatory)
@@ -105,7 +208,7 @@ struct ReleaseManifestTests {
         let texto = Self.manifesto(["1.0.0", "1.0.1", "1.0.2"])
             .replacingOccurrences(of: #""versao":"1.0.0""#, with: #""liberada":"2026-10-20","versao":"1.0.0""#)
             .replacingOccurrences(of: #""versao":"1.0.1""#, with: #""liberada":true,"versao":"1.0.1""#)
-        let lista = try ReleaseManifest.verified(try Self.arquivo(texto, assinantes: [("a", chave)]), app: Self.app, keys: ["a": chave.publicKey], threshold: 1)
+        let lista = try Self.verificar(try Self.arquivo(texto, assinantes: [("a", chave)]), app: Self.app, keys: ["a": chave.publicKey], threshold: 1)
         #expect(lista.released(version: "1.0.0") && !lista.released(version: "1.0.1") && !lista.released(version: "1.0.2"))
         #expect(lista.authorizes(version: "1.0.1") && lista.authorizes(version: "1.0.2"))
     }
@@ -115,7 +218,7 @@ struct ReleaseManifestTests {
         let chave = P256.Signing.PrivateKey()
         func lista(_ android: String) throws -> ReleaseManifest {
             let texto = Self.manifesto(["1.0.0"]).replacingOccurrences(of: #"{"app""#, with: #"{"android":\#(android),"app""#)
-            return try ReleaseManifest.verified(try Self.arquivo(texto, assinantes: [("a", chave)]), app: Self.app, keys: ["a": chave.publicKey], threshold: 1)
+            return try Self.verificar(try Self.arquivo(texto, assinantes: [("a", chave)]), app: Self.app, keys: ["a": chave.publicKey], threshold: 1)
         }
         #expect(try lista(#"{"build":"1012","liberada":"2026-11-08","minimo":"1011","sdk":30}"#).android
                 == ReleaseManifest.Android(build: 1012, released: "2026-11-08", minimumSDK: 30, mandatoryBelow: 1011))
@@ -155,12 +258,12 @@ struct ReleaseManifestTests {
         let texto = Self.manifesto()
         let apelidos = ["nome-novo": chave.publicKey, "nome-antigo": chave.publicKey]
         #expect(throws: ReleaseManifest.Failure.notEnoughSignatures) {
-            try ReleaseManifest.verified(try Self.arquivo(texto, assinantes: [("nome-novo", chave), ("nome-antigo", chave)]),
+            try Self.verificar(try Self.arquivo(texto, assinantes: [("nome-novo", chave), ("nome-antigo", chave)]),
                                          app: Self.app, keys: apelidos, threshold: 2)
         }
         // Duas chaves de verdade fecham o limiar de dois.
         let duas = ["a": chave.publicKey, "b": outra.publicKey]
-        #expect(try ReleaseManifest.verified(try Self.arquivo(texto, assinantes: [("a", chave), ("b", outra)]), app: Self.app, keys: duas,
+        #expect(try Self.verificar(try Self.arquivo(texto, assinantes: [("a", chave), ("b", outra)]), app: Self.app, keys: duas,
                                              threshold: 2).signedBy == ["a", "b"])
     }
 

@@ -201,7 +201,7 @@ public actor CardanoReader {
         var tally = BroadcastTally()
         tally.add(await koiosAnswer, provider: ProviderPool.Provider(name: "koios", baseURL: koios))
         tally.add(await yoroiAnswer, provider: ProviderPool.Provider(name: "yoroi", baseURL: yoroi))
-        return try tally.receipt(chainID: Chain.cardano.id, id: id)
+        return try tally.receipt(chainID: Chain.cardano.id, id: id, refusalNeedsEveryAnswer: true)
     }
 
     private func submit(_ request: ReaderRequest, id: String) async -> Result<String, Error> {
@@ -218,24 +218,44 @@ public actor CardanoReader {
         }
     }
 
+    /// Slots alem do `validUntilSlot`, na menor ponta das duas fontes, antes de dizer que venceu: uns dois minutos, o
+    /// bastante para o bloco que levou a transacao perto do limite chegar aos dois indexadores e uma troca curta de ponta
+    /// assentar.
+    static let expiryMarginSlots: UInt64 = 120
+
     /// A transacao pelo id, nas duas fontes. Confirmada com as duas vendo ela num bloco.
-    /// Nenhuma vendo, e a ponta das duas ja depois de `validUntilSlot`: vencida, a rede
+    /// Nenhuma vendo, e a ponta das duas ja depois de `validUntilSlot` com folga: vencida, a rede
     /// nao aceita mais.
+    ///
+    /// A ordem importa (pentest final, A5): antes o status era lido primeiro e a ponta depois, sem folga, e a transacao que
+    /// entrava entre as duas leituras (ou que o indexador ainda nao tinha mostrado no bloco do limite) saia como vencida.
+    /// Agora a ponta passa do limite com folga e so entao o status e lido de novo: as duas fontes ainda sem a transacao
+    /// DEPOIS de a ponta delas passar e que diz "venceu". A Cardano so tem estas duas fontes sem chave.
     public func status(of id: String, validUntilSlot: UInt64? = nil) async throws -> TransactionStatus {
         guard id.count == 64, Hex.decode(id) != nil else { throw ReaderError.invalidInput("id") }
-        async let koiosDepth = transport.send(Self.koiosStatusRequest(koios, id))
-        async let yoroiDepth = transport.send(Self.yoroiStatusRequest(yoroi, id))
-        let a = try Self.parseKoiosStatus(try await koiosDepth, id: id)
-        let b = try Self.parseYoroiStatus(try await yoroiDepth, id: id)
-        switch (a, b) {
+        switch try await depths(of: id) {
         case (.some(let x), .some(let y)) where x > 0 && y > 0:
             return .confirmed(block: nil, confirmations: min(x, y))
         case (.some, _), (_, .some):
             return .pending
         case (.none, .none):
-            if let validUntilSlot, try await currentTip() > validUntilSlot { return .failed(reason: "expired") }
-            return .notFound
+            guard let validUntilSlot else { return .notFound }
+            let (limit, overflow) = validUntilSlot.addingReportingOverflow(Self.expiryMarginSlots)
+            guard !overflow, try await currentTip() > limit else { return .notFound }
+            // De novo, depois da ponta: se alguma fonte ja ve a transacao, ela entrou.
+            switch try await depths(of: id) {
+            case (.none, .none): return .failed(reason: "expired")
+            case (.some(let x), .some(let y)) where x > 0 && y > 0: return .confirmed(block: nil, confirmations: min(x, y))
+            default: return .pending
+            }
         }
+    }
+
+    /// O que cada fonte diz da transacao (nil: nao conhece), lidas ao mesmo tempo.
+    private func depths(of id: String) async throws -> (UInt64?, UInt64?) {
+        async let koiosDepth = transport.send(Self.koiosStatusRequest(koios, id))
+        async let yoroiDepth = transport.send(Self.yoroiStatusRequest(yoroi, id))
+        return (try Self.parseKoiosStatus(try await koiosDepth, id: id), try Self.parseYoroiStatus(try await yoroiDepth, id: id))
     }
 
     /// A ponta nas duas fontes; vale a menor.

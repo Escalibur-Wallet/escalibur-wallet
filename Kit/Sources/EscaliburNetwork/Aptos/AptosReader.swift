@@ -225,7 +225,7 @@ public actor AptosReader {
                 tally.add(.failure(error), provider: provider)
             }
         }
-        return try tally.receipt(chainID: Chain.aptos.id, id: id)
+        return try tally.receipt(chainID: Chain.aptos.id, id: id, refusalNeedsEveryAnswer: true)
     }
 
     enum Lookup: Sendable, Equatable {
@@ -256,8 +256,9 @@ public actor AptosReader {
         case (.committed(let a, let versionA), .committed(let b, let versionB)) where a == b:
             if a { return .confirmed(block: min(versionA, versionB), confirmations: nil) }
             // A falha leva o dono a reenviar: todos os donos que respondem, e pelo menos tres, como na Sui e na Tron (rodada 2
-            // da auditoria 8). Dois sorteados combinados nao bastam.
-            let failed = await Quorum.everyoneSays(true, await pool.available(), pool: pool) { provider -> Bool in
+            // da auditoria 8). Dois sorteados combinados nao bastam. Tambem quem esta no banco do disjuntor
+            // (`ProviderPool.everyone`, como na XRPL, na Tron e na Sui, revisao de 08/12/2026).
+            let failed = await Quorum.everyoneSays(true, await pool.everyone(), pool: pool) { provider -> Bool in
                 if case .committed(success: false, _) = try await lookup(provider) { return true }
                 return false
             }
@@ -265,7 +266,7 @@ public actor AptosReader {
         case (.notFound, .notFound):
             // Vencida: cada dono, no ledger dele, ja passou da validade e nao conhece a transacao (rodada 2).
             if let expiresAt {
-                let gone = await Quorum.everyoneSays(true, await pool.available(), pool: pool) { provider -> Bool in
+                let gone = await Quorum.everyoneSays(true, await pool.everyone(), pool: pool) { provider -> Bool in
                     guard try await self.ledger(provider).timestampMicros / 1_000_000 > expiresAt else { return false }
                     return try await lookup(provider) == .notFound
                 }

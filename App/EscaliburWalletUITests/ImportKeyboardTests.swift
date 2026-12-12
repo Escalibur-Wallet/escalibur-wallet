@@ -19,6 +19,23 @@ final class ImportKeyboardTests: XCTestCase {
         if let shots { try? app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "\(shots)/\(name).png")) }
     }
 
+    /// O Colar do sistema (`PasteButton`) so cola depois de o iOS desenha-lo: na rodada completa de 09/12/2026 o toque chegou
+    /// com o botao ja na arvore de acessibilidade mas a capsula ainda vazia (a captura `k0-colar`), o iOS ignorou o toque, e a
+    /// frase nao entrou. Toca de novo, ate tres vezes, so enquanto a primeira palavra continua vazia; o que se confere segue
+    /// sendo a frase colada pelo botao do sistema (o app limpa a area de transferencia ao colar: um segundo toque depois de
+    /// colar nao cola nada).
+    private func tapSystemPasteUntilFilled(_ paste: XCUIElement, _ app: XCUIApplication) -> XCTWaiter.Result {
+        let first = app.otherElements["palavra-1"]
+        var result = XCTWaiter.Result.timedOut
+        for _ in 0..<3 {
+            paste.tap()
+            let filled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Palavra 1, preenchida'"), object: first)
+            result = XCTWaiter.wait(for: [filled], timeout: 5)
+            if result == .completed { break }
+        }
+        return result
+    }
+
     func testPasteButtonFills() {
         // A frase publica de teste do BIP-39, nunca uma carteira de verdade.
         UIPasteboard.general.string = Array(repeating: "abandon", count: 11).joined(separator: " ") + " about"
@@ -28,10 +45,7 @@ final class ImportKeyboardTests: XCTestCase {
         let paste = app.buttons.matching(NSPredicate(format: "label == 'Colar' OR label == 'Paste'")).firstMatch
         XCTAssertTrue(paste.waitForExistence(timeout: 30))
         shot("k0-colar", app)
-        paste.tap()
-        let first = app.otherElements["palavra-1"]
-        let filled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Palavra 1, preenchida'"), object: first)
-        XCTAssertEqual(XCTWaiter.wait(for: [filled], timeout: 10), .completed, "o Colar em vidro nao colou")
+        XCTAssertEqual(tapSystemPasteUntilFilled(paste, app), .completed, "o Colar em vidro nao colou")
         XCTAssertEqual(app.otherElements["palavra-12"].label, "Palavra 12, preenchida")
     }
 
@@ -94,10 +108,7 @@ final class ImportKeyboardTests: XCTestCase {
         app.launch()
         let paste = app.buttons.matching(NSPredicate(format: "label == 'Colar' OR label == 'Paste'")).firstMatch
         XCTAssertTrue(paste.waitForExistence(timeout: 30))
-        paste.tap()
-        let first = app.otherElements["palavra-1"]
-        let filled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Palavra 1, preenchida'"), object: first)
-        XCTAssertEqual(XCTWaiter.wait(for: [filled], timeout: 10), .completed, "a frase numerada nao colou")
+        XCTAssertEqual(tapSystemPasteUntilFilled(paste, app), .completed, "a frase numerada nao colou")
         XCTAssertEqual(app.otherElements["palavra-12"].label, "Palavra 12, preenchida")
         XCTAssertTrue(app.staticTexts["Colado. A área de transferência foi limpa agora."].exists)
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'sincroniz'")).firstMatch.exists)

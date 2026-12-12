@@ -250,6 +250,26 @@ struct TONSendEngineTests {
         let poor = R.engine(try R.Transport { host, path, _, _ in host == "tonapi.test" && path == ownerPath ? poorer : nil })
         let maximum = try await poor.spendable(R.request(asset: R.ton, amount: R.ownerBalance, sendAll: true))
         #expect(maximum.amount == BigUInt(1_000_000_000) - R.estimatedFee - R.estimatedFee)
+        #expect(maximum.feeShortfall == nil)
+    }
+
+    @Test("Sem TON para a taxa: o saldo de USDT e o de TON continuam a vista, com a falta dita")
+    func withoutTONForTheFee() async throws {
+        let ownerPath = "/blockchain/accounts/" + R.wallet.address.raw
+        let account = String(decoding: try R.data("tonapi-account-dono"), as: UTF8.self)
+        let poorer = Data(account.replacingOccurrences(of: "96633095889328", with: "1000").utf8)
+        let poor = R.engine(try R.Transport { host, path, _, _ in host == "tonapi.test" && path == ownerPath ? poorer : nil })
+        let usdt = try await poor.spendable(R.request(asset: R.usdt, amount: 0, sendAll: true))
+        #expect(usdt.amount == R.jettonBalance)
+        #expect(usdt.feeShortfall == FeeShortfall(chain: .ton, missing: TONJetton.attachedTON + R.estimatedFee - 1000, sendsFeeCoin: false))
+        #expect(usdt.feeShortfall?.message.hasPrefix("A taxa da rede TON é paga em TON. Receba TON nesta carteira para enviar. Faltam cerca de ") == true)
+        #expect(usdt.feeNote == nil)
+        let ton = try await poor.spendable(R.request(asset: R.ton, amount: R.ownerBalance, sendAll: true))
+        #expect(ton.amount == 1000)
+        #expect(ton.feeShortfall == FeeShortfall(chain: .ton, missing: R.estimatedFee + R.estimatedFee - 1000, sendsFeeCoin: true))
+        // Com TON, igual a antes.
+        let rich = try await R.engine(try R.Transport()).spendable(R.request(asset: R.usdt, amount: 0, sendAll: true))
+        #expect(rich.amount == R.jettonBalance && rich.feeShortfall == nil)
     }
 
     // MARK: Frases
@@ -275,7 +295,7 @@ struct TONSendEngineTests {
         texts += [
             TONEngineText.keyMismatch, TONEngineText.unsupportedAsset, TONEngineText.planMismatch, TONEngineText.notOurTransaction,
             TONEngineText.broadcastUnconfirmed, TONEngineText.historyFailure, TONEngineText.failure("expired"),
-            TONEngineText.failure("aborted"),
+            TONEngineText.failure("aborted"), TONEngineText.seqnoUsed,
         ]
         for text in texts {
             #expect(!text.contains { $0.isNumber }, "\(text)")

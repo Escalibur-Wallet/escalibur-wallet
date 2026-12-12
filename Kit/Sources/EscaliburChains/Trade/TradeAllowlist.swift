@@ -127,16 +127,38 @@ public enum TradeAllowlist {
     /// FeeForwarder 2.0.0, mesmo endereco e mesmo codehash nas 7 redes e na Sonic
     /// (Sourcify na Base).
     static let lifiFeeForwarder = address("ce40449b773a3e6e5e769adb4e567179d4828cbd")
+    ///
+    /// A faceta, conferida de novo em 07/12/2026 (pentest final; a rotina esta em docs/blockchain.md 3.5.1). A LI.FI trocou
+    /// a GenericSwapFacetV3 das oito redes pela 2.0.0, no mesmo endereco em todas, e as fixadas antes (0x8c9d...7790,
+    /// 0x8dfd...c665, 0x31a9...5f5f e 0xf24c...1715) deixaram de responder pelos seis seletores. O que foi lido:
+    /// - `facetAddress(seletor)` do diamond devolve 0x02Db8a1c2170AEE6cd17715EcD1c567C9B296E2c para os seis seletores, em
+    ///   duas fontes de RPC por rede (PublicNode e outra: dRPC, o RPC oficial da rede ou a dataseed da BNB), nas oito;
+    /// - `eth_getCode` da faceta igual nas oito (7.625 bytes, keccak256 0xe014807a...99545040), e igual ao bytecode que o
+    ///   Sourcify guarda;
+    /// - Sourcify, match exato de criacao e de execucao nas oito: "GenericSwapFacetV3" (`@custom:version 2.0.0`), solc
+    ///   0.8.29, os mesmos dez arquivos em todas; o fonte inteiro lido e comparado linha a linha com o da faceta anterior;
+    /// - o que o `LiFiCalldata` assume continua valendo: as seis assinaturas (os seletores sao os mesmos) e o `SwapData`
+    ///   de sete campos na mesma ordem; o deposito so por `transferFrom(msg.sender)` do `sendingAssetId` (no Single, o
+    ///   unico passo; no Multiple, os passos com `requiresDeposit`); o `minAmountOut` conferido no saldo final do diamond; a
+    ///   entrega do saldo inteiro ao `_receiver`; a moeda nativa como endereco zero (`NATIVE_ADDRESS()` lido na faceta: zero);
+    /// - o que mudou, tudo para o mais estrito ou sem efeito no que a carteira confere: a lista de permitidos passou a ser
+    ///   por par contrato e seletor (`contractSelectorIsAllowed`), o `approveTo` diferente do `callTo` precisa estar na lista
+    ///   como alvo so de aprovacao (seletor 0xffffffff), deposito de moeda nativa com `requiresDeposit` agora reverte, a
+    ///   sobra do token vendido volta ao dono so acima de 1 unidade minima (1 wei pode ficar no diamond), e as bibliotecas
+    ///   de transferencia sao as da solady.
+    /// Sem funcao nova: o diamond roteia para a faceta os seis seletores e o getter `NATIVE_ADDRESS()`.
     static let lifiFacets: [UInt64: EVMAddress] = [
-        1: address("8c9dba771220ed09580b77f0765e7153fbde7790"),
-        10: address("8dfdaebb42655a4a4e2b89687dd117074ae8c665"),
-        42161: address("31a9b1835864706af10103b31ea2b79bdb995f5f"),
-        8453: address("31a9b1835864706af10103b31ea2b79bdb995f5f"),
-        137: address("31a9b1835864706af10103b31ea2b79bdb995f5f"),
-        56: address("31a9b1835864706af10103b31ea2b79bdb995f5f"),
-        43114: address("31a9b1835864706af10103b31ea2b79bdb995f5f"),
-        146: address("f24c9914d3a89f16ad9c87fa549ff24359a31715"),
+        1: lifiFacetV3,
+        10: lifiFacetV3,
+        42161: lifiFacetV3,
+        8453: lifiFacetV3,
+        137: lifiFacetV3,
+        56: lifiFacetV3,
+        43114: lifiFacetV3,
+        146: lifiFacetV3,
     ]
+    /// GenericSwapFacetV3 2.0.0, o mesmo endereco e o mesmo codigo nas oito redes.
+    static let lifiFacetV3 = address("02db8a1c2170aee6cd17715ecd1c567c9b296e2c")
 
     // MARK: De¹ (ex-OpenOcean), OpenOceanExchange
 

@@ -119,7 +119,7 @@ segunda_fase() {
     # O texto do binario guardado antes: um strings que falhasse deixava o if falso e a trava passava (rodada 2 da revisao de seguranca).
     local texto
     texto=$(strings -a -arch all "$app/EscaliburWallet") || { echo "o strings do binario falhou" >&2; exit 1; }
-    if grep -E "abandon abandon abandon|DebugDemo|EnclaveSpike|experimento-se|contar-chaves-se|envio-incerto|enviar-eth|-alarme-versao|-versao-expirada|-versao-obrigatoria|-tentou-atualizar" <<<"$texto"; then
+    if grep -E "abandon abandon abandon|DebugDemo|EnclaveSpike|experimento-se|contar-chaves-se|envio-incerto|enviar-eth|-alarme-versao|-versao-expirada|-versao-obrigatoria|-tentou-atualizar|-sem-outra-chave|-rede-gravada|debugReplacingTransport" <<<"$texto"; then
         echo "o binario de distribuicao carrega codigo do modo demo" >&2
         exit 1
     fi

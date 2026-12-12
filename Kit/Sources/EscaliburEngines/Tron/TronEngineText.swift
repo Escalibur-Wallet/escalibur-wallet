@@ -30,6 +30,7 @@ enum TronEngineText {
         switch error {
         case ReaderError.broadcastRejected(let reason, _): return .message(rejected(reason))
         case ReaderError.broadcastMismatch: return .message(answerMismatch)
+        case let error as BroadcastUnanswered: return .message(BroadcastUnansweredText.text(error.reason))
         default: return .message(broadcastUnconfirmed)
         }
     }

@@ -124,6 +124,35 @@ struct EVMCoWSwapTests {
         #expect(none.parts == nil)
     }
 
+    @Test("C4: a cotacao imediata da quente nao espera a CoW; a opcao em partes entra na rodada seguinte; escolhida, espera")
+    func cowInBackground() async throws {
+        let (maxExpected, _) = try Self.aggregators()
+        let reference = Self.scaled(maxExpected, 1_020, 1_000)
+        let full = Self.scaled(maxExpected, 1_001, 1_000)
+        let sample = Self.scaled(maxExpected, 1_010, 4_000)
+        let cow = FakeCoW(quotes: [F.amount: full, F.amount / 4: sample])
+        let engine = H.engine(cow: cow, prices: Self.prices(reference: reference), sources: try H.sources(EVMCallCounter()),
+                              transport: try H.baseTransport(), cowInQuote: .background)
+        // Primeira rodada: os agregadores, sem a CoW; ela e pedida em segundo plano.
+        let first = try await engine.quote(F.request())
+        #expect(first.parts == nil && first.execution == .transactions)
+        // A CoW da rodada anterior chega na seguinte.
+        var second = try await engine.quote(F.request())
+        for _ in 0..<200 where second.parts == nil {
+            try await Task.sleep(for: .milliseconds(10))
+            second = try await engine.quote(F.request())
+        }
+        #expect(second.parts != nil && second.minimumOut == first.minimumOut)
+        // Com "Em partes" escolhido, a cotacao espera a CoW (ela e a escolhida).
+        let fresh = FakeCoW(quotes: [F.amount: full, F.amount / 4: sample])
+        let waiting = H.engine(cow: fresh, prices: Self.prices(reference: reference), sources: try H.sources(EVMCallCounter()),
+                               transport: try H.baseTransport(), cowInQuote: .background)
+        let inParts = TradeRequest(walletID: UUID(), chain: .base, account: try EVMTestAccounts.testAccount(on: .base), sell: F.usdc,
+                                   buy: .native(.base), amountIn: F.amount, slippageBasisPoints: 50, inParts: true)
+        let chosen = try await waiting.quote(inParts)
+        #expect(chosen.parts != nil)
+    }
+
     @Test("Ordem pequena, perto da referencia: nem cota a fracao")
     func noPartsForSmallOrders() async throws {
         let (maxExpected, _) = try Self.aggregators()

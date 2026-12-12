@@ -68,12 +68,14 @@ public struct ColdPairingRecord: Sendable {
     }
 }
 
-/// Onde o app guarda as credenciais de reconexao. O modulo so define a interface: a implementacao do app vai
-/// para o Keychain (item do proprio dispositivo, sem iCloud, acessivel so com o aparelho desbloqueado).
+/// Onde o app guarda as credenciais de reconexao. O modulo so define a interface: a do app e `ColdSealedCredentials` sobre o
+/// Keychain (item do proprio dispositivo, sem iCloud, cifrado com uma chave que so existe com o app destravado).
 public protocol ColdCredentialStore: Sendable {
     func pairingRecords() async throws -> [ColdPairingRecord]
+    /// Grava por cima da credencial do mesmo aparelho: a de antes so deixa de valer com a nova gravada.
     func save(_ record: ColdPairingRecord) async throws
-    /// Apaga a credencial de um aparelho (por exemplo depois de o aparelho recusar a credencial).
+    /// Apaga a credencial de um aparelho. So por acao do dono (esquecer a carteira, recomecar a conexao): a recusa do
+    /// aparelho (estado 0) nunca apaga.
     func remove(deviceStaticPublicKey: [UInt8]) async throws
 }
 

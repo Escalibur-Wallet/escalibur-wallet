@@ -27,6 +27,8 @@ final class SafeKeyboardInstaller {
     weak var auth: AuthCoordinator?
     /// Os campos em que o dono escolheu o teclado do iPhone pelo globo.
     private let optedOut = NSHashTable<UIView>.weakObjects()
+    /// Os campos que sempre usam este teclado (`forceSafeKeyboard`).
+    private let forced = NSHashTable<UIView>.weakObjects()
     private var started = false
 
     func start() {
@@ -43,8 +45,21 @@ final class SafeKeyboardInstaller {
         }
     }
 
+    /// O codigo com letras no lugar do PIN (pedido do dono, 07/12/2026): sempre neste teclado, sem o globo, com o ajuste
+    /// ligado ou desligado, e ja antes de o campo abrir (o do iPhone nunca aparece nele, nem na tela de bloqueio, onde o
+    /// ajuste ainda nao se le). Sem a explicacao na barra: travado, ela nao abre.
+    func forceSafeKeyboard(on field: UITextField) {
+        forced.add(field)
+        let model = SafeTextKeyboardModel(layout: .text, target: field)
+        model.offersSystemKeyboard = false
+        model.offersInfo = false
+        field.inputView = SafeTextKeyboardInputView(model: model)
+    }
+
     private func install(_ field: (UIView & UITextInput)?) {
         guard let field else { return }
+        // O campo do codigo fica com este teclado, que ja traz.
+        if forced.contains(field) { return }
         // Desligado depois de o campo ter ganhado este teclado (o "Desativar" da explicacao, ou nos Ajustes): ele sai do
         // campo. Antes ficava preso ao campo enquanto ele existisse.
         guard isOn(), !optedOut.contains(field) else {
@@ -505,8 +520,34 @@ final class SafeTextKeyboardInputView: UIInputView, UIInputViewAudioFeedback {
             host.view.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor),
             host.view.heightAnchor.constraint(equalToConstant: SafeTextKeyboardView.height(for: model.layout)),
         ])
+        // Sem a camada segura (um iOS que nao a tem), as teclas somem enquanto a tela e gravada ou espelhada: a tecla apertada
+        // muda de tom e diria a letra (revisao de 07/12/2026), como na `CaptureGuard`.
+        if secure == nil {
+            NotificationCenter.default.addObserver(self, selector: #selector(captureChanged), name: UIScreen.capturedDidChangeNotification, object: nil)
+            registerForTraitChanges([UITraitSceneCaptureState.self]) { (view: SafeTextKeyboardInputView, _: UITraitCollection) in
+                view.updateCaptureVisibility()
+            }
+            updateCaptureVisibility()
+        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    @objc private func captureChanged() {
+        MainActor.assumeIsolated { updateCaptureVisibility() }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if secure == nil { updateCaptureVisibility() }
+    }
+
+    private func updateCaptureVisibility() {
+        let captured = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.contains { scene in
+            scene.screen.isCaptured || scene.traitCollection.sceneCaptureState == .active
+        }
+        host.view.isHidden = captured
+        host.view.isUserInteractionEnabled = !captured
+    }
 }

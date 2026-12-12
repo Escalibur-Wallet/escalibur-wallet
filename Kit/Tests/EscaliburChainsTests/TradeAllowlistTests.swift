@@ -17,12 +17,12 @@ struct TradeAllowlistTests {
         #expect(TradeAllowlist.lifiDiamond.checksummed == "0x1231DEB6f5749EF6cE6943a275A1D3E7486F4EaE")
         #expect(TradeAllowlist.lifiFeeForwarder.checksummed == "0xCE40449B773a3E6E5e769ADb4e567179d4828cbd")
         #expect(TradeAllowlist.de1Proxy.checksummed == "0x6352a56caadC4F1E25CD6c75970Fa768A3304e64")
-        #expect(TradeAllowlist.lifiFacets[1]?.checksummed == "0x8C9dBA771220Ed09580b77F0765e7153fbDE7790")
-        #expect(TradeAllowlist.lifiFacets[10]?.checksummed == "0x8dFDaeBB42655a4A4e2b89687dd117074AE8c665")
-        #expect(TradeAllowlist.lifiFacets[8453]?.checksummed == "0x31a9b1835864706Af10103b31Ea2b79bdb995F5F")
-        // Segunda leva: faceta da Sonic (deployments/sonic.json) e implementacoes da De¹
-        // lidas no slot EIP-1967.
-        #expect(TradeAllowlist.lifiFacets[146]?.checksummed == "0xf24c9914D3a89F16aD9C87fa549FF24359a31715")
+        // A GenericSwapFacetV3 2.0.0, o mesmo endereco nas oito redes (lido na cadeia e no Sourcify em 07/12/2026).
+        #expect(Set(TradeAllowlist.lifiFacets.keys) == [1, 10, 42161, 8453, 137, 56, 43114, 146])
+        for (chainID, facet) in TradeAllowlist.lifiFacets {
+            #expect(facet.checksummed == "0x02Db8a1c2170AEE6cd17715EcD1c567C9B296E2c", "\(chainID)")
+        }
+        // Segunda leva: implementacoes da De¹ lidas no slot EIP-1967.
         #expect(TradeAllowlist.de1Implementations[59144]?.checksummed == "0x1aA298Ae7c53D8DAFA200ED49608649BFA76a446")
         #expect(TradeAllowlist.de1Implementations[130]?.checksummed == "0x170100a288dc3d7e83fea20441F98166B15b6dF0")
         #expect(TradeAllowlist.de1Implementations[146] == nil)
@@ -80,7 +80,7 @@ struct TradeAllowlistTests {
         #expect(TradeAllowlist.router(for: .velora, on: .base)?.pin == .immutable)
         #expect(TradeAllowlist.router(for: .de1, on: .base)?.pin == .eip1967(implementation: T.address("0x201263cea08e8f1d6e2fdd1fd2ca44bf6145e2af")))
         #expect(TradeAllowlist.router(for: .lifi, on: .ethereum)?.facetQueries.count == 6)
-        #expect(TradeAllowlist.router(for: .lifi, on: .sonic)?.pin == .diamondFacet(T.address("0xf24c9914D3a89F16aD9C87fa549FF24359a31715")))
+        #expect(TradeAllowlist.router(for: .lifi, on: .sonic)?.pin == .diamondFacet(T.address("0x02Db8a1c2170AEE6cd17715EcD1c567C9B296E2c")))
         #expect(TradeAllowlist.router(for: .kyberSwap, on: .plasma)?.address == TradeAllowlist.kyber)
         #expect(TradeAllowlist.router(for: .velora, on: .unichain)?.pin == .immutable)
         #expect(TradeAllowlist.router(for: .shibaswap, on: .ethereum)?.spender == T.address("0x03f7724180AA6b939894B5Ca4314783B0b36b329"))

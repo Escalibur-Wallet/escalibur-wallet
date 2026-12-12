@@ -15,7 +15,10 @@ final class MarketCoinFactsTests: XCTestCase {
 
     func testCoinFacts() {
         let app = XCUIApplication()
-        app.launchArguments = ["-reset", "-demo", "-tela", "mercado"]
+        // A lista do Mercado vem das respostas gravadas (`-rede-gravada`, como o CoinDetailTests): o limite do CoinGecko ao vivo
+        // derrubava este teste sem nada errado no app (11/12/2026).
+        let recorded = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/rede-gravada")
+        app.launchArguments = ["-reset", "-demo", "-tela", "mercado", "-rede-gravada", recorded.path]
         app.launch()
         let bitcoin = app.staticTexts["BTC"].firstMatch
         XCTAssertTrue(bitcoin.waitForExistence(timeout: 30), "o mercado deveria carregar")

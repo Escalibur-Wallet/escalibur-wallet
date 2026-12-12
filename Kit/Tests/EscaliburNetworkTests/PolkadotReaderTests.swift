@@ -217,11 +217,13 @@ struct PolkadotReaderTests {
         #expect(try await reader.status(of: "0x" + String(repeating: "cd", count: 32)) == .notFound)
     }
 
-    @Test("Acompanhamento: fora da era sem aparecer, venceu; o sidecar diz falha, fica pendente (fonte unica)")
+    @Test("Acompanhamento: fora da era sem aparecer, venceu (com o numero da conta parado); o sidecar diz falha, fica pendente (fonte unica)")
     func statusExpiredAndFailed() async throws {
         let reader = PolkadotRecorded.reader(PolkadotRecorded.transport())
         let missing = "0x" + String(repeating: "cd", count: 32)
-        await reader.track(missing, birth: PolkadotRecorded.checkpointNumber - 70, death: PolkadotRecorded.checkpointNumber - 40)
+        // O nonce gravado em storage-dono.json e 485: a conta parada no numero da transacao.
+        await reader.track(missing, birth: PolkadotRecorded.checkpointNumber - 70, death: PolkadotRecorded.checkpointNumber - 40,
+                           sender: PolkadotRecorded.address(PolkadotRecorded.owner), nonce: 485)
         #expect(try await reader.status(of: missing) == .failed(reason: "expired"))
 
         let recorded = String(decoding: try PolkadotRecorded.data("sidecar-21172670"), as: UTF8.self)

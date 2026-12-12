@@ -88,6 +88,9 @@ enum Receber {
         let avisoRelogio: String?
         /// A outra carteira deste aparelho com o mesmo endereco, onde a marca foi vista (`marcadaEmOutra`), como no iOS.
         let outraCarteira: String?
+        /// O botao "Remover contrato desta conta" no aviso de delegacao: a carteira dona da marca e a rede em que ela foi vista
+        /// (pedido do dono, 08/12/2026), como no iOS. nil sem o botao.
+        var removerContrato: ContratosInstalados.Alvo? = nil
     }
 
     /// Tokens que representam outra moeda, pelo id de preco: aparecem tambem dentro dela no
@@ -204,7 +207,8 @@ enum Receber {
                 return aviso
             },
             naoLida: !lida, desligada: desligada,
-            avisoRelogio: !lida && chain == .xrpl && XRPLReader.shared.clockDoubted ? XRPLReader.clockText : nil, outraCarteira: dono?.name
+            avisoRelogio: !lida && chain == .xrpl && XRPLReader.shared.clockDoubted ? XRPLReader.clockText : nil, outraCarteira: dono?.name,
+            removerContrato: marcada.foreignControl(on: chain) == nil ? nil : ContratosInstalados.alvo(marcada, em: chain)
         )
     }
 
@@ -410,6 +414,40 @@ enum Receber {
         return RedesDaTroca(simbolo: viva?.symbol ?? local?.symbol ?? simbolo ?? "", aviso: viva?.hasNotice ?? false,
                             conferida: listada || TradeCatalog.confirmed(coinID: id, live: viva),
                             opcoes: opcoes.map { OpcaoDaTroca(ativo: Ativo($0.asset), pronta: $0.ready, verificada: $0.verified) })
+    }
+
+    struct NaRedeDaTroca: Encodable {
+        /// `moeda`: o id do CoinGecko, para a folha nao repetir a mesma moeda achada sem rede ("troca.sugeridasNaRede").
+        struct Opcao: Encodable {
+            let ativo: Ativo
+            let pronta: Bool
+            let verificada: Bool
+            let moeda: String
+        }
+        let opcoes: [Opcao]
+    }
+
+    /// Comprando na troca de agora: a moeda pesquisada na rede da venda, pelas duas fontes (bug do dono, 10/12/2026: USDT na
+    /// BEP-20, busca "Shiba", so aparecia a SHIB da Ethereum). A regra de `TradeCatalog.onChain` e a leitura guardada de
+    /// `TradeChainSearch`, as mesmas do `TokenPickerSheet` do iOS. `resultados`: os da busca de sempre ("receber.buscar"), que
+    /// so sai com nada local combinando ou com o toque em "Buscar ... em todas as moedas" (a trava de 06/11/2026; a moeda que a
+    /// carteira tem em outra rede vai por "troca.sugeridasNaRede", sem rede ate o toque); as fontes recebem so o id e o
+    /// simbolo de cada um. Rede sem conta nesta carteira, ou sem troca: nada.
+    static func naRedeDaTroca(resultados: [CoinSearchResult], texto: String, rede: String, excluir: String?) async -> NaRedeDaTroca {
+        let metadata = Sessao.shared.metadata
+        let contas = Set(metadata.selectedWallet?.accounts.map(\.chainID) ?? [])
+        guard let chain = Chain.find(rede), contas.contains(chain.id), TradeEngines.chains.contains(where: { $0.id == chain.id })
+        else { return NaRedeDaTroca(opcoes: []) }
+        // O que volta da tela: so o que caberia num resultado da busca, e nada que pareca segredo.
+        let validos = resultados.filter { resultado in
+            resultado.symbol.count <= 40 && resultado.name.count <= 120
+                && !CoinCatalog.mayCarrySecret(resultado.symbol) && !CoinCatalog.mayCarrySecret(resultado.name)
+        }
+        let achados = await TradeChainSearch.shared.find(results: validos, query: texto, chain: chain, list: lista(),
+                                                         custom: metadata.customTokens, exclude: excluir)
+        return NaRedeDaTroca(opcoes: achados.map {
+            NaRedeDaTroca.Opcao(ativo: Ativo($0.option.asset), pronta: $0.option.ready, verificada: $0.option.verified, moeda: $0.coinID)
+        })
     }
 
     /// O resultado de `operacao`, ou nil se passar de `segundos`.

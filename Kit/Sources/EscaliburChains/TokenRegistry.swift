@@ -343,6 +343,32 @@ public enum TokenRegistry {
         // sem proxy e sem taxa (GoPlus, 14/10/2026). As versoes em outras redes sao de
         // ponte, nao do emissor: ficam de fora.
         erc20("ethereum", "0x95aD61b0a150d79219dCF64E1E6Cc01f0B64C4cE", "SHIB", "Shiba Inu", 18, "shiba-inu"),
+        // Kishu Inu (KISHU), Ethereum (pedido do dono, 08/12/2026). Fonte do emissor: kishu.finance, que mostra o contrato e o
+        // par na Uniswap v2 (0xF82d...9F88); o CoinGecko aponta para o mesmo site e para o Etherscan. symbol() "KISHU",
+        // name() "Kishu Inu" e decimals() 9 iguais em dois RPCs (publicnode e dRPC). Sem proxy (slot EIP-1967 zerado) e sem
+        // cunhagem. Dono NAO renunciou: 0x0db8...520D, com `setMaxTxPercent` (pode limitar o valor de cada transferencia,
+        // venda inclusive; leitura do contrato do app e funcao no codigo, 08/12/2026). Taxa de 2% em TODA transferencia
+        // (token de reflexo; nenhuma funcao de mudar a taxa no codigo), medida na sonda em duas fontes: esta na lista de
+        // `transferFeeContracts`, e a troca mede a taxa sempre.
+        erc20("ethereum", "0xA2b4C0Af19cC16a6CfAcCe81F192B024d625817D", "KISHU", "Kishu Inu", 9, "kishu-inu"),
+        // Volt Inu (VOLT), Ethereum, BNB Chain, Polygon (pedido do dono, 08/12/2026). Fonte: CoinGecko (volt-inu-2) e leitura
+        // na rede em dois RPCs; o site do emissor (voltinu.in) estava fora do ar em 08/12/2026; decisao do dono; reconferir
+        // na fonte do emissor quando voltar. O CoinGecko lista o mesmo endereco nas tres redes; symbol() "VOLT", name()
+        // "Volt Inu" e decimals() 9 iguais em dois RPCs de cada rede (publicnode e dRPC; na BNB, bnbchain e publicnode).
+        // Poderes do contrato, lidos no codigo verificado (Etherscan e Sourcify, "VoltInu", solc 0.8.19, correspondencia
+        // exata nas tres redes; o codigo executavel e o mesmo byte a byte, so o hash de metadados muda) e na rede em
+        // 08/12/2026: sem proxy, sem cunhagem (so no construtor), sem taxa, sem limite por transferencia, sem lista de
+        // bloqueio. O dono (Ethereum 0x1787...057c, BNB 0xdc4d...b4b4, Polygon 0xd212...80ce, nao renunciado) so tinha a
+        // trava de abertura (`allowTransfersFor`, `enableTransfers`), que so liga e ja esta ligada (`transfersEnabled()`
+        // verdadeiro nas tres redes): ele nao consegue pausar de novo nem mudar nada. Sonda da taxa: 0% (fora de
+        // `transferFeeContracts`).
+        // Suprimento por rede, `totalSupply()` lido em dois RPCs de cada rede em 08/12/2026 (publicnode e dRPC):
+        // 69.000.000.000.000 VOLT na Ethereum, 69.000.000.000.000 na BNB Chain e 69.000.000.000.000 na Polygon. Sao tres
+        // suprimentos inteiros, um por rede (o mesmo contrato implantado tres vezes), e nao um suprimento dividido por ponte.
+        // Fica nas TRES redes por decisao do dono (08/12/2026): liquidez baixa nao e motivo para tirar.
+        erc20("ethereum", "0x7f792db54B0e580Cdc755178443f0430Cf799aCa", "VOLT", "Volt Inu", 9, "volt-inu-2"),
+        erc20("bnb", "0x7f792db54B0e580Cdc755178443f0430Cf799aCa", "VOLT", "Volt Inu", 9, "volt-inu-2"),
+        erc20("polygon", "0x7f792db54B0e580Cdc755178443f0430Cf799aCa", "VOLT", "Volt Inu", 9, "volt-inu-2"),
         // BNB Frog Inu (BNBFROG), BNB Chain (pedido do dono, 14/10/2026). Fonte do emissor:
         // bnbfrog.com (projeto tocado pela comunidade, "CTO"). `symbol()` devolve "BNBFrog";
         // 9 casas, iguais em dois RPCs. O CoinGecko marca o token com aviso (o codigo deixa
@@ -598,6 +624,77 @@ public enum TokenRegistry {
                 return listedIssuer == issuer && listedCode.uppercased() == code.uppercased()
             }
         }
+    }
+
+    /// Os tokens da lista que cobram taxa em cada transferencia (pedido do dono, 08/12/2026): so para eles a troca roda a
+    /// sonda da taxa (`TransferFeeProbe`); os outros da lista (stablecoins, embrulhados, os de sempre) foram conferidos sem
+    /// taxa e nao ganham leitura a mais. "rede:contrato" em minusculas.
+    public static let transferFeeContracts: Set<String> = [
+        "ethereum:0xa2b4c0af19cc16a6cfacce81f192b024d625817d",
+        // BNB Frog Inu: o proprio comentario da entrada diz taxa na compra e na venda pela DEX (revisao final de 08/12/2026, M1).
+        "bnb:0x64da67a12a46f1ddf337393e2da12ed0a507ad3d",
+    ]
+
+    public static func chargesTransferFee(chainID: String, contract: String) -> Bool {
+        transferFeeContracts.contains("\(chainID):\(contract.lowercased())")
+    }
+
+    /// Um poder que o dono do contrato ainda tem sobre quem segura o token (pedido do dono, 08/12/2026, sobre a Kishu:
+    /// "verificado" nao pode ler como "sem risco"). Lido no codigo verificado e no estado do contrato na rede; o poder que o
+    /// dono ja nao consegue usar (dono renunciado sem volta, trava que so liga e ja ligou) nao entra.
+    public enum ContractPower: String, Sendable, Hashable, CaseIterable {
+        /// Limitar o valor de cada transferencia (venda inclusive), ate zero.
+        case transferLimit
+        /// Mudar a taxa cobrada em cada transferencia.
+        case adjustableFee
+        /// Pausar as transferencias.
+        case pause
+        /// Bloquear carteiras.
+        case blocklist
+        /// Criar mais tokens.
+        case mint
+
+        /// Uma frase curta e fixa, para a revisao da compra.
+        public var note: String {
+            switch self {
+            case .transferLimit: return kitText("O dono do contrato pode limitar, até travar, as transferências.")
+            case .adjustableFee: return kitText("O dono do contrato pode mudar a taxa de cada transferência.")
+            case .pause: return kitText("O dono do contrato pode pausar as transferências.")
+            case .blocklist: return kitText("O dono do contrato pode bloquear carteiras.")
+            case .mint: return kitText("O dono do contrato pode criar mais tokens.")
+            }
+        }
+    }
+
+    /// Os poderes que o dono de cada contrato da lista ainda tem, "rede:contrato" em minusculas, lidos em 08/12/2026:
+    /// - KISHU: `setMaxTxPercent` (o dono, 0x0db8...520D, nao renunciou; hoje o limite e 15% do total). A taxa de 2% e fixa
+    ///   no codigo; `excludeAccount` so tira a conta do reflexo. Sem pausa, lista de bloqueio nem cunhagem.
+    /// - BNBFROG: o codigo tem taxa alteravel sem teto, limite por transacao e por carteira, mas o dono e zero e
+    ///   `_previousOwner` tambem (nada de `lock`/`unlock` para voltar): ninguem usa esses poderes. Fica fora.
+    /// - VOLT: nenhum poder restante (ver o comentario da entrada).
+    public static let contractPowers: [String: [ContractPower]] = [
+        "ethereum:0xa2b4c0af19cc16a6cfacce81f192b024d625817d": [.transferLimit],
+    ]
+
+    public static func powers(chainID: String, contract: String) -> [ContractPower] {
+        contractPowers["\(chainID):\(contract.lowercased())"] ?? []
+    }
+
+    /// As frases da revisao da compra deste ativo: no maximo duas (duas linhas na tela).
+    public static func powerNotes(for asset: Asset) -> [String] {
+        guard asset.isVerified, case .token(let contract) = asset.kind else { return [] }
+        return Array(powers(chainID: asset.chainID, contract: contract).prefix(2).map(\.note))
+    }
+
+    /// O getter publico do limite por transferencia, lido no codigo verificado: a troca e o envio leem o limite em duas
+    /// fontes e recusam, antes de assinar, o valor acima dele. KISHU: `uint256 public _maxTxAmount`, e a transferencia acima
+    /// reverte com "Transfer amount exceeds the maxTxAmount." (exceto de ou para o dono do contrato).
+    public static let transferLimitGetters: [String: String] = [
+        "ethereum:0xa2b4c0af19cc16a6cfacce81f192b024d625817d": "_maxTxAmount()",
+    ]
+
+    public static func transferLimitGetter(chainID: String, contract: String) -> String? {
+        transferLimitGetters["\(chainID):\(contract.lowercased())"]
     }
 
     public static func find(chainID: String, contract: String) -> Asset? {

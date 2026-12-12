@@ -23,16 +23,25 @@ final class Troca: @unchecked Sendable {
         case troca(TradeRequest, TradeQuote)
         case limite(LimitOrderRequest)
         case cancelar(OpenOrder, OpenOrder.Cancellation)
+        /// Retirar uma autorizacao de token: `approve(spender, 0)` (tela Autorizacoes e cartao depois da troca que falha, 08/12/2026).
+        case retirar(TradeAllowance, Chain)
 
         var rede: Chain {
             switch self {
             case .troca(let pedido, _): return pedido.chain
             case .limite(let pedido): return pedido.chain
             case .cancelar(let ordem, _): return ordem.chain
+            case .retirar(_, let rede): return rede
             }
         }
 
-        var cancela: Bool { if case .cancelar = self { return true }; return false }
+        /// Cancelar uma ordem ou retirar uma autorizacao: nada e vendido nem recebido, e nao ha formulario.
+        var cancela: Bool {
+            switch self {
+            case .cancelar, .retirar: return true
+            case .troca, .limite: return false
+            }
+        }
         var limite: Bool { if case .limite = self { return true }; return false }
 
         /// O ativo que esta etapa vende (a troca e a ordem limite); o cancelamento nao vende nada.
@@ -40,7 +49,7 @@ final class Troca: @unchecked Sendable {
             switch self {
             case .troca(let pedido, _): return pedido.sell
             case .limite(let pedido): return pedido.sell
-            case .cancelar: return nil
+            case .cancelar, .retirar: return nil
             }
         }
     }
@@ -53,6 +62,12 @@ final class Troca: @unchecked Sendable {
         let buy: Asset
         /// A carteira da ordem: o cancelamento so sai por ela (revisao da decima terceira passada).
         let carteira: UUID?
+        /// As gemeas de uma ordem nas duas: a da 1inch da mesma linha (a `ordem` e a da CoW). Nela e na so da 1inch, o Editar
+        /// muda so o "Refazer quando vencer" (`LimitRenewOnlyEdit.onlyRenew`, como no iOS).
+        var irma: OpenOrder? = nil
+
+        /// So o interruptor se grava nesta edicao: a da 1inch e as gemeas.
+        var editaSoRefazer: Bool { LimitRenewOnlyEdit.onlyRenew(ordem, sibling: irma) }
     }
 
     // MARK: As instancias
@@ -92,6 +107,8 @@ final class Troca: @unchecked Sendable {
     }
 
     let alvo: String
+    /// Quem e esta troca: a tela que sai so tira da memoria a troca que era dela (`encerrar`).
+    let instancia = UUID().uuidString
     private let trava = NSLock()
 
     private init(alvo: String) { self.alvo = alvo }
@@ -132,6 +149,8 @@ final class Troca: @unchecked Sendable {
     /// O impacto que o dono aceitou, em %. Vale enquanto a cotacao nao piorar; trocar par,
     /// valor ou rede zera (auditoria 2, B1).
     private var impactoAceito: Double?
+    /// A taxa do token por transferencia que o dono aceitou na tela, quando passa de 10% (`TradeTransferFee.consentBps`).
+    private var taxaAceita: UInt32?
     /// A cotacao sem comparacao que o dono aceitou (`TradeQuote.unanchored`): o par, o valor, a
     /// execucao (de uma vez ou em partes) e o minimo que a tela mostrou. Vale enquanto o pedido e o
     /// mesmo e o minimo nao piora (pedido do dono, 05/11/2026).
@@ -151,10 +170,28 @@ final class Troca: @unchecked Sendable {
     private var chaveDoAlvo: String?
     /// Por quanto tempo a ordem vale; nil e "ate cancelar".
     private var validade: TimeInterval? = 30 * 86_400
-    /// Onde a ordem limite vai, nas redes com a 1inch: so na CoW, so na 1inch, ou nas duas (como no iOS).
-    private var livro: LimitOrderVenue = .cow
+    /// Onde o dono quer a ordem limite, nas redes com a 1inch: nas duas (o padrao, pedido do dono de 07/12/2026), so na 1inch
+    /// ou so na CoW, como no iOS. O que vale de fato e `livroValido`.
+    private var livro: LimitOrderVenue = .preferred
+    /// O que os livros disseram do par no modo Limite (`consultarLivros`), com o par a que a resposta se refere, e o ultimo
+    /// par perguntado (uma consulta por par).
+    private var suporteDoPar: (par: String, suporte: LimitOrderPairSupport)?
+    private var parPerguntado = ""
     /// "Renovar todas": a edicao que cancela na rede e refaz com prazo novo, no livro escolhido.
     private var renovacao = false
+    /// Renovando: o cancelamento da 1inch antiga esta num bloco ainda nao definitivo, e a tela espera (revisao de 07/12/2026,
+    /// como no iOS).
+    private var esperandoDefinitivo = false
+    /// O cancelamento da 1inch que esta troca enviou (etapa 1), com a base: a etapa 2 confere a prova por ele mesmo que a
+    /// gravacao tenha sido recusada, como no iOS.
+    private var cancelamentosEnviados: [OneInchCancelReference] = []
+    /// Editando ou renovando: o cancelamento da CoW que esta troca enviou (etapa 1), com a base: a etapa 2 so monta a ordem
+    /// nova com a prova de que a antiga nao executou antes dele (pentest final de 07/12/2026, como no iOS).
+    private var cancelamentosCoWEnviados: [CoWCancelReference] = []
+    /// A etapa 2 espera o bloco do cancelamento da CoW ficar definitivo.
+    private var esperandoDefinitivoCoW = false
+    /// A prova lida e nao gravada, para a tela de enviada.
+    private var notasDaProva: [String] = []
     /// O preco que o dono confirmou mesmo abaixo do mercado, como digitado.
     private var precoAceito: String?
     /// O aceite do preco vale para este par, neste sentido, com este preco: o mesmo numero no par invertido nao
@@ -164,10 +201,35 @@ final class Troca: @unchecked Sendable {
     /// Na ordem limite, o que acompanha o recebido digitado.
     private var deriva: Deriva = .preco
     private(set) var edicao: Edicao?
+    /// O prazo que a edicao mostrou ao abrir (o mais perto do que restava): igual a ele, o dono nao mexeu no prazo
+    /// (`LimitRenewOnlyEdit`, como no iOS).
+    private var prazoDaEdicao: TimeInterval?
+    /// Editar mudando so o "Refazer quando vencer": o texto do aviso depois de gravar (a tela mostra e fecha).
+    private var salvo: String?
+    /// O passo do envio da ordem limite (`LimitSubmitProgress`, 09/12/2026, como no iOS): o titulo e a contagem da espera.
+    private var progresso: LimitSubmitProgress?
+    /// O "Cancelar" da espera do envio da ordem limite (`LimitSubmitStop`, como no iOS): o pedido deste envio (nil fora da
+    /// ordem limite nova, no reenvio e na etapa 2 da edicao ou renovacao) e se o motor ja aceitou.
+    private var paradaDoEnvio: LimitSubmitStop?
+    private var paradaAceita = false
     /// Refazer a ordem quando vencer: o app avisa e pergunta (`Renovacoes`).
     private var refazer = false
     /// A ordem vencida (ou editada) que esta substitui: sai das renovacoes quando a nova sair.
     private var substitui: String?
+    /// O minimo exato da ordem editada, renovada ou refeita, enquanto o par, o valor e o preco forem os que o app
+    /// preencheu: "mesmo preco" e o mesmo minimo. Na venda, o preco do campo tem seis algarismos, e o minimo relido dele saia
+    /// ate 0,0005% abaixo do da ordem original (pentest final de 07/12/2026). Mexeu no valor ou no preco, vale a conta do
+    /// que esta digitado.
+    private var minimoMantido: (par: String, valor: String, preco: String, minimo: BigUInt)?
+
+    /// Chamar com a trava, depois de preencher o valor e o preco da ordem original.
+    private func manterMinimo(_ minimo: BigUInt) {
+        if minimo.isZero || textoDoPreco.isEmpty {
+            minimoMantido = nil
+        } else {
+            minimoMantido = (par: par, valor: textoDoValor, preco: textoDoPreco, minimo: minimo)
+        }
+    }
 
     // MARK: A revisao
 
@@ -178,6 +240,10 @@ final class Troca: @unchecked Sendable {
     /// Edicao: a etapa 1 (cancelar a atual) antes da ordem nova.
     private var cancelarAntes: (ordem: OpenOrder, via: OpenOrder.Cancellation)?
     private var cancelou = false
+    /// A revisao da fase A do "Renovar todas" terminou no cancelamento (M4).
+    private var faseAConcluida = false
+    /// A revisao esta conferindo se a transacao anterior da conta ja confirmou (a fila de nonces segurando).
+    private var conferindoFila = false
     /// Os ativos da revisao (no cancelamento, os da ordem, que podem estar fora da lista).
     private var ativosDaRevisao: (vende: Asset?, compra: Asset?) = (nil, nil)
     private var plano: SigningPlan?
@@ -195,6 +261,11 @@ final class Troca: @unchecked Sendable {
     /// a palavra e dela, e so o cancelamento na cadeia nao depende dela (auditoria de 03/11/2026).
     private var notasDaRecusa: [String] = []
     private var ordemRecusada: String?
+    private var tituloDaRecusa: String?
+    /// C2 (M3, como no iOS): a etapa 2 da edicao parou num preco abaixo do mercado de agora (sem ser a metade): a rodada e a etapa
+    /// em que parou, para o "Criar mesmo assim" seguir dali. `nil` fora disso.
+    private var abaixoNaEdicao: (rodada: Int, etapa: Etapa)?
+    private var aceitouAbaixoNaEdicao = false
     /// A ordem dupla que ficou so na CoW: o que houve com a da 1inch (`TradeSubmission.note`), na tela de enviada, como no iOS.
     private var notaDaEnviada: String?
     private var situacao: TransferStatus = .pending
@@ -227,8 +298,11 @@ final class Troca: @unchecked Sendable {
             chaveDaCotacao = nil
             erro = nil
             impactoAceito = nil
+            taxaAceita = nil
             semComparacaoAceita = nil
             semComparacaoCaiu = false
+            abaixoDoMercadoAceito = nil
+            abaixoDoMercadoCaiu = false
             erroDoPlano = nil
             if let edicao {
                 // A edicao e de uma ordem da carteira dela: noutra, a tela fica parada com o aviso, e nada e revisado nem
@@ -259,6 +333,7 @@ final class Troca: @unchecked Sendable {
         emPartes = false
         erro = nil
         textoDoValor = ""
+        minimoMantido = nil
         limparRecebido()
         escolhido = nil
         erroDoPlano = nil
@@ -313,9 +388,17 @@ final class Troca: @unchecked Sendable {
         cotacao.map { $0.minimumOut(inParts: emPartes && $0.parts != nil) }
     }
 
+    /// O aceite do impacto cobre a cotacao de agora (`PriceImpact.accepts`, igual no iOS): o mesmo degrau; na confirmacao, o
+    /// impacto nao maior que o aceito; na faixa vermelha (a partir de 15%, decisao do dono em 09/12/2026), no maximo 1 ponto
+    /// pior, a regra que o motor confere no plano.
     private var aceitouImpacto: Bool {
-        guard let aceito = impactoAceito, let agora = cotacao?.priceImpactPercent else { return false }
-        return agora <= aceito
+        PriceImpact.accepts(accepted: impactoAceito, current: cotacao?.priceImpactPercent)
+    }
+
+    /// Acima de 10% por transferencia, o aceite tem de cobrir a taxa da cotacao de agora (como no iOS).
+    private var aceitouTaxa: Bool {
+        guard let taxa = cotacao?.transferFee, taxa.needsConsent else { return true }
+        return (taxaAceita ?? 0) >= taxa.maxBps
     }
 
     /// A execucao e o minimo que a caixa do aceite prende, na cotacao sem comparacao.
@@ -335,8 +418,24 @@ final class Troca: @unchecked Sendable {
     /// volta com outro toque, mesmo que o minimo volte depois (revisao de 05/11/2026).
     private var semComparacaoCaiu = false
 
+    // A cotacao abaixo do preco de mercado (decisao do dono em 08/12/2026, como no iOS): acima de 5% a tela avisa e so revisa
+    // com o aceite. O aceite (`TradeBelowMarketAcceptance`) prende a carteira, o par, a execucao, o valor a pagar, o minimo
+    // mostrado e o desvio; cai se a cotacao nova muda de faixa ou piora mais de 1 ponto.
+    private var abaixoDoMercadoAceito: TradeBelowMarketAcceptance?
+    private var abaixoDoMercadoCaiu = false
+    private var chaveAbaixoDoMercado: String { "\(carteira?.id.uuidString ?? "")|\(par)" }
+
+    private var aceitouAbaixoDoMercado: Bool {
+        guard let cotacao, cotacao.belowMarketBps(inParts: emPartes) != nil else { return true }
+        return abaixoDoMercadoAceito?.covers(pair: chaveAbaixoDoMercado, quote: cotacao, inParts: emPartes) ?? false
+    }
+
     /// Chamar com a trava, quando entra uma cotacao nova do mesmo pedido.
     private func acertarAceiteSemComparacao() {
+        if abaixoDoMercadoAceito != nil, !aceitouAbaixoDoMercado {
+            abaixoDoMercadoAceito = nil
+            abaixoDoMercadoCaiu = cotacao?.belowMarketBps(inParts: emPartes) != nil
+        }
         guard semComparacaoAceita != nil, !aceitouSemComparacao else { return }
         semComparacaoAceita = nil
         semComparacaoCaiu = cotacao?.unanchored == true
@@ -539,10 +638,31 @@ final class Troca: @unchecked Sendable {
                 if novo != emPartes {
                     semComparacaoAceita = nil
                     semComparacaoCaiu = false
+                    abaixoDoMercadoAceito = nil
+                    abaixoDoMercadoCaiu = false
                 }
                 emPartes = novo
             }
-            if let aceita = mudanca["aceitarImpacto"]?.boolValue { impactoAceito = aceita ? cotacao?.priceImpactPercent : nil }
+            // O aceite do impacto grava o impacto que a tela desenhou, e so na cotacao do pedido de agora: o toque numa
+            // cotacao que mudou depois do retrato (impacto maior) nao aceita o numero que o dono nao viu (pentest final de
+            // 07/12/2026), como o aceite da cotacao sem comparacao logo abaixo. Desmarcar vale sempre.
+            // O aceite da taxa do token grava a taxa desenhada, e so na cotacao do pedido de agora (como o do impacto).
+            if let aceita = mudanca["aceitarTaxaDoToken"]?.boolValue {
+                if !aceita {
+                    taxaAceita = nil
+                } else if let taxa = cotacaoAtual?.transferFee, let vista = mudanca["taxaVista"]?.stringValue.flatMap(UInt32.init),
+                          vista == taxa.maxBps {
+                    taxaAceita = taxa.maxBps
+                }
+            }
+            if let aceita = mudanca["aceitarImpacto"]?.boolValue {
+                if !aceita {
+                    impactoAceito = nil
+                } else if let atual = cotacaoAtual, let impacto = atual.priceImpactPercent,
+                          let visto = mudanca["impactoVisto"]?.stringValue.flatMap(Double.init), abs(visto - impacto) < 1e-9 {
+                    impactoAceito = impacto
+                }
+            }
             // O aceite vale para a cotacao do pedido de agora e so com o minimo e o valor a pagar que a tela
             // desenhou: uma recotacao que chegou depois do retrato, ou a cotacao de um pedido que ja mudou, nao leva
             // o aceite (revisao de 05/11/2026).
@@ -558,12 +678,30 @@ final class Troca: @unchecked Sendable {
                     semComparacaoCaiu = false
                 }
             }
+            // O aceite da cotacao abaixo do preco de mercado: so na cotacao do pedido de agora, com o minimo, o valor a pagar e o
+            // desvio que a tela desenhou. Desmarcar vale sempre.
+            if let aceita = mudanca["aceitarAbaixoDoMercado"]?.boolValue {
+                if !aceita {
+                    abaixoDoMercadoAceito = nil
+                    abaixoDoMercadoCaiu = false
+                } else if let atual = cotacaoAtual, let desvio = atual.belowMarketBps(inParts: emPartes),
+                          let novo = TradeBelowMarketAcceptance(pair: chaveAbaixoDoMercado, quote: atual, inParts: emPartes),
+                          mudanca["garantidoVisto"]?.stringValue == novo.minimum.decimalString,
+                          mudanca["entradaVista"]?.stringValue == atual.amountIn.decimalString,
+                          mudanca["desvioVisto"]?.stringValue == String(desvio) {
+                    abaixoDoMercadoAceito = novo
+                    abaixoDoMercadoCaiu = false
+                }
+            }
             if let provedor = mudanca["rota"]?.stringValue, let atual = cotacaoAtual,
                let alternativa = atual.alternatives.first(where: { $0.provider == provedor }), let trocada = atual.choosing(alternativa) {
                 escolhido = (provedor, par)
                 impactoAceito = nil
+                taxaAceita = nil
                 semComparacaoAceita = nil
                 semComparacaoCaiu = false
+                abaixoDoMercadoAceito = nil
+                abaixoDoMercadoCaiu = false
                 cotacao = trocada
             }
             if let texto = mudanca["preco"]?.stringValue {
@@ -581,8 +719,11 @@ final class Troca: @unchecked Sendable {
             preencherAlvo()
             guard chave != antes else { return }
             impactoAceito = nil
+            taxaAceita = nil
             semComparacaoAceita = nil
             semComparacaoCaiu = false
+            abaixoDoMercadoAceito = nil
+            abaixoDoMercadoCaiu = false
             erroDoPlano = nil
             erro = nil
             if !podeCotar {
@@ -641,8 +782,9 @@ final class Troca: @unchecked Sendable {
                     abaixoDoAlvo = !solucao.reached
                 }
             } else if let quantidade = p.quantidade {
+                // "Em partes" escolhido vai no pedido: a cotacao espera a CoW, que e a escolhida (C4, 08/12/2026).
                 let nova = try await p.motor.quote(TradeRequest(walletID: p.carteira, chain: p.chain, account: p.conta, sell: p.sell, buy: p.buy,
-                                                                amountIn: quantidade, slippageBasisPoints: p.tolerancia))
+                                                                amountIn: quantidade, slippageBasisPoints: p.tolerancia, inParts: p.partes))
                 trava.withLock {
                     guard pedida == chave else { return }
                     if nova.parts == nil { emPartes = false }
@@ -699,9 +841,11 @@ final class Troca: @unchecked Sendable {
     /// Um valor decimal em unidades da rede, arredondado para cima.
     static func unidades(_ valor: Double, casas: Int) -> BigUInt? {
         guard valor.isFinite, valor > 0 else { return nil }
+        // O texto sai da conta do app, sempre com ponto: nao e valor digitado e nao passa pelo leitor da regiao (que, no
+        // Brasil, recusa "1.5", e a estimativa de partida da busca do valor a pagar sumia).
         let texto = String(format: "%.\(min(casas, 18))f", valor)
-        guard let lido = Fmt.lerQuantidade(texto, casas: casas) else { return nil }
-        return lido + BigUInt(1)
+        guard let lido = TradeDecimal(texto), lido.scale <= casas else { return nil }
+        return lido.mantissa * BigUInt.power(of: 10, casas - lido.scale) + BigUInt(1)
     }
 
     // MARK: Ordem limite
@@ -734,9 +878,13 @@ final class Troca: @unchecked Sendable {
     }
 
     /// "0,0₄123": quatro zeros ou mais depois da virgula viram um numero pequeno.
+    /// So com o texto que o leitor entende, com o decimal da regiao: antes o ponto virava virgula aqui, e o preco colado
+    /// "0.0000123", que o leitor recusa no Brasil, aparecia resumido como se tivesse sido entendido (revisao de 08/12/2026,
+    /// como no iOS).
     static func zerosCompactos(_ texto: String) -> String? {
-        let partes = texto.replacingOccurrences(of: ".", with: ",").split(separator: ",", omittingEmptySubsequences: false)
-        guard partes.count == 2, partes[0].allSatisfy({ $0 == "0" }), partes[1].allSatisfy(\.isNumber) else { return nil }
+        let partes = texto.components(separatedBy: NumberStyle.current.decimal)
+        guard partes.count == 2, partes[0].allSatisfy({ $0 == "0" }), !partes[1].isEmpty, partes[1].allSatisfy({ $0.isASCII && $0.isNumber })
+        else { return nil }
         let zeros = partes[1].prefix { $0 == "0" }.count
         let resto = partes[1].dropFirst(zeros)
         guard zeros >= 4, !resto.isEmpty else { return nil }
@@ -758,6 +906,8 @@ final class Troca: @unchecked Sendable {
               !preco.isZero else {
             return nil
         }
+        // Editando, renovando ou refazendo sem mexer no valor nem no preco: o minimo exato da ordem original.
+        if let mantido = minimoMantido, mantido.par == par, mantido.valor == textoDoValor, mantido.preco == textoDoPreco { return mantido.minimo }
         return lado.minimumOut(amountIn: quantidade, price: preco, sellDecimals: sell.decimals, buyDecimals: buy.decimals)
     }
 
@@ -859,8 +1009,10 @@ final class Troca: @unchecked Sendable {
             precoAuto = nil
             versaoDoPreco += 1
         case .valor:
-            guard let preco = Double(textoDoPreco.replacingOccurrences(of: ",", with: ".")), preco > 0, preco.isFinite,
-                  let valor = Self.unidades(valorQuerido / preco, casas: sell.decimals) else { return }
+            // A conta inteira, do preco lido pelo leitor do app: quanto vender para o recebido digitado, para cima.
+            guard let preco = precoLido,
+                  let valor = LimitPriceSide.sellAmountIn(minimumOut: querido, price: preco, sellDecimals: sell.decimals,
+                                                          buyDecimals: buy.decimals) else { return }
             textoDoValor = Fmt.decimalSimples(ExactOutSolver.roundUp(valor), casas: sell.decimals)
             versaoDoValor += 1
         }
@@ -876,15 +1028,18 @@ final class Troca: @unchecked Sendable {
         }
     }
 
-    /// "Voce recebe" na ordem limite, calculado do preco.
+    /// O preco digitado, lido pelo leitor unico do app (`Fmt.lerQuantidade`), com as 36 casas do preco.
+    private var precoLido: BigUInt? {
+        guard !textoDoPreco.isEmpty, let preco = Fmt.lerQuantidade(textoDoPreco, casas: LimitPriceSide.priceScale), !preco.isZero else { return nil }
+        return preco
+    }
+
+    /// "Voce recebe" na ordem limite: o minimo exato que vai na ordem, o mesmo numero do motor. Antes a venda mostrava a
+    /// conta de uma segunda leitura do preco (ponto flutuante, com o ponto virando virgula): com o preco "3.000", a tela
+    /// mostrava 3 e a ordem levava 3.000 (pentest final de 07/12/2026).
     private var recebidoDaOrdem: String {
-        guard let quantidade, let sell, let buy, let preco = Double(textoDoPreco.replacingOccurrences(of: ",", with: ".")), preco > 0 else { return "" }
-        // Na compra, o minimo exato que vai na ordem (valor pago dividido pelo preco, para cima).
-        if lado == .buy {
-            guard let minimo = minimoDaOrdem else { return "" }
-            return Fmt.agrupado(Saldos.decimal(minimo, casas: buy.decimals), casas: min(buy.decimals, 6), aparar: true)
-        }
-        return Fmt.agrupado(Saldos.decimal(quantidade, casas: sell.decimals) * preco, casas: min(buy.decimals, 6), aparar: true)
+        guard precoLido != nil, let buy, let minimo = minimoDaOrdem else { return "" }
+        return Fmt.agrupado(Saldos.decimal(minimo, casas: buy.decimals), casas: min(buy.decimals, 6), aparar: true)
     }
 
     // MARK: O botao
@@ -896,22 +1051,32 @@ final class Troca: @unchecked Sendable {
             if recebeExato, resolvendo { return (Textos.t("Buscando o melhor preço"), false) }
             return (Textos.t("Digite um valor"), false)
         }
+        // Editando e so o "Refazer quando vencer" mudou: gravar nao assina nada nem vai a rede, e o botao "Salvar" liga sempre
+        // que a mudanca vale, mesmo com o preco longe do mercado de agora (para ligar ou desligar o refazer), como no iOS. As
+        // regras do formulario valido ficam no proprio `soRefazer` (valor, minimo, carteira e rede da ordem).
+        if modo == .limite, soRefazer != nil { return (Textos.t("Salvar"), true) }
+        // A da 1inch e as gemeas: o Editar so grava o interruptor, e nada mais liga o botao (como no iOS).
+        if modo == .limite, edicao?.editaSoRefazer == true { return (Textos.t("Salvar"), false) }
         if passou { return (preencher(Textos.t("Saldo de %@ insuficiente"), sell?.symbol ?? ""), false) }
         if modo == .limite {
             if case .muitoAbaixo = conferencia {
                 return (lado == .buy ? Textos.t("Preço muito acima do mercado") : Textos.t("Preço muito abaixo do mercado"), false)
             }
+            // Sem livro que negocie o par (`suporteDosLivros`), nao ha ordem a revisar: o aviso na tela diz por que.
+            // Editando e so o "Refazer quando vencer" mudou: o botao diz o que faz (grava, sem cancelar nem assinar), como no iOS.
             return (edicao != nil ? Textos.t("Revisar a mudança") : Textos.t("Revisar ordem"),
-                    motor.supportsLimitOrders && minimoDaOrdem != nil && precoConfirmado)
+                    motor.supportsLimitOrders && minimoDaOrdem != nil && precoConfirmado && !opcoesDeLivro.isEmpty)
         }
         guard let atual = cotacaoAtual, !cotando || cotacao != nil else { return (Textos.t("Buscando o melhor preço"), false) }
         // Sem comparacao, so com o aceite, tambem em partes (pedido do dono, 05/11/2026).
-        let semAceite = atual.unanchored && !aceitouSemComparacao
+        // Abaixo do preco de mercado (acima de 5%): so com o aceite (decisao do dono em 08/12/2026).
+        let semAceite = (atual.unanchored && !aceitouSemComparacao) || !aceitouAbaixoDoMercado
         if emPartes, atual.parts != nil { return (Textos.t("Revisar troca em partes"), !semAceite) }
+        // Impacto a partir de 5% e, desde 09/12/2026 (decisao do dono), tambem a partir de 15%: so com o aceite, como no iOS.
+        // Antes, a partir de 15% o botao dizia "Impacto no preço alto demais" e ficava apagado.
         let nivel = PriceImpact.level(atual.priceImpactPercent)
-        if nivel == .blocked { return (Textos.t("Impacto no preço alto demais"), false) }
         let titulo = atual.needsApproval ? preencher(Textos.t("Autorizar %@ e trocar"), sell?.symbol ?? "") : Textos.t("Revisar troca")
-        return (titulo, (nivel == .confirm ? aceitouImpacto : true) && !semAceite)
+        return (titulo, (nivel.needsAcceptance ? aceitouImpacto : true) && !semAceite && aceitouTaxa)
     }
 
     // MARK: Revisar
@@ -922,15 +1087,25 @@ final class Troca: @unchecked Sendable {
         let numero = trava.withLock { () -> Int? in
             acompanharCarteira()
             erroDoPlano = nil
-            guard etapa == .formulario, botao.ligado, let carteira, !carteira.isWatchOnly, let chain, let conta = carteira.account(chain),
+            // So o "Refazer quando vencer" mudou: o botao liga para "troca.salvarRefazer", nunca para uma revisao que pularia as
+            // regras do preco (o "Salvar" liga sem elas).
+            // A da 1inch e as gemeas: a revisao cancelaria so uma ordem e criaria outra so na CoW. Nunca sai daqui (o botao ja
+            // fica apagado; esta e a segunda trava, como no iOS).
+            guard etapa == .formulario, soRefazer == nil, edicao?.editaSoRefazer != true, botao.ligado, let carteira, !carteira.isWatchOnly,
+                  let chain, let conta = carteira.account(chain),
                   let sell, let buy, let quantidade, !quantidade.isZero else { return nil }
             switch modo {
             case .agora:
                 guard let cotada = cotacaoAtual, cotada.amountIn == quantidade, cotada.sell.id == sell.id, cotada.buy.id == buy.id else { return nil }
                 let partes = emPartes && cotada.parts != nil
-                operacao = .troca(TradeRequest(walletID: carteira.id, chain: chain, account: conta, sell: sell, buy: buy, amountIn: quantidade,
-                                               slippageBasisPoints: toleranciaAgora(), inParts: partes,
-                                               acceptsUnanchored: cotada.unanchored && aceitouSemComparacao), cotada)
+                var pedido = TradeRequest(walletID: carteira.id, chain: chain, account: conta, sell: sell, buy: buy, amountIn: quantidade,
+                                          slippageBasisPoints: toleranciaAgora(), inParts: partes,
+                                          acceptsUnanchored: cotada.unanchored && aceitouSemComparacao)
+                pedido.acceptedTransferFeeBps = taxaAceita
+                pedido.acceptedBelowMarketBps = cotada.belowMarketBps(inParts: partes) != nil && aceitouAbaixoDoMercado ? abaixoDoMercadoAceito?.deviationBps : nil
+                // O impacto aceito na faixa vermelha (a partir de 15%): o motor confere no plano, contra a cotacao e a recotacao.
+                pedido.acceptedPriceImpactBps = PriceImpact.acceptedBps(accepted: impactoAceito, current: cotada.priceImpactPercent)
+                operacao = .troca(pedido, cotada)
                 cancelarAntes = nil
             case .limite:
                 guard let minimo = minimoDaOrdem else { return nil }
@@ -949,12 +1124,53 @@ final class Troca: @unchecked Sendable {
         await montar(numero)
     }
 
+    /// Editando: a ordem da tela e exatamente a aberta, e so o "Refazer quando vencer" mudou (`LimitRenewOnlyEdit.change`, a
+    /// mesma regra do iOS, pelos valores em unidades da rede). A renovacao nao entra: ela muda o prazo. nil: a edicao segue como
+    /// sempre. Chamar com a trava.
+    private var soRefazer: LimitRenewOnlyEdit.Change? {
+        guard modo == .limite, let edicao, !renovacao, let carteira, !carteira.isWatchOnly, edicao.carteira == carteira.id,
+              let chain, let conta = carteira.account(chain), let sell, let buy, let quantidade, let minimo = minimoDaOrdem else { return nil }
+        // O livro e o da ordem aberta (a edicao nao mostra o seletor): nas duas com a irma da 1inch, senao o dela. Os registros
+        // das gemeas e da ordem da 1inch sao os de agora (a lista os atualiza a cada leitura), como no iOS.
+        let pedido = LimitOrderRequest(walletID: carteira.id, chain: chain, account: conta, sell: sell, buy: buy, amountIn: quantidade,
+                                       minimumOut: minimo, validFor: validade,
+                                       venue: LimitRenewOnlyEdit.venue(of: edicao.ordem, sibling: edicao.irma))
+        return LimitRenewOnlyEdit.change(order: edicao.ordem, request: pedido, shownValidFor: prazoDaEdicao,
+                                         wasRenewing: Renovacoes.renova(edicao.ordem.id), renew: refazer && podeRefazer,
+                                         sibling: edicao.irma,
+                                         twins: Ordens.gemeas().filter { $0.walletID == carteira.id && $0.chainID == chain.id },
+                                         oneInchRecords: Ordens.registrosUmInch().filter { $0.walletID == carteira.id && $0.chainID == chain.id })
+    }
+
+    /// "troca.salvarRefazer": so o "Refazer quando vencer" da ordem em edicao mudou. Grava ou tira o registro dela, sem rede,
+    /// sem taxa e sem assinatura; a tela mostra o aviso (`salvo`) e fecha. A gravacao recusada fica no formulario, e nada muda.
+    func salvarRefazer() {
+        let mudanca = trava.withLock { () -> LimitRenewOnlyEdit.Change? in
+            acompanharCarteira()
+            erroDoPlano = nil
+            salvo = nil
+            guard etapa == .formulario, botao.ligado else { return nil }
+            return soRefazer
+        }
+        guard let mudanca else { return }
+        // O aviso do fim do prazo segue a regra do envio: a carteira com passphrase fica sem ele.
+        let avisar = Sessao.shared.metadata.selectedWallet?.hasPassphrase == false
+        do {
+            try Renovacoes.mudarSoRefazer(mudanca, avisar: avisar)
+        } catch {
+            trava.withLock { erroDoPlano = Textos.t("Não foi possível salvar agora. Tente de novo.") }
+            return
+        }
+        trava.withLock { salvo = LimitRenewOnlyEdit.saved(mudanca) }
+    }
+
     /// Cancelar uma ordem aberta: a revisao do cancelamento, sem formulario.
     func cancelar(_ ordem: OpenOrder) async {
         let numero = trava.withLock { () -> Int? in
             acompanharCarteira()
             guard etapa == .formulario, carteira?.isWatchOnly == false, let via = Ordens.maisSeguro(ordem.cancellations) else { return nil }
             operacao = .cancelar(ordem, via)
+            sobraDoCancelamento = nil
             cancelarAntes = nil
             ativosDaRevisao = (Ordens.resolver(ordem.sellAssetID, listado: ordem.sell, rede: ordem.chain),
                                Ordens.resolver(ordem.buyAssetID, listado: ordem.buy, rede: ordem.chain))
@@ -966,9 +1182,59 @@ final class Troca: @unchecked Sendable {
         await montar(numero)
     }
 
+    /// Retirar uma autorizacao (tela Autorizacoes ou o cartao da troca que falhou): a revisao e a assinatura da troca.
+    /// Retomar a troca de ordem cujo cancelamento a rede provou (M4, como no iOS): a revisao da ordem nova direto na etapa 2,
+    /// com as referencias do cancelamento vindas do registro. Todas as conferencias de hoje sao refeitas no plano (suporte do
+    /// par, prova de que a antiga nao executou, saldo, autorizacao, preco). Nada e criado nem assinado sem o dono.
+    func retomar(_ registro: LimitRenewal) async {
+        let numero = trava.withLock { () -> Int? in
+            acompanharCarteira()
+            guard etapa == .formulario, let carteira, !carteira.isWatchOnly, carteira.id == registro.walletID,
+                  let substituicao = registro.replacement, let rede = Chain.all.first(where: { $0.id == registro.chainID }),
+                  let conta = carteira.account(rede), let antiga = LimitReplacements.oldOrder(registro, chain: rede),
+                  let venda = Ordens.resolver(registro.sellAssetID, listado: TokenRegistry.tokens.first { $0.id == registro.sellAssetID }, rede: rede),
+                  let compra = Ordens.resolver(registro.buyAssetID, listado: TokenRegistry.tokens.first { $0.id == registro.buyAssetID }, rede: rede)
+            else { return nil }
+            operacao = .limite(LimitOrderRequest(
+                walletID: carteira.id, chain: rede, account: conta, sell: venda, buy: compra, amountIn: registro.amountIn,
+                minimumOut: registro.minimumOut, validFor: registro.validFor == CoWProtocol.untilCancelledValidity ? nil : registro.validFor,
+                venue: registro.book))
+            cancelarAntes = (antiga, .onchain)
+            refazer = substituicao.renewLimit == true
+            substitui = substituicao.oldOrderID
+            ativosDaRevisao = (venda, compra)
+            valorEmMoeda = nil
+            let numero = comecarRevisao()
+            cancelou = true
+            cancelamentosCoWEnviados = substituicao.cowCancel.map { [$0] } ?? []
+            cancelamentosEnviados = substituicao.oneInchCancel.map { [$0] } ?? []
+            return numero
+        }
+        guard let numero else { return }
+        avisar()
+        await montar(numero)
+    }
+
+    func retirar(_ autorizacao: TradeAllowance, rede: Chain) async {
+        let numero = trava.withLock { () -> Int? in
+            acompanharCarteira()
+            guard etapa == .formulario, let carteira, !carteira.isWatchOnly, carteira.account(rede) != nil else { return nil }
+            operacao = .retirar(autorizacao, rede)
+            sobraDoCancelamento = nil
+            cancelarAntes = nil
+            ativosDaRevisao = (autorizacao.asset, nil)
+            valorEmMoeda = nil
+            return comecarRevisao()
+        }
+        guard let numero else { return }
+        avisar()
+        await montar(numero)
+    }
+
     /// Chamar com a trava.
     private func comecarRevisao() -> Int {
         cancelou = false
+        faseAConcluida = false
         plano = nil
         erroDaRevisao = nil
         falhaDaMontagem = nil
@@ -978,12 +1244,17 @@ final class Troca: @unchecked Sendable {
         motivoDaRecusa = nil
         notasDaRecusa = []
         ordemRecusada = nil
+        tituloDaRecusa = nil
+        abaixoNaEdicao = nil
+        aceitouAbaixoNaEdicao = false
         notaDaEnviada = nil
         situacao = .pending
         situacoes = [:]
         parcial = false
         andamento = nil
         semAndamento = false
+        progresso = nil
+        salvo = nil
         rodada += 1
         etapa = .montando
         return rodada
@@ -1014,48 +1285,160 @@ final class Troca: @unchecked Sendable {
         }
         // A rede da conta conferida de novo antes, como o Receber a cada abertura: a compra chegaria nesta conta (15/11/2026, e a
         // revisao de seguranca), como no iOS. Numa EVM, tambem as outras EVM marcadas, como o Receber e a ponte.
+        // Corre junto com a poda e o plano (C6, 08/12/2026) e e esperada antes de a revisao aparecer, como no iOS.
+        var conferencia: Task<Void, Never>?
         if !operacao.cancela, !carteira.isWatchOnly {
             if rede == .tron {
-                _ = await Sessao.shared.conferirTron(carteira.id).value
+                let tarefa = Sessao.shared.conferirTron(carteira.id)
+                conferencia = Task { _ = await tarefa.value }
             } else {
                 let marcadas = rede.family == .evm ? Set((carteira.foreignControl ?? [:]).keys.filter { Chain.find($0)?.family == .evm }) : []
-                _ = await Sessao.shared.conferirControle(carteira.id, redes: marcadas.union([rede.id])).value
+                let tarefa = Sessao.shared.conferirControle(carteira.id, redes: marcadas.union([rede.id]))
+                conferencia = Task { _ = await tarefa.value }
             }
         }
         // A fila de nonces EVM desta conta, sem o que a rede ja confirmou, entra no pedido: o
         // planejador sabe o que este aparelho ja transmitiu.
         await FilaDeNonces.podar(carteira: carteira.id, rede: rede, endereco: conta.address)
-        let fila = FilaDeNonces.fila(Sessao.shared.metadata, carteira: carteira.id, rede: rede, endereco: conta.address)
+        // A fila e lida DEPOIS de cada espera, na hora de montar (revisao final de 08/12/2026, A1, como no iOS): a copia lida
+        // antes da espera automatica saia velha quando a poda tirava, no meio da espera, uma transacao descartada, e o
+        // planejador devolvia o nonce seguinte com um buraco (a transacao ficava presa e podia executar tarde).
+        // `depoisDeEspera`: houve espera longa depois da ultima poda (a prova do cancelamento), e a fila e podada de novo.
+        func filaAgora(depoisDeEspera: Bool = false) async -> PendingNonceQueue? {
+            if depoisDeEspera { await FilaDeNonces.podar(carteira: carteira.id, rede: rede, endereco: conta.address) }
+            return FilaDeNonces.fila(Sessao.shared.metadata, carteira: carteira.id, rede: rede, endereco: conta.address)
+        }
         // Uma transacao anterior desta conta que a rede ainda nao viu, ou que tira o mesmo ativo e ainda nao
         // confirmou: o plano pularia o nonce dela, ou leria o saldo de antes dela (auditoria de 03/11/2026).
         // A transacao nao vista so pesa no plano com transacao na cadeia: conferida de novo depois de montar.
-        if let motivo = FilaDeNonces.motivoDoBloqueio(carteira: carteira.id, rede: rede, endereco: conta.address, ativo: operacao.vendido,
-                                                      usaNonce: false) {
-            trava.withLock { falhou(motivo) }
+        // A fila segurando: a revisao confere sozinha, de 5 em 5 segundos por ate um minuto, e segue quando a conta solta
+        // (revisao de 08/12/2026, como o envio e o iOS). Antes o dono via o texto e tinha de tocar de novo, minutos depois
+        // de uma troca ja confirmada. Passado o minuto, o aviso volta para o formulario, e o nucleo continua conferindo a
+        // cada 10 segundos e apaga o aviso quando a conta solta (`vigiarFila`).
+        let motivoDaFila = { FilaDeNonces.motivoDoBloqueio(carteira: carteira.id, rede: rede, endereco: conta.address, ativo: operacao.vendido,
+                                                           usaNonce: false) }
+        if motivoDaFila() != nil {
+            trava.withLock { conferindoFila = true }
+            avisar()
+            let limite = Date().addingTimeInterval(Envio.esperaDaFila)
+            while Date() < limite {
+                try? await Task.sleep(nanoseconds: Envio.passoDaFila)
+                guard trava.withLock({ rodada == numero && etapa == .montando }) else { break }
+                await FilaDeNonces.podar(carteira: carteira.id, rede: rede, endereco: conta.address)
+                if motivoDaFila() == nil { break }
+            }
+            trava.withLock { conferindoFila = false }
+            avisar()
+        }
+        if let motivo = motivoDaFila() {
+            let voltou = trava.withLock { () -> Bool in
+                guard rodada == numero, etapa == .montando else { return false }
+                falhou(motivo)
+                return erroDoPlano == motivo
+            }
+            if voltou { vigiarFila(motivo, carteira: carteira.id, rede: rede, endereco: conta.address, ativo: operacao.vendido) }
             return
         }
         do {
             let novo: SigningPlan
             switch operacao {
             case .troca(let r, let cotada):
-                novo = try await motor.plan(TradeRequest(walletID: r.walletID, chain: r.chain, account: r.account, sell: r.sell, buy: r.buy,
-                                                         amountIn: r.amountIn, slippageBasisPoints: r.slippageBasisPoints, nonceQueue: fila,
-                                                         inParts: r.inParts, acceptsUnanchored: r.acceptsUnanchored), quote: cotada)
+                var pedido = TradeRequest(walletID: r.walletID, chain: r.chain, account: r.account, sell: r.sell, buy: r.buy,
+                                          amountIn: r.amountIn, slippageBasisPoints: r.slippageBasisPoints, nonceQueue: await filaAgora(),
+                                          inParts: r.inParts, acceptsUnanchored: r.acceptsUnanchored)
+                pedido.acceptedTransferFeeBps = r.acceptedTransferFeeBps
+                pedido.acceptedBelowMarketBps = r.acceptedBelowMarketBps
+                pedido.acceptedPriceImpactBps = r.acceptedPriceImpactBps
+                novo = try await motor.plan(pedido, quote: cotada)
             case .limite(let r):
                 // Editando, depois do cancelamento confirmado: a ordem antiga sai da soma das abertas.
-                let substitui = trava.withLock { cancelou ? cancelarAntes?.ordem.id : nil }
+                let antiga = trava.withLock { cancelou ? cancelarAntes?.ordem : nil }
+                // Renovando as gemeas: a da 1inch antiga tem de estar cancelada na rede antes da nova, como no iOS.
+                // A prova do cancelamento dela (a transacao guardada) e os registros da 1inch da carteira (a soma das abertas e o
+                // sorteio da faixa nova), como no iOS.
+                let gemeaAntiga = antiga.flatMap { Self.gemea(de: $0) }
+                let registros = Ordens.registrosUmInch().filter { $0.walletID == carteira.id && $0.chainID == r.chain.id }
+                // A da 1inch antiga (a gemea, ou a ordem so da 1inch renovada): a faixa e o cancelamento enviado, para a mesma
+                // conferencia contra a corrida (revisao de 07/12/2026, como no iOS). Antes, a ordem so da 1inch renovava sem ela.
+                let enviados = trava.withLock { cancelamentosEnviados }
+                var faixaUmInch = gemeaAntiga?.oneInchSlot
+                var cancelamentoUmInch = gemeaAntiga.flatMap { Self.referenciaDoCancelamento(hash: $0.oneInchHash, enviados: enviados) }
+                if let antiga, antiga.venue == .oneInch {
+                    faixaUmInch = Self.faixaUmInch(de: antiga)
+                    cancelamentoUmInch = Self.referenciaDoCancelamento(hash: antiga.id, enviados: enviados)
+                    guard faixaUmInch != nil else { throw SendEngineError.message(DualLimitTexts.oldOneInchUnknown) }
+                }
+                if let faixa = faixaUmInch {
+                    if try await conferirUmInchEncerrada(motor, conta: conta, faixa: faixa, cancelamento: cancelamentoUmInch, numero: numero) {
+                        cancelamentoUmInch?.proved = true
+                    }
+                }
+                // A ordem antiga da CoW: a nova so e montada com a prova de que ela nao executou alem do que a lista mostrava
+                // quando o dono abriu a edicao (o `invalidateOrder` grava o maximo por cima do que havia). Espera o bloco do
+                // cancelamento ficar definitivo. Executou, ou sem prova: o motor recusa com o texto, e nada novo e montado
+                // (pentest final de 07/12/2026, como no iOS).
+                var cancelamentoCoW: CoWCancelReference?
+                var vendidoMostrado = BigUInt()
+                if let antiga, antiga.venue == .cow, antiga.chain.family == .evm, antiga.id.hasPrefix("0x"),
+                   let uid = Hex.decode(antiga.id), uid.count == CoWProtocol.uidLength {
+                    vendidoMostrado = (antiga.totalSell ?? antiga.remainingSell).subtractingReportingUnderflow(antiga.remainingSell) ?? BigUInt()
+                    cancelamentoCoW = trava.withLock { cancelamentosCoWEnviados.first { $0.uid == uid } }
+                        ?? Ordens.gemeas().first { $0.cowUID.lowercased() == antiga.id.lowercased() }.flatMap(CoWCancelReference.init(twin:))
+                    if try await conferirCoWCancelada(motor, conta: conta, cancelamento: cancelamentoCoW, vendido: vendidoMostrado, numero: numero) {
+                        cancelamentoCoW?.proved = true
+                    }
+                }
+                let fila = await filaAgora(depoisDeEspera: antiga != nil)
                 novo = try await motor.planLimitOrder(LimitOrderRequest(walletID: r.walletID, chain: r.chain, account: r.account, sell: r.sell,
                                                                         buy: r.buy, amountIn: r.amountIn, minimumOut: r.minimumOut,
-                                                                        validFor: r.validFor, nonceQueue: fila, replacing: substitui, venue: r.venue))
+                                                                        validFor: r.validFor, nonceQueue: fila, replacing: antiga?.id, venue: r.venue,
+                                                                        replacingOneInchSlot: faixaUmInch,
+                                                                        backgroundWatch: !carteira.hasPassphrase,
+                                                                        replacingOneInchCancel: cancelamentoUmInch,
+                                                                        oneInchRecords: registros,
+                                                                        replacingCoWCancel: cancelamentoCoW,
+                                                                        replacingShownSold: vendidoMostrado))
             case .cancelar(let ordem, let via):
-                novo = try await motor.planCancel(ordem, walletID: carteira.id, account: conta, via: via, nonceQueue: fila)
+                // Editando ou renovando as gemeas: antes de cancelar a da CoW (o primeiro passo), a da 1inch antiga tem de estar
+                // encerrada na rede, com a conferencia do segundo passo (revisao de seguranca de 07/12/2026, como no iOS).
+                let primeiroPasso = trava.withLock { cancelarAntes != nil && !cancelou }
+                // Antes de cancelar a antiga: os livros negociam o par da ordem nova, no livro pedido? Sem isso, a antiga
+                // saia cancelada e a nova era recusada na etapa 2 (a CoW que nao negocia o token), e o dono ficava sem
+                // ordem (revisao de 08/12/2026, como no iOS). Cancelar sozinho nunca passa por aqui.
+                if primeiroPasso, case .limite(let nova)? = trava.withLock({ self.operacao }) {
+                    // Aqui a falta de resposta nao vira "aberto": sem saber se a CoW negocia o par, a antiga nao e cancelada.
+                    guard let suporte = await motor.limitOrderSupportIfAnswered(sell: nova.sell, buy: nova.buy) else {
+                        throw SendEngineError.message(LimitOrderPairSupport.unanswered)
+                    }
+                    let oferecidos = LimitOrderVenue.options(chain: nova.chain, sell: nova.sell, buy: nova.buy, cold: false, support: suporte)
+                    if suporte != .open, !oferecidos.contains(nova.venue) {
+                        throw SendEngineError.message(suporte.notice(oneInchOffered: oferecidos.contains(.oneInch)) ?? Textos.t("Não foi possível montar agora. Tente de novo."))
+                    }
+                }
+                if primeiroPasso, let gemea = Self.gemea(de: ordem) {
+                    // O cancelamento da 1inch que acabou de sair ("Renovar todas" o manda antes): espera ele confirmar. A da
+                    // 1inch ainda aberta, executada, ou encerrada sem prova possivel: o erro vem aqui, antes de cancelar a da
+                    // CoW. O bloco ainda nao definitivo nao segura mais este passo (pentest final de 07/12/2026, como no iOS):
+                    // a da CoW ficava viva de 13 a 40 minutos a espera da prova da 1inch, e podia executar nesse tempo. As
+                    // duas provas (a da 1inch e a da CoW) rodam na etapa 2, depois dos dois cancelamentos, antes da ordem nova.
+                    let referencia = Self.referenciaDoCancelamento(hash: gemea.oneInchHash, enviados: trava.withLock { cancelamentosEnviados })
+                    if let transacao = referencia?.transaction, referencia?.proved != true {
+                        _ = await CancellationWait.untilConfirmed(transacao, chain: rede)
+                    }
+                    _ = try await motor.requireOneInchClosed(account: conta, slot: gemea.oneInchSlot, cancel: referencia)
+                }
+                novo = try await motor.planCancel(ordem, walletID: carteira.id, account: conta, via: via,
+                                                  nonceQueue: await filaAgora(depoisDeEspera: primeiroPasso))
+            case .retirar(let autorizacao, _):
+                novo = try await motor.planRevoke(autorizacao, walletID: carteira.id, account: conta, nonceQueue: await filaAgora())
             }
             let naoVista = FilaDeNonces.motivoDoBloqueio(carteira: carteira.id, rede: rede, endereco: conta.address, ativo: nil,
                                                          usaNonce: novo.transactions.contains { $0 is EVMTransaction })
+            await conferencia?.value
             trava.withLock {
                 guard rodada == numero, etapa == .montando else { return }
-                guard confere(novo) else {
-                    falhou(Textos.t("O plano montado não confere com a troca pedida. Nada foi assinado."))
+                if let motivo = naoConfere(novo) {
+                    falhou(motivo)
                     return
                 }
                 if let naoVista {
@@ -1063,8 +1446,13 @@ final class Troca: @unchecked Sendable {
                     return
                 }
                 plano = novo
+                // Plano novo, aceite novo.
+                aceitouRevisao = false
+                revisaoEquivalente = []
+                idDaRevisao = novo.id.uuidString
                 etapa = .revisao
             }
+            agendarRenovacao(numero, plano: novo)
         } catch {
             // A fila a frente da rede nao e apagada aqui: a poda de antes do plano ja tira, no prazo dela, a transacao que a rede
             // descartou. Apagar tudo numa leitura so (dois nos atrasados logo depois de uma confirmacao) fazia o plano seguinte reusar
@@ -1072,6 +1460,80 @@ final class Troca: @unchecked Sendable {
             trava.withLock {
                 guard rodada == numero, etapa == .montando else { return }
                 falhou((error as? LocalizedError)?.errorDescription ?? Textos.t("Não foi possível montar agora. Tente de novo."))
+            }
+        }
+    }
+
+    /// Item 5 (09/12/2026, como no iOS): a ordem limite nova na revisao monta o plano de novo em silencio pouco antes de ele
+    /// vencer (`renovarDepois`). A mesma revisao (as mesmas linhas, valores, taxas, avisos e o texto do aceite): troca calada,
+    /// e o aceite fica. Diferente: a tela mostra a nova, e o aceite cai, como numa remontagem. Falhou (a rede, a fila
+    /// segurando): nada muda, e o confirmar remonta como sempre quando o plano vence. A edicao e a renovacao (a antiga ja
+    /// cancelada) ficam de fora.
+    private func agendarRenovacao(_ numero: Int, plano: SigningPlan) {
+        guard plano.review.kind == .limitOrder else { return }
+        let id = plano.id, criado = plano.createdAt
+        Task { [weak self] in
+            let espera = criado.addingTimeInterval(Self.renovarDepois).timeIntervalSinceNow
+            if espera > 0 { try? await Task.sleep(nanoseconds: UInt64(espera * 1_000_000_000)) }
+            await self?.renovarEmSilencio(numero, plano: id)
+        }
+    }
+
+    private func renovarEmSilencio(_ numero: Int, plano id: UUID) async {
+        let preparo = trava.withLock { () -> (LimitOrderRequest, WalletMeta)? in
+            guard rodada == numero, etapa == .revisao, plano?.id == id, !assinando, cancelarAntes == nil, !cancelou,
+                  case .limite(let pedido)? = atual, let carteira else { return nil }
+            return (pedido, carteira)
+        }
+        guard let (r, carteira) = preparo, let motor = TradeEngines.engine(for: r.chain), let conta = carteira.account(r.chain) else { return }
+        await FilaDeNonces.podar(carteira: carteira.id, rede: r.chain, endereco: conta.address)
+        guard FilaDeNonces.motivoDoBloqueio(carteira: carteira.id, rede: r.chain, endereco: conta.address, ativo: r.sell, usaNonce: false) == nil
+        else { return }
+        let registros = Ordens.registrosUmInch().filter { $0.walletID == carteira.id && $0.chainID == r.chain.id }
+        let fila = FilaDeNonces.fila(Sessao.shared.metadata, carteira: carteira.id, rede: r.chain, endereco: conta.address)
+        guard let novo = try? await motor.planLimitOrder(LimitOrderRequest(walletID: r.walletID, chain: r.chain, account: r.account, sell: r.sell,
+                                                                         buy: r.buy, amountIn: r.amountIn, minimumOut: r.minimumOut,
+                                                                         validFor: r.validFor, nonceQueue: fila, venue: r.venue,
+                                                                         backgroundWatch: !carteira.hasPassphrase, oneInchRecords: registros))
+        else { return }
+        guard FilaDeNonces.motivoDoBloqueio(carteira: carteira.id, rede: r.chain, endereco: conta.address, ativo: nil,
+                                            usaNonce: novo.transactions.contains { $0 is EVMTransaction }) == nil else { return }
+        // A conta conferida de novo, como na montagem (a compra chegaria nela).
+        if !carteira.isWatchOnly {
+            let marcadas = r.chain.family == .evm ? Set((carteira.foreignControl ?? [:]).keys.filter { Chain.find($0)?.family == .evm }) : []
+            _ = await Sessao.shared.conferirControle(carteira.id, redes: marcadas.union([r.chain.id])).value
+        }
+        let trocou = trava.withLock { () -> Bool in
+            guard rodada == numero, etapa == .revisao, !assinando, let mostrado = plano, mostrado.id == id, naoConfere(novo) == nil else { return false }
+            if novo.review == mostrado.review {
+                revisaoEquivalente.insert(mostrado.id.uuidString)
+            } else {
+                // Diferente: o que a tela mostra muda, e o aceite cai, como numa remontagem.
+                revisaoEquivalente = []
+                idDaRevisao = novo.id.uuidString
+                aceitouRevisao = false
+            }
+            plano = novo
+            return true
+        }
+        guard trocou else { return }
+        avisar()
+        agendarRenovacao(numero, plano: novo)
+    }
+
+    /// Com o aviso da fila no formulario: confere de novo a cada 10 segundos, por ate 10 minutos, e apaga o aviso quando a
+    /// conta solta. So apaga o aviso que e o da fila: outro erro que tenha entrado no lugar fica.
+    private func vigiarFila(_ mostrado: String, carteira: UUID, rede: Chain, endereco: String, ativo: Asset?) {
+        Task { [weak self] in
+            for _ in 0..<60 {
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                guard let self, self.trava.withLock({ self.etapa == .formulario && self.erroDoPlano == mostrado }) else { return }
+                await FilaDeNonces.podar(carteira: carteira, rede: rede, endereco: endereco)
+                guard FilaDeNonces.motivoDoBloqueio(carteira: carteira, rede: rede, endereco: endereco, ativo: ativo, usaNonce: false) == nil
+                else { continue }
+                self.trava.withLock { if self.erroDoPlano == mostrado { self.erroDoPlano = nil } }
+                self.avisar()
+                return
             }
         }
     }
@@ -1088,8 +1550,11 @@ final class Troca: @unchecked Sendable {
         // O plano nao saiu: o aceite da cotacao sem comparacao vale de novo so com outro toque, como no iOS.
         semComparacaoAceita = nil
         semComparacaoCaiu = false
+        abaixoDoMercadoAceito = nil
+        abaixoDoMercadoCaiu = false
         etapa = .formulario
         operacao = nil
+        sobraDoCancelamento = nil
         cancelarAntes = nil
         plano = nil
     }
@@ -1097,24 +1562,39 @@ final class Troca: @unchecked Sendable {
     /// Desta carteira, desta rede e do tipo pedido; vende o ativo pedido, nunca mais que o valor;
     /// garante pelo menos o minimo mostrado do ativo comprado; e o que entra vai para a propria
     /// conta (auditoria 2, M1). O cancelamento nao move valor. Chamar com a trava.
-    private func confere(_ plano: SigningPlan) -> Bool {
-        guard let atual, let carteira, plano.walletID == carteira.id, plano.chain.id == atual.rede.id else { return false }
+    private func confere(_ plano: SigningPlan) -> Bool { naoConfere(plano) == nil }
+
+    /// Por que o plano nao e o que a tela pediu, no texto que a tela mostra; `nil` quando confere. A conferencia e a mesma de
+    /// sempre e nada dela afrouxou: o minimo e o que a cotacao mostrou (`TradeQuote.minimumOut`), o mesmo numero que o motor
+    /// exige da recotacao. So o texto muda quando a troca garante menos que esse minimo: e o preco que andou, e a tela pede
+    /// outra cotacao em vez de dizer que o plano nao confere, como no iOS (visto no aparelho do dono em 07/12/2026). Chamar
+    /// com a trava.
+    private func naoConfere(_ plano: SigningPlan) -> String? {
+        let diferente = Textos.t("O plano montado não confere com a troca pedida. Nada foi assinado.")
+        guard let atual, let carteira, plano.walletID == carteira.id, plano.chain.id == atual.rede.id else { return diferente }
         do {
             switch atual {
             case .troca(let r, let cotada):
-                guard plano.review.kind == .swap, r.walletID == carteira.id else { return false }
-                try PlanIntentCheck.trade(plano.review, sell: r.sell, amountIn: r.amountIn, buy: r.buy, minimumOut: cotada.minimumOut(inParts: r.inParts),
-                                          owner: r.account.address, chain: r.chain)
+                guard plano.review.kind == .swap, r.walletID == carteira.id else { return diferente }
+                do {
+                    try PlanIntentCheck.trade(plano.review, sell: r.sell, amountIn: r.amountIn, buy: r.buy,
+                                              minimumOut: cotada.minimumOut(inParts: r.inParts), owner: r.account.address, chain: r.chain)
+                } catch PlanIntentCheck.Mismatch.belowMinimum {
+                    return Textos.t("O preço mudou desde a cotação. Atualize para ver o preço de agora.")
+                }
             case .limite(let r):
-                guard plano.review.kind == .limitOrder, r.walletID == carteira.id else { return false }
+                guard plano.review.kind == .limitOrder, r.walletID == carteira.id else { return diferente }
                 try PlanIntentCheck.trade(plano.review, sell: r.sell, amountIn: r.amountIn, buy: r.buy, minimumOut: r.minimumOut,
                                           owner: r.account.address, chain: r.chain)
             case .cancelar:
-                guard plano.review.kind == .cancelOrder, plano.review.outgoing == nil || plano.review.outgoing?.amount.isZero == true else { return false }
+                guard plano.review.kind == .cancelOrder, plano.review.outgoing == nil || plano.review.outgoing?.amount.isZero == true else { return diferente }
+            case .retirar(let autorizacao, _):
+                // Retirar ou reduzir: so `approve` ao contrato do token pedido, sem valor (`TradeAllowance.matches`, como no iOS).
+                guard autorizacao.matches(plano) else { return diferente }
             }
-            return true
+            return nil
         } catch {
-            return false
+            return diferente
         }
     }
 
@@ -1123,13 +1603,156 @@ final class Troca: @unchecked Sendable {
     /// O plano confere de novo, e plano vencido monta de novo. Carteira com passphrase: ela chega
     /// antes da biometria ou do PIN e o assinador confere. Cancelar uma ordem nao tira valor: nao
     /// pede a passphrase.
-    func assinar(_ credencial: Credencial, passphrase: SecureBytes?, folga: Int?) async throws {
+    /// O aceite da revisao (`PlanReview.acknowledgement`), marcado pela caixa de aceite da tela. Sai com cada plano novo.
+    private var aceitouRevisao = false
+    /// O plano renovado em silencio antes de vencer (item 5, 09/12/2026, como no iOS): os ids dos planos de antes com a mesma
+    /// revisao do de agora (o dono viu exatamente isso), e o id do primeiro deles (`Estado.Revisao.epoca`). Um plano novo
+    /// com a revisao diferente zera os dois.
+    private var revisaoEquivalente: Set<String> = []
+    private var idDaRevisao = ""
+    /// A assinatura em curso (do "troca.assinar" ate o envio comecar): o plano nao e renovado no meio dela, e o que vai a
+    /// rede e sempre o plano que ela leu.
+    private var assinando = false
+    /// Quanto antes de o plano vencer (`SigningPlan.lifetime`, 60 s) a revisao monta outro em silencio.
+    static let renovarDepois: TimeInterval = SigningPlan.lifetime - 10
+
+    /// A caixa de aceite da revisao ("troca.aceitarRevisao"): vale so para o plano que a tela mostrava (`plano`, o id dele).
+    /// Um plano novo (vencido e remontado) zera o aceite e nao herda a marca de outro.
+    func marcarAceiteDaRevisao(_ marcado: Bool, plano idDoPlano: String) {
+        trava.withLock {
+            guard etapa == .revisao, let plano, plano.review.acknowledgement != nil,
+                  plano.id.uuidString == idDoPlano || revisaoEquivalente.contains(idDoPlano) else { return }
+            aceitouRevisao = marcado
+        }
+    }
+
+    /// Renovando as gemeas de uma ordem nas duas: a faixa da 1inch antiga, do registro das gemeas da carteira (so se a da CoW
+    /// tem irma na lista).
+    static func faixaDaGemea(de ordem: OpenOrder) -> UInt64? {
+        gemea(de: ordem)?.oneInchSlot
+    }
+
+    /// O registro das gemeas da ordem da CoW (so se ela tem irma na lista).
+    static func gemea(de ordem: OpenOrder) -> DualLimitTwin? {
+        guard ordem.venue == .cow, ordem.siblingID != nil else { return nil }
+        return Ordens.gemeas().first { $0.cowUID.lowercased() == ordem.id.lowercased() }
+    }
+
+    /// O cancelamento da 1inch desta ordem para a prova (o `DualLimitTwinStore.cancelReference` do iOS): o que esta troca
+    /// enviou, o do registro das gemeas, o do registro da ordem e o da memoria, nesta ordem; o primeiro com a base vale.
+    /// Provado em qualquer um com a mesma transacao, vale provado.
+    static func referenciaDoCancelamento(hash: String, enviados: [OneInchCancelReference]) -> OneInchCancelReference? {
+        let hash = hash.lowercased()
+        let gemea = Ordens.gemeas().first { $0.oneInchHash.lowercased() == hash }
+        let registro = Ordens.registrosUmInch().first { $0.orderHash == hash }
+        let candidatos = enviados.filter { $0.hashText == hash }
+            + [gemea.flatMap(OneInchCancelReference.init(twin:)), registro.flatMap(OneInchCancelReference.init(record:)),
+               OneInchCancelMemory.reference(hash: hash)].compactMap { $0 }
+        guard var escolhido = candidatos.first(where: { $0.base != nil }) ?? candidatos.first else { return nil }
+        if candidatos.contains(where: { $0.transaction.lowercased() == escolhido.transaction.lowercased() && $0.proved }) { escolhido.proved = true }
+        return escolhido
+    }
+
+    /// A faixa de uma ordem da 1inch da lista: do registro local, ou dos traits da ordem (como no iOS).
+    static func faixaUmInch(de ordem: OpenOrder) -> UInt64? {
+        if let registro = Ordens.registrosUmInch().first(where: { $0.orderHash == ordem.id.lowercased() }) { return registro.slot }
+        guard let traits = ordem.oneInchOrder?.makerTraits ?? ordem.oneInchTwinTraits else { return nil }
+        let faixa = OneInchNonces.slot(ofNonce: OneInchProtocol.nonce(ofTraits: traits))
+        return OneInchNonces.slotRange.contains(faixa) ? faixa : nil
+    }
+
+    /// A da 1inch antiga encerrada na rede com a prova (`CancellationWait.untilOneInchClosed`), como no iOS: espera o bloco do
+    /// cancelamento ficar definitivo, com o texto da espera na tela. A prova lida agora vai ao registro; a gravacao recusada
+    /// vira nota. Devolve se a prova esta lida.
+    private func conferirUmInchEncerrada(_ motor: any TradeEngine, conta: DerivedAccount, faixa: UInt64,
+                                         cancelamento: OneInchCancelReference?, numero: Int) async throws -> Bool {
+        defer {
+            trava.withLock { esperandoDefinitivo = false }
+            avisar()
+        }
+        let provadaAgora = try await CancellationWait.untilOneInchClosed(motor, account: conta, slot: faixa, cancel: cancelamento, waiting: { [weak self] in
+            guard let self else { return }
+            let ainda = self.trava.withLock { () -> Bool in
+                guard self.rodada == numero, self.etapa == .montando else { return false }
+                self.esperandoDefinitivo = true
+                return true
+            }
+            if ainda { self.avisar() }
+        })
+        if provadaAgora, let cancelamento {
+            do {
+                try Self.anotarProvaUmInch(hash: cancelamento.hashText)
+            } catch {
+                trava.withLock { if !notasDaProva.contains(DualLimitTexts.proofNotSaved) { notasDaProva.append(DualLimitTexts.proofNotSaved) } }
+            }
+        }
+        return provadaAgora || cancelamento?.proved == true
+    }
+
+    /// A ordem antiga da CoW cancelada na rede com a prova de que nao executou antes (`CancellationWait.untilCoWCancelled`),
+    /// como no iOS: espera o bloco do cancelamento ficar definitivo, com o texto da espera na tela. A prova lida vai ao
+    /// registro das gemeas, se a ordem tem um. Devolve se a prova esta lida.
+    private func conferirCoWCancelada(_ motor: any TradeEngine, conta: DerivedAccount, cancelamento: CoWCancelReference?, vendido: BigUInt,
+                                      numero: Int) async throws -> Bool {
+        defer {
+            trava.withLock { esperandoDefinitivoCoW = false }
+            avisar()
+        }
+        let provadaAgora = try await CancellationWait.untilCoWCancelled(motor, account: conta, cancel: cancelamento, shownSold: vendido,
+                                                                        waiting: { [weak self] in
+            guard let self else { return }
+            let ainda = self.trava.withLock { () -> Bool in
+                guard self.rodada == numero, self.etapa == .montando else { return false }
+                self.esperandoDefinitivoCoW = true
+                return true
+            }
+            if ainda { self.avisar() }
+        })
+        if provadaAgora, let cancelamento {
+            let uid = cancelamento.uidText
+            Sessao.shared.alterarOuDepois { metadata in
+                guard var lista = metadata.dualTwins, let indice = lista.firstIndex(where: { $0.cowUID.lowercased() == uid }) else { return }
+                lista[indice].cowCancelProved = true
+                metadata.dualTwins = lista
+            }
+        }
+        return provadaAgora || cancelamento?.proved == true
+    }
+
+    /// O cancelamento da CoW na rede que saiu: a transacao e a base no registro das gemeas, se a ordem tem um (o
+    /// `DualLimitTwinStore.noteCoWCancel` do iOS), para o vigia provar que ela nao executou antes. A gravacao recusada volta
+    /// como erro; a etapa 2 da edicao usa a copia desta troca de qualquer jeito.
+    static func anotarCancelamentoCoW(_ referencia: CoWCancelReference) throws {
+        let uid = referencia.uidText
+        guard Ordens.gemeas().contains(where: { $0.cowUID.lowercased() == uid }) else { return }
+        try Sessao.shared.alterar { metadata in
+            guard var lista = metadata.dualTwins, let indice = lista.firstIndex(where: { $0.cowUID.lowercased() == uid }) else { return }
+            lista[indice].note(cowCancel: referencia)
+            metadata.dualTwins = lista
+        }
+    }
+
+    /// `mostrado`: o plano que a tela mostrava no toque ("plano" da revisao). Um plano renovado em silencio com a mesma revisao
+    /// vale; com a revisao diferente, nada e assinado e a tela mostra a nova (o dono nunca assina o que nao viu).
+    func assinar(_ credencial: Credencial, passphrase: SecureBytes?, folga: Int?, mostrado: String? = nil) async throws {
         defer { passphrase?.wipe() }
+        trava.withLock { assinando = true }
+        defer { trava.withLock { assinando = false } }
         let preparo = trava.withLock { () -> (SigningPlan, any TradeEngine, Int, Bool, Asset?)? in
             erroDaRevisao = nil
             guard etapa == .revisao, let plano, let atual, let motor = TradeEngines.engine(for: plano.chain) else { return nil }
+            if let mostrado, !mostrado.isEmpty, mostrado != plano.id.uuidString, !revisaoEquivalente.contains(mostrado) {
+                erroDaRevisao = Textos.t("Os dados da rede venceram. Confira de novo.")
+                return nil
+            }
             guard confere(plano) else {
                 erroDaRevisao = Textos.t("O plano montado não confere com a troca pedida. Nada foi assinado.")
+                return nil
+            }
+            // A ordem nas duas pede o aceite (`PlanReview.acknowledgement`: as duas podem executar, e vende o dobro), marcado na
+            // caixa da revisao, como no iOS. Sem a marca, nada e assinado.
+            if plano.review.acknowledgement != nil, !aceitouRevisao {
+                erroDaRevisao = Textos.t("Marque que entendeu que as duas ordens podem executar para continuar.")
                 return nil
             }
             if plano.isExpired() {
@@ -1184,28 +1807,96 @@ final class Troca: @unchecked Sendable {
     /// Envia o que foi assinado. Erro aqui nao quer dizer que nada saiu: a resposta pode ter se
     /// perdido depois de a rede (ou a CoW) receber. A tela diz isso e so oferece enviar de novo os
     /// mesmos bytes, que tem o mesmo id e nao pagam duas vezes.
-    private func transmitir(_ assinado: [SignedTransaction], plano: SigningPlan, motor: any TradeEngine, numero: Int) async {
+    /// `reenvio`: o "Enviar de novo" de um envio incerto; a ordem pode ja estar num livro, e o "Cancelar" nao e oferecido.
+    private func transmitir(_ assinado: [SignedTransaction], plano: SigningPlan, motor: any TradeEngine, numero: Int, reenvio: Bool = false) async {
+        // Antes de tudo, a revisao tem de ser a mesma que assinou: fechada no meio da assinatura (a rodada mudou), nada e
+        // gravado nem enviado. Antes o registro da ordem da 1inch era gravado primeiro, e a revisao fechada nesse instante
+        // deixava na lista uma ordem que nunca foi enviada (pentest final de 07/12/2026). Daqui em diante a etapa e
+        // "enviando", e a tela nao fecha.
         // O `cancelou` de quando o envio comecou: se a etapa 2 da edicao comecou enquanto ele estava em voo, o resultado
         // dele nao grava nada nela (nona passada da auditoria de 03/11/2026).
         let comeco = trava.withLock { () -> (Operacao, Bool)? in
             guard rodada == numero, let atual else { return nil }
             etapa = .enviando
+            progresso = nil
+            // O "Cancelar" so na ordem limite nova (nem no reenvio, nem na etapa 2 da edicao ou da renovacao: a antiga ja foi
+            // cancelada, e parar ali deixaria o dono sem a antiga e sem a nova), como no iOS.
+            if case .limite = atual, !reenvio, cancelarAntes == nil, !cancelou { paradaDoEnvio = LimitSubmitStop() } else { paradaDoEnvio = nil }
+            paradaAceita = false
             return (atual, cancelou)
         }
         guard let (operacao, cancelouAoComecar) = comeco else { return }
+        let parada = trava.withLock { paradaDoEnvio }
+        defer { trava.withLock { if paradaDoEnvio === parada { paradaDoEnvio = nil } } }
+        // A fila de nonces ANTES de qualquer outra anotacao e de qualquer envio (B3, revisao final de 08/12/2026, como no iOS):
+        // a gravacao recusada nao e mais engolida. Sem ela nada sai, e nada mais e gravado (o registro da 1inch, o da troca).
         if let conta = Sessao.shared.metadata.wallets.first(where: { $0.id == plano.walletID })?.account(plano.chain) {
             // A troca imediata na Ethereum sai pela rota privada (protecao de MEV), e a poda espera mais por ela. A
             // "em partes" e da CoW: a autorizacao e o embrulho dela saem pela publica.
             var trocaNaEthereum = false
             if case .troca(let r, _) = operacao { trocaNaEthereum = plano.chain.evmChainID == 1 && !r.inParts }
-            FilaDeNonces.anotar(carteira: plano.walletID, rede: plano.chain, endereco: conta.address, plano: plano, assinado: assinado,
-                                vende: operacao.vendido?.id, privada: trocaNaEthereum)
+            // O cancelamento da 1inch na Ethereum tambem sai pela rota privada (revisao de 07/12/2026, como no iOS).
+            if case .cancelar(let ordem, .onchain) = operacao, ordem.venue == .oneInch { trocaNaEthereum = plano.chain.evmChainID == 1 }
+            guard FilaDeNonces.anotar(carteira: plano.walletID, rede: plano.chain, endereco: conta.address, plano: plano, assinado: assinado,
+                                      vende: operacao.vendido?.id, privada: trocaNaEthereum) else {
+                trava.withLock {
+                    motivoDaRecusa = Textos.t("Não foi possível montar agora. Tente de novo.")
+                    notasDaRecusa = []
+                    ordemRecusada = nil
+                    etapa = .recusada
+                }
+                avisar()
+                return
+            }
+        }
+        // M4 (08/12/2026, como no iOS): editando ou renovando, o registro da troca vai para a lista cifrada ANTES de o cancelamento
+        // sair. Gravacao recusada: o cancelamento nao e enviado, e a ordem antiga continua aberta.
+        if case .cancelar(let antiga, let via) = operacao, !cancelouAoComecar,
+           let (nova, renova) = trava.withLock({ () -> (LimitOrderRequest, Bool)? in
+               guard cancelarAntes != nil, case .limite(let pedido)? = self.operacao else { return nil }
+               return (pedido, refazer && podeRefazer)
+           }) {
+            do {
+                try Renovacoes.gravarTroca(nova: nova, antiga: antiga, transacao: via == .onchain ? assinado.last?.id : nil, refazer: renova)
+            } catch {
+                trava.withLock {
+                    motivoDaRecusa = LimitReplacements.notSaved
+                    notasDaRecusa = []
+                    ordemRecusada = nil
+                    etapa = .recusada
+                }
+                avisar()
+                return
+            }
+        }
+        // O registro da ordem da 1inch (e, nas duas, o das gemeas), gravado antes de qualquer envio, com o app destravado: a
+        // lista e o cancelamento na rede saem dele sem a API da 1inch, e o app travado no meio do envio nao o deixa so na
+        // memoria (revisao de seguranca de 07/12/2026, como no iOS). A gravacao recusada nao segura o envio: a tela avisa.
+        let registro = await motor.oneInchSigning(plan: plano, signed: assinado)
+        var registroNaoGravado = false
+        if let registro {
+            do {
+                try Sessao.shared.alterar { metadata in Self.gravarRegistro(registro, rede: plano.chain, em: &metadata) }
+            } catch {
+                registroNaoGravado = true
+                // Ate gravar, o registro vale da memoria (`OneInchSigningMemory`, como no iOS): sem ele a da CoW apareceria
+                // como uma ordem simples, com o Editar, enquanto a da 1inch vive (pentest final de 07/12/2026).
+                OneInchSigningMemory.shared.remember(registro, chain: plano.chain)
+            }
         }
         // A carteira com passphrase fica fora dos avisos de ordem, decidido antes de enviar, pela carteira do plano:
         // sem ela (travou), fica de fora (setima passada da auditoria de 03/11/2026, como no iOS).
         let avisosDeOrdem = Sessao.shared.metadata.wallets.first(where: { $0.id == plano.walletID })?.hasPassphrase == false
         // A epoca dos avisos antes do envio, como no iOS (decima primeira passada).
         let epocaDosAvisos = Vigias.epocaAgora
+        // M1 das ordens (revisao final de 08/12/2026, como no iOS): na etapa 2 de uma edicao ou renovacao, os ids da ordem
+        // NOVA (do plano assinado) vao para o registro da troca ANTES do envio. Antes, so depois da resposta: o app fechado no
+        // meio (ou a resposta incerta) deixava o registro sem id, e a retomada perguntava "Criar a ordem nova?" com a primeira
+        // ja criada.
+        let idsTentados = LimitRenewal.plannedOrderIDs(plano)
+        var antigaDaTroca: String?
+        if case .limite = operacao, cancelouAoComecar { antigaDaTroca = trava.withLock { cancelarAntes?.ordem.id } }
+        if let antigaDaTroca { Renovacoes.anotarTentativa(antiga: antigaDaTroca, ids: idsTentados) }
         avisar()
         do {
             // A marca de que esta carteira usou a 1inch nesta rede, logo antes de a ordem sair para ela: dali em diante a lista
@@ -1218,13 +1909,77 @@ final class Troca: @unchecked Sendable {
                     guard redes.insert(redeDoPlano.id).inserted else { return }
                     metadata.wallets[indice].oneInchChains = redes
                 }
-            })
+            }, progress: { [weak self] passo in
+                // O passo do envio da ordem limite chega a tela pelo retrato de sempre (`avisar`), so desta rodada e enquanto envia.
+                guard let self else { return }
+                let vale = self.trava.withLock { () -> Bool in
+                    guard self.rodada == numero, self.etapa == .enviando else { return false }
+                    self.progresso = passo
+                    return true
+                }
+                if vale { self.avisar() }
+            }, stop: parada)
             let novos = envio.ids
+            // A ordem nas duas cuja parte da 1inch foi recusada ou ficou incerta: ela ja foi assinada e vale no contrato. A tela de
+            // enviada oferece o cancelamento na rede dela, como no iOS.
+            if let assinada = envio.signedOrder { Ordens.shared.lembrarAssinada(assinada, carteira: plano.walletID) }
+            // A ordem da 1inch (e, nas duas, as gemeas): ja gravada antes do envio; de novo, inteira (o registro da 1inch e o das
+            // gemeas), so se aquela gravacao falhou. Recusada de novo, a nota fica (revisao de 07/12/2026, como no iOS). Sem o
+            // `alterarOuDepois`: a gravacao para depois nao diz se deu certo.
+            if registroNaoGravado || (envio.twin != nil && registro?.twin == nil) {
+                do {
+                    try Sessao.shared.alterar { metadata in
+                        if let registro { Self.gravarRegistro(registro, rede: plano.chain, em: &metadata) }
+                        if let gemea = envio.twin, registro?.twin == nil, metadata.wallets.contains(where: { $0.id == gemea.walletID }) {
+                            var lista = metadata.dualTwins ?? []
+                            lista.removeAll { $0.id == gemea.id }
+                            lista.append(gemea)
+                            metadata.dualTwins = lista
+                        }
+                    }
+                    registroNaoGravado = false
+                    if let registro { OneInchSigningMemory.shared.forget(hash: registro.record.orderHash) }
+                } catch {
+                    registroNaoGravado = true
+                    // Recusada duas vezes: fica na memoria (a lista e a edicao leem dela) e na fila do proximo destravar; a
+                    // lista tenta gravar de novo a cada leitura (`Ordens.gravarNaoGravados`).
+                    if let registro {
+                        OneInchSigningMemory.shared.remember(registro, chain: plano.chain)
+                        Ordens.gravarNaoGravados()
+                    }
+                }
+            }
+            if let gemea = envio.twin, avisosDeOrdem { VigiaDeOrdens.acompanharGemeas(gemea, epoca: epocaDosAvisos) }
+            // O cancelamento da 1inch: a transacao e a base no registro, para a prova (a renovacao e o vigia). A gravacao
+            // recusada vira nota; a copia na memoria vale ate o app fechar (revisao de 07/12/2026, como no iOS).
+            var cancelamentoNaoGravado = false
+            if case .cancelar(let ordem, _) = operacao, ordem.venue == .oneInch {
+                var enviados = envio.oneInchCancels
+                if enviados.isEmpty, let transacao = novos.last, let hash = Hex.decode(ordem.id), hash.count == 32 {
+                    enviados = [OneInchCancelReference(orderHash: hash, transaction: transacao, base: nil)]
+                }
+                trava.withLock { cancelamentosEnviados = enviados }
+                for referencia in enviados {
+                    do { try Self.anotarCancelamentoUmInch(referencia) } catch { cancelamentoNaoGravado = true }
+                }
+            }
+            // O cancelamento da CoW na rede: a transacao e a base, para a prova de que a ordem nao executou antes (a etapa 2
+            // da edicao, por esta copia, e o vigia das gemeas, pelo registro), como no iOS.
+            if case .cancelar(let ordem, _) = operacao, ordem.venue == .cow, !envio.cowCancels.isEmpty {
+                trava.withLock { cancelamentosCoWEnviados = envio.cowCancels }
+                if trava.withLock({ cancelarAntes != nil }), let referencia = envio.cowCancels.first {
+                    Renovacoes.anotarCancelamentoDaTroca(antiga: ordem.id, referencia: referencia)
+                }
+                for referencia in envio.cowCancels {
+                    do { try Self.anotarCancelamentoCoW(referencia) } catch { cancelamentoNaoGravado = true }
+                }
+            }
             switch operacao {
-            case .troca(let r, _): Self.lembrar([r.sell, r.buy])
+            case .troca(let r, _): Self.lembrar([r.sell, r.buy], carteira: plano.walletID)
             case .limite(let r):
-                Self.lembrar([r.sell, r.buy])
+                Self.lembrar([r.sell, r.buy], carteira: plano.walletID)
                 let (renova, velha) = trava.withLock { (refazer && podeRefazer, substitui) }
+                if let antiga = trava.withLock({ cancelou ? cancelarAntes?.ordem : nil }) { Renovacoes.esquecerTroca(antiga: antiga.id, novas: novos) }
                 if let velha { Renovacoes.esquecer(velha) }
                 // O livro e o prazo saem da ordem enviada: so na CoW, so na 1inch ou nas duas (29/11/2026), como no iOS.
                 if renova { Renovacoes.registrar(novos, plano: plano, pedido: r, avisar: avisosDeOrdem, epoca: epocaDosAvisos) }
@@ -1236,6 +1991,9 @@ final class Troca: @unchecked Sendable {
                 // A ordem sai da lista ate a rede responder; os avisos so saem com o cancelamento confirmado, e
                 // o que falha devolve a ordem (terceira passada da auditoria de 03/11/2026).
                 Ordens.shared.marcarCancelando(ordem.id, transacao: via == .onchain ? novos.last : nil, rede: ordem.chain)
+                if cancelarAntes == nil { conferirSobraDoCancelamento(ordem, transacao: via == .onchain ? novos.last : nil) }
+            case .retirar(let autorizacao, _):
+                conferirVoltaDaReducao(autorizacao, transacoes: novos, rede: plano.chain)
             }
             // Edicao: o cancelamento saiu; a etapa 2 monta a ordem nova na mesma revisao, depois de ele
             // confirmar na rede (o pedido a CoW fora da cadeia nao tem transacao para esperar).
@@ -1255,19 +2013,34 @@ final class Troca: @unchecked Sendable {
                     return .some(nil)
                 }
                 ids = novos
-                notaDaEnviada = envio.note
+                notaDaEnviada = ([envio.note, registroNaoGravado ? DualLimitTexts.recordNotSaved : nil,
+                                  cancelamentoNaoGravado ? DualLimitTexts.cancelNotSaved : nil] + notasDaProva)
+                    .compactMap { $0 }.joined(separator: "\n\n")
+                if notaDaEnviada?.isEmpty == true { notaDaEnviada = nil }
+                ordemRecusada = envio.signedOrder?.id
                 etapa = .enviada
                 return nil
             }
             guard !descartado else { return }
             if let espera {
+                // D: a ordem antiga foi (ou vai ser) cancelada e a nova ainda nao existe. O aviso "Falta criar a ordem nova", para
+                // quando a espera do cancelamento termina, como o do iPhone; sai quando o registro da troca sai (criada,
+                // desistida, ou o cancelamento que falhou).
+                if avisosDeOrdem, let antiga = trava.withLock({ cancelarAntes?.ordem.id }) {
+                    let minutos = OneInchFinality.waitMinutes(plano.chain).high
+                    VigiaDeOrdens.marcarEdicaoPendente(antiga: antiga, em: Date().addingTimeInterval(TimeInterval(max(1, minutos) * 60)),
+                                                       epoca: epocaDosAvisos)
+                }
                 avisar()
                 if let transacao = espera {
                     switch await CancellationWait.untilConfirmed(transacao, chain: plano.chain) {
                     case .confirmed: break
                     case .failed(let motivo):
                         // A transacao do cancelamento falhou: a ordem antiga continua aberta, e nada novo e montado.
-                        if case .cancelar(let ordem, _) = operacao { Ordens.shared.desmarcarCancelando(ordem.id) }
+                        if case .cancelar(let ordem, _) = operacao {
+                            Ordens.shared.desmarcarCancelando(ordem.id)
+                            Renovacoes.esquecerTroca(antiga: ordem.id)
+                        }
                         trava.withLock {
                             guard rodada == numero, cancelou == cancelouAoComecar else { return }
                             motivoDaRecusa = motivo
@@ -1301,10 +2074,17 @@ final class Troca: @unchecked Sendable {
                 await continuarEdicao(numero, de: espera == nil ? [.enviando] : [.esperandoCancelamento])
             }
         } catch let recusa as TradeRefusedForSure {
+            // O cancelamento da etapa 1 recusado: a ordem antiga continua, e o registro da troca sai (como no iOS).
+            if case .cancelar(let antiga, _) = operacao, !cancelouAoComecar, trava.withLock({ cancelarAntes != nil }) {
+                Renovacoes.esquecerTroca(antiga: antiga.id)
+            }
+            // A ordem nova recusada de vez: os ids tentados saem do registro da troca, e a retomada volta a perguntar.
+            if let antigaDaTroca { Renovacoes.limparTentativa(antiga: antigaDaTroca, ids: idsTentados) }
+            let notasDoDescarte = await Self.descartarUmInchNaoEnviada(registro, plano: plano, motor: motor)
             // A CoW diz que recusou, com o motivo: enviar de novo nao muda nada. O que entrou na rede
             // antes e a ordem assinada ficam na tela, e a ordem continua acompanhada, como no iOS. Os ativos
             // ficam lembrados: a ordem guardada mostra nome e casas mesmo depois de sair do saldo.
-            if case .limite(let r) = operacao { Self.lembrar([r.sell, r.buy]) }
+            if case .limite(let r) = operacao { Self.lembrar([r.sell, r.buy], carteira: plano.walletID) }
             if let ordem = recusa.signedOrder {
                 Ordens.shared.lembrarAssinada(ordem, carteira: plano.walletID)
                 if let bytes = Hex.decode(ordem.id), let vence = CoWProtocol.validTo(ofUID: bytes), avisosDeOrdem {
@@ -1322,15 +2102,22 @@ final class Troca: @unchecked Sendable {
                 // (decima primeira passada).
                 notasDaRecusa = recusa.notes + (!cancelou || cancelarAntes == nil ? [] : cancelarAntes?.via == .onchain
                     ? [Textos.t("A ordem anterior já tinha sido cancelada.")]
-                    : [Textos.t("O pedido de cancelamento da ordem anterior foi aceito pela CoW. Confira em Ordens abertas.")])
+                    : [Textos.t("O pedido de cancelamento da ordem anterior foi aceito pela CoW. Confira em Ordens abertas.")]) + notasDoDescarte
+                    // A ordem da CoW ja assinada: o que fazer com ela, numa frase (como no iOS).
+                    + (recusa.signedOrder.map { $0.venue != .oneInch } == true ? [SignedOrders.refusedNote] : [])
                 ordemRecusada = recusa.signedOrder?.id
+                // A recusa da 1inch nao e a da CoW: o titulo diz quem recusou, como no iOS.
+                // O dono cancelou antes de a ordem ir a um livro: o mesmo fim da recusa certa, com o titulo dele (como no iOS).
+                tituloDaRecusa = recusa.stoppedByOwner ? Textos.t("Envio cancelado")
+                    : recusa.signedOrder?.venue == .oneInch ? Textos.t("A 1inch recusou a ordem") : nil
                 etapa = .recusada
             }
         } catch let incerta as TradeSubmissionUncertain {
+            let notasDoDescarte = await Self.descartarUmInchNaoEnviada(registro, plano: plano, motor: motor)
             // A ordem assinada saiu para a CoW sem resposta certa: o mesmo incerto, mais o que ja entrou na
             // rede, o acompanhamento e o cancelamento na cadeia, como no iOS (segunda passada da auditoria de 03/11/2026).
             let ordem = incerta.signedOrder
-            if case .limite(let r) = operacao { Self.lembrar([r.sell, r.buy]) }
+            if case .limite(let r) = operacao { Self.lembrar([r.sell, r.buy], carteira: plano.walletID) }
             Ordens.shared.lembrarAssinada(ordem, carteira: plano.walletID)
             if let bytes = Hex.decode(ordem.id), let vence = CoWProtocol.validTo(ofUID: bytes), avisosDeOrdem {
                 VigiaDeOrdens.acompanhar(id: ordem.id, rede: ordem.chain, venceEm: Date(timeIntervalSince1970: TimeInterval(vence)), epoca: epocaDosAvisos)
@@ -1340,31 +2127,135 @@ final class Troca: @unchecked Sendable {
                 ids = assinado.map(\.id)
                 assinadoIncerto = assinado
                 detalheIncerto = incerta.detail
-                notasDaRecusa = incerta.notes
+                notasDaRecusa = incerta.notes + notasDoDescarte
                 ordemRecusada = ordem.id
                 etapa = .incerta
             }
         } catch {
+            let notasDoDescarte = await Self.descartarUmInchNaoEnviada(registro, plano: plano, motor: motor)
             trava.withLock {
                 guard rodada == numero, cancelou == cancelouAoComecar else { return }
                 ids = assinado.map(\.id)
                 assinadoIncerto = assinado
+                notasDaRecusa = notasDoDescarte
                 detalheIncerto = (error as? LocalizedError)?.errorDescription
                 etapa = .incerta
             }
         }
     }
 
+    /// O registro da ordem da 1inch, o das gemeas e a marca de que a carteira usou a 1inch nesta rede, numa gravacao so
+    /// (o `DualLimitTwinStore.addSigning` do iOS).
+    static func gravarRegistro(_ registro: OneInchSigning, rede: Chain, em metadata: inout Metadata) {
+        metadata.oneInchOrders = OneInchOrderRecords.adding(registro.record, to: metadata.oneInchOrders)
+        if let gemea = registro.twin {
+            var lista = metadata.dualTwins ?? []
+            lista.removeAll { $0.id == gemea.id }
+            lista.append(gemea)
+            metadata.dualTwins = lista
+        }
+        if let indice = metadata.wallets.firstIndex(where: { $0.id == registro.record.walletID }) {
+            var redes = metadata.wallets[indice].oneInchChains ?? []
+            redes.insert(rede.id)
+            metadata.wallets[indice].oneInchChains = redes
+        }
+    }
+
+    /// O envio parou antes de a ordem da 1inch sair do aparelho: o registro gravado antes sai, como no iOS. Sem saber se
+    /// saiu, fica. A remocao recusada (travado, gravacao falhou) volta como nota para a tela (revisao de 07/12/2026).
+    static func descartarUmInchNaoEnviada(_ registro: OneInchSigning?, plano: SigningPlan, motor: any TradeEngine) async -> [String] {
+        guard let registro, !(await motor.oneInchLeftDevice(plan: plano)) else { return [] }
+        OneInchSigningMemory.shared.forget(hash: registro.record.orderHash)
+        do {
+            try Sessao.shared.alterar { metadata in
+                metadata.oneInchOrders?.removeAll { $0.orderHash == registro.record.orderHash }
+                if metadata.oneInchOrders?.isEmpty == true { metadata.oneInchOrders = nil }
+                if let gemea = registro.twin { metadata.dualTwins?.removeAll { $0.id == gemea.id } }
+                if metadata.dualTwins?.isEmpty == true { metadata.dualTwins = nil }
+            }
+            return []
+        } catch {
+            return [DualLimitTexts.unsentRecordNotRemoved]
+        }
+    }
+
+    /// O cancelamento da 1inch que saiu: a transacao e a base no registro das gemeas e no da ordem (o
+    /// `DualLimitTwinStore.noteOneInchCancel` do iOS). A copia na memoria fica de qualquer jeito; a gravacao recusada volta como
+    /// erro.
+    static func anotarCancelamentoUmInch(_ referencia: OneInchCancelReference) throws {
+        OneInchCancelMemory.remember(referencia)
+        let hash = referencia.hashText
+        try Sessao.shared.alterar { metadata in
+            if var lista = metadata.dualTwins, let indice = lista.firstIndex(where: { $0.oneInchHash.lowercased() == hash }) {
+                lista[indice].oneInchCancelTx = referencia.transaction
+                lista[indice].oneInchCancelBase = referencia.base
+                lista[indice].oneInchCancelProved = nil
+                metadata.dualTwins = lista
+            }
+            metadata.oneInchOrders = OneInchOrderRecords.noting(cancel: referencia.transaction, base: referencia.base, hash: hash,
+                                                                in: metadata.oneInchOrders)
+        }
+    }
+
+    /// A prova lida: fica no registro das gemeas e no da ordem (o `DualLimitTwinStore.noteOneInchProved` do iOS).
+    static func anotarProvaUmInch(hash: String) throws {
+        OneInchCancelMemory.markProved(hash: hash)
+        let hash = hash.lowercased()
+        try Sessao.shared.alterar { metadata in
+            if var lista = metadata.dualTwins, let indice = lista.firstIndex(where: { $0.oneInchHash.lowercased() == hash }) {
+                lista[indice].oneInchCancelProved = true
+                metadata.dualTwins = lista
+            }
+            if var registros = metadata.oneInchOrders, let indice = registros.firstIndex(where: { $0.orderHash == hash }) {
+                registros[indice].cancelProved = true
+                metadata.oneInchOrders = registros
+            }
+        }
+    }
+
     /// Os tokens fora da lista que ja passaram por uma troca: as ordens abertas resolvem o nome
     /// deles depois (o `TradedAssets` do iOS).
-    private static func lembrar(_ ativos: [Asset]) {
-        let fora = ativos.filter { $0.origin != nil }
-        guard !fora.isEmpty else { return }
-        // Depois do envio: vale mesmo que o app tenha travado durante ele.
-        Sessao.shared.alterarOuDepois { metadata in
-            var lista = metadata.tradedAssets ?? []
-            for ativo in fora where !lista.contains(where: { $0.id == ativo.id }) { lista.insert(ativo, at: 0) }
-            metadata.tradedAssets = Array(lista.prefix(50))
+    private static func lembrar(_ ativos: [Asset], carteira: UUID) {
+        // Depois do envio: vale mesmo que o app tenha travado durante ele. A lista e o mapa da carteira (`lembrarTrocados`).
+        Sessao.shared.alterarOuDepois { metadata in metadata.lembrarTrocados(ativos, carteira: carteira) }
+    }
+
+    /// Item 4 (08/12/2026), como no iOS: depois de o cancelamento confirmar (na cadeia, pela transacao; fora dela, a resposta
+    /// da CoW), a autorizacao ao livro acima do que ainda esta aberto nele. O plano do cancelamento nao muda; a reducao e uma
+    /// revisao a parte, pelo cartao do resultado.
+    nonisolated(unsafe) private var sobraDoCancelamento: (TradeAllowance, Chain)?
+
+    private func conferirSobraDoCancelamento(_ ordem: OpenOrder, transacao: String?) {
+        guard let venda = ordem.sell, let motor = TradeEngines.engine(for: ordem.chain), let carteira = Sessao.shared.metadata.selectedWallet,
+              !carteira.isWatchOnly, let conta = carteira.account(ordem.chain) else { return }
+        let rede = ordem.chain
+        Task {
+            if let transacao, await CancellationWait.untilConfirmed(transacao, chain: rede) != .confirmed { return }
+            let livro = ordem.venue == .oneInch ? OneInchProtocol.router : CoWProtocol.vaultRelayer
+            let aberto = SignedOrders.openTotal(TradeAllowance(asset: venda, spender: livro, spenderName: "", amount: 0),
+                                                orders: Ordens.shared.abertas().filter { $0.id != ordem.id })
+            guard let sobra = await motor.limitAllowanceLeft(account: conta, sell: venda, venue: ordem.venue, openTotal: aberto) else { return }
+            trava.withLock { sobraDoCancelamento = (sobra, rede) }
+            self.avisar()
+        }
+    }
+
+    /// C3 (B3, como no iOS): a reducao do token que exige zerar antes (USDT, duas transacoes) confirmou, ou o prazo da espera
+    /// passou: a autorizacao relida em duas fontes. Abaixo do que as ordens abertas usam agora, o cartao "As ordens abertas
+    /// ficaram sem autorizacao." com a volta EXATA ao valor delas (nunca mais que a soma).
+    private func conferirVoltaDaReducao(_ autorizacao: TradeAllowance, transacoes: [String], rede: Chain) {
+        guard !autorizacao.keep.isZero, !autorizacao.restore, case .token(let contrato) = autorizacao.asset.kind,
+              let endereco = try? EVMAddress(contrato), let casas = UInt8(exactly: autorizacao.asset.decimals),
+              EVMPlanner.requiresZeroFirstApproval(EVMToken(chain: rede, contract: endereco, symbol: autorizacao.asset.symbol, decimals: casas)),
+              let motor = TradeEngines.engine(for: rede), let carteira = Sessao.shared.metadata.selectedWallet, !carteira.isWatchOnly,
+              let conta = carteira.account(rede) else { return }
+        Task {
+            for transacao in transacoes { _ = await CancellationWait.untilConfirmed(transacao, chain: rede) }
+            let aberto = min(SignedOrders.openTotal(autorizacao, orders: Ordens.shared.abertas()), autorizacao.keep)
+            guard let volta = await motor.limitAllowanceShort(account: conta, sell: autorizacao.asset, spender: autorizacao.spender,
+                                                              spenderName: autorizacao.spenderName, openTotal: aberto, ceiling: autorizacao.keep) else { return }
+            trava.withLock { sobraDoCancelamento = (volta, rede) }
+            self.avisar()
         }
     }
 
@@ -1381,7 +2272,15 @@ final class Troca: @unchecked Sendable {
             trava.withLock { if rodada == numero, etapa == .enviando { etapa = .incerta } }
             return
         }
-        await transmitir(assinado, plano: plano, motor: motor, numero: numero)
+        await transmitir(assinado, plano: plano, motor: motor, numero: numero, reenvio: true)
+    }
+
+    /// "troca.pararEnvio": o "Cancelar" da espera do envio da ordem limite. O motor decide num ponto so, logo antes de a ordem
+    /// ir a um livro; o toque que chega depois dele nao tem efeito, e a tela mostra o resultado de verdade.
+    func pararEnvio() {
+        guard let parada = trava.withLock({ etapa == .enviando ? paradaDoEnvio : nil }), parada.request() else { return }
+        trava.withLock { if paradaDoEnvio === parada { paradaAceita = true } }
+        avisar()
     }
 
     /// A troca pela CoW: o id devolvido e o UID da ordem, e a tela acompanha o preenchimento. A
@@ -1421,11 +2320,10 @@ final class Troca: @unchecked Sendable {
         // Todas as transacoes do plano, e nao so a ultima: uma perna do meio que reverte nao some atras de uma
         // ultima confirmada (`TradeOutcome`, como no iOS).
         var lidas = trava.withLock { situacoes }
-        for id in ids where lidas[id] == nil {
-            let agora = await envio.status(id, chain: plano.chain)
-            if case .pending = agora { continue }
-            lidas[id] = agora
-        }
+        // C9 (08/12/2026, como no iOS): a troca antes; confirmada, a autorizacao antes dela nem e lida.
+        // A lista do que falta e refeita a cada resposta (`TradeOutcome.readPass`, B4, como no iOS).
+        let redeDoPlano = plano.chain
+        lidas = await TradeOutcome.readPass(plano, ids: ids, statuses: lidas) { await envio.status($0, chain: redeDoPlano) }
         let resultado = TradeOutcome.of(plano, ids: ids, statuses: lidas)
         let editar = trava.withLock { () -> Bool in
             guard rodada == numero, self.ids == ids else { return false }
@@ -1457,6 +2355,53 @@ final class Troca: @unchecked Sendable {
     /// Edicao: o cancelamento da ordem antiga confirmou (ou foi o pedido a CoW, que nao tem transacao); a
     /// etapa 2 monta a ordem nova na mesma revisao.
     private func continuarEdicao(_ numero: Int, de esperadas: Set<Etapa>) async {
+        // "Renovar todas", fase A (M4, como no iOS): esta revisao so cancela e grava o registro; as novas vem depois de uma
+        // espera so, pela pergunta "Criar a ordem nova agora?" (fase B).
+        let paraNaFaseA = trava.withLock { () -> Bool in
+            guard renovacao, rodada == numero, !cancelou, cancelarAntes != nil, esperadas.contains(etapa) else { return false }
+            etapa = .enviada
+            faseAConcluida = true
+            return true
+        }
+        if paraNaFaseA {
+            avisar()
+            return
+        }
+        // M3 (como no iOS): a etapa 2 da mesma sessao compara o preco da ordem nova com o de agora. Abaixo de metade do mercado,
+        // para aqui (o registro fica para a pergunta, que manda criar de novo pela troca).
+        let bloqueada = trava.withLock { () -> Bool in
+            guard rodada == numero, case .limite(let nova)? = operacao else { return false }
+            let conferencia = LimitResumeCheck.of(amountIn: nova.amountIn, minimumOut: nova.minimumOut, sellDecimals: nova.sell.decimals,
+                                                  buyDecimals: nova.buy.decimals, sellPrice: Saldos.shared.preco(nova.sell),
+                                                  buyPrice: Saldos.shared.preco(nova.buy))
+            let texto = conferencia.text(sell: nova.sell.symbol, amount: Fmt.decimalSimples(nova.amountIn, casas: nova.sell.decimals),
+                                         buy: nova.buy.symbol, minimum: Fmt.decimalSimples(nova.minimumOut, casas: nova.buy.decimals))
+            // C2: abaixo do mercado de agora, sem ser a metade: o mesmo aviso com a porcentagem e o aceite explicito da retomada
+            // ("Criar mesmo assim"). Sem o aceite, a ordem nova nao e montada; "Voltar" deixa o registro para a pergunta.
+            // Baixo 6 do fecho de 08/12/2026: sem preco de mercado agora (`.unknown`), o mesmo aceite, como na retomada e no iOS.
+            if conferencia.needsConsent, !aceitouAbaixoNaEdicao, !cancelou, esperadas.contains(etapa) {
+                abaixoNaEdicao = (numero, etapa)
+                motivoDaRecusa = texto
+                notasDaRecusa = []
+                ordemRecusada = nil
+                tituloDaRecusa = Textos.t("A ordem nova ainda não foi criada")
+                etapa = .recusada
+                return true
+            }
+            guard conferencia.blocks else { return false }
+            motivoDaRecusa = texto
+            notasDaRecusa = []
+            ordemRecusada = nil
+            // A3 (caca de bugs de 09/12/2026, como no iOS): quem parou foi o app (preco abaixo da metade do mercado), e nao a
+            // CoW; sem titulo proprio, a tela dizia "A CoW diz que recusou a ordem".
+            tituloDaRecusa = Textos.t("A ordem nova não foi criada")
+            etapa = .recusada
+            return true
+        }
+        if bloqueada {
+            avisar()
+            return
+        }
         // Confere e marca na mesma trava: a espera do cancelamento, a leitura da tela incerta e o "Enviar de novo"
         // podem chegar juntos, e a etapa 2 so comeca uma vez, nesta revisao, e so da etapa que cada um esperava (um
         // reenvio em voo nao a deixa comecar; oitava e nona passadas da auditoria de 03/11/2026). O resultado do
@@ -1478,6 +2423,22 @@ final class Troca: @unchecked Sendable {
         guard segue else { return }
         avisar()
         await montar(numero)
+    }
+
+    /// C2: o "Criar mesmo assim" da etapa 2 parada abaixo do mercado: segue dali, com o aceite gravado so nesta revisao.
+    func criarAbaixoDoMercado() async {
+        let seguir = trava.withLock { () -> (Int, Etapa)? in
+            guard let parada = abaixoNaEdicao, parada.rodada == rodada, etapa == .recusada, !cancelou else { return nil }
+            abaixoNaEdicao = nil
+            aceitouAbaixoNaEdicao = true
+            motivoDaRecusa = nil
+            tituloDaRecusa = nil
+            etapa = parada.etapa
+            return (parada.rodada, parada.etapa)
+        }
+        guard let (numero, antes) = seguir else { return }
+        avisar()
+        await continuarEdicao(numero, de: [antes])
     }
 
     /// Fecha a revisao. Transmitindo, nao fecha. Devolve se algo saiu (a troca, a ordem ou o
@@ -1519,8 +2480,11 @@ final class Troca: @unchecked Sendable {
                 cotacao = nil
                 chaveDaCotacao = nil
                 impactoAceito = nil
+                taxaAceita = nil
                 semComparacaoAceita = nil
                 semComparacaoCaiu = false
+                abaixoDoMercadoAceito = nil
+                abaixoDoMercadoCaiu = false
                 edicao = nil
                 preencherAlvo()
             }
@@ -1533,10 +2497,22 @@ final class Troca: @unchecked Sendable {
     /// Editar uma ordem abre a tela propria: so a ordem limite, com os valores dela (o que falta
     /// vender, o preco dela e o prazo mais perto do que restava).
     static func editar(_ ordem: OpenOrder, carteira dona: UUID) throws -> Troca {
+        // A elegibilidade do "Editar" conferida tambem aqui, e nao so na tela (fecho de 08/12/2026): a mesma regra da linha
+        // (`Ordens.editavel`: confirmada por uma fonte, so da CoW, sem irma na 1inch, sem pedido de cancelar pendente) e uma
+        // carteira que assina. Um pedido `troca.editar` montado fora da tela nao abre a edicao de uma ordem que ela nao oferece.
+        // A da 1inch e as gemeas nas duas (10/12/2026, como no iOS): a edicao so do "Refazer quando vencer", com a mesma regra
+        // da linha (`Ordens.soRefazer`); nas gemeas, a da 1inch vem da mesma linha da lista.
+        let irma = Ordens.editavel(ordem) ? nil : Ordens.shared.irmaNaLista(ordem)
+        let soRefazer = !Ordens.editavel(ordem) && Ordens.soRefazer(ordem, irma: irma, carteira: dona)
+        guard Ordens.editavel(ordem) || soRefazer, Sessao.shared.metadata.wallets.first(where: { $0.id == dona })?.isWatchOnly == false else {
+            throw Nucleo.Falha(erro: "troca.naoEdita")
+        }
         guard let via = Ordens.maisSeguro(ordem.cancellations),
               let sell = Ordens.resolver(ordem.sellAssetID, listado: ordem.sell, rede: ordem.chain),
               let buy = Ordens.resolver(ordem.buyAssetID, listado: ordem.buy, rede: ordem.chain),
-              TradeEngines.engine(for: ordem.chain)?.supportsLimitOrders == true else { throw Nucleo.Falha(erro: "troca.naoEdita") }
+              TradeEngines.engine(for: ordem.chain)?.supportsLimitOrders == true,
+              // Na EVM, so com cancelamento na cadeia: sem transacao nao ha prova, e a antiga saia sem a nova (como no iOS).
+              ordem.chain.family != .evm || via == .onchain else { throw Nucleo.Falha(erro: "troca.naoEdita") }
         let troca = Troca(alvo: "edicao")
         troca.trava.withLock {
             troca.acompanharCarteira()
@@ -1564,7 +2540,9 @@ final class Troca: @unchecked Sendable {
             } else if opcoes.contains(where: { $0.segundos == nil }) {
                 troca.validade = nil
             }
-            troca.edicao = Edicao(ordem: ordem, via: via, sell: sell, buy: buy, carteira: dona)
+            troca.edicao = Edicao(ordem: ordem, via: via, sell: sell, buy: buy, carteira: dona, irma: soRefazer ? irma : nil)
+            troca.prazoDaEdicao = troca.validade
+            troca.manterMinimo(ordem.minimumBuy)
             troca.refazer = Renovacoes.renova(ordem.id)
             troca.substitui = ordem.id
             troca.chaveDoAlvo = "\(troca.par)|\(troca.modo.rawValue)|\(troca.precoDeMercado != nil)"
@@ -1581,14 +2559,15 @@ final class Troca: @unchecked Sendable {
     /// Renovar: a edicao da ordem com o cancelamento na rede (o garantido: a nova nunca convive com a antiga), prazo de
     /// 30 dias e o livro escolhido (so nas redes da 1inch).
     static func renovar(_ ordem: OpenOrder, carteira dona: UUID, livro: LimitOrderVenue) throws -> Troca {
-        guard ordem.cancellations.contains(.onchain) else { throw Nucleo.Falha(erro: "troca.naoEdita") }
+        // So a ordem que o Editar de sempre abre (`Ordens.editavel`): a edicao so do "Refazer quando vencer" nao renova nada.
+        guard ordem.cancellations.contains(.onchain), Ordens.editavel(ordem) else { throw Nucleo.Falha(erro: "troca.naoEdita") }
         let troca = try editar(ordem, carteira: dona)
         troca.trava.withLock {
             if let atual = troca.edicao {
                 troca.edicao = Edicao(ordem: atual.ordem, via: .onchain, sell: atual.sell, buy: atual.buy, carteira: atual.carteira)
             }
             troca.renovacao = true
-            troca.livro = OneInchProtocol.supports(ordem.chain) ? livro : .cow
+            troca.livro = livro
             if validades(ordem.chain).contains(where: { $0.segundos == 30 * 86_400 }) { troca.validade = 30 * 86_400 }
             // A ordem com refazer ligado passa o refazer para a nova, no livro escolhido agora (29/11/2026), como no iOS.
             troca.refazer = Renovacoes.renova(ordem.id)
@@ -1637,18 +2616,31 @@ final class Troca: @unchecked Sendable {
                 troca.textoDoPreco = textoDoPreco(Saldos.decimal(vencida.minimo, casas: vencida.compra.decimals) / quantia)
                 troca.precoAuto = nil
             }
+            troca.manterMinimo(vencida.minimo)
             let opcoes = validades(vencida.rede).compactMap(\.segundos)
             troca.validade = opcoes.first { $0 >= vencida.registro.validFor } ?? opcoes.last ?? troca.validade
             troca.refazer = continuar
-            // No mesmo livro da vencida (29/11/2026). Nas duas, se o plano recusar (o saldo inteiro, outra ordem aberta do
-            // token), o motivo aparece e a escolha do livro esta na mesma tela: "Só CoW" refaz so na CoW.
-            troca.livro = OneInchProtocol.supports(vencida.rede) ? vencida.registro.book : .cow
+            // No mesmo livro da vencida (29/11/2026). Nas duas, se o plano recusar (saldo que nao cobre a soma das ordens de
+            // um livro), o motivo aparece e a escolha do livro esta na mesma tela: "Só CoW" refaz so na CoW.
+            troca.livro = vencida.registro.book
             troca.substitui = vencida.registro.orderID
             troca.chaveDoAlvo = "\(troca.par)|\(troca.modo.rawValue)|\(troca.precoDeMercado != nil)"
             troca.versaoDoValor += 1
             troca.versaoDoPreco += 1
         }
         travaDasOutras.withLock { outras["refazer"] = troca }
+        return troca
+    }
+
+    static func paraRetomar() -> Troca {
+        let troca = Troca(alvo: "retomada")
+        travaDasOutras.withLock { outras["retomada"] = troca }
+        return troca
+    }
+
+    static func paraRetirar() -> Troca {
+        let troca = Troca(alvo: "retirada")
+        travaDasOutras.withLock { outras["retirada"] = troca }
         return troca
     }
 
@@ -1660,11 +2652,16 @@ final class Troca: @unchecked Sendable {
 
     /// A tela fechou: a troca dela sai da memoria (a da aba fica). A edicao no meio fica guardada a parte
     /// (`edicaoSuspensa`): a tela pode ter saido sem o dono fechar.
-    static func encerrar(_ alvo: String) {
-        guard alvo != "aba" else { return }
+    ///
+    /// `instancia`: a troca que a tela tinha. So ela sai: numa fila (cancelar as duas, renovar todas), o encerrar da tela
+    /// que sai chega depois de a tela seguinte ja ter a troca dela no mesmo alvo, e apagava a da seguinte (pentest final de
+    /// 07/12/2026). Sem `instancia` (a tela que nunca recebeu o retrato), nada sai: a proxima tela do alvo poe a dela no lugar.
+    static func encerrar(_ alvo: String, instancia: String?) {
+        guard alvo != "aba", let instancia else { return }
         let saiu = travaDasOutras.withLock { () -> Troca? in
-            defer { outras[alvo] = nil }
-            return outras[alvo]
+            guard let atual = outras[alvo], atual.instancia == instancia else { return nil }
+            outras[alvo] = nil
+            return atual
         }
         // Fora da trava das telas: a `critica` usa a trava da propria troca.
         guard alvo == "edicao", let saiu, saiu.critica else { return }
@@ -1795,7 +2792,12 @@ final class Troca: @unchecked Sendable {
             acompanharCarteira()
             // Na ordem limite (fora da edicao) a moeda do outro lado aparece: escolhe-la inverte os lados.
             let excluir = modo == .limite && edicao == nil ? nil : (vendendo ? buy?.id : sell?.id)
-            let (conferidas, fora) = candidatos()
+            let listas = candidatos()
+            let conferidas = listas.conferidas
+            var fora = listas.fora
+            // Na Solana o token fora da lista so pode ser vendido: o motor recusa a compra dele (pentest final, C7, como no iOS).
+            let compraFora = chain?.family != .solana
+            if !vendendo, !compraFora { fora = [] }
             func ordenar(_ ativos: [Asset], fora: Bool) -> [Opcao] {
                 let pesados = ativos.enumerated().filter { $0.element.id != excluir }.map { indice, ativo -> (Asset, Int, Double, Double, BigUInt?) in
                     let tido = posicao(ativo)?.quantidade
@@ -1811,12 +2813,68 @@ final class Troca: @unchecked Sendable {
                     return a.1 < b.1
                 }.map { Opcao(ativo: Self.dto($0.0), quantidade: $0.4.flatMap { $0.isZero ? nil : $0.decimalString }, fora: fora) }
             }
-            let outras = ordenar(tidosEmOutrasRedes(), fora: false).map { opcao -> Opcao in
+            let outras = ordenar(tidosEmOutrasRedes().filter { vendendo || $0.origin == nil || $0.chain?.family != .solana }, fora: false).map { opcao -> Opcao in
                 var marcada = opcao
                 marcada.outraRede = true
                 return marcada
             }
             return ordenar(conferidas, fora: false) + ordenar(fora, fora: true) + outras
+        }
+    }
+
+    // MARK: A moeda da carteira em outra rede, achada na rede da venda sem rede (revisao de privacidade, 10/12/2026)
+
+    /// Uma moeda que a carteira tem em outra rede, achada nesta pela lista de dentro do app (`TradeCatalog.nearby`, a mesma
+    /// do `TokenPickerSheet` do iOS). A linha so mostra a moeda e a rede; `contrato` so quando a lista de dentro tem um so
+    /// candidato (nil: o toque escolhe, entre os candidatos). `moeda`: o id do CoinGecko, o unico que a conferencia leva.
+    struct Sugerida: Encodable {
+        let id: String
+        let moeda: String
+        let simbolo: String
+        let nome: String
+        let rede: String
+        let redeNome: String
+        let redeCoingecko: String
+        let contrato: String?
+    }
+
+    /// As de `ids` (as moedas de outras redes que a folha mostra para o texto) que combinam com `texto` e existem na rede da
+    /// venda pela lista de dentro. Nada sai do aparelho: a conferencia nas duas fontes so no toque (`conferirNaRede`).
+    func sugeridasNaRede(texto: String, ids: [String]) -> [Sugerida] {
+        let lista = Receber.lista()
+        let (rede, tidos, excluir) = trava.withLock { () -> (Chain?, [Asset], String?) in
+            let pedidos = Set(ids)
+            return (chain, tidosEmOutrasRedes().filter { pedidos.contains($0.id) }, sell?.id)
+        }
+        guard let rede else { return [] }
+        return TradeCatalog.nearby(tidos, query: texto, chain: rede, list: lista, custom: Sessao.shared.metadata.customTokens, exclude: excluir)
+            .map { Sugerida(id: $0.id, moeda: $0.coinID, simbolo: $0.symbol, nome: $0.name, rede: rede.id, redeNome: rede.name,
+                            redeCoingecko: rede.coingeckoID, contrato: $0.contract) }
+    }
+
+    struct ConferidaNaRede: Encodable {
+        /// "ok": as duas fontes confirmam um dos candidatos da lista de dentro; "recusada": responderam e nao confirmam;
+        /// "indisponivel": uma delas nao respondeu (fora do ar, limite). So "ok" traz o ativo.
+        let estado: String
+        let ativo: Receber.Ativo?
+        let pronta: Bool
+    }
+
+    /// O toque na sugerida: a sugestao e refeita aqui pela lista de dentro (a tela manda so o id da moeda), e a leitura nas
+    /// duas fontes e a regra sao as de `TradeChainSearch.confirm`, as mesmas do iOS. Nada e salvo aqui: a nova segue para o
+    /// Adicionar moeda.
+    func conferirNaRede(moeda: String) async -> ConferidaNaRede {
+        let recusada = ConferidaNaRede(estado: "recusada", ativo: nil, pronta: false)
+        // O que volta da tela: so o que caberia num id do CoinGecko.
+        guard moeda.count <= 120 else { return recusada }
+        let lista = Receber.lista()
+        let (rede, excluir) = trava.withLock { (chain, sell?.id) }
+        let custom = Sessao.shared.metadata.customTokens
+        guard let rede else { return recusada }
+        switch await TradeChainSearch.shared.confirm(coinID: moeda, chain: rede, list: lista, custom: custom, exclude: excluir) {
+        case .confirmed(let opcao): return ConferidaNaRede(estado: "ok", ativo: Receber.Ativo(opcao.asset), pronta: opcao.ready)
+        case .refused: return recusada
+        case .unavailable: return ConferidaNaRede(estado: "indisponivel", ativo: nil, pronta: false)
         }
     }
 
@@ -1827,16 +2885,21 @@ final class Troca: @unchecked Sendable {
         /// pelo contrato.
         struct Rede: Encodable {
             let id: String; let nome: String; let coingecko: String; var aceitaFora = false
+            /// A troca tambem COMPRA token fora da lista nesta rede: na Solana, so vende.
+            var compraFora = false
             init(_ rede: Chain) {
                 id = rede.id
                 nome = rede.name
                 coingecko = rede.coingeckoID
                 aceitaFora = (rede.family == .evm || rede.family == .solana) && TradeEngines.engine(for: rede) != nil
+                compraFora = aceitaFora && rede.family == .evm
             }
         }
         struct Ativo: Encodable {
             let id: String, simbolo: String, nome: String, rede: String, redeCoingecko: String, coingecko: String?, casas: Int
             let conferido: Bool, custom: Bool, preco: Double?
+            /// O nome da rede, escrito na linha da moeda de outra rede na escolha do token (10/12/2026), como no iOS.
+            var redeNome = ""
         }
         struct Perna: Encodable { let provedor: String; let fracao: Double; let recebe: String }
         struct Alternativa: Encodable { let provedor: String; let garante: String; let diferenca: String?; let usar: Bool }
@@ -1857,7 +2920,14 @@ final class Troca: @unchecked Sendable {
             let doProvedor: String
             let prazo: String?
             let impacto: Double?
+            /// "normal", "visivel", "confirmar" ou "severo" (a partir de 15%: o aviso vermelho e o aceite, decisao do dono em
+            /// 09/12/2026; antes "bloqueado").
             let nivel: String
+            /// Na faixa vermelha do impacto: a porcentagem ("16,5%") e a perda, na moeda do dono (`impactoPerda`, que a tela
+            /// formata) ou, sem preco, no token (`impactoPerdaNoToken`); as duas nil quando a perda nao sai. Como no iOS.
+            let impactoPercentual: String?
+            let impactoPerda: Double?
+            let impactoPerdaNoToken: String?
             let partes: Partes?
             let tituloDaRota: String
             let pernas: [Perna]
@@ -1865,8 +2935,29 @@ final class Troca: @unchecked Sendable {
             let alternativas: [Alternativa]
             /// So uma fonte de cotacao e sem preco de referencia: a tela avisa e pede o aceite (05/11/2026).
             let semComparacao: Bool
+            /// Mais de 5% abaixo do preco de mercado (decisao do dono em 08/12/2026): a porcentagem do aviso; `nil` sem aviso.
+            let abaixoDoMercado: String?
+            /// Acima de 15%: o aviso em vermelho (a cor de queda), com a perda: na moeda do dono (`abaixoPerda`, que a tela
+            /// formata) ou, sem preco, no token (`abaixoPerdaNoToken`).
+            let abaixoDoMercadoVermelho: Bool
+            let abaixoPerda: Double?
+            let abaixoPerdaNoToken: String?
+            /// O desvio em bps: volta com o aceite.
+            let desvio: String?
+            /// A perda que so a simulacao mostrou (`TradeTransferFee.fromSimulation`): a linha no lugar de "Taxa do token".
+            let naSimulacao: String?
             /// O valor a pagar desta cotacao, na menor unidade: o aceite volta com ele.
             let entrada: String
+            /// A rodada respondeu com parte dos provedores (`TradeQuote.isPartial`): a tela cota de novo em 2 s.
+            let parcial: Bool
+            /// A taxa que o token cobra em cada transferencia ("2% em cada transferência"), numa linha propria; `nil` sem taxa.
+            let taxaDoToken: String?
+            /// Acima de 10%: o aviso e a caixa do aceite; `taxaBps` volta com o aceite.
+            let taxaPedeAceite: Bool
+            let taxaBps: Int
+            /// Os poderes que o dono do contrato do token comprado ainda tem (`TokenRegistry.powerNotes`): uma frase por poder,
+            /// no maximo duas, como no iOS.
+            let poderes: [String]
         }
         struct Validade: Encodable { let segundos: Double?; let titulo: String }
         struct ConferenciaDoPreco: Encodable { let texto: String; let forte: Bool; let confirmacao: String?; let confirmado: Bool }
@@ -1888,6 +2979,8 @@ final class Troca: @unchecked Sendable {
             let livro: String?
             let notaDoLivro: String?
             let alertaDoLivro: Bool
+            /// O livro que nao negocia o token deste par (`LimitOrderPairSupport.notice`): a faixa acima da escolha do livro.
+            let avisoDoLivro: String?
             let semPrazo: String?
             let custodia: String?
             let conferencia: ConferenciaDoPreco?
@@ -1910,6 +3003,38 @@ final class Troca: @unchecked Sendable {
             let erro: String?
             /// A troca e a ordem limite numa conta que nao recebe: o motivo, e o confirmar apagado (`Troca.contaFechada`).
             let fechada: String?
+            /// A ordem nas duas: o texto da caixa de aceite (`PlanReview.acknowledgement`), se ela foi marcada, e o plano a que a
+            /// marca vale. Sem a marca, o confirmar fica apagado e o nucleo recusa de novo na assinatura.
+            /// (A ponte nao tem aceite: os valores de sempre.)
+            var aceite: String? = nil
+            var aceitou = false
+            var plano = ""
+            /// O botao "Remover contrato desta conta" no aviso de delegacao (pedido do dono, 08/12/2026), como no iOS. nil sem ele.
+            var removerContrato: ContratosInstalados.Alvo? = nil
+            /// B6 (revisao final de 08/12/2026, como no iOS): a revisao repete o aviso de abaixo do preco de mercado do
+            /// formulario, com o desvio medido no plano. nil sem ele.
+            var abaixoDoMercado: AbaixoDoMercado? = nil
+            /// O impacto no preco a partir de 15% (09/12/2026, como no iOS): a revisao repete o aviso vermelho do formulario, com
+            /// o impacto e a perda medidos pelo motor na rota do plano. nil abaixo de 15% (o aviso de sempre vai em `avisos`).
+            var impactoSevero: ImpactoSevero? = nil
+            /// O conteudo da revisao (`idDaRevisao`): muda so quando o que a tela mostra muda (um plano novo diferente). O
+            /// Kotlin refaz a leitura do contrato e o aceite do risco quando ele muda, como o iOS na remontagem.
+            var epoca = ""
+        }
+        /// A porcentagem, a faixa vermelha (acima de 15%) e, nela, a perda: na moeda do dono (o Kotlin formata) ou, sem preco,
+        /// no token.
+        struct AbaixoDoMercado: Encodable {
+            let percentual: String
+            let vermelho: Bool
+            let perda: Double?
+            let perdaNoToken: String?
+        }
+        /// O impacto na faixa vermelha: a porcentagem e a perda, na moeda do dono (o Kotlin formata) ou, sem preco, no token; as
+        /// duas nil quando a perda nao sai.
+        struct ImpactoSevero: Encodable {
+            let percentual: String
+            let perda: Double?
+            let perdaNoToken: String?
         }
         /// Os textos de cada etapa, pelo que a revisao assina: troca, ordem limite ou cancelamento.
         struct Frases: Encodable {
@@ -1928,10 +3053,16 @@ final class Troca: @unchecked Sendable {
             let id: String?, explorador: String, url: String?, situacao: String, detalhe: String?, ordem: Bool
             /// Parte da troca saiu antes da falha: a tela nao diz que o valor continua na carteira.
             var parcial = false
+            /// C9: a primeira leitura do resultado, em ms (12 s na Ethereum, 2 s nas outras), e as seguintes.
+            var primeiraLeituraMs = 2_000
+            var leituraMs = 4_000
+            /// F3b: a troca falhou e a autorizacao exata do plano ficou valendo; o cartao oferece retirar.
+            var autorizacaoQueFicou: Autorizacoes.Linha? = nil
         }
         struct Andamento: Encodable { let estado: String; let fracao: Double; let recebido: String; let garantido: String }
 
         let alvo: String
+        let instancia: String
         let carteira: String?
         let observa: Bool
         let modo: Modo
@@ -1965,8 +3096,12 @@ final class Troca: @unchecked Sendable {
         let erroDoPlano: String?
         let naoVerificado: String?
         let impactoAceito: Bool
+        /// A caixa da taxa do token (acima de 10%) marcada para a taxa da cotacao de agora.
+        let taxaDoTokenAceita: Bool
         let semComparacaoAceita: Bool
         let semComparacaoCaiu: Bool
+        let abaixoDoMercadoAceito: Bool
+        let abaixoDoMercadoCaiu: Bool
         let botao: String
         let botaoLigado: Bool
         let protecao: Bool
@@ -1983,18 +3118,38 @@ final class Troca: @unchecked Sendable {
         let semAndamento: Bool
         let detalheIncerto: String?
         let motivoDaRecusa: String?
+        /// C2: a recusa e o aviso de preco abaixo do mercado na etapa 2 da edicao, e a tela mostra o "Criar mesmo assim".
+        var criarMesmoAssim = false
         let notasDaRecusa: [String]
         let ordemRecusada: String?
+        /// O titulo da tela de recusa quando nao e a da CoW (a ordem so da 1inch); nil, o de sempre.
+        let tituloDaRecusa: String?
         let valorEmMoeda: Double?
         /// A ordem dupla que ficou so na CoW: o que houve com a da 1inch, na tela de enviada.
         let notaDaEnviada: String?
+        /// Esperando o cancelamento da ordem antiga ficar definitivo na rede (minutos): a tela nao apaga sozinha nessa espera.
+        var esperaLonga = false
+        /// Editando e so o "Refazer quando vencer" mudou: o botao ("Salvar") grava pelo "troca.salvarRefazer", sem revisao.
+        var soRefazer = false
+        /// Depois de gravar: o aviso curto, e a tela de editar fecha.
+        var salvo: String? = nil
+        /// Editando a da 1inch ou as gemeas: so o "Refazer quando vencer" se grava. A nota da tela (no lugar de "Mude o que
+        /// quiser"), e o botao fica no "Salvar", apagado ate o interruptor mudar (como no iOS). nil nas outras.
+        var notaSoRefazer: String? = nil
+        /// O passo do envio da ordem limite (`LimitSubmitProgress`, como no iOS): o titulo e a contagem ("1 de 2"; nil com um
+        /// passo so). nil fora do envio.
+        var progresso: Progresso? = nil
+        /// `cancelavel`: o "Cancelar" aparece (o passo e de antes do livro, e o motor ainda nao aceitou o pedido).
+        struct Progresso: Encodable { let titulo: String; let contagem: String?; let cancelavel: Bool }
     }
 
     static func dto(_ ativo: Asset) -> Estado.Ativo {
         Estado.Ativo(
-            id: ativo.id, simbolo: ativo.symbol, nome: ativo.name, rede: ativo.chainID, redeCoingecko: ativo.chain?.coingeckoID ?? "",
+            // C5: o embrulhado de ponte isento de imitacao leva o nome da ponte ao lado do nome ("USD Coin · Wormhole"), como no iOS.
+            id: ativo.id, simbolo: ativo.symbol, nome: ativo.name + (TokenSafety.bridgeName(ativo).map { " · " + $0 } ?? ""),
+            rede: ativo.chainID, redeCoingecko: ativo.chain?.coingeckoID ?? "",
             coingecko: ativo.coingeckoID, casas: ativo.decimals, conferido: ativo.isVerified, custom: ativo.isCustom,
-            preco: Saldos.shared.preco(ativo)
+            preco: Saldos.shared.preco(ativo), redeNome: ativo.chain?.name ?? ativo.chainID
         )
     }
 
@@ -2003,7 +3158,41 @@ final class Troca: @unchecked Sendable {
             acompanharCarteira()
             // O preco de mercado pode ter chegado depois: a ordem limite preenche o de agora.
             preencherAlvo()
+            consultarLivros()
             return montarEstado()
+        }
+    }
+
+    /// O par do modo Limite; vazio fora dele ou sem par.
+    private var parDoLimite: String {
+        guard modo == .limite, let chain, let sell, let buy else { return "" }
+        return "\(chain.id)|\(sell.id)|\(buy.id)"
+    }
+
+    /// O que os livros disseram deste par (`TradeEngine.limitOrderSupport`); sem resposta para ele, nada a dizer.
+    private var suporteDosLivros: LimitOrderPairSupport {
+        guard let sabido = suporteDoPar, sabido.par == parDoLimite else { return .open }
+        return sabido.suporte
+    }
+
+    /// Pergunta aos livros, ao escolher o par no modo Limite, se negociam o token: leitura publica, com endereco sorteado,
+    /// uma vez por par (como no iOS). Antes a recusa da CoW so chegava depois de o dono assinar e pagar as autorizacoes.
+    /// Chamar com a trava.
+    private func consultarLivros() {
+        let par = parDoLimite
+        guard !par.isEmpty, par != parPerguntado, let motor, motor.supportsLimitOrders, let sell, let buy else { return }
+        parPerguntado = par
+        let valor = quantidade
+        Task { [weak self] in
+            let suporte = await motor.limitOrderSupport(sell: sell, buy: buy, amountIn: valor)
+            guard let self else { return }
+            let mudou = self.trava.withLock { () -> Bool in
+                guard par == self.parDoLimite else { return false }
+                let antes = self.suporteDosLivros
+                self.suporteDoPar = (par, suporte)
+                return antes != suporte
+            }
+            if mudou { self.avisar() }
         }
     }
 
@@ -2020,7 +3209,7 @@ final class Troca: @unchecked Sendable {
                              Fmt.cripto(minimo, casas: buy.decimals, simbolo: buy.symbol, cheio: true))
         }()
         return Estado(
-            alvo: alvo, carteira: carteira?.id.uuidString, observa: carteira?.isWatchOnly == true, modo: modo,
+            alvo: alvo, instancia: instancia, carteira: carteira?.id.uuidString, observa: carteira?.isWatchOnly == true, modo: modo,
             temLimite: motor?.supportsLimitOrders == true,
             redes: TradeEngines.chains.map { Estado.Rede($0) }, rede: rede,
             vende: sell.map(Self.dto), compra: buy.map(Self.dto), valor: textoDoValor, versaoDoValor: versaoDoValor, entrada: quantidade?.decimalString,
@@ -2031,13 +3220,22 @@ final class Troca: @unchecked Sendable {
             cotacao: modo == .agora ? cotacao.map { cotacaoDTO($0, atual: atualCotada != nil) } : nil,
             limite: modo == .limite ? limiteDTO() : nil, erro: erro, erroDoPlano: erroDoPlano,
             naoVerificado: semVerificar.map { preencher(Textos.t("%@ não está na lista verificada da Escalibur. Qualquer pessoa cria um token com qualquer nome, e alguns deixam comprar mas não deixam vender. Confira o contrato antes."), $0.symbol) },
-            impactoAceito: aceitouImpacto, semComparacaoAceita: aceitouSemComparacao, semComparacaoCaiu: semComparacaoCaiu,
+            impactoAceito: aceitouImpacto, taxaDoTokenAceita: aceitouTaxa && taxaAceita != nil,
+            semComparacaoAceita: aceitouSemComparacao, semComparacaoCaiu: semComparacaoCaiu,
+            abaixoDoMercadoAceito: abaixoDoMercadoAceito != nil && aceitouAbaixoDoMercado, abaixoDoMercadoCaiu: abaixoDoMercadoCaiu,
             botao: titulo, botaoLigado: ligado,
             protecao: chain == .ethereum && metadata.settings.mevProtection,
             etapa: etapa, frases: atual.map(frases), revisaoVende: ativosDaRevisao.vende.map(Self.dto), revisaoCompra: ativosDaRevisao.compra.map(Self.dto),
             falhaDaMontagem: falhaDaMontagem, cancelou: cancelou, revisao: plano.map(revisaoDTO), resultado: resultadoDTO(), andamento: andamentoDTO(),
             semAndamento: semAndamento, detalheIncerto: detalheIncerto, motivoDaRecusa: motivoDaRecusa,
-            notasDaRecusa: notasDaRecusa, ordemRecusada: ordemRecusada, valorEmMoeda: valorEmMoeda, notaDaEnviada: notaDaEnviada
+            criarMesmoAssim: etapa == .recusada && abaixoNaEdicao?.rodada == rodada,
+            notasDaRecusa: notasDaRecusa, ordemRecusada: ordemRecusada, tituloDaRecusa: tituloDaRecusa, valorEmMoeda: valorEmMoeda, notaDaEnviada: notaDaEnviada,
+            esperaLonga: esperandoDefinitivo || esperandoDefinitivoCoW,
+            soRefazer: etapa == .formulario && soRefazer != nil, salvo: salvo,
+            notaSoRefazer: modo == .limite && edicao?.editaSoRefazer == true ? LimitRenewOnlyEdit.onlyRenewNote : nil,
+            progresso: etapa == .enviando && atual?.limite == true ? progresso.map {
+                Estado.Progresso(titulo: $0.title, contagem: $0.count, cancelavel: $0.cancellable && paradaDoEnvio != nil && !paradaAceita)
+            } : nil
         )
     }
 
@@ -2104,38 +3302,54 @@ final class Troca: @unchecked Sendable {
             calculado: recebeExato && deriva == .valor,
             validades: chain.map { Self.validades($0).map { Estado.Validade(segundos: $0.segundos, titulo: $0.titulo) } } ?? [],
             validade: validade,
-            livros: livroDisponivel ? [Estado.Livro(id: "both", titulo: Textos.t("Nas duas")), Estado.Livro(id: "oneInch", titulo: Textos.t("Só 1inch")),
-                                       Estado.Livro(id: "cow", titulo: Textos.t("Só CoW"))] : [],
-            livro: livroDisponivel ? livro.rawValue : nil,
-            notaDoLivro: livroDisponivel ? notaDoLivro : nil,
-            alertaDoLivro: livroDisponivel && livro == .both && !vendeSaldoInteiro,
+            livros: livroDisponivel ? opcoesDeLivro.map { opcao in
+                switch opcao {
+                case .both: return Estado.Livro(id: "both", titulo: Textos.t("Nas duas"))
+                case .oneInch: return Estado.Livro(id: "oneInch", titulo: Textos.t("Só 1inch"))
+                case .cow: return Estado.Livro(id: "cow", titulo: Textos.t("Só CoW"))
+                }
+            } : [],
+            livro: livroDisponivel ? livroValido.rawValue : nil,
+            notaDoLivro: renovacao && livro != .cow && livroValido == .cow ? DualLimitTexts.onlyCoWThisOne : (livroDisponivel ? notaDoLivro : nil),
+            alertaDoLivro: livroDisponivel && livroValido == .both, avisoDoLivro: avisoDoLivro,
             semPrazo: chain.flatMap { rede in Self.validades(rede).isEmpty ? preencher(Textos.t("Na %@ a oferta não tem prazo: fica até executar ou você cancelar."), rede.name) : nil },
             custodia: motor?.limitCustodyNote, conferencia: conferenciaDTO, editando: editando,
             podeRefazer: podeRefazer, refazer: refazer && podeRefazer
         )
     }
 
-    /// A escolha do livro aparece nas redes da 1inch, fora da edicao (editar substitui uma ordem so da CoW).
-    private var livroDisponivel: Bool {
-        guard modo == .limite, edicao == nil || renovacao, let chain else { return false }
-        return OneInchProtocol.supports(chain)
+    /// Os livros que esta ordem aceita (`LimitOrderVenue.options`, a mesma regra do iOS): a rede sem a 1inch e a edicao (que
+    /// substitui uma ordem so da CoW; a renovacao escolhe de novo) ficam so com a CoW; a compra da moeda nativa nao vai nas
+    /// duas. No Android nao ha a fria.
+    private var opcoesDeLivro: [LimitOrderVenue] {
+        guard modo == .limite, let chain else { return [.cow] }
+        return LimitOrderVenue.options(chain: chain, sell: sell, buy: buy, cold: false, editing: edicao != nil && !renovacao,
+                                       support: suporteDosLivros)
     }
 
-    private var livroValido: LimitOrderVenue { livroDisponivel ? livro : .cow }
+    /// A escolha do livro aparece quando ha mais de um livro para esta ordem, ou quando um livro saiu por nao negociar o
+    /// token e sobrou um: o dono ve onde a ordem fica e a nota dele (cancelar na 1inch e sempre na rede).
+    private var livroDisponivel: Bool { opcoesDeLivro.count > 1 || (suporteDosLivros != .open && !opcoesDeLivro.isEmpty) }
 
-    /// Nas duas, a ordem vende o saldo inteiro do token (na nativa, o embrulhado do valor; o nucleo confere).
-    private var vendeSaldoInteiro: Bool {
-        guard let sell, let quantidade, !quantidade.isZero else { return false }
-        if sell.kind == .native { return true }
-        return quantidade == livre(sell)
+    /// O livro que a ordem usa de fato, o marcado na tela (como no iOS): nunca "Nas duas" quando ela iria so para a CoW, e
+    /// nunca a CoW quando ela nao negocia o token (`LimitOrderVenue.effective`).
+    private var livroValido: LimitOrderVenue {
+        guard modo == .limite, let chain else { return .cow }
+        return LimitOrderVenue.effective(livro, chain: chain, sell: sell, buy: buy, cold: false, editing: edicao != nil && !renovacao,
+                                         support: suporteDosLivros)
+    }
+
+    /// O aviso do par que um livro nao negocia, no texto do Kit (o mesmo do iOS e da recusa do motor).
+    private var avisoDoLivro: String? {
+        guard modo == .limite else { return nil }
+        return suporteDosLivros.notice(oneInchOffered: opcoesDeLivro.contains(.oneInch))
     }
 
     private var notaDoLivro: String {
-        switch livro {
+        switch livroValido {
         case .both:
-            return vendeSaldoInteiro
-                ? Textos.t("A ordem vai para a CoW e para a 1inch. A primeira que executar leva, e a outra deixa de valer.")
-                : Textos.t("Nas duas, a ordem vende o saldo inteiro do token: assim, depois que uma executa, não sobra nada para a outra. Toque em Máx no valor.")
+            // Duas ordens independentes (decisao do dono, 29/11/2026), como no iOS: o texto do Kit.
+            return DualLimitPlanner.dualWhereText()
         case .oneInch: return Textos.t("A ordem fica só na 1inch. Cancelar é sempre na rede, pagando a taxa da rede.")
         case .cow: return Textos.t("A ordem fica só na CoW, como sempre.")
         }
@@ -2148,12 +3362,19 @@ final class Troca: @unchecked Sendable {
         return Renovacoes.suporta(chain)
     }
 
+    /// Na revisao da retirada: ha ordem aberta que usa a autorizacao (`Autorizacoes.avisoDaRetirada`).
+    private var avisoDaRetirada: [String] {
+        guard case .retirar(let autorizacao, _)? = operacao else { return [] }
+        return [Autorizacoes.avisoDaRetirada(autorizacao)].compactMap { $0 }
+    }
+
     private func frases(_ operacao: Operacao) -> Estado.Frases {
-        func por(_ troca: String, _ limite: String, _ cancelar: String) -> String {
+        func por(_ troca: String, _ limite: String, _ cancelar: String, _ retirar: String? = nil) -> String {
             switch operacao {
             case .troca: return troca
             case .limite: return limite
             case .cancelar: return cancelar
+            case .retirar: return retirar ?? cancelar
             }
         }
         let mensagem: String
@@ -2162,18 +3383,36 @@ final class Troca: @unchecked Sendable {
         case .limite: mensagem = Textos.t("A ordem fica aberta até executar, vencer ou você cancelar.")
         case .cancelar(_, .offchain): mensagem = Textos.t("A CoW recebeu o pedido. Se um solver já estava executando a ordem, ela ainda pode sair.")
         case .cancelar(_, .onchain): mensagem = Textos.t("A ordem deixa de valer quando a rede confirmar a transação.")
+        case .retirar(let autorizacao, _):
+            mensagem = autorizacao.keep.isZero ? Textos.t("A autorização deixa de valer quando a rede confirmar a transação.")
+                : Textos.t("A autorização fica no valor das ordens abertas quando a rede confirmar.")
         }
         var offchain = false
         if case .cancelar(_, .offchain) = operacao { offchain = true }
+        var reduz = false
+        var volta = false
+        if case .retirar(let autorizacao, _) = operacao {
+            reduz = !autorizacao.keep.isZero
+            volta = autorizacao.restore
+        }
         return Estado.Frases(
-            tipo: por("troca", "limite", "cancelar"),
-            montando: por(Textos.t("Recotando e simulando a troca antes de mostrar."), Textos.t("Montando a ordem e conferindo os dados da rede."),
-                          Textos.t("Montando o cancelamento e conferindo a ordem na rede.")),
-            naoMontou: por(Textos.t("A troca não foi montada"), Textos.t("A ordem não foi montada"), Textos.t("O cancelamento não foi montado")),
-            confirmar: por(Textos.t("Confirmar troca"), Textos.t("Criar ordem limite"), Textos.t("Cancelar a ordem")),
-            enviando: por(Textos.t("Enviando a troca"), Textos.t("Enviando a ordem"), Textos.t("Enviando o cancelamento")),
-            feito: por(Textos.t("Troca enviada"), Textos.t("Ordem limite criada"), Textos.t("Ordem cancelada")),
-            mensagemDoFeito: mensagem,
+            tipo: por("troca", "limite", "cancelar", "retirar"),
+            // Com os minutos da rede, e o pedido de deixar o app aberto (revisao de 08/12/2026, como no iOS).
+            montando: conferindoFila ? FilaDeNonces.conferindo
+                : (esperandoDefinitivo || esperandoDefinitivoCoW) && chain != nil ? CancellationWait.waitingText(chain: chain ?? .ethereum)
+                : por(Textos.t("Recotando e simulando a troca antes de mostrar."), Textos.t("Montando a ordem e conferindo os dados da rede."),
+                      Textos.t("Montando o cancelamento e conferindo a ordem na rede."), Textos.t("Conferindo a autorização na rede.")),
+            naoMontou: por(Textos.t("A troca não foi montada"), Textos.t("A ordem não foi montada"), Textos.t("O cancelamento não foi montado"),
+                           Textos.t("A retirada não foi montada")),
+            confirmar: por(Textos.t("Confirmar troca"), Textos.t("Criar ordem limite"), Textos.t("Cancelar a ordem"),
+                           volta ? Textos.t("Autorizar") : reduz ? Textos.t("Reduzir autorização") : Textos.t("Retirar autorização")),
+            enviando: por(Textos.t("Enviando a troca"), Textos.t("Enviando a ordem"), Textos.t("Enviando o cancelamento"),
+                          volta ? Textos.t("Autorizando") : reduz ? Textos.t("Reduzindo a autorização") : Textos.t("Retirando a autorização")),
+            feito: por(Textos.t("Troca enviada"), Textos.t("Ordem limite criada"), Textos.t("Ordem cancelada"),
+                       volta ? Textos.t("Autorização refeita") : reduz ? Textos.t("Autorização reduzida") : Textos.t("Autorização retirada")),
+            mensagemDoFeito: faseAConcluida
+                ? Textos.t("Cancelamento enviado. As ordens novas vêm depois que todos os cancelamentos confirmarem: a carteira pergunta uma por uma.")
+                : mensagem,
             incerto: por(Textos.t("Não deu para confirmar a troca"), Textos.t("Não deu para confirmar a ordem"), Textos.t("Não deu para confirmar o cancelamento")),
             passo: cancelarAntes == nil ? nil : (cancelou ? Textos.t("Etapa 2 de 2: a ordem nova") : Textos.t("Etapa 1 de 2: cancelar a ordem atual")),
             explorador: !operacao.limite && !offchain
@@ -2223,8 +3462,12 @@ final class Troca: @unchecked Sendable {
         case .normal: nivel = "normal"
         case .visible: nivel = "visivel"
         case .confirm: nivel = "confirmar"
-        case .blocked: nivel = "bloqueado"
+        case .severe: nivel = "severo"
         }
+        // A faixa vermelha do impacto (a partir de 15%): a porcentagem e a perda, na moeda do dono pelo preco do comprado ou,
+        // sem preco, no token. Como no iOS.
+        let impactoSevero = cotacao.severeImpactBps
+        let perdaDoImpacto = cotacao.severeImpactLoss
         let deVenda = Saldos.decimal(cotacao.amountIn, casas: cotacao.sell.decimals)
         let deCompra = Saldos.decimal(minimo, casas: compra.decimals)
         let (preco, invertido): (String, String) = deVenda > 0 && deCompra > 0
@@ -2249,6 +3492,11 @@ final class Troca: @unchecked Sendable {
             let unidade = BigUInt.power(of: 10, max(digitos - 6, 0))
             estimativa = (bruta / unidade * unidade).decimalString
         }
+        // Abaixo do preco de mercado: a porcentagem e, acima de 15%, a perda (na moeda do dono pelo preco do comprado).
+        // B4: em partes (a ordem da CoW) o aviso nao aparece; a ordem fica dentro de 5% da referencia por regra propria.
+        let desvio = cotacao.belowMarketBps(inParts: partes)
+        let vermelho = TradeMarketGap.band(desvio) == .severe
+        let perda = cotacao.belowMarketLoss(inParts: partes) ?? 0
         return Estado.Cotacao(
             atual: atual, garantido: minimo.decimalString, estimativa: estimativa, preco: preco, precoInvertido: invertido, rota: rota,
             provedores: Array(cotacao.legs.prefix(3).map(\.provider)),
@@ -2258,10 +3506,24 @@ final class Troca: @unchecked Sendable {
             doProvedor: Fmt.cripto(partes ? cotacao.parts?.expectedOut ?? cotacao.expectedOut : cotacao.expectedOut, casas: compra.decimals,
                                    simbolo: compra.symbol, cheio: true),
             prazo: cotacao.execution == .order || partes ? (partes ? Textos.t("1 hora") : Textos.t("30 minutos")) : nil,
-            impacto: impacto, nivel: nivel, partes: dePartes,
+            impacto: impacto, nivel: nivel,
+            impactoPercentual: impactoSevero.map { TradeText.feePercent(UInt32(clamping: max(0, $0))) },
+            impactoPerda: perdaDoImpacto.flatMap { perda in Saldos.shared.preco(cotacao.buy).map { Saldos.decimal(perda, casas: cotacao.buy.decimals) * $0 } },
+            impactoPerdaNoToken: perdaDoImpacto.map { Fmt.cripto($0, casas: cotacao.buy.decimals, simbolo: cotacao.buy.symbol, cheio: true) },
+            partes: dePartes,
             tituloDaRota: cotacao.legs.count > 1 ? Textos.t("Como a sua ordem foi dividida") : Textos.t("Rota da troca"),
             pernas: cotacao.legs.map { Estado.Perna(provedor: $0.provider, fracao: $0.fraction, recebe: quantia($0.expectedOut)) },
-            explicacao: explicacao, alternativas: alternativas, semComparacao: cotacao.unanchored, entrada: cotacao.amountIn.decimalString
+            explicacao: explicacao, alternativas: alternativas, semComparacao: cotacao.unanchored,
+            abaixoDoMercado: desvio.map { TradeText.feePercent(UInt32(max(0, $0))) }, abaixoDoMercadoVermelho: vermelho,
+            abaixoPerda: vermelho ? Saldos.shared.preco(cotacao.buy).map { Saldos.decimal(perda, casas: cotacao.buy.decimals) * $0 } : nil,
+            abaixoPerdaNoToken: vermelho ? Fmt.cripto(perda, casas: cotacao.buy.decimals, simbolo: cotacao.buy.symbol, cheio: true) : nil,
+            desvio: desvio.map(String.init),
+            naSimulacao: cotacao.transferFee.flatMap { $0.fromSimulation ? preencher(Textos.t("Na simulação chegou %@ a menos"), TradeText.feePercent($0.maxBps)) : nil },
+            entrada: cotacao.amountIn.decimalString,
+            parcial: cotacao.isPartial,
+            taxaDoToken: cotacao.transferFee.map { preencher(Textos.t("%@ em cada transferência"), TradeText.feePercent($0.maxBps)) },
+            taxaPedeAceite: cotacao.transferFee?.needsConsent == true, taxaBps: Int(cotacao.transferFee?.maxBps ?? 0),
+            poderes: TokenRegistry.powerNotes(for: compra)
         )
     }
 
@@ -2291,6 +3553,41 @@ final class Troca: @unchecked Sendable {
         return "\(unidades[indice]) \(base) = \(Fmt.agrupado(escalada, casas: escalada < 1 ? 6 : 4, aparar: true)) \(cotada)"
     }
 
+    /// O aviso de abaixo do preco de mercado do plano, para a revisao (B6): a porcentagem e, na faixa vermelha, a perda.
+    static func abaixoDoMercado(_ avisos: [PlanReview.Warning], compra: Asset?) -> Estado.AbaixoDoMercado? {
+        for aviso in avisos {
+            guard case .belowMarket(let bps, let perda) = aviso else { continue }
+            let vermelho = TradeMarketGap.band(bps) == .severe
+            let mostra = vermelho ? zip(perda, compra) : nil
+            return Estado.AbaixoDoMercado(
+                percentual: TradeText.feePercent(UInt32(max(0, bps))), vermelho: vermelho,
+                perda: mostra.flatMap { perda, compra in Saldos.shared.preco(compra).map { Saldos.decimal(perda, casas: compra.decimals) * $0 } },
+                perdaNoToken: mostra.map { perda, compra in Fmt.cripto(perda, casas: compra.decimals, simbolo: compra.symbol, cheio: true) }
+            )
+        }
+        return nil
+    }
+
+    /// O aviso do impacto no preco do plano na faixa vermelha (a partir de 15%), para a revisao: a porcentagem e a perda.
+    static func impactoSevero(_ avisos: [PlanReview.Warning], compra: Asset?) -> Estado.ImpactoSevero? {
+        for aviso in avisos {
+            guard case .highPriceImpact(let percentual, let perda) = aviso, Self.impactoVermelho(aviso) else { continue }
+            let mostra = zip(perda, compra)
+            return Estado.ImpactoSevero(
+                percentual: TradeText.feePercent(UInt32(clamping: max(0, TradeImpactGap.bps(percent: percentual) ?? 0))),
+                perda: mostra.flatMap { perda, compra in Saldos.shared.preco(compra).map { Saldos.decimal(perda, casas: compra.decimals) * $0 } },
+                perdaNoToken: mostra.map { perda, compra in Fmt.cripto(perda, casas: compra.decimals, simbolo: compra.symbol, cheio: true) }
+            )
+        }
+        return nil
+    }
+
+    /// O aviso de impacto no preco na faixa vermelha (a partir de 15%): vai a parte, em `Estado.Revisao.impactoSevero`.
+    static func impactoVermelho(_ aviso: PlanReview.Warning) -> Bool {
+        if case .highPriceImpact(let percentual, _) = aviso { return TradeImpactGap.isSevere(percent: percentual) }
+        return false
+    }
+
     private func revisaoDTO(_ plano: SigningPlan) -> Estado.Revisao {
         let review = plano.review
         let (venda, compra) = ativosDaRevisao
@@ -2299,7 +3596,9 @@ final class Troca: @unchecked Sendable {
         // A ordem da CoW com autorizacao antes: a CoW so aceita a ordem depois que a autorizacao
         // confirma na rede, e a espera e essa.
         // Na Ethereum, um bloco a cada 12 s: a espera, dita, nao parece travamento (pedido do dono, 06/11/2026, como no iOS).
-        let nota = plano.transactions.last is EIP712ValidatedMessage && plano.transactions.count > 1
+        // So com uma transacao na rede antes da ordem (`LimitSendingNote`, o mesmo do iOS): a ordem nas duas sem autorizacao tem
+        // duas mensagens e nenhuma confirmacao a esperar.
+        let nota = LimitSendingNote.waitsForConfirmation(plano)
             ? (plano.chain.evmChainID == 1 ? Textos.t("Esta ordem precisa de uma confirmação na Ethereum antes. Leva uns 15 a 30 segundos. Não feche o app até terminar.")
                 : preencher(Textos.t("Esta ordem precisa de uma confirmação na %@ antes. Leva alguns segundos. Não feche o app até terminar."), plano.chain.name))
             : Textos.t("Não feche o app até terminar.")
@@ -2311,11 +3610,23 @@ final class Troca: @unchecked Sendable {
                 + (atual?.limite == true && refazer && podeRefazer
                     ? [Estado.Linha(rotulo: Textos.t("Quando vencer"), valor: Textos.t("O app avisa e pergunta se refaz, com o mesmo preço"))] : []),
             // Outra chave ou contrato no controle desta conta vem primeiro (auditoria 8, 14/11/2026): a operacao segue, com o aviso.
-            avisos: (carteira?.foreignControl(on: plano.chain).map { [$0.message] } ?? [])
-                + review.warnings.map { Envio.textoDoAviso($0, chain: plano.chain, tipo: .tag) },
+            // Editando ou renovando: a espera dita ANTES de o dono assinar o cancelamento (revisao de 08/12/2026, como no iOS).
+            avisos: (cancelarAntes != nil && !cancelou ? [CancellationWait.notice(chains: [plano.chain])].compactMap { $0 } : [])
+                + (carteira?.foreignControl(on: plano.chain).map { [$0.message] } ?? [])
+                // O de abaixo do preco de mercado e o do impacto a partir de 15% vao a parte (`abaixoDoMercado`, `impactoSevero`):
+                // a perda sai na moeda do dono, pelo Kotlin.
+                + review.warnings.filter { if case .belowMarket = $0 { return false } else { return !Self.impactoVermelho($0) } }
+                    .map { Envio.textoDoAviso($0, chain: plano.chain, tipo: .tag) }
+                // Retirar a autorizacao que uma ordem aberta usa: a ordem deixa de executar, e nenhum livro avisa (como no iOS).
+                + avisoDaRetirada,
             // Na ordem limite, o aviso das duas assinaturas sai.
             transacoes: atual?.limite == true ? 1 : review.transactionCount, nota: nota, erro: erroDaRevisao,
-            fechada: Troca.contaFechada(Sessao.shared.metadata.wallets.first { $0.id == plano.walletID }, plano)
+            fechada: Troca.contaFechada(Sessao.shared.metadata.wallets.first { $0.id == plano.walletID }, plano),
+            aceite: review.acknowledgement, aceitou: aceitouRevisao, plano: plano.id.uuidString,
+            removerContrato: ContratosInstalados.alvo(carteira, em: plano.chain),
+            abaixoDoMercado: Self.abaixoDoMercado(review.warnings, compra: compra),
+            impactoSevero: Self.impactoSevero(review.warnings, compra: compra),
+            epoca: idDaRevisao.isEmpty ? plano.id.uuidString : idDaRevisao
         )
     }
 
@@ -2341,9 +3652,18 @@ final class Troca: @unchecked Sendable {
         }
         let ultimo = ids.last
         let mostraExplorador = atual.map(frases)?.explorador == true && !ordemDaCoW
+        var ficou: Autorizacoes.Linha?
+        if case .troca(let pedido, _)? = atual, case .failed(let motivo) = situacao, carteira?.isWatchOnly == false,
+           let sobra = TradeOutcome.allowanceLeft(plano, sell: pedido.sell, outcome: .failed(reason: motivo, partial: parcial)) {
+            ficou = Autorizacoes.guardar(sobra, rede: rede)
+        }
+        if ficou == nil, let sobra = trava.withLock({ sobraDoCancelamento }) { ficou = Autorizacoes.guardar(sobra.0, rede: sobra.1) }
+        func ms(_ duracao: Duration) -> Int { Int(duracao.components.seconds * 1_000) }
         return Estado.Resultado(id: ultimo, explorador: rede.explorerName,
                                 url: mostraExplorador ? ultimo.flatMap { rede.explorerURL(tx: $0)?.absoluteString } : nil,
-                                situacao: nome, detalhe: detalhe, ordem: ordemDaCoW, parcial: parcial)
+                                situacao: nome, detalhe: detalhe, ordem: ordemDaCoW, parcial: parcial,
+                                primeiraLeituraMs: ms(TradeOutcome.firstRead(rede)), leituraMs: ms(TradeOutcome.readEvery),
+                                autorizacaoQueFicou: ficou)
     }
 
     private func andamentoDTO() -> Estado.Andamento? {
@@ -2380,6 +3700,9 @@ extension Troca {
             return try Nucleo.json(Ordens.shared.retrato())
         case "ordens.retrato":
             return try Nucleo.json(Ordens.shared.retrato())
+        case "ordens.esquecerSobra":
+            if let id = pedido["id"]?.stringValue { Ordens.shared.esquecerSobra(id) }
+            return try Nucleo.json(Ordens.shared.retrato())
         case "troca.editar":
             // A edicao desta mesma ordem que ficou no meio retoma de onde parou: a ordem antiga pode ja ter saido da lista,
             // cancelada pela etapa 1 (pentest de 17/11/2026).
@@ -2390,22 +3713,83 @@ extension Troca {
             return try retrato(try editar(ordem, carteira: dona))
         case "troca.renovar":
             // Renovar todas: a ordem da lista da carteira em uso, cancelada na rede e refeita com prazo de 30 dias.
+            // A da CoW de um par cuja gemea na 1inch este "Renovar todas" acabou de cancelar tambem passa: a lista pode ter
+            // sido lida de novo depois de o cancelamento da 1inch entrar na rede, e a ordem deixava de ser "renovavel" no
+            // meio do caminho (pentest final de 07/12/2026). A prova da 1inch continua exigida antes da ordem nova.
             guard let (ordem, dona) = Ordens.shared.daLista(pedido["ordem"]?.stringValue ?? ""),
                   dona == Sessao.shared.metadata.selectedWalletID,
-                  Ordens.renovaveis([ordem]).count == 1 else { throw Nucleo.Falha(erro: "troca.semOrdem") }
+                  Ordens.renovavel(ordem) || Ordens.renovandoPar(ordem) else { throw Nucleo.Falha(erro: "troca.semOrdem") }
             let livro = LimitOrderVenue(rawValue: pedido["livro"]?.stringValue ?? "") ?? .cow
             return try retrato(try renovar(ordem, carteira: dona, livro: livro))
+        case "troca.autorizacoes":
+            // Tela Autorizacoes: o que esta valendo na carteira em uso, rede a rede.
+            let lidas = try esperar { try await Autorizacoes.ler() }
+            return try Nucleo.json(lidas)
+        case "troca.retirar":
+            // So uma autorizacao que a lista (ou o cartao da troca que falhou) mostrou, da carteira em uso.
+            guard let (autorizacao, rede, dona) = Autorizacoes.guardada(pedido["id"]?.stringValue ?? ""),
+                  dona == Sessao.shared.metadata.selectedWalletID else { throw Nucleo.Falha(erro: "troca.semAutorizacao") }
+            let troca = paraRetirar()
+            Nucleo.esperarSemErro { await troca.retirar(autorizacao, rede: rede) }
+            return try retrato(troca)
         case "troca.cancelar":
             guard let ordem = Ordens.shared.ordem(pedido["ordem"]?.stringValue ?? "") else { throw Nucleo.Falha(erro: "troca.semOrdem") }
             let troca = paraCancelar()
             Nucleo.esperarSemErro { await troca.cancelar(ordem) }
             return try retrato(troca)
         case "troca.encerrar":
-            encerrar(pedido["alvo"]?.stringValue ?? "")
+            encerrar(pedido["alvo"]?.stringValue ?? "", instancia: pedido["instancia"]?.stringValue)
             return try Nucleo.json(["ok": true])
         case "ordens.vencidas":
             Nucleo.esperarSemErro { await Renovacoes.atualizar() }
-            return try Nucleo.json(["pergunta": Renovacoes.pergunta()])
+            return try Nucleo.json(Renovacoes.Perguntas(pergunta: Renovacoes.pergunta(), troca: Renovacoes.perguntaDaTroca(),
+                                                        avisoDaTroca: Renovacoes.avisoDaTroca()))
+        case "ordens.adiarTroca", "ordens.desistirTroca", "ordens.vistoAvisoDaTroca":
+            let id = pedido["id"]?.stringValue ?? ""
+            if metodo == "ordens.adiarTroca" { Renovacoes.adiarTroca(id) }
+            if metodo == "ordens.desistirTroca" { Renovacoes.desistirTroca(id) }
+            if metodo == "ordens.vistoAvisoDaTroca" { Renovacoes.avisoDaTrocaVisto() }
+            return try Nucleo.json(Renovacoes.Perguntas(pergunta: Renovacoes.pergunta(), troca: Renovacoes.perguntaDaTroca(),
+                                                        avisoDaTroca: Renovacoes.avisoDaTroca()))
+        case "ordens.pararEsperaDasTrocas":
+            // A lista de ordens saiu da tela: a espera do "Renovar todas" para. A abertura seguinte retoma pela pergunta.
+            travaDaEspera.withLock { esperaDasTrocas += 1 }
+            return try Nucleo.json(["ok": true])
+        case "ordens.esperarTrocas":
+            // "Renovar todas" (M4, como no iOS): UMA espera para todos os cancelamentos da fase A, a maior da rede, conferindo
+            // a cada 15 s; depois a pergunta, uma por ordem (fase B). Se o app morrer aqui, a abertura seguinte retoma.
+            // B4 (revisao final de 08/12/2026): cada espera tem um numero; "ordens.pararEsperaDasTrocas" (a lista de ordens saiu
+            // da tela) ou uma espera nova encerram a de antes, que ficava conferindo a rede por ate 40 minutos sem tela.
+            let minha = travaDaEspera.withLock { () -> Int in
+                esperaDasTrocas += 1
+                return esperaDasTrocas
+            }
+            Nucleo.esperarSemErro {
+                let pendentesAntes = Sessao.shared.metadata.selectedWalletID.map {
+                    LimitReplacements.pending(Sessao.shared.metadata.limitRenewals ?? [], wallet: $0)
+                } ?? []
+                let minutos = pendentesAntes.compactMap { registro in Chain.all.first { $0.id == registro.chainID } }
+                    .map { OneInchFinality.waitMinutes($0).high }.max() ?? 0
+                let prazo = Date().addingTimeInterval(TimeInterval(minutos * 60 + 120))
+                while Date() < prazo, travaDaEspera.withLock({ esperaDasTrocas == minha }) {
+                    await Renovacoes.atualizarTrocas()
+                    guard let carteira = Sessao.shared.metadata.selectedWalletID else { return }
+                    let pendentes = LimitReplacements.pending(Sessao.shared.metadata.limitRenewals ?? [], wallet: carteira)
+                    if pendentes.allSatisfy({ Renovacoes.trocaPronta($0.orderID) != nil }) { return }
+                    // De 1 em 1 segundo, para parar logo quando a lista sai da tela; a rede continua a cada 15 s.
+                    for _ in 0..<15 where travaDaEspera.withLock({ esperaDasTrocas == minha }) { try? await Task.sleep(for: .seconds(1)) }
+                }
+            }
+            return try Nucleo.json(Renovacoes.Perguntas(pergunta: Renovacoes.pergunta(), troca: Renovacoes.perguntaDaTroca(),
+                                                        avisoDaTroca: Renovacoes.avisoDaTroca()))
+        case "troca.retomar":
+            guard let registro = Renovacoes.trocaPronta(pedido["id"]?.stringValue ?? ""),
+                  registro.walletID == Sessao.shared.metadata.selectedWalletID,
+                  Renovacoes.conferenciaDaTroca(registro)?.0.blocks != true else { throw Nucleo.Falha(erro: "troca.semOrdem") }
+            Renovacoes.adiarTroca(registro.orderID)
+            let troca = paraRetomar()
+            Nucleo.esperarSemErro { await troca.retomar(registro) }
+            return try retrato(troca)
         case "ordens.adiar":
             Renovacoes.adiar(pedido["ordem"]?.stringValue ?? "")
             return try Nucleo.json(["pergunta": Renovacoes.pergunta()])
@@ -2426,23 +3810,34 @@ extension Troca {
         case "troca.definir": troca.definir(pedido)
         case "troca.cotar": Nucleo.esperarSemErro { await troca.cotar(pedido["chave"]?.stringValue ?? "") }
         case "troca.opcoes": return try Nucleo.json(troca.opcoes(vendendo: pedido["vende"]?.boolValue ?? false))
+        case "troca.sugeridasNaRede":
+            let ids = (pedido["ativos"]?.arrayValue ?? []).prefix(200).compactMap(\.stringValue)
+            return try Nucleo.json(troca.sugeridasNaRede(texto: String((pedido["texto"]?.stringValue ?? "").prefix(128)), ids: Array(ids)))
+        case "troca.conferirNaRede":
+            let moeda = pedido["moeda"]?.stringValue ?? ""
+            return try Nucleo.json(esperar { await troca.conferirNaRede(moeda: moeda) })
         case "troca.preparar": try troca.preparar(ativo: pedido["ativo"]?.stringValue ?? "", vende: pedido["vende"]?.boolValue ?? true)
         case "troca.permite":
             let ids = (pedido["ativos"]?.arrayValue ?? []).compactMap(\.stringValue)
             return try Nucleo.json(["permite": troca.permite(ids)])
         case "troca.daMoeda": return try Nucleo.json(troca.daMoeda(pedido["coingecko"]?.stringValue ?? ""))
         case "troca.revisar": Nucleo.esperarSemErro { await troca.revisar() }
+        case "troca.salvarRefazer": troca.salvarRefazer()
         case "troca.remontar": Nucleo.esperarSemErro { await troca.remontar() }
         case "troca.retransmitir": Nucleo.esperarSemErro { await troca.retransmitir() }
+        case "troca.pararEnvio": troca.pararEnvio()
         case "troca.acompanhar": Nucleo.esperarSemErro { await troca.acompanhar() }
         case "troca.fechar": troca.fechar()
+        case "troca.criarMesmoAssim": Nucleo.esperarSemErro { await troca.criarAbaixoDoMercado() }
+        case "troca.aceitarRevisao":
+            troca.marcarAceiteDaRevisao(pedido["marcado"]?.boolValue ?? false, plano: pedido["plano"]?.stringValue ?? "")
         default: throw Nucleo.Falha(erro: "metodo desconhecido: \(metodo)")
         }
         return try retrato(troca)
     }
 
     /// "troca.assinar": a credencial e, na carteira com passphrase, a passphrase depois dela.
-    static func assinar(_ credencial: Credencial, passphrase: SecureBytes?, folga: Int?, alvo: String?) throws -> Data {
+    static func assinar(_ credencial: Credencial, passphrase: SecureBytes?, folga: Int?, alvo: String?, mostrado: String? = nil) throws -> Data {
         let troca: Troca
         do { troca = try instancia(alvo) } catch {
             credencial.zerar()
@@ -2450,7 +3845,7 @@ extension Troca {
             throw error
         }
         let pedido = Embrulho((credencial, passphrase))
-        try esperar { try await troca.assinar(pedido.valor.0, passphrase: pedido.valor.1, folga: folga) }
+        try esperar { try await troca.assinar(pedido.valor.0, passphrase: pedido.valor.1, folga: folga, mostrado: mostrado) }
         return try retrato(troca)
     }
 
@@ -2468,6 +3863,9 @@ extension Troca {
 
     private static let contagem = NSLock()
     nonisolated(unsafe) private static var ultimoNumero = 0
+    /// A espera do "Renovar todas" em curso (B4): o numero dela; outro numero, e ela para.
+    private static let travaDaEspera = NSLock()
+    nonisolated(unsafe) private static var esperaDasTrocas = 0
 
     /// A etapa mudou no meio de uma chamada longa (montando, transmitindo): a interface fica
     /// sabendo sem esperar a resposta.
@@ -2501,7 +3899,7 @@ extension Troca {
             switch atual {
             case .troca(let request, _): pedido = (request.sell, request.buy, request.amountIn, request.chain)
             case .limite(let request): pedido = (request.sell, request.buy, request.amountIn, request.chain)
-            case .cancelar: return nil
+            case .cancelar, .retirar: return nil
             }
             guard ContractReading.readsOnTrade(pedido.buy) else { return nil }
             let compra = ContractReading.nativeEquivalent(amount: pedido.amount, sell: pedido.sell, chain: pedido.chain,

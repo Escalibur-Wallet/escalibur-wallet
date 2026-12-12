@@ -61,7 +61,13 @@ struct PriceAlertsView: View {
         .task {
             file = await PriceAlertCenter.shared.file()
             denied = file.enabled ? await PriceAlertCenter.permissionDenied() : false
-            if let snapshot = try? await MarketService.shared.marketSnapshot(currency: session.metadata.settings.alertCurrency) {
+            #if DEBUG
+            // `-rede-gravada`: a lista das respostas gravadas dos testes de interface, como no Mercado (`DebugDemo.recordedMarket`).
+            let service = DebugDemo.recordedMarket ?? MarketService.shared
+            #else
+            let service = MarketService.shared
+            #endif
+            if let snapshot = try? await service.marketSnapshot(currency: session.metadata.settings.alertCurrency) {
                 market = snapshot.coins
             }
         }

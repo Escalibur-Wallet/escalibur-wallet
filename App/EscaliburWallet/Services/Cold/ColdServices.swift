@@ -18,8 +18,29 @@ enum ColdServices {
         ColdHostIdentity(hostName: UIDevice.current.model, appName: "Escalibur Wallet")
     }
 
-    /// As credenciais de reconexao, no Keychain deste iPhone (`KeyServices.coldCredentials`).
-    static var credentials: any ColdCredentialStore { KeyServices.coldCredentials }
+    /// As credenciais de reconexao, no Keychain deste iPhone (`KeyServices.coldCredentials`), cifradas com chaves derivadas
+    /// da chave do indice dos metadados: so abrem com o app destravado. Travado, toda chamada lanca `ColdCredentialsLocked`.
+    static var credentials: any ColdCredentialStore { sealedCredentials }
+
+    private static let sealedCredentials = KeyServices.coldCredentials { credentialKeys.seal }
+
+    /// As mesmas credenciais com o selo de uma chave do indice dada, sem mexer na sessao (os testes do app).
+    static func credentials(indexKey: SymmetricKey) -> ColdSealedCredentials {
+        let seal = ColdCredentialKeys.seal(indexKey: indexKey)
+        return KeyServices.coldCredentials { seal }
+    }
+
+    /// Para a troca da RK (docs/seguranca.md, 2.14), que muda a chave do indice: as credenciais cifradas com a de antes
+    /// passam para a nova, cada uma conferida antes de a antiga sair. Quem chama e a troca da RK, pelo gancho
+    /// `RootKeyRotationData.onIndexKeyRotation` (ligado em `KeyServices`), com as duas chaves do indice, depois de os registros
+    /// e os metadados passarem e antes de dar a troca por feita; e, no sentido contrario, quando os dados voltam para a RK de
+    /// antes. A falha daqui nao segura a troca: a credencial que nao passou deixa de abrir e o dono pareia de novo.
+    static func resealCredentials(from old: SymmetricKey, to new: SymmetricKey) throws {
+        try credentials(indexKey: new).reseal(from: ColdCredentialKeys.seal(indexKey: old))
+    }
+
+    /// O selo das credenciais desta sessao: nasce ao destravar e some ao travar.
+    private static let credentialKeys = ColdCredentialKeys()
 
     /// O registro de toques da sessao: so na memoria (decisao do dono, 29/11/2026). Abre ao destravar e some ao travar.
     static let tapLog = ColdTapLogStore()
@@ -39,14 +60,22 @@ enum ColdServices {
     @MainActor static func keyChanged(_ key: SymmetricKey?) {
         keyEpoch &+= 1
         let epoch = keyEpoch
-        guard key != nil else {
+        guard let key else {
+            credentialKeys.set(nil)
             ColdToSignStore.shared.lock()
             Task { await tapLog.close(epoch: epoch) }
             return
         }
+        credentialKeys.set(ColdCredentialKeys.seal(indexKey: key))
         eraseLegacyFiles()
         ColdToSignStore.shared.unlock()
         Task { await tapLog.open(epoch: epoch) }
+        // As credenciais da versao anterior (em claro no chaveiro) passam para o item cifrado: o antigo so sai depois de o
+        // novo ler de volta, e o que falhar fica para o proximo destravar. Depois, o pareamento e lido de novo.
+        Task {
+            _ = try? await sealedCredentials.migrateLegacy()
+            await ColdPairings.shared.refresh()
+        }
     }
 
     /// Os arquivos da versao anterior, apagados na hora (sem esperar nenhum ator).
@@ -72,9 +101,42 @@ enum ColdServices {
     }
 }
 
+/// O selo das credenciais de reconexao (`ColdCredentialSeal`), guardado so enquanto o app esta destravado. As duas chaves
+/// saem da chave do indice dos metadados por HKDF, cada uma com o seu rotulo: a que cifra o conteudo (pelo mesmo
+/// `IndexCipher` dos metadados, com subchave por gravacao) e a que da nome ao item (HMAC da chave do aparelho, 16 bytes).
+/// A chave do indice em si nao fica aqui.
+///
+/// A troca da RK (docs/seguranca.md, 2.14) muda a chave do indice: um item cifrado antes dela nao abre depois, e o dono
+/// pareia de novo, a nao ser que a troca o regrave: ela chama `ColdServices.resealCredentials` pelo gancho
+/// `RootKeyRotationData.onIndexKeyRotation`, ligado em `KeyServices`.
+final class ColdCredentialKeys: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: ColdCredentialSeal?
+
+    var seal: ColdCredentialSeal? {
+        lock.lock(); defer { lock.unlock() }
+        return current
+    }
+
+    func set(_ seal: ColdCredentialSeal?) {
+        lock.lock(); defer { lock.unlock() }
+        current = seal
+    }
+
+    static func seal(indexKey: SymmetricKey) -> ColdCredentialSeal {
+        let content = HKDF<SHA256>.deriveKey(inputKeyMaterial: indexKey, salt: [UInt8](),
+                                             info: Array("escalibur-wallet/v1/cold/credencial".utf8), outputByteCount: 32)
+        let naming = HKDF<SHA256>.deriveKey(inputKeyMaterial: indexKey, salt: [UInt8](),
+                                            info: Array("escalibur-wallet/v1/cold/nome".utf8), outputByteCount: 32)
+        return ColdCredentialSeal(
+            content: ColdFileSeal(seal: { try IndexCipher.seal($0, key: content) }, open: { try IndexCipher.open($0, key: content) }),
+            name: { device in Hex.encode(Array(HMAC<SHA256>.authenticationCode(for: device, using: naming).prefix(16))) })
+    }
+}
+
 /// Se este iPhone tem a credencial de alguma Escalibur Cold (o pareamento, a unica coisa da fria que fica guardada): a
 /// linha "Abrir a Escalibur Cold" de Adicionar carteira e o link universal decidem por aqui. Lido do chaveiro ao destravar
-/// e depois de parear ou esquecer; nil enquanto o chaveiro nao respondeu.
+/// e depois de parear ou esquecer; nil enquanto o chaveiro nao respondeu (travado, as credenciais nao abrem).
 @MainActor
 @Observable
 final class ColdPairings {

@@ -133,7 +133,8 @@ fun TelaDeRemover(carteira: Carteira, aoFechar: (confirmou: Boolean) -> Unit) {
                     Text(t("Antes de deslizar, confira o que acontece."), style = estilo(Tipo.corpo), color = Paleta.tintaSuave, textAlign = TextAlign.Center)
                 }
                 if (!carteira.observacao && !carteira.temCopia) Faixa(TipoDeFaixa.falha, RemocaoDeCarteira.aviso(carteira), Modifier.padding(top = Espaco.md))
-                Column(Modifier.padding(top = Espaco.md), verticalArrangement = Arrangement.spacedBy(Espaco.md)) {
+                // So um ponto (a carteira de observacao): mais folga depois do cabecalho (pedido do dono, 10/12/2026).
+                Column(Modifier.padding(top = if (carteira.observacao) Espaco.lg else Espaco.md), verticalArrangement = Arrangement.spacedBy(Espaco.md)) {
                     if (carteira.observacao) {
                         Ponto(Icones.lista, t("Só sai da lista"), RemocaoDeCarteira.aviso(carteira))
                     } else {

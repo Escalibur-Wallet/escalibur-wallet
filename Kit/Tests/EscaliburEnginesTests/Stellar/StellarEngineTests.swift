@@ -115,6 +115,27 @@ struct StellarEngineTests {
 
         let usdc = try await engine.spendable(Self.request(to: Self.plain, amount: 0, asset: Self.usdc, sendAll: true))
         #expect(usdc.amount == 3_185_300_002)
+        #expect(usdc.feeShortfall == nil && native.feeShortfall == nil)
+    }
+
+    @Test("Sem XLM livre para a taxa: o saldo de USDC e o de XLM continuam a vista, com a falta dita")
+    func withoutXLMForTheFee() async throws {
+        // A reserva da conta gravada e de 2,5 XLM (2 da conta mais 3 subentradas): sobram 50 stroops livres, menos que a taxa.
+        var owner: [String: Data] = [:]
+        for name in ["sdf", "lobstr"] {
+            let recorded = String(decoding: try EngineFixture.data("stellar", "account-dono-\(name).json"), as: UTF8.self)
+            #expect(recorded.contains("726017.9908499"))
+            owner[name] = Data(recorded.replacingOccurrences(of: "726017.9908499", with: "2.5000050").utf8)
+        }
+        let engine = StellarSendEngine(reader: Self.reader(try Self.network(owner: owner)))
+        let usdc = try await engine.spendable(Self.request(to: Self.plain, amount: 0, asset: Self.usdc, sendAll: true))
+        #expect(usdc.amount == 3_185_300_002)
+        #expect(usdc.feeShortfall == FeeShortfall(chain: .stellar, missing: 9_236 - 50, sendsFeeCoin: false))
+        #expect(usdc.feeShortfall?.title == "Falta XLM para a taxa")
+        let native = try await engine.spendable(Self.request(to: Self.plain, amount: 0, sendAll: true))
+        #expect(native.amount == 50)
+        #expect(native.feeShortfall == FeeShortfall(chain: .stellar, missing: 9_236 - 50, sendsFeeCoin: true))
+        #expect(native.feeShortfall?.message == "O saldo de XLM não cobre a taxa da rede agora. Faltam cerca de 0,00092 XLM.")
     }
 
     @Test("Plano: destino e memo na revisao; so digitos vira memo ID, o resto memo de texto")
@@ -353,13 +374,12 @@ struct StellarTradeTests {
         #expect(path.isEmpty)
     }
 
-    @Test("Referencia de mercado: mais de 5% pior recusa; entre 2% e 5% a revisao diz quanto")
+    @Test("Referencia de mercado: mais de 5% pior cota com o aviso (09/12/2026; antes recusava); entre 2% e 5% a revisao diz quanto")
     func marketReference() async throws {
         // 100 XLM cotados a 21,7308710 USDC.
         let far = FakeOracle(prices: ["stellar": "0.24", "usd-coin": "1"])
-        await #expect(throws: SendEngineError.message(MarketReference.farText(deviationBps: 945))) {
-            _ = try await Self.engine(try S.network(), prices: far).quote(Self.request())
-        }
+        let farQuote = try await Self.engine(try S.network(), prices: far).quote(Self.request())
+        #expect(farQuote.belowMarketBps == 945 && farQuote.minimumOut == 216_222_166)
         let near = FakeOracle(prices: ["stellar": "0.224", "usd-coin": "1"])
         let engine = Self.engine(try S.network(), prices: near)
         let quote = try await engine.quote(Self.request())
@@ -368,6 +388,93 @@ struct StellarTradeTests {
         let fair = Self.engine(try S.network(), prices: FakeOracle(prices: ["stellar": "0.2173087", "usd-coin": "1"]))
         let calm = try await fair.plan(Self.request(), quote: try await fair.quote(Self.request()))
         #expect(!calm.review.lines.contains { $0.label == "Preço de referência" })
+        #expect(!calm.review.warnings.contains { if case .belowMarket = $0 { true } else { false } })
+    }
+
+    static func engine(stellarUSD: String) throws -> StellarTradeEngine {
+        Self.engine(try S.network(), prices: FakeOracle(prices: ["stellar": stellarUSD, "usd-coin": "1"]))
+    }
+
+    @Test("Abaixo do preco de mercado (09/12/2026, como na EVM): sem aceite recusa; com o aceite do desvio visto sai com o destMin de sempre e o aviso na revisao; o desvio que piora mais de 1 ponto, ou muda de faixa, recusa")
+    func belowMarketNeedsAcceptance() async throws {
+        var request = Self.request(acceptsUnanchored: false)
+        // 9,45% abaixo da referencia: a faixa do aviso.
+        let quote = try await Self.engine(stellarUSD: "0.24").quote(request)
+        #expect(quote.belowMarketBps == 945 && !quote.unanchored)
+        await #expect(throws: SendEngineError.message("Esta cotação está abaixo do preço de mercado. Marque que entende para trocar.")) {
+            _ = try await Self.engine(stellarUSD: "0.24").plan(request, quote: quote)
+        }
+        request.acceptedBelowMarketBps = 945
+        let plan = try await Self.engine(stellarUSD: "0.24").plan(request, quote: quote)
+        expectIntent(plan, request, quote)
+        #expect(plan.review.warnings.contains(.belowMarket(bps: 945, loss: nil)))
+        // O destMin e o minimo da cotacao, como sempre.
+        #expect(StellarTradeEngine.swap(in: plan)?.destMin == quote.minimumOut)
+        // Dentro de 1 ponto (US$ 0,242: 10,2%), sai; o mercado andou mais (US$ 0,25: 13,1%), recusa.
+        _ = try await Self.engine(stellarUSD: "0.242").plan(request, quote: quote)
+        await #expect(throws: SendEngineError.message("A diferença para o preço de mercado mudou desde a cotação. Atualize a cotação e confira de novo.")) {
+            _ = try await Self.engine(stellarUSD: "0.25").plan(request, quote: quote)
+        }
+        // A cotacao vista sem aviso (US$ 0,2173087) cujo mercado no plano passa a pedir aviso: recusa sem o dono ver.
+        let calmRequest = Self.request(acceptsUnanchored: false)
+        let calm = try await Self.engine(stellarUSD: "0.2173087").quote(calmRequest)
+        #expect(calm.belowMarketBps == nil)
+        await #expect(throws: SendEngineError.message("A diferença para o preço de mercado mudou desde a cotação. Atualize a cotação e confira de novo.")) {
+            _ = try await Self.engine(stellarUSD: "0.24").plan(calmRequest, quote: calm)
+        }
+        // A faixa vermelha (US$ 0,27: 19,5%): o aceite da faixa do aviso nao cobre; o da vermelha cobre, com a perda na revisao.
+        let red = try await Self.engine(stellarUSD: "0.27").quote(request)
+        #expect(TradeMarketGap.band(red.belowMarketBps) == .severe && (red.belowMarketLoss ?? 0) > 0)
+        await #expect(throws: SendEngineError.message("A diferença para o preço de mercado mudou desde a cotação. Atualize a cotação e confira de novo.")) {
+            _ = try await Self.engine(stellarUSD: "0.27").plan(request, quote: red)
+        }
+        request.acceptedBelowMarketBps = red.belowMarketBps
+        let redPlan = try await Self.engine(stellarUSD: "0.27").plan(request, quote: red)
+        #expect(redPlan.review.warnings.contains { if case .belowMarket(_, let loss?) = $0 { loss > 0 } else { false } })
+    }
+
+    /// Os avisos de impacto no preco da revisao.
+    static func impactWarnings(_ plan: SigningPlan) -> [PlanReview.Warning] {
+        plan.review.warnings.filter { if case .highPriceImpact = $0 { true } else { false } }
+    }
+
+    @Test("Impacto a partir de 15% (09/12/2026): o plano so sai com o aceite do impacto visto, na faixa vermelha e no maximo 1 ponto melhor")
+    func severeImpactNeedsAcceptance() async throws {
+        let engine = Self.engine(try S.network())
+        let base = try await engine.quote(Self.request())
+        func with(impact: Double) -> TradeQuote {
+            TradeQuote(sell: base.sell, buy: base.buy, amountIn: base.amountIn, expectedOut: base.expectedOut, minimumOut: base.minimumOut,
+                       priceImpactPercent: impact, networkFees: base.networkFees, providerFeeNote: base.providerFeeNote, legs: base.legs,
+                       alternatives: [], providersCompared: 1, needsApproval: false, expiresAt: base.expiresAt, unanchored: base.unanchored)
+        }
+        let severe = with(impact: 25)
+        await #expect(throws: SendEngineError.message("O impacto no preço desta troca é alto. Marque que entende para trocar.")) {
+            _ = try await engine.plan(Self.request(), quote: severe)
+        }
+        var request = Self.request()
+        request.acceptedPriceImpactBps = 2_500
+        let plan = try await engine.plan(request, quote: severe)
+        expectIntent(plan, request, severe)
+        #expect(StellarTradeEngine.swap(in: plan)?.destMin == severe.minimumOut)
+        // A revisao repete o aviso vermelho, com a perda medida no esperado do plano (o `quotedReceive`) pelo impacto conferido.
+        let loss = try #require(TradeImpactGap.loss(expectedOut: severe.expectedOut, impactBps: 2_500))
+        #expect(loss == TradeMarketGap.loss(expectedOut: severe.expectedOut, deviationBps: 2_500) && loss == severe.severeImpactLoss)
+        #expect(Self.impactWarnings(plan) == [.highPriceImpact(percent: 25, loss: loss)])
+        // Abaixo de 15%: nada muda, a revisao da Stellar segue sem aviso de impacto.
+        #expect(Self.impactWarnings(try await engine.plan(Self.request(), quote: with(impact: 14.99))).isEmpty)
+        // 15% em ponto ja e a faixa vermelha.
+        var atEdge = Self.request()
+        atEdge.acceptedPriceImpactBps = 1_500
+        #expect(Self.impactWarnings(try await engine.plan(atEdge, quote: with(impact: 15)))
+            == [.highPriceImpact(percent: 15, loss: TradeImpactGap.loss(expectedOut: severe.expectedOut, impactBps: 1_500))])
+        request.acceptedPriceImpactBps = 2_350
+        await #expect(throws: SendEngineError.message("O impacto no preço subiu desde a cotação. Atualize a cotação e confirme de novo.")) {
+            _ = try await engine.plan(request, quote: severe)
+        }
+        request.acceptedPriceImpactBps = 1_400
+        await #expect(throws: SendEngineError.message("O impacto no preço subiu desde a cotação. Atualize a cotação e confirme de novo.")) {
+            _ = try await engine.plan(request, quote: severe)
+        }
     }
 
     @Test("Cotacao: a melhor rota da Horizon, o minimo pela tolerancia e o impacto contra uma troca pequena")

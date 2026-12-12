@@ -46,6 +46,13 @@ struct TokenBadge: View {
 
     init(_ kind: Kind) { self.kind = kind }
 
+    /// O selo da moeda que o dono adicionou: "Custom", ou "Suspeito" quando ela imita uma protegida (pentest final, C3). O
+    /// aviso de quando ela foi adicionada vale em toda linha: lista, detalhe e envio. Nil fora das moedas custom.
+    init?(custom asset: Asset?) {
+        guard let asset, asset.isCustom else { return nil }
+        kind = TokenSafety.imitates(asset) ? .suspicious : .custom
+    }
+
     /// O selo de um ativo, ou nenhum para a lista conferida.
     init?(asset: Asset, suspicious: Bool = false) {
         if suspicious { kind = .suspicious; return }
@@ -63,7 +70,7 @@ enum TokenReasonText {
         switch reason {
         case .link: return String(localized: "O nome ou o símbolo traz um site ou um @. É o jeito mais comum de levar alguém a uma página que pede a senha da carteira.")
         case .bait: return String(localized: "O nome usa isca: resgate, prêmio, bônus, airdrop, visite.")
-        case .imitation: return String(localized: "O símbolo imita o de uma moeda conhecida, com outro contrato.")
+        case .imitation: return String(localized: "O nome ou o símbolo imita o de uma moeda conhecida, com outro contrato.")
         case .dust: return String(localized: "Chegou uma quantia mínima sem você pedir. Serve para o endereço de quem mandou aparecer no seu histórico.")
         case .flaggedBySource: return String(localized: "A própria fonte da rede marca este token como golpe.")
         case .hiddenCharacters: return String(localized: "O nome tem caracteres invisíveis ou que invertem o texto.")

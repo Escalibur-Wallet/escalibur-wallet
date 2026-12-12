@@ -235,9 +235,13 @@ struct MarketView: View {
             failed = true
             return
         }
+        // `-rede-gravada`: a lista das respostas gravadas dos testes de interface, pela mesma leitura (`DebugDemo.recordedMarket`).
+        let market = DebugDemo.recordedMarket ?? MarketService.shared
+        #else
+        let market = MarketService.shared
         #endif
         do {
-            let fresh = try await MarketService.shared.marketSnapshot(currency: session.metadata.settings.currency)
+            let fresh = try await market.marketSnapshot(currency: session.metadata.settings.currency)
             snapshot = fresh
             coins = fresh.coins
             failed = false

@@ -107,17 +107,46 @@ struct ColdReleaseTests {
 /// EXC_BREAKPOINT em `swift_task_checkIsolated`).
 @MainActor
 struct ColdFirmwareCatalogTests {
+    /// Le o catalogo, sem repetir a lista a mao: uma entrada nova nao pede mexer aqui.
     @Test func firmwareFinalPublicado() throws {
+        let published = ColdFirmwareCatalog.published
         let latest = try #require(ColdFirmwareCatalog.latest)
-        #expect(latest.version == "2.13.1.3")
-        #expect(latest.fingerprint == "b9c3893bcb7e180d4c1d427b7f1ac2090a887870bb4afb67b475a58f449cb1d8")
-        #expect(latest.firmwareCode == "a99b56fda21a589082dac08997b17727d2ce2ef9dcdceed6065956bb63ab7479")
-        // Os dois em 64 hexadecimais minusculos, e em grupos de 8, quatro por linha, como o aparelho mostra.
-        for hex in [latest.fingerprint, latest.firmwareCode ?? ""] {
-            #expect(hex.count == 64 && hex.allSatisfy { "0123456789abcdef".contains($0) })
+        #expect(latest == published.last)
+        // Cada entrada com a impressao e o codigo em 64 hexadecimais minusculos, sem repetir entre versoes.
+        for release in published {
+            #expect(ReleaseManifest.isVersion(release.version))
+            for hex in [release.fingerprint, release.firmwareCode ?? ""] {
+                #expect(hex.count == 64 && hex.allSatisfy { "0123456789abcdef".contains($0) })
+            }
         }
-        #expect(ColdFirmwareView.groups(latest.fingerprint) == "b9c3893b  cb7e180d  4c1d427b  7f1ac209\n0a887870  bb4afb67  b475a58f  449cb1d8")
-        #expect(ColdFirmwareCatalog.published.map(\.version) == ["2.13.1.1", "2.13.1.2", "2.13.1.3"])
+        #expect(Set(published.map(\.fingerprint)).count == published.count)
+        #expect(Set(published.compactMap(\.firmwareCode)).count == published.count)
+        // Da mais antiga para a mais nova: a ultima e a que o app mostra.
+        for (older, newer) in zip(published, published.dropFirst()) {
+            #expect(ReleaseManifest.isNewer(newer.version, than: older.version))
+        }
+        // Em grupos de 8, quatro por linha, como o aparelho mostra.
+        let lines = ColdFirmwareView.groups(latest.fingerprint).components(separatedBy: "\n")
+        #expect(lines.count == 2)
+        for line in lines {
+            let groups = line.components(separatedBy: "  ")
+            #expect(groups.count == 4 && groups.allSatisfy { $0.count == 8 })
+        }
+        #expect(lines.joined().replacingOccurrences(of: " ", with: "") == latest.fingerprint)
+    }
+
+    /// O aparelho numa versao que o catalogo nao tem: a impressao antiga nao serve de referencia.
+    @Test func aparelhoMaisNovoQueOCatalogo() throws {
+        let latest = try #require(ColdFirmwareCatalog.latest)
+        #expect(!ColdFirmwareCatalog.deviceIsAhead(reported: latest.version))
+        #expect(!ColdFirmwareCatalog.deviceIsAhead(reported: nil))
+        #expect(!ColdFirmwareCatalog.deviceIsAhead(reported: ColdFirmwareText.older))
+        if let first = ColdFirmwareCatalog.published.first, first != latest {
+            #expect(!ColdFirmwareCatalog.deviceIsAhead(reported: first.version))
+        }
+        #expect(ColdFirmwareCatalog.deviceIsAhead(reported: latest.version + ".1"))
+        #expect(ColdFirmwareCatalog.deviceIsAhead(reported: "999.0.0"))
+        #expect(!ColdFirmwareCatalog.deviceIsAhead(reported: "999.0.0", latest: nil))
     }
 }
 

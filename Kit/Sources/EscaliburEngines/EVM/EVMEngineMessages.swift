@@ -21,6 +21,7 @@ enum EVMEngineMessages {
 
     static func userFacing(_ error: Error, _ operation: EVMEngineOperation, chain: Chain) -> SendEngineError {
         if let ready = error as? SendEngineError { return ready }
+        if let read = error as? CancelProofReadFailure { return .message(read.message) }
         return .message(specific(error, chain: chain) ?? fallback(operation, chain: chain))
     }
 
@@ -76,10 +77,16 @@ enum EVMEngineMessages {
         case .partialBroadcast: return kitText("Parte das transações foi transmitida e parte não. Confira a Atividade antes de tentar de novo.")
         case .quoteMismatch: return kitText("A cotação não corresponde a esta troca. Atualize a cotação e revise de novo.")
         case .quoteExpired: return kitText("A cotação venceu. Atualize e revise de novo.")
-        case .priceMoved: return kitText("O preço mudou mais que a sua tolerância desde a cotação. Atualize a cotação e revise de novo.")
+        // O mesmo texto das outras redes: a recotacao garante menos que o minimo que a tela mostrou.
+        case .priceMoved: return TradeMath.priceMoved
         case .riskIncreased: return kitText("O impacto no preço subiu desde a cotação. Atualize a cotação e confirme de novo.")
         case .unanchoredNotAccepted:
             return kitText("Não há preço de referência do mercado para comparar. Marque que entende o risco para trocar.")
+        case .belowMarketNotAccepted:
+            return kitText("Esta cotação está abaixo do preço de mercado. Marque que entende para trocar.")
+        case .belowMarketChanged:
+            return kitText("A diferença para o preço de mercado mudou desde a cotação. Atualize a cotação e confira de novo.")
+        case .priceImpactNotAccepted: return TradeMath.priceImpactNotAccepted
         case .belowAcceptedMinimum: return kitText("O mínimo garantido caiu desde o seu aceite. Atualize a cotação e marque de novo.")
         case .noQuote: return kitText("Nenhum provedor cotou esta troca agora. Tente um valor menor ou outro par.")
         case .coldNetworkMissing:
@@ -87,6 +94,22 @@ enum EVMEngineMessages {
         case .coldRouteTooLarge:
             return kitText("As rotas desta troca passam do tamanho que a Escalibur Cold consegue ler. Tente um valor menor ou outro par. Nada foi assinado.")
         case .allQuotesRefused: return kitText("Nenhuma cotação passou na conferência de segurança da carteira. Nada foi assinado.")
+        case .transferFeeTooHigh(let bps):
+            return kitText("Este token cobra \(TradeText.feePercent(bps)) em cada transferência. A carteira não compra token com taxa acima de 30%.")
+        case .transferFeeSaleBlocked:
+            return kitText("No teste da carteira, este token não pôde ser enviado ao pool. Quem compra pode não conseguir vender. A carteira não compra.")
+        case .transferFeeNotAccepted(let bps):
+            return kitText("A taxa do token é de \(TradeText.feePercent(bps)) em cada transferência. Confira e marque de novo.")
+        case .transferFeeNoRoute(let bps):
+            return kitText("Nenhuma rota executa agora a troca deste token, que cobra \(TradeText.feePercent(bps)) em cada transferência. Tente de novo em instantes.")
+        case .transferLimitExceeded(let limit, let decimals, let symbol):
+            return kitText("Este token limita o valor por transferência. O máximo agora é \(TradeText.tokenAmount(limit, decimals: decimals, symbol: symbol)).")
+        case .transferFeeFoundInSimulation(let bps):
+            return kitText("Na simulação chegou \(TradeText.feePercent(bps)) a menos que a cotação mostrava. Atualize a cotação: a carteira mostra a diferença e pede o seu aceite. Nada foi assinado.")
+        case .simulationShortfall(let bps):
+            return kitText("Na simulação chegou \(TradeText.feePercent(bps)) a menos que a cotação mostrava. Nada foi assinado.")
+        case .simulatedLossNotAccepted(let bps):
+            return kitText("Na simulação chegou \(TradeText.feePercent(bps)) a menos. Confira e marque de novo.")
         case .limitOrdersUnavailable: return kitText("Ordens limite ainda não estão disponíveis na \(chain.name).")
         case .limitPriceNotRepresentable: return kitText("Este preço-alvo tem casas decimais demais para a ordem. Arredonde e tente de novo.")
         case .openOrderExists: return kitText("Já existe uma ordem limite aberta vendendo este token. Cancele a anterior antes de criar outra.")
@@ -133,7 +156,7 @@ enum EVMEngineMessages {
         switch failure {
         case .malformed, .responseMismatch, .implausibleValue:
             return kitText("Um provedor da rede respondeu fora do esperado. Nada foi assinado. Tente de novo em instantes.")
-        case .providerError: return "Os provedores da rede recusaram a consulta. Tente de novo em instantes."
+        case .providerError: return kitText("Os provedores da rede recusaram a consulta. Tente de novo em instantes.")
         case .notEnoughProviders:
             return kitText("Não houve provedores suficientes respondendo para conferir os dados. Tente de novo em instantes.")
         case .providersDisagree, .staleLedgerOrClock: return staleProviders
@@ -188,12 +211,16 @@ enum EVMEngineMessages {
         case .simulationBelowMinimum:
             return kitText("A simulação mostra que esta troca entregaria menos que o mínimo garantido, e o contrato a recusaria. É comum em moedas que cobram taxa na compra ou na venda: elas entregam menos que a cotação. Suba a tolerância de preço e revise de novo. Nada foi assinado.")
         case .simulationShape, .simulationSpentTooMuch, .simulationReceivedTooLittle, .simulationUnexpectedTransfer,
-             .simulationUnexpectedApproval:
+             .simulationUnexpectedApproval, .simulationLeftAtRouter:
             return simulationMismatch
+        case .simulationBelowMinimumAfterFee:
+            return kitText("A simulação mostra que, já descontada a taxa do token, chegaria menos que o mínimo mostrado. O preço mudou: atualize e revise de novo. Nada foi assinado.")
+        case .transferFeeUnsupported: return kitText("O provedor escolhido não executa a troca deste token, que cobra taxa em cada transferência. Atualize a cotação.")
+        case .simulationAllowanceLeft:
+            return kitText("A simulação mostra que parte da autorização continuaria valendo depois da troca. Nada foi assinado.")
         case .priceFarFromOracle: return kitText("O preço desta cotação está longe demais do preço médio de mercado. Troca bloqueada.")
         // Inalcancavel na EVM: sem ancora, o motor segue com a cotacao sem comparacao (`TradeValidator.unanchored`).
         case .noPriceAnchor: return quoteRefused
-        case .priceImpactTooHigh: return kitText("Esta troca perderia demais para o impacto no preço. Tente um valor menor ou uma ordem limite.")
         case .missingTokenState, .missingApprovalGas: return nil
         case .providerNotOnChain, .chainIDMismatch, .senderMismatch, .routerNotAllowed, .spenderNotAllowed, .selectorNotAllowed,
              .callRefused, .malformed, .recipientMismatch, .sellTokenMismatch, .buyTokenMismatch, .amountInMismatch,
@@ -242,7 +269,7 @@ enum EVMEngineMessages {
     static func cowClient(_ failure: CoWClientError, chain: Chain) -> String {
         switch failure {
         case .unsupportedChain: return engine(.limitOrdersUnavailable, chain: chain)
-        case .malformedSignature: return "A assinatura da ordem não confere. Nada foi enviado à CoW."
+        case .malformedSignature: return kitText("A assinatura da ordem não confere. Nada foi enviado à CoW.")
         case .uidMismatch, .orderMismatch: return kitText("A CoW devolveu uma ordem diferente da assinada. Confira a Atividade.")
         case .badResponse: return kitText("A CoW respondeu fora do esperado. Confira a Atividade antes de tentar de novo.")
         case .rejected(let type): return cowRejection(type)

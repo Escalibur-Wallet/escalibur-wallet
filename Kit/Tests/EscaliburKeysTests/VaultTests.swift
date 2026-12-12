@@ -66,7 +66,9 @@ struct RootKeyVaultTests {
         #expect(!PINPolicy.isWellFormed([4, 8, 2]))
         #expect(!PINPolicy.isWellFormed([4, 8, 2, 9, 1, 0, 7]))
         let (vault, _, _) = makeVault()
-        #expect(throws: RootKeyVault.Failure.malformedPIN) { try vault.setUp(pin: secure("12345a")) }
+        // Letras e numeros viram o codigo com letras (07/12/2026, PasscodeTests); curto demais ou com controle, nunca.
+        #expect(throws: RootKeyVault.Failure.malformedPIN) { try vault.setUp(pin: secure("12a")) }
+        #expect(throws: RootKeyVault.Failure.malformedPIN) { try vault.setUp(pin: secure("1234\n")) }
     }
 
     @Test("PIN de 4 digitos: grava o tamanho, abre, e o de 6 da instalacao antiga continua 6")
@@ -87,7 +89,7 @@ struct RootKeyVaultTests {
         #expect(fresh.pinLengths == [6])
         // PIN sem forma e recusado antes de contar a tentativa.
         #expect(throws: RootKeyVault.Failure.malformedPIN) { try vault.unlock(pin: secure("")) }
-        #expect(throws: RootKeyVault.Failure.malformedPIN) { try vault.unlock(pin: secure("48291")) }
+        #expect(throws: RootKeyVault.Failure.malformedPIN) { try vault.unlock(pin: secure("482")) }
         #expect(vault.failureCount() == 1)
     }
 
@@ -237,6 +239,30 @@ struct RootKeyVaultTests {
         #expect(bytes(try vault.unlock(pin: secure("482916"))) == bytes(rk))
         // E o PIN errado continua errado: quem recusa e a chave do slot.
         #expect(throws: RootKeyVault.Failure.wrongPIN(remainingBeforeWipe: 9)) { try vault.unlock(pin: secure("000001")) }
+    }
+
+    @Test("Android: o Keystore que falha antes da semente do PIN nao gasta tentativa, com o PIN certo ou errado")
+    func passwordKeyNotEvaluated() throws {
+        let (vault, store, wrapper) = makeVault()
+        let rk = try vault.setUp(pin: secure("482916"))
+        try vault.setWipeAfterErrors(10)
+        try store.update(AttemptRecord(failures: 9, uptimeDeadline: 0, bootSession: PINPolicy.bootSession).encoded, account: "pin.tentativas")
+        store.enforcesApplicationPassword = false
+        // O `Cofre.semente` devolveu o codigo novo (o erro do chip antes do HMAC): o embrulho chega ao cofre como `notEvaluated`.
+        wrapper.unevaluatedPasswordKeys = true
+        #expect(throws: RootKeyVault.Failure.storage) { try vault.unlock(pin: secure("482916")) }
+        #expect(vault.failureCount() == 9)
+        #expect(throws: RootKeyVault.Failure.storage) { try vault.unlock(pin: secure("000001")) }
+        // O contador como estava, e nada apagado: a decima "tentativa" nao existiu.
+        #expect(vault.failureCount() == 9)
+        #expect(vault.isSetUp)
+        wrapper.unevaluatedPasswordKeys = false
+        // O hardware voltou: o errado conta (e seria o que apaga), o certo abre.
+        try store.update(AttemptRecord(failures: 0, uptimeDeadline: 0, bootSession: PINPolicy.bootSession).encoded, account: "pin.tentativas")
+        #expect(throws: RootKeyVault.Failure.wrongPIN(remainingBeforeWipe: 9)) { try vault.unlock(pin: secure("000001")) }
+        #expect(vault.failureCount() == 1)
+        try store.update(AttemptRecord(failures: 0, uptimeDeadline: 0, bootSession: PINPolicy.bootSession).encoded, account: "pin.tentativas")
+        #expect(bytes(try vault.unlock(pin: secure("482916"))) == bytes(rk))
     }
 
     @Test("Esqueci o PIN: apagar so 24 horas depois do pedido, e o PIN certo cancela")
@@ -519,8 +545,8 @@ struct RootKeyVaultTests {
         // PIN facil tambem vale na troca; so a forma e recusada.
         try vault.changePIN(rk: rk, newPIN: secure("111111"))
         #expect(bytes(try vault.unlock(pin: secure("111111"))) == bytes(rk))
-        #expect(throws: RootKeyVault.Failure.malformedPIN) { try vault.changePIN(rk: rk, newPIN: secure("11111")) }
-        #expect(throws: RootKeyVault.Failure.malformedPIN) { try vault.changePIN(rk: rk, newPIN: secure("111a")) }
+        #expect(throws: RootKeyVault.Failure.malformedPIN) { try vault.changePIN(rk: rk, newPIN: secure("111")) }
+        #expect(throws: RootKeyVault.Failure.malformedPIN) { try vault.changePIN(rk: rk, newPIN: secure("11\u{7F}1")) }
     }
 
     @Test("Troca interrompida antes do ponto sem volta: o PIN antigo desfaz, o novo conclui")

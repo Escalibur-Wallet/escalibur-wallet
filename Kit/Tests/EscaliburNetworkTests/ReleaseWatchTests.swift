@@ -55,13 +55,15 @@ struct ReleaseWatchTests {
                       chave: P256.Signing.PrivateKey = chave) throws -> (Int, Data) {
         let texto = ReleaseManifestFixture.manifesto(versoes, liberadas: liberadas ?? versoes, obrigatoria: obrigatoria, emitido: emitido)
         let assinatura = try chave.signature(for: Data(texto.utf8)).rawRepresentation.base64EncodedString()
-        return (200, try JSONSerialization.data(withJSONObject: ["manifesto": texto, "assinaturas": [["chave": "a", "p256": assinatura]]]))
+        let pq = Data(PQTeste.a.assinar(Array(texto.utf8), contexto: Array("app.escalibur.wallet/versoes/1".utf8))).base64EncodedString()
+        return (200, try JSONSerialization.data(withJSONObject: ["manifesto": texto, "assinaturas": [["chave": "a", "p256": assinatura]],
+                                                                 "pq": [["chave": "p", "mldsa87": pq]]]))
     }
 
     static func checar(_ instalada: String, sistema: String? = "18.1", piso: String? = nil) async -> ReleaseWatch.Verdict {
         await ReleaseWatch.check(installed: instalada, bundleID: app, country: "BR", systemVersion: sistema, appStoreID: appStoreID,
                                  issuedFloor: piso.flatMap { ISO8601DateFormatter().date(from: $0) }, now: agora, client: client,
-                                 keys: ["a": chave.publicKey], threshold: 1).verdict
+                                 keys: ["a": chave.publicKey], threshold: 1, pqKeys: ["p": PQTeste.a.publica]).verdict
     }
 
     @Test("Versao nova na lista assinada: confirmada; fora dela: nao confirmada")
@@ -160,13 +162,15 @@ struct ReleaseWatchTests {
         let texto = #"{\#(campo)"app":"app.escalibur.wallet","emitido":"\#(emitido)","formato":1,"versoes":[{"builds":["18","1010","1011"],"#
             + #""publicada":"2026-10-25","versao":"1.0.1"},{"builds":["20","1012"],"publicada":"2026-11-08","versao":"1.0.2"}]}"#
         let assinatura = try chave.signature(for: Data(texto.utf8)).rawRepresentation.base64EncodedString()
-        return (200, try JSONSerialization.data(withJSONObject: ["manifesto": texto, "assinaturas": [["chave": "a", "p256": assinatura]]]))
+        let pq = Data(PQTeste.a.assinar(Array(texto.utf8), contexto: Array("app.escalibur.wallet/versoes/1".utf8))).base64EncodedString()
+        return (200, try JSONSerialization.data(withJSONObject: ["manifesto": texto, "assinaturas": [["chave": "a", "p256": assinatura]],
+                                                                 "pq": [["chave": "p", "mldsa87": pq]]]))
     }
 
     static func checarAndroid(_ build: Int, versao: String = "1.0.1", sdk: Int? = 34, piso: String? = nil) async -> ReleaseWatch.Verdict {
         await ReleaseWatch.checkAndroid(installedVersion: versao, installedBuild: build, sdk: sdk,
                                         issuedFloor: piso.flatMap { ISO8601DateFormatter().date(from: $0) }, now: agora, client: client,
-                                        keys: ["a": chave.publicKey], threshold: 1).verdict
+                                        keys: ["a": chave.publicKey], threshold: 1, pqKeys: ["p": PQTeste.a.publica]).verdict
     }
 
     @Test("Android: build liberado mais novo que o instalado, desatualizada; o mesmo ou mais antigo, em dia")

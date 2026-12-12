@@ -44,11 +44,17 @@ final class Ponte: @unchecked Sendable {
 
     private var etapa: Etapa = .formulario
     private var rodada = 0
-    private var pedido: (intencao: BridgeIntent, rota: BridgeRoute)?
+    /// `minimo`: o minimo que o formulario mostrou; a revisao cota de novo e nao aceita menos, nem outra rota (C2).
+    private var pedido: (intencao: BridgeIntent, rota: BridgeRoute, minimo: BigUInt)?
     private var cotada: ValidatedBridgeQuote?
     private var plano: SigningPlan?
     private var erroDaRevisao: String?
     private var falhaDaMontagem: String?
+    /// A recotacao do Across ficou um pouco abaixo do que o formulario mostrou (`BridgeRequote`): o destaque da revisao,
+    /// o primeiro aviso dela. Vale para o plano de agora.
+    private var avisoDoMinimo: String?
+    /// A revisao esta conferindo se a transacao anterior da conta ja confirmou (a fila de nonces segurando).
+    private var conferindoFila = false
     private var valorEmMoeda: Double?
     private var registro: UUID?
     private var assinadoIncerto: [SignedTransaction]?
@@ -70,9 +76,10 @@ final class Ponte: @unchecked Sendable {
     private var casasQueSaem: Int { deNaPonte.map { moeda.decimals(on: $0) } ?? 18 }
     private var casasQueChegam: Int { paraNaPonte.map { moeda.decimals(on: $0) } ?? 18 }
 
+    /// O valor pelo leitor unico do app (`Fmt.lerQuantidade`), como a troca e o envio: no Brasil "1.000" e mil (antes,
+    /// aqui, valia 1) e "1.5" e recusado (pentest final de 07/12/2026).
     private var quantidade: BigUInt? {
-        guard let lido = TradeDecimal(textoDoValor), lido.scale <= casasQueSaem else { return nil }
-        return lido.mantissa * BigUInt.power(of: 10, casasQueSaem - lido.scale)
+        Fmt.lerQuantidade(textoDoValor, casas: casasQueSaem)
     }
 
     /// A opcao escolhida, ou a primeira cotada.
@@ -117,9 +124,28 @@ final class Ponte: @unchecked Sendable {
         erro = nil
     }
 
+    /// O que a conta tem do ativo que sai, e quanto disso a rede deixa usar (sem a reserva).
+    private var tido: (quantidade: BigUInt, disponivel: BigUInt)? {
+        guard let ativo = ativoQueSai, let carteira, let leitura = Saldos.shared.saldo(de, carteira: carteira.id),
+              let item = leitura.holdings.first(where: { $0.asset.id == ativo.id }) else { return nil }
+        return (item.amount, leitura.available(item))
+    }
+
+    /// O que da para levar: o disponivel menos o que ainda falta vender nas ordens abertas do ativo, a mesma conta do
+    /// "livre" da troca. Antes o cabecalho, o "passou" e o "Max" usavam o saldo cru, e o "Max" levava o que estava preso
+    /// em ordens (pentest final de 07/12/2026).
     private var saldo: BigUInt {
-        guard let ativo = ativoQueSai, let carteira else { return BigUInt() }
-        return Saldos.shared.saldo(de, carteira: carteira.id)?.holdings.first { $0.asset.id == ativo.id }?.amount ?? BigUInt()
+        guard let ativo = ativoQueSai, let tido else { return BigUInt() }
+        return tido.disponivel.subtractingReportingUnderflow(Ordens.shared.travado(ativo)) ?? BigUInt()
+    }
+
+    /// Os mesmos textos da troca: o que esta em ordens abertas ou na reserva da rede nao e saldo para levar.
+    private var textoDoSaldo: String? {
+        guard let ativo = ativoQueSai else { return nil }
+        let texto = Fmt.cripto(saldo, casas: ativo.decimals, simbolo: ativo.symbol)
+        if !Ordens.shared.travado(ativo).isZero { return preencher(Textos.t("Livre %@, o resto em ordens"), texto) }
+        if let tido, tido.quantidade > tido.disponivel { return preencher(Textos.t("Disponível %@"), texto) }
+        return preencher(Textos.t("Saldo %@"), texto)
     }
 
     private var passou: Bool { (quantidade ?? BigUInt()) > saldo }
@@ -163,8 +189,8 @@ final class Ponte: @unchecked Sendable {
             }
             if let texto = mudanca["valor"]?.stringValue { textoDoValor = String(texto.prefix(40)) }
             if let fracao = mudanca["fracao"]?.doubleValue {
-                let tido = saldo
-                var parte = fracao >= 1 ? tido : tido * BigUInt(UInt64((min(max(fracao, 0), 1) * 100).rounded())) / BigUInt(100)
+                let livre = saldo
+                var parte = fracao >= 1 ? livre : livre * BigUInt(UInt64((min(max(fracao, 0), 1) * 100).rounded())) / BigUInt(100)
                 // ETH nativo: deixa o gas do deposito na conta (na BNB o ETH e token, e o gas e BNB).
                 if let origem = deNaPonte, moeda.isNativeInput(on: origem), fracao >= 1 {
                     let reserva = BigUInt(decimal: de == .ethereum ? "5000000000000000" : "300000000000000") ?? BigUInt()
@@ -284,7 +310,7 @@ final class Ponte: @unchecked Sendable {
         let numero = trava.withLock { () -> Int? in
             acompanharCarteira()
             guard etapa == .formulario, botao.ligado, let opcao = escolhida else { return nil }
-            pedido = (opcao.intent, opcao.route)
+            pedido = (opcao.intent, opcao.route, opcao.minimumReceived)
             valorEmMoeda = ativoQueSai.flatMap { Saldos.shared.preco($0) }.map { Saldos.decimal(opcao.intent.amount, casas: casasQueSaem) * $0 }
             cotada = nil
             plano = nil
@@ -316,28 +342,78 @@ final class Ponte: @unchecked Sendable {
     /// A cotacao vale 60 segundos: a revisao cota de novo ao montar. O erro fica na revisao, com o
     /// tentar de novo.
     private func montar(_ numero: Int) async {
-        let preparo = trava.withLock { () -> (BridgeIntent, BridgeRoute, WalletMeta)? in
+        let preparo = trava.withLock { () -> (BridgeIntent, BridgeRoute, BigUInt, WalletMeta)? in
             guard rodada == numero, etapa == .montando, let pedido, let carteira, !carteira.isWatchOnly else { return nil }
-            return (pedido.intencao, pedido.rota, carteira)
+            return (pedido.intencao, pedido.rota, pedido.minimo, carteira)
         }
-        guard let (intencao, rotaPedida, carteira) = preparo else { return }
+        guard let (intencao, rotaPedida, minimoMostrado, carteira) = preparo else { return }
         guard let conta = carteira.account(intencao.from.chain), let destino = carteira.account(intencao.to.chain) else {
             trava.withLock { if rodada == numero { falhaDaMontagem = Textos.t("Esta carteira não tem conta nas duas redes.") } }
             return
         }
         let origem = intencao.from.chain
         await FilaDeNonces.podar(carteira: carteira.id, rede: origem, endereco: conta.address)
-        let fila = FilaDeNonces.fila(Sessao.shared.metadata, carteira: carteira.id, rede: origem, endereco: conta.address)
+        // A fila segurando: a revisao confere sozinha, de 5 em 5 segundos por ate um minuto, e segue quando a conta solta
+        // (revisao de 08/12/2026, como o envio e o iOS). Passado o minuto, o aviso fica na tela, e o nucleo continua
+        // conferindo a cada 10 segundos e monta a ponte quando a conta soltar.
+        if Self.emTransito(intencao, carteira: carteira.id, endereco: conta.address) != nil {
+            trava.withLock { conferindoFila = true }
+            avisar()
+            let limite = Date().addingTimeInterval(Envio.esperaDaFila)
+            while Date() < limite {
+                try? await Task.sleep(nanoseconds: Envio.passoDaFila)
+                guard trava.withLock({ rodada == numero && etapa == .montando }) else { break }
+                await FilaDeNonces.podar(carteira: carteira.id, rede: origem, endereco: conta.address)
+                if Self.emTransito(intencao, carteira: carteira.id, endereco: conta.address) == nil { break }
+            }
+            trava.withLock { conferindoFila = false }
+            avisar()
+        }
         if let motivo = Self.emTransito(intencao, carteira: carteira.id, endereco: conta.address) {
-            trava.withLock { if rodada == numero { falhaDaMontagem = motivo } }
+            let ficou = trava.withLock { () -> Bool in
+                guard rodada == numero, etapa == .montando else { return false }
+                falhaDaMontagem = motivo
+                return true
+            }
+            if ficou {
+                avisar()
+                Task { [weak self] in
+                    for _ in 0..<60 {
+                        try? await Task.sleep(nanoseconds: 10_000_000_000)
+                        guard let self, self.trava.withLock({ self.rodada == numero && self.etapa == .montando && self.falhaDaMontagem == motivo })
+                        else { return }
+                        await FilaDeNonces.podar(carteira: carteira.id, rede: origem, endereco: conta.address)
+                        guard Self.emTransito(intencao, carteira: carteira.id, endereco: conta.address) == nil else { continue }
+                        self.trava.withLock { if self.falhaDaMontagem == motivo { self.falhaDaMontagem = nil } }
+                        self.avisar()
+                        await self.montar(numero)
+                        self.avisar()
+                        return
+                    }
+                }
+            }
             return
         }
         do {
             let novas = try await BridgeEngine.shared.quotes(intencao)
-            guard let fresca = novas.first(where: { $0.route == rotaPedida }) ?? novas.first else {
+            guard !novas.isEmpty else {
                 trava.withLock { if rodada == numero { falhaDaMontagem = Textos.t("A ponte não cotou esta rota agora. Tente de novo.") } }
                 return
             }
+            // A rota e o minimo sao os que o formulario mostrou: sem a rota na cotacao nova, ou com o minimo menor, a revisao
+            // nao troca calada (pentest final, C2, como no iOS).
+            // No Across o valor oscila alguns wei a cada pedido (`BridgeRequote`, como no iOS): a queda de poeira sai com o
+            // valor que a tela mostrou; ate 5 bps, vale a cotacao nova, com o minimo novo em destaque na revisao; abaixo,
+            // recusa. CCTP e Legacy Mesh: qualquer minimo menor recusa, como antes.
+            let acerto = novas.first(where: { $0.route == rotaPedida }).map { BridgeRequote.settle($0, shownMinimum: minimoMostrado) }
+            guard let acerto, let fresca = acerto.quote else {
+                trava.withLock { if rodada == numero { falhaDaMontagem = Textos.t("A cotação mudou. Confira de novo.") } }
+                return
+            }
+            // A fila e lida aqui, DEPOIS da espera automatica e da cotacao (revisao final de 08/12/2026, A1, como no iOS): a
+            // copia lida antes da espera saia velha quando a poda tirava uma transacao descartada, e o plano saia com um
+            // buraco no nonce (o approve e o deposito do CCTP nao tem prazo, e executariam tarde).
+            let fila = FilaDeNonces.fila(Sessao.shared.metadata, carteira: carteira.id, rede: origem, endereco: conta.address)
             let novo = try await BridgeEngine.shared.plan(fresca, walletID: carteira.id, account: conta, destination: destino, nonceQueue: fila)
             trava.withLock {
                 guard rodada == numero, etapa == .montando else { return }
@@ -347,6 +423,7 @@ final class Ponte: @unchecked Sendable {
                 }
                 cotada = fresca
                 plano = novo
+                avisoDoMinimo = acerto.loweredNotice
                 etapa = .revisao
             }
         } catch {
@@ -463,8 +540,16 @@ final class Ponte: @unchecked Sendable {
         }) else { return }
         if let conta = Sessao.shared.metadata.wallets.first(where: { $0.id == plano.walletID })?.account(plano.chain) {
             // Na Ethereum a ponte sai pela rota privada (protecao de MEV), e a poda espera mais por ela.
-            FilaDeNonces.anotar(carteira: plano.walletID, rede: plano.chain, endereco: conta.address, plano: plano, assinado: assinado,
-                                vende: cotada.intent.asset.asset(on: cotada.intent.from)?.id, privada: plano.chain.evmChainID == 1)
+            // A gravacao da fila recusada: nada sai (B3, revisao final de 08/12/2026, como no iOS).
+            guard FilaDeNonces.anotar(carteira: plano.walletID, rede: plano.chain, endereco: conta.address, plano: plano, assinado: assinado,
+                                      vende: cotada.intent.asset.asset(on: cotada.intent.from)?.id, privada: plano.chain.evmChainID == 1) else {
+                trava.withLock {
+                    erroDaRevisao = Textos.t("Não foi possível preparar o envio.")
+                    if rodada == numero { etapa = .revisao }
+                }
+                avisar()
+                return
+            }
         }
         avisar()
         do {
@@ -671,6 +756,8 @@ final class Ponte: @unchecked Sendable {
         let etapa: Etapa
         let revisao: Troca.Estado.Revisao?
         let falhaDaMontagem: String?
+        /// A revisao esta conferindo se a transacao anterior da conta ja confirmou: o texto da espera muda.
+        var conferindoFila = false
         let valorEmMoeda: Double?
         let detalheIncerto: String?
         let registro: LinhaDaPonte?
@@ -709,7 +796,7 @@ final class Ponte: @unchecked Sendable {
             valor: textoDoValor, versaoDoValor: versaoDoValor,
             emMoedaQueSai: emMoeda(quantidade, casasQueSaem), emMoedaQueChega: emMoeda(opcao?.minimumReceived, casasQueChegam),
             chegaTexto: opcao.map { Fmt.decimalSimples($0.minimumReceived, casas: casasQueChegam) } ?? "",
-            saldo: ativoQueSai.map { preencher(Textos.t("Saldo %@"), Fmt.cripto(saldo, casas: $0.decimals, simbolo: $0.symbol)) },
+            saldo: textoDoSaldo,
             temSaldo: !saldo.isZero, passou: passou, chave: chave,
             podeCotar: carteira?.isWatchOnly == false && !(quantidade ?? BigUInt()).isZero,
             cotando: cotando,
@@ -720,7 +807,7 @@ final class Ponte: @unchecked Sendable {
                 ? Textos.t("Leva a moeda para a sua conta em outra rede, pelo Across. Na BNB, o USDC, o USDT e o ETH são os da Binance (Binance-Peg): valem enquanto a Binance mantiver o lastro, e não são os da Circle nem os da Tether. Sem taxa da Escalibur.")
                 : Textos.t("Leva a mesma moeda para a sua conta em outra rede. USDC pelo CCTP da própria Circle; ETH e USDT pelo Across; USDT para a Tron pela USDT0 da própria Tether. Sem taxa da Escalibur.")) : nil,
             erro: erro, botao: titulo, botaoLigado: ligado, etapa: etapa, revisao: plano.map(revisaoDTO), falhaDaMontagem: falhaDaMontagem,
-            valorEmMoeda: valorEmMoeda, detalheIncerto: detalheIncerto,
+            conferindoFila: conferindoFila, valorEmMoeda: valorEmMoeda, detalheIncerto: detalheIncerto,
             registro: registro.flatMap { id in todos.first { $0.id == id } }.map(linha),
             pontes: visiveis.map(linha), emCurso: todos.contains { $0.state == .pending }
         )
@@ -764,7 +851,8 @@ final class Ponte: @unchecked Sendable {
             var saldo: String?
             if motivo == nil, let listado, let carteira,
                let tido = Saldos.shared.saldo(de, carteira: carteira.id)?.holdings.first(where: { $0.asset.id == listado.id }) {
-                let livre = Saldos.shared.saldo(de, carteira: carteira.id)?.available(tido) ?? tido.amount
+                let disponivel = Saldos.shared.saldo(de, carteira: carteira.id)?.available(tido) ?? tido.amount
+                let livre = disponivel.subtractingReportingUnderflow(Ordens.shared.travado(listado)) ?? BigUInt()
                 saldo = Fmt.cripto(livre, casas: tido.asset.decimals, simbolo: item.symbol)
             }
             let cctp = deNaPonte.flatMap { origem in paraNaPonte.map { BridgeAsset.usesCCTP(item, from: origem, to: $0) } } == true
@@ -812,11 +900,11 @@ final class Ponte: @unchecked Sendable {
             linhas: review.lines.filter { !$0.verbatim }.map { Troca.Estado.Linha(rotulo: $0.label, valor: $0.value) }
                 + [Troca.Estado.Linha(rotulo: Textos.t("Carteira"), valor: carteira?.name ?? "")],
             // Outra chave ou contrato no controle desta conta vem primeiro (auditoria 8, 14/11/2026): a operacao segue, com o aviso.
-            avisos: (carteira?.foreignControl(on: plano.chain).map { [$0.message] } ?? [])
+            avisos: (avisoDoMinimo.map { [$0] } ?? []) + (carteira?.foreignControl(on: plano.chain).map { [$0.message] } ?? [])
                 + review.warnings.map { Envio.textoDoAviso($0, chain: plano.chain, tipo: .tag) },
             transacoes: review.transactionCount, nota: Textos.t("Não feche o app até terminar."), erro: erroDaRevisao,
             // A ponte fecha pelo erro da revisao (o destino marcado ou nao lido), e nao por aqui.
-            fechada: nil
+            fechada: nil, removerContrato: ContratosInstalados.alvo(carteira, em: plano.chain)
         )
     }
 

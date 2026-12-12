@@ -2,6 +2,14 @@ import XCTest
 
 /// Suporte: o questionario que vira chamado por e-mail, sem o endereco na tela, e o texto
 /// com cara de senha da carteira que nao sai (pedido do dono, 16/10/2026).
+private extension XCUIElement {
+    /// O campo com o foco do teclado, ate 3 s.
+    func waitForKeyboardFocus() -> Bool {
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        return XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: focused, object: self)], timeout: 3) == .completed
+    }
+}
+
 final class SupportFlowTests: XCTestCase {
     func shot(_ name: String, _ app: XCUIApplication) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
@@ -10,6 +18,15 @@ final class SupportFlowTests: XCTestCase {
         add(attachment)
         if let shots = ProcessInfo.processInfo.environment["ESCALIBUR_FOTOS"] {
             try? app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "\(shots)/\(name).png"))
+        }
+    }
+
+    /// O botao "Enviar ao suporte" flutua no rodape, por cima do formulario. Com o teclado aberto, o campo logo abaixo do
+    /// que tem o foco fica embaixo dele, e o toque no centro do campo caia no botao (desligado): o foco nao saia do campo de
+    /// antes e o `typeText` falhava (rodada de 11/12/2026, visto no video). Rola ate o campo ficar acima do rodape.
+    func reveal(_ field: XCUIElement, above footer: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<5 where field.frame.maxY > footer.frame.minY - 8 {
+            app.scrollViews.firstMatch.swipeUp(velocity: .slow)
         }
     }
 
@@ -33,10 +50,13 @@ final class SupportFlowTests: XCTestCase {
         // Sem o e-mail conferido, nao sai.
         XCTAssertFalse(send.isEnabled)
         let email = app.textFields["suporte-email"]
+        reveal(email, above: send, in: app)
         email.tap()
         email.typeText("pessoa@exemplo.com")
         let again = app.textFields["suporte-email-repita"]
+        reveal(again, above: send, in: app)
         again.tap()
+        XCTAssertTrue(again.waitForKeyboardFocus(), "o toque no campo de repetir o e-mail nao deu o foco a ele")
         again.typeText("pessoa@exemplo.co")
         XCTAssertTrue(app.staticTexts["Os dois e-mails não conferem."].waitForExistence(timeout: 5))
         XCTAssertFalse(send.isEnabled)

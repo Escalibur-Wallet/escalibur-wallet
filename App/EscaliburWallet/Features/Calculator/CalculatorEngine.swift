@@ -16,10 +16,12 @@ import Foundation
 /// - ate 16 digitos na entrada; resultado alem de 16 digitos, ou menor que 1e-9, em notacao
 ///   cientifica com mantissa de ate 10 digitos.
 ///
-/// O gatilho do PIN (projeto, parte B): o "=" so e tentativa quando, desde a abertura, o ultimo
-/// AC ou C ou o ultimo resultado, as unicas teclas tocadas foram exatamente N digitos e nao ha
-/// conta pendente. O motor so conta e diz; os digitos crus moram no `CalculatorGate`, num
-/// `SecureBytes`, nunca aqui nem no texto do visor.
+/// O gatilho do PIN (projeto, parte B): o veredito do "=" diz se, desde o ultimo AC ou C ou o
+/// ultimo resultado, as unicas teclas tocadas foram digitos e o apagar, sobram exatamente N
+/// digitos (o apagar tira o ultimo) e nao ha conta pendente. Quem decide se e tentativa e o
+/// `CalculatorGate`: so o primeiro "=" de cada abertura, com so digitos antes dele (10/12/2026).
+/// O motor so conta e diz; os digitos crus moram no `CalculatorGate`, num `SecureBytes`, nunca aqui nem no texto do
+/// visor.
 struct CalculatorEngine: Equatable {
     enum Operator: String, Equatable, Sendable {
         case add = "+", subtract = "−", multiply = "×", divide = "÷"
@@ -90,21 +92,25 @@ struct CalculatorEngine: Equatable {
     }
 
     /// Devolve se o digito entrou na contagem do gatilho (o `CalculatorGate` guarda o cru so entao).
+    /// Enquanto `pure`, `keyCount` e exatamente o numero de teclas de digito da entrada atual.
     @discardableResult
     mutating func digit(_ d: Int) -> Bool {
         precondition((0...9).contains(d))
         let char = String(d)
         if isError { clear() }
-        let counted = pure
-        if pure { keyCount += 1 }
         guard let text = current, editable else {
             startOperand()
             current = char
             currentValue = nil
             editable = true
-            return counted
+            if pure { keyCount += 1 }
+            return pure
         }
-        guard text.filter({ ("0"..."9").contains($0) }).count < Self.maxDigits else { return counted }
+        guard text.filter({ ("0"..."9").contains($0) }).count < Self.maxDigits else {
+            // O digito nao entra no visor: nao e PIN, e a contagem nao se descola das teclas.
+            pure = false
+            return false
+        }
         if text == "0" {
             current = char
         } else if text == "-0" {
@@ -112,7 +118,8 @@ struct CalculatorEngine: Equatable {
         } else {
             current = text + char
         }
-        return counted
+        if pure { keyCount += 1 }
+        return pure
     }
 
     mutating func decimalPoint() {
@@ -128,12 +135,20 @@ struct CalculatorEngine: Equatable {
         if !text.contains(".") { current = text + "." }
     }
 
+    /// Apagar. So com digitos desde o ultimo AC, C ou resultado, tira o ultimo digito do visor e a
+    /// ultima tecla da contagem, e o veredito do "=" ainda pode ser `.pin` (o `CalculatorGate`
+    /// desarma no apagar: no modo calculadora, apagar gasta a chance da abertura). O visor e as teclas andam juntos: com so digitos, o visor e as teclas sem
+    /// os zeros da esquerda ("012345" mostra 12345), e tirar a ultima tecla tira o ultimo digito
+    /// do visor ("0" e "00" ficam "0"). Nos outros casos, anula a tentativa, como antes.
     mutating func backspace() {
         if isError {
             clear()
             return
         }
-        pure = false
+        let keepsTrigger = pure && editable && current != nil && keyCount > 0
+        // Sem digito contado (logo depois de um "=", de AC ou de C) o apagar nao tira nada e nao anula a proxima
+        // tentativa: antes, um apagar a mais fazia o "PIN =" seguinte nao contar (relato do dono, 08/12/2026).
+        if keepsTrigger { keyCount -= 1 } else if !(pure && keyCount == 0) { pure = false }
         guard var text = current, editable else { return }
         text.removeLast()
         if text.isEmpty { text = "0" }

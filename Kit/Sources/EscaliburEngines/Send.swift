@@ -31,9 +31,14 @@ public protocol SendEngine: Sendable {
     /// operadores, desconhecida de dois, ou parcial. nil sem resposta, ou onde a rede nao tem fila de nonces.
     func sighting(_ id: String, chain: Chain, from: String, nonce: UInt64) async -> EVMReader.Sighting?
 
-    /// Quantas transacoes desta conta ja entraram num bloco (`EVMReader.minedNonce`), igual em dois operadores. nil sem
-    /// resposta, ou onde a rede nao tem fila de nonces.
-    func minedNonce(chain: Chain, from: String) async -> UInt64?
+    /// Quantas transacoes desta conta ja entraram num bloco (`EVMReader.minedNonce`), igual em dois operadores de leitura.
+    /// nil sem resposta, ou onde a rede nao tem fila de nonces. `above`: o menor nonce da fila deste aparelho; a prova de
+    /// inclusao (o piso do bloco dos planos seguintes) so e gravada quando o nonce minerado passou dele.
+    func minedNonce(chain: Chain, from: String, above: UInt64?) async -> UInt64?
+
+    /// A prova de inclusao desta conta ainda vale (`EVMReader.inclusionFloor`, dois minutos em memoria)? A marca
+    /// `included` gravada na fila so segue valendo sem nova leitura do nonce minerado enquanto isto for verdade.
+    func inclusionProven(chain: Chain, from: String) async -> Bool
 
     /// O que a rede diz de um envio sem resposta deste aparelho (`UnsureSends`). Mais fino que o `status`, onde "pendente"
     /// junta tres coisas que aqui decidem: ninguem respondeu, a rede respondeu que nao conhece, e a rede conhece mas ainda
@@ -168,7 +173,13 @@ extension PendingNonceQueue {
 ///   sobre uma privada ainda nao minerada fica parada no no, sem propagar, e pareceria perdida;
 /// - os 30 minutos so tiram a que a rede nao conhece; a conhecida fica ate sair num bloco;
 /// - a que a rede ainda nao viu (`seen`) trava a conta inteira: o plano seguinte e recusado em vez de
-///   pular o nonce dela (`NonceQueue.unseen` no iOS, `FilaDeNonces.naoVista` no Android).
+///   pular o nonce dela (`NonceQueue.unseen` no iOS, `FilaDeNonces.naoVista` no Android);
+/// - a de nonce abaixo do nonce minerado da conta (`included`) deixa de segurar a conta e o ativo NA HORA, sem esperar o
+///   recibo nem os 30 minutos: o numero dela ja foi gasto num bloco (por ela ou por outra com o mesmo numero), nada passa
+///   mais na frente dela, e o saldo e a autorizacao lidos dali em diante ja contam o que ela tirou. Ela so segue na fila
+///   (ate o recibo, ou os 30 minutos) para o planejador explicar um provedor atrasado. Defeito de 08/12/2026: com um dos
+///   tres operadores da Ethereum recusando por limite, o recibo nao fechava e a conta ficava presa 30 minutos por uma
+///   troca que ja tinha confirmado.
 public enum NonceQueuePruning {
     public struct Entry: Sendable, Equatable {
         public let nonce: UInt64
@@ -205,7 +216,49 @@ public enum NonceQueuePruning {
         public var held: Set<String> = []
         /// Os que estavam segurados e foram soltos nesta poda: quem chama grava a hora (`releasedAt`).
         public var released: Set<String> = []
+        /// Os que ficam com prova de inclusao: o nonce minerado da conta, no bloco fixado e igual em dois operadores, ja
+        /// passou do nonce deles. Nao seguram mais a conta nem o ativo (`holds`); o rotulo da linha na Atividade continua
+        /// esperando o recibo. Vazio quando o nonce minerado nao foi lido nesta poda (`minedRead`): quem chama mantem a
+        /// marca de antes.
+        public var included: Set<String> = []
+        /// O nonce minerado foi lido nesta poda: `included` vale como o estado de agora (a marca de antes que nao estiver
+        /// nele cai, por exemplo depois de uma reorganizacao).
+        public var minedRead = false
+        /// Os que saem (estao em `gone`) porque OUTRA transacao desta conta gastou o numero deles: o cancelamento por outra
+        /// carteira com a mesma frase, ou uma segunda carteira com o mesmo endereco (revisao de 08/12/2026, B1). E um
+        /// veredito negativo, e so sai com tudo isto: o nonce minerado da conta, no bloco fixado e igual em dois operadores
+        /// de leitura, ja passou do nonce dela; nenhum recibo dela; TODOS os operadores (os do banco do disjuntor e as
+        /// testemunhas de recibo tambem) responderam que nao conhecem o hash (`Sighting.unknown`, nunca com resposta
+        /// parcial); o prazo de propagacao ja passou (10 minutos na rota privada); e o envio tem menos de um dia, para
+        /// nenhum no ter podado o indice dela. Quem chama assenta a linha da Atividade como falha (`replacedText`). A que
+        /// sai por tempo, sem essa prova, so sai da fila, como antes.
+        public var replaced: Set<String> = []
     }
+
+    /// O texto da linha da Atividade de uma transacao substituida (`Result.replaced`).
+    public static var replacedText: String { kitText("Outra transação desta conta usou o mesmo número. Esta não entra mais.") }
+
+    /// Ate que idade do envio a resposta "ninguem conhece o hash" prova que ele foi substituido: um dia. O indice de
+    /// transacoes dos nos guarda bem mais que isso (o padrao do geth e de 2.350.000 blocos, uns 7 dias na rede de bloco
+    /// mais rapido), e a linha local da Atividade tambem vive um dia.
+    public static let replacedProofWindow: TimeInterval = 24 * 60 * 60
+
+    /// Os dois modos de assentar a marca `included` de uma entrada que ficou na fila, igual no iPhone e no Android
+    /// (`NonceQueue.prune`, `FilaDeNonces.podar`). Com o nonce minerado lido nesta poda, vale o de agora. Sem a leitura, a
+    /// marca gravada so segue enquanto a prova de inclusao da conta ainda vale em memoria (`SendEngine.inclusionProven`,
+    /// dois minutos): a marca fica em disco e o piso do bloco fixado nao, e depois de o app reabrir a marca velha soltava a
+    /// conta sem piso nenhum, com o plano seguinte podendo ler o saldo de antes da transacao (B2).
+    public static func includedMark(before: Bool?, hash: String, result: Result, proven: Bool) -> Bool? {
+        if result.minedRead { return result.included.contains(hash) ? true : nil }
+        return proven ? before : nil
+    }
+
+    /// O menor nonce da fila, para a prova de inclusao (`SendEngine.minedNonce(above:)`).
+    public static func lowestNonce(_ nonces: [UInt64]) -> UInt64? { nonces.min() }
+
+    /// A entrada segura a conta e o ativo? A que tem prova de inclusao nao segura mais. A mesma pergunta no iPhone e no
+    /// Android (`NonceQueue`, `FilaDeNonces`).
+    public static func holds(included: Bool?) -> Bool { included != true }
 
     /// Pendente ha mais que isto, e desconhecida da rede: descartada, ou o relay desistiu.
     public static let staleAfter: TimeInterval = 30 * 60
@@ -231,6 +284,8 @@ public enum NonceQueuePruning {
         var seen = Set<String>()
         var held = Set<String>()
         var released = Set<String>()
+        var included = Set<String>()
+        var replaced = Set<String>()
         var lowerSeen = true
         var lostFrom: UInt64?
         // O prazo mais tarde das de baixo que ficam, como instante (o "Enviar de novo" refaz a hora do envio da de
@@ -245,6 +300,32 @@ public enum NonceQueuePruning {
             // um honesto (revisao de seguranca de 14/11/2026).
             if let minedNonce, entry.nonce < minedNonce, now.timeIntervalSince(entry.sentAt) > staleAfter {
                 gone.insert(entry.hash)
+                // Sai de qualquer jeito. Substituida (a linha da Atividade vira falha) so com a prova inteira: sem recibo,
+                // todos os operadores sem o hash, e nova o bastante para nenhum indice a ter podado. Antes a linha ficava
+                // "Pendente" ate um dia (B1).
+                if now.timeIntervalSince(entry.sentAt) <= replacedProofWindow, !(await settled(entry)), await known(entry) == .unknown {
+                    replaced.insert(entry.hash)
+                }
+                continue
+            }
+            // Abaixo do nonce minerado e ainda nova: prova de inclusao. Deixa de segurar na hora (`included`); sai com o
+            // recibo (a linha da Atividade ganha o rotulo) ou, sem ele, nos 30 minutos de cima. Nao conta como "de baixo
+            // esperando": as de cima seguem a regra delas, porque o numero de baixo ja foi usado. O pior caso de uma prova
+            // errada (reorganizacao mais funda que o recuo do bloco fixado, ou os dois operadores sorteados inflando o nonce)
+            // e a transacao seguinte reverter e custar a taxa, ou esperar a de baixo: o numero da conta nao deixa as duas
+            // sairem no lugar uma da outra, e nenhum rotulo de "falhou" sai daqui.
+            if let minedNonce, entry.nonce < minedNonce {
+                // Sumiu da rede com o nonce ja gasto por outra transacao (a mesma frase em outro aparelho): sai sozinha, e as
+                // de cima seguem validas (revisao de seguranca de 14/11/2026).
+                let lost = now.timeIntervalSince(entry.sentAt) > grace(privateRoute: entry.privateRoute)
+                if await settled(entry) {
+                    gone.insert(entry.hash)
+                } else if lost, await known(entry) == .unknown {
+                    gone.insert(entry.hash)
+                    replaced.insert(entry.hash)
+                } else {
+                    included.insert(entry.hash)
+                }
                 continue
             }
             if await settled(entry) {
@@ -267,14 +348,6 @@ public enum NonceQueuePruning {
             let soltaAgora = entry.heldAt != nil && entry.releasedAt == nil && lowerDeadline != .distantFuture
             let base = soltaAgora ? now : max(entry.sentAt, entry.heldAt ?? entry.sentAt, entry.releasedAt ?? entry.sentAt)
             let deadline = max(base.addingTimeInterval(entry.wasSeen ? seenStaleAfter : staleAfter), lowerDeadline)
-            // Sumiu da rede, mas com o nonce ja gasto num bloco por outra transacao (a mesma frase em outro aparelho): sai
-            // sozinha. As de cima seguem validas, porque o nonce de baixo delas ja foi usado; levar todas fazia o plano
-            // seguinte reusar o nonce de uma viva (revisao de seguranca de 14/11/2026). A vencida abaixo dele ja saiu
-            // pela regra do nonce minerado, porque o prazo e de pelo menos 30 minutos.
-            if lowerSeen, answer == .unknown, age > grace(privateRoute: entry.privateRoute), let minedNonce, entry.nonce < minedNonce {
-                gone.insert(entry.hash)
-                continue
-            }
             if lowerSeen, answer == .unknown, age > grace(privateRoute: entry.privateRoute) {
                 lostFrom = entry.nonce
             } else if now > deadline {
@@ -294,6 +367,9 @@ public enum NonceQueuePruning {
         var result = Result(gone: gone, seen: seen.subtracting(gone))
         result.held = held.subtracting(gone)
         result.released = released.subtracting(gone)
+        result.included = included.subtracting(gone)
+        result.minedRead = minedNonce != nil
+        result.replaced = replaced.intersection(gone)
         return result
     }
 }
@@ -563,6 +639,55 @@ extension EVMNetworkState {
     }
 }
 
+/// O pedido que o dono mandou revisar, guardado antes de a tela esperar sozinha a transacao anterior confirmar (ate um
+/// minuto, `queueFreed` no iOS e `filaSoltou` no Android). Quando a fila solta, a revisao so segue se a tela ainda mostra
+/// o mesmo pedido: o dono que mexeu no destino, no ativo, na rede ou no valor durante a espera nao e levado sozinho a
+/// revisao de um pedido que ele nao mandou revisar (revisao de 08/12/2026, B12).
+public struct SendReviewRequest: Sendable, Equatable {
+    public let destination: String?
+    public let assetID: String?
+    public let chainID: String?
+    /// O valor como esta escrito na tela, e nao o numero lido dele.
+    public let amountText: String
+    public let sendAll: Bool
+
+    public init(destination: String?, assetID: String?, chainID: String?, amountText: String, sendAll: Bool) {
+        self.destination = destination
+        self.assetID = assetID
+        self.chainID = chainID
+        self.amountText = amountText
+        self.sendAll = sendAll
+    }
+}
+
+/// De quanto em quanto a tela confere a fila com o aviso da transacao anterior na tela (`watchQueue` no iOS, o efeito de
+/// `envio.conferirFila` no Android): 10 s nos dois primeiros minutos, 30 s depois. A tela esquecida aberta nao fica
+/// perguntando a rede a cada 10 s (B9). O Android repete os mesmos numeros no Kotlin.
+public enum QueueWatchPace {
+    public static let fastSeconds = 10
+    public static let slowSeconds = 30
+    public static let fastFor: TimeInterval = 120
+
+    public static func seconds(elapsed: TimeInterval) -> Int { elapsed < fastFor ? fastSeconds : slowSeconds }
+}
+
+/// O texto da transmissao em que um provedor recusou e outro ficou em silencio (`BroadcastUnanswered`): o motivo da recusa
+/// aparece, e a frase nunca diz que nada saiu, porque o provedor em silencio pode ter recebido os bytes.
+public enum BroadcastUnansweredText {
+    public static func text(_ reason: BroadcastRejection) -> String {
+        switch reason {
+        case .insufficientFunds:
+            return kitText("Um provedor recusou por saldo insuficiente. Outro não respondeu. Confira a Atividade antes de enviar de novo.")
+        case .expired:
+            return kitText("Um provedor recusou porque o prazo venceu. Outro não respondeu. Confira a Atividade antes de enviar de novo.")
+        case .invalidSignature:
+            return kitText("Um provedor recusou a assinatura. Outro não respondeu. Confira a Atividade antes de enviar de novo.")
+        default:
+            return kitText("Um provedor recusou o envio. Outro não respondeu. Confira a Atividade antes de enviar de novo.")
+        }
+    }
+}
+
 public enum FeeLevel: String, Sendable, CaseIterable { case slow, normal, fast }
 
 public struct DestinationInfo: Sendable {
@@ -584,15 +709,167 @@ public struct DestinationInfo: Sendable {
 }
 
 public struct Spendable: Sendable {
+    /// Quanto pode sair agora. Com `feeShortfall`, e o saldo que a conta TEM (nada sai ate a moeda da taxa chegar):
+    /// a tela mostra o saldo de verdade em vez de zero, e quem le `amount` como limite tem de olhar `feeShortfall` antes.
     public let amount: BigUInt
     /// "1 XRP fica reservado pela rede enquanto a conta existir."
     public let reserveNote: String?
     public let feeNote: String?
+    /// Falta a moeda que paga a taxa da rede: nenhum valor sai agora, e o plano recusaria. nil quando da para enviar.
+    public let feeShortfall: FeeShortfall?
 
-    public init(amount: BigUInt, reserveNote: String? = nil, feeNote: String? = nil) {
+    public init(amount: BigUInt, reserveNote: String? = nil, feeNote: String? = nil, feeShortfall: FeeShortfall? = nil) {
         self.amount = amount
         self.reserveNote = reserveNote
         self.feeNote = feeNote
+        self.feeShortfall = feeShortfall
+    }
+
+    /// A propria moeda da rede. `free` e o que a conta tem fora da reserva, `maximum` o que sai depois da taxa. Com saldo
+    /// livre e nada para sair, a taxa nao cabe: devolve o saldo livre com `feeShortfall`, em vez de zero sem explicacao
+    /// (pedido do dono, 07/12/2026). Sem saldo livre, zero, como sempre: ai a nota da reserva explica.
+    public static func native(
+        maximum: BigUInt, free: BigUInt, fee: BigUInt?, chain: Chain, reserveNote: String? = nil, feeNote: String? = nil
+    ) -> Spendable {
+        guard maximum.isZero, !free.isZero else { return Spendable(amount: maximum, reserveNote: reserveNote, feeNote: feeNote) }
+        let missing = fee.flatMap { $0 > free ? $0 - free : nil }
+        return Spendable(amount: free, reserveNote: reserveNote, feeShortfall: FeeShortfall(chain: chain, missing: missing, sendsFeeCoin: true))
+    }
+
+    /// Token: o saldo do token, com a falta da moeda da taxa. `needed` e `available` na moeda da rede, quando o motor sabe.
+    public static func tokenWithoutFee(
+        balance: BigUInt, chain: Chain, needed: BigUInt? = nil, available: BigUInt? = nil, tokenAccountFor symbol: String? = nil,
+        reserveNote: String? = nil
+    ) -> Spendable {
+        var missing: BigUInt?
+        if let needed, let available, needed > available { missing = needed - available }
+        return Spendable(
+            amount: balance, reserveNote: reserveNote,
+            feeShortfall: FeeShortfall(chain: chain, missing: missing, sendsFeeCoin: false, tokenAccountFor: symbol)
+        )
+    }
+}
+
+/// Falta a moeda que paga a taxa da rede (`Spendable.feeShortfall`). Os textos saem daqui, iguais no iPhone e no Android.
+public struct FeeShortfall: Sendable, Equatable {
+    public let chain: Chain
+    /// Quanto falta da moeda da rede, nas unidades minimas dela. nil quando o motor nao sabe dizer.
+    public let missing: BigUInt?
+    /// O envio e da propria moeda da rede (o saldo dela nao cobre a taxa), e nao de um token.
+    public let sendsFeeCoin: Bool
+    /// Solana: alem da taxa, falta o deposito da conta deste token que o destino ainda nao tem. O simbolo do token.
+    public let tokenAccountFor: String?
+
+    public init(chain: Chain, missing: BigUInt? = nil, sendsFeeCoin: Bool = false, tokenAccountFor: String? = nil) {
+        self.chain = chain
+        self.missing = missing
+        self.sendsFeeCoin = sendsFeeCoin
+        self.tokenAccountFor = tokenAccountFor
+    }
+
+    /// A moeda que paga a taxa: "ETH".
+    public var symbol: String { chain.nativeSymbol }
+
+    /// O titulo do aviso e o rotulo do botao desligado.
+    public var title: String { kitText("Falta \(symbol) para a taxa") }
+
+    /// O botao que abre o Receber ja na moeda da taxa.
+    public var receiveTitle: String { kitText("Receber \(symbol)") }
+
+    public var message: String {
+        let base: String
+        if sendsFeeCoin {
+            base = kitText("O saldo de \(symbol) não cobre a taxa da rede agora.")
+        } else if let token = tokenAccountFor {
+            base = kitText("A taxa da rede \(chain.name) e a criação da conta de \(token) do destino são pagas em \(symbol). Receba \(symbol) nesta carteira para enviar.")
+        } else {
+            base = kitText("A taxa da rede \(chain.name) é paga em \(symbol). Receba \(symbol) nesta carteira para enviar.")
+        }
+        guard let missing, !missing.isZero else { return base }
+        let amount = EngineFormat.amount(Self.roundedUp(missing), decimals: chain.nativeDecimals, symbol: symbol)
+        return base + " " + kitText("Faltam cerca de \(amount).")
+    }
+
+    /// Para cima, com 2 algarismos que contam: "cerca de 0,00042 ETH", e nunca menos do que falta.
+    static func roundedUp(_ value: BigUInt) -> BigUInt {
+        let digits = value.decimalString.count
+        guard digits > 2 else { return value }
+        let factor = BigUInt.power(of: 10, digits - 2)
+        let floor = value / factor * factor
+        return floor == value ? value : floor + factor
+    }
+}
+
+/// De que destino e a tag, o memo ou o comentario que esta no campo (pentest de 07/12/2026). A tag de um contato ou de um QR
+/// ficava quando o endereco era trocado a mao, e numa corretora o deposito cairia na conta de outro cliente. A tag pertence ao
+/// destino validado em que ela entrou: quando o destino validado e OUTRO, ela sai. A mesma regra no iPhone e no Android.
+public struct TagOwner: Sendable, Equatable {
+    private var key: String?
+
+    public init() {}
+
+    /// O contato escolhido ou o codigo lido traz a tag junto do endereco: ela e deste texto, antes mesmo de ele validar.
+    public mutating func claim(_ text: String, chain: Chain) {
+        key = Self.key(chain, text.trimmingCharacters(in: .whitespacesAndNewlines), nil)
+    }
+
+    /// O destino acabou de validar. Devolve true quando a tag do campo era de outro destino e tem de sair (com a que veio do
+    /// link). `embedded` e a tag que o proprio endereco traz (X-address): outro X-address da mesma conta e outro destino.
+    public mutating func settle(validated address: String, embedded: String?, typed text: String, chain: Chain) -> Bool {
+        let now = Self.key(chain, address, embedded)
+        defer { key = now }
+        guard let key else { return false }
+        return key != now && key != Self.key(chain, text.trimmingCharacters(in: .whitespacesAndNewlines), nil)
+    }
+
+    /// O que a tela diz quando a tag do destino de antes saiu do campo, com o nome que o campo tem nesta rede.
+    public static func clearedNote(_ kind: Chain.DestinationTagKind) -> String {
+        switch kind {
+        case .stellarMemo: return kitText("O memo era do endereço anterior e foi apagado.")
+        case .tonComment: return kitText("O comentário era do endereço anterior e foi apagado.")
+        default: return kitText("A tag era do endereço anterior e foi apagada.")
+        }
+    }
+
+    /// O campo do destino foi esvaziado de proposito ("Editar"): a tag ja saiu com ele.
+    public mutating func reset() { key = nil }
+
+    private static func key(_ chain: Chain, _ address: String, _ embedded: String?) -> String {
+        "\(chain.id)|\(address)|\(embedded ?? "")"
+    }
+}
+
+/// Por que uma carteira deste aparelho nao pode ser escolhida em "Minhas carteiras" no destino do envio (pedido do dono,
+/// 07/12/2026: elas sumiam da lista sem explicacao). As regras sao as de sempre, e nenhuma afrouxa: a carteira barrada so
+/// passa a aparecer, apagada, com o motivo. O iPhone e o Android perguntam aqui, e so entra na lista quem recebe nil.
+public enum OwnWalletBlock: String, Sendable, CaseIterable {
+    /// So observa: nao e chave do dono.
+    case watchOnly
+    case noAccount
+    /// Sem copia conferida das palavras: nao recebe por caminho nenhum.
+    case noBackup
+    /// Outra chave ou contrato no controle da conta nesta rede (ou a Tron da carteira em outra chave).
+    case foreignControl
+    /// Importada, e o controle nesta rede ainda nao foi conferido (a rede nao respondeu).
+    case controlUnchecked
+
+    public static func first(signs: Bool, hasAccount: Bool, hasBackup: Bool, foreignControl: Bool, controlChecked: Bool) -> OwnWalletBlock? {
+        if !signs { return .watchOnly }
+        if !hasAccount { return .noAccount }
+        if !hasBackup { return .noBackup }
+        if foreignControl { return .foreignControl }
+        if !controlChecked { return .controlUnchecked }
+        return nil
+    }
+
+    public var reason: String {
+        switch self {
+        case .watchOnly: return kitText("Carteira só de observação")
+        case .noAccount: return kitText("Sem conta nesta rede")
+        case .noBackup: return kitText("Confira as palavras desta carteira para receber nela")
+        case .foreignControl: return kitText("Outra chave controla esta conta")
+        case .controlUnchecked: return kitText("Ainda não conferida nesta rede. Abra a carteira com internet e tente de novo.")
+        }
     }
 }
 
@@ -665,7 +942,8 @@ extension SendEngine {
 
     public func sighting(_ id: String, chain: Chain, from: String, nonce: UInt64) async -> EVMReader.Sighting? { nil }
 
-    public func minedNonce(chain: Chain, from: String) async -> UInt64? { nil }
+    public func minedNonce(chain: Chain, from: String, above: UInt64?) async -> UInt64? { nil }
+    public func inclusionProven(chain: Chain, from: String) async -> Bool { false }
 
     /// Sem leitura propria (a EVM, que nao usa o registro): o `status`, e pendente conta como "sem resposta", que nunca
     /// tira nada do registro.

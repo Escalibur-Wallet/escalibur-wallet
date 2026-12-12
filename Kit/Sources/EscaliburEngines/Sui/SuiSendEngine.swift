@@ -42,10 +42,18 @@ struct SuiSendEngine: SendEngine {
         do {
             let order = try Order(request)
             let state = try await reader.accountState(owner: order.sender)
-            let estimate = try await reader.estimateGas(try SuiPlanner.estimationTransaction(owner: order.owner, to: request.destination, state: state))
+            let estimation: SuiTransactionData
+            do {
+                estimation = try SuiPlanner.estimationTransaction(owner: order.owner, to: request.destination, state: state)
+            } catch SuiPlanError.insufficientBalance(let needed, let available) where !available.isZero {
+                // Tem SUI, e nem o orcamento minimo da taxa cabe: o saldo e a falta (antes, erro, e a tela ficava sem resposta).
+                return .native(maximum: BigUInt(), free: available, fee: needed, chain: .sui)
+            }
+            let estimate = try await reader.estimateGas(estimation)
             let budget = try SuiPlanner.budget(for: estimate, price: state.referenceGasPrice)
-            return Spendable(
-                amount: try SuiPlanner.maximumSendable(state, estimate: estimate),
+            let free = (try? SuiPlanner.gasCoins(state)).map(SuiPlanner.spendableTotal) ?? BigUInt()
+            return .native(
+                maximum: try SuiPlanner.maximumSendable(state, estimate: estimate), free: free, fee: BigUInt(budget), chain: .sui,
                 reserveNote: state.addressBalance > 0 ? SuiEngineText.addressBalanceNote(state.addressBalance) : nil,
                 feeNote: SuiEngineText.feeNote(budget: budget)
             )

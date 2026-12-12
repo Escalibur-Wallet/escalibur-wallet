@@ -25,7 +25,7 @@ struct SolanaTradeEngineTests {
         await network.setTables(try F.tables())
         await network.setProposal(try F.proposal("jupiter-build-sol-usdc"))
         await network.setProposal(try F.proposal("jupiter-build-usdc-sol"))
-        let book = SolanaTransferBook(resendInterval: 0)
+        let book = SolanaTransferBook(resendInterval: 0, expiryFloor: 0)
         return (SolanaTradeEngine(network: network, book: book, prices: prices), network, book)
     }
 
@@ -93,7 +93,7 @@ struct SolanaTradeEngineTests {
 
     // MARK: Cotacao
 
-    @Test("Cotacao SOL -> USDC: o minimo e o que a rota montada garante na cadeia")
+    @Test("Cotacao SOL -> USDC: o minimo e a formula da rota sobre o cotado, sem pedir o /build com o dono")
     func quoteSOLToUSDC() async throws {
         let (engine, network, _) = try await engine()
         await network.setSwapAccounts(try accounts(sellingUSDC: false))
@@ -111,19 +111,23 @@ struct SolanaTradeEngineTests {
         #expect(quote.priceImpactPercent == 0)
         #expect(quote.expiresAt > before && quote.expiresAt <= Date().addingTimeInterval(SolanaTradeEngine.quoteLifetime))
         #expect(quote.providerFeeNote?.contains("Sem taxa da Escalibur") == true)
+        // C11: a cotacao vai ao /quote, sem o endereco do dono; nenhum /build (que leva o dono) foi pedido.
+        #expect(await network.quoteRequests == 1)
+        #expect(await network.requestedRouteLimits.isEmpty)
     }
 
-    @Test("Regressao A2: sem preco de referencia, SOL por USDC recusa na cotacao e no plano; longe demais tambem")
+    @Test("Regressao A2: sem preco de referencia, SOL por USDC recusa na cotacao e no plano; longe demais cota com o aviso (09/12/2026)")
     func referenceRequired() async throws {
         let (blind, network, _) = try await engine(prices: FakeOracle(prices: nil))
         await network.setSwapAccounts(try accounts(sellingUSDC: false))
         let text = await message { try await blind.quote(try solToUSDC()) }
         #expect(text == SolanaEngineMessages.text(.noPriceReference))
 
+        // Longe demais (6,45% abaixo): a cotacao ja nao recusa; leva o desvio para o aviso e o aceite (decisao do dono).
         let (far, farNetwork, _) = try await engine(prices: FakeOracle(prices: ["solana": "130", "usd-coin": "1"]))
         await farNetwork.setSwapAccounts(try accounts(sellingUSDC: false))
-        let farText = await message { try await far.quote(try solToUSDC()) }
-        #expect(farText?.contains("pior que o preço de referência do mercado") == true)
+        let farQuote = try await far.quote(try solToUSDC())
+        #expect(farQuote.belowMarketBps == 645 && TradeMarketGap.band(farQuote.belowMarketBps) == .warn)
 
         // O plano pede a referencia de novo e a entrega ao planejador.
         let (engine, recorded, _) = try await engine()
@@ -142,34 +146,66 @@ struct SolanaTradeEngineTests {
         #expect(quote.minimumOut == BigUInt(JupiterRoute.minimumOut(quoted: 41_123_821, slippageBps: 100)))
     }
 
-    @Test("Minimo ou valor anunciados pela Jupiter diferentes dos bytes da rota: a cotacao recusa em vez de mostrar")
+    @Test("Minimo anunciado pela Jupiter diferente da formula da rota: a cotacao recusa em vez de mostrar; no plano, os bytes mandam")
     func advertisedNumbers() async throws {
         let (engine, network, _) = try await engine()
         await network.setSwapAccounts(try accounts(sellingUSDC: false))
         let recorded = try F.proposal("jupiter-build-sol-usdc")
-        // O JSON promete 1 a mais que os bytes garantem.
+        // O /quote promete 1 a mais que a formula da rota garante.
         await network.setProposal(Self.with(recorded, threshold: recorded.otherAmountThreshold + 1))
         #expect(await message { try await engine.quote(try solToUSDC()) } == SolanaEngineMessages.routeRefused)
         await network.setProposal(Self.with(recorded, outAmount: recorded.outAmount + 1))
         #expect(await message { try await engine.quote(try solToUSDC()) } == SolanaEngineMessages.routeRefused)
+        // Cotacao honesta, mas o /build do plano anuncia mais do que os bytes garantem: o plano recusa.
+        await network.setProposal(recorded)
+        let quote = try await engine.quote(try solToUSDC())
+        await network.setProposal(Self.with(recorded, threshold: recorded.otherAmountThreshold + 1))
+        #expect(await message { try await engine.plan(try solToUSDC(), quote: quote) } == SolanaEngineMessages.routeRefused)
     }
 
-    @Test("Mensagem grande demais para um pacote: a cotacao pede rota com menos contas")
+    @Test("Mensagem grande demais para um pacote: o plano pede rota com menos contas")
     func routeLadder() async throws {
         let (engine, network, _) = try await engine()
         await network.setSwapAccounts(try accounts(sellingUSDC: false))
         await network.setTablesTooSmallOnFirstProposal()
         let quote = try await engine.quote(try solToUSDC())
+        #expect(await network.requestedRouteLimits.isEmpty)
+        _ = try await engine.plan(try solToUSDC(), quote: quote)
         #expect(await network.requestedRouteLimits == [nil, 40])
         #expect(quote.minimumOut == BigUInt(6_050_064))
     }
 
-    @Test("Tabela de enderecos sem dois RPCs concordando: a cotacao falha, sem aceitar resposta unica")
+    @Test("S1: conta gravavel da rota que antes e do dono: pede rota menor e, sem outra, recusa; sem o estado de antes em duas fontes, recusa")
+    func routeAccountsBefore() async throws {
+        let (engine, network, _) = try await engine()
+        await network.setSwapAccounts(try accounts(sellingUSDC: false))
+        let owner = try F.testKey()
+        let proposal = try F.proposal("jupiter-build-sol-usdc")
+        let ata = try SolanaAssociatedToken.address(owner: owner, mint: F.usdcMint, tokenProgram: .token)
+        let wrapped = try SolanaAssociatedToken.address(owner: owner, mint: SolanaWrappedSOL.mint, tokenProgram: .token)
+        let third = try #require(proposal.swapInstruction.accounts.first { $0.isWritable && ![owner, ata, wrapped].contains($0.publicKey) }?.publicKey)
+        let bonk = try SolanaPublicKey(base58: "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263")
+        // A conta e do dono ANTES da transacao (a rota a fecharia ou entregaria la dentro: o estado final nao mostraria).
+        await network.setRouteAccount(SolanaAccountSnapshot(
+            address: third, exists: true, lamports: 2_039_280, programOwner: SolanaProgramID.token, tokenMint: bonk, tokenOwner: owner, tokenAmount: 5
+        ))
+        let quote = try await engine.quote(try solToUSDC())
+        let text = await message { try await engine.plan(try solToUSDC(), quote: quote) }
+        #expect(text == "A rota desta troca mexe em outra conta de token sua. Troca bloqueada. Nada foi assinado.")
+        // Antes de recusar, pediu rotas com menos contas.
+        #expect(await network.requestedRouteLimits == [nil, 40, 28])
+        // As duas fontes sem acordo sobre o estado de antes: nada e montado.
+        await network.setRouteAccountsFail(true)
+        #expect(await message { try await engine.plan(try solToUSDC(), quote: quote) } != nil)
+    }
+
+    @Test("Tabela de enderecos sem dois RPCs concordando: o plano falha, sem aceitar resposta unica")
     func lookupConsensus() async throws {
         let (engine, network, _) = try await engine()
         await network.setSwapAccounts(try accounts(sellingUSDC: false))
+        let quote = try await engine.quote(try solToUSDC())
         await network.setTables([])
-        let text = await message { try await engine.quote(try solToUSDC()) }
+        let text = await message { try await engine.plan(try solToUSDC(), quote: quote) }
         #expect(text?.hasPrefix("Os provedores da rede Solana não concordaram") == true)
     }
 
@@ -250,15 +286,97 @@ struct SolanaTradeEngineTests {
         #expect(await network.shownMinimums.isEmpty)
     }
 
-    @Test("Plano com impacto no preco no degrau de bloqueio: recusa, mesmo com a cotacao na mao")
-    func blockedImpact() async throws {
+    /// Os avisos de impacto no preco da revisao.
+    static func impactWarnings(_ plan: SigningPlan) -> [PlanReview.Warning] {
+        plan.review.warnings.filter { if case .highPriceImpact = $0 { true } else { false } }
+    }
+
+    @Test("Impacto a partir de 15% (09/12/2026): sem o aceite o plano recusa; com o aceite do impacto visto sai, com o minimo de sempre; a rota que piora mais de 1 ponto, ou o aceite de outra faixa, recusa")
+    func severeImpactNeedsAcceptance() async throws {
         let (engine, network, _) = try await engine()
         await network.setSwapAccounts(try accounts(sellingUSDC: false))
+        let recorded = try F.proposal("jupiter-build-sol-usdc")
         // Impacto gravado (0%) trocado por 20%.
-        await network.setProposal(Self.with(try F.proposal("jupiter-build-sol-usdc"), impact: .some(20)))
+        await network.setProposal(Self.with(recorded, impact: .some(20)))
         let quote = try await engine.quote(try solToUSDC())
-        #expect(PriceImpact.level(quote.priceImpactPercent) == .blocked)
-        #expect(await message { try await engine.plan(try solToUSDC(), quote: quote) } == SolanaEngineMessages.text(SolanaEngineProblem.priceImpactTooHigh))
+        #expect(PriceImpact.level(quote.priceImpactPercent) == .severe && quote.severeImpactBps == 2_000)
+        #expect(quote.severeImpactLoss == TradeMarketGap.loss(expectedOut: quote.expectedOut, deviationBps: 2_000))
+        #expect(await message { try await engine.plan(try solToUSDC(), quote: quote) }
+            == "O impacto no preço desta troca é alto. Marque que entende para trocar.")
+        // O aceite do impacto visto: o plano sai, preso ao minimo que a tela mostrou.
+        var request = try solToUSDC()
+        request.acceptedPriceImpactBps = PriceImpact.acceptedBps(accepted: quote.priceImpactPercent, current: quote.priceImpactPercent)
+        #expect(request.acceptedPriceImpactBps == 2_000)
+        let plan = try await engine.plan(request, quote: quote)
+        expectIntent(plan, request, quote)
+        // A revisao repete o aviso vermelho, com a perda medida pelo motor na rota montada do plano (09/12/2026).
+        #expect(Self.impactWarnings(plan) == [.highPriceImpact(percent: 20, loss: quote.severeImpactLoss)] && quote.severeImpactLoss != nil)
+        #expect(await network.shownMinimums.last == quote.minimumOut)
+        // A rota montada agora com 20,5%: dentro de 1 ponto, sai.
+        await network.setProposal(Self.with(recorded, impact: .some(20.5)))
+        let requoted = try await engine.plan(request, quote: quote)
+        // A revisao leva o impacto e a perda da rota montada agora, nao os da cotacao vista.
+        let requotedLoss = try #require(TradeImpactGap.loss(expectedOut: quote.expectedOut, impactBps: 2_050))
+        #expect(Self.impactWarnings(requoted) == [.highPriceImpact(percent: 20.5, loss: requotedLoss)] && requotedLoss != quote.severeImpactLoss)
+        // Com 21,5%: mais de 1 ponto pior que o aceito, recusa.
+        await network.setProposal(Self.with(recorded, impact: .some(21.5)))
+        #expect(await message { try await engine.plan(request, quote: quote) }
+            == "O impacto no preço subiu desde a cotação. Atualize a cotação e confirme de novo.")
+        // O aceite dado na faixa de 5% a 15% nao cobre a faixa vermelha.
+        await network.setProposal(Self.with(recorded, impact: .some(20)))
+        request.acceptedPriceImpactBps = 1_000
+        #expect(await message { try await engine.plan(request, quote: quote) }
+            == "O impacto no preço subiu desde a cotação. Atualize a cotação e confirme de novo.")
+        // A cotacao vista a 10% (sem aceite da faixa vermelha) cuja rota montada passa de 15%: recusa.
+        await network.setProposal(Self.with(recorded, impact: .some(10)))
+        let calm = try await engine.quote(try solToUSDC())
+        #expect(PriceImpact.level(calm.priceImpactPercent) == .confirm)
+        // Abaixo de 15%, a revisao leva o aviso de sempre, sem a perda.
+        #expect(Self.impactWarnings(try await engine.plan(try solToUSDC(), quote: calm)) == [.highPriceImpact(percent: 10, loss: nil)])
+        await network.setProposal(Self.with(recorded, impact: .some(16)))
+        #expect(await message { try await engine.plan(try solToUSDC(), quote: calm) }
+            == "O impacto no preço subiu desde a cotação. Atualize a cotação e confirme de novo.")
+    }
+
+    @Test("Abaixo do preco de mercado (09/12/2026, como na EVM): a cotacao leva o desvio; o plano recusa sem o aceite, sai com ele e repete o aviso; o desvio que piora derruba o aceite")
+    func belowMarketNeedsAcceptance() async throws {
+        let (engine, network, book) = try await engine(prices: FakeOracle(prices: ["solana": "130", "usd-coin": "1"]))
+        await network.setSwapAccounts(try accounts(sellingUSDC: false))
+        let quote = try await engine.quote(try solToUSDC())
+        let deviation = try #require(quote.belowMarketBps)
+        #expect(deviation == 645 && !quote.unanchored)
+        #expect(await message { try await engine.plan(try solToUSDC(), quote: quote) }
+            == "Esta cotação está abaixo do preço de mercado. Marque que entende para trocar.")
+        var request = try solToUSDC()
+        request.acceptedBelowMarketBps = deviation
+        let plan = try await engine.plan(request, quote: quote)
+        expectIntent(plan, request, quote)
+        #expect(plan.review.warnings.contains(.belowMarket(bps: 645, loss: nil)))
+        #expect(await network.shownMinimums.last == quote.minimumOut)
+        // O aceite mais de 1 ponto melhor que o desvio visto nao cobre.
+        request.acceptedBelowMarketBps = deviation - 150
+        #expect(await message { try await engine.plan(request, quote: quote) }
+            == "A diferença para o preço de mercado mudou desde a cotação. Atualize a cotação e confira de novo.")
+        // No plano a referencia andou: a mesma rota fica 8,4% abaixo (mais de 1 ponto pior que o aceito), recusa.
+        request.acceptedBelowMarketBps = deviation
+        let later = SolanaTradeEngine(network: network, book: book, prices: FakeOracle(prices: ["solana": "132.8", "usd-coin": "1"]))
+        #expect(await message { try await later.plan(request, quote: quote) }
+            == "A diferença para o preço de mercado mudou desde a cotação. Atualize a cotação e confira de novo.")
+        // Dentro da margem (6,45% para 7,2%), sai.
+        let near = SolanaTradeEngine(network: network, book: book, prices: FakeOracle(prices: ["solana": "131", "usd-coin": "1"]))
+        _ = try await near.plan(request, quote: quote)
+        // A faixa vermelha (20% abaixo): o aviso com a perda; o aceite da faixa de aviso nao cobre.
+        let (red, redNetwork, _) = try await self.engine(prices: FakeOracle(prices: ["solana": "152", "usd-coin": "1"]))
+        await redNetwork.setSwapAccounts(try accounts(sellingUSDC: false))
+        let severe = try await red.quote(try solToUSDC())
+        #expect(TradeMarketGap.band(severe.belowMarketBps) == .severe && (severe.belowMarketLoss ?? 0) > 0)
+        var redRequest = try solToUSDC()
+        redRequest.acceptedBelowMarketBps = 1_400
+        #expect(await message { try await red.plan(redRequest, quote: severe) }
+            == "A diferença para o preço de mercado mudou desde a cotação. Atualize a cotação e confira de novo.")
+        redRequest.acceptedBelowMarketBps = severe.belowMarketBps
+        let redPlan = try await red.plan(redRequest, quote: severe)
+        #expect(redPlan.review.warnings.contains { if case .belowMarket(_, let loss?) = $0 { loss > 0 } else { false } })
     }
 
     @Test("Plano: casas do token vendido trocadas na rede mudariam o valor da revisao; recusa")

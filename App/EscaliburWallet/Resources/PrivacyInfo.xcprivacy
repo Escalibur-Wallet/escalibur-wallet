@@ -13,8 +13,11 @@
 	<array/>
 	<key>NSPrivacyAccessedAPITypes</key>
 	<array>
-		<!-- UserDefaults guarda so a marca de instalacao (Preferences.swift), lida pelo
-		     proprio app para saber se o chaveiro sobrou de uma instalacao anterior. -->
+		<!-- UserDefaults guarda so o que esta em Preferences.swift, lido e gravado pelo proprio
+		     app: a marca de instalacao (o chaveiro sobrou de uma instalacao anterior?), as
+		     escolhas ja feitas dos avisos (recebimento, alertas de preco), a marca da varredura
+		     por build, o alarme de versao nao confirmada, a data da lista de versoes mais nova
+		     ja vista e a tentativa de atualizar. Nada das carteiras, de saldos ou de enderecos. -->
 		<dict>
 			<key>NSPrivacyAccessedAPIType</key>
 			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
@@ -31,6 +34,18 @@
 			<key>NSPrivacyAccessedAPITypeReasons</key>
 			<array>
 				<string>35F9.1</string>
+			</array>
+		</dict>
+		<!-- As logos de moedas baixadas ficam em Caches, dentro do container do app
+		     (Market.swift): a data de modificacao de cada arquivo decide qual sai primeiro
+		     quando a pasta passa do teto, e por quanto tempo vale a marca de logo que nao
+		     existe. So arquivos do proprio app; a data nunca sai do aparelho. -->
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
 			</array>
 		</dict>
 	</array>

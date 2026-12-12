@@ -1,0 +1,21 @@
+{
+  "status": "success",
+  "data": {
+    "txs_sent": 100,
+    "txs_received": 1404,
+    "txs_total": 1488,
+    "confirmed_balance": "62235.38467666",
+    "unconfirmed_balance": "0.00000000",
+    "confirmed_received": "55812863335.13200844",
+    "first_active": {
+      "height": 2589135,
+      "time": 1549418698
+    },
+    "last_active": {
+      "height": 6477647,
+      "time": 1795951329
+    },
+    "has_p2pk": false,
+    "unspent_p2pk": false
+  }
+}

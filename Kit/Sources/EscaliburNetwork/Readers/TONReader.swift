@@ -14,6 +14,21 @@ public struct TONDestinationState: Sendable, Equatable {
     }
 }
 
+/// O que o acompanhamento precisa saber de uma mensagem externa enviada para decidir que ela venceu, lido dos proprios
+/// bytes assinados (ou do registro dos envios sem resposta): a carteira que a processa, o `seqno` e o `valid_until` do
+/// corpo assinado.
+public struct TONSentMessage: Sendable, Equatable {
+    public let wallet: TONAddress
+    public let seqno: UInt32
+    public let validUntil: UInt32
+
+    public init(wallet: TONAddress, seqno: UInt32, validUntil: UInt32) {
+        self.wallet = wallet
+        self.seqno = seqno
+        self.validUntil = validUntil
+    }
+}
+
 /// Leitura de estado, transmissao e historico da TON.
 ///
 /// Provedores: a API JSON-RPC v2 da toncenter aceita o endereco no corpo do POST
@@ -152,15 +167,28 @@ public actor TONReader {
                 tally.add(.failure(error), provider: provider)
             }
         }
-        return try tally.receipt(chainID: Chain.ton.id, id: id)
+        return try tally.receipt(chainID: Chain.ton.id, id: id, refusalNeedsEveryAnswer: true)
     }
+
+    /// Segundos alem do `valid_until`, na hora da rede, antes de dizer que a mensagem venceu.
+    static let expiryMargin: UInt64 = 60
 
     /// A transacao da carteira que processou a mensagem externa, pela tonapi e pela v3 da
     /// toncenter. Final so com as duas concordando. Diz o resultado na carteira do dono
     /// (a mensagem foi aceita e o envio saiu); o que acontece depois no destino e outra
-    /// transacao. Sem nada nas duas e com `expiresAt` (o valid_until) passado ha mais de
-    /// um minuto, vencida: o contrato nao aceita mais a mensagem.
-    public func status(of messageHash: String, expiresAt: Date? = nil, now: Date = .now) async throws -> TransactionStatus {
+    /// transacao.
+    ///
+    /// Sem nada nas duas, "venceu" so com prova (pentest final, A2). Antes bastava o relogio do aparelho passar do prazo com
+    /// os dois indexadores vazios: com a mensagem aceita e os indexadores atrasados dois minutos, a tela dizia "nada saiu
+    /// da conta", e o envio de novo (com o seqno seguinte) pagava duas vezes. Agora, com o que o motor leu dos bytes
+    /// assinados (`sent`):
+    /// 1. a hora da REDE (`networkTime`, o menor `gen_utime` de duas fontes) passou do `valid_until` com folga; o relogio do
+    ///    aparelho so poupa a pergunta antes da hora e nunca decide;
+    /// 2. o `seqno` da carteira, igual nas duas fontes, ainda e o da mensagem: `expired`, o contrato nao a aceita mais e
+    ///    nada saiu. Maior: o numero foi usado, por ela ou por outro envio, e os indexadores so nao mostraram ainda
+    ///    (`seqnoUsed`, que nunca vira "nada saiu"). Qualquer outra coisa, ou leitura que falha: nada se conclui.
+    /// Sem `sent` (o app reabriu sem registro), nunca vence.
+    public func status(of messageHash: String, sent: TONSentMessage? = nil, now: Date = .now) async throws -> TransactionStatus {
         guard let bytes = Hex.decode(messageHash), bytes.count == 32 else { throw ReaderError.invalidInput("hash") }
         let hash = Hex.encode(bytes)
         let transport = self.transport
@@ -179,8 +207,13 @@ public actor TONReader {
         }.map(\.value)
         if let first = readings[0], readings[1] == first { return first }
         if readings.contains(where: { $0 != nil }) { return .pending }
-        if let expiresAt, now.timeIntervalSince(expiresAt) > 60 { return .failed(reason: "expired") }
-        return .notFound
+        guard let sent, now.timeIntervalSince1970 > TimeInterval(sent.validUntil) else { return .notFound }
+        let (limit, overflow) = UInt64(sent.validUntil).addingReportingOverflow(Self.expiryMargin)
+        guard !overflow, try await networkTime() > limit else { return .notFound }
+        let account = try await agreedAccount(sent.wallet)
+        let current = account.status == .uninitialized ? 0 : try await agreedSeqno(sent.wallet)
+        if current > sent.seqno { return .failed(reason: "seqnoUsed") }
+        return current == sent.seqno ? .failed(reason: "expired") : .notFound
     }
 
     // MARK: Historico
@@ -209,7 +242,8 @@ public actor TONReader {
 
     /// A hora da rede: o `gen_utime` do ultimo bloco da masterchain, o menor de duas fontes (a tonapi,
     /// `blockchain/masterchain-head`, e a v3 da toncenter, `masterchainInfo`), nos mesmos hosts que o app ja consulta. Para a
-    /// conferencia de prazo antes de transmitir o que a Escalibur Cold assinou: "venceu" so quando as duas ja passaram.
+    /// conferencia de prazo antes de transmitir o que a Escalibur Cold assinou e para o acompanhamento (`status`): "venceu"
+    /// so quando as duas ja passaram. Indexador atrasado atrasa a hora dele junto, e segura o "venceu".
     public func networkTime() async throws -> UInt64 {
         let transport = self.transport
         let tonapi = tonapiProviders

@@ -1,0 +1,116 @@
+{
+  "status": "success",
+  "data": {
+    "block_count": 6494121,
+    "best_block_hash": "65f5da0c880b9446b48ba970051903539d9fc7782395eed0878d08cc46d35c3a",
+    "hashrate": "2068725418801272",
+    "mempool": {
+      "mempool_txs": 37,
+      "mempool_size": 39355,
+      "updated_at": 1796997116,
+      "blocks": [
+        {
+          "block_num": 1,
+          "min_fee_rate": 1001,
+          "max_fee_rate": 442478,
+          "median_fee_rate": 50000,
+          "min_fee_rate_possible": 100,
+          "weight": 157420,
+          "size": 39355,
+          "num_txs": 37,
+          "min_fee_rate_precise": "1000.80",
+          "max_fee_rate_precise": "442477.88",
+          "median_fee_rate_precise": "50000.00",
+          "min_fee_rate_possible_precise": "100.00"
+        },
+        {
+          "block_num": 2,
+          "min_fee_rate": 0,
+          "max_fee_rate": 0,
+          "median_fee_rate": 0,
+          "min_fee_rate_possible": 100,
+          "weight": 0,
+          "size": 0,
+          "num_txs": 0,
+          "min_fee_rate_precise": "0.00",
+          "max_fee_rate_precise": "0.00",
+          "median_fee_rate_precise": "0.00",
+          "min_fee_rate_possible_precise": "100.00"
+        },
+        {
+          "block_num": 3,
+          "min_fee_rate": 0,
+          "max_fee_rate": 0,
+          "median_fee_rate": 0,
+          "min_fee_rate_possible": 100,
+          "weight": 0,
+          "size": 0,
+          "num_txs": 0,
+          "min_fee_rate_precise": "0.00",
+          "max_fee_rate_precise": "0.00",
+          "median_fee_rate_precise": "0.00",
+          "min_fee_rate_possible_precise": "100.00"
+        },
+        {
+          "block_num": 4,
+          "min_fee_rate": 0,
+          "max_fee_rate": 0,
+          "median_fee_rate": 0,
+          "min_fee_rate_possible": 100,
+          "weight": 0,
+          "size": 0,
+          "num_txs": 0,
+          "min_fee_rate_precise": "0.00",
+          "max_fee_rate_precise": "0.00",
+          "median_fee_rate_precise": "0.00",
+          "min_fee_rate_possible_precise": "100.00"
+        },
+        {
+          "block_num": 5,
+          "min_fee_rate": 0,
+          "max_fee_rate": 0,
+          "median_fee_rate": 0,
+          "min_fee_rate_possible": 100,
+          "weight": 0,
+          "size": 0,
+          "num_txs": 0,
+          "min_fee_rate_precise": "0.00",
+          "max_fee_rate_precise": "0.00",
+          "median_fee_rate_precise": "0.00",
+          "min_fee_rate_possible_precise": "100.00"
+        },
+        {
+          "block_num": 6,
+          "min_fee_rate": 0,
+          "max_fee_rate": 0,
+          "median_fee_rate": 0,
+          "min_fee_rate_possible": 100,
+          "weight": 0,
+          "size": 0,
+          "num_txs": 0,
+          "min_fee_rate_precise": "0.00",
+          "max_fee_rate_precise": "0.00",
+          "median_fee_rate_precise": "0.00",
+          "min_fee_rate_possible_precise": "100.00"
+        }
+      ],
+      "quote_targets": {
+        "fast": {
+          "fee_rate": 153082,
+          "within_blocks": 1
+        },
+        "normal": {
+          "fee_rate": 50853,
+          "within_blocks": 3
+        },
+        "slow": {
+          "fee_rate": 50000,
+          "within_blocks": 6
+        },
+        "confidence": 0.95,
+        "samples": 200
+      },
+      "loading": false
+    }
+  }
+}

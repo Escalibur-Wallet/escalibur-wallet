@@ -20,13 +20,26 @@ struct TokenDiscoveryTests {
     static let openAI = "0xd77cD3531c306204069684F48Af23F1213FE0165"
     static let xau = "0x3C3689f93A9869D1176Ccd187f93AD196EaF103E"
     static let decimalsSelector: [UInt8] = [0x31, 0x3c, 0xe5, 0x67]
+    static let balanceOfSelector: [UInt8] = [0x70, 0xa0, 0x82, 0x31]
+
+    /// O endereco perguntado num `balanceOf`; `nil` em outra chamada.
+    static func balanceOfQuery(_ data: [UInt8]) -> EVMAddress? {
+        guard data.count == 36, Array(data.prefix(4)) == balanceOfSelector else { return nil }
+        return EVMAddress(bytes: Array(data[16..<36]))
+    }
+
+    /// Um token de verdade: saldo zero para quem nao e o dono (o canario da prova, 10/12/2026).
+    static func otherHolder(_ data: [UInt8], owner: String = Self.owner) -> Bool {
+        guard let asked = balanceOfQuery(data) else { return false }
+        return asked != (try? EVMAddress(owner))
+    }
 
     static func data(_ name: String) throws -> Data { try ReaderFixtures.data("tokens", name) }
 
     // MARK: EVM
 
     /// Base: o Blockscout diz quais contratos a conta tem; saldo e casas vem do Multicall3.
-    static func baseTransport(indexer: Bool = true) -> FixtureTransport {
+    static func baseTransport(indexer: Bool = true, openAIDecimalsFail: Bool = false) -> FixtureTransport {
         FixtureTransport([{ request, body in
             if request.url.host == "idx.test" {
                 guard indexer else { throw HTTPClient.Failure.status(503) }
@@ -39,7 +52,9 @@ struct TokenDiscoveryTests {
                 let calls = try BalanceBatchTests.calls(body)
                 let items: [(Bool, [UInt8])] = calls.map { call in
                     let target = call.target.checksummed
+                    if Self.otherHolder(call.data) { return (true, BalanceBatchTests.word(0)) }
                     if Array(call.data.prefix(4)) == Self.decimalsSelector {
+                        if openAIDecimalsFail, target == Self.openAI { return (false, []) }
                         // O indexador diz 18 para o OpenAI; a rede diz 6, e vale a rede.
                         return (true, BalanceBatchTests.word(target == Self.openAI ? 6 : 18))
                     }
@@ -60,6 +75,126 @@ struct TokenDiscoveryTests {
             client: .shared, transport: transport, evm: ["base": testProviders("rpc-a")], xrpl: [],
             tokenIndex: ["base": ProviderPool.Provider(name: "blockscout", baseURL: URL(string: "https://idx.test/api/v2")!)]
         )
+    }
+
+    @Test("C1: sem decimals() lido na rede, o token aparece com as casas do indexador e fica sem valor em moeda")
+    func decimalsUnread() async throws {
+        let balance = try await Self.service(Self.baseTransport(openAIDecimalsFail: true)).balance(chain: .base, addresses: [Self.owner], custom: [Self.custom])
+        let unlisted = try #require(balance.unlisted)
+        let openAI = try #require(unlisted.first { $0.asset.id == "base:\(Self.openAI)" })
+        #expect(openAI.decimalsUnread == true && !openAI.canBePriced && openAI.asset.decimals == 18)
+        // Sem suspeita nenhuma, so as casas nao lidas ja tiram o valor.
+        #expect(!UnlistedHolding(asset: openAI.asset, amount: openAI.amount, reasons: [], decimalsUnread: true).canBePriced)
+        #expect(UnlistedHolding(asset: openAI.asset, amount: openAI.amount, reasons: []).canBePriced)
+        let others = unlisted.filter { $0.asset.id != openAI.asset.id }
+        #expect(others.allSatisfy { $0.decimalsUnread == nil } && others.contains(where: \.canBePriced))
+        #expect(others.allSatisfy { $0.canBePriced == !$0.isSuspicious })
+        // O cache gravado antes do campo abre, e o campo vai e volta.
+        var fields = try #require(try JSONSerialization.jsonObject(with: try JSONEncoder().encode(openAI)) as? [String: Any])
+        #expect(fields.removeValue(forKey: "decimalsUnread") != nil)
+        let old = try JSONDecoder().decode(UnlistedHolding.self, from: try JSONSerialization.data(withJSONObject: fields))
+        #expect(old.decimalsUnread == nil && old.asset == openAI.asset)
+        #expect(try JSONDecoder().decode(UnlistedHolding.self, from: try JSONEncoder().encode(openAI)) == openAI)
+    }
+
+    @Test("C1: no total entram a lista, a nativa, a moeda custom e o token ja usado numa troca; o que so chegou, nao")
+    func walletTotal() {
+        let arrived = Asset(chainID: "base", kind: .token(contract: Self.openAI), symbol: "OPENAI", name: "OpenAI", decimals: 6, coingeckoID: nil,
+                            isStablecoin: false, origin: .discovered)
+        #expect(!WalletTotal.counts(arrived, traded: []))
+        #expect(!WalletTotal.counts(arrived, traded: ["base:0x0000000000000000000000000000000000000001"]))
+        #expect(WalletTotal.counts(arrived, traded: [arrived.id]))
+        #expect(WalletTotal.counts(Self.custom, traded: []))
+        #expect(WalletTotal.counts(.native(.base), traded: []))
+        #expect(TokenRegistry.assets(on: .base).allSatisfy { WalletTotal.counts($0, traded: []) })
+    }
+
+    @Test("Total por posicao: a moeda em duas redes, uma que conta e outra que so chegou, soma a que conta (08/12/2026)")
+    func walletTotalByPosition() {
+        func arrived(_ chain: String) -> Asset {
+            Asset(chainID: chain, kind: .token(contract: Self.openAI), symbol: "OPENAI", name: "OpenAI", decimals: 6, coingeckoID: nil,
+                  isStablecoin: false, origin: .discovered)
+        }
+        let base = arrived("base"), arbitrum = arrived("arbitrum")
+        // Trocada na Base (conta), so recebida na Arbitrum (fica de fora): antes a linha inteira saia do total.
+        let mixed = WalletTotal.split([(base, 100), (arbitrum, 40)], traded: [base.id])
+        #expect(mixed == WalletTotal.Split(counted: 100, outside: 40, outsidePositions: 1, allOutside: false))
+        // Nenhuma conta: a linha inteira e estimativa.
+        let none = WalletTotal.split([(base, 100), (arbitrum, 40)], traded: [])
+        #expect(none.counted == 0 && none.outside == 140 && none.outsidePositions == 2 && none.allOutside)
+        // Todas contam, e a posicao de fora sem valor nao entra na contagem da linha "fora do total".
+        #expect(WalletTotal.split([(base, 100)], traded: [base.id]) == WalletTotal.Split(counted: 100, outside: 0, outsidePositions: 0, allOutside: false))
+        #expect(WalletTotal.split([(base, 100), (arbitrum, 0)], traded: [base.id]).outsidePositions == 0)
+        #expect(!WalletTotal.split([], traded: []).allOutside)
+    }
+
+    @Test("Trocados por carteira (08/12/2026): o da A nao conta na B, sem teto, e a migracao leva a lista de antes a todas")
+    func tradedByWallet() throws {
+        let a = UUID(), b = UUID(), novo = UUID()
+        func token(_ n: Int) -> Asset {
+            Asset(chainID: "base", kind: .token(contract: String(format: "0x%040x", n)), symbol: "T\(n)", name: "T\(n)", decimals: 6,
+                  coingeckoID: nil, isStablecoin: false, origin: .discovered)
+        }
+        let legacy = [token(1), token(2)]
+        // Migracao: cada carteira gravada leva a lista de antes inteira; nada sai do total de ninguem.
+        let migrated = try #require(TradedByWallet.migrated(nil, legacy: legacy.map(\.id), wallets: [a, b]))
+        #expect(migrated == [a: Set(legacy.map(\.id)), b: Set(legacy.map(\.id))])
+        #expect(TradedByWallet.migrated(migrated, legacy: legacy.map(\.id), wallets: [a, b]) == nil)
+        // Sem o mapa (antes da migracao), a lista de antes vale para todas, como antes.
+        #expect(TradedByWallet.ids(for: novo, map: nil, legacy: legacy.map(\.id)) == Set(legacy.map(\.id)))
+        // A troca na A: conta na A, e nao na B, que so recebeu o mesmo contrato; nem na carteira criada depois.
+        let traded = token(3)
+        var map = TradedByWallet.adding([traded.id], wallet: a, to: migrated)
+        var list = [traded] + legacy
+        #expect(WalletTotal.counts(traded, traded: TradedByWallet.ids(for: a, map: map, legacy: list.map(\.id))))
+        #expect(!WalletTotal.counts(traded, traded: TradedByWallet.ids(for: b, map: map, legacy: list.map(\.id))))
+        #expect(TradedByWallet.ids(for: novo, map: map, legacy: list.map(\.id)).isEmpty)
+        // Sem teto: a 60a troca nao tira a primeira do total (antes, a lista cortada em 50 tirava, e o total caia sem aviso).
+        for n in 100..<160 { map = TradedByWallet.adding([token(n).id], wallet: a, to: map) }
+        let cut = Array(([traded] + legacy + (100..<160).map(token)).prefix(50)).map(\.id)
+        #expect(TradedByWallet.ids(for: a, map: map, legacy: cut).isSuperset(of: [traded.id, legacy[0].id, token(100).id, token(159).id]))
+        // Um id na lista que nenhuma carteira tem no mapa (gravado por um caminho que ainda nao diz quem trocou): vale para
+        // todas, como antes.
+        let orphan = token(9)
+        #expect(TradedByWallet.ids(for: b, map: map, legacy: list.map(\.id) + [orphan.id]).contains(orphan.id))
+        // A carteira A sai: os ids que so ela tinha saem da lista e nao viram "de ninguem" no total da B.
+        list.append(orphan)
+        let removed = TradedByWallet.removing(a, map: map, legacy: list)
+        #expect(removed.map?[a] == nil && removed.map?[b] == Set(legacy.map(\.id)))
+        #expect(removed.legacy?.map(\.id) == legacy.map(\.id) + [orphan.id])
+        #expect(!TradedByWallet.ids(for: b, map: removed.map, legacy: (removed.legacy ?? []).map(\.id)).contains(traded.id))
+    }
+
+    @Test("C9: o mestre do jetton casa pelo endereco inteiro; o mesmo hash noutra workchain nao e o token")
+    func tonWholeAddress() throws {
+        let hash = [UInt8](repeating: 0xAB, count: 32)
+        guard case .success(let parsed) = TONAddress.parse("0:" + String(repeating: "ab", count: 32)) else { Issue.record("endereco"); return }
+        let master = parsed.address
+        let asset = Asset(chainID: "ton", kind: .token(contract: master.friendly(bounceable: true)), symbol: "JET", name: "Jet", decimals: 9,
+                          coingeckoID: nil, isStablecoin: false, origin: .custom)
+        let hex = hash.map { String(format: "%02x", $0) }.joined()
+        #expect(TONAddressMatcher.same(asset, raw: "0:" + hex))
+        #expect(TONAddressMatcher.same(asset, raw: "0:" + hex.uppercased()))
+        #expect(!TONAddressMatcher.same(asset, raw: "-1:" + hex))
+        #expect(!TONAddressMatcher.same(asset, raw: "0:" + String(repeating: "cd", count: 32)))
+        #expect(!TONAddressMatcher.same(asset, raw: hex))
+    }
+
+    @Test("C8: codigo de moeda do XRP Ledger exato; so o de 40 hexadecimais ignora a caixa")
+    func xrplExactCode() throws {
+        #expect(XRPLCodeMatcher.same("USD", "USD") && !XRPLCodeMatcher.same("USD", "usd") && !XRPLCodeMatcher.same("Usd", "USD"))
+        let hex = "5553444300000000000000000000000000000000"
+        #expect(XRPLCodeMatcher.same(hex, hex.lowercased()) && !XRPLCodeMatcher.same(hex, "USDC"))
+        let issuer = "rMxCKbEDwqr76QuheSUMdEGf4B9xJ8m5De"
+        let lower = Asset(chainID: "xrpl", kind: .issued(code: "usd", issuer: issuer), symbol: "usd", name: "usd", decimals: 6, coingeckoID: nil,
+                          isStablecoin: false, origin: .custom)
+        let json = try StrictJSON.parse(Data(#"{"lines":[{"account":"\#(issuer)","currency":"USD","balance":"2"}]}"#.utf8))
+        let read = BalanceService.trustLineHoldings(json, custom: [lower])
+        // A linha "USD" nao e a moeda custom "usd": fica em outros tokens, e nao no saldo da custom.
+        #expect(read.holdings.isEmpty && read.unlisted.count == 1)
+        let exact = Asset(chainID: "xrpl", kind: .issued(code: "USD", issuer: issuer), symbol: "USD", name: "USD", decimals: 6, coingeckoID: nil,
+                          isStablecoin: false, origin: .custom)
+        #expect(BalanceService.trustLineHoldings(json, custom: [exact]).holdings.map(\.asset) == [exact])
     }
 
     @Test("Base: os 17 tokens do indexador, com saldo e casas relidos na rede, a moeda custom e o filtro de golpe")
@@ -236,6 +371,7 @@ struct TokenDiscoveryTests {
                 case "eth_call":
                     let items: [(Bool, [UInt8])] = try BalanceBatchTests.calls(body).map { call in
                         if Array(call.data.prefix(4)) == Self.decimalsSelector { return (true, BalanceBatchTests.word(18)) }
+                        if Self.otherHolder(call.data) { return (true, BalanceBatchTests.word(0)) }
                         return (true, BalanceBatchTests.word(call.target == listed ? 2_000_000_000_000_000_000 : 0))
                     }
                     return rpcResult("\"\(try BalanceBatchTests.aggregate3Result(items))\"")
@@ -262,6 +398,111 @@ struct TokenDiscoveryTests {
         let normal = try await service(up).balance(chain: .bnb, addresses: [Self.owner])
         #expect(normal.unlisted?.isEmpty != false)
         #expect(!up.requests.contains { $0.url.host == "tokens.coingecko.com" })
+    }
+
+    /// Os dois tokens de golpe do relato (10/12/2026): na BNB Chain, sem a Alchemy, a varredura da lista do CoinGecko achava
+    /// os dois em toda carteira, porque o `balanceOf` deles da saldo a qualquer endereco.
+    static let posi = "0x5ca42204cdaa70d5c773946e69de942b85ca6706"
+    static let tangyuan = "0x683e9dcf085e5efcc7925858aace94d4b8882024"
+
+    @Test("Prova do canario (BNB, 10/12/2026): POSI e TANGYUAN somem, o token de verdade fica, canario sem resposta fica sem prova")
+    func canaryProof() async throws {
+        let real = try EVMAddress("0x1111111111111111111111111111111111111111")
+        let silent = try EVMAddress("0x2222222222222222222222222222222222222222")
+        let fakers = try [EVMAddress(Self.posi), EVMAddress(Self.tangyuan)]
+        for token in [real, silent] + fakers { #expect(TokenRegistry.find(chainID: "bnb", contract: token.checksummed) == nil) }
+        let owner = try EVMAddress(Self.owner)
+        let entries = ([real, silent] + fakers).enumerated().map { index, token in
+            #"{"chainId":56,"address":"\#(token.checksummed)","name":"T\#(index)","symbol":"T\#(index)","decimals":18}"#
+        }
+        let list = #"{"tokens":[\#(entries.joined(separator: ","))]}"#
+        let transport = FixtureTransport([{ request, body in
+            if request.url.host == "alchemy.test" { throw HTTPClient.Failure.status(503) }
+            if request.url.host == "tokens.coingecko.com" { return Data(list.utf8) }
+            switch FixtureTransport.method(body) {
+            case "eth_getBalance": return rpcResult("\"0x0\"")
+            case "eth_call":
+                let items: [(Bool, [UInt8])] = try BalanceBatchTests.calls(body).map { call in
+                    if Array(call.data.prefix(4)) == Self.decimalsSelector { return (true, BalanceBatchTests.word(18)) }
+                    guard let asked = Self.balanceOfQuery(call.data) else { return (false, []) }
+                    // O golpe: o mesmo saldo para qualquer endereco.
+                    if fakers.contains(call.target) { return (true, BalanceBatchTests.word(5_000_000_000_000_000_000)) }
+                    // O que nao responde ao canario (a chamada reverte), mas da o saldo do dono.
+                    if call.target == silent { return asked == owner ? (true, BalanceBatchTests.word(3_000_000_000_000_000_000)) : (false, []) }
+                    if call.target == real, asked == owner { return (true, BalanceBatchTests.word(2_000_000_000_000_000_000)) }
+                    return (true, BalanceBatchTests.word(0))
+                }
+                return rpcResult("\"\(try BalanceBatchTests.aggregate3Result(items))\"")
+            default: return nil
+            }
+        }])
+        let service = BalanceService(
+            client: .shared, transport: transport, evm: ["bnb": testProviders("rpc-a")], xrpl: [],
+            tokenIndex: ["bnb": ProviderPool.Provider(name: "alchemy", baseURL: URL(string: "https://alchemy.test/v2/chave")!)],
+            listScan: true
+        )
+        let balance = try await service.balance(chain: .bnb, addresses: [Self.owner])
+        let unlisted = try #require(balance.unlisted)
+        #expect(Set(unlisted.map(\.asset.id)) == ["bnb:\(real.checksummed)", "bnb:\(silent.checksummed)"])
+        #expect(unlisted.first { $0.asset.id == "bnb:\(real.checksummed)" }?.balanceUnproven == nil)
+        let unproven = try #require(unlisted.first { $0.asset.id == "bnb:\(silent.checksummed)" })
+        #expect(unproven.balanceUnproven == true && unproven.amount == BigUInt(3_000_000_000_000_000_000))
+        #expect(balance.unknownTokenCount == 2)
+
+        // A prova: no mesmo `aggregate3`, por token, o canario antes do dono de novo, e as casas.
+        let bodies = transport.requests.compactMap { $0.body.flatMap { try? StrictJSON.parse($0) } }
+        let proofBody = try #require(bodies.last { body in
+            (try? BalanceBatchTests.calls(body))?.contains { Array($0.data.prefix(4)) == Self.decimalsSelector } == true
+        })
+        let calls = try BalanceBatchTests.calls(proofBody)
+        #expect(calls.count == 12)
+        for (index, token) in ([real, silent] + fakers).enumerated() {
+            let triple = Array(calls[(3 * index)..<(3 * index + 3)])
+            #expect(triple.allSatisfy { $0.target == token })
+            #expect(Self.balanceOfQuery(triple[0].data) == BalanceService.canary(owner: owner, token: token))
+            #expect(Self.balanceOfQuery(triple[1].data) == owner)
+            #expect(Array(triple[2].data.prefix(4)) == Self.decimalsSelector)
+        }
+    }
+
+    @Test("O canario: keccak de rotulo, dono e contrato; outro por dono e por token, nunca o dono nem o zero")
+    func canaryAddress() throws {
+        let owner = try EVMAddress(Self.owner)
+        let other = try EVMAddress("0x1111111111111111111111111111111111111111")
+        let posi = try EVMAddress(Self.posi)
+        let tangyuan = try EVMAddress(Self.tangyuan)
+        let canary = BalanceService.canary(owner: owner, token: posi)
+        #expect(canary.bytes == Array(Hash.keccak256(Array("escalibur.canario".utf8) + owner.bytes + posi.bytes).suffix(20)))
+        #expect(canary == BalanceService.canary(owner: owner, token: posi))
+        #expect(canary != BalanceService.canary(owner: owner, token: tangyuan))
+        #expect(canary != BalanceService.canary(owner: other, token: posi))
+        #expect(canary != owner && !canary.isZero)
+        #expect(BalanceService.proofBatch % 3 == 0 && BalanceService.proofBatch <= Multicall3.maxCallsPerBatch)
+    }
+
+    @Test("A regra do canario: com saldo, golpe; zerado com o dono confirmado, prova; o resto, sem prova")
+    func canaryVerdicts() {
+        let some = BigUInt(5)
+        #expect(BalanceService.canaryVerdict(owner: some, canary: some) == .faker)
+        #expect(BalanceService.canaryVerdict(owner: nil, canary: some) == .faker)
+        #expect(BalanceService.canaryVerdict(owner: some, canary: BigUInt()) == .proven)
+        #expect(BalanceService.canaryVerdict(owner: some, canary: nil) == .unproven)
+        #expect(BalanceService.canaryVerdict(owner: nil, canary: BigUInt()) == .unproven)
+        #expect(BalanceService.canaryVerdict(owner: BigUInt(), canary: BigUInt()) == .unproven)
+    }
+
+    @Test("O cache gravado antes da prova do canario abre, e o campo vai e volta")
+    func canaryFieldCodable() throws {
+        let asset = Asset(chainID: "bnb", kind: .token(contract: Self.posi), symbol: "T", name: "T", decimals: 18, coingeckoID: nil,
+                          isStablecoin: false, origin: .discovered)
+        let holding = UnlistedHolding(asset: asset, amount: BigUInt(1), reasons: [], balanceUnproven: true)
+        var fields = try #require(try JSONSerialization.jsonObject(with: try JSONEncoder().encode(holding)) as? [String: Any])
+        #expect(fields.removeValue(forKey: "balanceUnproven") != nil)
+        let old = try JSONDecoder().decode(UnlistedHolding.self, from: try JSONSerialization.data(withJSONObject: fields))
+        #expect(old.balanceUnproven == nil && old.asset == asset)
+        #expect(try JSONDecoder().decode(UnlistedHolding.self, from: try JSONEncoder().encode(holding)) == holding)
+        let balance = ChainBalance(chainID: "bnb", holdings: [], accountExists: true, unknownTokenCount: 0, fetchedAt: .now, unlisted: [holding])
+        #expect(try JSONDecoder().decode(ChainBalance.self, from: try JSONEncoder().encode(balance)).unlisted == [holding])
     }
 
     // MARK: Tron

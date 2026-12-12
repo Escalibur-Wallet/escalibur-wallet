@@ -40,7 +40,7 @@ sealed class Credencial {
 object Autorizacao {
     /** `entrada`: os digitos, do pedido e nao da tela: fechar o pedido de fora (o app saiu, travou) os zera na hora. */
     class PedidoDePin(val motivo: String, val aviso: String?, val erro: String?, val responder: (ByteArray?) -> Unit) {
-        val entrada = app.escalibur.wallet.ui.pin.EntradaDoPin(App.estado.pinDigitos)
+        val entrada = app.escalibur.wallet.ui.pin.EntradaDoPin(App.estado.pinDigitos, App.estado.pinCodigo)
     }
 
     var pedido by mutableStateOf<PedidoDePin?>(null)
@@ -188,9 +188,15 @@ object Autorizacao {
     @Suppress("UNUSED_PARAMETER")
     fun mensagemDeBiometriaNaoConfirmou(restantes: Int?): String = t("A biometria não confirmou. Nada mudou.")
 
-    /** O aviso de PIN errado, o mesmo na tela de bloqueio e dentro das operacoes. */
+    /** O aviso de PIN errado, o mesmo na tela de bloqueio e dentro das operacoes. Com o codigo de letras, "Código" (07/12/2026). */
     fun mensagemDePinErrado(falha: FalhaDoNucleo): String {
         val restantes = falha.restantes
+        if (App.estado.pinCodigo) return when {
+            restantes != null && restantes <= 3 -> t("Código incorreto. Depois de mais %lld, as carteiras deste celular são apagadas.", restantes)
+            falha.erros >= 2 && falha.dados.optDouble("proximaEspera", 0.0) > 0 ->
+                t("Código incorreto. Mais um erro e o app pede uma espera de %@.", Formato.duracao(falha.dados.optDouble("proximaEspera")))
+            else -> t("Código incorreto.")
+        }
         return when {
             restantes != null && restantes <= 3 -> t("PIN incorreto. Depois de mais %lld, as carteiras deste celular são apagadas.", restantes)
             falha.erros >= 2 && falha.dados.optDouble("proximaEspera", 0.0) > 0 ->
@@ -209,6 +215,10 @@ object Autorizacao {
             "cofre.biometryUnavailable" -> t("A biometria não está disponível agora. Confira se ela está ligada nas configurações do celular e tente de novo.")
             "cofre.biometryLockedOut" -> t("O celular bloqueou a biometria depois de tentativas demais. Bloqueie e desbloqueie o celular com o PIN da tela, e tente de novo.")
             "cofre.wiped" -> t("Tentativas demais: as carteiras deste celular foram apagadas. Só as palavras de cada carteira trazem de volta.")
+            // O Super Security terminando a passagem para o formato novo (trocar o PIN, trocar a politica, desligar). No Android
+            // essa passagem nao liga; os textos existem para a recusa nao sair crua. Os nomes estaveis vem do Nucleo.swift.
+            "cofre.hardenedSettling" -> t("O Super Security está terminando de reforçar a proteção. Reinicie o aparelho, abra o app e tente de novo. Nada mudou.")
+            "cofre.hardenedSettlingSoon" -> t("O Super Security ainda está terminando de reforçar a proteção. Reinicie o aparelho e abra o app logo em seguida, antes de fazer outra coisa. Depois tente de novo. Nada mudou.")
             "sessao.travada" -> t("O app travou antes de terminar. Destrave e tente de novo.")
             "passphrase.vazia" -> t("A passphrase chegou vazia. Nada foi feito: digite de novo.")
             "importacao.mudou" -> t("A carteira mudou desde a conferência dos endereços. Nada foi guardado: comece de novo.")
@@ -221,6 +231,9 @@ object Autorizacao {
             "sessao.apagarIncompleto" -> t("Não foi possível apagar tudo deste celular agora. Tente de novo.")
             // O modo calculadora (Calculadora.swift no nucleo): a biometria e a porta de entrada, e no Android ele nao anda
             // junto com o Super Security.
+            // O codigo com letras e numeros (07/12/2026): a calculadora so digita numeros, e nada e desligado sozinho.
+            "cofre.passcodeNeedsCalculatorOff" -> t("Para usar letras e números, desligue antes o modo calculadora em Ajustes, Segurança. A calculadora só digita números.")
+            "cofre.calculatorNeedsDigitPIN" -> t("A calculadora só digita números, e o seu código não é um PIN de 4 ou 6 números. Para usar o modo, troque antes por um PIN de números em Ajustes, Segurança, Mudar o PIN.")
             "cofre.calculatorModeOn" -> t("Desligue o modo calculadora antes de desligar a biometria: com o modo ligado, a carteira abre com o PIN e a biometria.")
             "calculadora.comSuperSecurity" -> t("Desligue o Super Security antes de ligar.")
             "reforco.comCalculadora" -> t("Desligue o modo calculadora antes de ligar o Super Security.")

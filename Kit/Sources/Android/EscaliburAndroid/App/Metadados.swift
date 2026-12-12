@@ -19,8 +19,21 @@ import Crypto
 enum Chaves {
     static let store = KeystoreStore()
     static let wrapper = KeystoreWrapper()
-    static let root = RootKeyVault(store: store, wrapper: wrapper)
     static let wallets = WalletVault(store: store)
+    static let root: RootKeyVault = {
+        let vault = RootKeyVault(store: store, wrapper: wrapper)
+        // A troca da RK depois da limpeza da passphrase antiga regrava os registros e os metadados (docs/seguranca.md §2.14).
+        vault.rotationData = RootKeyRotationData(
+            wallets: wallets,
+            readIndex: {
+                guard let file = MetadataStore.file, FileManager.default.fileExists(atPath: file.path) else { return nil }
+                return try Data(contentsOf: file)
+            },
+            writeIndex: { dados in try MetadataStore.gravarGirado(dados) },
+            walletIDs: { plain in (try? JSONDecoder().decode(Metadata.self, from: plain))?.wallets.map(\.id) }
+        )
+        return vault
+    }()
 }
 
 /// Tudo que a carteira sabe e nao e segredo, mas e privacidade: nomes, enderecos, xpubs,
@@ -57,13 +70,58 @@ struct Metadata: Codable, Equatable {
     var activityFetched: [UUID: [String: ActivityFetch]]?
     /// Os tokens fora da lista que ja passaram por uma troca deste aparelho.
     var tradedAssets: [Asset]?
+    /// Os tokens fora da lista que cada carteira usou numa troca (`TradedByWallet`, por `Asset.id`): o que entra no total de
+    /// cada uma, sem teto, como o `tradedByWallet` do iOS (revisao de 08/12/2026). Nil nos metadados de antes: a abertura migra,
+    /// e cada carteira leva a lista `tradedAssets` de entao.
+    var tradedByWallet: [UUID: Set<String>]?
     /// As ordens limite que o dono pediu para refazer quando vencer.
     var limitRenewals: [LimitRenewal]?
+    /// As gemeas das ordens nas duas (`DualLimitTwin`), como no iOS: o laco entre a da CoW e a da 1inch, o que a rede ja
+    /// mostrou e o cancelamento da CoW assinado junto (so cancela aquela ordem).
+    var dualTwins: [DualLimitTwin]?
+    /// Cada ordem da 1inch assinada aqui (`OneInchOrderRecord`), como no iOS: a lista e o cancelamento na rede saem dela sem
+    /// depender da API da 1inch. Opcional para os metadados gravados antes deste campo.
+    var oneInchOrders: [OneInchOrderRecord]?
 
     var customTokens: [Asset] { customAssets ?? [] }
 
     var selectedWallet: WalletMeta? {
         wallets.first { $0.id == selectedWalletID } ?? wallets.first
+    }
+
+    /// Os tokens fora da lista que contam no total desta carteira (`WalletTotal`): os que ela usou numa troca.
+    func trocados(carteira: UUID) -> Set<String> {
+        TradedByWallet.ids(for: carteira, map: tradedByWallet, legacy: (tradedAssets ?? []).map(\.id))
+    }
+
+    /// Os metadados de antes do mapa por carteira: cada carteira leva a lista de entao inteira. Devolve se mudou.
+    mutating func migrarTrocadosPorCarteira() -> Bool {
+        guard let mapa = TradedByWallet.migrated(tradedByWallet, legacy: (tradedAssets ?? []).map(\.id), wallets: wallets.map(\.id))
+        else { return false }
+        tradedByWallet = mapa
+        return true
+    }
+
+    /// A troca de `carteira` usou estes ativos: os fora da lista entram na lista (nome, casas e logo para as ordens abertas) e no
+    /// mapa da carteira. A porta para o `lembrar` da Troca chamar. O total nao depende do teto da lista.
+    mutating func lembrarTrocados(_ ativos: [Asset], carteira: UUID) {
+        let fora = ativos.filter { $0.origin != nil }
+        guard !fora.isEmpty else { return }
+        _ = migrarTrocadosPorCarteira()
+        tradedByWallet = TradedByWallet.adding(fora.map(\.id), wallet: carteira, to: tradedByWallet)
+        var lista = tradedAssets ?? []
+        for ativo in fora where !lista.contains(where: { $0.id == ativo.id }) { lista.insert(ativo, at: 0) }
+        tradedAssets = Array(lista.prefix(Self.limiteDosTrocados))
+    }
+
+    /// Quantos tokens a lista `tradedAssets` guarda com nome, casas e logo, como no iOS.
+    static let limiteDosTrocados = 1_000
+
+    /// A carteira saiu: a entrada dela no mapa, e da lista os tokens que so ela usou.
+    mutating func esquecerTrocados(de carteira: UUID) {
+        let saida = TradedByWallet.removing(carteira, map: tradedByWallet, legacy: tradedAssets)
+        tradedByWallet = saida.map
+        tradedAssets = saida.legacy
     }
 }
 
@@ -98,6 +156,10 @@ struct WalletMeta: Codable, Equatable, Hashable {
     /// A passphrase que uma versao anterior gravou nao dava a raiz da criacao, e saiu do cofre assim mesmo
     /// (05/11/2026): a digitada tambem nao assina nesta versao, e a tela diz isso em vez de contar erro.
     var passphraseUnverified: Bool?
+    /// O registro desta carteira com passphrase ja foi conferido sem a passphrase de uma versao anterior, como o
+    /// `passphrasePurged` do iOS: o destravar nao decifra mais a entropia dela so para procurar (auditoria de 06/12/2026).
+    /// Opcional para os metadados antigos: sem o campo, ainda nao conferido.
+    var passphrasePurged: Bool?
     var tronForeignControl: Bool?
     /// Outra chave, conta ou contrato no controle das contas da carteira, por rede (`ForeignControl`; auditoria 8,
     /// 14/11/2026), fora a Tron, que tem a marca propria: o `foreignControl` do iOS. O Receber da rede mostra o aviso, a conta
@@ -120,8 +182,9 @@ struct WalletMeta: Codable, Equatable, Hashable {
     /// os metadados antigos.
     var oneInchChains: Set<String>?
 
-    /// A lista de ordens pergunta a 1inch por esta conta nesta rede, como no iOS.
-    func usesOneInch(on chain: Chain) -> Bool { OneInchProtocol.supports(chain) && oneInchChains?.contains(chain.id) == true }
+    /// A lista de ordens pergunta a 1inch por esta conta nesta rede, como no iOS. As ordens dela ja estao assinadas: vale onde o
+    /// contrato existe (`deployed`), tambem com o interruptor desligado, para nao esconder uma ordem viva.
+    func usesOneInch(on chain: Chain) -> Bool { OneInchProtocol.deployed(chain) && oneInchChains?.contains(chain.id) == true }
 
     var isWatchOnly: Bool { if case .watch = kind { return true }; return false }
     var wordsConfirmed: Bool { backupConfirmedAt != nil || origin != .created }
@@ -135,7 +198,15 @@ struct WalletMeta: Codable, Equatable, Hashable {
     func foreignControl(on chain: Chain) -> ForeignControl? {
         if let own = foreignControl?[chain.id] { return own }
         guard chain.family == .evm, let marks = foreignControl else { return nil }
-        return marks.keys.sorted().lazy.filter { Chain.find($0)?.family == .evm }.first.flatMap { marks[$0] }
+        return Self.evmMarkOrigin(marks).flatMap { marks[$0.id] }
+    }
+    /// A marca EVM que vale para as outras redes EVM (M1, revisao final de 08/12/2026, como no iOS): a primeira delegacao numa
+    /// rede em que o app remove o contrato (`EVMDelegationRevokeEngine.supports`); sem nenhuma, a primeira marca EVM, como
+    /// antes. Antes valia sempre a primeira pelo id: o contrato visto numa rede sem remocao fechava todas as EVM e escondia o
+    /// botao, mesmo com outra rede marcada onde ele existe.
+    static func evmMarkOrigin(_ marks: [String: ForeignControl]) -> Chain? {
+        let evm = marks.keys.sorted().compactMap { Chain.find($0) }.filter { $0.family == .evm }
+        return evm.first { marks[$0.id]?.kind == .delegation && EVMDelegationRevokeEngine.supports($0) } ?? evm.first
     }
     /// Ja conferida para outra chave no controle, ou criada aqui; a importada nunca conferida nao conta como sua no envio
     /// (rodada 5 da auditoria 8), como no iOS.
@@ -154,7 +225,7 @@ struct WalletMeta: Codable, Equatable, Hashable {
     func foreignControlOrigin(on chain: Chain) -> Chain? {
         if foreignControl?[chain.id] != nil { return chain }
         guard chain.family == .evm, let marks = foreignControl else { return nil }
-        return marks.keys.sorted().lazy.compactMap { Chain.find($0) }.first { $0.family == .evm }
+        return Self.evmMarkOrigin(marks)
     }
     /// A carteira recebe nesta rede (o `receives(on:)` do iOS): nem a conta da Tron com outra chave, nem, desde a auditoria 8
     /// (14/11/2026, pela regra do dono de sempre a forma mais segura), a de qualquer rede com outra chave ou contrato no controle.
@@ -269,12 +340,31 @@ enum MetadataStore {
         return try JSONDecoder().decode(Metadata.self, from: plain)
     }
 
-    static func save(_ metadata: Metadata, key: SymmetricKey) throws {
+    /// Uma gravacao dos metadados por vez, tambem a da troca da RK (`gravarGirado`), como o `MetadataStore.lock` do iOS.
+    private static let trava = NSLock()
+
+    /// Grava por cima so do arquivo que esta chave abre (revisao de 07/12/2026): uma sessao com a chave de antes da troca da RK
+    /// (o destravar que correu junto, a copia aberta antes) nao apaga os metadados que a troca regravou com a nova. Recusa com
+    /// `Sessao.Falha.travada`, e nada muda no disco. `substituindo`: o cadastro do PIN, que comeca do zero por cima do que
+    /// sobrou de um cofre anterior.
+    static func save(_ metadata: Metadata, key: SymmetricKey, substituindo: Bool = false) throws {
         guard let directory, let file else { throw Sessao.Falha.semPasta }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let plain = try JSONEncoder().encode(metadata)
-        let sealed = try IndexCipher.seal(plain, key: key)
-        try gravarDuravel(sealed, em: file)
+        try trava.withLock {
+            var atual: Data?
+            if !substituindo, FileManager.default.fileExists(atPath: file.path) { atual = try Data(contentsOf: file) }
+            let sealed: Data
+            do { sealed = try IndexCipher.seal(plain, key: key, over: atual) } catch is IndexCipher.StaleKey { throw Sessao.Falha.travada }
+            try gravarDuravel(sealed, em: file)
+        }
+    }
+
+    /// A troca da RK grava os metadados ja cifrados com a chave nova, na mesma vez das gravacoes da sessao.
+    static func gravarGirado(_ dados: Data) throws {
+        guard let directory, let file else { throw Sessao.Falha.semPasta }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try trava.withLock { try gravarDuravel(dados, em: file) }
     }
 
     /// Grava e troca de uma vez, e so volta depois de a troca estar no disco: fsync do arquivo novo,

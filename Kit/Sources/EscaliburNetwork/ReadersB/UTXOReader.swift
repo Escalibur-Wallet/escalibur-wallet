@@ -6,10 +6,12 @@ import Foundation
 ///
 /// Provedores, na ordem de preferencia (`UTXOReader.providers(for:)`):
 /// - Bitcoin: mempool.space, blockstream.info e mempool.emzy.de, todos Esplora.
-/// - Litecoin: Blockbook da Atomic Wallet e litecoinspace.org (Esplora), que repartem os
-///   enderecos; Bitcore da BitPay; Blockcypher e Blockchair por ultimo.
-/// - Dogecoin: Blockbook da Atomic Wallet e Bitcore, que repartem os enderecos;
-///   Blockcypher e Blockchair por ultimo.
+/// - Litecoin: litecoinspace.org (Esplora) e Blockbook da Atomic Wallet, que repartem os
+///   enderecos; Blockcypher; Bitcore da BitPay; Blockchair por ultimo.
+/// - Dogecoin: Bitcore da BitPay e SoChain da Block.io, que repartem os enderecos (11/12/2026,
+///   no lugar do Blockbook da Atomic da Dogecoin, fora do ar desde 10/12/2026); Blockcypher e
+///   Blockchair por ultimo. A SoChain so le enderecos: nao transmite, nao da taxa, nao entrega
+///   a transacao crua nem o status (`UTXOBackend.servesFeesAndBroadcast`).
 ///
 /// O banco de provedores e um por rede para o app inteiro (`sharedPool`): quem recusou
 /// por limite (429, 430) fica de fora por minutos em todas as leituras, nao so na que
@@ -22,6 +24,15 @@ import Foundation
 /// - taxa de pelo menos duas fontes que nao discordem mais de 3x, cada nivel pelo menor
 ///   de duas ou pela mediana de tres (`UTXOFeeConsensus`), sob o teto compilado;
 /// - transmissao dos mesmos bytes em todos os provedores, com o txid calculado local.
+/// O provedor que uma leitura pergunta agora (`UTXOReader.hedged`).
+final class ProviderTrace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: ProviderPool.Provider?
+    var current: ProviderPool.Provider? { lock.withLock { value } }
+    /// Metodo, e nao `set` da propriedade: o `modify` dela chamava malloc no nucleo do Android em Debug.
+    func set(_ provider: ProviderPool.Provider?) { lock.withLock { value = provider } }
+}
+
 public struct UTXOReader: Sendable {
     public let chain: Chain
     let pool: ProviderPool
@@ -30,6 +41,9 @@ public struct UTXOReader: Sendable {
     /// (`BitcoinSPV`). Ligado no Bitcoin com os provedores do app; os testes que montam
     /// provedores de mentira so ligam quando pedem.
     let provesInclusion: Bool
+    /// O limite de `hedgeBenchLatency` deste leitor. So os testes mudam: com a maquina carregada, a segunda resposta de mentira
+    /// passava de 1 s e o provedor mudo nao ia para o banco (falha falsa na suite inteira, 11/12/2026).
+    var benchLatency: Duration = UTXOReader.hedgeBenchLatency
 
     /// Teto de enderecos varridos por cadeia (recebimento ou troco). Uma conta real
     /// nao chega perto; um provedor que diz "usado" para tudo nao prende o app.
@@ -63,11 +77,11 @@ public struct UTXOReader: Sendable {
     public static func providers(for chain: Chain) -> [ProviderPool.Provider] {
         switch chain.id {
         case Chain.dogecoin.id: return Endpoints.dogecoin
-        // Litecoin: litecoinspace e Bitcore repartem os enderecos; a Blockcypher separa a Atomic, que
-        // le a Dogecoin na frente.
+        // Litecoin: litecoinspace e Atomic repartem os enderecos; a Blockcypher separa a Bitcore, que
+        // le a Dogecoin na frente (11/12/2026; antes, Bitcore e Atomic trocadas).
         case Chain.litecoin.id:
-            return (Endpoints.esplora["litecoin"] ?? []) + Endpoints.litecoinBitcore + [Endpoints.litecoinExtra[0]]
-                + Endpoints.litecoinBlockbook + Endpoints.litecoinExtra.dropFirst()
+            return (Endpoints.esplora["litecoin"] ?? []) + Endpoints.litecoinBlockbook + [Endpoints.litecoinExtra[0]]
+                + Endpoints.litecoinBitcore + Endpoints.litecoinExtra.dropFirst()
         default: return Endpoints.esplora[chain.id] ?? []
         }
     }
@@ -107,26 +121,25 @@ public struct UTXOReader: Sendable {
     /// enderecos da conta, em vez de um so ver todos, e a cota de cada um rende mais.
     /// Nao substitui no proprio, mas corta o que cada provedor consegue ligar sozinho
     /// (§1.6). `prefer` passa para a frente os provedores que servem melhor a operacao.
+    ///
+    /// `planned`: a ordem ja calculada (`providerOrder`), no lugar de uma nova. `avoid` sai da ordem (a segunda pergunta do
+    /// `hedged`, que nao repete o provedor parado: a primeira ainda espera por ele). `trace` guarda o provedor perguntado
+    /// agora, e fica vazio quando a leitura termina.
     private func withProvider<T: Sendable>(
         spread: Int? = nil, prefer: (@Sendable (UTXOBackend) -> Bool)? = nil,
+        planned: [ProviderPool.Provider]? = nil, avoid: ProviderPool.Provider? = nil, trace: ProviderTrace? = nil,
         _ operation: @Sendable (UTXOProviderClient) async throws -> T
     ) async throws -> T {
-        var providers = await pool.available()
-        if let prefer {
-            providers = providers.filter { prefer(UTXOBackend.of($0)) } + providers.filter { !prefer(UTXOBackend.of($0)) }
-        }
-        if let spread {
-            let leading = providers.prefix { provider in
-                let backend = UTXOBackend.of(provider)
-                return backend.sharesAddressLoad && (prefer?(backend) ?? true)
-            }.count
-            if leading > 1 {
-                let shift = spread % leading
-                providers = Array(providers[shift..<leading] + providers[..<shift] + providers[leading...])
-            }
-        }
+        defer { trace?.set(nil) }
+        var providers: [ProviderPool.Provider]
+        if let planned { providers = planned } else { providers = await providerOrder(spread: spread, prefer: prefer) }
+        if let avoid { providers.removeAll { $0 == avoid } }
         var lastError: Error = HTTPClient.Failure.offline
         for provider in providers {
+            // A leitura cancelada (a primeira do `hedged`, que perdeu) nao segue para o proximo provedor: levaria o endereco
+            // a um terceiro sem ninguem esperar a resposta.
+            try Task.checkCancellation()
+            trace?.set(provider)
             do {
                 let value = try await operation(client(provider))
                 await pool.reportSuccess(provider)
@@ -137,6 +150,30 @@ public struct UTXOReader: Sendable {
             }
         }
         throw lastError
+    }
+
+    /// A ordem de `withProvider`: os disponiveis, `prefer` na frente, girados por `spread`.
+    private func providerOrder(spread: Int?, prefer: (@Sendable (UTXOBackend) -> Bool)?) async -> [ProviderPool.Provider] {
+        var providers = await pool.available()
+        if let prefer {
+            providers = providers.filter { prefer(UTXOBackend.of($0)) } + providers.filter { !prefer(UTXOBackend.of($0)) }
+        }
+        if let spread {
+            // Sem nenhum provedor que sirva o `prefer` (Dogecoin: ninguem da o historico com a transacao inteira), a
+            // reparticao vale entre todos os que repartem, como na varredura: senao o historico de todo endereco usado ia
+            // ao primeiro da lista, e um dono so via a conta inteira (revisao de 11/12/2026). O mesmo indice cai no mesmo
+            // provedor na varredura e no historico.
+            let preferred = prefer.map { wanted in providers.contains { wanted(UTXOBackend.of($0)) } } ?? false
+            let leading = providers.prefix { provider in
+                let backend = UTXOBackend.of(provider)
+                return backend.sharesAddressLoad && (preferred ? (prefer?(backend) ?? true) : true)
+            }.count
+            if leading > 1 {
+                let shift = spread % leading
+                providers = Array(providers[shift..<leading] + providers[..<shift] + providers[leading...])
+            }
+        }
+        return providers
     }
 
     // MARK: Saldo
@@ -213,8 +250,8 @@ public struct UTXOReader: Sendable {
     static func receiptProviders(chain: Chain, _ providers: [ProviderPool.Provider]) -> [ProviderPool.Provider] {
         let allowed: Set<String>
         switch chain.id {
-        case Chain.litecoin.id: allowed = ["litecoinspace", "bitcore"]
-        case Chain.dogecoin.id: allowed = ["atomic", "blockcypher"]
+        case Chain.litecoin.id: allowed = ["litecoinspace", "atomic"]
+        case Chain.dogecoin.id: allowed = ["bitcore", "blockcypher"]
         default: return providers
         }
         let kept = providers.filter { allowed.contains($0.operatorName) }
@@ -306,7 +343,15 @@ public struct UTXOReader: Sendable {
     ///
     /// `knownUsed`: caminhos que o app ja sabe usados (varreduras anteriores). Historico
     /// nao some, entao nao sao consultados de novo.
-    public func discover(_ account: UTXOAccount, gapLimit: Int = 20, knownUsed: Set<DerivationPath> = []) async throws -> UTXODiscovery {
+    ///
+    /// `hedge`: como na sonda de uso (`hedged`), o endereco cujo provedor nao respondeu nesse tempo e perguntado tambem ao
+    /// seguinte. Medido em 11/12/2026 (conta sorteada, 40 enderecos, 3 rodadas, banco novo em cada): sem ele, 25 a 28 s, com
+    /// o mempool.emzy.de respondendo em 2,5 s em media (ate 4,2 s, sem erro, entao sem banco) e cada lote de 4 esperando por
+    /// ele (12 enderecos para ele, 14 para cada um dos outros). Com ele, 4,7 a 7,8 s: o emzy perde o primeiro endereco dele
+    /// para o seguinte e vai para o banco (`benchSlow`), e os outros dois leem 18 a 21 cada.
+    public func discover(
+        _ account: UTXOAccount, gapLimit: Int = 20, knownUsed: Set<DerivationPath> = [], hedge: Duration? = UTXOReader.usageProbeHedge
+    ) async throws -> UTXODiscovery {
         guard account.chain == chain else { throw ChainReaderError.unsupportedAccount }
         guard (1...100).contains(gapLimit) else { throw ChainReaderError.invalidGapLimit }
         var used: [UTXODerivedAddress] = []
@@ -323,7 +368,7 @@ public struct UTXOReader: Sendable {
                 let batch = try (0..<size).map { try account.address(change: change, index: index + UInt32($0)) }
                 let flags = try await ReaderConcurrency.map(batch, limit: Self.parallelism) { address in
                     if knownUsed.contains(address.path) { return true }
-                    return try await self.withProvider(spread: Int(address.index)) { try await $0.transactionCount(address.address) > 0 }
+                    return try await self.hasHistory(address.address, spread: Int(address.index), hedge: hedge)
                 }
                 for (address, isUsed) in zip(batch, flags) {
                     scanned.append(address)
@@ -364,6 +409,146 @@ public struct UTXOReader: Sendable {
         }
         guard answers.count == 2 else { throw ChainReaderError.notEnoughSources(needed: 2, got: answers.count) }
         return answers.allSatisfy { $0 == 0 }
+    }
+
+    // MARK: Busca de uso
+
+    /// Consultas simultaneas da sonda de uso (`usageProbe`), por rede. Medido em 10/12/2026 (carteira sorteada, 21
+    /// enderecos, com o `hedge`): Bitcoin 7,7 s com 4, 4,1 s com 8, 2,3 s com 12 e 2,3 s com 16; mempool.space e
+    /// blockstream.info sem nenhum 429 ate 16, e o mempool.emzy.de recusando (429) ou estourando o timeout em qualquer um,
+    /// ate com 4. Doze: o tempo de 16 com menos rajada. Litecoin (1,6 a 2,3 s) e Dogecoin (4,0 a 5,0 s) nao ganham nada
+    /// acima de 4: o Bitcore e o Atomic tem intervalo minimo por pedido (`Endpoints.utxoPacing`), e na Dogecoin cada vaga
+    /// a mais so levava mais pedidos a Blockcypher, que recusava com 429 (4 com 4 por vez, 16 com 16).
+    public static func usageProbeParallelism(for chain: Chain) -> Int {
+        chain == .bitcoin ? 12 : 4
+    }
+
+    /// A conta ja teve movimento? So para a busca de uso da carteira com passphrase (`UsageCheck`): a Atividade e o envio
+    /// continuam com a varredura inteira (`discover`), que le no minimo 40 enderecos, 4 por vez, e segurava a busca de uso
+    /// ate o prazo dela (10/12/2026: 14 a mais de 20 s no Bitcoin).
+    ///
+    /// Quais enderecos provam "nunca usada": o recebimento de 0 a `gapLimit - 1` e o troco 0.
+    /// - O troco so recebe num gasto da propria carteira, e o gasto pede um recebimento antes. Numa carteira que respeita o
+    ///   gap limit (nunca entrega `gapLimit` enderecos de recebimento seguidos sem uso), o primeiro recebimento cai entre 0 e
+    ///   `gapLimit - 1`: com todos esses sem historico, nao houve recebimento, nem gasto, nem troco.
+    /// - O troco 0 cobre a carteira que nao respeitou o gap (recebeu alem do 19 e gastou): o troco sai em ordem, e o primeiro
+    ///   troco de qualquer carteira BIP-44 e o 0. A varredura inteira so via esse caso pelo troco, e via pelo 0 tambem.
+    /// - Fica de fora o que nenhuma regra cobre: alguem que recebeu num endereco de troco alto, copiado a mao, sem nunca usar
+    ///   o recebimento nem o troco 0. Outros caminhos (BIP-44/49/86 no Bitcoin, de outra carteira com a mesma frase) a
+    ///   varredura inteira tambem nao le.
+    ///
+    /// Le `parallelism` enderecos por vez (sem ele, `usageProbeParallelism`), repartidos entre os provedores como a varredura, e para no primeiro com historico
+    /// (confirmado ou na mempool): devolve `true`. `false` so com todos lidos sem falha. Um endereco que falhou em todos os
+    /// provedores lanca o erro e para o resto: a rede sai nao lida, nunca vazia.
+    ///
+    /// `hedge`: o endereco cujo provedor nao respondeu nesse tempo e perguntado tambem ao provedor seguinte, e vale a
+    /// primeira resposta. Medido em 10/12/2026: o mempool.emzy.de, um dos tres do Bitcoin, ora demorava os 10 s do timeout,
+    /// ora recusava com 429, e o endereco que caia nele segurava a sonda inteira em 11 a 21 s; os outros respondem em menos
+    /// de 1 s. So o endereco atrasado vai a um segundo provedor: nenhum provedor passa a ver a conta inteira.
+    public func usageProbe(
+        _ account: UTXOAccount, gapLimit: Int = 20, parallelism: Int? = nil, hedge: Duration? = UTXOReader.usageProbeHedge
+    ) async throws -> Bool {
+        guard account.chain == chain else { throw ChainReaderError.unsupportedAccount }
+        guard (1...100).contains(gapLimit) else { throw ChainReaderError.invalidGapLimit }
+        let receive = try (0..<UInt32(gapLimit)).map { try account.address(change: false, index: $0).address }
+        // Os de uso mais provavel primeiro: o recebimento 0 e o troco 0.
+        let addresses = [receive[0], try account.address(change: true, index: 0).address] + receive.dropFirst()
+        return try await anyUsed(addresses, parallelism: parallelism ?? Self.usageProbeParallelism(for: chain), hedge: hedge)
+    }
+
+    /// A sonda da carteira de observacao: so o endereco observado.
+    public func usageProbe(address: String, hedge: Duration? = UTXOReader.usageProbeHedge) async throws -> Bool {
+        try await anyUsed([address], parallelism: 1, hedge: hedge)
+    }
+
+    /// Quanto a sonda espera um provedor antes de perguntar o mesmo endereco ao seguinte.
+    public static let usageProbeHedge: Duration = .seconds(2)
+
+    /// Algum dos enderecos tem historico? `parallelism` por vez, na ordem; para no primeiro com historico e na primeira falha.
+    func anyUsed(_ addresses: [String], parallelism: Int, hedge: Duration?) async throws -> Bool {
+        try await withThrowingTaskGroup(of: Bool.self) { group in
+            var next = 0
+            func launch() {
+                let index = next
+                let address = addresses[index]
+                next += 1
+                group.addTask { try await self.hasHistory(address, spread: index, hedge: hedge) }
+            }
+            while next < min(max(1, parallelism), addresses.count) { launch() }
+            // A primeira falha sai daqui pelo `try`, e o grupo cancela o resto.
+            while let used = try await group.next() {
+                if used {
+                    group.cancelAll()
+                    return true
+                }
+                if next < addresses.count { launch() }
+            }
+            return false
+        }
+    }
+
+    /// Um endereco da sonda e da varredura: ja teve alguma transacao (`hedged`)?
+    private func hasHistory(_ address: String, spread: Int, hedge: Duration?) async throws -> Bool {
+        try await hedged(spread: spread, hedge: hedge) { try await $0.transactionCount(address) > 0 }
+    }
+
+    /// Uma leitura de um endereco no provedor da vez (`withProvider(spread:)`) e, passado `hedge` sem resposta, tambem no
+    /// seguinte da mesma ordem, sem o provedor parado. Vale a primeira resposta; so falha quando as duas falham (cada uma ja
+    /// tenta os outros provedores antes de desistir). Sem `hedge`, so a primeira.
+    ///
+    /// So para o que o app nao gasta: se o endereco ja teve transacao e o historico dele, onde hoje um provedor so ja decide
+    /// (o primeiro que responde). Saldo e moedas nao passam por aqui: a regra de fontes deles fica a de sempre.
+    ///
+    /// Privacidade: so o endereco atrasado vai a um segundo provedor, um so (o seguinte da ordem dele, que e o que a
+    /// contingencia ja usaria se o primeiro falhasse). Quando a segunda resposta vence, rapida (`hedgeBenchLatency`), o
+    /// provedor parado leva a falha (`benchSlow`), e os enderecos seguintes deixam de passar por ele: senao cada endereco
+    /// dele pagava o `hedge` e ia a dois provedores. A primeira pergunta, cancelada, nao conta (`ProviderPool.reportFailure`).
+    func hedged<T: Sendable>(
+        spread: Int, prefer: (@Sendable (UTXOBackend) -> Bool)? = nil, hedge: Duration?,
+        _ operation: @escaping @Sendable (UTXOProviderClient) async throws -> T
+    ) async throws -> T {
+        guard let hedge else { return try await withProvider(spread: spread, prefer: prefer, operation) }
+        // A ordem da primeira pergunta sai antes das duas: se ela ainda nem comecou quando o `hedge` vence (aparelho ocupado),
+        // a segunda sabe qual e o primeiro dela e nao vai ao mesmo provedor.
+        let planned = await providerOrder(spread: spread, prefer: prefer)
+        let first = ProviderTrace()
+        return try await withThrowingTaskGroup(of: (second: Bool, stuck: ProviderPool.Provider?, fast: Bool, value: T).self) { group in
+            group.addTask { (false, nil, false, try await self.withProvider(planned: planned, trace: first, operation)) }
+            group.addTask {
+                try await Task.sleep(for: hedge)
+                let stuck = first.current ?? planned.first
+                let start = ContinuousClock.now
+                let value = try await self.withProvider(spread: spread, prefer: prefer, avoid: stuck, operation)
+                return (true, stuck, ContinuousClock.now - start < benchLatency, value)
+            }
+            var failure: Error?
+            while true {
+                do {
+                    guard let answer = try await group.next() else { break }
+                    // Antes de cancelar: a primeira, cancelada, esvazia o `first`.
+                    var slow: ProviderPool.Provider?
+                    if answer.second, answer.fast, let stuck = answer.stuck, stuck == first.current { slow = stuck }
+                    group.cancelAll()
+                    if let slow { await benchSlow(slow) }
+                    return answer.value
+                } catch {
+                    failure = failure ?? error
+                }
+            }
+            throw failure ?? CancellationError()
+        }
+    }
+
+    /// A segunda pergunta do `hedged` que responde em menos disto mostra que a rede do aparelho esta boa e o provedor parado
+    /// e que atrasa. Numa rede lenta para todos, as duas passam disto e ninguem vai para o banco.
+    static let hedgeBenchLatency: Duration = .seconds(1)
+
+    /// O provedor que perdeu para a segunda pergunta do `hedged` sai como num timeout (`ProviderPool.benchTime`) quando
+    /// sobram ao menos dois donos que repartem os enderecos (Bitcoin): a reparticao continua entre eles. Com menos (Litecoin,
+    /// Dogecoin), conta so como uma falha (tres seguidas tiram por 60 s): um endereco pesado e lento uma vez nao manda a
+    /// conta inteira a um provedor so, e o que atrasa sempre sai do mesmo jeito.
+    private func benchSlow(_ provider: ProviderPool.Provider) async {
+        await pool.benchSlow(provider, keeping: 2, eligible: { UTXOBackend.of($0).sharesAddressLoad })
     }
 
     // MARK: Moedas
@@ -640,7 +825,8 @@ public struct UTXOReader: Sendable {
     public func feeLevels() async throws -> UTXOFeeLevels {
         // A taxa nao leva endereco: as fontes completas primeiro, fora da ordem que separa as
         // familias na leitura dos enderecos.
-        let providers = Self.completeFirst(await pool.available())
+        // A SoChain fica de fora: a taxa dela nao e a do no (`servesFeesAndBroadcast`).
+        let providers = Self.completeFirst(await pool.available()).filter { UTXOBackend.of($0).servesFeesAndBroadcast }
         let quorum = Self.feeQuorum(for: chain)
         var quotes: [UTXOFeeQuote] = []
         var next = 0
@@ -720,7 +906,8 @@ public struct UTXOReader: Sendable {
               let tx = try? UTXOTransaction(parsing: signed.raw), tx.serialized() == signed.raw,
               tx.txid.hex == signed.id
         else { throw ChainReaderError.signedTransactionInconsistent }
-        let providers = pool.providers
+        // A SoChain v3 nao transmite: nem entra na lista, nem conta como recusa.
+        let providers = pool.providers.filter { UTXOBackend.of($0).servesFeesAndBroadcast }
         guard providers.count >= 2 else { throw ChainReaderError.notEnoughSources(needed: 2, got: providers.count) }
         let hex = signed.encoded
         let results = try await ReaderConcurrency.map(providers, limit: providers.count) { provider in
@@ -827,13 +1014,16 @@ public struct UTXOReader: Sendable {
     /// Recebimento de ate `protectionThreshold` (1.000 sat no Bitcoin, o dust no
     /// Dogecoin) de quem a carteira nunca pagou sai marcado como poeira.
     /// `knownCounterparties`: enderecos para os quais o dono ja enviou (catalogo).
-    public func history(_ discovery: UTXODiscovery, limit: Int = 30, knownCounterparties: Set<String> = []) async throws -> [ChainActivity] {
+    /// `hedge`: o da varredura (`hedged`); o historico so aparece na tela, nao entra em transacao.
+    public func history(
+        _ discovery: UTXODiscovery, limit: Int = 30, knownCounterparties: Set<String> = [], hedge: Duration? = UTXOReader.usageProbeHedge
+    ) async throws -> [ChainActivity] {
         guard discovery.account.chain == chain else { throw ChainReaderError.unsupportedAccount }
         let tip = try? await tipHeight()
         // Historico com a transacao inteira primeiro (Blockbook, Esplora): o efeito so
         // por endereco (Bitcore, Blockcypher, Blockchair) nao tem taxa nem contraparte.
         let pages = try await ReaderConcurrency.map(discovery.used, limit: Self.parallelism) { address in
-            try await self.withProvider(spread: Int(address.index), prefer: { $0.servesFullHistory }) { try await $0.history(address.address) }
+            try await self.hedged(spread: Int(address.index), prefer: { $0.servesFullHistory }, hedge: hedge) { try await $0.history(address.address) }
         }
         let ours = Set(discovery.scanned.map(\.scriptPubKey))
         let threshold = UTXORules.for(chain).protectionThreshold(for: discovery.account.kind, chain: chain)
