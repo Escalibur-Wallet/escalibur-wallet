@@ -1510,8 +1510,23 @@ struct EVMTightMinimumFailure: Error {
             case .revoke:
                 // `approve(spender, 0)`, uma transacao so, pela rota publica: nao ha preco para um robo explorar, e a rota
                 // publica nao descarta calada.
+                //
+                // Pentest de 12/12/2026: a reducao do token que exige zerar antes (USDT) sai do planejador com DUAS transacoes,
+                // `approve(spender, 0)` e `approve(spender, valor)`, e aqui so passava uma: o dono assinava as duas e o envio
+                // recusava, sem nada ir a rede. Agora passam uma ou duas, e as duas so nessa forma exata: o mesmo contrato, sem
+                // valor, a primeira zerando o MESMO spender da segunda, e os nonces seguidos. Qualquer outra coisa, recusa.
                 let transactions = plan.transactions.compactMap { $0 as? EVMTransaction }
-                guard transactions.count == 1, plan.transactions.count == 1 else { throw EVMEngineFailure.batchMismatch }
+                guard transactions.count == plan.transactions.count, (1...2).contains(transactions.count),
+                      transactions.allSatisfy({ $0.value.isZero }) else { throw EVMEngineFailure.batchMismatch }
+                if transactions.count == 2 {
+                    let reset = transactions[0], set = transactions[1]
+                    // `approve(address,uint256)`: seletor (4), spender (32), valor (32). O spender da segunda e o da primeira.
+                    guard reset.to == set.to, set.nonce == reset.nonce + 1, reset.data.count == 68, set.data.count == 68,
+                          let spender = EVMAddress(bytes: Array(set.data[16..<36])),
+                          reset.data == ERC20.approve(spender: spender, amount: 0),
+                          set.data == ERC20.approve(spender: spender, amount: BigUInt(bigEndian: Array(set.data[36..<68])))
+                    else { throw EVMEngineFailure.batchMismatch }
+                }
                 let ordered = try EVMEngineSupport.pairs(signed, transactions)
                 return TradeSubmission(ids: try await EVMEngineSupport.broadcast(ordered, chain: chain, route: .publicMempool, reader: services.reader))
             default: throw EVMEngineFailure.batchMismatch

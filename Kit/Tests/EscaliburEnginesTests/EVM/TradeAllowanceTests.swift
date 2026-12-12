@@ -162,4 +162,139 @@ struct TradeAllowanceTests {
         // A volta pedida acima do `keep` da reducao: o motor nao devolve nada.
         #expect(await idle.limitAllowanceShort(account: base, sell: Self.usdc, spender: CoWProtocol.vaultRelayer, spenderName: "CoW Swap", openTotal: 101, ceiling: 100) == nil)
     }
+
+    // MARK: Envio da retirada (pentest de 12/12/2026: a reducao do USDT em duas transacoes era recusada no envio)
+
+    static let usdtContract = try! EVMAddress("0xdac17f958d2ee523a2206206994597c13d831ec7")
+    static let batchRefused = SendEngineError.message("As transações assinadas não conferem com o plano revisado. Nada foi transmitido.")
+
+    static func ethereumAccount() throws -> EVMAccount {
+        try EVMAccount(path: EVMTestAccounts.path, publicKey: EVMTestAccounts.testAccount(on: .ethereum).publicKey)
+    }
+
+    /// O motor da Ethereum sobre a rede gravada, com o transporte a mao para ver o que foi transmitido.
+    static func ethereumEngine() throws -> (EVMTradeEngine, EVMFixtureTransport) {
+        let transport = try EVMEthereumFixtures.transport()
+        return (H.engine(chain: .ethereum, sources: [], transport: transport), transport)
+    }
+
+    /// A reducao do USDT pelo planejador: 150 autorizados, ficam 100, nonces 5 e 6.
+    static func usdtReductionPlan(keep: BigUInt? = 100) throws -> SigningPlan {
+        let state = EVMNetworkState(chain: .ethereum, pendingNonces: [5, 5], baseFeePerGas: 1_000_000_000,
+                                    priorityFees: EVMPriorityFees(slow: 1, normal: 1, fast: 1), gasEstimate: 60_000,
+                                    nativeBalance: BigUInt.power(of: 10, 18), destinationHasCode: true)
+        let token = EVMToken(chain: .ethereum, contract: usdtContract, symbol: "USDT", decimals: 6)
+        let tokenState = EVMTokenState(contractHasCode: true, balance: 0, allowance: 150)
+        if let keep {
+            return try EVMPlanner.planRevoke(walletID: UUID(), account: try ethereumAccount(), token: token, spender: CoWProtocol.vaultRelayer,
+                                             state: state, tokenState: tokenState, keep: keep)
+        }
+        return try EVMPlanner.planRevoke(walletID: UUID(), account: try ethereumAccount(), token: token, spender: CoWProtocol.vaultRelayer,
+                                         state: state, tokenState: tokenState)
+    }
+
+    /// Um plano `.revoke` de duas transacoes montado a mao, para as formas que o planejador nunca monta.
+    static func handRevoke(_ pairs: [(to: EVMAddress, nonce: UInt64, value: BigUInt, data: [UInt8])]) throws -> SigningPlan {
+        let account = try ethereumAccount()
+        let transactions = try pairs.map {
+            try EVMTransaction(chain: .ethereum, account: account, nonce: $0.nonce,
+                               fee: .eip1559(maxPriorityFeePerGas: 1, maxFeePerGas: 2_000_000_000), gasLimit: 60_000,
+                               to: $0.to, value: $0.value, data: $0.data)
+        }
+        return SigningPlan(walletID: UUID(), chain: .ethereum, review: PlanReview(kind: .revoke, title: "Retirar", lines: []),
+                           transactions: transactions)
+    }
+
+    /// Os bytes transmitidos, sem repetir (cada transacao vai a mais de um provedor), na ordem em que sairam.
+    static func broadcastOnce(_ transport: EVMFixtureTransport) -> [String] {
+        var seen = [String]()
+        for raw in transport.calls("eth_sendRawTransaction").compactMap({ $0.params.first as? String }) where !seen.contains(raw) {
+            seen.append(raw)
+        }
+        return seen
+    }
+
+    @Test("Envio da reducao do USDT: as duas transacoes (zerar e aprovar o que fica) passam pelo motor e saem em ordem de nonce, com os dois ids")
+    func submitUSDTReduction() async throws {
+        let plan = try Self.usdtReductionPlan()
+        let transactions = plan.transactions.compactMap { $0 as? EVMTransaction }
+        #expect(plan.review.kind == .revoke && transactions.map(\.nonce) == [5, 6])
+        #expect(transactions.map(\.data) == [ERC20.approve(spender: CoWProtocol.vaultRelayer, amount: 0),
+                                             ERC20.approve(spender: CoWProtocol.vaultRelayer, amount: 100)])
+        let signed = try EVMTestAccounts.sign(plan)
+        let (engine, transport) = try Self.ethereumEngine()
+        let ids = try await engine.submit(signed, plan: plan)
+        #expect(ids.count == 2)
+        #expect(ids == signed.map { Hex.encode(Hash.keccak256($0.raw), prefix: true) })
+        // Primeiro o approve(0) (nonce 5), depois o approve(100) (nonce 6), cada um a mais de um provedor.
+        #expect(Self.broadcastOnce(transport) == [signed[0].encoded, signed[1].encoded])
+        let sent = transport.calls("eth_sendRawTransaction").compactMap { $0.params.first as? String }
+        let lastOfFirst = try #require(sent.lastIndex(of: signed[0].encoded))
+        let firstOfSecond = try #require(sent.firstIndex(of: signed[1].encoded))
+        #expect(lastOfFirst < firstOfSecond)
+    }
+
+    @Test("Envio da retirada simples (approve(spender, 0), uma transacao) continua saindo como antes: USDC na Base pelo motor e USDT a zero")
+    func submitSingleRevoke() async throws {
+        // USDC na Base, plano feito pelo motor.
+        let account = try EVMTestAccounts.testAccount(on: .base)
+        let allowance = TradeAllowance(asset: Self.usdc, spender: CoWProtocol.vaultRelayer, spenderName: "CoW Swap", amount: 5_000_000)
+        let transport = try H.baseTransport()
+        let engine = H.engine(state: FakeTradeChain(allowance: 5_000_000), sources: try H.sources(EVMCallCounter()), transport: transport)
+        let plan = try await engine.planRevoke(allowance, walletID: UUID(), account: account, nonceQueue: nil)
+        #expect(plan.transactions.count == 1)
+        let signed = try EVMTestAccounts.sign(plan)
+        let ids = try await engine.submit(signed, plan: plan)
+        #expect(ids == [Hex.encode(Hash.keccak256(signed[0].raw), prefix: true)])
+        #expect(Self.broadcastOnce(transport) == [signed[0].encoded])
+        // USDT a zero na Ethereum: uma transacao so, approve(spender, 0).
+        let zero = try Self.usdtReductionPlan(keep: nil)
+        let zeroTransaction = try #require(zero.transactions.first as? EVMTransaction)
+        #expect(zero.transactions.count == 1 && zeroTransaction.data == ERC20.approve(spender: CoWProtocol.vaultRelayer, amount: 0))
+        let zeroSigned = try EVMTestAccounts.sign(zero)
+        let (ethereum, ethereumTransport) = try Self.ethereumEngine()
+        #expect(try await ethereum.submit(zeroSigned, plan: zero) == [Hex.encode(Hash.keccak256(zeroSigned[0].raw), prefix: true)])
+        #expect(Self.broadcastOnce(ethereumTransport) == [zeroSigned[0].encoded])
+    }
+
+    @Test("Envio de retirada com duas transacoes fora da forma (nao zera, spenders, nonces, contratos, valor, tres): recusa e nada sai")
+    func submitMalformedRevoke() async throws {
+        let usdt = Self.usdtContract
+        let relayer = CoWProtocol.vaultRelayer
+        let other = EIP712ValidatedMessage.permit2
+        // A conversao do motor: batchMismatch vira a mensagem de tela de lote que nao confere.
+        #expect(EVMEngineMessages.userFacing(EVMEngineFailure.batchMismatch, .submit, chain: .ethereum) == Self.batchRefused)
+        let cases: [(String, SigningPlan)] = [
+            ("controle: a forma certa feita a mao", try Self.handRevoke([
+                (usdt, 5, 0, ERC20.approve(spender: relayer, amount: 0)), (usdt, 6, 0, ERC20.approve(spender: relayer, amount: 100))])),
+            ("a primeira nao zera", try Self.handRevoke([
+                (usdt, 5, 0, ERC20.approve(spender: relayer, amount: 1)), (usdt, 6, 0, ERC20.approve(spender: relayer, amount: 100))])),
+            ("spenders diferentes (zera um, aprova outro)", try Self.handRevoke([
+                (usdt, 5, 0, ERC20.approve(spender: relayer, amount: 0)), (usdt, 6, 0, ERC20.approve(spender: other, amount: 100))])),
+            ("nonces nao seguidos (5 e 7)", try Self.handRevoke([
+                (usdt, 5, 0, ERC20.approve(spender: relayer, amount: 0)), (usdt, 7, 0, ERC20.approve(spender: relayer, amount: 100))])),
+            ("nonces invertidos (o approve(valor) antes do zero)", try Self.handRevoke([
+                (usdt, 6, 0, ERC20.approve(spender: relayer, amount: 0)), (usdt, 5, 0, ERC20.approve(spender: relayer, amount: 100))])),
+            ("contratos diferentes", try Self.handRevoke([
+                (usdt, 5, 0, ERC20.approve(spender: relayer, amount: 0)), (EVMEthereumFixtures.usdc, 6, 0, ERC20.approve(spender: relayer, amount: 100))])),
+            ("com valor nativo", try Self.handRevoke([
+                (usdt, 5, 0, ERC20.approve(spender: relayer, amount: 0)), (usdt, 6, 1, ERC20.approve(spender: relayer, amount: 100))])),
+            ("tres transacoes", try Self.handRevoke([
+                (usdt, 5, 0, ERC20.approve(spender: relayer, amount: 0)), (usdt, 6, 0, ERC20.approve(spender: relayer, amount: 100)),
+                (usdt, 7, 0, ERC20.approve(spender: relayer, amount: 100))])),
+        ]
+        for (index, (name, plan)) in cases.enumerated() {
+            let signed = try EVMTestAccounts.sign(plan)
+            let (engine, transport) = try Self.ethereumEngine()
+            if index == 0 {
+                // A mesma montagem a mao, na forma certa, passa: a recusa dos outros e pela forma, nao pela montagem.
+                let ids = try await engine.submit(signed, plan: plan)
+                #expect(ids.count == 2, "\(name)")
+                #expect(Self.broadcastOnce(transport) == signed.map(\.encoded), "\(name)")
+                continue
+            }
+            await #expect(throws: Self.batchRefused, "\(name)") { _ = try await engine.submit(signed, plan: plan) }
+            #expect(transport.calls("eth_sendRawTransaction").isEmpty, "\(name)")
+        }
+    }
 }
