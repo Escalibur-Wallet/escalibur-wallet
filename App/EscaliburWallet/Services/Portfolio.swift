@@ -510,14 +510,15 @@ final class Portfolio {
         let ids = Set(Chain.all.map(\.coingeckoID) + TokenRegistry.tokens.compactMap(\.coingeckoID))
         let base = session.metadata.settings.currency
         async let quoted = try? MarketService.shared.quotes(ids: Array(ids), currency: base)
-        let referencePrices = Task { await Self.bitcoinPrices(excluding: base) }
+        let market = referenceMarket
+        let referencePrices = Task { await Self.bitcoinPrices(excluding: base, market: market) }
         // A cotacao do bitcoin nas outras moedas entra assim que chega, sem esperar os
         // saldos de todas as redes: tocar no preco para ver em dolar responde na hora,
         // mesmo com uma rede lenta ou repetindo a leitura.
         Task {
             let others = await referencePrices.value
             guard !others.isEmpty,
-                  let own = try? await MarketService.shared.quotes(ids: ["bitcoin"], currency: base)["bitcoin"]?.price
+                  let own = try? await market.quotes(ids: ["bitcoin"], currency: base)["bitcoin"]?.price
             else { return }
             bitcoinPrices.merge(others) { $1 }
             bitcoinPrices[base] = own
@@ -697,14 +698,65 @@ final class Portfolio {
 
     /// O preco do bitcoin nas moedas que nao sao a do app, para as outras unidades do
     /// total. Falha de uma moeda so tira essa unidade da tela.
-    nonisolated private static func bitcoinPrices(excluding base: String) async -> [String: Double] {
+    nonisolated private static func bitcoinPrices(excluding base: String, market: MarketService) async -> [String: Double] {
         var out: [String: Double] = [:]
-        for currency in ["brl", "usd", "eur"] where currency != base {
-            if let price = try? await MarketService.shared.quotes(ids: ["bitcoin"], currency: currency)["bitcoin"]?.price {
+        for currency in Self.referenceCurrencies where currency != base {
+            if let price = try? await market.quotes(ids: ["bitcoin"], currency: currency)["bitcoin"]?.price {
                 out[currency] = price
             }
         }
         return out
+    }
+
+    nonisolated static let referenceCurrencies = ["brl", "usd", "eur"]
+
+    /// De onde vem a cotacao do bitcoin nas moedas: o Mercado de sempre, ou o que o teste passou. So em depuracao,
+    /// `-rede-gravada` le as respostas gravadas dos testes de interface (o `recordedMarket` do modo demo), como a lista do
+    /// Mercado.
+    private var referenceMarket: MarketService {
+        if let referenceSource { return referenceSource }
+        #if DEBUG
+        if let recorded = DebugDemo.recordedMarket { return recorded }
+        #endif
+        return .shared
+    }
+
+    /// O Mercado da cotacao do bitcoin passado pelo teste; nil no app.
+    private let referenceSource: MarketService?
+
+    init(referenceMarket: MarketService? = nil) {
+        referenceSource = referenceMarket
+    }
+
+    /// A cotacao do bitcoin na moeda do app e nas outras ja esta aqui: a troca de moeda no preco tem com que converter.
+    static func hasReferencePrices(_ prices: [String: Double], base: String) -> Bool {
+        (Set(referenceCurrencies).union([base])).allSatisfy { (prices[$0] ?? 0) > 0 }
+    }
+
+    /// A busca da cotacao do bitcoin em andamento: a pagina da moeda e o toque no preco esperam a mesma, sem pedir de novo.
+    private var referenceFetch: Task<Void, Never>?
+
+    /// A cotacao do bitcoin que falta, pedida de novo fora da leitura da carteira: sem ela, tocar no preco nao troca de
+    /// moeda, e a leitura so volta a pedir na proxima atualizacao da Carteira. Com ela completa, volta na hora; com uma
+    /// busca em andamento, espera essa. Mesmo caminho e mesma regra da leitura: so entra com a moeda do app e alguma outra.
+    func ensureReferencePrices(base: String) async {
+        guard !Self.hasReferencePrices(bitcoinPrices, base: base) else { return }
+        if let referenceFetch {
+            await referenceFetch.value
+            return
+        }
+        let market = referenceMarket
+        let fetch = Task {
+            let others = await Self.bitcoinPrices(excluding: base, market: market)
+            guard !others.isEmpty,
+                  let own = try? await market.quotes(ids: ["bitcoin"], currency: base)["bitcoin"]?.price
+            else { return }
+            bitcoinPrices.merge(others) { $1 }
+            bitcoinPrices[base] = own
+        }
+        referenceFetch = fetch
+        await fetch.value
+        if referenceFetch == fetch { referenceFetch = nil }
     }
 
     /// Um valor na moeda do app levado para outra unidade, pela cotacao do bitcoin.

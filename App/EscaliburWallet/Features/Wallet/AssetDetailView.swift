@@ -411,6 +411,9 @@ struct MarketChartSection: View {
     var walletContext = false
     /// Tocar no preco mostra a outra moeda (real e dolar), com o grafico junto.
     @State private var alternate = false
+    /// Tocou no preco antes de chegar a cotacao do bitcoin nas duas moedas: a troca fica pedida, o preco fica apagado, e
+    /// ela acontece quando a cotacao chegar. Outro toque desiste. Antes o toque se perdia sem sinal nenhum (c-112).
+    @State private var wantsAlternate = false
 
     @State private var range: ChartRange = .day
     @State private var points: [PricePoint] = []
@@ -460,6 +463,9 @@ struct MarketChartSection: View {
 
     private var alternateUnit: Fmt.DisplayUnit { session.metadata.settings.displayUnit == .brl ? .usd : .brl }
 
+    /// Ha a cotacao do bitcoin para mostrar o preco na outra moeda.
+    private var canSwitch: Bool { portfolio.convert(1, to: alternateUnit, base: session.currency) != nil }
+
     /// Quanto vale 1 da moeda dos precos na unidade mostrada, pela cotacao do bitcoin. Sem
     /// cotacao, nao ha troca.
     private var factor: Double? {
@@ -489,10 +495,27 @@ struct MarketChartSection: View {
             }
             .contentShape(Rectangle())
             .onTapGesture {
+                if wantsAlternate {
+                    withAnimation(Motion.number) { wantsAlternate = false }
+                    return
+                }
                 let next = !alternate
-                guard !next || portfolio.convert(1, to: alternateUnit, base: session.currency) != nil else { return }
+                guard !next || canSwitch else {
+                    // Sem a cotacao ainda: a troca fica pedida, e a cotacao e pedida agora.
+                    withAnimation(Motion.number) { wantsAlternate = true }
+                    Task { await portfolio.ensureReferencePrices(base: session.metadata.settings.currency) }
+                    return
+                }
                 withAnimation(Motion.number) { alternate = next }
             }
+            .onChange(of: canSwitch) { _, ready in
+                guard ready, wantsAlternate else { return }
+                withAnimation(Motion.number) {
+                    wantsAlternate = false
+                    alternate = true
+                }
+            }
+            .opacity(wantsAlternate ? 0.45 : 1)
             .sensoryFeedback(.selection, trigger: alternate)
             .accessibilityHint(alternateUnit == .brl ? "Toque para ver em reais" : "Toque para ver em dólar")
             .foregroundStyle(selection == nil ? tick : Palette.ink)
@@ -551,7 +574,26 @@ struct MarketChartSection: View {
             if !Task.isCancelled, shownPrice == nil { priceGaveUp = true }
         }
         .task(id: reloads) { await live() }
+        .task { await referencePrices() }
     }
+
+    /// Sem a cotacao do bitcoin nas duas moedas, a troca no preco nao tem com que converter, e a leitura da carteira so
+    /// pede de novo na proxima atualizacao dela. Com a tela aberta, ela e pedida de novo aqui, espacada (o CoinGecko sem
+    /// chave limita por IP): na hora, depois de 5, 15, 30 e 60 s, e dai a cada 60 s, ate chegar.
+    private func referencePrices() async {
+        var attempt = 0
+        while !Task.isCancelled, !canSwitch {
+            let delay = Self.referenceRetryDelays[min(attempt, Self.referenceRetryDelays.count - 1)]
+            if delay > 0 {
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled, !canSwitch else { return }
+            }
+            await portfolio.ensureReferencePrices(base: session.metadata.settings.currency)
+            attempt += 1
+        }
+    }
+
+    static let referenceRetryDelays: [Double] = [0, 5, 15, 30, 60]
 
     /// O preco que nao veio, em tempo limitado: a fonte respondeu sem preco, ou nao respondeu.
     @ViewBuilder
@@ -597,7 +639,9 @@ struct MarketChartSection: View {
 
     private func load() async {
         guard coingeckoID != nil || contractAsset != nil else { return }
-        if points.isEmpty { points = Self.seeded(seed, range: range) }
+        if points.isEmpty {
+            points = Self.seeded(seed, range: range, anchor: price ?? livePrice, currency: session.metadata.settings.currency)
+        }
         let quiet = emptyAnswer && points.count < 2
         let slow: Task<Void, Never>? = quiet ? Task {
             try? await Task.sleep(for: .milliseconds(600))
@@ -696,16 +740,30 @@ struct MarketChartSection: View {
 
     /// O comeco do grafico com a linha de 7 dias da lista: as ultimas 24 horas para 24h,
     /// a linha toda para 7 dias. Os pontos sao horarios e terminam agora.
-    static func seeded(_ hourly: [Double], range: ChartRange) -> [PricePoint] {
+    /// A linha do CoinGecko vem sempre em dolar, qualquer que seja a moeda pedida: ela e
+    /// ancorada no preco vivo (`anchor`, na moeda do usuario), com a ultima hora igual a ele
+    /// e o desenho mantido. E uma conversao por taxa fixa, so pelos segundos ate o grafico de
+    /// verdade chegar. Sem ancora, so serve para quem ve em dolar; nos outros, nada, e a tela
+    /// fica no carregando.
+    static func seeded(_ hourly: [Double], range: ChartRange, anchor: Double?, currency: String) -> [PricePoint] {
         let values: [Double]
         switch range {
         case .day: values = Array(hourly.suffix(25))
         case .week: values = hourly
         default: return []
         }
+        let scaled: [Double]
+        if let anchor, anchor.isFinite, anchor > 0, let last = values.last, last > 0 {
+            let rate = anchor / last
+            scaled = values.map { $0 * rate }
+        } else if currency.lowercased() == "usd" {
+            scaled = values
+        } else {
+            return []
+        }
         let now = Date()
-        return values.enumerated().map { index, price in
-            PricePoint(time: now.addingTimeInterval(-Double(values.count - 1 - index) * 3600), price: price)
+        return scaled.enumerated().map { index, price in
+            PricePoint(time: now.addingTimeInterval(-Double(scaled.count - 1 - index) * 3600), price: price)
         }
     }
 

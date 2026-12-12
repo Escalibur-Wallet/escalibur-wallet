@@ -26,11 +26,11 @@ enum DebugDemo {
     /// memoria desta sessao (`AppSession.debugCleanDemoControl`): nada disto vai para o disco, e outra carteira nao muda.
     static var foreignControlClean: Bool { enabled && arguments.contains("-sem-outra-chave") }
 
-    /// `-rede-gravada <pasta>` (so junto com `-demo`): a lista do Mercado e as redes de uma moeda (`CoinSearchStore.coin`)
-    /// leem as respostas gravadas do CoinGecko e do CoinPaprika na pasta (App/EscaliburWalletUITests/Fixtures/rede-gravada),
-    /// e nao a rede: os testes de interface que dependem delas nao caem quando a cota publica dos dois acaba neste Mac. So o
-    /// transporte muda: o HTTPClient (a lista de hosts, o teto da resposta), a leitura e as conferencias sao as de sempre, nos
-    /// bytes gravados. Qualquer outro pedido por este cliente falha como sem internet (`RecordedNetwork`).
+    /// `-rede-gravada <pasta>` (so junto com `-demo`): a lista do Mercado, as redes de uma moeda (`CoinSearchStore.coin`) e a
+    /// cotacao do bitcoin em cada moeda (`Portfolio.bitcoinPrices`) leem as respostas gravadas do CoinGecko e do CoinPaprika
+    /// na pasta (App/EscaliburWalletUITests/Fixtures/rede-gravada), e nao a rede: os testes de interface que dependem delas
+    /// nao caem quando a cota publica dos dois acaba neste Mac. So o transporte muda: o HTTPClient (a lista de hosts, o teto
+    /// da resposta), a leitura e as conferencias sao as de sempre, nos bytes gravados. Qualquer outro pedido por este cliente falha como sem internet (`RecordedNetwork`).
     static let recordedNetwork: HTTPClient? = {
         guard enabled, RecordedNetwork.folder != nil else { return nil }
         return HTTPClient.debugReplacingTransport(with: RecordedNetwork.self)
@@ -989,6 +989,14 @@ final class RecordedNetwork: URLProtocol, @unchecked Sendable {
             "coingecko-moeda-shiba-inu.json",
         "https://api.coinpaprika.com/v1/search/?q=SHIB&c=currencies&limit=20": "coinpaprika-busca-shib.json",
         "https://api.coinpaprika.com/v1/coins/shib-shiba-inu": "coinpaprika-moeda-shib-shiba-inu.json",
+        // A cotacao do bitcoin em cada moeda (`Portfolio.bitcoinPrices`): tocar no preco da moeda troca real e dolar so com ela.
+        // Pela rede de verdade, no teste completo, o CoinGecko e o CoinPaprika nao respondiam e o toque nao fazia nada (c-112).
+        "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=brl&include_24hr_change=true&precision=full":
+            "coingecko-preco-bitcoin-brl.json",
+        "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd&include_24hr_change=true&precision=full":
+            "coingecko-preco-bitcoin-usd.json",
+        "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=eur&include_24hr_change=true&precision=full":
+            "coingecko-preco-bitcoin-eur.json",
     ]
 
     /// A pasta das respostas, do argumento `-rede-gravada <pasta>`.
