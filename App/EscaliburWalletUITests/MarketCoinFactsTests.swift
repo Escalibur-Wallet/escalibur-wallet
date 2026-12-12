@@ -15,8 +15,9 @@ final class MarketCoinFactsTests: XCTestCase {
 
     func testCoinFacts() {
         let app = XCUIApplication()
-        // A lista do Mercado vem das respostas gravadas (`-rede-gravada`, como o CoinDetailTests): o limite do CoinGecko ao vivo
-        // derrubava este teste sem nada errado no app (11/12/2026).
+        // A lista do Mercado e o detalhe do bitcoin (faixa, maxima, oferta, "Sobre") vem das respostas gravadas (`-rede-gravada`,
+        // como o CoinDetailTests): o limite do CoinGecko ao vivo derrubava este teste sem nada errado no app (11/12/2026; o
+        // detalhe, no c-117).
         let recorded = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/rede-gravada")
         app.launchArguments = ["-reset", "-demo", "-tela", "mercado", "-rede-gravada", recorded.path]
         app.launch()

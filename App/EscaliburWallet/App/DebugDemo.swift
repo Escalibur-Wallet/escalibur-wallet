@@ -26,8 +26,8 @@ enum DebugDemo {
     /// memoria desta sessao (`AppSession.debugCleanDemoControl`): nada disto vai para o disco, e outra carteira nao muda.
     static var foreignControlClean: Bool { enabled && arguments.contains("-sem-outra-chave") }
 
-    /// `-rede-gravada <pasta>` (so junto com `-demo`): a lista do Mercado, as redes de uma moeda (`CoinSearchStore.coin`) e a
-    /// cotacao do bitcoin em cada moeda (`Portfolio.bitcoinPrices`) leem as respostas gravadas do CoinGecko e do CoinPaprika
+    /// `-rede-gravada <pasta>` (so junto com `-demo`): a lista do Mercado, as redes de uma moeda (`CoinSearchStore.coin`), a
+    /// cotacao do bitcoin em cada moeda (`Portfolio.bitcoinPrices`) e o detalhe da pagina da moeda (`MarketFacts`) leem as respostas gravadas do CoinGecko e do CoinPaprika
     /// na pasta (App/EscaliburWalletUITests/Fixtures/rede-gravada), e nao a rede: os testes de interface que dependem delas
     /// nao caem quando a cota publica dos dois acaba neste Mac. So o transporte muda: o HTTPClient (a lista de hosts, o teto
     /// da resposta), a leitura e as conferencias sao as de sempre, nos bytes gravados. Qualquer outro pedido por este cliente falha como sem internet (`RecordedNetwork`).
@@ -997,6 +997,10 @@ final class RecordedNetwork: URLProtocol, @unchecked Sendable {
             "coingecko-preco-bitcoin-usd.json",
         "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=eur&include_24hr_change=true&precision=full":
             "coingecko-preco-bitcoin-eur.json",
+        // O detalhe do bitcoin na pagina da moeda (MarketService.geckoDetails, pela `MarketFacts`): faixa de 24 horas, maxima
+        // historica, oferta e "Sobre". Pela rede de verdade, no teste completo, as duas fontes falhavam e a pagina ficava sem eles (c-117).
+        "https://api.coingecko.com/api/v3/coins/bitcoin?localization=true&tickers=false&market_data=true&community_data=false&developer_data=false&sparkline=false":
+            "coingecko-detalhe-bitcoin.json",
     ]
 
     /// A pasta das respostas, do argumento `-rede-gravada <pasta>`.

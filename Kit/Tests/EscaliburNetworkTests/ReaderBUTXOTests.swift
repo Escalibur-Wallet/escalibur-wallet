@@ -41,12 +41,17 @@ struct ReaderBUTXOTests {
         return transport
     }
 
+    /// O `hedge` dos testes com todos os provedores respondendo na hora, que contam os pedidos de cada um: com o padrao (2 s),
+    /// a suite inteira carregava a maquina, uma resposta de mentira passava disso e o endereco ia tambem ao provedor seguinte
+    /// (o certo no app, e a contagem errada no teste: c-117). Os testes do `hedge` usam os deles (`scanHedge`, 50 ms na sonda).
+    static let healthyHedge: Duration = .seconds(600)
+
     @Test("Gap limit 20 em cada cadeia, um endereco por consulta, nunca a xpub")
     func discovery() async throws {
         let account = try T.abandonAccount()
         let transport = try Self.discoveryTransport(account: account)
         let reader = try UTXOReader(chain: .bitcoin, transport: transport, providers: T.esploraProviders)
-        let found = try await reader.discover(account)
+        let found = try await reader.discover(account, hedge: Self.healthyHedge)
 
         #expect(found.usedReceiveIndices == [0, 1, 5])
         #expect(found.usedChangeIndices == [0])
@@ -81,7 +86,7 @@ struct ReaderBUTXOTests {
         let transport = try Self.discoveryTransport(account: account)
         let reader = try UTXOReader(chain: .bitcoin, transport: transport, providers: T.esploraProviders)
         let known: Set<DerivationPath> = [try account.address(change: false, index: 0).path, try account.address(change: false, index: 1).path]
-        let found = try await reader.discover(account, knownUsed: known)
+        let found = try await reader.discover(account, knownUsed: known, hedge: Self.healthyHedge)
         #expect(found.usedReceiveIndices == [0, 1, 5])
         #expect(transport.requests.count == 45)
     }
@@ -262,8 +267,8 @@ struct ReaderBUTXOTests {
         let account = try T.abandonAccount()
         let transport = try Self.probeTransport(account: account, used: [(false, 0)])
         let reader = try UTXOReader(chain: .bitcoin, transport: transport, providers: T.esploraProviders)
-        #expect(try await reader.usageProbe(address: T.abandonReceive0) == true)
-        #expect(try await reader.usageProbe(address: try account.address(change: false, index: 1).address) == false)
+        #expect(try await reader.usageProbe(address: T.abandonReceive0, hedge: Self.healthyHedge) == true)
+        #expect(try await reader.usageProbe(address: try account.address(change: false, index: 1).address, hedge: Self.healthyHedge) == false)
         #expect(transport.requests.count == 2)
     }
 
@@ -392,7 +397,10 @@ struct ReaderBUTXOTests {
         #expect(Endpoints.dogecoin.map(\.name) == Self.dogeProviders.map(\.name))
         let account = try T.abandonAccount(chain: .dogecoin, kind: .p2pkh)
         let healthy = try Self.dogeTransport()
-        let found = try await UTXOReader(chain: .dogecoin, transport: healthy, providers: Self.dogeProviders).discover(account)
+        // Com o `hedge` longo (`healthyHedge`): na suite inteira uma resposta de mentira passou dos 2 s e o endereco foi tambem a
+        // SoChain (a Bitcore com 21, c-117).
+        let found = try await UTXOReader(chain: .dogecoin, transport: healthy, providers: Self.dogeProviders)
+            .discover(account, hedge: Self.healthyHedge)
         #expect(found.scanned.count == 40 && found.used.isEmpty)
         #expect(Set(healthy.requests.compactMap(\.url.host)) == ["bitcore.test", "sochain.test"])
         // Cada dono ve a metade: os indices pares na Bitcore, os impares na SoChain, sem endereco repetido entre os dois.
@@ -449,7 +457,7 @@ struct ReaderBUTXOTests {
         transport.on("sochain.test/api/v3/network_info/DOGE", data: try T.fixture("sochain-doge-network-info.json"))
         transport.on("cypher.test/v1/doge/main", data: try T.fixture("blockcypher-doge-chain.json"))
         let reader = try UTXOReader(chain: .dogecoin, transport: transport, providers: Self.dogeProviders)
-        _ = try await reader.history(discovery)
+        _ = try await reader.history(discovery, hedge: Self.healthyHedge)
 
         // Cada endereco usado foi a um dono so, o mesmo da varredura: indice par na Bitcore, impar na SoChain (recebimento e
         // troco pela mesma regra). Nenhum foi aos dois, nem a Blockcypher ou a Blockchair.
@@ -482,7 +490,7 @@ struct ReaderBUTXOTests {
                 transport.onPrefix("\(host)/api/address/") { _, _ in Data("[]".utf8) }
             }
             let reader = try UTXOReader(chain: .bitcoin, transport: transport, providers: providers)
-            _ = try await reader.history(bitcoin)
+            _ = try await reader.history(bitcoin, hedge: Self.healthyHedge)
             let hosts = Self.hosts(transport, of: bitcoin)
             for address in bitcoin.used {
                 let owner = ["esplora-a.test", "esplora-b.test", "esplora-c.test"][Int(address.index) % 3]
@@ -508,7 +516,7 @@ struct ReaderBUTXOTests {
             return transport
         }
         let healthy = try ltcTransport()
-        _ = try await UTXOReader(chain: .litecoin, transport: healthy, providers: litecoin).history(discovery)
+        _ = try await UTXOReader(chain: .litecoin, transport: healthy, providers: litecoin).history(discovery, hedge: Self.healthyHedge)
         let hosts = Self.hosts(healthy, of: discovery)
         for address in discovery.used {
             let owner = address.index % 2 == 0 ? "ltc-space.test" : "ltc-bb.test"
@@ -522,7 +530,7 @@ struct ReaderBUTXOTests {
         reader.benchLatency = .seconds(600)
         await reader.pool.reportFailure(litecoin[1], error: HTTPClient.Failure.status(429))
         #expect(await reader.pool.benched(litecoin[1]) != nil)
-        _ = try await reader.history(discovery)
+        _ = try await reader.history(discovery, hedge: Self.healthyHedge)
         #expect(Self.hosts(alone, of: discovery).values.allSatisfy { $0 == ["ltc-space.test"] })
     }
 

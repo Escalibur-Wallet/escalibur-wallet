@@ -5,8 +5,8 @@ import SwiftUI
 /// faixa de 24 horas, maxima historica, oferta e um "Sobre" curto.
 ///
 /// Os tres numeros da lista aparecem na hora; o resto chega quando a pagina abre
-/// (`MarketService.coinDetails`, guardado por 5 minutos) e so o que a fonte entregou
-/// aparece. Nenhum link e tocavel por enquanto.
+/// (`MarketService.coinDetails`, guardado por 5 minutos, e pedido de novo enquanto a pagina
+/// fica aberta se nao veio) e so o que a fonte entregou aparece. Nenhum link e tocavel por enquanto.
 struct MarketFacts: View {
     @Environment(AppSession.self) private var session
     let coin: MarketCoin
@@ -41,10 +41,45 @@ struct MarketFacts: View {
     }
 
     private func load() async {
+        #if DEBUG
+        // `-rede-gravada`: as respostas gravadas dos testes de interface, como no Mercado (`DebugDemo.recordedMarket`).
+        let market = DebugDemo.recordedMarket ?? MarketService.shared
+        #else
+        let market = MarketService.shared
+        #endif
+        let id = coin.id
+        let currency = session.metadata.settings.currency
         loading = true
-        defer { loading = false }
-        details = try? await MarketService.shared.coinDetails(id: coin.id, currency: session.metadata.settings.currency)
+        await Self.keepLoading(fetch: { try? await market.coinDetails(id: id, currency: currency) }) { found in
+            details = found
+            loading = false
+        }
     }
+
+    /// Sem as duas fontes na hora em que a pagina abriu, o resto da pagina nunca aparecia (B-APP-4). Com a pagina aberta,
+    /// o detalhe e pedido de novo, espacado (o CoinGecko sem chave limita por IP): na hora, depois de 5, 15, 30 e 60 s, e
+    /// dai a cada 60 s, ate chegar ou o `.task` cancelar (saiu da pagina ou trocou a moeda). A primeira resposta vai para
+    /// `shown` mesmo vazia (o rodape diz que nao carregou); as seguintes, so quando trazem o detalhe. O ultimo bom,
+    /// marcado como antigo, conta como carregado.
+    static func keepLoading<Value>(
+        fetch: () async -> Value?,
+        pause: (Double) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+        shown: (Value?) -> Void
+    ) async {
+        var attempt = 0
+        while true {
+            let found = await fetch()
+            // Cancelado no meio do pedido (trocou a moeda): quem responde agora e o `.task` novo, e este nao escreve por cima.
+            guard !Task.isCancelled else { return }
+            if attempt == 0 || found != nil { shown(found) }
+            guard found == nil, !Task.isCancelled else { return }
+            do { try await pause(retryDelays[min(attempt, retryDelays.count - 1)]) } catch { return }
+            guard !Task.isCancelled else { return }
+            attempt += 1
+        }
+    }
+
+    static let retryDelays: [Double] = [5, 15, 30, 60]
 
     // MARK: Mercado
 
