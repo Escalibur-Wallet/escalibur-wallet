@@ -518,11 +518,12 @@ struct OpenOrdersSection: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// A nota da linha: nas gemeas, o risco de vender o dobro (e o "sem saldo", se algum livro nao cobre agora).
+    /// A nota da linha: nas gemeas, so o "sem saldo", se algum livro nao cobre agora. O risco de vender o dobro
+    /// (`DualLimitTexts.pairNote`) fica na folha da ordem, abaixo do quadro: na lista o texto era grande demais (pedido do
+    /// dono, 13/12/2026).
     static func rowNote(_ row: OpenOrderRow) -> String? {
         guard case .pair(let cow, let oneInch) = row else { return venueNote(row.lead) }
-        let unfunded = cow.unfunded || oneInch.unfunded ? [DualLimitTexts.unfunded] : []
-        return (unfunded + [DualLimitTexts.pairNote]).joined(separator: " ")
+        return cow.unfunded || oneInch.unfunded ? DualLimitTexts.unfunded : nil
     }
 
     private func openRow(_ row: OpenOrderRow) -> some View {
@@ -642,6 +643,13 @@ struct OpenOrdersSection: View {
                     .padding(.horizontal, Space.md)
                     .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Palette.rail))
                     .padding(.top, Space.md)
+                    // As gemeas: o risco de vender o dobro, que saiu da linha da lista (pedido do dono, 13/12/2026).
+                    if isPair {
+                        Text(DualLimitTexts.pairNote)
+                            .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("ordem-nota-duas")
+                    }
                     if !canSign {
                         Text("Esta carteira só acompanha: para mudar ou cancelar, abra a carteira que assina.")
                             .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)

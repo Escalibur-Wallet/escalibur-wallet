@@ -89,14 +89,12 @@ struct WordKeyboardView: View {
                     } else {
                         Color.clear.frame(width: unit * 2.5, height: Self.keyHeight)
                     }
-                    // O nome do teclado abre a explicacao dele (pedido do dono, 16/10/2026).
+                    // O nome do teclado abre a explicacao dele (pedido do dono, 16/10/2026). O proprio selo (cadeado e nome)
+                    // e o botao, sem o icone de informacao ao lado (pedido do dono, 13/12/2026).
                     Button { if !demo { model.info() } } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "lock.fill").font(.system(size: 11, weight: .semibold))
                             Text("Safe Keyboard").typeStyle(.note)
-                            if model.offersInfo {
-                                Image(systemName: "info.circle").font(.system(size: 12, weight: .semibold))
-                            }
                         }
                         .foregroundStyle(Palette.inkMuted)
                         .frame(maxWidth: .infinity, minHeight: Self.keyHeight)
@@ -105,6 +103,7 @@ struct WordKeyboardView: View {
                     .buttonStyle(.plain)
                     .disabled(!model.offersInfo || demo)
                     .accessibilityLabel(Text("Sobre o Safe Keyboard"))
+                    .accessibilityHint(Text("Abre a explicação do teclado"))
                     .accessibilityIdentifier("teclado-sobre")
                     key(width: unit * 2.5, enabled: model.canSubmit, label: String(localized: "Seguinte"), identifier: "teclado-seguinte", strong: true) {
                         model.submit()

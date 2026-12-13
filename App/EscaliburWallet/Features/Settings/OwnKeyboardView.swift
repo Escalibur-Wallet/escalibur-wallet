@@ -255,11 +255,11 @@ struct KeyboardInfoSheet: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                // A animacao e a do teclado das palavras: no de texto, ela mostraria outro teclado.
-                if kind != .text {
-                    KeyboardDemo(surface: Palette.void).padding(.top, Space.md)
-                }
-                Text("Safe Keyboard").typeStyle(.title).foregroundStyle(Palette.ink).padding(.top, kind == .text ? Space.md : Space.lg)
+                // A explicacao de antes, a do estilo dos Ajustes, com a animacao do teclado em cima, em todo campo (pedido do
+                // dono, 13/12/2026): desde 02/12/2026 o campo de texto abria uma versao sem ela. O que cada ponto diz continua
+                // o que e verdade em cada campo (`Kind`).
+                KeyboardDemo(surface: Palette.void).padding(.top, Space.md)
+                Text("Safe Keyboard").typeStyle(.title).foregroundStyle(Palette.ink).padding(.top, Space.lg)
                 Text(kind == .text ? String(localized: "Desenhado pelo próprio app para os campos de texto, no lugar do teclado do iPhone.")
                      : String(localized: "Feito para a segurança das palavras: desenhado pelo próprio app, no lugar do teclado do iPhone."))
                     .typeStyle(.body).foregroundStyle(Palette.inkSoft).padding(.top, Space.xs)

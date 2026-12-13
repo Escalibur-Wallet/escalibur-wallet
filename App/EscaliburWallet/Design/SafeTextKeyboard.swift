@@ -307,14 +307,12 @@ struct SafeTextKeyboardView: View {
 
     private var bar: some View {
         HStack(spacing: 6) {
-            // O nome do teclado abre a explicacao dele, como no teclado das palavras (pedido do dono, 01/12/2026).
+            // O nome do teclado abre a explicacao dele, como no teclado das palavras (pedido do dono, 01/12/2026). O proprio
+            // selo (cadeado e nome) e o botao, sem o icone de informacao ao lado (pedido do dono, 13/12/2026).
             Button { model.info() } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "lock.fill").font(.system(size: 11, weight: .semibold))
                     Text("Safe Keyboard").typeStyle(.note)
-                    if model.offersInfo {
-                        Image(systemName: "info.circle").font(.system(size: 12, weight: .semibold))
-                    }
                 }
                 .frame(height: Self.barHeight)
                 .contentShape(Rectangle())
@@ -322,6 +320,7 @@ struct SafeTextKeyboardView: View {
             .buttonStyle(.plain)
             .disabled(!model.offersInfo)
             .accessibilityLabel(Text("Sobre o Safe Keyboard"))
+            .accessibilityHint(Text("Abre a explicação do teclado"))
             .accessibilityIdentifier("safe-sobre")
             Spacer(minLength: 0)
             Button { model.dismiss() } label: {
