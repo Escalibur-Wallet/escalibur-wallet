@@ -191,4 +191,24 @@ struct TradeAmountInputTests {
         // BNB: USDC com 18 casas.
         #expect(brazil.typedAmount("1.000", decimals: 18) == BigUInt(1_000) * BigUInt.power(of: 10, 18))
     }
+
+    @Test("Campo com o milhar antigo (a tela ainda nao reagrupou): a tecla continua tecla, nunca 'Use ponto'")
+    func staleGroupingIsTyping() {
+        let en = Self.english, br = Self.brazil
+        // Apagou logo depois de um milhar (o guardado nao mudou, a tela ficou sem ele) e apagou de novo.
+        #expect(TradeAmountInput.edited("7925,494,222.008417", from: "72925494222.008417", grouped: true, style: en) == "7925494222.008417")
+        // Duas teclas antes de a tela reagrupar.
+        #expect(TradeAmountInput.edited("1,23456", from: "12345", grouped: true, style: en) == "123456")
+        #expect(TradeAmountInput.edited("1.23456", from: "12345", grouped: true, style: br) == "123456")
+        // O segundo decimal, ignorado, ficou na tela.
+        #expect(TradeAmountInput.edited("1,234.5.6", from: "1234.5", grouped: true, style: en) == "1234.56")
+        #expect(TradeAmountInput.edited("1,234.5.", from: "1234.5", grouped: true, style: en) == "1234.5")
+        #expect(TradeAmountInput.fieldNote(TradeAmountInput.edited("1,23456", from: "12345", grouped: true, style: en), decimals: 9, style: en) == nil)
+        // O colado de verdade continua indo ao leitor, e o ambiguo continua recusado.
+        #expect(TradeAmountInput.edited("1.5", from: "1", grouped: true, style: br) == "1.5")
+        #expect(TradeAmountInput.edited("1.5.25", from: "1.5", grouped: true, style: en) == "1.5.25")
+        #expect(TradeAmountInput.edited("1.5", from: "", grouped: true, style: br) == "1.5")
+        // O Android (sem milhar no campo) nao passa por aqui.
+        #expect(TradeAmountInput.edited("1,23456", from: "12345", grouped: false, style: en) == "1,23456")
+    }
 }

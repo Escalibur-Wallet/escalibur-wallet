@@ -86,6 +86,8 @@ public enum TradeAmountInput {
             let decimal = Character(style.decimal)
             return limited(String(new.filter { isDigit($0) || $0 == decimal }))
         }
+        // O campo ainda mostrava um milhar antigo (13/12/2026): a tecla continua tecla, e nao vira texto colado.
+        if grouped, isClean(raw, style: style), let healed = staleGrouping(new, old: old, raw: raw, style: style) { return healed }
         // Colado: o leitor decide.
         var candidate = limited(new.filter { !" \u{00A0}\u{202F}\u{2009}\n\t".contains($0) })
         guard !candidate.isEmpty else { return candidate }
@@ -131,6 +133,36 @@ public enum TradeAmountInput {
         case ".": return kitText("Não entendi este número. Use ponto nas casas decimais.")
         default: return kitText("Não entendi este número.")
         }
+    }
+
+    /// O campo nem sempre mostra `shown(raw)` quando a tecla seguinte chega (13/12/2026, o dono via "Use ponto nas casas
+    /// decimais" digitando a quantidade da ordem limite): apagar logo depois de um milhar tira so o milhar e o guardado nao
+    /// muda, o segundo decimal ignorado fica na tela, e duas teclas rapidas chegam antes de a tela reagrupar. A tecla
+    /// seguinte entao difere da tela certa por mais de um caractere, ia ao leitor como texto colado, e o leitor recusava o
+    /// milhar fora do lugar que a propria tela tinha posto.
+    ///
+    /// Vale como tecla, e nao como colado, so quando: o texto tem apenas algarismos, o milhar e o decimal da regiao; nao tem
+    /// mais milhares do que a tela mostrava (o colado "1.5" depois de "1" no Brasil traz um a mais e continua indo ao
+    /// leitor); e, sem os milhares, difere do guardado por um caractere so. O segundo decimal que a tecla ignorada deixou na
+    /// tela sai. `nil`: nao e o caso, o leitor decide.
+    static func staleGrouping(_ new: String, old: String, raw: String, style: NumberStyle) -> String? {
+        guard style.groupSeparator.count == 1, style.decimal.count == 1 else { return nil }
+        let group = Character(style.groupSeparator), decimal = Character(style.decimal)
+        guard group != decimal, new.allSatisfy({ isDigit($0) || $0 == group || $0 == decimal }),
+              new.filter({ $0 == group }).count <= old.filter({ $0 == group }).count
+        else { return nil }
+        var stripped = new.filter { $0 != group }
+        switch stripped.filter({ $0 == decimal }).count {
+        case 0, 1:
+            break
+        case 2 where raw.contains(decimal):
+            guard let last = stripped.lastIndex(of: decimal) else { return nil }
+            stripped.remove(at: last)
+        default:
+            return nil
+        }
+        guard stripped == raw || singleEdit(Array(stripped), of: Array(raw)) != nil, isClean(stripped, style: style) else { return nil }
+        return limited(stripped)
     }
 
     private static func limited(_ text: String) -> String { String(text.prefix(maximumLength)) }
