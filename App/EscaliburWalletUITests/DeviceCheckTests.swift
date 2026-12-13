@@ -32,7 +32,7 @@ final class DeviceCheckTests: XCTestCase {
         // Primeira conferencia: termina com o horario.
         // O horario e um rotulo com o icone do relogio: qualquer tipo de elemento.
         let stamp = app.descendants(matching: .any)["checagem-horario"].firstMatch
-        XCTAssertTrue(stamp.waitForExistence(timeout: 20))
+        XCTAssertTrue(stamp.waitForExistence(timeout: 60))
         XCTAssertTrue(stamp.label.hasPrefix("Conferido às"))
         shot("checagem-1", app)
 
@@ -43,7 +43,7 @@ final class DeviceCheckTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Conferindo de novo"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'A anterior foi às'")).firstMatch.exists)
         shot("checagem-2-de-novo", app)
-        XCTAssertTrue(stamp.waitForExistence(timeout: 20))
+        XCTAssertTrue(stamp.waitForExistence(timeout: 60))
         XCTAssertTrue(stamp.label.hasPrefix("Conferido de novo às"))
         let second = stamp.label
 

@@ -26,7 +26,7 @@
     "EscaliburWallet.xcodeproj/project.xcworkspace/xcshareddata/WorkspaceSettings.xcsettings": "1217e88c0f6d47ddc1282863891735f7ecb21fef803b2834ac186fa9b6d597e0",
     "EscaliburWallet.xcodeproj/xcshareddata/xcschemes/EscaliburWallet.xcscheme": "93c098486d5212db927725bc95a4a5f0d1ea7571d19829e266d88eaa59998656",
     "tools/versoes/versoes.swift": "3ed04434d375445b8cea4530034a5ba62a5c16650bb6735c9de6399222e721b8",
-    "tools/verificar.sh": "953a0838a975329d7c7eba66e0dc4266c641d9fb0e0648f04d9dca2896a8714d",
+    "tools/verificar.sh": "685ed88de7d077c299dce178ad23e1d35e0cde452cbbe8fdaa0d268c00e7e1e7",
     "tools/codigo.py": "8b9177f894858956c6b888669f6a76b52f24736b8759e5ea1d4085b99252e0dd",
     ".xcode-version": "8fdab257cb1a860a6416eadf25c0ae8ddf3af194de2b8e8003c9e974a8f33644",
     ".github/workflows/verificar.yml": "eddfca1f5183fb3cc22e9b5d2e23700c4cbfec0afb3af1fb1073ffe655728172",

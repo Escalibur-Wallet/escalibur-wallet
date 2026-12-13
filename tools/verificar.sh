@@ -36,6 +36,10 @@ cd "$(dirname "$0")/.." || exit 1
 falhas=0
 aviso() { echo "  ✗ $1"; falhas=$((falhas + 1)); }
 ok() { echo "  ✓ $1"; }
+# O `grep -q` no fim de um pipe sai no primeiro achado; quem escrevia ainda tinha saida, morria de SIGPIPE e, com o
+# pipefail, o pipe inteiro contava como falha: alarme falso numa conferencia "tem de ter" (a trava do teclado no --binario,
+# c-126) e, pior, aprovacao numa conferencia "nao pode ter" (`! ... | grep -q`). O `gq` le a entrada ate o fim.
+gq() { grep "$@" > /dev/null; }
 secao() { echo; echo "$1"; }
 
 CORE=Kit/Sources/EscaliburCore
@@ -109,7 +113,7 @@ conferir_simbolos_do_c() {
     fi
     if [ -z "$desmonte" ]; then
         aviso "desmonte do C cego no $plataforma_dita"
-    elif echo "$desmonte" | grep -qE '[[:space:]](svc|hvc|smc|syscall|sysenter)([[:space:]]|$)'; then
+    elif echo "$desmonte" | gq -E '[[:space:]](svc|hvc|smc|syscall|sysenter)([[:space:]]|$)'; then
         perigosos="$perigosos chamada-direta-ao-kernel"
     fi
     novos=$(comm -23 <(echo "$atuais" | sort -u) <(grep "^$plataforma " simbolos-c.lock 2>/dev/null | sort -u) | awk '{print $2}' | tr '\n' ' ')
@@ -779,7 +783,7 @@ achados=$(procurar 'NSClassFromString|NSSelectorFromString|objc_getClass|objc_lo
 achados=$(procurar 'import (EscaliburKeys|EscaliburNetwork|EscaliburEngines|Security|LocalAuthentication|CoreBluetooth|CoreNFC|ExternalAccessory|IOKit)\b|SecItem[A-Z]|SecKey[A-Z]|SecAccessControl|LAContext|RootKeyVault|WalletVault|WalletSecret|SecretStore|KeychainStore|Signer\b|HDKey|Mnemonic' "$COLD")
 [ -n "$achados" ] && { aviso "a carteira fria enxerga a carteira quente, o chaveiro ou o radio"; echo "$achados"; } || ok "a carteira fria nao enxerga chaves, cofre, chaveiro nem radio"
 deps_fria=$(awk '/name: "EscaliburCold"/{f=1} f&&/dependencies/{print; exit}' Kit/Package.swift)
-[ -n "$deps_fria" ] && ! echo "$deps_fria" | grep -qE 'EscaliburKeys|EscaliburNetwork|EscaliburEngines' \
+[ -n "$deps_fria" ] && ! echo "$deps_fria" | gq -E 'EscaliburKeys|EscaliburNetwork|EscaliburEngines' \
     && ok "EscaliburCold so depende do nucleo e das redes (o compilador garante)" || aviso "EscaliburCold depende de chaves, rede ou motores no Package.swift"
 
 # O app (iOS e Android), o widget e os motores tambem nao abrem conexao propria nem montam
@@ -806,9 +810,9 @@ achados=$(procurar 'import EscaliburKeys|SecureBytes|WalletSecret|RootKeyVault|W
 achados=$(procurar 'import (Security|LocalAuthentication|EscaliburKeys)\b|SecItem[A-Z]|SecKey[A-Z]|SecAccessControl|LAContext' "$NET" "$ENG")
 [ -n "$achados" ] && { aviso "rede ou motores tocam chaveiro, Secure Enclave ou biometria"; echo "$achados"; } || ok "rede e motores nao tocam chaveiro, Secure Enclave nem biometria"
 deps_motores=$(awk '/name: "EscaliburEngines"/{f=1} f&&/dependencies/{print; exit}' Kit/Package.swift)
-echo "$deps_motores" | grep -q 'EscaliburKeys' && aviso "EscaliburEngines depende de EscaliburKeys no Package.swift" || ok "EscaliburEngines nao depende de EscaliburKeys (o compilador garante)"
+echo "$deps_motores" | gq 'EscaliburKeys' && aviso "EscaliburEngines depende de EscaliburKeys no Package.swift" || ok "EscaliburEngines nao depende de EscaliburKeys (o compilador garante)"
 deps_rede=$(awk '/name: "EscaliburNetwork"/{f=1} f&&/dependencies/{print; exit}' Kit/Package.swift)
-echo "$deps_rede" | grep -q 'EscaliburKeys' && aviso "EscaliburNetwork depende de EscaliburKeys no Package.swift" || ok "EscaliburNetwork nao depende de EscaliburKeys (o compilador garante)"
+echo "$deps_rede" | gq 'EscaliburKeys' && aviso "EscaliburNetwork depende de EscaliburKeys no Package.swift" || ok "EscaliburNetwork nao depende de EscaliburKeys (o compilador garante)"
 
 achados=$(procurar 'SecureBytes|WalletSecret|RootKeyVault|WalletVault|KeychainStore|SecureEnclaveWrapper|Signer\b|Mnemonic|HDKey|SecretStore' "$ENG")
 [ -n "$achados" ] && { aviso "os motores enxergam segredo, cofre ou assinador"; echo "$achados"; } || ok "os motores so usam dado publico do modulo de chaves"
@@ -891,7 +895,7 @@ fi
 achados=$(swift_em "$APP" "$APPA" "$NET" "$CORE" "$CHAINS" "$KEYS" | grep -v "$APPA/TesteTLS.swift" | xargs grep -nE '"http://' 2>/dev/null)
 [ -n "$achados" ] && { aviso "http sem TLS"; echo "$achados"; } || ok "nenhum http sem TLS"
 
-if /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSAllowsArbitraryLoads" "$APP/Resources/Info.plist" 2>/dev/null | grep -q true; then
+if /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity:NSAllowsArbitraryLoads" "$APP/Resources/Info.plist" 2>/dev/null | gq true; then
     aviso "ATS com NSAllowsArbitraryLoads ligado"
 elif grep -qE 'NSExceptionAllowsInsecureHTTPLoads|NSAllowsLocalNetworking' "$APP/Resources/Info.plist"; then
     aviso "ATS com excecao"
@@ -904,7 +908,7 @@ fi
 [ -s hosts.lock ] && [ -f "$NET/AllowedHosts.swift" ] && [ "$(texto_allowed_hosts)" = "$(cat "$NET/AllowedHosts.swift")" ] \
     && ok "o cliente HTTP recusa em tempo de execucao todo host fora do hosts.lock (AllowedHosts.swift igual ao gerado)" \
     || aviso "AllowedHosts.swift difere do hosts.lock (rode --atualizar-hosts)"
-codigo_vivo "$NET/HTTPClient.swift" | grep -q 'allowedHosts.contains(host)' && ok "HTTPClient confere o host de toda requisicao" || aviso "HTTPClient deixou de conferir o host"
+codigo_vivo "$NET/HTTPClient.swift" | gq 'allowedHosts.contains(host)' && ok "HTTPClient confere o host de toda requisicao" || aviso "HTTPClient deixou de conferir o host"
 # O HostsPermitidos.kt inteiro igual ao que o gerador escreve: uma linha a mais depois da lista nao entra.
 [ -s hosts.lock ] && [ -f "$HOSTS_KT" ] && [ "$(texto_hosts_permitidos_kt)" = "$(cat "$HOSTS_KT")" ] \
     && ok "o transporte do Android recusa em tempo de execucao todo host fora do hosts.lock, menos os so do iPhone ($hosts_so_do_iphone) (HostsPermitidos.kt)" \
@@ -952,7 +956,7 @@ cjni=Kit/Sources/Android/CJNI
 # passava (segunda passada da auditoria de 03/11/2026). So os builds ficam de fora.
 achados=$(find App Kit \( -path Kit/.build -o -path Kit/.swiftpm \) -prune -o -type f \( "${nao_swift[@]}" \) -not -path "Kit/Sources/CArgon2/*" -not -path "Kit/Sources/CSecp256k1/*" -not -path "Kit/Sources/SwiftCrypto/*" -print 2>/dev/null \
     | while read -r fonte; do
-        [[ "$fonte" == *.metal ]] && printf '%s\n' $metal_permitidos | grep -qxF "$fonte" && continue
+        [[ "$fonte" == *.metal ]] && printf '%s\n' $metal_permitidos | gq -xF "$fonte" && continue
         [[ "$fonte" == "$cjni/CJNI.c" || "$fonte" == "$cjni/include/CJNI.h" ]] && continue
         echo "$fonte"
     done)
@@ -1005,10 +1009,10 @@ vistos=""; pares=""
 while IFS='|' read -r alvo linha; do
     [ -z "$alvo$linha" ] && continue
     case "$alvo" in CArgon2|CSecp256k1) vistos="$vistos $alvo" ;; *) problemas="$problemas; unsafeFlags no alvo ${alvo:-desconhecido}"; continue ;; esac
-    echo "$linha" | grep -qE '^[[:space:]]*\.unsafeFlags\(\[("[^"]+", )*"[^"]+"\], \.when\(platforms: \[\.iOS, \.macOS\]\)\),?[[:space:]]*$' \
+    echo "$linha" | gq -E '^[[:space:]]*\.unsafeFlags\(\[("[^"]+", )*"[^"]+"\], \.when\(platforms: \[\.iOS, \.macOS\]\)\),?[[:space:]]*$' \
         || { problemas="$problemas; $alvo: unsafeFlags fora da forma literal de uma linha presa a iOS e macOS"; continue; }
     while IFS= read -r flag; do
-        printf '%s\n' $flags_c | grep -qxF -- "$flag" || problemas="$problemas; $alvo: flag fora da lista ($flag)"
+        printf '%s\n' $flags_c | gq -xF -- "$flag" || problemas="$problemas; $alvo: flag fora da lista ($flag)"
         [ "$flag" = "-O3" ] && [ "$alvo" != "CArgon2" ] && problemas="$problemas; -O3 fora do CArgon2"
         pares="$pares $alvo:$flag"
     done < <(echo "$linha" | grep -oE '"[^"]+"' | tr -d '"')
@@ -1020,7 +1024,7 @@ done
 [ -n "$problemas" ] && aviso "flags de compilacao fora da excecao da regra 27: ${problemas#; }" \
     || ok "flags de compilacao so no C vendorizado: pilha zerada e alocador por tipo nos dois, -O3 so no Argon2"
 # E no Android, a pilha zerada no C vai pelo script do nucleo (o clang do NDK nao tem o alocador por tipo).
-codigo tools/android/compilar-nucleo.sh | grep -q -- '-Xcc -ftrivial-auto-var-init=zero' \
+codigo tools/android/compilar-nucleo.sh | gq -- '-Xcc -ftrivial-auto-var-init=zero' \
     && ok "pilha zerada no C tambem no nucleo do Android (compilar-nucleo.sh)" || aviso "compilar-nucleo.sh sem -ftrivial-auto-var-init=zero"
 # Enhanced Security (Xcode 26) no projeto inteiro. Os quatro ajustes so aparecem na forma
 # simples e valendo YES, onde quer que estejam: um NO (ou um condicional por SDK ou
@@ -1595,7 +1599,7 @@ fi
 achados=$(procurar 'hardenedBiometryAny|kand\.qualquer' "$APP")
 [ -n "$achados" ] && { aviso "o app nomeia a kand.qualquer"; echo "$achados"; } || ok "o app nao nomeia a kand.qualquer"
 # O Keychain so existe no iPhone (no Android, o cofre e o Keystore, conferido nas regras do Android).
-if ! codigo_vivo_ios "$KEYS/SecretStore.swift" | grep -q 'kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly'; then aviso "WhenPasscodeSetThisDeviceOnly sumiu"; else ok "itens em WhenPasscodeSetThisDeviceOnly"; fi
+if ! codigo_vivo_ios "$KEYS/SecretStore.swift" | gq 'kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly'; then aviso "WhenPasscodeSetThisDeviceOnly sumiu"; else ok "itens em WhenPasscodeSetThisDeviceOnly"; fi
 # A unica excecao (simulador) precisa estar atras de targetEnvironment(simulator).
 excecao=$(awk '/#if targetEnvironment\(simulator\)/{d=1} /#else|#endif/{d=0} /kSecAttrAccessibleWhenUnlockedThisDeviceOnly/{ if(!d) print FILENAME": "NR }' "$KEYS/SecretStore.swift")
 [ -n "$excecao" ] && { aviso "classe de simulador fora do bloco de simulador"; echo "$excecao"; } || ok "a excecao do simulador so compila para simulador"
@@ -1647,7 +1651,7 @@ achados=$( { procurar '\.phrase[[:space:]]*\(' "$APP" | grep -vE '\bentry\.phras
              # frase guardada numa variavel para chamar depois.
              for f in $(swift_em "$APP" | grep -vE "^$APP/(App/AppSession|Features/Settings/HardenedModeView)\.swift$"); do
                  codigo_vivo_ios "$f" | tr '\n' ' ' | sed -E 's/vault:[[:space:]]*KeyServices[[:space:]]*\.[[:space:]]*wallets[[:space:]]*[,)]//g' \
-                     | grep -qE 'KeyServices([[:space:]]*\.[[:space:]]*self)?[[:space:]]*\.[[:space:]]*wallets|typealias[^=]*=[[:space:]]*KeyServices[[:space:]]*($|[^.[:alnum:][:space:]]|[[:space:]]+[a-z])|=[[:space:]]*KeyServices([[:space:]]*\.[[:space:]]*self)?[[:space:]]*($|[^.[:alnum:][:space:]]|[[:space:]]+[a-z])' \
+                     | gq -E 'KeyServices([[:space:]]*\.[[:space:]]*self)?[[:space:]]*\.[[:space:]]*wallets|typealias[^=]*=[[:space:]]*KeyServices[[:space:]]*($|[^.[:alnum:][:space:]]|[[:space:]]+[a-z])|=[[:space:]]*KeyServices([[:space:]]*\.[[:space:]]*self)?[[:space:]]*($|[^.[:alnum:][:space:]]|[[:space:]]+[a-z])' \
                      && echo "$f: o cofre por outra referencia"
              done
              procurar '\b(secret|segredo|stored|original)\.phrase\b[[:space:]]*($|[^([:space:]])' "$APP"
@@ -1657,14 +1661,14 @@ achados=$( { procurar '\.phrase[[:space:]]*\(' "$APP" | grep -vE '\bentry\.phras
              [ "$(codigo_vivo_ios "$APP/Features/Settings/ConfirmPassphraseView.swift" | grep -oE 'vault:[[:space:]]*KeyServices[[:space:]]*\.[[:space:]]*wallets' | wc -l | tr -d ' ')" = 1 ] || echo "ConfirmPassphraseView: o cofre passado adiante fora da conta"
              [ "$(codigo_vivo_ios "$APP/Services/PassphraseGate.swift" | grep -oE 'vault:[[:space:]]*KeyServices[[:space:]]*\.[[:space:]]*wallets' | wc -l | tr -d ' ')" = 2 ] || echo "PassphraseGate: o cofre passado adiante fora da conta"
              for f in $(swift_em "$APP" | grep -vE "^$APP/(App/AppSession|Features/Settings/HardenedModeView|Features/Settings/ConfirmPassphraseView|Services/PassphraseGate)\.swift$"); do
-                 codigo_vivo_ios "$f" | grep -qE 'vault:[[:space:]]*KeyServices' && echo "$f: o cofre passado adiante"
+                 codigo_vivo_ios "$f" | gq -E 'vault:[[:space:]]*KeyServices' && echo "$f: o cofre passado adiante"
              done
              # Rodada 6: o tipo do cofre e do Keychain por qualquer referencia, com as linhas juntas (o `WalletVault.init(`,
              # o nome partido entre linhas, o tipo guardado numa variavel), e o `KeyServices.init`; so o limite da
              # passphrase fica de fora.
              for f in $(swift_em "$APP" "$WID" "$SHARED" | grep -vE "^$APP/Services/KeyServices\.swift$"); do
                  codigo_vivo_ios "$f" | tr '\n' ' ' | sed -E 's/WalletVault[[:space:]]*\.[[:space:]]*maxPassphraseBytes([^[:alnum:]_]|$)/ \1/g' \
-                     | grep -qE '\b(WalletVault|KeychainStore)\b|KeyServices[[:space:]]*\.[[:space:]]*init\b' && echo "$f: o tipo do cofre fora do KeyServices"
+                     | gq -E '\b(WalletVault|KeychainStore)\b|KeyServices[[:space:]]*\.[[:space:]]*init\b' && echo "$f: o tipo do cofre fora do KeyServices"
              done
              codigo_vivo_ios "$APP/App/AppSession.swift" | awk '/func walletPhrase\(/ { dentro = 1 } /\.phrase[[:space:]]*\([[:space:]]*\)/ && !dentro { print "AppSession: .phrase() fora do walletPhrase: " $0 } dentro && /^    }$/ { dentro = 0 }'
              codigo "Kit/Sources/Android/EscaliburAndroid/Nucleo.swift" | awk '
@@ -1677,15 +1681,15 @@ achados=$( { procurar '\.phrase[[:space:]]*\(' "$APP" | grep -vE '\bentry\.phras
     && [ "$(codigo_vivo_ios "$APP/Features/Settings/HardenedModeView.swift" | grep -cF 'KeyServices.wallets.open(')" = 1 ] \
     && [ "$(codigo "Kit/Sources/Android/EscaliburAndroid/Nucleo.swift" | grep -cF 'Sessao.shared.revelar(')" = 1 ] \
     && [ "$(codigo "Kit/Sources/Android/EscaliburAndroid/Nucleo.swift" | grep -cF 'Envelopes.abrirCarteira(')" = 1 ] \
-    && codigo_vivo_ios "$APP/App/AppSession.swift" | grep -qF 'func walletPhrase(_ credential: Credential, walletID: UUID, check: SecureBytes?, fingerprint: [UInt8]?) async throws -> SecureBytes {' \
-    && codigo_vivo_ios "$APP/App/AppSession.swift" | grep -qF 'private func removeNow(_ wallet: WalletMeta) throws {' \
-    && codigo_vivo_ios "$APP/Services/AuthCoordinator.swift" | grep -qF 'if both, !attempt.isFullPresence {' \
+    && codigo_vivo_ios "$APP/App/AppSession.swift" | gq -F 'func walletPhrase(_ credential: Credential, walletID: UUID, check: SecureBytes?, fingerprint: [UInt8]?) async throws -> SecureBytes {' \
+    && codigo_vivo_ios "$APP/App/AppSession.swift" | gq -F 'private func removeNow(_ wallet: WalletMeta) throws {' \
+    && codigo_vivo_ios "$APP/Services/AuthCoordinator.swift" | gq -F 'if both, !attempt.isFullPresence {' \
     && [ -z "$achados" ] \
     && [ "$(codigo_vivo "Kit/Sources/Android/EscaliburAndroid/Nucleo.swift" | grep -cF 'try credencialForte()')" = 3 ] \
     && [ "$(codigo "Kit/Sources/Android/EscaliburAndroid/Nucleo.swift" | grep -cF 'Sessao.shared.remover(')" = 2 ] \
-    && codigo_vivo "Kit/Sources/Android/EscaliburAndroid/App/Sessao.swift" | grep -qF 'case .pinEBiometria, .reforcado: try comChaveRaiz(credencial) { _ in }' \
+    && codigo_vivo "Kit/Sources/Android/EscaliburAndroid/App/Sessao.swift" | gq -F 'case .pinEBiometria, .reforcado: try comChaveRaiz(credencial) { _ in }' \
     && [ "$(codigo_vivo_ios "$APP/App/AppSession.swift" | awk '/func addWallet\(/ { dentro = 1 } dentro && /checkTronControl\(id\)|checkForeignControl\(id\)|checkTONVersion\(id\)/ { n++ } dentro && /^    }$/ { dentro = 0 } END { print n + 0 }')" = 3 ] \
-    && codigo_vivo_ios "$APP/App/AppSession.swift" | grep -qF 'if origin != .created || chosenWords, metadata.selectedWalletID == id || origin == .importedEnvelope {' \
+    && codigo_vivo_ios "$APP/App/AppSession.swift" | gq -F 'if origin != .created || chosenWords, metadata.selectedWalletID == id || origin == .importedEnvelope {' \
     && codigo_vivo "Kit/Sources/Android/EscaliburAndroid/App/Sessao.swift" | awk '/func revelar\(_ id: UUID, credencial: Credencial/ { dentro = 1 } dentro && passo == 2 { if ($0 ~ /^[[:space:]]*throw RootKeyVault\.Failure\.biometryRequired$/) achou = 1; passo = 0 } dentro && passo == 1 { passo = ($0 ~ /^[[:space:]]*credencial\.zerar\(\)$/) ? 2 : 0 } dentro && /case \.pin, \.biometria:$/ { passo = (anterior ~ /^[[:space:]]*case \.pinEBiometria, \.reforcado: break$/ && antes ~ /^[[:space:]]*switch credencial \{$/) ? 1 : 0 } dentro && /^    }$/ { exit } { antes = anterior; anterior = $0 } END { exit !achou }' \
     && codigo_vivo "Kit/Sources/Android/EscaliburAndroid/App/Envelopes.swift" | awk '/static func abrirCarteira\(_ id: UUID, credencial: Credencial/ { dentro = 1 } dentro && passo == 2 { if ($0 ~ /^[[:space:]]*throw RootKeyVault\.Failure\.biometryRequired$/) achou = 1; passo = 0 } dentro && passo == 1 { passo = ($0 ~ /^[[:space:]]*credencial\.zerar\(\)$/) ? 2 : 0 } dentro && /case \.pin, \.biometria:$/ { passo = (anterior ~ /^[[:space:]]*case \.pinEBiometria, \.reforcado: break$/ && antes ~ /^[[:space:]]*switch credencial \{$/) ? 1 : 0 } dentro && /^    }$/ { exit } { antes = anterior; anterior = $0 } END { exit !achou }' \
     && codigo_vivo "Kit/Sources/Android/EscaliburAndroid/App/Sessao.swift" | awk '/func remover\(_ id: UUID, credencial: Credencial\?\)/ { dentro = 1 } dentro && passo == 2 { if ($0 ~ /^[[:space:]]*throw RootKeyVault\.Failure\.biometryRequired$/) achou = 1; passo = 0 } dentro && passo == 1 { passo = ($0 ~ /^[[:space:]]*credencial\.zerar\(\)$/) ? 2 : 0 } dentro && /case \.pin, \.biometria:$/ { passo = (anterior ~ /^[[:space:]]*case \.pinEBiometria, \.reforcado: try comChaveRaiz\(credencial\) \{ _ in \}$/ && antes ~ /^[[:space:]]*switch credencial \{$/) ? 1 : 0 } dentro && /^    }$/ { exit } { antes = anterior; anterior = $0 } END { exit !achou }' \
@@ -1700,37 +1704,37 @@ achados=$(procurar '\b(UIImage|CIImage|NSImage)\b[[:space:]]*(\.init)?[[:space:]
     | grep -v "^$WID/PriceWidget.swift:[0-9]*:[[:space:]]*return UIImage(contentsOfFile: url.path)$" \
     | grep -v "^$APP/App/DebugDemo.swift:[0-9]*:[[:space:]]*logo: WidgetSnapshot.logo.flatMap { UIImage(contentsOfFile: \$0.path) })")
 [ -z "$achados" ] \
-    && codigo_vivo_ios "$APP/Design/CoinLogo.swift" | grep -qF 'guard let data = StrictImage.sanitize(received) else { return nil }' \
-    && codigo_vivo_ios "$APP/Design/CoinLogo.swift" | grep -qF 'guard !unverified, bundled == nil, let url = remoteURL.map(ImageLoader.largeVariant),' \
-    && codigo_vivo_ios "$APP/Design/CoinLogo.swift" | grep -qF 'let data = await ImageLoader.shared.data(for: url, persist: true),' \
+    && codigo_vivo_ios "$APP/Design/CoinLogo.swift" | gq -F 'guard let data = StrictImage.sanitize(received) else { return nil }' \
+    && codigo_vivo_ios "$APP/Design/CoinLogo.swift" | gq -F 'guard !unverified, bundled == nil, let url = remoteURL.map(ImageLoader.largeVariant),' \
+    && codigo_vivo_ios "$APP/Design/CoinLogo.swift" | gq -F 'let data = await ImageLoader.shared.data(for: url, persist: true),' \
     && ok "imagem da internet so pelo StrictImage, e a moeda nao verificada fica com as letras" \
     || { aviso "imagem da internet decodificada sem o StrictImage"; echo "$achados"; }
 # A conta com outra chave no controle (EIP-7702, signatario, proxy, chave trocada) nao mostra o endereco para receber, como a
 # Tron, nas duas plataformas (auditoria 8, decisao do dono de 14/11/2026).
-codigo_vivo_ios "$APP/Services/Metadata.swift" | grep -qF '!(chain.family == .tron && tronForeignControl == true) && foreignControl(on: chain) == nil' \
-    && codigo_vivo "Kit/Sources/Android/EscaliburAndroid/App/Metadados.swift" | grep -qF '!(chain.family == .tron && tronForeignControl == true) && foreignControl(on: chain) == nil' \
+codigo_vivo_ios "$APP/Services/Metadata.swift" | gq -F '!(chain.family == .tron && tronForeignControl == true) && foreignControl(on: chain) == nil' \
+    && codigo_vivo "Kit/Sources/Android/EscaliburAndroid/App/Metadados.swift" | gq -F '!(chain.family == .tron && tronForeignControl == true) && foreignControl(on: chain) == nil' \
     && ok "Receber fechado em toda rede com outra chave no controle, nas duas plataformas" \
     || aviso "Receber aberto com outra chave no controle"
 
 # 7. Plataforma.
 secao "plataforma"
-codigo_vivo "$APP/App/PlatformGuards.swift" | grep -q 'shouldAllowExtensionPointIdentifier' && codigo_vivo "$APP/App/PlatformGuards.swift" | grep -q '\.keyboard' \
+codigo_vivo "$APP/App/PlatformGuards.swift" | gq 'shouldAllowExtensionPointIdentifier' && codigo_vivo "$APP/App/PlatformGuards.swift" | gq '\.keyboard' \
     && ok "teclados de terceiros bloqueados" || aviso "bloqueio de teclado de terceiro sumiu"
-codigo_vivo "$APP/App/PlatformGuards.swift" | grep -q 'willResignActiveNotification' && ok "cobertura antes da foto do seletor de apps" || aviso "cobertura do seletor sumiu"
-codigo "$APP/Resources/EscaliburWallet.entitlements" | grep -q 'NSFileProtectionComplete' && ok "NSFileProtectionComplete em todo o conteiner" || aviso "protecao de arquivo sumiu"
-codigo_vivo "$APP/App/PlatformGuards.swift" | grep -q 'sceneCaptureState' && codigo_vivo "$APP/App/PlatformGuards.swift" | grep -q 'isCaptured' \
+codigo_vivo "$APP/App/PlatformGuards.swift" | gq 'willResignActiveNotification' && ok "cobertura antes da foto do seletor de apps" || aviso "cobertura do seletor sumiu"
+codigo "$APP/Resources/EscaliburWallet.entitlements" | gq 'NSFileProtectionComplete' && ok "NSFileProtectionComplete em todo o conteiner" || aviso "protecao de arquivo sumiu"
+codigo_vivo "$APP/App/PlatformGuards.swift" | gq 'sceneCaptureState' && codigo_vivo "$APP/App/PlatformGuards.swift" | gq 'isCaptured' \
     && ok "tela sensivel some com gravacao, espelhamento ou captura da cena" || aviso "defesa contra captura de tela incompleta"
 # A camada segura contra captura acha a vista de desenho do campo seguro so pela
 # hierarquia publica: nome de classe privada, seletor ou KVC ali e API privada por nome
 # (docs/seguranca.md §7).
 camada="$APP/Design/SecureCaptureContainer.swift"
-if [ -f "$camada" ] && codigo_vivo "$camada" | grep -q 'isSecureTextEntry = true'; then
+if [ -f "$camada" ] && codigo_vivo "$camada" | gq 'isSecureTextEntry = true'; then
     achados=$(grep -nE 'NSClassFromString|NSSelectorFromString|Selector\(|#selector|forKey|perform\(|dlsym|objc_|"_[A-Za-z]' "$camada" | grep -vE '^[0-9]+:[[:space:]]*//')
     [ -n "$achados" ] && { aviso "camada segura contra captura com API privada por nome"; echo "$achados"; } || ok "camada segura contra captura so com API publica"
 else
     aviso "camada segura contra captura sumiu"
 fi
-codigo_vivo "$APP/Services/Metadata.swift" | grep -q 'isExcludedFromBackup = true' && ok "metadados fora do backup do iCloud" || aviso "metadados podem ir para o backup"
+codigo_vivo "$APP/Services/Metadata.swift" | gq 'isExcludedFromBackup = true' && ok "metadados fora do backup do iCloud" || aviso "metadados podem ir para o backup"
 # Protecao mais fraca que a Complete: so o marcador de instalacao, o arquivo dos
 # alertas de preco (nao diz o que a carteira tem), o do aviso de recebimento (so os
 # enderecos publicos), o das ordens limite abertas (so o UID de cada uma) com a chave dos resumos dos avisos de
@@ -1793,10 +1797,10 @@ manifesto="$APP/Resources/PrivacyInfo.xcprivacy"
 if plutil -lint "$manifesto" >/dev/null 2>&1 \
     && [ "$(/usr/libexec/PlistBuddy -c 'Print :NSPrivacyTracking' "$manifesto" 2>/dev/null)" = "false" ] \
     && [ "$(/usr/libexec/PlistBuddy -c 'Print :NSPrivacyCollectedDataTypes' "$manifesto" 2>/dev/null | grep -c Dict)" = "0" ] \
-    && codigo "$manifesto" | grep -q 'NSPrivacyAccessedAPICategoryUserDefaults' && codigo "$manifesto" | grep -q 'CA92.1' \
-    && codigo "$manifesto" | grep -q 'NSPrivacyAccessedAPICategorySystemBootTime' && codigo "$manifesto" | grep -q '35F9.1' \
-    && codigo "$manifesto" | grep -q 'NSPrivacyAccessedAPICategoryFileTimestamp' && codigo "$manifesto" | grep -q 'C617.1' \
-    && codigo EscaliburWallet.xcodeproj/project.pbxproj | grep -q 'PrivacyInfo.xcprivacy'; then
+    && codigo "$manifesto" | gq 'NSPrivacyAccessedAPICategoryUserDefaults' && codigo "$manifesto" | gq 'CA92.1' \
+    && codigo "$manifesto" | gq 'NSPrivacyAccessedAPICategorySystemBootTime' && codigo "$manifesto" | gq '35F9.1' \
+    && codigo "$manifesto" | gq 'NSPrivacyAccessedAPICategoryFileTimestamp' && codigo "$manifesto" | gq 'C617.1' \
+    && codigo EscaliburWallet.xcodeproj/project.pbxproj | gq 'PrivacyInfo.xcprivacy'; then
     ok "manifesto de privacidade: sem rastreamento, sem coleta, motivos do UserDefaults, do tempo de boot e da data de arquivo, no projeto"
 else
     aviso "manifesto de privacidade ausente, invalido ou fora do projeto"
@@ -1875,8 +1879,8 @@ soltos=$(procurar 'toMac|localOnly: false|\.localOnly\] = false' "$APP")
     || { aviso "copia para o Mac fora de copyReceiveAddress"; echo "$soltos"; }
 prazo=$(awk '/static func copyPhrase/,/^    }/' "$f" | grep -oE 'addingTimeInterval\([0-9]+\)' | grep -oE '[0-9]+')
 chamadas=$(procurar 'Pasteboard\.copyPhrase' "$APP" | grep -v 'Receive/ReceiveSheet\.swift:')
-[ -n "$prazo" ] && [ "$prazo" -le 60 ] && [ "$(echo "$chamadas" | grep -c .)" = "1" ] && echo "$chamadas" | grep -q 'NewWallet/RecordWordsView\.swift:' \
-    && codigo_vivo "$APP/Features/NewWallet/RecordWordsView.swift" | grep -q 'CopyPhraseSheet {' \
+[ -n "$prazo" ] && [ "$prazo" -le 60 ] && [ "$(echo "$chamadas" | grep -c .)" = "1" ] && echo "$chamadas" | gq 'NewWallet/RecordWordsView\.swift:' \
+    && codigo_vivo "$APP/Features/NewWallet/RecordWordsView.swift" | gq 'CopyPhraseSheet {' \
     && ok "a frase so e copiada depois do aviso e some em ate 1 minuto" || { aviso "copia da frase fora do aviso ou com validade longa"; echo "$chamadas"; }
 achados=$(procurar '^[[:space:]]*import +(Firebase[A-Za-z]*|Crashlytics|Sentry|Bugsnag|Amplitude|Mixpanel|Segment|AppsFlyer[A-Za-z]*|Adjust[A-Za-z]*|Branch|OneSignal|Datadog[A-Za-z]*|NewRelic|Instabug|FBSDK[A-Za-z]*|GoogleMobileAds|PostHog)\b' "$APP" "$APPA" "$NET" "$CORE" "$CHAINS" "$KEYS")
 [ -n "$achados" ] && { aviso "SDK de terceiro"; echo "$achados"; } || ok "nenhum SDK de analise, falha ou anuncio"
@@ -1887,7 +1891,7 @@ navegador="$APP/Design/SiteBrowser.swift"
 if [ -n "$achados" ]; then
     aviso "navegador embutido fora do SiteBrowser"; echo "$achados"
 elif grep -qE 'WKWebView|UIWebView|ASWebAuthenticationSession' "$navegador" \
-    || ! codigo "$navegador" | grep -q 'static let host = "escalibur-wallet.github.io"' || ! codigo "$navegador" | grep -q 'url.scheme == "https" && url.host == host'; then
+    || ! codigo "$navegador" | gq 'static let host = "escalibur-wallet.github.io"' || ! codigo "$navegador" | gq 'url.scheme == "https" && url.host == host'; then
     aviso "o SiteBrowser abre mais que o site da Escalibur"
 else
     ok "sem navegador embutido; so o Safari da Apple, para o site da Escalibur (SiteBrowser)"
@@ -1895,7 +1899,7 @@ fi
 
 # 8. Modo de demonstracao so em depuracao.
 secao "depuracao"
-head -1 "$APP/App/DebugDemo.swift" | grep -q '^#if DEBUG' && ok "DebugDemo.swift inteiro atras de #if DEBUG" || aviso "DebugDemo.swift fora de #if DEBUG"
+head -1 "$APP/App/DebugDemo.swift" | gq '^#if DEBUG' && ok "DebugDemo.swift inteiro atras de #if DEBUG" || aviso "DebugDemo.swift fora de #if DEBUG"
 achados=$(awk 'FNR==1{d=0} /#if DEBUG/{d=1} /#endif/{d=0} /DebugDemo\./{ if(!d) print FILENAME": "FNR }' $(swift_em "$APP" | grep -v DebugDemo.swift))
 [ -n "$achados" ] && { aviso "uso de DebugDemo fora de #if DEBUG"; echo "$achados"; } || ok "nenhum uso de DebugDemo fora de #if DEBUG"
 # Argumento de inicializacao so em depuracao: quem abre o app passando argumentos (Xcode,
@@ -1928,7 +1932,7 @@ secao "privacidade"
 faltando=""
 for host in $(sed 's|https://||' hosts.lock); do
     for politica in privacidade.md privacidade-en.md; do
-        codigo "$APP/Resources/Legal/$politica" | grep -qF "\`$host\`" || faltando="$faltando $host($politica)"
+        codigo "$APP/Resources/Legal/$politica" | gq -F "\`$host\`" || faltando="$faltando $host($politica)"
     done
 done
 [ -n "$faltando" ] && aviso "host fora da Politica de privacidade:$faltando" || ok "todo host do hosts.lock esta na Politica de privacidade, em portugues e em ingles"
@@ -1938,7 +1942,7 @@ email=$(grep -oE 'static let email = "[^"]+"' "$APP/Features/Settings/SupportVie
 faltando=""
 for arquivo in site/suporte.md "$APP/Resources/Legal/termos.md" "$APP/Resources/Legal/privacidade.md" \
     "$APP/Resources/Legal/termos-en.md" "$APP/Resources/Legal/privacidade-en.md"; do
-    codigo "$arquivo" | grep -qF "$email" 2>/dev/null || faltando="$faltando $arquivo"
+    codigo "$arquivo" | gq -F "$email" 2>/dev/null || faltando="$faltando $arquivo"
 done
 if [ -z "$email" ]; then
     aviso "e-mail de suporte ausente no app (SupportView.swift)"
@@ -2007,12 +2011,12 @@ else
     # ao TestFlight publico do gerador (TESTFLIGHT_URL, pedido do dono em 30/11/2026): um
     # endereco https://testflight.apple.com/join/..., e nenhum outro.
     sem_link=""
-    codigo tools/gerar-site.py | grep -qE '^PLAY_STORE_URL = None' && sem_link="disponivel-no-google-play"
+    codigo tools/gerar-site.py | gq -E '^PLAY_STORE_URL = None' && sem_link="disponivel-no-google-play"
     selo_ruim=""
     if [ -n "$sem_link" ] && echo "$paginas_site" | xargs grep -lE "<a [^>]*><img src=\"[^\"]*($sem_link)" >/dev/null 2>&1; then
         selo_ruim=1
     fi
-    if codigo tools/gerar-site.py | grep -qE '^APP_STORE_URL = None'; then
+    if codigo tools/gerar-site.py | gq -E '^APP_STORE_URL = None'; then
         testflight=$(codigo tools/gerar-site.py | sed -nE 's|^TESTFLIGHT_URL = "(https://testflight\.apple\.com/join/[A-Za-z0-9]+)"$|\1|p')
         ancoras=$(echo "$paginas_site" | xargs grep -ohE '<a [^>]*><img src="[^"]*baixar-na-app-store' 2>/dev/null | sed -E 's|><img src=.*$|>|' | sort -u)
         if [ -n "$ancoras" ] && { [ -z "$testflight" ] || [ "$ancoras" != "<a class=\"selo-loja\" href=\"$testflight\">" ]; }; then
@@ -2035,7 +2039,7 @@ achados=$(swift_em "$APP" | xargs grep -nE '"[^"]*(—|–)[^"]*"' 2>/dev/null)
 # novos (16/10/2026), e o iPhone mostra o original em portugues ate elas entrarem. Texto novo
 # entra pelo tools/traducao/sincronizar.sh (tools/traducao/glossario.md).
 resumo=$(python3 -I tools/traducao/conferir.py --resumo 2>&1)
-if echo "$resumo" | grep -qE ' [1-9][0-9]* invalidos'; then
+if echo "$resumo" | gq -E ' [1-9][0-9]* invalidos'; then
     aviso "traducao invalida no catalogo (tools/traducao/conferir.py --resumo)"
     echo "$resumo" | grep -E ' [1-9][0-9]* invalidos' | head -14
 elif python3 -I tools/traducao/conferir.py >/dev/null 2>&1; then
@@ -2052,7 +2056,7 @@ AND=Android/app/src/main
 faltando=""
 for host in $(hosts_do_android); do
     for politica in privacidade.md privacidade-en.md; do
-        codigo "$AND/assets/legal/$politica" | grep -qF "\`$host\`" 2>/dev/null || faltando="$faltando $host($politica)"
+        codigo "$AND/assets/legal/$politica" | gq -F "\`$host\`" 2>/dev/null || faltando="$faltando $host($politica)"
     done
 done
 [ -n "$faltando" ] && aviso "host fora da Politica de privacidade do Android:$faltando" || ok "todo host do hosts.lock esta na Politica do Android, em portugues e em ingles"
@@ -2061,9 +2065,9 @@ permissoes=$(grep -oE 'uses-permission android:name="android\.permission\.[A-Z_]
 esperadas="CAMERA HIDE_OVERLAY_WINDOWS INTERNET POST_NOTIFICATIONS RECEIVE_BOOT_COMPLETED USE_BIOMETRIC "
 [ "$permissoes" = "$esperadas" ] && ok "permissoes do Android: so as da Politica ($permissoes)" || aviso "permissoes do Android diferentes das da Politica: $permissoes"
 # Sem backup, sem texto puro, e so as autoridades do sistema.
-codigo "$AND/AndroidManifest.xml" | grep -q 'android:allowBackup="false"' && codigo "$AND/AndroidManifest.xml" | grep -q 'android:usesCleartextTraffic="false"' \
-    && codigo "$AND/res/xml/rede.xml" | grep -q '<certificates src="system" />' && ! grep -q 'src="user"' "$AND/res/xml/rede.xml" \
-    && codigo "$AND/AndroidManifest.xml" | grep -qF 'android:networkSecurityConfig="@xml/rede"' \
+codigo "$AND/AndroidManifest.xml" | gq 'android:allowBackup="false"' && codigo "$AND/AndroidManifest.xml" | gq 'android:usesCleartextTraffic="false"' \
+    && codigo "$AND/res/xml/rede.xml" | gq '<certificates src="system" />' && ! grep -q 'src="user"' "$AND/res/xml/rede.xml" \
+    && codigo "$AND/AndroidManifest.xml" | gq -F 'android:networkSecurityConfig="@xml/rede"' \
     && [ "$(find Android/app -path '*/build' -prune -o -name 'rede.xml' -print)" = Android/app/src/main/res/xml/rede.xml ] \
     && ! grep -qE 'sourceSets|srcDir' Android/app/build.gradle.kts \
     && [ "$(grep -E '^[[:space:]]*android\.builder\.sdkDownload' Android/gradle.properties)" = 'android.builder.sdkDownload=false' ] \
@@ -2104,7 +2108,7 @@ if configs:
 sys.exit(0 if certo else 1)
 PY
 # A tela fora de captura e de recentes (so o build de depuracao, pedido pelo adb, deixa capturar).
-codigo_vivo "$AND/java/app/escalibur/wallet/MainActivity.kt" | grep -q 'FLAG_SECURE' && codigo "$AND/java/app/escalibur/wallet/MainActivity.kt" | grep -q 'BuildConfig.DEBUG && intent.getBooleanExtra("capturas"' \
+codigo_vivo "$AND/java/app/escalibur/wallet/MainActivity.kt" | gq 'FLAG_SECURE' && codigo "$AND/java/app/escalibur/wallet/MainActivity.kt" | gq 'BuildConfig.DEBUG && intent.getBooleanExtra("capturas"' \
     && ok "FLAG_SECURE no Android, solto so no build de depuracao" || aviso "FLAG_SECURE do Android mudou"
 # Cada dialogo, popup e menu do Compose e outra janela, que nao herda a protecao da Activity (auditoria
 # de 03/11/2026): cada um comeca o conteudo com ProtegerJanela(), conferido janela por janela, com ou
@@ -2411,14 +2415,14 @@ PY
 sb=$CORE/Crypto/SecureBytes.swift
 # A cota de memoria travada do Android (64 KiB) acaba no 17o buffer com regiao propria: o segredo pequeno vai para uma
 # arena travada, e nenhum mlock tem o resultado engolido (auditoria das chaves de 06/11/2026).
-codigo_vivo_android "$sb" | grep -qF 'if mlock(region.advanced(by: pageSize), payloadPages * pageSize) != 0 { LockedArena.noteLockFailure() }' \
-    && codigo_vivo_android "$sb" | grep -qE 'madvise\(region, regionSize, MADV_DONTDUMP\)' \
-    && codigo_vivo_android "$sb" | grep -qF 'if let slot = LockedArena.take(capacity) {' \
-    && codigo_vivo_android "$sb" | grep -qF 'mlock(base, payload) == 0' \
-    && ! codigo_vivo_android "$sb" | grep -qE '_ = mlock' \
+codigo_vivo_android "$sb" | gq -F 'if mlock(region.advanced(by: pageSize), payloadPages * pageSize) != 0 { LockedArena.noteLockFailure() }' \
+    && codigo_vivo_android "$sb" | gq -E 'madvise\(region, regionSize, MADV_DONTDUMP\)' \
+    && codigo_vivo_android "$sb" | gq -F 'if let slot = LockedArena.take(capacity) {' \
+    && codigo_vivo_android "$sb" | gq -F 'mlock(base, payload) == 0' \
+    && ! codigo_vivo_android "$sb" | gq -E '_ = mlock' \
     && ok "SecureBytes prende o segredo na RAM e fora do core dump (arena travada, mlock conferido, MADV_DONTDUMP)" || aviso "SecureBytes sem a arena travada, sem MADV_DONTDUMP ou com mlock sem conferir (AA-01)"
 md=$APP/Services/Metadata.swift
-codigo_vivo "$md" | grep -q 'fcntl(handle.fileDescriptor, F_FULLFSYNC)' && codigo_vivo "$md" | grep -q 'try writeDurably(sealed, to: file)' \
+codigo_vivo "$md" | gq 'fcntl(handle.fileDescriptor, F_FULLFSYNC)' && codigo_vivo "$md" | gq 'try writeDurably(sealed, to: file)' \
     && ! grep -qE 'sealed\.write\(to: [^)]*\.atomic' "$md" \
     && ok "metadados gravados com F_FULLFSYNC, rename e sync da pasta (AI-02)" || aviso "metadados sem a gravacao duravel (AI-02)"
 # Toda notificacao nasce na funcao que poe setLocalOnly(true): o arquivo cru tem um `Notification.Builder(` so,
@@ -2462,11 +2466,11 @@ proibidas_notif='NotificationCompat|NotificationManagerCompat|Notification[[:spa
 # `N.Builder` e `with(gerente) { notify(...) }` passava; setima passada).
 vigia_kt="$AND/java/app/escalibur/wallet/vigias/Vigia.kt"
 vigia_junto=$(tr -d ' \t\n' < "$vigia_kt")
-! grep -rlE "$proibidas_notif" "$AND/java" --include='*.kt' --include='*.java' 2>/dev/null | grep -vxF "$vigia_kt" | grep -q . \
+! grep -rlE "$proibidas_notif" "$AND/java" --include='*.kt' --include='*.java' 2>/dev/null | grep -vxF "$vigia_kt" | gq . \
     && ! grep -qE 'Builder[[:space:]]+as[[:space:]]|recoverBuilder|NotificationCompat|setLocalOnly[[:space:]]*\([[:space:]]*false|WearableExtender|startForeground|(^|[^A-Za-z0-9_.])Notification[[:space:]]*\(' "$vigia_kt" \
     && [ "$(echo "$vigia_junto" | grep -oF 'Notification.Builder(' | grep -c .)" = "1" ] \
-    && echo "$vigia_junto" | grep -qF 'Notification.Builder(contexto,canal).setLocalOnly(true)' \
-    && [ "$(echo "$vigia_junto" | grep -oE '\.notify\(' | grep -c .)" = "1" ] && echo "$vigia_junto" | grep -qF 'gerente.notify(id,0,notificacao)' \
+    && echo "$vigia_junto" | gq -F 'Notification.Builder(contexto,canal).setLocalOnly(true)' \
+    && [ "$(echo "$vigia_junto" | grep -oE '\.notify\(' | grep -c .)" = "1" ] && echo "$vigia_junto" | gq -F 'gerente.notify(id,0,notificacao)' \
     && ok "toda notificacao do Android nasce so neste celular (setLocalOnly)" || aviso "notificacao do Android fora da funcao com setLocalOnly(true)"
 # A etiqueta da notificacao de ordem e lida por qualquer app com acesso as notificacoes, e o UID traz o dono: no Android,
 # todo aviso de ordem nasce num lugar so, com a etiqueta sorteada (nem o resumo da ordem, que ligava os avisos da mesma
@@ -2495,7 +2499,7 @@ FIM
     && [ "$(codigo_vivo_android "$vg" | grep -cF 'SecureRandom.bytes(12)')" = "1" ] \
     && [ "$(codigo_vivo_android "$vg" | grep -cF 'guard let sorteio = Vigias.etiquetaSorteada() else { return nil }')" = "2" ] \
     && python3 -I tools/codigo.py --exige "$vg" 'guard Vigias.epocaAgora == epoca, let chave = resumo(id, epoca: epoca) else { return }' --plataforma android \
-    && codigo_vivo_android "$vg" | grep -qF 'Hash.hmacSHA256(key: $0, data: Array(id.utf8))' \
+    && codigo_vivo_android "$vg" | gq -F 'Hash.hmacSHA256(key: $0, data: Array(id.utf8))' \
     && python3 -I tools/codigo.py --exige "$vk" 'if (ETIQUETAS[canal]?.matches(aviso.optString("id")) != true) continue' --plataforma android \
     && python3 -I tools/codigo.py --exige "$vk" 'if (canal == "ordens" && aviso.optString("ordem") !in setOf("", "1")) continue' --plataforma android \
     && python3 -I tools/codigo.py --exige "$vk" '"recebimentos" to Regex("^recebimento\\.([0-9a-f]{24}|discreto|mais)$"),' --plataforma android \
@@ -2505,10 +2509,10 @@ FIM
     && python3 -I tools/codigo.py --exige "$vk" 'if (SEQUENCIA_DE_ENDERECO.containsMatchIn(aviso.optString("id"))) continue' --plataforma android \
     && python3 -I tools/codigo.py --exige "$vk" '"ordens" to Regex("^ordem-limite\\.(executada|24h|prazo)\\.[0-9a-f]{24}$"),' --plataforma android \
     && python3 -I tools/codigo.py --exige "$vk" 'private val SEQUENCIA_DE_ENDERECO = Regex("[0-9a-fA-F]{40}")' --plataforma android \
-    && codigo_vivo "$APP/Services/LimitRenewals.swift" | grep -qF 'HMAC<SHA256>.authenticationCode(for: Data(orderID.lowercased().utf8), using: NoticeKey.current())' \
-    && codigo_vivo_android Android/app/src/main/java/app/escalibur/wallet/ui/carteira/ApagarCarteira.kt | grep -qF 'Vigia.limparGaveta()' \
-    && codigo_vivo_android "$vk" | grep -qF 'cancelAll()' \
-    && codigo_vivo "$APP/App/AppSession.swift" | grep -c 'removeAllDeliveredNotifications()' | grep -qx 3 \
+    && codigo_vivo "$APP/Services/LimitRenewals.swift" | gq -F 'HMAC<SHA256>.authenticationCode(for: Data(orderID.lowercased().utf8), using: NoticeKey.current())' \
+    && codigo_vivo_android Android/app/src/main/java/app/escalibur/wallet/ui/carteira/ApagarCarteira.kt | gq -F 'Vigia.limparGaveta()' \
+    && codigo_vivo_android "$vk" | gq -F 'cancelAll()' \
+    && codigo_vivo "$APP/App/AppSession.swift" | grep -c 'removeAllDeliveredNotifications()' | gq -x 3 \
     && ok "aviso de ordem sem o UID na etiqueta, e a gaveta limpa ao remover a carteira" || aviso "aviso de ordem com o UID na etiqueta ou gaveta que sobra da carteira removida"
 # As regras conferem o texto das travas, e o texto e o mesmo com outro tipo por tras do nome: um `enum SecureRandom` ou
 # `Hex` em outro arquivo, um parametro generico ou um import com esse nome sombreava o do EscaliburCore, e o sorteio da
@@ -2687,17 +2691,17 @@ done
 # Digitar segredo com um servico de acessibilidade de fora ligado, ferramenta ou nao e em qualquer Android:
 # o teclado das palavras e o de campo de senha fecham, e o do celular nem abre (segunda passada da
 # auditoria de 03/11/2026). No 14+ quem nao se diz ferramenta nao le a tela, mas ve onde o dono toca.
-codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoSeguro.kt" | grep -q 'if (sessao.deSegredo && deFora.isNotEmpty())' \
-    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoSeguro.kt" | grep -qF 'if (!bloqueado && !deTerceiros && (sistema != null || peloCelular)) {' \
-    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoDePalavras.kt" | grep -q 'if (!demo && deFora.isNotEmpty())' \
-    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/Acessibilidade.kt" | grep -q 'val deFora = ligados.values.filter { info -> !doSistema(info) }' \
-    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/Segredo.kt" | grep -qF 'if (fechadoPelaAcessibilidade(segredo)) return true' \
+codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoSeguro.kt" | gq 'if (sessao.deSegredo && deFora.isNotEmpty())' \
+    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoSeguro.kt" | gq -F 'if (!bloqueado && !deTerceiros && (sistema != null || peloCelular)) {' \
+    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoDePalavras.kt" | gq 'if (!demo && deFora.isNotEmpty())' \
+    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/Acessibilidade.kt" | gq 'val deFora = ligados.values.filter { info -> !doSistema(info) }' \
+    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/Segredo.kt" | gq -F 'if (fechadoPelaAcessibilidade(segredo)) return true' \
     && [ "$(codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/Segredo.kt" | grep -cF 'if (fechadoPelaAcessibilidade(segredo)) return true')" -ge 3 ] \
-    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoSeguro.kt" | grep -qF 'val deSegredo = campoSecreto(info) || sistema?.palavras == true' \
-    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoSeguro.kt" | grep -qF 'val bloqueado = deSegredo && app.escalibur.wallet.ui.Acessibilidade.suspeitosParaSegredo.isNotEmpty()' \
-    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoSeguro.kt" | grep -qF 'foco.clearFocus(force = true)' \
-    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoSeguro.kt" | grep -qF 'suspeitosParaSegredo.isNotEmpty()) awaitCancellation()' \
-    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoDePalavras.kt" | grep -qF 'TecladoFechadoPelaAcessibilidade(deFora)' \
+    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoSeguro.kt" | gq -F 'val deSegredo = campoSecreto(info) || sistema?.palavras == true' \
+    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoSeguro.kt" | gq -F 'val bloqueado = deSegredo && app.escalibur.wallet.ui.Acessibilidade.suspeitosParaSegredo.isNotEmpty()' \
+    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoSeguro.kt" | gq -F 'foco.clearFocus(force = true)' \
+    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoSeguro.kt" | gq -F 'suspeitosParaSegredo.isNotEmpty()) awaitCancellation()' \
+    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoDePalavras.kt" | gq -F 'TecladoFechadoPelaAcessibilidade(deFora)' \
     && ok "o teclado de segredo fecha com qualquer servico de acessibilidade de fora, em qualquer Android, tambem o fisico e o que ja estava aberto" \
     || aviso "teclado de segredo aberto com servico de acessibilidade de fora"
 # A carteira inteira fecha com qualquer servico de acessibilidade que nao veio com o celular, em qualquer Android, se
@@ -2735,9 +2739,9 @@ a11y_entrada=$(codigo "$a11y_w/MainActivity.kt" | awk '{ print } /^ *setContent 
 a11y_volta=$(codigo "$a11y_w/MainActivity.kt" | awk '/^    override fun onStart\(\)/ { d = 1 } d { print } d && /Acessibilidade\.conferir\(this\)/ { exit }' | a11y_digesto)
 a11y_tema=$(codigo "$a11y_w/ui/tema/Tema.kt" | awk '/^fun TemaEscalibur\(/ { d = 1 } d { print } d && /^\}[[:space:]]*$/ { exit }' | a11y_digesto)
 a11y_bio=$(codigo "$a11y_w/nucleo/Cofre.kt" | awk '/^    fun cancelarBiometria\(\) \{/ { d = 1 } d { print } d && /^    \}[[:space:]]*$/ { exit }' | a11y_digesto)
-a11y_compoe=$(for a11y_f in $(grep -rlE 'setContent|ComposeView|Composition|Recomposer' "$AND/java"); do codigo "$a11y_f" | tr -d '`' | grep -qwE 'setContent|ComposeView|AbstractComposeView|Composition|createComposition|Recomposer' && echo "$a11y_f"; done)
+a11y_compoe=$(for a11y_f in $(grep -rlE 'setContent|ComposeView|Composition|Recomposer' "$AND/java"); do codigo "$a11y_f" | tr -d '`' | gq -wE 'setContent|ComposeView|AbstractComposeView|Composition|createComposition|Recomposer' && echo "$a11y_f"; done)
 a11y_entradas="$a11y_w/ui/(Raiz|bloqueio/Bloqueio|ajustes/Seguranca|abertura/Abertura|pin/Pin|principal/Principal)\\.kt"
-a11y_telas=$(for a11y_f in $(grep -rlE 'TelaDeBloqueio|TelaDoPin|Principal|FluxoDeAbertura|TelaSemBloqueio' "$AND/java"); do codigo_vivo "$a11y_f" | tr -d '`' | grep -qwE 'TelaDeBloqueio|TelaDoPin|Principal|FluxoDeAbertura|TelaSemBloqueio' && echo "$a11y_f"; done | grep -vxE "$a11y_entradas")
+a11y_telas=$(for a11y_f in $(grep -rlE 'TelaDeBloqueio|TelaDoPin|Principal|FluxoDeAbertura|TelaSemBloqueio' "$AND/java"); do codigo_vivo "$a11y_f" | tr -d '`' | gq -wE 'TelaDeBloqueio|TelaDoPin|Principal|FluxoDeAbertura|TelaSemBloqueio' && echo "$a11y_f"; done | grep -vxE "$a11y_entradas")
 a11y_nomes='Acessibilidade|TelaDeAcessibilidade|Ciclo|Raiz|TecladoSeguro|TemaEscalibur|Cofre'
 a11y_declarados=$(for a11y_f in $(grep -rlE "$a11y_nomes" "$AND/java"); do codigo "$a11y_f" | tr -d '`' | tr '\n' ' ' | sed 's/[^A-Za-z0-9_]/&&/g'; echo; done | grep -oE "(^|[^A-Za-z0-9_])((object|class|interface|typealias)[[:space:]]+|(fun|val|var)[[:space:]]+([^(=;{}:]*[^A-Za-z0-9_])?)($a11y_nomes)([^A-Za-z0-9_]|\$)" | wc -l | tr -d ' ')
 [ "$a11y_arquivo" = "20acc5962d6dd59452e65042da0e5050729f99c5cd0d2e5a1ede55f039496780" ] \
@@ -2761,35 +2765,35 @@ a11y_declarados=$(for a11y_f in $(grep -rlE "$a11y_nomes" "$AND/java"); do codig
     || aviso "carteira aberta com servico de acessibilidade de fora (Acessibilidade.kt, o portao do Raiz ou os imports dele, o travar, a entrada da MainActivity ou o que fica em volta mudou: confira o portao e grave o digesto novo)"
 # A frase e a passphrase nunca vao para o teclado padrao de outro app: nem pelo Safe Keyboard desligado, nem pelo globo, nem
 # trocando o padrao no meio (auditoria 8, 14/11/2026).
-codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoSeguro.kt" | grep -qF 'val deTerceiros = deSegredo && tecladoDeTerceiros(vista.context)' \
-    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoSeguro.kt" | grep -qF 'if (nova.deSegredo && tecladoDeTerceiros(vista.context)) {' \
-    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoSeguro.kt" | grep -qF 'Settings.Secure.getUriFor(Settings.Secure.DEFAULT_INPUT_METHOD)' \
-    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/importar/Importar.kt" | grep -qF 'val tecladoDeOutroApp = app.escalibur.wallet.ui.comp.TecladoSeguro.tecladoDeTerceiros(contexto)' \
+codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoSeguro.kt" | gq -F 'val deTerceiros = deSegredo && tecladoDeTerceiros(vista.context)' \
+    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoSeguro.kt" | gq -F 'if (nova.deSegredo && tecladoDeTerceiros(vista.context)) {' \
+    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/TecladoSeguro.kt" | gq -F 'Settings.Secure.getUriFor(Settings.Secure.DEFAULT_INPUT_METHOD)' \
+    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/importar/Importar.kt" | gq -F 'val tecladoDeOutroApp = app.escalibur.wallet.ui.comp.TecladoSeguro.tecladoDeTerceiros(contexto)' \
     && ok "a frase e a passphrase nunca vao para o teclado de outro app no Android" \
     || aviso "campo de segredo no Android sem a recusa do teclado de outro app"
 # Rodada 1 da auditoria 8: so os teclados de sistema da lista contam como do aparelho; o teclado do celular escreve no
 # campo de segredo mas nao le o que ja esta nele; e a conta de campos de segredo abertos e um contador.
 teclado="$AND/java/app/escalibur/wallet/ui/comp/TecladoSeguro.kt"
 grep -qF 'private val tecladosDoAparelho = setOf("com.google.android.inputmethod.latin", "com.android.inputmethod.latin", "com.samsung.android.honeyboard")' "$teclado" \
-    && codigo_vivo "$teclado" | grep -qF 'if (pacote !in tecladosDoAparelho) return true' \
-    && codigo_vivo "$teclado" | grep -qF 'if (campoSecreto(atributos) || sistema?.palavras == true) {' \
-    && codigo_vivo "$teclado" | grep -qF 'SemLeitura(conexao)' \
-    && grep -vE '^[[:space:]]*//' "$teclado" | grep -qF 'androidx.core.view.inputmethod.EditorInfoCompat.setInitialSurroundingText(atributos, "")' \
+    && codigo_vivo "$teclado" | gq -F 'if (pacote !in tecladosDoAparelho) return true' \
+    && codigo_vivo "$teclado" | gq -F 'if (campoSecreto(atributos) || sistema?.palavras == true) {' \
+    && codigo_vivo "$teclado" | gq -F 'SemLeitura(conexao)' \
+    && grep -vE '^[[:space:]]*//' "$teclado" | gq -F 'androidx.core.view.inputmethod.EditorInfoCompat.setInitialSurroundingText(atributos, "")' \
     && [ "$(codigo "$teclado" | awk '/private class SemLeitura/ { dentro = 1; next } dentro && /^    }[[:space:]]*$/ { dentro = 0 } dentro && /override fun (getTextBeforeCursor|getTextAfterCursor|getSelectedText|getExtractedText|getSurroundingText|setComposingRegion|requestCursorUpdates|performContextMenuAction|takeSnapshot|getCursorCapsMode)\(/ && /= ""[[:space:]]*$|= null[[:space:]]*$|= false[[:space:]]*$|= 0[[:space:]]*$/ { n++ } END { print n + 0 }')" = 11 ] \
     && [ "$(codigo "$teclado" | awk '/private class SemLeitura/ { dentro = 1; next } dentro && /^    }[[:space:]]*$/ { dentro = 0 } dentro && /override fun/ { n++ } END { print n + 0 }')" = 11 ] \
     && [ "$(codigo "$teclado" | awk '/private class SemLeitura/ { dentro = 1; next } dentro && /^    }[[:space:]]*$/ { dentro = 0 } dentro && /override fun/ { sub(/^.*override fun /, ""); sub(/\(.*/, ""); print }' | sort | tr '\n' ' ')" = "getCursorCapsMode getExtractedText getSelectedText getSurroundingText getTextAfterCursor getTextBeforeCursor performContextMenuAction requestCursorUpdates requestCursorUpdates setComposingRegion takeSnapshot " ] \
     && [ "$(codigo_vivo "$teclado" | grep -cF 'segredosNoCelular++')" = 2 ] \
     && ! grep -qE 'segredoNoCelular[^s]' "$teclado" \
-    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/novacarteira/NovaCarteira.kt" | grep -qF 'app.escalibur.wallet.ui.comp.TecladoSeguro.tecladoDeTerceiros(' \
+    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/novacarteira/NovaCarteira.kt" | gq -F 'app.escalibur.wallet.ui.comp.TecladoSeguro.tecladoDeTerceiros(' \
     && ok "teclado do celular so de sistema e da lista, sem ler o campo de segredo, e o contador de campos abertos" \
     || aviso "teclado do Android sem a lista de teclados de sistema, sem a conexao que nao le ou sem o contador"
 # Android 11: o toque com janela de outro app por cima e recusado na Activity, nos dialogos e no popup (auditoria 8 e rodada 1).
-codigo_vivo "$AND/java/app/escalibur/wallet/MainActivity.kt" | grep -qF 'if (!app.escalibur.wallet.ui.comp.ToqueCoberto.recusa(evento)) return super.dispatchTouchEvent(evento)' \
-    && codigo_vivo "$AND/java/app/escalibur/wallet/MainActivity.kt" | grep -qF 'app.escalibur.wallet.ui.comp.ToqueCoberto.cancelar(evento) { super.dispatchTouchEvent(it) }' \
-    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/Janela.kt" | grep -qF 'janela.callback = ToqueCoberto.Filtro(original)' \
-    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/Janela.kt" | grep -qF 'if (!recusa(evento)) return original.dispatchTouchEvent(evento)' \
-    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/Janela.kt" | grep -qF 'if (ToqueCoberto.recusa(nativo)) evento.changes.forEach { it.consume() }' \
-    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/Menu.kt" | grep -qF 'Modifier.recusaToqueCoberto()' \
+codigo_vivo "$AND/java/app/escalibur/wallet/MainActivity.kt" | gq -F 'if (!app.escalibur.wallet.ui.comp.ToqueCoberto.recusa(evento)) return super.dispatchTouchEvent(evento)' \
+    && codigo_vivo "$AND/java/app/escalibur/wallet/MainActivity.kt" | gq -F 'app.escalibur.wallet.ui.comp.ToqueCoberto.cancelar(evento) { super.dispatchTouchEvent(it) }' \
+    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/Janela.kt" | gq -F 'janela.callback = ToqueCoberto.Filtro(original)' \
+    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/Janela.kt" | gq -F 'if (!recusa(evento)) return original.dispatchTouchEvent(evento)' \
+    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/Janela.kt" | gq -F 'if (ToqueCoberto.recusa(nativo)) evento.changes.forEach { it.consume() }' \
+    && codigo_vivo "$AND/java/app/escalibur/wallet/ui/comp/Menu.kt" | gq -F 'Modifier.recusaToqueCoberto()' \
     && ok "no Android 11, toque com janela de outro app por cima recusado na Activity, nos dialogos e no popup" \
     || aviso "toque coberto por outro app aceito em alguma janela do Android 11"
 # A regra confere a si mesma antes, com os casos de ataque das auditorias (terceira passada de 03/11/2026).
@@ -2883,13 +2887,13 @@ vivos_teste=$(codigo_vivo_android "$APPA/TesteTLS.swift" | grep -cE 'Rede\.execu
 jni=$(swift_em Kit/Sources App | xargs grep -nE 'FindClass|GetStaticMethodID|GetMethodID|GetStaticFieldID|GetFieldID|globalClass\(|staticMethod\(|"(java|javax|android)/' 2>/dev/null \
     | grep -vE "^($APPA/JNI\.swift|$APPA/Java\.swift):")
 [ -z "$achados" ] && [ "$vivos_teste" = 0 ] && [ -z "$jni" ] \
-    && codigo_vivo_android "$APPA/Rede.swift" | grep -qF 'AndroidTransport.install(.init(perform: Rede.executar, cancel: Rede.cancelar))' \
-    && codigo_vivo_android "$APPA/Rede.swift" | grep -qF '@Sendable private static func executar(_ pedido: AndroidTransport.Request) throws -> AndroidTransport.Response {' \
+    && codigo_vivo_android "$APPA/Rede.swift" | gq -F 'AndroidTransport.install(.init(perform: Rede.executar, cancel: Rede.cancelar))' \
+    && codigo_vivo_android "$APPA/Rede.swift" | gq -F '@Sendable private static func executar(_ pedido: AndroidTransport.Request) throws -> AndroidTransport.Response {' \
     && python3 -I tools/codigo.py --exige "$APPA/Rede.swift" 'guard AndroidTransport.permits(pedido.url) else { throw Falha.recusado.erro }' --plataforma android \
     && [ "$(codigo_vivo_android "$APPA/Rede.swift" | grep -cE '\benviar\(')" = 2 ] \
-    && ! codigo_vivo_android "$APPA/Rede.swift" | grep -q 'executarNoTesteTLS' \
-    && codigo_vivo_android "$NET/AndroidTransport.swift" | grep -qF 'guard let url = URL(string: address), url.user == nil, url.password == nil else { return false }' \
-    && codigo_vivo_android "$NET/AndroidTransport.swift" | grep -qF 'return HTTPClient.permits(url, allowedHosts: AllowedHosts.all)' \
+    && ! codigo_vivo_android "$APPA/Rede.swift" | gq 'executarNoTesteTLS' \
+    && codigo_vivo_android "$NET/AndroidTransport.swift" | gq -F 'guard let url = URL(string: address), url.user == nil, url.password == nil else { return false }' \
+    && codigo_vivo_android "$NET/AndroidTransport.swift" | gq -F 'return HTTPClient.permits(url, allowedHosts: AllowedHosts.all)' \
     && ok "no nucleo do Android so o Rede.swift chega ao Java da rede, e confere a regra do HTTPClient antes" \
     || { aviso "pedido de rede no nucleo do Android fora do Rede.swift ou sem a regra do HTTPClient"; echo "$achados"; echo "$jni"; }
 # Os tipos do JNI (o JNIEnv e o JavaVM, a tabela de funcoes, o ponteiro de funcao em C, o cast cru e o deslocamento na
@@ -2916,8 +2920,8 @@ chamadas_do_cofre=$(swift_em Kit/Sources App | xargs grep -noE '\bchamar(Int|Voi
 achados=$(grep -rnE 't\("[^"]*(—|–)[^"]*"' "$AND/java" 2>/dev/null; grep -nE '—|–' Android/app/textos-android.json "$AND"/assets/legal/*.md 2>/dev/null)
 [ -n "$achados" ] && { aviso "travessao em texto do Android"; echo "$achados" | head; } || ok "nenhum travessao nos textos, traducoes e documentos do Android"
 # Cada dependencia do Gradle conferida pelo digesto, e o proprio Gradle pelo digesto da distribuicao.
-codigo Android/gradle/verification-metadata.xml | grep -q '<verify-metadata>true</verify-metadata>' 2>/dev/null \
-    && codigo Android/gradle/verification-metadata.xml | grep -q '<sha256 ' && codigo Android/gradle/wrapper/gradle-wrapper.properties | grep -q '^distributionSha256Sum=' \
+codigo Android/gradle/verification-metadata.xml | gq '<verify-metadata>true</verify-metadata>' 2>/dev/null \
+    && codigo Android/gradle/verification-metadata.xml | gq '<sha256 ' && codigo Android/gradle/wrapper/gradle-wrapper.properties | gq '^distributionSha256Sum=' \
     && ok "dependencias do Android conferidas pelo digesto ($(grep -c '<component ' Android/gradle/verification-metadata.xml) componentes) e o Gradle pela distribuicao" \
     || aviso "Android sem verification-metadata.xml ou sem o digesto do Gradle"
 # A Google Play recusa biblioteca nativa sem alinhamento de 16 KB (Android 15 em diante).
@@ -2944,10 +2948,10 @@ achados=$(grep -rn 'coerceToText' "$AND/java" 2>/dev/null | grep -vE '^[^:]+:[0-
 # o receiver do profileinstaller sai do manifesto (AA-05). O manifesto mesclado, quando ha um build, confirma.
 faltando_queries=""
 for pacote in com.topjohnwu.magisk eu.chainfire.supersu me.weishu.kernelsu me.bmax.apatch; do
-    codigo "$AND/AndroidManifest.xml" | grep -q "<package android:name=\"$pacote\"" || faltando_queries="$faltando_queries $pacote"
+    codigo "$AND/AndroidManifest.xml" | gq "<package android:name=\"$pacote\"" || faltando_queries="$faltando_queries $pacote"
 done
 [ -n "$faltando_queries" ] && aviso "gerenciador de root fora de <queries> no manifesto:$faltando_queries" || ok "os gerenciadores de root da checagem estao em <queries>"
-codigo "$AND/AndroidManifest.xml" | grep -q 'ProfileInstallReceiver' && codigo "$AND/AndroidManifest.xml" | grep -q 'tools:node="remove"' \
+codigo "$AND/AndroidManifest.xml" | gq 'ProfileInstallReceiver' && codigo "$AND/AndroidManifest.xml" | gq 'tools:node="remove"' \
     && ok "o receiver do profileinstaller sai do manifesto" || aviso "o receiver exportado do profileinstaller voltou ao manifesto"
 exportados=""
 # So os tipos de build de hoje: um intermediario de um tipo que ja saiu do build.gradle.kts nao conta.
@@ -3050,7 +3054,7 @@ if [ "${1:-}" = "--testes" ]; then
     for alvo in CArgon2 CSecp256k1; do
         simbolos=$(find "Kit/.build/debug/$alvo.build" -name '*.o' -exec nm -u {} + 2>/dev/null)
         crus=$(echo "$simbolos" | grep -xE '_(malloc|calloc|realloc)' | sort -u | tr '\n' ' ')
-        if ! echo "$simbolos" | grep -qx '_malloc_type_malloc'; then
+        if ! echo "$simbolos" | gq -x '_malloc_type_malloc'; then
             aviso "$alvo sem _malloc_type_malloc nos objetos (alocador por tipo fora, ou checagem cega)"
         elif [ -n "$crus" ]; then
             aviso "$alvo ainda chama o alocador cru: $crus"
@@ -3095,7 +3099,7 @@ if [ "${1:-}" = "--binario" ]; then
         sem_trava=""
         for fatia in $fatias; do
             xcrun dyld_info -arch "$fatia" -objc "$app_binario/EscaliburWallet" 2>/dev/null \
-                | grep -qE '^ +0x[0-9A-Fa-f]+ +-\[_TtC15EscaliburWallet14PlatformGuards application:shouldAllowExtensionPointIdentifier:\]' \
+                | gq -E '^ +0x[0-9A-Fa-f]+ +-\[_TtC15EscaliburWallet14PlatformGuards application:shouldAllowExtensionPointIdentifier:\]' \
                 || sem_trava="$sem_trava $fatia"
         done
         [ -n "$fatias" ] && [ -z "$sem_trava" ] \
