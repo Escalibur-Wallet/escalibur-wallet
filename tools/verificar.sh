@@ -3022,7 +3022,10 @@ fi
 
 if [ "${1:-}" = "--testes" ]; then
     secao "testes"
-    saida=$(cd Kit && swift test 2>&1); codigo=$?
+    # Na maquina do CI (poucos nucleos) os testes rodam um de cada vez: em paralelo, os que medem o relogio ficavam minutos
+    # sem processador e falhavam pelo prazo (13/12/2026). Os testes e as conferencias sao os mesmos.
+    um_por_vez=""; [ -n "${CI:-}" ] && um_por_vez="--no-parallel"
+    saida=$(cd Kit && swift test $um_por_vez 2>&1); codigo=$?
     if [ "$codigo" = "0" ]; then
         ok "testes do nucleo passam ($(echo "$saida" | grep -oE 'Test run with [0-9]+ tests' | tail -1))"
     else
