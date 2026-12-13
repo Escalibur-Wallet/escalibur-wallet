@@ -111,7 +111,7 @@ ALVOS_C_ESPERADOS = {"ios": {"CArgon2", "CSecp256k1"}, "android": {"CArgon2", "C
 # As opcoes que as compilacoes do C de hoje recebem, e nenhuma outra (decima terceira passada: a lista de proibidas
 # deixava `--define-macro`, `-Wp,-D`, `--include=` e `-ftrivial-auto-var-init=uninitialized` passarem).
 C_SEM_VALOR = {"-c", "-g", "-gmodules", "-fmodules", "-fmodules-validate-once-per-build-session", "-fno-color-diagnostics",
-               "-fcolor-diagnostics", "-fpascal-strings", "-fstrict-aliasing", "-fdiagnostics-show-note-include-stack", "-MMD",
+               "-fno-cxx-modules", "-fcolor-diagnostics", "-fpascal-strings", "-fstrict-aliasing", "-fdiagnostics-show-note-include-stack", "-MMD",
                "-fPIC", "-fblocks", "-fno-omit-frame-pointer", "-fstack-protector-strong", "-fvisibility-inlines-hidden",
                "-ftrivial-auto-var-init=zero", "-ftyped-memory-operations", "-fmacro-backtrace-limit=0", "-fmessage-length=0",
                "-Os", "-O3"}
