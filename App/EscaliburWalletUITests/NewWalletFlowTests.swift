@@ -247,6 +247,19 @@ final class NewWalletFlowTests: XCTestCase {
         shot("e3-placa", app)
     }
 
+    /// Toca uma linha da folha "Adicionar carteira" e espera a tela empurrada. O demo ainda
+    /// monta a Carteira por baixo nos primeiros segundos; empurrar uma tela antes disso a
+    /// perde quando a cobertura e refeita, e a folha fica parada na lista. Com a maquina
+    /// carregada a espera nao basta: se a tela nao veio e a linha continua la, toca de novo
+    /// (ate 3 toques).
+    private func openFromAddSheet(_ row: XCUIElement, expecting title: XCUIElement) {
+        sleep(4)
+        for _ in 0..<3 {
+            row.tap()
+            if title.waitForExistence(timeout: 5) || !row.exists { return }
+        }
+    }
+
     /// Arrasta o elemento na horizontal, como um dedo.
     private func drag(_ element: XCUIElement, by dx: CGFloat) {
         let start = element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
@@ -258,10 +271,7 @@ final class NewWalletFlowTests: XCTestCase {
         let app = launch("adicionar")
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Importar com a senha da carteira'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20))
-        // O demo ainda monta a Carteira por baixo nos primeiros segundos; empurrar uma
-        // tela antes disso a perde quando a cobertura e refeita.
-        sleep(4)
-        row.tap()
+        openFromAddSheet(row, expecting: app.staticTexts["Só você tem a chave"])
 
         XCTAssertTrue(app.staticTexts["Só você tem a chave"].waitForExistence(timeout: 5))
         shot("seguranca-importar", app)

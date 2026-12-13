@@ -7,13 +7,21 @@ final class WalletCurrencyTests: XCTestCase {
         continueAfterFailure = false
     }
 
-    func testDollarFirstAndSwitchWithoutReloading() {
+    func testDollarFirstAndSwitchWithoutReloading() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-reset", "-demo"]
         app.launch()
         let dollar = app.buttons["Dólar"]
         let real = app.buttons["Real"]
-        XCTAssertTrue(dollar.waitForExistence(timeout: 60), "a unidade do saldo nao apareceu")
+        if !dollar.waitForExistence(timeout: 60) {
+            // Sem resposta da rede nao ha preco, e sem preco nao ha dolar a oferecer: so o
+            // "Real" e os ativos com "não carregou". So esse quadro pula; qualquer outro
+            // motivo para faltar o dolar continua falhando.
+            if real.exists, app.staticTexts["não carregou"].firstMatch.exists {
+                throw XCTSkip("so com rede")
+            }
+        }
+        XCTAssertTrue(dollar.exists, "a unidade do saldo nao apareceu")
         XCTAssertTrue(real.exists)
         XCTAssertLessThan(dollar.frame.minX, real.frame.minX, "o dolar deveria vir antes do real")
 
