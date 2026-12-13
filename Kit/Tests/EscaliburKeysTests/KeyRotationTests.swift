@@ -662,8 +662,9 @@ struct KeyRotationTests {
                 while !stop.value {
                     try? device.wallets.save(secret, walletID: device.ids[1], rk: old)
                     try? device.file.save(device.ids, key: oldKey)
-                    // Um respiro: a trava sem fila nao deixa a troca esperar para sempre por ela.
-                    Thread.sleep(forTimeInterval: 0.0002)
+                    // Um respiro: a trava sem fila nao deixa a troca esperar para sempre por ela. Com 0,2 ms, na maquina de 3
+                    // nucleos do CI os dois destravar nunca pegavam a trava e o teste parava no prazo (13/12/2026).
+                    Thread.sleep(forTimeInterval: 0.002)
                 }
             }
             for _ in 0..<2 {
@@ -672,10 +673,13 @@ struct KeyRotationTests {
                 }
             }
             DispatchQueue.global().async {
-                while results.count < 2 { Thread.sleep(forTimeInterval: 0.001) }
+                while results.count < 2, !stop.value { Thread.sleep(forTimeInterval: 0.001) }
                 stop.value = true
             }
             #expect(await waitOffPool(done, timeout: .now() + 300) == .success)
+            // Vencido o prazo, quem ainda roda para aqui: antes a sessao de antes e este vigia ficavam girando ate o fim
+            // dos testes e tiravam o processador de todos os outros (o CI de 13/12/2026 parou por isso).
+            stop.value = true
             let opened = results.all
             #expect(opened.count == 2)
             #expect(!opened.contains([]))

@@ -419,7 +419,10 @@ struct PostQuantumVaultTests {
 /// baixo ficam de fora e aparecem como pulados, nunca como aprovados.
 private let enclaveUsable: Bool = {
     guard #available(iOS 26.0, macOS 26.0, *), SecureEnclave.isAvailable else { return false }
-    return (try? EnclaveMLKEM().encapsulateToNewKey(access: .usage)) != nil
+    // A chave do rosto tambem: numa maquina sem biometria (a do CI) a de uso nasce e a do rosto da `unavailable`
+    // (13/12/2026), e o teste de baixo usa as duas.
+    let kem = EnclaveMLKEM()
+    return (try? kem.encapsulateToNewKey(access: .usage)) != nil && (try? kem.encapsulateToNewKey(access: .biometry)) != nil
 }()
 
 extension SystemAuthenticationSuites {
