@@ -226,7 +226,7 @@ extension Chip where Leading == EmptyView {
 struct ConsentCheckbox: View {
     @Binding var checked: Bool
     let text: String
-    /// Dentro de um cartao: o painel `rail`, raio 10 e respiro 12 (o aceite do risco alto na troca).
+    /// O fundo, o raio e o respiro: `.clear` e respiro 0 deixam so a caixa e o texto na pagina (o aceite do risco alto na troca e o do envio).
     var surface: Color = Palette.body
     var radius: CGFloat = Radius.card
     var inset: CGFloat = Space.md
@@ -541,6 +541,45 @@ private struct FittedSheet: ViewModifier {
 
 extension View {
     func fittedSheet() -> some View { modifier(FittedSheet()) }
+}
+
+/// A folha na altura do conteudo quando o meio dela rola (a folha da ordem limite: no .medium o fim saia cortado e pedia
+/// rolagem, pedido do dono, 13/12/2026). A altura e a da folha menos a janela do meio mais o meio inteiro: o topo e o pe
+/// ficam como estao, e o meio aparece todo, sem rolar. Passando da tela (tela pequena, texto grande), o sistema para no
+/// .large e o meio rola por dentro.
+struct FittedScrollSheet<Top: View, Middle: View, Bottom: View>: View {
+    private let top: Top
+    private let middle: Middle
+    private let bottom: Bottom
+    @State private var sheet: CGFloat = 0
+    @State private var window: CGFloat = 0
+    @State private var inner: CGFloat = 0
+
+    init(@ViewBuilder top: () -> Top, @ViewBuilder middle: () -> Middle, @ViewBuilder bottom: () -> Bottom) {
+        self.top = top()
+        self.middle = middle()
+        self.bottom = bottom()
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            top
+            ScrollView {
+                middle.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { inner = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { window = $0 }
+            bottom
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sheet = $0 }
+        .presentationDetents([detent])
+    }
+
+    /// Antes da primeira medida, o .medium de antes; depois, a altura do que a folha mostra.
+    private var detent: PresentationDetent {
+        guard sheet > 0, inner > 0 else { return .medium }
+        return .height((sheet - window + inner).rounded(.up))
+    }
 }
 
 // MARK: Cabecalho de folha

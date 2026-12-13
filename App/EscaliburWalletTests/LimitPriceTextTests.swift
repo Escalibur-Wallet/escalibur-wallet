@@ -23,4 +23,14 @@ struct LimitPriceTextTests {
         #expect(Fmt.compactZeros("12,5") == nil)
         #expect(Fmt.compactZeros("0,0000") == nil)
     }
+
+    /// A ordem limite nova: nas duas e com o "Refazer quando vencer" ligado (pedido do dono, 13/12/2026). A edicao poe o
+    /// interruptor da ordem aberta por cima.
+    @MainActor
+    @Test func newLimitOrderDefaults() {
+        let model = TradeModel()
+        #expect(model.renewOnExpiry)
+        #expect(model.venue == .both)
+        #expect(model.validFor == TimeInterval(30 * 86_400))
+    }
 }

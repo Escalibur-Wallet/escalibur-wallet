@@ -322,10 +322,8 @@ struct ContractPanel: View {
                     }
                 }
             }
-            .padding(Space.md)
+            // Solto na pagina, como a leitura logo abaixo: sem fundo nem contorno (pedido do dono, 13/12/2026).
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Palette.body)
-                .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(Palette.edge, lineWidth: 1)))
         }
     }
 }
@@ -385,33 +383,32 @@ extension ContractReadingSection where Footer == EmptyView {
     }
 }
 
-/// O cartao da leitura do contrato, um objeto so (`Card`), com duas colunas fixas: a coluna A
-/// (36 pt) leva a marca do nivel, o glifo solto e sem fundo, e o traco curto de cada achado; a
-/// coluna B, todo o texto. A cor fica na marca; o titulo so vai em vermelho no risco alto. O teste
-/// e um painel de rotulo e valor, sem cor nem peso, com a ressalva sempre a vista. Um desenho so em
-/// todas as telas (detalhe do token, revisao da troca, destino do envio, adicionar moeda): pedido do
-/// dono, 30/11/2026 no adicionar moeda e 01/12/2026 em todas. O mesmo desenho do `CartaoDaLeitura` do Android.
+/// A leitura do contrato, solta na pagina: sem fundo, sem contorno e sem painel dentro (pedido do dono, 13/12/2026, que ja
+/// tinha pedido tirar o fundo). O grupo vem do espaco e da letra: o rotulo pequeno, o veredito com a marca do nivel na frente
+/// e, pendurados na coluna da marca, a explicacao, os achados e o teste de compra e venda. A cor so na marca, no traco de
+/// cada achado e no titulo do risco alto. Um desenho so em todas as telas (detalhe do token, revisao da troca, destino do
+/// envio, adicionar moeda).
 struct ContractReadingCardView<Footer: View>: View {
     let card: ContractReadingCard
     var onRetry: (() -> Void)? = nil
     @ViewBuilder var footer: Footer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// A coluna B comeca aqui: a marca (36) mais o vao (`Space.sm`).
-    static var textInset: CGFloat { 36 + Space.sm }
+    /// A coluna da marca (20) mais o vao (`Space.xs`): o texto abaixo do veredito comeca aqui.
+    static var textInset: CGFloat { LevelMark.width + Space.xs }
 
     var body: some View {
-        Card {
-            HStack(alignment: .center, spacing: Space.sm) {
-                LevelMark(card: card)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(card.heading).typeStyle(.note).foregroundStyle(Palette.inkSoft)
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                Text(card.heading).typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+                    LevelMark(card: card)
                     Text(card.title).typeStyle(.heading).foregroundStyle(card.tone == .high ? Palette.down : Palette.ink)
                         .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-                if card.phase == .reading, !card.spinsInMark {
-                    ProgressView().controlSize(.small).tint(Palette.inkSoft).frame(width: 16, height: 16)
+                    Spacer(minLength: 0)
+                    if card.phase == .reading, !card.spinsInMark {
+                        ProgressView().controlSize(.small).tint(Palette.inkSoft).frame(width: 16, height: 16)
+                    }
                 }
             }
             .accessibilityElement(children: .combine)
@@ -430,24 +427,25 @@ struct ContractReadingCardView<Footer: View>: View {
                     SkeletonBar(width: 200, height: 10, fill: Palette.control)
                     SkeletonBar(width: 140, height: 10, fill: Palette.control)
                 }
-                .padding(.leading, Self.textInset).padding(.top, Space.base)
+                .padding(.leading, Self.textInset).padding(.top, Space.md)
                 .accessibilityHidden(true)
             }
             if !card.lines.isEmpty {
-                VStack(alignment: .leading, spacing: Space.xs) {
+                VStack(alignment: .leading, spacing: Space.sm) {
                     ForEach(Array(card.lines.enumerated()), id: \.offset) { _, line in FindingRow(line: line) }
                 }
-                .padding(.top, Space.base)
+                .padding(.top, Space.md)
             }
             if let test = card.saleTest {
-                SaleTestPanel(test: test).padding(.top, Space.base)
+                SaleTestPanel(test: test).padding(.leading, Self.textInset).padding(.top, Space.lg)
             }
             if let retry = card.retryTitle, let onRetry {
-                SecondaryButton(title: retry, systemImage: "arrow.clockwise", height: Height.touch, surface: .body, action: onRetry)
+                SecondaryButton(title: retry, systemImage: "arrow.clockwise", height: Height.touch, action: onRetry)
                     .padding(.top, Space.md)
             }
             footer
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .animation(reduceMotion ? Motion.fade : Motion.crossfade, value: card)
         .accessibilityIdentifier("leitura-contrato")
     }
@@ -459,23 +457,25 @@ extension ContractReadingCardView where Footer == EmptyView {
     }
 }
 
-/// A marca do nivel: a unica cor do cartao. Risco alto, octogono; atencao, triangulo; neutro, um
-/// "i" solto; erro, "?"; lendo, o indicador girando. O glifo fica solto, sem fundo, na cor do nivel;
-/// o quadro de 36 x 36 so guarda a coluna A.
+/// A marca do nivel, na frente do veredito e na linha dele: risco alto, octogono; atencao, triangulo; neutro, um "i"
+/// solto; erro, "?"; lendo, o indicador girando. O glifo solto, sem fundo, na cor do nivel; a coluna de 20 pt e a mesma
+/// do traco de cada achado.
 struct LevelMark: View {
     let card: ContractReadingCard
+    static let width: CGFloat = 20
 
     var body: some View {
-        Color.clear
-            .frame(width: 36, height: 36)
-            .overlay {
-                if card.spinsInMark {
-                    ProgressView().controlSize(.small).tint(Palette.inkSoft)
-                } else {
-                    Image(systemName: glyph).font(.system(size: 16, weight: .semibold)).foregroundStyle(Self.ink(card.tone))
-                }
+        Group {
+            if card.spinsInMark {
+                ProgressView().controlSize(.mini).tint(Palette.inkSoft)
+            } else {
+                Image(systemName: glyph).font(.system(size: 17, weight: .semibold)).foregroundStyle(Self.ink(card.tone))
             }
-            .accessibilityHidden(true)
+        }
+        .frame(width: Self.width, height: Self.width)
+        // O meio da marca na altura do meio das maiusculas do veredito (20 pt).
+        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 7 }
+        .accessibilityHidden(true)
     }
 
     private var glyph: String {
@@ -496,17 +496,17 @@ struct LevelMark: View {
     }
 }
 
-/// Um achado: um traco curto de 6 x 1,5 pt no centro da coluna A, na cor do nivel, na altura do meio
-/// da primeira linha, e o texto na coluna B com o peso e o brilho do nivel (grave em semibold,
-/// informacao em cinza). Sem icone. O traco e desenhado, fora do que o leitor de tela diz.
+/// Um achado: um traco curto de 6 x 1,5 pt na coluna da marca, na cor do nivel, na altura do meio das minusculas da
+/// primeira linha, e o texto alinhado com o veredito, com o peso e o brilho do nivel (grave em semibold, informacao em
+/// cinza). Sem icone. O traco e desenhado, fora do que o leitor de tela diz.
 struct FindingRow: View {
     let line: ContractReadingCard.Line
 
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            Capsule().fill(dash).frame(width: 6, height: 1.5).padding(.top, 9.25)
-                .frame(width: 36)
-            Spacer().frame(width: Space.sm)
+        HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+            Capsule().fill(dash).frame(width: 6, height: 1.5)
+                .frame(width: LevelMark.width)
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
             Text(line.text).typeStyle(.body)
                 .fontWeight(line.tone == .high ? .semibold : .regular)
                 .foregroundStyle(line.tone == .neutral ? Palette.inkSoft : Palette.ink)
@@ -526,8 +526,8 @@ struct FindingRow: View {
     }
 }
 
-/// O teste de compra e venda (ou por que a venda nao foi testada) num painel `rail`: titulo,
-/// linhas de rotulo e valor sem cor nem peso (0% igual a 2,5%) e a ressalva, que abre em semibold.
+/// O teste de compra e venda (ou por que a venda nao foi testada), sem painel: o titulo em peso de linha, as linhas de
+/// rotulo e valor sem cor nem peso (0% igual a 2,5%) e a ressalva, que abre em semibold. Alinhado com o texto do veredito.
 struct SaleTestPanel: View {
     let test: ContractReadingCard.SaleTest
 
@@ -551,9 +551,7 @@ struct SaleTestPanel: View {
                     .padding(.top, index > 0 ? Space.xs : (test.rows.isEmpty && test.caveatLead == nil ? 2 : Space.sm))
             }
         }
-        .padding(Space.sm)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: Radius.track, style: .continuous).fill(Palette.rail))
     }
 }
 

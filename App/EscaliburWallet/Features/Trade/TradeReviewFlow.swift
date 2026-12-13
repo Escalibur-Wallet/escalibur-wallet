@@ -1779,7 +1779,8 @@ struct TradeContractReading: View {
                     .padding(.top, Space.base)
             }
             if let consent = shown.riskConsent {
-                ConsentCheckbox(checked: $accepted, text: consent, surface: Palette.rail, radius: Radius.track, inset: Space.sm)
+                // Sem painel, como a leitura em volta e o aceite da revisao do envio (pedido do dono, 13/12/2026).
+                ConsentCheckbox(checked: $accepted, text: consent, surface: .clear, inset: 0)
                     .padding(.top, Space.base)
                     .accessibilityIdentifier("aceite-risco-alto")
             }

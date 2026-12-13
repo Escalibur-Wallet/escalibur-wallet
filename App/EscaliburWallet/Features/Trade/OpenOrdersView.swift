@@ -210,8 +210,8 @@ struct OpenOrdersSection: View {
         orders.filter { !OpenOrdersBook.shared.isCancelling($0.id) }
     }
 
-    /// As linhas da lista: as gemeas de uma ordem nas duas numa linha so, com a CoW e a 1inch como etiquetas (pedido do
-    /// dono, 02/12/2026).
+    /// As linhas da lista: as gemeas de uma ordem nas duas numa linha so (pedido do dono, 02/12/2026). Onde cada uma esta
+    /// (CoW, 1inch) fica na folha da ordem, em "Onde", e nao mais em etiquetas na linha (pedido do dono, 13/12/2026).
     private func rows(_ orders: [OpenOrder]) -> [OpenOrderRow] {
         OpenOrderRow.rows(shown(orders))
     }
@@ -321,8 +321,8 @@ struct OpenOrdersSection: View {
                  : String(localized: "Cada ordem é cancelada na rede e criada de novo na CoW, com o mesmo preço e prazo novo de 30 dias. Uma revisão por ordem; o cancelamento na rede custa a taxa da rede.")) + wait)
         }
         .sheet(item: $detail) { row in
+            // Na altura do conteudo (`FittedScrollSheet`): no .medium o fim da folha saia cortado (pedido do dono, 13/12/2026).
             detailSheet(row)
-                .presentationDetents([.medium, .large])
                 .presentationBackground(Palette.body)
                 .presentationCornerRadius(Radius.sheet)
         }
@@ -504,20 +504,6 @@ struct OpenOrdersSection: View {
         return (sell.symbol, Fmt.compactZeros(text) ?? text, buy.symbol)
     }
 
-    /// As etiquetas do livro, numa linha: "CoW", "1inch", ou as duas nas gemeas. A do livro sem saldo agora, em cautela.
-    private func venueTags(_ row: OpenOrderRow) -> some View {
-        HStack(spacing: Space.xxs) {
-            ForEach(row.tags, id: \.name) { tag in
-                Text(tag.name).typeStyle(.label)
-                    .foregroundStyle(tag.unfunded ? Palette.caution : Palette.ink)
-                    .padding(.horizontal, 8).padding(.vertical, 2)
-                    .background(Capsule().fill(Palette.rail))
-            }
-        }
-        .padding(.vertical, 2)
-        .accessibilityElement(children: .combine)
-    }
-
     /// A nota da linha: nas gemeas, so o "sem saldo", se algum livro nao cobre agora. O risco de vender o dobro
     /// (`DualLimitTexts.pairNote`) fica na folha da ordem, abaixo do quadro: na lista o texto era grande demais (pedido do
     /// dono, 13/12/2026).
@@ -535,7 +521,6 @@ struct OpenOrdersSection: View {
                     logo(sell, chain: order.chain)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Vende \(Self.amount(order.totalSell ?? order.remainingSell, sell)) na \(order.chain.name)").typeStyle(.row).foregroundStyle(Palette.ink)
-                        if !row.tags.isEmpty { venueTags(row) }
                         if let received = order.receivedBuy, !received.isZero {
                             Text("Recebido \(Self.amount(received, buy)), falta vender \(Self.amount(order.remainingSell, sell))")
                                 .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
@@ -603,94 +588,94 @@ struct OpenOrdersSection: View {
         let cancellable = canSign && row.orders.allSatisfy { Self.safest($0.cancellations) != nil }
         // Na da 1inch e nas gemeas: o Editar so do "Refazer quando vencer", quando o interruptor desta ordem pode ser gravado.
         let onlyRenewEdit = cancellable ? renewOnlyEdit(row) : nil
-        return VStack(alignment: .leading, spacing: 0) {
+        return FittedScrollSheet {
             SheetHeader(title: String(localized: "Ordem limite")) { detail = nil }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: Space.sm) {
-                        logo(sell, chain: order.chain)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Vende \(Self.amount(order.totalSell ?? order.remainingSell, sell))").typeStyle(.row).foregroundStyle(Palette.ink)
-                            Text("por no mínimo \(Self.amount(order.minimumBuy, buy))").typeStyle(.note).foregroundStyle(Palette.inkSoft)
-                        }
-                        Spacer(minLength: Space.xs)
-                        if let fraction = order.filledFraction { FillRing(fraction: fraction, size: 44) }
+        } middle: {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: Space.sm) {
+                    logo(sell, chain: order.chain)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Vende \(Self.amount(order.totalSell ?? order.remainingSell, sell))").typeStyle(.row).foregroundStyle(Palette.ink)
+                        Text("por no mínimo \(Self.amount(order.minimumBuy, buy))").typeStyle(.note).foregroundStyle(Palette.inkSoft)
                     }
-                    VStack(spacing: 0) {
-                        if let price = Self.limitPriceValue(order, sell: sell, buy: buy) { detailRow(String(localized: "Preço"), price) }
-                        if let received = order.receivedBuy, !received.isZero {
-                            detailRow(String(localized: "Já recebido"), Self.amount(received, buy))
-                            detailRow(String(localized: "Falta vender"), Self.amount(order.remainingSell, sell))
-                        }
-                        if let created = order.createdAt {
-                            detailRow(String(localized: "Criada em"), created.formatted(.dateTime.day().month(.abbreviated).year().hour().minute().locale(Fmt.locale)))
-                        }
-                        HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
-                            Text("Vence").typeStyle(.note).foregroundStyle(Palette.inkSoft)
-                            Spacer(minLength: Space.sm)
-                            OrderExpiryText(date: order.expiresAt).typeStyle(.note).foregroundStyle(Palette.ink).multilineTextAlignment(.trailing)
-                        }
-                        .frame(minHeight: 40)
-                        if order.expiresAt != nil, LimitRenewalCenter.supports(order.chain) {
-                            detailRow(String(localized: "Refazer quando vencer"),
-                                      row.orders.contains { LimitRenewalCenter.shared.isRenewing($0.id, session: session) }
-                                          ? String(localized: "Sim, com o mesmo preço") : String(localized: "Não"))
-                        }
-                        detailRow(String(localized: "Rede"), order.chain.name)
-                        detailRow(String(localized: "Onde"), row.orders.map(Self.venue).joined(separator: " · "))
-                        if let note = Self.rowNote(row) { detailRow(String(localized: "Junto"), note) }
-                    }
-                    .padding(.horizontal, Space.md)
-                    .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Palette.rail))
-                    .padding(.top, Space.md)
-                    // As gemeas: o risco de vender o dobro, que saiu da linha da lista (pedido do dono, 13/12/2026).
-                    if isPair {
-                        Text(DualLimitTexts.pairNote)
-                            .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("ordem-nota-duas")
-                    }
-                    if !canSign {
-                        Text("Esta carteira só acompanha: para mudar ou cancelar, abra a carteira que assina.")
-                            .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else if order.sources == 0 {
-                        // O que fazer com ela, numa frase (`SignedOrders.keptNote`, o mesmo do Android).
-                        Text(SignedOrders.keptNote(order))
-                            .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else if isPair {
-                        // As gemeas: o que o cancelar faz (duas revisoes, a da 1inch so na rede), o mesmo texto do Android.
-                        Text(DualLimitTexts.cancelPairExplanation)
-                            .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else if cancellable, !Self.needsAction(order), onlyRenewEdit == nil {
-                        Text("Uma ordem assinada não muda. Editar abre esta ordem com os valores dela; na revisão, ela é cancelada e a nova é criada, nesta ordem.")
-                            .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
-                            .fixedSize(horizontal: false, vertical: true)
-                        // A espera, dita antes (revisao de 08/12/2026): com os minutos da rede desta ordem.
-                        if let wait = CancellationWait.notice(chains: [order.chain]) {
-                            Text(wait).typeStyle(.note).foregroundStyle(Palette.inkSoft).padding(.top, Space.xs)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .accessibilityIdentifier("ordem-editar-espera")
-                        }
-                    } else if onlyRenewEdit != nil {
-                        // A da 1inch com o Editar so do interruptor: o que o cancelar faz, como no Android.
-                        Text(Self.explanation(Self.safest(order.cancellations)))
-                            .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    // O Editar da da 1inch e das gemeas muda so o interruptor: a nota diz isso, o mesmo texto do Android.
-                    if canSign, order.sources > 0, onlyRenewEdit != nil {
-                        Text(LimitRenewOnlyEdit.onlyRenewNote)
-                            .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("ordem-editar-so-refazer")
-                    }
+                    Spacer(minLength: Space.xs)
+                    if let fraction = order.filledFraction { FillRing(fraction: fraction, size: 44) }
                 }
-                .padding(.horizontal, Space.gutter)
-                .padding(.top, Space.sm)
+                VStack(spacing: 0) {
+                    if let price = Self.limitPriceValue(order, sell: sell, buy: buy) { detailRow(String(localized: "Preço"), price) }
+                    if let received = order.receivedBuy, !received.isZero {
+                        detailRow(String(localized: "Já recebido"), Self.amount(received, buy))
+                        detailRow(String(localized: "Falta vender"), Self.amount(order.remainingSell, sell))
+                    }
+                    if let created = order.createdAt {
+                        detailRow(String(localized: "Criada em"), created.formatted(.dateTime.day().month(.abbreviated).year().hour().minute().locale(Fmt.locale)))
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+                        Text("Vence").typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                        Spacer(minLength: Space.sm)
+                        OrderExpiryText(date: order.expiresAt).typeStyle(.note).foregroundStyle(Palette.ink).multilineTextAlignment(.trailing)
+                    }
+                    .frame(minHeight: 40)
+                    if order.expiresAt != nil, LimitRenewalCenter.supports(order.chain) {
+                        detailRow(String(localized: "Refazer quando vencer"),
+                                  row.orders.contains { LimitRenewalCenter.shared.isRenewing($0.id, session: session) }
+                                      ? String(localized: "Sim, com o mesmo preço") : String(localized: "Não"))
+                    }
+                    detailRow(String(localized: "Rede"), order.chain.name)
+                    venueRow(row)
+                    if let note = Self.rowNote(row) { detailRow(String(localized: "Junto"), note) }
+                }
+                .padding(.horizontal, Space.md)
+                .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Palette.rail))
+                .padding(.top, Space.md)
+                // As gemeas: o risco de vender o dobro, que saiu da linha da lista (pedido do dono, 13/12/2026).
+                if isPair {
+                    Text(DualLimitTexts.pairNote)
+                        .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("ordem-nota-duas")
+                }
+                if !canSign {
+                    Text("Esta carteira só acompanha: para mudar ou cancelar, abra a carteira que assina.")
+                        .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if order.sources == 0 {
+                    // O que fazer com ela, numa frase (`SignedOrders.keptNote`, o mesmo do Android).
+                    Text(SignedOrders.keptNote(order))
+                        .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if isPair {
+                    // As gemeas: o que o cancelar faz (duas revisoes, a da 1inch so na rede), o mesmo texto do Android.
+                    Text(DualLimitTexts.cancelPairExplanation)
+                        .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if cancellable, !Self.needsAction(order), onlyRenewEdit == nil {
+                    Text("Uma ordem assinada não muda. Editar abre esta ordem com os valores dela; na revisão, ela é cancelada e a nova é criada, nesta ordem.")
+                        .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
+                        .fixedSize(horizontal: false, vertical: true)
+                    // A espera, dita antes (revisao de 08/12/2026): com os minutos da rede desta ordem.
+                    if let wait = CancellationWait.notice(chains: [order.chain]) {
+                        Text(wait).typeStyle(.note).foregroundStyle(Palette.inkSoft).padding(.top, Space.xs)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("ordem-editar-espera")
+                    }
+                } else if onlyRenewEdit != nil {
+                    // A da 1inch com o Editar so do interruptor: o que o cancelar faz, como no Android.
+                    Text(Self.explanation(Self.safest(order.cancellations)))
+                        .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                // O Editar da da 1inch e das gemeas muda so o interruptor: a nota diz isso, o mesmo texto do Android.
+                if canSign, order.sources > 0, onlyRenewEdit != nil {
+                    Text(LimitRenewOnlyEdit.onlyRenewNote)
+                        .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("ordem-editar-so-refazer")
+                }
             }
+            .padding(.horizontal, Space.gutter)
+            .padding(.top, Space.sm)
+        } bottom: {
             if cancellable {
                 VStack(spacing: Space.sm) {
                     // A recusada pela CoW: retirar a autorizacao, ao lado do cancelar na cadeia.
@@ -742,6 +727,24 @@ struct OpenOrdersSection: View {
                 .padding(.horizontal, Space.gutter).padding(.bottom, Space.xs).padding(.top, Space.sm)
             }
         }
+    }
+
+    /// "Onde": o livro de cada ordem da linha ("CoW Protocol · 1inch" nas gemeas). As etiquetas sairam da linha da lista para
+    /// ca (pedido do dono, 13/12/2026): o livro sem saldo agora fica em cautela, como ficava a etiqueta dele, e o "sem saldo"
+    /// em texto continua em "Junto".
+    private func venueRow(_ row: OpenOrderRow) -> some View {
+        let names = row.orders.map { order in
+            Text(verbatim: Self.venue(order)).foregroundStyle(order.unfunded && order.chain.family == .evm ? Palette.caution : Palette.ink)
+        }
+        let joined = names.dropFirst().reduce(names[0]) { $0 + Text(verbatim: " · ").foregroundStyle(Palette.ink) + $1 }
+        return HStack(alignment: .firstTextBaseline, spacing: Space.sm) {
+            Text("Onde").typeStyle(.note).foregroundStyle(Palette.inkSoft)
+            Spacer(minLength: Space.sm)
+            joined.typeStyle(.note).multilineTextAlignment(.trailing)
+        }
+        .frame(minHeight: 40)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("ordem-onde")
     }
 
     private func detailRow(_ title: String, _ value: String) -> some View {

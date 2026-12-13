@@ -131,8 +131,9 @@ final class TradeModel {
     /// O preco-alvo que o app preencheu (o de agora). Enquanto o dono nao muda o campo,
     /// trocar o par preenche de novo.
     var autoTarget: String?
-    /// Refazer a ordem quando vencer: o app avisa e pergunta (`LimitRenewalCenter`).
-    var renewOnExpiry = false
+    /// Refazer a ordem quando vencer: o app avisa e pergunta (`LimitRenewalCenter`). Ligado de partida na ordem nova (pedido
+    /// do dono, 13/12/2026); a edicao poe o da ordem aberta. So vale onde o interruptor aparece (prazo e rede com renovacao).
+    var renewOnExpiry = true
     /// Onde o dono quer a ordem limite, nas redes com a 1inch: nas duas (o padrao, pedido do dono de 07/12/2026), so na
     /// 1inch ou so na CoW. O que vale de fato e `LimitOrderVenue.effective` (a fria, a rede, o par e a edicao podem deixar so
     /// a CoW), e e esse que a tela marca.
