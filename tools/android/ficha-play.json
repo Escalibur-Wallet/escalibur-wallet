@@ -30,8 +30,8 @@
     }
   },
   "notasDaVersao": {
-    "en-US": "New calculator mode: Escalibur can open as a calculator. To get in, type your PIN, tap = and confirm with biometrics. When you buy a token outside the list, the app reads its contract and shows the risk first. Limit orders can now buy, priced in the token you buy. The wallet only talks to the servers on its own list. Resending a transaction the network already received now tells you when it may have gone through. Coin logos show up and are checked before they are shown.",
-    "pt-BR": "Novo modo calculadora: a Escalibur pode abrir como uma calculadora. Para entrar, digite o PIN, toque em = e confirme com a biometria. Ao comprar um token fora da lista, o app lê o contrato e mostra o risco antes. A ordem limite agora também compra, com o preço do token comprado. A carteira só fala com os servidores da própria lista. Reenviar uma transação que a rede já recebeu agora avisa quando ela pode ter entrado. As logos das moedas aparecem e são conferidas antes de serem mostradas."
+    "en-US": "Limit orders: you can now create the same order in the other book (CoW or 1inch) right from the order details. Cleaner order details, and \"redo when it expires\" is on by default. New contract reading, a clearer notice for tokens that charge a fee on transfer, and sharper logos.",
+    "pt-BR": "Ordens limite: agora dá para criar a mesma ordem no outro livro (CoW ou 1inch) direto nos detalhes da ordem. Detalhes da ordem mais limpos e \"refazer quando vencer\" ligado por padrão. Nova leitura de contrato, aviso mais claro para tokens com taxa na transferência e logos mais nítidas."
   },
   "icone": "build/loja-android/grafico/icone-512-lima.png"
 }
