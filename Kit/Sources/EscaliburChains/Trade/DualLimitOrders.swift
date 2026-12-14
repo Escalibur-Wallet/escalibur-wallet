@@ -291,13 +291,20 @@ public enum LimitOrderPairSupport: String, Sendable, Codable, Equatable {
             return kitText("Este token cobra taxa em cada transferência. A CoW e a 1inch não executam ordem limite com ele. Use a troca imediata.")
         case .transferFeeOnSell:
             return oneInchOffered
-                ? kitText("Este token cobra taxa em cada transferência. A CoW não negocia com ele. Pela 1inch a ordem pode demorar ou não executar.")
+                ? kitText("Este token cobra taxa em cada transferência, então a ordem vai só pela 1inch. Ela executa quando o preço passar um pouco do seu, o bastante para cobrir essa taxa.")
                 : kitText("Este token cobra taxa em cada transferência. A CoW não negocia com ele. Use a troca imediata.")
         case .cowRefuses:
             return oneInchOffered
                 ? kitText("A CoW não negocia este token. A ordem pode ir só pela 1inch.")
                 : kitText("A CoW não negocia este token. Use a troca imediata.")
         }
+    }
+
+    /// O aviso de `notice` vai em cautela (amarelo), nao em falha (vermelho): o token vendido cobra taxa na transferencia e
+    /// a 1inch esta entre as opcoes, entao a ordem sai e so espera o preco cobrir a taxa (pedido do dono, 13/12/2026). Os
+    /// outros avisos seguem em falha. A cor sai daqui nas duas plataformas, nunca do texto. Nao muda o que a tela deixa criar.
+    public func noticeIsCaution(oneInchOffered: Bool) -> Bool {
+        self == .transferFeeOnSell && oneInchOffered
     }
 }
 
@@ -317,6 +324,8 @@ public enum DualLimitPlanner {
         guard OneInchProtocol.supportsDual(chain) else { throw DualLimitRefusal.unsupportedChain }
         guard intent.style == .limit else { throw DualLimitRefusal.notALimitOrder }
         guard intent.buy.contract != nil else { throw DualLimitRefusal.nativeBuyNotSupported }
+        // As duas juntas nascem agora, com o prazo contado de agora: o exato e so da gemea criada depois.
+        guard intent.exactValidTo == nil else { throw DualLimitRefusal.cow(.validityOutOfRange) }
 
         // A CoW como qualquer ordem dela: com outras abertas no mesmo token (a escada), a autorizacao ao VaultRelayer e a
         // soma exata, e a soma tem de caber no saldo.
@@ -361,27 +370,86 @@ public enum DualLimitPlanner {
         return DualLimitOrderPlan(cow: cow, oneInch: oneInch, signingPlan: signing)
     }
 
+    /// A gemea na CoW criada depois para uma ordem que ja esta aberta so na 1inch (pedido do dono, 14/12/2026): uma ordem da
+    /// CoW como qualquer outra (`CoWPlanner.planLimitOrder`, com a autorizacao exata na soma das abertas nela), com o prazo da
+    /// ordem da 1inch (`intent.exactValidTo`) e a revisao que diz que as duas podem executar, com o aceite da ordem nas duas.
+    /// `oneInch`: a ordem que ja existe, refeita do registro local; a venda, o minimo, o prazo e o dono tem de ser os dela.
+    /// Quem chama ja conferiu na rede que a faixa dela esta aberta.
+    public static func planCoWTwin(
+        walletID: UUID, account: EVMAccount, intent: CoWLimitOrderIntent, state: CoWChainState, oneInch: OneInchOrder,
+        speed: EVMFeeSpeed = .normal, now: Date = .now
+    ) throws -> CoWLimitOrderPlan {
+        guard OneInchProtocol.supportsDual(intent.chain) else { throw DualLimitRefusal.unsupportedChain }
+        guard intent.style == .limit else { throw DualLimitRefusal.notALimitOrder }
+        guard intent.buy.contract != nil, !intent.sell.isNative else { throw DualLimitRefusal.nativeBuyNotSupported }
+        guard let exact = intent.exactValidTo else { throw DualLimitRefusal.cow(.validityOutOfRange) }
+        do { try oneInch.checkSolo(owner: account.address) } catch let error as OneInchError { throw DualLimitRefusal.oneInch(error) }
+        let plan: CoWLimitOrderPlan
+        do {
+            plan = try CoWPlanner.planLimitOrder(walletID: walletID, account: account, intent: intent, state: state,
+                                                 stackingConfirmed: true, speed: speed, now: now)
+        } catch let refusal as CoWRefusal {
+            throw DualLimitRefusal.cow(refusal)
+        }
+        // A mesma venda dos dois lados: tokens, quantidade, minimo, prazo e o dono como destinatario (como em `planOneInch`).
+        let cow = plan.order
+        guard cow.sellToken == oneInch.makerAsset, cow.buyToken == oneInch.takerAsset, cow.sellAmount == oneInch.makingAmount,
+              cow.buyAmount == oneInch.takingAmount, cow.validTo == exact,
+              UInt64(cow.validTo) == OneInchProtocol.expiration(ofTraits: oneInch.makerTraits), cow.receiver == account.address
+        else { throw DualLimitRefusal.oneInch(.unexpectedTraits) }
+        let base = plan.signingPlan.review
+        let joined = PlanReview(
+            kind: base.kind, title: base.title, lines: base.lines + [alsoOnOneInchLine], warnings: base.warnings,
+            transactionCount: base.transactionCount, recipient: base.recipient, recipientTag: base.recipientTag,
+            outgoing: base.outgoing, incomingMinimum: base.incomingMinimum, beneficiary: base.beneficiary
+        )
+        // Um plano novo, com a revisao da gemea: as mesmas transacoes, a mesma ordem e a mesma hora do plano da CoW.
+        let signing = SigningPlan(walletID: walletID, chain: intent.chain, review: addedTwinReview(joined, intent: intent),
+                                  transactions: plan.signingPlan.transactions, createdAt: plan.signingPlan.createdAt)
+        return CoWLimitOrderPlan(signingPlan: signing, order: plan.order, owner: plan.owner, uid: plan.uid, appData: plan.appData,
+                                 feeQuotes: plan.feeQuotes)
+    }
+
     /// A ordem so da 1inch.
+    ///
+    /// `twinOfCoW`: a gemea criada depois para uma ordem que ja esta aberta na CoW (pedido do dono, 14/12/2026): o UID dela. A
+    /// ordem da 1inch sai com o prazo dela (`intent.exactValidTo`, o mesmo segundo do UID), e a revisao diz que as duas podem
+    /// executar, com o aceite da ordem nas duas. Quem chama ja conferiu, na CoW e na rede, que a ordem da CoW esta aberta,
+    /// sem nada executado, com esta venda e este minimo.
     public static func planSolo(
         walletID: UUID, account: EVMAccount, intent: CoWLimitOrderIntent, state: OneInchChainState,
-        sellTokenState: EVMTokenState, speed: EVMFeeSpeed = .normal, now: Date = .now
+        sellTokenState: EVMTokenState, twinOfCoW: [UInt8]? = nil, speed: EVMFeeSpeed = .normal, now: Date = .now
     ) throws -> OneInchLimitOrderPlan {
         guard OneInchProtocol.supports(intent.chain) else { throw DualLimitRefusal.unsupportedChain }
         guard intent.style == .limit else { throw DualLimitRefusal.notALimitOrder }
         guard intent.buy.contract != nil, !intent.sell.isNative else { throw DualLimitRefusal.nativeBuyNotSupported }
+        if let twinOfCoW {
+            guard OneInchProtocol.supportsDual(intent.chain) else { throw DualLimitRefusal.unsupportedChain }
+            // O prazo exato e o do UID, deste dono, com tempo de sobra.
+            guard let exact = intent.exactValidTo, CoWProtocol.validTo(ofUID: twinOfCoW) == exact,
+                  CoWProtocol.owner(ofUID: twinOfCoW) == account.address,
+                  CoWLimitOrderIntent.acceptsExactValidTo(exact, now: now) else { throw DualLimitRefusal.cow(.validityOutOfRange) }
+        } else {
+            // Sem gemea, o prazo conta de agora: o exato so existe para a gemea criada depois.
+            guard intent.exactValidTo == nil else { throw DualLimitRefusal.cow(.validityOutOfRange) }
+        }
         let approvalTotal = state.openSellTotal + intent.sellAmount
         guard sellTokenState.balance >= approvalTotal else {
             throw DualLimitRefusal.cow(.insufficientBalance(needed: approvalTotal, available: sellTokenState.balance))
         }
         return try planOneInch(walletID: walletID, account: account, intent: intent, state: state, cowPlan: nil,
-                               tokenHasCode: sellTokenState.contractHasCode, approvalTotal: approvalTotal, speed: speed, now: now)
+                               existingCoWUID: twinOfCoW, tokenHasCode: sellTokenState.contractHasCode, approvalTotal: approvalTotal,
+                               speed: speed, now: now)
     }
 
     /// `approvalTotal`: a autorizacao exata ao contrato da 1inch, a soma das ordens abertas nela com esta.
+    /// `existingCoWUID`: a gemea criada depois para uma ordem que ja esta na CoW (`planSolo`, `twinOfCoW`), nunca junto com
+    /// `cowPlan`.
     static func planOneInch(
         walletID: UUID, account: EVMAccount, intent: CoWLimitOrderIntent, state: OneInchChainState, cowPlan: CoWLimitOrderPlan?,
-        tokenHasCode: Bool, approvalTotal: BigUInt, speed: EVMFeeSpeed, now: Date
+        existingCoWUID: [UInt8]? = nil, tokenHasCode: Bool, approvalTotal: BigUInt, speed: EVMFeeSpeed, now: Date
     ) throws -> OneInchLimitOrderPlan {
+        guard cowPlan == nil || existingCoWUID == nil else { throw DualLimitRefusal.plan(.chainMismatch) }
         let chain = intent.chain
         guard state.network.chain.id == chain.id else { throw DualLimitRefusal.plan(.chainMismatch) }
         guard state.network.destinationHasCode else { throw DualLimitRefusal.routerHasNoCode }
@@ -393,7 +461,8 @@ public enum DualLimitPlanner {
         do {
             guard let buy = intent.buy.contract, let token = intent.orderSellToken else { throw DualLimitRefusal.nativeBuyNotSupported }
             // A gemea vence junto com a da CoW (o mesmo `validTo`); so na 1inch, o prazo conta de agora.
-            let validTo = cowPlan?.order.validTo
+            // A gemea criada depois: o prazo da ordem que ja esta na CoW (`existingCoWUID`, conferido em `planSolo`).
+            let validTo = cowPlan?.order.validTo ?? (existingCoWUID != nil ? intent.exactValidTo : nil)
                 ?? UInt32(min(Double(UInt32.max), (now.timeIntervalSince1970 + intent.validFor).rounded(.down)))
             order = try OneInchOrder(solo: intent, sellToken: token.contract, buyToken: buy, validTo: validTo, nonce: nonce, fee: state.fee)
             try order.checkSolo(owner: account.address)
@@ -449,9 +518,11 @@ public enum DualLimitPlanner {
 
         let review = oneInchReview(intent: intent, order: order, owner: account.address, fee: state.fee, sellToken: sellToken,
                                    approves: transactions.count - 1, approvalTotal: approvalTotal, openTotal: state.openSellTotal,
-                                   twin: cowPlan != nil, firstNonce: firstNonce, feeQuotes: feeQuotes)
+                                   twin: cowPlan != nil || existingCoWUID != nil, addedTwin: existingCoWUID != nil,
+                                   firstNonce: firstNonce, feeQuotes: feeQuotes)
         let plan = SigningPlan(walletID: walletID, chain: chain, review: review, transactions: transactions, createdAt: now)
-        return OneInchLimitOrderPlan(signingPlan: plan, order: order, orderHash: message.digest, cowUID: cowPlan?.uid, feeQuotes: feeQuotes)
+        return OneInchLimitOrderPlan(signingPlan: plan, order: order, orderHash: message.digest, cowUID: cowPlan?.uid ?? existingCoWUID,
+                                     feeQuotes: feeQuotes)
     }
 
     /// A taxa da rede de um plano, somada sobre todas as transacoes dele (cada uma com a sua taxa): a estimada e a maxima, os
@@ -512,8 +583,8 @@ public enum DualLimitPlanner {
     }
 
     static func oneInchReview(intent: CoWLimitOrderIntent, order: OneInchOrder, owner: EVMAddress, fee: OneInchFeeTerms, sellToken: EVMToken,
-                              approves: Int, approvalTotal: BigUInt, openTotal: BigUInt, twin: Bool, firstNonce: UInt64,
-                              feeQuotes: [EVMFeeQuote] = []) -> PlanReview {
+                              approves: Int, approvalTotal: BigUInt, openTotal: BigUInt, twin: Bool, addedTwin: Bool = false,
+                              firstNonce: UInt64, feeQuotes: [EVMFeeQuote] = []) -> PlanReview {
         let expiry = NumberStyle.current.utcStamp(Date(timeIntervalSince1970: TimeInterval(OneInchProtocol.expiration(ofTraits: order.makerTraits))))
         var lines: [PlanReview.Line] = [
             .init(kitText("Rede"), intent.chain.name),
@@ -541,12 +612,36 @@ public enum DualLimitPlanner {
         // si e so uma assinatura, sem taxa.
         lines += networkFeeLines(feeQuotes, chain: intent.chain)
         lines.append(.init(kitText("Cancelar"), kitText("Só na rede, pagando taxa de rede: a 1inch não tem cancelamento grátis garantido")))
-        return PlanReview(
+        let review = PlanReview(
             kind: .limitOrder, title: kitText("Ordem limite na 1inch: vender \(TradeText.amount(order.makingAmount, intent.sell)) por \(intent.buy.symbol)"),
             lines: lines, transactionCount: approves + 1,
             outgoing: intent.sell.movement(order.makingAmount), incomingMinimum: intent.buy.movement(order.takingAmount),
             beneficiary: owner.checksummed
         )
+        return addedTwin ? addedTwinReview(review, intent: intent) : review
+    }
+
+    /// A revisao da gemea criada depois (pedido do dono, 14/12/2026): a ordem nova e uma so, mas a mesma venda ja esta aberta
+    /// no outro livro, e as duas podem executar. O mesmo aceite obrigatorio e o mesmo pior caso (o dobro) da ordem nas duas,
+    /// e as linhas do que acontece se uma executar.
+    static func addedTwinReview(_ review: PlanReview, intent: CoWLimitOrderIntent) -> PlanReview {
+        let double = TradeText.amount(intent.sellAmount * BigUInt(2), intent.sell)
+        let lines = review.lines + [
+            .init(kitText("Se uma executar"), kitText("A outra continua valendo até o prazo ou até você cancelar. A lista de ordens mostra qual ainda vale.")),
+            .init(kitText("Cancelar a outra"), kitText("A da CoW, pela lista de ordens. A da 1inch, só na rede, pagando a taxa da rede, mostrada antes de assinar.")),
+        ]
+        return PlanReview(
+            kind: review.kind, title: review.title, lines: lines, warnings: review.warnings, transactionCount: review.transactionCount,
+            recipient: review.recipient, recipientTag: review.recipientTag, outgoing: review.outgoing,
+            incomingMinimum: review.incomingMinimum, beneficiary: review.beneficiary,
+            acknowledgement: dualAcknowledgementText(double: double),
+            worstCaseOutgoing: review.outgoing.map { PlanReview.Movement(assetID: $0.assetID, amount: $0.amount * BigUInt(2)) }
+        )
+    }
+
+    /// A linha da revisao da ordem da CoW criada depois para uma ordem que ja esta na 1inch (o par de "Junto com a CoW").
+    static var alsoOnOneInchLine: PlanReview.Line {
+        .init(kitText("Junto com a 1inch"), kitText("A mesma venda está também na 1inch, numa ordem separada. As duas podem executar."))
     }
 }
 

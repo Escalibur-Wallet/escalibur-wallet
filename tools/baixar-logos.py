@@ -41,6 +41,8 @@ MOEDAS += ["polkadot"]
 MOEDAS += ["near"]
 MOEDAS += ["aptos"]
 MOEDAS += ["shiba-inu", "bnb-frog-inu"]
+# As tres do Mercado que so tinham a logo de 64 px, pixelada na lista (pedido do dono, 14/12/2026).
+MOEDAS += ["kishu-inu", "volt-inu-2", "zzz-2"]
 # Os embrulhados da moeda da rede que a ordem limite da CoW cria (pedido do dono, 04/11/2026).
 MOEDAS += ["wbnb", "wmatic", "wrapped-avax", "wrapped-xpl"]
 # Provedores de troca e de ponte com token proprio: o logo e o do token no CoinGecko (a

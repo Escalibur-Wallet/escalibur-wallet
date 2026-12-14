@@ -6,8 +6,8 @@ import Testing
 @testable import EscaliburEngines
 @testable import EscaliburNetwork
 
-/// Tela Autorizacoes e cartao depois da troca que falha (08/12/2026): listar o que esta valendo e retirar com approve(0).
-@Suite("Autorizacoes: listar e retirar")
+/// Cartao depois da troca que falha e ordem que sai (08/12/2026): retirar com approve(0) ou reduzir ao que as ordens usam.
+@Suite("Autorizacoes: retirar e reduzir")
 struct TradeAllowanceTests {
     typealias F = EVMTradeFixtures
     typealias H = EVMTradeHarness
@@ -19,18 +19,11 @@ struct TradeAllowanceTests {
         H.engine(state: state, sources: try H.sources(EVMCallCounter()), transport: try H.baseTransport())
     }
 
-    @Test("Lista cada contrato conhecido com allowance acima de zero; nada sem allowance; nativo e outra rede ficam fora")
-    func listing() async throws {
-        let account = try EVMTestAccounts.testAccount(on: .base)
-        let none = try await engine(FakeTradeChain(allowance: 0)).allowances(account: account, tokens: [Self.usdc, .native(.base)])
-        #expect(none.isEmpty)
-        let some = try await engine(FakeTradeChain(allowance: 5_000_000)).allowances(account: account, tokens: [Self.usdc, Self.usdc, .native(.base)])
+    @Test("Os contratos conhecidos incluem os livros e o Permit2; o valor da autorizacao em texto, inclusive a ilimitada")
+    func knownSpendersAndAmountText() {
         let spenders = TradeAllowanceSpenders.known(on: .base)
-        #expect(some.count == spenders.count)
-        #expect(Set(some.map(\.spender)) == Set(spenders.map(\.address)))
-        #expect(some.allSatisfy { $0.amount == 5_000_000 && $0.asset == Self.usdc })
         #expect(spenders.contains { $0.address == CoWProtocol.vaultRelayer } && spenders.contains { $0.address == EIP712ValidatedMessage.permit2 })
-        #expect(some.first?.amountText.hasPrefix("5") == true)
+        #expect(TradeAllowance(asset: Self.usdc, spender: CoWProtocol.vaultRelayer, spenderName: "CoW Swap", amount: 5_000_000).amountText.hasPrefix("5"))
         let unlimited = TradeAllowance(asset: Self.usdc, spender: CoWProtocol.vaultRelayer, spenderName: "CoW Swap", amount: .uint256Max)
         #expect(unlimited.amountText == "ilimitada")
     }

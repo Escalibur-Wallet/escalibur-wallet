@@ -372,6 +372,14 @@ public struct TradeRequest: Sendable {
     public var acceptedPriceImpactBps: Int?
 }
 
+/// A ordem aberta num livro so que ganha a gemea no outro (`LimitOrderRequest.twinOf`).
+public enum LimitTwinTarget: Sendable, Equatable {
+    /// A ordem que ja esta na CoW, pelo UID (hex com `0x`): a nova vai para a 1inch.
+    case cow(uid: String)
+    /// A ordem que ja esta so na 1inch, pelo hash (hex com `0x`): a nova vai para a CoW.
+    case oneInch(hash: String)
+}
+
 public struct LimitOrderRequest: Sendable {
     public let walletID: UUID
     public let chain: Chain
@@ -404,6 +412,11 @@ public struct LimitOrderRequest: Sendable {
     public var coldSignsOneInch = false
     /// EVM: onde a ordem vai (so CoW, so 1inch, ou as duas). Fora da EVM, sempre o livro da rede.
     public let venue: LimitOrderVenue
+    /// EVM: a ordem nova e a gemea, no outro livro, de uma ordem que ja esta aberta (`LimitTwinTarget`, pedido do dono em
+    /// 14/12/2026). `venue` e o livro novo: `.oneInch` para a gemea de uma ordem da CoW, `.cow` para a de uma da 1inch. A venda
+    /// e o minimo sao os da ordem que ja existe, e o prazo e o dela (`validFor` nao conta). O motor confere a ordem que ja
+    /// existe antes de montar. Nunca junto com editar, renovar, a lista da fria ou a fria.
+    public var twinOf: LimitTwinTarget?
     /// A fria que nao monta a ordem da 1inch: so a CoW (`LimitOrderVenue.options` com `cold`).
     public var coldWithoutOneInch: Bool { signsOnColdDevice && !coldSignsOneInch }
     /// Renovando as gemeas de uma ordem nas duas: a faixa do invalidador da gemea antiga na 1inch (do registro do app). A
@@ -1059,8 +1072,6 @@ public protocol TradeEngine: Sendable {
     func planLimitOrder(_ request: LimitOrderRequest) async throws -> SigningPlan
     /// Transmite qualquer plano deste motor: troca, ordem limite, cancelamento e retirada de autorizacao.
     func submit(_ signed: [SignedTransaction], plan: SigningPlan) async throws -> [String]
-    /// Tela Autorizacoes: o que esta valendo para os contratos que a carteira conhece, nos tokens dados (EVM).
-    func allowances(account: DerivedAccount, tokens: [Asset]) async throws -> [TradeAllowance]
     /// Retirar: `approve(spender, 0)`, com a allowance lida de novo em duas fontes.
     func planRevoke(_ allowance: TradeAllowance, walletID: UUID, account: DerivedAccount, nonceQueue: PendingNonceQueue?) async throws -> SigningPlan
     /// A autorizacao ao livro de ordem limite que sobra acima do que ainda esta aberto (item 4, 08/12/2026).
@@ -1192,9 +1203,6 @@ extension TradeEngine {
     public func limitOrderSupport(sell: Asset, buy: Asset, amountIn: BigUInt?) async -> LimitOrderPairSupport { .open }
 
     public func limitOrderSupportIfAnswered(sell: Asset, buy: Asset) async -> LimitOrderPairSupport? { .open }
-
-    /// Fora da EVM nao ha autorizacao de token: nada a listar nem a retirar.
-    public func allowances(account: DerivedAccount, tokens: [Asset]) async throws -> [TradeAllowance] { [] }
 
     public func limitAllowanceLeft(account: DerivedAccount, sell: Asset, venue: LimitOrderVenue, openTotal: BigUInt) async -> TradeAllowance? { nil }
 

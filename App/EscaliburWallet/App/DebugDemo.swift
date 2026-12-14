@@ -254,7 +254,8 @@ enum DebugDemo {
                    let shib = TokenRegistry.tokens.first(where: { $0.chainID == "ethereum" && $0.coingeckoID == "shiba-inu" }) {
                     portfolio?.debugHoldings["ethereum"] = [Holding(asset: shib, amount: BigUInt(1_000_000) * BigUInt.power(of: 10, 18))]
                 }
-            case "limite", "limite-xrp", "limite-recebe", "limite-compra", "limite-venda", "limite-bnb", "limite-compra-bnb":
+            // `-tela ordens-gemea`: o modo Limite com as ordens abertas de exemplo (`DemoOpenOrders`), sem ler a rede.
+            case "limite", "limite-xrp", "limite-recebe", "limite-compra", "limite-venda", "limite-bnb", "limite-compra-bnb", "ordens-gemea":
                 router.tab = .trade
                 router.tradeMode = .limit
             // `-tela editar-compra`: a edicao de uma ordem de compra de exemplo (1.000 USDT por no minimo
@@ -626,6 +627,87 @@ enum DemoContracts {
             .init(kitText("Taxa máxima"), "0,0000093\u{00A0}\(chain.nativeSymbol)"),
             .init(kitText("Nonce"), "12"),
         ])
+    }
+}
+
+/// `-tela ordens-gemea`: tres ordens abertas de exemplo na Base, sem ler a rede, para a folha da ordem e o "Criar tambem na
+/// 1inch" / "Criar tambem na CoW" (pedido do dono, 14/12/2026): uma so na CoW (250 USDC por WETH), uma so na 1inch (100 USDC
+/// por WETH) e um par nas duas (40 USDC por WETH). A lista mostra estas no lugar da leitura (`OpenOrdersSection.reload`), a
+/// CoW "negocia" o par da ordem so da 1inch, e a revisao da gemea da ordem so da CoW sai do planejador de verdade
+/// (`DualLimitPlanner.planSolo`), com um estado de rede de exemplo. Nada disto assina nem envia: o motor nao tem este plano.
+enum DemoOpenOrders {
+    static var active: Bool { DebugDemo.enabled && DebugDemo.screen == "ordens-gemea" }
+
+    /// O prazo das tres, fixo na sessao: a lista rele a cada 6 segundos, e as linhas nao mudam.
+    static let validTo = UInt32(Date().addingTimeInterval(5 * 86_400).timeIntervalSince1970.rounded(.down))
+    static let now = Date()
+
+    static var usdc: Asset? { TokenRegistry.tokens.first { $0.chainID == "base" && $0.symbol == "USDC" } }
+    static var weth: Asset? { TokenRegistry.tokens.first { $0.chainID == "base" && $0.symbol == "WETH" } }
+
+    /// Um UID da CoW deste dono: 32 bytes de exemplo, o endereco e o `validTo` (o que o motor confere da gemea).
+    static func uid(_ fill: UInt8) -> String {
+        let owner = (try? EVMAddress(DebugDemo.evmAddress))?.bytes ?? []
+        return Hex.encode([UInt8](repeating: fill, count: 32) + owner + withUnsafeBytes(of: validTo.bigEndian, Array.init), prefix: true)
+    }
+
+    static let cowOnlyID = uid(0x11)
+    static let oneInchOnlyID = Hex.encode([UInt8](repeating: 0x22, count: 32), prefix: true)
+    static let pairCoWID = uid(0x33)
+    static let pairOneInchID = Hex.encode([UInt8](repeating: 0x44, count: 32), prefix: true)
+
+    /// As ordens de exemplo, so na carteira de teste; nil fora da demonstracao (a lista le a rede como sempre).
+    static func orders(_ wallet: WalletMeta) -> [OpenOrder]? {
+        guard active, DebugDemo.isDemoWallet(wallet), let usdc, let weth else { return nil }
+        let expires = Date(timeIntervalSince1970: TimeInterval(validTo))
+        func make(_ id: String, _ venue: LimitOrderVenue, usdcAmount: UInt64, weth minimum: String, hoursAgo: Double,
+                  sibling: String? = nil) -> OpenOrder {
+            let sell = BigUInt(usdcAmount) * BigUInt.power(of: 10, 6)
+            var order = OpenOrder(id: id, chain: .base, sellAssetID: usdc.id, buyAssetID: weth.id, remainingSell: sell,
+                                  minimumBuy: BigUInt(decimal: minimum) ?? 1, expiresAt: expires, sources: venue == .cow ? 2 : 1,
+                                  cancellations: venue == .cow ? [.offchain, .onchain] : [.onchain], totalSell: sell, receivedBuy: 0,
+                                  createdAt: now.addingTimeInterval(-hoursAgo * 3_600), venue: venue, siblingID: sibling)
+            if sibling != nil { order.twin = .bothOpen }
+            return order
+        }
+        return [
+            make(cowOnlyID, .cow, usdcAmount: 250, weth: "80000000000000000", hoursAgo: 1),
+            make(oneInchOnlyID, .oneInch, usdcAmount: 100, weth: "32000000000000000", hoursAgo: 2),
+            make(pairCoWID, .cow, usdcAmount: 40, weth: "12800000000000000", hoursAgo: 3, sibling: pairOneInchID),
+            make(pairOneInchID, .oneInch, usdcAmount: 40, weth: "12800000000000000", hoursAgo: 3, sibling: pairCoWID),
+        ]
+    }
+
+    /// O que a CoW diz do par da ordem so da 1inch: negocia (sem ir a rede).
+    static func cowSupport(_ order: OpenOrder) -> LimitOrderPairSupport? {
+        active && order.id == oneInchOnlyID ? .open : nil
+    }
+
+    /// A revisao da gemea na 1inch da ordem de exemplo so da CoW, pelo planejador de verdade (o mesmo do motor), com um estado
+    /// de rede de exemplo. nil fora da demonstracao e para qualquer outro pedido.
+    static func twinPlan(_ request: LimitOrderRequest) -> SigningPlan? {
+        guard active, case .cow(let id) = request.twinOf, id == cowOnlyID, request.venue == .oneInch, let uid = Hex.decode(id),
+              let account = try? EVMAccount(path: request.account.path, publicKey: request.account.publicKey),
+              let sell = token(request.sell, chain: request.chain), let buy = token(request.buy, chain: request.chain),
+              var intent = try? CoWLimitOrderIntent(owner: account.address, sell: .token(sell), buy: .token(buy), sellAmount: request.amountIn,
+                                                    buyAmount: request.minimumOut, validFor: CoWProtocol.untilCancelledValidity),
+              let whitelisted = try? EVMAddress("0x9c4dffb4f7e8217a8ac0555d67e125f8769284ba"),
+              let fee = try? OneInchFeeTerms(feeBps: 30, whitelistDiscountPercent: 0, whitelist: [whitelisted])
+        else { return nil }
+        intent.exactValidTo = CoWProtocol.validTo(ofUID: uid)
+        let network = EVMNetworkState(chain: request.chain, pendingNonces: [3, 3], baseFeePerGas: BigUInt(5_000_000),
+                                      priorityFees: EVMPriorityFees(slow: 1_000_000, normal: 1_000_000, fast: 1_000_000),
+                                      gasEstimate: 46_000, l1DataFee: BigUInt(1_000_000_000), nativeBalance: BigUInt.power(of: 10, 17),
+                                      destinationHasCode: true)
+        let state = OneInchChainState(network: network, allowance: 0, slot: 7, slotWord: 0, openSellTotal: 0, fee: fee)
+        return try? DualLimitPlanner.planSolo(walletID: request.walletID, account: account, intent: intent, state: state,
+                                              sellTokenState: EVMTokenState(contractHasCode: true, balance: request.amountIn * BigUInt(4)),
+                                              twinOfCoW: uid).signingPlan
+    }
+
+    private static func token(_ asset: Asset, chain: Chain) -> EVMToken? {
+        guard case .token(let contract) = asset.kind, let address = try? EVMAddress(contract) else { return nil }
+        return EVMToken(chain: chain, contract: address, symbol: asset.symbol, decimals: UInt8(asset.decimals))
     }
 }
 

@@ -115,35 +115,6 @@ final class Ordens: @unchecked Sendable {
         trava.withLock { carteiraID == Sessao.shared.metadata.selectedWallet?.id ? ordens ?? [] : [] }
     }
 
-    /// As ordens abertas da carteira nas redes pedidas, lidas agora e so para conferir (a tela Autorizacoes cruza a lista
-    /// dela com as ordens, M3 de 08/12/2026, como no iOS): nada e gravado, e a lista desta tela nao muda. As guardadas
-    /// (`SignedOrders`) entram junto. A rede que nao responde volta em `naoLidas` e nao usa a ultima leitura (A2, caca de bugs
-    /// de 09/12/2026, como o `readChecked` do iOS): a tela nao decide Reduzir nem Retirar nela sem as ordens de agora.
-    func lerParaConferir(carteira: WalletMeta, redes: [Chain]) async -> (ordens: [OpenOrder], naoLidas: Set<String>) {
-        let gemeas = Self.gemeas()
-        let registros = Self.registrosUmInch()
-        let resultados = await withTaskGroup(of: (Chain, [OpenOrder]?).self) { grupo in
-            for rede in redes {
-                guard let motor = TradeEngines.engine(for: rede), motor.supportsLimitOrders, let conta = carteira.account(rede) else { continue }
-                let comUmInch = carteira.usesOneInch(on: rede)
-                let daRede = gemeas.filter { $0.walletID == carteira.id && $0.chainID == rede.id }
-                let registrosDaRede = registros.filter { $0.walletID == carteira.id && $0.chainID == rede.id }
-                grupo.addTask {
-                    (rede, try? await motor.openOrders(account: conta, includeOneInch: comUmInch, twins: daRede, oneInchRecords: registrosDaRede).orders)
-                }
-            }
-            var saida: [(Chain, [OpenOrder]?)] = []
-            for await resultado in grupo { saida.append(resultado) }
-            return saida
-        }
-        var achadas = [OpenOrder]()
-        var naoLidas = Set<String>()
-        for (rede, lidas) in resultados {
-            if let lidas { achadas += lidas } else { naoLidas.insert(rede.id) }
-        }
-        return (SignedOrders.merged(achadas, records: Sessao.shared.metadata.signedOrders, wallet: carteira.id), naoLidas)
-    }
-
     /// Tambem a do Enviar, lida so na rede dele: o cancelar de la passa pela mesma revisao.
     func ordem(_ id: String) -> OpenOrder? {
         trava.withLock { ordens?.first { $0.id == id } ?? doEnvio?.ordens.first { $0.id == id } ?? assinadas[id] }
@@ -473,12 +444,12 @@ final class Ordens: @unchecked Sendable {
         let recebido: String?
         let falta: String?
         let criada: Double?
-        let onde: String
+        /// "Onde": o livro de cada ordem da linha ("CoW Protocol · 1inch" nas gemeas), como no iOS (`venueRow`). O livro sem
+        /// saldo agora vai em cautela.
+        let onde: [Livro]
         let podeCancelar: Bool
         let podeEditar: Bool
         let explicacao: String
-        /// A espera da edicao, dita antes (`CancellationWait.notice`): com os minutos da rede desta ordem. nil fora da EVM.
-        var esperaDaEdicao: String? = nil
         /// "Refazer quando vencer" ligado nesta ordem; nil sem prazo ou na rede sem refazer.
         let refazer: Bool?
         /// A ordem assinada que so este aparelho conhece (a CoW disse que recusou, ou nao respondeu):
@@ -495,13 +466,20 @@ final class Ordens: @unchecked Sendable {
         let perdeuParaIrma: Bool
         /// A da CoW vencida pela irma da 1inch: a folha nao oferece editar, e cancelar e a acao principal (como no iOS).
         let cancelarAgora: Bool
-        /// As etiquetas do livro ("CoW", "1inch"; as duas nas gemeas), como no iOS. Vazio fora da EVM.
-        let livros: [Livro]
         /// As gemeas de uma ordem nas duas numa linha so (pedido do dono, 02/12/2026): o id da da 1inch. A linha e a da CoW.
         let gemea: String?
         /// A da 1inch e as gemeas com o Editar so do "Refazer quando vencer" (`LimitRenewOnlyEdit.onlyRenewNote`, como no iOS):
         /// a nota da folha. nil nas outras (o Editar de sempre, ou nenhum).
         var notaDoEditar: String? = nil
+        /// As gemeas: o risco de vender o dobro (`DualLimitTexts.pairNote`), na folha, abaixo do quadro (como no iOS). nil nas
+        /// outras.
+        var notaDoPar: String? = nil
+        /// "Criar também na 1inch" / "Criar também na CoW" (pedido do dono, 14/12/2026): o texto do botao da folha, so na ordem
+        /// aberta num livro so que pode ganhar a gemea no outro (`LimitTwinOffer.missingVenue`). nil: sem botao.
+        var criarGemea: String? = nil
+        /// A ordem so da 1inch que ganharia o botao se a CoW negociar o par: a folha pergunta ao abrir ("ordens.gemea"), e o
+        /// botao aparece quando a resposta chega. A lista nao pergunta a CoW por linha.
+        var consultarGemea = false
     }
 
     struct Livro: Encodable {
@@ -590,6 +568,24 @@ final class Ordens: @unchecked Sendable {
         }
     }
 
+    /// "ordens.gemea": a folha de uma ordem so da 1inch abriu (`consultarGemea`). Pergunta a CoW se negocia o par (a variante
+    /// que diz `nil` sem resposta: sem resposta, sem botao) e devolve a linha de novo, com o "Criar também na CoW" quando cabe.
+    /// nil: a ordem saiu da lista, mudou, ou nao e mais da carteira em uso.
+    func linhaComGemea(_ id: String) async -> Linha? {
+        let carteira = Sessao.shared.metadata.selectedWallet
+        let podeAssinar = carteira?.isWatchOnly == false
+        guard let (ordem, dona) = daLista(id), dona == carteira?.id,
+              LimitTwinOffer.missingVenue(of: ordem, canSign: podeAssinar, cold: false, cowSupport: .open) == .cow,
+              let venda = ordem.sell, let compra = ordem.buy, let motor = TradeEngines.engine(for: ordem.chain) else { return nil }
+        let suporte = await motor.limitOrderSupportIfAnswered(sell: venda, buy: compra)
+        return trava.withLock { () -> Linha? in
+            guard carteiraID == dona, !cancelandoAgora(id),
+                  let daLinha = OpenOrderRow.rows((ordens ?? []).filter { !cancelandoAgora($0.id) }).first(where: { $0.lead.id == id })
+            else { return nil }
+            return linha(daLinha, podeAssinar: podeAssinar, suporteDaCoW: suporte)
+        }
+    }
+
     /// Ativo fora da lista (ordem criada fora da carteira) nao ganha nome nem casas da rede:
     /// aparece como tal, sem numero que poderia estar errado.
     static func quantia(_ valor: BigUInt, _ ativo: Asset?) -> String {
@@ -624,11 +620,11 @@ final class Ordens: @unchecked Sendable {
         return [DualLimitTexts.unfunded, gemea].compactMap { $0 }.joined(separator: " ")
     }
 
-    /// A nota da linha, como no iOS (`OpenOrdersSection.rowNote`): nas gemeas, o risco de vender o dobro.
+    /// A nota da linha, como no iOS (`OpenOrdersSection.rowNote`): nas gemeas, so o "sem saldo", se algum livro nao cobre
+    /// agora. O risco de vender o dobro vai na folha (`notaDoPar`).
     static func notaDaLinha(_ linha: OpenOrderRow) -> String? {
         guard case .pair(let cow, let umInch) = linha else { return notaDoLivro(linha.lead) }
-        let semSaldo = cow.unfunded || umInch.unfunded ? [DualLimitTexts.unfunded] : []
-        return (semSaldo + [DualLimitTexts.pairNote]).joined(separator: " ")
+        return cow.unfunded || umInch.unfunded ? DualLimitTexts.unfunded : nil
     }
 
     /// A ordem que a carteira deixa editar (a linha da lista e o nucleo, `Troca.editar`): confirmada por pelo menos uma fonte, so
@@ -699,6 +695,11 @@ final class Ordens: @unchecked Sendable {
         }
     }
 
+    /// O livro de uma ordem em "Onde", como no iOS (`OpenOrdersSection.venue`): o sem saldo so conta na EVM.
+    static func livro(_ ordem: OpenOrder) -> Livro {
+        Livro(nome: ordem.venue == .oneInch ? "1inch" : onde(ordem.chain), semSaldo: ordem.unfunded && ordem.chain.family == .evm)
+    }
+
     static func explicacao(_ via: OpenOrder.Cancellation?) -> String {
         switch via {
         case .onchain?: return Textos.t("A carteira envia uma transação que invalida a ordem de vez, com a taxa da rede. Depois que ela confirmar, a ordem não executa mais, e o que não foi vendido continua na sua carteira.")
@@ -709,32 +710,39 @@ final class Ordens: @unchecked Sendable {
 
     /// Chamar com a trava (so le o que nao muda). Nas gemeas, a linha e a da CoW, com os dois livros em "Onde", sem editar
     /// (editar substitui uma ordem so da CoW), e o cancelar pergunta quais.
-    private func linha(_ linhaDaLista: OpenOrderRow, podeAssinar: Bool) -> Linha {
+    /// `suporteDaCoW`: o que a CoW disse do par agora, so na consulta da folha de uma ordem so da 1inch ("ordens.gemea"); nil
+    /// na lista (sem resposta, sem o botao da CoW).
+    private func linha(_ linhaDaLista: OpenOrderRow, podeAssinar: Bool, suporteDaCoW: LimitOrderPairSupport? = nil) -> Linha {
         let ordem = linhaDaLista.lead
         let base = linha(ordem, podeAssinar: podeAssinar)
-        let livros = linhaDaLista.tags.map { Livro(nome: $0.name, semSaldo: $0.unfunded) }
         // A da 1inch e as gemeas: o Editar so do "Refazer quando vencer", quando o interruptor pode ser gravado (como no iOS).
         let irma: OpenOrder?
         if case .pair(_, let umInch) = linhaDaLista { irma = umInch } else { irma = nil }
         let soRefazer = podeAssinar && !base.semConfirmacao && carteiraID.map { Self.soRefazer(ordem, irma: irma, carteira: $0) } == true
         guard case .pair(_, let umInch) = linhaDaLista else {
-            return base.com(livros: livros, gemea: nil, soRefazer: soRefazer)
+            var simples = base.com(soRefazer: soRefazer)
+            // A gemea no outro livro (14/12/2026): a da CoW ja na lista; a da 1inch so com a resposta da CoW (a folha pergunta).
+            simples.criarGemea = LimitTwinOffer.missingVenue(of: ordem, canSign: podeAssinar, cold: false, cowSupport: suporteDaCoW)
+                .flatMap(LimitTwinOffer.title(for:))
+            simples.consultarGemea = LimitTwinOffer.missingVenue(of: ordem, canSign: podeAssinar, cold: false, cowSupport: .open) == .cow
+            return simples
         }
         return Linha(
             id: base.id, rede: base.rede, redeNome: base.redeNome, redeCoingecko: base.redeCoingecko, vende: base.vende,
             titulo: base.titulo, tituloCurto: base.tituloCurto, detalhe: base.detalhe, porNoMinimo: base.porNoMinimo,
             preco: base.preco, precoCurto: base.precoCurto, vence: base.vence, fracao: base.fracao, recebido: base.recebido,
-            falta: base.falta, criada: base.criada, onde: [base.onde, "1inch"].joined(separator: " · "),
+            falta: base.falta, criada: base.criada, onde: linhaDaLista.orders.map(Self.livro),
             podeCancelar: base.podeCancelar && Self.maisSeguro(umInch.cancellations) != nil,
             // Editar as gemeas muda so o "Refazer quando vencer" (`LimitRenewOnlyEdit`): o valor, o preco e o prazo pedem
             // cancelar e criar de novo (a edicao de sempre substitui so uma ordem da CoW).
             podeEditar: soRefazer && base.podeCancelar && Self.maisSeguro(umInch.cancellations) != nil,
-            // Duas revisoes, a da 1inch so na rede e com taxa: o popup de cancelar e a folha dizem o mesmo, como no iOS.
+            // Duas revisoes, a da 1inch so na rede e com taxa: o popup de cancelar diz isso, como no iOS.
             explicacao: DualLimitTexts.cancelPairExplanation,
             refazer: base.refazer.map { $0 || Renovacoes.renova(umInch.id) },
             semConfirmacao: base.semConfirmacao, notaDoLivro: Self.notaDaLinha(linhaDaLista), perdeuParaIrma: false,
-            cancelarAgora: false, livros: livros, gemea: umInch.id,
-            notaDoEditar: soRefazer && base.podeCancelar && Self.maisSeguro(umInch.cancellations) != nil ? LimitRenewOnlyEdit.onlyRenewNote : nil
+            cancelarAgora: false, gemea: umInch.id,
+            notaDoEditar: soRefazer && base.podeCancelar && Self.maisSeguro(umInch.cancellations) != nil ? LimitRenewOnlyEdit.onlyRenewNote : nil,
+            notaDoPar: DualLimitTexts.pairNote
         )
     }
 
@@ -757,9 +765,9 @@ final class Ordens: @unchecked Sendable {
             recebido: recebido, falta: recebido == nil ? nil : falta, criada: ordem.createdAt.map { $0.timeIntervalSince1970 * 1000 },
             // Cancelar nao depende de saber o nome dos ativos, como no iOS: a ordem guardada de um token fora
             // da lista nunca fica sem o unico cancelamento garantido (terceira passada de 03/11/2026). Editar sim.
-            onde: ordem.venue == .oneInch ? "1inch" : Self.onde(ordem.chain), podeCancelar: podeAssinar && via != nil,
+            onde: [Self.livro(ordem)], podeCancelar: podeAssinar && via != nil,
             podeEditar: podeAssinar && via != nil && vende != nil && compra != nil && Self.editavel(ordem),
-            explicacao: Self.explicacao(via), esperaDaEdicao: CancellationWait.notice(chains: [ordem.chain]),
+            explicacao: Self.explicacao(via),
             refazer: ordem.expiresAt != nil && Renovacoes.suporta(ordem.chain) ? Renovacoes.renova(ordem.id) : nil,
             semConfirmacao: ordem.sources == 0,
             etiquetaDaGuardada: ordem.sources == 0 ? SignedOrders.keptLabel(ordem) : nil,
@@ -767,7 +775,7 @@ final class Ordens: @unchecked Sendable {
             retirarAutorizacao: ordem.refusedByBook && ordem.sources == 0 && podeAssinar
                 ? SignedOrders.allowance(of: ordem, sell: vende).flatMap { Autorizacoes.guardar($0, rede: ordem.chain, ordens: ordens ?? []) } : nil,
             notaDoLivro: Self.notaDoLivro(ordem), perdeuParaIrma: Self.pedeCancelar(ordem) || ordem.unfunded,
-            cancelarAgora: Self.pedeCancelar(ordem), livros: [], gemea: nil
+            cancelarAgora: Self.pedeCancelar(ordem), gemea: nil
         )
     }
 
@@ -796,18 +804,17 @@ final class Ordens: @unchecked Sendable {
 }
 
 extension Ordens.Linha {
-    /// A mesma linha com as etiquetas do livro. `soRefazer`: a da 1inch com o Editar so do "Refazer quando vencer" (como no
-    /// iOS); a espera da edicao sai (nada e cancelado).
-    func com(livros: [Ordens.Livro], gemea: String?, soRefazer: Bool = false) -> Ordens.Linha {
+    /// A mesma linha; `soRefazer`: a da 1inch com o Editar so do "Refazer quando vencer" (como no iOS).
+    func com(soRefazer: Bool) -> Ordens.Linha {
         let soRefazer = soRefazer && podeCancelar
         return Ordens.Linha(
             id: id, rede: rede, redeNome: redeNome, redeCoingecko: redeCoingecko, vende: vende, titulo: titulo, tituloCurto: tituloCurto,
             detalhe: detalhe, porNoMinimo: porNoMinimo, preco: preco, precoCurto: precoCurto, vence: vence, fracao: fracao,
             recebido: recebido, falta: falta, criada: criada, onde: onde, podeCancelar: podeCancelar, podeEditar: podeEditar || soRefazer,
-            explicacao: explicacao, esperaDaEdicao: soRefazer ? nil : esperaDaEdicao, refazer: refazer, semConfirmacao: semConfirmacao,
+            explicacao: explicacao, refazer: refazer, semConfirmacao: semConfirmacao,
             etiquetaDaGuardada: etiquetaDaGuardada, notaDaGuardada: notaDaGuardada, retirarAutorizacao: retirarAutorizacao, notaDoLivro: notaDoLivro,
-            perdeuParaIrma: perdeuParaIrma, cancelarAgora: cancelarAgora, livros: livros, gemea: gemea,
-            notaDoEditar: soRefazer ? LimitRenewOnlyEdit.onlyRenewNote : notaDoEditar
+            perdeuParaIrma: perdeuParaIrma, cancelarAgora: cancelarAgora, gemea: gemea,
+            notaDoEditar: soRefazer ? LimitRenewOnlyEdit.onlyRenewNote : notaDoEditar, notaDoPar: notaDoPar
         )
     }
 }

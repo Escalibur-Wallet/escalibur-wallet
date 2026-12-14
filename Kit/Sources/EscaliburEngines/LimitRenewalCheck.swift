@@ -373,9 +373,11 @@ public enum LimitRenewOnlyEdit {
               twin.cowFilledAmount.isZero, !twin.cowCancelledOnChain, twin.bothFilledAt == nil, twin.oneInchCancelTx == nil,
               twin.cowCancelTx == nil, twin.oneInchEndedUnknown != true, twin.oneInchEndedElsewhere != true,
               twin.cowFilledBeforeCancel != true else { return nil }
-        // O registro da ordem da 1inch: a mesma faixa, o mesmo prazo e a mesma gemea na CoW.
+        // O registro da ordem da 1inch: a mesma faixa, o mesmo prazo e a mesma gemea na CoW. A ordem que ja estava so na 1inch e
+        // ganhou a gemea na CoW depois (`LimitTwinOffer`) segue com o registro de quando nasceu, sem UID: quem as liga e o
+        // registro das gemeas, ja conferido acima (o unico com este UID, com este hash).
         guard let record = oneInchRecord(hash: hash, request: request, account: account, validTo: validTo, records: records),
-              record.slot == twin.oneInchSlot, record.cowUID?.lowercased() == uid else { return nil }
+              record.slot == twin.oneInchSlot, record.cowUID.map({ $0.lowercased() == uid }) ?? true else { return nil }
         return Target(venue: .both, orderID: twin.cowUID, expiresAt: Date(timeIntervalSince1970: TimeInterval(validTo)),
                       oneInchHash: twin.oneInchHash.lowercased(), oneInchSlot: twin.oneInchSlot)
     }

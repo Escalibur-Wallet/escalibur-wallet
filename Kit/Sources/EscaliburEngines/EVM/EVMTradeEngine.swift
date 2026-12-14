@@ -1070,6 +1070,22 @@ struct EVMTightMinimumFailure: Error {
                     throw SendEngineError.message(CancellationWait.cowNotFinal)
                 }
             }
+            // A gemea criada depois (`twinOf`): so uma ordem nova, no outro livro, numa rede com os dois, fora da fria e de
+            // qualquer edicao, renovacao ou lista.
+            if let target = request.twinOf {
+                let venue: LimitOrderVenue
+                switch target {
+                case .cow: venue = .oneInch
+                case .oneInch: venue = .cow
+                }
+                guard request.venue == venue, request.replacing == nil, request.replacingOneInchSlot == nil, request.batch == nil,
+                      !request.signsOnColdDevice, OneInchProtocol.supportsDual(chain) else { throw EVMEngineFailure.batchMismatch }
+                // A ordem da CoW com menos de 1 hora de prazo: a recusa certa antes de qualquer pergunta a um livro.
+                if case .cow(let text) = target, let uid = Hex.decode(text), let validTo = CoWProtocol.validTo(ofUID: uid),
+                   !CoWLimitOrderIntent.acceptsExactValidTo(validTo, now: services.limitClock()) {
+                    throw SendEngineError.message(LimitTwinOffer.tooLate)
+                }
+            }
             // Antes de qualquer leitura do dono e de qualquer assinatura: os livros negociam este par? Antes, a recusa da CoW
             // so chegava depois de o dono assinar e pagar as autorizacoes, e nas duas a ordem da 1inch nem saia.
             try await requireLimitSupport(request)
@@ -1390,8 +1406,18 @@ struct EVMTightMinimumFailure: Error {
         // O minimo que o dono calculou vai direto na ordem assinada: ela recebe exatamente
         // esse minimo, nem um wei a menos, por menor que seja o preco.
         // Sem prazo pedido ("ate cancelar"): a CoW exige um, e vale o maximo pratico dela.
-        let intent = try CoWLimitOrderIntent(owner: account.address, sell: sell, buy: buy, sellAmount: request.amountIn,
-                                             buyAmount: request.minimumOut, validFor: request.validFor ?? CoWProtocol.untilCancelledValidity)
+        var draft = try CoWLimitOrderIntent(owner: account.address, sell: sell, buy: buy, sellAmount: request.amountIn,
+                                            buyAmount: request.minimumOut, validFor: request.validFor ?? CoWProtocol.untilCancelledValidity)
+        // A gemea criada depois para uma ordem que ja esta so na 1inch (`LimitOrderRequest.twinOf`): o registro dela, conferido
+        // agora com a rede, da o prazo exato da ordem nova.
+        var twinOfOneInch: (record: OneInchOrderRecord, order: OneInchOrder)?
+        if let target = request.twinOf {
+            guard case .oneInch(let hash) = target else { throw EVMEngineFailure.batchMismatch }
+            let found = try await requireOpenOneInchForTwin(hash: hash, request: request, owner: account.address, intent: draft)
+            draft.exactValidTo = found.record.validTo
+            twinOfOneInch = found
+        }
+        let intent = draft
         guard intent.buyAmount == request.minimumOut, let sellToken = intent.orderSellToken else {
             throw EVMEngineFailure.limitPriceNotRepresentable
         }
@@ -1441,11 +1467,58 @@ struct EVMTightMinimumFailure: Error {
         let now = services.limitClock()
         // A autorizacao e o embrulho com a gorjeta da troca (`swapSpeed`: rapida so na Ethereum, dentro dos mesmos tetos do
         // perfil), para a ordem nao esperar blocos a mais. A lista da fria (`batch`) fica como estava.
+        if let twinOfOneInch {
+            let plan = try DualLimitPlanner.planCoWTwin(walletID: request.walletID, account: account, intent: intent, state: state,
+                                                        oneInch: twinOfOneInch.order, speed: Self.swapSpeed(chain), now: now)
+            // A gemea ja existe? A ordem da CoW com estes termos tem sempre o mesmo UID: com a CoW ja tendo esse UID, ou com a
+            // rede mostrando algo executado ou cancelado nele, a ordem da 1inch ja ganhou (ou ja teve) a gemea, e nada e
+            // montado. O registro da 1inch fica sem o UID da gemea criada depois, entao a conferencia e esta, no livro e na
+            // rede. Sem resposta, nada e montado.
+            guard let absent = await services.cow.orderAbsent(uid: plan.uid, chain: chain) else {
+                throw SendEngineError.message(LimitTwinOffer.notChecked)
+            }
+            let filled: BigUInt
+            do { filled = try await services.chainState.cowFilledAmount(chain: chain, uid: plan.uid) } catch {
+                throw SendEngineError.message(LimitTwinOffer.notChecked)
+            }
+            guard absent, filled.isZero else { throw SendEngineError.message(LimitTwinOffer.alreadyTwinned) }
+            await services.pendingOrders.store(plan, twinOfOneInch: twinOfOneInch.record, now: now)
+            return plan
+        }
         let plan = try CoWPlanner.planLimitOrder(walletID: request.walletID, account: account, intent: intent, state: state,
                                                  stackingConfirmed: true, speed: request.batch == nil ? Self.swapSpeed(chain) : .normal,
                                                  now: now)
         await services.pendingOrders.store(plan, now: now)
         return plan
+    }
+
+    /// A gemea criada depois (`LimitOrderRequest.twinOf`): a ordem que ja esta so na 1inch, do registro local deste dono nesta
+    /// rede (a ordem refeita confere o hash e a forma da Escalibur, `usableRecords`), sem gemea na CoW, sem cancelamento
+    /// enviado, com a venda, o minimo e os tokens do pedido, com tempo de sobra no prazo, e com a faixa aberta na rede agora.
+    /// Qualquer diferenca, ou a falta de resposta, e nada e montado.
+    func requireOpenOneInchForTwin(hash: String, request: LimitOrderRequest, owner: EVMAddress,
+                                   intent: CoWLimitOrderIntent) async throws -> (record: OneInchOrderRecord, order: OneInchOrder) {
+        let wanted = hash.lowercased()
+        let clock = await chainTime()
+        guard let found = Self.usableRecords(request.oneInchRecords, owner: owner, chain: chain, chainTime: clock)
+            .first(where: { $0.record.orderHash == wanted }) else { throw SendEngineError.message(LimitTwinOffer.changed) }
+        let record = found.record, order = found.order
+        guard record.cowUID == nil else { throw SendEngineError.message(LimitTwinOffer.alreadyTwinned) }
+        guard record.walletID == request.walletID, record.cancelTx == nil, let sellToken = intent.orderSellToken,
+              !intent.sell.isNative, let buyToken = intent.buy.contract,
+              order.makerAsset == sellToken.contract, order.takerAsset == buyToken, order.makingAmount == request.amountIn,
+              order.takingAmount == request.minimumOut, OneInchProtocol.expiration(ofTraits: order.makerTraits) == UInt64(record.validTo),
+              OneInchNonces.slot(ofNonce: OneInchProtocol.nonce(ofTraits: order.makerTraits)) == record.slot
+        else { throw SendEngineError.message(LimitTwinOffer.changed) }
+        guard CoWLimitOrderIntent.acceptsExactValidTo(record.validTo, now: services.limitClock()) else {
+            throw SendEngineError.message(LimitTwinOffer.tooLate)
+        }
+        let word: BigUInt
+        do { word = try await services.oneInchChain.oneInchSlotWord(chain: chain, owner: owner, slot: record.slot) } catch {
+            throw SendEngineError.message(LimitTwinOffer.notChecked)
+        }
+        guard OneInchNonces.state(ofWord: word) == .open else { throw SendEngineError.message(LimitTwinOffer.changed) }
+        return (record, order)
     }
 
     // MARK: Envio
@@ -1492,8 +1565,14 @@ struct EVMTightMinimumFailure: Error {
                 // So na CoW: cada transacao de antes e um passo, e o envio a CoW o ultimo.
                 let prerequisites = plan.transactions.filter { !($0 is EIP712ValidatedMessage) }.count
                 let steps = LimitSubmitSteps(total: prerequisites + 1, report: progress)
-                return TradeSubmission(ids: [try await submitLimitOrder(signed, plan: plan, steps: steps,
-                                                                        send: (.sending, prerequisites + 1), stop: stop)])
+                // A gemea criada depois de uma ordem que ja esta so na 1inch: lido antes do envio, que tira a ordem do registro.
+                let twinOfOneInch = await services.pendingOrders.entry(plan.id)?.twinOfOneInch
+                let uid = try await submitLimitOrder(signed, plan: plan, steps: steps, send: (.sending, prerequisites + 1), stop: stop)
+                // A CoW aceitou: o registro das gemeas liga a ordem nova a da 1inch (o app o grava, `TradeSubmission.twin`).
+                let twin = twinOfOneInch.flatMap { record in
+                    record.order.map { Self.twin(cowUID: uid, oneInch: $0, oneInchHash: record.orderHash, walletID: plan.walletID, chain: chain) }
+                }
+                return TradeSubmission(ids: [uid], twin: twin)
             case .cancelOrder:
                 if (plan.transactions.first as? EVMTransaction)?.to == OneInchProtocol.router {
                     return try await submitOneInchCancellation(signed, plan: plan)
@@ -2260,41 +2339,11 @@ extension EVMTradeEngine {
     }
 }
 
-// MARK: Autorizacoes (tela Autorizacoes e cartao depois da troca que falha, 08/12/2026)
+// MARK: Autorizacoes (cartao depois da troca que falha ou da ordem que sai, 08/12/2026)
 
 extension EVMTradeEngine {
-    public func allowances(account: DerivedAccount, tokens: [Asset]) async throws -> [TradeAllowance] {
-        guard account.chainID == chain.id, let owner = try? EVMAddress(account.address) else { throw EVMEngineFailure.accountMismatch }
-        let spenders = TradeAllowanceSpenders.known(on: chain)
-        var seen = Set<String>()
-        let held: [(asset: Asset, contract: EVMAddress)] = tokens.compactMap { asset in
-            guard asset.chainID == chain.id, case .token(let contract) = asset.kind, let address = try? EVMAddress(contract),
-                  seen.insert(address.checksummed).inserted else { return nil }
-            return (asset, address)
-        }
-        var pairs = [(token: EVMAddress, spender: EVMAddress)]()
-        var labels = [(asset: Asset, spender: EVMAddress, name: String)]()
-        for token in held {
-            for spender in spenders {
-                pairs.append((token.contract, spender.address))
-                labels.append((token.asset, spender.address, spender.name))
-            }
-        }
-        // Em lotes, para o `eth_call` nao passar do limite de gas dos provedores.
-        var amounts = [BigUInt]()
-        var start = 0
-        while start < pairs.count {
-            let end = min(start + 150, pairs.count)
-            amounts += try await services.chainState.allowances(chain: chain, owner: owner, pairs: Array(pairs[start..<end]))
-            start = end
-        }
-        return zip(labels, amounts).compactMap { label, amount in
-            amount.isZero ? nil : TradeAllowance(asset: label.asset, spender: label.spender, spenderName: label.name, amount: amount)
-        }
-    }
-
     /// A autorizacao ao livro da ordem limite que sobra depois de um cancelamento, ou de uma ordem que venceu ou foi recusada
-    /// (item 4, 08/12/2026): a lida agora (o MAIOR de duas fontes, como na tela Autorizacoes) acima de `openTotal`, a soma do
+    /// (item 4, 08/12/2026): a lida agora (o MAIOR de duas fontes) acima de `openTotal`, a soma do
     /// que ainda esta aberto naquele livro vendendo o token. Devolve a reducao a `openTotal` (zero sem ordem aberta), ou `nil`
     /// sem sobra, sem leitura, ou no token que exige zerar antes com ordem ainda aberta (ai fica como esta, sem cartao).
     public func limitAllowanceLeft(account: DerivedAccount, sell: Asset, venue: LimitOrderVenue, openTotal: BigUInt) async -> TradeAllowance? {

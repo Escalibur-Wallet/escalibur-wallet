@@ -126,7 +126,7 @@ import org.json.JSONObject
 
 /** Os retratos que chegam por evento (montando, transmitindo) vao para o controle da tela certa. */
 @Composable
-private fun OuvirEventos(controle: ControleDaTroca) {
+internal fun OuvirEventos(controle: ControleDaTroca) {
     LaunchedEffect(controle) {
         Eventos.eventos.filter { it.nome == "troca" }.collect { evento -> runCatching { controle.aplicar(JSONObject(evento.json)) } }
     }
@@ -620,7 +620,10 @@ private fun ColumnScope.FormularioLimite(r: RetratoDaTroca, mudar: (JSONObject) 
         }
     }
     // O livro que nao negocia este token, dito antes de qualquer assinatura (como no iOS).
-    limite.avisoDoLivro?.let { Faixa(TipoDeFaixa.falha, it, Modifier.padding(top = Espaco.sm)) }
+    // Em cautela so na taxa do token vendido com a 1inch oferecida (`avisoDoLivroCautela`); os outros, em falha (como no iOS).
+    limite.avisoDoLivro?.let {
+        Faixa(if (limite.avisoDoLivroCautela) TipoDeFaixa.cautela else TipoDeFaixa.falha, it, Modifier.padding(top = Espaco.sm))
+    }
     // Onde a ordem fica, nas redes com a 1inch: logo abaixo dos prazos, como no iOS.
     if (limite.livros.isNotEmpty()) {
         Column(Modifier.padding(top = Espaco.sm), verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {

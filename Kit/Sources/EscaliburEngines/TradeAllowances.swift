@@ -3,7 +3,7 @@ import EscaliburCore
 import EscaliburNetwork
 import Foundation
 
-/// Uma autorizacao que esta valendo: o dono deixou `spender` gastar `amount` de `asset` (tela Autorizacoes, 08/12/2026).
+/// Uma autorizacao que esta valendo: o dono deixou `spender` gastar `amount` de `asset` (08/12/2026).
 public struct TradeAllowance: Sendable, Equatable, Identifiable {
     public var id: String { "\(asset.chainID)|\(asset.id)|\(spender.checksummed)" }
     public let asset: Asset

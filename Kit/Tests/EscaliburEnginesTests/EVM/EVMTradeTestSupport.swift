@@ -235,7 +235,14 @@ actor FakeTradeChain: EVMTradeChainReading {
     var filled: [String: BigUInt] = [:]
     func setFilled(_ uid: String, _ amount: BigUInt) { filled[uid] = amount }
 
-    func cowFilledAmount(chain: Chain, uid: [UInt8]) async throws -> BigUInt { filled["0x" + Hex.encode(uid)] ?? 0 }
+    /// A leitura de sempre do `filledAmount` falha assim (a rede sem resposta); nil: responde.
+    var filledReadFailure: (any Error)?
+    func failFilledRead(_ error: (any Error)?) { filledReadFailure = error }
+
+    func cowFilledAmount(chain: Chain, uid: [UInt8]) async throws -> BigUInt {
+        if let filledReadFailure { throw filledReadFailure }
+        return filled["0x" + Hex.encode(uid)] ?? 0
+    }
 
     // As leituras da prova do cancelamento da CoW e do refazer (pentest final de 07/12/2026).
 
@@ -398,7 +405,10 @@ actor FakeCoW: EVMCoWService {
         return pairAnswer
     }
 
+    /// Quantas vezes o motor pediu uma ordem pelo UID.
+    private(set) var orderQuestions = 0
     func order(uid: [UInt8], chain: Chain, expected: CoWOrder?) async throws -> CoWOrderStatus {
+        orderQuestions += 1
         guard let status = statuses[uid] else { throw CoWClientError.badResponse("ordem") }
         return status
     }

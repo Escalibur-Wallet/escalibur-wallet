@@ -203,14 +203,15 @@ fun TecladoDePalavras(
                     })
                     else -> null
                 }
+                // O proprio selo (cadeado e nome) e o botao, como no iOS.
                 Row(
-                    Modifier.weight(1f).height(44.dp).then(if (abrirSobre != null) Modifier.clickable(onClick = abrirSobre) else Modifier)
+                    Modifier.weight(1f).height(44.dp)
+                        .then(if (abrirSobre != null) Modifier.clickable(onClickLabel = t("Abre a explicação do teclado"), onClick = abrirSobre) else Modifier)
                         .semantics { contentDescription = sobre },
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
                 ) {
                     Icone(Icones.cadeadoCheio, Paleta.tintaApagada, tamanho = 11.dp)
                     Text("Safe Keyboard", style = estilo(Tipo.nota), color = Paleta.tintaApagada, maxLines = 1, modifier = Modifier.padding(start = 6.dp))
-                    if (abrirSobre != null) Icone(Icones.info, Paleta.tintaApagada, tamanho = 12.dp, modifier = Modifier.padding(start = 6.dp))
                 }
                 TeclaDePalavra(unidade * 2.5f, tituloDoSeguir, ligada = podeSeguir, forte = true, acao = toque(aoSeguir)) {
                     Text(tituloDoSeguir, style = estilo(Tipo.acao), color = it, maxLines = 1)

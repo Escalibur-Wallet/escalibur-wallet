@@ -17,7 +17,7 @@ struct TradeReviewFlow: View {
         case limit(LimitOrderRequest)
         /// Cancelar uma ordem aberta, pelo jeito escolhido.
         case cancel(OpenOrder, OpenOrder.Cancellation)
-        /// Retirar uma autorizacao de token: `approve(spender, 0)` (tela Autorizacoes e cartao depois da troca que falha).
+        /// Retirar uma autorizacao de token: `approve(spender, 0)` (cartao depois da troca que falha e ordem recusada ou que saiu).
         case revoke(TradeAllowance)
     }
 
@@ -198,11 +198,18 @@ struct TradeReviewFlow: View {
     /// abertas usam (o `approve(0)` entrou e o `approve(valor)` nao): o cartao "As ordens abertas ficaram sem autorizacao."
     @State private var restoreNeeded: TradeAllowance?
 
+    /// O token que exige zerar antes (o USDT da Ethereum) nao reduz para outro valor numa transacao so.
+    private static func zeroFirst(_ allowance: TradeAllowance, chain: Chain) -> Bool {
+        guard case .token(let contract) = allowance.asset.kind, let address = try? EVMAddress(contract),
+              let decimals = UInt8(exactly: allowance.asset.decimals) else { return true }
+        return EVMPlanner.requiresZeroFirstApproval(EVMToken(chain: chain, contract: address, symbol: allowance.asset.symbol, decimals: decimals))
+    }
+
     /// C3: depois de as transacoes da reducao confirmarem (ou o prazo da espera passar), a autorizacao relida em duas fontes.
     /// Abaixo do que as ordens abertas usam agora, a volta ao valor delas, nunca mais que a soma.
     private func checkReductionShort() {
         guard case .revoke(let allowance) = kind, !allowance.keep.isZero, !allowance.restore,
-              AllowancesView.zeroFirst(allowance, chain: item.chain), let engine = TradeEngines.engine(for: item.chain),
+              Self.zeroFirst(allowance, chain: item.chain), let engine = TradeEngines.engine(for: item.chain),
               let account = session.selectedWallet?.account(item.chain), session.selectedWallet?.trades(on: item.chain) == true else { return }
         let chain = item.chain
         let sent = ids
@@ -943,6 +950,18 @@ struct TradeReviewFlow: View {
                                                 replacingCoWCancel: cowCancel, replacingShownSold: shownSold)
                 // A fria com o firmware que monta a ordem da 1inch (2.13.1.6 com o lote v2): o motor aceita a 1inch para ela.
                 request.coldSignsOneInch = wallet.coldSignsOneInch
+                // "Criar também na 1inch/CoW" (14/12/2026): a gemea de uma ordem que ja existe vai com o alvo, no livro pedido
+                // (`r.venue`, nunca trocado aqui). O motor confere a ordem que ja existe e recusa qualquer substituicao junto.
+                request.twinOf = r.twinOf
+                #if DEBUG
+                // `-tela ordens-gemea`: a revisao da gemea da ordem de exemplo, pelo planejador de verdade, sem rede.
+                if let demo = DemoOpenOrders.twinPlan(request) {
+                    if let mismatch = planMismatch(demo) { planFailed(mismatch); return }
+                    plan = demo
+                    stage = .review
+                    return
+                }
+                #endif
                 built = try await engine.planLimitOrder(request)
             case .cancel(let order, let via):
                 // Antes de cancelar a antiga: os livros negociam o par da ordem nova, no livro pedido? Sem isso, a antiga saia
@@ -1048,6 +1067,8 @@ struct TradeReviewFlow: View {
                                         backgroundWatch: !wallet.silentWallet && backgroundOn,
                                         oneInchRecords: DualLimitTwinStore.oneInchRecords(wallet: walletID, chain: r.chain, session: session))
         request.coldSignsOneInch = wallet.coldSignsOneInch
+        // A gemea de uma ordem que ja existe: o mesmo alvo da montagem (`makePlan`).
+        request.twinOf = r.twinOf
         guard let built = try? await engine.planLimitOrder(request), planMismatch(built) == nil,
               NonceQueue.blockedReason(session, wallet: walletID, chain: chain, address: account.address, asset: nil,
                                        usesNonce: built.transactions.contains { $0 is EVMTransaction }) == nil else { return nil }

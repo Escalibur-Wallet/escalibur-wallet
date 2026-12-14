@@ -1240,7 +1240,9 @@ struct TradeView: View {
             .padding(.top, Space.sm)
             if let notice = limitSupportNotice {
                 // O livro que nao negocia este token, dito antes de qualquer assinatura.
-                Banner(kind: .failure, title: notice).padding(.top, Space.sm)
+                // Em cautela so na taxa do token vendido com a 1inch oferecida (`noticeIsCaution`); os outros, em falha.
+                Banner(kind: limitSupport.noticeIsCaution(oneInchOffered: venueOptions.contains(.oneInch)) ? .caution : .failure,
+                       title: notice).padding(.top, Space.sm)
                     .accessibilityIdentifier("limite-aviso-livro")
             }
             if venueAvailable, model.editing == nil { venuePicker.padding(.top, Space.sm) }

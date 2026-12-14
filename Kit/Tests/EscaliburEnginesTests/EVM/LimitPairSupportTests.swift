@@ -70,12 +70,12 @@ struct LimitPairSupportTests {
         #expect(LimitOrderVenue.options(chain: .base, sell: F.usdc, buy: E.weth, cold: false, support: .transferFee).isEmpty)
     }
 
-    @Test("A CoW recusa e o token VENDIDO cobra taxa na transferencia: a CoW sai, a 1inch fica, com o aviso de que pode nao executar")
+    @Test("A CoW recusa e o token VENDIDO cobra taxa na transferencia: a CoW sai, a 1inch fica, com o aviso de que executa quando o preco cobrir a taxa")
     func soldTokenChargesTransferFee() async throws {
         let (engine, _, state, _) = try await Self.setup(.unsupported("UnsupportedToken"))
         await state.setTaxed(F.usdcToken.contract, true)
         #expect(await engine.limitOrderSupport(sell: F.usdc, buy: E.weth, amountIn: F.amount) == .transferFeeOnSell)
-        await #expect(throws: SendEngineError.message("Este token cobra taxa em cada transferência. A CoW não negocia com ele. Pela 1inch a ordem pode demorar ou não executar.")) {
+        await #expect(throws: SendEngineError.message("Este token cobra taxa em cada transferência, então a ordem vai só pela 1inch. Ela executa quando o preço passar um pouco do seu, o bastante para cobrir essa taxa.")) {
             _ = try await engine.planLimitOrder(E.request(.both))
         }
         _ = try await engine.planLimitOrder(E.request(.oneInch))

@@ -48,7 +48,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -163,10 +167,18 @@ fun OrdensAbertas(soComOrdens: Boolean, modifier: Modifier = Modifier) {
             }
         }
     }
+    // A ordem so da 1inch: a folha pergunta se a CoW negocia o par, e o "Criar também na CoW" aparece quando a resposta chega.
+    LaunchedEffect(detalhe?.id) {
+        val aberta = detalhe?.takeIf { it.consultarGemea } ?: return@LaunchedEffect
+        val nova = runCatching { LinhaDaOrdem(Api.objeto("ordens.gemea", JSONObject().put("ordem", aberta.id))) }.getOrNull()
+        if (nova != null && detalhe?.id == nova.id) detalhe = nova
+    }
     detalhe?.let { ordem ->
         FolhaDaOrdem(ordem, o?.podeAssinar == true, aoFechar = { detalhe = null }, aoEditar = {
             Navegacao.cobrir { TelaDeEditarOrdem(ordem.id) }
-        }, aoCancelar = { cancelando = ordem })
+        }, aoCancelar = { cancelando = ordem }, aoCriarGemea = {
+            Navegacao.cobrir { RevisaoDaGemea(ordem.id) }
+        })
     }
     // Renovar todas: onde, como no iOS.
     if (renovando && o != null) {
@@ -224,6 +236,20 @@ fun RevisaoDoCancelamento(ordem: String, naFila: Boolean = false) {
     }) { it.trabalhar("troca.cancelar", JSONObject().put("ordem", ordem)) }
 }
 
+/**
+ * "Criar também na 1inch" / "Criar também na CoW" (14/12/2026): a revisao de sempre da ordem limite, direto, com a gemea no
+ * outro livro (a mesma venda, o mesmo minimo e o mesmo prazo), e o aceite da ordem nas duas. Sem pedido possivel (a ordem
+ * mudou desde a leitura), a tela fecha e a lista rele.
+ */
+@Composable
+fun RevisaoDaGemea(ordem: String) {
+    val controle = remember { ControleDaTroca("gemea") }
+    OuvirEventos(controle)
+    RevisaoDaTroca(controle, encerra = true) {
+        if (!it.trabalhar("troca.gemea", JSONObject().put("ordem", ordem))) ControleDasOrdens.reler()
+    }
+}
+
 @Composable
 private fun LinhaDaOrdemAberta(ordem: LinhaDaOrdem, acao: () -> Unit) {
     Row(
@@ -233,7 +259,6 @@ private fun LinhaDaOrdemAberta(ordem: LinhaDaOrdem, acao: () -> Unit) {
         LogoDaOrdem(ordem.vende, ordem.rede, ordem.redeCoingecko)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(ordem.titulo, style = estilo(Tipo.linha), color = Paleta.tinta)
-            if (ordem.livros.isNotEmpty()) EtiquetasDoLivro(ordem.livros)
             Text(ordem.detalhe, style = estilo(Tipo.nota), color = Paleta.tintaSuave)
             ordem.preco?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave, maxLines = 1) }
             if (ordem.fracao != null) Text(vencimento(ordem.vence), style = estilo(Tipo.nota), color = Paleta.tintaApagada)
@@ -243,17 +268,6 @@ private fun LinhaDaOrdemAberta(ordem: LinhaDaOrdem, acao: () -> Unit) {
         val fracao = ordem.fracao
         if (fracao != null) AnelDoPreenchimento(fracao, 44.dp)
         else Text(vencimento(ordem.vence), style = estilo(Tipo.nota), color = Paleta.tintaSuave, textAlign = TextAlign.End)
-    }
-}
-
-/** As etiquetas do livro numa linha: "CoW", "1inch", ou as duas nas gemeas, como no iOS. */
-@Composable
-private fun EtiquetasDoLivro(livros: List<LivroDaOrdem>) {
-    Row(Modifier.padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(Espaco.xxs)) {
-        for (livro in livros) {
-            Text(livro.nome, style = estilo(Tipo.rotulo), color = if (livro.semSaldo) Paleta.cautela else Paleta.tinta,
-                 modifier = Modifier.clip(CircleShape).background(Paleta.trilho).padding(horizontal = 8.dp, vertical = 2.dp))
-        }
     }
 }
 
@@ -305,11 +319,15 @@ private fun LogoDaOrdem(ativo: AtivoDaTroca?, rede: String?, redeCoingecko: Stri
     LogoDaMoeda(ativo?.coingecko, ativo?.simbolo ?: "?", 36.dp, rede = rede, redeCoingecko = redeCoingecko, naoConferido = ativo?.conferido != true)
 }
 
-/** A folha da ordem: o que ela vende e recebe, o preco, o andamento, quando foi criada e quando vence, onde esta, mudar e cancelar. */
+/**
+ * A folha da ordem: o que ela vende e recebe, o preco, o andamento, quando foi criada e quando vence, onde esta, mudar e cancelar.
+ * Na altura do conteudo (`ajustada`), como no iOS: tudo a vista, ate o ultimo botao, sem rolar.
+ */
 @Composable
-private fun FolhaDaOrdem(ordem: LinhaDaOrdem, podeAssinar: Boolean, aoFechar: () -> Unit, aoEditar: () -> Unit, aoCancelar: () -> Unit) {
-    Folha(t("Ordem limite"), aoFechar) { fechar ->
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Espaco.margem).padding(bottom = Espaco.md)) {
+private fun FolhaDaOrdem(ordem: LinhaDaOrdem, podeAssinar: Boolean, aoFechar: () -> Unit, aoEditar: () -> Unit, aoCancelar: () -> Unit,
+                         aoCriarGemea: () -> Unit) {
+    Folha(t("Ordem limite"), aoFechar, ajustada = true) { fechar ->
+        Column(Modifier.fillMaxWidth().padding(horizontal = Espaco.margem).padding(bottom = Espaco.md)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
                 LogoDaOrdem(ordem.vende, ordem.rede, ordem.redeCoingecko)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -331,25 +349,22 @@ private fun FolhaDaOrdem(ordem: LinhaDaOrdem, podeAssinar: Boolean, aoFechar: ()
                 LinhaDoDetalhe(t("Vence"), vencimento(ordem.vence))
                 ordem.refazer?.let { LinhaDoDetalhe(t("Refazer quando vencer"), if (it) t("Sim, com o mesmo preço") else t("Não")) }
                 LinhaDoDetalhe(t("Rede"), ordem.redeNome)
-                LinhaDoDetalhe(t("Onde"), ordem.onde)
+                LinhaDoOnde(ordem.onde)
                 ordem.notaDoLivro?.let { LinhaDoDetalhe(t("Junto"), it) }
             }
-            Text(
-                when {
-                    !podeAssinar -> t("Esta carteira só acompanha: para mudar ou cancelar, abra a carteira que assina.")
-                    ordem.semConfirmacao -> ordem.notaDaGuardada ?: t("A CoW disse que recusou esta ordem, ou não respondeu com certeza. A ordem assinada vale até vencer, e só o cancelamento na cadeia garante que ela não executa.")
-                    ordem.podeEditar && ordem.notaDoEditar == null -> t("Uma ordem assinada não muda. Editar abre esta ordem com os valores dela; na revisão, ela é cancelada e a nova é criada, nesta ordem.")
-                    else -> ordem.explicacao
-                },
-                style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.padding(top = Espaco.sm),
-            )
+            // As gemeas: o risco de vender o dobro, aqui e nao na linha da lista (como no iOS).
+            ordem.notaDoPar?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.padding(top = Espaco.sm)) }
+            // Nas gemeas, o que o cancelar faz fica na pergunta do "Cancelar a ordem", e a espera da edicao, na revisao dela.
+            when {
+                !podeAssinar -> t("Esta carteira só acompanha: para mudar ou cancelar, abra a carteira que assina.")
+                ordem.semConfirmacao -> ordem.notaDaGuardada ?: t("A CoW disse que recusou esta ordem, ou não respondeu com certeza. A ordem assinada vale até vencer, e só o cancelamento na cadeia garante que ela não executa.")
+                ordem.gemea != null -> null
+                ordem.podeEditar && ordem.notaDoEditar == null -> t("Uma ordem assinada não muda. Editar abre esta ordem com os valores dela; na revisão, ela é cancelada e a nova é criada, nesta ordem.")
+                else -> ordem.explicacao
+            }?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.padding(top = Espaco.sm)) }
             // A da 1inch e as gemeas: o Editar muda so o "Refazer quando vencer", e a folha diz isso (como no iOS).
             if (podeAssinar && !ordem.semConfirmacao && ordem.podeEditar) {
                 ordem.notaDoEditar?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.padding(top = Espaco.sm)) }
-            }
-            // A espera da edicao, dita antes (revisao de 08/12/2026, como no iOS): com os minutos da rede desta ordem.
-            if (podeAssinar && !ordem.semConfirmacao && ordem.podeEditar) {
-                ordem.esperaDaEdicao?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave, modifier = Modifier.padding(top = Espaco.xs)) }
             }
             // A recusada pela CoW: retirar a autorizacao, ao lado do cancelar na cadeia (como no iOS).
             ordem.retirarAutorizacao?.let { autorizacao ->
@@ -357,16 +372,36 @@ private fun FolhaDaOrdem(ordem: LinhaDaOrdem, podeAssinar: Boolean, aoFechar: ()
                     fechar { Navegacao.cobrir { RevisaoDaRetirada(autorizacao.id) { ControleDasOrdens.reler() } } }
                 }
             }
+            // A gemea no outro livro (14/12/2026): a revisao de sempre da ordem limite, com a mesma venda, minimo e prazo.
+            val gemea = ordem.criarGemea?.takeIf { podeAssinar }
+            gemea?.let { BotaoSecundario(it, Modifier.padding(top = Espaco.md)) { fechar(aoCriarGemea) } }
             if (ordem.podeCancelar) {
                 // A guardada so cancela: editar criaria outra ordem pela mesma CoW que nao confirmou esta.
-                if (ordem.podeEditar) BotaoSecundario(t("Editar a ordem"), Modifier.padding(top = Espaco.md)) { fechar(aoEditar) }
+                if (ordem.podeEditar) BotaoSecundario(t("Editar a ordem"), Modifier.padding(top = if (gemea != null) Espaco.sm else Espaco.md)) { fechar(aoEditar) }
                 // A vencida pela irma continua assinada e ainda pode vender: cancelar e a acao principal (pentest de 29/11/2026).
                 if (ordem.cancelarAgora) BotaoPrimario(t("Cancelar a ordem"), Modifier.padding(top = Espaco.md)) { fechar(aoCancelar) }
                 else BotaoTerciario(
-                    t("Cancelar a ordem"), Modifier.fillMaxWidth().padding(top = if (ordem.podeEditar) 0.dp else Espaco.md), cor = Paleta.baixa,
+                    t("Cancelar a ordem"), Modifier.fillMaxWidth().padding(top = if (ordem.podeEditar || gemea != null) 0.dp else Espaco.md), cor = Paleta.baixa,
                 ) { fechar(aoCancelar) }
             }
         }
+    }
+}
+
+/** "Onde": os livros da linha separados por " · ", o sem saldo agora em cautela (como no iOS). */
+@Composable
+private fun LinhaDoOnde(livros: List<LivroDaOrdem>) {
+    val valor = buildAnnotatedString {
+        livros.forEachIndexed { indice, livro ->
+            if (indice > 0) append(" · ")
+            withStyle(SpanStyle(color = if (livro.semSaldo) Paleta.cautela else Paleta.tinta)) { append(livro.nome) }
+        }
+    }
+    Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
+        Text(t("Onde"), style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+        Spacer(Modifier.weight(1f))
+        Text(valor, style = estilo(Tipo.nota), color = Paleta.tinta, textAlign = TextAlign.End)
     }
 }
 

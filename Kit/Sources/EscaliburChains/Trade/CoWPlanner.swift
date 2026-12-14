@@ -99,8 +99,20 @@ public struct CoWLimitOrderIntent: Sendable, Equatable {
 
     public var chain: Chain { sell.chain }
 
+    /// A gemea criada depois para uma ordem que ja existe no outro livro (pedido do dono, 14/12/2026): o prazo e o da ordem
+    /// que ja existe, este segundo exato, e nao `validFor` contado de agora. As duas vencem juntas, e o registro das gemeas
+    /// (`DualLimitTwin`) guarda um prazo so. So na ordem limite; `nil` em todas as outras.
+    public var exactValidTo: UInt32?
+
     /// O dono pediu "ate cancelar": a ordem vale o maximo pratico da CoW.
-    public var isUntilCancelled: Bool { style == .limit && validFor == CoWProtocol.untilCancelledValidity }
+    public var isUntilCancelled: Bool { style == .limit && exactValidTo == nil && validFor == CoWProtocol.untilCancelledValidity }
+
+    /// O prazo exato da gemea criada depois so vale com tempo de sobra: pelo menos o prazo minimo de uma ordem (1 hora) e no
+    /// maximo o "ate cancelar". Fora disso, nada e montado.
+    public static func acceptsExactValidTo(_ validTo: UInt32, now: Date) -> Bool {
+        let left = TimeInterval(validTo) - now.timeIntervalSince1970
+        return left >= CoWProtocol.minValidity && left <= CoWProtocol.untilCancelledValidity
+    }
 
     /// O token que a ordem vende de fato: o embrulhado, se o dono vende o nativo.
     public var orderSellToken: EVMToken? {
@@ -179,7 +191,13 @@ public enum CoWPlanner {
         let available = state.sellToken.balance + (wrapping ? intent.sellAmount : 0)
         guard available >= approvalTotal else { throw CoWRefusal.insufficientBalance(needed: approvalTotal, available: available) }
 
-        let validTo = UInt32(min(Double(UInt32.max), (now.timeIntervalSince1970 + intent.validFor).rounded(.down)))
+        let validTo: UInt32
+        if let exact = intent.exactValidTo {
+            guard intent.style == .limit, CoWLimitOrderIntent.acceptsExactValidTo(exact, now: now) else { throw CoWRefusal.validityOutOfRange }
+            validTo = exact
+        } else {
+            validTo = UInt32(min(Double(UInt32.max), (now.timeIntervalSince1970 + intent.validFor).rounded(.down)))
+        }
         let appData = CoWAppData.limitOrder
         let order = CoWOrder(
             chain: chain, sellToken: sellToken.contract, buyToken: buyToken, receiver: account.address,
@@ -235,7 +253,7 @@ public enum CoWPlanner {
         // 3. A ordem, validada contra a allowlist de mensagens tipadas.
         let message = try EIP712ValidatedMessage(
             order.typedData(), chain: chain, account: account,
-            allowlist: [orderRule(chain: chain, order: order, now: now)]
+            allowlist: [orderRule(chain: chain, order: order, now: now, exactValidTo: intent.exactValidTo)]
         )
         transactions.append(message)
         let uid = message.digest + account.address.bytes + withUnsafeBytes(of: validTo.bigEndian) { Array($0) }
@@ -254,16 +272,26 @@ public enum CoWPlanner {
     /// A regra da mensagem tipada da ordem: dominio e tipo compilados, e o conteudo igual
     /// a ordem montada (destinatario = dono, taxa zero, venda, saldo ERC-20, appData
     /// nosso, prazo dentro da janela).
-    static func orderRule(chain: Chain, order: CoWOrder, now: Date) -> EIP712Rule {
+    /// `exactValidTo`: a gemea criada depois (`CoWLimitOrderIntent.exactValidTo`). O prazo da mensagem tem de ser esse segundo,
+    /// e nao so cair numa janela; a janela dele vai do prazo minimo ao "ate cancelar".
+    static func orderRule(chain: Chain, order: CoWOrder, now: Date, exactValidTo: UInt32? = nil) -> EIP712Rule {
         // O prazo e o que o dono escolheu (1 hora a 30 dias), exatamente o "ate
         // cancelar" (o maximo pratico da CoW) ou os 30 minutos da troca imediata; nada
         // entre um e outro.
         let base = now.timeIntervalSince1970
-        let windows = [
-            (base + CoWProtocol.minValidity - 60)...(base + CoWProtocol.maxValidity + 60),
-            (base + CoWProtocol.untilCancelledValidity - 60)...(base + CoWProtocol.untilCancelledValidity + 60),
-            (base + CoWProtocol.instantValidity - 60)...(base + CoWProtocol.instantValidity + 60),
-        ]
+        let windows: [ClosedRange<Double>]
+        if let exactValidTo {
+            let exact = Double(exactValidTo)
+            let whole = (base + CoWProtocol.minValidity - 60)...(base + CoWProtocol.untilCancelledValidity + 60)
+            // Fora da janela, nenhum prazo passa.
+            windows = whole.contains(exact) ? [exact...exact] : []
+        } else {
+            windows = [
+                (base + CoWProtocol.minValidity - 60)...(base + CoWProtocol.maxValidity + 60),
+                (base + CoWProtocol.untilCancelledValidity - 60)...(base + CoWProtocol.untilCancelledValidity + 60),
+                (base + CoWProtocol.instantValidity - 60)...(base + CoWProtocol.instantValidity + 60),
+            ]
+        }
         return EIP712Rule(
             chain: chain, verifyingContract: CoWProtocol.settlement, primaryType: "Order",
             encodedType: CoWProtocol.orderEncodedType, domainName: CoWProtocol.domainName, domainVersion: CoWProtocol.domainVersion

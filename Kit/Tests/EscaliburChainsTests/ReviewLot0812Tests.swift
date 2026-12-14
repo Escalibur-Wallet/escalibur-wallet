@@ -167,10 +167,23 @@ struct ReviewLot0812Tests {
                 == "Este token cobra taxa em cada transferência. A CoW e a 1inch não executam ordem limite com ele. Use a troca imediata.")
         #expect(LimitOrderPairSupport.transferFee.notice(oneInchOffered: false) == LimitOrderPairSupport.transferFee.notice(oneInchOffered: true))
         #expect(LimitOrderPairSupport.transferFeeOnSell.notice(oneInchOffered: true)
-                == "Este token cobra taxa em cada transferência. A CoW não negocia com ele. Pela 1inch a ordem pode demorar ou não executar.")
+                == "Este token cobra taxa em cada transferência, então a ordem vai só pela 1inch. Ela executa quando o preço passar um pouco do seu, o bastante para cobrir essa taxa.")
+        #expect(LimitOrderPairSupport.transferFeeOnSell.notice(oneInchOffered: false)
+                == "Este token cobra taxa em cada transferência. A CoW não negocia com ele. Use a troca imediata.")
         for support in [LimitOrderPairSupport.cowRefuses, .transferFee, .transferFeeOnSell] {
             for offered in [true, false] { #expect(support.notice(oneInchOffered: offered)?.contains("\u{2014}") == false) }
         }
+    }
+
+    @Test("So o aviso da taxa no token vendido, com a 1inch oferecida, vai em cautela; o resto segue em falha")
+    func supportNoticeCaution() {
+        #expect(LimitOrderPairSupport.transferFeeOnSell.noticeIsCaution(oneInchOffered: true))
+        #expect(!LimitOrderPairSupport.transferFeeOnSell.noticeIsCaution(oneInchOffered: false))
+        for support in [LimitOrderPairSupport.open, .cowRefuses, .transferFee] {
+            for offered in [true, false] { #expect(!support.noticeIsCaution(oneInchOffered: offered)) }
+        }
+        // A cautela nao muda o que a ordem aceita: com o token vendido taxado, a 1inch continua a unica opcao.
+        #expect(LimitOrderVenue.options(chain: .base, sell: Self.usdc, buy: Self.weth, cold: false, support: .transferFeeOnSell) == [.oneInch])
     }
 
     // MARK: A sonda da taxa na transferencia

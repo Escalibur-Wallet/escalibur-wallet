@@ -43,6 +43,8 @@ final class Troca: @unchecked Sendable {
             }
         }
         var limite: Bool { if case .limite = self { return true }; return false }
+        /// A gemea criada depois ("troca.gemea", `LimitOrderRequest.twinOf`): sem formulario, como o cancelamento.
+        var gemea: Bool { if case .limite(let pedido) = self { return pedido.twinOf != nil }; return false }
 
         /// O ativo que esta etapa vende (a troca e a ordem limite); o cancelamento nao vende nada.
         var vendido: Asset? {
@@ -212,8 +214,9 @@ final class Troca: @unchecked Sendable {
     /// ordem limite nova, no reenvio e na etapa 2 da edicao ou renovacao) e se o motor ja aceitou.
     private var paradaDoEnvio: LimitSubmitStop?
     private var paradaAceita = false
-    /// Refazer a ordem quando vencer: o app avisa e pergunta (`Renovacoes`).
-    private var refazer = false
+    /// Refazer a ordem quando vencer: o app avisa e pergunta (`Renovacoes`). Ligado de partida na ordem nova, como no iOS; a
+    /// edicao, a renovacao e o refazer poem o da ordem de antes. So vale onde o interruptor aparece (`podeRefazer`).
+    private var refazer = true
     /// A ordem vencida (ou editada) que esta substitui: sai das renovacoes quando a nova sair.
     private var substitui: String?
     /// O minimo exato da ordem editada, renovada ou refeita, enquanto o par, o valor e o preco forem os que o app
@@ -309,9 +312,9 @@ final class Troca: @unchecked Sendable {
                 // assinado (o plano recusa; antes a tela virava uma ordem nova na outra carteira, e a antiga ficava aberta).
                 if edicao.carteira != id { erro = Textos.t("Esta ordem é de outra carteira. Volte para ela para mudar a ordem.") }
             } else {
-                // A ordem vencida era da carteira de antes: nesta, nada e substituido nem refeito.
+                // A ordem vencida era da carteira de antes: nesta, nada e substituido, e a ordem e nova, com o refazer de partida.
                 substitui = nil
-                refazer = false
+                refazer = true
             }
         }
         if chain == nil, let primeira = TradeEngines.chains.first {
@@ -1215,6 +1218,37 @@ final class Troca: @unchecked Sendable {
         await montar(numero)
     }
 
+    /// "Criar também na 1inch" / "Criar também na CoW" (pedido do dono, 14/12/2026, como no iOS): a gemea, no outro livro, de
+    /// uma ordem aberta num livro so, com a mesma venda, o mesmo minimo e o mesmo prazo (`LimitTwinOffer.request`). Direto na
+    /// revisao, sem formulario: nada a mudar. O motor confere a ordem que ja existe ao montar (`planLimitOrder`, `twinOf`) e
+    /// devolve o motivo pelo caminho de erro de sempre. Sem "Refazer quando vencer": a ordem que ja existe pode ter o dela.
+    func criarGemea(_ ordem: OpenOrder, carteira dona: UUID) async {
+        // A ordem so da 1inch: o que a CoW diz do par agora, na variante que diz `nil` sem resposta (sem resposta, sem pedido).
+        var suporte: LimitOrderPairSupport?
+        if ordem.venue == .oneInch, let venda = ordem.sell, let compra = ordem.buy, let motor = TradeEngines.engine(for: ordem.chain) {
+            suporte = await motor.limitOrderSupportIfAnswered(sell: venda, buy: compra)
+        }
+        let numero = trava.withLock { () -> Int? in
+            acompanharCarteira()
+            guard etapa == .formulario, let carteira, !carteira.isWatchOnly, carteira.id == dona, let conta = carteira.account(ordem.chain)
+            else { return nil }
+            let registros = Ordens.registrosUmInch().filter { $0.walletID == carteira.id && $0.chainID == ordem.chain.id }
+            guard let pedido = LimitTwinOffer.request(for: ordem, walletID: carteira.id, account: conta, canSign: !carteira.isWatchOnly, cold: false,
+                                                      cowSupport: suporte, oneInchRecords: registros, backgroundWatch: !carteira.hasPassphrase)
+            else { return nil }
+            operacao = .limite(pedido)
+            cancelarAntes = nil
+            refazer = false
+            substitui = nil
+            ativosDaRevisao = (pedido.sell, pedido.buy)
+            valorEmMoeda = Saldos.shared.preco(pedido.sell).map { Saldos.decimal(pedido.amountIn, casas: pedido.sell.decimals) * $0 }
+            return comecarRevisao()
+        }
+        guard let numero else { return }
+        avisar()
+        await montar(numero)
+    }
+
     func retirar(_ autorizacao: TradeAllowance, rede: Chain) async {
         let numero = trava.withLock { () -> Int? in
             acompanharCarteira()
@@ -1389,15 +1423,19 @@ final class Troca: @unchecked Sendable {
                     }
                 }
                 let fila = await filaAgora(depoisDeEspera: antiga != nil)
-                novo = try await motor.planLimitOrder(LimitOrderRequest(walletID: r.walletID, chain: r.chain, account: r.account, sell: r.sell,
-                                                                        buy: r.buy, amountIn: r.amountIn, minimumOut: r.minimumOut,
-                                                                        validFor: r.validFor, nonceQueue: fila, replacing: antiga?.id, venue: r.venue,
-                                                                        replacingOneInchSlot: faixaUmInch,
-                                                                        backgroundWatch: !carteira.hasPassphrase,
-                                                                        replacingOneInchCancel: cancelamentoUmInch,
-                                                                        oneInchRecords: registros,
-                                                                        replacingCoWCancel: cancelamentoCoW,
-                                                                        replacingShownSold: vendidoMostrado))
+                var pedido = LimitOrderRequest(walletID: r.walletID, chain: r.chain, account: r.account, sell: r.sell,
+                                               buy: r.buy, amountIn: r.amountIn, minimumOut: r.minimumOut,
+                                               validFor: r.validFor, nonceQueue: fila, replacing: antiga?.id, venue: r.venue,
+                                               replacingOneInchSlot: faixaUmInch,
+                                               backgroundWatch: !carteira.hasPassphrase,
+                                               replacingOneInchCancel: cancelamentoUmInch,
+                                               oneInchRecords: registros,
+                                               replacingCoWCancel: cancelamentoCoW,
+                                               replacingShownSold: vendidoMostrado)
+                // A gemea criada depois ("troca.gemea"): o alvo fica fora do init e vai junto, no livro do pedido. Ela nunca tem
+                // `cancelarAntes`, entao `antiga` e nil e nada de substituicao entra; o prazo sai da ordem que ja existe.
+                pedido.twinOf = r.twinOf
+                novo = try await motor.planLimitOrder(pedido)
             case .cancelar(let ordem, let via):
                 // Editando ou renovando as gemeas: antes de cancelar a da CoW (o primeiro passo), a da 1inch antiga tem de estar
                 // encerrada na rede, com a conferencia do segundo passo (revisao de seguranca de 07/12/2026, como no iOS).
@@ -1481,8 +1519,10 @@ final class Troca: @unchecked Sendable {
 
     private func renovarEmSilencio(_ numero: Int, plano id: UUID) async {
         let preparo = trava.withLock { () -> (LimitOrderRequest, WalletMeta)? in
+            // A gemea criada depois fica de fora, como a edicao: o plano dela que vence e montado de novo no confirmar
+            // (`montar`, com o `twinOf`).
             guard rodada == numero, etapa == .revisao, plano?.id == id, !assinando, cancelarAntes == nil, !cancelou,
-                  case .limite(let pedido)? = atual, let carteira else { return nil }
+                  case .limite(let pedido)? = atual, pedido.twinOf == nil, let carteira else { return nil }
             return (pedido, carteira)
         }
         guard let (r, carteira) = preparo, let motor = TradeEngines.engine(for: r.chain), let conta = carteira.account(r.chain) else { return }
@@ -1542,7 +1582,9 @@ final class Troca: @unchecked Sendable {
     /// para o formulario; no cancelamento (e depois dele, na edicao), fica na revisao. Chamar com a
     /// trava.
     private func falhou(_ mensagem: String) {
-        if atual?.cancela == true || cancelou {
+        // A gemea criada depois nao tem formulario para onde voltar: o motivo do motor (`LimitTwinOffer.changed` e os outros)
+        // fica na revisao, com o tentar de novo.
+        if atual?.cancela == true || atual?.gemea == true || cancelou {
             falhaDaMontagem = mensagem
             return
         }
@@ -1978,7 +2020,8 @@ final class Troca: @unchecked Sendable {
             case .troca(let r, _): Self.lembrar([r.sell, r.buy], carteira: plano.walletID)
             case .limite(let r):
                 Self.lembrar([r.sell, r.buy], carteira: plano.walletID)
-                let (renova, velha) = trava.withLock { (refazer && podeRefazer, substitui) }
+                // A gemea criada depois nunca liga o refazer: a ordem que ja existia pode ter o dela.
+                let (renova, velha) = trava.withLock { (refazer && podeRefazer && r.twinOf == nil, substitui) }
                 if let antiga = trava.withLock({ cancelou ? cancelarAntes?.ordem : nil }) { Renovacoes.esquecerTroca(antiga: antiga.id, novas: novos) }
                 if let velha { Renovacoes.esquecer(velha) }
                 // O livro e o prazo saem da ordem enviada: so na CoW, so na 1inch ou nas duas (29/11/2026), como no iOS.
@@ -2638,6 +2681,12 @@ final class Troca: @unchecked Sendable {
         return troca
     }
 
+    static func paraGemea() -> Troca {
+        let troca = Troca(alvo: "gemea")
+        travaDasOutras.withLock { outras["gemea"] = troca }
+        return troca
+    }
+
     static func paraRetirar() -> Troca {
         let troca = Troca(alvo: "retirada")
         travaDasOutras.withLock { outras["retirada"] = troca }
@@ -2981,6 +3030,8 @@ final class Troca: @unchecked Sendable {
             let alertaDoLivro: Bool
             /// O livro que nao negocia o token deste par (`LimitOrderPairSupport.notice`): a faixa acima da escolha do livro.
             let avisoDoLivro: String?
+            /// O aviso acima em cautela, nao em falha (`LimitOrderPairSupport.noticeIsCaution`): a ordem ainda sai pela 1inch.
+            let avisoDoLivroCautela: Bool
             let semPrazo: String?
             let custodia: String?
             let conferencia: ConferenciaDoPreco?
@@ -3312,6 +3363,7 @@ final class Troca: @unchecked Sendable {
             livro: livroDisponivel ? livroValido.rawValue : nil,
             notaDoLivro: renovacao && livro != .cow && livroValido == .cow ? DualLimitTexts.onlyCoWThisOne : (livroDisponivel ? notaDoLivro : nil),
             alertaDoLivro: livroDisponivel && livroValido == .both, avisoDoLivro: avisoDoLivro,
+            avisoDoLivroCautela: avisoDoLivro != nil && suporteDosLivros.noticeIsCaution(oneInchOffered: opcoesDeLivro.contains(.oneInch)),
             semPrazo: chain.flatMap { rede in Self.validades(rede).isEmpty ? preencher(Textos.t("Na %@ a oferta não tem prazo: fica até executar ou você cancelar."), rede.name) : nil },
             custodia: motor?.limitCustodyNote, conferencia: conferenciaDTO, editando: editando,
             podeRefazer: podeRefazer, refazer: refazer && podeRefazer
@@ -3721,12 +3773,27 @@ extension Troca {
                   Ordens.renovavel(ordem) || Ordens.renovandoPar(ordem) else { throw Nucleo.Falha(erro: "troca.semOrdem") }
             let livro = LimitOrderVenue(rawValue: pedido["livro"]?.stringValue ?? "") ?? .cow
             return try retrato(try renovar(ordem, carteira: dona, livro: livro))
-        case "troca.autorizacoes":
-            // Tela Autorizacoes: o que esta valendo na carteira em uso, rede a rede.
-            let lidas = try esperar { try await Autorizacoes.ler() }
-            return try Nucleo.json(lidas)
+        case "ordens.gemea":
+            // A folha de uma ordem so da 1inch abriu: a linha de novo, com o "Criar também na CoW" se a CoW negocia o par.
+            let id = pedido["ordem"]?.stringValue ?? ""
+            return try esperar {
+                guard let linha = await Ordens.shared.linhaComGemea(id) else { throw Nucleo.Falha(erro: "troca.semOrdem") }
+                return try Nucleo.json(linha)
+            }
+        case "troca.gemea":
+            // "Criar também na ...": so a ordem da lista da carteira em uso, direto na revisao da gemea no outro livro.
+            guard let (ordem, dona) = Ordens.shared.daLista(pedido["ordem"]?.stringValue ?? ""),
+                  dona == Sessao.shared.metadata.selectedWalletID else { throw Nucleo.Falha(erro: "troca.semOrdem") }
+            let troca = paraGemea()
+            Nucleo.esperarSemErro { await troca.criarGemea(ordem, carteira: dona) }
+            // Sem pedido (a ordem deixou de caber desde a leitura, ou a CoW nao respondeu agora): nada a revisar, e a tela rele.
+            guard troca.trava.withLock({ troca.etapa != .formulario }) else {
+                encerrar("gemea", instancia: troca.instancia)
+                throw Nucleo.Falha(erro: "troca.semOrdem")
+            }
+            return try retrato(troca)
         case "troca.retirar":
-            // So uma autorizacao que a lista (ou o cartao da troca que falhou) mostrou, da carteira em uso.
+            // So uma autorizacao que um cartao (da troca que falhou, da ordem que saiu ou da recusada) mostrou, da carteira em uso.
             guard let (autorizacao, rede, dona) = Autorizacoes.guardada(pedido["id"]?.stringValue ?? ""),
                   dona == Sessao.shared.metadata.selectedWalletID else { throw Nucleo.Falha(erro: "troca.semAutorizacao") }
             let troca = paraRetirar()

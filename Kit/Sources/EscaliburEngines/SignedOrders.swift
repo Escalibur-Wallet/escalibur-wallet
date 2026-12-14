@@ -209,8 +209,8 @@ public enum SignedOrders {
     }
 
     /// As autorizacoes que uma ordem aberta usa: retirar uma delas impede a ordem de executar, sem aviso do livro (M3,
-    /// 08/12/2026). A da CoW usa a do token vendido ao VaultRelayer; a da 1inch, ao router da 1inch. A tela Autorizacoes
-    /// cruza a lista com as ordens abertas e avisa na linha e na revisao da retirada.
+    /// 08/12/2026). A da CoW usa a do token vendido ao VaultRelayer; a da 1inch, ao router da 1inch. A revisao da retirada
+    /// avisa.
     public static func usedByOpenOrder(_ allowance: TradeAllowance, orders: [OpenOrder]) -> Bool {
         guard case .token(let contract) = allowance.asset.kind, let token = try? EVMAddress(contract),
               let chain = Chain.all.first(where: { $0.id == allowance.asset.chainID }) else { return false }
@@ -247,40 +247,14 @@ public enum SignedOrders {
         }
     }
 
-    /// O aviso da linha e da revisao da retirada, quando ha ordem aberta que usa a autorizacao (o mesmo nos dois apps).
+    /// O aviso da revisao da retirada, quando ha ordem aberta que usa a autorizacao (o mesmo nos dois apps).
     public static let allowanceInUseNote = kitText("Há ordem aberta que usa esta autorização. Retirar impede a ordem de executar.")
 
     /// O spender de um livro de ordem limite (VaultRelayer da CoW, router da 1inch): a autorizacao a ele pode estar sendo usada
-    /// por uma ordem aberta, e a tela Autorizacoes so decide com as ordens lidas.
+    /// por uma ordem aberta.
     public static func isBookSpender(_ spender: EVMAddress) -> Bool {
         spender == CoWProtocol.vaultRelayer || spender == OneInchProtocol.router
     }
-
-    /// O que a tela Autorizacoes oferece numa linha, a mesma regra nos dois apps (A2 e B6 da caca de bugs de 09/12/2026).
-    public enum AllowanceOffer: Equatable, Sendable {
-        /// Retirar a zero: spender fora dos livros, ou de livro sem ordem aberta que use a autorizacao.
-        case revoke
-        /// Reduzir ao que as ordens abertas ainda vendem (o valor que fica), nunca abaixo.
-        case reduce(keep: BigUInt)
-        /// De livro, ja no que as ordens abertas usam (ou abaixo): nada a fazer aqui.
-        case nothing
-        /// De livro, sem a leitura das ordens desta rede agora: nem Reduzir nem Retirar ate ler (`ordersUnreadNote`).
-        case ordersUnread
-    }
-
-    /// `orders`: as ordens abertas da carteira em uso nesta rede, lidas agora (com as guardadas); nil quando a leitura nao
-    /// respondeu. Conta toda ordem aberta, inclusive a com cancelamento enviado e ainda nao definitivo: ate a rede confirmar,
-    /// ela ainda executa, e o piso que a protege e o mais seguro para o dono.
-    public static func allowanceOffer(_ allowance: TradeAllowance, orders: [OpenOrder]?) -> AllowanceOffer {
-        guard isBookSpender(allowance.spender) else { return .revoke }
-        guard let orders else { return .ordersUnread }
-        let open = openTotal(allowance, orders: orders)
-        guard !open.isZero else { return .revoke }
-        return allowance.amount > open ? .reduce(keep: open) : .nothing
-    }
-
-    /// A linha de livro cujas ordens nao deu para ler: sem Reduzir nem Retirar, com tentar de novo.
-    public static let ordersUnreadNote = kitText("Não deu para ler as ordens agora.")
 
     static let refusedMemory = RefusedMemory()
 

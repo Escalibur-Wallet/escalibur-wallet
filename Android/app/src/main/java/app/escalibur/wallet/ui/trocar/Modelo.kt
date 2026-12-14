@@ -168,6 +168,8 @@ class RetratoDaTroca(json: JSONObject) {
         val alertaDoLivro: Boolean = j.optBoolean("alertaDoLivro")
         /** O livro que nao negocia o token deste par (a CoW, ou nenhum, com taxa na transferencia): o motivo. */
         val avisoDoLivro: String? = j.opcional("avisoDoLivro")
+        /** O aviso acima em cautela (a ordem ainda sai pela 1inch), nao em falha; quem decide e o nucleo, nunca o texto. */
+        val avisoDoLivroCautela: Boolean = j.optBoolean("avisoDoLivroCautela")
         val semPrazo: String? = j.opcional("semPrazo")
         val custodia: String? = j.opcional("custodia")
         val conferencia: ConferenciaDoPreco? = j.optJSONObject("conferencia")?.let {
@@ -438,13 +440,12 @@ class LinhaDaOrdem(j: JSONObject) {
     val recebido: String? = j.opcional("recebido")
     val falta: String? = j.opcional("falta")
     val criada: Long? = j.duplo("criada")?.toLong()
-    val onde: String = j.getString("onde")
+    /** "Onde": o livro de cada ordem da linha ("CoW Protocol · 1inch" nas gemeas); o sem saldo agora, em cautela (como no iOS). */
+    val onde: List<LivroDaOrdem> = j.getJSONArray("onde").objetos().map(::LivroDaOrdem)
     val podeCancelar: Boolean = j.getBoolean("podeCancelar")
     /** Editar precisa dos dois ativos conhecidos e de uma ordem que a CoW lista. */
     val podeEditar: Boolean = j.optBoolean("podeEditar")
     val explicacao: String = j.getString("explicacao")
-    /** A espera da edicao, dita antes: com os minutos da rede desta ordem. */
-    val esperaDaEdicao: String? = j.opcional("esperaDaEdicao")
     /** "Refazer quando vencer" ligado nesta ordem; nulo sem prazo ou na rede sem refazer. */
     val refazer: Boolean? = if (j.has("refazer") && !j.isNull("refazer")) j.getBoolean("refazer") else null
     /** A ordem assinada que so este aparelho conhece (a CoW disse que recusou, ou nao respondeu): avisa e so cancela na cadeia. */
@@ -459,12 +460,16 @@ class LinhaDaOrdem(j: JSONObject) {
     val perdeuParaIrma: Boolean = j.optBoolean("perdeuParaIrma")
     /** A da CoW vencida pela irma da 1inch: sem editar, e cancelar como a acao principal (como no iOS). */
     val cancelarAgora: Boolean = j.optBoolean("cancelarAgora")
-    /** As etiquetas do livro ("CoW", "1inch"), como no iOS; a do livro sem saldo agora, em cautela. */
-    val livros: List<LivroDaOrdem> = j.optJSONArray("livros")?.objetos()?.map(::LivroDaOrdem) ?: emptyList()
     /** As gemeas de uma ordem nas duas numa linha so (02/12/2026): o id da da 1inch; a linha e a da CoW. */
     val gemea: String? = j.opcional("gemea")
     /** A da 1inch e as gemeas com o Editar so do "Refazer quando vencer": a nota da folha (como no iOS). Nula nas outras. */
     val notaDoEditar: String? = j.opcional("notaDoEditar")
+    /** As gemeas: o risco de vender o dobro, na folha, abaixo do quadro (como no iOS). Nula nas outras. */
+    val notaDoPar: String? = j.opcional("notaDoPar")
+    /** "Criar também na 1inch" / "Criar também na CoW" (14/12/2026): o texto do botao da folha; nulo sem botao. */
+    val criarGemea: String? = j.opcional("criarGemea")
+    /** A ordem so da 1inch: a folha pergunta ao nucleo ("ordens.gemea") se a CoW negocia o par, e o botao vem na resposta. */
+    val consultarGemea: Boolean = j.optBoolean("consultarGemea")
 }
 
 class LivroDaOrdem(j: JSONObject) {
@@ -523,24 +528,15 @@ object ControleDasOrdens {
     fun reler() { pedido++ }
 }
 
-/** Uma autorizacao que esta valendo (tela Autorizacoes e cartao da troca que falhou), como o `TradeAllowance` do iOS. */
+/** Uma autorizacao que esta valendo (cartao da troca que falhou, da ordem que saiu e da ordem recusada), como o `TradeAllowance` do iOS. */
 class LinhaDaAutorizacao(j: JSONObject) {
     val id: String = j.getString("id")
-    val rede: String = j.getString("rede")
-    val redeNome: String = j.getString("redeNome")
-    val simbolo: String = j.getString("simbolo")
     val valor: String = j.getString("valor")
     val contrato: String = j.getString("contrato")
-    val endereco: String = j.getString("endereco")
-    val enderecoCurto: String = j.getString("enderecoCurto")
-    /** Ha ordem aberta que usa esta autorizacao: retirar impede a ordem de executar (como no iOS). Nulo sem ordem. */
-    val aviso: String? = j.opcional("aviso")
     /** Item 4: a reducao ao que as ordens abertas usam (o valor que fica); nulo na retirada a zero. */
     val manter: String? = j.opcional("manter")
     /** "Retirar", "Reduzir", "Autorizar" ou nulo (nada a fazer). */
     val acao: String? = j.opcional("acao")
     /** C3: a volta das ordens abertas que ficaram sem autorizacao (a reducao do USDT em que so o approve(0) entrou). */
     val restaura: Boolean = j.optBoolean("restaura", false)
-    /** A2: a de livro numa rede cujas ordens nao deu para ler agora: sem acao, com este texto e "Tentar de novo" (como no iOS). */
-    val ordensNaoLidas: String? = j.opcional("ordensNaoLidas")
 }

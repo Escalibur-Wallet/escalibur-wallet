@@ -6,7 +6,6 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -16,13 +15,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
-import app.escalibur.wallet.ui.comp.Cartao
 import app.escalibur.wallet.ui.comp.Esqueleto
 import app.escalibur.wallet.ui.comp.Girando
 import app.escalibur.wallet.ui.comp.LinhasDeRotuloEValor
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -123,11 +121,8 @@ fun PainelDoContrato(token: JSONObject, modifier: Modifier = Modifier) {
     val rede = token.optString("rede")
     val redeNome = token.optString("redeNome")
     val no = rede == "xrpl"
-    val forma = RoundedCornerShape(Raio.cartao)
-    Column(
-        modifier.fillMaxWidth().clip(forma).background(Paleta.corpo).border(1.dp, Paleta.borda, forma).padding(Espaco.md),
-        verticalArrangement = Arrangement.spacedBy(Espaco.xs),
-    ) {
+    // Solto na pagina, como a leitura logo abaixo: sem fundo nem contorno (como no iOS).
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
         token.optString("codigo").takeIf { it.isNotEmpty() && it != "null" }?.let { codigo ->
             Text(t("Código da moeda"), style = estilo(Tipo.nota), color = Paleta.tintaApagada)
             Text(codigo, style = estilo(Tipo.monoPequeno), color = Paleta.tinta)
@@ -263,11 +258,10 @@ fun LeituraDoDestino(chave: String, modifier: Modifier = Modifier, aoMostrar: (B
 }
 
 /**
- * O cartao da leitura do contrato (o `ContractReadingCardView` do iOS): um `Cartao` so, com duas colunas fixas. A coluna A (36 dp)
- * leva a marca do nivel, o glifo solto e sem fundo, e o traco curto de cada achado; a coluna B, todo o texto. A cor fica na marca; o
- * titulo so vai em vermelho no risco alto. O teste e um painel de rotulo e valor, sem cor nem peso, com a ressalva sempre a vista. Um
- * desenho so em todas as telas (detalhe do token, revisao da troca, destino do envio, adicionar moeda): pedido do dono, 30/11/2026 no
- * adicionar moeda e 01/12/2026 em todas.
+ * A leitura do contrato (o `ContractReadingCardView` do iOS), solta na pagina: sem fundo, sem contorno e sem painel dentro. O grupo vem
+ * do espaco e da letra: o rotulo pequeno, o veredito com a marca do nivel na frente e, pendurados na coluna da marca, a explicacao, os
+ * achados e o teste de compra e venda. A cor so na marca, no traco de cada achado e no titulo do risco alto. Um desenho so em todas as
+ * telas (detalhe do token, revisao da troca, destino do envio, adicionar moeda).
  */
 @Composable
 fun CartaoDaLeitura(
@@ -277,18 +271,25 @@ fun CartaoDaLeitura(
     fun texto(o: JSONObject, chave: String) = o.optString(chave).takeIf { o.has(chave) && !o.isNull(chave) && it.isNotEmpty() }
     val tom = c.optString("tone")
     val fase = c.optString("phase")
-    val recuo = 36.dp + Espaco.sm
+    // A coluna da marca mais o vao: o texto abaixo do veredito comeca aqui.
+    val recuo = COLUNA_DA_MARCA + Espaco.xs
+    val estiloDoTitulo = estilo(Tipo.cabecalho)
+    // O meio da marca na altura do meio das maiusculas do veredito.
+    val meioDasMaiusculas = with(LocalDensity.current) { (estiloDoTitulo.fontSize * 0.35f).toPx().toInt() }
     Box(modifier.fillMaxWidth()) {
         Crossfade(c.toString(), animationSpec = tween(180), label = "leitura") { _ ->
-            Cartao(Modifier.animateContentSize(tween(180))) {
-                Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { heading() }, verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
-                    MarcaDoNivel(tom, fase, c.optBoolean("spinsInMark"))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(c.optString("heading"), style = estilo(Tipo.nota), color = Paleta.tintaSuave)
-                        Text(c.optString("title"), style = estilo(Tipo.cabecalho), color = if (tom == "high") Paleta.baixa else Paleta.tinta)
+            Column(Modifier.fillMaxWidth().animateContentSize(tween(180))) {
+                Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { heading() }, verticalArrangement = Arrangement.spacedBy(Espaco.xxs)) {
+                    Text(c.optString("heading"), style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Espaco.xs)) {
+                        MarcaDoNivel(tom, fase, c.optBoolean("spinsInMark"),
+                                     Modifier.alignBy { it.measuredHeight / 2 + meioDasMaiusculas })
+                        Text(c.optString("title"), style = estiloDoTitulo, color = if (tom == "high") Paleta.baixa else Paleta.tinta,
+                             modifier = Modifier.weight(1f).alignByBaseline())
+                        if (fase == "reading" && !c.optBoolean("spinsInMark")) {
+                            Box(Modifier.alignBy { it.measuredHeight / 2 + meioDasMaiusculas }) { Girando(Paleta.tintaSuave, 16.dp) }
+                        }
                     }
-                    if (fase == "reading" && !c.optBoolean("spinsInMark")) Girando(Paleta.tintaSuave, 16.dp)
                 }
                 texto(c, "message")?.let {
                     Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave, modifier = Modifier.padding(start = recuo, top = Espaco.xs))
@@ -298,22 +299,21 @@ fun CartaoDaLeitura(
                          modifier = Modifier.padding(start = recuo, top = if (texto(c, "message") == null) Espaco.xs else Espaco.xxs))
                 }
                 if (c.optBoolean("showsSkeleton")) {
-                    Column(Modifier.padding(start = recuo, top = Espaco.base).clearAndSetSemantics {}, verticalArrangement = Arrangement.spacedBy(Espaco.sm)) {
+                    Column(Modifier.padding(start = recuo, top = Espaco.md).clearAndSetSemantics {}, verticalArrangement = Arrangement.spacedBy(Espaco.sm)) {
                         Esqueleto(200.dp, 10.dp, cor = Paleta.controle, raio = Raio.selo)
                         Esqueleto(140.dp, 10.dp, cor = Paleta.controle, raio = Raio.selo)
                     }
                 }
                 val linhas = c.optJSONArray("lines").objetos()
                 if (linhas.isNotEmpty()) {
-                    Column(Modifier.padding(top = Espaco.base), verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
+                    Column(Modifier.padding(top = Espaco.md), verticalArrangement = Arrangement.spacedBy(Espaco.sm)) {
                         for (linha in linhas) LinhaDoAchado(linha)
                     }
                 }
-                c.optJSONObject("saleTest")?.let { PainelDoTeste(it, Modifier.padding(top = Espaco.base)) }
+                c.optJSONObject("saleTest")?.let { PainelDoTeste(it, Modifier.padding(start = recuo, top = Espaco.lg)) }
                 val tentar = texto(c, "retryTitle")
                 if (tentar != null && aoTentarDeNovo != null) {
-                    BotaoSecundario(tentar, Modifier.padding(top = Espaco.md), icone = Icones.atualizar, altura = Altura.toque, sobreCartao = true,
-                                    acao = aoTentarDeNovo)
+                    BotaoSecundario(tentar, Modifier.padding(top = Espaco.md), icone = Icones.atualizar, altura = Altura.toque, acao = aoTentarDeNovo)
                 }
                 rodape()
             }
@@ -321,20 +321,23 @@ fun CartaoDaLeitura(
     }
 }
 
+/** A coluna da marca do nivel, a mesma do traco de cada achado. */
+private val COLUNA_DA_MARCA = 20.dp
+
 /**
- * A marca do nivel (o `LevelMark` do iOS): a unica cor do cartao. O glifo fica solto, sem fundo, na cor do nivel; o quadro de 36 x 36
- * so guarda a coluna A.
+ * A marca do nivel (o `LevelMark` do iOS), na frente do veredito e na linha dele: risco alto, octogono; atencao, triangulo; neutro,
+ * um "i" solto; erro, "?"; lendo, o indicador girando. O glifo solto, sem fundo, na cor do nivel.
  */
 @Composable
-private fun MarcaDoNivel(tom: String, fase: String, girando: Boolean) {
+private fun MarcaDoNivel(tom: String, fase: String, girando: Boolean, modifier: Modifier = Modifier) {
     val cor = when (tom) {
         "high" -> Paleta.baixa
         "caution" -> Paleta.cautela
         else -> Paleta.tintaSuave
     }
-    Box(Modifier.size(36.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
+    Box(modifier.size(COLUNA_DA_MARCA).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
         when {
-            girando -> Girando(Paleta.tintaSuave, 16.dp)
+            girando -> Girando(Paleta.tintaSuave, 14.dp)
             fase == "failed" -> Icone(Icones.interrogacao, cor, tamanho = 18.dp)
             tom == "high" -> Icone(Icones.pare, cor, tamanho = 18.dp)
             tom == "caution" -> Icone(Icones.alerta, cor, tamanho = 18.dp)
@@ -344,8 +347,9 @@ private fun MarcaDoNivel(tom: String, fase: String, girando: Boolean) {
 }
 
 /**
- * Um achado (o `FindingRow` do iOS): um traco curto de 6 x 1,5 dp no centro da coluna A, na cor do nivel, na altura do meio da
- * primeira linha, e o texto com o peso e o brilho do nivel. O traco e desenhado, fora do que o leitor de tela diz.
+ * Um achado (o `FindingRow` do iOS): um traco curto de 6 x 1,5 dp na coluna da marca, na cor do nivel, na altura do meio das
+ * minusculas da primeira linha, e o texto alinhado com o veredito, com o peso e o brilho do nivel. O traco e desenhado, fora do que o
+ * leitor de tela diz.
  */
 @Composable
 private fun LinhaDoAchado(linha: JSONObject) {
@@ -355,23 +359,28 @@ private fun LinhaDoAchado(linha: JSONObject) {
         "caution" -> Paleta.cautela
         else -> Paleta.tintaApagada
     }
-    Row(Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = linha.optString("spoken", linha.optString("text")) }) {
-        Box(Modifier.width(36.dp).padding(top = 10.25.dp), contentAlignment = Alignment.TopCenter) {
+    val estiloDoTexto = estilo(Tipo.corpo).copy(fontWeight = if (tom == "high") FontWeight.SemiBold else FontWeight.Normal)
+    val meioDasMinusculas = with(LocalDensity.current) { (estiloDoTexto.fontSize * 0.27f).toPx().toInt() }
+    Row(Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = linha.optString("spoken", linha.optString("text")) },
+        horizontalArrangement = Arrangement.spacedBy(Espaco.xs)) {
+        Box(Modifier.width(COLUNA_DA_MARCA).alignBy { it.measuredHeight / 2 + meioDasMinusculas }, contentAlignment = Alignment.Center) {
             Box(Modifier.size(width = 6.dp, height = 1.5.dp).clip(CircleShape).background(traco))
         }
-        Spacer(Modifier.width(Espaco.sm))
-        Text(linha.optString("text"), style = estilo(Tipo.corpo).copy(fontWeight = if (tom == "high") FontWeight.SemiBold else FontWeight.Normal),
-             color = if (tom == "neutral") Paleta.tintaSuave else Paleta.tinta, modifier = Modifier.weight(1f))
+        Text(linha.optString("text"), style = estiloDoTexto, color = if (tom == "neutral") Paleta.tintaSuave else Paleta.tinta,
+             modifier = Modifier.weight(1f).alignByBaseline())
     }
 }
 
-/** O teste de compra e venda (o `SaleTestPanel` do iOS): painel `trilho`, rotulo e valor sem cor nem peso, e a ressalva em semibold. */
+/**
+ * O teste de compra e venda (o `SaleTestPanel` do iOS), sem painel: o titulo em peso de linha, rotulo e valor sem cor nem peso, e a
+ * ressalva em semibold. Alinhado com o texto do veredito.
+ */
 @Composable
 private fun PainelDoTeste(teste: JSONObject, modifier: Modifier = Modifier) {
     fun texto(chave: String) = teste.optString(chave).takeIf { teste.has(chave) && !teste.isNull(chave) && it.isNotEmpty() }
     val linhas = teste.optJSONArray("rows").objetos().map { it.optString("label") to it.optString("value") }
     val ressalva = texto("caveatLead")
-    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(Raio.trilho)).background(Paleta.trilho).padding(Espaco.sm)) {
+    Column(modifier.fillMaxWidth()) {
         Text(teste.optString("title"), style = estilo(Tipo.linha), color = Paleta.tinta)
         texto("detail")?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave, modifier = Modifier.padding(top = 2.dp)) }
         if (linhas.isNotEmpty()) LinhasDeRotuloEValor(linhas, Modifier.padding(top = Espaco.sm))

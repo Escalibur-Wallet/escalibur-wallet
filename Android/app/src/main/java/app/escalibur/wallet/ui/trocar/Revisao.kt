@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import app.escalibur.wallet.nucleo.Api
 import app.escalibur.wallet.nucleo.FalhaDoNucleo
@@ -291,7 +292,8 @@ private fun ColumnScope.Revisao(controle: ControleDaTroca, r: RetratoDaTroca, fr
                         Text(it, style = estilo(Tipo.nota), color = Paleta.baixa, modifier = Modifier.padding(top = Espaco.base))
                     }
                     mostrado.optString("riskConsent").takeIf { mostrado.has("riskConsent") && it.isNotEmpty() }?.let {
-                        Aceite(aceitouRisco, it, Modifier.padding(top = Espaco.base), fundo = Paleta.trilho, raio = Raio.trilho, respiro = Espaco.sm) { marcou ->
+                        // Sem painel, como a leitura em volta (como no iOS).
+                        Aceite(aceitouRisco, it, Modifier.padding(top = Espaco.base), fundo = Color.Transparent, respiro = 0.dp) { marcou ->
                             aceitouRisco = marcou
                         }
                     }

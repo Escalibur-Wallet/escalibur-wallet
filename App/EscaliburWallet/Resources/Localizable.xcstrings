@@ -32991,6 +32991,82 @@
         }
       }
     },
+    "A mesma venda está também na 1inch, numa ordem separada. As duas podem executar." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "البيع نفسه موجود أيضًا على 1inch في أمر منفصل. قد يُنفَّذ الأمران كلاهما."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Derselbe Verkauf ist auch bei 1inch, in einer separaten Order. Beide können ausgeführt werden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The same sale is also on 1inch, in a separate order. Both can execute."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La misma venta también está en 1inch, en una orden separada. Las dos pueden ejecutarse."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La même vente est aussi sur 1inch, dans un ordre séparé. Les deux peuvent être exécutés."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यही बिक्री 1inch पर भी है, एक अलग ऑर्डर में। दोनों एक्ज़ीक्यूट हो सकते हैं।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Penjualan yang sama juga ada di 1inch, dalam order terpisah. Keduanya bisa tereksekusi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同じ売却が 1inch にも別の注文として出ています。両方とも約定する可能性があります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "같은 매도가 1inch에도 별도 주문으로 있습니다. 둘 다 체결될 수 있습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aynı satış 1inch'te de ayrı bir emir olarak var. İkisi de gerçekleşebilir."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cùng giao dịch bán này cũng có trên 1inch, trong một lệnh riêng. Cả hai đều có thể khớp."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同一笔卖出也在 1inch 上，是一笔单独的订单。两笔都可能成交。"
+          }
+        }
+      }
+    },
     "A mesma venda está também na CoW, numa ordem separada. As duas podem executar." : {
       "localizations" : {
         "ar" : {
@@ -73131,82 +73207,6 @@
         }
       }
     },
-    "Autorizações" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "الأذونات"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Freigaben"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Approvals"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Autorizaciones"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Autorisations"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "अनुमतियाँ"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Izin"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "承認"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "승인"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Onaylar"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Quyền cho phép"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "授权"
-          }
-        }
-      }
-    },
     "Avisado pelo app" : {
       "localizations" : {
         "ar" : {
@@ -99725,82 +99725,6 @@
         }
       }
     },
-    "Contratos que a Escalibur usa e que podem gastar um token seu. Retirar custa a taxa de uma transação." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "عقود تستخدمها Escalibur ويمكنها إنفاق أحد رموزك. الإلغاء يكلّف رسوم معاملة واحدة."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Verträge, die Escalibur nutzt und die einen deiner Token ausgeben können. Widerrufen kostet die Gebühr einer Transaktion."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Contracts that Escalibur uses and that can spend one of your tokens. Removing one costs a transaction fee."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Contratos que Escalibur usa y que pueden gastar un token tuyo. Retirar cuesta la comisión de una transacción."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Contrats qu'Escalibur utilise et qui peuvent dépenser l'un de vos jetons. Retirer coûte les frais d'une transaction."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "वे कॉन्ट्रैक्ट जिन्हें Escalibur इस्तेमाल करता है और जो आपका कोई टोकन खर्च कर सकते हैं। हटाने में एक लेनदेन का शुल्क लगता है।"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kontrak yang dipakai Escalibur dan yang bisa memakai token Anda. Mencabut memakan biaya satu transaksi."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Escalibur が使う、あなたのトークンを使えるコントラクトです。取り消しには取引1回分の手数料がかかります。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Escalibur가 사용하며 내 토큰을 쓸 수 있는 컨트랙트입니다. 철회에는 거래 수수료 1건이 듭니다."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Escalibur'un kullandığı ve token'larınızdan birini harcayabilen sözleşmeler. Kaldırmak bir işlem ücreti tutar."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Các hợp đồng Escalibur dùng và có thể chi token của bạn. Thu hồi tốn phí của một giao dịch."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Escalibur 使用的、可以花费你代币的合约。撤销需支付一笔交易手续费。"
-          }
-        }
-      }
-    },
     "Contratos que podem gastar um token seu. Retirar custa a taxa de uma transação." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -101932,6 +101856,158 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "创建限价单"
+          }
+        }
+      }
+    },
+    "Criar também na 1inch" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إنشاء أيضًا على 1inch"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auch bei 1inch erstellen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Also create on 1inch"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Crear también en 1inch"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Créer aussi sur 1inch"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch पर भी बनाएं"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buat juga di 1inch"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch にも作成"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch에도 만들기"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch'te de oluştur"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tạo thêm trên 1inch"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "也在 1inch 创建"
+          }
+        }
+      }
+    },
+    "Criar também na CoW" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إنشاء أيضًا على CoW"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auch auf der CoW erstellen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Also create on the CoW"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Crear también en la CoW"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Créer aussi sur la CoW"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoW पर भी बनाएं"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buat juga di CoW"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoW にも作成"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoW에도 만들기"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoW'da da oluştur"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tạo thêm trên CoW"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "也在 CoW 创建"
           }
         }
       }
@@ -139738,6 +139814,82 @@
         }
       }
     },
+    "Esta ordem já tem a gêmea no outro livro." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لهذا الأمر أمر توأم بالفعل في دفتر الأوامر الآخر."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Order hat ihre Zwillings-Order schon im anderen Orderbuch."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This order already has its twin on the other order book."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta orden ya tiene su gemela en el otro libro."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cet ordre a déjà son ordre jumeau dans l’autre carnet d’ordres."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस ऑर्डर का जुड़वाँ ऑर्डर दूसरी ऑर्डर बुक में पहले से है।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Order ini sudah punya order kembaran di buku order lainnya."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この注文には、もう一方のオーダーブックに対になる注文がすでにあります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 주문은 다른 호가창에 이미 짝 주문이 있습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu emrin diğer emir defterinde zaten ikiz emri var."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lệnh này đã có lệnh song sinh trên sổ lệnh kia."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这笔订单在另一个订单簿上已有配对订单。"
+          }
+        }
+      }
+    },
     "Esta ordem move o preço em %@%%. Dividir em ordens menores ajuda." : {
       "localizations" : {
         "ar" : {
@@ -139810,6 +139962,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此订单会使价格变动 %@%%。拆分为更小的订单会有帮助。"
+          }
+        }
+      }
+    },
+    "Esta ordem mudou desde que a lista foi lida. Atualize as ordens abertas e tente de novo." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تغيّر هذا الأمر منذ قراءة القائمة. حدّث الأوامر المفتوحة وحاول مرة أخرى."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Order hat sich geändert, seit die Liste gelesen wurde. Aktualisiere die offenen Orders und versuche es erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This order changed since the list was read. Refresh the open orders and try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta orden cambió desde que se leyó la lista. Actualiza las órdenes abiertas e inténtalo de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cet ordre a changé depuis la lecture de la liste. Actualisez les ordres ouverts et réessayez."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "सूची पढ़े जाने के बाद यह ऑर्डर बदल गया है। खुले ऑर्डर रीफ़्रेश करें और फिर से कोशिश करें।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Order ini berubah sejak daftar dibaca. Perbarui order terbuka dan coba lagi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一覧を読み込んだ後にこの注文が変わりました。未約定の注文を更新して、もう一度お試しください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "목록을 읽은 뒤 이 주문이 바뀌었습니다. 미체결 주문을 새로고침하고 다시 시도하세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Liste okunduktan sonra bu emir değişti. Açık emirleri yenile ve tekrar dene."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lệnh này đã thay đổi kể từ khi danh sách được đọc. Hãy làm mới các lệnh đang mở và thử lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "读取列表之后，这笔订单已发生变化。请刷新未完成订单后重试。"
           }
         }
       }
@@ -150575,6 +150803,82 @@
         }
       }
     },
+    "Este token cobra taxa em cada transferência, então a ordem vai só pela 1inch. Ela executa quando o preço passar um pouco do seu, o bastante para cobrir essa taxa." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يفرض هذا الرمز رسومًا على كل تحويل، لذا يذهب الأمر عبر 1inch فقط. يُنفَّذ عندما يتجاوز السعر سعرك بقليل، بما يكفي لتغطية هذه الرسوم."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Token erhebt bei jeder Übertragung eine Gebühr, daher läuft die Order nur über die 1inch. Sie wird ausgeführt, wenn der Preis ein wenig über deinen hinausgeht, genug, um diese Gebühr zu decken."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This token charges a fee on every transfer, so the order goes only through the 1inch. It executes when the price moves a little past yours, enough to cover that fee."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este token cobra una comisión en cada transferencia, así que la orden va solo por la 1inch. Se ejecuta cuando el precio pasa un poco del tuyo, lo suficiente para cubrir esa comisión."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce token prélève des frais à chaque transfert, donc l’ordre passe uniquement par la 1inch. Il s’exécute quand le prix dépasse un peu le vôtre, assez pour couvrir ces frais."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह टोकन हर ट्रांसफ़र पर शुल्क लेता है, इसलिए ऑर्डर सिर्फ़ 1inch से जाता है. यह तब पूरा होता है जब कीमत आपकी कीमत से थोड़ी आगे निकल जाए, इतनी कि इस शुल्क की भरपाई हो जाए."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token ini memungut biaya di setiap transfer, jadi order hanya lewat 1inch. Order tereksekusi saat harga sedikit melewati harga Anda, cukup untuk menutup biaya itu."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このトークンは送金のたびに手数料がかかるため、注文は 1inch のみで出します。価格が指定価格を少し超え、この手数料をまかなえるところまで来ると約定します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 토큰은 전송할 때마다 수수료를 떼므로 주문은 1inch로만 나갑니다. 가격이 설정한 가격을 조금 넘어 이 수수료를 충당할 만큼이 되면 체결됩니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu token her transferde ücret kesiyor, bu yüzden emir yalnızca 1inch üzerinden gider. Fiyat seninkini biraz, bu ücreti karşılayacak kadar geçtiğinde gerçekleşir."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token này thu phí ở mỗi lần chuyển, nên lệnh chỉ đi qua 1inch. Lệnh khớp khi giá vượt giá của bạn một chút, đủ để bù khoản phí đó."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此代币在每次转账时收费，因此订单只通过 1inch 提交。订单会在价格略微越过你设定的价格、足以抵消这笔费用时成交。"
+          }
+        }
+      }
+    },
     "Este token cobra taxa em cada transferência. A CoW e a 1inch não executam ordem limite com ele. Use a troca imediata." : {
       "localizations" : {
         "ar" : {
@@ -150647,82 +150951,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此代币在每次转账时收费。CoW 和 1inch 不会执行它的限价订单。请使用即时兑换。"
-          }
-        }
-      }
-    },
-    "Este token cobra taxa em cada transferência. A CoW não negocia com ele. Pela 1inch a ordem pode demorar ou não executar." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يفرض هذا الرمز رسومًا على كل تحويل. لا تتداوله CoW. عبر 1inch قد يتأخر الأمر أو لا يُنفَّذ."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dieser Token erhebt bei jeder Übertragung eine Gebühr. Die CoW handelt ihn nicht. Über die 1inch kann die Order lange dauern oder gar nicht ausgeführt werden."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This token charges a fee on every transfer. The CoW does not trade it. On the 1inch the order may take long or never execute."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Este token cobra una comisión en cada transferencia. La CoW no opera con él. Por la 1inch la orden puede tardar o no ejecutarse."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ce token prélève des frais à chaque transfert. La CoW ne le négocie pas. Sur la 1inch, l’ordre peut tarder ou ne jamais s’exécuter."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "यह टोकन हर ट्रांसफ़र पर शुल्क लेता है. CoW इसमें ट्रेड नहीं करता. 1inch पर ऑर्डर में देर लग सकती है या वह पूरा ही न हो."
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Token ini memungut biaya di setiap transfer. CoW tidak memperdagangkannya. Lewat 1inch, order bisa lama atau tidak tereksekusi."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このトークンは送金のたびに手数料がかかります。CoW では取引できません。1inch では、注文の約定に時間がかかるか、約定しないことがあります。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이 토큰은 전송할 때마다 수수료를 뗍니다. CoW는 이 토큰을 거래하지 않습니다. 1inch에서는 주문이 오래 걸리거나 체결되지 않을 수 있습니다."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bu token her transferde ücret kesiyor. CoW bununla işlem yapmıyor. 1inch üzerinden emir gecikebilir ya da hiç gerçekleşmeyebilir."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Token này thu phí ở mỗi lần chuyển. CoW không giao dịch nó. Qua 1inch, lệnh có thể lâu khớp hoặc không khớp."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此代币在每次转账时收费。CoW 不交易它。在 1inch 上，订单可能很久才成交，也可能不成交。"
           }
         }
       }
@@ -155642,6 +155870,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "还需要创建新订单"
+          }
+        }
+      }
+    },
+    "Falta menos de 1 hora para esta ordem vencer: não dá mais para criar a gêmea." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ينتهي هذا الأمر خلال أقل من ساعة واحدة: لم يعد ممكنًا إنشاء الأمر التوأم."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Order läuft in weniger als 1 Stunde ab: Die Zwillings-Order lässt sich nicht mehr erstellen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This order expires in less than 1 hour: it's too late to create the twin."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Falta menos de 1 hora para que esta orden venza: ya no se puede crear la gemela."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cet ordre expire dans moins d’1 heure : il n’est plus possible de créer l’ordre jumeau."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह ऑर्डर 1 घंटे से कम में समाप्त हो रहा है: अब जुड़वाँ ऑर्डर नहीं बनाया जा सकता।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Order ini berakhir dalam kurang dari 1 jam: order kembaran tidak bisa dibuat lagi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この注文の期限まで 1 時間を切っています。対になる注文はもう作成できません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 주문은 1시간 안에 만료됩니다. 이제 짝 주문을 만들 수 없습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu emrin süresinin dolmasına 1 saatten az kaldı: ikiz emir artık oluşturulamaz."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lệnh này còn chưa đến 1 giờ là hết hạn: không thể tạo lệnh song sinh nữa."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这笔订单将在 1 小时内到期：已无法再创建配对订单。"
           }
         }
       }
@@ -166741,6 +167045,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "同时"
+          }
+        }
+      }
+    },
+    "Junto com a 1inch" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "مع 1inch"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zusammen mit 1inch"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Together with 1inch"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Junto con 1inch"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avec 1inch"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch के साथ"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bersama 1inch"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch とあわせて"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch와 함께"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch ile birlikte"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cùng với 1inch"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "与 1inch 同时"
           }
         }
       }
@@ -188328,82 +188708,6 @@
         }
       }
     },
-    "Nenhuma autorização aos contratos que a Escalibur usa." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "لا توجد أذونات للعقود التي تستخدمها Escalibur."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Keine Freigaben für die Verträge, die Escalibur nutzt."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No approvals to the contracts Escalibur uses."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ninguna autorización a los contratos que usa Escalibur."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aucune autorisation aux contrats qu'Escalibur utilise."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Escalibur जिन कॉन्ट्रैक्ट का इस्तेमाल करता है, उन्हें कोई अनुमति नहीं दी गई है।"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tidak ada izin untuk kontrak yang dipakai Escalibur."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Escalibur が使うコントラクトへの承認はありません。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Escalibur가 사용하는 컨트랙트에 대한 승인이 없습니다."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Escalibur'un kullandığı sözleşmelere verilmiş onay yok."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Không có quyền cho phép nào dành cho các hợp đồng Escalibur dùng."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "没有给 Escalibur 所用合约的授权。"
-          }
-        }
-      }
-    },
     "Nenhuma autorização valendo." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -196364,6 +196668,82 @@
         }
       }
     },
+    "Não deu para conferir agora a ordem que já existe. Tente de novo." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعذّر التحقق من الأمر الموجود الآن. حاول مرة أخرى."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die bestehende Order ließ sich gerade nicht prüfen. Versuche es erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't check the existing order right now. Try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo verificar ahora la orden que ya existe. Inténtalo de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de vérifier l’ordre existant pour le moment. Réessayez."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "मौजूदा ऑर्डर अभी जाँचा नहीं जा सका। फिर से कोशिश करें।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Order yang sudah ada tidak bisa diperiksa sekarang. Coba lagi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "既存の注文を今は確認できませんでした。もう一度お試しください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "지금은 기존 주문을 확인하지 못했습니다. 다시 시도하세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mevcut emir şu anda kontrol edilemedi. Tekrar dene."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không kiểm tra được lệnh hiện có lúc này. Hãy thử lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂时无法核对已有的订单。请重试。"
+          }
+        }
+      }
+    },
     "Não deu para conferir com a CoW agora. Tente de novo." : {
       "localizations" : {
         "ar" : {
@@ -197428,82 +197808,6 @@
         }
       }
     },
-    "Não deu para ler agora: %@." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تعذّرت القراءة الآن: %@."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Gerade nicht lesbar: %@."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Could not read right now: %@."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No se pudo leer ahora: %@."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lecture impossible pour l'instant : %@."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "अभी पढ़ा नहीं जा सका: %@।"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Belum bisa dibaca sekarang: %@."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "今は読み取れませんでした: %@。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "지금은 읽을 수 없습니다: %@."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Şu an okunamadı: %@."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chưa đọc được lúc này: %@."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "暂时无法读取：%@。"
-          }
-        }
-      }
-    },
     "Não deu para ler as funções deste contrato." : {
       "localizations" : {
         "ar" : {
@@ -197576,82 +197880,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法读取此合约的函数。"
-          }
-        }
-      }
-    },
-    "Não deu para ler as ordens agora." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تعذّرت قراءة الأوامر الآن."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Die Orders konnten gerade nicht gelesen werden."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Couldn't read the orders right now."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No se pudieron leer las órdenes ahora."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Impossible de lire les ordres pour le moment."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "अभी ऑर्डर पढ़े नहीं जा सके।"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Order tidak bisa dibaca sekarang."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "今は注文を読み取れませんでした。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "지금은 주문을 읽지 못했습니다."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Emirler şu anda okunamadı."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Hiện không đọc được các lệnh."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "现在无法读取订单。"
           }
         }
       }

@@ -354,6 +354,9 @@ actor EVMPendingOneInchOrders {
         /// Nas duas: o plano da CoW e o da 1inch (as gemeas). So na 1inch: so o da 1inch.
         let cow: CoWLimitOrderPlan?
         let oneInch: OneInchLimitOrderPlan
+        /// So na 1inch, como gemea criada depois de uma ordem que ja esta na CoW (`LimitOrderRequest.twinOf`): o UID dela, para
+        /// o registro da ordem e o das gemeas. Nunca junto com `cow`.
+        var existingCoWUID: [UInt8]? = nil
         let storedAt: Date
         var prerequisitesSent = false
         var prerequisitesDone = false
@@ -372,9 +375,9 @@ actor EVMPendingOneInchOrders {
 
     private var plans: [UUID: Entry] = [:]
 
-    func store(id: UUID, cow: CoWLimitOrderPlan?, oneInch: OneInchLimitOrderPlan, now: Date = .now) {
+    func store(id: UUID, cow: CoWLimitOrderPlan?, oneInch: OneInchLimitOrderPlan, existingCoWUID: [UInt8]? = nil, now: Date = .now) {
         plans = plans.filter { $0.value.alive(now) }
-        plans[id] = Entry(cow: cow, oneInch: oneInch, storedAt: now)
+        plans[id] = Entry(cow: cow, oneInch: oneInch, existingCoWUID: cow == nil ? existingCoWUID : nil, storedAt: now)
     }
 
     func entry(_ id: UUID, now: Date = .now) -> Entry? {
@@ -548,6 +551,9 @@ actor EVMPendingLimitOrders {
 
     struct Entry {
         let plan: CoWLimitOrderPlan
+        /// A ordem da CoW e a gemea criada depois de uma ordem que ja esta so na 1inch (`LimitOrderRequest.twinOf`): o registro
+        /// dela. Com a CoW aceitando, o envio devolve o registro das gemeas (`TradeSubmission.twin`).
+        var twinOfOneInch: OneInchOrderRecord? = nil
         let storedAt: Date
         /// A autorizacao e o embrulho ja foram transmitidos uma vez: o reenvio confere o recibo antes.
         var prerequisitesSent = false
@@ -567,9 +573,9 @@ actor EVMPendingLimitOrders {
 
     private var plans: [UUID: Entry] = [:]
 
-    func store(_ plan: CoWLimitOrderPlan, now: Date = .now) {
+    func store(_ plan: CoWLimitOrderPlan, twinOfOneInch: OneInchOrderRecord? = nil, now: Date = .now) {
         plans = plans.filter { $0.value.alive(now) }
-        plans[plan.signingPlan.id] = Entry(plan: plan, storedAt: now)
+        plans[plan.signingPlan.id] = Entry(plan: plan, twinOfOneInch: twinOfOneInch, storedAt: now)
     }
 
     /// A ordem do plano, que fica no registro ate a CoW responder com certeza: o "Enviar de novo" de um

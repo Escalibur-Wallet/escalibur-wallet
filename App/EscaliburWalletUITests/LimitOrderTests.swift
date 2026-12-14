@@ -55,6 +55,78 @@ final class LimitOrderTests: XCTestCase {
         XCTAssertTrue(empty.exists || retry.exists || row.exists, "a folha nao terminou de ler")
     }
 
+    /// "Criar também na 1inch" e "Criar também na CoW" (pedido do dono, 14/12/2026), com as ordens de exemplo da Base
+    /// (`-tela ordens-gemea`, sem rede): a ordem só na CoW oferece a 1inch, a só na 1inch oferece a CoW (a CoW negocia o
+    /// par), o par nas duas não oferece nada, e tocar abre a revisão de sempre com o aceite das duas ordens.
+    func testTwinOfferOnOpenOrderSheet() {
+        let app = XCUIApplication()
+        // `-sem-outra-chave`: a carteira de teste conta como limpa (o contrato EIP-7702 que outros instalaram nela fecharia a
+        // revisao com o aviso dele, e nao e o que este teste confere).
+        app.launchArguments = ["-reset", "-demo", "-sem-outra-chave", "-tela", "ordens-gemea"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Limite"].waitForExistence(timeout: 30))
+
+        func open(_ prefix: String) {
+            let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+            var tries = 0
+            while tries < 8, !(row.exists && row.isHittable) {
+                app.swipeUp()
+                tries += 1
+            }
+            XCTAssertTrue(row.waitForExistence(timeout: 10), "sem a linha \(prefix)")
+            row.tap()
+            XCTAssertTrue(app.buttons["ordem-cancelar"].waitForExistence(timeout: 10), "a folha da ordem nao abriu")
+        }
+        func close() {
+            app.buttons["Fechar"].firstMatch.tap()
+            XCTAssertTrue(app.buttons["ordem-cancelar"].waitForNonExistence(timeout: 5), "a folha nao fechou")
+        }
+        let twin = app.buttons["ordem-criar-gemea"]
+
+        // A ordem só na CoW: "Criar também na 1inch".
+        open("Vende 250")
+        _ = twin.waitForExistence(timeout: 5)
+        sleep(1)
+        shot("detalhes-cow-depois", app)
+        XCTAssertTrue(twin.exists, "a ordem so da CoW nao oferece a gemea")
+        XCTAssertEqual(twin.label, "Criar também na 1inch")
+        close()
+
+        // A ordem só na 1inch: "Criar também na CoW", depois da resposta da CoW sobre o par.
+        open("Vende 100")
+        XCTAssertTrue(twin.waitForExistence(timeout: 10), "a ordem so da 1inch nao oferece a gemea")
+        XCTAssertEqual(twin.label, "Criar também na CoW")
+        sleep(1)
+        shot("detalhes-1inch-depois", app)
+        close()
+
+        // O par nas duas: sem o botão.
+        open("Vende 40")
+        XCTAssertTrue(app.descendants(matching: .any)["ordem-nota-duas"].waitForExistence(timeout: 5), "a linha nao e o par")
+        sleep(2)
+        XCTAssertFalse(twin.exists, "o par oferece a gemea")
+        shot("detalhes-par", app)
+        close()
+
+        // Tocar abre a revisão normal da ordem limite, com o aceite das duas ordens.
+        open("Vende 250")
+        XCTAssertTrue(twin.waitForExistence(timeout: 5))
+        twin.tap()
+        let acknowledgement = app.descendants(matching: .any)["aceite-ordem-nas-duas"]
+        XCTAssertTrue(acknowledgement.waitForExistence(timeout: 30), "a revisao da gemea nao trouxe o aceite")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Ordem limite na 1inch: vender 250'")).firstMatch.exists,
+                      "a revisao nao e a da ordem na 1inch")
+        sleep(1)
+        shot("revisao-gemea-topo", app)
+        var tries = 0
+        while tries < 6, !acknowledgement.isHittable {
+            app.swipeUp()
+            tries += 1
+        }
+        sleep(1)
+        shot("revisao-gemea", app)
+    }
+
     /// A lista de redes da troca mostra o logo de cada uma, e escolher troca a rede.
     func testNetworkPickerLists() {
         let app = XCUIApplication()

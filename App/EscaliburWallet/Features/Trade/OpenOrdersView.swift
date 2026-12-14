@@ -91,9 +91,9 @@ final class OpenOrdersBook {
         return Date().timeIntervalSince(sent) < 600
     }
 
-    /// As ordens abertas de uma carteira nas redes pedidas, lidas agora e so para conferir (a tela Autorizacoes cruza a
-    /// lista dela com as ordens, M3 de 08/12/2026): nada e gravado, e a lista desta tela nao muda. A rede que nao responde
-    /// fica com o que a tela de ordens leu por ultimo. As guardadas (`SignedOrders`) entram junto.
+    /// As ordens abertas de uma carteira nas redes pedidas, lidas agora e so para conferir (os trocados da fria, no
+    /// `Portfolio`): nada e gravado, e a lista desta tela nao muda. A rede que nao responde fica com o que a tela de ordens
+    /// leu por ultimo. As guardadas (`SignedOrders`) entram junto.
     func read(wallet: WalletMeta, chains: [Chain], session: AppSession) async -> [OpenOrder] {
         let read = await readChecked(wallet: wallet, chains: chains, session: session)
         let ids = Set(read.orders.map { $0.id.lowercased() })
@@ -102,7 +102,7 @@ final class OpenOrdersBook {
 
     /// A mesma leitura, sem a lista desta tela no lugar da rede que nao respondeu (A2, caca de bugs de 09/12/2026): a lista
     /// desta tela nao e separada por carteira. `unread`: os ids das redes cuja leitura falhou; nelas, so as guardadas.
-    func readChecked(wallet: WalletMeta, chains: [Chain], session: AppSession) async -> (orders: [OpenOrder], unread: Set<String>) {
+    private func readChecked(wallet: WalletMeta, chains: [Chain], session: AppSession) async -> (orders: [OpenOrder], unread: Set<String>) {
         let results = await withTaskGroup(of: (Chain, [OpenOrder]?).self) { group in
             for chain in chains {
                 guard let engine = TradeEngines.engine(for: chain), engine.supportsLimitOrders, let account = wallet.account(chain) else { continue }
@@ -163,6 +163,9 @@ struct OpenOrdersSection: View {
     @State private var reviewing: TradeReviewFlow.Item?
     /// A folha com os detalhes da linha tocada (pedido do dono, 17/10/2026).
     @State private var detail: OpenOrderRow?
+    /// "Criar também na CoW" da ordem so da 1inch (pedido do dono, 14/12/2026): o que a CoW disse do par, na consulta desta
+    /// abertura da folha. nil enquanto pergunta e quando a CoW nao respondeu: sem resposta, sem botao.
+    @State private var twinCoWSupport: (orderID: String, support: LimitOrderPairSupport)?
     @Environment(Router.self) private var router
     /// Redes que nao responderam na ultima leitura (as outras continuam na lista).
     @State private var unread: [Chain] = []
@@ -325,6 +328,8 @@ struct OpenOrdersSection: View {
             detailSheet(row)
                 .presentationBackground(Palette.body)
                 .presentationCornerRadius(Radius.sheet)
+                // Uma consulta por abertura da folha, cancelada quando ela fecha.
+                .task(id: row.id) { await askTwinCoWSupport(row) }
         }
     }
 
@@ -467,6 +472,60 @@ struct OpenOrdersSection: View {
         return LimitEdit(order: order, via: via, sell: sell, buy: buy, sibling: sibling)
     }
 
+    // MARK: Criar tambem no outro livro
+
+    /// A ordem num livro so que pode ganhar a gemea no outro (`LimitTwinOffer.missingVenue`), na carteira que assina e que
+    /// oferece o cancelar nesta folha (a mesma condicao do Editar e do Cancelar). So a linha simples: o par ja esta nas duas.
+    private func twinVenue(_ row: OpenOrderRow, cancellable: Bool) -> (order: OpenOrder, venue: LimitOrderVenue)? {
+        guard case .single(let order) = row, let wallet = session.selectedWallet, wallet.account(order.chain) != nil else { return nil }
+        let support = twinCoWSupport?.orderID == order.id ? twinCoWSupport?.support : nil
+        return LimitTwinOffer.missingVenue(of: order, canSign: cancellable && wallet.trades(on: order.chain), cold: wallet.isCold,
+                                           cowSupport: support)
+            .map { (order, $0) }
+    }
+
+    /// A ordem so da 1inch: a CoW negocia o par? Pergunta so quando a resposta e a unica coisa que falta para o botao, pela
+    /// variante que diz "sem resposta" (`limitOrderSupportIfAnswered`): sem resposta, nil, e o botao nao aparece.
+    private func askTwinCoWSupport(_ row: OpenOrderRow) async {
+        twinCoWSupport = nil
+        guard case .single(let order) = row, order.venue == .oneInch, let wallet = session.selectedWallet,
+              wallet.account(order.chain) != nil,
+              LimitTwinOffer.missingVenue(of: order, canSign: canSign && wallet.trades(on: order.chain), cold: wallet.isCold,
+                                          cowSupport: .open) == .cow,
+              let sell = order.sell, let buy = order.buy, let engine = TradeEngines.engine(for: order.chain) else { return }
+        #if DEBUG
+        // `-tela ordens-gemea`: a CoW "negocia" o par da ordem de exemplo, sem ir a rede.
+        if let demo = DemoOpenOrders.cowSupport(order) {
+            twinCoWSupport = (order.id, demo)
+            return
+        }
+        #endif
+        let answer = await engine.limitOrderSupportIfAnswered(sell: sell, buy: buy)
+        guard !Task.isCancelled, detail?.id == row.id, let answer else { return }
+        twinCoWSupport = (order.id, answer)
+    }
+
+    /// Abre a revisao de sempre da ordem limite para criar a gemea no outro livro: a mesma venda, o mesmo minimo e o mesmo
+    /// prazo (`LimitTwinOffer.request`, com `twinOf`). Ordem nova, nao substituicao: sem cancelar antes, sem renovacao
+    /// ligada (a ordem que ja existe pode ter a dela). O motor confere tudo de novo ao montar.
+    private func startTwin(_ order: OpenOrder, cancellable: Bool) {
+        guard let wallet = session.selectedWallet, let account = wallet.account(order.chain) else { return }
+        let support = twinCoWSupport?.orderID == order.id ? twinCoWSupport?.support : nil
+        // Os mesmos valores que a revisao usa ao montar (`TradeReviewFlow.makePlan`, que os le de novo); a fila de nonces e lida
+        // la, na hora de montar, como no "Renovar todas" e no refazer.
+        let backgroundOn = UIApplication.shared.backgroundRefreshStatus == .available
+        guard let request = LimitTwinOffer.request(
+            for: order, walletID: wallet.id, account: account, canSign: cancellable && wallet.trades(on: order.chain), cold: wallet.isCold,
+            cowSupport: support, oneInchRecords: DualLimitTwinStore.oneInchRecords(wallet: wallet.id, chain: order.chain, session: session),
+            backgroundWatch: !wallet.silentWallet && backgroundOn, nonceQueue: nil
+        ) else { return }
+        detail = nil
+        renewQueue = []
+        let item = TradeReviewFlow.Item(kind: .limit(request), chain: order.chain, fiat: nil)
+        // Depois que a folha sai: uma revisao por cima da folha que fecha derruba a revisao.
+        Task { try? await Task.sleep(for: .milliseconds(700)); reviewing = item }
+    }
+
     private func logo(_ asset: Asset?, chain: Chain) -> some View {
         let unverified = asset?.origin != nil
         return CoinLogo(coingeckoID: asset?.coingeckoID, symbol: asset?.symbol ?? "?", size: 36, network: chain,
@@ -588,6 +647,8 @@ struct OpenOrdersSection: View {
         let cancellable = canSign && row.orders.allSatisfy { Self.safest($0.cancellations) != nil }
         // Na da 1inch e nas gemeas: o Editar so do "Refazer quando vencer", quando o interruptor desta ordem pode ser gravado.
         let onlyRenewEdit = cancellable ? renewOnlyEdit(row) : nil
+        // A ordem num livro so: "Criar também na 1inch" / "Criar também na CoW" (pedido do dono, 14/12/2026).
+        let twin = twinVenue(row, cancellable: cancellable)
         return FittedScrollSheet {
             SheetHeader(title: String(localized: "Ordem limite")) { detail = nil }
         } middle: {
@@ -681,6 +742,11 @@ struct OpenOrdersSection: View {
                             Task { try? await Task.sleep(for: .milliseconds(700)); revoke(allowance, chain: order.chain) }
                         }
                         .accessibilityIdentifier("ordem-retirar-autorizacao-folha")
+                    }
+                    // A gemea no outro livro: uma ordem nova, pela revisao de sempre, com o aceite das duas ordens.
+                    if let twin, let title = LimitTwinOffer.title(for: twin.venue) {
+                        SecondaryButton(title: title) { startTwin(twin.order, cancellable: cancellable) }
+                            .accessibilityIdentifier("ordem-criar-gemea")
                     }
                     // A guardada so cancela: editar criaria outra ordem pela mesma CoW que nao confirmou esta. A da 1inch
                     // e a dupla tambem so cancelam aqui: editar substitui uma ordem so da CoW.
@@ -811,6 +877,13 @@ struct OpenOrdersSection: View {
     /// trocam a lista quando a leitura volta; falha no meio mantem a lista que havia.
     private func reload(initial: Bool = true) async {
         guard let wallet = session.selectedWallet else { return }
+        #if DEBUG
+        // `-tela ordens-gemea`: as ordens de exemplo, sem ler a rede.
+        if let demo = DemoOpenOrders.orders(wallet) {
+            load = .loaded(demo)
+            return
+        }
+        #endif
         let targets: [(Chain, any TradeEngine, DerivedAccount)] = chains.compactMap { chain in
             guard let engine = TradeEngines.engine(for: chain), let account = wallet.account(chain) else { return nil }
             return (chain, engine, account)

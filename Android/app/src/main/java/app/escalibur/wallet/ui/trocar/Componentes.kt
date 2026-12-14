@@ -6,6 +6,8 @@ import app.escalibur.wallet.ui.principal.Navegacao
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.layout.fillMaxSize
 import app.escalibur.wallet.ui.principal.FolhaDoIos
+import app.escalibur.wallet.ui.principal.LocalAlturaDaFolha
+import androidx.compose.ui.layout.onSizeChanged
 import app.escalibur.wallet.ui.comp.ControleDaFolha
 import app.escalibur.wallet.ui.comp.CabecalhoDaFolha
 import app.escalibur.wallet.ui.carteira.TipoDeSelo
@@ -799,19 +801,38 @@ fun LogosDoLivro(livro: String, tamanho: Dp = 16.dp) {
 
 // MARK: As folhas
 
+/**
+ * A folha das telas da troca, na altura media. `ajustada`: na altura do conteudo, que a propria folha rola (o
+ * `FittedScrollSheet` do iOS): a altura pedida e a da folha menos a janela do meio mais o meio inteiro, e o meio aparece todo,
+ * sem rolar; passando da tela, a folha para no alto e o meio rola por dentro.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun Folha(titulo: String, aoFechar: () -> Unit, conteudo: @Composable (fechar: (() -> Unit) -> Unit) -> Unit) {
+internal fun Folha(titulo: String, aoFechar: () -> Unit, ajustada: Boolean = false, conteudo: @Composable (fechar: (() -> Unit) -> Unit) -> Unit) {
     val controleDaFolha = remember { ControleDaFolha() }
     fun fechar(depois: () -> Unit) {
         controleDaFolha.depois = depois
         controleDaFolha.fechar()
     }
-    FolhaDoIos(aoFechar = { aoFechar(); controleDaFolha.depois?.invoke(); controleDaFolha.depois = null }, media = true) { fecharFolha ->
+    FolhaDoIos(aoFechar = { aoFechar(); controleDaFolha.depois?.invoke(); controleDaFolha.depois = null }, media = true, ajustada = ajustada) { fecharFolha ->
         controleDaFolha.fechar = fecharFolha
-        Column(Modifier.fillMaxSize().background(Paleta.corpo).navigationBarsPadding()) {
-            CabecalhoDaFolha(titulo, { fechar {} })
-            Box(Modifier.padding(top = Espaco.xs)) { conteudo(::fechar) }
+        if (ajustada) {
+            val pedir = LocalAlturaDaFolha.current
+            var folha by remember { mutableIntStateOf(0) }
+            var janela by remember { mutableIntStateOf(0) }
+            var meio by remember { mutableIntStateOf(0) }
+            LaunchedEffect(folha, janela, meio) { if (folha > 0 && meio > 0) pedir?.invoke((folha - janela + meio).toFloat()) }
+            Column(Modifier.fillMaxSize().onSizeChanged { folha = it.height }.background(Paleta.corpo).navigationBarsPadding()) {
+                CabecalhoDaFolha(titulo, { fechar {} })
+                Box(Modifier.weight(1f).fillMaxWidth().padding(top = Espaco.xs).onSizeChanged { janela = it.height }.verticalScroll(rememberScrollState())) {
+                    Box(Modifier.onSizeChanged { meio = it.height }) { conteudo(::fechar) }
+                }
+            }
+        } else {
+            Column(Modifier.fillMaxSize().background(Paleta.corpo).navigationBarsPadding()) {
+                CabecalhoDaFolha(titulo, { fechar {} })
+                Box(Modifier.padding(top = Espaco.xs)) { conteudo(::fechar) }
+            }
         }
     }
 }

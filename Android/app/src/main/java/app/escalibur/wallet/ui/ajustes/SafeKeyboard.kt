@@ -143,10 +143,9 @@ fun FolhaDoSafeKeyboard(tipo: SobreOTeclado = SobreOTeclado.frase, aoSistema: ((
     BackHandler(onBack = aoFechar)
     Column(Modifier.fillMaxSize().background(Paleta.corpo).navigationBarsPadding()) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Espaco.margem).padding(bottom = Espaco.md)) {
-            // A animacao e a do teclado das palavras: no de texto, ela mostraria outro teclado.
-            if (tipo != SobreOTeclado.texto) DemoDoTeclado(Modifier.padding(top = Espaco.md), superficie = Paleta.vazio)
-            Text("Safe Keyboard", style = estilo(Tipo.titulo), color = Paleta.tinta,
-                 modifier = Modifier.padding(top = if (tipo == SobreOTeclado.texto) Espaco.md else Espaco.lg))
+            // A animacao do teclado em cima, em todo campo, como no iOS; o que cada ponto diz continua o que e verdade em cada um.
+            DemoDoTeclado(Modifier.padding(top = Espaco.md), superficie = Paleta.vazio)
+            Text("Safe Keyboard", style = estilo(Tipo.titulo), color = Paleta.tinta, modifier = Modifier.padding(top = Espaco.lg))
             Text(if (tipo == SobreOTeclado.texto) t("Desenhado pelo próprio app para os campos de texto, no lugar do teclado do celular.")
                  else t("Feito para a segurança das palavras: desenhado pelo próprio app, no lugar do teclado do celular."),
                  style = estilo(Tipo.corpo), color = Paleta.tintaSuave, modifier = Modifier.padding(top = Espaco.xs))

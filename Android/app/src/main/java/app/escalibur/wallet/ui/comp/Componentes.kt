@@ -181,7 +181,8 @@ fun <T> Segmentado(opcoes: List<Pair<T, String>>, selecao: T, modifier: Modifier
 /** A caixa de marcar de um aceite: o dono declara, com um toque, que leu o que esta escrito. */
 @Composable
 fun Aceite(marcado: Boolean, texto: String, modifier: Modifier = Modifier, solto: Boolean = false, habilitado: Boolean = true,
-           /** Dentro de um cartao: o painel `trilho`, raio 10 e respiro 12 (o aceite do risco alto na troca). */
+           /** O fundo, o raio e o respiro: o painel `trilho` dentro de um cartao (o aceite da ordem nas duas); transparente e respiro 0
+            * deixam so a caixa e o texto na pagina (o aceite do risco alto na troca). */
            fundo: Color = Paleta.corpo, raio: Dp = Raio.cartao, respiro: Dp = Espaco.md,
            aoMudar: (Boolean) -> Unit) {
     val toque = toqueDeSelecao()

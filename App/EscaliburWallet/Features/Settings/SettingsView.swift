@@ -29,10 +29,6 @@ struct SettingsView: View {
                         NavigationLink { SecuritySettingsView() } label: {
                             SettingsRow(icon: "lock", title: String(localized: "Segurança"))
                         }
-                        // Os contratos que podem gastar um token da carteira, com Retirar (08/12/2026). A de so observar ve sem Retirar.
-                        NavigationLink { AllowancesView() } label: {
-                            SettingsRow(icon: "checkmark.shield", title: String(localized: "Autorizações"))
-                        }
                         NavigationLink { ContactsView() } label: {
                             SettingsRow(icon: "book.closed", title: String(localized: "Endereços salvos"), value: session.metadata.contacts.isEmpty ? nil : "\(session.metadata.contacts.count)")
                         }

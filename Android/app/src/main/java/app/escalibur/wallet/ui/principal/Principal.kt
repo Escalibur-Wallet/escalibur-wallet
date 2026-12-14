@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -120,8 +121,11 @@ object Navegacao {
      * folha) a 0 (no lugar).
      */
     /** `rolaNaMedia`: na altura media, o dedo rola o conteudo, e a folha so cresce pela alca ou pelo cabecalho (o
-     * seletor de carteiras com muitas carteiras, pedido do dono de 08/11/2026). */
-    class Entrada(val modo: Modo, val media: Boolean = false, val rolaNaMedia: Boolean = false, val tela: @Composable () -> Unit) {
+     * seletor de carteiras com muitas carteiras, pedido do dono de 08/11/2026). `ajustada`: a folha na altura do que ela
+     * mostra (`alturaDoConteudo`, medida por ela), sem puxar para o alto; passando da tela, para no alto e o meio rola (o
+     * `FittedScrollSheet` do iOS). Antes da medida, a altura media. */
+    class Entrada(val modo: Modo, val media: Boolean = false, val rolaNaMedia: Boolean = false, val ajustada: Boolean = false,
+                  val tela: @Composable () -> Unit) {
         val posicao = Animatable(1f)
         var saindo by mutableStateOf(false)
         /** A folha na altura media (metade da tela) ou ja puxada para cima. */
@@ -130,6 +134,8 @@ object Navegacao {
         val subida = Animatable(if (media) 0f else 1f)
         /** Quem abriu fica sabendo quando ela termina de sair (a folha aberta de dentro de uma tela). */
         var aoSair: (() -> Unit)? = null
+        /** A folha `ajustada`: a altura que ela pede, em pixels; 0 antes da primeira medida. */
+        var alturaDoConteudo by mutableFloatStateOf(0f)
     }
 
     /** Empurra na aba aberta; dentro de um fluxo de tela cheia ou de uma folha, empurra nele. */
@@ -356,8 +362,9 @@ private fun Folha(entrada: Navegacao.Entrada, deCima: Navegacao.Entrada?, largur
     val escopo = rememberCoroutineScope()
     val densidade = androidx.compose.ui.platform.LocalDensity.current
     val topoAlto = with(densidade) { (WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 10.dp).toPx() }
-    // Na altura media, a folha comeca na metade da tela; puxada para cima, vai ate o alto.
-    val topoAnimado by androidx.compose.animation.core.animateFloatAsState(if (entrada.alta) topoAlto else altura * 0.5f,
+    // Na altura media, a folha comeca na metade da tela; puxada para cima, vai ate o alto. A ajustada, na altura que pede.
+    val topoMedio = if (entrada.ajustada && entrada.alturaDoConteudo > 0f) maxOf(topoAlto, altura - entrada.alturaDoConteudo) else altura * 0.5f
+    val topoAnimado by androidx.compose.animation.core.animateFloatAsState(if (entrada.alta) topoAlto else topoMedio,
         spring(dampingRatio = 0.86f, stiffness = 420f), label = "detent")
     val topo = with(densidade) { topoAnimado.toDp() }
     LaunchedEffect(entrada.alta) { entrada.subida.animateTo(if (entrada.alta) 1f else 0f, spring(dampingRatio = 0.86f, stiffness = 420f)) }
@@ -372,7 +379,7 @@ private fun Folha(entrada: Navegacao.Entrada, deCima: Navegacao.Entrada?, largur
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 // Na altura media, o dedo subindo leva a folha para o alto primeiro (a que rola na media, nao).
-                if (available.y < -2f && !entrada.alta && !entrada.rolaNaMedia && entrada.posicao.value <= 0f) {
+                if (available.y < -2f && !entrada.alta && !entrada.rolaNaMedia && !entrada.ajustada && entrada.posicao.value <= 0f) {
                     entrada.alta = true
                     return Offset(0f, available.y)
                 }
@@ -414,7 +421,7 @@ private fun Folha(entrada: Navegacao.Entrada, deCima: Navegacao.Entrada?, largur
             .nestedScroll(arraste)
             .draggable(
                 rememberDraggableState { delta ->
-                    if (delta < -2f && !entrada.alta && entrada.posicao.value <= 0f) entrada.alta = true
+                    if (delta < -2f && !entrada.alta && !entrada.ajustada && entrada.posicao.value <= 0f) entrada.alta = true
                     else if (!entrada.saindo) escopo.launch { entrada.posicao.snapTo((entrada.posicao.value + delta / alturaDaFolha).coerceIn(0f, 1f)) }
                 },
                 Orientation.Vertical,
@@ -422,14 +429,20 @@ private fun Folha(entrada: Navegacao.Entrada, deCima: Navegacao.Entrada?, largur
             )
             .seguraToques(),
     ) {
-        CompositionLocalProvider(app.escalibur.wallet.ui.comp.LocalDentroDaFolha provides true) { entrada.tela() }
+        CompositionLocalProvider(
+            app.escalibur.wallet.ui.comp.LocalDentroDaFolha provides true,
+            LocalAlturaDaFolha provides if (entrada.ajustada) { pedida -> entrada.alturaDoConteudo = pedida } else null,
+        ) { entrada.tela() }
         // A alca, na folha que tem altura media (a que se puxa para cima).
-        if (entrada.media) {
+        if (entrada.media && !entrada.ajustada) {
             Box(Modifier.align(Alignment.TopCenter).padding(top = 5.dp).size(width = 36.dp, height = 5.dp).clip(CircleShape)
                     .background(Color.White.copy(alpha = 0.3f)))
         }
     }
 }
+
+/** Dentro da folha `ajustada`: onde ela diz a altura que pede, em pixels. Nula nas outras. */
+val LocalAlturaDaFolha = androidx.compose.runtime.staticCompositionLocalOf<((Float) -> Unit)?> { null }
 
 /**
  * Uma folha aberta de dentro de uma tela (o `.sheet` do iOS), mostrada por cima de tudo com o subir e
@@ -437,12 +450,13 @@ private fun Folha(entrada: Navegacao.Entrada, deCima: Navegacao.Entrada?, largur
  * e chama `aoFechar`. `conteudo` recebe o `fechar`, que tambem sai deslizando.
  */
 @Composable
-fun FolhaDoIos(aoFechar: () -> Unit, media: Boolean = false, rolaNaMedia: Boolean = false, conteudo: @Composable (fechar: () -> Unit) -> Unit) {
+fun FolhaDoIos(aoFechar: () -> Unit, media: Boolean = false, rolaNaMedia: Boolean = false, ajustada: Boolean = false,
+               conteudo: @Composable (fechar: () -> Unit) -> Unit) {
     val atual = rememberUpdatedState(conteudo)
     val aoFecharAtual = rememberUpdatedState(aoFechar)
     val entrada = remember {
         lateinit var esta: Navegacao.Entrada
-        esta = Navegacao.Entrada(Navegacao.Modo.folha, media, rolaNaMedia) { atual.value { esta.saindo = true } }
+        esta = Navegacao.Entrada(Navegacao.Modo.folha, media, rolaNaMedia, ajustada) { atual.value { esta.saindo = true } }
         esta.aoSair = { aoFecharAtual.value() }
         esta
     }
