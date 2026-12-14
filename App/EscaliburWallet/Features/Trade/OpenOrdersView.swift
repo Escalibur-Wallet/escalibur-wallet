@@ -645,20 +645,15 @@ struct OpenOrdersSection: View {
                         .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
                         .fixedSize(horizontal: false, vertical: true)
                 } else if isPair {
-                    // As gemeas: o que o cancelar faz (duas revisoes, a da 1inch so na rede), o mesmo texto do Android.
-                    Text(DualLimitTexts.cancelPairExplanation)
-                        .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
-                        .fixedSize(horizontal: false, vertical: true)
+                    // As gemeas: o que o cancelar faz (`DualLimitTexts.cancelPairExplanation`) saiu daqui (pedido do dono,
+                    // 13/12/2026) e continua na pergunta do "Cancelar a ordem", antes de qualquer revisao.
+                    EmptyView()
                 } else if cancellable, !Self.needsAction(order), onlyRenewEdit == nil {
                     Text("Uma ordem assinada não muda. Editar abre esta ordem com os valores dela; na revisão, ela é cancelada e a nova é criada, nesta ordem.")
                         .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
                         .fixedSize(horizontal: false, vertical: true)
-                    // A espera, dita antes (revisao de 08/12/2026): com os minutos da rede desta ordem.
-                    if let wait = CancellationWait.notice(chains: [order.chain]) {
-                        Text(wait).typeStyle(.note).foregroundStyle(Palette.inkSoft).padding(.top, Space.xs)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("ordem-editar-espera")
-                    }
+                    // A espera (`CancellationWait.notice`) saiu daqui (pedido do dono, 13/12/2026): a revisao do Editar a diz
+                    // antes de o dono assinar o cancelamento.
                 } else if onlyRenewEdit != nil {
                     // A da 1inch com o Editar so do interruptor: o que o cancelar faz, como no Android.
                     Text(Self.explanation(Self.safest(order.cancellations)))
