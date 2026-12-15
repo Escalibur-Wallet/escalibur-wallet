@@ -164,7 +164,7 @@ struct ReviewLot0812Tests {
         #expect(LimitOrderPairSupport.cowRefuses.notice(oneInchOffered: true) == "A CoW não negocia este token. A ordem pode ir só pela 1inch.")
         #expect(LimitOrderPairSupport.cowRefuses.notice(oneInchOffered: false) == "A CoW não negocia este token. Use a troca imediata.")
         #expect(LimitOrderPairSupport.transferFee.notice(oneInchOffered: true)
-                == "Este token cobra taxa em cada transferência. A CoW e a 1inch não executam ordem limite com ele. Use a troca imediata.")
+                == "Este token cobra taxa em cada transferência. A CoW e a 1inch não executam ordem limite de compra dele. Para comprar, use a troca imediata.")
         #expect(LimitOrderPairSupport.transferFee.notice(oneInchOffered: false) == LimitOrderPairSupport.transferFee.notice(oneInchOffered: true))
         #expect(LimitOrderPairSupport.transferFeeOnSell.notice(oneInchOffered: true)
                 == "Este token cobra taxa em cada transferência, então a ordem vai só pela 1inch. Ela executa quando o preço passar um pouco do seu, o bastante para cobrir essa taxa.")

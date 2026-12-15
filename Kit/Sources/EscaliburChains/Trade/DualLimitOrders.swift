@@ -337,7 +337,7 @@ public enum LimitOrderPairSupport: String, Sendable, Codable, Equatable {
         case .open:
             return nil
         case .transferFee:
-            return kitText("Este token cobra taxa em cada transferência. A CoW e a 1inch não executam ordem limite com ele. Use a troca imediata.")
+            return kitText("Este token cobra taxa em cada transferência. A CoW e a 1inch não executam ordem limite de compra dele. Para comprar, use a troca imediata.")
         case .transferFeeUnchecked:
             return kitText("Não deu para conferir se este token cobra taxa na transferência. Tente de novo.")
         case .transferFeeCoWOnly:

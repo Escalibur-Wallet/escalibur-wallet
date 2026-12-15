@@ -157272,78 +157272,78 @@
         }
       }
     },
-    "Este token cobra taxa em cada transferência. A CoW e a 1inch não executam ordem limite com ele. Use a troca imediata." : {
+    "Este token cobra taxa em cada transferência. A CoW e a 1inch não executam ordem limite de compra dele. Para comprar, use a troca imediata." : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "يفرض هذا الرمز رسومًا على كل تحويل. لا تنفّذ CoW ولا 1inch أوامر محددة به. استخدم المبادلة الفورية."
+            "value" : "يفرض هذا الرمز رسومًا على كل تحويل. لا تنفّذ CoW ولا 1inch أوامر محددة لشرائه. لشرائه، استخدم المبادلة الفورية."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Dieser Token erhebt bei jeder Übertragung eine Gebühr. Die CoW und die 1inch führen damit keine Limit-Order aus. Nutze den sofortigen Tausch."
+            "value" : "Dieser Token erhebt bei jeder Übertragung eine Gebühr. Die CoW und die 1inch führen keine Limit-Order aus, die ihn kauft. Um ihn zu kaufen, nutze den sofortigen Tausch."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This token charges a fee on every transfer. The CoW and the 1inch do not execute limit orders with it. Use the instant swap."
+            "value" : "This token charges a fee on every transfer. The CoW and the 1inch do not execute buy limit orders for it. To buy it, use the instant swap."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Este token cobra una comisión en cada transferencia. La CoW y la 1inch no ejecutan órdenes límite con él. Usa el intercambio inmediato."
+            "value" : "Este token cobra una comisión en cada transferencia. La CoW y la 1inch no ejecutan órdenes límite de compra con él. Para comprarlo, usa el intercambio inmediato."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ce token prélève des frais à chaque transfert. La CoW et la 1inch n’exécutent pas d’ordre limite avec lui. Utilisez l’échange immédiat."
+            "value" : "Ce token prélève des frais à chaque transfert. La CoW et la 1inch n’exécutent pas d’ordre limite d’achat avec lui. Pour l’acheter, utilisez l’échange immédiat."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "यह टोकन हर ट्रांसफ़र पर शुल्क लेता है. CoW और 1inch इसके साथ लिमिट ऑर्डर पूरा नहीं करते. तुरंत स्वैप का इस्तेमाल करें."
+            "value" : "यह टोकन हर ट्रांसफ़र पर शुल्क लेता है. CoW और 1inch इसे खरीदने वाला लिमिट ऑर्डर पूरा नहीं करते. इसे खरीदने के लिए तुरंत स्वैप का इस्तेमाल करें."
           }
         },
         "id" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Token ini memungut biaya di setiap transfer. CoW dan 1inch tidak mengeksekusi limit order dengannya. Gunakan penukaran langsung."
+            "value" : "Token ini memungut biaya di setiap transfer. CoW dan 1inch tidak mengeksekusi limit order beli untuk token ini. Untuk membelinya, gunakan penukaran langsung."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このトークンは送金のたびに手数料がかかります。CoW と 1inch では、このトークンの指値注文は約定しません。即時スワップをご利用ください。"
+            "value" : "このトークンは送金のたびに手数料がかかります。CoW と 1inch では、このトークンを買う指値注文は約定しません。購入には即時スワップをご利用ください。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 토큰은 전송할 때마다 수수료를 뗍니다. CoW와 1inch는 이 토큰의 지정가 주문을 체결하지 않습니다. 즉시 스왑을 이용하세요."
+            "value" : "이 토큰은 전송할 때마다 수수료를 뗍니다. CoW와 1inch는 이 토큰을 사는 지정가 주문을 체결하지 않습니다. 이 토큰을 사려면 즉시 스왑을 이용하세요."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bu token her transferde ücret kesiyor. CoW ve 1inch bununla limit emri gerçekleştirmez. Anında takası kullan."
+            "value" : "Bu token her transferde ücret kesiyor. CoW ve 1inch onu satın alan limit emri gerçekleştirmez. Satın almak için anında takası kullan."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Token này thu phí ở mỗi lần chuyển. CoW và 1inch không khớp lệnh giới hạn với nó. Hãy dùng hoán đổi tức thì."
+            "value" : "Token này thu phí ở mỗi lần chuyển. CoW và 1inch không khớp lệnh giới hạn mua nó. Để mua nó, hãy dùng hoán đổi tức thì."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此代币在每次转账时收费。CoW 和 1inch 不会执行它的限价订单。请使用即时兑换。"
+            "value" : "此代币在每次转账时收费。CoW 和 1inch 不会执行买入它的限价订单。如需买入，请使用即时兑换。"
           }
         }
       }

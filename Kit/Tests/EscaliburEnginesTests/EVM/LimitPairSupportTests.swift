@@ -16,7 +16,7 @@ struct LimitPairSupportTests {
 
     static let cowOnly = SendEngineError.message("A CoW não negocia este token. Use a troca imediata.")
     static let oneInchCan = SendEngineError.message("A CoW não negocia este token. A ordem pode ir só pela 1inch.")
-    static let transferFee = SendEngineError.message("Este token cobra taxa em cada transferência. A CoW e a 1inch não executam ordem limite com ele. Use a troca imediata.")
+    static let transferFee = SendEngineError.message("Este token cobra taxa em cada transferência. A CoW e a 1inch não executam ordem limite de compra dele. Para comprar, use a troca imediata.")
 
     static func setup(_ answer: CoWPairSupport) async throws -> (EVMTradeEngine, FakeCoW, FakeTradeChain, EVMFixtureTransport) {
         let cow = FakeCoW()
