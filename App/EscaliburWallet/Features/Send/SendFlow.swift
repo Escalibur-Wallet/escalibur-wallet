@@ -158,8 +158,12 @@ final class SendModel {
     var sellingOrders: [OpenOrder] = []
     var showingLockedOrders = false
 
-    /// O que as ordens abertas ainda vao vender deste ativo.
-    var locked: BigUInt { sellingOrders.reduce(BigUInt()) { $0 + $1.remainingSell } }
+    /// O que as ordens abertas ainda vao vender deste ativo. As gemeas de uma ordem nas duas vendem o mesmo saldo e contam
+    /// uma vez (`SignedOrders.locked`, o mesmo do "livre" da troca; pedido do dono, 14/12/2026): antes o envio reservava o dobro.
+    var locked: BigUInt {
+        guard let first = sellingOrders.first else { return BigUInt() }
+        return SignedOrders.locked(sellingOrders, assetID: first.sellAssetID, chainID: first.chain.id)
+    }
 
     init(wallet: WalletMeta, holding: Holding?) {
         self.wallet = wallet
@@ -439,9 +443,22 @@ struct SendAssetPicker: View {
     @State private var receiving = false
     /// Moeda custom numa rede que ainda nao envia custom: o motivo, num alerta.
     @State private var blocked: (symbol: String, reason: String)?
+    /// O contrato colado de um token que a carteira tem fora da lista, ou que nada aqui conhece: o Adicionar moeda (pedido do
+    /// dono, 14/12/2026).
+    @State private var adding: ContractAddPick?
+
+    /// O toque num saldo: a custom numa rede que ainda nao envia custom mostra o motivo.
+    private func pick(_ holding: Holding) {
+        let unavailable = holding.asset.isCustom ? holding.asset.chain.flatMap(CustomToken.sendUnavailableReason) : nil
+        if let unavailable { blocked = (holding.asset.symbol, unavailable) } else { onPick(holding) }
+    }
 
     var body: some View {
         let holdings = Chain.all.compactMap { portfolio.balance($0) }.flatMap(\.holdings).filter { !$0.amount.isZero }
+        // O contrato colado (pedido do dono, 14/12/2026): so os saldos com esse contrato (a lista verificada e as custom); o token
+        // que a carteira tem fora da lista e o contrato que nada aqui conhece abrem o Adicionar moeda, e so depois enviam.
+        let contract = ContractSearch.isContract(query)
+        let heldIDs = Set(holdings.map(\.asset.id))
         let filtered = query.isEmpty ? holdings : holdings.filter { $0.asset.symbol.localizedCaseInsensitiveContains(query) }
         VStack(alignment: .leading, spacing: 0) {
             // So os saldos seguram a tela: as cotacoes e o reconhecimento dos tokens chegam depois, sem mudar o que ha para
@@ -465,33 +482,49 @@ struct SendAssetPicker: View {
                     .padding(.horizontal, Space.gutter).padding(.top, Space.md)
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(filtered, id: \.asset.id) { holding in
-                            let unavailable = holding.asset.isCustom ? holding.asset.chain.flatMap(CustomToken.sendUnavailableReason) : nil
-                            Button {
-                                if let unavailable { blocked = (holding.asset.symbol, unavailable) } else { onPick(holding) }
-                            } label: {
-                                HStack(spacing: Space.sm) {
-                                    CoinLogo(coingeckoID: holding.asset.coingeckoID, symbol: holding.asset.symbol, size: 40, network: holding.asset.chain,
-                                             unverified: !holding.asset.isVerified, logoAsset: holding.asset.isVerified ? nil : holding.asset)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 6) {
-                                            Text(verbatim: holding.asset.symbol).typeStyle(.row).foregroundStyle(Palette.ink)
-                                            if let badge = TokenBadge(custom: holding.asset) { badge }
-                                        }
-                                        Text(unavailable == nil
-                                             ? "na \(holding.asset.chain?.name ?? "") · \(Fmt.crypto(portfolio.available(holding), decimals: holding.asset.decimals))"
-                                             : "na \(holding.asset.chain?.name ?? "") · envio indisponível")
-                                            .typeStyle(.note).foregroundStyle(Palette.inkSoft)
-                                    }
-                                    Spacer()
-                                    if let price = portfolio.price(of: holding.asset) {
-                                        Text(Fmt.fiat(Fmt.double(holding.amount, decimals: holding.asset.decimals) * price, session.currency))
-                                            .typeStyle(.row).foregroundStyle(Palette.ink)
-                                    }
+                        if contract {
+                            ContractMatchRows(query: query, chains: ContractSearch.accountChains(session), keep: { match in
+                                switch match.source {
+                                case .listed, .custom: return match.asset.map { heldIDs.contains($0.id) } ?? false
+                                case .held, .unknown: return true
+                                case .traded, .catalog: return false
                                 }
-                                .padding(.horizontal, Space.gutter).frame(minHeight: Height.row)
+                            }, surface: .void, ringColor: Palette.void, trailing: { asset in
+                                holdings.first { $0.asset.id == asset.id }.map { Fmt.crypto(portfolio.available($0), decimals: asset.decimals) }
+                            }) { match in
+                                if let asset = match.asset, let holding = holdings.first(where: { $0.asset.id == asset.id }) {
+                                    pick(holding)
+                                } else if match.source == .held || match.source == .unknown {
+                                    adding = ContractAddPick(match)
+                                }
                             }
-                            .buttonStyle(RowStyle())
+                        } else {
+                            ForEach(filtered, id: \.asset.id) { holding in
+                                let unavailable = holding.asset.isCustom ? holding.asset.chain.flatMap(CustomToken.sendUnavailableReason) : nil
+                                Button { pick(holding) } label: {
+                                    HStack(spacing: Space.sm) {
+                                        CoinLogo(coingeckoID: holding.asset.coingeckoID, symbol: holding.asset.symbol, size: 40, network: holding.asset.chain,
+                                                 unverified: !holding.asset.isVerified, logoAsset: holding.asset.isVerified ? nil : holding.asset)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 6) {
+                                                Text(verbatim: holding.asset.symbol).typeStyle(.row).foregroundStyle(Palette.ink)
+                                                if let badge = TokenBadge(custom: holding.asset) { badge }
+                                            }
+                                            Text(unavailable == nil
+                                                 ? "na \(holding.asset.chain?.name ?? "") · \(Fmt.crypto(portfolio.available(holding), decimals: holding.asset.decimals))"
+                                                 : "na \(holding.asset.chain?.name ?? "") · envio indisponível")
+                                                .typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                                        }
+                                        Spacer()
+                                        if let price = portfolio.price(of: holding.asset) {
+                                            Text(Fmt.fiat(Fmt.double(holding.amount, decimals: holding.asset.decimals) * price, session.currency))
+                                                .typeStyle(.row).foregroundStyle(Palette.ink)
+                                        }
+                                    }
+                                    .padding(.horizontal, Space.gutter).frame(minHeight: Height.row)
+                                }
+                                .buttonStyle(RowStyle())
+                            }
                         }
                     }
                     .padding(.top, Space.xs)
@@ -500,6 +533,10 @@ struct SendAssetPicker: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.top, Space.md)
+        .sheet(item: $adding) { item in
+            NavigationStack { AddCustomTokenView(preset: item.preset) { adding = nil } }
+                .presentationBackground(Palette.void)
+        }
         .task(id: session.selectedWallet?.id) { await portfolio.ensureLoaded(session.selectedWallet, session: session) }
         .whiteAlert("Envio de \(blocked?.symbol ?? "") indisponível", isPresented: Binding(get: { blocked != nil }, set: { if !$0 { blocked = nil } })) {
             Button("Entendi", role: .cancel) { blocked = nil }
@@ -1544,7 +1581,10 @@ struct SendStages: View {
 
     private var amountStage: some View {
         let holding = model.holding!
-        let price = portfolio.price(of: holding.asset)
+        // So mostra (nada aqui decide pelo preco; a voz le `firmPrice`): a ultima conhecida, com a hora quando e de mais de
+        // 20 minutos, como a linha da Carteira (pentest de 15/12/2026, D6).
+        let displayed = portfolio.displayedQuote(holding.asset)
+        let price = displayed?.quote.price
         let fiat = model.amount.map { Fmt.double($0, decimals: holding.asset.decimals) * (price ?? 0) }
         // Antes da consulta do motor, o saldo menos a reserva da rede: a reserva nao sai.
         let limit = model.spendable?.amount ?? portfolio.available(holding)
@@ -1580,6 +1620,9 @@ struct SendStages: View {
             .padding(.top, Space.xl)
             if let fiat, price != nil {
                 Text("≈ \(Fmt.fiat(fiat, session.currency))").typeStyle(.body).foregroundStyle(Palette.inkSoft)
+                if let since = displayed?.staleSince {
+                    Text("Mostrando os preços de \(Fmt.stamp(since)).").typeStyle(.note).foregroundStyle(Palette.inkMuted)
+                }
             }
             HStack {
                 Text("Disponível \(Fmt.crypto(limit, decimals: holding.asset.decimals, symbol: holding.asset.symbol, style: .full))")
@@ -1741,8 +1784,9 @@ struct SendStages: View {
         guard let orders = try? await engine.openOrders(account: account, includeOneInch: wallet.usesOneInch(on: chain), twins: twins,
                                                         oneInchRecords: records).orders else { return }
         let id = holding.asset.id.lowercased()
-        // So as que ainda podem vender (a gemea ja executada aparece na lista de ordens, e nao reserva nada).
-        model.sellingOrders = orders.filter { $0.sellAssetID.lowercased() == id && $0.chain.id == chain.id && $0.twin != .executedTwin }
+        // So as que ainda podem vender. A gemea ja executada sem resto, ou a linha sintetica da execucao, nao reserva nada; a da
+        // CoW executada so em parte e ainda no livro reserva o resto (`SignedOrders.finishedTwin`, pentest de 15/12/2026, D2).
+        model.sellingOrders = orders.filter { $0.sellAssetID.lowercased() == id && $0.chain.id == chain.id && !SignedOrders.finishedTwin($0) }
     }
 
     /// O numero grande encolhe com a quantidade de algarismos: um saldo de bilhoes com
@@ -1987,7 +2031,9 @@ struct SendStages: View {
 
     private var reviewStage: some View {
         let holding = model.holding!
-        let price = portfolio.price(of: holding.asset)
+        // So mostra o "cerca de" (a voz le `firmPrice`), com a hora do preco quando e o ultimo conhecido (pentest de 15/12/2026, D6).
+        let displayed = portfolio.displayedQuote(holding.asset)
+        let price = displayed?.quote.price
         // O valor em reais sai do plano, o que a transacao move, e nao do campo.
         let amount = model.plan?.review.outgoing?.amount ?? model.amount ?? 0
         return ScrollView {
@@ -1998,6 +2044,9 @@ struct SendStages: View {
                     if let price {
                         Text("cerca de \(Fmt.fiat(Fmt.double(amount, decimals: holding.asset.decimals) * price, session.currency))")
                             .typeStyle(.body).foregroundStyle(Palette.inkSoft).padding(.top, 2)
+                        if let since = displayed?.staleSince {
+                            Text("Mostrando os preços de \(Fmt.stamp(since)).").typeStyle(.note).foregroundStyle(Palette.inkMuted)
+                        }
                     }
                     // So o destino (e a tag ou o memo dele): o contrato do token ficou de fora
                     // (pedido do dono, 14/10/2026). O ativo do plano e conferido em `planMatches`.

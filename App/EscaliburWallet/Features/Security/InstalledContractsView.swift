@@ -4,7 +4,7 @@ import EscaliburEngines
 import EscaliburKeys
 import SwiftUI
 
-/// Ajustes > Seguranca > "Contratos instalados na conta" (pedido do dono, 08/12/2026): confere, so quando o dono toca
+/// Ajustes > Seguranca > "Contratos instalados na carteira" (pedido do dono, 08/12/2026): confere, so quando o dono toca
 /// em "Conferir", se a conta EVM da carteira em uso tem contrato instalado por delegacao EIP-7702, rede por rede, com
 /// dois operadores de acordo em cada uma, e deixa remover uma de cada vez (`RemoveDelegationSheet`).
 ///
@@ -98,16 +98,26 @@ struct InstalledContractsView: View {
         let phase = phase
         let buckets = buckets
         // Conferindo, a cena e o andamento ficam no meio da tela (pedido do dono, 10/12/2026): nao ha mais nada nela, e
-        // colados no alto sobrava a tela inteira embaixo. Nos outros estados, no alto, como as telas de aviso.
-        let centered: Bool = { if case .checking = phase { return true } else { return false } }()
+        // colados no alto sobrava a tela inteira embaixo. Antes de conferir tambem (pedido do dono, 14/12/2026): a cena e o
+        // texto ficavam no alto, com a tela vazia ate o botao. So o resultado, que e uma lista, comeca no alto. No meio, o
+        // respiro de cima e o de baixo sao iguais: com o de baixo maior, o conteudo ficava acima do centro.
+        let centered = phase != .result
         GeometryReader { area in
+            // O meio e o da TELA, nao o da area entre a barra de cima e o rodape (14/12/2026, conferido na captura): a
+            // barra de cima e o rodape (botao e abas) tiram alturas diferentes de cada lado. A diferenca entre o meio da tela
+            // e o meio desta area vira respiro so de um lado (o dobro dela, para o meio andar a diferenca). Respiro, e nao
+            // `offset`: com texto grande, o conteudo passa da area e rola, e o `offset` deixava o fim dele embaixo do rodape,
+            // sem rolar ate la (14/12/2026).
+            // A cena tem um vao vazio no alto (o caminho do bloco na remocao, `ContractSceneHeader.headroom`): sem descontar a
+            // metade dele, o que se ve (cena e texto) ficava uns 26 pt abaixo do meio (medido na captura, 14/12/2026).
+            let shift = centered ? UIScreen.main.bounds.midY - area.frame(in: .global).midY - ContractSceneHeader.headroom / 2 : 0
             ScrollView {
                 VStack(spacing: 0) {
                     header(phase, buckets).padding(.horizontal, Space.gutter)
                     if phase == .result { results(buckets) }
                 }
-                .padding(.top, Space.xs)
-                .padding(.bottom, Space.xl)
+                .padding(.top, Space.xs + max(0, 2 * shift))
+                .padding(.bottom, (centered ? Space.xs : Space.xl) + max(0, -2 * shift))
                 .frame(maxWidth: .infinity, minHeight: centered ? area.size.height : nil, alignment: centered ? .center : .top)
             }
             .scrollBounceBehavior(.basedOnSize)
@@ -130,7 +140,8 @@ struct InstalledContractsView: View {
         .task {
             #if DEBUG
             // `-tela contratos` e `-tela contratos-vazio`: a conferencia comeca sozinha, com as leituras de mentira.
-            if DemoContracts.active, !checking, rowsWallet == nil { start() }
+            // `-tela contratos-espera` fica parada antes de conferir, para a captura do estado de espera (14/12/2026).
+            if DemoContracts.active, !DemoContracts.idle, !checking, rowsWallet == nil { start() }
             #endif
         }
     }
@@ -142,7 +153,7 @@ struct InstalledContractsView: View {
         switch phase {
         case .idle:
             ContractSceneHeader(
-                mode: .idle, title: String(localized: "Contratos instalados na conta"),
+                mode: .idle, title: String(localized: "Contratos instalados na carteira"),
                 subtitle: accounts.isEmpty ? String(localized: "Nenhuma rede compatível com Ethereum está ligada.")
                     : String(localized: "Um contrato instalado na conta (EIP-7702) pode mover o que entrar nela. Aqui o app pergunta a dois operadores de cada rede se a sua conta tem um.")
             )
@@ -415,9 +426,13 @@ private struct ContractSceneHeader: View {
     let title: String
     var subtitle: String? = nil
 
+    static let sceneHeight: CGFloat = 156
+    /// O alto da cena sem nada desenhado fora da remocao: o que centraliza desconta (14/12/2026).
+    static var headroom: CGFloat { PixelContractScene.headroom(height: sceneHeight) }
+
     var body: some View {
         VStack(spacing: Space.xs) {
-            PixelContractScene(mode: mode).frame(width: 150, height: 156)
+            PixelContractScene(mode: mode).frame(width: 150, height: Self.sceneHeight)
             Text(verbatim: title)
                 .typeStyle(.title).foregroundStyle(Palette.ink)
                 .padding(.top, Space.xs)
@@ -462,6 +477,12 @@ struct PixelContractScene: View {
     private static let block = [".#######.", "##-----##", "#########", "##---####", ".#######.", "..p...p.."]
     /// Onde o bloco fica na conta: da coluna 4 a 12, com as pernas na linha do encaixe.
     private static let blockColumn = 4
+
+    /// O alto vazio numa cena desta altura: acima do bloco encaixado so passa o bloco subindo na remocao (as mesmas contas de
+    /// `draw`: a conta com duas linhas de folga embaixo, o bloco cinco linhas acima dela).
+    static func headroom(height: CGFloat) -> CGFloat {
+        max(0, height - CGFloat(wallet.count + 2 + 5) * pitch)
+    }
 
     var body: some View {
         // A cada quadro da tela, como a lixeira.
@@ -808,7 +829,7 @@ struct RemoveDelegationSheet: View {
         case .waiting: return settling ? EVMDelegationRevokeText.stillReading : String(localized: "Enviada. Esperando a rede confirmar.")
         case .removed: return String(localized: "Na rede \(chain.name).")
         case .stillInstalled: return nil
-        case .pending: return String(localized: "A rede ainda não confirmou. Confira de novo em Contratos instalados na conta daqui a pouco.")
+        case .pending: return String(localized: "A rede ainda não confirmou. Confira de novo em Contratos instalados na carteira daqui a pouco.")
         case .notShown: return EVMDelegationRevokeText.confirmedNotShown
         }
     }

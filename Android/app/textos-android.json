@@ -5357,5 +5357,19 @@
     "zh-Hans": "跨链桥",
     "vi": "Cầu nối",
     "ar": "الجسور"
+  },
+  "Para cancelar as ordens de %@, digite a passphrase. Depois vem a biometria ou o PIN, como sempre.": {
+    "en": "To cancel the orders from %@, type the passphrase. Then come biometrics or the PIN, as always.",
+    "es": "Para cancelar las órdenes de %@, escribe la passphrase. Después viene la biometría o el PIN, como siempre.",
+    "fr": "Pour annuler les ordres de %@, saisissez la passphrase. Ensuite viennent la biométrie ou le PIN, comme toujours.",
+    "de": "Um die Orders von %@ zu stornieren, gib die Passphrase ein. Danach kommen wie immer Biometrie oder PIN.",
+    "hi": "%@ के ऑर्डर रद्द करने के लिए पासफ़्रेज़ लिखें। उसके बाद हमेशा की तरह बायोमेट्रिक या PIN।",
+    "id": "Untuk membatalkan order dari %@, ketik passphrase. Setelah itu biometrik atau PIN, seperti biasa.",
+    "ja": "%@ の注文をキャンセルするには、パスフレーズを入力してください。そのあと、いつもどおり生体認証か PIN です。",
+    "ko": "%@의 주문들을 취소하려면 패스프레이즈를 입력하세요. 그다음 평소처럼 생체 인증이나 PIN을 거칩니다.",
+    "tr": "%@ emirlerini iptal etmek için passphrase'i yaz. Ardından her zamanki gibi biyometri veya PIN gelir.",
+    "zh-Hans": "要取消 %@ 的这些订单，请输入 passphrase。之后照常进行生物识别或 PIN。",
+    "vi": "Để hủy các lệnh của %@, hãy nhập passphrase. Sau đó là sinh trắc học hoặc mã PIN, như mọi khi.",
+    "ar": "لإلغاء أوامر %@، اكتب الـ passphrase. وبعدها المصادقة الحيوية أو رمز PIN كالمعتاد."
   }
 }

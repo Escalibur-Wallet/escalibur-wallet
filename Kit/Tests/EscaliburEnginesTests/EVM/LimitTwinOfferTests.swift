@@ -44,12 +44,19 @@ struct LimitTwinOfferTests {
         let cow = try Self.order(.cow)
         #expect(Self.missing(cow) == .oneInch)
         // A CoW ja tem a ordem: o que ela diz do par nao conta.
-        for support: LimitOrderPairSupport? in [nil, .open, .cowRefuses, .transferFeeOnSell, .transferFee] {
+        for support: LimitOrderPairSupport? in [nil, .open, .cowRefuses, .transferFeeOnSell] {
             #expect(Self.missing(cow, support: support) == .oneInch, "\(String(describing: support))")
+        }
+        // Menos o comprado com taxa, ou sem a taxa conferida (15/12/2026): a 1inch nunca executaria a gemea.
+        for support: LimitOrderPairSupport? in [.transferFee, .transferFeeUnchecked, .transferFeeCoWOnly, .transferFeeUncheckedCoWOnly,
+                                                .transferFeeUncheckable, .transferFeeUncheckableToken, .transferFeeUncheckableCoWOnly] {
+            #expect(Self.missing(cow, support: support) == nil, "\(String(describing: support))")
         }
         let oneInch = try Self.order(.oneInch)
         #expect(Self.missing(oneInch, support: .open) == .cow)
-        for support: LimitOrderPairSupport? in [nil, .cowRefuses, .transferFeeOnSell, .transferFee] {
+        for support: LimitOrderPairSupport? in [nil, .cowRefuses, .transferFeeOnSell, .transferFee, .transferFeeUnchecked, .transferFeeCoWOnly,
+                                                .transferFeeUncheckedCoWOnly, .transferFeeUncheckable, .transferFeeUncheckableToken,
+                                                .transferFeeUncheckableCoWOnly] {
             #expect(Self.missing(oneInch, support: support) == nil, "\(String(describing: support))")
         }
         // As duas juntas nunca.

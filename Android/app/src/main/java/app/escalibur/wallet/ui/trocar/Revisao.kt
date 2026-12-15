@@ -108,7 +108,9 @@ fun RevisaoDaTroca(controle: ControleDaTroca, encerra: Boolean = false, aoSair: 
     val transmitindo = etapa == "enviando" || etapa == "esperandoCancelamento"
     // Esperando a rede (o cancelamento confirmar, ou ficar definitivo, que leva minutos): a tela nao apaga sozinha, porque
     // o texto pede para deixar o app aberto (revisao de 08/12/2026, como no iOS). O bloqueio do app continua o mesmo.
-    val acesa = etapa == "esperandoCancelamento" || r?.esperaLonga == true
+    // O envio tambem (14/12/2026, como no iOS): a espera da confirmacao antes da ordem pode levar minutos, e a tela apagada
+    // no meio deixava o processo congelado com a ordem a meio caminho.
+    val acesa = etapa == "enviando" || etapa == "esperandoCancelamento" || r?.esperaLonga == true
     val vista = LocalView.current
     DisposableEffect(acesa) {
         vista.keepScreenOn = acesa
@@ -272,7 +274,7 @@ private fun ColumnScope.Revisao(controle: ControleDaTroca, r: RetratoDaTroca, fr
             CartaoDaLeitura(
                 JSONObject().put("phase", "failed").put("tone", "caution").put("heading", t("Leitura do contrato"))
                     .put("title", t("Não deu para ler agora")).put("message", t("Sem a leitura, este token fica em Atenção."))
-                    .put("lines", org.json.JSONArray()).put("retryTitle", t("Tentar de novo")),
+                    .put("lines", org.json.JSONArray()).put("retryTitle", t("Ler de novo")),
                 Modifier.padding(top = Espaco.lg, bottom = Espaco.md),
                 aoTentarDeNovo = {
                     leitura = null

@@ -405,6 +405,12 @@ private fun RodapeDaTroca(controle: ControleDaTroca, r: RetratoDaTroca, aoSair: 
         if (!r.temSaldo && vende != null && !r.observa && !r.soRefazer && r.notaSoRefazer == null) {
             BotaoDeDestaque(t("Receber %@", vende.simbolo), icone = Icones.receber) { Navegacao.folha { FluxoDeReceber(vende.id) } }
         } else {
+            // Pentest de 15/12/2026, M3 (como no iOS): a leitura das ordens da rede da venda falha ha 20 s ou mais: o botao ja
+            // liga, e a nota diz que as ordens abertas nao foram lidas (o livre pode nao descontar todas).
+            r.notaDasOrdens?.let {
+                Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave, textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = Espaco.xs))
+            }
             BotaoPrimario(r.botao, ligado = r.botaoLigado && !r.observa, carregando = controle.buscando && r.cotacao == null && r.podeCotar) {
                 if (r.soRefazer) {
                     // Editando e so o "Refazer quando vencer" mudou (como no iOS): grava o registro da ordem aberta, sem revisao,
@@ -471,6 +477,7 @@ private fun FormularioAgora(controle: ControleDaTroca, r: RetratoDaTroca, mudar:
             },
             aoEscolher = { aoEscolherToken(true) },
             aoFracao = if (r.temSaldo) ({ mudar(JSONObject().put("fracao", it)) }) else null,
+            lendoOrdens = r.lendoOrdens,
         )
         Box {
             CaixaDeValor(
@@ -555,6 +562,7 @@ private fun ColumnScope.FormularioLimite(r: RetratoDaTroca, mudar: (JSONObject) 
             aoEscolher = { aoEscolherToken(true) },
             // Na ordem limite, 25%, 50% e Max sempre aparecem, como no iOS.
             aoFracao = { mudar(JSONObject().put("fracao", it)) },
+            lendoOrdens = r.lendoOrdens,
         )
         CaixaDoPreco(limite, preco, limite.moedaDoPreco.ifEmpty { compra?.simbolo ?: "" }, aoAlvo = { mudar(JSONObject().put("percentual", it)) }) {
             preco = it

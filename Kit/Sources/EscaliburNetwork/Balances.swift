@@ -105,20 +105,75 @@ public struct ChainBalance: Sendable, Codable, Hashable {
     /// So no aviso de recebimento das redes UTXO: o valor confirmado de cada endereco, para
     /// guardar e comparar endereco por endereco na proxima rodada.
     public let perAddress: [String: UInt64]?
+    /// Pentest de 15/12/2026, D12: o ultimo saldo conhecido dos ativos em `unread` (o token da lista cujo `balanceOf` falhou
+    /// agora), so para a tela, apagado e com o aviso da rede. NUNCA esta em `holdings`: enviar, o Max, a troca e a ponte leem
+    /// `holdings` e tratam o token como sem saldo lido. Antes ele sumia da carteira ate a proxima leitura boa. `nil` onde
+    /// tudo foi lido (e no cache antigo).
+    public let carried: [Holding]?
+    /// Pentest de 15/12/2026, L1: a hora da ultima leitura DE VERDADE de cada ativo em `carried` (o id do ativo). Levado de
+    /// rodada em rodada, o saldo guarda a hora em que foi lido, e nao a da rodada que o levou. `nil` no cache antigo (vale
+    /// `fetchedAt` da rodada de antes, a melhor que ha).
+    public let carriedReadAt: [String: Date]?
+
+    /// L1: passado isto sem uma leitura de verdade, o saldo levado sai do total da carteira e a linha diz desde quando nao e
+    /// lido ("Não lido desde …"), apagada.
+    public static let carriedCountsFor: TimeInterval = 6 * 3_600
 
     public init(
         chainID: String, holdings: [Holding], accountExists: Bool, unknownTokenCount: Int, fetchedAt: Date,
-        unlisted: [UnlistedHolding]? = nil, reservedNative: BigUInt? = nil, unread: [String]? = nil, perAddress: [String: UInt64]? = nil
+        unlisted: [UnlistedHolding]? = nil, reservedNative: BigUInt? = nil, unread: [String]? = nil, perAddress: [String: UInt64]? = nil,
+        carried: [Holding]? = nil, carriedReadAt: [String: Date]? = nil
     ) {
         self.chainID = chainID
         self.reservedNative = reservedNative
         self.unread = unread
         self.perAddress = perAddress
+        self.carried = carried?.isEmpty == false ? carried : nil
+        self.carriedReadAt = self.carried == nil || carriedReadAt?.isEmpty != false ? nil : carriedReadAt
         self.holdings = holdings
         self.accountExists = accountExists
         self.unknownTokenCount = unlisted?.count ?? unknownTokenCount
         self.fetchedAt = fetchedAt
         self.unlisted = unlisted
+    }
+
+    /// A leitura nova com o ultimo saldo conhecido dos ativos que ela nao leu (pentest de 15/12/2026, D12): para cada id em
+    /// `unread`, o saldo da leitura anterior desta rede (lido nela, ou ja levado dela), em `carried`. O que a leitura nova leu
+    /// nunca e trocado, e `holdings` fica como veio. Sem leitura anterior, ou com o ativo zerado nela, nada e levado.
+    public func carryingUnread(from previous: ChainBalance?) -> ChainBalance {
+        let missing = Set(unread ?? [])
+        guard !missing.isEmpty, let previous, previous.chainID == chainID else { return self }
+        let read = Set(holdings.map(\.asset.id))
+        var seen = Set<String>()
+        let kept = (previous.holdings + (previous.carried ?? [])).filter { held in
+            missing.contains(held.asset.id) && !read.contains(held.asset.id) && !held.amount.isZero && seen.insert(held.asset.id).inserted
+        }
+        guard !kept.isEmpty else { return self }
+        // L1: lido na rodada anterior, a hora dela; ja levado nela, a hora que ele trazia (ou, no cache antigo, a da rodada).
+        let readIDs = Set(previous.holdings.map(\.asset.id))
+        var readAt: [String: Date] = [:]
+        for held in kept {
+            readAt[held.asset.id] = readIDs.contains(held.asset.id)
+                ? previous.fetchedAt : (previous.carriedReadAt?[held.asset.id] ?? previous.fetchedAt)
+        }
+        return ChainBalance(chainID: chainID, holdings: holdings, accountExists: accountExists, unknownTokenCount: unknownTokenCount,
+                            fetchedAt: fetchedAt, unlisted: unlisted, reservedNative: reservedNative, unread: unread,
+                            perAddress: perAddress, carried: kept, carriedReadAt: readAt)
+    }
+
+    /// L1: a hora da ultima leitura de verdade do ativo levado (nil: o ativo nao esta em `carried`).
+    public func carriedReadTime(_ assetID: String) -> Date? {
+        guard carried?.contains(where: { $0.asset.id == assetID }) == true else { return nil }
+        return carriedReadAt?[assetID] ?? fetchedAt
+    }
+
+    /// L1: os ativos levados sem leitura de verdade ha mais de `carriedCountsFor` (ou com a hora no futuro, o relogio que
+    /// voltou): fora do total, com "Não lido desde …" na linha.
+    public func carriedOutsideTotal(now: Date) -> Set<String> {
+        Set((carried ?? []).compactMap { held in
+            guard let at = carriedReadTime(held.asset.id) else { return nil }
+            return at > now || now.timeIntervalSince(at) > Self.carriedCountsFor ? held.asset.id : nil
+        })
     }
 
     /// O que da para mover de um ativo: o saldo menos a reserva, na moeda nativa.

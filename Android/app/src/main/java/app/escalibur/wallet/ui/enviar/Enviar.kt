@@ -131,6 +131,9 @@ import app.escalibur.wallet.ui.comp.TipoDeFaixa
 import app.escalibur.wallet.ui.objetos
 import app.escalibur.wallet.ui.principal.Navegacao
 import app.escalibur.wallet.ui.receber.CampoDeBusca
+import app.escalibur.wallet.ui.receber.ehContrato
+import app.escalibur.wallet.ui.receber.lembrarBuscaPorContrato
+import app.escalibur.wallet.ui.receber.linhasDoContrato
 import app.escalibur.wallet.ui.receber.FluxoDeReceber
 import app.escalibur.wallet.ui.receber.opcional
 import app.escalibur.wallet.ui.t
@@ -247,9 +250,24 @@ private fun ColumnScope.EscolhaDoAtivo(aoBloquear: (String, String) -> Unit, aoE
     }
     val termo = busca.trim()
     val filtrados = if (termo.isEmpty()) lista else lista.filter { it.simbolo.contains(termo, true) }
+    // O contrato colado (pedido do dono, 14/12/2026): so os saldos com esse contrato (a lista verificada e as custom); o token que
+    // a carteira tem fora da lista e o contrato que nada aqui conhece abrem o Adicionar moeda, e so depois enviam.
+    val porContrato = lembrarBuscaPorContrato(termo, "enviar", versao = retrato)
     Text(t("Escolha o que enviar"), style = estilo(Tipo.titulo), color = Paleta.tinta, modifier = Modifier.padding(horizontal = Espaco.margem))
     CampoDeBusca(busca, t("Buscar"), Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.md)) { busca = it }
     LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(top = Espaco.xs)) {
+        if (porContrato != null && porContrato.ehContrato(termo)) {
+            linhasDoContrato(porContrato, anel = Paleta.vazio) { linha ->
+                val item = linha.ativo?.let { ativo -> lista.firstOrNull { it.id == ativo.id } }
+                when {
+                    item != null -> item.indisponivel?.let { aoBloquear(item.simbolo, it) } ?: aoEscolher(item.id)
+                    linha.tipo == "held" || linha.tipo == "unknown" -> Navegacao.folha {
+                        app.escalibur.wallet.ui.carteira.AdicionarMoedaCustom(inicial = linha.contrato, rede = linha.rede) { Navegacao.fechar() }
+                    }
+                }
+            }
+            return@LazyColumn
+        }
         items(filtrados, key = { it.id }) { item ->
             Row(
                 Modifier.fillMaxWidth().clickable { item.indisponivel?.let { aoBloquear(item.simbolo, it) } ?: aoEscolher(item.id) }

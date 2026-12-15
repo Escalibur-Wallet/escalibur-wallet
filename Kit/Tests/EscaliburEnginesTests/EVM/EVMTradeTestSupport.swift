@@ -226,9 +226,27 @@ actor FakeTradeChain: EVMTradeChainReading {
     private(set) var transferProbes: [EVMAddress] = []
     func setTaxed(_ token: EVMAddress, _ loses: Bool?) { taxedTokens[token] = loses }
 
+    /// Os tokens cuja sonda falha com erro de rede (15/12/2026).
+    var failingProbes: Set<EVMAddress> = []
+    func failProbe(_ token: EVMAddress) { failingProbes.insert(token) }
+    func clearFailingProbes() { failingProbes = [] }
+
     func transferLosesAmount(chain: Chain, token: EVMAddress) async throws -> Bool? {
         transferProbes.append(token)
+        if failingProbes.contains(token) { throw TradeStateError.simulationUnavailable }
         return taxedTokens[token]
+    }
+
+    /// Os tokens sem par v2 (a sonda nunca mede, `TransferFeeProbe.Answer.noPair`, 15/12/2026).
+    var noPairTokens: Set<EVMAddress> = []
+    func setNoPair(_ token: EVMAddress) { noPairTokens.insert(token) }
+
+    func transferProbe(chain: Chain, token: EVMAddress) async throws -> TransferFeeProbe.Answer {
+        if noPairTokens.contains(token) {
+            transferProbes.append(token)
+            return .noPair
+        }
+        return TransferFeeProbe.Answer(try await transferLosesAmount(chain: chain, token: token))
     }
 
     /// O `filledAmount` de cada UID na cadeia; sem entrada, zero.
@@ -287,6 +305,18 @@ actor FakeTradeChain: EVMTradeChainReading {
         return outcome
     }
 
+    /// A prova do cancelamento fora da cadeia (14/12/2026): o `filledAmount` no bloco definitivo, com o tempo dele. nil: a
+    /// leitura falha (fontes discordando, sem resposta). O tempo abaixo de `notBefore` devolve nil (o bloco ainda e anterior).
+    var finalFill: CoWFinalFill? = CoWFinalFill(filled: 0, block: 900, timestamp: UInt64.max / 2)
+    private(set) var finalFillReads: [UInt64] = []
+    func setFinalFill(_ fill: CoWFinalFill?) { finalFill = fill }
+
+    func cowFilledAmountFinal(chain: Chain, uid: [UInt8], notBefore: UInt64) async throws -> CoWFinalFill? {
+        finalFillReads.append(notBefore)
+        guard let finalFill else { throw TradeStateError.sourcesDisagree("bloco definitivo") }
+        return finalFill.timestamp >= notBefore ? finalFill : nil
+    }
+
     /// O ultimo bloco (nil: a leitura falha). Cada leitura anda 10 blocos, como a rede.
     var blockNumber: UInt64? = 1_000_000
     func setBlockNumber(_ number: UInt64?) { blockNumber = number }
@@ -301,7 +331,14 @@ actor FakeTradeChain: EVMTradeChainReading {
     var blockTime: UInt64?
     func setBlockTime(_ seconds: UInt64) { blockTime = seconds }
 
-    func latestBlockTimestamp(chain: Chain) async throws -> UInt64 { blockTime ?? UInt64(Date().timeIntervalSince1970) }
+    /// A leitura do tempo do ultimo bloco falha (correcao E de 14/12/2026: sem a hora da rede, nada vira hora do aceite).
+    var blockTimeFails = false
+    func setBlockTimeFails(_ value: Bool) { blockTimeFails = value }
+
+    func latestBlockTimestamp(chain: Chain) async throws -> UInt64 {
+        if blockTimeFails { throw TradeStateError.badResponse("eth_getBlockByNumber") }
+        return blockTime ?? UInt64(Date().timeIntervalSince1970)
+    }
 
     func token(chain: Chain, token: EVMAddress, owner: EVMAddress, spender: EVMAddress) async throws -> EVMTokenState {
         EVMTokenState(contractHasCode: true, balance: tokenBalance, allowance: allowance)

@@ -19,15 +19,33 @@ import Foundation
 // ordem assinada e o cancelamento na cadeia; o "Enviar de novo" manda a mesma ordem, e a 1inch reconhece o hash.
 
 extension EVMTradeEngine {
-    static let oneInchUnavailable = kitText("A 1inch não respondeu agora. Tente de novo em instantes ou crie a ordem só na CoW.")
-    static let oneInchFeeRefused = kitText("A 1inch pediu uma taxa fora do que a Escalibur aceita para este par. Nada foi assinado. Crie a ordem só na CoW.")
+    /// A 1inch sem resposta ao montar, e a taxa dela recusada. Sem o conselho "so na CoW" (15/12/2026): com a CoW fora do par
+    /// (o token que ela nao negocia, `LimitOrderPairSupport`), o conselho era impossivel. Com a CoW entre as opcoes desta
+    /// ordem, os textos de antes, com o conselho (`oneInchUnavailableOrCoW`, `oneInchFeeRefusedOrCoW`).
+    static let oneInchUnavailable = kitText("A 1inch não respondeu agora. Tente de novo em instantes. Nada foi assinado.")
+    static let oneInchFeeRefused = kitText("A 1inch pediu uma taxa fora do que a Escalibur aceita para este par. Nada foi assinado.")
+    static let oneInchUnavailableOrCoW = kitText("A 1inch não respondeu agora. Tente de novo em instantes ou crie a ordem só na CoW.")
+    static let oneInchFeeRefusedOrCoW = kitText("A 1inch pediu uma taxa fora do que a Escalibur aceita para este par. Nada foi assinado. Crie a ordem só na CoW.")
+    /// A trava da gravacao antes da 1inch (14/12/2026): o app nao gravou o registro, e a ordem nao foi a 1inch.
+    static let oneInchNotMarked = kitText("A ordem não foi enviada: o aparelho não conseguiu gravá-la antes de enviar à 1inch. A assinatura dela foi descartada. Tente de novo com o app aberto.")
+    static let oneInchNotMarkedCoW = kitText("A ordem ficou só na CoW: o aparelho não conseguiu gravar a parte da 1inch antes de enviá-la, e ela não foi enviada. A assinatura dessa parte foi descartada.")
+    /// O envio a 1inch parou antes de sair do aparelho (pentest de 15/12/2026, B3): a vez da 1inch neste aparelho passou do
+    /// teto, a chave ou a rede faltaram. Nao e recusa da 1inch, e nada precisa ser cancelado na rede.
+    static let oneInchNotSent = kitText("A ordem não saiu do aparelho: o envio à 1inch parou antes de começar. A assinatura dela foi descartada, e nada precisa ser cancelado na rede. Tente de novo em alguns minutos.")
+    static let oneInchNotSentCoW = kitText("A ordem ficou só na CoW: a parte da 1inch não saiu do aparelho (o envio parou antes de começar). A assinatura dessa parte foi descartada, e nada precisa ser cancelado na rede.")
 
     /// O que o envio a 1inch deu.
     enum OneInchSubmitOutcome: Equatable {
         case created
         /// A 1inch recusou com certeza; `code`, o `code` da resposta (so letras e numeros), quando veio.
         case refused(code: String?)
+        /// G2 do "Renovar todas" (14/12/2026): o HTTP 429 da 1inch. Nada foi aceito; para quem envia uma ordem so, e a mesma
+        /// recusa de sempre (o mesmo texto e o mesmo caminho). So o lote le a diferenca (`TradeRefusedForSure.rateLimited`).
+        case rateLimited(code: String?)
         case uncertain
+        /// Pentest de 15/12/2026, B3: o envio parou antes de sair do aparelho (`OneInchClientError.notSent`), no primeiro envio.
+        /// Tratado como a trava recusada: `oneInchSent` volta a falso e o app tira o registro.
+        case notSent
     }
 
     /// A recusa da ordem so da 1inch: ela ja foi assinada e vale no contrato ate o prazo, mesmo fora do livro (pentest iOS B6,
@@ -39,14 +57,18 @@ extension EVMTradeEngine {
         return kitText("A 1inch recusou a ordem. Ela já foi assinada e continua válida no contrato da 1inch até o prazo, mesmo fora do livro. Para garantir que ninguém a execute, cancele na rede: custa a taxa da rede.")
     }
 
-    func makeOneInchOrder(_ request: LimitOrderRequest) async throws -> SigningPlan {
+    /// `cowOffered`: a CoW esta entre as opcoes desta ordem (`LimitOrderVenue.options` com o que os livros disseram do par);
+    /// so entao a falta de resposta da 1inch sugere a ordem so na CoW (15/12/2026).
+    func makeOneInchOrder(_ request: LimitOrderRequest, cowOffered: Bool = false) async throws -> SigningPlan {
         guard request.chain.id == chain.id else { throw EVMEngineFailure.wrongChain }
         guard OneInchProtocol.supports(chain) else { throw DualLimitRefusal.unsupportedChain }
         // A Escalibur Cold so assina a ordem da 1inch com o firmware que a monta com a FeeTaker (2.13.1.6, com o lote v2:
         // `ColdBatch.signsOneInch`, `coldSignsOneInch`). Com o firmware de antes, a tela esconde a escolha, e o motor recusa por
         // baixo, para nenhum caminho mandar ao aparelho um formato que ele nao confere.
         guard !request.coldWithoutOneInch else { throw DualLimitRefusal.unsupportedChain }
-        guard request.batch == nil else { throw EVMEngineFailure.batchMismatch }
+        // O lote na 1inch so na quente ("Renovar todas", 14/12/2026, pedido do dono): a lista da fria continua so da CoW.
+        guard request.batch == nil || !request.signsOnColdDevice else { throw EVMEngineFailure.batchMismatch }
+        let batch = request.batch
         let account = try EVMEngineSupport.account(request.account, chain: chain)
         let sell = try EVMEngineSupport.resolve(request.sell, on: chain, allowUnlisted: true).tradeAsset(on: chain)
         let buy = try EVMEngineSupport.resolve(request.buy, on: chain, allowUnlisted: true).tradeAsset(on: chain)
@@ -68,13 +90,16 @@ extension EVMTradeEngine {
         }
         // A 1inch exige prazo; "ate cancelar" vale o mesmo maximo da CoW, e as duas vencem juntas.
         var draft = try CoWLimitOrderIntent(owner: account.address, sell: sell, buy: buy, sellAmount: request.amountIn,
-                                            buyAmount: request.minimumOut, validFor: request.validFor ?? CoWProtocol.untilCancelledValidity,
+                                            buyAmount: request.minimumOut,
+                                            validFor: request.validFor(at: services.limitClock()) ?? CoWProtocol.untilCancelledValidity,
                                             partiallyFillable: request.venue == .both)
         draft.exactValidTo = twinOfCoW.flatMap(CoWProtocol.validTo(ofUID:))
         let intent = draft
         guard intent.buyAmount == request.minimumOut, let sellToken = intent.orderSellToken else {
             throw EVMEngineFailure.limitPriceNotRepresentable
         }
+        // No lote, vender o nativo nao entra (o embrulho e por ordem), como na lista da CoW.
+        if batch != nil, intent.sell.isNative { throw EVMEngineFailure.quoteMismatch }
 
         // As leituras independentes ao mesmo tempo (09/12/2026): a lista da 1inch, a da CoW (nas duas), os termos da taxa e a
         // hora da rede (so com registros locais desta conta nesta rede, os unicos que a usam). Cada uma e esperada no lugar em
@@ -85,16 +110,21 @@ extension EVMTradeEngine {
         let cowList: Task<BigUInt, any Error>? = request.venue == .both
             ? Task { try await services.cow.openSellTotal(owner: owner, sellToken: sellToken.contract, chain: chain) } : nil
         defer { cowList?.cancel() }
-        async let listing = Self.oneInchListingResult(services.oneInch, owner: owner, chain: chain)
+        // No lote, a lista e a taxa vem das leituras da volta (`OneInchRoundReads`, 15/12/2026): a lista lida uma vez no comeco
+        // da volta serve a todas as ordens dela (nada da volta foi enviado ainda; as outras do lote entram pelas somas do lote).
+        let shared = batch?.oneInchReads
+        async let listing = Self.oneInchListingResult(services.oneInch, owner: owner, chain: chain, shared: shared)
         async let feeRead = Self.feeTermsResult(services.oneInch, chain: chain, sellToken: sellToken.contract, buyToken: buyContract,
-                                                making: intent.sellAmount, taking: intent.buyAmount)
+                                                making: intent.sellAmount, taking: intent.buyAmount, shared: shared)
         let needsClock = request.oneInchRecords.contains { $0.chainID == chain.id && $0.maker == owner }
         async let clock = needsClock ? chainTime() : nil
 
         let listed: OneInchOrderList
         switch await listing {
         case .success(let list): listed = list
-        case .failure: throw TradeRefusedForSure(reason: Self.oneInchUnavailable)
+        case .failure(let error):
+            // O motivo dito (15/12/2026): sem internet, demora, limite de consultas, recusa desta conexao, ou so sem resposta.
+            throw TradeRefusedForSure(reason: EVMEngineMessages.oneInchUnreachable(error, cowOffered: cowOffered))
         }
         // So contam as ordens da 1inch que ainda valem na rede (a faixa vazia; a API ainda lista por um tempo a que ja foi
         // preenchida ou cancelada). A gemea de uma ordem nas duas cuja CoW ja executou ainda vale, e conta. Na duvida a
@@ -116,9 +146,14 @@ extension EVMTradeEngine {
             // Inteira, de uma vez: enquanto vale, pode tirar o valor todo.
             oneInchOpen = oneInchOpen + order.makingAmount
         }
+        // O lote ("Renovar todas"): as outras ordens novas do lote na 1inch com este token contam como abertas (o saldo e a
+        // autorizacao exata ao contrato da 1inch cobrem todas). As antigas da 1inch so saem desta soma pela rede: a faixa
+        // fechada (o cancelamento provado antes) ja nao conta acima.
+        oneInchOpen = oneInchOpen + (batch?.oneInchOthersSelling ?? 0)
         // A faixa nova nunca e a de uma ordem que o app conhece (revisao de seguranca de 07/12/2026), mesmo que a rede a
-        // mostre vazia (a ordem guardada e ainda nao enviada).
+        // mostre vazia (a ordem guardada e ainda nao enviada), nem a de um plano anterior do lote.
         let knownSlots = Set(known.map { OneInchNonces.slot(ofNonce: OneInchProtocol.nonce(ofTraits: $0.makerTraits)) })
+            .union(batch?.oneInchSlotsAhead ?? [])
         // Os termos da taxa do par, do /fee-info, agora: o livro so aceita a ordem com a taxa em vigor. Conferidos
         // contra as constantes compiladas (OneInchClient.feeTerms); fora delas, nada e montado.
         guard buyContract != nil else { throw DualLimitRefusal.nativeBuyNotSupported }
@@ -128,9 +163,9 @@ extension EVMTradeEngine {
         case .success(nil): throw DualLimitRefusal.nativeBuyNotSupported
         case .failure(OneInchClientError.feeTermsRefused):
             // A mensagem certa ate a tela (o planLimitOrder deixa SendEngineError passar como esta).
-            throw SendEngineError.message(Self.oneInchFeeRefused)
-        case .failure:
-            throw TradeRefusedForSure(reason: Self.oneInchUnavailable)
+            throw SendEngineError.message(cowOffered ? Self.oneInchFeeRefusedOrCoW : Self.oneInchFeeRefused)
+        case .failure(let error):
+            throw TradeRefusedForSure(reason: EVMEngineMessages.oneInchUnreachable(error, cowOffered: cowOffered))
         }
         let now = services.limitClock()
         switch request.venue {
@@ -150,8 +185,10 @@ extension EVMTradeEngine {
             } else {
                 tokenState = try await services.chainState.token(chain: chain, token: sellToken.contract, owner: owner, spender: OneInchProtocol.router)
             }
-            let network = oneInchState.network.applying(request.nonceQueue)
-            let state = OneInchChainState(network: network, allowance: oneInchState.allowance, slot: oneInchState.slot,
+            let network = try Self.batchNetwork(oneInchState.network, request: request)
+            // Um plano anterior do lote ja autoriza a soma ao contrato da 1inch: este nao autoriza de novo.
+            let allowance = batch?.oneInchAllowanceCoveredByEarlier == true ? oneInchOpen + intent.sellAmount : oneInchState.allowance
+            let state = OneInchChainState(network: network, allowance: allowance, slot: oneInchState.slot,
                                           slotWord: oneInchState.slotWord, openSellTotal: oneInchOpen, fee: fee)
             if let twinOfCoW {
                 // Sem o prazo exato ou sem o token comprado, nada e montado (nunca a gemea sem a conferencia abaixo).
@@ -159,7 +196,11 @@ extension EVMTradeEngine {
                 // A ordem da CoW ja tem gemea: o registro local de uma ordem da 1inch com este UID, ou uma ordem da 1inch aberta
                 // deste dono com a mesma venda, o mesmo minimo e o mesmo prazo (a gemea ligada so pelo registro das gemeas).
                 let uidText = Hex.encode(twinOfCoW, prefix: true).lowercased()
-                let linked = recorded.contains { $0.record.cowUID?.lowercased() == uidText }
+                // A antiga da 1inch do par que esta gemea substitui ("Renovar todas", so 1inch, 14/12/2026): a faixa dela ja foi
+                // provada fechada em `planLimitOrder` (`replacingOneInchSlot` com a referencia), e so ela deixa de contar como
+                // gemea viva. Qualquer outro registro com este UID continua recusando a segunda gemea.
+                let closedSlot = request.replacingOneInchCancel != nil ? request.replacingOneInchSlot : nil
+                let linked = recorded.contains { $0.record.cowUID?.lowercased() == uidText && $0.record.slot != closedSlot }
                 let same = zip(selling, words).contains { order, word in
                     OneInchNonces.state(ofWord: word) == .open && order.takerAsset == buyContract && order.makingAmount == intent.sellAmount
                         && order.takingAmount == intent.buyAmount && OneInchProtocol.expiration(ofTraits: order.makerTraits) == UInt64(validTo)
@@ -176,8 +217,13 @@ extension EVMTradeEngine {
             // O lado da 1inch e a leitura da CoW ao mesmo tempo, com a conta lida uma vez para os dois (`readDualLimit`). O lado
             // da 1inch e esperado primeiro, como era lido antes; dele so entram o gas, a taxa L1 e o codigo.
             let replacing = request.replacing, chainState = services.chainState, cow = services.cow
+            let offchain = EVMTradeEngine.offchainReplaced(request)
+            let othersSelling = batch?.othersSelling ?? 0
             let cowOpen: @Sendable () async throws -> BigUInt = {
                 guard var open = try await cowList?.value else { throw EVMEngineFailure.batchMismatch }
+                // A antiga cancelada fora da cadeia nunca sai por subtracao (o `filledAmount` dela nao e o maximo, e a
+                // subtracao abaixo so vale com ele); se ainda aparece aberta na lista da CoW, o plano para.
+                try await EVMTradeEngine.requireOffchainUnlisted(offchain, cow: cow, owner: owner, chain: chain)
                 // Renovando: a ordem substituida ja foi cancelada na rede, mas a CoW ainda pode lista-la ate indexar.
                 // Sai da soma so se a rede confirma o cancelamento (filledAmount no maximo), como na edicao.
                 if let replacing, let uid = Hex.decode(replacing), uid.count == CoWProtocol.uidLength,
@@ -187,16 +233,26 @@ extension EVMTradeEngine {
                    (try await chainState.cowFilledAmount(chain: chain, uid: uid)) == BigUInt.uint256Max {
                     open = open.subtractingReportingUnderflow(old.remainingSellAmount) ?? BigUInt()
                 }
-                return open
+                // O lote: as outras ordens novas do lote na CoW com este token contam como abertas.
+                return open + othersSelling
             }
             let (read, side) = try await oneInchChain.readDualLimit(intent: intent, cowOpenTotal: cowOpen, oneInchOpenSellTotal: oneInchOpen, fee: fee,
                                                                     localNextNonce: request.nonceQueue?.nextNonce, excludingSlots: knownSlots,
                                                                     cowReader: chainState)
-            let network = read.network.applying(request.nonceQueue)
-            let cowState = CoWChainState(network: network, sellToken: read.sellToken, wrapGasEstimate: read.wrapGasEstimate,
+            let network = try Self.batchNetwork(read.network, request: request)
+            // O lote: cada spender tem a sua soma e a sua autorizacao. Um plano anterior do lote ja autoriza a soma deste token
+            // ao VaultRelayer (`allowanceCoveredByEarlier`) ou ao contrato da 1inch (`oneInchAllowanceCoveredByEarlier`): este
+            // nao autoriza de novo naquele spender.
+            var sellTokenState = read.sellToken
+            if batch?.allowanceCoveredByEarlier == true {
+                sellTokenState = EVMTokenState(contractHasCode: read.sellToken.contractHasCode, balance: read.sellToken.balance,
+                                               allowance: read.openOrdersSellTotal + intent.sellAmount)
+            }
+            let oneInchAllowance = batch?.oneInchAllowanceCoveredByEarlier == true ? oneInchOpen + intent.sellAmount : side.allowance
+            let cowState = CoWChainState(network: network, sellToken: sellTokenState, wrapGasEstimate: read.wrapGasEstimate,
                                          wrapL1DataFee: read.wrapL1DataFee, openOrdersSellTotal: read.openOrdersSellTotal)
             let oneState = OneInchChainState(network: network.withGas(side.gasEstimate, l1: side.l1DataFee, hasCode: side.routerHasCode),
-                                             allowance: side.allowance, slot: side.slot,
+                                             allowance: oneInchAllowance, slot: side.slot,
                                              slotWord: side.slotWord, openSellTotal: oneInchOpen, fee: fee)
             let plan = try DualLimitPlanner.plan(walletID: request.walletID, account: account, intent: intent, cowState: cowState,
                                                  oneInchState: oneState, backgroundWatch: request.backgroundWatch,
@@ -204,6 +260,15 @@ extension EVMTradeEngine {
             await services.pendingOneInch.store(id: plan.signingPlan.id, cow: plan.cow, oneInch: plan.oneInch, now: now)
             return plan.signingPlan
         }
+    }
+
+    /// A rede com a fila local e, no lote, os nonces das transacoes dos planos anteriores do lote (`plannedAhead`, ainda nem
+    /// transmitidas), como na CoW (`makeLimitOrder`): os nonces do lote ficam consecutivos.
+    static func batchNetwork(_ network: EVMNetworkState, request: LimitOrderRequest) throws -> EVMNetworkState {
+        let applied = network.applying(request.nonceQueue)
+        guard let ahead = request.batch?.plannedAhead, ahead > 0 else { return applied }
+        let base = try EVMFeeCalculator.nonce(applied)
+        return network.applying(request.nonceQueue, plannedNext: base + ahead, plannedAhead: ahead)
     }
 
     /// A gemea criada depois (`LimitOrderRequest.twinOf`): a ordem da CoW que ja existe, lida agora da CoW e da rede. Aberta,
@@ -230,17 +295,31 @@ extension EVMTradeEngine {
     /// Quantas faixas da 1inch sao lidas de cada vez ao montar (o limite dos RPCs publicos).
     static let slotReadWidth = 4
 
-    /// A lista da 1inch, sem lancar: quem espera decide o erro, no lugar de antes.
-    static func oneInchListingResult(_ service: any EVMOneInchService, owner: EVMAddress, chain: Chain) async -> Result<OneInchOrderList, any Error> {
-        do { return .success(try await service.openOrders(owner: owner, chain: chain)) } catch { return .failure(error) }
+    /// A lista da 1inch, sem lancar: quem espera decide o erro, no lugar de antes. `shared`: as leituras da volta do lote.
+    static func oneInchListingResult(_ service: any EVMOneInchService, owner: EVMAddress, chain: Chain,
+                                     shared: OneInchRoundReads? = nil) async -> Result<OneInchOrderList, any Error> {
+        do {
+            let read: @Sendable () async throws -> OneInchOrderList = { try await service.openOrders(owner: owner, chain: chain) }
+            if let shared { return .success(try await shared.openOrders(owner: owner, chain: chain, read: read)) }
+            return .success(try await read())
+        } catch {
+            return .failure(error)
+        }
     }
 
     /// Os termos da taxa do par, sem lancar. nil: o par compra o nativo, sem contrato (a recusa de sempre, no lugar dela).
+    /// `shared`: as leituras da volta do lote (so a mesma pergunta, o par E os valores, e dividida).
     static func feeTermsResult(_ service: any EVMOneInchService, chain: Chain, sellToken: EVMAddress, buyToken: EVMAddress?,
-                               making: BigUInt, taking: BigUInt) async -> Result<OneInchFeeTerms?, any Error> {
+                               making: BigUInt, taking: BigUInt, shared: OneInchRoundReads? = nil) async -> Result<OneInchFeeTerms?, any Error> {
         guard let buyToken else { return .success(nil) }
         do {
-            return .success(try await service.feeTerms(chain: chain, makerAsset: sellToken, takerAsset: buyToken, makingAmount: making, takingAmount: taking))
+            let read: @Sendable () async throws -> OneInchFeeTerms = {
+                try await service.feeTerms(chain: chain, makerAsset: sellToken, takerAsset: buyToken, makingAmount: making, takingAmount: taking)
+            }
+            if let shared {
+                return .success(try await shared.feeTerms(chain: chain, makerAsset: sellToken, takerAsset: buyToken, making: making, taking: taking, read: read))
+            }
+            return .success(try await read())
         } catch {
             return .failure(error)
         }
@@ -248,11 +327,12 @@ extension EVMTradeEngine {
 
     /// Envia a ordem so da 1inch ou a nas duas, na ordem certa. Devolve os ids (UID da CoW, hash da 1inch), na que ficou so
     /// na CoW a nota que a tela mostra, e nas duas o registro das gemeas (`DualLimitTwin`).
-    /// `beforeOneInch` roda logo antes do envio a 1inch.
+    /// `oneInchGate` roda logo antes do envio a 1inch: o app grava ali o registro como enviado, e devolve se gravou. Falso no
+    /// primeiro envio, a ordem nao vai a 1inch (revisao de 14/12/2026).
     /// `progress`: o andamento para a tela (`LimitSubmitProgress`): cada transacao de antes, a espera delas, e o envio a cada
     /// livro (nas duas, a CoW e depois a 1inch). So avisa.
     func submitOneInchOrder(_ signed: [SignedTransaction], plan: SigningPlan, entry: EVMPendingOneInchOrders.Entry,
-                            beforeOneInch: @Sendable () async -> Void = {},
+                            oneInchGate: @Sendable () async -> Bool = { true },
                             progress: @escaping @Sendable (LimitSubmitProgress) -> Void = { _ in },
                             stop: LimitSubmitStop? = nil) async throws -> TradeSubmission {
         // A 1inch desligada (`OneInchProtocol.enabled`): nada vai a rede, nem as transacoes de antes.
@@ -267,8 +347,15 @@ extension EVMTradeEngine {
         let prerequisites = plan.transactions.dropLast(messages).compactMap { $0 as? EVMTransaction }
         guard prerequisites.count == count - messages else { throw EVMEngineFailure.batchMismatch }
         let owner = entry.oneInch.order.maker
-        // Cada transacao de antes e um passo, e cada livro outro: nas duas, a CoW e depois a 1inch.
-        let steps = LimitSubmitSteps(total: prerequisites.count + (dual ? 2 : 1), report: progress)
+        // O envio em curso neste processo (`OneInchOrderRecords.SendState`, 14/12/2026): enquanto ele dura, o registro que o
+        // app gravou antes como nao enviado (`OneInchOrderRecord.attempted` falso) vale como hoje, na lista e nas somas.
+        let sendState = services.oneInchSendState
+        let oneInchHash = Hex.encode(entry.oneInch.orderHash, prefix: true).lowercased()
+        sendState.begin(oneInchHash)
+        defer { sendState.end(oneInchHash) }
+        // Cada transacao de antes e um passo, a espera da confirmacao outro (so com transacao antes), e cada livro outro: nas
+        // duas, a CoW e depois a 1inch.
+        let steps = LimitSubmitSteps(total: LimitSubmitSteps.total(prerequisites: prerequisites.count, books: dual ? 2 : 1), report: progress)
         var justConfirmed = false
         // O "Cancelar" (`LimitSubmitStop`) so vale enquanto nenhuma ordem foi (ou pode ter ido) a um livro: no reenvio, nunca.
         let stop = entry.cowSent || entry.cowDone || entry.oneInchSent ? nil : stop
@@ -289,7 +376,8 @@ extension EVMTradeEngine {
                 beforeEach: { steps.emit(prerequisiteStep(sending[$0].0), at: places[$0]) }
             )
             if !ids.isEmpty {
-                steps.emit(.confirming, at: positions.last ?? 1)
+                // A espera e o passo dela, depois das transacoes de antes (14/12/2026; antes ficava no numero da ultima).
+                steps.emit(.confirming, at: prerequisites.count + 1)
                 // Nas duas, o appData da CoW vai enquanto a rede confirma (o mesmo da ordem so da CoW): so o registro que deu
                 // certo conta; o que falhou e feito de novo no envio da CoW, depois da confirmacao, como sempre.
                 let appData = entry.cow.flatMap { entry.cowDone ? nil : $0.appData }
@@ -327,7 +415,7 @@ extension EVMTradeEngine {
                 if await services.pendingOrders.entry(cow.signingPlan.id) == nil { await services.pendingOrders.store(cow) }
                 await services.pendingOrders.markPrerequisitesDone(cow.signingPlan.id)
                 let uid = try await submitLimitOrder(cowSigned, plan: cow.signingPlan, steps: steps,
-                                                     send: (.sendingToCoW, prerequisites.count + 1), confirmedNow: justConfirmed)
+                                                     send: (.sendingToCoW, steps.total - 1), confirmedNow: justConfirmed)
                 guard uid == Hex.encode(cow.uid, prefix: true) else { throw EVMEngineFailure.batchMismatch }
                 await services.pendingOneInch.update(plan.id) { $0.cowDone = true }
             }
@@ -342,8 +430,24 @@ extension EVMTradeEngine {
         // Daqui em diante a ordem assinada pode estar com a 1inch: o registro fica ate o prazo dela. A marca do app (esta
         // carteira usou a 1inch nesta rede) vem antes de o endereco e a ordem sairem.
         let resend = entry.oneInchSent
+        // A trava (revisao de 14/12/2026): o app grava o registro como enviado (`OneInchOrderRecord.attempted`) ANTES do POST.
+        // Recusada a gravacao (travado no meio do envio, disco), a ordem nao vai a 1inch: o app morto depois de um POST sem a
+        // marca gravada deixaria uma ordem que pode estar no livro e que o proprio app tira dos registros. `oneInchSent` fica
+        // falso (`oneInchLeftDevice`), e o app tira o registro gravado antes como nao enviado. No reenvio, a marca ja foi
+        // gravada no primeiro envio (so depois dela `oneInchSent` fica verdadeiro, e ela nunca volta, `OneInchOrderRecords.adding`):
+        // a ordem pode estar la, e o reenvio segue.
+        if !(await oneInchGate()), !resend {
+            if let cowUID {
+                // A da CoW ja foi aceita: fica so na CoW, como uma ordem simples, sem gemea (a da 1inch nunca saiu do aparelho).
+                return TradeSubmission(ids: [cowUID], note: Self.oneInchNotMarkedCoW)
+            }
+            // So na 1inch: a recusa certa de que nada foi a livro, com o que ja foi a rede antes (as mesmas notas do "Cancelar").
+            throw TradeRefusedForSure(reason: Self.oneInchNotMarked, notes: stoppedBeforeBook(prerequisites).notes)
+        }
         await services.pendingOneInch.update(plan.id) { $0.oneInchSent = true }
-        await beforeOneInch()
+        // A assinatura vai sair (14/12/2026): neste processo o registro vale como enviado dali em diante (o reenvio com a
+        // gravacao recusada, e a resposta incerta).
+        let notedHere = sendState.noteAttempted(oneInchHash)
         steps.emit(dual ? .sendingToOneInch : .sending, at: steps.total)
         let outcome: OneInchSubmitOutcome
         do {
@@ -355,10 +459,18 @@ extension EVMTradeEngine {
         await services.oneInchOrders.invalidate(owner: owner, chain: chain)
         let hash = Hex.encode(entry.oneInch.orderHash, prefix: true)
         switch outcome {
+        case .notSent:
+            // Nada saiu do aparelho (pentest de 15/12/2026, B3): como a trava recusada. A marca volta a "nao saiu"
+            // (`oneInchLeftDevice` falso) e o app tira o registro gravado antes; nada de "cancele na rede".
+            await services.pendingOneInch.update(plan.id) { $0.oneInchSent = false }
+            // Pentest de 15/12/2026, N5: e o hash deixa de contar como tentado neste processo (so se foi este envio que o anotou).
+            if notedHere { sendState.forgetAttempt(oneInchHash) }
+            if let cowUID { return TradeSubmission(ids: [cowUID], note: Self.oneInchNotSentCoW) }
+            throw TradeRefusedForSure(reason: Self.oneInchNotSent, notes: stoppedBeforeBook(prerequisites).notes)
         case .created:
             await services.pendingOneInch.finish(plan.id)
             return TradeSubmission(ids: [cowUID, hash].compactMap { $0 }, twin: twin)
-        case .refused(let code):
+        case .refused(let code), .rateLimited(let code):
             // A da CoW ja existe: a ordem fica na CoW, registrada como qualquer ordem criada, e a tela diz por que. A parte da
             // 1inch ja foi assinada e vale no contrato ate o prazo, fora do livro: o registro das gemeas fica, para o vigia, e a
             // ordem assinada vai junto (`signedOrder`), para a tela oferecer o cancelamento na rede, como na so da 1inch. O
@@ -372,7 +484,8 @@ extension EVMTradeEngine {
             let approved = prerequisites.contains { $0.value.isZero }
                 ? [kitText("A autorização do token entrou na rede antes da recusa e continua valendo.")] : []
             throw TradeRefusedForSure(reason: Self.oneInchRefusal(code: code), notes: approved,
-                                      signedOrder: Self.signedOrder(entry.oneInch, chain: chain))
+                                      signedOrder: Self.signedOrder(entry.oneInch, chain: chain),
+                                      rateLimited: outcome == .rateLimited(code: code))
         case .uncertain:
             if let cowUID {
                 // A da 1inch pode estar la, independente da da CoW: as duas podem executar. O registro das gemeas fica, e a ordem
@@ -391,20 +504,27 @@ extension EVMTradeEngine {
         }
     }
 
-    /// So o 4xx da 1inch e recusa certa; o que nao chegou a sair do aparelho (sem a chave, assinatura que nao confere) tambem.
+    /// So o 4xx da 1inch e recusa certa. O que nao chegou a sair do aparelho (`notSent`) e outro caminho (pentest de 15/12/2026, B3).
     /// Sem resposta, erro do servidor ou da rede: incerto. No reenvio, a 1inch recusa o hash que ja tem: conta como criada so
     /// se a consulta pelo hash devolver esta mesma ordem.
     func oneInchOutcome(_ error: any Error, resend: Bool, plan: OneInchLimitOrderPlan, owner: EVMAddress) async -> OneInchSubmitOutcome {
         switch error {
-        case OneInchClientError.rejected(_, let code):
-            guard resend else { return .refused(code: code) }
+        case OneInchClientError.rejected(let status, let code):
+            // O 429 (pressa demais) continua sendo recusa para quem envia uma ordem so; o lote le a marca e envia de novo.
+            let refusal: OneInchSubmitOutcome = status == 429 ? .rateLimited(code: code) : .refused(code: code)
+            guard resend else { return refusal }
             do {
-                guard let listed = try await services.oneInch.order(hash: plan.orderHash, owner: owner, chain: chain) else { return .refused(code: code) }
-                return listed.orderHash == plan.orderHash && listed.order == plan.order ? .created : .refused(code: code)
+                guard let listed = try await services.oneInch.order(hash: plan.orderHash, owner: owner, chain: chain) else { return refusal }
+                return listed.orderHash == plan.orderHash && listed.order == plan.order ? .created : refusal
             } catch {
                 return .uncertain
             }
+        case OneInchClientError.notSent:
+            // Parou antes de sair do aparelho (pentest de 15/12/2026, B3). No reenvio, a primeira tentativa pode ter chegado:
+            // incerto, e o registro fica.
+            return resend ? .uncertain : .notSent
         case OneInchClientError.relayWithoutKey, OneInchClientError.malformedSignature, OneInchClientError.unsupportedChain:
+            // A recusa da chave (HTTP 401) depois do envio; os outros nem chegam aqui (`notSent`), ficam por seguranca.
             return .refused(code: nil)
         default:
             return .uncertain
@@ -511,6 +631,9 @@ extension EVMTradeEngine {
         var entries: [(order: OpenOrder, token: EVMAddress?)] = []
         var closed: Set<String> = []
         var listFailed = false
+        /// Os registros nao listados por nunca terem saido do aparelho NESTA leitura (pentest de 15/12/2026, B1). So informa:
+        /// o app decide pelo registro guardado na hora de gravar, nunca por esta lista.
+        var neverSent: Set<String> = []
     }
 
     /// O mesmo, com o token vendido de cada ordem da 1inch (para o "sem saldo").
@@ -526,6 +649,15 @@ extension EVMTradeEngine {
     func readOneInchOrders(owner: EVMAddress, records: [OneInchOrderRecord], askAPI: Bool, chainTime: Date?) async -> OneInchRead {
         var read = OneInchRead()
         guard OneInchProtocol.deployed(chain) else { return read }
+        // O registro gravado antes do envio cuja assinatura nunca saiu do aparelho (o app fechou ou morreu antes do POST, e
+        // nenhum envio deste processo o tem em curso, `OneInchOrderRecords.neverSent`; 14/12/2026): nao e ordem nenhuma. A
+        // faixa dele segue aberta na rede, e listado parecia uma ordem viva na 1inch, cujo cancelamento custava a taxa a toa.
+        // Nao e listado. Pentest de 15/12/2026, B1: ele NAO vai mais em `closed`. Um "Enviar de novo" que comeca durante esta
+        // leitura marca o registro como tentado, e o `closed` velho o tirava depois de a ordem ir a 1inch. Quem tira o nao
+        // enviado e o app, pelo registro guardado AGORA (`OneInchOrderRecords.afterRead` confere `neverSent` na hora de gravar).
+        let state = services.oneInchSendState
+        read.neverSent = Set(records.filter { $0.chainID == chain.id && $0.maker == owner && OneInchOrderRecords.neverSent($0, state: state) }.map(\.orderHash))
+        let records = records.filter { !OneInchOrderRecords.neverSent($0, state: state) }
         for record in records where record.chainID == chain.id && record.maker == owner && record.retired(chainTime: chainTime) {
             read.closed.insert(record.orderHash)
         }
@@ -571,7 +703,11 @@ extension EVMTradeEngine {
                 expiresAt: Date(timeIntervalSince1970: TimeInterval(validTo)), sources: 1, cancellations: [.onchain],
                 totalSell: order.makingAmount, receivedBuy: 0, createdAt: candidate.createdAt, venue: .oneInch
             )
-            if candidate.local { entry.oneInchOrder = order }
+            // A ordem assinada vai na linha, a do registro local e a da lista da 1inch (ja conferida: hash refeito, dono, forma
+            // da Escalibur, `OneInchClient.verified`). Pentest de 15/12/2026, B4: sem ela, o cancelamento da ordem so da lista
+            // pedia a 1inch de novo pelo hash, na vez curta da tela, e o limite do aparelho o recusava. O cancelamento confere
+            // tudo de novo antes de montar (`planOneInchCancel`).
+            entry.oneInchOrder = order
             read.entries.append((entry, order.makerAsset))
         }
         return read
@@ -597,12 +733,21 @@ extension EVMTradeEngine {
             let oneInch = await readOneInchOrders(owner: owner, records: oneInchRecords, askAPI: includeOneInch, chainTime: clock)
             entries += oneInch.entries
             let now = Date()
+            // A gemea cuja ordem da 1inch nunca saiu do aparelho (`OneInchOrderRecords.neverSent`, 14/12/2026) nao liga nada:
+            // a da CoW, se foi, aparece sozinha, que e a verdade. Pentest de 15/12/2026, B1: ela volta como veio, sem vigia,
+            // para o app nao a tirar como "lida e nao devolvida" (aposentada). Um "Enviar de novo" que comeca durante esta
+            // leitura a marca como tentada; quem tira a que nunca saiu e o app, pela gemea guardada AGORA (`DualLimitTwin.afterRead`
+            // confere `neverSent` na hora de gravar).
+            let unsentTwins = twins.filter { OneInchOrderRecords.neverSent($0, state: services.oneInchSendState) }
+            let unsentIDs = Set(unsentTwins.map(\.id))
+            let twins = twins.filter { !unsentIDs.contains($0.id) }
             let watched = await watch(twins, owner: owner, now: now, chainTime: clock)
             var orders = Self.linkTwins(entries.map(\.order), twins: watched.filter { $0.chainID == chain.id && Self.owns($0, owner) }, now: now)
             await markUnfunded(&orders, tokens: Dictionary(entries.compactMap { e in e.token.map { (e.order.id, $0) } }, uniquingKeysWith: { a, _ in a }),
                                owner: owner)
-            return OpenOrdersRead(orders: orders, twins: watched.filter { !$0.retired(now: now, chainTime: clock) }, oneInchClosed: oneInch.closed,
-                                  oneInchListFailed: oneInch.listFailed)
+            return OpenOrdersRead(orders: orders, twins: watched.filter { !$0.retired(now: now, chainTime: clock) } + unsentTwins,
+                                  oneInchClosed: oneInch.closed, oneInchListFailed: oneInch.listFailed,
+                                  oneInchNeverSent: oneInch.neverSent, neverSentTwins: unsentIDs)
         } catch {
             throw EVMEngineMessages.userFacing(error, .cancellation, chain: chain)
         }
@@ -852,6 +997,12 @@ extension EVMTradeEngine {
         }
     }
 
+    /// O mesmo, pelo protocolo do motor ("Renovar todas" em lote, 14/12/2026).
+    public func planOneInchCancellation(_ orders: [OpenOrder], walletID: UUID, account: DerivedAccount,
+                                        nonceQueue: PendingNonceQueue?) async throws -> SigningPlan {
+        try await planOneInchCancel(orders, walletID: walletID, account: account, nonceQueue: nonceQueue)
+    }
+
     static let oneInchAlreadyEnded = kitText("A ordem da 1inch já executou ou já foi encerrada na rede: não há o que cancelar. Nada foi montado. A lista se atualiza na próxima leitura.")
 
     /// Na Ethereum o cancelamento vai direto aos construtores (`mevProtected`, a mesma rota da troca): na fila publica, quem
@@ -859,6 +1010,18 @@ extension EVMTradeEngine {
     /// nao ha fila publica para ler; nas demais, a publica.
     static func cancellationRoute(_ chain: Chain) -> EVMBroadcastRoute {
         chain.evmChainID == 1 ? .mevProtected : .publicMempool
+    }
+
+    /// O cancelamento da 1inch montado aqui, assinado e ainda nao transmitido: a mesma transacao (o id da assinada que bate com
+    /// a do plano) e a mesma base que o envio devolveria em `TradeSubmission.oneInchCancels`. Sem o plano guardado, a
+    /// assinatura de outra transacao ou outra rede: vazio (nada a gravar, e a prova nao sai sem a referencia).
+    public func oneInchCancelReferences(plan: SigningPlan, signed: [SignedTransaction]) async -> [OneInchCancelReference] {
+        let transactions = plan.transactions.compactMap { $0 as? EVMTransaction }
+        guard plan.chain.id == chain.id, transactions.count == 1, plan.transactions.count == 1, transactions[0].to == OneInchProtocol.router,
+              let ordered = try? EVMEngineSupport.pairs(signed, transactions), ordered.count == 1,
+              let stored = await services.pendingOneInch.cancel(plan.id) else { return [] }
+        let tx = ordered[0].1.id
+        return stored.hashes.map { OneInchCancelReference(orderHash: $0, transaction: tx, base: stored.base) }
     }
 
     /// Transmite o cancelamento e devolve a transacao com a base de cada ordem dele (`oneInchCancels`), que o app grava no

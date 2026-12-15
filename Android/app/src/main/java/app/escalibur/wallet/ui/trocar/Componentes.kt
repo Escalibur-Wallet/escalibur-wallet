@@ -98,6 +98,7 @@ import app.escalibur.wallet.ui.comp.Icones
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import app.escalibur.wallet.ui.comp.LogoDaMoeda
 import app.escalibur.wallet.ui.comp.Logos
 import app.escalibur.wallet.ui.comp.SeloDaRede
@@ -105,6 +106,9 @@ import app.escalibur.wallet.ui.comp.toqueDeSelecao
 import app.escalibur.wallet.ui.receber.CampoDeBusca
 import app.escalibur.wallet.ui.receber.AtivoRecebivel
 import app.escalibur.wallet.ui.receber.opcional
+import app.escalibur.wallet.ui.receber.ehContrato
+import app.escalibur.wallet.ui.receber.lembrarBuscaPorContrato
+import app.escalibur.wallet.ui.receber.linhasDoContrato
 import app.escalibur.wallet.ui.t
 import app.escalibur.wallet.ui.tema.Altura
 import app.escalibur.wallet.ui.tema.Espaco
@@ -119,6 +123,24 @@ import androidx.compose.ui.text.input.VisualTransformation
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
+/**
+ * O saldo ainda pode mudar (as ordens abertas desta carteira ainda nao foram lidas): as setas circulares girando depois da linha do
+ * saldo, no lugar do texto "lendo ordens abertas" (pedido do dono, 14/12/2026, o `BalanceUpdatingMark` do iOS). Na altura das
+ * maiusculas da nota, na cor apagada; parado com as animacoes desligadas. O TalkBack diz "Lendo as ordens abertas".
+ */
+@Composable
+internal fun SaldoLendoOrdens(modifier: Modifier = Modifier) {
+    val parado = movimentoReduzido()
+    val giro = if (!parado) {
+        rememberInfiniteTransition(label = "lendoOrdens").animateFloat(
+            0f, 360f, infiniteRepeatable(tween(1200, easing = LinearEasing)), label = "giro",
+        ).value
+    } else 0f
+    val descricao = t("Lendo as ordens abertas")
+    Icone(Icones.setasGirando, Paleta.tintaApagada, tamanho = 12.dp,
+          modifier = modifier.rotate(giro).semantics { contentDescription = descricao })
+}
+
 /** Caixa de valor: "Voce paga", "Voce vende" e "Voce recebe". */
 @Composable
 internal fun CaixaDeValor(
@@ -127,6 +149,8 @@ internal fun CaixaDeValor(
     aoFoco: ((Boolean) -> Unit)? = null, editavel: Boolean = true,
     /** O valor e uma estimativa enquanto a cotacao nova nao chega: apagado e pulsando, com o "Recalculando" embaixo. */
     recalculando: Boolean = false,
+    /** O saldo ainda pode mudar (as ordens abertas desta carteira ainda nao foram lidas): a linha leva o indicador girando. */
+    lendoOrdens: Boolean = false,
 ) {
     var focado by remember { mutableStateOf(false) }
     // A porcentagem do saldo, de 0 a 100, na regua que abre na seta ao lado do "Máx" (como no iOS).
@@ -144,7 +168,10 @@ internal fun CaixaDeValor(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(titulo, style = estilo(Tipo.nota), color = Paleta.tintaSuave, modifier = Modifier.weight(1f))
-            if (saldo != null) Text(saldo, style = estilo(Tipo.nota), color = if (passou) Paleta.baixa else Paleta.tintaSuave, maxLines = 1)
+            if (saldo != null) {
+                Text(saldo, style = estilo(Tipo.nota), color = if (passou) Paleta.baixa else Paleta.tintaSuave, maxLines = 1)
+                if (lendoOrdens) SaldoLendoOrdens(Modifier.padding(start = 5.dp))
+            }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
             Box(Modifier.weight(1f)) {
@@ -856,6 +883,12 @@ internal fun FolhaDeTokens(controle: ControleDaTroca, vende: Boolean, r: Retrato
     Folha(t("Escolher token"), aoFechar) { fechar ->
         CampoDeBusca(busca, if (aoComprarDaBusca != null) t("Buscar qualquer moeda") else t("Buscar por nome"), Modifier.padding(horizontal = Espaco.margem)) { busca = it }
         val termo = busca.trim()
+        // O contrato colado (pedido do dono, 14/12/2026): so as linhas dele, pelas regras das secoes de sempre (o nucleo, como o
+        // `keepsContract` do iOS), sem a busca por nome e sem a busca de fora. A lista e a custom e a que a carteira tem vao
+        // direto; a da lista de dentro do app, a usada numa troca e a de buscar na rede passam antes pelo Adicionar moeda.
+        val porContrato = lembrarBuscaPorContrato(termo, "troca", rede = r.rede?.id, redes = r.redes.map { it.id }, vende = vende,
+                                                  excluir = if (vende) r.compra?.id else r.vende?.id, versao = adicionadas)
+        val contrato = porContrato != null && porContrato.ehContrato(termo)
         val todas = opcoes ?: emptyList()
         val lista = todas.filter { termo.isEmpty() || it.ativo.simbolo.contains(termo, true) || it.ativo.nome.contains(termo, true) }
         val conferidas = lista.filter { !it.fora && !it.outraRede }
@@ -864,7 +897,7 @@ internal fun FolhaDeTokens(controle: ControleDaTroca, vende: Boolean, r: Retrato
         val outras = lista.filter { it.outraRede }
         // Comprando na troca de agora: a busca de todas as moedas sai sozinha quando nada daqui combina, e com o toque quando
         // combina. O nome de uma moeda que a carteira ja tem nao sai do celular a cada letra (revisao de 06/11/2026).
-        val buscandoFora = aoComprarDaBusca != null && opcoes != null && termo.length >= 2 &&
+        val buscandoFora = !contrato && aoComprarDaBusca != null && opcoes != null && termo.length >= 2 &&
             (lista.isEmpty() || catalogo.ampliada == termo.lowercase())
         AcompanharBusca(catalogo, termo, buscandoFora)
         // A mesma moeda nesta rede, pelas duas fontes: logo abaixo do que a carteira ja tem aqui, antes das outras redes. So
@@ -885,6 +918,15 @@ internal fun FolhaDeTokens(controle: ControleDaTroca, vende: Boolean, r: Retrato
         var conferindo by remember { mutableStateOf<String?>(null) }
         var notaDaSugerida by remember { mutableStateOf<Pair<String, String>?>(null) }
         val escopo = rememberCoroutineScope()
+        var adicionandoContrato by remember { mutableStateOf<Pair<String, String>?>(null) }
+        // Salva pelo Adicionar moeda, a custom com o mesmo contrato nesta rede volta na lista de opcoes, e segue para a troca.
+        LaunchedEffect(opcoes) {
+            val (rede, contratoSalvo) = adicionandoContrato ?: return@LaunchedEffect
+            val salva = opcoes?.firstOrNull { it.ativo.rede == rede && it.ativo.id.equals("$rede:$contratoSalvo", ignoreCase = true) }
+                ?: return@LaunchedEffect
+            adicionandoContrato = null
+            fechar { aoEscolher(salva.ativo.id) }
+        }
         LaunchedEffect(catalogo.naRede) {
             val (rede, contrato) = adicionandoAqui ?: return@LaunchedEffect
             val pronta = catalogo.naRede?.second?.firstOrNull {
@@ -903,6 +945,23 @@ internal fun FolhaDeTokens(controle: ControleDaTroca, vende: Boolean, r: Retrato
             fechar { aoComprarDaBusca?.invoke(rede, salva.ativo.id) }
         }
         LazyColumn(Modifier.fillMaxWidth().heightIn(min = 320.dp).padding(top = Espaco.xs, bottom = Espaco.md)) {
+            if (contrato) {
+                linhasDoContrato(porContrato) { linha ->
+                    val ativo = linha.ativo
+                    val rede = r.rede
+                    when {
+                        ativo != null && (linha.tipo == "listed" || linha.tipo == "custom" || linha.tipo == "held") ->
+                            fechar { aoEscolher(ativo.id) }
+                        rede != null -> {
+                            adicionandoContrato = rede.id to linha.contrato
+                            Navegacao.folha {
+                                app.escalibur.wallet.ui.carteira.AdicionarMoedaCustom(inicial = linha.contrato, rede = rede.id) { Navegacao.fechar(); adicionadas++ }
+                            }
+                        }
+                    }
+                }
+                return@LazyColumn
+            }
             if (opcoes == null) item {
                 Box(Modifier.fillMaxWidth().padding(Espaco.lg), contentAlignment = Alignment.Center) { Girando(Paleta.tintaSuave, 20.dp) }
             }
@@ -917,7 +976,9 @@ internal fun FolhaDeTokens(controle: ControleDaTroca, vende: Boolean, r: Retrato
                 // (nome, simbolo e casas lidos na rede); na revisao, o cartao do contrato.
                 items(achadosAqui, key = { "aqui-" + it.getJSONObject("ativo").getString("id") }) { opcao ->
                     val ativo = AtivoRecebivel.de(opcao.getJSONObject("ativo"))
-                    LinhaDaBuscaNaRede(ativo) {
+                    // A logo da moeda que as duas fontes confirmaram neste contrato (a SHIB na Binance-Peg da BNB Chain), pela
+                    // regra do nucleo (`TokenLogoPolicy`, sem alto risco, suspeita nem imitacao), so a do pacote (14/12/2026).
+                    LinhaDaBuscaNaRede(ativo, logo = opcao.opcional("logoConfirmada")) {
                         if (opcao.getBoolean("pronta")) {
                             fechar { aoComprarDaBusca?.invoke(ativo.rede, ativo.id) }
                             return@LinhaDaBuscaNaRede
@@ -941,7 +1002,13 @@ internal fun FolhaDeTokens(controle: ControleDaTroca, vende: Boolean, r: Retrato
                         notaDaSugerida?.first == id -> notaDaSugerida?.second
                         else -> null
                     }
-                    LinhaDaBuscaNaRede(ativo, nota = nota, conferindo = conferindo == id) {
+                    // A logo: so a do pacote da moeda da lista de dentro do app (`moeda`), nunca baixada antes do toque; sem ela no
+                    // pacote, as letras. Antes ficavam sempre as letras; o dono pediu a logo (14/12/2026). O nome e a logo vem da
+                    // mesma lista confiavel que vai dentro do app, nada sai do celular por eles, e o selo de nao verificada continua.
+                    // Pentest de 15/12/2026, D1: so a logo que o nucleo da (`logo`, `TradeCatalog.Suggestion.logoID`): um contrato
+                    // candidato so, que a lista embarcada reconhece como esta moeda. Sem o campo, ou com dois candidatos, as letras.
+                    val logoDaSugerida = if (sugerida.isNull("logo")) null else sugerida.optString("logo").takeIf { it.isNotEmpty() }
+                    LinhaDaBuscaNaRede(ativo, logo = logoDaSugerida, nota = nota, conferindo = conferindo == id) {
                         if (conferindo != null) return@LinhaDaBuscaNaRede
                         conferindo = id
                         notaDaSugerida = null
@@ -1037,7 +1104,11 @@ private fun LinhaDoToken(opcao: OpcaoDeToken, mostrarRede: Boolean = false, acao
         Modifier.fillMaxWidth().heightIn(min = Altura.linha).clickable(onClick = acao).padding(horizontal = Espaco.margem),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.sm),
     ) {
-        LogoDaMoeda(ativo.coingecko, ativo.simbolo, 36.dp, rede = ativo.rede, redeCoingecko = ativo.redeCoingecko, anel = Paleta.corpo, naoConferido = !ativo.conferido)
+        // O token fora da lista: a logo da moeda que o nucleo confirma pelo contrato (`logoConfirmada`, a mesma regra da Carteira
+        // e do iOS, 14/12/2026); a de fora, so pelo nucleo, que confere a regra de novo (`saldos.logoDeFora`). Sem ela, as letras.
+        LogoDaMoeda(opcao.logoConfirmada ?: ativo.coingecko, ativo.simbolo, 36.dp, rede = ativo.rede, redeCoingecko = ativo.redeCoingecko,
+                    anel = Paleta.corpo, naoConferido = !ativo.conferido, logoConfirmada = opcao.logoConfirmada != null,
+                    ativoDaLogo = opcao.logoConfirmada?.let { ativo.id })
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(ativo.simbolo, style = estilo(Tipo.linha), color = Paleta.tinta, maxLines = 1)
@@ -1052,14 +1123,17 @@ private fun LinhaDoToken(opcao: OpcaoDeToken, mostrarRede: Boolean = false, acao
 /**
  * A moeda pesquisada achada na rede da venda ("receber.naRedeDaTroca", ou sem rede, "troca.sugeridasNaRede"): fora da lista,
  * com a rede escrita na linha. `nota`: uma frase embaixo do nome (a conferencia do toque); `conferindo`: a roda girando.
+ * `logo`: o id da moeda cuja logo do PACOTE a linha mostra (14/12/2026); nada e baixado por ela (sem `ativoDaLogo`), e sem o
+ * arquivo no pacote ficam as letras. Null: as letras, como antes.
  */
 @Composable
-private fun LinhaDaBuscaNaRede(ativo: AtivoRecebivel, nota: String? = null, conferindo: Boolean = false, acao: () -> Unit) {
+private fun LinhaDaBuscaNaRede(ativo: AtivoRecebivel, logo: String? = null, nota: String? = null, conferindo: Boolean = false, acao: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = Altura.linha).clickable(onClick = acao).padding(horizontal = Espaco.margem),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.sm),
     ) {
-        LogoDaMoeda(ativo.coingecko, ativo.simbolo, 36.dp, rede = ativo.rede, redeCoingecko = ativo.redeCoingecko, anel = Paleta.corpo, naoConferido = true)
+        LogoDaMoeda(logo ?: ativo.coingecko, ativo.simbolo, 36.dp, rede = ativo.rede, redeCoingecko = ativo.redeCoingecko, anel = Paleta.corpo,
+                    naoConferido = true, logoConfirmada = logo != null)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(ativo.simbolo, style = estilo(Tipo.linha), color = Paleta.tinta, maxLines = 1)

@@ -91,7 +91,8 @@ struct OneInchClientSwitchOffTests {
             signingPlan: SigningPlan(walletID: UUID(), chain: .ethereum, review: PlanReview(kind: .limitOrder, title: "", lines: []), transactions: []),
             order: order, orderHash: hash, cowUID: nil)
         let signature = SignedTransaction(chainID: "1", raw: [UInt8](repeating: 1, count: 64) + [27], encoded: "", id: Hex.encode(hash, prefix: true))
-        await #expect(throws: OneInchClientError.unsupportedChain) { try await client.submit(plan, signature: signature, owner: owner) }
+        // Pentest de 15/12/2026, B3: o envio que para antes de qualquer byte sair e `notSent` (nao e recusa da 1inch).
+        await #expect(throws: OneInchClientError.notSent) { try await client.submit(plan, signature: signature, owner: owner) }
         await #expect(throws: OneInchClientError.unsupportedChain) {
             _ = try await client.feeTerms(chain: .ethereum, makerAsset: order.makerAsset, takerAsset: order.takerAsset,
                                           makingAmount: order.makingAmount, takingAmount: order.takingAmount)

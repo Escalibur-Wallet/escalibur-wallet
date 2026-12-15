@@ -214,7 +214,16 @@ struct AddCustomTokenView: View {
     private func applyPreset() {
         guard !started else { return }
         started = true
-        guard let preset, let presetChain = preset.chain else { return }
+        guard let preset else { return }
+        guard let presetChain = preset.chain else {
+            // So o contrato, sem rede (o contrato colado numa busca que olha varias redes, pedido do dono de 14/12/2026): o campo
+            // preenchido e a mesma leitura do "Encontrar a moeda", nas redes da carteira em que o formato vale. A moeda emitida
+            // sem rede nunca chega aqui (a busca so acha a da lista e as custom pelo emissor).
+            guard case .token(let contract) = preset.kind else { return }
+            address = contract
+            Task { await find() }
+            return
+        }
         chain = presetChain
         switch preset.kind {
         case .token(let contract): address = contract

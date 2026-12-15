@@ -674,22 +674,60 @@ public actor TradeStateReader {
     /// dizer o mesmo; nada e enviado, e nenhum endereco do dono entra (o detentor e o par do token com a moeda embrulhada,
     /// e os outros enderecos sao sorteados). `nil`: sem par, simulacao que falhou ou fontes que discordam; nada e afirmado.
     public func transferLosesAmount(chain: Chain, token: EVMAddress) async throws -> Bool? {
-        guard let router = EVMSellSimulation.router(on: chain), token != router.wrappedNative else { return nil }
-        let pairWord = try await call(chain: chain, to: router.factory, data: EVMSellSimulation.pairCall(router, token: token))
-        guard let pair = EVMProxySlots.address(inWord: pairWord), !pair.isZero else { return nil }
-        let held = try ERC20.decodeUInt256(try await call(chain: chain, to: token, data: ERC20.balanceOf(owner: pair)))
-        let amount = held / BigUInt(1_000)
-        guard amount >= TransferFeeProbe.minimumAmount else { return nil }
+        try await transferProbe(chain: chain, token: token).loses
+    }
+
+    /// A sonda da rede existe na carteira (15/12/2026): o router v2 (`EVMSellSimulation.routers`) e duas fontes que
+    /// simulam (`Endpoints.tradeSimulation`). Sem um dos dois, a sonda nunca responde nesta rede (Polygon, Avalanche, Linea).
+    public static func transferProbeAvailable(on chain: Chain) -> Bool {
+        EVMSellSimulation.router(on: chain) != nil && (Endpoints.tradeSimulation[chain.id]?.count ?? 0) >= 2
+    }
+
+    /// O mesmo, com o motivo quando nao responde (`TransferFeeProbe.Answer`, 15/12/2026): a rede sem a sonda e o token sem
+    /// par v2 (as fontes concordam que o par e zero, ou o par tem tao pouco do token que a sonda nao mede) nao mudam tentando
+    /// de novo. Erro de rede: lanca, como antes (quem pergunta trata como sem resposta).
+    public func transferProbe(chain: Chain, token: EVMAddress) async throws -> TransferFeeProbe.Answer {
+        guard Self.transferProbeAvailable(on: chain), let router = EVMSellSimulation.router(on: chain) else { return .unavailableOnNetwork }
+        guard token != router.wrappedNative else { return .unanswered }
+        // O par em duas fontes que concordam, como em `transferFee` (15/12/2026): uma fonte so podia apontar outro par.
+        let pair: EVMAddress
+        switch try await pairLookup(chain: chain, router: router, token: token) {
+        case .found(let found): pair = found
+        case .none: return .noPair
+        case .disagree: return .unanswered
+        }
+        // O saldo do par em duas fontes (pentest de 15/12/2026, B6): uma fonte so podia dizer "quase nada no par" e o token
+        // ficava "sem como conferir" (guardado). So as duas abaixo do minimo dizem `noPair`; uma de cada lado, sem resposta.
+        let balances = try await collect(readProviders(chain), count: 2, what: "saldo do par") { provider in
+            let text = try await self.rpc(provider, chain: chain, "eth_call",
+                                          [.object(["to": Self.address(token), "data": Self.data(ERC20.balanceOf(owner: pair))]), .string("latest")],
+                                          as: String.self)
+            guard let bytes = Hex.decode(text.hasPrefix("0x") ? String(text.dropFirst(2)) : text) else { throw TradeStateError.badResponse("saldo do par") }
+            return try ERC20.decodeUInt256(bytes)
+        }.map(\.1)
+        guard let answer = Self.probeAmount(balances) else { return .unanswered }
+        guard let amount = answer else { return .noPair }
         func random() -> EVMAddress? {
             var generator = SystemRandomNumberGenerator()
             return EVMAddress(bytes: (0..<20).map { _ in UInt8.random(in: 0...255, using: &generator) })
         }
-        guard let hop = random(), let receiver = random() else { return nil }
+        guard let hop = random(), let receiver = random() else { return .unanswered }
         let calls = TransferFeeProbe.calls(token: token, holder: pair, amount: amount, hop: hop, feeTaker: OneInchProtocol.feeTaker,
                                            receiver: receiver)
         let readings = try await simulate(chain: chain, calls: calls).map { TransferFeeProbe.losesAmount($0, amount: amount) }
-        guard readings.count >= 2, let first = readings.first, let answer = first, readings.allSatisfy({ $0 == answer }) else { return nil }
-        return answer
+        guard readings.count >= 2, let first = readings.first, let answer = first, readings.allSatisfy({ $0 == answer }) else { return .unanswered }
+        return TransferFeeProbe.Answer(answer)
+    }
+
+    /// O valor da sonda pelo saldo do par em duas fontes (pentest de 15/12/2026, B6): `.some(nil)`, as duas abaixo do minimo
+    /// (sem par que sirva); `.some(valor)`, as duas acima (o milesimo do menor); nil, menos de duas respostas ou uma de cada
+    /// lado (sem resposta, nada guardado).
+    static func probeAmount(_ balances: [BigUInt]) -> BigUInt?? {
+        guard balances.count >= 2 else { return nil }
+        let amounts = balances.map { $0 / BigUInt(1_000) }
+        if amounts.allSatisfy({ $0 < TransferFeeProbe.minimumAmount }) { return .some(nil) }
+        guard amounts.allSatisfy({ $0 >= TransferFeeProbe.minimumAmount }), let lowest = amounts.min() else { return nil }
+        return .some(lowest)
     }
 
     /// A taxa que o token cobra em cada transferencia, para a troca imediata (`TransferFeeProbe.feeCalls`): simulada em duas
@@ -706,14 +744,7 @@ public actor TradeStateReader {
             (pair, amount) = (seen.pair, seen.amount)
         } else {
             // O par em duas fontes que concordam (revisao final de 08/12/2026, M2): uma fonte so podia apontar outro par.
-            let pairWords = try await collect(readProviders(chain), count: 2, what: "par") { provider in
-                try await self.rpc(provider, chain: chain, "eth_call",
-                                   [.object(["to": Self.address(router.factory), "data": Self.data(EVMSellSimulation.pairCall(router, token: token))]),
-                                    .string("latest")], as: String.self).lowercased()
-            }
-            guard Set(pairWords.map(\.1)).count == 1, let word = pairWords.first?.1,
-                  let bytes = Hex.decode(word.hasPrefix("0x") ? String(word.dropFirst(2)) : word),
-                  let found = EVMProxySlots.address(inWord: bytes), !found.isZero else { return nil }
+            guard let found = try await agreedPair(chain: chain, router: router, token: token) else { return nil }
             let held = try ERC20.decodeUInt256(try await call(chain: chain, to: token, data: ERC20.balanceOf(owner: found)))
             guard held / BigUInt(1_000) >= TransferFeeProbe.minimumAmount * BigUInt(8) else { return nil }
             (pair, amount) = (found, held / BigUInt(1_000))
@@ -727,6 +758,33 @@ public actor TradeStateReader {
         // teste de venda: o token que barra compra e venda no mesmo bloco nao sai mais como venda barrada.
         let simulations = try await simulate(chain: chain, calls: calls, stateOverrides: nil, splitAt: TransferFeeProbe.secondBlockStart)
         return TransferFeeProbe.agreed(simulations.map { TransferFeeProbe.fees($0, amount: amount) })
+    }
+
+    /// O par v2 do token com a moeda embrulhada, lido em duas fontes que tem de concordar (`nil`: discordam, ou sem par).
+    /// A sonda da taxa (`transferFee`) e a da ordem limite (`transferLosesAmount`) usam este (15/12/2026).
+    func agreedPair(chain: Chain, router: EVMSellSimulation.Router, token: EVMAddress) async throws -> EVMAddress? {
+        if case .found(let pair) = try await pairLookup(chain: chain, router: router, token: token) { return pair }
+        return nil
+    }
+
+    /// A leitura do par com o motivo (15/12/2026): `none` so quando as duas fontes concordam no endereco zero.
+    enum PairLookup: Equatable { case found(EVMAddress), none, disagree }
+
+    func pairLookup(chain: Chain, router: EVMSellSimulation.Router, token: EVMAddress) async throws -> PairLookup {
+        let pairWords = try await collect(readProviders(chain), count: 2, what: "par") { provider in
+            try await self.rpc(provider, chain: chain, "eth_call",
+                               [.object(["to": Self.address(router.factory), "data": Self.data(EVMSellSimulation.pairCall(router, token: token))]),
+                                .string("latest")], as: String.self).lowercased()
+        }
+        return Self.pairLookup(pairWords.map(\.1))
+    }
+
+    static func pairLookup(_ words: [String]) -> PairLookup {
+        guard words.count >= 2, Set(words).count == 1, let word = words.first,
+              let bytes = Hex.decode(word.hasPrefix("0x") ? String(word.dropFirst(2)) : word), bytes.count == 32 else { return .disagree }
+        if bytes.allSatisfy({ $0 == 0 }) { return .none }
+        guard let found = EVMProxySlots.address(inWord: bytes) else { return .disagree }
+        return .found(found)
     }
 
     /// `eth_simulateV1` das chamadas pedidas, em duas fontes distintas.
@@ -910,6 +968,31 @@ public actor TradeStateReader {
         guard let lowest = answers.map(\.1).min() else { throw TradeStateError.badResponse("timestamp") }
         return lowest
     }
+
+    /// O tempo do ultimo bloco, o MAIOR de duas fontes que concordam (ate `newestAgreement` de distancia; mais que isso, erro).
+    /// So para a hora do aceite de um cancelamento fora da cadeia (pentest de 15/12/2026, A12): a prova conta a folga a partir
+    /// dela, e a fonte atrasada encurtava a folga. Para prazo e vencimento, o menor (`latestBlockTimestamp`) continua.
+    public func newestBlockTimestamp(chain: Chain) async throws -> UInt64 {
+        struct Block: Decodable, Sendable { let timestamp: String }
+        let answers = try await collect(readProviders(chain), count: 2, what: "timestamp") { provider in
+            let block = try await self.rpc(provider, chain: chain, "eth_getBlockByNumber", [.string("latest"), .bool(false)], as: Block.self)
+            guard block.timestamp.hasPrefix("0x"), let seconds = UInt64(block.timestamp.dropFirst(2), radix: 16) else {
+                throw TradeStateError.badResponse("timestamp")
+            }
+            return seconds
+        }
+        return try Self.newest(answers.map(\.1))
+    }
+
+    /// A hora mais nova de duas fontes que concordam (`newestAgreement`); menos de duas, ou longe uma da outra, lanca.
+    static func newest(_ times: [UInt64]) throws -> UInt64 {
+        guard times.count >= 2, let lowest = times.min(), let highest = times.max() else { throw TradeStateError.notEnoughSources("timestamp") }
+        guard highest - lowest <= Self.newestAgreement else { throw TradeStateError.sourcesDisagree("timestamp") }
+        return highest
+    }
+
+    /// A distancia maxima, em segundos, entre as duas fontes do `newestBlockTimestamp`.
+    public static let newestAgreement: UInt64 = 120
 
     /// Uma leitura `eth_call` do primeiro RPC da rede que responder. So para cotar (a
     /// Uniswap): o que decide o plano continua vindo de duas fontes e da simulacao.

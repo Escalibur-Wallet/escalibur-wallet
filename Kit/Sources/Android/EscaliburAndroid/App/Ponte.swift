@@ -143,9 +143,17 @@ final class Ponte: @unchecked Sendable {
     private var textoDoSaldo: String? {
         guard let ativo = ativoQueSai else { return nil }
         let texto = Fmt.cripto(saldo, casas: ativo.decimals, simbolo: ativo.symbol)
-        if !Ordens.shared.travado(ativo).isZero { return preencher(Textos.t("Livre %@, o resto em ordens"), texto) }
-        if let tido, tido.quantidade > tido.disponivel { return preencher(Textos.t("Disponível %@"), texto) }
-        return preencher(Textos.t("Saldo %@"), texto)
+        let linha: String
+        if !Ordens.shared.travado(ativo).isZero {
+            linha = preencher(Textos.t("Livre %@, o resto em ordens"), texto)
+        } else if let tido, tido.quantidade > tido.disponivel {
+            linha = preencher(Textos.t("Disponível %@"), texto)
+        } else {
+            linha = preencher(Textos.t("Saldo %@"), texto)
+        }
+        // Antes da primeira leitura das ordens desta carteira, a tela desenha o indicador girando depois da linha
+        // (`lendoOrdens`), no lugar do texto "lendo ordens abertas" (pedido do dono, 14/12/2026, como no iOS).
+        return linha
     }
 
     private var passou: Bool { (quantidade ?? BigUInt()) > saldo }
@@ -301,7 +309,10 @@ final class Ponte: @unchecked Sendable {
         guard let quantidade, !quantidade.isZero else { return (Textos.t("Digite um valor"), false) }
         if passou { return (preencher(Textos.t("Saldo de %@ insuficiente na %@"), moeda.symbol, de.name), false) }
         if cotando, opcoes.isEmpty { return (Textos.t("Cotando a ponte"), false) }
-        return (Textos.t("Revisar ponte"), carteira?.isWatchOnly == false && escolhida != nil)
+        // Antes da primeira leitura das ordens desta carteira o livre ainda nao as desconta (14/12/2026, como no iOS): o botao
+        // fica desligado com o titulo de sempre, e o indicador na linha do saldo diz que esta lendo (`lendoOrdens`).
+        // Pentest de 15/12/2026, M3: tambem com a leitura das ordens da rede de saida falhando, ate a graca de 20 s.
+        return (Textos.t("Revisar ponte"), carteira?.isWatchOnly == false && escolhida != nil && !Ordens.shared.pendente(rede: de.id))
     }
 
     // MARK: Revisar
@@ -741,6 +752,10 @@ final class Ponte: @unchecked Sendable {
         let emMoedaQueChega: Double?
         let chegaTexto: String
         let saldo: String?
+        /// As ordens abertas desta carteira ainda nao foram lidas: a linha do saldo leva o indicador girando (14/12/2026).
+        let lendoOrdens: Bool
+        /// M3: a leitura das ordens da rede de saida falha ha 20 s ou mais: a nota acima do botao.
+        let notaDasOrdens: String?
         let temSaldo: Bool
         let passou: Bool
         let chave: String
@@ -769,6 +784,8 @@ final class Ponte: @unchecked Sendable {
 
     func estado() -> Estado {
         let todos = registros()
+        // A ponte nao tem a lista de ordens na tela: a primeira leitura da carteira sai daqui (14/12/2026).
+        Ordens.shared.lerSeFaltar()
         return trava.withLock {
             acompanharCarteira()
             sugerir()
@@ -796,7 +813,8 @@ final class Ponte: @unchecked Sendable {
             valor: textoDoValor, versaoDoValor: versaoDoValor,
             emMoedaQueSai: emMoeda(quantidade, casasQueSaem), emMoedaQueChega: emMoeda(opcao?.minimumReceived, casasQueChegam),
             chegaTexto: opcao.map { Fmt.decimalSimples($0.minimumReceived, casas: casasQueChegam) } ?? "",
-            saldo: textoDoSaldo,
+            saldo: textoDoSaldo, lendoOrdens: ativoQueSai != nil && Ordens.shared.pendente(rede: de.id),
+            notaDasOrdens: ativoQueSai == nil ? nil : Ordens.shared.notaSemLeitura(rede: de.id),
             temSaldo: !saldo.isZero, passou: passou, chave: chave,
             podeCotar: carteira?.isWatchOnly == false && !(quantidade ?? BigUInt()).isZero,
             cotando: cotando,
@@ -901,7 +919,7 @@ final class Ponte: @unchecked Sendable {
                 + [Troca.Estado.Linha(rotulo: Textos.t("Carteira"), valor: carteira?.name ?? "")],
             // Outra chave ou contrato no controle desta conta vem primeiro (auditoria 8, 14/11/2026): a operacao segue, com o aviso.
             avisos: (avisoDoMinimo.map { [$0] } ?? []) + (carteira?.foreignControl(on: plano.chain).map { [$0.message] } ?? [])
-                + review.warnings.map { Envio.textoDoAviso($0, chain: plano.chain, tipo: .tag) },
+                + review.warnings.filter(\.shownInReview).map { Envio.textoDoAviso($0, chain: plano.chain, tipo: .tag) },
             transacoes: review.transactionCount, nota: Textos.t("Não feche o app até terminar."), erro: erroDaRevisao,
             // A ponte fecha pelo erro da revisao (o destino marcado ou nao lido), e nao por aqui.
             fechada: nil, removerContrato: ContratosInstalados.alvo(carteira, em: plano.chain)

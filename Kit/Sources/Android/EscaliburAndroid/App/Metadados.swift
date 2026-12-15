@@ -51,6 +51,9 @@ struct Metadata: Codable, Equatable {
     var balanceCache: [UUID: [String: ChainBalance]] = [:]
     var quoteCache: [String: Quote] = [:]
     var cachedAt: Date?
+    /// A hora de cada cotacao do `quoteCache`, pela mesma chave (`LastKnownQuotes`, o mesmo campo do iOS, 15/12/2026).
+    /// Opcional para os metadados gravados antes dele (a cotacao sem hora leva a do `cachedAt`).
+    var quoteDates: [String: Date]?
     var responsibilityAccepted: Date?
     var responsibilityVersion: Int?
     var customAssets: [Asset]?

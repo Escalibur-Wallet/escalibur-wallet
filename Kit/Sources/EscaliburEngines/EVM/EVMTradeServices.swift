@@ -28,13 +28,21 @@ protocol EVMTradeChainReading: Sendable {
     func cowFilledAmount(chain: Chain, uid: [UInt8]) async throws -> BigUInt
     /// O tempo do ultimo bloco, o menor de duas fontes.
     func latestBlockTimestamp(chain: Chain) async throws -> UInt64
+    /// O tempo do ultimo bloco, o maior de duas fontes que concordam: so a hora do aceite do cancelamento fora da cadeia
+    /// (pentest de 15/12/2026, A12).
+    func newestBlockTimestamp(chain: Chain) async throws -> UInt64
     /// As leituras da prova do cancelamento da CoW e do "Refazer quando vencer" (os padroes, logo abaixo, recusam).
     func cowFilledAmountStrict(chain: Chain, uid: [UInt8]) async throws -> BigUInt
     func cowCancelBase(chain: Chain, uid: [UInt8]) async throws -> CoWCancelBase
     func cowCancelOutcome(chain: Chain, owner: EVMAddress, uid: [UInt8], transaction: String, base: CoWCancelBase) async throws -> OneInchCancelOutcome
     func latestBlockNumber(chain: Chain) async throws -> UInt64
+    /// A prova do cancelamento fora da cadeia da CoW (14/12/2026): o `filledAmount(uid)` num bloco definitivo nas duas fontes,
+    /// com tempo de pelo menos `notBefore`; nil, o bloco definitivo ainda e anterior (`TradeStateReader.cowFilledAmountFinal`).
+    func cowFilledAmountFinal(chain: Chain, uid: [UInt8], notBefore: UInt64) async throws -> CoWFinalFill?
     /// A transferencia comum do token perde valor (`TradeStateReader.transferLosesAmount`)? `nil`: nada e afirmado.
     func transferLosesAmount(chain: Chain, token: EVMAddress) async throws -> Bool?
+    /// O mesmo, com o motivo quando nao responde (`TradeStateReader.transferProbe`, 15/12/2026).
+    func transferProbe(chain: Chain, token: EVMAddress) async throws -> TransferFeeProbe.Answer
     /// A taxa que o token cobra em cada transferencia (`TradeStateReader.transferFee`). `nil`: nada medido.
     func transferFee(chain: Chain, token: EVMAddress) async throws -> TransferFeeReading?
     /// So para cotar: baseFee e gorjetas, sem o endereco do dono (`TradeStateReader.quoteFees`).
@@ -117,13 +125,28 @@ extension EVMTradeChainReading {
         throw TradeStateError.badResponse("cancelamento da CoW")
     }
 
+    /// O padrao dos leitores de teste: o tempo de sempre (uma fonte so, nos testes).
+    func newestBlockTimestamp(chain: Chain) async throws -> UInt64 {
+        try await latestBlockTimestamp(chain: chain)
+    }
+
     /// O ultimo bloco, o menor de duas fontes.
     func latestBlockNumber(chain: Chain) async throws -> UInt64 {
         throw TradeStateError.badResponse("eth_blockNumber")
     }
 
+    /// Sem a leitura do bloco definitivo, erro: o cancelamento fora da cadeia nunca se prova sem ela.
+    func cowFilledAmountFinal(chain: Chain, uid: [UInt8], notBefore: UInt64) async throws -> CoWFinalFill? {
+        throw TradeStateError.badResponse("bloco definitivo")
+    }
+
     /// Sem a sonda (os testes com respostas gravadas), nada e afirmado.
     func transferLosesAmount(chain: Chain, token: EVMAddress) async throws -> Bool? { nil }
+
+    /// Os leitores que so tem a resposta em `Bool?` (os testes): sem resposta e `unanswered`, nunca um motivo permanente.
+    func transferProbe(chain: Chain, token: EVMAddress) async throws -> TransferFeeProbe.Answer {
+        TransferFeeProbe.Answer(try await transferLosesAmount(chain: chain, token: token))
+    }
 
     /// Sem a sonda da taxa (os testes com respostas gravadas), nada e medido.
     func transferFee(chain: Chain, token: EVMAddress) async throws -> TransferFeeReading? { nil }
@@ -533,9 +556,16 @@ typealias EVMMarketPriceOracle = MarketPriceOracle
 struct EVMConfirmationPolicy: Sendable {
     let interval: Duration
     let attempts: Int
+    /// O prazo da espera inteira pelo relogio (14/12/2026). Antes so as tentativas limitavam: cada uma leva a pausa MAIS a
+    /// leitura do recibo (tres operadores, o 429 dos RPCs publicos), e as 200 de "cerca de cinco minutos" viravam 13 minutos
+    /// num envio nas duas. Passado o prazo, o mesmo fim de quando as tentativas acabam (`prerequisiteTimedOut`).
+    var deadline: Duration = .seconds(300)
+    /// O relogio e a pausa da espera: no app, os de verdade; os testes dao os deles, sem esperar.
+    var clock: @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now }
+    var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 
-    /// Ate cerca de cinco minutos, perguntando a cada 1,5 segundo: nas redes de bloco
-    /// rapido a autorizacao confirma em poucos segundos, e a ordem nao deve esperar mais.
+    /// Ate cinco minutos (o prazo, ou as tentativas, o que vier primeiro), perguntando a cada 1,5 segundo: nas redes de
+    /// bloco rapido a autorizacao confirma em poucos segundos, e a ordem nao deve esperar mais.
     static let standard = EVMConfirmationPolicy(interval: .milliseconds(1_500), attempts: 200)
 }
 
@@ -638,6 +668,9 @@ struct EVMTradeServices: Sendable {
     var cancelMemory: OneInchCancelMemory = .shared
     /// Onde cada ordem da 1inch foi vista aberta (`OneInchFillMemory`): o do processo no app.
     var fillMemory: OneInchFillMemory = .shared
+    /// Os envios da 1inch em curso neste processo e as ordens ja tentadas (`OneInchOrderRecords.SendState`, 14/12/2026): o do
+    /// processo no app; os testes, cada motor o seu.
+    var oneInchSendState: OneInchOrderRecords.SendState = .shared
     /// A lista da 1inch guardada por 5 minutos (`OneInchOrdersCache`).
     var oneInchOrders = OneInchOrdersCache()
     /// O que os livros disseram de cada par (`LimitSupportCache`).

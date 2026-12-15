@@ -1802,6 +1802,19 @@ enum FilaDeNonces {
         }
     }
 
+    /// Pentest de 15/12/2026, N4 (o `NonceQueue.forget` do iOS): as transacoes anotadas que com certeza nunca foram transmitidas
+    /// (o lote parou antes delas) saem da fila, ja ou no proximo destravar, para o nonce delas nao segurar a conta.
+    static func esquecer(carteira: UUID, rede: Chain, endereco: String, hashes: [String]) {
+        guard rede.family == .evm, !hashes.isEmpty else { return }
+        let chave = chave(carteira: carteira, rede: rede, endereco: endereco)
+        let fora = Set(hashes.map { $0.lowercased() })
+        Sessao.shared.alterarOuDepois { metadata in
+            guard var entradas = metadata.pendingEVM?[chave] else { return }
+            entradas.removeAll { fora.contains($0.hash.lowercased()) }
+            metadata.pendingEVM?[chave] = entradas.isEmpty ? nil : entradas
+        }
+    }
+
     static func podar(carteira: UUID, rede: Chain, endereco: String) async {
         let chave = chave(carteira: carteira, rede: rede, endereco: endereco)
         guard rede.family == .evm, let entradas = Sessao.shared.metadata.pendingEVM?[chave], !entradas.isEmpty,

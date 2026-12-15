@@ -393,7 +393,10 @@ final class AppSession {
         // A moeda dos precos segue a unidade de Ativos. Metadados de antes de 12/10/2026
         // podiam ter as duas diferentes (Ajustes em real, Ativos em dolar).
         if metadata.settings.choose(metadata.settings.displayUnit) {
+            // As horas vao junto: sem o cache, a hora de uma cotacao da moeda antiga nao pode datar a da nova (pentest de
+            // 15/12/2026, D11).
             metadata.quoteCache = [:]
+            metadata.quoteDates = nil
             try? persist()
         }
         if !unlocked.accounts.isEmpty {
@@ -456,6 +459,9 @@ final class AppSession {
         onForget?(wallet)
         ActivityFeed.shared.forget(wallet)
         LimitRenewalCenter.shared.forget(wallet)
+        // As ordens abertas lidas (pentest de 15/12/2026, D4): nada da fria ou da de passphrase fica na memoria depois de
+        // travar, e a leitura em curso nao grava mais.
+        if let wallet { OpenOrdersBook.shared.forget(wallet: wallet) } else { OpenOrdersBook.shared.forgetAll() }
     }
 
     /// Os mapas por ativo (a cotacao por contrato, o reconhecimento de token e as logos) so com o que as carteiras que
@@ -463,13 +469,15 @@ final class AppSession {
     /// `keeping`: o que a leitura em curso tem na memoria e o cache de saldo ainda nao tem.
     static func pruneAssetMaps(_ metadata: inout Metadata, keeping extra: Set<String> = []) {
         let held = Set(metadata.balanceCache.values.flatMap(\.values).flatMap { balance in
-            balance.holdings.map(\.asset.id) + (balance.unlisted ?? []).map(\.asset.id)
+            balance.holdings.map(\.asset.id) + (balance.carried ?? []).map(\.asset.id) + (balance.unlisted ?? []).map(\.asset.id)
         }).union(extra)
         metadata.recognizedTokens = metadata.recognizedTokens?.filter { held.contains($0.key) }
         metadata.unrecognizedChecks = metadata.unrecognizedChecks?.filter { held.contains($0.key) }
         metadata.tokenLogos = metadata.tokenLogos?.filter { held.contains($0.key) }
         let prefix = Portfolio.contractQuotePrefix
         metadata.quoteCache = metadata.quoteCache.filter { key, _ in !key.hasPrefix(prefix) || held.contains(String(key.dropFirst(prefix.count))) }
+        let cache = metadata.quoteCache
+        metadata.quoteDates = metadata.quoteDates?.filter { cache[$0.key] != nil }
     }
 
     /// O que terminou depois de o app travar e precisa ir para os metadados: a ponte ou a ordem

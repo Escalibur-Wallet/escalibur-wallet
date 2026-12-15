@@ -697,7 +697,7 @@ extension HTTPClient {
     func performOnAndroid(_ request: URLRequest, url: URL, through transport: AndroidTransport.Functions?, limit: Int, keepsRefusal: Bool) async throws -> Data {
         // Sem transporte instalado nenhuma requisicao sai: nao ha volta para a libcurl.
         guard let transport else { throw Failure.offline }
-        guard let outgoing = AndroidTransport.outgoing(request, limit: limit) else { throw Failure.invalidResponse }
+        guard let outgoing = AndroidTransport.outgoing(request, limit: limit, keepsRefusal: keepsRefusal) else { throw Failure.invalidResponse }
         let id = outgoing.id
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in

@@ -122,6 +122,34 @@ public enum TransferFeeReading: Sendable, Equatable {
 }
 
 extension TransferFeeProbe {
+    /// A resposta da sonda da ordem limite (15/12/2026), com o motivo quando ela nao responde. `unavailableOnNetwork` e
+    /// `noPair` nao mudam tentando de novo: a rede sem a v2 na carteira (ou sem duas fontes que simulam), e o token sem par
+    /// v2 com a moeda embrulhada (ou com tao pouco nele que a sonda nao mede). `unanswered` e o resto (rede que falhou,
+    /// fontes que discordam): pode responder na proxima.
+    public enum Answer: Sendable, Equatable {
+        case loses, intact, unanswered, unavailableOnNetwork, noPair
+
+        /// O de antes, `Bool?`: so o que foi medido.
+        public init(_ loses: Bool?) {
+            switch loses {
+            case true?: self = .loses
+            case false?: self = .intact
+            case nil: self = .unanswered
+            }
+        }
+
+        public var loses: Bool? {
+            switch self {
+            case .loses: return true
+            case .intact: return false
+            case .unanswered, .unavailableOnNetwork, .noPair: return nil
+            }
+        }
+
+        /// A sonda nunca vai responder para este token nesta rede (tentar de novo nao muda).
+        public var isPermanent: Bool { self == .unavailableOnNetwork || self == .noPair }
+    }
+
     /// A sonda da troca imediata (pedido do dono em 08/12/2026, com o KISHU): o par do token manda `amount` a um endereco
     /// sorteado (a entrada da compra), que manda um oitavo a outro sorteado (transferencia comum) e um oitavo ao par (a
     /// entrada da venda). Cada chegada e lida pelo `balanceOf` do proprio token, antes e depois. Um oitavo deixa a conta

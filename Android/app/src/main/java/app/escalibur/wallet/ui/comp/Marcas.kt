@@ -146,9 +146,21 @@ object Logos {
         baixadas.evictAll()
         falhas.evictAll()
     }
-    /** O recuo: o que falhou nao e pedido de novo antes de 5 min, nunca em laco a cada redesenho. */
-    private val falhas = LruCache<String, Long>(512)
-    private const val RECUO_MS = 300_000L
+    /**
+     * O recuo: o que falhou nao e pedido de novo antes do prazo, nunca em laco a cada redesenho. O prazo cresce a cada falha seguida
+     * da mesma logo (`RECUOS_MS`) e a logo que chega zera (pedido do dono, 14/12/2026: antes eram 5 min ja na primeira falha, e um
+     * prazo estourado numa rede lenta deixava a moeda nas letras por 5 min). A mesma regra do iOS (`ImageLoader.retryDelays`).
+     */
+    private class Recuo(val ate: Long, val vezes: Int)
+    private val falhas = LruCache<String, Recuo>(512)
+    /** Depois da 1a, da 2a e da 3a falha em diante: 20 s, 60 s e 5 min. */
+    private val RECUOS_MS = longArrayOf(20_000L, 60_000L, 300_000L)
+
+    /**
+     * A marca da ultima lista do Mercado (a hora dela, "mercado.lista"): a logo que ainda nao tinha endereco (a lista veio do
+     * CoinPaprika, sem logo) e pedida de novo quando chega uma lista nova (14/12/2026).
+     */
+    var marcaDaLista by androidx.compose.runtime.mutableStateOf("")
     const val MAXIMO_DE_BYTES = 160 * 1024
     const val MAIOR_LADO = 2048
     const val LADO_MOSTRADO = 256
@@ -165,7 +177,11 @@ object Logos {
     suspend fun baixar(contexto: Context, id: String, ativo: String?): ImageBitmap? {
         baixadas.get(id)?.let { return it }
         val agora = System.currentTimeMillis()
-        falhas.get(id)?.let { if (agora - it < RECUO_MS) return null }
+        val anterior = falhas.get(id)
+        if (anterior != null && agora < anterior.ate) return null
+        // O nucleo ainda nao tem o endereco da logo desta moeda do Mercado ("semEndereco"): nao e falha, e a logo e pedida de
+        // novo com a proxima lista (`marcaDaLista`).
+        var semEndereco = false
         val imagem = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             // Ja baixada antes: do disco, sem rede. A guardada de menos de 96 px (a miniatura de 25 px da busca, de antes de
             // 29/11/2026) conta como faltando uma vez, como no iOS: a grande e baixada de novo; sem ela, fica a pequena.
@@ -176,6 +192,10 @@ object Logos {
                 if (ativo != null) app.escalibur.wallet.nucleo.Api.objeto("saldos.logoDeFora", org.json.JSONObject().put("ativo", ativo))
                 else app.escalibur.wallet.nucleo.Api.objeto("mercado.logo", org.json.JSONObject().put("id", id))
             }.getOrNull()
+            if (ativo == null && resposta?.optString("semEndereco") == "true") {
+                semEndereco = true
+                return@withContext guardada
+            }
             val bytes = resposta?.optString("imagem")?.takeIf { it.isNotEmpty() }
                 ?.let { runCatching { android.util.Base64.decode(it, android.util.Base64.NO_WRAP) }.getOrNull() }
             val bitmap = bytes?.let(::regravada) ?: return@withContext guardada
@@ -187,7 +207,17 @@ object Logos {
             }
             bitmap.asImageBitmap()
         }
-        if (imagem == null) falhas.put(id, agora) else baixadas.put(id, imagem)
+        when {
+            imagem != null -> {
+                falhas.remove(id)
+                baixadas.put(id, imagem)
+            }
+            semEndereco -> Unit
+            else -> {
+                val vezes = (anterior?.vezes ?: 0) + 1
+                falhas.put(id, Recuo(agora + RECUOS_MS[minOf(vezes, RECUOS_MS.size) - 1], vezes))
+            }
+        }
         return imagem
     }
 
@@ -267,7 +297,10 @@ fun LogoDaMoeda(
         androidx.compose.runtime.mutableStateOf(idDeFora?.let { Logos.baixada(it) })
     }
     if (idDeFora != null && deFora == null) {
-        androidx.compose.runtime.LaunchedEffect(idDeFora) { deFora = Logos.baixar(contexto, idDeFora, ativoDaLogo) }
+        // A moeda do Mercado (pelo id) pede de novo quando chega uma lista nova: a de antes podia ter vindo sem o endereco da logo
+        // (14/12/2026). O token pelo ativo, nao.
+        val marca = if (ativoDaLogo == null) Logos.marcaDaLista else ""
+        androidx.compose.runtime.LaunchedEffect(idDeFora, marca) { deFora = Logos.baixar(contexto, idDeFora, ativoDaLogo) }
     }
     val imagem = doPacote ?: deFora
     Box(modifier.size(tamanho)) {

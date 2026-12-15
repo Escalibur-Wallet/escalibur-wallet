@@ -51,19 +51,66 @@ extension CancellationWait {
     public static let replacementCancelFailed = kitText("O cancelamento da ordem anterior falhou na rede. Ela continua aberta, e a ordem nova não foi criada.")
     public static let replacementUnproven = kitText("Não deu para provar que a ordem anterior não executou antes do cancelamento. A ordem nova não foi criada. Confira o saldo e crie de novo, se quiser.")
 
+    /// Pentest de 15/12/2026, N4: a folga do registro do lote marcado "nunca transmitido" (`Replacement.cancelBroadcast`),
+    /// contada da gravacao (`cancelSavedAt`): a tela do lote transmite logo depois de gravar, e a espera do recibo de cada bloco
+    /// anterior dura ate `RenewBatchDriver.receiptDeadline`. Passada a folga com a marca ainda falsa, a transacao nunca saiu.
+    public static let neverBroadcastAfter: TimeInterval = 600
+
+    /// Pentest de 15/12/2026, I5: a hora do aceite do cancelamento fora da cadeia: a maior entre o relogio do aparelho e a hora
+    /// da rede lida logo depois do aceite, mas o relogio adiantado mais de 5 minutos da rede nao conta (vale a rede + 120 s).
+    /// Antes, sem teto, um relogio dias a frente adiava a prova (e a ordem nova) ate a desistencia. A rede lida DEPOIS do
+    /// aceite e sempre posterior a ele: a folga de 300 s da prova continua contada de uma hora nunca anterior ao aceite.
+    public static let deviceAheadCap: TimeInterval = 300
+    public static func offchainAcceptedAt(device: Date, chain: Date) -> Date {
+        device.timeIntervalSince(chain) > deviceAheadCap ? chain.addingTimeInterval(120) : max(device, chain)
+    }
+    public static let neverBroadcastNotice = kitText("O cancelamento desta ordem não chegou a ser enviado. Ela continua como estava, e nada foi criado no lugar.")
+    public static let pairNeverBroadcastNotice = kitText("O cancelamento destas ordens não chegou a ser enviado. As duas continuam como estavam, e nada foi criado no lugar.")
+
+    /// Pentest de 15/12/2026, N4: o aviso de saida do registro cujo cancelamento da 1inch nunca foi transmitido: a marca de
+    /// transmitido nunca gravada (a gravacao dela vem ANTES da transmissao), a folga passada, e a transacao sem recibo
+    /// (pendente ou desconhecida da rede; com recibo, vale a prova de sempre). nil: nao e o caso, segue a regra de sempre.
+    /// Quem tira o registro usa `LimitReplacements.droppingNeverBroadcast` (so sai o que ainda esta marcado assim).
+    public static func neverBroadcast(_ record: LimitRenewal, now: Date, status: @Sendable (String) async -> TransferStatus?) async -> String? {
+        guard let replacement = record.replacement, replacement.cancelBroadcast == false else { return nil }
+        guard now.timeIntervalSince(replacement.cancelSavedAt ?? replacement.savedAt) > neverBroadcastAfter else { return nil }
+        if let transaction = replacement.oneInchCancelTx, !transaction.isEmpty {
+            switch await status(transaction) {
+            case .confirmed?, .failed?: return nil
+            case .pending?, nil: break
+            }
+        }
+        // A CoW do par nunca sai sem a 1inch dele confirmada (correcao A do lote): as duas continuam.
+        return RenewOffchainMarker.isPair(replacement) ? pairNeverBroadcastNotice : neverBroadcastNotice
+    }
+
     /// Le, sem esperar, o estado da troca em curso: cada transacao de cancelamento (falhou: sai; pendente: espera), depois a
     /// prova da 1inch e a da CoW (as mesmas do passo 2 da revisao, `requireOneInchClosed` e `requireCoWCancelled`). So diz
     /// `ready` com as duas provadas; nada e montado nem assinado aqui.
+    ///
+    /// `oneInchRecords` e `twins` (14/12/2026, correcao do bug da renovacao com parte na 1inch): os registros do app, de onde
+    /// sai a transacao e a base do cancelamento da 1inch quando o registro da troca nao as tem (`resolvedOneInchCancel`).
+    /// `transactionStatus`: o estado de cada transacao de cancelamento; nil, o motor de envio da rede (os testes dao o deles).
     public static func replacementState(_ record: LimitRenewal, engine: any TradeEngine, account: DerivedAccount,
-                                        chain: Chain, now: Date = .now) async -> LimitReplacementState {
+                                        chain: Chain, now: Date = .now, oneInchRecords: [OneInchOrderRecord] = [],
+                                        twins: [DualLimitTwin] = [],
+                                        transactionStatus: (@Sendable (String) async -> TransferStatus?)? = nil) async -> LimitReplacementState {
         guard let replacement = record.replacement else { return .gone(replacementUnproven) }
         // M3 (revisao final de 08/12/2026): a troca nao fica pronta para sempre. Passadas 24 h, sai com aviso; o preco de entao
         // ja nao e o de agora.
         if now.timeIntervalSince(replacement.savedAt) > replacementReadyLifetime { return .gone(replacementExpired) }
-        let expired = now.timeIntervalSince(replacement.savedAt) > replacementGiveUp
+        // Pentest de 15/12/2026 (segunda passada, achado do modelo, semente 3763): a desistencia de 3 h conta tambem da hora do
+        // aceite da CoW fora da cadeia, quando ela so foi descoberta depois (a marca resolvida tarde). Antes, a hora gravada
+        // agora ja nascia vencida, e a troca saia "sem prova" sem a espera de 5 min que a prova pede. So espera mais: as 24 h
+        // de cima continuam.
+        let giveUpFrom = max(replacement.savedAt, replacement.cowCancelOffchainAt ?? replacement.savedAt)
+        let expired = now.timeIntervalSince(giveUpFrom) > replacementGiveUp
         let send = SendEngines.engine(for: chain)
-        for transaction in [replacement.oneInchCancelTx, replacement.cowCancelTx].compactMap({ $0 }) {
-            switch await send?.status(transaction, chain: chain) {
+        let status: @Sendable (String) async -> TransferStatus? = transactionStatus ?? { await send?.status($0, chain: chain) }
+        let oneInchCancel = resolvedOneInchCancel(replacement, records: oneInchRecords, twins: twins)
+        // O fora da cadeia da CoW nao tem transacao: so a da 1inch e a `invalidateOrder` entram aqui.
+        for transaction in [oneInchCancel?.transaction, replacement.cowCancelTx].compactMap({ $0 }) {
+            switch await status(transaction) {
             case .failed?: return .gone(replacementCancelFailed)
             case .confirmed?: continue
             case .pending?, nil: return expired ? .gone(replacementUnproven) : .waiting
@@ -77,13 +124,15 @@ extension CancellationWait {
         }
         if let slot = replacement.oneInchSlot {
             do {
-                if case .waitingFinality = try await engine.requireOneInchClosed(account: account, slot: slot, cancel: replacement.oneInchCancel) {
+                if case .waitingFinality = try await engine.requireOneInchClosed(account: account, slot: slot, cancel: oneInchCancel) {
                     return expired ? .gone(replacementUnproven) : .waiting
                 }
             } catch { return classify(error) }
         }
         if replacement.oldVenue != .oneInch {
             do {
+                // `cowCancel` diz como a antiga foi cancelada: a `invalidateOrder` (a prova da rede de sempre) ou fora da cadeia
+                // (a prova do lote, `requireCoWCancelledOffchain`). O motor escolhe pela referencia; nunca uma pela outra.
                 if case .waitingFinality = try await engine.requireCoWCancelled(account: account, cancel: replacement.cowCancel,
                                                                                 shownSold: replacement.shownSold) {
                     return expired ? .gone(replacementUnproven) : .waiting
@@ -91,6 +140,31 @@ extension CancellationWait {
             } catch { return classify(error) }
         }
         return .ready
+    }
+
+    /// A referencia do cancelamento da 1inch da antiga (so na 1inch, ou a irma de um par). A do registro da troca, se ela ja
+    /// tem a base; senao, a que o app gravou no registro da ordem da 1inch (`OneInchOrderRecord`), no das gemeas
+    /// (`DualLimitTwin`) ou na memoria deste processo (`OneInchCancelMemory`), SO pelo hash da antiga. Regras:
+    /// - so referencias com base (sem base, a prova nunca sai, e a do registro da troca fica como estava);
+    /// - o registro da troca com uma transacao: so a dos registros com a MESMA transacao;
+    /// - sem transacao no registro da troca: so se todos os registros apontam a mesma transacao (duas transacoes
+    ///   diferentes para o mesmo hash e duvida, e nada e escolhido).
+    /// A prova em si continua sendo a da rede (`requireOneInchClosed`): o recibo do dono ao contrato da 1inch e nenhum
+    /// `OrderFilled` desta ordem da base ate o bloco dele.
+    public static func resolvedOneInchCancel(_ replacement: LimitRenewal.Replacement, records: [OneInchOrderRecord],
+                                             twins: [DualLimitTwin]) -> OneInchCancelReference? {
+        let own = replacement.oneInchCancel
+        if let own, own.base != nil { return own }
+        guard let hash = (replacement.oldVenue == .oneInch ? replacement.oldOrderID : replacement.oneInchHash)?.lowercased() else { return own }
+        let stored = records.filter { $0.orderHash.lowercased() == hash }.compactMap { OneInchCancelReference(record: $0) }
+            + twins.filter { $0.oneInchHash.lowercased() == hash }.compactMap { OneInchCancelReference(twin: $0) }
+            + [OneInchCancelMemory.reference(hash: hash)].compactMap { $0 }
+        let usable = stored.filter { $0.hashText == hash && $0.base != nil }
+        if let own {
+            return usable.first { $0.transaction.lowercased() == own.transaction.lowercased() } ?? own
+        }
+        guard Set(usable.map { $0.transaction.lowercased() }).count == 1 else { return nil }
+        return usable.first { $0.proved } ?? usable.first
     }
 }
 

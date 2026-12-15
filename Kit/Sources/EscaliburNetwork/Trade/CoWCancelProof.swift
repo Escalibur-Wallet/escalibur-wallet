@@ -46,6 +46,37 @@ extension TradeStateReader {
         }.map(\.1)
     }
 
+    /// A leitura da prova do cancelamento FORA DA CADEIA ("Renovar todas" na quente, pedido do dono de 14/12/2026). O
+    /// `OrderCancellations` aceito pela CoW nao muda nada na rede: a ordem assinada continua valendo no contrato ate o
+    /// prazo, e so o `filledAmount(uid)` diz quanto ela vendeu. Esta leitura:
+    /// 1. o bloco definitivo de cada fonte (`OneInchFinality`, a mesma politica da prova da 1inch), e o MENOR deles: N,
+    ///    definitivo nas duas;
+    /// 2. o hash e o tempo de N nas duas fontes, iguais;
+    /// 3. o tempo de N anterior a `notBefore` (a hora do aceite mais a folga, decidida pelo motor): nil, ainda nao (nada e
+    ///    decidido, a espera le de novo);
+    /// 4. o `filledAmount(uid)` fixado pelo hash de N (EIP-1898), igual nas duas fontes.
+    /// Fontes discordando ou sem resposta: erro, e quem chama nunca trata a falta de leitura como "nao executou".
+    public func cowFilledAmountFinal(chain: Chain, uid: [UInt8], notBefore: UInt64) async throws -> CoWFinalFill? {
+        guard CoWProtocol.supports(chain), uid.count == CoWProtocol.uidLength else { throw TradeStateError.badResponse("uid") }
+        let heights = try await LiveOneInchProof(reader: self, chain: chain).finalHeights(OneInchFinality.policy(chain))
+        guard heights.count >= 2, let number = heights.min(), number > 0 else { throw TradeStateError.badResponse("bloco definitivo") }
+        struct Block: Decodable, Sendable { let hash: String; let timestamp: String }
+        let tag = "0x" + String(number, radix: 16)
+        let headers = try await collect(readProviders(chain), count: 2, what: "eth_getBlockByNumber") { provider in
+            let block = try await self.rpc(provider, chain: chain, "eth_getBlockByNumber", [.string(tag), .bool(false)], as: Block.self)
+            guard block.hash.hasPrefix("0x"), Hex.decode(String(block.hash.dropFirst(2)))?.count == 32,
+                  let time = BigUInt(hex: block.timestamp)?.uint64, time > 0 else { throw TradeStateError.badResponse("bloco definitivo") }
+            return "\(block.hash.lowercased())|\(time)"
+        }.map(\.1)
+        guard headers.count >= 2, Set(headers).count == 1, let parts = headers.first?.split(separator: "|"), parts.count == 2,
+              let time = UInt64(parts[1]) else { throw TradeStateError.sourcesDisagree("bloco definitivo") }
+        let hash = String(parts[0])
+        guard time >= notBefore else { return nil }
+        let values = try await cowFilledAmounts(chain: chain, uid: uid, block: .object(["blockHash": .string(hash)]))
+        guard values.count >= 2, Set(values).count == 1 else { throw TradeStateError.sourcesDisagree("filledAmount") }
+        return CoWFinalFill(filled: values[0], block: number, timestamp: time)
+    }
+
     /// O ultimo bloco, o menor de duas fontes.
     public func latestBlockNumber(chain: Chain) async throws -> UInt64 {
         let latest = try await collect(readProviders(chain), count: 2, what: "eth_blockNumber") { provider in
@@ -98,6 +129,20 @@ extension TradeStateReader {
             start = end + 1
         }
         return false
+    }
+}
+
+/// O `filledAmount(uid)` num bloco definitivo nas duas fontes (`TradeStateReader.cowFilledAmountFinal`): o valor, o bloco e
+/// o tempo dele.
+public struct CoWFinalFill: Sendable, Equatable {
+    public let filled: BigUInt
+    public let block: UInt64
+    public let timestamp: UInt64
+
+    public init(filled: BigUInt, block: UInt64, timestamp: UInt64) {
+        self.filled = filled
+        self.block = block
+        self.timestamp = timestamp
     }
 }
 

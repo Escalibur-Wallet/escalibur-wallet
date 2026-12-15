@@ -2,6 +2,8 @@ package app.escalibur.wallet.ui.mercado
 
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.ui.draw.alpha
 import app.escalibur.wallet.ui.comp.GraficoCarregando
 import app.escalibur.wallet.ui.comp.PuxarParaAtualizar
@@ -42,7 +44,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -61,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -92,6 +94,11 @@ import app.escalibur.wallet.ui.receber.FluxoDeReceber
 import app.escalibur.wallet.ui.receber.ResultadoDaBusca
 import app.escalibur.wallet.ui.receber.idsAchados
 import app.escalibur.wallet.ui.receber.lembrarBuscaGeral
+import app.escalibur.wallet.ui.receber.LinhaDoContrato
+import app.escalibur.wallet.ui.receber.ehContrato
+import app.escalibur.wallet.ui.receber.lembrarBuscaPorContrato
+import app.escalibur.wallet.ui.receber.linhasDoContrato
+import app.escalibur.wallet.ui.carteira.AdicionarMoedaCustom
 import app.escalibur.wallet.ui.receber.resultadosDaBuscaGeral
 import app.escalibur.wallet.ui.t
 import app.escalibur.wallet.ui.textos
@@ -102,6 +109,7 @@ import app.escalibur.wallet.ui.tema.Raio
 import app.escalibur.wallet.ui.tema.Tipo
 import app.escalibur.wallet.ui.tema.estilo
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.Date
@@ -161,6 +169,8 @@ fun TelaDoMercado() {
         favoritas = resposta.optJSONArray("favoritas").textos()
         Favoritas.ids = favoritas.toSet()
         val quando = resposta.data("atualizado")
+        // A lista nova: a logo que ainda nao tinha endereco e pedida de novo (`LogoDaMoeda`, 14/12/2026).
+        app.escalibur.wallet.ui.comp.Logos.marcaDaLista = resposta.optString("fonte") + "|" + resposta.optString("atualizado")
         velho = if (resposta.optBoolean("velho")) quando else null
         rodape = quando?.let { t("Dados de mercado: %@, às %@", resposta.optString("fonte"), Formato.carimbo(it)) }
     }
@@ -185,6 +195,10 @@ fun TelaDoMercado() {
         .mapNotNull { id -> moedas.firstOrNull { it.id == id } }
     // A achada so pelo CoinPaprika vai ao Receber, e a so de observar nao recebe pelo app (pedido do dono, 22/10/2026).
     val observacao = App.estado.carteira?.observacao == true
+    // O contrato colado (pedido do dono, 14/12/2026): a moeda pelo que o aparelho ja sabe, sem rede; com o id do CoinGecko, a
+    // pagina dela; sem, a linha que abre o Adicionar moeda.
+    val porContrato = lembrarBuscaPorContrato(termo, "mercado")
+    val contrato = porContrato != null && porContrato.ehContrato(termo)
 
     var puxando by remember { mutableStateOf(false) }
     PuxarParaAtualizar(puxando, { puxando = true; escopo.launch { try { carregar() } finally { puxando = false } } }, Modifier.fillMaxSize().background(Paleta.vazio)) {
@@ -199,51 +213,56 @@ fun TelaDoMercado() {
                 for (opcao in Ordem.entries) Chip(opcao.titulo, ordem == opcao) { if (moedas.isNotEmpty()) ordem = opcao }
             }
         }
-        when {
-            moedas.isEmpty() && (carregando || !falhou) -> items(8) {
-                Row(Modifier.fillMaxWidth().heightIn(min = Altura.linha).padding(horizontal = Espaco.margem).padding(top = if (it == 0) Espaco.sm else 0.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
-                    Box(Modifier.size(40.dp).clip(CircleShape).background(Paleta.corpo))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { Esqueleto(48.dp); Esqueleto(88.dp) }
-                    Esqueleto(72.dp, 16.dp)
-                    Esqueleto(72.dp, 28.dp)
-                }
-            }
-            moedas.isEmpty() && falhou -> item {
-                // O Mercado sem nenhuma fonte de preco: a linha do grafico carregando, o que aconteceu,
-                // de onde os precos vem e o tentar de novo. Centrado e sem cartao: e a tela inteira.
-                Column(Modifier.fillMaxWidth().padding(horizontal = Espaco.margem).padding(top = 72.dp), horizontalAlignment = Alignment.CenterHorizontally,
-                       verticalArrangement = Arrangement.spacedBy(Espaco.sm)) {
-                    Box(Modifier.widthIn(max = 280.dp).fillMaxWidth().height(104.dp).padding(bottom = Espaco.sm)) { GraficoCarregando(folga = 10.dp) }
-                    Text(t("Não foi possível carregar o mercado agora"), style = estilo(Tipo.titulo), color = Paleta.tinta, textAlign = TextAlign.Center)
-                    Text(t("Os preços vêm do CoinGecko e, quando ele não responde, do CoinPaprika. Nenhum dos dois respondeu. Confira a internet e tente de novo."),
-                         style = estilo(Tipo.corpo), color = Paleta.tintaSuave, textAlign = TextAlign.Center)
-                    BotaoSecundario(t("Tentar de novo"), Modifier.widthIn(max = 220.dp).padding(top = Espaco.md)) { escopo.launch { carregar() } }
-                }
-            }
-            else -> {
-                velho?.let { quando ->
-                    item {
-                        Faixa(TipoDeFaixa.neutra, t("Sem conexão com os dados de mercado agora."), Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.md),
-                              mensagem = t("Mostrando os preços de %@.", Formato.carimbo(quando)), tituloDaAcao = t("Tentar de novo")) { escopo.launch { carregar() } }
+        if (contrato) {
+            item { Spacer(Modifier.height(Espaco.sm)) }
+            linhasDoContrato(porContrato, anel = Paleta.vazio) { abrirContrato(it, moedas) }
+        } else {
+            when {
+                moedas.isEmpty() && (carregando || !falhou) -> items(8) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = Altura.linha).padding(horizontal = Espaco.margem).padding(top = if (it == 0) Espaco.sm else 0.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
+                        Box(Modifier.size(40.dp).clip(CircleShape).background(Paleta.corpo))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { Esqueleto(48.dp); Esqueleto(88.dp) }
+                        Esqueleto(72.dp, 16.dp)
+                        Esqueleto(72.dp, 28.dp)
                     }
                 }
-                item { Spacer(Modifier.height(Espaco.sm)) }
-                if (marcadas.isNotEmpty()) {
-                    item { TituloDeSecao(t("Favoritas")) }
-                    items(marcadas, key = { "f" + it.id }) { LinhaDoMercado(it, moeda, Modifier.animateItem()) { abrir(it) } }
-                    item { TituloDeSecao(t("Todas")) }
+                moedas.isEmpty() && falhou -> item {
+                    // O Mercado sem nenhuma fonte de preco: a linha do grafico carregando, o que aconteceu,
+                    // de onde os precos vem e o tentar de novo. Centrado e sem cartao: e a tela inteira.
+                    Column(Modifier.fillMaxWidth().padding(horizontal = Espaco.margem).padding(top = 72.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                           verticalArrangement = Arrangement.spacedBy(Espaco.sm)) {
+                        Box(Modifier.widthIn(max = 280.dp).fillMaxWidth().height(104.dp).padding(bottom = Espaco.sm)) { GraficoCarregando(folga = 10.dp) }
+                        Text(t("Não foi possível carregar o mercado agora"), style = estilo(Tipo.titulo), color = Paleta.tinta, textAlign = TextAlign.Center)
+                        Text(t("Os preços vêm do CoinGecko e, quando ele não responde, do CoinPaprika. Nenhum dos dois respondeu. Confira a internet e tente de novo."),
+                             style = estilo(Tipo.corpo), color = Paleta.tintaSuave, textAlign = TextAlign.Center)
+                        BotaoSecundario(t("Tentar de novo"), Modifier.widthIn(max = 220.dp).padding(top = Espaco.md)) { escopo.launch { carregar() } }
+                    }
                 }
-                items(outras, key = { "m" + it.id }) { LinhaDoMercado(it, moeda, Modifier.animateItem()) { abrir(it) } }
-                items(achadasPeloId, key = { "a" + it.id }) { LinhaDoMercado(it, moeda, Modifier.animateItem()) { abrir(it) } }
+                else -> {
+                    velho?.let { quando ->
+                        item {
+                            Faixa(TipoDeFaixa.neutra, t("Sem conexão com os dados de mercado agora."), Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.md),
+                                  mensagem = t("Mostrando os preços de %@.", Formato.carimbo(quando)), tituloDaAcao = t("Tentar de novo")) { escopo.launch { carregar() } }
+                        }
+                    }
+                    item { Spacer(Modifier.height(Espaco.sm)) }
+                    if (marcadas.isNotEmpty()) {
+                        item { TituloDeSecao(t("Favoritas")) }
+                        items(marcadas, key = { "f" + it.id }) { LinhaDoMercado(it, moeda, Modifier.animateItem()) { abrir(it) } }
+                        item { TituloDeSecao(t("Todas")) }
+                    }
+                    items(outras, key = { "m" + it.id }) { LinhaDoMercado(it, moeda, Modifier.animateItem()) { abrir(it) } }
+                    items(achadasPeloId, key = { "a" + it.id }) { LinhaDoMercado(it, moeda, Modifier.animateItem()) { abrir(it) } }
+                }
             }
+            // A pesquisa geral, como em Receber: o que casa fora das maiores, depois da lista.
+            resultadosDaBuscaGeral(
+                buscaGeral, termo, moedas.map { it.id }.toSet(), filtradas.isEmpty() && achadasPeloId.isEmpty(), separarVerificadas = true,
+                textoDaFalha = t("O CoinGecko não respondeu agora. Aparecem só as moedas da lista."),
+                inerte = { observacao && it.id.startsWith("paprika:") },
+            ) { abrirResultado(it) }
         }
-        // A pesquisa geral, como em Receber: o que casa fora das maiores, depois da lista.
-        resultadosDaBuscaGeral(
-            buscaGeral, termo, moedas.map { it.id }.toSet(), filtradas.isEmpty() && achadasPeloId.isEmpty(), separarVerificadas = true,
-            textoDaFalha = t("O CoinGecko não respondeu agora. Aparecem só as moedas da lista."),
-            inerte = { observacao && it.id.startsWith("paprika:") },
-        ) { abrirResultado(it) }
         if (moedas.isNotEmpty()) {
             rodape?.let { item { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaApagada, textAlign = TextAlign.Center,
                                       modifier = Modifier.fillMaxWidth().padding(top = Espaco.lg)) } }
@@ -253,6 +272,25 @@ fun TelaDoMercado() {
 }
 
 private fun abrir(moeda: MoedaDeMercado) { Navegacao.abrir { DetalheDaMoeda(moeda) } }
+
+/**
+ * Tocou numa linha do contrato colado: com o id do CoinGecko (o da lista verificada, ou o que a lista de dentro do app confirma no
+ * contrato), a pagina da moeda, que le o preco por esse id e nunca pelo contrato; sem id, o Adicionar moeda com o contrato, que so
+ * le a rede ao abrir.
+ */
+private fun abrirContrato(linha: LinhaDoContrato, moedas: List<MoedaDeMercado>) {
+    val ativo = linha.ativo
+    val id = linha.moeda
+    if (ativo != null && id != null && !linha.imita) {
+        val daLista = moedas.firstOrNull { it.id == id }
+        if (daLista != null) abrir(daLista) else Navegacao.abrir { DetalheDaMoeda(ResultadoDaBusca(id, ativo.simbolo, ativo.nome)) }
+        return
+    }
+    Navegacao.folha { AdicionarMoedaCustom(inicial = linha.contrato, rede = linha.rede) { Navegacao.fechar() } }
+}
+
+/** As esperas entre os pedidos do detalhe da moeda com a pagina aberta (o `retryDelays` do iOS): a ultima se repete. */
+private val ESPERAS_DO_DETALHE_MS = longArrayOf(5_000L, 15_000L, 30_000L, 60_000L)
 
 /**
  * Tocou numa moeda da pesquisa geral: a pagina dela no Mercado, pelo id do CoinGecko. A achada so pelo CoinPaprika (o CoinGecko
@@ -277,11 +315,16 @@ private fun LinhaDoMercado(m: MoedaDeMercado, moeda: String, modifier: Modifier 
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.sm),
     ) {
         LogoDaMoeda(m.id, m.simbolo, 40.dp)
+        // O nome e o simbolo ficam com a largura que sobra (15/12/2026, como no iOS): antes o preco tinha 120 dp fixos e o
+        // nome longo era cortado com espaco vazio ao lado do preco. O preco e a variacao sao medidos antes (sem peso), na
+        // largura deles; o simbolo encolhe ate 80% antes de cortar, e cada um fica numa linha.
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(m.simbolo, style = estilo(Tipo.linha), color = Paleta.tinta, maxLines = 1)
-            Text(m.nome, style = estilo(Tipo.nota), color = Paleta.tintaSuave, maxLines = 1)
+            val doSimbolo = estilo(Tipo.linha).copy(color = Paleta.tinta)
+            BasicText(m.simbolo, style = doSimbolo, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                autoSize = TextAutoSize.StepBased(minFontSize = doSimbolo.fontSize * 0.8f, maxFontSize = doSimbolo.fontSize, stepSize = 0.5.sp))
+            Text(m.nome, style = estilo(Tipo.nota), color = Paleta.tintaSuave, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Text(Formato.preco(m.preco, moeda), style = estilo(Tipo.linha), color = Paleta.tinta, maxLines = 1, textAlign = TextAlign.End, modifier = Modifier.width(120.dp))
+        Text(Formato.preco(m.preco, moeda), style = estilo(Tipo.linha), color = Paleta.tinta, maxLines = 1, softWrap = false, textAlign = TextAlign.End)
         PilulaDeVariacao(m.variacao)
     }
 }
@@ -346,10 +389,25 @@ fun DetalheDaMoeda(m: MoedaDeMercado, daBusca: ResultadoDaBusca? = null) {
     val moeda = App.estado.moeda
     var detalhes by remember { mutableStateOf<JSONObject?>(null) }
     var carregando by remember { mutableStateOf(true) }
+    // Sem as duas fontes na hora em que a pagina abriu, o resto da pagina nunca aparecia ("Nao foi possivel carregar mais dados
+    // desta moeda agora", pedido do dono, 14/12/2026). Como o `keepLoading` do iOS: a primeira resposta aparece (a falha
+    // tambem, no rodape), e com a pagina aberta o detalhe e pedido de novo depois de 5, 15, 30 e 60 s, e dai a cada 60 s, ate
+    // chegar; as seguintes so trocam o que esta na tela quando trazem o detalhe. Sair da pagina ou trocar a moeda cancela.
     LaunchedEffect(m.id, moeda) {
         carregando = true
-        detalhes = runCatching { Api.objeto("mercado.detalhes", JSONObject().put("id", m.id).put("moeda", moeda)) }.getOrNull()
-        carregando = false
+        var tentativa = 0
+        while (true) {
+            val achado = runCatching { Api.objeto("mercado.detalhes", JSONObject().put("id", m.id).put("moeda", moeda)) }.getOrNull()
+            // Cancelado no meio do pedido: quem responde agora e o efeito novo, e este nao escreve por cima.
+            ensureActive()
+            if (tentativa == 0 || achado != null) {
+                detalhes = achado
+                carregando = false
+            }
+            if (achado != null) break
+            delay(ESPERAS_DO_DETALHE_MS[minOf(tentativa, ESPERAS_DO_DETALHE_MS.size - 1)])
+            tentativa++
+        }
     }
     // O que comprar e o que vender desta moeda, pelo nucleo: (comprar, vender).
     var troca by remember { mutableStateOf<Pair<String?, String?>>(null to null) }

@@ -296,16 +296,22 @@ struct ReceiveSheet: View {
                 .padding(.horizontal, Space.gutter).padding(.top, Space.md)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if !inWallet.isEmpty {
-                        sectionTitle(String(localized: "Na carteira"))
-                        ForEach(inWallet) { coinRow($0) }
-                    }
-                    if !others.isEmpty {
-                        if !inWallet.isEmpty || searching { sectionTitle(searching ? String(localized: "Verificadas") : String(localized: "Todas")) }
-                        ForEach(others) { coinRow($0) }
-                    }
-                    if searching {
-                        CoinSearchResults(query: query, listedIDs: listedIDs, nothingListed: filtered.isEmpty)
+                    if ContractSearch.isContract(query) {
+                        // O contrato colado (pedido do dono, 14/12/2026): a moeda pelo que o aparelho ja sabe, sem rede, nas redes
+                        // com conta; sem nada, a linha que abre o Adicionar moeda.
+                        ContractMatchRows(query: query, chains: ContractSearch.accountChains(session)) { openContract($0) }
+                    } else {
+                        if !inWallet.isEmpty {
+                            sectionTitle(String(localized: "Na carteira"))
+                            ForEach(inWallet) { coinRow($0) }
+                        }
+                        if !others.isEmpty {
+                            if !inWallet.isEmpty || searching { sectionTitle(searching ? String(localized: "Verificadas") : String(localized: "Todas")) }
+                            ForEach(others) { coinRow($0) }
+                        }
+                        if searching {
+                            CoinSearchResults(query: query, listedIDs: listedIDs, nothingListed: filtered.isEmpty)
+                        }
                     }
                 }
                 .padding(.top, Space.xs)
@@ -322,6 +328,24 @@ struct ReceiveSheet: View {
             }
         }
         #endif
+    }
+
+    /// O toque numa linha do contrato colado: a da lista verificada e a custom abrem o endereco delas; a da lista de dentro do
+    /// app abre o endereco dela nessa rede, como a moeda tocada na lista completa (sem rede: a moeda e a rede ja vem da lista de
+    /// dentro); a que a carteira tem fora da lista, a usada numa troca e a de buscar na rede abrem o Adicionar moeda com o
+    /// contrato, a pre-visualizacao de sempre.
+    private func openContract(_ match: ContractLookup.Match) {
+        switch match.source {
+        case .listed, .custom:
+            if let asset = match.asset, receivable.contains(where: { $0.id == asset.id }) { path.append(asset) }
+        case .catalog:
+            if let chain = match.chain, let list = EmbeddedCatalog.loaded,
+               let entry = ContractLookup.catalogEntry(chain: chain, kind: match.kind, list: list) {
+                path.append(CatalogPick(coin: entry.coin, network: entry.network))
+            }
+        case .held, .traded, .unknown:
+            adding = AddPick(preset: ContractAddPick(match).preset)
+        }
     }
 
     /// Uma moeda da lista de receber: com uma rede so (a linha nao diz "N redes"), direto para o QR (pedido do dono,

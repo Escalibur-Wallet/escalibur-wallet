@@ -21,7 +21,12 @@ import SwiftUI
 final class OpenOrdersBook {
     static let shared = OpenOrdersBook()
 
-    private(set) var orders: [OpenOrder] = []
+    /// A ultima leitura de cada carteira (14/12/2026): antes era uma lista so, vazia ate a primeira leitura e, depois de
+    /// trocar de carteira, com as ordens da outra; o "livre" da troca mostrava o saldo inteiro com tudo em ordens. A fria e a
+    /// de sessao entram pelo id delas, so na memoria.
+    private var byWallet: [UUID: [OpenOrder]] = [:]
+    /// As carteiras com uma leitura em curso (a da secao, ou `readIfNeeded`): a outra nao sai ao mesmo tempo.
+    private var reading: Set<UUID> = []
     /// Cancelamento enviado e ainda listado pela CoW: id da ordem e quando foi enviado.
     private(set) var cancelling: [String: Date] = [:]
 
@@ -29,11 +34,171 @@ final class OpenOrdersBook {
     /// resultado (terceira passada da auditoria de 03/11/2026).
     private(set) var cancelTransactions: [String: (transaction: String, chain: Chain)] = [:]
 
-    func update(_ orders: [OpenOrder]) {
-        self.orders = orders
-        let ids = Set(orders.map(\.id))
+    /// Pentest de 15/12/2026, D4: a hora da ultima leitura de cada carteira (a que terminou, mesmo com rede faltando), as
+    /// redes cuja leitura falhou nela e desde quando falham seguidas. `epoch` muda a cada `forget`: a leitura em curso que
+    /// comecou antes nao grava nada depois.
+    private var readAt: [UUID: Date] = [:]
+    private var unreadSince: [UUID: [String: Date]] = [:]
+    /// Pentest de 15/12/2026, L7: as redes em que a lista da 1inch desta carteira ja respondeu alguma vez nesta sessao.
+    private var oneInchListed: [UUID: Set<String>] = [:]
+    private(set) var epoch = 0
+    /// A leitura fica velha depois disto: `readIfNeeded` le de novo (a ponte, a edicao, a troca sem a secao na tela).
+    static let rereadAfter: TimeInterval = 120
+    /// Uma rede sem resposta: a nova tentativa sai depois disto.
+    static let retryUnreadAfter: TimeInterval = 5
+    /// Quanto tempo de falhas seguidas na rede da venda segura o botao e o indicador; depois, o botao liga com a nota de que
+    /// as ordens abertas nao foram lidas (nunca prende o dono para sempre).
+    static let unreadGrace: TimeInterval = 20
+
+    /// As ordens abertas da carteira na ultima leitura; vazia antes da primeira (`loaded(for:)` diz se ja houve).
+    func orders(for wallet: UUID?) -> [OpenOrder] {
+        wallet.flatMap { byWallet[$0] } ?? []
+    }
+
+    /// A primeira leitura das ordens desta carteira ja terminou (mesmo a que falhou de todo): ate la, o "livre" ainda nao
+    /// desconta as ordens abertas, e a troca e a ponte nao seguem.
+    func loaded(for wallet: UUID?) -> Bool {
+        wallet.map { byWallet[$0] != nil } ?? true
+    }
+
+    /// O "livre" desta rede ainda pode estar errado (pentest de 15/12/2026, D4): a primeira leitura nao terminou, ou a ultima
+    /// leitura desta rede falhou e as falhas comecaram ha menos de `unreadGrace`. Ali o botao espera e a linha do saldo gira,
+    /// em vez de tratar o preso como zero.
+    func ordersPending(for wallet: UUID?, chainID: String?, now: Date = Date()) -> Bool {
+        guard let wallet else { return false }
+        guard loaded(for: wallet) else { return true }
+        guard let chainID, let since = unreadSince[wallet]?[chainID] else { return false }
+        return now.timeIntervalSince(since) < Self.unreadGrace
+    }
+
+    /// A leitura das ordens desta rede falha ha `unreadGrace` ou mais: o botao ja liga, e a tela diz que as ordens abertas
+    /// nao foram lidas (o "livre" pode nao descontar todas).
+    func ordersUnread(for wallet: UUID?, chainID: String?, now: Date = Date()) -> Bool {
+        guard let wallet, let chainID, loaded(for: wallet), let since = unreadSince[wallet]?[chainID] else { return false }
+        return now.timeIntervalSince(since) >= Self.unreadGrace
+    }
+
+    /// L7: a lista da 1inch desta rede nunca respondeu nesta sessao (a falha dela na primeira leitura deixa de fora as ordens
+    /// da 1inch assinadas fora deste aparelho: o "livre" nao as desconta). `answered`: as redes em que ela respondeu agora.
+    func oneInchNeverListed(_ wallet: UUID, chainID: String, answered: Set<String> = []) -> Bool {
+        !(oneInchListed[wallet] ?? []).contains(chainID) && !answered.contains(chainID)
+    }
+
+    func noteOneInchListed(_ wallet: UUID, chains: Set<String>, epoch: Int? = nil) {
+        if let epoch, epoch != self.epoch { return }
+        oneInchListed[wallet, default: []].formUnion(chains)
+    }
+
+    /// `unread`: as redes cuja leitura falhou nesta (nelas a lista ficou com a ultima conhecida). `epoch`: a leitura que
+    /// comecou antes de um `forget` nao grava (pentest de 15/12/2026, D4).
+    func update(_ orders: [OpenOrder], wallet: UUID, unread: Set<String> = [], epoch: Int? = nil, now: Date = Date()) {
+        if let epoch, epoch != self.epoch { return }
+        byWallet[wallet] = orders
+        noteRead(wallet, unread: unread, now: now)
+        // As marcas das ordens que ainda estao em alguma lista: a de outra carteira nao perde a dela.
+        let ids = Set(byWallet.values.flatMap { $0.map(\.id) })
         cancelling = cancelling.filter { ids.contains($0.key) }
         cancelTransactions = cancelTransactions.filter { ids.contains($0.key) }
+    }
+
+    /// A leitura que falhou de todo tambem conta como lida (nunca prende o dono): fica a ultima lista conhecida, ou nenhuma.
+    /// `unread`: as redes que ela tentou (todas falharam), para o botao esperar ate `unreadGrace`.
+    func markRead(_ wallet: UUID, unread: Set<String> = [], epoch: Int? = nil, now: Date = Date()) {
+        if let epoch, epoch != self.epoch { return }
+        if byWallet[wallet] == nil { byWallet[wallet] = [] }
+        noteRead(wallet, unread: unread, now: now)
+    }
+
+    private func noteRead(_ wallet: UUID, unread: Set<String>, now: Date) {
+        readAt[wallet] = now
+        let before = unreadSince[wallet] ?? [:]
+        unreadSince[wallet] = Dictionary(uniqueKeysWithValues: unread.map { ($0, before[$0] ?? now) })
+    }
+
+    /// `readIfNeeded` le: sem leitura, com a leitura velha (`rereadAfter`), ou com uma rede sem resposta (a cada
+    /// `retryUnreadAfter`).
+    func readDue(_ wallet: UUID, now: Date = Date()) -> Bool {
+        guard loaded(for: wallet), let at = readAt[wallet] else { return true }
+        let age = now.timeIntervalSince(at)
+        if age >= Self.rereadAfter || age < 0 { return true }
+        return !(unreadSince[wallet] ?? [:]).isEmpty && age >= Self.retryUnreadAfter
+    }
+
+    /// Esquece as ordens lidas de uma carteira (pentest de 15/12/2026, D4): ao travar, ao apagar tudo e ao remover a carteira
+    /// (`AppSession.forgetMemory`), nada da fria ou da de passphrase fica na memoria depois de o app travar. A leitura em
+    /// curso nao grava mais (`epoch`).
+    func forget(wallet: UUID) {
+        epoch &+= 1
+        let ids = Set((byWallet[wallet] ?? []).map(\.id))
+        byWallet[wallet] = nil
+        readAt[wallet] = nil
+        unreadSince[wallet] = nil
+        oneInchListed[wallet] = nil
+        reading.remove(wallet)
+        oneInchDiscovered = oneInchDiscovered.filter { !$0.hasPrefix(wallet.uuidString + "|") }
+        let left = Set(byWallet.values.flatMap { $0.map(\.id) })
+        cancelling = cancelling.filter { !ids.contains($0.key) || left.contains($0.key) }
+        cancelTransactions = cancelTransactions.filter { !ids.contains($0.key) || left.contains($0.key) }
+    }
+
+    /// O mesmo, de todas as carteiras.
+    func forgetAll() {
+        epoch &+= 1
+        byWallet = [:]
+        readAt = [:]
+        unreadSince = [:]
+        oneInchListed = [:]
+        reading = []
+        oneInchDiscovered = []
+        cancelling = [:]
+        cancelTransactions = [:]
+        signedCheckedAt = nil
+    }
+
+    func beginReading(_ wallet: UUID) { reading.insert(wallet) }
+
+    func endReading(_ wallet: UUID) { reading.remove(wallet) }
+
+    /// As redes com ordem limite em que a carteira tem conta, ligadas em Ajustes (as da secao de Ordens abertas).
+    static func limitChains(_ wallet: WalletMeta?, session: AppSession) -> [Chain] {
+        let disabled = session.metadata.settings.disabledChainIDs
+        return TradeEngines.chains.filter { chain in
+            !disabled.contains(chain.id) && wallet?.account(chain) != nil && TradeEngines.engine(for: chain)?.supportsLimitOrders == true
+        }
+    }
+
+    /// Onde a secao de Ordens abertas nao esta na tela (a ponte, a edicao de uma ordem): a primeira leitura da carteira sai
+    /// daqui, pela mesma leitura do `read`, para o "livre" descontar as ordens (14/12/2026). Com uma leitura ja feita, nada
+    /// sai; com a da secao em curso, espera por ela, e le so se ela parou sem terminar (a secao saiu da tela no meio). A
+    /// secao que terminar antes fica no lugar.
+    ///
+    /// Pentest de 15/12/2026, D4: le de novo com a leitura velha (`rereadAfter`) e, enquanto uma rede nao responde, a cada
+    /// `retryUnreadAfter` (`readDue`); depois de travar, `forget` ja zerou tudo. A rede que nao respondeu fica com a ultima
+    /// lista conhecida dela, como na secao. A leitura da secao que terminar no meio fica no lugar.
+    func readIfNeeded(wallet: WalletMeta, session: AppSession) async {
+        #if DEBUG
+        if DemoOpenOrders.holdsReading { return }
+        #endif
+        while reading.contains(wallet.id) {
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+        }
+        guard readDue(wallet.id) else { return }
+        let started = Date()
+        let epoch = self.epoch
+        reading.insert(wallet.id)
+        defer { reading.remove(wallet.id) }
+        let chains = Self.limitChains(wallet, session: session)
+        let checked = await readChecked(wallet: wallet, chains: chains, session: session)
+        guard !Task.isCancelled, epoch == self.epoch, session.phase == .unlocked else { return }
+        // A secao (ou outra leitura) terminou depois que esta comecou: a dela fica.
+        if let at = readAt[wallet.id], at > started { return }
+        let ids = Set(checked.orders.map { $0.id.lowercased() })
+        let kept = orders(for: wallet.id).filter { checked.unread.contains($0.chain.id) && !ids.contains($0.id.lowercased()) }
+        let marked = await SignedOrders.markingRefused(OpenOrder.newestFirst(checked.orders + kept))
+        guard !Task.isCancelled, epoch == self.epoch, session.phase == .unlocked else { return }
+        if let at = readAt[wallet.id], at > started { return }
+        update(marked, wallet: wallet.id, unread: checked.unread, epoch: epoch)
     }
 
     /// Marcar de novo sem a transacao (a tela que abriu a revisao) nao apaga a que ja estava.
@@ -97,11 +262,12 @@ final class OpenOrdersBook {
     func read(wallet: WalletMeta, chains: [Chain], session: AppSession) async -> [OpenOrder] {
         let read = await readChecked(wallet: wallet, chains: chains, session: session)
         let ids = Set(read.orders.map { $0.id.lowercased() })
-        return read.orders + orders.filter { read.unread.contains($0.chain.id) && !ids.contains($0.id.lowercased()) }
+        return read.orders + orders(for: wallet.id).filter { read.unread.contains($0.chain.id) && !ids.contains($0.id.lowercased()) }
     }
 
     /// A mesma leitura, sem a lista desta tela no lugar da rede que nao respondeu (A2, caca de bugs de 09/12/2026): a lista
-    /// desta tela nao e separada por carteira. `unread`: os ids das redes cuja leitura falhou; nelas, so as guardadas.
+    /// desta tela nao era separada por carteira ate 14/12/2026. `unread`: os ids das redes cuja leitura falhou; nelas, so as
+    /// guardadas.
     private func readChecked(wallet: WalletMeta, chains: [Chain], session: AppSession) async -> (orders: [OpenOrder], unread: Set<String>) {
         let results = await withTaskGroup(of: (Chain, [OpenOrder]?).self) { group in
             for chain in chains {
@@ -127,9 +293,10 @@ final class OpenOrdersBook {
 
     /// O que ainda falta vender nas ordens abertas que vendem este ativo (as com
     /// cancelamento enviado contam ate a rede confirmar: ate la elas ainda executam).
-    func lockedSell(_ asset: Asset) -> BigUInt {
+    /// As da carteira pedida (14/12/2026): a lista de outra carteira nao conta.
+    func lockedSell(_ asset: Asset, wallet: UUID?) -> BigUInt {
         // A guardada que o livro recusou de vez nao conta (`SignedOrders.locked`, o mesmo do Android).
-        SignedOrders.locked(orders, assetID: asset.id, chainID: asset.chainID)
+        SignedOrders.locked(orders(for: wallet), assetID: asset.id, chainID: asset.chainID)
     }
 }
 
@@ -148,6 +315,9 @@ struct OpenOrdersSection: View {
     @State private var visible = OpenOrdersSection.page
     static let page = 10
     @State private var load: Load = .loading
+    /// A carteira da lista em `load` (pentest de 15/12/2026, D5): logo depois de trocar de carteira, a lista ainda e da outra
+    /// e nao serve de `before` nem de reserva.
+    @State private var loadedWallet: UUID?
     /// As que sairam da lista nesta visita, com o andamento final.
     @State private var finished: [FinishedOrder] = []
 
@@ -174,6 +344,9 @@ struct OpenOrdersSection: View {
     /// "Renovar todas": a pergunta de onde, e as revisoes que faltam, uma por ordem (nas gemeas, o cancelamento da 1inch
     /// e depois a renovacao da CoW). Cancelar as duas usa a mesma fila.
     @State private var askingRenewAll = false
+    /// "Renovar todas" em lote na carteira quente (pedido do dono, 14/12/2026): a tela do lote (`RenewAllFlow`). A fria segue
+    /// a fila de revisoes de sempre (`startQueue`).
+    @State private var renewingAll: RenewAllFlow.Start?
     @State private var renewQueue: [TradeReviewFlow.Item] = []
     /// A espera da fase B do "Renovar todas" (B4, revisao final de 08/12/2026): para quando a lista de ordens sai da tela.
     @State private var renewalWait: Task<Void, Never>?
@@ -181,13 +354,7 @@ struct OpenOrdersSection: View {
     @State private var leftovers: [TradeAllowance] = []
 
     /// As redes com ordem limite em que a carteira tem conta, ligadas em Ajustes.
-    private var chains: [Chain] {
-        let disabled = session.metadata.settings.disabledChainIDs
-        return TradeEngines.chains.filter { chain in
-            !disabled.contains(chain.id) && session.selectedWallet?.account(chain) != nil
-                && TradeEngines.engine(for: chain)?.supportsLimitOrders == true
-        }
-    }
+    private var chains: [Chain] { OpenOrdersBook.limitChains(session.selectedWallet, session: session) }
 
     /// Cancelar e refazer assinam: a carteira com chave, ou a Escalibur Cold (a ordem da CoW na EVM, a oferta do XRP Ledger e
     /// da Stellar).
@@ -284,6 +451,12 @@ struct OpenOrdersSection: View {
             // As gemeas: duas revisoes, a da 1inch so na rede e com taxa (o mesmo texto do Android).
             Text(row.orders.count > 1 ? DualLimitTexts.cancelPairExplanation : Self.explanation(Self.safest(row.lead.cancellations)))
         }
+        .fullScreenCover(item: $renewingAll) { start in
+            RenewAllFlow(start: start) {
+                renewingAll = nil
+                Task { await reload(initial: false) }
+            }
+        }
         .fullScreenCover(item: $reviewing) { item in
             TradeReviewFlow(item: item) { completed in
                 if completed, case .cancel(let order, _) = item.kind {
@@ -319,9 +492,16 @@ struct OpenOrdersSection: View {
         } message: {
             // A espera, dita antes de comecar (revisao de 08/12/2026): com os minutos das redes das ordens.
             let wait = CancellationWait.notice(chains: renewable.map(\.lead.chain)).map { "\n\n" + $0 } ?? ""
+            if session.selectedWallet?.isCold != true {
+                // O lote na quente (14/12/2026): um cancelamento por livro, a espera, e as novas todas de uma vez.
+                Text((renewVenues
+                      ? String(localized: "Primeiro, um cancelamento por livro: as da CoW numa assinatura só, sem taxa, e as da 1inch numa transação só, com a taxa da rede. Depois de a rede provar que nenhuma executou, as novas são criadas todas de uma vez, com o mesmo preço e prazo novo de 30 dias (ou o prazo da ordem que fica no outro livro). Se escolher Nas duas, cada ordem vira duas ordens separadas, uma na CoW e outra na 1inch, e as duas podem executar: você venderia o dobro.")
+                      : String(localized: "Primeiro, as ordens da CoW são canceladas numa assinatura só, sem taxa. Depois de a rede provar que nenhuma executou, as novas são criadas todas de uma vez, com o mesmo preço e prazo novo de 30 dias.")) + wait)
+            } else {
             Text((renewVenues
                  ? String(localized: "Cada ordem é cancelada na rede e criada de novo, com o mesmo preço e prazo novo de 30 dias, onde você escolher. Cada cancelamento tem a sua revisão e custa a taxa da rede. Se escolher Nas duas, cada ordem vira duas ordens separadas, uma na CoW e outra na 1inch: se as duas executarem, você vende o dobro.")
                  : String(localized: "Cada ordem é cancelada na rede e criada de novo na CoW, com o mesmo preço e prazo novo de 30 dias. Uma revisão por ordem; o cancelamento na rede custa a taxa da rede.")) + wait)
+            }
         }
         .sheet(item: $detail) { row in
             // Na altura do conteudo (`FittedScrollSheet`): no .medium o fim da folha saia cortado (pedido do dono, 13/12/2026).
@@ -338,9 +518,13 @@ struct OpenOrdersSection: View {
     /// As linhas que o "Renovar todas" refaz: as da EVM (CoW e 1inch) da carteira que assina. As gemeas de uma ordem nas duas
     /// sao uma linha so, e a renovacao cancela as duas (antes cancelava so a da CoW, e a da 1inch continuava valendo ao lado
     /// das novas). As que ja executaram, ou cuja gemea ja executou, nao se renovam (so se cancelam).
+    ///
+    /// Pentest de 15/12/2026 (D5, da revisao do lote): as linhas saem da lista INTEIRA, como no Android, e nao de `shown`, que
+    /// esconde a ordem com cancelamento enviado: antes a metade de um par podia virar uma linha simples. O planejador do lote
+    /// recusa a linha com uma ordem em cancelamento; a fila da fria a pula, dizendo.
     private var renewable: [OpenOrderRow] {
-        guard case .loaded(let all) = load else { return [] }
-        return rows(all).filter { $0.orders.allSatisfy(Self.renewableOrder) }
+        guard case .loaded(let all) = load, loadedWallet == session.selectedWallet?.id else { return [] }
+        return OpenOrderRow.rows(all).filter { $0.orders.allSatisfy(Self.renewableOrder) }
     }
 
     static func renewableOrder(_ order: OpenOrder) -> Bool {
@@ -355,12 +539,21 @@ struct OpenOrdersSection: View {
 
     private func startRenewAll(_ venue: LimitOrderVenue) {
         guard let wallet = session.selectedWallet else { return }
+        // A quente vai ao lote: uma confirmacao para cancelar e uma para criar. A fria segue uma revisao por ordem, como hoje.
+        if !wallet.isCold {
+            renewingAll = .fresh(rows: renewable, books: venue)
+            return
+        }
         var items = [TradeReviewFlow.Item]()
         // A ordem que nao da para renovar (o ativo que a carteira nao resolve, nada mais a vender, a gemea sem cancelamento)
         // fica como estava, e a tela diz: antes ela saia da fila calada (pentest final de 07/12/2026, como no Android).
         var skipped = false
         for row in renewable {
             let order = row.lead
+            // Com o cancelamento de uma delas ja enviado: fica como esta, e a tela diz (pentest de 15/12/2026, D5).
+            guard !row.orders.contains(where: { OpenOrdersBook.shared.isCancelling($0.id) }) else { skipped = true; continue }
+            // Pentest de 15/12/2026, N1: numa troca em curso (o registro, de qualquer tela): fica como esta, e a tela diz.
+            guard !row.orders.contains(where: { LimitRenewalCenter.shared.blocking($0, session: session) != nil }) else { skipped = true; continue }
             let (sell, buy) = assets(order)
             guard let sell, let buy, let account = wallet.account(order.chain), !order.remainingSell.isZero else { skipped = true; continue }
             // As gemeas: primeiro a revisao que cancela a da 1inch na rede; a da CoW sai na revisao da renovacao, antes da nova.
@@ -632,7 +825,7 @@ struct OpenOrdersSection: View {
     /// A revisao da retirada, com o aviso de que ha ordem aberta que usa a autorizacao (esta, e as outras do mesmo token).
     private func revoke(_ allowance: TradeAllowance, chain: Chain) {
         reviewing = TradeReviewFlow.Item(kind: .revoke(allowance), chain: chain, fiat: nil,
-                                         allowanceInUse: SignedOrders.usedByOpenOrder(allowance, orders: OpenOrdersBook.shared.orders))
+                                         allowanceInUse: SignedOrders.usedByOpenOrder(allowance, orders: OpenOrdersBook.shared.orders(for: session.selectedWallet?.id)))
     }
 
     // MARK: Detalhes
@@ -644,7 +837,11 @@ struct OpenOrdersSection: View {
         let order = row.lead
         let isPair = row.orders.count > 1
         let (sell, buy) = assets(order)
-        let cancellable = canSign && row.orders.allSatisfy { Self.safest($0.cancellations) != nil }
+        // Pentest de 15/12/2026, N1 c e M1: a ordem (ou a irma) numa troca em curso (o registro gravado, de qualquer tela) ou
+        // nas maos do lote aberto: o Editar, o Renovar, o Criar tambem e o Cancelar somem ate a troca terminar. A marca de
+        // "cancelando" da lista vence em minutos; o registro, nao.
+        let inRenewal = row.orders.contains { LimitRenewalCenter.shared.blocking($0, session: session) != nil }
+        let cancellable = canSign && !inRenewal && row.orders.allSatisfy { Self.safest($0.cancellations) != nil }
         // Na da 1inch e nas gemeas: o Editar so do "Refazer quando vencer", quando o interruptor desta ordem pode ser gravado.
         let onlyRenewEdit = cancellable ? renewOnlyEdit(row) : nil
         // A ordem num livro so: "Criar também na 1inch" / "Criar também na CoW" (pedido do dono, 14/12/2026).
@@ -700,6 +897,12 @@ struct OpenOrdersSection: View {
                     Text("Esta carteira só acompanha: para mudar ou cancelar, abra a carteira que assina.")
                         .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
                         .fixedSize(horizontal: false, vertical: true)
+                } else if inRenewal {
+                    // Pentest de 15/12/2026, N1 c.
+                    Text("Esta ordem está sendo trocada (uma edição ou renovação em curso). Editar, renovar e cancelar voltam quando a troca terminar.")
+                        .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("ordem-em-troca")
                 } else if order.sources == 0 {
                     // O que fazer com ela, numa frase (`SignedOrders.keptNote`, o mesmo do Android).
                     Text(SignedOrders.keptNote(order))
@@ -878,12 +1081,27 @@ struct OpenOrdersSection: View {
     private func reload(initial: Bool = true) async {
         guard let wallet = session.selectedWallet else { return }
         #if DEBUG
+        // `-tela limite-livre-lendo`: a leitura fica em curso, sem ir a rede e sem terminar (14/12/2026).
+        if DemoOpenOrders.holdsReading {
+            load = .loading
+            return
+        }
         // `-tela ordens-gemea`: as ordens de exemplo, sem ler a rede.
         if let demo = DemoOpenOrders.orders(wallet) {
             load = .loaded(demo)
+            loadedWallet = wallet.id
+            OpenOrdersBook.shared.update(demo, wallet: wallet.id)
             return
         }
         #endif
+        // A leitura desta carteira em curso: a da ponte (`readIfNeeded`) nao sai junto.
+        OpenOrdersBook.shared.beginReading(wallet.id)
+        defer { OpenOrdersBook.shared.endReading(wallet.id) }
+        // Pentest de 15/12/2026 (D4, D5): a leitura que comecou antes de o app travar (`OpenOrdersBook.forget`) nao grava no
+        // livro, e a leitura solta (o `Task` depois de uma revisao ou do lote) que termina com outra carteira na tela nao
+        // escreve a lista desta na secao.
+        let epoch = OpenOrdersBook.shared.epoch
+        let stillCurrent = { session.selectedWallet?.id == wallet.id && session.phase == .unlocked && OpenOrdersBook.shared.epoch == epoch }
         let targets: [(Chain, any TradeEngine, DerivedAccount)] = chains.compactMap { chain in
             guard let engine = TradeEngines.engine(for: chain), let account = wallet.account(chain) else { return nil }
             return (chain, engine, account)
@@ -898,7 +1116,7 @@ struct OpenOrdersSection: View {
         // Os registros que a gravacao recusou no envio: mais uma tentativa, e a leitura usa os da memoria ate dar certo.
         DualLimitTwinStore.saveUnsaved(session: session)
         let before: [OpenOrder]
-        if case .loaded(let orders) = load { before = orders } else { before = [] }
+        if case .loaded(let orders) = load, loadedWallet == wallet.id { before = orders } else { before = [] }
         // A 1inch so na conta que ja mandou uma ordem a ela nesta rede (pentest de 29/11/2026). A fria nao guarda nada: na
         // primeira leitura da sessao, uma consulta por rede; dali em diante, so onde ela achou ordem ou onde uma saiu nesta sessao.
         if wallet.isCold {
@@ -954,15 +1172,34 @@ struct OpenOrdersSection: View {
         let oneInchStillOpen = Set(reads.flatMap(\.1.twins).filter { !$0.oneInchClosedProved }.map { $0.cowUID.lowercased() })
         let answered = reads.map { ($0.0, $0.1.orders) }
         let failedChains = results.filter { $0.1 == nil }.map(\.0)
+        // A leitura cancelada (troca de modo ou de carteira) nao escreve nada: a seguinte le de novo (14/12/2026).
+        guard !Task.isCancelled, stillCurrent() else { return }
         guard !answered.isEmpty || targets.isEmpty else {
             if initial { load = .failed(String(localized: "Não foi possível ler as ordens agora. Tente de novo.")) }
+            // Falhou de todo: a carteira conta como lida, com a ultima lista conhecida, e a troca nao fica presa (14/12/2026).
+            // As redes que falharam seguram o botao ate `OpenOrdersBook.unreadGrace` (pentest de 15/12/2026, D4).
+            OpenOrdersBook.shared.markRead(wallet.id, unread: Set(failedChains.map(\.id)), epoch: epoch)
             return
         }
         let order = Dictionary(Chain.all.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         var orders = answered.flatMap(\.1)
-        // Uma rede que nao respondeu agora fica com o que mostrava.
+        // Uma rede que nao respondeu agora fica com o que mostrava. Na leitura inicial o `before` esta vazio (a secao voltou
+        // ao carregando), e a rede que falhou perdia as ordens dela no livro (14/12/2026): fica a ultima lista desta carteira
+        // no livro. A secao, logo depois de trocar de carteira, ainda pode ter a lista da outra, e nao serve aqui. O `before`
+        // continua so para achar as que terminaram.
+        // Sempre a lista DESTA carteira no livro (pentest de 15/12/2026, D5): a da secao podia ser de outra.
+        let fallback = OpenOrdersBook.shared.orders(for: wallet.id)
         let failedIDs = Set(failedChains.map(\.id))
-        orders += before.filter { failedIDs.contains($0.chain.id) }
+        orders += fallback.filter { failedIDs.contains($0.chain.id) }
+        // A rede respondeu, mas a lista da 1inch nao: as ordens da 1inch assinadas fora deste aparelho faltam na leitura. As
+        // que estavam na lista e nao vieram agora ficam, menos as que a rede deu por encerradas (14/12/2026).
+        for (chain, read) in reads where read.oneInchListFailed {
+            let present = Set(read.orders.map { $0.id.lowercased() })
+            let closed = Set(read.oneInchClosed.map { $0.lowercased() })
+            orders += fallback.filter { kept in
+                kept.chain.id == chain.id && kept.venue == .oneInch && !present.contains(kept.id.lowercased()) && !closed.contains(kept.id.lowercased())
+            }
+        }
         // As ordens assinadas que a CoW disse ter recusado, ou sem resposta certa: ate vencer ou a
         // cadeia dizer que terminaram, entram como abertas e contam no que esta preso.
         await refreshSigned(wallet: wallet.id)
@@ -970,6 +1207,7 @@ struct OpenOrdersSection: View {
         // A guardada que a CoW recusou de vez (nao negocia o token, e nao tem a ordem): fica na lista, sem prender o saldo.
         orders = await SignedOrders.markingRefused(orders)
         orders = OpenOrder.newestFirst(orders)
+        guard !Task.isCancelled, stillCurrent() else { return }
         // A que saiu da lista (numa rede que respondeu) terminou: le o andamento final.
         let current = Set(orders.map(\.id))
         let answeredIDs = Set(answered.map(\.0.id))
@@ -982,7 +1220,7 @@ struct OpenOrdersSection: View {
             if gone.venue == .oneInch {
                 guard let slot = DualLimitTwinStore.oneInchSlot(of: gone, session: session),
                       let progress = try? await engine.oneInchProgress(gone, slot: slot, account: account), progress.isFinal else { continue }
-                if progress.state != .cancelled { finished.append(FinishedOrder(order: gone, progress: progress)) }
+                if progress.state != .cancelled, stillCurrent() { finished.append(FinishedOrder(order: gone, progress: progress)) }
                 if progress.state == .filled, gone.siblingID == nil, !wallet.silentWallet {
                     await LimitOrderWatch.shared.postOneInchFilled(id: gone.id, epoch: epocaDosAvisos)
                 }
@@ -990,7 +1228,7 @@ struct OpenOrdersSection: View {
             }
             // Executada ou vencida fica um tempo na lista com o resultado; cancelada sai de vez.
             if let progress = try? await engine.orderProgress(id: gone.id, account: account), progress.isFinal {
-                if progress.state != .cancelled { finished.append(FinishedOrder(order: gone, progress: progress)) }
+                if progress.state != .cancelled, stillCurrent() { finished.append(FinishedOrder(order: gone, progress: progress)) }
                 await LimitOrderWatch.shared.settle(gone.id, filled: progress.state == .filled,
                                                     oneInchOpen: oneInchStillOpen.contains(gone.id.lowercased()), epoch: epocaDosAvisos)
             }
@@ -1001,9 +1239,22 @@ struct OpenOrdersSection: View {
             guard let expiresAt = open.expiresAt else { continue }
             await LimitOrderWatch.shared.track(id: open.id, chainID: open.chain.id, expiresAt: expiresAt, epoch: epocaDosAvisos)
         }
+        // Cancelada no meio das esperas acima: nada de lista pela metade na tela nem no livro (14/12/2026). Nem com outra
+        // carteira na tela, nem depois de o app travar (pentest de 15/12/2026, D4 e D5).
+        guard !Task.isCancelled, stillCurrent() else { return }
         unread = failedChains.sorted { (order[$0.id] ?? .max) < (order[$1.id] ?? .max) }
         load = .loaded(orders)
-        OpenOrdersBook.shared.update(orders)
+        loadedWallet = wallet.id
+        // Pentest de 15/12/2026, L7: a rede em que a carteira usa a 1inch e a lista dela nunca respondeu nesta sessao conta como
+        // nao lida (o botao espera e a leitura tenta de novo a cada 5 s, como a rede que falhou); depois da primeira resposta,
+        // a falha fica com a ultima lista conhecida, como antes.
+        let usesOneInch = Set(wallet.oneInchChains ?? [])
+        let listed = Set(reads.filter { !$0.1.oneInchListFailed && usesOneInch.contains($0.0.id) }.map(\.0.id))
+        let oneInchMissing = Set(reads.filter { chain, read in
+            read.oneInchListFailed && usesOneInch.contains(chain.id) && OpenOrdersBook.shared.oneInchNeverListed(wallet.id, chainID: chain.id)
+        }.map(\.0.id))
+        OpenOrdersBook.shared.noteOneInchListed(wallet.id, chains: listed, epoch: epoch)
+        OpenOrdersBook.shared.update(orders, wallet: wallet.id, unread: Set(failedChains.map(\.id)).union(oneInchMissing), epoch: epoch)
         await checkLeftovers(gone: before.filter { answeredIDs.contains($0.chain.id) && !current.contains($0.id) }, open: orders, wallet: wallet)
         // M4: abrir a lista de ordens tambem confere as trocas em curso (a pergunta vem pelo `LimitRenewalPrompts`).
         await LimitRenewalCenter.shared.refreshReplacements(session: session)

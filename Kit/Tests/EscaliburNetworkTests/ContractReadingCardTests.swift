@@ -104,7 +104,8 @@ struct ContractReadingCardTests {
             }
         }
         let info = ContractReading.card(ContractRisk(findings: [.owner(Self.address)], subject: .token(listed: true)), chain: Self.base, listed: true)
-        let nothing = ContractReading.card(ContractRisk(findings: [], subject: .token(listed: true)), chain: Self.base, listed: true)
+        // Nada encontrado sem a venda testada, fora da lista (so montado a mao): a mesma cara neutra do info.
+        let nothing = ContractReading.card(ContractRisk(findings: [], subject: .token(listed: false)), chain: Self.base, listed: false)
         #expect(info.tone == nothing.tone)
         #expect(info.tone == .neutral)
         #expect(info.phase == nothing.phase)
@@ -119,17 +120,126 @@ struct ContractReadingCardTests {
         #expect(card.title == "Para saber")
         #expect(card.lines.map(\.text) == ["O emissor pode bloquear carteiras.", "O código deste token pode ser trocado."])
         #expect(card.message == nil)
-        #expect(card.saleTest?.lines == ["A venda não foi testada nesta leitura."])
-        #expect(card.saleTest?.rows.isEmpty == true)
+        // Venda nao testada (na lista o teste nao roda): sem painel e sem frase (pedido do dono, 14/12/2026). Com achado, nunca verde.
+        #expect(card.saleTest == nil)
     }
 
-    @Test("nothingFound diz o limite, sem titulo de aprovacao")
+    @Test("token da lista com nada encontrado: o check verde, sem painel; fora da lista sem teste, o limite neutro")
     func nothingFoundSaysTheLimit() {
         let card = ContractReading.card(ContractRisk(findings: [], subject: .token(listed: true)), chain: Self.base, listed: true)
-        #expect(card.title == "Nenhum sinal nesta leitura")
-        #expect(card.message == "Ela confere só alguns sinais. Golpes que impedem a venda ou cobram taxa escondida podem não aparecer.")
-        #expect(card.lines.isEmpty)
-        #expect(card.saleTest?.lines == ["A venda não foi testada nesta leitura."])
+        #expect(card.tone == .clear)
+        // D10 (pentest de 15/12/2026): o verde sem o teste da venda diz esse limite.
+        #expect(card.title == Self.clearTitle && card.message == Self.clearListedMessage)
+        #expect(card.message != Self.clearMessage)
+        #expect(card.lines.isEmpty && card.note == nil)
+        #expect(card.saleTest == nil)
+        #expect(!card.blocksAdding && card.gate == nil && card.riskConsent == nil && card.refusesTrade == nil && !card.canRetry)
+        // Fora da lista, nada encontrado sem a venda testada (so montado a mao: a leitura de verdade traz `saleNotSimulated`):
+        // o cartao neutro de antes.
+        let unlisted = ContractReading.card(ContractRisk(findings: [], subject: .token(listed: false)), chain: Self.base, listed: false)
+        #expect(unlisted.tone == .neutral)
+        #expect(unlisted.title == "Nenhum sinal nesta leitura")
+        #expect(unlisted.message == "Ela confere só alguns sinais. Golpes que impedem a venda ou cobram taxa escondida podem não aparecer.")
+        #expect(unlisted.lines.isEmpty && unlisted.saleTest == nil)
+    }
+
+    // MARK: O cartao verde (pedido do dono, 14/12/2026)
+
+    static let clearTitle = "Nenhum sinal de risco encontrado"
+    static let clearMessage = "A leitura confere os sinais conhecidos. Não é garantia."
+    /// O verde do token da lista, sem o teste da venda (pentest de 15/12/2026, D10).
+    static let clearListedMessage = "A leitura confere os sinais conhecidos. Não testa a venda nem é garantia."
+    static let incomplete = "A leitura não conseguiu conferir tudo neste contrato."
+    static let limit = "Ela confere só alguns sinais. Golpes que impedem a venda ou cobram taxa escondida podem não aparecer."
+
+    @Test("o check verde com a venda testada que passou, sem compra maior que o testado")
+    func clearOnlyWhenSoldAndNothingFound() {
+        for listed in [false, true] {
+            let risk = ContractRisk(findings: [], subject: .token(listed: listed), sale: .sold(Self.test()))
+            #expect(risk.verdict == .nothingFound)
+            for purchase: BigUInt? in [nil, BigUInt(1_000_000_000_000_000), BigUInt(12_500_000_000_000_000)] {
+                let card = ContractReading.card(risk, chain: Self.base, listed: listed, purchase: purchase)
+                #expect(card.phase == .done && card.tone == .clear)
+                #expect(card.title == Self.clearTitle && card.message == Self.clearMessage)
+                #expect(card.lines.isEmpty && card.note == nil)
+                // O painel do teste fica como era: os numeros e a ressalva a vista.
+                #expect(card.saleTest?.title == "Teste de compra e venda")
+                #expect(card.saleTest?.caveatLead == "Este teste não garante a sua venda.")
+                #expect(Self.rows(card)["Taxa na compra"] == "0%" && Self.rows(card)["Esta compra"] == nil)
+                // Nada que bloqueie ou peca aceite.
+                #expect(!card.blocksAdding && card.gate == nil && card.riskConsent == nil && card.refusesTrade == nil && !card.canRetry)
+            }
+            // Na troca, com a compra maior que o testado: neutro, com a linha no painel.
+            let bigger = ContractReading.card(risk, chain: Self.base, listed: listed, purchase: BigUInt(50_000_000_000_000_000))
+            #expect(bigger.tone == .neutral && bigger.title == "Nenhum sinal nesta leitura" && bigger.message == Self.limit)
+            #expect(Self.rows(bigger)["Esta compra"] == "0,05 ETH, maior que o testado")
+        }
+    }
+
+    @Test("sem o check verde: leitura anterior mais grave, fora da lista sem teste, venda limitada, barrada ou nao testada")
+    func notClearOtherwise() {
+        let sold = ContractRisk(findings: [], subject: .token(listed: false), sale: .sold(Self.test()))
+        let listedClean = ContractRisk(findings: [], subject: .token(listed: true))
+        // Uma leitura anterior mais grave na tela: o veredito fica nela, sem verde, na lista tambem.
+        let memory = ContractReadingMemory()
+        let worse = ContractRisk(findings: [.ownerPower(.mint, signatures: [])], subject: .token(listed: false), sale: .sold(Self.test()))
+        #expect(memory.record("base:z", worse) == nil)
+        let previous = memory.record("base:z", sold)
+        #expect(previous == worse)
+        let shadowed = ContractReading.card(sold, chain: Self.base, listed: false, previous: previous)
+        #expect(shadowed.tone == .caution && shadowed.note != nil && shadowed.title == "Atenção")
+        #expect(!ContractReading.clears(sold, listed: false, previous: previous, test: shadowed.saleTest, purchase: nil))
+        let listedWorse = ContractRisk(findings: [.ownerPower(.blocklist, signatures: []), .noCode], subject: .token(listed: true))
+        #expect(listedWorse.verdict == .caution)
+        let listedShadowed = ContractReading.card(listedClean, chain: Self.base, listed: true, previous: listedWorse)
+        #expect(listedShadowed.tone == .caution && listedShadowed.note != nil)
+        #expect(!ContractReading.clears(listedClean, listed: true, previous: listedWorse, test: nil, purchase: nil))
+        // Fora da lista, nada encontrado sem a venda testada que passou (montado a mao): o cartao neutro de antes, sem verde.
+        // Na lista, so sem venda nenhuma fica verde; qualquer outra venda montada a mao, neutro.
+        let others: [EVMSellOutcome?] = [nil, .sellLimitedInTest(Self.test()), .sellReverted, .buyReverted, .tokenReadBroken,
+                                         .unavailable(.lowLiquidity), .unavailable(.readFailed), .unavailable(.noKnownPool),
+                                         .unavailable(.timedOut), .unavailable(.notRun), .unavailable(.saleRoundBroke)]
+        for sale in others {
+            for listed in [false, true] where !(listed && sale == nil) {
+                let card = ContractReading.card(ContractRisk(findings: [], subject: .token(listed: listed), sale: sale), chain: Self.base,
+                                                listed: listed)
+                #expect(card.tone == .neutral && card.title == "Nenhum sinal nesta leitura", "\(String(describing: sale)) \(listed)")
+                #expect(card.message == Self.limit)
+            }
+        }
+        // Na lista com qualquer achado: nunca verde (info neutro, ou cautela).
+        for finding in Self.samples {
+            let card = ContractReading.card(ContractRisk(findings: [finding], subject: .token(listed: true)), chain: Self.base, listed: true)
+            #expect(card.tone != .clear, "\(finding)")
+        }
+        // A venda testada de verdade sempre traz a taxa medida: cautela, como antes, e nunca verde.
+        for sale in [EVMSellOutcome.sold(Self.test()), .sold(Self.test(direct: .notChecked)), .sold(Self.test(recognizable: true))] {
+            let risk = ContractRisk(findings: ContractRisk.saleFindings(sale, listed: false), subject: .token(listed: false), sale: sale)
+            #expect(risk.verdict == .caution)
+            #expect(ContractReading.card(risk, chain: Self.base, listed: false).tone == .caution)
+        }
+        // Lendo, erro, rede sem leitura e destino: nunca verde.
+        let unread = Asset(chainID: "tron", kind: .token(contract: "TXLAQ63Xg1NAzckPwKHvzw7CSEmLMEqcdj"), symbol: "TKN", name: "Token", decimals: 6,
+                           coingeckoID: nil, isStablecoin: false, origin: .discovered)
+        let elsewhere: [ContractReadingCard?] = [
+            ContractReading.readingCard(worst: nil, listed: false), ContractReading.readingCard(worst: sold, listed: false),
+            ContractReading.failedCard(worst: nil, listed: false), ContractReading.failedCard(worst: nil, listed: true),
+            ContractReading.failedCard(worst: sold, listed: true), ContractReading.unreadCard(unread),
+            ContractReading.destinationCard(ContractRisk(findings: [], subject: .destination)), ContractReading.destinationReading,
+            ContractReading.destinationFailed,
+        ]
+        for card in elsewhere { #expect(card != nil && card?.tone != .clear) }
+        for verdict in [ContractRisk.Verdict.high, .caution, .info, .nothingFound] { #expect(ContractReading.tone(verdict) != .clear) }
+    }
+
+    @Test("o verde e o tom mais leve: nenhum max o escolhe")
+    func clearIsTheLightest() {
+        for tone in ContractReadingCard.Tone.allCases where tone != .clear {
+            #expect(ContractReadingCard.Tone.clear < tone)
+            #expect(max(ContractReadingCard.Tone.clear, tone) == tone)
+        }
+        #expect(ContractReadingCard.Tone.allCases.min() == .clear)
+        #expect(ContractReadingCard.Tone.allCases.max() == .high)
     }
 
     // MARK: Venda testada
@@ -168,12 +278,14 @@ struct ContractReadingCardTests {
         #expect(Self.rows(quickCard)["Entre compra e venda"] == "40 s")
         #expect(Self.rows(quickCard)["Taxa na venda"] == "Não deu para medir")
 
-        // Venda por outro caminho nao testada: no painel, e o veredito continua cautela.
+        // Venda por outro caminho nao testada: o veredito continua cautela, e a frase nao aparece mais, nem no painel nem nos
+        // achados (pedido do dono, 14/12/2026). O painel do teste que rodou fica.
         let direct = EVMSellOutcome.sold(Self.test(direct: .notChecked))
-        let directCard = ContractReading.card(ContractRisk(findings: ContractRisk.saleFindings(direct, listed: false), subject: .token(listed: false),
-                                                           sale: direct), chain: Self.base, listed: false)
+        let directRisk = ContractRisk(findings: ContractRisk.saleFindings(direct, listed: false), subject: .token(listed: false), sale: direct)
+        #expect(directRisk.findings.contains(.directSaleUntested))
+        let directCard = ContractReading.card(directRisk, chain: Self.base, listed: false)
         #expect(directCard.tone == .caution)
-        #expect(directCard.saleTest?.lines.contains("A venda por outro caminho não foi testada.") == true)
+        #expect(directCard.saleTest != nil && directCard.saleTest?.lines.contains { $0.contains("outro caminho") } == false)
         #expect(!directCard.lines.contains { $0.text.contains("outro caminho") })
     }
 
@@ -190,19 +302,18 @@ struct ContractReadingCardTests {
         #expect(Self.rows(card)["Taxa na venda"] == "40%")
     }
 
-    @Test("venda nao testada diz o motivo no painel, nunca falhou; venda barrada nao tem painel")
+    @Test("venda nao testada nao tem painel nem frase, e o cartao so com ela diz que a leitura nao conferiu tudo; venda barrada nao tem painel")
     func untestedSaysWhy() {
         let risk = ContractRisk(findings: [.saleNotSimulated(.noKnownPool)], subject: .token(listed: false), sale: .unavailable(.noKnownPool))
         let card = ContractReading.card(risk, chain: Self.base, listed: false)
-        #expect(card.tone == .caution)
+        #expect(card.tone == .caution && card.title == "Atenção")
         #expect(card.lines.isEmpty)
-        #expect(card.message == nil)
-        #expect(card.saleTest?.lines == ["Venda não testada: não achamos um par conhecido para este token."])
-        #expect(card.saleTest?.caveat == nil)
+        #expect(card.message == Self.incomplete)
+        #expect(card.saleTest == nil)
         let solana = ContractReading.card(ContractRisk(findings: [.saleNotSimulated(.notTestedOnNetwork)], subject: .token(listed: false)),
                                           chain: Chain.find("solana"), listed: false)
         #expect(solana.tone == .caution)
-        #expect(solana.saleTest?.lines == ["Nesta rede a venda não é testada."])
+        #expect(solana.saleTest == nil && solana.lines.isEmpty && solana.message == Self.incomplete)
         let reverted = ContractReading.card(ContractRisk(findings: [.sellReverted], subject: .token(listed: false), sale: .sellReverted),
                                             chain: Self.base, listed: false)
         #expect(reverted.saleTest == nil)
@@ -219,120 +330,100 @@ struct ContractReadingCardTests {
         #expect(byHand.saleTest == nil)
     }
 
-    @Test("pouca liquidez esconde so o painel; o veredito, o aceite e o bloqueio nao mudam")
-    func lowLiquidityHidesOnlyThePanel() {
-        #expect(ContractReading.hidesSaleTestPanel(.lowLiquidity))
-        // A rede que nao respondeu direito tambem esconde (pedido do dono, 01/12/2026): `readFailedHidesOnlyThePanel`.
-        #expect(ContractReading.hidesSaleTestPanel(.readFailed))
-        let others: [EVMSellUnavailable] = [.noRouterOnNetwork, .notTestedOnNetwork, .noKnownPool, .amountTooSmall, .providerUnsupported,
-                                            .providersDisagree, .timedOut, .notRun]
-        for reason in others {
-            #expect(!ContractReading.hidesSaleTestPanel(reason))
-            let card = ContractReading.card(ContractRisk(findings: [.saleNotSimulated(reason)], subject: .token(listed: false), sale: .unavailable(reason)),
-                                            chain: Self.base, listed: false)
-            #expect(card.saleTest?.lines == [ContractReading.text(reason)])
-        }
-        // Fora da lista, so a venda nao testada: continua em Atencao, sem o painel, com a frase curta no lugar.
-        let only = ContractRisk(findings: [.saleNotSimulated(.lowLiquidity)], subject: .token(listed: false), sale: .unavailable(.lowLiquidity))
-        #expect(only.verdict == .caution)
-        let card = ContractReading.card(only, chain: Self.base, listed: false)
-        #expect(card.tone == .caution && card.title == "Atenção")
-        #expect(card.saleTest == nil)
-        #expect(card.lines.isEmpty)
-        #expect(card.message == "A venda não foi testada nesta leitura.")
-        #expect(!card.blocksAdding && card.gate == nil && card.riskConsent == nil)
-        // Pouca liquidez e outro achado (reataque de 30/11/2026, M1): os achados ficam, e a venda nao testada vem depois deles,
-        // em Atencao, no cartao do token e na revisao da troca. Sem ela, o cartao ficava mais limpo que o de um token testado.
-        let withOwner = ContractRisk(findings: [.saleNotSimulated(.lowLiquidity), .ownerPower(.mint, signatures: [])],
-                                     subject: .token(listed: false), sale: .unavailable(.lowLiquidity))
-        for purchase: BigUInt? in [nil, BigUInt(100_000_000_000_000_000)] {
-            let owned = ContractReading.card(withOwner, chain: Self.base, listed: false, purchase: purchase)
-            #expect(owned.tone == ContractReading.tone(withOwner.verdict))
+    /// Os motivos de venda nao testada (todos, menos a rodada quebrada pelo token, que e venda barrada).
+    static let untestedReasons: [EVMSellUnavailable] = [.noRouterOnNetwork, .notTestedOnNetwork, .noKnownPool, .lowLiquidity, .amountTooSmall,
+                                                        .providerUnsupported, .providersDisagree, .timedOut, .readFailed, .notRun]
+
+    @Test("venda nao testada, por qualquer motivo: sem painel e sem frase; o veredito, o aceite e o bloqueio nao mudam")
+    func untestedSaleIsNotShown() {
+        #expect(!ContractReading.hidesSaleTestPanel(.saleRoundBroke))
+        for reason in Self.untestedReasons {
+            #expect(ContractReading.hidesSaleTestPanel(reason), "\(reason)")
+            for purchase: BigUInt? in [nil, BigUInt(100_000_000_000_000_000)] {
+                // Fora da lista, so a venda nao testada: Atencao, sem painel, com a frase de leitura incompleta embaixo do titulo
+                // (o titulo nunca fica sozinho).
+                let only = ContractRisk(findings: [.saleNotSimulated(reason)], subject: .token(listed: false), sale: .unavailable(reason))
+                #expect(only.verdict == .caution)
+                let card = ContractReading.card(only, chain: Self.base, listed: false, purchase: purchase)
+                #expect(card.tone == .caution && card.title == "Atenção", "\(reason)")
+                #expect(card.saleTest == nil && card.lines.isEmpty && card.message == Self.incomplete, "\(reason)")
+                #expect(!card.blocksAdding && card.gate == nil && card.riskConsent == nil && card.refusesTrade == nil)
+            }
+            // Com outro achado: so os achados, sem a linha da venda nao testada e sem a frase de leitura incompleta.
+            let withOwner = ContractRisk(findings: [.saleNotSimulated(reason), .ownerPower(.mint, signatures: [])],
+                                         subject: .token(listed: false), sale: .unavailable(reason))
+            let owned = ContractReading.card(withOwner, chain: Self.base, listed: false)
+            #expect(owned.tone == ContractReading.tone(withOwner.verdict) && owned.tone == .caution)
             #expect(owned.saleTest == nil && owned.message == nil)
-            #expect(owned.lines.map(\.text) == ["O dono pode criar mais tokens.", "A venda não foi testada nesta leitura."])
-            #expect(owned.lines.last?.tone == .caution)
+            #expect(owned.lines.map(\.text) == ["O dono pode criar mais tokens."])
+            // Risco alto continua risco alto, com o aceite e o bloqueio.
+            let high = ContractRisk(findings: [.saleNotSimulated(reason), .selfDestruct], subject: .token(listed: false), sale: .unavailable(reason))
+            let red = ContractReading.card(high, chain: Self.base, listed: false)
+            #expect(red.tone == .high && red.blocksAdding && red.gate != nil && red.riskConsent != nil && red.refusesTrade == nil)
+            #expect(red.saleTest == nil && red.message == nil && red.lines.map(\.text) == ["O contrato pode se apagar da rede."])
+            // Na lista: "Para saber", sem painel, com a frase de leitura incompleta.
+            let listed = ContractReading.card(ContractRisk(findings: [.saleNotSimulated(reason)], subject: .token(listed: true),
+                                                           sale: .unavailable(reason)), chain: Self.base, listed: true)
+            #expect(listed.tone == .neutral && listed.title == "Para saber" && listed.saleTest == nil && listed.lines.isEmpty)
+            #expect(listed.message == Self.incomplete)
+            // A ordem dos achados e a de antes, sem linha no meio.
+            let ordered = ContractReading.card(ContractRisk(findings: [.saleNotSimulated(reason), .ownerPower(.mint, signatures: []), .ownerRenounced],
+                                                            subject: .token(listed: false), sale: .unavailable(reason)),
+                                               chain: Self.base, listed: false)
+            #expect(ordered.lines.map(\.text) == ["O dono pode criar mais tokens.", "O contrato diz que não tem dono; ele pode ter outro controle."])
+            #expect(ordered.lines.map(\.tone) == [.caution, .neutral])
         }
-        // Risco alto continua risco alto, com o aceite e o bloqueio, e a venda nao testada tambem fica.
-        let high = ContractRisk(findings: [.saleNotSimulated(.lowLiquidity), .selfDestruct], subject: .token(listed: false),
-                                sale: .unavailable(.lowLiquidity))
-        let red = ContractReading.card(high, chain: Self.base, listed: false)
-        #expect(red.tone == .high && red.blocksAdding && red.gate != nil && red.riskConsent != nil && red.saleTest == nil)
-        #expect(red.lines.last?.text == "A venda não foi testada nesta leitura." && red.message == nil)
-        // Na lista: "Para saber", sem o painel, com a frase curta.
-        let listed = ContractReading.card(ContractRisk(findings: [.saleNotSimulated(.lowLiquidity)], subject: .token(listed: true),
-                                                       sale: .unavailable(.lowLiquidity)), chain: Self.base, listed: true)
-        #expect(listed.tone == .neutral && listed.saleTest == nil && listed.message == "A venda não foi testada nesta leitura.")
-        // Na lista com outro achado: a mesma linha depois dele, neutra como ele.
-        let listedOwner = ContractReading.card(ContractRisk(findings: [.saleNotSimulated(.lowLiquidity), .ownerPower(.mint, signatures: [])],
-                                                            subject: .token(listed: true), sale: .unavailable(.lowLiquidity)),
-                                               chain: Self.base, listed: true)
-        #expect(listedOwner.saleTest == nil && listedOwner.message == nil)
-        #expect(listedOwner.lines.last == .init(text: "A venda não foi testada nesta leitura.", tone: .neutral))
-        #expect(listedOwner.lines.count == 2)
-        // A linha entra no lugar dela na ordem do mais grave ao mais leve: antes do achado so para saber, nao no fim.
-        let ordered = ContractReading.card(ContractRisk(findings: [.saleNotSimulated(.lowLiquidity), .ownerPower(.mint, signatures: []), .ownerRenounced],
-                                                        subject: .token(listed: false), sale: .unavailable(.lowLiquidity)),
-                                           chain: Self.base, listed: false)
-        #expect(ordered.lines.map(\.text) == ["O dono pode criar mais tokens.", "A venda não foi testada nesta leitura.",
-                                              "O contrato diz que não tem dono; ele pode ter outro controle."])
-        #expect(ordered.lines.map(\.tone) == [.caution, .caution, .neutral])
-        let lightOnly = ContractReading.card(ContractRisk(findings: [.saleNotSimulated(.lowLiquidity), .ownerRenounced],
-                                                          subject: .token(listed: false), sale: .unavailable(.lowLiquidity)),
-                                             chain: Self.base, listed: false)
-        #expect(lightOnly.lines.map(\.text) == ["A venda não foi testada nesta leitura.", "O contrato diz que não tem dono; ele pode ter outro controle."])
-        // Outro motivo de venda nao testada continua no painel, sem linha a mais.
-        let pool = ContractReading.card(ContractRisk(findings: [.saleNotSimulated(.noKnownPool), .ownerPower(.mint, signatures: [])],
-                                                     subject: .token(listed: false), sale: .unavailable(.noKnownPool)),
-                                        chain: Self.base, listed: false)
-        #expect(pool.lines.map(\.text) == ["O dono pode criar mais tokens."] && pool.saleTest != nil)
     }
 
-    @Test("rede que nao respondeu direito esconde so o painel; a venda nao testada, o veredito e o aceite ficam")
-    func readFailedHidesOnlyThePanel() {
-        let notTested = "A venda não foi testada nesta leitura."
-        // Cada leitura com `readFailed` contra a mesma com `timedOut`, que tem a mesma regra no `ContractRisk` e ainda mostra o
-        // painel: o veredito, a cor, o titulo, o aceite e o bloqueio sao os de antes; so o painel sai.
-        func pair(_ others: [ContractRisk.Finding], listed: Bool,
-                  purchase: BigUInt? = nil) -> (hidden: ContractReadingCard, shown: ContractReadingCard, verdict: ContractRisk.Verdict) {
-            let failed = ContractRisk(findings: [.saleNotSimulated(.readFailed)] + others, subject: .token(listed: listed), sale: .unavailable(.readFailed))
-            let timed = ContractRisk(findings: [.saleNotSimulated(.timedOut)] + others, subject: .token(listed: listed), sale: .unavailable(.timedOut))
-            #expect(failed.verdict == timed.verdict)
-            return (ContractReading.card(failed, chain: Self.base, listed: listed, purchase: purchase),
-                    ContractReading.card(timed, chain: Self.base, listed: listed, purchase: purchase), failed.verdict)
+    @Test("rede que nao respondeu direito e tempo esgotado dao o mesmo cartao, sem painel, no veredito de antes")
+    func readFailedLikeTimedOut() {
+        for others: [ContractRisk.Finding] in [[], [.ownerPower(.mint, signatures: [])], [.selfDestruct]] {
+            for listed in [false, true] {
+                for purchase: BigUInt? in [nil, BigUInt(100_000_000_000_000_000)] {
+                    let failed = ContractRisk(findings: [.saleNotSimulated(.readFailed)] + others, subject: .token(listed: listed),
+                                              sale: .unavailable(.readFailed))
+                    let timed = ContractRisk(findings: [.saleNotSimulated(.timedOut)] + others, subject: .token(listed: listed),
+                                             sale: .unavailable(.timedOut))
+                    #expect(failed.verdict == timed.verdict)
+                    let a = ContractReading.card(failed, chain: Self.base, listed: listed, purchase: purchase)
+                    let b = ContractReading.card(timed, chain: Self.base, listed: listed, purchase: purchase)
+                    #expect(a == b)
+                    #expect(a.tone == ContractReading.tone(failed.verdict) && a.saleTest == nil)
+                }
+            }
         }
-        func same(_ a: ContractReadingCard, _ b: ContractReadingCard, _ verdict: ContractRisk.Verdict) {
-            #expect(a.tone == b.tone && a.tone == ContractReading.tone(verdict))
-            #expect(a.title == b.title)
-            #expect(a.riskConsent == b.riskConsent && a.gate == b.gate && a.blocksAdding == b.blocksAdding)
-            #expect(b.saleTest?.lines == [ContractReading.text(.timedOut)])
-            #expect(a.saleTest == nil)
-        }
+    }
 
-        // Fora da lista, so a venda nao testada: Atencao, sem o painel, com a frase curta embaixo do titulo.
-        for purchase: BigUInt? in [nil, BigUInt(100_000_000_000_000_000)] {
-            let only = pair([], listed: false, purchase: purchase)
-            same(only.hidden, only.shown, only.verdict)
-            #expect(only.verdict == .caution && only.hidden.title == "Atenção")
-            #expect(only.hidden.lines.isEmpty && only.hidden.message == notTested)
-            #expect(only.hidden.riskConsent == nil && !only.hidden.blocksAdding && only.hidden.gate == nil)
+    @Test("nenhum cartao diz que a venda nao foi testada; o tom, o aceite, a recusa e o bloqueio seguem o veredito, como antes")
+    func verdictAndBlockingUnchanged() {
+        let untested = (Self.untestedReasons + [.saleRoundBroke]).map { reason -> EVMSellOutcome? in .unavailable(reason) }
+        let sales: [EVMSellOutcome?] = [nil, .sold(Self.test()), .sold(Self.test(direct: .notChecked)), .sold(Self.test(buy: 3_000, sell: 4_000)),
+                                        .sellLimitedInTest(Self.test()), .sellReverted, .buyReverted, .tokenReadBroken] + untested
+        let extras: [[ContractRisk.Finding]] = [[]] + Self.samples.map { [$0] }
+        for sale in sales {
+            var sold = false
+            if case .sold = sale { sold = true }
+            for listed in [false, true] {
+                for extra in extras {
+                    let risk = ContractRisk(findings: ContractRisk.saleFindings(sale, listed: listed) + extra, subject: .token(listed: listed), sale: sale)
+                    let card = ContractReading.card(risk, chain: Self.base, listed: listed)
+                    // O tom e o do veredito; o verde, so no nada encontrado com a venda testada que passou, ou na lista sem teste.
+                    let clear = risk.verdict == .nothingFound && (sold || (listed && sale == nil))
+                    #expect(card.tone == (clear ? .clear : ContractReading.tone(risk.verdict)), "\(String(describing: sale)) \(extra)")
+                    #expect(card.blocksAdding == (risk.verdict == .high))
+                    #expect((card.gate != nil) == (risk.verdict == .high))
+                    // A venda barrada fora da lista: a troca recusa, sem caixa de aceite (08/12/2026); outro risco alto pede o aceite.
+                    let blocked = !listed && risk.items.contains { $0.finding.tag == .sellReverted }
+                    #expect((card.refusesTrade != nil) == blocked)
+                    #expect((card.riskConsent != nil) == (risk.verdict == .high && !blocked))
+                    let texts = [card.title, card.message].compactMap { $0 } + card.lines.map(\.text) + (card.saleTest?.lines ?? [])
+                    for text in texts {
+                        #expect(!text.contains("não foi testada") && !text.hasPrefix("Venda não testada") && text != "Nesta rede a venda não é testada.",
+                                "\(text)")
+                    }
+                }
+            }
         }
-        // Com outro achado: a linha da venda nao testada fica entre os achados, no tom dela, e o leitor de tela diz o nivel.
-        let owned = pair([.ownerPower(.mint, signatures: [])], listed: false)
-        same(owned.hidden, owned.shown, owned.verdict)
-        #expect(owned.hidden.message == nil)
-        #expect(owned.hidden.lines.map(\.text) == ["O dono pode criar mais tokens.", notTested])
-        #expect(owned.hidden.lines.last?.tone == .caution)
-        #expect(owned.hidden.lines.last?.spoken == "Atenção. " + notTested)
-        #expect(owned.shown.lines.map(\.text) == ["O dono pode criar mais tokens."])
-        // Risco alto continua risco alto, com o aceite e o bloqueio, e a linha tambem fica.
-        let high = pair([.selfDestruct], listed: false)
-        same(high.hidden, high.shown, high.verdict)
-        #expect(high.verdict == .high && high.hidden.riskConsent != nil && high.hidden.blocksAdding && high.hidden.gate != nil)
-        #expect(high.hidden.lines.last?.text == notTested && high.hidden.message == nil)
-        // Na lista: "Para saber", sem o painel, com a frase curta.
-        let listed = pair([], listed: true)
-        same(listed.hidden, listed.shown, listed.verdict)
-        #expect(listed.hidden.tone == .neutral && listed.hidden.message == notTested && listed.hidden.lines.isEmpty)
     }
 
     // MARK: Lendo, erro e a pior leitura da sessao
@@ -347,7 +438,7 @@ struct ContractReadingCardTests {
         let failed = ContractReading.failedCard(worst: nil, listed: false)
         #expect(failed.phase == .failed)
         #expect(failed.canRetry)
-        #expect(failed.retryTitle == "Tentar de novo")
+        #expect(failed.retryTitle == "Ler de novo")
         #expect(failed.title == "Não deu para ler agora")
         #expect(failed.message == "Sem a leitura, este token fica em Atenção.")
         #expect(failed.tone == .caution)
@@ -487,6 +578,12 @@ struct ContractReadingCardTests {
             ContractReading.card(ContractRisk(findings: [.paused], subject: .token(listed: false)), chain: base, listed: false),
             ContractReading.card(ContractRisk(findings: [.sellReverted], subject: .token(listed: false)), chain: base, listed: false,
                                  previous: ContractRisk(findings: [.sellReverted], subject: .token(listed: false))),
+            // O cartao verde (na lista, e com a venda testada), o neutro de nada encontrado (fora da lista sem teste) e o cartao so
+            // com a venda nao testada (pedido do dono, 14/12/2026).
+            ContractReading.card(ContractRisk(findings: [], subject: .token(listed: false), sale: .sold(test())), chain: base, listed: false),
+            ContractReading.card(ContractRisk(findings: [], subject: .token(listed: false)), chain: base, listed: false),
+            ContractReading.card(ContractRisk(findings: [.saleNotSimulated(.noKnownPool)], subject: .token(listed: false), sale: .unavailable(.noKnownPool)),
+                                 chain: base, listed: false),
         ]
         for finding in samples { out.append(ContractReading.destinationText(finding)) }
         let bigger = ContractReading.card(ContractRisk(findings: ContractRisk.saleFindings(.sold(test()), listed: false), subject: .token(listed: false),
@@ -524,6 +621,10 @@ struct ContractReadingCardTests {
         "vi": ["an toàn", "xác minh", "phê duyệt", "kiểm toán", "đáng tin", "không rủi ro", "có thể bán", "miễn phí", "không phải lừa đảo"],
         "ar": ["آمن", "موثّق", "موثق", "التحقق", "معتمد", "مدقق", "موثوق", "بلا مخاطر", "يمكنك البيع", "بدون رسوم", "ليس احتيال"],
     ]
+
+    /// A unica frase inteira que pode ter uma palavra da lista, e so aquela palavra: o titulo do cartao verde em ingles, com a
+    /// letra que o dono pediu (14/12/2026). "No risk signs found" fala de sinais achados, nao diz "no risk".
+    static let allowed: [String: [String: String]] = ["en": ["No risk signs found": "no risk"]]
 
     static let spaced: Set<String> = ["pt", "en", "es", "fr", "de", "tr", "id", "vi"]
 
@@ -601,7 +702,7 @@ struct ContractReadingCardTests {
                     #expect(value?.isEmpty == false, "\(language) sem traducao: \(key)")
                     guard let value else { continue }
                     #expect(!value.contains("\u{2014}") && !value.contains("\u{2013}"), "\(language) travessao: \(key)")
-                    for word in Self.forbidden[language]! {
+                    for word in Self.forbidden[language]! where Self.allowed[language]?[value] != word {
                         #expect(!Self.says(value, word, spaced: Self.spaced.contains(language)), "\(language) \(word): \(value)")
                     }
                 }

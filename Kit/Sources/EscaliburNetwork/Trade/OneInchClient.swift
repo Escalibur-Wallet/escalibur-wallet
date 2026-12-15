@@ -30,6 +30,10 @@ public enum OneInchClientError: Error, Equatable, Sendable {
     case feeTermsRefused(String)
     /// Sem a chave da 1inch neste build, ou a 1inch recusou a chave.
     case relayWithoutKey
+    /// O envio parou antes de qualquer byte sair do aparelho (pentest de 15/12/2026, B3): a rede fora da lista, a assinatura
+    /// que nao confere, o build sem a chave, o host fora da lista, ou a vez da 1inch neste aparelho que passaria do teto
+    /// (`OneInchRateLimiter`). A ordem nao chegou a 1inch: nao e recusa dela.
+    case notSent
 }
 
 /// Uma ordem da 1inch como a carteira conhece, depois de conferida. A gemea de uma ordem nas duas tem a mesma forma de
@@ -56,11 +60,33 @@ public struct OneInchClient: Sendable {
     let base: URL
 
     let key: String?
+    /// O orcamento da chave neste aparelho (`OneInchRateLimiter`, 15/12/2026): todo pedido a 1inch espera a vez aqui. Um so
+    /// para o processo (`shared`); os testes dao o deles.
+    let limiter: OneInchRateLimiter
 
-    public init(client: HTTPClient = .shared, base: URL = Endpoints.oneInchOrderbook.baseURL, key: String? = Segredos.oneInch) {
+    public init(client: HTTPClient = .shared, base: URL = Endpoints.oneInchOrderbook.baseURL, key: String? = Segredos.oneInch,
+                limiter: OneInchRateLimiter = .shared) {
         self.client = client
         self.base = base
         self.key = key
+        self.limiter = limiter
+    }
+
+    /// Um pedido a 1inch na vez dele (`OneInchRateLimiter`), depois de a rede e a chave passarem (o que nem sai do aparelho
+    /// nao gasta a vez). O 429 de verdade da 1inch corta o ritmo do aparelho pela metade por uns minutos
+    /// (`noteRateLimited`) e segue como antes para quem chamou. `patience`: sem valor, o do contexto (o lote diz que pode
+    /// esperar, `OneInchRateLimiter.patience`).
+    func paced<T: Sendable>(_ patience: OneInchRateLimiter.Patience? = nil, _ request: () async throws -> T) async throws -> T {
+        try await limiter.acquire(patience)
+        do {
+            return try await request()
+        } catch HTTPClient.Failure.status(429) {
+            await limiter.noteRateLimited()
+            throw HTTPClient.Failure.status(429)
+        } catch let refusal as HTTPClient.Refusal where refusal.status == 429 {
+            await limiter.noteRateLimited()
+            throw refusal
+        }
     }
 
     /// O endereco do livro na rede. Envio, lista e taxa: so com a 1inch ligada (`OneInchProtocol.supports`, o interruptor).
@@ -114,14 +140,39 @@ public struct OneInchClient: Sendable {
     }
 
     /// Envia a ordem assinada. So depois que o approve ao contrato da 1inch confirmou.
+    /// O que para antes do POST (a rede, a conferencia do corpo, a chave, a vez do aparelho, o host) lanca `notSent`: nada
+    /// saiu do aparelho (pentest de 15/12/2026, B3). Daqui em diante, so a resposta da 1inch (ou a falta dela).
     public func submit(_ plan: OneInchLimitOrderPlan, signature: SignedTransaction, owner: EVMAddress) async throws {
         // A rede primeiro: com a 1inch desligada (`OneInchProtocol.enabled`), nada sai daqui.
-        let url = try api(plan.order.chain)
-        let body = try Self.submissionBody(plan, signature: signature, owner: owner)
+        let url: URL
+        let body: Data
+        let headers: [String: String]
         do {
-            _ = try await client.postKeepingRefusal(url, json: body, headers: try headers(), timeout: 15)
+            url = try api(plan.order.chain)
+            body = try Self.submissionBody(plan, signature: signature, owner: owner)
+            headers = try self.headers()
+        } catch {
+            throw OneInchClientError.notSent
+        }
+        // O envio sempre espera a vez com a paciencia do lote (15/12/2026): a ordem ja foi assinada e as autorizacoes ja foram a
+        // rede, e a recusa por pressa aqui diria "a 1inch recusou" de uma ordem que nem saiu. Passado o teto (so com o
+        // aparelho inteiro acima do orcamento), ou cancelada a espera: `notSent`, sem sair do aparelho.
+        do {
+            try await limiter.acquire(.patient)
+        } catch {
+            throw OneInchClientError.notSent
+        }
+        do {
+            _ = try await client.postKeepingRefusal(url, json: body, headers: headers, timeout: 15)
         } catch let refusal as HTTPClient.Refusal {
+            if refusal.status == 429 { await limiter.noteRateLimited() }
             throw refusal.status == 401 ? OneInchClientError.relayWithoutKey : OneInchClientError.rejected(refusal.status, code: Self.errorCode(refusal.body))
+        } catch HTTPClient.Failure.status(429) {
+            await limiter.noteRateLimited()
+            throw OneInchClientError.rejected(429, code: nil)
+        } catch HTTPClient.Failure.hostNotAllowed {
+            // O host fora da lista: barrado antes de abrir a conexao.
+            throw OneInchClientError.notSent
         }
     }
 
@@ -146,8 +197,9 @@ public struct OneInchClient: Sendable {
             URLQueryItem(name: "takerAmount", value: takingAmount.decimalString),
         ]
         guard let url = components.url else { throw OneInchClientError.badResponse("url") }
+        let headers = try headers()
         let data: Data
-        do { data = try await client.get(url, headers: try headers(), timeout: 10) } catch HTTPClient.Failure.status(401) { throw OneInchClientError.relayWithoutKey }
+        do { data = try await paced { try await client.get(url, headers: headers, timeout: 10) } } catch HTTPClient.Failure.status(401) { throw OneInchClientError.relayWithoutKey }
         return try Self.feeTerms(data, chain: chain)
     }
 
@@ -345,8 +397,10 @@ public struct OneInchClient: Sendable {
             if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
             components.queryItems = query
             guard let url = components.url else { throw OneInchClientError.badResponse("url") }
+            let headers = try headers()
             let data: Data
-            do { data = try await client.get(url, headers: try headers(), timeout: 10) } catch HTTPClient.Failure.status(401) { throw OneInchClientError.relayWithoutKey }
+            // Cada pagina e um pedido, e espera a vez dele.
+            do { data = try await paced { try await client.get(url, headers: headers, timeout: 10) } } catch HTTPClient.Failure.status(401) { throw OneInchClientError.relayWithoutKey }
             let (page, next) = try Self.list(data, chain: chain, owner: owner)
             orders += page.orders
             unrecognized += page.unrecognized
@@ -358,7 +412,9 @@ public struct OneInchClient: Sendable {
 
     /// Uma ordem pelo hash, conferida. Nil se a API nao conhece ou se nao confere.
     public func order(hash: [UInt8], owner: EVMAddress, chain: Chain) async throws -> OneInchListedOrder? {
-        let data = try await client.get(try api(chain, existingOrder: true).appendingPathComponent("order/\(Self.hex(hash))"), headers: try headers(), timeout: 10)
+        let url = try api(chain, existingOrder: true).appendingPathComponent("order/\(Self.hex(hash))")
+        let headers = try headers()
+        let data = try await paced { try await client.get(url, headers: headers, timeout: 10) }
         guard let item = try? JSONDecoder().decode(ListedResponse.self, from: data) else { throw OneInchClientError.badResponse("ordem") }
         guard let listed = Self.verified(item, chain: chain, owner: owner), listed.orderHash == hash else { return nil }
         return listed

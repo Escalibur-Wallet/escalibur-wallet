@@ -158,7 +158,10 @@ struct OtherTokenDetailView: View {
 
     private var asset: Asset { holding.asset }
     private var chain: Chain? { asset.chain }
-    private var quote: Quote? { holding.canBePriced ? portfolio.tokenQuotes[asset.id] : nil }
+    /// A cotacao que a linha da carteira mostra, com a mesma marca de desatualizada (`Portfolio.displayedQuote`; pentest de
+    /// 15/12/2026, D11): antes o detalhe lia o mapa direto, sem a hora.
+    private var shown: (quote: Quote, staleSince: Date?)? { holding.canBePriced ? portfolio.displayedQuote(asset) : nil }
+    private var quote: Quote? { shown?.quote }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -231,10 +234,7 @@ struct OtherTokenDetailView: View {
 
                 if !holding.isSuspicious, TradeAccess.allows(asset),
                    session.selectedWallet.map({ !$0.isWatchOnly || asset.chain.map($0.trades(on:)) == true }) == true {
-                    PrimaryButton(title: String(localized: "Trocar \(asset.symbol)")) {
-                        router.tradePreset = (asset, true)
-                        router.tab = .trade
-                    }
+                    PrimaryButton(title: String(localized: "Trocar \(asset.symbol)")) { router.openTrade(asset, sell: true) }
                     .padding(.top, Space.lg)
                 }
 
@@ -272,7 +272,9 @@ struct OtherTokenDetailView: View {
         if holding.isSuspicious { return String(localized: "Sem preço: token suspeito nunca entra no saldo total.") }
         guard let quote else { return String(localized: "Sem preço confiável por contrato. Fica fora do saldo total.") }
         let value = Fmt.double(holding.amount, decimals: asset.decimals) * quote.price
-        let line = String(localized: "\(Fmt.fiat(value, session.currency)) pelo preço do contrato, \(Fmt.price(quote.price, session.currency)) cada.")
+        var line = String(localized: "\(Fmt.fiat(value, session.currency)) pelo preço do contrato, \(Fmt.price(quote.price, session.currency)) cada.")
+        // O preco e o ultimo conhecido, de mais de 20 minutos: de quando ele e, com o texto do aviso da Carteira.
+        if let since = shown?.staleSince { line += " " + String(localized: "Mostrando os preços de \(Fmt.stamp(since)).") }
         // O que so chegou: o preco vem de uma fonte so e nao entra no total (C1).
         return portfolio.countsInTotal(asset) ? line : "≈ " + line + " " + String(localized: "Estimativa de uma fonte só, fora do saldo total.")
     }
@@ -345,11 +347,19 @@ struct ContractReadingSection<Footer: View>: View {
     @ViewBuilder var footer: (ContractReadingCard) -> Footer
     @State private var card: ContractReadingCard?
     @State private var attempt = 0
+    /// O "Ler de novo" tocado e a leitura nova correndo: o cartao do erro fica, com a seta girando no botao desligado, ate a
+    /// resposta (pedido do dono, 14/12/2026). Com Reduzir movimento, sem giro: o cartao vai para o "lendo" de sempre.
+    @State private var retrying = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if fixed != nil || ContractReading.shows(asset) {
             let shown = fixed ?? card ?? ContractReading.reading(asset)
-            ContractReadingCardView(card: shown, onRetry: { attempt += 1 }) { footer(shown) }
+            ContractReadingCardView(card: shown, retrying: retrying, onRetry: {
+                guard !retrying else { return }
+                retrying = true
+                attempt += 1
+            }) { footer(shown) }
                 .task(id: "\(asset.id)#\(attempt)") { await load() }
         }
     }
@@ -358,19 +368,33 @@ struct ContractReadingSection<Footer: View>: View {
         #if DEBUG
         // `-leitura <estado>`: a tela de verdade com um cartao fixo, para a conferencia visual.
         if fixed == nil, let demo = DemoContractReading.override {
+            retrying = false
             card = demo
             onCard?(demo)
             return
         }
         #endif
         if let fixed {
+            retrying = false
             onCard?(fixed)
             return
         }
         let start = ContractReading.reading(asset)
-        card = start
+        // Quem esta em volta (adicionar moeda, revisao da troca) sabe ja que a leitura recomecou; so o desenho do erro fica.
+        let keepsFailed = retrying && !reduceMotion && card?.phase == .failed
+        if !keepsFailed {
+            retrying = false
+            card = start
+        }
         onCard?(start)
-        guard let read = await ContractReading.read(asset, flaggedBySource: flaggedBySource, purchase: purchase), !Task.isCancelled else { return }
+        let read = await ContractReading.read(asset, flaggedBySource: flaggedBySource, purchase: purchase)
+        guard !Task.isCancelled else { return }
+        retrying = false
+        guard let read else {
+            // Sem resposta nova: como antes, o "lendo".
+            if keepsFailed { card = start }
+            return
+        }
         card = read
         onCard?(read)
     }
@@ -390,6 +414,8 @@ extension ContractReadingSection where Footer == EmptyView {
 /// envio, adicionar moeda).
 struct ContractReadingCardView<Footer: View>: View {
     let card: ContractReadingCard
+    /// O "Ler de novo" tocado, com a leitura nova correndo: o botao gira e fica desligado.
+    var retrying = false
     var onRetry: (() -> Void)? = nil
     @ViewBuilder var footer: Footer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -440,8 +466,8 @@ struct ContractReadingCardView<Footer: View>: View {
                 SaleTestPanel(test: test).padding(.leading, Self.textInset).padding(.top, Space.lg)
             }
             if let retry = card.retryTitle, let onRetry {
-                SecondaryButton(title: retry, systemImage: "arrow.clockwise", height: Height.touch, action: onRetry)
-                    .padding(.top, Space.md)
+                ReadAgainButton(title: retry, reading: retrying, action: onRetry)
+                    .padding(.leading, Self.textInset).padding(.top, Space.sm)
             }
             footer
         }
@@ -452,14 +478,52 @@ struct ContractReadingCardView<Footer: View>: View {
 }
 
 extension ContractReadingCardView where Footer == EmptyView {
-    init(card: ContractReadingCard, onRetry: (() -> Void)? = nil) {
-        self.init(card: card, onRetry: onRetry) { EmptyView() }
+    init(card: ContractReadingCard, retrying: Bool = false, onRetry: (() -> Void)? = nil) {
+        self.init(card: card, retrying: retrying, onRetry: onRetry) { EmptyView() }
+    }
+}
+
+/// O "Ler de novo" do cartao que nao leu (pedido do dono, 14/12/2026): uma acao pequena do proprio cartao, nao um botao de
+/// pagina. Capsula do tamanho do texto (36 pt, 14 pt dos lados), na coluna do texto do veredito, com o fundo `rail` e sem
+/// contorno, a seta circular na frente do rotulo em `note` semibold, na cor da tinta. Lendo de novo: a seta gira (parada
+/// com Reduzir movimento) e o botao fica desligado. O toque vale 44 pt de altura, mais que o desenho.
+struct ReadAgainButton: View {
+    let title: String
+    var reading = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                SpinningSymbol(systemName: "arrow.clockwise", spinning: reading)
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 14, height: 14)
+                Text(title).typeStyle(.note).fontWeight(.semibold)
+            }
+            .foregroundStyle(reading ? Palette.inkSoft : Palette.ink)
+            .padding(.horizontal, 14)
+            .frame(height: 36)
+        }
+        .buttonStyle(ReadAgainStyle())
+        .disabled(reading)
+        .frame(minHeight: Height.touch)
+        .contentShape(Rectangle())
+        .accessibilityValue(reading ? String(localized: "Lendo o contrato") : "")
+        .accessibilityIdentifier("ler-de-novo")
+    }
+}
+
+private struct ReadAgainStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(Capsule(style: .continuous).fill(configuration.isPressed ? Palette.control : Palette.rail))
+            .animation(Motion.press, value: configuration.isPressed)
     }
 }
 
 /// A marca do nivel, na frente do veredito e na linha dele: risco alto, octogono; atencao, triangulo; neutro, um "i"
-/// solto; erro, "?"; lendo, o indicador girando. O glifo solto, sem fundo, na cor do nivel; a coluna de 20 pt e a mesma
-/// do traco de cada achado.
+/// solto; nenhum sinal de risco com a venda testada (`clear`, pedido do dono, 14/12/2026), o check verde; erro, "?"; lendo,
+/// o indicador girando. O glifo solto, sem fundo, na cor do nivel; a coluna de 20 pt e a mesma do traco de cada achado.
 struct LevelMark: View {
     let card: ContractReadingCard
     static let width: CGFloat = 20
@@ -484,6 +548,7 @@ struct LevelMark: View {
         case .high: return "exclamationmark.octagon.fill"
         case .caution: return "exclamationmark.triangle.fill"
         case .neutral: return "info"
+        case .clear: return "checkmark.circle.fill"
         }
     }
 
@@ -492,6 +557,7 @@ struct LevelMark: View {
         case .high: return Palette.down
         case .caution: return Palette.caution
         case .neutral: return Palette.inkSoft
+        case .clear: return Palette.success
         }
     }
 }
@@ -509,7 +575,7 @@ struct FindingRow: View {
                 .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
             Text(line.text).typeStyle(.body)
                 .fontWeight(line.tone == .high ? .semibold : .regular)
-                .foregroundStyle(line.tone == .neutral ? Palette.inkSoft : Palette.ink)
+                .foregroundStyle(line.tone == .neutral || line.tone == .clear ? Palette.inkSoft : Palette.ink)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
@@ -521,13 +587,15 @@ struct FindingRow: View {
         switch line.tone {
         case .high: return Palette.down
         case .caution: return Palette.caution
-        case .neutral: return Palette.inkMuted
+        // `clear` e so do cartao, nunca de um achado; aqui, como o neutro.
+        case .neutral, .clear: return Palette.inkMuted
         }
     }
 }
 
-/// O teste de compra e venda (ou por que a venda nao foi testada), sem painel: o titulo em peso de linha, as linhas de
-/// rotulo e valor sem cor nem peso (0% igual a 2,5%) e a ressalva, que abre em semibold. Alinhado com o texto do veredito.
+/// O teste de compra e venda que rodou (venda nao testada nao aparece, pedido do dono de 14/12/2026), sem painel: o titulo
+/// em peso de linha, as linhas de rotulo e valor sem cor nem peso (0% igual a 2,5%) e a ressalva, que abre em semibold.
+/// Alinhado com o texto do veredito.
 struct SaleTestPanel: View {
     let test: ContractReadingCard.SaleTest
 

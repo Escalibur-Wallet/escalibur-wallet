@@ -16,7 +16,13 @@ import EscaliburCore
 ///
 /// - Nunca "seguro", "verificado", "auditado", "confiavel", "aprovado" ou "nao e golpe" por
 ///   causa desta leitura. Nada de selo verde, de check, de cor ou icone de "ok", nem de lista
-///   de conferencias que passaram.
+///   de conferencias que passaram. Excecao (pedido do dono, 14/12/2026): o check verde de
+///   "Nenhum sinal de risco encontrado" no cartao (`ContractReading.clears`), so com
+///   `nothingFound`, a leitura completa e sem achado, e num destes casos: o token da lista
+///   conferida (ali o teste da venda nao roda, de proposito), com "Nao testa a venda nem e
+///   garantia." embaixo; ou, fora da lista, so com a venda testada que passou (`.sold`), com
+///   "Nao e garantia." embaixo (pentest de 15/12/2026, D10: o texto antes dizia que o verde
+///   exigia sempre a venda testada, e o codigo dava o verde ao token da lista sem ela).
 /// - `verdict == .info` e `nothingFound` usam a mesma cor neutra. `nothingFound` diz o limite:
 ///   por exemplo, "Nada conhecido foi encontrado. Golpes que impedem a venda ou cobram taxa
 ///   escondida podem nao aparecer."
@@ -46,6 +52,8 @@ import EscaliburCore
 ///   motivo e `notTestedOnNetwork`: "nesta rede a venda nao e testada".
 /// - Solana nao tem simulacao de venda: token da lista pode dar `nothingFound`, e o texto diz
 ///   que a venda nao foi testada; fora da lista, e cautela (`notTestedOnNetwork`).
+///   Pedido do dono (14/12/2026): o cartao da tela nao mostra mais a venda nao testada (nem
+///   painel, nem frase); o achado e o veredito daqui continuam iguais.
 /// - Enquanto le, a faixa diz "lendo"; nunca fica sem faixa. Erro de leitura (a busca lancou,
 ///   inclusive por tempo) vira "Nao deu para ler este contrato agora", nunca `nothingFound`.
 /// - A leitura e cancelada ao sair da tela, nao e guardada entre sessoes, e e refeita a cada

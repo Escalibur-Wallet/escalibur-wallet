@@ -61,6 +61,16 @@ enum DebugDemo {
         proxy.scrollTo("leitura", anchor: .bottom)
     }
 
+    /// `-tela moeda-comprar` e `-tela moeda-vender`: a acao que a pagina da moeda aberta faz sozinha, uma vez (15/12/2026).
+    enum CoinAction { case buy, sell }
+    @MainActor static var pendingCoinAction: CoinAction?
+
+    /// `-moeda <id do CoinGecko>`: a moeda do `-tela moeda-comprar` e do `moeda-vender` (sem ele, a Kishu Inu).
+    static var coinID: String {
+        guard let index = arguments.firstIndex(of: "-moeda"), arguments.indices.contains(index + 1) else { return "kishu-inu" }
+        return arguments[index + 1]
+    }
+
     static var screen: String? {
         guard let index = arguments.firstIndex(of: "-tela"), arguments.indices.contains(index + 1) else { return nil }
         return arguments[index + 1]
@@ -240,6 +250,25 @@ enum DebugDemo {
             // `-tela passphrase-envio`: a folha da passphrase antes de mover saldo, com a folga.
             case "passphrase-envio":
                 if let wallet = session.selectedWallet { Task { await PassphraseGate.shared.ask(wallet)?.wipe() } }
+            // `-tela moeda-comprar` e `-tela moeda-vender` (`-moeda <id>`, sem ele a Kishu Inu): a aba Trocar deixada no Limite,
+            // depois a pagina da moeda no Mercado, que toca sozinha no Comprar ou no Vender (`pendingCoinAction`). Com
+            // `-antes-ponte`, a aba deixada na Ponte. No vender, um saldo de exemplo da moeda na rede dela, so na tela (15/12/2026).
+            case "moeda-comprar", "moeda-vender":
+                router.tab = .trade
+                router.tradeMode = arguments.contains("-antes-ponte") ? .bridge : .limit
+                if let asset = CoinTrade.asset(for: coinID), let chain = asset.chain {
+                    if screen == "moeda-vender" {
+                        portfolio?.debugHoldings[chain.id] = [Holding(asset: asset, amount: BigUInt(1_500_000) * BigUInt.power(of: 10, asset.decimals))]
+                    }
+                    let result = CoinSearchResult(id: coinID, symbol: asset.symbol, name: asset.name, rank: nil, image: nil)
+                    Task { @MainActor in
+                        await settle()
+                        await settle()
+                        pendingCoinAction = screen == "moeda-vender" ? .sell : .buy
+                        router.tab = .market
+                        router.marketPath.append(result)
+                    }
+                }
             case "mercado": router.tab = .market
             // `-tela moeda`: a pagina do bitcoin, pelo mesmo caminho do toque num alerta.
             case "moeda":
@@ -258,6 +287,15 @@ enum DebugDemo {
             case "limite", "limite-xrp", "limite-recebe", "limite-compra", "limite-venda", "limite-bnb", "limite-compra-bnb", "ordens-gemea":
                 router.tab = .trade
                 router.tradeMode = .limit
+                // `-tela ordens-gemea -saldo-ponte`: os 1.250 USDC de exemplo na Base tambem aqui, so na tela, para o livre da
+                // troca descontar as ordens de exemplo (14/12/2026).
+                if screen == "ordens-gemea", arguments.contains("-saldo-ponte"),
+                   let usdc = TokenRegistry.tokens.first(where: { $0.chainID == "base" && $0.symbol == "USDC" }) {
+                    portfolio?.debugHoldings["base"] = [
+                        Holding(asset: usdc, amount: BigUInt(1_250_000_000)),
+                        Holding(asset: .native(.base), amount: BigUInt(5) * BigUInt.power(of: 10, 16)),
+                    ]
+                }
             // `-tela editar-compra`: a edicao de uma ordem de compra de exemplo (1.000 USDT por no minimo
             // 0,338983050847457628 ETH na Ethereum, o preco de 2.950 USDT por ETH), sem a CoW.
             case "editar-compra":
@@ -341,6 +379,31 @@ enum DebugDemo {
                         }
                     }
                 }
+            // `-tela contratos-espera` e `-tela contratos-aba`: Contratos instalados na carteira empilhada na aba Ajustes, com a
+            // barra de abas (`DemoSettingsPush`); a primeira parada antes de conferir, a segunda conferindo (14/12/2026).
+            case "contratos-espera", "contratos-aba": router.tab = .settings
+            // `-tela limite-livre` e `-tela limite-livre-lendo`: o Limite vendendo os 1.250 USDC de exemplo na Base, so na tela.
+            // Com as ordens abertas de exemplo (`DemoOpenOrders`), o livre desconta as tres (860 USDC, "o resto em ordens"); no
+            // `-lendo`, a leitura das ordens nunca termina (`DemoOpenOrders.holdsReading`): a nota "lendo ordens abertas" e o
+            // botao desligado (14/12/2026). O formulario e montado na `TradeView`.
+            case "limite-livre", "limite-livre-lendo":
+                router.tab = .trade
+                router.tradeMode = .limit
+                if let usdc = TokenRegistry.tokens.first(where: { $0.chainID == "base" && $0.symbol == "USDC" }) {
+                    portfolio?.debugHoldings["base"] = [
+                        Holding(asset: usdc, amount: BigUInt(1_250_000_000)),
+                        Holding(asset: .native(.base), amount: BigUInt(5) * BigUInt.power(of: 10, 16)),
+                    ]
+                }
+            // `-tela escolher-token -busca <texto>`: a troca de agora vendendo USDT na BNB Chain, com a lista do que comprar ja
+            // aberta e o texto ja digitado (`TokenPickerSheet`). 1 milhao de SHIB de exemplo na Ethereum, so na tela, para a
+            // sugestao "Shiba Inu · BNB Chain" sair da lista de dentro do app, sem rede. Com um contrato em `-busca`, as linhas
+            // do contrato colado (14/12/2026).
+            case "escolher-token":
+                router.tab = .trade
+                if let shib = TokenRegistry.tokens.first(where: { $0.chainID == "ethereum" && $0.coingeckoID == "shiba-inu" }) {
+                    portfolio?.debugHoldings["ethereum"] = [Holding(asset: shib, amount: BigUInt(1_000_000) * BigUInt.power(of: 10, 18))]
+                }
             case "atividade": router.tab = .activity
             case "ajustes": router.tab = .settings
             // `-tela envio-conferir`: "Conferir o endereco em todo envio" ligada, e um envio de XRP com o
@@ -411,7 +474,8 @@ struct DemoEnvelopes: ViewModifier {
     @State private var reviewPreview = false
     @State private var animationPreview = false
     @State private var widgetPreview = false
-    /// `-tela leitura-contrato -estado <lendo|vermelho|ambar|nao-testado|pouca-liquidez|pouca-liquidez-so|erro|lista|adicionar-vermelho>`.
+    /// `-tela leitura-contrato -estado <lendo|vermelho|ambar|nao-testado|pouca-liquidez|pouca-liquidez-so|nada|verde|nada-neutro|
+    /// nada-compra-maior|incompleto|erro|lista|adicionar-vermelho|grade>`.
     @State private var contractReading = false
     /// `-tela revisao-troca-leitura -estado <vermelho|ambar>` e `-tela revisao-envio-contrato`.
     @State private var tradeReading = false
@@ -420,11 +484,14 @@ struct DemoEnvelopes: ViewModifier {
     /// e a leitura do contrato num estado fixo.
     @State private var addReading = false
     @State private var tradeStage: TradeReviewFlow.Stage?
-    /// `-tela contratos` e `-tela contratos-vazio`: Ajustes, Seguranca, Contratos instalados na conta, com leituras de mentira.
+    /// `-tela contratos` e `-tela contratos-vazio`: Ajustes, Seguranca, Contratos instalados na carteira, com leituras de mentira.
     @State private var contracts = false
     /// `-tela contratos-remover`: a remocao de um contrato na Base, na revisao, com linhas de exemplo.
     @State private var contractRemoval: RemoveDelegationTarget?
     @State private var shown = false
+    /// `-tela renovar-lote -estado <cancelar|aguardando|criar|enviando|resumo>`: a tela do "Renovar todas" em lote parada num
+    /// estado de exemplo, sem rede e sem assinar nada (14/12/2026).
+    @State private var renewBatch = false
 
     /// Uma carteira sorteada agora, so com os enderecos (nada e gravado): a que nunca foi usada.
     private static func throwawayWallet() throws -> WalletMeta {
@@ -458,6 +525,9 @@ struct DemoEnvelopes: ViewModifier {
             .fullScreenCover(item: $removing) { wallet in RemoveWalletScreen(wallet: wallet) { _ in removing = nil } }
             // `-tela qr`: o leitor de QR (no simulador, a tela de sem camera).
             .fullScreenCover(isPresented: $qrScanner) { QRScannerSheet { _ in qrScanner = false } }
+            .fullScreenCover(isPresented: $renewBatch) {
+                RenewAllFlow(start: .resume(oldOrderIDs: []), demo: DemoContractReading.renewBatchScreen) { renewBatch = false }
+            }
             // `-tela politica`: as tres opcoes de "Quando o Face ID mudar", com a espera escolhida.
             .fullScreenCover(isPresented: $facePolicies) {
                 ScrollView { HardenedFaceChangeOptions(choice: .wait) { _ in }.padding(Space.gutter) }
@@ -563,6 +633,7 @@ struct DemoEnvelopes: ViewModifier {
                 if DebugDemo.screen == "reforcado" { hardened = true }
                 if DebugDemo.screen == "politica" { facePolicies = true }
                 if DebugDemo.screen == "qr" { qrScanner = true }
+                if DebugDemo.screen == "renovar-lote" { renewBatch = true }
                 if DebugDemo.screen == "remover" { removing = first }
                 if DebugDemo.screen == "passphrase-repita" { passphraseEntry = first }
                 if DebugDemo.screen == "passphrase-uso" { usageWallet = try? Self.throwawayWallet() }
@@ -591,12 +662,30 @@ struct DemoEnvelopes: ViewModifier {
     }
 }
 
-/// `-tela contratos`, `-tela contratos-vazio` e `-tela contratos-remover`: a tela de Contratos instalados na conta e a
+/// `-tela contratos-espera` e `-tela contratos-aba`: Contratos instalados na carteira empilhada na aba Ajustes, com a barra de
+/// abas e o rodape de verdade, um instante depois de a aba abrir (14/12/2026). So as leituras sao as de mentira (`DemoContracts`).
+struct DemoSettingsPush: ViewModifier {
+    @State private var contracts = false
+
+    func body(content: Content) -> some View {
+        content
+            .navigationDestination(isPresented: $contracts) { InstalledContractsView() }
+            .task {
+                guard DebugDemo.enabled, ["contratos-espera", "contratos-aba"].contains(DebugDemo.screen), !contracts else { return }
+                await DebugDemo.settle()
+                contracts = true
+            }
+    }
+}
+
+/// `-tela contratos`, `-tela contratos-vazio` e `-tela contratos-remover`: a tela de Contratos instalados na carteira e a
 /// remocao com leituras de mentira, sem ir a rede. Em `contratos`, a Base tem um contrato instalado, a Avalanche nao
 /// responde e as outras estao limpas; em `contratos-vazio`, todas limpas. Na remocao, a revisao tem linhas de exemplo e o
 /// deslizar nao assina nada (nao ha plano).
 enum DemoContracts {
     static var active: Bool { DebugDemo.screen?.hasPrefix("contratos") == true }
+    /// `-tela contratos-espera`: a tela parada antes de conferir (a conferencia nao comeca sozinha).
+    static var idle: Bool { DebugDemo.screen == "contratos-espera" }
     static let delegate = "0x63c0c19a282a1B52b07dD5a65b58948A07DAE32B"
 
     /// A leitura de mentira de uma rede, depois de uma espera (para o andamento aparecer); nil fora da demonstracao.
@@ -636,7 +725,10 @@ enum DemoContracts {
 /// CoW "negocia" o par da ordem so da 1inch, e a revisao da gemea da ordem so da CoW sai do planejador de verdade
 /// (`DualLimitPlanner.planSolo`), com um estado de rede de exemplo. Nada disto assina nem envia: o motor nao tem este plano.
 enum DemoOpenOrders {
-    static var active: Bool { DebugDemo.enabled && DebugDemo.screen == "ordens-gemea" }
+    static var active: Bool { DebugDemo.enabled && ["ordens-gemea", "limite-livre"].contains(DebugDemo.screen) }
+    /// `-tela limite-livre-lendo`: a leitura das ordens abertas fica "em curso" para sempre, sem ir a rede, para a captura do
+    /// livre antes da primeira leitura (14/12/2026).
+    static var holdsReading: Bool { DebugDemo.enabled && DebugDemo.screen == "limite-livre-lendo" }
 
     /// O prazo das tres, fixo na sessao: a lista rele a cada 6 segundos, e as linhas nao mudam.
     static let validTo = UInt32(Date().addingTimeInterval(5 * 86_400).timeIntervalSince1970.rounded(.down))
@@ -773,14 +865,18 @@ struct DemoOrderProgress: View {
 /// dos enderecos fechado e o botao curto.
 /// O cartao "Leitura do contrato" num estado fixo (`-estado`), montado pelo Kit com achados
 /// de exemplo, para conferir o desenho sem ler a rede nem mexer em carteira. `-estado grade` mostra
-/// os oito estados um embaixo do outro.
+/// os estados um embaixo do outro. Pedido do dono, 14/12/2026: `nada`, token da lista com nada encontrado (o check
+/// verde, o caso real); `verde`, nada encontrado com a venda testada que passou (verde, montado a mao); `nada-neutro`,
+/// fora da lista sem a venda testada (o cartao neutro, so montado a mao); `nada-compra-maior`, a venda testada com a
+/// compra maior que o testado (neutro, com a linha no painel); `incompleto`, Atencao so com a venda nao testada (a frase
+/// de leitura incompleta).
 struct DemoContractReading: View {
     @State private var confirming = false
     static let asset = Asset(chainID: "base", kind: .token(contract: "0x64da67a12a46f1ddf337393e2da12ed0a507ad3d"), symbol: "DEMO",
                              name: "Demo", decimals: 18, coingeckoID: nil, isStablecoin: false, origin: .discovered)
     static let someone = try! EVMAddress("0x8a3f6c0e9b5d4f2a1c7e0b9d8f6a5c4e3b2d1f0a")
-    static let states = ["lendo", "vermelho", "ambar", "nao-testado", "pouca-liquidez", "pouca-liquidez-so", "nada", "erro", "lista",
-                         "adicionar-vermelho"]
+    static let states = ["lendo", "vermelho", "ambar", "nao-testado", "pouca-liquidez", "pouca-liquidez-so", "nada", "verde", "nada-neutro",
+                         "nada-compra-maior", "incompleto", "erro", "lista", "adicionar-vermelho"]
 
     static func argument(_ name: String) -> String? {
         let arguments = DebugDemo.arguments
@@ -790,13 +886,55 @@ struct DemoContractReading: View {
 
     static var state: String { argument("-estado") ?? "vermelho" }
 
+    /// Os estados de exemplo do "Renovar todas" em lote (`-tela renovar-lote -estado ...`).
+    static var renewBatchScreen: RenewAllScreen {
+        let line = { (id: String, title: String, detail: String) in RenewAllLine(id: id, title: title, detail: detail) }
+        switch argument("-estado") ?? "cancelar" {
+        case "aguardando":
+            return .waiting(RenewAllWait(minutes: 25, networks: [RenewAllWait.Network(id: "base", name: "Base", ready: 9, waiting: 3, gone: 0)],
+                                         notices: [], cowStillOpen: 0))
+        case "criar":
+            return .createReview(RenewAllCreateReview(
+                network: "Base",
+                orders: [
+                    .init(id: "1", sell: "Vender 1.000 USDC por WETH", minimum: "0,4 WETH", price: "0,4 WETH por 1.000 USDC", books: "CoW",
+                          deadline: String(localized: "30 dias"), needsConsent: false),
+                    .init(id: "2", sell: "Vender 250 USDC por WETH", minimum: "0,09 WETH", price: "0,09 WETH por 250 USDC", books: "CoW e 1inch",
+                          deadline: String(localized: "30 dias"), needsConsent: true),
+                    .init(id: "3", sell: "Vender 500 USDC por cbBTC", minimum: "0,005 cbBTC", price: "0,005 cbBTC por 500 USDC", books: "1inch",
+                          deadline: String(localized: "O mesmo da ordem que fica"), needsConsent: false),
+                ],
+                excluded: [line("4", "Vender 80 DEGEN por USDC", String(localized: "Token fora da lista: renove esta ordem sozinha, com a leitura do contrato."))],
+                consentText: String(localized: "Criar mesmo abaixo do preço de agora: \("Vender 250 USDC por WETH")."),
+                doubleText: String(localized: "As duas ordens podem executar: se executarem, você vende o dobro."),
+                more: 0))
+        case "enviando":
+            return .sending(RenewAllSending(done: 2, total: 3, lines: [
+                line("1", "Vender 1.000 USDC por WETH", String(localized: "Criada")),
+                line("2", "Vender 250 USDC por WETH", String(localized: "Criada")),
+                line("3", "Vender 500 USDC por cbBTC", String(localized: "Enviando…")),
+            ]))
+        case "resumo":
+            return .summary(RenewAllSummary(
+                created: [line("1", "Vender 1.000 USDC por WETH", "CoW"), line("3", "Vender 500 USDC por cbBTC", "1inch")],
+                refused: [line("2", "Vender 250 USDC por WETH", "A 1inch recusou a ordem (INVALIDFEE).")],
+                notSent: [], canRetry: true))
+        default:
+            return .cancelReview(RenewAllCancelReview(
+                networks: [RenewAllCancelReview.Network(id: "base", name: "Base", cowCancels: 10, oneInchCancels: 2, oneInchFee: "0,00004 ETH",
+                                                         cowCreates: 8, oneInchCreates: 2, bothCreates: 2, twins: 2, thirtyDays: 10, untouched: 2)],
+                skipped: [line("x", String(localized: "Ordem fora do lote"), String(localized: "A CoW não negocia este par."))],
+                network: "Base"))
+        }
+    }
+
     /// `-leitura <estado>`: as telas de verdade (detalhe do token, adicionar moeda) mostram este cartao
     /// no lugar da leitura da rede.
     static var override: ContractReadingCard? { argument("-leitura").map(card(for:)) }
 
-    static func sale(buy: Int, sell: Int) -> EVMSaleTest {
+    static func sale(buy: Int, sell: Int, recognizable: Bool = true) -> EVMSaleTest {
         EVMSaleTest(buyTaxBps: buy, routerSellTaxBps: sell, block: 1, testedValue: BigUInt(12_500_000_000_000_000),
-                    soldPerMillion: 990_000, secondsBetween: 300, recognizable: true)
+                    soldPerMillion: 990_000, secondsBetween: 300, recognizable: recognizable)
     }
 
     static var card: ContractReadingCard { card(for: state) }
@@ -823,6 +961,17 @@ struct DemoContractReading: View {
                 : [.saleNotSimulated(.lowLiquidity), .ownerPower(.mint, signatures: []), .owner(someone)]
             return ContractReading.card(ContractRisk(findings: findings, subject: .token(listed: false), sale: .unavailable(.lowLiquidity)),
                                         chain: base, listed: false)
+        case "verde", "nada-compra-maior":
+            // Montado a mao: nada encontrado e a venda testada que passou (`ContractReading.clears`). Com a compra maior que o
+            // testado, neutro.
+            let sale = EVMSellOutcome.sold(Self.sale(buy: 0, sell: 0, recognizable: false))
+            return ContractReading.card(ContractRisk(findings: [], subject: .token(listed: false), sale: sale), chain: base, listed: false,
+                                        purchase: state == "nada-compra-maior" ? BigUInt(50_000_000_000_000_000) : nil)
+        case "nada-neutro":
+            return ContractReading.card(ContractRisk(findings: [], subject: .token(listed: false)), chain: base, listed: false)
+        case "incompleto":
+            let risk = ContractRisk(findings: [.saleNotSimulated(.noKnownPool)], subject: .token(listed: false), sale: .unavailable(.noKnownPool))
+            return ContractReading.card(risk, chain: base, listed: false)
         case "nada":
             return ContractReading.card(ContractRisk(findings: [], subject: .token(listed: true)), chain: base, listed: true)
         case "lista":
@@ -838,7 +987,27 @@ struct DemoContractReading: View {
         }
     }
 
+    /// `-rolar` (com `-estado grade`): a grade abre rolada ate o fim; `-rolar <estado>`, com esse estado no alto. Assim os
+    /// estados de baixo tambem saem na captura (14/12/2026).
+    static var scrollTarget: String? {
+        let arguments = DebugDemo.arguments
+        guard let index = arguments.firstIndex(of: "-rolar") else { return nil }
+        let next = arguments.indices.contains(index + 1) ? arguments[index + 1] : ""
+        return next.isEmpty || next.hasPrefix("-") ? "fim" : next
+    }
+
     var body: some View {
+        ScrollViewReader { proxy in
+            grid
+                .task {
+                    guard let target = Self.scrollTarget else { return }
+                    try? await Task.sleep(for: .milliseconds(800))
+                    if target == "fim" { proxy.scrollTo("fim", anchor: .bottom) } else { proxy.scrollTo(target, anchor: .top) }
+                }
+        }
+    }
+
+    private var grid: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.lg) {
                 ForEach(Self.state == "grade" ? Self.states : [Self.state], id: \.self) { state in
@@ -852,7 +1021,9 @@ struct DemoContractReading: View {
                                 .padding(.top, Space.xs)
                         }
                     }
+                    .id(state)
                 }
+                Color.clear.frame(height: 1).id("fim")
             }
             .padding(.horizontal, Space.gutter)
             .padding(.top, Space.lg)
@@ -1136,6 +1307,23 @@ final class RecordedNetwork: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() { lock.withLock { stopped = true } }
+}
+
+/// `-rolar-refazer` (com `-tela limite-livre` ou `limite-livre-lendo`): o Limite abre rolado com o fim do "Refazer quando
+/// vencer" (a explicacao inteira) logo acima do botao do rodape, para a captura de que nada fica por baixo dele (14/12/2026).
+struct DemoScrollToRenew: View {
+    var body: some View {
+        ScrollViewReader { proxy in
+            Color.clear.id("demo-refazer")
+                .task {
+                    guard DebugDemo.arguments.contains("-rolar-refazer") else { return }
+                    try? await Task.sleep(for: .milliseconds(1500))
+                    proxy.scrollTo("demo-refazer", anchor: .bottom)
+                }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
 }
 #endif
 

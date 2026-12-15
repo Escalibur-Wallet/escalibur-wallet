@@ -3,6 +3,7 @@ package app.escalibur.wallet.nucleo
 import app.escalibur.wallet.BuildConfig
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.InetAddress
@@ -36,6 +37,9 @@ object Rede {
     private const val OUTRA = -6
     private const val SEM_CONEXAO = -7
 
+    /** O teto do corpo de uma recusa no nucleo (`HTTPClient.maxRefusalBytes`): 16 KB. */
+    private const val TETO_DA_RECUSA = 16 * 1024
+
     private val abertas = ConcurrentHashMap<Long, HttpsURLConnection>()
     private val canceladas = ConcurrentHashMap.newKeySet<Long>()
     private val fabrica: SSLSocketFactory by lazy { SoTlsModerno(HttpsURLConnection.getDefaultSSLSocketFactory()) }
@@ -67,7 +71,7 @@ object Rede {
     @JvmStatic
     fun requisitar(
         id: Long, metodo: String, endereco: String, cabecalhos: Array<String>, corpo: ByteArray?,
-        prazoMs: Int, prazoTotalMs: Int, limite: Int,
+        prazoMs: Int, prazoTotalMs: Int, limite: Int, guardarRecusa: Boolean,
     ): ByteArray {
         val url = runCatching { URL(endereco) }.getOrNull()
         if (url == null || !permitido(url)) return falha(RECUSADO)
@@ -104,11 +108,30 @@ object Rede {
                 lista.write(nome.toByteArray()); lista.write(0)
                 lista.write(valores.joinToString(", ").toByteArray()); lista.write(0)
             }
-            // Fora de 2xx o nucleo recusa pelo status, e o corpo nao interessa. Corpo maior que o
-            // limite anunciado tambem nao e lido: o nucleo recusa pelo Content-Length.
-            val lerCorpo = status in 200..299 && conexao.contentLengthLong <= limite
-            val conteudo = if (lerCorpo) ler(conexao, limite, inicio, prazoTotalMs) else ByteArray(0)
-            reaproveitar = lerCorpo && conteudo.size < limite
+            // Corpo maior que o limite anunciado nao e lido: o nucleo recusa pelo Content-Length.
+            // Fora de 2xx o corpo tambem vem (14/12/2026): a recusa da CoW e da 1inch (4xx) traz o motivo nele (`errorType`,
+            // `code`), que o nucleo le (`HTTPClient.postKeepingRefusal`, `CoWClient.errorType`, `OneInchClient.errorCode`). Sem
+            // ele, o Android so via o status, e o motivo da recusa (e o que o motor decide por ele) se perdia. Vem do errorStream, ate
+            // o teto da recusa no nucleo mais um byte (`HTTPClient.maxRefusalBytes`, 16 KB: passou, o nucleo recusa pelo
+            // tamanho, como no iOS). Sem corpo (errorStream nulo) ou com a leitura dele falhando, vazio, como antes: o status
+            // continua valendo. O nucleo decide o resto, pelas mesmas regras de antes.
+            // Pentest de 15/12/2026, B5: so a recusa 4xx, e so quando o nucleo pediu o corpo dela (`guardarRecusa`, o
+            // `keepsRefusal` do HTTPClient). Qualquer outra resposta fora de 2xx volta so com o status, sem ler o corpo, como antes.
+            val sucesso = status in 200..299
+            val teto = if (sucesso) limite else minOf(limite, TETO_DA_RECUSA + 1)
+            val lerCorpo = conexao.contentLengthLong <= teto
+            val conteudo = when {
+                !lerCorpo -> ByteArray(0)
+                sucesso -> ler(conexao.inputStream, teto, inicio, prazoTotalMs)
+                status in 400..499 && guardarRecusa -> try {
+                    conexao.errorStream?.let { ler(it, teto, inicio, prazoTotalMs) } ?: ByteArray(0)
+                } catch (e: IOException) {
+                    if (canceladas.contains(id)) throw e
+                    ByteArray(0)
+                }
+                else -> ByteArray(0)
+            }
+            reaproveitar = sucesso && lerCorpo && conteudo.size < limite
             return ByteBuffer.allocate(8 + lista.size() + conteudo.size)
                 .putInt(status).putInt(lista.size()).put(lista.toByteArray()).put(conteudo).array()
         } catch (e: IOException) {
@@ -156,10 +179,10 @@ object Rede {
         abertas[id]?.disconnect()
     }
 
-    private fun ler(conexao: HttpsURLConnection, limite: Int, inicio: Long, prazoTotalMs: Int): ByteArray {
+    private fun ler(fluxo: InputStream, limite: Int, inicio: Long, prazoTotalMs: Int): ByteArray {
         val saida = ByteArrayOutputStream()
         val pedaco = ByteArray(16 * 1024)
-        conexao.inputStream.use { entrada ->
+        fluxo.use { entrada ->
             while (saida.size() < limite) {
                 if ((System.nanoTime() - inicio) / 1_000_000 > prazoTotalMs) throw SocketTimeoutException("prazo total")
                 val lidos = entrada.read(pedaco, 0, minOf(pedaco.size, limite - saida.size()))

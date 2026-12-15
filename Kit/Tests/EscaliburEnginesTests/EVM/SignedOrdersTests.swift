@@ -154,4 +154,94 @@ struct SignedOrdersTests {
         await #expect(throws: (any Error).self) { try await engine.onChainState(Self.order("0x1234")) }
         await #expect(throws: (any Error).self) { try await engine.onChainState(Self.order(id, chain: .ethereum)) }
     }
+
+    // MARK: O preso em ordens com as gemeas (14/12/2026)
+
+    /// A ordem de um livro, na moeda dos fixtures (o `openTotal` resolve o token pelo id).
+    static func venueOrder(_ id: String, _ venue: LimitOrderVenue, sell: BigUInt, sibling: String? = nil,
+                           twin: OpenOrder.TwinMark? = nil) -> OpenOrder {
+        var order = OpenOrder(id: id, chain: .base, sellAssetID: EVMTradeFixtures.usdc.id, buyAssetID: "eth", remainingSell: sell,
+                              minimumBuy: 1, expiresAt: nil, sources: 1, cancellations: [.onchain], totalSell: sell, venue: venue,
+                              siblingID: sibling)
+        order.twin = twin
+        return order
+    }
+
+    static var usdcID: String { EVMTradeFixtures.usdc.id }
+
+    @Test("Ordens simples: cada uma conta o que falta vender, so as do ativo e da rede pedidos")
+    func lockedSingles() {
+        let a = Self.venueOrder("0xaa", .cow, sell: 100)
+        let b = Self.venueOrder("0xbb", .oneInch, sell: 30)
+        let other = OpenOrder(id: "0xcc", chain: .ethereum, sellAssetID: Self.usdcID, buyAssetID: "eth", remainingSell: 999, minimumBuy: 1,
+                              expiresAt: nil, sources: 1, cancellations: [.onchain])
+        #expect(SignedOrders.locked([a, b, other], assetID: Self.usdcID, chainID: Chain.base.id) == 130)
+        // A ordem que so aponta a outra (sem a volta) nao e par: as duas contam.
+        let loose = Self.venueOrder("0xdd", .oneInch, sell: 40, sibling: "0xaa", twin: .bothOpen)
+        #expect(SignedOrders.locked([a, loose], assetID: Self.usdcID, chainID: Chain.base.id) == 140)
+    }
+
+    @Test("A ordem nas duas: as gemeas ligadas vendem o mesmo saldo e contam uma vez; a autorizacao de cada livro continua somando a sua")
+    func lockedPairOnce() {
+        let cow = Self.venueOrder("0xc0", .cow, sell: 100_000_000, sibling: "0x1d", twin: .bothOpen)
+        let oneInch = Self.venueOrder("0x1D", .oneInch, sell: 100_000_000, sibling: "0xC0", twin: .bothOpen)
+        let single = Self.venueOrder("0xaa", .cow, sell: 5)
+        #expect(SignedOrders.locked([cow, oneInch], assetID: Self.usdcID, chainID: Chain.base.id) == 100_000_000)
+        #expect(SignedOrders.locked([oneInch, single, cow], assetID: Self.usdcID, chainID: Chain.base.id) == 100_000_005)
+        // O piso da autorizacao e por spender: o VaultRelayer ve a da CoW (e a simples), o router da 1inch ve a da 1inch.
+        let orders = [cow, oneInch, single]
+        let usdc = EVMTradeFixtures.usdc
+        #expect(SignedOrders.openTotal(TradeAllowance(asset: usdc, spender: CoWProtocol.vaultRelayer, spenderName: "", amount: 0), orders: orders) == 100_000_005)
+        #expect(SignedOrders.openTotal(TradeAllowance(asset: usdc, spender: OneInchProtocol.router, spenderName: "", amount: 0), orders: orders) == 100_000_000)
+    }
+
+    @Test("As gemeas com o que falta vender diferente (a da CoW saiu em parte): conta a maior")
+    func lockedPairDifferentRemaining() {
+        let cow = Self.venueOrder("0xc0", .cow, sell: 60, sibling: "0x1d", twin: .cowFilledTwinOpen)
+        let oneInch = Self.venueOrder("0x1d", .oneInch, sell: 100, sibling: "0xc0", twin: .stillValidOnOneInch)
+        #expect(SignedOrders.locked([cow, oneInch], assetID: Self.usdcID, chainID: Chain.base.id) == 100)
+        #expect(SignedOrders.locked([oneInch, cow], assetID: Self.usdcID, chainID: Chain.base.id) == 100)
+        // So uma das gemeas na lista: conta ela.
+        #expect(SignedOrders.locked([cow], assetID: Self.usdcID, chainID: Chain.base.id) == 60)
+    }
+
+    @Test("A gemea ja executada sem resto, ou a linha sintetica da execucao, nao conta: nem no par, nem sozinha")
+    func lockedExecutedTwin() {
+        let cow = Self.venueOrder("0xc0", .cow, sell: 0, sibling: "0x1d", twin: .executedTwin)
+        let oneInch = Self.venueOrder("0x1d", .oneInch, sell: 0, sibling: "0xc0", twin: .executedTwin)
+        let single = Self.venueOrder("0xaa", .cow, sell: 9)
+        #expect(SignedOrders.locked([cow, oneInch, single], assetID: Self.usdcID, chainID: Chain.base.id) == 9)
+        #expect(SignedOrders.locked([cow], assetID: Self.usdcID, chainID: Chain.base.id).isZero)
+        // A linha que o app monta so para mostrar a execucao (nenhum livro a lista: sem cancelamento), mesmo com resto.
+        let synthetic = OpenOrder(id: "0xc1", chain: .base, sellAssetID: Self.usdcID, buyAssetID: "eth", remainingSell: 70, minimumBuy: 1,
+                                  expiresAt: nil, sources: 1, cancellations: [], totalSell: 100, venue: .cow, siblingID: "0x1e")
+        var marked = synthetic
+        marked.twin = .executedTwin
+        #expect(SignedOrders.finishedTwin(marked))
+        #expect(SignedOrders.locked([marked, single], assetID: Self.usdcID, chainID: Chain.base.id) == 9)
+    }
+
+    @Test("D2: a da CoW executada so em parte e ainda no livro conta o resto, tambem com a gemea executada (o par conta uma vez)")
+    func lockedPartlyExecutedTwinStillOnBook() {
+        // A 1inch executou inteira e a CoW em parte, ainda aberta no livro com 70 a vender.
+        let cow = Self.venueOrder("0xc0", .cow, sell: 70, sibling: "0x1d", twin: .executedTwin)
+        let oneInch = Self.venueOrder("0x1d", .oneInch, sell: 0, sibling: "0xc0", twin: .executedTwin)
+        #expect(!SignedOrders.finishedTwin(cow) && SignedOrders.finishedTwin(oneInch))
+        #expect(SignedOrders.locked([cow], assetID: Self.usdcID, chainID: Chain.base.id) == 70)
+        #expect(SignedOrders.locked([cow, oneInch], assetID: Self.usdcID, chainID: Chain.base.id) == 70)
+        #expect(SignedOrders.locked([oneInch, cow, Self.venueOrder("0xaa", .cow, sell: 9)], assetID: Self.usdcID, chainID: Chain.base.id) == 79)
+        // As duas ainda com resto (a 1inch em parte tambem): o par conta uma vez, pela maior.
+        let oneInchPart = Self.venueOrder("0x1d", .oneInch, sell: 40, sibling: "0xc0", twin: .executedTwin)
+        #expect(SignedOrders.locked([cow, oneInchPart], assetID: Self.usdcID, chainID: Chain.base.id) == 70)
+    }
+
+    @Test("A guardada recusada de vez pelo livro nao conta, tambem ao lado de um par")
+    func lockedRefusedByBook() {
+        var refused = Self.venueOrder("0xee", .cow, sell: 500)
+        refused.refusedByBook = true
+        let cow = Self.venueOrder("0xc0", .cow, sell: 100, sibling: "0x1d", twin: .bothOpen)
+        let oneInch = Self.venueOrder("0x1d", .oneInch, sell: 100, sibling: "0xc0", twin: .bothOpen)
+        #expect(SignedOrders.locked([refused], assetID: Self.usdcID, chainID: Chain.base.id).isZero)
+        #expect(SignedOrders.locked([refused, cow, oneInch], assetID: Self.usdcID, chainID: Chain.base.id) == 100)
+    }
 }

@@ -178,6 +178,27 @@ public struct CoinList: Sendable {
         }
     }
 
+    /// As versoes de ponte conhecidas de uma moeda: o id que o CoinGecko da a versao de ponte e o id da moeda que ela
+    /// representa. Lista curta, escrita a mao e revisada (pentest de 15/12/2026): o mesmo simbolo nao basta, porque a copia
+    /// tambem tem o mesmo simbolo. So a ponte emitida por quem opera a ponte entra aqui.
+    public static let knownBridges: [String: String] = [
+        "binance-peg-shib": "shiba-inu",
+    ]
+
+    /// A lista embarcada liga este contrato a moeda `coinID`: a entrada que tem exatamente este contrato nesta rede e a
+    /// propria moeda, ou uma versao de ponte conhecida dela (`knownBridges`). A moeda de mesmo simbolo qualquer (a copia)
+    /// nao liga nada (pentest de 15/12/2026, D1). E o que deixa a logo de uma moeda num contrato que `coinID(for:)` nao
+    /// reconhece; nunca escolhe contrato.
+    public func ties(contract: String, chain: Chain, to coinID: String) -> Bool {
+        guard CoinCatalog.isValidID(coinID), let shaped = CoinCatalog.shape(contract, chain: chain) else { return false }
+        return entries.contains { entry in
+            guard entry.id == coinID || Self.knownBridges[entry.id] == coinID, let listed = entry.contracts[chain.id],
+                  let other = CoinCatalog.shape(listed, chain: chain)
+            else { return false }
+            return chain.family == .evm ? other.lowercased() == shaped.lowercased() : other == shaped
+        }
+    }
+
     /// Os contratos que esta lista tem nesta rede para a moeda `id` e para toda moeda de mesmo simbolo (a versao de ponte que
     /// o CoinGecko lista a parte, e tambem a copia), no formato da rede, minusculos na EVM. Sem pedir nada a ninguem: e a
     /// descoberta da troca na rede da venda (`TradeCatalog.nearby`, revisao de privacidade de 10/12/2026). Mais de um e
@@ -312,11 +333,15 @@ public enum CoinCatalog {
     public static func search(_ query: String, client: HTTPClient = .shared) async throws -> [CoinSearchResult] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.count >= 2, text.count <= 60, !mayCarrySecret(text) else { return [] }
+        // Um contrato colado nunca vai a busca de texto (pentest de 15/12/2026, D3): o jetton da TON com `-` e `_` passava por
+        // `mayCarrySecret` (os pedacos entre eles ficam curtos) e saia sem toque, ao lado das linhas do contrato. O contrato
+        // so e procurado pelas linhas dele, no aparelho, e na rede so pelo toque em "Buscar este contrato na rede".
+        guard !ContractLookup.looksLikeContract(text) else { return [] }
         var components = URLComponents(url: base.appendingPathComponent("search"), resolvingAgainstBaseURL: false)!
         components.queryItems = [URLQueryItem(name: "query", value: text)]
         guard let url = components.url else { return [] }
         do {
-            return try parseSearch(try await client.get(url, timeout: 10))
+            return try parseSearch(try await throughGecko(client: client) { try await client.get(url, timeout: 10) })
         } catch {
             try Task.checkCancellation()
             // O caminho termina em barra: sem ela, o CoinPaprika responde com redirecionamento.
@@ -339,7 +364,17 @@ public enum CoinCatalog {
             "localization", "tickers", "market_data", "community_data", "developer_data", "sparkline",
         ].map { URLQueryItem(name: $0, value: "false") }
         guard let url = components.url else { throw HTTPClient.Failure.decoding("moeda") }
-        return try parseCoin(try await client.get(url, timeout: 10), id: id)
+        return try parseCoin(try await throughGecko(client: client) { try await client.get(url, timeout: 10) }, id: id)
+    }
+
+    /// O pedido ao CoinGecko pela pausa do Mercado (`MarketService.throughGecko`, 14/12/2026): a busca e as redes de uma moeda
+    /// pediam fora dela e continuavam ganhando 429 no meio da pausa, que entao durava mais. Em pausa, o 429 sai na hora, sem
+    /// pedido, e quem chama segue para a reserva de sempre (a busca no CoinPaprika; as redes pelo CoinPaprika e pela lista que
+    /// vai dentro do app). So com o cliente de sempre, o mesmo do `MarketService.shared`: o cliente de teste ou o da rede
+    /// gravada nao mexe na pausa do app.
+    static func throughGecko(client: HTTPClient, _ operation: @escaping @Sendable () async throws -> Data) async throws -> Data {
+        guard client === HTTPClient.shared else { return try await operation() }
+        return try await MarketService.shared.throughGecko(operation)
     }
 
     /// As redes da moeda pelas duas fontes juntas (pedido do dono, 17/10/2026): o CoinGecko e o

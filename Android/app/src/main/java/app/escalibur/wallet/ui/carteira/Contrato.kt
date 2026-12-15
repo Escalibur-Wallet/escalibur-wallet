@@ -5,6 +5,15 @@ import android.net.Uri
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.semantics.stateDescription
+import app.escalibur.wallet.ui.comp.movimentoReduzido
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -194,6 +203,10 @@ fun LeituraDoContrato(
 ) {
     var cartao by remember(id, troca) { mutableStateOf(if (podeLerContrato(id)) cartaoLendo() else null) }
     var tentativa by remember(id, troca) { mutableIntStateOf(0) }
+    // O "Ler de novo" tocado e a leitura nova correndo: o cartao do erro fica, com a seta girando no botao desligado, ate a
+    // resposta (pedido do dono, 14/12/2026, como no iOS). Com as animacoes desligadas, sem giro: o "lendo" de sempre.
+    var tentando by remember(id, troca) { mutableStateOf(false) }
+    val parado = movimentoReduzido()
     val pedido = remember(id, troca, tentativa) { java.util.UUID.randomUUID().toString() }
     DisposableEffect(pedido) {
         onDispose { MainScope().launch { runCatching { Api.objeto("tokens.contrato.cancelar", JSONObject().put("pedido", pedido)) } } }
@@ -204,17 +217,30 @@ fun LeituraDoContrato(
         val inicio = runCatching { Api.objeto("tokens.contrato.lendo", corpo) }.getOrNull() ?: JSONObject().put("semLeitura", true)
         aoLer(inicio)
         if (inicio.optBoolean("semLeitura")) {
+            tentando = false
             cartao = null
             return@LaunchedEffect
         }
-        cartao = inicio
-        val lido = runCatching { Api.objeto("tokens.contrato.ler", corpo.put("pedido", pedido)) }.getOrNull() ?: return@LaunchedEffect
-        if (lido.optBoolean("cancelada") || lido.optBoolean("semLeitura")) return@LaunchedEffect
+        // Quem esta em volta (adicionar moeda, revisao da troca) ja soube que a leitura recomecou; so o desenho do erro fica.
+        val mantem = tentando && !parado && cartao?.optString("phase") == "failed"
+        if (!mantem) cartao = inicio
+        val lido = runCatching { Api.objeto("tokens.contrato.ler", corpo.put("pedido", pedido)) }.getOrNull()
+        tentando = false
+        if (lido == null || lido.optBoolean("cancelada") || lido.optBoolean("semLeitura")) {
+            // Sem resposta nova: como antes, o "lendo".
+            if (mantem) cartao = inicio
+            return@LaunchedEffect
+        }
         cartao = lido
         aoLer(lido)
     }
     val c = cartao ?: return
-    CartaoDaLeitura(c, modifier, aoTentarDeNovo = { tentativa += 1 }) { rodape(c) }
+    CartaoDaLeitura(c, modifier, tentando = tentando, aoTentarDeNovo = {
+        if (!tentando) {
+            tentando = true
+            tentativa += 1
+        }
+    }) { rodape(c) }
 }
 
 /** O token em EVM ou Solana, as redes com leitura (o `ContractReading.supports` do Kit), pelo id ("rede:contrato"). */
@@ -266,6 +292,8 @@ fun LeituraDoDestino(chave: String, modifier: Modifier = Modifier, aoMostrar: (B
 @Composable
 fun CartaoDaLeitura(
     c: JSONObject, modifier: Modifier = Modifier, aoTentarDeNovo: (() -> Unit)? = null,
+    /** O "Ler de novo" tocado, com a leitura nova correndo: o botao gira e fica desligado. */
+    tentando: Boolean = false,
     rodape: @Composable ColumnScope.() -> Unit = {},
 ) {
     fun texto(o: JSONObject, chave: String) = o.optString(chave).takeIf { o.has(chave) && !o.isNull(chave) && it.isNotEmpty() }
@@ -313,10 +341,46 @@ fun CartaoDaLeitura(
                 c.optJSONObject("saleTest")?.let { PainelDoTeste(it, Modifier.padding(start = recuo, top = Espaco.lg)) }
                 val tentar = texto(c, "retryTitle")
                 if (tentar != null && aoTentarDeNovo != null) {
-                    BotaoSecundario(tentar, Modifier.padding(top = Espaco.md), icone = Icones.atualizar, altura = Altura.toque, acao = aoTentarDeNovo)
+                    BotaoLerDeNovo(tentar, tentando, Modifier.padding(start = recuo, top = Espaco.sm), aoTentarDeNovo)
                 }
                 rodape()
             }
+        }
+    }
+}
+
+/**
+ * O "Ler de novo" do cartao que nao leu (o `ReadAgainButton` do iOS, pedido do dono, 14/12/2026): uma acao pequena do proprio
+ * cartao, nao um botao de pagina. Capsula do tamanho do texto (36 dp, 14 dp dos lados), na coluna do texto do veredito, com o
+ * fundo `trilho` e sem contorno, a seta circular na frente do rotulo em `nota` semibold, na cor da tinta. Lendo de novo: a seta
+ * gira (parada com as animacoes desligadas) e o botao fica desligado. O toque vale 48 dp de altura, mais que o desenho.
+ */
+@Composable
+private fun BotaoLerDeNovo(titulo: String, lendo: Boolean, modifier: Modifier = Modifier, acao: () -> Unit) {
+    val interacao = remember { MutableInteractionSource() }
+    val apertado by interacao.collectIsPressedAsState()
+    val parado = movimentoReduzido()
+    val giro = if (lendo && !parado) {
+        rememberInfiniteTransition(label = "lerDeNovo").animateFloat(
+            0f, 360f, infiniteRepeatable(tween(1200, easing = LinearEasing)), label = "giro",
+        ).value
+    } else 0f
+    val cor = if (lendo) Paleta.tintaSuave else Paleta.tinta
+    val lendoTexto = t("Lendo o contrato")
+    Box(
+        modifier
+            .heightIn(min = Altura.toque)
+            .clickable(interacao, indication = null, enabled = !lendo, role = Role.Button, onClick = acao)
+            .semantics { if (lendo) stateDescription = lendoTexto },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Row(
+            Modifier.height(36.dp).clip(CircleShape).background(if (apertado) Paleta.controle else Paleta.trilho).padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icone(Icones.atualizar, cor, tamanho = 14.dp, modifier = Modifier.rotate(giro))
+            Text(titulo, style = estilo(Tipo.nota).copy(fontWeight = FontWeight.SemiBold), color = cor, maxLines = 1)
         }
     }
 }
@@ -326,13 +390,15 @@ private val COLUNA_DA_MARCA = 20.dp
 
 /**
  * A marca do nivel (o `LevelMark` do iOS), na frente do veredito e na linha dele: risco alto, octogono; atencao, triangulo; neutro,
- * um "i" solto; erro, "?"; lendo, o indicador girando. O glifo solto, sem fundo, na cor do nivel.
+ * um "i" solto; nenhum sinal de risco com a venda testada ("clear", pedido do dono, 14/12/2026), o check verde; erro, "?"; lendo, o
+ * indicador girando. O glifo solto, sem fundo, na cor do nivel.
  */
 @Composable
 private fun MarcaDoNivel(tom: String, fase: String, girando: Boolean, modifier: Modifier = Modifier) {
     val cor = when (tom) {
         "high" -> Paleta.baixa
         "caution" -> Paleta.cautela
+        "clear" -> Paleta.sucesso
         else -> Paleta.tintaSuave
     }
     Box(modifier.size(COLUNA_DA_MARCA).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
@@ -341,6 +407,7 @@ private fun MarcaDoNivel(tom: String, fase: String, girando: Boolean, modifier: 
             fase == "failed" -> Icone(Icones.interrogacao, cor, tamanho = 18.dp)
             tom == "high" -> Icone(Icones.pare, cor, tamanho = 18.dp)
             tom == "caution" -> Icone(Icones.alerta, cor, tamanho = 18.dp)
+            tom == "clear" -> Icone(Icones.vistoCheio, cor, tamanho = 18.dp)
             else -> Icone(Icones.iSolto, cor, tamanho = 18.dp)
         }
     }
@@ -366,13 +433,13 @@ private fun LinhaDoAchado(linha: JSONObject) {
         Box(Modifier.width(COLUNA_DA_MARCA).alignBy { it.measuredHeight / 2 + meioDasMinusculas }, contentAlignment = Alignment.Center) {
             Box(Modifier.size(width = 6.dp, height = 1.5.dp).clip(CircleShape).background(traco))
         }
-        Text(linha.optString("text"), style = estiloDoTexto, color = if (tom == "neutral") Paleta.tintaSuave else Paleta.tinta,
+        Text(linha.optString("text"), style = estiloDoTexto, color = if (tom == "neutral" || tom == "clear") Paleta.tintaSuave else Paleta.tinta,
              modifier = Modifier.weight(1f).alignByBaseline())
     }
 }
 
 /**
- * O teste de compra e venda (o `SaleTestPanel` do iOS), sem painel: o titulo em peso de linha, rotulo e valor sem cor nem peso, e a
+ * O teste de compra e venda que rodou (o `SaleTestPanel` do iOS; venda nao testada nao aparece, pedido do dono de 14/12/2026), sem painel: o titulo em peso de linha, rotulo e valor sem cor nem peso, e a
  * ressalva em semibold. Alinhado com o texto do veredito.
  */
 @Composable

@@ -10,6 +10,7 @@ import android.net.Uri
 import android.content.Intent
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import app.escalibur.wallet.ui.comp.BotaoTerciario
@@ -142,7 +143,8 @@ fun DetalheDoAtivo(id: String) {
     val ativo = linha.posicoes.firstOrNull()?.ativo
     // A moeda em mais de uma rede: a pergunta "de qual rede?" antes de enviar, trocar ou receber. Antes os tres iam sempre
     // para a primeira rede da linha (pedido do dono, 07/12/2026, como no iOS).
-    val comSaldo = linha.posicoes.filter { p -> p.quantidade.any { it != '0' } }
+    // Sem as posicoes nao lidas agora: o ultimo saldo conhecido so aparece (pentest de 15/12/2026, D12).
+    val comSaldo = linha.posicoes.filter { p -> !p.naoLida && p.quantidade.any { it != '0' } }
     val deReceber = linha.receber.ifEmpty { linha.posicoes }
     fun perguntar(titulo: String, redes: List<Posicao>, acao: (String) -> Unit) = Navegacao.folha(media = true) {
         EscolhaDaRede(titulo, redes, linha.simbolo, oculto) { escolhido ->
@@ -299,11 +301,17 @@ private fun PorRede(linha: Linha, oculto: Boolean, modifier: Modifier = Modifier
         Text(t("Por rede"), style = estilo(Tipo.cabecalho), color = Paleta.tinta)
         for (posicao in linha.posicoes) {
             val rede = Redes.rede(posicao.rede)
-            Row(Modifier.fillMaxWidth().height(36.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.xs)) {
+            // Nao lida agora: apagada (pentest de 15/12/2026, D12).
+            Row(Modifier.fillMaxWidth().height(36.dp).alpha(if (posicao.naoLida) 0.45f else 1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.xs)) {
                 SeloDaRede(posicao.rede, rede?.coingecko ?: posicao.rede, 20.dp, Paleta.vazio)
                 Text(posicao.redeNome, style = estilo(Tipo.corpo), color = Paleta.tinta, modifier = Modifier.weight(1f))
                 Text(if (oculto) "•••" else Formato.cripto(posicao.quantidade, posicao.casas, linha.simbolo, Formato.EstiloCripto.cheio),
                      style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+            }
+            // Pentest de 15/12/2026, L1: sem leitura de verdade ha mais de 6 horas, fora do total, com a hora (como no iOS).
+            posicao.naoLidaDesde?.let { desde ->
+                val quando = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT, Formato.locale).format(desde)
+                Text(t("Não lido desde %@. Fora do saldo total até a próxima leitura.", quando), style = estilo(Tipo.nota), color = Paleta.tintaApagada)
             }
         }
     }

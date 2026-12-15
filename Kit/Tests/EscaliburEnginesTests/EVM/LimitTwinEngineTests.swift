@@ -315,7 +315,8 @@ struct LimitTwinEngineTests {
             ("so CoW", try Self.cowTwinRequest(uid, venue: .cow)),
             ("nas duas", try Self.cowTwinRequest(uid, venue: .both)),
             ("editando", try Self.cowTwinRequest(uid, replacing: "0x01")),
-            ("lista da fria", try Self.cowTwinRequest(uid, batch: batch)),
+            // 14/12/2026: o lote da quente ("Renovar todas") passou a aceitar a gemea (RenewBatchTests); o da fria, nao.
+            ("lista da fria", try Self.cowTwinRequest(uid, batch: batch, cold: true)),
             ("a fria", try Self.cowTwinRequest(uid, cold: true)),
         ]
         for (name, request) in requests {

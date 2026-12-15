@@ -25,6 +25,10 @@ import java.util.Date
 data class Posicao(
     val rede: String, val redeNome: String, val ativo: String, val quantidade: String, val disponivel: String,
     val casas: Int, val contrato: String?,
+    /** O ultimo saldo conhecido, nao lido agora (pentest de 15/12/2026, D12): so aparece, apagado; nada se envia nem se troca por ele. */
+    val naoLida: Boolean = false,
+    /** Pentest de 15/12/2026, L1: sem leitura de verdade ha mais de 6 horas, a hora dela: fora do total, e a pagina diz desde quando. */
+    val naoLidaDesde: Date? = null,
 )
 
 /** Um ativo na lista: o mesmo ativo em varias redes vira uma linha so. */
@@ -43,6 +47,11 @@ data class Linha(
     val imita: Boolean = false,
     /** As redes em que a carteira recebe esta moeda, com saldo ou nao: a pergunta "Em qual rede receber?". Vazio: as da linha. */
     val receber: List<Posicao> = emptyList(),
+    /** O preco e o ultimo conhecido, desta hora (mais de 20 minutos): o valor fica, com a hora no lugar da variacao, e nunca
+     *  "sem preco" para quem ja teve preco ha menos de um dia (pedido do dono, 15/12/2026). null: recente. */
+    val desde: Date? = null,
+    /** Nenhuma posicao foi lida agora (`Posicao.naoLida`): a linha fica apagada (pentest de 15/12/2026, D12). */
+    val naoLida: Boolean = false,
 )
 
 /** Um token fora da lista conferida. */
@@ -58,6 +67,8 @@ data class Outro(
     val foraDoTotal: Boolean = true,
     /** C5: o nome da ponte do embrulhado isento de imitacao, ao lado da rede ("na Polygon · Wormhole"), como no iOS. */
     val ponte: String? = null,
+    /** O preco e o ultimo conhecido, desta hora (`Linha.desde`). */
+    val desde: Date? = null,
 )
 
 @Immutable
@@ -73,6 +84,8 @@ data class Retrato(
     /** Algum saldo desta leitura ainda pode chegar (as novas tentativas incluidas): sem isto, o Enviar ja pode dizer "nada para
      *  enviar", sem esperar as cotacoes (09/12/2026). Antes do primeiro retrato, vale o `carregando`. */
     val lendoSaldos: Boolean = carregando,
+    /** O preco desatualizado mais velho entre os que entram no total: o aviso sob o total diz de quando sao (15/12/2026). */
+    val precosDe: Date? = null,
 ) {
     /** Um valor na moeda do app levado para outra unidade, pela cotacao do bitcoin. */
     fun converter(valor: Double, unidade: String): Double? {
@@ -100,11 +113,15 @@ data class Retrato(
             logo = json.optString("logo").takeIf { it.isNotEmpty() && it != "null" },
             foraDoTotal = json.optBoolean("foraDoTotal"), imita = json.optBoolean("imita"),
             receber = json.optJSONArray("receber").objetos().map(::posicao),
+            desde = if (json.has("desde")) Date(json.getLong("desde")) else null,
+            naoLida = json.optBoolean("naoLida"),
         )
 
         private fun posicao(json: JSONObject) = Posicao(
             json.getString("rede"), json.getString("redeNome"), json.getString("ativo"), json.getString("quantidade"),
             json.getString("disponivel"), json.getInt("casas"), json.optString("contrato").takeIf { c -> c.isNotEmpty() && c != "null" },
+            naoLida = json.optBoolean("naoLida"),
+            naoLidaDesde = if (json.has("naoLidaDesde")) Date(json.getDouble("naoLidaDesde").toLong()) else null,
         )
 
         private fun outro(json: JSONObject) = Outro(
@@ -116,6 +133,7 @@ data class Retrato(
             logoConfirmada = json.optString("logoConfirmada").takeIf { it.isNotEmpty() },
             foraDoTotal = json.optBoolean("foraDoTotal", true),
             ponte = json.optString("ponte").takeIf { it.isNotEmpty() && it != "null" },
+            desde = if (json.has("desde")) Date(json.getLong("desde")) else null,
         )
 
         fun de(json: JSONObject): Retrato {
@@ -136,6 +154,7 @@ data class Retrato(
                 todosOsOutros = json.optJSONArray("todosOsOutros")?.objetos()?.map(::outro).orEmpty(),
                 valorForaDoTotal = json.optDouble("valorForaDoTotal", 0.0), tokensForaDoTotal = json.optInt("tokensForaDoTotal"),
                 lendoSaldos = json.optBoolean("lendoSaldos", json.optBoolean("carregando")),
+                precosDe = if (json.has("precosDe")) Date(json.getLong("precosDe")) else null,
             )
         }
     }

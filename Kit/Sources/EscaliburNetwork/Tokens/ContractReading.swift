@@ -9,13 +9,18 @@ import Foundation
 ///
 /// As regras sao as do topo de `ContractRisk`: nunca "seguro" nem nada que aprove; `info` e
 /// `nothingFound` na mesma cara neutra; vermelho so com `high`; a venda testada e dado, com a
-/// ressalva no mesmo painel e sempre a vista; "venda nao testada" com o motivo; erro de leitura
-/// nunca vira "nada encontrado"; o pior veredito da sessao nao cai sem explicacao.
+/// ressalva no mesmo painel e sempre a vista; erro de leitura nunca vira "nada encontrado"; o pior
+/// veredito da sessao nao cai sem explicacao. Pedido do dono (14/12/2026): a unica excecao a cara
+/// neutra e o `clear` (marca verde), so com a leitura terminada e nada encontrado, num token da
+/// lista ou com a venda testada que passou (`clears`); e a venda nao testada nao aparece mais no
+/// cartao (nem painel, nem frase).
 public struct ContractReadingCard: Sendable, Equatable, Encodable {
     /// A cara da marca e de cada achado. `neutral` vale para `info`, `nothingFound`, lendo e o
-    /// erro de um token da lista.
+    /// erro de um token da lista. `clear` (pedido do dono, 14/12/2026): a marca verde de "nenhum sinal
+    /// de risco", so no cartao (nunca num achado) e so quando `ContractReading.clears` deixa; o mais
+    /// leve de todos na ordem (`Comparable`).
     public enum Tone: String, Sendable, Equatable, Encodable, CaseIterable {
-        case high, caution, neutral
+        case high, caution, neutral, clear
     }
 
     public enum Phase: String, Sendable, Equatable, Encodable {
@@ -34,13 +39,13 @@ public struct ContractReadingCard: Sendable, Equatable, Encodable {
             switch tone {
             case .high: spoken = kitText("Grave.") + " " + text
             case .caution: spoken = kitText("Atenção") + ". " + text
-            case .neutral: spoken = text
+            case .neutral, .clear: spoken = text
             }
         }
     }
 
-    /// O teste de compra e venda (ou por que a venda nao foi testada), como dado: linhas de
-    /// rotulo e valor sem cor nem peso, e a ressalva sempre a vista.
+    /// O teste de compra e venda que rodou, como dado: linhas de rotulo e valor sem cor nem peso,
+    /// e a ressalva sempre a vista. Venda nao testada nao tem painel (pedido do dono, 14/12/2026).
     public struct SaleTest: Sendable, Equatable, Encodable {
         public struct Row: Sendable, Equatable, Encodable {
             public let label: String
@@ -53,7 +58,7 @@ public struct ContractReadingCard: Sendable, Equatable, Encodable {
         /// A primeira frase da ressalva, que a tela poe em semibold.
         public let caveatLead: String?
         public let caveat: String?
-        /// Reconhecer o teste, venda nao testada e o motivo, venda por outro caminho.
+        /// Reconhecer o teste.
         public let lines: [String]
     }
 
@@ -70,7 +75,8 @@ public struct ContractReadingCard: Sendable, Equatable, Encodable {
     public let phase: Phase
     public let tone: Tone
     public let title: String
-    /// Abaixo do titulo: o limite do `nothingFound`, o porque do erro, o "lendo".
+    /// Abaixo do titulo: o limite do `nothingFound` (ou do `clear`), o porque do erro, o "lendo", a
+    /// frase de leitura incompleta do cartao sem achado nem painel.
     public let message: String?
     /// Os achados, do mais grave ao mais leve, uma linha simples por achado.
     public let lines: [Line]
@@ -109,7 +115,8 @@ public struct ContractReadingCard: Sendable, Equatable, Encodable {
         self.note = note
         self.saleTest = saleTest
         heading = forDestination ? kitText("Contrato de destino") : ContractReading.heading
-        retryTitle = phase == .failed && !forDestination ? kitText("Tentar de novo") : nil
+        // "Ler de novo" (pedido do dono, 14/12/2026): a acao pequena do proprio cartao, que diz o que faz. Antes "Tentar de novo".
+        retryTitle = phase == .failed && !forDestination ? kitText("Ler de novo") : nil
         gate = tone == .high && !forDestination ? ContractReading.gate : nil
         refusesTrade = saleBlocked && !forDestination
             ? kitText("No teste da carteira, a venda deste token foi barrada. A troca não compra token que não se consegue vender.") : nil
@@ -237,15 +244,7 @@ public enum ContractReading {
         }
     }
 
-    /// O peso de um tom, para a ordem das linhas: do mais grave ao mais leve.
-    static func weight(_ tone: ContractReadingCard.Tone) -> Int {
-        switch tone {
-        case .high: return 2
-        case .caution: return 1
-        case .neutral: return 0
-        }
-    }
-
+    /// O tom do veredito. Nunca `clear`: o verde depende do teste da venda, e so o `card` o da (`clears`).
     static func tone(_ verdict: ContractRisk.Verdict) -> ContractReadingCard.Tone {
         switch verdict {
         case .high: return .high
@@ -262,21 +261,23 @@ public enum ContractReading {
         let shown = previous ?? risk
         let note = previous == nil ? nil : kitText("Uma leitura anterior, desde que você abriu o app, achou um aviso mais grave. Ele continua aqui.")
         let test = saleTest(shown, chain: chain, listed: listed, purchase: purchase)
-        var lines = lines(shown, listed: listed)
-        // Com o painel escondido, o fato fica: "A venda nao foi testada nesta leitura." sempre na tela (reataque de
-        // 30/11/2026, M1). Sozinha, embaixo do titulo, para o "Atenção" nunca ficar sem texto; com outros achados, uma linha
-        // no tom do achado, no lugar dele na ordem do mais grave ao mais leve (antes da primeira linha mais leve): sem ela, o
-        // cartao do token com venda travada e par pequeno ficava mais limpo que o de um token testado, na revisao da troca tambem.
-        let hidden = test == nil && hidesSaleTestPanel(shown)
-        if hidden, !lines.isEmpty {
-            let level = shown.items.first { $0.finding.tag == .saleNotSimulated }?.level
-            let line = ContractReadingCard.Line(text: notTested, tone: level.map(tone) ?? (listed ? .neutral : .caution))
-            let at = lines.firstIndex { weight($0.tone) < weight(line.tone) } ?? lines.endIndex
-            lines.insert(line, at: at)
-        }
-        let bare = hidden && lines.isEmpty ? notTested : nil
+        // Venda nao testada: sem painel e sem a frase "A venda nao foi testada nesta leitura." (pedido do dono, 14/12/2026, no
+        // lugar da decisao M1 de 30/11/2026). So apresentacao: o achado continua no `ContractRisk`, e o veredito, o tom, o aceite,
+        // o `saleBlocked` e o bloqueio da compra sao os mesmos de antes.
+        let lines = lines(shown, listed: listed)
         switch shown.verdict {
         case .nothingFound:
+            if clears(risk, listed: listed, previous: previous, test: test, purchase: purchase) {
+                // O verde do token da lista vem sem o teste da venda (ali ele nao roda, de proposito): a frase diz esse limite
+                // (pentest de 15/12/2026, D10). Com a venda testada que passou, a frase curta de antes.
+                let message = risk.sale == nil
+                    ? kitText("A leitura confere os sinais conhecidos. Não testa a venda nem é garantia.")
+                    : kitText("A leitura confere os sinais conhecidos. Não é garantia.")
+                return ContractReadingCard(
+                    phase: .done, tone: .clear, title: kitText("Nenhum sinal de risco encontrado"),
+                    message: message, lines: lines, note: note, saleTest: test
+                )
+            }
             return ContractReadingCard(
                 phase: .done, tone: .neutral, title: kitText("Nenhum sinal nesta leitura"),
                 message: kitText("Ela confere só alguns sinais. Golpes que impedem a venda ou cobram taxa escondida podem não aparecer."),
@@ -285,8 +286,34 @@ public enum ContractReading {
         default:
             // A venda que reverteu no teste, em token fora da lista: a revisao da compra recusa (a da lista so avisa).
             let blocked = !listed && shown.items.contains { $0.finding.tag == .sellReverted }
+            // Sem achado na tela e sem painel (o veredito veio so do que vai para o painel, como a venda nao testada): a frase
+            // curta, para o "Atenção" nunca ficar so com o titulo (pedido do dono, 14/12/2026).
+            let bare = lines.isEmpty && test == nil ? incomplete : nil
             return ContractReadingCard(phase: .done, tone: tone(shown.verdict), title: title(shown.verdict), message: bare, lines: lines,
                                        note: note, saleTest: test, saleBlocked: blocked)
+        }
+    }
+
+    /// O cartao verde, `clear` (pedido do dono, 14/12/2026): so quando a leitura terminou nesta chamada (o `card`; nunca o
+    /// lendo, o erro nem o cartao fixo de rede sem leitura), sem uma leitura anterior mais grave na tela (`previous`) e com nada
+    /// encontrado, e ainda num destes casos:
+    /// - token da lista conferida, sem teste de venda (na lista o teste nao roda, de proposito; sem painel, como toda venda
+    ///   nao testada). Token fora da lista nunca fica verde por aqui;
+    /// - a venda testada que passou (`.sold`, com o painel do resultado a vista), menos quando a compra da troca e maior que o
+    ///   valor testado: ai fica o cartao neutro, com a linha "maior que o testado" no painel.
+    /// Venda limitada, barrada, nao testada fora da lista, ou qualquer outra, nunca da o verde. Numa leitura de verdade, fora
+    /// da lista nunca da `nothingFound` (a venda testada traz a taxa medida; sem teste, `saleNotSimulated`), entao o verde
+    /// hoje e o do token da lista.
+    static func clears(
+        _ risk: ContractRisk, listed: Bool, previous: ContractRisk?, test: ContractReadingCard.SaleTest?, purchase: BigUInt?
+    ) -> Bool {
+        guard previous == nil, risk.verdict == .nothingFound, risk.items.isEmpty else { return false }
+        switch risk.sale {
+        case nil: return listed
+        case .sold(let sold):
+            if let purchase, purchase > sold.testedValue { return false }
+            return test != nil
+        default: return false
         }
     }
 
@@ -331,7 +358,9 @@ public enum ContractReading {
     }
 
     static var previousNote: String { kitText("Resultado da leitura anterior, desde que você abriu o app.") }
-    static var notTested: String { kitText("A venda não foi testada nesta leitura.") }
+    /// O cartao em cautela ou risco alto sem achado na tela e sem painel (pedido do dono, 14/12/2026): no lugar da antiga
+    /// "A venda nao foi testada nesta leitura.", que nao aparece mais.
+    static var incomplete: String { kitText("A leitura não conseguiu conferir tudo neste contrato.") }
     public static var heading: String { kitText("Leitura do contrato") }
 
     static var gate: ContractReadingCard.Gate {
@@ -343,8 +372,9 @@ public enum ContractReading {
         )
     }
 
-    /// O que vai para o painel do teste, e nao para os achados: a taxa ate 10%, reconhecer o
-    /// teste, a venda por outro caminho e a venda nao testada. O veredito continua o do `ContractRisk`.
+    /// O que nao vira achado na tela: a taxa ate 10% e reconhecer o teste (no painel), a venda por
+    /// outro caminho e a venda nao testada (fora da tela desde o pedido do dono de 14/12/2026). O
+    /// veredito continua o do `ContractRisk`.
     static let saleTags: Set<ContractRisk.Tag> = [.taxMeasured, .simulationRecognizable, .directSaleUntested, .saleNotSimulated]
 
     /// Os achados, do mais grave ao mais leve.
@@ -357,42 +387,30 @@ public enum ContractReading {
         return out
     }
 
-    /// Os motivos de venda nao testada que a tela nao mostra: o painel "Teste de compra e venda" some
-    /// (pedidos do dono: 30/11/2026, "o par tem pouca liquidez"; 01/12/2026, "a rede nao respondeu
-    /// direito"). So apresentacao: o achado continua no `ContractRisk`, e o veredito, a cor, o aceite e
-    /// o bloqueio sao os mesmos de antes; a linha "A venda nao foi testada nesta leitura." fica (`card`).
-    /// `saleRoundBroke` nunca esconde: e venda barrada (o `ContractRisk` ja o trata como `sellReverted`).
-    /// Sem `default`: motivo novo decide aqui se esconde.
+    /// Os motivos de venda nao testada que a tela nao mostra: todos (pedido do dono, 14/12/2026; antes so "o par tem pouca
+    /// liquidez", 30/11/2026, e "a rede nao respondeu direito", 01/12/2026). Sem painel e sem a frase "A venda nao foi testada
+    /// nesta leitura.". So apresentacao: o achado continua no `ContractRisk`, e o veredito, a cor, o aceite e o bloqueio sao os
+    /// mesmos de antes. `saleRoundBroke` nao e "nao testada": e venda barrada (o `ContractRisk` ja o trata como `sellReverted`),
+    /// dita nos achados, tambem sem painel. Sem `default`: motivo novo decide aqui se esconde.
     public static func hidesSaleTestPanel(_ reason: EVMSellUnavailable) -> Bool {
         switch reason {
-        case .lowLiquidity, .readFailed: return true
         case .saleRoundBroke: return false
-        case .noRouterOnNetwork, .notTestedOnNetwork, .noKnownPool, .amountTooSmall, .providerUnsupported, .providersDisagree, .timedOut, .notRun:
-            return false
+        case .lowLiquidity, .readFailed, .noRouterOnNetwork, .notTestedOnNetwork, .noKnownPool, .amountTooSmall, .providerUnsupported,
+             .providersDisagree, .timedOut, .notRun:
+            return true
         }
     }
 
-    /// A leitura cuja venda nao testada tem um motivo escondido (`hidesSaleTestPanel`).
-    static func hidesSaleTestPanel(_ risk: ContractRisk) -> Bool {
-        for case .saleNotSimulated(let reason) in risk.findings { return hidesSaleTestPanel(reason) }
-        return false
-    }
-
-    /// O painel do teste de compra e venda. Nil quando a venda foi barrada (o achado no topo ja diz) e
-    /// quando o motivo da venda nao testada fica escondido (`hidesSaleTestPanel`).
+    /// O painel do teste de compra e venda, so com a venda testada (`.sold` ou `.sellLimitedInTest`). Nil quando a venda foi
+    /// barrada (o achado no topo ja diz), quando nao foi testada (`hidesSaleTestPanel`) e quando o teste nao rodou.
     static func saleTest(_ risk: ContractRisk, chain: Chain?, listed: Bool, purchase: BigUInt?) -> ContractReadingCard.SaleTest? {
         let panel = kitText("Teste de compra e venda")
-        for case .saleNotSimulated(let reason) in risk.findings {
-            // Venda barrada nao tem painel (o achado no topo ja diz).
-            if hidesSaleTestPanel(reason) || reason == .saleRoundBroke { return nil }
-            return .init(title: panel, detail: nil, rows: [], caveatLead: nil, caveat: nil, lines: [text(reason)])
-        }
+        // Venda nao testada ou barrada: sem painel.
+        if risk.findings.contains(where: { $0.tag == .saleNotSimulated }) { return nil }
         let test: EVMSaleTest
         switch risk.sale {
         case .sold(let sold): test = sold
         case .sellLimitedInTest(let limited): test = limited
-        case nil:
-            return listed ? .init(title: panel, detail: nil, rows: [], caveatLead: nil, caveat: nil, lines: [notTested]) : nil
         default: return nil
         }
         let route = chain?.evmChainID == 56 ? "PancakeSwap V2" : "Uniswap V2"
@@ -409,7 +427,7 @@ public enum ContractReading {
         rows.append(.init(label: kitText("Taxa na compra"), value: percent(test.buyTaxBps)))
         rows.append(.init(label: kitText("Taxa na venda"), value: test.sellTaxBps.map(percent) ?? kitText("Não deu para medir")))
         var lines: [String] = []
-        if risk.findings.contains(.directSaleUntested) { lines.append(text(.directSaleUntested, listed: listed)) }
+        // "A venda por outro caminho nao foi testada." saiu do painel (pedido do dono, 14/12/2026): venda nao testada nao aparece.
         if test.recognizable { lines.append(kitText("Nesta rede o contrato consegue reconhecer o teste.")) }
         return .init(
             title: panel, detail: kitText("Feito agora pela \(route), com um valor pequeno."), rows: rows,
@@ -616,6 +634,7 @@ public enum ContractReading {
 }
 
 extension ContractReadingCard.Tone: Comparable {
-    static var order: [Self] { [.neutral, .caution, .high] }
+    /// Do mais leve ao mais grave; `clear` abaixo de tudo (pedido do dono, 14/12/2026), para um `max` nunca o escolher.
+    static var order: [Self] { [.clear, .neutral, .caution, .high] }
     public static func < (lhs: Self, rhs: Self) -> Bool { order.firstIndex(of: lhs)! < order.firstIndex(of: rhs)! }
 }

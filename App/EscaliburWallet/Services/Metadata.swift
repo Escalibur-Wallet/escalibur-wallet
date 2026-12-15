@@ -24,6 +24,10 @@ struct Metadata: Codable, Equatable {
     var balanceCache: [UUID: [String: ChainBalance]] = [:]
     var quoteCache: [String: Quote] = [:]
     var cachedAt: Date?
+    /// A hora de cada cotacao do `quoteCache`, pela mesma chave (`LastKnownQuotes`, pedido do dono, 15/12/2026): a cotacao
+    /// que a ultima resposta nao trouxe fica no cache com a hora dela, e passa de um dia sai. Opcional para os metadados
+    /// gravados antes deste campo abrirem (a cotacao sem hora leva a do `cachedAt`).
+    var quoteDates: [String: Date]?
     /// Transacoes EVM transmitidas e ainda em transito, por carteira, rede e conta
     /// (`NonceQueue`). Opcional para os metadados gravados antes deste campo abrirem.
     var pendingEVM: [String: [PendingEVMTransaction]]?
@@ -291,7 +295,9 @@ extension Metadata {
         // Os mapas por ativo: so o que nenhuma carteira gravada tem no saldo sai (o token que as duas tem fica).
         func held(_ cache: [UUID: [String: ChainBalance]]) -> (assets: Set<String>, coins: Set<String>) {
             let balances = cache.values.flatMap(\.values)
-            let assets = balances.flatMap { $0.holdings.map(\.asset) + ($0.unlisted ?? []).map(\.asset) }
+            // Pentest de 15/12/2026, I1: tambem o levado (`carried`), como em `pruneAssetMaps`: o token da carteira quente nao
+            // lido agora nao e "so da fria", e a cotacao e o reconhecimento dele ficam.
+            let assets = balances.flatMap { $0.holdings.map(\.asset) + ($0.carried ?? []).map(\.asset) + ($0.unlisted ?? []).map(\.asset) }
             return (Set(assets.map(\.id)), Set(assets.compactMap(\.coingeckoID)))
         }
         let coldHeld = held(balanceCache.filter { cold.contains($0.key) }), kept = held(out.balanceCache)
@@ -304,6 +310,7 @@ extension Metadata {
         out.quoteCache = quoteCache.filter { key, _ in
             key.hasPrefix(prefix) ? !onlyCold.contains(String(key.dropFirst(prefix.count))) : !onlyColdCoins.contains(key)
         }
+        out.quoteDates = quoteDates?.filter { out.quoteCache[$0.key] != nil }
         for (chainID, addresses) in trail.sentTo {
             guard let list = out.sentTo[chainID] else { continue }
             let left = list.filter { !addresses.contains($0) }

@@ -418,7 +418,7 @@ struct EVMSellSimulatorTests {
         #expect(EVMSellSimulator.breaksSale(HTTPClient.Failure.tooLarge))
     }
 
-    @Test("Falha antes da compra continua Atencao, com o painel escondido e a venda nao testada na tela")
+    @Test("Falha antes da compra continua Atencao, sem o painel, com a frase de leitura incompleta")
     func failureBeforeBuy() async throws {
         let outcome = try await Self.run(Market(buyRoundError: -38015)).0
         #expect(outcome == .unavailable(.readFailed))
@@ -426,7 +426,8 @@ struct EVMSellSimulatorTests {
         #expect(risk.verdict == .caution && risk.items == [ContractRisk.Item(finding: .saleNotSimulated(.readFailed), level: .caution)])
         let card = ContractReading.card(risk, chain: .ethereum, listed: false)
         #expect(card.title == "Atenção" && card.tone == .caution && !card.blocksAdding && card.gate == nil)
-        #expect(card.saleTest == nil && card.message == "A venda não foi testada nesta leitura.")
+        // A venda nao testada nao aparece mais (pedido do dono, 14/12/2026): no lugar, a frase de leitura incompleta.
+        #expect(card.saleTest == nil && card.lines.isEmpty && card.message == "A leitura não conseguiu conferir tudo neste contrato.")
         // Rede caida ou tempo esgotado na compra: Atencao, como antes.
         #expect(try await Self.run(Market(buyRoundFailure: .status(503))).0 == .unavailable(.readFailed))
         let timed = try await Self.run(Market(buyRoundFailure: .timeout)).0

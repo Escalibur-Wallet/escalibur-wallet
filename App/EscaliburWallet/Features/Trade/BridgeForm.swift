@@ -101,9 +101,10 @@ enum BridgeBalance {
         return portfolio.balance(chain)?.holdings.first { $0.asset.id == asset.id }
     }
 
-    static func free(_ asset: Asset?, on chain: Chain, portfolio: Portfolio) -> BigUInt {
+    /// `wallet`: a carteira da tela; so as ordens dela contam (14/12/2026).
+    static func free(_ asset: Asset?, on chain: Chain, portfolio: Portfolio, wallet: UUID?) -> BigUInt {
         guard let asset, let held = held(asset, on: chain, portfolio: portfolio) else { return 0 }
-        return portfolio.available(held).subtractingReportingUnderflow(OpenOrdersBook.shared.lockedSell(asset)) ?? BigUInt()
+        return portfolio.available(held).subtractingReportingUnderflow(OpenOrdersBook.shared.lockedSell(asset, wallet: wallet)) ?? BigUInt()
     }
 }
 
@@ -118,7 +119,7 @@ struct BridgeForm: View {
         VStack(alignment: .leading, spacing: 0) {
             networks
             VStack(spacing: 4) {
-                AmountBox(title: String(localized: "Você envia"), asset: model.sellAsset, amount: $model.amountText, balance: balanceText,
+                AmountBox(title: String(localized: "Você envia"), asset: model.sellAsset, amount: $model.amountText, balance: balanceText, balanceUpdating: balanceUpdating,
                           fiat: fiatText(model.amount, decimals: model.sellDecimals), editable: true, over: over,
                           onPick: { pickingAsset = true }, onFraction: fractionAction)
                 AmountBox(title: String(localized: "Chega na \(model.to.name)"), asset: model.receiveAsset, amount: .constant(receiveText), balance: nil,
@@ -276,7 +277,7 @@ struct BridgeForm: View {
 
     /// O que da para levar: o livre, como na troca (`BridgeBalance.free`). Antes era o saldo cru, e o "Max" levava o que
     /// estava preso em ordens abertas (pentest final de 07/12/2026).
-    private var holding: BigUInt { BridgeBalance.free(model.sellAsset, on: model.from, portfolio: portfolio) }
+    private var holding: BigUInt { BridgeBalance.free(model.sellAsset, on: model.from, portfolio: portfolio, wallet: session.selectedWallet?.id) }
 
     private var over: Bool { (model.amount ?? 0) > holding }
 
@@ -284,11 +285,24 @@ struct BridgeForm: View {
         guard let asset = model.sellAsset else { return nil }
         let amount = Fmt.crypto(holding, decimals: asset.decimals, symbol: asset.symbol, style: .list)
         // Os mesmos textos da troca: o que esta em ordens abertas ou na reserva da rede nao e saldo para levar.
-        if !OpenOrdersBook.shared.lockedSell(asset).isZero { return String(localized: "Livre \(amount), o resto em ordens") }
-        if let held = BridgeBalance.held(asset, on: model.from, portfolio: portfolio), held.amount > portfolio.available(held) {
-            return String(localized: "Disponível \(amount)")
+        let text: String
+        if !OpenOrdersBook.shared.lockedSell(asset, wallet: session.selectedWallet?.id).isZero {
+            text = String(localized: "Livre \(amount), o resto em ordens")
+        } else if let held = BridgeBalance.held(asset, on: model.from, portfolio: portfolio), held.amount > portfolio.available(held) {
+            text = String(localized: "Disponível \(amount)")
+        } else {
+            text = String(localized: "Saldo \(amount)")
         }
-        return String(localized: "Saldo \(amount)")
+        return text
+    }
+
+    /// Antes da primeira leitura das ordens desta carteira (a da tela de troca, `readOrdersIfNeeded`), como na troca: o
+    /// indicador girando na linha do saldo, no lugar do texto (pedido do dono, 14/12/2026).
+    ///
+    /// Pentest de 15/12/2026, D4: tambem enquanto a ultima leitura das ordens da rede de saida falhou (ate
+    /// `OpenOrdersBook.unreadGrace`), em vez de tratar o preso nela como zero.
+    private var balanceUpdating: Bool {
+        model.sellAsset != nil && OpenOrdersBook.shared.ordersPending(for: session.selectedWallet?.id, chainID: model.from.id)
     }
 
     private var fractionAction: ((Double) -> Void)? {
@@ -408,6 +422,11 @@ struct BridgeFooter: View {
     let onReview: (BridgeReviewFlow.Item) -> Void
 
     var body: some View {
+        // As ordens abertas da rede de saida nao foram lidas: o livre pode nao descontar todas (pentest de 15/12/2026, D4).
+        if ordersUnread {
+            Text("Não foi possível ler as ordens agora. Tente de novo.").typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                .multilineTextAlignment(.center).frame(maxWidth: .infinity).fixedSize(horizontal: false, vertical: true)
+        }
         PrimaryButton(title: title, enabled: enabled, loading: model.quoting && model.options.isEmpty && model.amount != nil) {
             guard let quote = model.selected else { return }
             let price = model.sellAsset?.coingeckoID.flatMap { portfolio.quotes[$0]?.price }
@@ -419,18 +438,26 @@ struct BridgeFooter: View {
 
     private var over: Bool {
         guard let amount = model.amount else { return false }
-        return amount > BridgeBalance.free(model.sellAsset, on: model.from, portfolio: portfolio)
+        return amount > BridgeBalance.free(model.sellAsset, on: model.from, portfolio: portfolio, wallet: session.selectedWallet?.id)
     }
+
+    /// As ordens abertas desta carteira ainda nao foram lidas nenhuma vez: o livre ainda nao as desconta (14/12/2026). E,
+    /// desde o pentest de 15/12/2026 (D4), a leitura da rede de saida que falhou, ate `OpenOrdersBook.unreadGrace`.
+    private var ordersReading: Bool { OpenOrdersBook.shared.ordersPending(for: session.selectedWallet?.id, chainID: model.from.id) }
+
+    /// A leitura das ordens da rede de saida falha ha mais que `OpenOrdersBook.unreadGrace`: o botao liga, com a nota.
+    private var ordersUnread: Bool { OpenOrdersBook.shared.ordersUnread(for: session.selectedWallet?.id, chainID: model.from.id) }
 
     private var title: String {
         guard let amount = model.amount, !amount.isZero else { return String(localized: "Digite um valor") }
         if over { return String(localized: "Saldo de \(model.asset.symbol) insuficiente na \(model.from.name)") }
+        // Lendo as ordens abertas: o botao fica desligado (`enabled`) com o titulo de sempre; o indicador fica na linha do saldo.
         if model.quoting && model.options.isEmpty { return String(localized: "Cotando a ponte") }
         return String(localized: "Revisar ponte")
     }
 
     private var enabled: Bool {
-        guard session.selectedWallet?.signs == true, let amount = model.amount, !amount.isZero, !over else { return false }
+        guard session.selectedWallet?.signs == true, let amount = model.amount, !amount.isZero, !over, !ordersReading else { return false }
         return model.selected != nil
     }
 }

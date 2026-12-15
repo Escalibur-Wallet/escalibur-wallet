@@ -1055,6 +1055,21 @@ struct EVMTightMinimumFailure: Error {
 
     public func planLimitOrder(_ request: LimitOrderRequest) async throws -> SigningPlan {
         do {
+            // A antiga da CoW cancelada fora da cadeia (14/12/2026) continua assinada e valida no contrato ate o prazo: so uma
+            // ordem nova que tambem vai a CoW (so CoW, ou nas duas) a substitui, e a autorizacao exata ao VaultRelayer e o teto
+            // das duas juntas. Trocada so por uma da 1inch, nada limitaria a antiga: recusa.
+            if request.replacingCoWCancel?.isOffchain == true, request.venue == .oneInch || request.signsOnColdDevice {
+                throw EVMEngineFailure.batchMismatch
+            }
+            // Pentest de 15/12/2026, A3: a gemea na CoW de uma ordem da 1inch, no lugar de uma ordem da CoW com o mesmo prazo,
+            // teria o mesmo UID da cancelada, e a CoW nunca o aceita de novo. Recusada antes de qualquer leitura (a tela confere
+            // o mesmo antes de cancelar, `LimitTwinOffer.reusesCancelledUID`).
+            if case .oneInch(let hash)? = request.twinOf, request.replacing != nil {
+                let record = request.oneInchRecords.first { $0.orderHash == hash.lowercased() && $0.chainID == chain.id }
+                if LimitTwinOffer.reusesCancelledUID(replacing: request.replacing, twinValidTo: record?.validTo) {
+                    throw SendEngineError.message(LimitTwinOffer.sameAsCancelled)
+                }
+            }
             if let slot = request.replacingOneInchSlot {
                 // A montagem nao espera: o bloco do cancelamento ainda nao definitivo e o mesmo que sem prova. A tela espera
                 // antes (`CancellationWait.untilOneInchClosed`).
@@ -1070,16 +1085,38 @@ struct EVMTightMinimumFailure: Error {
                     throw SendEngineError.message(CancellationWait.cowNotFinal)
                 }
             }
-            // A gemea criada depois (`twinOf`): so uma ordem nova, no outro livro, numa rede com os dois, fora da fria e de
-            // qualquer edicao, renovacao ou lista.
+            // A gemea criada depois (`twinOf`): so uma ordem nova, no outro livro, numa rede com os dois, fora da fria.
+            // "Renovar todas" na quente (14/12/2026, pedido do dono) relaxa duas recusas, e so estas:
+            // - `batch` (o lote da quente; a fria continua recusada, `signsOnColdDevice`);
+            // - a troca da metade do PROPRIO livro novo de um par: a gemea na 1inch de uma ordem da CoW pode substituir a antiga
+            //   da 1inch do par (`replacingOneInchSlot`, com a prova lida logo acima), e a gemea na CoW de uma ordem da 1inch pode
+            //   substituir a antiga da CoW do par (`replacing`, o UID, com a prova lida logo acima). A metade que FICA (o alvo)
+            //   nunca e substituida: a gemea na CoW nunca vem com `replacingOneInchSlot`, e a da 1inch nunca com um UID da CoW em
+            //   `replacing` (a antiga da CoW cancelada fora da cadeia so e trocada por uma nova da CoW).
+            // Tudo o mais continua recusado: a segunda gemea de uma ordem que ja tem uma viva (o motor confere no livro e na rede,
+            // `requireOpenCoWForTwin`, `requireOpenOneInchForTwin`), a fria, a rede sem os dois livros, o livro errado.
             if let target = request.twinOf {
                 let venue: LimitOrderVenue
+                let replacingAllowed: Bool
                 switch target {
-                case .cow: venue = .oneInch
-                case .oneInch: venue = .cow
+                case .cow:
+                    venue = .oneInch
+                    // A antiga da 1inch do par sai (prova acima, que exige a referencia do cancelamento); nada da CoW e
+                    // substituido por esta (`replacing` vazio: o alvo da CoW fica).
+                    let oneInchProof = request.replacingOneInchSlot == nil || request.replacingOneInchCancel != nil
+                    replacingAllowed = request.replacing == nil && oneInchProof
+                case .oneInch(let hash):
+                    venue = .cow
+                    // A antiga da CoW do par sai (prova acima, com a referencia do cancelamento do MESMO UID); a da 1inch e o
+                    // alvo e fica (nenhuma faixa da 1inch e substituida).
+                    let uid = request.replacing.flatMap { $0.hasPrefix("0x") ? Hex.decode($0) : nil }
+                    let cowProof = request.replacing == nil
+                        || (uid?.count == CoWProtocol.uidLength && request.replacingCoWCancel.map { $0.uid == uid } == true)
+                    replacingAllowed = request.replacingOneInchSlot == nil && request.replacingOneInchCancel == nil && cowProof
+                        && request.replacing?.lowercased() != hash.lowercased()
                 }
-                guard request.venue == venue, request.replacing == nil, request.replacingOneInchSlot == nil, request.batch == nil,
-                      !request.signsOnColdDevice, OneInchProtocol.supportsDual(chain) else { throw EVMEngineFailure.batchMismatch }
+                guard request.venue == venue, replacingAllowed, !request.signsOnColdDevice, OneInchProtocol.supportsDual(chain)
+                else { throw EVMEngineFailure.batchMismatch }
                 // A ordem da CoW com menos de 1 hora de prazo: a recusa certa antes de qualquer pergunta a um livro.
                 if case .cow(let text) = target, let uid = Hex.decode(text), let validTo = CoWProtocol.validTo(ofUID: uid),
                    !CoWLimitOrderIntent.acceptsExactValidTo(validTo, now: services.limitClock()) {
@@ -1088,9 +1125,16 @@ struct EVMTightMinimumFailure: Error {
             }
             // Antes de qualquer leitura do dono e de qualquer assinatura: os livros negociam este par? Antes, a recusa da CoW
             // so chegava depois de o dono assinar e pagar as autorizacoes, e nas duas a ordem da 1inch nem saia.
-            try await requireLimitSupport(request)
-            if request.venue != .cow { return try await makeOneInchOrder(request) }
+            let support = try await requireLimitSupport(request)
+            if request.venue != .cow {
+                let cowOffered = LimitOrderVenue.options(chain: chain, sell: request.sell, buy: request.buy, cold: request.coldWithoutOneInch,
+                                                         support: support).contains(.cow)
+                return try await makeOneInchOrder(request, cowOffered: cowOffered)
+            }
             return try await makeLimitOrder(request).signingPlan
+        } catch let refusal as TradeRefusedForSure {
+            // O motivo da recusa certa chega a tela (15/12/2026), como no envio: antes virava o texto generico da ordem limite.
+            throw SendEngineError.message(refusal.reason)
         } catch {
             throw EVMEngineMessages.userFacing(error, .limitOrder, chain: chain)
         }
@@ -1100,6 +1144,11 @@ struct EVMTightMinimumFailure: Error {
     /// e, so quando ela recusa o token, a sonda da taxa na transferencia (`TransferFeeProbe`), no comprado e no vendido.
     /// A CoW sem resposta, ou a rede sem CoW: `open`, e tudo segue como antes. Na duvida entre "a CoW recusa por outro
     /// motivo" e "taxa na transferencia" (sonda sem resposta), so o que e certo: a CoW recusa.
+    /// Desde 15/12/2026: antes de tudo a lista do app (o token dela com taxa decide, sem rede), e o comprado fora da lista
+    /// com a sonda sem resposta e `transferFeeUnchecked` (nenhum livro), nunca `cowRefuses` nem `open`. E o comprado fora
+    /// da lista passa pela sonda diga a CoW o que disser: com a CoW cotando, a taxa medida (ou a sonda sem resposta) tira so a
+    /// 1inch (`transferFeeCoWOnly`, `transferFeeUncheckedCoWOnly`); a sonda que nunca responde (a rede sem a v2 na carteira,
+    /// o token sem par) tem o aviso dela, sem tentar de novo (`transferFeeUncheckable...`).
     public func limitOrderSupport(sell: Asset, buy: Asset, amountIn: BigUInt?) async -> LimitOrderPairSupport {
         await limitOrderSupportIfAnswered(sell: sell, buy: buy) ?? .open
     }
@@ -1108,31 +1157,96 @@ struct EVMTightMinimumFailure: Error {
     /// antes de cancelar a ordem antiga: sem resposta, a antiga nao e cancelada (a nova podia ser recusada depois, e o
     /// dono ficava sem ordem). A pergunta vai com UMA unidade do vendido, nunca com o valor digitado: a recusa do token
     /// vem antes de qualquer conta de preco, e o valor da ordem do dono nao precisa ir a CoW antes de ele decidir.
+    /// A sonda sem resposta no comprado fora da lista nao e `nil` (15/12/2026): e `transferFeeUnchecked`, que nenhum livro
+    /// aceita. Com `nil`, o lote ainda renovaria uma ordem so da 1inch (`RenewBatchPlanner`) e o motor a recusaria ao montar,
+    /// com a antiga ja cancelada.
     public func limitOrderSupportIfAnswered(sell: Asset, buy: Asset) async -> LimitOrderPairSupport? {
         guard supportsLimitOrders, CoWProtocol.supports(chain),
               let sellAsset = try? EVMEngineSupport.resolve(sell, on: chain, allowUnlisted: true).tradeAsset(on: chain),
               let buyAsset = try? EVMEngineSupport.resolve(buy, on: chain, allowUnlisted: true).tradeAsset(on: chain),
               sellAsset != buyAsset, let sellToken = sellAsset.contract ?? CoWProtocol.wrappedNative(on: chain)?.contract
         else { return .open }
+        // A lista do app primeiro, sem rede e igual para todo dono (15/12/2026): o token que ela marca com taxa em cada
+        // transferencia (`TokenRegistry.transferFeeContracts`) decide, diga a CoW o que disser. Antes so a sonda decidia,
+        // e a sonda sem resposta deixava a ordem de compra sair na 1inch, que nunca a executa.
+        if let contract = buyAsset.contract, TokenRegistry.chargesTransferFee(chainID: chain.id, contract: contract.checksummed) {
+            return .transferFee
+        }
+        if let contract = sellAsset.contract, TokenRegistry.chargesTransferFee(chainID: chain.id, contract: contract.checksummed) {
+            return .transferFeeOnSell
+        }
         let buyToken = buyAsset.contract ?? CoWProtocol.buyNativeToken
         let key = [chain.id, Hex.encode(sellToken.bytes), Hex.encode(buyToken.bytes)].joined(separator: "|")
         if let cached = await services.limitSupport.value(key) { return cached }
         let amount = BigUInt.power(of: 10, sellAsset.decimals)
         let answer = await services.cow.pairSupport(sellToken: sellToken, buyToken: buyToken, sellAmount: amount,
                                                     from: EVMTradeContext.randomAddress(), chain: chain)
+        // A sonda em tres estados (15/12/2026): perde valor, chega inteiro, ou sem resposta (`nil`, tambem o erro de rede).
+        func loses(_ token: EVMAddress?) async -> Bool? {
+            guard let token else { return false }
+            return await probe(token).loses
+        }
+        // A mesma sonda com o motivo de nao responder (`TransferFeeProbe.Answer`): a rede sem a sonda na carteira e conferida
+        // aqui, sem pergunta a ninguem; o erro de rede e "sem resposta".
+        func probe(_ token: EVMAddress) async -> TransferFeeProbe.Answer {
+            guard TradeStateReader.transferProbeAvailable(on: chain) else { return .unavailableOnNetwork }
+            return (try? await services.chainState.transferProbe(chain: chain, token: token)) ?? .unanswered
+        }
+        // O comprado fora da lista do app: so ele pede a resposta da sonda. Os da lista foram conferidos sem taxa.
+        let unlistedBuy = buyAsset.contract.flatMap { TokenRegistry.find(chainID: chain.id, contract: $0.checksummed) == nil ? $0 : nil }
+        // Sem livro nenhum porque a sonda nunca responde para este comprado (rede ou token).
+        func uncheckable(_ answer: TransferFeeProbe.Answer) -> LimitOrderPairSupport {
+            answer == .unavailableOnNetwork ? .transferFeeUncheckable : .transferFeeUncheckableToken
+        }
         let support: LimitOrderPairSupport
         switch answer {
         case .unknown:
-            return nil
+            // A CoW sem resposta: o de sempre (`nil`), menos para o comprado fora da lista, que passa pela sonda antes. Antes
+            // ele saia "aberto", e a ordem que so a 1inch aceitava nunca executava com a taxa.
+            // Pentest de 15/12/2026, L5: nada deste ramo e guardado (`LimitSupportCache`): sem a CoW, a resposta e so da sonda,
+            // e guardada valia por dias para um par que a CoW talvez negocie (a pergunta seguinte, com a CoW respondendo, decide).
+            guard let unlistedBuy else { return nil }
+            let measured = await probe(unlistedBuy)
+            switch measured {
+            case .loses: return .transferFee
+            case .intact: return nil
+            case .unanswered: return .transferFeeUnchecked
+            case .unavailableOnNetwork, .noPair: return uncheckable(measured)
+            }
         case .supported:
-            support = .open
+            // A CoW cota. O comprado fora da lista passa pela sonda mesmo assim (15/12/2026): a 1inch nunca executa a ordem
+            // de compra de um token com taxa, e a CoW sim. Os da lista seguem sem sonda.
+            guard let unlistedBuy else { support = .open; break }
+            let measured = await probe(unlistedBuy)
+            switch measured {
+            case .loses: support = .transferFeeCoWOnly
+            case .intact: support = .open
+            // Sem resposta agora: so a CoW, e nada guardado (a tela pergunta de novo).
+            case .unanswered: return .transferFeeUncheckedCoWOnly
+            case .unavailableOnNetwork, .noPair: support = .transferFeeUncheckableCoWOnly
+            }
         case .unsupported:
-            if let contract = buyAsset.contract, (try? await services.chainState.transferLosesAmount(chain: chain, token: contract)) == true {
+            let buyAnswer: TransferFeeProbe.Answer? = if let contract = buyAsset.contract { await probe(contract) } else { nil }
+            let buyLoses = buyAsset.contract == nil ? false : buyAnswer?.loses
+            if buyLoses == true {
                 support = .transferFee
-            } else if let contract = sellAsset.contract, (try? await services.chainState.transferLosesAmount(chain: chain, token: contract)) == true {
-                support = .transferFeeOnSell
+            } else if let buyAnswer, buyAnswer.isPermanent, unlistedBuy != nil {
+                // A sonda nunca responde para este comprado e a CoW recusa: nenhum livro, com o motivo (guardado).
+                support = uncheckable(buyAnswer)
+            } else if buyLoses == nil, unlistedBuy != nil {
+                // Sem saber se o comprado cobra taxa: nenhum livro, e nada guardado (a proxima pergunta mede de novo).
+                return .transferFeeUnchecked
             } else {
-                support = .cowRefuses
+                let sellLoses = await loses(sellAsset.contract)
+                if sellLoses == true {
+                    support = .transferFeeOnSell
+                } else if buyLoses == nil || sellLoses == nil {
+                    // Alguma sonda sem resposta: a 1inch vale nos dois casos, mas nada e guardado, para o aviso da taxa no
+                    // vendido aparecer na proxima pergunta que medir.
+                    return .cowRefuses
+                } else {
+                    support = .cowRefuses
+                }
             }
         }
         await services.limitSupport.store(support, key: key)
@@ -1142,11 +1256,13 @@ struct EVMTightMinimumFailure: Error {
     /// Recusa, antes de montar, a ordem que o livro pedido nao executa: qualquer livro com a CoW quando ela nao negocia o
     /// token, e todos quando o token comprado cobra taxa em cada transferencia. Editar e renovar tambem passam por aqui;
     /// cancelar, nunca.
-    func requireLimitSupport(_ request: LimitOrderRequest) async throws {
+    /// Devolve o que os livros disseram do par (15/12/2026: a falta de resposta da 1inch so sugere a CoW quando ela e opcao).
+    @discardableResult
+    func requireLimitSupport(_ request: LimitOrderRequest) async throws -> LimitOrderPairSupport {
         let support = await limitOrderSupport(sell: request.sell, buy: request.buy, amountIn: request.amountIn)
-        guard support != .open else { return }
+        guard support != .open else { return support }
         let offered = LimitOrderVenue.options(chain: chain, sell: request.sell, buy: request.buy, cold: request.coldWithoutOneInch, support: support)
-        guard !offered.contains(request.venue) else { return }
+        guard !offered.contains(request.venue) else { return support }
         throw SendEngineError.message(support.notice(oneInchOffered: offered.contains(.oneInch)) ?? Self.cowDoesNotTrade)
     }
 
@@ -1320,6 +1436,9 @@ struct EVMTightMinimumFailure: Error {
         guard let cancel, cancel.uid.count == CoWProtocol.uidLength, CoWProtocol.owner(ofUID: cancel.uid) == owner else {
             throw SendEngineError.message(Self.cowCancelUnproven)
         }
+        // 14/12/2026: o cancelamento fora da cadeia ("Renovar todas" na quente) tem a prova dele, e so ela. A daqui (a da
+        // `invalidateOrder`) continua como era, e nunca recebe uma referencia sem transacao.
+        if cancel.isOffchain { return try await requireCoWCancelledOffchain(cancel: cancel, owner: owner, shownSold: shownSold) }
         let latest: BigUInt
         do {
             latest = try await services.chainState.cowFilledAmountStrict(chain: chain, uid: cancel.uid)
@@ -1366,6 +1485,61 @@ struct EVMTightMinimumFailure: Error {
         }
     }
 
+    /// A folga do cancelamento fora da cadeia (14/12/2026): a prova so le a rede num bloco definitivo com tempo de pelo menos
+    /// o aceite da CoW mais isto. A CoW tira a ordem cancelada dos leiloes seguintes, mas um leilao ja resolvido com ela pode
+    /// ainda liquidar: o prazo de envio de cada solucao e de alguns blocos (dezenas de segundos), e um leilao novo sai a cada
+    /// bloco ou poucos segundos. Cinco minutos sao varios leiloes e varios prazos de envio de folga em qualquer rede da CoW,
+    /// e ficam abaixo da espera da finalidade que a prova ja exige (6 a 20 minutos), entao nao alongam o lote. O que passa
+    /// disto (um solver que guardou a ordem e liquida depois, fora do leilao) e o risco que sobra, coberto pela autorizacao
+    /// exata ao VaultRelayer (`RenewBatchPlanner`: a antiga so e trocada por uma nova da CoW do mesmo valor, e a soma nunca
+    /// conta as duas).
+    public static let offchainCancelMargin: TimeInterval = 5 * 60
+
+    /// A prova do cancelamento fora da cadeia da ordem antiga da CoW, antes de montar a nova (14/12/2026, pedido do dono).
+    /// O `OrderCancellations` nao muda nada na rede: a assinatura da antiga continua valendo no contrato ate o prazo. Por isso:
+    /// 1. a API da CoW mostra a ordem CANCELADA sem duvida: `status == cancelled` E `invalidated == true` (a forma que a API
+    ///    documenta para o cancelamento; qualquer outra, como "open" ainda nao atualizado, "expired" ou o campo ausente, nao
+    ///    serve e a prova espera), deste dono, e o vendido dela (`executedSellAmount`) nao passa de `shownSold`;
+    /// 2. o `filledAmount(uid)` da rede num bloco DEFINITIVO nas duas fontes, com tempo de pelo menos o aceite mais
+    ///    `offchainCancelMargin`, igual nas duas, nao passa de `shownSold` (nem e o maximo: uma `invalidateOrder` por fora
+    ///    apaga o que houve, e nada se prova). Bloco definitivo ainda antes da folga: `waitingFinality`;
+    /// 3. o `filledAmount(uid)` de agora, estrito, tambem nao passa de `shownSold` (a execucao mais nova que ja aparece).
+    /// A leitura que falha (API ou rede sem resposta, fontes discordando) e `CancelProofReadFailure`: a espera le de novo, e
+    /// nunca vira "nao executou". A ordem que executou alem do mostrado: recusa firme.
+    func requireCoWCancelledOffchain(cancel: CoWCancelReference, owner: EVMAddress, shownSold: BigUInt) async throws -> CoWCancelCheck {
+        guard let accepted = cancel.offchainAcceptedAt, cancel.transaction.isEmpty, cancel.base == nil,
+              accepted.timeIntervalSince1970 > 0 else { throw SendEngineError.message(Self.cowCancelUnproven) }
+        let status: CoWOrderStatus
+        do {
+            status = try await services.cow.order(uid: cancel.uid, chain: chain, expected: nil)
+        } catch {
+            throw CancelProofReadFailure(Self.cowCancelUnproven)
+        }
+        guard status.uid == cancel.uid, status.owner == owner else { throw SendEngineError.message(Self.cowCancelUnproven) }
+        guard status.executedSellAmount <= shownSold else { throw SendEngineError.message(Self.cowExecutedBeforeCancel) }
+        // So o estado sem ambiguidade. A API ainda sem o cancelamento (ou com outro estado) e espera, nunca prova.
+        guard status.status == .cancelled, status.invalidated else { throw CancelProofReadFailure(Self.cowCancelUnproven) }
+        let notBefore = (accepted.timeIntervalSince1970 + Self.offchainCancelMargin).rounded(.up)
+        let final: CoWFinalFill?
+        do {
+            final = try await services.chainState.cowFilledAmountFinal(chain: chain, uid: cancel.uid, notBefore: UInt64(notBefore))
+        } catch {
+            throw CancelProofReadFailure(Self.cowCancelUnproven)
+        }
+        guard let final else { return .waitingFinality }
+        guard final.filled != BigUInt.uint256Max else { throw SendEngineError.message(Self.cowCancelUnproven) }
+        guard final.filled <= shownSold else { throw SendEngineError.message(Self.cowExecutedBeforeCancel) }
+        let latest: BigUInt
+        do {
+            latest = try await services.chainState.cowFilledAmountStrict(chain: chain, uid: cancel.uid)
+        } catch {
+            throw CancelProofReadFailure(Self.cowCancelUnproven)
+        }
+        guard latest != BigUInt.uint256Max else { throw SendEngineError.message(Self.cowCancelUnproven) }
+        guard latest <= shownSold else { throw SendEngineError.message(Self.cowExecutedBeforeCancel) }
+        return .proved(provedNow: true)
+    }
+
     static let cowExecutedBeforeCancel = kitText("A ordem antiga executou antes do cancelamento. Confira o saldo e crie a ordem de novo, se quiser.")
     static let cowCancelUnproven = kitText("Não deu para conferir se a ordem antiga executou antes do cancelamento. A nova não foi montada. Confira o saldo e crie a ordem de novo, se quiser.")
     static let cowStillValid = kitText("A ordem antiga ainda vale na rede: o cancelamento dela não deu certo ou ainda não confirmou. A nova não foi montada.")
@@ -1393,6 +1567,29 @@ struct EVMTightMinimumFailure: Error {
         return old.remainingSellAmount
     }
 
+    /// As antigas da CoW canceladas fora da cadeia que esta ordem e o lote substituem ("Renovar todas", 14/12/2026): a do
+    /// pedido (`replacingCoWCancel` fora da cadeia) e as das outras linhas (`batch.replacedAlso`), sem repetir.
+    static func offchainReplaced(_ request: LimitOrderRequest) -> [[UInt8]] {
+        var uids: [[UInt8]] = []
+        if let cancel = request.replacingCoWCancel, cancel.isOffchain { uids.append(cancel.uid) }
+        for text in request.batch?.replacedAlso ?? [] {
+            guard text.hasPrefix("0x"), let uid = Hex.decode(text), uid.count == CoWProtocol.uidLength, !uids.contains(uid) else { continue }
+            uids.append(uid)
+        }
+        return uids
+    }
+
+    /// Nenhuma antiga cancelada fora da cadeia pode ainda aparecer aberta na lista da CoW: a soma das abertas (a autorizacao
+    /// exata ao VaultRelayer) contaria a antiga E a nova. A lista e a prova discordando, ou a lista sem resposta: o plano para,
+    /// e a tela tenta de novo (`CancelProofReadFailure`, a mesma espera da prova).
+    static func requireOffchainUnlisted(_ uids: [[UInt8]], cow: any EVMCoWService, owner: EVMAddress, chain: Chain) async throws {
+        guard !uids.isEmpty else { return }
+        let listed: [CoWOrderStatus]
+        do { listed = try await cow.openOrders(owner: owner, chain: chain) } catch { throw CancelProofReadFailure(cowCancelUnproven) }
+        let open = Set(listed.map(\.uid))
+        guard uids.allSatisfy({ !open.contains($0) }) else { throw CancelProofReadFailure(cowCancelUnproven) }
+    }
+
     func makeLimitOrder(_ request: LimitOrderRequest) async throws -> CoWLimitOrderPlan {
         guard request.chain.id == chain.id else { throw EVMEngineFailure.wrongChain }
         guard supportsLimitOrders else { throw EVMEngineFailure.limitOrdersUnavailable }
@@ -1407,7 +1604,8 @@ struct EVMTightMinimumFailure: Error {
         // esse minimo, nem um wei a menos, por menor que seja o preco.
         // Sem prazo pedido ("ate cancelar"): a CoW exige um, e vale o maximo pratico dela.
         var draft = try CoWLimitOrderIntent(owner: account.address, sell: sell, buy: buy, sellAmount: request.amountIn,
-                                            buyAmount: request.minimumOut, validFor: request.validFor ?? CoWProtocol.untilCancelledValidity)
+                                            buyAmount: request.minimumOut,
+                                            validFor: request.validFor(at: services.limitClock()) ?? CoWProtocol.untilCancelledValidity)
         // A gemea criada depois para uma ordem que ja esta so na 1inch (`LimitOrderRequest.twinOf`): o registro dela, conferido
         // agora com a rede, da o prazo exato da ordem nova.
         var twinOfOneInch: (record: OneInchOrderRecord, order: OneInchOrder)?
@@ -1430,7 +1628,11 @@ struct EVMTightMinimumFailure: Error {
         // A lista da CoW (e a ordem substituida) e lida ao mesmo tempo que a rede (09/12/2026): o total entra no leitor como
         // uma leitura a mais, esperada antes de todas, e o erro dela sai primeiro, como antes.
         let cow = services.cow, chain = self.chain, owner = account.address, token = sellToken.contract
-        let replacing = request.replacing, batch = request.batch, sellsNative = intent.sell.isNative
+        let batch = request.batch, sellsNative = intent.sell.isNative
+        let offchain = Self.offchainReplaced(request)
+        // A antiga cancelada fora da cadeia nunca sai da soma por subtracao (`replacing` nil para `replacedRemaining`): a CoW
+        // ja nao a conta, e a prova (`requireCoWCancelledOffchain`) exigiu o estado cancelado. A lista e lida de novo abaixo.
+        let replacing = request.replacingCoWCancel?.isOffchain == true ? nil : request.replacing
         let openTotal: @Sendable () async throws -> BigUInt = {
             // Editando: a ordem substituida ja foi cancelada na cadeia, mas a CoW ainda a conta como aberta
             // ate indexar o cancelamento. Sem tira-la, o plano pedia saldo e autorizacao para as duas
@@ -1439,6 +1641,7 @@ struct EVMTightMinimumFailure: Error {
             async let replaced = Self.replacedRemaining(replacing, cow: cow, chain: chain, owner: owner, sellToken: token)
             var open = try await listed
             if let remaining = await replaced { open = open.subtractingReportingUnderflow(remaining) ?? BigUInt() }
+            try await Self.requireOffchainUnlisted(offchain, cow: cow, owner: owner, chain: chain)
             // Varias ordens assinadas juntas na fria: as outras da lista contam como abertas, e so o primeiro plano de cada
             // token autoriza a soma. Vender o nativo vai sozinha (o embrulho e por ordem).
             if let batch {
@@ -1503,7 +1706,15 @@ struct EVMTightMinimumFailure: Error {
         guard let found = Self.usableRecords(request.oneInchRecords, owner: owner, chain: chain, chainTime: clock)
             .first(where: { $0.record.orderHash == wanted }) else { throw SendEngineError.message(LimitTwinOffer.changed) }
         let record = found.record, order = found.order
-        guard record.cowUID == nil else { throw SendEngineError.message(LimitTwinOffer.alreadyTwinned) }
+        // "Renovar todas", so CoW, num par (14/12/2026): o registro da 1inch ainda aponta a antiga da CoW do par. So ela, e so
+        // com a prova do cancelamento dela ja lida em `planLimitOrder` (`replacing` com a referencia do mesmo UID), deixa de
+        // contar como gemea viva. Qualquer outro UID no registro continua recusando a segunda gemea.
+        let replacedCoW = request.replacingCoWCancel.flatMap { cancel in
+            request.replacing?.lowercased() == cancel.uidText ? cancel.uidText : nil
+        }
+        guard record.cowUID == nil || (replacedCoW != nil && record.cowUID?.lowercased() == replacedCoW) else {
+            throw SendEngineError.message(LimitTwinOffer.alreadyTwinned)
+        }
         guard record.walletID == request.walletID, record.cancelTx == nil, let sellToken = intent.orderSellToken,
               !intent.sell.isNative, let buyToken = intent.buy.contract,
               order.makerAsset == sellToken.contract, order.takerAsset == buyToken, order.makingAmount == request.amountIn,
@@ -1546,6 +1757,13 @@ struct EVMTightMinimumFailure: Error {
     /// primeiro envio a um livro (`submitLimitOrder`, `submitOneInchOrder`). Fora da ordem limite, nao conta.
     public func submit(_ signed: [SignedTransaction], plan: SigningPlan, beforeOneInch: @escaping @Sendable () async -> Void,
                        progress: @escaping @Sendable (LimitSubmitProgress) -> Void, stop: LimitSubmitStop?) async throws -> TradeSubmission {
+        try await submit(signed, plan: plan, oneInchGate: { await beforeOneInch(); return true }, progress: progress, stop: stop)
+    }
+
+    /// `oneInchGate`: a trava da gravacao antes da 1inch (14/12/2026, `TradeEngine.submit(_:plan:oneInchGate:progress:stop:)`):
+    /// falsa no primeiro envio, a ordem nao vai a 1inch (`submitOneInchOrder`).
+    public func submit(_ signed: [SignedTransaction], plan: SigningPlan, oneInchGate: @escaping @Sendable () async -> Bool,
+                       progress: @escaping @Sendable (LimitSubmitProgress) -> Void, stop: LimitSubmitStop?) async throws -> TradeSubmission {
         // O que a cotacao guardou desta conta (a allowance de exibicao) deixa de valer: o que sai agora pode mudar.
         if let owner = (plan.transactions.first as? EVMTransaction)?.account.address ?? (plan.transactions.first as? EIP712ValidatedMessage)?.account.address {
             await services.chainState.forgetQuoteReadings(owner: owner)
@@ -1559,15 +1777,16 @@ struct EVMTightMinimumFailure: Error {
                 return TradeSubmission(ids: try await submitSwap(signed, plan: plan))
             case .limitOrder:
                 if let entry = await services.pendingOneInch.entry(plan.id) {
-                    return try await submitOneInchOrder(signed, plan: plan, entry: entry, beforeOneInch: beforeOneInch, progress: progress,
+                    return try await submitOneInchOrder(signed, plan: plan, entry: entry, oneInchGate: oneInchGate, progress: progress,
                                                         stop: stop)
                 }
-                // So na CoW: cada transacao de antes e um passo, e o envio a CoW o ultimo.
+                // So na CoW: cada transacao de antes e um passo, a espera da confirmacao outro (so com transacao antes), e o
+                // envio a CoW o ultimo.
                 let prerequisites = plan.transactions.filter { !($0 is EIP712ValidatedMessage) }.count
-                let steps = LimitSubmitSteps(total: prerequisites + 1, report: progress)
+                let steps = LimitSubmitSteps(total: LimitSubmitSteps.total(prerequisites: prerequisites, books: 1), report: progress)
                 // A gemea criada depois de uma ordem que ja esta so na 1inch: lido antes do envio, que tira a ordem do registro.
                 let twinOfOneInch = await services.pendingOrders.entry(plan.id)?.twinOfOneInch
-                let uid = try await submitLimitOrder(signed, plan: plan, steps: steps, send: (.sending, prerequisites + 1), stop: stop)
+                let uid = try await submitLimitOrder(signed, plan: plan, steps: steps, send: (.sending, steps.total), stop: stop)
                 // A CoW aceitou: o registro das gemeas liga a ordem nova a da 1inch (o app o grava, `TradeSubmission.twin`).
                 let twin = twinOfOneInch.flatMap { record in
                     record.order.map { Self.twin(cowUID: uid, oneInch: $0, oneInchHash: record.orderHash, walletID: plan.walletID, chain: chain) }
@@ -1585,7 +1804,15 @@ struct EVMTightMinimumFailure: Error {
                    let stored = await services.pendingOneInch.cowCancel(plan.id) {
                     cowCancels = [CoWCancelReference(uid: stored.uid, transaction: transaction, base: stored.base)]
                 }
-                return TradeSubmission(ids: ids, cowCancels: cowCancels)
+                // O fora da cadeia aceito pela CoW (14/12/2026): uma referencia por UID, com a hora do aceite pela rede, separada
+                // de `cowCancels` (quem grava aquela como `invalidateOrder` nunca recebe esta). Sem a hora da rede, nenhuma
+                // referencia (correcao E): o relogio do aparelho sozinho nunca vira hora do aceite.
+                var offchain = [CoWCancelReference]()
+                if plan.transactions.first is EIP712ValidatedMessage, let accepted = await offchainAcceptedAt() {
+                    offchain = ids.compactMap { Hex.decode($0) }.filter { $0.count == CoWProtocol.uidLength }
+                        .map { CoWCancelReference(offchainUID: $0, acceptedAt: accepted) }
+                }
+                return TradeSubmission(ids: ids, cowCancels: cowCancels, cowOffchainCancels: offchain)
             case .revoke:
                 // `approve(spender, 0)`, uma transacao so, pela rota publica: nao ha preco para um robo explorar, e a rota
                 // publica nao descarta calada.
@@ -1684,7 +1911,8 @@ struct EVMTightMinimumFailure: Error {
                 beforeEach: { steps.emit(prerequisiteStep(sending[$0].0), at: places[$0]) }
             )
             if !ids.isEmpty {
-                steps.emit(.confirming, at: positions.last ?? 1)
+                // A espera e o passo dela, depois das transacoes de antes (14/12/2026; antes ficava no numero da ultima).
+                steps.emit(.confirming, at: prerequisites.count + 1)
                 // O appData (um documento constante) vai a CoW enquanto a rede confirma. So o registro que deu certo conta;
                 // o que falhou e feito de novo abaixo, depois da confirmacao, e a recusa sai como sempre.
                 let wait = try await confirmAll(ids, registering: appDataDone ? nil : order.appData, stop: stop)
@@ -1787,46 +2015,61 @@ struct EVMTightMinimumFailure: Error {
 
     /// true: confirmou. false: o "Cancelar" foi aceito (`stop`) e a espera terminou antes, sem dizer nada da transacao (ela
     /// continua na rede, e a fila de nonces continua acompanhando). O pedido e conferido a cada volta, antes de cada leitura.
+    /// A espera de uma transacao so (`waitForConfirmations`, a mesma regra e o mesmo prazo).
     @discardableResult
     func waitForConfirmation(_ id: String, stop: LimitSubmitStop? = nil) async throws -> Bool {
-        let policy = services.confirmation
-        for attempt in 0..<policy.attempts {
-            if stop?.requested == true { return false }
-            if attempt > 0 { try await Task.sleep(for: policy.interval) }
-            if stop?.requested == true { return false }
-            switch try? await services.reader.status(of: id, chain: chain) {
-            case .confirmed?: return true
-            case .failed?: throw EVMEngineFailure.prerequisiteFailed
-            case .pending?, .notFound?, nil: continue
-            }
-        }
-        throw EVMEngineFailure.prerequisiteTimedOut
+        try await waitForConfirmations([id], stop: stop)
     }
 
-    /// As transacoes de antes da ordem, esperadas ao mesmo tempo, cada uma pela mesma regra (`waitForConfirmation`: o recibo
-    /// em tres operadores, o mesmo prazo). Todas tem de confirmar; a primeira que falha ou passa do prazo para tudo, como
-    /// antes, e a espera das outras e cancelada. A ordem de envio (os nonces) nao muda: elas ja sairam, uma depois da outra.
-    /// `stop`: o "Cancelar" aceito termina a espera de todas (false); nada e dado como confirmado.
+    /// As transacoes de antes da ordem (14/12/2026). Elas saem da mesma conta em nonces seguidos (`broadcast`, na ordem do
+    /// plano), e a de nonce maior so entra num bloco depois de todas as de antes: a espera pergunta so pela ULTIMA ate ela
+    /// confirmar (ou falhar), e entao faz UMA passada pelas outras. Alguma falhou: a mesma falha de sempre. Alguma ainda sem
+    /// confirmar (os tres operadores ainda nao combinam, um 429): so essas seguem sendo perguntadas, ate o prazo. Antes todas
+    /// eram perguntadas ao mesmo tempo, a cada volta, nos mesmos RPCs publicos: nas duas (duas a quatro transacoes, mais o
+    /// appData), cada leitura ficava mais lenta, e a espera de "cinco minutos" chegou a 13 (o relato de um dono no Android).
+    /// A regra de cada leitura nao muda (`EVMReader.status`: o recibo em tres operadores e a ponta de dois): nenhuma
+    /// transacao e dada como confirmada sem a leitura dela dizer isso. O prazo e o de `EVMConfirmationPolicy`: as
+    /// tentativas ou o relogio, o que vier primeiro, e entao `prerequisiteTimedOut`, como antes.
+    /// true: todas confirmaram. false: o "Cancelar" foi aceito (`stop`) e a espera terminou antes, sem dizer nada das
+    /// transacoes (elas continuam na rede, e a fila de nonces continua acompanhando). O pedido e conferido a cada volta.
     @discardableResult
     func waitForConfirmations(_ ids: [String], stop: LimitSubmitStop? = nil) async throws -> Bool {
-        guard ids.count > 1 else {
-            for id in ids {
-                guard try await waitForConfirmation(id, stop: stop) else { return false }
-            }
-            return true
-        }
-        return try await withThrowingTaskGroup(of: Bool.self) { group in
-            for id in ids { group.addTask { try await waitForConfirmation(id, stop: stop) } }
-            var all = true
-            do {
-                for try await confirmed in group {
-                    if !confirmed { all = false }
+        guard let last = ids.last else { return true }
+        let policy = services.confirmation
+        let start = policy.clock()
+        var waiting = [last]
+        var earlier = Array(ids.dropLast())
+        var attempts = 0
+        // A primeira leitura e a passada pelas outras, logo depois de a ultima confirmar, saem sem pausa.
+        var pause = false
+        while true {
+            if stop?.requested == true { return false }
+            if pause {
+                guard attempts < policy.attempts, policy.clock() - start < policy.deadline else {
+                    throw EVMEngineFailure.prerequisiteTimedOut
                 }
-            } catch {
-                group.cancelAll()
-                throw error
+                try await policy.sleep(policy.interval)
+                if stop?.requested == true { return false }
             }
-            return all
+            attempts += 1
+            // Uma de cada vez: nunca mais de uma leitura de recibo desta espera no ar.
+            var still: [String] = []
+            for id in waiting {
+                switch try? await services.reader.status(of: id, chain: chain) {
+                case .confirmed?: continue
+                case .failed?: throw EVMEngineFailure.prerequisiteFailed
+                case .pending?, .notFound?, nil: still.append(id)
+                }
+            }
+            waiting = still
+            if waiting.isEmpty {
+                guard !earlier.isEmpty else { return true }
+                waiting = earlier
+                earlier = []
+                pause = false
+            } else {
+                pause = true
+            }
         }
     }
 
@@ -2133,21 +2376,77 @@ struct EVMTightMinimumFailure: Error {
     /// cliente confere a assinatura contra o digesto recalculado antes de enviar.
     public func submitLimitOrderCancellation(_ signed: [SignedTransaction], plan: SigningPlan) async throws {
         do {
-            guard plan.chain.id == chain.id, plan.review.kind == .cancelOrder, plan.transactions.count == 1, signed.count == 1,
-                  let message = plan.transactions.first as? EIP712ValidatedMessage,
-                  message.typedData.primaryType == "OrderCancellations",
-                  case .array(let items)? = message.typedData.message["orderUids"]
-            else { throw EVMEngineFailure.batchMismatch }
-            let uids = try items.map { item -> [UInt8] in
-                guard case .string(let text) = item, let bytes = Hex.decode(text), bytes.count == CoWProtocol.uidLength else {
-                    throw EVMEngineFailure.invalidOrderReference
-                }
-                return bytes
-            }
-            try await services.cow.cancel(uids: uids, chain: chain, owner: message.account.address, signature: signed[0])
+            let (uids, owner) = try offchainCancellationParts(signed, plan: plan)
+            try await services.cow.cancel(uids: uids, chain: chain, owner: owner, signature: signed[0])
         } catch {
             throw EVMEngineMessages.userFacing(error, .cancellation, chain: chain)
         }
+    }
+
+    /// Os UIDs e o dono do `OrderCancellations` do plano, conferidos (uma mensagem, uma assinatura, so UIDs da CoW).
+    func offchainCancellationParts(_ signed: [SignedTransaction], plan: SigningPlan) throws -> ([[UInt8]], EVMAddress) {
+        guard plan.chain.id == chain.id, plan.review.kind == .cancelOrder, plan.transactions.count == 1, signed.count == 1,
+              let message = plan.transactions.first as? EIP712ValidatedMessage,
+              message.typedData.primaryType == "OrderCancellations",
+              case .array(let items)? = message.typedData.message["orderUids"]
+        else { throw EVMEngineFailure.batchMismatch }
+        let uids = try items.map { item -> [UInt8] in
+            guard case .string(let text) = item, let bytes = Hex.decode(text), bytes.count == CoWProtocol.uidLength else {
+                throw EVMEngineFailure.invalidOrderReference
+            }
+            return bytes
+        }
+        return (uids, message.account.address)
+    }
+
+    // MARK: Cancelamento fora da cadeia em lote ("Renovar todas", pedido do dono, 14/12/2026)
+
+    /// A hora do aceite do cancelamento fora da cadeia: a maior entre o relogio do aparelho (`limitClock`) e a hora da rede lida
+    /// logo depois do aceite (o ultimo bloco, o maior das duas fontes, `newestBlockTimestamp`). A prova conta 300 s DESTA hora contra o tempo de um bloco
+    /// definitivo. Correcao E de 14/12/2026: sem a hora da rede, nil, e nada e anotado (antes, o relogio mais 120 s: um relogio
+    /// atrasado mais que isso encurtava a folga). O cancelamento ja foi aceito; a hora vem depois, pela espera.
+    func offchainAcceptedAt() async -> Date? {
+        guard let time = await acceptanceChainTime() else { return nil }
+        return CancellationWait.offchainAcceptedAt(device: services.limitClock(), chain: time)
+    }
+
+    /// A hora da rede para o aceite (pentest de 15/12/2026, A12): o MAIOR tempo do ultimo bloco das duas fontes que concordam.
+    /// O menor (`chainTime`) encurtava a folga de 300 s da prova quando uma fonte estava atrasada.
+    public func acceptanceChainTime() async -> Date? {
+        guard let seconds = try? await services.chainState.newestBlockTimestamp(chain: chain) else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(seconds))
+    }
+
+    public func planCoWOffchainCancellation(walletID: UUID, account: DerivedAccount, uids: [String]) async throws -> SigningPlan {
+        try planLimitOrderCancellation(walletID: walletID, account: account, orderUIDs: uids)
+    }
+
+    /// O envio do `OrderCancellations` do lote, com a resposta separada: aceito (uma referencia por UID, com a hora do aceite),
+    /// recusado com certeza (4xx da CoW, ou parado antes de sair: assinatura que nao confere, host fora da lista) ou sem
+    /// resposta certa (sem rede, prazo, 5xx, 429). O incerto nunca vira aceito aqui: quem chama confere na API depois.
+    public func submitCoWOffchainCancellation(_ signed: [SignedTransaction], plan: SigningPlan) async -> CoWOffchainCancelOutcome {
+        let uids: [[UInt8]]
+        let owner: EVMAddress
+        do { (uids, owner) = try offchainCancellationParts(signed, plan: plan) } catch {
+            return .refused(EVMEngineMessages.userFacing(error, .cancellation, chain: chain).localizedDescription)
+        }
+        do {
+            try await services.cow.cancel(uids: uids, chain: chain, owner: owner, signature: signed[0])
+        } catch {
+            let text = EVMEngineMessages.userFacing(error, .cancellation, chain: chain).localizedDescription
+            switch error {
+            case CoWClientError.rejected, CoWClientError.malformedSignature, HTTPClient.Failure.hostNotAllowed:
+                return .refused(text)
+            case HTTPClient.Failure.status(let code) where (400..<500).contains(code) && code != 429:
+                return .refused(text)
+            default:
+                return .uncertain(text)
+            }
+        }
+        guard let accepted = await offchainAcceptedAt() else {
+            return .acceptedWithoutTime(uids.map { Hex.encode($0, prefix: true).lowercased() })
+        }
+        return .accepted(uids.map { CoWCancelReference(offchainUID: $0, acceptedAt: accepted) })
     }
 }
 
@@ -2416,4 +2715,11 @@ struct LimitSubmitSteps: Sendable {
 
     /// A troca pela CoW e quem nao pediu o andamento.
     static let silent = LimitSubmitSteps(total: 1, report: { _ in })
+
+    /// Quantos passos (14/12/2026): cada transacao de antes, a espera da confirmacao delas (um passo so, o `prerequisites + 1`,
+    /// so quando ha transacao antes) e cada livro. Antes a espera ficava no numero da ultima transacao, e o "2 de 4" parado
+    /// por minutos parecia a segunda autorizacao travada.
+    static func total(prerequisites: Int, books: Int) -> Int {
+        prerequisites + (prerequisites > 0 ? 1 : 0) + books
+    }
 }

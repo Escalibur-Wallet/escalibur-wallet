@@ -95,6 +95,8 @@ struct TradeReviewFlow: View {
     @State private var cancellingRefused: Item?
     /// Edicao: a etapa 1 (cancelar a atual) ja saiu, e a etapa da vez e a ordem nova.
     @State private var cancelled = false
+    /// Pentest de 15/12/2026, N1: a hora do registro da troca que ESTA tela gravou (o "Enviar de novo" grava de novo o mesmo).
+    @State private var savedReplacementAt: Date?
     /// A assinatura pela Escalibur Cold em andamento (carteira fria): os toques e a leitura da volta, por cima da revisao.
     @State private var coldSign: ColdSignModel?
     /// A leitura do contrato do token comprado fora da lista, refeita a cada revisao, e o aceite do risco alto.
@@ -145,7 +147,9 @@ struct TradeReviewFlow: View {
 
     /// Esperando a rede (o cancelamento confirmar, ou ficar definitivo): a tela nao apaga sozinha, porque o app suspenso
     /// para de esperar. O bloqueio do app continua o mesmo: so o descanso de tela do iPhone e adiado, e so nesta espera.
-    private var keepsAwake: Bool { stage == .waitingCancel || waitingFinal || waitingCoWFinal }
+    /// O envio tambem (14/12/2026): a espera da confirmacao antes da ordem pode levar minutos, e a tela apagada no meio
+    /// deixava o app suspenso com a ordem a meio caminho.
+    private var keepsAwake: Bool { stage == .sending || stage == .waitingCancel || waitingFinal || waitingCoWFinal }
 
     /// A carteira deste plano recebe avisos de ordem (a com passphrase fica de fora, como nos outros avisos).
     private var remindable: Bool { session.selectedWallet?.silentWallet == false }
@@ -179,7 +183,7 @@ struct TradeReviewFlow: View {
         }
         guard let sold else { return nil }
         return ContractReading.nativeEquivalent(amount: sold.amount, sell: sold.asset, chain: item.chain,
-                                                sellPrice: portfolio.price(of: sold.asset), nativePrice: portfolio.price(of: .native(item.chain)))
+                                                sellPrice: portfolio.firmPrice(of: sold.asset), nativePrice: portfolio.firmPrice(of: .native(item.chain)))
     }
     private var isLimit: Bool { if case .limit = kind { return true }; return false }
     /// Cancelar uma ordem ou retirar uma autorizacao: nada e vendido nem recebido.
@@ -213,10 +217,13 @@ struct TradeReviewFlow: View {
               let account = session.selectedWallet?.account(item.chain), session.selectedWallet?.trades(on: item.chain) == true else { return }
         let chain = item.chain
         let sent = ids
+        // As ordens desta carteira, e nao as da que estiver na tela quando a espera acabar (14/12/2026).
+        let walletID = session.selectedWallet?.id
         Task {
             for id in sent { _ = await CancellationWait.untilConfirmed(id, chain: chain) }
             // A regra unica (B6, caca de bugs de 09/12/2026): a ordem com cancelamento enviado ainda conta. Nunca acima do `keep`.
-            let open = SignedOrders.isBookSpender(allowance.spender) ? min(SignedOrders.openTotal(allowance, orders: OpenOrdersBook.shared.orders), allowance.keep) : 0
+            let open = SignedOrders.isBookSpender(allowance.spender)
+                ? min(SignedOrders.openTotal(allowance, orders: OpenOrdersBook.shared.orders(for: walletID)), allowance.keep) : 0
             restoreNeeded = await engine.limitAllowanceShort(account: account, sell: allowance.asset, spender: allowance.spender,
                                                              spenderName: allowance.spenderName, openTotal: open, ceiling: allowance.keep)
         }
@@ -230,11 +237,12 @@ struct TradeReviewFlow: View {
         guard let sell = order.sell, let engine = TradeEngines.engine(for: order.chain),
               let account = session.selectedWallet?.account(order.chain), session.selectedWallet?.trades(on: order.chain) == true else { return }
         let chain = order.chain
+        let walletID = session.selectedWallet?.id
         Task {
             if let transaction, await CancellationWait.untilConfirmed(transaction, chain: chain) != .confirmed { return }
             // B1: o que as ordens abertas ainda precisam, pela regra de `usedByOpenOrder`.
             let spender = order.venue == .oneInch ? OneInchProtocol.router : CoWProtocol.vaultRelayer
-            let remaining = OpenOrdersBook.shared.orders.filter { $0.id != order.id && !OpenOrdersBook.shared.isCancelling($0.id) }
+            let remaining = OpenOrdersBook.shared.orders(for: walletID).filter { $0.id != order.id && !OpenOrdersBook.shared.isCancelling($0.id) }
             let open = SignedOrders.openTotal(TradeAllowance(asset: sell, spender: spender, spenderName: "", amount: 0), orders: remaining)
             cancelLeft = await engine.limitAllowanceLeft(account: account, sell: sell, venue: order.venue, openTotal: open)
         }
@@ -511,7 +519,7 @@ struct TradeReviewFlow: View {
                     if let closed = closedReason(plan) {
                         Banner(kind: .failure, title: closed).padding(.top, Space.sm)
                     }
-                    ForEach(Array(plan.review.warnings.enumerated()), id: \.offset) { _, warning in
+                    ForEach(Array(plan.review.warnings.filter(\.shownInReview).enumerated()), id: \.offset) { _, warning in
                         Banner(kind: Self.isSevereGap(warning) ? .failure : .caution, title: warningText(warning, plan: plan)).padding(.top, Space.sm)
                     }
                     // Retirar a autorizacao que uma ordem aberta usa: a ordem deixa de executar, e nenhum livro avisa.
@@ -567,7 +575,8 @@ struct TradeReviewFlow: View {
                     .frame(maxWidth: .infinity)
                     .accessibilityIdentifier("envio-contagem")
             }
-            Text(sendingNote).typeStyle(.body).foregroundStyle(Palette.inkSoft)
+            // A espera da confirmacao tem a nota dela (`LimitSubmitProgress.note`, 14/12/2026: pode levar minutos).
+            Text((isLimit ? sendProgress?.note : nil) ?? sendingNote).typeStyle(.body).foregroundStyle(Palette.inkSoft)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity)
             Spacer()
@@ -705,7 +714,7 @@ struct TradeReviewFlow: View {
                                     .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
                                 SecondaryButton(title: String(localized: "Retirar"), surface: .body) {
                                     revoking = Item(kind: .revoke(left), chain: item.chain, fiat: nil,
-                                                    allowanceInUse: SignedOrders.usedByOpenOrder(left, orders: OpenOrdersBook.shared.orders))
+                                                    allowanceInUse: SignedOrders.usedByOpenOrder(left, orders: OpenOrdersBook.shared.orders(for: session.selectedWallet?.id)))
                                 }
                                 .padding(.top, Space.xxs)
                             }
@@ -940,9 +949,13 @@ struct TradeReviewFlow: View {
                 // 07/12/2026). Os registros da 1inch da carteira entram na soma das abertas e no sorteio da faixa nova.
                 let backgroundOn = UIApplication.shared.backgroundRefreshStatus == .available
                 let queue = await queueNow(afterWait: old != nil)
+                // Pentest de 15/12/2026, A5: `replacing` so leva o UID de uma antiga da CoW. A antiga da 1inch vai pela faixa e
+                // pela referencia do cancelamento; o hash dela em `replacing` fazia o motor recusar a gemea na 1inch que a
+                // substitui (o registro da conversao C), e a retomada nunca criava a ordem.
+                let replacingCoW = LimitTwinOffer.replacingID(old)
                 var request = LimitOrderRequest(walletID: r.walletID, chain: r.chain, account: r.account, sell: r.sell, buy: r.buy,
                                                 amountIn: r.amountIn, minimumOut: r.minimumOut, validFor: r.validFor, nonceQueue: queue,
-                                                replacing: old?.id, signsOnColdDevice: wallet.isCold,
+                                                replacing: replacingCoW, signsOnColdDevice: wallet.isCold,
                                                 venue: r.venue, replacingOneInchSlot: oneInchSlot,
                                                 backgroundWatch: !wallet.silentWallet && backgroundOn,
                                                 replacingOneInchCancel: oneInchCancel,
@@ -978,6 +991,15 @@ struct TradeReviewFlow: View {
                         planFailed(support.notice(oneInchOffered: offered.contains(.oneInch)) ?? String(localized: "Não foi possível montar agora. Tente de novo."))
                         return
                     }
+                }
+                // Pentest de 15/12/2026, A3: a gemea na CoW de uma ordem da 1inch no lugar desta da CoW teria o mesmo UID da que
+                // sai (o mesmo prazo): a CoW nunca o aceitaria. Recusada aqui, antes de cancelar.
+                if item.cancelFirst != nil, !cancelled, order.venue == .cow, case .limit(let next) = item.kind,
+                   case .oneInch(let hash)? = next.twinOf,
+                   LimitTwinOffer.reusesCancelledUID(replacing: order.id,
+                                                     twinValidTo: DualLimitTwinStore.oneInchRecord(hash: hash, session: session)?.validTo) {
+                    planFailed(LimitTwinOffer.sameAsCancelled)
+                    return
                 }
                 // Editando ou renovando as gemeas: antes de cancelar a da CoW (o primeiro passo), a da 1inch antiga tem de estar
                 // encerrada na rede, com a mesma conferencia do segundo passo (revisao de seguranca de 07/12/2026). Senao a da
@@ -1329,6 +1351,17 @@ struct TradeReviewFlow: View {
             stage = unsureSigned == nil ? .review : .unsure
             return
         }
+        // Pentest de 15/12/2026, N1: o cancelamento (o Cancelar, ou a etapa 1 do Editar e do Renovar) de uma ordem que ja esta
+        // numa troca em curso (o lote, outra tela) nao sai: a troca em curso ainda pode criar a nova no lugar dela. Antes da fila
+        // de nonces, para nada ficar anotado.
+        if !cancelled, case .cancel(let old, _) = kind,
+           let blocked = LimitRenewalCenter.shared.blocking(old, ownSavedAt: savedReplacementAt, session: session) {
+            refusedReason = blocked
+            refusedNotes = []
+            refusedOrder = nil
+            stage = .refused
+            return
+        }
         // A fila de nonces ANTES de qualquer outra anotacao e de qualquer envio (B3, revisao final de 08/12/2026): a gravacao
         // recusada nao e mais engolida. Sem ela nada sai, e nada mais e gravado (o registro da 1inch, o da troca de ordem).
         if let wallet = session.selectedWallet, let account = wallet.account(item.chain) {
@@ -1349,12 +1382,14 @@ struct TradeReviewFlow: View {
         // lista e o cancelamento na rede saem dele sem a API da 1inch, e o app travado no meio do envio nao o deixa so na
         // memoria (revisao de seguranca de 07/12/2026). A gravacao recusada nao segura o envio: a tela de concluida avisa.
         var recordNotSaved = false
-        if let signing {
-            do { try DualLimitTwinStore.addSigning(signing, chain: plan.chain, session: session) } catch {
+        // Gravado como nao enviado (`markedUnsent`, 14/12/2026): vale enquanto este envio esta em curso, e passa a enviado
+        // logo antes do POST a 1inch (`beforeOneInch`, abaixo). O app morto antes disso nao deixa uma ordem que ninguem recebeu.
+        if let unsent = signing?.markedUnsent {
+            do { try DualLimitTwinStore.addSigning(unsent, chain: plan.chain, session: session) } catch {
                 recordNotSaved = true
                 // Ate gravar, o registro vale da memoria (`OneInchSigningMemory`, o mesmo do Android): sem ele a da CoW
                 // apareceria como uma ordem simples, com o Editar, enquanto a da 1inch vive (pentest final de 07/12/2026).
-                OneInchSigningMemory.shared.remember(signing, chain: plan.chain)
+                OneInchSigningMemory.shared.remember(unsent, chain: plan.chain)
             }
         }
         // A carteira com passphrase fica fora dos avisos de ordem, decidido aqui, antes de enviar, pela carteira do
@@ -1366,10 +1401,13 @@ struct TradeReviewFlow: View {
         // Gravacao recusada: o cancelamento nao e enviado, e a ordem antiga continua aberta.
         if item.cancelFirst != nil, !cancelled, case .cancel(let old, let via) = kind, case .limit(let next) = item.kind {
             do {
-                try LimitRenewalCenter.shared.saveReplacement(next: next, old: old, cancelTransaction: via == .onchain ? signed.last?.id : nil,
-                                                              renew: item.renewLimit, session: session)
+                savedReplacementAt = try LimitRenewalCenter.shared.saveReplacement(
+                    next: next, old: old, cancelTransaction: via == .onchain ? signed.last?.id : nil, renew: item.renewLimit,
+                    ownSavedAt: savedReplacementAt, session: session)
             } catch {
-                refusedReason = LimitReplacements.notSaved
+                // Pentest de 15/12/2026, N1: a troca em curso de outra tela tem o texto proprio; o resto, o de sempre.
+                let text = (error as? LocalizedError)?.errorDescription
+                refusedReason = text == LimitReplacements.inProgress ? text : LimitReplacements.notSaved
                 refusedNotes = []
                 refusedOrder = nil
                 stage = .refused
@@ -1400,15 +1438,37 @@ struct TradeReviewFlow: View {
             // A marca de que esta carteira usou a 1inch nesta rede, logo antes de a ordem sair para ela: dali em diante a lista
             // de ordens pergunta a 1inch por esta conta (pentest de 29/11/2026).
             let session = self.session, walletID = plan.walletID, chain = plan.chain
-            let submission = try await engine.submit(signed, plan: plan, beforeOneInch: {
-                await MainActor.run { session.whenUnlocked { $0.noteOneInchUsed(wallet: walletID, chain: chain) } }
+            let submission = try await engine.submit(signed, plan: plan, oneInchGate: {
+                await MainActor.run { () -> Bool in
+                    session.whenUnlocked { $0.noteOneInchUsed(wallet: walletID, chain: chain) }
+                    // A ordem da 1inch vai sair agora: o registro passa a enviado ANTES do POST (14/12/2026). Recusada a
+                    // gravacao (travado no meio do envio, disco), a ordem NAO vai a 1inch (revisao de 14/12/2026): nas duas,
+                    // fica so na CoW; so na 1inch, a recusa certa de que nao saiu. Nenhuma ordem chega a 1inch sem a marca
+                    // gravada.
+                    guard let sent = signing?.markedAttempted else { return true }
+                    do {
+                        try DualLimitTwinStore.addSigning(sent, chain: chain, session: session)
+                        return true
+                    } catch {
+                        return false
+                    }
+                }
             }, progress: { progressSink.yield($0) }, stop: stop)
             ids = submission.ids
             // A ordem da 1inch (e, nas duas, as gemeas): ja gravada antes do envio; de novo, inteira (o registro da 1inch e o
             // das gemeas), so se aquela gravacao falhou. Recusada de novo, a nota fica (revisao de 07/12/2026).
-            if recordNotSaved || (submission.twin != nil && signing?.twin == nil) {
+            // Nas duas com a trava recusada (a parte da 1inch nao saiu do aparelho, `oneInchLeftDevice` falso): o registro
+            // gravado antes como nao enviado sai, e nada e gravado como enviado. Pentest de 15/12/2026, N5: a remocao recusada
+            // (travado) vai para o proximo destravar (`dropUnsentOneInch`). O registro pode ja estar gravado como tentado (a
+            // trava grava a marca antes do POST, e o `notSent` do primeiro envio vem depois dela): ai `neverSent` nao o
+            // esconde, e so a remocao tira da lista uma ordem que ninguem recebeu.
+            if let signing, !(await engine.oneInchLeftDevice(plan: plan)) {
+                _ = await dropUnsentOneInch(signing, plan: plan, engine: engine)
+                recordNotSaved = false
+            } else if recordNotSaved || (submission.twin != nil && signing?.twin == nil) {
                 do {
-                    if let signing { try DualLimitTwinStore.addSigning(signing, chain: plan.chain, session: session) }
+                    // O envio voltou: a ordem da 1inch ja foi tentada (`markedAttempted`, 14/12/2026).
+                    if let signing { try DualLimitTwinStore.addSigning(signing.markedAttempted, chain: plan.chain, session: session) }
                     if let twin = submission.twin, signing?.twin == nil { try DualLimitTwinStore.add(twin, session: session) }
                     recordNotSaved = false
                     if let signing { OneInchSigningMemory.shared.forget(hash: signing.record.orderHash) }
@@ -1417,7 +1477,7 @@ struct TradeReviewFlow: View {
                     // Recusada duas vezes: fica na memoria (a lista e a edicao leem dela) e na fila do proximo destravar; a
                     // lista tenta gravar de novo a cada leitura (`DualLimitTwinStore.saveUnsaved`).
                     if let signing {
-                        OneInchSigningMemory.shared.remember(signing, chain: plan.chain)
+                        OneInchSigningMemory.shared.remember(signing.markedAttempted, chain: plan.chain)
                         DualLimitTwinStore.saveUnsaved(session: session)
                     }
                 }
@@ -1624,6 +1684,12 @@ struct TradeReviewFlow: View {
             try DualLimitTwinStore.removeUnsent(signing, session: session)
             return []
         } catch {
+            // Pentest de 15/12/2026, N5: a remocao fica na fila do proximo destravar (a da carteira do plano).
+            let walletID = plan.walletID
+            session.whenUnlocked { session in
+                guard session.metadata.wallets.contains(where: { $0.id == walletID }) else { return }
+                try? DualLimitTwinStore.removeUnsent(signing, session: session)
+            }
             return [DualLimitTexts.unsentRecordNotRemoved]
         }
     }
@@ -1643,7 +1709,7 @@ struct TradeReviewFlow: View {
         // M3 (revisao final de 08/12/2026): a etapa 2 da mesma sessao compara o preco da ordem nova com o de agora. Abaixo de
         // metade do mercado, para aqui (o registro fica para a pergunta, que manda criar de novo pela troca).
         if case .limit(let next) = item.kind {
-            let price = { (asset: Asset) in asset.coingeckoID.flatMap { portfolio.quotes[$0]?.price } }
+            let price = { (asset: Asset) in asset.coingeckoID.flatMap { portfolio.firmQuote(coingeckoID: $0)?.price } }
             let check = LimitResumeCheck.of(amountIn: next.amountIn, minimumOut: next.minimumOut, sellDecimals: next.sell.decimals,
                                             buyDecimals: next.buy.decimals, sellPrice: price(next.sell), buyPrice: price(next.buy))
             let text = check.text(sell: next.sell.symbol, amount: Fmt.crypto(next.amountIn, decimals: next.sell.decimals, symbol: "", style: .full),

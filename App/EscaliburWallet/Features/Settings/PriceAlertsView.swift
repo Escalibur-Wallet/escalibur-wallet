@@ -285,11 +285,14 @@ struct PriceAlertsView: View {
 /// Escolher moedas para os alertas, na lista do Mercado.
 private struct AddAlertCoinSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppSession.self) private var session
+    @Environment(Portfolio.self) private var portfolio
     let market: [MarketCoin]
     @State var watched: Set<String>
     let full: Bool
     let onToggle: (WatchedCoin) -> Void
     @State private var query = ""
+    @State private var catalog: CoinList? = EmbeddedCatalog.loaded
 
     init(market: [MarketCoin], watched: Set<String>, full: Bool, onToggle: @escaping (WatchedCoin) -> Void) {
         self.market = market
@@ -300,6 +303,14 @@ private struct AddAlertCoinSheet: View {
 
     private var filtered: [MarketCoin] {
         guard !query.isEmpty else { return market }
+        // O contrato colado (pedido do dono, 14/12/2026): a moeda do Mercado cujo id o aparelho liga a esse contrato, sem rede (a
+        // lista verificada, as custom e a lista de dentro do app; nunca a que imita uma protegida). O alerta e so de moeda do
+        // Mercado: o contrato sem moeda dele nao abre o Adicionar moeda daqui.
+        if ContractSearch.isContract(query) {
+            let ids = Set(ContractSearch.matches(query, chains: ContractSearch.accountChains(session), session: session, portfolio: portfolio,
+                                                 catalog: catalog).filter { !$0.imitates }.compactMap(\.coinID))
+            return market.filter { ids.contains($0.id) }
+        }
         return market.filter { $0.symbol.localizedCaseInsensitiveContains(query) || $0.name.localizedCaseInsensitiveContains(query) }
     }
 
@@ -323,6 +334,13 @@ private struct AddAlertCoinSheet: View {
                             .padding(.horizontal, Space.gutter).padding(.top, Space.md)
                     }
                     LazyVStack(spacing: 0) {
+                        if !market.isEmpty, filtered.isEmpty, ContractSearch.isContract(query) {
+                            Text("Nenhuma moeda do Mercado com este contrato.")
+                                .typeStyle(.note).foregroundStyle(Palette.inkMuted).fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, Space.gutter).padding(.top, Space.md)
+                                .accessibilityIdentifier("alertas-contrato-nada")
+                        }
                         ForEach(filtered) { coin in
                             let on = watched.contains(coin.id)
                             Button {
@@ -356,6 +374,7 @@ private struct AddAlertCoinSheet: View {
                 .padding(.bottom, Space.xl)
             }
             .scrollDismissesKeyboard(.interactively)
+            .task { if catalog == nil { catalog = await EmbeddedCatalog.load() } }
             .background(Palette.void.ignoresSafeArea())
             .navigationTitle("Adicionar moeda")
             .navigationBarTitleDisplayMode(.inline)

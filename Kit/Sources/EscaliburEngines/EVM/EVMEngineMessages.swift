@@ -56,6 +56,9 @@ enum EVMEngineMessages {
         case let failure as TradeStateError: return tradeState(failure)
         case let failure as CoWRefusal: return cow(failure, chain: chain)
         case let failure as CoWClientError: return cowClient(failure, chain: chain)
+        // A ordem na 1inch (15/12/2026): antes as recusas do planejador e do cliente dela caiam no texto generico.
+        case let failure as DualLimitRefusal: return dual(failure, chain: chain)
+        case let failure as OneInchClientError: return oneInchClient(failure, chain: chain)
         case let failure as Address.Problem: return address(failure, chain: chain)
         case is EIP712Error: return kitText("A mensagem a assinar não passou na conferência da carteira. Nada foi assinado.")
         case is EVMTransactionError: return kitText("A transação não passou na conferência da carteira. Nada foi assinado.")
@@ -298,6 +301,61 @@ enum EVMEngineMessages {
         default:
             // O texto do servidor nunca vai para a tela: so os motivos que o app conhece (auditoria de 03/11/2026).
             return kitText("A CoW recusou a ordem sem um motivo que o app conheça.")
+        }
+    }
+
+    // MARK: A ordem na 1inch (15/12/2026)
+
+    /// O servico da 1inch recusou o pedido vindo desta conexao (HTTP 402, 403 ou 451: bloqueio de regiao, de rede ou do
+    /// proprio servico). Sem prometer nada e sem mandar trocar de rede (pentest de 15/12/2026, B8): o bloqueio de regiao nao se
+    /// contorna pelo app.
+    static let oneInchBlocked =
+        kitText("A 1inch recusou o pedido desta conexão. Tente de novo mais tarde. Nada foi assinado.")
+    static let oneInchBlockedStatuses: Set<Int> = [402, 403, 451]
+
+    /// A 1inch sem resposta ao montar a ordem (a lista das ordens do dono, o `/fee-info`): o motivo, quando ele e certo.
+    /// Sem internet, demora e limite de consultas: os textos da rede de sempre (`transport`). A recusa desta conexao:
+    /// `oneInchBlocked`. O resto: "nao respondeu", com o conselho da CoW so quando ela e opcao desta ordem (`cowOffered`).
+    static func oneInchUnreachable(_ error: Error, cowOffered: Bool) -> String {
+        switch error {
+        case let failure as HTTPClient.Failure:
+            if case .status(let status) = failure, oneInchBlockedStatuses.contains(status) { return oneInchBlocked }
+            if let text = transport(failure) { return text }
+        case OneInchClientError.rejected(let status, _):
+            if oneInchBlockedStatuses.contains(status) { return oneInchBlocked }
+            if status == 429, let text = transport(.status(429)) { return text }
+        default:
+            break
+        }
+        return cowOffered ? EVMTradeEngine.oneInchUnavailableOrCoW : EVMTradeEngine.oneInchUnavailable
+    }
+
+    static func oneInchClient(_ failure: OneInchClientError, chain: Chain) -> String {
+        switch failure {
+        case .unsupportedChain: return engine(.limitOrdersUnavailable, chain: chain)
+        case .feeTermsRefused: return EVMTradeEngine.oneInchFeeRefused
+        case .malformedSignature: return kitText("A mensagem a assinar não passou na conferência da carteira. Nada foi assinado.")
+        case .rejected, .badResponse, .relayWithoutKey: return oneInchUnreachable(failure, cowOffered: false)
+        case .notSent: return kitText("O pedido não saiu do aparelho e nada foi enviado à 1inch. Tente de novo em alguns minutos.")
+        }
+    }
+
+    /// As recusas do planejador da ordem na 1inch (`DualLimitPlanner`, so na 1inch e nas duas).
+    static func dual(_ refusal: DualLimitRefusal, chain: Chain) -> String? {
+        switch refusal {
+        case .unsupportedChain, .notALimitOrder: return engine(.limitOrdersUnavailable, chain: chain)
+        case .nativeBuyNotSupported: return kitText("A 1inch não aceita ordem limite que compra ou vende a moeda da rede. Nada foi assinado.")
+        case .routerHasNoCode: return kitText("O contrato da 1inch não respondeu nesta rede. Nada foi assinado.")
+        case .slotInUse: return kitText("Um provedor da rede respondeu fora do esperado. Nada foi assinado. Tente de novo em instantes.")
+        case .oneInch: return kitText("A mensagem a assinar não passou na conferência da carteira. Nada foi assinado.")
+        case .cow(.insufficientBalance):
+            // A 1inch tira cada ordem inteira, de uma vez: o saldo tem de cobrir esta mais as abertas no mesmo token.
+            return kitText("Saldo insuficiente para esta ordem, somando o que as suas ordens abertas já vendem deste token.")
+        case .cow(let refusal): return cow(refusal, chain: chain)
+        case .plan(.insufficientNativeBalance):
+            return kitText("Falta \(chain.nativeSymbol) para a taxa da autorização à 1inch. Nada foi assinado.")
+        // A fila local a frente da rede continua sendo reconhecida (`isLocalNonceQueueAhead`): o mesmo texto.
+        case .plan(let failure): return plan(failure, chain: chain)
         }
     }
 

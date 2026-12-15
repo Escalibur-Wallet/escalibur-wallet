@@ -1,5 +1,7 @@
 package app.escalibur.wallet.ui.avisos
 
+import app.escalibur.wallet.ui.receber.ehContrato
+import app.escalibur.wallet.ui.receber.lembrarBuscaPorContrato
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -382,8 +384,17 @@ private fun EscolherMoedas(mercado: List<JSONObject>, aoMudar: () -> Unit) {
             maximo = e.maximo
         }
     }
-    val filtradas = if (busca.isBlank()) mercado else mercado.filter {
-        it.optString("simbolo").contains(busca, ignoreCase = true) || it.optString("nome").contains(busca, ignoreCase = true)
+    // O contrato colado (pedido do dono, 14/12/2026): a moeda do Mercado cujo id o aparelho liga a esse contrato, sem rede (a lista
+    // verificada, as custom e a lista de dentro do app; nunca a que imita uma protegida, que o nucleo ja tira). O alerta e so de
+    // moeda do Mercado: o contrato sem moeda dele nao abre o Adicionar moeda daqui.
+    val porContrato = lembrarBuscaPorContrato(busca, "alertas")
+    val contrato = porContrato != null && porContrato.ehContrato(busca)
+    val filtradas = when {
+        busca.isBlank() -> mercado
+        contrato -> porContrato.linhas.mapNotNull { it.moeda }.toSet().let { ids -> mercado.filter { it.optString("id") in ids } }
+        else -> mercado.filter {
+            it.optString("simbolo").contains(busca, ignoreCase = true) || it.optString("nome").contains(busca, ignoreCase = true)
+        }
     }
     val cheia = vigiadas.size >= maximo
     // A barra das folhas do iOS: o titulo no meio e o "OK" de vidro a direita.
@@ -399,6 +410,10 @@ private fun EscolherMoedas(mercado: List<JSONObject>, aoMudar: () -> Unit) {
             Faixa(TipoDeFaixa.neutra, t("Não foi possível carregar a lista de moedas agora."), Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.md))
         }
         LazyColumn(Modifier.weight(1f).padding(top = Espaco.sm), contentPadding = PaddingValues(bottom = Espaco.xl + espaco.calculateBottomPadding())) {
+            if (contrato && filtradas.isEmpty() && mercado.isNotEmpty()) item {
+                Text(t("Nenhuma moeda do Mercado com este contrato."), style = estilo(Tipo.nota), color = Paleta.tintaApagada,
+                     modifier = Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.md))
+            }
             items(filtradas, key = { it.optString("id") }) { moeda ->
                 val id = moeda.optString("id")
                 val marcada = id in vigiadas

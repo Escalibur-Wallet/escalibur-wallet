@@ -53,7 +53,7 @@ enum Rede {
             else { return nil }
             let corpo = pedido.body.flatMap { java.byteArray($0) }
             defer { [metodo, endereco, lista, corpo].forEach(java.deleteLocal) }
-            var argumentos = [jvalue](repeating: jvalue(), count: 8)
+            var argumentos = [jvalue](repeating: jvalue(), count: 9)
             argumentos[0].j = pedido.id
             argumentos[1].l = metodo
             argumentos[2].l = endereco
@@ -62,6 +62,8 @@ enum Rede {
             argumentos[5].i = milissegundos(pedido.timeout)
             argumentos[6].i = milissegundos(pedido.deadline)
             argumentos[7].i = jint(clamping: pedido.limit)
+            // Pentest de 15/12/2026, B5: o corpo da recusa 4xx so quando o HTTPClient pediu (`keepsRefusal`).
+            argumentos[8].z = java.booleano(pedido.keepsRefusal)
             let resultado = java.callStatic(requisitar, argumentos)
             defer { java.deleteLocal(resultado) }
             return java.bytes(resultado)

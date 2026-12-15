@@ -31,6 +31,9 @@ struct LimitPairSupportTests {
     ])
     func cowRefuses(type: String) async throws {
         let (engine, cow, state, transport) = try await Self.setup(.unsupported(type))
+        // As duas sondas respondem "chega inteiro": a resposta e guardada (a sonda sem resposta nao e, 15/12/2026).
+        await state.setTaxed(try EVMAddress("0x4200000000000000000000000000000000000006"), false)
+        await state.setTaxed(F.usdcToken.contract, false)
         await #expect(throws: Self.oneInchCan) { _ = try await engine.planLimitOrder(E.request(.cow)) }
         await #expect(throws: Self.oneInchCan) { _ = try await engine.planLimitOrder(E.request(.both)) }
         // Nada do dono foi lido, nada foi enviado, e a CoW so recebeu a pergunta, uma vez (a segunda saiu da memoria).
@@ -83,11 +86,16 @@ struct LimitPairSupportTests {
         #expect(await state.transferProbes.count == 2)
     }
 
-    @Test("Na duvida (a sonda sem resposta), so o que e certo: a CoW recusa, e \"So 1inch\" continua")
+    @Test("Na duvida (a sonda sem resposta) com o comprado da lista, so o que e certo: a CoW recusa, e \"So 1inch\" continua")
     func probeWithoutAnswer() async throws {
-        let (engine, _, state, _) = try await Self.setup(.unsupported("UnsupportedToken"))
+        let (engine, cow, state, _) = try await Self.setup(.unsupported("UnsupportedToken"))
         #expect(await engine.limitOrderSupport(sell: F.usdc, buy: E.weth, amountIn: F.amount) == .cowRefuses)
         #expect(await !state.transferProbes.isEmpty)
+        // Sem resposta nao e guardado (15/12/2026): a proxima pergunta vai a CoW e mede de novo.
+        let probes = await state.transferProbes.count
+        #expect(await engine.limitOrderSupport(sell: F.usdc, buy: E.weth, amountIn: F.amount) == .cowRefuses)
+        #expect(await state.transferProbes.count == probes * 2)
+        #expect(await cow.pairQuestions.count == 2)
         // A sonda diz que chega inteiro: o mesmo.
         let (other, _, clean, _) = try await Self.setup(.unsupported("TransferSimulationFailed"))
         await clean.setTaxed(try EVMAddress("0x4200000000000000000000000000000000000006"), false)

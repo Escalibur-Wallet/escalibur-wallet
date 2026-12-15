@@ -112,7 +112,9 @@ enum Nucleo {
         case "operacao.critica":
             // Um envio, troca ou ponte em revisao, transmitindo ou sem resposta: a notificacao tocada nao
             // fecha a tela (caca de bugs de 27/10/2026).
-            let critica = (Envio.atual?.critico ?? false) || Troca.algumaCritica || Ponte.shared.critica
+            // Pentest de 15/12/2026, M1: e a tela do "Renovar todas" no meio de um passo, da assinatura ou do envio.
+            RenovacaoEmLote.fecharSemTela()
+            let critica = (Envio.atual?.critico ?? false) || Troca.algumaCritica || Ponte.shared.critica || RenovacaoEmLote.critico
             return try json(["critica": critica])
         case "sessao.esqueciPIN":
             return try json(EsqueciPIN(restante: Chaves.root.forgotPINEraseRemaining))
@@ -494,12 +496,16 @@ enum Nucleo {
         case "mercado.logo":
             // A logo de uma moeda da lista de mercado sem arquivo no pacote: a imagem que a propria lista deu, pelo mesmo caminho
             // protegido das logos (hosts da lista, 160 KB, StrictImage). O Kotlin regrava e guarda.
+            // Sem o endereco da logo ainda (a lista veio do CoinPaprika, com o CoinGecko em pausa, ou a moeda nao apareceu em lista
+            // nem busca): "semEndereco", e o Kotlin nao conta como falha; pede de novo quando chegar uma lista nova (pedido do
+            // dono, 14/12/2026: a logo ficava nas letras ate fechar o app).
             let id = pedido["id"]?.stringValue ?? ""
-            let dados = try esperar { () async -> Data? in
+            let (temEndereco, dados) = try esperar { () async -> (Bool, Data?) in
                 // A grande do CoinGecko, nunca a miniatura de 25 px da busca (29/11/2026), como no iOS.
-                guard let url = await MarketService.shared.imageURL(id: id).map(ImageLoader.largeVariant) else { return nil }
-                return await ImageLoader.shared.data(for: url)
+                guard let url = await MarketService.shared.imageURL(id: id).map(ImageLoader.largeVariant) else { return (false, nil) }
+                return (true, await ImageLoader.shared.data(for: url))
             }
+            guard temEndereco else { return try json(["imagem": "", "semEndereco": "true"]) }
             return try json(["imagem": dados?.base64EncodedString() ?? ""])
         case "saldos.logoDeFora":
             let ativo = pedido["ativo"]?.stringValue ?? ""
@@ -513,7 +519,11 @@ enum Nucleo {
             var mudou = false
             try Sessao.shared.alterar { metadata in
                 mudou = metadata.settings.choose(unidade)
-                if mudou { metadata.quoteCache = [:] }
+                // As horas das cotacoes vao junto com o cache (pentest de 15/12/2026, D11).
+                if mudou {
+                    metadata.quoteCache = [:]
+                    metadata.quoteDates = nil
+                }
             }
             // Os precos na tela viram a moeda nova na hora; o Kotlin pede so os precos depois ("saldos.precos").
             if mudou { Saldos.shared.moedaMudou(de: antiga) }
@@ -810,6 +820,11 @@ enum Nucleo {
             // O plano que a tela mostrava no toque: renovado em silencio com outra revisao, nada e assinado (item 5, 09/12/2026).
             return try Troca.assinar(cred, passphrase: passphrase, folga: pedido["folga"]?.doubleValue.map { Int($0) }, alvo: pedido["alvo"]?.stringValue,
                                      mostrado: pedido["plano"]?.stringValue)
+        case "ordens.renovarTodas.cancelar", "ordens.renovarTodas.criar":
+            // "Renovar todas" em lote (14/12/2026, pedido do dono): a confirmacao de UM plano, o que a tela do lote mostrava.
+            let cred = try credencial()
+            let passphrase = try passphraseOpcional(cred)
+            return try RenovacaoEmLote.confirmar(metodo, pedido, credencial: cred, passphrase: passphrase)
         case "envelope.abrirCarteira":
             let id = try uuid(pedido["id"])
             let cred = try credencialForte()

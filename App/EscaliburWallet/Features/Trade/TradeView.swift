@@ -335,6 +335,7 @@ struct TradeView: View {
                 .padding(.bottom, Space.xl)
             }
             .scrollDismissesKeyboard(.interactively)
+            .defaultScrollAnchor(demoScrollAnchor)
         }
         .safeAreaInset(edge: .bottom) { footer.background(Palette.void.ignoresSafeArea(.container, edges: .bottom)) }
         .background(Palette.void.ignoresSafeArea())
@@ -350,10 +351,11 @@ struct TradeView: View {
                 model.planError = message
             })
         }
-        .task(id: "\(model.chain.id)|\(model.sell?.id ?? "")|\(model.buy?.id ?? "")|\(marketRate != nil)") { prefillTarget() }
+        .task(id: "\(model.chain.id)|\(model.sell?.id ?? "")|\(model.buy?.id ?? "")|\(firmMarketRate != nil)") { prefillTarget() }
         .task(id: limitPairKey) { await refreshLimitSupport() }
         .task(id: model.planError) { await watchQueueNotice() }
         .task(id: session.selectedWallet?.id) { await portfolio.ensureLoaded(session.selectedWallet, session: session) }
+        .task(id: session.selectedWallet?.id) { await readOrdersIfNeeded() }
         .onChange(of: session.selectedWallet?.id, initial: true) { _, id in model.walletID = id }
     }
 
@@ -431,6 +433,8 @@ struct TradeView: View {
     private var demoScrollAnchor: UnitPoint? {
         #if DEBUG
         if DebugDemo.screen == "trocar-sem-comparacao" { return .bottom }
+        // `-rolar-fim`: a tela abre rolada ate o fim, para conferir que o fim do formulario sobe todo acima do botao (14/12/2026).
+        if DebugDemo.arguments.contains("-rolar-fim") { return .bottom }
         #endif
         return nil
     }
@@ -563,6 +567,24 @@ struct TradeView: View {
                 model.sell = TokenRegistry.tokens.first { $0.chainID == "bnb" && $0.symbol == "USDT" }
                 model.buy = .native(.bnb)
             }
+            // `-tela limite-livre` e `-tela limite-livre-lendo`: o Limite vendendo os USDC de exemplo na Base (`DebugDemo.prepare`),
+            // para o livre com as ordens abertas de exemplo e a nota de antes da primeira leitura (14/12/2026).
+            if ["limite-livre", "limite-livre-lendo"].contains(DebugDemo.screen), model.amountText.isEmpty {
+                model.reset(to: .base)
+                model.sell = TokenRegistry.tokens.first { $0.chainID == "base" && $0.symbol == "USDC" }
+                model.buy = .native(.base)
+            }
+            // `-tela escolher-token -busca <texto>`: vendendo USDT na BNB Chain, com a lista do que comprar aberta um instante
+            // depois, ja com o texto (`TokenPickerSheet`), sem tocar (14/12/2026).
+            if DebugDemo.screen == "escolher-token", picking == nil, model.amountText.isEmpty {
+                model.reset(to: .bnb)
+                model.sell = TokenRegistry.tokens.first { $0.chainID == "bnb" && $0.symbol == "USDT" }
+                model.buy = .native(.bnb)
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(1_200))
+                    picking = .buy
+                }
+            }
             // `-tela trocar-recebe` e `-tela limite-recebe`: "Voce recebe" ja digitado (500
             // RLUSD), para conferir a busca do valor a pagar e o preco que sai da conta.
             if ["trocar-recebe", "limite-recebe"].contains(DebugDemo.screen), model.receiveText.isEmpty {
@@ -644,12 +666,13 @@ struct TradeView: View {
         .task(id: quoteKey) { await refreshQuote() }
         // Ordem limite: o preco de agora ja no campo, e de novo ao trocar o par (enquanto o
         // dono nao mudou o campo); quando o preco chega depois, tambem.
-        .task(id: "\(model.chain.id)|\(model.sell?.id ?? "")|\(model.buy?.id ?? "")|\(mode == .limit)|\(marketRate != nil)") {
+        .task(id: "\(model.chain.id)|\(model.sell?.id ?? "")|\(model.buy?.id ?? "")|\(mode == .limit)|\(firmMarketRate != nil)") {
             prefillTarget()
         }
         .task(id: limitPairKey) { await refreshLimitSupport() }
         .task(id: model.planError) { await watchQueueNotice() }
         .task(id: session.selectedWallet?.id) { await portfolio.ensureLoaded(session.selectedWallet, session: session) }
+        .task(id: session.selectedWallet?.id) { await readOrdersIfNeeded() }
         .onChange(of: session.selectedWallet?.id, initial: true) { _, id in model.walletID = id }
         // O saldo da rede da troca lido de novo ao abrir, ao trocar de rede e depois de cada troca:
         // o "Max" usa ele, e um saldo velho pedia mais do que a conta tem (visto pelo dono, 03/11/2026).
@@ -713,8 +736,10 @@ struct TradeView: View {
     }
 
     private func applyPreset() {
-        guard let preset = router.tradePreset, let chain = preset.asset.chain, tradeChains.contains(chain) else { return }
+        guard let preset = router.tradePreset else { return }
         router.tradePreset = nil
+        // A moeda de uma rede sem troca nao fica esperando: aplicada depois, ela mudaria a tela numa hora qualquer (15/12/2026).
+        guard let chain = preset.asset.chain, tradeChains.contains(chain) else { return }
         router.tradeMode = .now
         model.reset(to: chain)
         if preset.sell {
@@ -740,7 +765,9 @@ struct TradeView: View {
     /// M1). Ele so aparece como aviso na cotacao.
     private func slippage() -> Int {
         guard model.automaticSlippage, let sell = model.sell, let buy = model.buy else { return model.slippageBps }
-        let changes = [sell, buy].compactMap { $0.coingeckoID.flatMap { portfolio.quotes[$0]?.change24h } }.map(abs)
+        // A variacao do dia so da cotacao firme (pentest de 15/12/2026, D6): a de horas atras e de outro dia, e sem ela a
+        // tolerancia automatica segue sem a volatilidade, como sem preco.
+        let changes = [sell, buy].compactMap { $0.coingeckoID.flatMap { portfolio.firmQuote(coingeckoID: $0)?.change24h } }.map(abs)
         return AutoSlippage.basisPoints(sell: sell, buy: buy, chainID: model.chain.id, volatilityPercent: changes.max())
     }
 
@@ -757,7 +784,8 @@ struct TradeView: View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(spacing: 4) {
                 AmountBox(title: String(localized: "Você paga"), asset: model.sell, amount: Binding(get: { model.amountText }, set: { model.typePay($0) }),
-                          balance: balance(model.sell), fiat: fiat(model.amountIn, model.sell), editable: true, over: over,
+                          balance: balance(model.sell), balanceUpdating: balanceUpdating(model.sell), fiat: fiat(model.amountIn, model.sell),
+                          editable: true, over: over,
                           loading: model.exactOut && model.solving, computed: model.exactOut,
                           onPick: { pick(.sell) }, onFraction: fractionAction)
                 AmountBox(title: String(localized: "Você recebe"), asset: model.buy, amount: receiveBinding(computed: receiveText),
@@ -1149,7 +1177,7 @@ struct TradeView: View {
         // A taxa e a estimada pelo provedor da troca, e nao a do plano: por isso o "≈". Em partes, a
         // conta e outra (aprovacao, embrulho e a taxa da CoW no token): fica a da revisao
         // (auditoria de 03/11/2026).
-        if !(model.inParts && quote.parts != nil), let fee = quote.networkFeeFiat(price: price) {
+        if !(model.inParts && quote.parts != nil), let fee = quote.networkFeeFiat(price: { price($0) }) {
             let value = Fmt.fiat(fee, session.currency)
             HStack(spacing: 5) {
                 Image(systemName: "fuelpump").font(.system(size: 12, weight: .semibold))
@@ -1168,7 +1196,8 @@ struct TradeView: View {
     private var limitForm: some View {
         VStack(alignment: .leading, spacing: 4) {
             AmountBox(title: String(localized: "Você vende"), asset: model.sell, amount: Binding(get: { model.amountText }, set: { model.typePay($0) }),
-                      balance: balance(model.sell), fiat: fiat(model.amountIn, model.sell), editable: true, over: over,
+                      balance: balance(model.sell), balanceUpdating: balanceUpdating(model.sell), fiat: fiat(model.amountIn, model.sell),
+                      editable: true, over: over,
                       computed: model.exactOut && model.limitDerives == .amount,
                       onPick: { pick(.sell) }, onFraction: setFraction)
             VStack(alignment: .leading, spacing: Space.xs) {
@@ -1205,6 +1234,9 @@ struct TradeView: View {
                         Chip(title: percent == 0 ? String(localized: "Atual") : "\(priceSide == .buy ? "-" : "+")\(percent)%") { setTarget(percent) }
                     }
                 }
+                // L3: sem a cotacao firme, os botoes nao preenchem nada.
+                .disabled(marketPriceInField == nil)
+                .opacity(marketPriceInField == nil ? 0.45 : 1)
             }
             .padding(Space.md)
             .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Palette.body)
@@ -1235,6 +1267,9 @@ struct TradeView: View {
                 // Em qualquer livro: so na CoW, so na 1inch e nas duas (29/11/2026).
                 if model.validFor != nil, LimitRenewalCenter.supports(model.chain) {
                     renewToggle.padding(.top, Space.xs)
+                        #if DEBUG
+                        .background { DemoScrollToRenew() }
+                        #endif
                 }
             }
             .padding(.top, Space.sm)
@@ -1305,9 +1340,27 @@ struct TradeView: View {
     private func refreshLimitSupport() async {
         let key = limitPairKey
         guard !key.isEmpty, let engine, engine.supportsLimitOrders, let sell = model.sell, let buy = model.buy else { return }
-        let support = await engine.limitOrderSupport(sell: sell, buy: buy, amountIn: model.amountIn)
-        guard !Task.isCancelled, key == limitPairKey else { return }
-        model.limitSupport = (key, support)
+        // A sonda da taxa sem resposta (`LimitOrderPairSupport.checksAgain`, 15/12/2026): pergunta de novo a cada 15 s,
+        // algumas vezes, enquanto o par for o mesmo; nada disso e guardado no motor. A sonda que nunca responde (a rede ou
+        // o token sem a v2, `transferFeeUncheckable...`) nao pergunta de novo.
+        for attempt in 0..<8 {
+            if attempt > 0 {
+                try? await Task.sleep(for: .seconds(15))
+                guard !Task.isCancelled, key == limitPairKey else { return }
+            }
+            let support = await engine.limitOrderSupport(sell: sell, buy: buy, amountIn: model.amountIn)
+            guard !Task.isCancelled, key == limitPairKey else { return }
+            model.limitSupport = (key, support)
+            guard support.checksAgain else { return }
+        }
+    }
+
+    /// A resposta dos livros para este par ainda nao chegou, e o comprado pede a resposta antes da ordem (fora da lista do
+    /// app, ou da lista com taxa, `LimitOrderPairSupport.awaitsAnswer`): o botao espera (15/12/2026). Os pares comuns da
+    /// lista seguem sem esperar, como antes.
+    private var limitSupportPending: Bool {
+        guard !limitPairKey.isEmpty, model.limitSupport?.pair != limitPairKey else { return false }
+        return LimitOrderPairSupport.awaitsAnswer(chain: model.chain, buy: model.buy)
     }
 
     /// O aviso do par que um livro nao negocia, no texto do Kit (o mesmo do Android e da recusa do motor).
@@ -1398,15 +1451,25 @@ struct TradeView: View {
     }
 
     /// O preco de um ativo na moeda do app: o da lista pelo id do CoinGecko, o de fora da
-    /// lista pelo contrato.
-    private func price(_ asset: Asset) -> Double? {
-        let value = asset.coingeckoID.flatMap { portfolio.quotes[$0]?.price } ?? portfolio.tokenQuotes[asset.id]?.price
+    /// lista pelo contrato. `firm`: so a cotacao que decide (`Portfolio.firmQuote`, pentest de 15/12/2026, D6).
+    private func price(_ asset: Asset, firm: Bool = false) -> Double? {
+        let value = firm ? portfolio.firmQuote(asset)?.price
+            : asset.coingeckoID.flatMap { portfolio.quotes[$0]?.price } ?? portfolio.tokenQuotes[asset.id]?.price
         return value.flatMap { $0 > 0 && $0.isFinite ? $0 : nil }
     }
 
-    /// Quanto do comprado vale 1 do vendido, pelos precos do app: o sentido da ordem gravada.
+    /// Quanto do comprado vale 1 do vendido, pelos precos do app: o sentido da ordem gravada. Preenche o campo e mostra;
+    /// a conferencia do preco (`limitSanity`) usa `firmMarketRate`.
     private var marketRate: Double? {
         guard let sell = model.sell, let buy = model.buy, let sellPrice = price(sell), let buyPrice = price(buy) else { return nil }
+        return sellPrice / buyPrice
+    }
+
+    /// O mesmo, so com as cotacoes firmes (pentest de 15/12/2026, D6): o "abaixo do mercado" nunca compara com um preco de
+    /// horas atras (o cache da abertura, o convertido na troca de moeda). Sem elas, `.unknown`, que pede o aceite.
+    private var firmMarketRate: Double? {
+        guard let sell = model.sell, let buy = model.buy, let sellPrice = price(sell, firm: true), let buyPrice = price(buy, firm: true)
+        else { return nil }
         return sellPrice / buyPrice
     }
 
@@ -1421,9 +1484,11 @@ struct TradeView: View {
     private var pricedAsset: Asset? { priceSide == .buy ? model.buy : model.sell }
     private var priceUnit: Asset? { priceSide == .buy ? model.sell : model.buy }
 
-    /// O preco de mercado no sentido do campo.
+    /// O preco de mercado no sentido do campo. Pentest de 15/12/2026, L3: so a cotacao firme (`firmMarketRate`) preenche o
+    /// campo e os botoes de percentual: o preco de horas atras (o cache da abertura, o convertido na troca de moeda) virava o
+    /// preco da ordem com um toque. Sem a firme, o campo fica vazio e o dono digita.
     private var marketPriceInField: Double? {
-        guard let rate = marketRate, rate > 0 else { return nil }
+        guard let rate = firmMarketRate, rate > 0 else { return nil }
         return priceSide == .buy ? 1 / rate : rate
     }
 
@@ -1445,8 +1510,8 @@ struct TradeView: View {
         guard mode == .limit, model.targetPriceText.isEmpty || model.targetPriceText == model.autoTarget else { return }
         // Sem o preco de mercado do par novo, o preco que o app preencheu para o par anterior sai do campo, e
         // volta quando o preco chegar: senao o "Voce recebe" seria a conta na moeda de antes com o nome da nova
-        // (o BNBFROG por BNB mostrava o valor em USDT, 03/11/2026).
-        guard marketRate != nil else {
+        // (um token pequeno por BNB mostrava o valor em USDT, 03/11/2026).
+        guard firmMarketRate != nil else {
             if !model.targetPriceText.isEmpty {
                 model.targetPriceText = ""
                 model.autoTarget = nil
@@ -1464,7 +1529,7 @@ struct TradeView: View {
               let sell = model.sell, let buy = model.buy else { return .fine }
         let target = Fmt.double(minimum, decimals: buy.decimals) / Fmt.double(amount, decimals: sell.decimals)
         guard target > 0 else { return .fine }
-        guard let market = marketRate else { return .unknown }
+        guard let market = firmMarketRate else { return .unknown }
         let ratio = target / market
         if ratio < 0.5 { return .farBelow((1 - ratio) * 100) }
         if ratio < 0.98 { return .below((1 - ratio) * 100) }
@@ -1782,10 +1847,41 @@ struct TradeView: View {
     private func free(_ asset: Asset?) -> BigUInt {
         guard let asset, let held = holding(asset) else { return 0 }
         let available = portfolio.available(held)
-        var locked = OpenOrdersBook.shared.lockedSell(asset)
-        // Editando: o que falta vender na ordem editada volta a ser livre, ela sai antes.
+        return available.subtractingReportingUnderflow(locked(asset)) ?? BigUInt()
+    }
+
+    /// O que esta preso nas ordens abertas desta carteira (`OpenOrdersBook`). Editando: o que falta vender na ordem editada
+    /// volta a ser livre, ela sai antes. O texto do saldo usa esta mesma conta (14/12/2026, como o `travado` do Android): antes
+    /// ele dizia "o resto em ordens" com a editada sendo a unica ordem.
+    private func locked(_ asset: Asset) -> BigUInt {
+        var locked = OpenOrdersBook.shared.lockedSell(asset, wallet: session.selectedWallet?.id)
         if let edit = model.editing, edit.sell.id == asset.id { locked = locked.subtractingReportingUnderflow(edit.order.remainingSell) ?? BigUInt() }
-        return available.subtractingReportingUnderflow(locked) ?? BigUInt()
+        return locked
+    }
+
+    /// As ordens abertas desta carteira ainda nao foram lidas nenhuma vez: o "livre" ainda nao as desconta, e o botao espera
+    /// (14/12/2026). Antes o livre mostrava o saldo inteiro com tudo em ordens. Pentest de 15/12/2026, D4: tambem enquanto a
+    /// ultima leitura das ordens da rede da venda falhou, ate `OpenOrdersBook.unreadGrace` (antes o preso nela contava zero).
+    private var ordersReading: Bool {
+        OpenOrdersBook.shared.ordersPending(for: session.selectedWallet?.id, chainID: model.sell?.chainID ?? model.chain.id)
+    }
+
+    /// A leitura das ordens da rede da venda falha ha mais que `OpenOrdersBook.unreadGrace`: o botao liga, com a nota de que as
+    /// ordens nao foram lidas (nunca prende o dono para sempre).
+    private var ordersUnread: Bool {
+        OpenOrdersBook.shared.ordersUnread(for: session.selectedWallet?.id, chainID: model.sell?.chainID ?? model.chain.id)
+    }
+
+    /// Onde a secao de Ordens abertas nao esta (a ponte, a edicao, a rede sem troca), a primeira leitura das ordens da
+    /// carteira sai daqui, um instante depois, para a da secao comecar antes (14/12/2026). Pentest de 15/12/2026, D4: enquanto
+    /// a tela esta aberta, le de novo quando a leitura fica velha ou uma rede nao respondeu (`OpenOrdersBook.readDue`).
+    private func readOrdersIfNeeded() async {
+        try? await Task.sleep(for: .seconds(1))
+        while !Task.isCancelled {
+            guard let wallet = session.selectedWallet else { return }
+            await OpenOrdersBook.shared.readIfNeeded(wallet: wallet, session: session)
+            try? await Task.sleep(for: .seconds(OpenOrdersBook.retryUnreadAfter))
+        }
     }
 
     private var footer: some View {
@@ -1799,6 +1895,11 @@ struct TradeView: View {
                !editOnlyRenews {
                 AccentButton(title: String(localized: "Receber \(sell.symbol)"), systemImage: "arrow.down") { receivingAsset = sell }
             } else {
+                // As ordens abertas da rede da venda nao foram lidas: o livre pode nao descontar todas (pentest de 15/12/2026, D4).
+                if ordersUnread {
+                    Text("Não foi possível ler as ordens agora. Tente de novo.").typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                        .multilineTextAlignment(.center).frame(maxWidth: .infinity).fixedSize(horizontal: false, vertical: true)
+                }
                 if coldLimit {
                     coldLimitButtons
                 } else {
@@ -1884,6 +1985,8 @@ struct TradeView: View {
         // So o "Refazer quando vencer" mudou: o botao diz o que faz (grava, sem cancelar nem assinar), antes das regras do preco.
         if mode == .limit, renewOnlyChange != nil || editOnlyRenews { return String(localized: "Salvar") }
         if over { return String(localized: "Saldo de \(model.sell?.symbol ?? "") insuficiente") }
+        // Lendo as ordens abertas: o botao fica desligado (`primaryEnabled`) com o titulo de sempre; quem diz que esta lendo e
+        // o indicador na linha do saldo (pedido do dono, 14/12/2026).
         if mode == .limit {
             if case .farBelow = limitSanity {
                 return priceSide == .buy ? String(localized: "Preço muito acima do mercado") : String(localized: "Preço muito abaixo do mercado")
@@ -1906,9 +2009,15 @@ struct TradeView: View {
         if mode == .limit, engine != nil, renewOnlyChange != nil { return true }
         // A da 1inch e as gemeas: so o interruptor se grava, e nada mais liga o botao.
         if editOnlyRenews { return false }
+        // Antes da primeira leitura das ordens desta carteira o livre ainda nao as desconta (14/12/2026).
+        guard !ordersReading else { return false }
         guard engine != nil, let amount = model.amountIn, !amount.isZero, !over else { return false }
         // Sem livro que negocie o par (`limitSupport`), nao ha ordem a revisar: o aviso na tela diz por que.
-        if mode == .limit { return engine?.supportsLimitOrders == true && limitMinimumOut != nil && limitPriceConfirmed && !venueOptions.isEmpty }
+        // A resposta dos livros ainda a caminho, com o comprado fora da lista ou da lista com taxa: espera (15/12/2026).
+        if mode == .limit {
+            return engine?.supportsLimitOrders == true && limitMinimumOut != nil && limitPriceConfirmed && !venueOptions.isEmpty
+                && !limitSupportPending
+        }
         // A cotacao na tela tem de ser a do pedido de agora: com a busca do valor novo correndo, nada de revisar a antiga.
         guard model.quoteIsCurrent else { return false }
         // Sem comparacao, so com o aceite, tambem em partes (pedido do dono, 05/11/2026).
@@ -1939,13 +2048,22 @@ struct TradeView: View {
     private func balance(_ asset: Asset?) -> String? {
         guard let asset else { return nil }
         let amount = free(asset)
-        if asset.id == model.sell?.id, !OpenOrdersBook.shared.lockedSell(asset).isZero {
-            return String(localized: "Livre \(Fmt.crypto(amount, decimals: asset.decimals, symbol: asset.symbol, style: .list)), o resto em ordens")
+        let text: String
+        if asset.id == model.sell?.id, !locked(asset).isZero {
+            text = String(localized: "Livre \(Fmt.crypto(amount, decimals: asset.decimals, symbol: asset.symbol, style: .list)), o resto em ordens")
+        } else if let held = holding(asset), held.amount > portfolio.available(held) {
+            text = String(localized: "Disponível \(Fmt.crypto(amount, decimals: asset.decimals, symbol: asset.symbol, style: .list))")
+        } else {
+            text = String(localized: "Saldo \(Fmt.crypto(amount, decimals: asset.decimals, symbol: asset.symbol, style: .list))")
         }
-        if let held = holding(asset), held.amount > portfolio.available(held) {
-            return String(localized: "Disponível \(Fmt.crypto(amount, decimals: asset.decimals, symbol: asset.symbol, style: .list))")
-        }
-        return String(localized: "Saldo \(Fmt.crypto(amount, decimals: asset.decimals, symbol: asset.symbol, style: .list))")
+        return text
+    }
+
+    /// O que se vende, antes da primeira leitura das ordens: o saldo pode ainda ter parte presa em ordem. A linha do saldo leva
+    /// o indicador girando no lugar do texto "lendo ordens abertas" (pedido do dono, 14/12/2026).
+    private func balanceUpdating(_ asset: Asset?) -> Bool {
+        guard let asset else { return false }
+        return asset.id == model.sell?.id && ordersReading
     }
 
     private func hasBalance(_ asset: Asset?) -> Bool {
@@ -2164,12 +2282,27 @@ struct TradeView: View {
     }
 }
 
+/// O saldo ainda pode mudar (as ordens abertas desta carteira ainda nao foram lidas): as setas circulares girando depois da
+/// linha do saldo, no lugar do texto "lendo ordens abertas" (pedido do dono, 14/12/2026). Na altura das maiusculas da nota, na
+/// cor apagada; parado com Reduzir movimento. O leitor de tela diz "Lendo as ordens abertas".
+struct BalanceUpdatingMark: View {
+    var body: some View {
+        SpinningSymbol(systemName: "arrow.triangle.2.circlepath")
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(Palette.inkMuted)
+            .accessibilityLabel(String(localized: "Lendo as ordens abertas"))
+            .accessibilityIdentifier("saldo-lendo-ordens")
+    }
+}
+
 /// Caixa de valor do swap: "Voce paga" e "Voce recebe".
 struct AmountBox: View {
     let title: String
     let asset: Asset?
     @Binding var amount: String
     let balance: String?
+    /// O saldo ainda pode mudar (as ordens abertas desta carteira ainda nao foram lidas): a linha leva o indicador girando.
+    var balanceUpdating: Bool = false
     let fiat: String?
     let editable: Bool
     let over: Bool
@@ -2207,7 +2340,13 @@ struct AmountBox: View {
             HStack {
                 Text(title).typeStyle(.note).foregroundStyle(Palette.inkSoft)
                 Spacer()
-                if let balance { Text(balance).typeStyle(.note).foregroundStyle(over ? Palette.down : Palette.inkSoft) }
+                if let balance {
+                    HStack(spacing: 5) {
+                        Text(balance).typeStyle(.note).foregroundStyle(over ? Palette.down : Palette.inkSoft)
+                        if balanceUpdating { BalanceUpdatingMark() }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
             }
             HStack(alignment: .center, spacing: Space.sm) {
                 if editable {
@@ -2410,6 +2549,8 @@ struct TokenPickerSheet: View {
     @State private var checking: String?
     /// A frase de quando a conferencia nao deixou a moeda entrar, na linha dela.
     @State private var checkNote: CheckNote?
+    /// O contrato colado na busca, ainda fora da carteira: passa antes pelo Adicionar moeda (pedido do dono, 14/12/2026).
+    @State private var addingContract: ContractAddPick?
 
     struct FoundHere {
         let key: String
@@ -2466,6 +2607,54 @@ struct TokenPickerSheet: View {
         }
     }
 
+    // MARK: O contrato colado (pedido do dono, 14/12/2026)
+
+    /// As redes em que o contrato colado e procurado: a desta escolha e as outras da troca (a moeda de la muda a rede, como as
+    /// de "Suas moedas em outras redes").
+    private var contractChains: [Chain] {
+        var seen = Set<String>()
+        return ([chain] + chains).filter { seen.insert($0.id).inserted }
+    }
+
+    /// Quais linhas do contrato colado ficam, pelas mesmas regras das secoes de sempre: a da lista verificada e a custom e a que
+    /// a carteira tem fora da lista (sem suspeita) como nas secoes de cima, onde a troca aceita fora da lista
+    /// (`TradeAccess.supportsUnlisted`: EVM; na Solana so vendendo); em outra rede, so com saldo; vendendo, so com saldo. A da
+    /// lista de dentro do app, a usada numa troca e a de buscar na rede, so comprando nesta rede e onde a troca compra fora da
+    /// lista (`TradeCatalog.buysUnlisted`): vao antes pelo Adicionar moeda.
+    private func keepsContract(_ match: ContractLookup.Match) -> Bool {
+        if let asset = match.asset, asset.id == exclude?.id { return false }
+        switch match.source {
+        case .listed, .custom, .held:
+            guard let asset = match.asset, let network = asset.chain else { return false }
+            if match.source != .listed, !TradeAccess.supportsUnlisted(network, buying: !selling) { return false }
+            let held = amount(asset).map { !$0.isZero } ?? false
+            if selling || network.id != chain.id { return held }
+            return true
+        case .traded, .catalog, .unknown:
+            return !selling && match.chains.contains { $0.id == chain.id } && TradeAccess.supportsUnlisted(chain, buying: true)
+                && TradeCatalog.buysUnlisted(chain)
+        }
+    }
+
+    /// O toque numa linha do contrato colado: a da lista, a custom e a que a carteira tem vao direto, como nas secoes de cima; as
+    /// outras abrem o Adicionar moeda nesta rede, e so a custom salva com o mesmo contrato segue para a troca.
+    private func pickContract(_ match: ContractLookup.Match) {
+        switch match.source {
+        case .listed, .custom, .held:
+            if let asset = match.asset { onPick(asset) }
+        case .traded, .catalog, .unknown:
+            addingContract = ContractAddPick(match, chain: chain)
+        }
+    }
+
+    /// Salvo o contrato pelo Adicionar moeda: a custom com o mesmo contrato nesta rede, pela mesma busca sem rede (nil: o dono
+    /// fechou sem salvar, ou salvou em outra rede).
+    private func savedContract(_ pick: ContractAddPick) -> Asset? {
+        guard case .token = pick.preset.kind, let reference = CustomToken.reference(pick.preset.kind) else { return nil }
+        return ContractLookup.resolveOffline(reference, chains: [chain], custom: session.metadata.customTokens, list: nil)
+            .first { $0.source == .custom }?.asset
+    }
+
     private func matches(_ asset: Asset) -> Bool {
         query.isEmpty || asset.symbol.localizedCaseInsensitiveContains(query) || asset.name.localizedCaseInsensitiveContains(query)
     }
@@ -2496,7 +2685,9 @@ struct TokenPickerSheet: View {
         // quando combina.
         let key = CoinSearchStore.key(query)
         let nothingLocal = verified.isEmpty && others.isEmpty && elsewhere.isEmpty
-        let searching = !catalogChains.isEmpty && key.count >= 2 && (nothingLocal || widened == key)
+        // O contrato colado: so as linhas dele, sem a busca por nome e sem a busca de fora (pedido do dono, 14/12/2026).
+        let contract = ContractSearch.isContract(query)
+        let searching = !contract && !catalogChains.isEmpty && key.count >= 2 && (nothingLocal || widened == key)
         let loaded = loadedResults(searching)
         // A mesma moeda nesta rede, pelas duas fontes: logo abaixo do que a carteira ja tem aqui, antes das outras redes. So
         // com a busca de fora (nada local, ou o toque em "Buscar ... em todas as moedas").
@@ -2519,75 +2710,84 @@ struct TokenPickerSheet: View {
                 .padding(.horizontal, Space.gutter).padding(.top, Space.md)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    // As verificadas primeiro; as de fora da lista, embaixo delas (pedido do dono,
-                    // 17/10/2026).
-                    if !others.isEmpty || !found.isEmpty || !suggested.isEmpty || !elsewhere.isEmpty, !verified.isEmpty {
-                        section(String(localized: "Verificadas"))
-                    }
-                    ForEach(verified) { row($0) }
-                    if !others.isEmpty || !found.isEmpty || !suggested.isEmpty {
-                        section(String(localized: "Fora da lista verificada"))
-                        ForEach(others) { row($0) }
-                        // A pesquisada nesta rede, com a rede escrita na linha: a da lista ja salva vai direto, a nova passa
-                        // pelo Adicionar moeda (nome, simbolo e casas lidos na rede); na revisao, o cartao do contrato.
-                        ForEach(found) { option in
-                            row(option.asset, showsNetwork: true) {
-                                if option.ready { onPick(option.asset) } else { addingFound = option }
-                            }
-                            .accessibilityIdentifier("troca-na-rede-\(option.asset.symbol)")
+                    if contract {
+                        ContractMatchRows(query: query, chains: contractChains, keep: keepsContract,
+                                          trailing: { asset in amount(asset).flatMap { $0.isZero ? nil : Fmt.crypto($0, decimals: asset.decimals) } },
+                                          onSelect: pickContract)
+                    } else {
+                        // As verificadas primeiro; as de fora da lista, embaixo delas (pedido do dono,
+                        // 17/10/2026).
+                        if !others.isEmpty || !found.isEmpty || !suggested.isEmpty || !elsewhere.isEmpty, !verified.isEmpty {
+                            section(String(localized: "Verificadas"))
                         }
-                        // A achada sem rede: nada entra antes da conferencia nas duas fontes, que so sai neste toque.
-                        ForEach(suggested) { suggestion in
-                            suggestionRow(suggestion,
-                                          status: checking == suggestion.id ? String(localized: "Conferindo o contrato…")
-                                              : checkNote?.id == suggestion.id ? checkNote?.text : nil)
-                            .accessibilityIdentifier("troca-sugerida-\(suggestion.symbol)")
-                        }
-                    }
-                    // As moedas que a carteira tem nas outras redes, com a rede na linha: escolher uma muda a rede la em cima.
-                    if !elsewhere.isEmpty {
-                        section(String(localized: "Suas moedas em outras redes"))
-                        ForEach(elsewhere) { row($0, showsNetwork: true) }
-                    }
-                    // Qualquer moeda, como em Receber (pedido do dono, 06/11/2026): a rede dela e escolhida depois, e a
-                    // moeda nova passa antes pelo Adicionar moeda.
-                    if searching {
-                        catalogSection(listedIDs: Set((verified + others + elsewhere).compactMap(\.coingeckoID)), nothingListed: nothingLocal && found.isEmpty)
-                    } else if !catalogChains.isEmpty, key.count >= 2 {
-                        Button { widened = key } label: {
-                            HStack(spacing: Space.sm) {
-                                Image(systemName: "magnifyingglass").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.ink)
-                                    .frame(width: 36, height: 36).background(Circle().fill(Palette.control))
-                                Text("Buscar “\(query.trimmingCharacters(in: .whitespaces))” em todas as moedas")
-                                    .typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(2)
-                                Spacer()
-                            }
-                            .padding(.horizontal, Space.gutter).frame(minHeight: Height.row)
-                        }
-                        .buttonStyle(RowStyle(surface: .body))
-                        .accessibilityIdentifier("troca-buscar-todas")
-                    }
-                    if selling, verified.isEmpty, others.isEmpty, elsewhere.isEmpty {
-                        Text(query.isEmpty ? String(localized: "Nada para vender na \(chain.name) ainda. Receba ou troque em outra rede primeiro.")
-                                           : String(localized: "Nada com este nome entre o que você tem na \(chain.name)."))
-                            .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, Space.gutter).padding(.top, Space.md)
-                    }
-                    if TradeAccess.supportsUnlisted(chain, buying: !selling) {
-                        Button { adding = true } label: {
-                            HStack(spacing: Space.sm) {
-                                Image(systemName: "plus").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.ink)
-                                    .frame(width: 36, height: 36).background(Circle().fill(Palette.control))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Adicionar moeda pelo contrato").typeStyle(.row).foregroundStyle(Palette.ink)
-                                    Text("Qualquer token que os provedores trocam na \(chain.name)").typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                        ForEach(verified) { row($0) }
+                        if !others.isEmpty || !found.isEmpty || !suggested.isEmpty {
+                            section(String(localized: "Fora da lista verificada"))
+                            ForEach(others) { row($0) }
+                            // A pesquisada nesta rede, com a rede escrita na linha: a da lista ja salva vai direto, a nova passa
+                            // pelo Adicionar moeda (nome, simbolo e casas lidos na rede); na revisao, o cartao do contrato.
+                            ForEach(found) { option in
+                                // A logo da moeda que as duas fontes confirmaram neste contrato (a SHIB na Binance-Peg da BNB Chain;
+                                // 14/12/2026), pela regra de `TokenLogoPolicy`: so a embarcada, nunca com alto risco, suspeita ou imitacao,
+                                // e so com o contrato ligado a moeda por um fato mais forte (`logoCoinID`; pentest de 15/12/2026, D1).
+                                row(option.asset, showsNetwork: true, tiedCoinID: foundHere?.finds.first { $0.id == option.id }?.logoCoinID) {
+                                    if option.ready { onPick(option.asset) } else { addingFound = option }
                                 }
-                                Spacer()
+                                .accessibilityIdentifier("troca-na-rede-\(option.asset.symbol)")
                             }
-                            .padding(.horizontal, Space.gutter).frame(minHeight: Height.row)
+                            // A achada sem rede: nada entra antes da conferencia nas duas fontes, que so sai neste toque.
+                            ForEach(suggested) { suggestion in
+                                suggestionRow(suggestion,
+                                              status: checking == suggestion.id ? String(localized: "Conferindo o contrato…")
+                                                  : checkNote?.id == suggestion.id ? checkNote?.text : nil)
+                                .accessibilityIdentifier("troca-sugerida-\(suggestion.symbol)")
+                            }
                         }
-                        .buttonStyle(RowStyle(surface: .body))
-                        .accessibilityIdentifier("troca-adicionar-moeda")
+                        // As moedas que a carteira tem nas outras redes, com a rede na linha: escolher uma muda a rede la em cima.
+                        if !elsewhere.isEmpty {
+                            section(String(localized: "Suas moedas em outras redes"))
+                            ForEach(elsewhere) { row($0, showsNetwork: true) }
+                        }
+                        // Qualquer moeda, como em Receber (pedido do dono, 06/11/2026): a rede dela e escolhida depois, e a
+                        // moeda nova passa antes pelo Adicionar moeda.
+                        if searching {
+                            catalogSection(listedIDs: Set((verified + others + elsewhere).compactMap(\.coingeckoID)), nothingListed: nothingLocal && found.isEmpty)
+                        } else if !catalogChains.isEmpty, key.count >= 2 {
+                            Button { widened = key } label: {
+                                HStack(spacing: Space.sm) {
+                                    Image(systemName: "magnifyingglass").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.ink)
+                                        .frame(width: 36, height: 36).background(Circle().fill(Palette.control))
+                                    Text("Buscar “\(query.trimmingCharacters(in: .whitespaces))” em todas as moedas")
+                                        .typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(2)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, Space.gutter).frame(minHeight: Height.row)
+                            }
+                            .buttonStyle(RowStyle(surface: .body))
+                            .accessibilityIdentifier("troca-buscar-todas")
+                        }
+                        if selling, verified.isEmpty, others.isEmpty, elsewhere.isEmpty {
+                            Text(query.isEmpty ? String(localized: "Nada para vender na \(chain.name) ainda. Receba ou troque em outra rede primeiro.")
+                                               : String(localized: "Nada com este nome entre o que você tem na \(chain.name)."))
+                                .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
+                                .padding(.horizontal, Space.gutter).padding(.top, Space.md)
+                        }
+                        if TradeAccess.supportsUnlisted(chain, buying: !selling) {
+                            Button { adding = true } label: {
+                                HStack(spacing: Space.sm) {
+                                    Image(systemName: "plus").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.ink)
+                                        .frame(width: 36, height: 36).background(Circle().fill(Palette.control))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Adicionar moeda pelo contrato").typeStyle(.row).foregroundStyle(Palette.ink)
+                                        Text("Qualquer token que os provedores trocam na \(chain.name)").typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.horizontal, Space.gutter).frame(minHeight: Height.row)
+                            }
+                            .buttonStyle(RowStyle(surface: .body))
+                            .accessibilityIdentifier("troca-adicionar-moeda")
+                        }
                     }
                 }
                 .padding(.top, Space.xs)
@@ -2612,6 +2812,17 @@ struct TokenPickerSheet: View {
             }
             .presentationBackground(Palette.body)
         }
+        .sheet(item: $addingContract) { pick in
+            NavigationStack {
+                // Salvo pelo Adicionar moeda (o contrato nesta rede, lido e conferido na previa), a moeda segue para a troca.
+                AddCustomTokenView(preset: pick.preset) {
+                    let saved = savedContract(pick)
+                    addingContract = nil
+                    if let saved { onPick(saved) }
+                }
+            }
+            .presentationBackground(Palette.void)
+        }
         .sheet(item: $addingFound) { option in
             NavigationStack {
                 // Salva pelo Adicionar moeda (o mesmo contrato na mesma rede), a moeda segue para a troca.
@@ -2627,6 +2838,12 @@ struct TokenPickerSheet: View {
             guard searching else { return }
             await search.search(query)
         }
+        #if DEBUG
+        // `-tela escolher-token -busca <texto>`: a busca ja digitada, para a captura (14/12/2026).
+        .task {
+            if DebugDemo.screen == "escolher-token", query.isEmpty, let text = DemoContractReading.argument("-busca") { query = text }
+        }
+        #endif
         // Chegados os resultados da busca (ja com a espera da digitacao), a leitura nas duas fontes; o texto novo cancela a de
         // antes. Fontes fora: nada aparece aqui, e a lista local segue na tela.
         .task(id: searchesHere && loaded != nil ? "\(key)|\(chain.id)|\(exclude?.id ?? "")|\(session.metadata.customTokens.count)|"
@@ -2749,14 +2966,21 @@ struct TokenPickerSheet: View {
     }
 
     /// A moeda achada sem rede (`TradeCatalog.Suggestion`): so a moeda e a rede ("Shiba Inu · BNB Chain"), com o selo de nao
-    /// verificada e as letras no lugar da logo (nada baixado por ela antes do toque); o contrato, quando ha mais de um
-    /// candidato, so sai da conferencia. `status`: a frase da conferencia embaixo do nome.
+    /// verificada; o contrato, quando ha mais de um candidato, so sai da conferencia. `status`: a frase da conferencia embaixo
+    /// do nome.
+    ///
+    /// A logo: so a que vai dentro do app, e so quando a sugestao tem UM contrato candidato que a lista embarcada reconhece
+    /// como esta mesma moeda (`Suggestion.logoID`, pentest de 15/12/2026, D1); com dois ou mais candidatos (a SHIB na BNB
+    /// Chain), ou sem o arquivo no pacote, as letras. O dono pediu a logo em 14/12/2026; nada e baixado por ela antes do toque
+    /// (nenhum pedido sai, nada fica guardado), e o selo de nao verificada e o caminho do toque (as duas fontes, o Adicionar
+    /// moeda, o cartao do contrato) sao os mesmos.
     private func suggestionRow(_ suggestion: TradeCatalog.Suggestion, status: String?) -> some View {
         let busy = checking == suggestion.id
+        let bundledID = suggestion.logoID(list: EmbeddedCatalog.loaded).flatMap { UIImage(named: "logo-\($0)") != nil ? $0 : nil }
         return Button { confirm(suggestion) } label: {
             HStack(spacing: Space.sm) {
-                CoinLogo(coingeckoID: nil, symbol: suggestion.symbol, size: 36, network: suggestion.chain, ringColor: Palette.body,
-                         unverified: true, logoAsset: nil)
+                CoinLogo(coingeckoID: bundledID, symbol: suggestion.symbol, size: 36, network: suggestion.chain, ringColor: Palette.body,
+                         unverified: bundledID == nil, logoAsset: nil)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(verbatim: suggestion.symbol).typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(1)
@@ -2781,12 +3005,14 @@ struct TokenPickerSheet: View {
 
     /// `showsNetwork`: o nome da rede na linha, inteiro, depois do nome da moeda (as moedas de outras redes e a achada pela busca
     /// nesta rede: "Shiba Inu · Ethereum"). `action`: no lugar de escolher a moeda direto.
-    private func row(_ asset: Asset, showsNetwork: Bool = false, action: (() -> Void)? = nil) -> some View {
+    /// `tiedCoinID`: a moeda que a busca nesta rede confirmou pelas duas fontes no contrato, com o contrato ligado a ela por um
+    /// fato mais forte (`TradeCatalog.OnChainFind.logoCoinID`).
+    private func row(_ asset: Asset, showsNetwork: Bool = false, tiedCoinID: String? = nil, action: (() -> Void)? = nil) -> some View {
         let unverified = asset.origin != nil
         return Button { if let action { action() } else { onPick(asset) } } label: {
             HStack(spacing: Space.sm) {
                 CoinLogo(coingeckoID: asset.coingeckoID, symbol: asset.symbol, size: 36, network: asset.chain, ringColor: Palette.body,
-                         unverified: unverified, logoAsset: unverified ? asset : nil)
+                         unverified: unverified, logoAsset: unverified ? asset : nil, tiedCoinID: unverified ? tiedCoinID : nil)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Text(verbatim: asset.symbol).typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(1)

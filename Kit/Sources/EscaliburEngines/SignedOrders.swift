@@ -165,10 +165,42 @@ public enum SignedOrders {
 
     /// O que as ordens abertas ainda vao vender de um ativo, para o "livre" da troca, da ponte e do envio: a recusada de
     /// vez pelo livro nao conta.
+    /// As gemeas de uma ordem nas duas (CoW e 1inch, ligadas pelo `siblingID` uma da outra) vendem o mesmo saldo: contam uma
+    /// vez, pela maior do que falta vender. Antes uma ordem de 1.000 unidades nas duas prendia 2.000 (14/12/2026). So o
+    /// "livre": a autorizacao de cada livro (`openTotal`) continua somando as duas.
+    ///
+    /// A gemea ja executada (`executedTwin`) so sai da conta quando nao tem mais nada a vender (`remainingSell` zero) ou e a
+    /// linha montada pelo app so para mostrar a execucao, que nenhum livro lista (sem cancelamento possivel). Pentest de
+    /// 15/12/2026, D2: antes toda `executedTwin` saia, e a da CoW executada so em parte, ainda aberta no livro e podendo
+    /// vender o resto, aparecia como saldo livre na troca, na ponte e no envio.
     public static func locked(_ orders: [OpenOrder], assetID: String, chainID: String) -> BigUInt {
         let id = assetID.lowercased()
-        return orders.filter { $0.sellAssetID.lowercased() == id && $0.chain.id == chainID && !$0.refusedByBook }
-            .reduce(BigUInt()) { $0 + $1.remainingSell }
+        let counted = orders.filter {
+            $0.sellAssetID.lowercased() == id && $0.chain.id == chainID && !$0.refusedByBook && !finishedTwin($0)
+        }
+        var paired = Set<Int>()
+        var total = BigUInt()
+        for (index, order) in counted.enumerated() where !paired.contains(index) {
+            let own = order.id.lowercased()
+            let twin = order.siblingID.flatMap { sibling in
+                counted.indices.first { other in
+                    other != index && !paired.contains(other) && counted[other].id.lowercased() == sibling.lowercased()
+                        && counted[other].siblingID?.lowercased() == own
+                }
+            }
+            guard let twin else { total = total + order.remainingSell; continue }
+            paired.formUnion([index, twin])
+            total = total + max(order.remainingSell, counted[twin].remainingSell)
+        }
+        return total
+    }
+
+    /// A gemea executada que nao prende mais nada: sem resto a vender, ou a linha sintetica da execucao (montada pelo app em
+    /// `EVMOneInchOrders` com `cancellations` vazio: nenhum livro a lista, nada a cancelar). A que o livro ainda lista (com
+    /// cancelamento) e tem resto conta (pentest de 15/12/2026, D2).
+    public static func finishedTwin(_ order: OpenOrder) -> Bool {
+        guard order.twin == .executedTwin else { return false }
+        return order.remainingSell.isZero || order.cancellations.isEmpty
     }
 
     /// A etiqueta da linha de uma guardada: recusada de vez, ou sem confirmacao.

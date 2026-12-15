@@ -19,6 +19,24 @@ final class Ordens: @unchecked Sendable {
     private var carteiraID: UUID?
     /// nil: ainda nao lida nesta carteira.
     private var ordens: [OpenOrder]?
+    /// Uma leitura desta carteira ja terminou, mesmo a que falhou de todo (14/12/2026): ate la a troca e a ponte mostram
+    /// "lendo ordens abertas" com o botao desligado; depois, nunca prendem o dono.
+    private var lidaUmaVez = false
+    /// Pentest de 15/12/2026, M3 (o `OpenOrdersBook` do iOS): a hora da ultima leitura, e desde quando cada rede nao responde
+    /// (a lista dela ficou com a ultima conhecida). A rede da venda sem resposta ha menos de `graca` segura o botao e gira o
+    /// indicador; passado isso, o botao liga com a nota de que as ordens nao foram lidas (nunca prende o dono).
+    private var lidaEm: Date?
+    private var naoLidasDesde: [String: Date] = [:]
+    /// L7 (como no iOS): as redes em que a lista da 1inch desta carteira ja respondeu nesta sessao.
+    private var umInchListadas = Set<String>()
+    /// A ultima vez que uma tela perguntou (`lerSeFaltar`): a nova tentativa de 5 em 5 s so continua com alguem olhando.
+    private var ultimoPedido = Date.distantPast
+    static let graca: TimeInterval = 20
+    static let tentarDeNovoEm: TimeInterval = 5
+    static let lerDeNovoEm: TimeInterval = 120
+    /// Leituras em curso (a da lista, ou a do `lerSeFaltar`), e se a do `lerSeFaltar` ja esta esperando.
+    private var lendoAgora = 0
+    private var lendoSozinha = false
     private var falha: String?
     /// Cancelamento enviado e ainda listado pela rede: id da ordem e quando foi enviado.
     private var cancelando: [String: Date] = [:]
@@ -35,6 +53,104 @@ final class Ordens: @unchecked Sendable {
     private init() {}
 
     // MARK: O que a troca consulta
+
+    /// A primeira leitura das ordens da carteira em uso ja terminou (o `loaded(for:)` do iOS, 14/12/2026).
+    func lida() -> Bool {
+        trava.withLock { carteiraID == Sessao.shared.metadata.selectedWallet?.id && lidaUmaVez }
+    }
+
+    /// M3 (o `ordersPending` do iOS): o livre desta rede ainda pode estar errado: a primeira leitura nao terminou, ou a ultima
+    /// leitura desta rede falhou ha menos de `graca`. O botao espera e a linha do saldo gira.
+    func pendente(rede: String?, agora: Date = Date()) -> Bool {
+        trava.withLock {
+            guard carteiraID == Sessao.shared.metadata.selectedWallet?.id, lidaUmaVez else { return true }
+            guard let rede, let desde = naoLidasDesde[rede] else { return false }
+            return agora.timeIntervalSince(desde) < Self.graca
+        }
+    }
+
+    /// M3 (o `ordersUnread` do iOS): a leitura desta rede falha ha `graca` ou mais: o botao liga, com a nota.
+    func naoLida(rede: String?, agora: Date = Date()) -> Bool {
+        trava.withLock {
+            guard carteiraID == Sessao.shared.metadata.selectedWallet?.id, lidaUmaVez, let rede, let desde = naoLidasDesde[rede] else { return false }
+            return agora.timeIntervalSince(desde) >= Self.graca
+        }
+    }
+
+    /// M3: a nota do rodape da troca e da ponte com as ordens da rede da venda sem leitura (o texto do iOS).
+    func notaSemLeitura(rede: String?) -> String? {
+        naoLida(rede: rede) ? Textos.t("Não foi possível ler as ordens agora. Tente de novo.") : nil
+    }
+
+    /// Chamar com a trava. M3: a leitura que terminou (`naoLidas`: as redes que nao responderam, ou cuja lista da 1inch nunca
+    /// respondeu): cada uma guarda desde quando falha.
+    private func anotarLeitura(naoLidas: Set<String>, agora: Date = Date()) {
+        lidaEm = agora
+        let antes = naoLidasDesde
+        naoLidasDesde = Dictionary(uniqueKeysWithValues: naoLidas.map { ($0, antes[$0] ?? agora) })
+    }
+
+    /// Chamar com a trava. M3 (o `readDue` do iOS): sem leitura, com a leitura velha, ou com uma rede sem resposta (a cada
+    /// `tentarDeNovoEm`).
+    private func leituraDevida(agora: Date = Date()) -> Bool {
+        guard carteiraID == Sessao.shared.metadata.selectedWallet?.id, lidaUmaVez, let lidaEm else { return true }
+        let idade = agora.timeIntervalSince(lidaEm)
+        if idade >= Self.lerDeNovoEm || idade < 0 { return true }
+        return !naoLidasDesde.isEmpty && idade >= Self.tentarDeNovoEm
+    }
+
+    /// Onde a lista de ordens nao esta na tela (a ponte, a edicao retomada), a primeira leitura da carteira em uso sai daqui,
+    /// em segundo plano, um instante depois, para a da lista sair antes; com uma leitura em curso, espera por ela. O fim dela
+    /// refaz o retrato da troca e da ponte (`avisarSeMudou`). O retrato da troca e o da ponte chamam a cada montagem
+    /// (14/12/2026).
+    func lerSeFaltar() {
+        let sair = trava.withLock { () -> Bool in
+            ultimoPedido = Date()
+            guard leituraDevida() || !naoLidasDesde.isEmpty, !lendoSozinha else { return true }
+            lendoSozinha = true
+            return false
+        }
+        guard !sair else { return }
+        Task {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            // M3 (o `readOrdersIfNeeded` do iOS): de novo a cada 5 s enquanto uma rede nao responde e uma tela ainda pergunta
+            // (a troca e a ponte chamam a cada retrato). A troca e a ponte refazem o retrato a cada volta: o botao liga quando a
+            // graca de 20 s passa, com a nota.
+            while true {
+                while trava.withLock({ lendoAgora > 0 }) { try? await Task.sleep(nanoseconds: 300_000_000) }
+                if trava.withLock({ leituraDevida() }) { await ler(inicial: false) }
+                let seguir = trava.withLock { !naoLidasDesde.isEmpty && Date().timeIntervalSince(ultimoPedido) < 30 }
+                Troca.aba.avisar()
+                Ponte.shared.avisar()
+                guard seguir else { break }
+                try? await Task.sleep(nanoseconds: UInt64(Self.tentarDeNovoEm * 1_000_000_000))
+            }
+            trava.withLock { lendoSozinha = false }
+        }
+    }
+
+    /// O preso de cada ativo vendido (rede|ativo), pela regra do `SignedOrders.locked`, e se ja houve leitura: o que a troca
+    /// e a ponte mostram. Chamar com a trava.
+    private func presos() -> (lida: Bool, porAtivo: [String: BigUInt]) {
+        let lista = ordens ?? []
+        var porAtivo = [String: BigUInt]()
+        for ordem in lista {
+            let chave = "\(ordem.chain.id)|\(ordem.sellAssetID.lowercased())"
+            guard porAtivo[chave] == nil else { continue }
+            porAtivo[chave] = SignedOrders.locked(lista, assetID: ordem.sellAssetID, chainID: ordem.chain.id)
+        }
+        return (lidaUmaVez, porAtivo.filter { !$0.value.isZero })
+    }
+
+    /// A leitura mudou o que esta preso (ou terminou a primeira): a troca da aba e a ponte refazem o retrato, com o livre e o
+    /// "passou" novos. Antes eles ficavam com a conta de quando o retrato foi montado, e o formulario da ordem limite podia
+    /// mostrar o saldo inteiro depois de as ordens chegarem (14/12/2026). Fora da trava: o retrato consulta o livro.
+    private func avisarSeMudou(_ antes: (lida: Bool, porAtivo: [String: BigUInt])) {
+        let agora = trava.withLock { presos() }
+        guard agora.lida != antes.lida || agora.porAtivo != antes.porAtivo else { return }
+        Troca.aba.avisar()
+        Ponte.shared.avisar()
+    }
 
     /// O que ainda falta vender nas ordens abertas que vendem este ativo (as com cancelamento
     /// enviado contam ate a rede confirmar: ate la elas ainda executam).
@@ -194,8 +310,9 @@ final class Ordens: @unchecked Sendable {
         guard let lidas = try? await motor.openOrders(account: conta, includeOneInch: carteira.usesOneInch(on: rede), twins: gemeas,
                                                       oneInchRecords: registros).orders else { return }
         let id = ativo.id.lowercased()
-        // So as que ainda podem vender (a gemea ja executada aparece na lista de ordens, e nao reserva nada).
-        trava.withLock { doEnvio = (carteira.id, lidas.filter { $0.sellAssetID.lowercased() == id && $0.chain.id == rede.id && $0.twin != .executedTwin }) }
+        // So as que ainda podem vender (a gemea ja executada aparece na lista de ordens, e nao reserva nada). A executada em
+        // parte que o livro ainda lista reserva o resto (`SignedOrders.finishedTwin`, como no iOS).
+        trava.withLock { doEnvio = (carteira.id, lidas.filter { $0.sellAssetID.lowercased() == id && $0.chain.id == rede.id && !SignedOrders.finishedTwin($0) }) }
     }
 
     /// Os registros das gemeas: os dos metadados e os que a gravacao recusou, da memoria (`OneInchSigningMemory`, como no
@@ -240,7 +357,9 @@ final class Ordens: @unchecked Sendable {
             let doAtivo = lidas.ordens.filter { $0.sellAssetID.lowercased() == id && $0.chain.id == ativo.chainID }
             guard !doAtivo.isEmpty else { return nil }
             return DoEnvio(
-                reservado: doAtivo.reduce(BigUInt()) { $0 + $1.remainingSell }.decimalString,
+                // As gemeas de uma ordem nas duas vendem o mesmo saldo: contam uma vez (`SignedOrders.locked`, o mesmo do
+                // "livre" da troca; pedido do dono, 14/12/2026). Antes o envio somava as duas e reservava o dobro.
+                reservado: SignedOrders.locked(lidas.ordens, assetID: ativo.id, chainID: ativo.chainID).decimalString,
                 ordens: doAtivo.map { linha(.single($0), podeAssinar: podeAssinar) },
                 cancelando: doAtivo.map(\.id).filter(cancelandoAgora)
             )
@@ -282,10 +401,16 @@ final class Ordens: @unchecked Sendable {
                   let conta = carteira.account(rede) else { return nil }
             return (rede, motor, conta)
         }
+        trava.withLock { lendoAgora += 1 }
+        defer { trava.withLock { lendoAgora -= 1 } }
         let antes = trava.withLock { () -> [OpenOrder] in
             if carteiraID != carteira.id {
                 carteiraID = carteira.id
                 ordens = nil
+                lidaUmaVez = false
+                lidaEm = nil
+                naoLidasDesde = [:]
+                umInchListadas = []
                 terminadas = []
                 cancelando = [:]
             }
@@ -338,9 +463,19 @@ final class Ordens: @unchecked Sendable {
         let responderam = leituras.map { ($0.0, $0.1.orders) }
         let falharam = resultados.filter { $0.1 == nil }.map(\.0)
         guard !responderam.isEmpty || alvos.isEmpty else {
-            trava.withLock {
+            let antesDoFim = trava.withLock { () -> (lida: Bool, porAtivo: [String: BigUInt]) in
+                let antesDoFim = presos()
                 if inicial || ordens == nil { falha = Textos.t("Não foi possível ler as ordens agora. Tente de novo.") }
+                // Falhou de todo: conta como lida, com a ultima lista conhecida, e a troca nao fica presa (14/12/2026).
+                // Pentest de 15/12/2026, M3 (como no iOS): as redes que falharam seguram o botao ate a graca de 20 s, e a
+                // leitura tenta de novo a cada 5 s (antes, lida uma vez, nunca mais lia, e o preso nelas contava zero).
+                if carteiraID == carteira.id {
+                    lidaUmaVez = true
+                    anotarLeitura(naoLidas: Set(falharam.map(\.id)))
+                }
+                return antesDoFim
             }
+            avisarSeMudou(antesDoFim)
             return
         }
         let posicao = Dictionary(Chain.all.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { primeiro, _ in primeiro })
@@ -348,6 +483,16 @@ final class Ordens: @unchecked Sendable {
         // Uma rede que nao respondeu agora fica com o que mostrava.
         let idsQueFalharam = Set(falharam.map(\.id))
         lidas += antes.filter { idsQueFalharam.contains($0.chain.id) }
+        // A rede respondeu, mas a lista da 1inch nao: as ordens da 1inch assinadas fora deste aparelho faltam na leitura. As
+        // que estavam na lista e nao vieram agora ficam, menos as que a rede deu por encerradas (14/12/2026, como no iOS).
+        for (rede, lida) in leituras where lida.oneInchListFailed {
+            let vieram = Set(lida.orders.map { $0.id.lowercased() })
+            let encerradas = Set(lida.oneInchClosed.map { $0.lowercased() })
+            lidas += antes.filter { ficou in
+                ficou.chain.id == rede.id && ficou.venue == .oneInch && !vieram.contains(ficou.id.lowercased())
+                    && !encerradas.contains(ficou.id.lowercased())
+            }
+        }
         // As ordens assinadas que a CoW disse ter recusado, ou sem resposta certa: ate vencer ou a cadeia
         // dizer que terminaram, entram como abertas e contam no que esta preso, como no iOS.
         await conferirAssinadas(carteira.id, desligadas: desligadas)
@@ -388,16 +533,28 @@ final class Ordens: @unchecked Sendable {
                 VigiaDeOrdens.acompanhar(id: aberta.id, rede: aberta.chain, venceEm: vence, epoca: epocaDosAvisos)
             }
         }
-        trava.withLock {
-            guard carteiraID == carteira.id else { return }
+        let antesDoFim = trava.withLock { () -> (lida: Bool, porAtivo: [String: BigUInt])? in
+            guard carteiraID == carteira.id else { return nil }
+            let antesDoFim = presos()
             ordens = lidas
+            lidaUmaVez = true
             falha = nil
             terminadas += novasTerminadas
             semResposta = falharam.sorted { (posicao[$0.id] ?? .max) < (posicao[$1.id] ?? .max) }
             umInchSemRespostaAgora = umInchSemResposta
+            // M3 e L7 (como no iOS): as redes que nao responderam, e a rede em que a carteira usa a 1inch e a lista dela nunca
+            // respondeu nesta sessao, contam como nao lidas.
+            let usaUmInch = carteira.oneInchChains ?? []
+            umInchListadas.formUnion(leituras.filter { !$0.1.oneInchListFailed && usaUmInch.contains($0.0.id) }.map(\.0.id))
+            let umInchFaltando = leituras.filter { rede, lida in
+                lida.oneInchListFailed && usaUmInch.contains(rede.id) && !umInchListadas.contains(rede.id)
+            }.map(\.0.id)
+            anotarLeitura(naoLidas: Set(falharam.map(\.id)).union(umInchFaltando))
             cancelando = cancelando.filter { atuais.contains($0.key) }
             transacoesDeCancelamento = transacoesDeCancelamento.filter { atuais.contains($0.key) }
+            return antesDoFim
         }
+        if let antesDoFim { avisarSeMudou(antesDoFim) }
         // Item 4 (08/12/2026, como no iOS): a ordem que saiu da lista pode deixar a autorizacao ao livro acima do que ainda
         // esta aberto nele. Um cartao por token e livro, que leva a revisao da reducao (ou da retirada, sem ordem aberta).
         guard !carteira.isWatchOnly else { return }
@@ -447,8 +604,8 @@ final class Ordens: @unchecked Sendable {
         /// "Onde": o livro de cada ordem da linha ("CoW Protocol · 1inch" nas gemeas), como no iOS (`venueRow`). O livro sem
         /// saldo agora vai em cautela.
         let onde: [Livro]
-        let podeCancelar: Bool
-        let podeEditar: Bool
+        var podeCancelar: Bool
+        var podeEditar: Bool
         let explicacao: String
         /// "Refazer quando vencer" ligado nesta ordem; nil sem prazo ou na rede sem refazer.
         let refazer: Bool?
@@ -480,6 +637,9 @@ final class Ordens: @unchecked Sendable {
         /// A ordem so da 1inch que ganharia o botao se a CoW negociar o par: a folha pergunta ao abrir ("ordens.gemea"), e o
         /// botao aparece quando a resposta chega. A lista nao pergunta a CoW por linha.
         var consultarGemea = false
+        /// Pentest de 15/12/2026, N1 (como o iOS): a ordem (ou a irma) numa troca em curso, de qualquer tela, ou nas maos do lote:
+        /// sem Editar, Renovar, Cancelar e gemea, e a folha diz por que. nil nas outras.
+        var notaDaTroca: String? = nil
     }
 
     struct Livro: Encodable {
@@ -667,9 +827,10 @@ final class Ordens: @unchecked Sendable {
         return partes.isEmpty ? nil : partes.joined(separator: "\n")
     }
 
-    /// Os registros da 1inch que a leitura mostrou encerrados saem; o resto fica (como no iOS).
+    /// Os registros da 1inch que a leitura mostrou encerrados saem; o resto fica (como no iOS). Os de uma ordem que nunca saiu
+    /// do aparelho (`OneInchOrderRecords.neverSent`, 14/12/2026) saem tambem, mesmo sem nada encerrado.
     static func gravarRegistrosUmInch(encerrados: Set<String>) {
-        guard !encerrados.isEmpty else { return }
+        guard !encerrados.isEmpty || (Sessao.shared.metadata.oneInchOrders ?? []).contains(where: { OneInchOrderRecords.neverSent($0) }) else { return }
         Sessao.shared.alterarOuDepois { metadata in
             let antigos = metadata.oneInchOrders ?? []
             let lista = OneInchOrderRecords.afterRead(antigos, closed: encerrados, wallets: Set(metadata.wallets.map(\.id)))
@@ -713,6 +874,20 @@ final class Ordens: @unchecked Sendable {
     /// `suporteDaCoW`: o que a CoW disse do par agora, so na consulta da folha de uma ordem so da 1inch ("ordens.gemea"); nil
     /// na lista (sem resposta, sem o botao da CoW).
     private func linha(_ linhaDaLista: OpenOrderRow, podeAssinar: Bool, suporteDaCoW: LimitOrderPairSupport? = nil) -> Linha {
+        var linha = linhaLivre(linhaDaLista, podeAssinar: podeAssinar, suporteDaCoW: suporteDaCoW)
+        // Pentest de 15/12/2026, N1: a troca em curso (o registro de qualquer tela, ou o lote vivo) segura a linha inteira.
+        let ids = linhaDaLista.orders.flatMap { [$0.id, $0.siblingID].compactMap { $0 } }
+        if podeAssinar, Renovacoes.segura(ids: ids) != nil {
+            linha.podeCancelar = false
+            linha.podeEditar = false
+            linha.criarGemea = nil
+            linha.consultarGemea = false
+            linha.notaDaTroca = Textos.t("Esta ordem está sendo trocada (uma edição ou renovação em curso). Editar, renovar e cancelar voltam quando a troca terminar.")
+        }
+        return linha
+    }
+
+    private func linhaLivre(_ linhaDaLista: OpenOrderRow, podeAssinar: Bool, suporteDaCoW: LimitOrderPairSupport?) -> Linha {
         let ordem = linhaDaLista.lead
         let base = linha(ordem, podeAssinar: podeAssinar)
         // A da 1inch e as gemeas: o Editar so do "Refazer quando vencer", quando o interruptor pode ser gravado (como no iOS).

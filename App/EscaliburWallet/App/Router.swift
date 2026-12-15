@@ -36,6 +36,19 @@ final class Router {
 
     func present(_ flow: Flow) { self.flow = flow }
 
+    /// Comprar, Vender e Trocar de uma moeda (a pagina do Mercado, o detalhe da Carteira, o token fora da lista): a propria aba
+    /// Trocar, sempre na troca imediata, com a moeda ja escolhida do lado certo (pedido do dono, 15/12/2026: "deve simplesmente
+    /// abrir o swap"). O modo muda aqui, na hora, e nao depende de a aba ler a escolha: deixada no Limite ou na Ponte, ela podia
+    /// abrir no modo de antes. A escolha e aplicada pela aba (`TradeView.applyPreset`), com as regras de sempre. A pagina da moeda
+    /// sai da pilha, como no Android (`Navegacao.fecharTudo`).
+    func openTrade(_ asset: Asset, sell: Bool) {
+        tradeMode = .now
+        tradePreset = (asset, sell)
+        tab = .trade
+        walletPath = NavigationPath()
+        marketPath = NavigationPath()
+    }
+
     /// Travou: o que sobe por cima da carteira e mora aqui (o envio, o envelope aberto de outro app) nao volta depois do
     /// PIN. A tela fechada perde o que tinha digitado, como no bloqueio de sempre (a folha do Receber, as de dentro do
     /// envio). A aba e as pilhas de cada aba ficam. O envelope que chega com o app ja travado nao passa por aqui: espera o

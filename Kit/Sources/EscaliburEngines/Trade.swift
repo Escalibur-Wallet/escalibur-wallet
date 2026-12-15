@@ -417,6 +417,18 @@ public struct LimitOrderRequest: Sendable {
     /// e o minimo sao os da ordem que ja existe, e o prazo e o dela (`validFor` nao conta). O motor confere a ordem que ja
     /// existe antes de montar. Nunca junto com editar, renovar, a lista da fria ou a fria.
     public var twinOf: LimitTwinTarget?
+    /// Pentest de 15/12/2026, I3: "Renovar todas" conta o prazo (`validFor`) desta hora, uma so por rodada do lote e gravada com
+    /// os registros, e nao da hora em que cada bloco e assinado. Os blocos de uma rodada (e a retomada) dao os mesmos prazos,
+    /// e as ordens iguais repetidas continuam 2 minutos uma da outra (UIDs diferentes). nil: conta de agora, como sempre.
+    public var validFrom: Date?
+
+    /// I3: o prazo contado de `now` que vence no mesmo segundo que `validFrom` + `validFor` (meio segundo de folga para o
+    /// arredondamento para baixo do planejador). Sem `validFrom`, o `validFor` de sempre. Nunca acima do `validFor` (a folga
+    /// passaria dos 30 dias no mesmo segundo da base; o vencimento, arredondado para baixo, e o mesmo).
+    public func validFor(at now: Date) -> TimeInterval? {
+        guard let validFor, let validFrom else { return validFor }
+        return min(validFor, validFrom.timeIntervalSince1970.rounded(.down) + validFor + 0.5 - now.timeIntervalSince1970)
+    }
     /// A fria que nao monta a ordem da 1inch: so a CoW (`LimitOrderVenue.options` com `cold`).
     public var coldWithoutOneInch: Bool { signsOnColdDevice && !coldSignsOneInch }
     /// Renovando as gemeas de uma ordem nas duas: a faixa do invalidador da gemea antiga na 1inch (do registro do app). A
@@ -457,14 +469,36 @@ public struct LimitOrderRequest: Sendable {
         /// XRP Ledger e Stellar: os ativos (`Asset.id`) cuja linha de confianca um plano anterior da lista ja abre: esta nao
         /// abre de novo.
         public let trustlinesAhead: Set<String>
+        /// "Renovar todas" na quente (pedido do dono, 14/12/2026), so EVM. A 1inch tem o seu proprio spender (o contrato dela):
+        /// o que as outras ordens novas do lote vendem do mesmo token NA 1INCH entra na soma das abertas dela (saldo e
+        /// autorizacao exata ao contrato da 1inch), separado de `othersSelling`, que e so o da CoW (o VaultRelayer).
+        public let oneInchOthersSelling: BigUInt
+        /// Um plano anterior do lote ja autoriza a soma deste token ao contrato da 1inch: este nao autoriza de novo.
+        public let oneInchAllowanceCoveredByEarlier: Bool
+        /// As faixas do invalidador da 1inch que os planos anteriores do lote ja tomaram: a faixa nova nunca e uma delas
+        /// (somadas as faixas que o app ja conhece). O lote ainda confere, depois de montar, que nenhuma se repete.
+        public let oneInchSlotsAhead: Set<UInt64>
+        /// Os UIDs das ordens ANTIGAS da CoW das outras linhas do lote, ja com o cancelamento provado por quem monta o lote
+        /// (`RenewBatchComposer`). Cancelamento fora da cadeia: a CoW deixa de lista-las na hora; se alguma ainda aparecer
+        /// como aberta na lista da CoW, a lista e a prova discordam, e o plano e recusado (nunca contar a antiga E a nova na
+        /// autorizacao exata ao VaultRelayer).
+        public let replacedAlso: [String]
+        /// "Renovar todas" (15/12/2026): as leituras da 1inch da volta da montagem (`OneInchRoundReads`), as mesmas para todas
+        /// as ordens da volta. nil: cada plano le as dele, como uma ordem so.
+        var oneInchReads: OneInchRoundReads?
 
         public init(othersSelling: BigUInt, allowanceCoveredByEarlier: Bool, plannedAhead: UInt64, objectsAhead: UInt32 = 0,
-                    trustlinesAhead: Set<String> = []) {
+                    trustlinesAhead: Set<String> = [], oneInchOthersSelling: BigUInt = 0, oneInchAllowanceCoveredByEarlier: Bool = false,
+                    oneInchSlotsAhead: Set<UInt64> = [], replacedAlso: [String] = []) {
             self.othersSelling = othersSelling
             self.allowanceCoveredByEarlier = allowanceCoveredByEarlier
             self.plannedAhead = plannedAhead
             self.objectsAhead = objectsAhead
             self.trustlinesAhead = trustlinesAhead
+            self.oneInchOthersSelling = oneInchOthersSelling
+            self.oneInchAllowanceCoveredByEarlier = oneInchAllowanceCoveredByEarlier
+            self.oneInchSlotsAhead = oneInchSlotsAhead
+            self.replacedAlso = replacedAlso
         }
     }
 
@@ -545,16 +579,34 @@ public struct OneInchCancelReference: Sendable, Equatable {
 /// prova ja foi lida nesta revisao.
 public struct CoWCancelReference: Sendable, Equatable {
     public let uid: [UInt8]
+    /// Na rede: a transacao `invalidateOrder`. Fora da cadeia: vazio (nao ha transacao).
     public let transaction: String
     public let base: CoWCancelBase?
     public var proved: Bool
+    /// "Renovar todas" na quente (pedido do dono, 14/12/2026): o cancelamento FORA DA CADEIA (`OrderCancellations` assinado,
+    /// aceito pela API da CoW), e a hora em que foi aceito (a maior entre o relogio do aparelho e a hora da rede lida logo
+    /// depois). nil: o cancelamento na rede de sempre. A prova dos dois e diferente e nunca se mistura
+    /// (`TradeEngine.requireCoWCancelled` escolhe pela referencia): o fora da cadeia nunca passa por prova da rede.
+    public let offchainAcceptedAt: Date?
 
     public init(uid: [UInt8], transaction: String, base: CoWCancelBase?, proved: Bool = false) {
         self.uid = uid
         self.transaction = transaction
         self.base = base
         self.proved = proved
+        self.offchainAcceptedAt = nil
     }
+
+    /// O cancelamento fora da cadeia, aceito pela CoW em `acceptedAt`: sem transacao, sem base, sem prova lida.
+    public init(offchainUID uid: [UInt8], acceptedAt: Date) {
+        self.uid = uid
+        self.transaction = ""
+        self.base = nil
+        self.proved = false
+        self.offchainAcceptedAt = acceptedAt
+    }
+
+    public var isOffchain: Bool { offchainAcceptedAt != nil }
 
     /// O UID em hex minusculo com `0x`, como nos registros.
     public var uidText: String { Hex.encode(uid, prefix: true).lowercased() }
@@ -646,6 +698,21 @@ public struct OneInchSigning: Sendable, Equatable {
         self.record = record
         self.twin = twin
     }
+
+    /// O que gravar ANTES do envio (14/12/2026): o registro e a gemea marcados como nao enviados (`OneInchOrderRecord.attempted`
+    /// falso). Morto o processo antes do POST, a proxima leitura os tira, em vez de mostrar uma ordem que ninguem recebeu.
+    public var markedUnsent: OneInchSigning { marked(false) }
+
+    /// O que gravar logo antes do POST a 1inch (o `beforeOneInch` do envio) e depois dele: a ordem pode estar com ela.
+    public var markedAttempted: OneInchSigning { marked(true) }
+
+    private func marked(_ attempted: Bool) -> OneInchSigning {
+        var record = record
+        record.attempted = attempted
+        var twin = twin
+        twin?.oneInchAttempted = attempted
+        return OneInchSigning(record: record, twin: twin)
+    }
 }
 
 /// Os registros de ordens da 1inch (e das gemeas) que o app nao conseguiu gravar, nem antes nem depois do envio, na memoria
@@ -657,8 +724,13 @@ public final class OneInchSigningMemory: @unchecked Sendable {
 
     private let lock = NSLock()
     private var kept: [String: (signing: OneInchSigning, chain: Chain)] = [:]
+    /// Os envios da 1inch deste processo (`OneInchOrderRecords.SendState`): o que separa o registro gravado antes de um envio
+    /// em curso do de um envio que nunca chegou a 1inch.
+    private let sendState: OneInchOrderRecords.SendState
 
-    public init() {}
+    public init(sendState: OneInchOrderRecords.SendState = .shared) {
+        self.sendState = sendState
+    }
 
     public func remember(_ signing: OneInchSigning, chain: Chain) {
         lock.withLock { kept[signing.record.orderHash] = (signing, chain) }
@@ -673,16 +745,23 @@ public final class OneInchSigningMemory: @unchecked Sendable {
         lock.withLock { Array(kept.values) }
     }
 
-    /// As gemeas guardadas mais as da memoria que ainda nao estao nelas.
+    /// As gemeas guardadas mais as da memoria que ainda nao estao nelas. Sem as que ligam uma ordem da 1inch que nunca saiu
+    /// do aparelho (`OneInchOrderRecords.neverSent`, 14/12/2026): todo leitor do app passa por aqui (a lista, a edicao, o
+    /// "Renovar todas", o envio, o cancelamento), e nenhum liga a da CoW a uma ordem que ninguem recebeu.
     public func twins(adding stored: [DualLimitTwin]) -> [DualLimitTwin] {
         let known = Set(stored.map(\.id))
-        return stored + pending().compactMap(\.signing.twin).filter { !known.contains($0.id) }
+        return (stored + pending().compactMap(\.signing.twin).filter { !known.contains($0.id) })
+            .filter { !OneInchOrderRecords.neverSent($0, state: sendState) }
     }
 
-    /// Os registros guardados mais os da memoria que ainda nao estao neles.
+    /// Os registros guardados mais os da memoria que ainda nao estao neles. Sem os de uma ordem que nunca saiu do aparelho
+    /// (`OneInchOrderRecords.neverSent`, 14/12/2026): nenhum leitor do app (a lista, as somas do saldo e da autorizacao, as
+    /// faixas conhecidas, o "Renovar todas", o cancelamento) a trata como uma ordem na 1inch. O de um envio em curso neste
+    /// processo, ou ja tentado, continua, como sempre.
     public func records(adding stored: [OneInchOrderRecord]) -> [OneInchOrderRecord] {
         let known = Set(stored.map(\.orderHash))
-        return stored + pending().map(\.signing.record).filter { !known.contains($0.orderHash) }
+        return (stored + pending().map(\.signing.record).filter { !known.contains($0.orderHash) })
+            .filter { !OneInchOrderRecords.neverSent($0, state: sendState) }
     }
 
     /// Ao travar e ao apagar tudo.
@@ -704,11 +783,16 @@ public struct TradeRefusedForSure: LocalizedError, Equatable, Sendable {
     /// Quem parou foi o dono, pelo "Cancelar" da tela de envio da ordem limite (`LimitSubmitStop`), antes de a ordem ir a
     /// qualquer livro. O mesmo caminho da recusa certa antes de a ordem sair do aparelho; so o titulo da tela muda.
     public let stoppedByOwner: Bool
-    public init(reason: String, notes: [String] = [], signedOrder: OpenOrder? = nil, stoppedByOwner: Bool = false) {
+    /// G2 do "Renovar todas" (pedido do dono, 14/12/2026): a recusa foi o HTTP 429 da 1inch (pressa demais), e nada foi
+    /// aceito. Para os fluxos de uma ordem nada muda: e a mesma recusa, com o mesmo texto e o mesmo caminho. So o envio em lote
+    /// (`RenewBatchSender`) le esta marca: espera, confere que a ordem nao esta no livro e envia de novo.
+    public let rateLimited: Bool
+    public init(reason: String, notes: [String] = [], signedOrder: OpenOrder? = nil, stoppedByOwner: Bool = false, rateLimited: Bool = false) {
         self.reason = reason
         self.notes = notes
         self.signedOrder = signedOrder
         self.stoppedByOwner = stoppedByOwner
+        self.rateLimited = rateLimited
     }
     public var errorDescription: String? { reason }
 }
@@ -792,30 +876,38 @@ public struct TradeSubmission: Sendable, Equatable {
     /// O cancelamento da CoW na rede enviado (`invalidateOrder`): a transacao e a base, para a prova de que a ordem nao
     /// executou antes (a etapa 2 da edicao e o vigia das gemeas).
     public let cowCancels: [CoWCancelReference]
+    /// O cancelamento FORA DA CADEIA da CoW aceito pela API (`OrderCancellations`), uma referencia por UID, com a hora
+    /// (`CoWCancelReference.offchainAcceptedAt`). Separado de `cowCancels` de proposito: quem grava `cowCancels` como
+    /// `invalidateOrder` (o registro das gemeas, a etapa 2 da edicao) nunca recebe um cancelamento sem transacao.
+    public let cowOffchainCancels: [CoWCancelReference]
 
     public init(ids: [String], note: String? = nil, twin: DualLimitTwin? = nil, signedOrder: OpenOrder? = nil,
-                oneInchCancels: [OneInchCancelReference] = [], cowCancels: [CoWCancelReference] = []) {
+                oneInchCancels: [OneInchCancelReference] = [], cowCancels: [CoWCancelReference] = [],
+                cowOffchainCancels: [CoWCancelReference] = []) {
         self.ids = ids
         self.note = note
         self.twin = twin
         self.signedOrder = signedOrder
         self.oneInchCancels = oneInchCancels
         self.cowCancels = cowCancels
+        self.cowOffchainCancels = cowOffchainCancels
     }
 }
 
 /// Em que passo esta o envio de uma ordem limite (pedido do dono, 09/12/2026): a espera da autorizacao parecia travada com um
 /// titulo so. A contagem e a dos passos reais desta ordem: cada transacao de antes (a autorizacao, o embrulho do nativo) e cada
-/// envio a um livro. A espera da confirmacao fica no passo da ultima transacao enviada (as de antes confirmam juntas). Com um
-/// passo so (a ordem sem nada antes, num livro), sem contagem. A mesma no iOS e no Android; a etapa da edicao ("Etapa 2 de 2")
-/// e outra coisa e fica acima, como sempre.
+/// envio a um livro. A espera da confirmacao e um passo proprio, logo depois das transacoes de antes (14/12/2026: antes ficava
+/// no numero da ultima, e o "2 de 4" parado por minutos parecia a segunda autorizacao travada), com a nota de que pode levar
+/// minutos (`note`). Com um passo so (a ordem sem nada antes, num livro), sem contagem. A mesma no iOS e no Android; a etapa da
+/// edicao ("Etapa 2 de 2") e outra coisa e fica acima, como sempre.
 public struct LimitSubmitProgress: Sendable, Equatable {
     public enum Step: Sendable, Equatable {
         /// A autorizacao do token (ou o `approve(0)` antes dela) indo para a rede.
         case approving
         /// O embrulho da moeda nativa indo para a rede.
         case wrapping(native: String, wrapped: String)
-        /// Esperando as transacoes de antes confirmarem na rede (a mesma regra de sempre, todas ao mesmo tempo).
+        /// Esperando as transacoes de antes confirmarem na rede (a mesma regra de sempre; `waitForConfirmations` pergunta pela
+        /// ultima e depois, uma vez, pelas outras).
         case confirming
         /// A ordem assinada indo para o livro (so na CoW, ou so na 1inch).
         case sending
@@ -849,6 +941,13 @@ public struct LimitSubmitProgress: Sendable, Equatable {
     /// "1 de 2"; nil com um passo so.
     public var count: String? {
         total > 1 ? kitText("\(index) de \(total)") : nil
+    }
+
+    /// A nota embaixo do titulo, quando o passo tem uma propria (14/12/2026); nil, a nota de sempre da tela de envio. A espera
+    /// da confirmacao diz que pode levar minutos: a nota de antes ("leva alguns segundos") fazia a espera longa da rede lenta
+    /// parecer travada. A mesma no iOS e no Android.
+    public var note: String? {
+        step == .confirming ? kitText("Pode levar alguns minutos quando a rede está lenta. Não feche o app até terminar.") : nil
     }
 
     /// O "Cancelar" vale neste passo (`LimitSubmitStop`)? So nos passos de antes de a ordem ir a um livro: a autorizacao, o
@@ -924,8 +1023,9 @@ public struct OpenOrder: Sendable, Equatable, Identifiable {
     /// cancelamento na cadeia e a retirada da autorizacao, ate vencer; so deixa de contar no que esta preso
     /// (`SignedOrders.locked`), e a resposta e perguntada de novo a cada 5 minutos.
     public var refusedByBook = false
-    /// Na da 1inch: a ordem assinada, do registro local do app (`OneInchOrderRecord`), com o hash refeito. O cancelamento na
-    /// rede sai dela, sem a 1inch listar a ordem (revisao de seguranca de 07/12/2026).
+    /// Na da 1inch: a ordem assinada, do registro local do app (`OneInchOrderRecord`, com o hash refeito) ou da lista da 1inch
+    /// (conferida). O cancelamento na rede sai dela, sem pedir a 1inch de novo (revisao de seguranca de 07/12/2026; a da lista
+    /// desde o pentest de 15/12/2026, B4).
     public var oneInchOrder: OneInchOrder?
     /// Na da 1inch sem registro nem lista (uma gemea de antes desta versao, com a 1inch sem responder): os traits refeitos do
     /// registro das gemeas (prazo e faixa). O cancelamento (`cancelOrders`, so o nonce conta no contrato) sai deles.
@@ -1094,6 +1194,14 @@ public protocol TradeEngine: Sendable {
     /// o pedido (e nenhum passo dele e `cancellable`, porque ele nao avisa passos).
     func submit(_ signed: [SignedTransaction], plan: SigningPlan, beforeOneInch: @escaping @Sendable () async -> Void,
                 progress: @escaping @Sendable (LimitSubmitProgress) -> Void, stop: LimitSubmitStop?) async throws -> TradeSubmission
+    /// O mesmo, com a trava da gravacao antes da 1inch (revisao de 14/12/2026): `oneInchGate` roda onde roda o
+    /// `beforeOneInch` e devolve se o app gravou o registro da ordem como enviado (`OneInchSigning.markedAttempted`). Falso
+    /// no primeiro envio: a ordem NAO vai a 1inch (nas duas, fica so na CoW; so na 1inch, a recusa certa de que nao saiu), e
+    /// o motor diz que ela nao saiu do aparelho (`oneInchLeftDevice` falso), para o app tirar o registro gravado antes. Assim
+    /// nenhuma ordem chega a 1inch sem a marca gravada. Os fluxos do `beforeOneInch` seguem como sempre (a trava deles e
+    /// sempre verdadeira).
+    func submit(_ signed: [SignedTransaction], plan: SigningPlan, oneInchGate: @escaping @Sendable () async -> Bool,
+                progress: @escaping @Sendable (LimitSubmitProgress) -> Void, stop: LimitSubmitStop?) async throws -> TradeSubmission
     var supportsLimitOrders: Bool { get }
     /// O que os livros da ordem limite dizem deste par, por leitura publica e antes de qualquer assinatura
     /// (`LimitOrderPairSupport`): a tela pergunta ao escolher o par no modo Limite, mostra o motivo e tira das opcoes o livro
@@ -1124,6 +1232,10 @@ public protocol TradeEngine: Sendable {
     /// O que gravar antes de a ordem da 1inch deste plano sair (o registro dela e, nas duas, o das gemeas): o app grava com o
     /// aparelho destravado, antes de enviar. nil fora de um plano com ordem da 1inch.
     func oneInchSigning(plan: SigningPlan, signed: [SignedTransaction]) async -> OneInchSigning?
+    /// O cancelamento da 1inch deste plano (`planOneInchCancel`), ja assinado e ANTES de transmitir ("Renovar todas",
+    /// 14/12/2026): a transacao (o id da assinada) e a base de cada ordem dele, para o app gravar no registro da troca
+    /// (`LimitReplacements.updatingOneInchCancel`) antes de a transacao sair. Vazio fora de um cancelamento da 1inch.
+    func oneInchCancelReferences(plan: SigningPlan, signed: [SignedTransaction]) async -> [OneInchCancelReference]
     /// A ordem da 1inch deste plano saiu (ou pode ter saido) do aparelho? false so quando o motor sabe que nao: o envio parou
     /// antes (a autorizacao falhou, a CoW recusou a dela). O app tira o registro gravado antes de enviar. Sem saber, true.
     func oneInchLeftDevice(plan: SigningPlan) async -> Bool
@@ -1143,6 +1255,9 @@ public protocol TradeEngine: Sendable {
     func requireCoWCancelled(account: DerivedAccount, cancel: CoWCancelReference?, shownSold: BigUInt) async throws -> CoWCancelCheck
     /// A hora da rede: o menor tempo do ultimo bloco de duas fontes. nil sem resposta, ou na rede sem essa leitura.
     func chainTime() async -> Date?
+    /// A hora da rede para o aceite de um cancelamento fora da cadeia: o MAIOR tempo do ultimo bloco de duas fontes que
+    /// concordam (pentest de 15/12/2026, A12). So para anotar a hora do aceite; prazo e vencimento usam `chainTime`.
+    func acceptanceChainTime() async -> Date?
     /// A faixa da 1inch, estrita: as duas fontes iguais; fontes discordando, erro (o "Refazer quando vencer").
     func oneInchSlotStateStrict(account: DerivedAccount, slot: UInt64) async throws -> OneInchNonces.SlotState
     /// O `filledAmount(uid)` da ordem da CoW na rede, estrito: as duas fontes iguais (o maximo: cancelada na rede).
@@ -1197,6 +1312,45 @@ public protocol TradeEngine: Sendable {
     /// ordem em duas consultas espacadas)? So leitura publica. O padrao, e qualquer duvida: `false` (continua contando
     /// como presa).
     func bookRefusesForGood(_ order: OpenOrder) async -> Bool
+
+    // "Renovar todas" em lote na quente (pedido do dono, 14/12/2026). Fora da EVM, o padrao recusa antes de montar.
+    /// O cancelamento fora da cadeia da CoW de varias ordens numa assinatura so (`OrderCancellations`, ate 128 UIDs).
+    func planCoWOffchainCancellation(walletID: UUID, account: DerivedAccount, uids: [String]) async throws -> SigningPlan
+    /// Envia o cancelamento fora da cadeia assinado e diz o que a CoW respondeu, sem juntar os casos: aceito (uma referencia
+    /// por UID, com a hora do aceite), recusado com certeza (nada foi cancelado), ou sem resposta certa (pode ter sido).
+    func submitCoWOffchainCancellation(_ signed: [SignedTransaction], plan: SigningPlan) async -> CoWOffchainCancelOutcome
+    /// O cancelamento na rede de varias ordens da 1inch numa transacao so (`cancelOrders`, ate 62).
+    func planOneInchCancellation(_ orders: [OpenOrder], walletID: UUID, account: DerivedAccount,
+                                 nonceQueue: PendingNonceQueue?) async throws -> SigningPlan
+}
+
+/// O que a CoW respondeu ao cancelamento fora da cadeia ("Renovar todas", 14/12/2026).
+public enum CoWOffchainCancelOutcome: Sendable, Equatable {
+    /// Aceito: uma referencia por UID (`CoWCancelReference(offchainUID:acceptedAt:)`), com a hora do aceite pela rede.
+    case accepted([CoWCancelReference])
+    /// Aceito, mas a hora da rede nao veio (correcao E de 14/12/2026): nada vira hora do aceite, porque o relogio do aparelho
+    /// sozinho (atrasado) encurtaria a folga da prova. Os UIDs aceitos (hex minusculo com `0x`); a marca do registro fica sem
+    /// hora, e a espera anota quando a API mostrar a ordem cancelada e a rede der a hora (`RenewOffchainMarker`).
+    case acceptedWithoutTime([String])
+    /// Recusado com certeza (4xx da CoW, ou parado antes de sair do aparelho): nada foi cancelado.
+    case refused(String)
+    /// Sem resposta certa: pode ter sido cancelado. Nunca vira "aceito" sem a API mostrar a ordem cancelada depois.
+    case uncertain(String)
+}
+
+extension TradeEngine {
+    public func planCoWOffchainCancellation(walletID: UUID, account: DerivedAccount, uids: [String]) async throws -> SigningPlan {
+        throw SendEngineError.message(kitText("Não foi possível cancelar a ordem agora. Tente de novo em instantes."))
+    }
+
+    public func submitCoWOffchainCancellation(_ signed: [SignedTransaction], plan: SigningPlan) async -> CoWOffchainCancelOutcome {
+        .refused(kitText("Não foi possível cancelar a ordem agora. Tente de novo em instantes."))
+    }
+
+    public func planOneInchCancellation(_ orders: [OpenOrder], walletID: UUID, account: DerivedAccount,
+                                        nonceQueue: PendingNonceQueue?) async throws -> SigningPlan {
+        throw SendEngineError.message(kitText("Não foi possível cancelar a ordem agora. Tente de novo em instantes."))
+    }
 }
 
 extension TradeEngine {
@@ -1234,6 +1388,8 @@ extension TradeEngine {
 
     public func oneInchSigning(plan: SigningPlan, signed: [SignedTransaction]) async -> OneInchSigning? { nil }
 
+    public func oneInchCancelReferences(plan: SigningPlan, signed: [SignedTransaction]) async -> [OneInchCancelReference] { [] }
+
     public func oneInchLeftDevice(plan: SigningPlan) async -> Bool { true }
 
     public func oneInchOrders(plan: SigningPlan) async -> [OneInchOrder] { [] }
@@ -1251,6 +1407,8 @@ extension TradeEngine {
     }
 
     public func chainTime() async -> Date? { nil }
+
+    public func acceptanceChainTime() async -> Date? { await chainTime() }
 
     public func oneInchSlotStateStrict(account: DerivedAccount, slot: UInt64) async throws -> OneInchNonces.SlotState {
         try await oneInchSlotState(account: account, slot: slot)
@@ -1281,6 +1439,12 @@ extension TradeEngine {
     public func submit(_ signed: [SignedTransaction], plan: SigningPlan, beforeOneInch: @escaping @Sendable () async -> Void,
                        progress: @escaping @Sendable (LimitSubmitProgress) -> Void, stop: LimitSubmitStop?) async throws -> TradeSubmission {
         try await submit(signed, plan: plan, beforeOneInch: beforeOneInch, progress: progress)
+    }
+
+    /// O padrao (motores sem a 1inch): a trava roda no lugar do `beforeOneInch`, e o envio e o de sempre.
+    public func submit(_ signed: [SignedTransaction], plan: SigningPlan, oneInchGate: @escaping @Sendable () async -> Bool,
+                       progress: @escaping @Sendable (LimitSubmitProgress) -> Void, stop: LimitSubmitStop?) async throws -> TradeSubmission {
+        try await submit(signed, plan: plan, beforeOneInch: { _ = await oneInchGate() }, progress: progress, stop: stop)
     }
 
     public func planCancel(

@@ -92,6 +92,7 @@
 		2B22CF873363C75A806C3840 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 78634956566339609C141332 /* InfoPlist.xcstrings */; };
 		2B7D1924584F59B5A34E21BF /* WelcomeHero.swift in Sources */ = {isa = PBXBuildFile; fileRef = F13E8C064AAD0D29E02AF5B1 /* WelcomeHero.swift */; };
 		2B96C5E95A3182AD593E2895 /* LimitRenewalPrompt.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCCB20AFE4A43091DEB9D551 /* LimitRenewalPrompt.swift */; };
+		12E68EF5F304C62D5D36E980 /* RenewAllFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3407BC86936BCC795A46A64B /* RenewAllFlow.swift */; };
 		2BAE7BAE0F581BD02FCA5F1C /* VoiceListeningPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE76619E0AC218A55627033C /* VoiceListeningPanel.swift */; };
 		2CE404E9CC73E788EDAF07A6 /* SecureCaptureContainer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27A65F533EF779F32726DDF8 /* SecureCaptureContainer.swift */; };
 		2D262BBB1C50196581606B4C /* QRScannerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7543B278315E1446160A8DAF /* QRScannerSheet.swift */; };
@@ -210,6 +211,7 @@
 		62A73934EFCC1BCF7C7F188F /* EnvelopeLookTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3475ED4BAF37DB955E275654 /* EnvelopeLookTests.swift */; };
 		62A8579070EFA93E70160352 /* UpdateGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 169BE54A34CA98272561BB9E /* UpdateGuard.swift */; };
 		62C0A787806566FDF4E2D9FD /* LimitRenewalPrompt.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCCB20AFE4A43091DEB9D551 /* LimitRenewalPrompt.swift */; };
+		F63D3A44C053AC3F2B1D9113 /* RenewAllFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3407BC86936BCC795A46A64B /* RenewAllFlow.swift */; };
 		642009CFC063878B51E3AE1F /* VoiceGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = C114911EA7725CA6C7171D11 /* VoiceGate.swift */; };
 		646F46C479BB0A3FAC731D14 /* PassphraseGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A94C886D9AEDE00E2F9D99D5 /* PassphraseGate.swift */; };
 		64E1F92555E449F1E158EE6A /* TokenMarks.swift in Sources */ = {isa = PBXBuildFile; fileRef = C89672710E00E2856C3A1EB7 /* TokenMarks.swift */; };
@@ -375,6 +377,7 @@
 		AB2410337F3AC3B02CCD84B7 /* abertura-espada.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 765A48D3F3F874FF31B1B93D /* abertura-espada.mp4 */; };
 		AB7B23776FBF7C6424A8874C /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 8C9605AF6B0175CB6F7E648C /* PrivacyInfo.xcprivacy */; };
 		AD4A5C7FD936DD94FDAABC41 /* LimitRenewalPrompt.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCCB20AFE4A43091DEB9D551 /* LimitRenewalPrompt.swift */; };
+		22F9632443572F3409B0B5FC /* RenewAllFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3407BC86936BCC795A46A64B /* RenewAllFlow.swift */; };
 		AE3036B8CF8C35964AABDB4D /* Router.swift in Sources */ = {isa = PBXBuildFile; fileRef = C10914896D99BB58942178E3 /* Router.swift */; };
 		AED239380388E7CC897A7394 /* EscaliburWalletApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 355CF68861420A9DC552DF01 /* EscaliburWalletApp.swift */; };
 		AF87BCF0D106FE69FC8FFFDF /* ReceiveSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2CB54D5FE5615D8A3F582F8 /* ReceiveSheet.swift */; };
@@ -789,6 +792,7 @@
 		CC3D353EB5D825C3E1AE9273 /* ActivityDetailTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityDetailTests.swift; sourceTree = "<group>"; };
 		CCC223F64D98A451F9C2AFD2 /* ActivityView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityView.swift; sourceTree = "<group>"; };
 		CCCB20AFE4A43091DEB9D551 /* LimitRenewalPrompt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LimitRenewalPrompt.swift; sourceTree = "<group>"; };
+		3407BC86936BCC795A46A64B /* RenewAllFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RenewAllFlow.swift; sourceTree = "<group>"; };
 		CE4C1798A2E008CDBC7E2F8F /* MarketCoinActionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarketCoinActionsTests.swift; sourceTree = "<group>"; };
 		CED594CB5884DB17FE81B8D4 /* TradeComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TradeComponents.swift; sourceTree = "<group>"; };
 		D0E6EBFF95E21A9523382BC5 /* Format.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Format.swift; sourceTree = "<group>"; };
@@ -1014,6 +1018,7 @@
 				BA24AF34F52FE0713F3129C1 /* BridgeForm.swift */,
 				B219BABF4E367FFDCB8DC084 /* BridgeReviewFlow.swift */,
 				CCCB20AFE4A43091DEB9D551 /* LimitRenewalPrompt.swift */,
+				3407BC86936BCC795A46A64B /* RenewAllFlow.swift */,
 				5A61DBAE7E399CA79C1BFD46 /* OpenOrdersView.swift */,
 				64EDC4BD05696FA0BB3FB2BA /* OrderProgressViews.swift */,
 				CED594CB5884DB17FE81B8D4 /* TradeComponents.swift */,
@@ -1792,6 +1797,7 @@
 				7DE0BA46FE716C4FF72C7797 /* LegalDocumentView.swift in Sources */,
 				60902A1FF3A7C3A2DDD685E3 /* LimitOrderWatch.swift in Sources */,
 				62C0A787806566FDF4E2D9FD /* LimitRenewalPrompt.swift in Sources */,
+				F63D3A44C053AC3F2B1D9113 /* RenewAllFlow.swift in Sources */,
 				10DED371D2FDD4BC7B43D7BC /* LimitRenewals.swift in Sources */,
 				9986D9EFDDA8A570F1181D48 /* LiveCipher.swift in Sources */,
 				8941E2C98BBABFE99B7AFB1C /* LockView.swift in Sources */,
@@ -1960,6 +1966,7 @@
 				44F7B23C7156B3A731547853 /* LegalDocumentView.swift in Sources */,
 				AA25E14F8D0D75AF67AE1AF0 /* LimitOrderWatch.swift in Sources */,
 				2B96C5E95A3182AD593E2895 /* LimitRenewalPrompt.swift in Sources */,
+				12E68EF5F304C62D5D36E980 /* RenewAllFlow.swift in Sources */,
 				A335E5AC7F3F72E11AF612EC /* LimitRenewals.swift in Sources */,
 				D6C529A59F73DCC14215E013 /* LiveCipher.swift in Sources */,
 				59ECDCB1CFBA2364DA13E6B8 /* LockView.swift in Sources */,
@@ -2101,6 +2108,7 @@
 				21A2E4CF04770FD56E788AF9 /* LegalDocumentView.swift in Sources */,
 				FED80BD6CD59BD0A5511085C /* LimitOrderWatch.swift in Sources */,
 				AD4A5C7FD936DD94FDAABC41 /* LimitRenewalPrompt.swift in Sources */,
+				22F9632443572F3409B0B5FC /* RenewAllFlow.swift in Sources */,
 				A7C8693BD35C7E02E4191EDC /* LimitRenewals.swift in Sources */,
 				D7EEBC93C795C4E45FEEBEDD /* LiveCipher.swift in Sources */,
 				F6959527BC4CC168A38CFA35 /* LockView.swift in Sources */,

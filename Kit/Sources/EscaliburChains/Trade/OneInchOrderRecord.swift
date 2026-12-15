@@ -38,6 +38,18 @@ public struct OneInchOrderRecord: Codable, Equatable, Identifiable, Sendable {
     public var cancelTx: String?
     public var cancelBase: OneInchCancelBase?
     public var cancelProved: Bool?
+    /// A assinatura desta ordem pode ter saido do aparelho (14/12/2026)? O registro e gravado antes de qualquer envio (a
+    /// autorizacao, a espera da confirmacao, a CoW), e o app fechado ou morto no meio deixava uma "ordem da 1inch" que ninguem
+    /// recebeu: a faixa segue aberta na rede, e a lista a mostrava viva (o dono achava que estava nos dois livros, e o
+    /// cancelamento custava a taxa a toa).
+    /// - false: gravado antes do envio, e a assinatura ainda nao foi a 1inch. Vale so enquanto um envio deste processo o tem em
+    ///   curso (`OneInchOrderRecords.SendState`); fora disso, a assinatura so existiu na memoria de um processo que acabou, e
+    ///   o registro sai (`OneInchOrderRecords.neverSent`).
+    /// - true: gravado logo ANTES do POST a 1inch. Pode estar com ela (a resposta incerta e a razao de o registro existir).
+    /// - nil: os registros de antes desta versao e os gravados sem a marca (o lote do "Renovar todas"): pode ter saido, como
+    ///   sempre.
+    /// So passa de "nao saiu" para "pode ter saido", nunca o contrario (`OneInchOrderRecords.adding`).
+    public var attempted: Bool?
 
     public var id: String { orderHash }
 
@@ -91,9 +103,82 @@ public struct OneInchOrderRecord: Codable, Equatable, Identifiable, Sendable {
 
 /// Os registros das ordens da 1inch, as mesmas regras no iOS e no Android.
 public enum OneInchOrderRecords {
-    /// Guarda um registro: o mesmo hash guardado de novo nao duplica.
-    public static func adding(_ record: OneInchOrderRecord, to records: [OneInchOrderRecord]?) -> [OneInchOrderRecord] {
-        (records ?? []).filter { $0.orderHash != record.orderHash } + [record]
+    /// Guarda um registro: o mesmo hash guardado de novo nao duplica. A marca de que a ordem pode ter saido
+    /// (`attempted`, verdadeiro ou nil) nunca volta a "nao saiu": o "Enviar de novo" grava o registro outra vez antes do envio,
+    /// e a ordem ja pode estar com a 1inch desde a primeira tentativa (14/12/2026). Os registros que nunca sairam
+    /// (`neverSent`) saem junto.
+    public static func adding(_ record: OneInchOrderRecord, to records: [OneInchOrderRecord]?,
+                              state: SendState = .shared) -> [OneInchOrderRecord] {
+        var record = record
+        let list = records ?? []
+        if record.attempted == false, let stored = list.first(where: { $0.orderHash == record.orderHash }), stored.attempted != false {
+            record.attempted = stored.attempted
+        }
+        return list.filter { $0.orderHash != record.orderHash && !neverSent($0, state: state) } + [record]
+    }
+
+    /// O registro gravado antes do envio cuja assinatura nunca saiu do aparelho (14/12/2026): marcado como nao enviado
+    /// (`attempted` falso), sem envio deste processo em curso com ele e sem tentativa deste processo (`SendState`). A
+    /// assinatura so existiu na memoria do processo que montou o envio, e ninguem a recebeu: o registro nao e uma ordem, e
+    /// nenhum leitor o trata como uma (a lista, as somas do saldo e da autorizacao, as faixas conhecidas, as gemeas, o
+    /// "Renovar todas"). Os de antes desta versao (nil) e os tentados (verdadeiro) nunca entram aqui.
+    public static func neverSent(_ record: OneInchOrderRecord, state: SendState = .shared) -> Bool {
+        record.attempted == false && state.idle(record.orderHash)
+    }
+
+    /// O mesmo para o registro das gemeas, pela marca da ordem da 1inch dele (`DualLimitTwin.oneInchAttempted`).
+    public static func neverSent(_ twin: DualLimitTwin, state: SendState = .shared) -> Bool {
+        twin.oneInchAttempted == false && state.idle(twin.oneInchHash.lowercased())
+    }
+
+    /// Os envios da 1inch deste processo (14/12/2026): os hashes em curso (do comeco do envio ate a resposta) e os ja tentados
+    /// (a assinatura foi, ou pode ter ido, a 1inch). Nunca vai a disco: morto o processo, o registro gravado como nao enviado
+    /// e que nunca chegou a ser marcado como tentado e o de uma assinatura que ninguem recebeu. O app usa o do processo
+    /// (`shared`); os testes, cada motor o seu.
+    public final class SendState: @unchecked Sendable {
+        public static let shared = SendState()
+
+        private let lock = NSLock()
+        private var sending: [String: Int] = [:]
+        private var tried: Set<String> = []
+
+        public init() {}
+
+        /// O envio comecou (o motor, antes de qualquer transacao); `end` quando ele termina, de qualquer jeito.
+        public func begin(_ hash: String) {
+            lock.withLock { sending[hash.lowercased(), default: 0] += 1 }
+        }
+
+        public func end(_ hash: String) {
+            lock.withLock {
+                let key = hash.lowercased()
+                guard let count = sending[key] else { return }
+                sending[key] = count > 1 ? count - 1 : nil
+            }
+        }
+
+        /// A assinatura vai a 1inch agora (o motor, logo antes do POST): dali em diante, neste processo, a ordem pode estar
+        /// com ela, mesmo que a gravacao da marca no registro seja recusada.
+        /// Devolve se esta chamada anotou (o hash ainda nao estava como tentado).
+        @discardableResult
+        public func noteAttempted(_ hash: String) -> Bool {
+            lock.withLock { tried.insert(hash.lowercased()).inserted }
+        }
+
+        /// Pentest de 15/12/2026, N5: o envio que anotou o hash parou antes de sair do aparelho (`OneInchClientError.notSent`, no
+        /// primeiro envio): a ordem nunca foi tentada, e o hash deixa de contar como tentado neste processo. So quem anotou
+        /// (`noteAttempted` devolveu verdadeiro) chama.
+        public func forgetAttempt(_ hash: String) {
+            _ = lock.withLock { tried.remove(hash.lowercased()) }
+        }
+
+        /// Nenhum envio deste processo tem esta ordem em curso, e nenhum a tentou.
+        public func idle(_ hash: String) -> Bool {
+            lock.withLock {
+                let key = hash.lowercased()
+                return sending[key] == nil && !tried.contains(key)
+            }
+        }
     }
 
     /// O cancelamento na rede do registro com este hash (a transacao e a base); a prova volta a ser lida. Sem o registro, a
@@ -109,8 +194,9 @@ public enum OneInchOrderRecords {
 
     /// Os registros depois de uma leitura (a lista aberta): `closed`, os hashes que o motor viu encerrados (a faixa fechada
     /// na rede, as duas fontes, ou o prazo passado). Esses saem; o resto fica como esta (um registro gravado durante a leitura
-    /// nao some). Nada fica de uma carteira fora de `wallets`.
-    public static func afterRead(_ current: [OneInchOrderRecord], closed: Set<String>, wallets: Set<UUID>) -> [OneInchOrderRecord] {
-        current.filter { wallets.contains($0.walletID) && !closed.contains($0.orderHash) }
+    /// nao some). Nada fica de uma carteira fora de `wallets`. Os que nunca sairam do aparelho (`neverSent`) saem tambem.
+    public static func afterRead(_ current: [OneInchOrderRecord], closed: Set<String>, wallets: Set<UUID>,
+                                 state: SendState = .shared) -> [OneInchOrderRecord] {
+        current.filter { wallets.contains($0.walletID) && !closed.contains($0.orderHash) && !neverSent($0, state: state) }
     }
 }

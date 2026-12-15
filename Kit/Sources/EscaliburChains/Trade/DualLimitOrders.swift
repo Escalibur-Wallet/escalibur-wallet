@@ -238,17 +238,17 @@ public enum LimitOrderVenue: String, Sendable, CaseIterable, Codable {
     ///
     /// `support`: o que os livros disseram deste par (`LimitOrderPairSupport`). A CoW que nao negocia o token sai, e com
     /// ela "Nas duas"; o token comprado que cobra taxa em cada transferencia nao tem livro nenhum (lista vazia: a tela nao
-    /// oferece ordem limite, e o motor recusa).
+    /// oferece ordem limite, e o motor recusa). Desde 15/12/2026, a 1inch tambem sai sozinha: o comprado fora da lista com
+    /// taxa (ou sem a sonda responder) e a CoW cotando, so a CoW (`oneInchTrades`).
     public static func options(chain: Chain, sell: Asset?, buy: Asset?, cold: Bool, editing: Bool = false,
                                support: LimitOrderPairSupport = .open) -> [LimitOrderVenue] {
-        guard support != .transferFee else { return [] }
-        let cowTrades = support == .open
+        let cowTrades = support.cowTrades
         guard !cold, !editing, OneInchProtocol.supports(chain) else { return cowTrades ? [.cow] : [] }
         let nativeBuy = buy?.kind == .native
         let nativeSell = sell?.kind == .native
         var out: [LimitOrderVenue] = []
-        if cowTrades, OneInchProtocol.supportsDual(chain), !nativeBuy { out.append(.both) }
-        if !nativeBuy, !nativeSell { out.append(.oneInch) }
+        if cowTrades, support.oneInchTrades, OneInchProtocol.supportsDual(chain), !nativeBuy { out.append(.both) }
+        if support.oneInchTrades, !nativeBuy, !nativeSell { out.append(.oneInch) }
         return out + (cowTrades ? [.cow] : [])
     }
 
@@ -259,7 +259,7 @@ public enum LimitOrderVenue: String, Sendable, CaseIterable, Codable {
     public static func effective(_ chosen: LimitOrderVenue, chain: Chain, sell: Asset?, buy: Asset?, cold: Bool,
                                  editing: Bool = false, support: LimitOrderPairSupport = .open) -> LimitOrderVenue {
         let offered = options(chain: chain, sell: sell, buy: buy, cold: cold, editing: editing, support: support)
-        return offered.contains(chosen) ? chosen : (support == .open ? .cow : offered.first ?? .cow)
+        return offered.contains(chosen) ? chosen : (support.cowTrades ? .cow : offered.first ?? .cow)
     }
 }
 
@@ -275,13 +275,62 @@ public enum LimitOrderPairSupport: String, Sendable, Codable, Equatable {
     case transferFeeOnSell
     /// A CoW recusa, e o token COMPRADO cobra taxa em cada transferencia: a FeeTaker da 1inch recebe menos do que repassa,
     /// e o preenchimento reverte (`TransferFeeProbe`). Nenhum livro executa.
+    /// Tambem sem pergunta a ninguem: o token da lista do app que cobra taxa (`TokenRegistry.transferFeeContracts`), o
+    /// mesmo para todo dono (15/12/2026).
     case transferFee
+    /// O token COMPRADO esta fora da lista do app e a sonda da taxa nao respondeu (rede que falhou, fontes que discordam,
+    /// sem par para medir), com a CoW recusando ou sem resposta (15/12/2026). Antes a duvida virava `cowRefuses` e a ordem
+    /// saia na 1inch, que nunca executa com a taxa: nenhum livro ate a sonda responder, e a resposta nunca e guardada.
+    case transferFeeUnchecked
+    /// O comprado fora da lista do app cobra taxa (a sonda mediu) e a CoW cota o par (15/12/2026): a 1inch nunca executa,
+    /// a CoW sim. So a CoW, com o aviso.
+    case transferFeeCoWOnly
+    /// O comprado fora da lista, a sonda sem resposta agora e a CoW cotando (15/12/2026): so a CoW ate a sonda responder
+    /// (a tela pergunta de novo, `checksAgain`; nada e guardado).
+    case transferFeeUncheckedCoWOnly
+    /// O comprado fora da lista numa rede onde a sonda nao existe na carteira (sem a v2, `TransferFeeProbe.Answer`), e a
+    /// CoW sem cotar (15/12/2026): nenhum livro, e tentar de novo nao muda.
+    case transferFeeUncheckable
+    /// O mesmo para o token sem par v2 com a moeda embrulhada (ou com tao pouco no par que a sonda nao mede).
+    case transferFeeUncheckableToken
+    /// A sonda nunca responde para este comprado (a rede ou o token, como os dois acima), mas a CoW cota: so a CoW.
+    case transferFeeUncheckableCoWOnly
+
+    /// A CoW executa a ordem deste par (15/12/2026): o de sempre, e os casos "so a CoW" do comprado com taxa ou sem medida.
+    public var cowTrades: Bool {
+        switch self {
+        case .open, .transferFeeCoWOnly, .transferFeeUncheckedCoWOnly, .transferFeeUncheckableCoWOnly: return true
+        case .cowRefuses, .transferFeeOnSell, .transferFee, .transferFeeUnchecked, .transferFeeUncheckable, .transferFeeUncheckableToken: return false
+        }
+    }
+
+    /// A 1inch pode executar a ordem deste par: nunca com o comprado que cobra taxa ou sem a taxa conferida.
+    public var oneInchTrades: Bool {
+        switch self {
+        case .open, .cowRefuses, .transferFeeOnSell: return true
+        default: return false
+        }
+    }
+
+    /// A sonda nao respondeu agora e pode responder na proxima: a tela pergunta de novo (iOS e Android). Os casos
+    /// permanentes (`transferFeeUncheckable...`) nao.
+    public var checksAgain: Bool { self == .transferFeeUnchecked || self == .transferFeeUncheckedCoWOnly }
 
     /// Editar e Renovar, antes de cancelar a ordem antiga: a CoW nao respondeu se negocia o par da ordem nova. A antiga
     /// nao e cancelada (o mesmo texto no iOS e no Android).
     public static let unanswered = kitText("Não deu para conferir com a CoW agora. Tente de novo.")
 
-    /// O aviso da tela e a recusa do motor; `nil` sem nada a dizer. `oneInchOffered`: "So 1inch" esta entre as opcoes
+    /// A tela ainda espera a resposta dos livros para este par e o botao nao cria a ordem limite (15/12/2026): so quando
+    /// o token comprado esta fora da lista do app ou e da lista que cobra taxa. Os pares comuns da lista seguem como antes
+    /// (o botao nao espera). A mesma regra no iOS e no Android.
+    public static func awaitsAnswer(chain: Chain?, buy: Asset?) -> Bool {
+        guard let chain, chain.family == .evm, let buy, buy.chainID == chain.id, case .token(let contract) = buy.kind else { return false }
+        return TokenRegistry.find(chainID: chain.id, contract: contract) == nil
+            || TokenRegistry.chargesTransferFee(chainID: chain.id, contract: contract)
+    }
+
+    /// O aviso da tela e a recusa do motor; `nil` sem nada a dizer. Nos tres "so pela CoW" de um comprado que cobra (ou pode
+    /// cobrar) taxa, a frase do minimo antes da taxa do token (pentest de 15/12/2026, B7). `oneInchOffered`: "So 1inch" esta entre as opcoes
     /// desta ordem (`LimitOrderVenue.options`).
     public func notice(oneInchOffered: Bool) -> String? {
         switch self {
@@ -289,6 +338,18 @@ public enum LimitOrderPairSupport: String, Sendable, Codable, Equatable {
             return nil
         case .transferFee:
             return kitText("Este token cobra taxa em cada transferência. A CoW e a 1inch não executam ordem limite com ele. Use a troca imediata.")
+        case .transferFeeUnchecked:
+            return kitText("Não deu para conferir se este token cobra taxa na transferência. Tente de novo.")
+        case .transferFeeCoWOnly:
+            return kitText("Este token cobra taxa em cada transferência. A 1inch não executa ordem limite com ele, então a ordem vai só pela CoW. O mínimo mostrado é antes da taxa do próprio token: pode chegar menos que ele.")
+        case .transferFeeUncheckedCoWOnly:
+            return kitText("Não deu para conferir se este token cobra taxa na transferência. Enquanto isso, a ordem vai só pela CoW. O mínimo mostrado é antes da taxa do próprio token: pode chegar menos que ele.")
+        case .transferFeeUncheckable:
+            return kitText("Nesta rede a carteira não consegue conferir se este token cobra taxa na transferência, então não cria ordem limite de compra dele. Use a troca imediata.")
+        case .transferFeeUncheckableToken:
+            return kitText("Para este token a carteira não consegue conferir se ele cobra taxa na transferência, então não cria ordem limite de compra dele. Use a troca imediata.")
+        case .transferFeeUncheckableCoWOnly:
+            return kitText("A carteira não consegue conferir se este token cobra taxa na transferência, então a ordem de compra dele vai só pela CoW. O mínimo mostrado é antes da taxa do próprio token: pode chegar menos que ele.")
         case .transferFeeOnSell:
             return oneInchOffered
                 ? kitText("Este token cobra taxa em cada transferência, então a ordem vai só pela 1inch. Ela executa quando o preço passar um pouco do seu, o bastante para cobrir essa taxa.")
@@ -303,8 +364,9 @@ public enum LimitOrderPairSupport: String, Sendable, Codable, Equatable {
     /// O aviso de `notice` vai em cautela (amarelo), nao em falha (vermelho): o token vendido cobra taxa na transferencia e
     /// a 1inch esta entre as opcoes, entao a ordem sai e so espera o preco cobrir a taxa (pedido do dono, 13/12/2026). Os
     /// outros avisos seguem em falha. A cor sai daqui nas duas plataformas, nunca do texto. Nao muda o que a tela deixa criar.
+    /// Os casos "so a CoW" (15/12/2026) tambem: a ordem sai pela CoW.
     public func noticeIsCaution(oneInchOffered: Bool) -> Bool {
-        self == .transferFeeOnSell && oneInchOffered
+        (self == .transferFeeOnSell && oneInchOffered) || (cowTrades && self != .open)
     }
 }
 

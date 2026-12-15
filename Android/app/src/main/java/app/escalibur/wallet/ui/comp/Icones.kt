@@ -100,6 +100,11 @@ object Icones {
     /** O "?" do erro na leitura do contrato (o `questionmark` do iOS). */
     val interrogacao = traco("interrogacao", "M9.2 9.2 A2.9 2.9 0 1 1 13.4 11.8 C12.5 12.3 12 13 12 14 V14.6", "M12 17.6 V17.7", espessura = 2.2f)
     val atualizar = traco("atualizar", "M19.5 12 A7.5 7.5 0 1 1 17.3 6.7 M19.5 4 V8.5 H15")
+    /** As duas setas em volta de um circulo (o `arrow.triangle.2.circlepath` do iOS): o saldo enquanto as ordens abertas sao lidas. */
+    val setasGirando = traco(
+        "setasGirando", "M4.95 9.43 A7.5 7.5 0 0 1 19.39 10.7", "M21.4 7.8 L19.4 10.7 L16.5 8.7",
+        "M19.05 14.57 A7.5 7.5 0 0 1 4.61 13.3", "M2.6 16.2 L4.6 13.3 L7.5 15.3", espessura = 2.2f,
+    )
     // O fuelpump do iOS: a bomba com o visor no alto e a mangueira descendo pela direita (taxa de rede).
     val bomba = traco(
         "bomba", "M5 20.5 V5.5 A1.5 1.5 0 0 1 6.5 4 H12.5 A1.5 1.5 0 0 1 14 5.5 V20.5", "M3.5 20.5 H15.5", "M7.5 7.5 H11.5 V10.5 H7.5 Z",

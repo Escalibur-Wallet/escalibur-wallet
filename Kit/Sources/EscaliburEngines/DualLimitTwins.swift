@@ -12,12 +12,20 @@ public struct OpenOrdersRead: Sendable {
     /// A lista da 1inch nao respondeu nesta leitura (ou esta na espera depois de uma falha): as ordens assinadas fora deste
     /// aparelho podem faltar, e a lista diz isso (`DualLimitTexts.oneInchListFailed`).
     public let oneInchListFailed: Bool
+    /// Pentest de 15/12/2026, B1: os registros da 1inch e as gemeas que esta leitura viu como nunca enviados (nao listados,
+    /// sem vigia; as gemeas voltam em `twins` como vieram). So informam: o app tira o nao enviado pelo guardado na hora de
+    /// gravar (`OneInchOrderRecords.afterRead`, `DualLimitTwin.afterRead`), nunca por estas listas.
+    public let oneInchNeverSent: Set<String>
+    public let neverSentTwins: Set<String>
 
-    public init(orders: [OpenOrder], twins: [DualLimitTwin], oneInchClosed: Set<String> = [], oneInchListFailed: Bool = false) {
+    public init(orders: [OpenOrder], twins: [DualLimitTwin], oneInchClosed: Set<String> = [], oneInchListFailed: Bool = false,
+                oneInchNeverSent: Set<String> = [], neverSentTwins: Set<String> = []) {
         self.orders = orders
         self.twins = twins
         self.oneInchClosed = oneInchClosed
         self.oneInchListFailed = oneInchListFailed
+        self.oneInchNeverSent = oneInchNeverSent
+        self.neverSentTwins = neverSentTwins
     }
 }
 
@@ -185,7 +193,8 @@ extension DualLimitTwin {
     /// registro, para a prova de que a ordem nao executou antes; a prova volta a ser lida. O que a base ja mostrava vendido
     /// entra no registro (so cresce). Igual no iOS e no Android.
     public mutating func note(cowCancel reference: CoWCancelReference) {
-        guard cowUID.lowercased() == reference.uidText else { return }
+        // O cancelamento fora da cadeia (14/12/2026) nao tem `invalidateOrder` a provar: nunca entra aqui como se tivesse.
+        guard cowUID.lowercased() == reference.uidText, !reference.isOffchain else { return }
         cowCancelTx = reference.transaction
         cowCancelBase = reference.base
         cowCancelProved = nil

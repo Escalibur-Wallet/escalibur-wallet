@@ -24,6 +24,11 @@ struct CoinLogo: View {
     var logoAsset: Asset? = nil
     /// O token marcado suspeito (isca, poeira, imitacao): so as letras.
     var suspicious: Bool = false
+    /// A moeda que a busca da troca confirmou pelas duas fontes no contrato de `logoAsset` E que um fato mais forte liga a ele
+    /// (`TradeCatalog.OnChainFind.logoCoinID`: o CoinGecko de agora na propria moeda, ou a lista embarcada na moeda ou numa
+    /// ponte conhecida dela; pentest de 15/12/2026, D1): vale so quando a lista embarcada nao reconhece o contrato, so a logo
+    /// embarcada, e com todas as travas de `TokenLogoPolicy`.
+    var tiedCoinID: String? = nil
 
     @State private var remote: UIImage?
     /// A lista embarcada, lida fora da linha principal: quando ela chega, a logo se redesenha.
@@ -90,7 +95,8 @@ struct CoinLogo: View {
     /// A regra da logo do token pelo contrato (`TokenLogoPolicy`): a embarcada, a baixada ou as letras.
     private var policySource: TokenLogoPolicy.Source {
         guard let logoAsset else { return .letters }
-        return TokenLogoPolicy.source(for: logoAsset, catalog: catalog ?? EmbeddedCatalog.loaded, suspicious: suspicious) {
+        return TokenLogoPolicy.source(for: logoAsset, catalog: catalog ?? EmbeddedCatalog.loaded, suspicious: suspicious,
+                                      tiedCoinID: tiedCoinID) {
             UIImage(named: "logo-\($0)") != nil
         }
     }

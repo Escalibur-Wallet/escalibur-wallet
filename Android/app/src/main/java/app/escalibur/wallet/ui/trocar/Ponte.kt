@@ -138,6 +138,10 @@ class RetratoDaPonte(json: JSONObject) {
     val emMoedaQueChega: Double? = e.duplo("emMoedaQueChega")
     val chegaTexto: String = e.getString("chegaTexto")
     val saldo: String? = e.opcional("saldo")
+    /** Antes da primeira leitura das ordens desta carteira: a linha do saldo leva o indicador girando. */
+    val lendoOrdens: Boolean = e.optBoolean("lendoOrdens")
+    /** Pentest de 15/12/2026, M3: as ordens da rede de saida sem leitura ha 20 s ou mais: a nota acima do botao. */
+    val notaDasOrdens: String? = e.opcional("notaDasOrdens")
     val temSaldo: Boolean = e.getBoolean("temSaldo")
     val passou: Boolean = e.getBoolean("passou")
     val chave: String = e.getString("chave")
@@ -269,6 +273,7 @@ fun ColumnScope.FormularioDaPonte() {
             },
             aoEscolher = { escolhendo = "moeda" },
             aoFracao = if (r.temSaldo) ({ mudar(JSONObject().put("fracao", it)) }) else null,
+            lendoOrdens = r.lendoOrdens,
         )
         CaixaDeValor(
             t("Chega na %@", r.para.nome), r.chega, r.chegaTexto, "0", null, r.emMoedaQueChega?.let { t("≈ %@", Formato.valor(it, r.moeda)) }, false,
@@ -320,6 +325,12 @@ fun ColumnScope.FormularioDaPonte() {
 fun RodapeDaPonte() {
     val r = ControleDaPonte.retrato ?: return
     Rodape {
+        // Pentest de 15/12/2026, M3 (como no iOS): a leitura das ordens da rede de saida falha ha 20 s ou mais: o botao ja
+        // liga, e a nota diz que as ordens abertas nao foram lidas (o livre pode nao descontar todas).
+        r.notaDasOrdens?.let {
+            Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(bottom = Espaco.xs))
+        }
         BotaoPrimario(r.botao, ligado = r.botaoLigado && !r.observa, carregando = r.cotando && r.chegaTexto.isEmpty() && r.podeCotar) {
             Navegacao.cobrir { RevisaoDaPonte() }
         }

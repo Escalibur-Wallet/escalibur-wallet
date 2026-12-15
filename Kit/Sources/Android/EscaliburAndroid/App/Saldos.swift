@@ -24,7 +24,7 @@ final class Saldos: @unchecked Sendable {
         /// embarcada tem esse contrato para esse id (`CoinList.confirms`). Sem isso, as letras.
         let logo: String?
         let estavel: Bool
-        let posicoes: [Posicao]
+        var posicoes: [Posicao]
         let preco: Double?
         let variacao24h: Double?
         let valor: Double?
@@ -48,6 +48,12 @@ final class Saldos: @unchecked Sendable {
         /// As redes em que a carteira recebe esta moeda, com saldo ou nao (as da linha primeiro): a pergunta "Em qual rede
         /// receber?" da pagina da moeda (o `receivable` do iOS). Vazio: so as da linha.
         var receber: [Posicao] = []
+        /// O preco e o ultimo conhecido, mais velho que `LastKnownQuotes.staleAfter`: a hora dele (o `staleSince` do iOS,
+        /// pedido do dono, 15/12/2026). A linha mostra o valor com a hora no lugar da variacao. nil: recente, ou ainda
+        /// esperando a leitura (a marca so vem depois dela).
+        var desde: Date? = nil
+        /// Nenhuma posicao da linha foi lida agora (`Posicao.naoLida`): a linha fica apagada (pentest de 15/12/2026, D12).
+        var naoLida = false
     }
 
     struct Posicao: Encodable {
@@ -58,6 +64,12 @@ final class Saldos: @unchecked Sendable {
         let disponivel: String
         let casas: Int
         let contrato: String?
+        /// O ultimo saldo conhecido, nao lido agora (`ChainBalance.carried`, pentest de 15/12/2026, D12): so para a tela,
+        /// apagado. `disponivel` vem "0", e a pagina do ativo nao envia, troca nem leva por ponte a partir dela.
+        var naoLida = false
+        /// Pentest de 15/12/2026, L1 (como no iOS): sem leitura de verdade ha mais de 6 horas, a hora dela (ms): a posicao sai
+        /// do total, e a pagina do ativo diz "Não lido desde …". nil nas outras.
+        var naoLidaDesde: Double? = nil
     }
 
     struct Outro: Encodable {
@@ -80,6 +92,8 @@ final class Saldos: @unchecked Sendable {
         var foraDoTotal = true
         /// C5: o nome da ponte do embrulhado isento de imitacao (`TokenSafety.bridgeName`), ao lado da rede, como no iOS.
         var ponte: String? = nil
+        /// O preco e o ultimo conhecido, desta hora (`Linha.desde`).
+        var desde: Date? = nil
     }
 
     struct Retrato: Encodable {
@@ -108,6 +122,9 @@ final class Saldos: @unchecked Sendable {
         /// (o `outsideValue` e o `outsideCount` do iOS).
         var valorForaDoTotal: Double = 0
         var tokensForaDoTotal: Int = 0
+        /// O preco desatualizado mais velho entre os que entram no total: o aviso sob o total diz de quando sao os precos
+        /// (o `staleQuotesSince` do iOS, 15/12/2026). nil durante a leitura e com todos os precos recentes.
+        var precosDe: Date? = nil
     }
 
     private let trava = NSLock()
@@ -115,11 +132,18 @@ final class Saldos: @unchecked Sendable {
     private var saldos: [String: ChainBalance] = [:]
     private var cotacoes: [String: Quote] = [:]
     /// Os precos convertidos na troca de moeda, e quando: ficam por 10 minutos enquanto o preco na moeda nova nao chega (a
-    /// fonte de reserva nao tem os tokens menores, e o BNBFROG ficava carregando). O resto que a resposta nao traz sai, e
+    /// fonte de reserva nao tem os tokens menores, e um token pequeno ficava carregando). O resto que a resposta nao traz sai, e
     /// o convertido nunca vai para o cache. As chaves: o id do CoinGecko, ou `prefixoDeContrato` + o `Asset.id`.
     private var convertidas: [String: Date] = [:]
     static let prazoDasConvertidas: TimeInterval = 600
     private var cotacoesPorContrato: [String: Quote] = [:]
+    /// A ultima cotacao de verdade de cada ativo, com a hora dela (o `lastKnown` do iOS, pedido do dono, 15/12/2026): a
+    /// resposta que falhou ou veio sem alguns ids (o CoinGecko em pausa e a reserva sem os tokens menores) nunca tira o
+    /// preco que a carteira ja tinha; a linha e o total mostram esse preco com a hora, ate um dia. As chaves sao as do cache.
+    /// `cotacoes` e `cotacoesPorContrato` NAO sao so a resposta de agora (o cache da abertura, o convertido na troca de
+    /// moeda, o preco por contrato ate um dia): quem DECIDE pelo preco le `cotacaoFirme` / `precoFirme` / `variacao`, so a
+    /// resposta de verdade de ate `LastKnownQuotes.staleAfter` (o `firmQuote` do iOS, pentest de 15/12/2026, D6).
+    private var conhecidas = LastKnownQuotes()
     private var precosDoBitcoin: [String: Double] = [:]
     /// A moeda em que as cotacoes guardadas estao: logo depois de trocar a moeda do app, os valores
     /// ainda sao da anterior ate a leitura nova chegar, e o retrato diz isso para a tela converter.
@@ -140,15 +164,20 @@ final class Saldos: @unchecked Sendable {
     static let prefixoDeContrato = "contrato:"
 
     /// As cotacoes novas, com as convertidas na troca de moeda que ainda nao vieram e estao no prazo. Chamar com a trava.
-    private func juntar(_ novas: [String: Quote], moeda: String) -> [String: Quote] {
+    /// A resposta entra tambem em `conhecidas`, com a hora de cada cotacao, e o que nao veio fica la (15/12/2026).
+    private func juntar(_ novas: [String: DatedQuote], moeda: String) -> [String: Quote] {
         guard moedaDasCotacoes == moeda else {
+            // As conhecidas eram de outra moeda: recomecam nesta.
+            if moedaDasCotacoes != nil { conhecidas.removeAll() }
+            conhecidas.record(novas)
             convertidas = [:]
-            return novas
+            return novas.mapValues(\.quote)
         }
+        conhecidas.record(novas)
         let agora = Date()
         let ficam = cotacoes.filter { chave, _ in novas[chave] == nil && noPrazo(chave, agora) }
         convertidas = convertidas.filter { chave, _ in chave.hasPrefix(Self.prefixoDeContrato) || ficam[chave] != nil }
-        return novas.merging(ficam) { nova, _ in nova }
+        return novas.mapValues(\.quote).merging(ficam) { nova, _ in nova }
     }
 
     /// Tira dos mapas o convertido que passou do prazo: com as fontes fora, ele sumia so do `preco`, e os totais e as
@@ -163,6 +192,24 @@ final class Saldos: @unchecked Sendable {
                 cotacoes[chave] = nil
             }
         }
+        // A cotacao de verdade que passou de um dia sem resposta nova (`LastKnownQuotes.maxAge`): volta a "sem preco".
+        for chave in conhecidas.expire(now: agora) where convertidas[chave] == nil {
+            if chave.hasPrefix(Self.prefixoDeContrato) {
+                cotacoesPorContrato[String(chave.dropFirst(Self.prefixoDeContrato.count))] = nil
+            } else {
+                cotacoes[chave] = nil
+            }
+        }
+    }
+
+    /// A cotacao que a linha mostra, e desde quando ela esta desatualizada (o `shownQuote` do iOS). O convertido mostra o
+    /// que esta em `atual`, como antes; o resto, a ultima conhecida que ainda vale. Chamar com a trava.
+    private func mostrada(_ chave: String, atual: Quote?, agora: Date) -> (cotacao: Quote, desde: Date?)? {
+        if convertidas[chave] != nil { return atual.map { ($0, nil) } }
+        if let conhecida = conhecidas.quote(chave, now: agora) {
+            return (conhecida.quote, LastKnownQuotes.isStale(conhecida.fetchedAt, now: agora) ? conhecida.fetchedAt : nil)
+        }
+        return atual.map { ($0, nil) }
     }
 
     /// O convertido ainda esta no prazo. Chamar com a trava.
@@ -172,16 +219,20 @@ final class Saldos: @unchecked Sendable {
 
     /// Os precos por contrato novos, com os de antes: os de verdade ficam, como antes; os convertidos, so no prazo. Chamar
     /// com a trava.
-    private func juntarPorContrato(_ achados: [String: Quote]) -> [String: Quote] {
+    private func juntarPorContrato(_ achados: [String: DatedQuote]) -> [String: Quote] {
         let agora = Date()
+        conhecidas.record(Dictionary(uniqueKeysWithValues: achados.map { (Self.prefixoDeContrato + $0.key, $0.value) }))
         let ficam = cotacoesPorContrato.filter { id, _ in
             let chave = Self.prefixoDeContrato + id
-            return achados[id] == nil && (convertidas[chave] == nil || noPrazo(chave, agora))
+            guard achados[id] == nil else { return false }
+            if convertidas[chave] != nil { return noPrazo(chave, agora) }
+            // Os de verdade ficam ate vencer (`LastKnownQuotes.maxAge`); sem hora (nunca deveria faltar), como antes.
+            return conhecidas.entries[chave] == nil || conhecidas.quote(chave, now: agora) != nil
         }
         convertidas = convertidas.filter { chave, _ in
             !chave.hasPrefix(Self.prefixoDeContrato) || ficam[String(chave.dropFirst(Self.prefixoDeContrato.count))] != nil
         }
-        return ficam.merging(achados) { $1 }
+        return ficam.merging(achados.mapValues(\.quote)) { $1 }
     }
 
     /// Os mapas por ativo (a cotacao por contrato e o reconhecimento de token) so com o que as carteiras que ficam tem no
@@ -189,13 +240,15 @@ final class Saldos: @unchecked Sendable {
     /// `mantendo`: o que a leitura em curso tem na memoria e o cache de saldo ainda nao tem.
     static func podarPorAtivo(_ metadata: inout Metadata, mantendo extra: Set<String> = []) {
         let restam = Set(metadata.balanceCache.values.flatMap(\.values).flatMap { saldo in
-            saldo.holdings.map(\.asset.id) + (saldo.unlisted ?? []).map(\.asset.id)
+            saldo.holdings.map(\.asset.id) + (saldo.carried ?? []).map(\.asset.id) + (saldo.unlisted ?? []).map(\.asset.id)
         }).union(extra)
         metadata.recognizedTokens = metadata.recognizedTokens?.filter { restam.contains($0.key) }
         metadata.unrecognizedChecks = metadata.unrecognizedChecks?.filter { restam.contains($0.key) }
         metadata.quoteCache = metadata.quoteCache.filter { chave, _ in
             !chave.hasPrefix(prefixoDeContrato) || restam.contains(String(chave.dropFirst(prefixoDeContrato.count)))
         }
+        let cache = metadata.quoteCache
+        metadata.quoteDates = metadata.quoteDates?.filter { cache[$0.key] != nil }
     }
 
     /// Travou ou apagou: nada da carteira fica na memoria.
@@ -207,6 +260,7 @@ final class Saldos: @unchecked Sendable {
             convertidas = [:]
             moedaDasCotacoes = nil
             cotacoesPorContrato = [:]
+            conhecidas.removeAll()
             falhas = []
             atualizado = nil
             lidas = []
@@ -223,10 +277,15 @@ final class Saldos: @unchecked Sendable {
                 carteiraID = wallet.id
                 saldosLidos = false
                 saldos = metadata.balanceCache[wallet.id] ?? [:]
-                cotacoes = metadata.quoteCache.filter { !$0.key.hasPrefix(Self.prefixoDeContrato) }
+                // O cache com a hora de cada cotacao; a gravada antes de 15/12/2026 leva a hora da ultima leitura. A que passou
+                // de um dia nao volta para a tela.
+                conhecidas = LastKnownQuotes(cache: metadata.quoteCache, dates: metadata.quoteDates, fallback: metadata.cachedAt)
+                conhecidas.expire(now: Date())
+                let guardadas = conhecidas.quotes
+                cotacoes = guardadas.filter { !$0.key.hasPrefix(Self.prefixoDeContrato) }
                 convertidas = [:]
                 moedaDasCotacoes = cotacoes.isEmpty ? nil : metadata.settings.currency
-                cotacoesPorContrato = Dictionary(uniqueKeysWithValues: metadata.quoteCache.compactMap { chave, cotacao in
+                cotacoesPorContrato = Dictionary(uniqueKeysWithValues: guardadas.compactMap { chave, cotacao in
                     chave.hasPrefix(Self.prefixoDeContrato) ? (String(chave.dropFirst(Self.prefixoDeContrato.count)), cotacao) : nil
                 })
                 atualizado = metadata.cachedAt
@@ -274,10 +333,10 @@ final class Saldos: @unchecked Sendable {
         let metadata = Sessao.shared.metadata
         guard let wallet = metadata.selectedWallet, let conta = wallet.account(rede), !metadata.settings.disabledChainIDs.contains(rede.id) else { return }
         let enderecos = Self.enderecos(conta, rede: rede, uso: wallet.utxoUsage[rede.id])
-        guard let saldo = try? await BalanceService.shared.balance(chain: rede, addresses: enderecos, custom: metadata.customTokens) else { return }
+        guard let lido = try? await BalanceService.shared.balance(chain: rede, addresses: enderecos, custom: metadata.customTokens) else { return }
         let mesma = trava.withLock { () -> Bool in
             guard carteiraID == wallet.id else { return false }
-            saldos[rede.id] = saldo
+            saldos[rede.id] = lido.carryingUnread(from: saldos[rede.id])
             return true
         }
         if mesma { emitir() }
@@ -285,7 +344,8 @@ final class Saldos: @unchecked Sendable {
 
     static func redeVaziaConhecida(_ saldo: ChainBalance?) -> Bool {
         guard let saldo else { return false }
-        return saldo.holdings.allSatisfy { $0.amount.isZero } && (saldo.unlisted ?? []).isEmpty
+        // Com um token nao lido (`carried`) a rede nao e "vazia conhecida" (pentest de 15/12/2026, D12).
+        return saldo.holdings.allSatisfy { $0.amount.isZero } && (saldo.unlisted ?? []).isEmpty && (saldo.carried ?? []).isEmpty
     }
 
     private func ler(_ wallet: WalletMeta, forcar: Bool) async {
@@ -308,7 +368,7 @@ final class Saldos: @unchecked Sendable {
         let custom = metadata.customTokens
         let ids = Set(Chain.all.map(\.coingeckoID) + TokenRegistry.tokens.compactMap(\.coingeckoID))
         let moeda = metadata.settings.currency
-        async let cotadas = try? MarketService.shared.quotes(ids: Array(ids), currency: moeda)
+        async let cotadas = try? MarketService.shared.datedQuotes(ids: Array(ids), currency: moeda)
         async let referencias = Self.precosDoBitcoin(exceto: moeda)
 
         var novos: [String: ChainBalance] = [:]
@@ -323,7 +383,8 @@ final class Saldos: @unchecked Sendable {
                 for _ in 0..<Self.leiturasParalelas { proxima() }
                 for await (rede, saldo) in tarefas {
                     proxima()
-                    if let saldo {
+                    // O token da lista que nao foi lido agora fica com o ultimo saldo, so na tela (pentest de 15/12/2026, D12).
+                    if let saldo = saldo?.carryingUnread(from: novos[rede.id] ?? conhecidos[rede.id]) {
                         novos[rede.id] = saldo
                         let mesma = trava.withLock { () -> Bool in
                             guard carteiraID == wallet.id else { return false }
@@ -355,7 +416,7 @@ final class Saldos: @unchecked Sendable {
 
         let novasCotacoes = await cotadas
         var precos = await referencias
-        if let btc = novasCotacoes?["bitcoin"]?.price { precos[moeda] = btc }
+        if let btc = novasCotacoes?["bitcoin"]?.quote.price { precos[moeda] = btc }
         let continua = trava.withLock { () -> Bool in
             // A moeda conferida dentro da trava, a mesma do `moedaMudou`: conferida fora, uma troca de moeda no meio deixava a
             // lista numa moeda e o rotulo em outra (decima terceira passada). Dentro dela, a leitura grava antes da conversao
@@ -399,7 +460,7 @@ final class Saldos: @unchecked Sendable {
                 if let id = lista.coinID(for: ativo) { reconhecidos[ativo.id] = id }
             }
         }
-        let achados = await MarketService.shared.tokenQuotes(comPrecoPorContrato, currency: moeda, knownIDs: reconhecidos)
+        let achados = await MarketService.shared.datedTokenQuotes(comPrecoPorContrato, currency: moeda, knownIDs: reconhecidos)
         trava.withLock {
             let aindaNaMoeda = Sessao.shared.metadata.settings.currency == moeda && (moedaDasCotacoes ?? moeda) == moeda
             if carteiraID == wallet.id, aindaNaMoeda { cotacoesPorContrato = juntarPorContrato(achados) }
@@ -409,19 +470,30 @@ final class Saldos: @unchecked Sendable {
 
     /// A moeda do app mudou. Os precos na tela viram a moeda nova na hora, pela cotacao do bitcoin nas duas (a mesma conta
     /// do total em outra unidade), os da lista e os por contrato, e so os precos sao buscados de novo, por baixo
-    /// (`atualizarCotacoes`): os saldos das redes ficam. Antes a carteira inteira era lida de novo, a BNBFROG voltava a
+    /// (`atualizarCotacoes`): os saldos das redes ficam. Antes a carteira inteira era lida de novo, um token pequeno voltava a
     /// carregar o preco, e o preco por contrato ficava na moeda antiga ate a proxima leitura (pedido do dono, 04/11/2026;
     /// o mesmo do iPhone, 18/10/2026). Sem a cotacao do bitcoin nas duas, os precos saem ate os novos chegarem.
     func moedaMudou(de antiga: String) {
         trava.withLock {
             let nova = Sessao.shared.metadata.settings.currency
+            // As ultimas conhecidas sao da moeda antiga: as que a resposta de agora nao trazia viram convertidas como as outras
+            // (no prazo do convertido), e a memoria recomeca na moeda nova (15/12/2026).
+            let agora = Date()
+            for (chave, conhecida) in conhecidas.entries where convertidas[chave] == nil && conhecidas.quote(chave, now: agora) != nil {
+                if chave.hasPrefix(Self.prefixoDeContrato) {
+                    let id = String(chave.dropFirst(Self.prefixoDeContrato.count))
+                    if cotacoesPorContrato[id] == nil { cotacoesPorContrato[id] = conhecida.quote }
+                } else if cotacoes[chave] == nil {
+                    cotacoes[chave] = conhecida.quote
+                }
+            }
+            conhecidas.removeAll()
             let de = moedaDasCotacoes ?? antiga
             if let daAntiga = precosDoBitcoin[de], let daNova = precosDoBitcoin[nova], daAntiga > 0, daNova > 0 {
                 let fator = daNova / daAntiga
                 cotacoes = cotacoes.mapValues { $0.converted(by: fator) }
                 cotacoesPorContrato = cotacoesPorContrato.mapValues { $0.converted(by: fator) }
                 // O prazo conta da primeira conversao: trocar de moeda de novo nao renova uma estimativa velha.
-                let agora = Date()
                 let chaves = Array(cotacoes.keys) + cotacoesPorContrato.keys.map { Self.prefixoDeContrato + $0 }
                 convertidas = Dictionary(uniqueKeysWithValues: chaves.map { ($0, convertidas[$0] ?? agora) })
             } else {
@@ -445,11 +517,11 @@ final class Saldos: @unchecked Sendable {
         guard let wallet = metadata.selectedWallet else { return }
         let moeda = metadata.settings.currency
         let ids = Set(Chain.all.map(\.coingeckoID) + TokenRegistry.tokens.compactMap(\.coingeckoID))
-        async let cotadas = try? MarketService.shared.quotes(ids: Array(ids), currency: moeda)
+        async let cotadas = try? MarketService.shared.datedQuotes(ids: Array(ids), currency: moeda)
         async let referencias = Self.precosDoBitcoin(exceto: moeda)
         let novas = await cotadas
         var precos = await referencias
-        if let btc = novas?["bitcoin"]?.price { precos[moeda] = btc }
+        if let btc = novas?["bitcoin"]?.quote.price { precos[moeda] = btc }
         let segue = trava.withLock { () -> Bool in
             precosDoBitcoin.merge(precos) { $1 }
             guard carteiraID == wallet.id, Sessao.shared.metadata.settings.currency == moeda else { return false }
@@ -470,29 +542,32 @@ final class Saldos: @unchecked Sendable {
     /// desta, e remover a carteira com a leitura em voo trazia o rastro dela de volta. Os precos, so na moeda em que estao
     /// (decima terceira passada da auditoria de 03/11/2026).
     private func guarda(_ wallet: WalletMeta, moeda: String) {
-        let lido = trava.withLock { () -> ([String: ChainBalance], [String: Quote], [String: Quote], Date?, String?)? in
+        // O cache vem das conhecidas, com a hora de cada uma: a que a resposta de agora nao trouxe vai junto, e reabrir o app no
+        // meio da pausa do CoinGecko nao perde o preco (15/12/2026). A que nao tem hora nao vai para o disco.
+        let lido = trava.withLock { () -> ([String: ChainBalance], [String: DatedQuote], Date?, String?)? in
             guard carteiraID == wallet.id else { return nil }
-            return (saldos, cotacoes.filter { convertidas[$0.key] == nil },
-                    cotacoesPorContrato.filter { convertidas[Self.prefixoDeContrato + $0.key] == nil }, atualizado, moedaDasCotacoes)
+            return (saldos, conhecidas.entries.filter { convertidas[$0.key] == nil }, atualizado, moedaDasCotacoes)
         }
-        guard let (copia, cotacoesAgora, porContrato, quando, moedaDelas) = lido else { return }
+        guard let (copia, guardadas, quando, moedaDelas) = lido else { return }
         try? Sessao.shared.alterar { metadata in
             guard metadata.wallets.contains(where: { $0.id == wallet.id }) else { return }
             metadata.balanceCache[wallet.id] = copia
             if metadata.settings.currency == moeda, (moedaDelas ?? moeda) == moeda {
-                var cache = cotacoesAgora
-                for (id, cotacao) in porContrato { cache[Self.prefixoDeContrato + id] = cotacao }
-                metadata.quoteCache = cache
+                metadata.quoteCache = guardadas.mapValues(\.quote)
+                metadata.quoteDates = guardadas.mapValues(\.fetchedAt)
             }
             metadata.cachedAt = quando
             // Os mapas por ativo so com o que alguma carteira tem: a removida fora da tela nao volta por esta gravacao
             // (revisao da decima terceira passada).
-            Self.podarPorAtivo(&metadata, mantendo: Set(copia.values.flatMap { $0.holdings.map(\.asset.id) + ($0.unlisted ?? []).map(\.asset.id) }))
+            Self.podarPorAtivo(&metadata, mantendo: Set(copia.values.flatMap {
+                $0.holdings.map(\.asset.id) + ($0.carried ?? []).map(\.asset.id) + ($0.unlisted ?? []).map(\.asset.id)
+            }))
         }
         let cache = Sessao.shared.metadata.quoteCache
         // O convertido nao esta no cache e fica, no prazo dele (sai na troca de carteira, que zera `convertidas`).
         trava.withLock {
             cotacoesPorContrato = cotacoesPorContrato.filter { cache[Self.prefixoDeContrato + $0.key] != nil || convertidas[Self.prefixoDeContrato + $0.key] != nil }
+            conhecidas.keep { !$0.hasPrefix(Self.prefixoDeContrato) || cache[$0] != nil }
         }
     }
 
@@ -616,12 +691,29 @@ final class Saldos: @unchecked Sendable {
         }
     }
 
-    /// A variacao de 24 h do preco, em %: a folga da tolerancia automatica da troca.
+    /// A variacao de 24 h do preco, em %: a folga da tolerancia automatica da troca. Decide, entao so da cotacao firme
+    /// (`cotacaoFirme`, pentest de 15/12/2026, D6): a de horas atras e de outro dia, e sem ela a tolerancia segue sem a
+    /// volatilidade, como sem preco.
     func variacao(_ ativo: Asset) -> Double? {
-        trava.withLock {
-            if let id = ativo.coingeckoID { return cotacoes[id]?.change24h }
-            return cotacoesPorContrato[ativo.id]?.change24h
+        cotacaoFirme(ativo)?.change24h
+    }
+
+    /// A cotacao que pode DECIDIR algo, ou nil (o `Portfolio.firmQuote` do iOS, pentest de 15/12/2026, D6): so a resposta
+    /// de verdade de uma fonte, na moeda de agora, com no maximo `idadeMaxima` (ate `LastKnownQuotes.staleAfter`). O
+    /// convertido na troca de moeda, o cache da abertura mais velho que isso e a ultima conhecida que a resposta de agora
+    /// nao trouxe ficam de fora: para quem decide, "sem preco", que ja pede o aceite ou desliga a conferencia dizendo isso.
+    /// A tela continua com `preco` (a ultima conhecida, com a marca de desatualizada na linha).
+    func cotacaoFirme(_ ativo: Asset, idadeMaxima: TimeInterval = LastKnownQuotes.staleAfter, agora: Date = Date()) -> Quote? {
+        let chave = ativo.coingeckoID ?? Self.prefixoDeContrato + ativo.id
+        return trava.withLock {
+            guard convertidas[chave] == nil else { return nil }
+            return conhecidas.firm(chave, now: agora, maxAge: idadeMaxima)?.quote
         }
+    }
+
+    /// O preco firme (`cotacaoFirme`): o "abaixo do mercado" da ordem limite e a conferencia de antes de recriar uma ordem.
+    func precoFirme(_ ativo: Asset) -> Double? {
+        cotacaoFirme(ativo)?.price
     }
 
     func preco(_ ativo: Asset) -> Double? {
@@ -663,21 +755,54 @@ final class Saldos: @unchecked Sendable {
         // Os que ESTA carteira usou numa troca (por carteira desde 08/12/2026).
         let trocados = metadata.trocados(carteira: wallet.id)
         let reconhecidos = metadata.recognizedTokens ?? [:]
+        var naoLidos = Set<String>()
+        var naoLidosDesde: [String: Date] = [:]
+        var redesNaoLidas: [Chain] = []
         for rede in Chain.all {
             guard let saldo = saldos[rede.id] else { continue }
+            // L1: o levado sem leitura de verdade ha mais de 6 horas sai do total, com a hora da ultima leitura.
+            for id in saldo.carriedOutsideTotal(now: Date()) { naoLidosDesde[id] = saldo.carriedReadTime(id) }
             if let lista = saldo.unlisted { foraDaLista += lista } else { desconhecidos += saldo.unknownTokenCount }
-            for item in saldo.holdings where !item.amount.isZero {
+            // O token da lista nao lido agora entra na linha com o ultimo saldo, apagado, e a rede vai para o aviso (pentest
+            // de 15/12/2026, D12). So a tela: o envio, a troca e a ponte leem `holdings`, onde ele nao esta.
+            if let levados = saldo.carried, !levados.isEmpty {
+                naoLidos.formUnion(levados.map(\.asset.id))
+                if !falhas.contains(where: { $0.id == rede.id }) { redesNaoLidas.append(rede) }
+            }
+            for item in saldo.holdings + (saldo.carried ?? []) where !item.amount.isZero {
                 if item.asset.isCustom, !custom.contains(item.asset.id) { continue }
                 let chave = item.asset.coingeckoID ?? item.asset.id
                 if agrupados[chave] == nil { ordem.append(chave) }
                 agrupados[chave, default: []].append(item)
             }
         }
+        // A cotacao de cada linha: a resposta de agora ou, sem ela, a ultima conhecida com a hora (`mostrada`, 15/12/2026). A
+        // marca de desatualizado so vem depois da leitura: na abertura, o cache fica na tela sem ela, como antes.
+        let agora = Date()
+        let marcar = !carregando
         let conferidas = ordem.compactMap { chave -> Linha? in
             guard let itens = agrupados[chave], let primeiro = itens.first?.asset else { return nil }
-            let cotacao = primeiro.coingeckoID.map { cotacoes[$0] } ?? cotacoesPorContrato[primeiro.id]
+            let exibida = mostrada(primeiro.coingeckoID ?? Self.prefixoDeContrato + primeiro.id,
+                                   atual: primeiro.coingeckoID.map { cotacoes[$0] } ?? cotacoesPorContrato[primeiro.id], agora: agora)
             var feita = linha(id: chave, simbolo: primeiro.symbol, nome: primeiro.name, coingecko: primeiro.coingeckoID,
-                              estavel: primeiro.isStablecoin, itens: itens, cotacao: cotacao, reconhecido: false)
+                              estavel: primeiro.isStablecoin, itens: itens, cotacao: exibida?.cotacao, reconhecido: false, naoLidos: naoLidos)
+            if marcar { feita.desde = exibida?.desde }
+            // L1: as posicoes sem leitura ha mais de 6 horas ficam fora do total (o resto da linha conta).
+            let velhas = itens.filter { naoLidosDesde[$0.asset.id] != nil }
+            if !velhas.isEmpty {
+                feita.posicoes = feita.posicoes.map { posicao in
+                    var posicao = posicao
+                    posicao.naoLidaDesde = naoLidosDesde[posicao.ativo].map { $0.timeIntervalSince1970 * 1000 }
+                    return posicao
+                }
+                if let preco = exibida?.cotacao.price {
+                    let fora = velhas.reduce(0.0) { $0 + Self.decimal($1.amount, casas: $1.asset.decimals) * preco }
+                    feita.valorFora = fora
+                    feita.posicoesFora = velhas.filter { !$0.amount.isZero }.count
+                    feita.valorNoTotal = max(0, (feita.valor ?? 0) - fora)
+                }
+                feita.foraDoTotal = velhas.count == itens.count
+            }
             if let id = primeiro.coingeckoID {
                 // As outras redes da lista conferida com a mesma moeda, onde a carteira tem conta e a rede esta ligada.
                 let desligadas = metadata.settings.disabledChainIDs
@@ -695,10 +820,14 @@ final class Saldos: @unchecked Sendable {
             return feita
         }
         // Sem valor: suspeito, ou com as casas decimais que a rede nao confirmou (`canBePriced`).
-        let tokens = foraDaLista.map { item -> (UnlistedHolding, Quote?) in (item, item.canBePriced ? cotacoesPorContrato[item.asset.id] : nil) }
-        var grupos: [String: (TokenIdentity, [(UnlistedHolding, Quote?)])] = [:]
+        let tokens = foraDaLista.map { item -> (UnlistedHolding, Quote?, Date?) in
+            let exibida = item.canBePriced
+                ? mostrada(Self.prefixoDeContrato + item.asset.id, atual: cotacoesPorContrato[item.asset.id], agora: agora) : nil
+            return (item, exibida?.cotacao, marcar ? exibida?.desde : nil)
+        }
+        var grupos: [String: (TokenIdentity, [(UnlistedHolding, Quote?, Date?)])] = [:]
         var ordemReconhecidos: [String] = []
-        var simples: [(UnlistedHolding, Quote?)] = []
+        var simples: [(UnlistedHolding, Quote?, Date?)] = []
         for token in tokens where !token.0.isSuspicious && !custom.contains(token.0.asset.id) {
             if let identidade = reconhecidos[token.0.asset.id], TokenRecognitionRules.isValid(identidade, for: token.0.asset, now: identidade.checkedAt) {
                 let chave = "rec:" + identidade.coingeckoID
@@ -713,7 +842,8 @@ final class Saldos: @unchecked Sendable {
         }
         let reconhecidas = ordemReconhecidos.compactMap { chave -> Linha? in
             guard let (identidade, itens) = grupos[chave] else { return nil }
-            let cotada = itens.first { $0.1 != nil }?.1
+            let primeiraCotada = itens.first { $0.1 != nil }
+            let cotada = primeiraCotada?.1
             let lista = Receber.lista()
             let confirmada = lista.map { lista in
                 !itens.isEmpty && itens.allSatisfy { TokenLogoPolicy.logoID(for: $0.0.asset, catalog: lista) == identidade.coingeckoID }
@@ -726,6 +856,7 @@ final class Saldos: @unchecked Sendable {
             let preco = cotada?.price ?? 0
             let partes = WalletTotal.split(itens.map { ($0.0.asset, Self.decimal($0.0.amount, casas: $0.0.asset.decimals) * preco) }, traded: trocados)
             reconhecida.foraDoTotal = partes.allOutside
+            reconhecida.desde = primeiraCotada?.2
             if cotada != nil {
                 reconhecida.valorNoTotal = partes.counted
                 reconhecida.valorFora = partes.outside
@@ -735,7 +866,11 @@ final class Saldos: @unchecked Sendable {
         }
         let todas = (conferidas + reconhecidas).sorted { ($0.valor ?? 0) > ($1.valor ?? 0) }
         let linhas = todas.filter { !wallet.hiddenAssetIDs.contains($0.id) }
-        let todosOsOutros = simples.map { outro($0.0, $0.1, noTotal: WalletTotal.counts($0.0.asset, traded: trocados)) }
+        let todosOsOutros = simples.map { item -> Outro in
+            var feito = outro(item.0, item.1, noTotal: WalletTotal.counts(item.0.asset, traded: trocados))
+            feito.desde = item.2
+            return feito
+        }
             .sorted { (($0.valor ?? 0), $1.simbolo.lowercased()) > (($1.valor ?? 0), $0.simbolo.lowercased()) }
         let outros = todosOsOutros.filter { !wallet.hiddenAssetIDs.contains($0.id) }
         let suspeitos = tokens.filter { $0.0.isSuspicious }.map { outro($0.0, nil) }
@@ -746,8 +881,12 @@ final class Saldos: @unchecked Sendable {
         let outrosDoTotal = outros.filter { !$0.foraDoTotal }
         let precificados = linhasDoTotal.compactMap { $0.valorNoTotal ?? $0.valor } + outrosDoTotal.compactMap(\.valor)
         let total = precificados.reduce(0, +)
-        let movimentos = linhasDoTotal.map { ($0.valorNoTotal ?? $0.valor, $0.variacao24h) }
-            + outrosDoTotal.map { ($0.valor, cotacoesPorContrato[$0.id]?.change24h) }
+        // A variacao de 24 h de uma cotacao desatualizada e de outro dia: fica fora da variacao do total (como no iOS).
+        let movimentos = linhasDoTotal.map { ($0.valorNoTotal ?? $0.valor, $0.desde == nil ? $0.variacao24h : nil) }
+            + outrosDoTotal.map { ($0.valor, $0.desde == nil ? $0.variacao24h : nil) }
+        // O total com algum preco desatualizado diz de quando e o mais velho (o aviso sob o total).
+        let precosDe = (linhasDoTotal.filter { ($0.valorNoTotal ?? $0.valor) != nil }.compactMap(\.desde)
+            + outrosDoTotal.filter { $0.valor != nil }.compactMap(\.desde)).min()
         // O que tem valor e ficou de fora: a Carteira diz quanto e em quantos tokens, sob o total (08/12/2026, como no iOS).
         let outrosDeFora = outros.filter { $0.foraDoTotal && ($0.valor ?? 0) > 0 }
         let valorDeFora = linhas.reduce(0.0) { $0 + $1.valorFora } + outrosDeFora.reduce(0.0) { $0 + ($1.valor ?? 0) }
@@ -760,14 +899,14 @@ final class Saldos: @unchecked Sendable {
         return Retrato(
             carteira: wallet.id.uuidString, linhas: linhas, todasAsLinhas: todas, outros: outros, todosOsOutros: todosOsOutros, suspeitos: suspeitos, total: total,
             variacao24h: variacao, variacao24hPct: antes > 0 ? variacao / antes * 100 : 0, carregando: carregando,
-            lendoSaldos: carregando && !saldosLidos, falhas: falhas.map(\.name), atualizado: atualizado, semRede: semRede, tokensDesconhecidos: desconhecidos,
+            lendoSaldos: carregando && !saldosLidos, falhas: (falhas + redesNaoLidas.sorted { $0.name < $1.name }).map(\.name), atualizado: atualizado, semRede: semRede, tokensDesconhecidos: desconhecidos,
             moeda: moedaDasCotacoes ?? metadata.settings.currency, bitcoin: precosDoBitcoin,
-            valorForaDoTotal: valorDeFora, tokensForaDoTotal: tokensDeFora
+            valorForaDoTotal: valorDeFora, tokensForaDoTotal: tokensDeFora, precosDe: precosDe
         )
     }
 
     private func linha(id: String, simbolo: String, nome: String, coingecko: String?, grafico: String? = nil, logo: String? = nil, estavel: Bool,
-                       itens: [Holding], cotacao: Quote?, reconhecido: Bool) -> Linha {
+                       itens: [Holding], cotacao: Quote?, reconhecido: Bool, naoLidos: Set<String> = []) -> Linha {
         let casas = itens.map(\.asset.decimals).max() ?? 0
         let total = itens.reduce(BigUInt()) { $0 + $1.amount * BigUInt.power(of: 10, casas - $1.asset.decimals) }
         let valor = cotacao.map { cotacao in itens.reduce(0.0) { $0 + Self.decimal($1.amount, casas: $1.asset.decimals) * cotacao.price } }
@@ -775,14 +914,17 @@ final class Saldos: @unchecked Sendable {
         return Linha(
             id: id, simbolo: simbolo, nome: nome, coingecko: coingecko, grafico: grafico ?? coingecko, logo: logo ?? coingecko, estavel: estavel,
             posicoes: itens.map { item in
-                let disponivel = item.asset.chain.flatMap { saldos[$0.id] }.map { $0.available(item) } ?? item.amount
+                // Nao lida agora: nada disponivel (pentest de 15/12/2026, D12).
+                let naoLida = naoLidos.contains(item.asset.id)
+                let disponivel = naoLida ? BigUInt() : item.asset.chain.flatMap { saldos[$0.id] }.map { $0.available(item) } ?? item.amount
                 return Posicao(rede: item.asset.chainID, redeNome: item.asset.chain?.name ?? item.asset.chainID, ativo: item.asset.id,
                                quantidade: item.amount.decimalString, disponivel: disponivel.decimalString, casas: item.asset.decimals,
-                               contrato: Self.contrato(item.asset))
+                               contrato: Self.contrato(item.asset), naoLida: naoLida)
             },
             preco: cotacao?.price, variacao24h: cotacao?.change24h, valor: valor, casas: casas, total: total.decimalString,
             reconhecido: reconhecido, custom: primeiro?.isCustom ?? false, conferido: itens.allSatisfy { $0.asset.isVerified },
-            imita: primeiro?.isCustom == true && itens.contains { TokenSafety.imitates($0.asset) }
+            imita: primeiro?.isCustom == true && itens.contains { TokenSafety.imitates($0.asset) },
+            naoLida: !itens.isEmpty && itens.allSatisfy { naoLidos.contains($0.asset.id) }
         )
     }
 

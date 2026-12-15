@@ -73,6 +73,11 @@ struct SettingsView: View {
                 Task { alerts = await PriceAlertCenter.shared.file() }
                 Task { receipts = await ReceiptWatchCenter.shared.file() }
             }
+            #if DEBUG
+            // `-tela contratos-espera` e `-tela contratos-aba`: Contratos instalados na carteira dentro da aba Ajustes, com a
+            // barra de abas, como o dono chega nela (14/12/2026).
+            .modifier(DemoSettingsPush())
+            #endif
         }
         .fullScreenCover(isPresented: $openingEnvelope) {
             OpenEnvelopeFlow(initialURL: nil) { openingEnvelope = false }
@@ -545,7 +550,7 @@ struct SecuritySettingsView: View {
                     // A conferencia sob demanda da delegacao EIP-7702, com a remocao por rede (pedido do dono, 08/12/2026).
                     if session.selectedWallet?.accounts.contains(where: { Chain.find($0.chainID)?.family == .evm }) == true {
                         NavigationLink { InstalledContractsView() } label: {
-                            SettingsRow(icon: "doc.text.magnifyingglass", title: String(localized: "Contratos instalados na conta"))
+                            SettingsRow(icon: "doc.text.magnifyingglass", title: String(localized: "Contratos instalados na carteira"))
                         }
                         .accessibilityIdentifier("ajustes-contratos-instalados")
                     }

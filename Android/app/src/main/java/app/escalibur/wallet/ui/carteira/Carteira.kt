@@ -277,6 +277,12 @@ private fun AvisosDeEstado(retrato: Retrato) {
         retrato.falhas.isNotEmpty() ->
             Faixa(TipoDeFaixa.neutra, t("Não foi possível ler o saldo na %@. Os outros estão em dia.", retrato.falhas.first()), modificador,
                   tituloDaAcao = t("Tentar de novo"), acao = { escopo.launch { Saldos.atualizar(true) } })
+        // Algum preco do total e o ultimo conhecido, de mais de 20 minutos: o total usa esse preco e diz de quando ele e, com o
+        // mesmo aviso do Mercado (pedido do dono, 15/12/2026).
+        retrato.precosDe != null ->
+            Faixa(TipoDeFaixa.neutra, t("Sem conexão com os dados de mercado agora."), modificador,
+                  mensagem = t("Mostrando os preços de %@.", Formato.carimbo(retrato.precosDe)), tituloDaAcao = t("Tentar de novo"),
+                  acao = { escopo.launch { Saldos.atualizar(true) } })
     }
 }
 
@@ -519,8 +525,10 @@ fun LinhaDeAtivo(linha: Linha, oculto: Boolean, unidade: String, taxa: Double?, 
     val unidadeMostrada = if (taxa != null) unidade else moeda
     fun mostrado(valor: Double) = valor * (taxa ?: 1.0)
     val umaRede = linha.posicoes.singleOrNull()
+    // So o ultimo saldo conhecido, nao lido agora: apagada, com o aviso da rede em cima (pentest de 15/12/2026, D12).
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = aoTocar).heightIn(min = Altura.linha).padding(horizontal = Espaco.margem),
+        Modifier.fillMaxWidth().clickable(onClick = aoTocar).heightIn(min = Altura.linha).padding(horizontal = Espaco.margem)
+            .alpha(if (linha.naoLida) 0.45f else 1f),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.sm),
     ) {
         LogoDaMoeda(
@@ -538,7 +546,14 @@ fun LinhaDeAtivo(linha: Linha, oculto: Boolean, unidade: String, taxa: Double?, 
                 } else if (Saldos.esperandoPreco(linha)) {
                     Esqueleto(58.dp, 10.dp)
                 }
-                linha.variacao24h?.let { variacao ->
+                val desde = linha.desde
+                if (desde != null && preco != null) {
+                    // O ultimo preco conhecido: a hora dele, com o relogio, no lugar da variacao (15/12/2026).
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icone(Icones.relogio, Paleta.tintaApagada, tamanho = 11.dp)
+                        Text(Formato.relativo(desde), style = estilo(Tipo.nota), color = Paleta.tintaApagada, maxLines = 1)
+                    }
+                } else linha.variacao24h?.let { variacao ->
                     Text(Formato.percentual(variacao), style = estilo(Tipo.nota), maxLines = 1,
                          color = if (variacao > 0.004) Paleta.alta else if (variacao < -0.004) Paleta.baixa else Paleta.tintaSuave)
                 }
@@ -552,8 +567,10 @@ fun LinhaDeAtivo(linha: Linha, oculto: Boolean, unidade: String, taxa: Double?, 
             } else {
                 // Fora do total (token que chegou sozinho, preco de uma fonte so): o valor com "≈", em tom apagado.
                 val estimativa = linha.foraDoTotal && !oculto && valor != null
+                // Pelo ultimo preco conhecido: o valor em tom apagado, como a estimativa (a hora esta sob o simbolo).
+                val datado = linha.desde != null && !oculto && valor != null
                 Text(if (oculto) "••••" else valor?.let { (if (estimativa) "≈ " else "") + Formato.valor(mostrado(it), unidadeMostrada) } ?: t("sem preço"),
-                     style = estilo(Tipo.linha), color = if (estimativa) Paleta.tintaSuave else Paleta.tinta, maxLines = 1)
+                     style = estilo(Tipo.linha), color = if (estimativa || datado) Paleta.tintaSuave else Paleta.tinta, maxLines = 1)
             }
             Text(
                 if (oculto) "••••" else Formato.cripto(linha.total, linha.casas, linha.simbolo, if (linha.estavel) Formato.EstiloCripto.estavel else Formato.EstiloCripto.lista),

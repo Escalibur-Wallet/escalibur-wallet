@@ -116,11 +116,19 @@ extension TradeCatalog {
     public struct OnChainFind: Sendable, Hashable, Identifiable {
         public let coinID: String
         public let option: Option
+        /// O contrato esta ligado a ESTA moeda por um fato mais forte que a concordancia das duas fontes (pentest de 15/12/2026,
+        /// D1): o CoinGecko de agora lista o contrato na propria moeda, ou a lista embarcada o tem na propria moeda ou numa
+        /// versao de ponte conhecida dela (`CoinList.ties`). A moeda de mesmo simbolo qualquer da lista embarcada (que inclui a
+        /// copia) confirma o contrato para a compra, mas nao empresta a logo: ali o CoinPaprika sozinho escolheria o contrato.
+        public let logoTrusted: Bool
         public var id: String { option.id }
+        /// A moeda que pode emprestar a logo embarcada a este contrato (`TokenLogoPolicy`), so com `logoTrusted`.
+        public var logoCoinID: String? { logoTrusted ? coinID : nil }
 
-        public init(coinID: String, option: Option) {
+        public init(coinID: String, option: Option, logoTrusted: Bool = false) {
             self.coinID = coinID
             self.option = option
+            self.logoTrusted = logoTrusted
         }
     }
 
@@ -165,6 +173,15 @@ extension TradeCatalog {
     /// vai direto. A de fora entra com o preco pelo id so quando o proprio CoinGecko lista o contrato nela.
     public static func onChain(coinID: String, chain: Chain, sources: CoinSources, local: CatalogCoin?, list: CoinList?,
                                custom: [Asset], exclude: String?) -> Option? {
+        onChainFind(coinID: coinID, chain: chain, sources: sources, local: local, list: list, custom: custom, exclude: exclude)?.option
+    }
+
+    /// O mesmo que `onChain`, com o fato que deixa a logo da moeda neste contrato (`OnChainFind.logoTrusted`, pentest de
+    /// 15/12/2026, D1): o CoinGecko de agora lista o contrato na propria moeda (`geckoHere`), ou a lista embarcada liga o
+    /// contrato a ela (`CoinList.ties`: a propria moeda ou uma versao de ponte conhecida). A confirmacao pela moeda de mesmo
+    /// simbolo qualquer (`geckoLists`) segue valendo para a compra, sem a logo.
+    public static func onChainFind(coinID: String, chain: Chain, sources: CoinSources, local: CatalogCoin?, list: CoinList?,
+                                   custom: [Asset], exclude: String?) -> OnChainFind? {
         guard buysUnlisted(chain), !coinID.hasPrefix(CoinCatalog.paprikaPrefix), !staysHome(coinID),
               !TokenRegistry.tokens.contains(where: { $0.chainID == chain.id && $0.coingeckoID == coinID })
         else { return nil }
@@ -187,6 +204,7 @@ extension TradeCatalog {
             agrees = list?.geckoLists(contract: contract, chain: chain, symbol: gecko.symbol) == true
         }
         guard agrees else { return nil }
+        let logoTrusted = geckoHere != nil || list?.ties(contract: contract, chain: chain, to: coinID) == true
         // A lista de dentro do app com outro contrato nesta rede: a moeda mudou de contrato depois desta versao.
         if let localHere, !same(localHere.contract, contract, chain) { return nil }
         guard let kind = try? CustomToken.kind(chain: chain, address: contract),
@@ -195,9 +213,11 @@ extension TradeCatalog {
         let asset = Asset(chainID: chain.id, kind: kind, symbol: gecko.symbol, name: gecko.name, decimals: 0,
                           coingeckoID: geckoHere != nil ? coinID : nil, isStablecoin: false, origin: .discovered)
         if let saved = saved(asset, custom: custom) {
-            return saved.id == exclude ? nil : Option(asset: saved, ready: true, verified: false)
+            return saved.id == exclude ? nil
+                : OnChainFind(coinID: coinID, option: Option(asset: saved, ready: true, verified: false), logoTrusted: logoTrusted)
         }
-        return asset.id == exclude ? nil : Option(asset: asset, ready: false, verified: false)
+        return asset.id == exclude ? nil
+            : OnChainFind(coinID: coinID, option: Option(asset: asset, ready: false, verified: false), logoTrusted: logoTrusted)
     }
 }
 
@@ -224,6 +244,19 @@ extension TradeCatalog {
         /// O contrato quando a lista de dentro tem um so; nil quando ha mais de um (a SHIB na BNB Chain: a Binance-Peg e a da
         /// Wormhole), e o toque escolhe pelo CoinPaprika, so entre estes.
         public var contract: String? { candidates.count == 1 ? candidates.first : nil }
+
+        /// A logo embarcada que esta linha pode mostrar antes da conferencia do toque, ou nil (as letras). Pentest de
+        /// 15/12/2026, D1: so com UM contrato candidato e a lista embarcada reconhecendo esse contrato como esta mesma moeda
+        /// (`TokenLogoPolicy.logoID`, que passa por `CoinList.coinID(for:)` e por todas as travas: alto risco, imitacao,
+        /// isca). Com dois candidatos (a SHIB na BNB Chain: a Binance-Peg e a da Wormhole) nada diz ainda qual contrato
+        /// entra, e a linha nao pode emprestar a logo da moeda a um deles: as letras.
+        public func logoID(list: CoinList?) -> String? {
+            guard let contract, let chain, let kind = try? CustomToken.kind(chain: chain, address: contract) else { return nil }
+            let asset = Asset(chainID: chainID, kind: kind, symbol: symbol, name: name, decimals: 0, coingeckoID: nil,
+                              isStablecoin: false, origin: .discovered)
+            let id = TokenLogoPolicy.logoID(for: asset, catalog: list)
+            return id == coinID ? id : nil
+        }
     }
 
     /// As moedas de `local` (o que a carteira tem nas outras redes, como a tela mostra) que combinam com o texto e existem
@@ -330,11 +363,11 @@ public actor TradeChainSearch {
         var seen = Set<String>()
         return picked.compactMap { result in
             guard let sources = read[result.id],
-                  let option = TradeCatalog.onChain(coinID: result.id, chain: chain, sources: sources, local: list?.coin(id: result.id),
-                                                    list: list, custom: custom, exclude: exclude),
-                  seen.insert(option.id).inserted
+                  let found = TradeCatalog.onChainFind(coinID: result.id, chain: chain, sources: sources, local: list?.coin(id: result.id),
+                                                       list: list, custom: custom, exclude: exclude),
+                  seen.insert(found.id).inserted
             else { return nil }
-            return TradeCatalog.OnChainFind(coinID: result.id, option: option)
+            return found
         }
     }
 

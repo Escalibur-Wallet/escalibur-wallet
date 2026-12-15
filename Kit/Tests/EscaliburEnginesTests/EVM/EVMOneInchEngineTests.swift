@@ -171,9 +171,13 @@ struct EVMOneInchEngineTests {
         #expect(await oneInch.listCalls == 2)
         let open = try #require(orders.first { $0.venue == .oneInch })
 
+        // Pentest de 15/12/2026, B4: a linha da lista ja traz a ordem conferida; o cancelamento nao pede a 1inch de novo.
+        #expect(open.oneInchOrder == entry.oneInch.order)
+        let lookupsBefore = await oneInch.lookups
         // O cancelamento na rede tambem.
-        await oneInch.answerLookup(listed)
+        await oneInch.answerLookup(nil)
         let cancel = try await engine.planCancel(open, walletID: plan.walletID, account: account)
+        #expect(await oneInch.lookups == lookupsBefore)
         _ = try await engine.submit(try EVMTestAccounts.sign(cancel), plan: cancel)
         _ = try await engine.openOrders(account: account, includeOneInch: true)
         #expect(await oneInch.listCalls == 3)
@@ -679,6 +683,9 @@ actor FakeOneInchChain: EVMOneInchChainReading {
     init(ceiling: BigUInt = BigUInt(1_000_000_000)) { self.ceiling = ceiling }
 
     func setWord(_ slot: UInt64, _ word: BigUInt) { words[slot] = word }
+    /// O saldo da moeda da rede que o lado da 1inch le (1 ETH, salvo outro; 15/12/2026).
+    private var nativeBalance = BigUInt(decimal: "1000000000000000000")!
+    func setNativeBalance(_ balance: BigUInt) { nativeBalance = balance }
     /// A leitura da faixa falha assim (sem resposta da rede).
     private var slotFailure: (any Error)?
     func failSlot(_ error: (any Error)?) { slotFailure = error }
@@ -688,12 +695,19 @@ actor FakeOneInchChain: EVMOneInchChainReading {
     /// A faixa que o "sorteio" devolve (7, salvo outra).
     private var nextSlot: UInt64 = 7
     func setNextSlot(_ slot: UInt64) { nextSlot = slot }
+    /// O sorteio de verdade (uma faixa ao acaso, fora das pedidas para evitar): o lote grande monta cada ordem numa faixa
+    /// (15/12/2026). Desligado, a faixa e sempre `nextSlot`.
+    private var freshSlots = false
+    func setFreshSlots(_ value: Bool) { freshSlots = value }
 
     func readOneInch(intent: CoWLimitOrderIntent, openSellTotal: BigUInt, fee: OneInchFeeTerms, localNextNonce: UInt64?,
                      excludingSlots: Set<UInt64>) async throws -> OneInchChainState {
         excludedSlots = excludingSlots
-        return OneInchChainState(network: EVMTradeFixtures.network(localNextNonce: localNextNonce, gas: 60_000, l1: EVMTradeFixtures.l1Fee),
-                                 allowance: 0, slot: nextSlot, slotWord: 0, openSellTotal: openSellTotal, fee: fee)
+        var slot = nextSlot
+        while freshSlots, slot == nextSlot || excludingSlots.contains(slot) { slot = UInt64.random(in: 1_000...OneInchNonces.slotRange.upperBound) }
+        return OneInchChainState(network: EVMTradeFixtures.network(localNextNonce: localNextNonce, gas: 60_000, l1: EVMTradeFixtures.l1Fee,
+                                                                   balance: nativeBalance),
+                                 allowance: 0, slot: slot, slotWord: 0, openSellTotal: openSellTotal, fee: fee)
     }
 
     /// A prova do cancelamento por transacao (nil: sem prova, erro).

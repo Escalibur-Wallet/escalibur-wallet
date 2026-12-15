@@ -113,3 +113,25 @@ struct LacquerPlate: Shape {
         return path
     }
 }
+
+/// Um simbolo que gira sem parar enquanto algo corre (o "Ler de novo" da leitura do contrato, o saldo enquanto as ordens
+/// abertas sao lidas), uma volta a cada 1,2 s. Com Reduzir movimento, parado (pedido do dono, 14/12/2026). A fonte e a cor
+/// vem de fora.
+struct SpinningSymbol: View {
+    let systemName: String
+    var spinning = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static let period: TimeInterval = 1.2
+
+    var body: some View {
+        if spinning, !reduceMotion {
+            TimelineView(.animation) { context in
+                let turn = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.period) / Self.period
+                Image(systemName: systemName).rotationEffect(.degrees(turn * 360))
+            }
+        } else {
+            Image(systemName: systemName)
+        }
+    }
+}

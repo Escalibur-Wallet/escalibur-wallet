@@ -19,7 +19,7 @@ enum Java {
 
     /// Classe, metodo e assinatura de tudo que o nucleo chama. O proguard-rules.pro mantem cada um.
     static let assinaturas: [(String, String, String)] = [
-        ("Rede", "requisitar", "(JLjava/lang/String;Ljava/lang/String;[Ljava/lang/String;[BIII)[B"),
+        ("Rede", "requisitar", "(JLjava/lang/String;Ljava/lang/String;[Ljava/lang/String;[BIIIZ)[B"),
         ("Rede", "cancelar", "(J)V"),
         ("Cofre", "ler", "(Ljava/lang/String;[B)[B"),
         ("Cofre", "gravar", "(Ljava/lang/String;[BI[BZ)I"),

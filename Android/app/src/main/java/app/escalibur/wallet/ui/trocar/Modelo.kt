@@ -78,6 +78,10 @@ class RetratoDaTroca(json: JSONObject) {
     val resolvendo: Boolean = e.getBoolean("resolvendo")
     val abaixoDoAlvo: String? = e.opcional("abaixoDoAlvo")
     val saldo: String? = e.opcional("saldo")
+    /** O que se vende, antes da primeira leitura das ordens desta carteira: a linha do saldo leva o indicador girando. */
+    val lendoOrdens: Boolean = e.optBoolean("lendoOrdens")
+    /** Pentest de 15/12/2026, M3: as ordens da rede da venda sem leitura ha 20 s ou mais: a nota acima do botao. */
+    val notaDasOrdens: String? = e.opcional("notaDasOrdens")
     val saldoDaCompra: String? = e.opcional("saldoDaCompra")
     val temSaldo: Boolean = e.getBoolean("temSaldo")
     val passou: Boolean = e.getBoolean("passou")
@@ -310,6 +314,8 @@ class OpcaoDeToken(j: JSONObject) {
     val fora: Boolean = j.getBoolean("fora")
     /** Uma moeda que a carteira tem em outra rede: escolher leva a troca para la. */
     val outraRede: Boolean = j.optBoolean("outraRede")
+    /** O token fora da lista: a logo da moeda que o nucleo confirma pelo contrato (`TokenLogoPolicy`, 14/12/2026). Null: as letras. */
+    val logoConfirmada: String? = j.opcional("logoConfirmada")
 }
 
 /**
@@ -411,8 +417,13 @@ class ControleDaTroca(val alvo: String) {
          * "Trocar", "Vender" e "Comprar" de outra tela: a aba abre na rede do ativo, com ele de um
          * lado. Devolve se o nucleo aceitou (ativo que pode ir para a troca, sem revisao aberta).
          */
-        suspend fun preparar(ativo: String, vende: Boolean): Boolean =
-            aba.chamar("troca.preparar", JSONObject().put("ativo", ativo).put("vende", vende))
+        suspend fun preparar(ativo: String, vende: Boolean): Boolean {
+            if (!aba.chamar("troca.preparar", JSONObject().put("ativo", ativo).put("vende", vende))) return false
+            // O nucleo ja pos a troca imediata, mas a Ponte e escolha so desta tela: deixada na Ponte, a aba abria nela e nao na
+            // troca com a moeda. Comprar e Vender da pagina da moeda abrem sempre a troca imediata (pedido do dono, 15/12/2026).
+            aba.naPonte = false
+            return true
+        }
 
         /** Todos os ativos podem ir para a troca. */
         suspend fun permite(ativos: List<String>): Boolean =
@@ -466,6 +477,8 @@ class LinhaDaOrdem(j: JSONObject) {
     val notaDoEditar: String? = j.opcional("notaDoEditar")
     /** As gemeas: o risco de vender o dobro, na folha, abaixo do quadro (como no iOS). Nula nas outras. */
     val notaDoPar: String? = j.opcional("notaDoPar")
+    /** Pentest de 15/12/2026, N1: a ordem numa troca em curso (edicao, renovacao ou o lote): a folha diz por que nao ha acoes. */
+    val notaDaTroca: String? = j.opcional("notaDaTroca")
     /** "Criar também na 1inch" / "Criar também na CoW" (14/12/2026): o texto do botao da folha; nulo sem botao. */
     val criarGemea: String? = j.opcional("criarGemea")
     /** A ordem so da 1inch: a folha pergunta ao nucleo ("ordens.gemea") se a CoW negocia o par, e o botao vem na resposta. */

@@ -78,6 +78,7 @@ import app.escalibur.wallet.ui.tema.Raio
 import app.escalibur.wallet.ui.tema.Tipo
 import app.escalibur.wallet.ui.tema.estilo
 import kotlinx.coroutines.delay
+import org.json.JSONArray
 import org.json.JSONObject
 import java.text.DateFormat
 import java.util.Date
@@ -180,14 +181,15 @@ fun OrdensAbertas(soComOrdens: Boolean, modifier: Modifier = Modifier) {
             Navegacao.cobrir { RevisaoDaGemea(ordem.id) }
         })
     }
-    // Renovar todas: onde, como no iOS.
+    // Renovar todas: onde, como no iOS. Em lote (pedido do dono, 14/12/2026): um cancelamento por livro, a espera, e as novas
+    // todas de uma vez, na tela do lote (RenovarTodas.kt). O Android nao tem a Escalibur Cold: sempre o lote.
     if (renovando && o != null) {
-        val comecar = { livro: String -> renovando = false; FilaDeRenovacao.comecar(o.renovaveis, livro) }
+        val comecar = { livro: String -> renovando = false; RenovarTodas.comecar(livro) }
         AlertaDoIos(
             t("Renovar todas as ordens"),
             // A espera, dita antes de comecar (revisao de 08/12/2026, como no iOS): com os minutos das redes das ordens.
-            (if (o.renovarComLivro) t("Cada ordem é cancelada na rede e criada de novo, com o mesmo preço e prazo novo de 30 dias, onde você escolher. Cada cancelamento tem a sua revisão e custa a taxa da rede. Se escolher Nas duas, cada ordem vira duas ordens separadas, uma na CoW e outra na 1inch: se as duas executarem, você vende o dobro.")
-            else t("Cada ordem é cancelada na rede e criada de novo na CoW, com o mesmo preço e prazo novo de 30 dias. Uma revisão por ordem; o cancelamento na rede custa a taxa da rede."))
+            (if (o.renovarComLivro) t("Primeiro, um cancelamento por livro: as da CoW numa assinatura só, sem taxa, e as da 1inch numa transação só, com a taxa da rede. Depois de a rede provar que nenhuma executou, as novas são criadas todas de uma vez, com o mesmo preço e prazo novo de 30 dias (ou o prazo da ordem que fica no outro livro). Se escolher Nas duas, cada ordem vira duas ordens separadas, uma na CoW e outra na 1inch, e as duas podem executar: você venderia o dobro.")
+            else t("Primeiro, as ordens da CoW são canceladas numa assinatura só, sem taxa. Depois de a rede provar que nenhuma executou, as novas são criadas todas de uma vez, com o mesmo preço e prazo novo de 30 dias."))
                 + (o.esperaDeRenovar?.let { "\n\n" + it } ?: ""),
             cancelar = BotaoDeAlerta(t("Agora não")) { renovando = false },
             acoes = if (o.renovarComLivro) listOf(
@@ -354,6 +356,8 @@ private fun FolhaDaOrdem(ordem: LinhaDaOrdem, podeAssinar: Boolean, aoFechar: ()
             }
             // As gemeas: o risco de vender o dobro, aqui e nao na linha da lista (como no iOS).
             ordem.notaDoPar?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.padding(top = Espaco.sm)) }
+            // Pentest de 15/12/2026, N1: numa troca em curso, sem Editar, Renovar e Cancelar ate ela terminar (como no iOS).
+            ordem.notaDaTroca?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.cautela, modifier = Modifier.padding(top = Espaco.sm)) }
             // Nas gemeas, o que o cancelar faz fica na pergunta do "Cancelar a ordem", e a espera da edicao, na revisao dela.
             when {
                 !podeAssinar -> t("Esta carteira só acompanha: para mudar ou cancelar, abra a carteira que assina.")
@@ -472,10 +476,13 @@ fun PerguntaDasVencidas() {
     // M4 (08/12/2026, como no iOS): a troca de ordem cujo cancelamento a rede provou, e o aviso da que saiu.
     var troca by remember { mutableStateOf<JSONObject?>(null) }
     var avisoDaTroca by remember { mutableStateOf<String?>(null) }
+    // "Renovar todas" em lote (pedido do dono, 14/12/2026, como no iOS): com mais de uma troca pronta, uma pergunta so.
+    var lote by remember { mutableStateOf<JSONObject?>(null) }
     fun ler(resposta: JSONObject?) {
         pergunta = resposta?.optJSONObject("pergunta")
         troca = resposta?.optJSONObject("troca")
         avisoDaTroca = resposta?.opcional("avisoDaTroca")
+        lote = resposta?.optJSONObject("lote")
     }
     var continuar by remember { mutableStateOf(true) }
     var decidiu by remember { mutableStateOf(false) }
@@ -486,6 +493,30 @@ fun PerguntaDasVencidas() {
     }
     fun trocar(metodo: String, id: String = "") {
         escopo.launch { ler(runCatching { Api.objeto(metodo, JSONObject().put("id", id)) }.getOrNull()) }
+    }
+    // Pentest de 15/12/2026, I4: com a tela do lote aberta, nenhuma pergunta por cima dela (as trocas sao dela agora).
+    if (RenovarTodas.abertas > 0) return
+    lote?.let { l ->
+        val antigas = l.optJSONArray("antigas") ?: JSONArray()
+        val ids = (0 until antigas.length()).map { antigas.optString(it) }
+        // "Revisar as novas": a tela do lote, com tudo conferido de novo (a prova, o preco de agora, as taxas). "Agora nao" e
+        // fechar: pergunta de novo na proxima abertura. Nos dois, todas saem da pergunta desta abertura.
+        fun adiarTodas(depois: () -> Unit = {}) {
+            escopo.launch {
+                ler(runCatching { Api.objeto("ordens.adiarTrocasDoLote", JSONObject().put("antigas", antigas)) }.getOrNull())
+                depois()
+            }
+        }
+        AlertaDoIos(
+            l.optString("titulo"), l.optString("texto"),
+            cancelar = BotaoDeAlerta(t("Agora não")) { lote = null; adiarTodas() },
+            acoes = listOf(BotaoDeAlerta(t("Revisar as novas")) {
+                lote = null
+                adiarTodas { RenovarTodas.retomar(ids) }
+            }),
+            aoFechar = { lote = null; adiarTodas() },
+        )
+        return
     }
     troca?.let { tr ->
         val idDaTroca = tr.getString("id")

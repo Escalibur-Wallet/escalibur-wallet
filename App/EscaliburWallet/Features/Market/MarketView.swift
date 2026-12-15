@@ -26,6 +26,8 @@ struct MarketView: View {
     /// Achada so pelo CoinPaprika (o CoinGecko em pausa): o id dela nao e do CoinGecko, e a pagina da moeda nao tem de onde
     /// ler. Abre no mesmo destino da busca de Receber.
     @State private var receiving: CoinSearchResult?
+    /// O Adicionar moeda aberto por um contrato colado sem moeda do CoinGecko (pedido do dono, 14/12/2026).
+    @State private var adding: ContractAddPick?
 
     /// A ordem da lista. Relevancia e a do CoinGecko (valor de mercado).
     enum Order: String, CaseIterable, Hashable {
@@ -142,28 +144,35 @@ struct MarketView: View {
                     }
 
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        if !favorites.isEmpty {
-                            sectionTitle(String(localized: "Favoritas"))
-                            ForEach(favorites) { coin in
+                        if ContractSearch.isContract(query) {
+                            // O contrato colado (pedido do dono, 14/12/2026): a moeda pelo que o aparelho ja sabe, sem rede; com
+                            // o id do CoinGecko, a pagina dela; sem, a linha que abre o Adicionar moeda.
+                            ContractMatchRows(query: query, chains: ContractSearch.accountChains(session), surface: .void,
+                                              ringColor: Palette.void) { openContract($0) }
+                        } else {
+                            if !favorites.isEmpty {
+                                sectionTitle(String(localized: "Favoritas"))
+                                ForEach(favorites) { coin in
+                                    NavigationLink(value: coin) { MarketRow(coin: coin, currency: session.currency) }
+                                        .buttonStyle(RowStyle())
+                                }
+                                sectionTitle(String(localized: "Todas"))
+                            }
+                            ForEach(others) { coin in
                                 NavigationLink(value: coin) { MarketRow(coin: coin, currency: session.currency) }
                                     .buttonStyle(RowStyle())
                             }
-                            sectionTitle(String(localized: "Todas"))
-                        }
-                        ForEach(others) { coin in
-                            NavigationLink(value: coin) { MarketRow(coin: coin, currency: session.currency) }
-                                .buttonStyle(RowStyle())
-                        }
-                        let byID = foundInList
-                        ForEach(byID) { coin in
-                            NavigationLink(value: coin) { MarketRow(coin: coin, currency: session.currency) }
-                                .buttonStyle(RowStyle())
-                        }
-                        if CoinSearchResults.isSearching(query) {
-                            CoinSearchResults(query: query, listedIDs: Set(coins.map(\.id)), nothingListed: filtered.isEmpty && byID.isEmpty,
-                                              verifiedIDs: CoinSearchResults.verifiedIDs, surface: .void, ringColor: Palette.void,
-                                              failureNote: String(localized: "O CoinGecko não respondeu agora. Aparecem só as moedas da lista."),
-                                              inert: { opensNothing($0) }, onSelect: { openSearchResult($0) })
+                            let byID = foundInList
+                            ForEach(byID) { coin in
+                                NavigationLink(value: coin) { MarketRow(coin: coin, currency: session.currency) }
+                                    .buttonStyle(RowStyle())
+                            }
+                            if CoinSearchResults.isSearching(query) {
+                                CoinSearchResults(query: query, listedIDs: Set(coins.map(\.id)), nothingListed: filtered.isEmpty && byID.isEmpty,
+                                                  verifiedIDs: CoinSearchResults.verifiedIDs, surface: .void, ringColor: Palette.void,
+                                                  failureNote: String(localized: "O CoinGecko não respondeu agora. Aparecem só as moedas da lista."),
+                                                  inert: { opensNothing($0) }, onSelect: { openSearchResult($0) })
+                            }
                         }
                     }
                     .padding(.top, Space.sm)
@@ -199,6 +208,10 @@ struct MarketView: View {
                 MarketCoinDetail(result: result)
             }
             .sheet(item: $receiving) { result in ReceiveSheet(preselected: nil, initialResult: result) }
+            .sheet(item: $adding) { pick in
+                NavigationStack { AddCustomTokenView(preset: pick.preset) { adding = nil } }
+                    .presentationBackground(Palette.void)
+            }
             .onAppear { openPendingCoin() }
             .onChange(of: router.pendingCoinID) { openPendingCoin() }
             .onChange(of: coins.isEmpty) { openPendingCoin() }
@@ -214,6 +227,21 @@ struct MarketView: View {
             return
         }
         router.marketPath.append(result)
+    }
+
+    /// O toque numa linha do contrato colado: com o id do CoinGecko (o da lista verificada, ou o que a lista de dentro do app
+    /// confirma no contrato), a pagina da moeda, que le o preco por esse id e nunca pelo contrato; sem id, o Adicionar moeda com
+    /// o contrato, que so le a rede ao abrir.
+    private func openContract(_ match: ContractLookup.Match) {
+        if let id = match.coinID, !match.imitates, let asset = match.asset {
+            if let coin = coins.first(where: { $0.id == id }) {
+                router.marketPath.append(coin)
+            } else {
+                router.marketPath.append(CoinSearchResult(id: id, symbol: asset.symbol, name: asset.name, rank: nil, image: nil))
+            }
+            return
+        }
+        adding = ContractAddPick(match)
     }
 
     /// A moeda de um alerta de preco tocado, assim que a lista tiver chegado.
@@ -273,12 +301,16 @@ struct MarketRow: View {
             } else {
                 HStack(spacing: Space.sm) {
                     CoinLogo(coingeckoID: coin.id, symbol: coin.symbol, size: 40, remoteURL: coin.imageURL)
+                    // O nome e o simbolo ficam com a largura que sobra (15/12/2026): antes o preco tinha 120 pontos fixos
+                    // e o nome longo era cortado com espaco vazio ao lado do preco. O simbolo encolhe um pouco antes de
+                    // cortar; cada um numa linha.
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(coin.symbol).typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(1)
+                        Text(coin.symbol).typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(1).minimumScaleFactor(0.8)
                         Text(verbatim: coin.name).typeStyle(.note).foregroundStyle(Palette.inkSoft).lineLimit(1)
                     }
-                    Spacer(minLength: Space.xs)
-                    price.frame(width: 120, alignment: .trailing)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // O preco e a variacao na largura deles, sempre inteiros.
+                    price.fixedSize().layoutPriority(1)
                     ChangePill(change: coin.change24h, animated: false)
                 }
             }
@@ -441,16 +473,10 @@ struct MarketCoinDetail: View {
                 ActionFooter {
                     HStack(spacing: Space.sm) {
                         if let held {
-                            SecondaryButton(title: String(localized: "Vender"), height: Height.primary) {
-                                router.tradePreset = (held, true)
-                                router.tab = .trade
-                            }
+                            SecondaryButton(title: String(localized: "Vender"), height: Height.primary) { router.openTrade(held, sell: true) }
                         }
                         if let tradable {
-                            PrimaryButton(title: String(localized: "Comprar \(coin.symbol.uppercased())")) {
-                                router.tradePreset = (tradable, false)
-                                router.tab = .trade
-                            }
+                            PrimaryButton(title: String(localized: "Comprar \(coin.symbol.uppercased())")) { router.openTrade(tradable, sell: false) }
                         } else if held == nil, let receivable {
                             SecondaryButton(title: String(localized: "Receber \(coin.symbol.uppercased())"), height: Height.primary) {
                                 receiving = receivable
@@ -461,6 +487,21 @@ struct MarketCoinDetail: View {
             }
         }
         .sheet(item: $receiving) { result in ReceiveSheet(preselected: nil, initialResult: result) }
+        #if DEBUG
+        // `-tela moeda-comprar` e `-tela moeda-vender`: o Comprar ou o Vender desta pagina, uma vez, pela mesma acao do botao,
+        // sem tocar (15/12/2026).
+        .task(id: "\(tradable?.id ?? "")|\(held?.id ?? "")") {
+            guard let action = DebugDemo.pendingCoinAction else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if action == .sell, let held {
+                DebugDemo.pendingCoinAction = nil
+                router.openTrade(held, sell: true)
+            } else if action == .buy, let tradable {
+                DebugDemo.pendingCoinAction = nil
+                router.openTrade(tradable, sell: false)
+            }
+        }
+        #endif
     }
 }
 

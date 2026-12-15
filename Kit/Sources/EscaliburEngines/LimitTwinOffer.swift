@@ -15,6 +15,29 @@ public enum LimitTwinOffer {
     public static let notChecked = kitText("Não deu para conferir agora a ordem que já existe. Tente de novo.")
     public static let alreadyTwinned = kitText("Esta ordem já tem a gêmea no outro livro.")
     public static let tooLate = kitText("Falta menos de 1 hora para esta ordem vencer: não dá mais para criar a gêmea.")
+    /// Pentest de 15/12/2026, A3: a gemea na CoW teria o MESMO UID da ordem da CoW que seria cancelada (o mesmo prazo e os
+    /// mesmos termos: o UID e o digesto da ordem, o dono e o prazo). A CoW nunca aceita de novo um UID cancelado: a antiga
+    /// sairia e a nova nunca seria criada.
+    public static let sameAsCancelled = kitText("Esta ordem já está nos dois livros. Para renová-la, escolha Nas duas.")
+
+    /// Pentest de 15/12/2026, A3: a gemea na CoW (`twinOf` = a ordem da 1inch, com o prazo exato dela) que substitui a ordem
+    /// da CoW `replacing` teria o mesmo prazo dela, e entao o mesmo UID (as duas metades de um par tem sempre o mesmo prazo).
+    /// Conferido ANTES de cancelar a da CoW (a tela de uma ordem, o lote pelo planejador) e de novo no motor. Sem como ler o
+    /// prazo de um dos dois: true (nada e cancelado).
+    public static func reusesCancelledUID(replacing: String?, twinValidTo: UInt32?) -> Bool {
+        guard let replacing, replacing.hasPrefix("0x"), let uid = Hex.decode(replacing), uid.count == CoWProtocol.uidLength else { return false }
+        guard let twinValidTo, let validTo = CoWProtocol.validTo(ofUID: uid) else { return true }
+        return validTo == twinValidTo
+    }
+
+    /// Pentest de 15/12/2026, A5: o `LimitOrderRequest.replacing` da etapa 2 de uma edicao ou renovacao de uma ordem so. So o
+    /// UID de uma antiga da CoW (56 bytes); a antiga da 1inch vai pela faixa e pela referencia do cancelamento
+    /// (`replacingOneInchSlot`, `replacingOneInchCancel`). O hash da 1inch aqui fazia o motor recusar a gemea na 1inch que a
+    /// substitui (o registro da conversao C), e a retomada nunca criava a ordem.
+    public static func replacingID(_ old: OpenOrder?) -> String? {
+        guard let old, old.venue != .oneInch, let bytes = Hex.decode(old.id), bytes.count == CoWProtocol.uidLength else { return nil }
+        return old.id
+    }
 
     /// O livro que falta a esta ordem, ou `nil` quando o botao nao aparece.
     ///
@@ -35,7 +58,11 @@ public enum LimitTwinOffer {
               CoWLimitOrderIntent.acceptsExactValidTo(UInt32(expires.timeIntervalSince1970), now: now) else { return nil }
         switch order.venue {
         case .cow:
-            // O par na 1inch: as mesmas opcoes da ordem nova, sem depender do que a CoW diz dele (ela ja tem a ordem).
+            // O par na 1inch: as mesmas opcoes da ordem nova, sem depender do que a CoW diz dele (ela ja tem a ordem). Nunca
+            // com o comprado que cobra taxa em cada transferencia (15/12/2026): a lista do app, ou o que os livros disseram
+            // (`cowSupport`, quando quem chama perguntou) sem a 1inch entre as opcoes. A 1inch nunca executaria a gemea.
+            if case .token(let contract) = buy.kind, TokenRegistry.chargesTransferFee(chainID: order.chain.id, contract: contract) { return nil }
+            if let cowSupport, !cowSupport.oneInchTrades { return nil }
             return LimitOrderVenue.options(chain: order.chain, sell: sell, buy: buy, cold: false).contains(.oneInch) ? .oneInch : nil
         case .oneInch:
             guard let cowSupport, cowSupport == .open, CoWProtocol.supports(order.chain),

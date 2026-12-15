@@ -21,6 +21,8 @@ struct LimitRenewalPrompts: ViewModifier {
     /// Refazer nas duas que o plano recusou (o saldo inteiro, outra ordem aberta do token): o motivo, na pergunta, com a
     /// opcao de refazer so na CoW.
     @State private var bothRefusal: (id: String, reason: String)?
+    /// "Renovar todas" em lote (14/12/2026): a tela do lote reaberta na criacao, com as trocas prontas desta carteira.
+    @State private var batch: RenewAllFlow.Start?
 
     /// As vencidas da carteira escolhida que ainda nao estao refeitas na lista "Para assinar" da fria (la elas esperam o
     /// dono encostar a Cold; a pergunta nao volta enquanto estiverem la).
@@ -32,7 +34,21 @@ struct LimitRenewalPrompts: ViewModifier {
 
     /// M4 (08/12/2026): a troca de ordem cujo cancelamento a rede provou, ainda sem a ordem nova. Nunca cria sozinha.
     private var readyReplacement: LimitRenewal? {
-        center.readyReplacements.first { !center.postponedReplacements.contains($0.orderID) && $0.walletID == session.selectedWallet?.id }
+        guard readyBatch.count < 2 else { return nil }
+        return readyAll.first
+    }
+
+    private var readyAll: [LimitRenewal] {
+        center.readyReplacements.filter {
+            !center.postponedReplacements.contains($0.orderID) && $0.walletID == session.selectedWallet?.id
+                && !center.batchHandled.contains($0.replacement?.oldOrderID.lowercased() ?? "")
+        }
+    }
+
+    /// Mais de uma troca pronta na carteira quente: UMA pergunta para todas, e a tela do lote abre na criacao (uma confirmacao
+    /// por bloco de ate 20). A fria segue uma pergunta por vez.
+    private var readyBatch: [LimitRenewal] {
+        session.selectedWallet?.isCold == true ? [] : readyAll
     }
 
     func body(content: Content) -> some View {
@@ -58,6 +74,22 @@ struct LimitRenewalPrompts: ViewModifier {
                 let order = center.resumeCheck(record, session: session, portfolio: portfolio)?.1 ?? ""
                 let base = order + "\n\n" + String(localized: "A ordem nova abre na revisão, com tudo conferido de novo. Nada é criado sem você.")
                 Text(session.selectedWallet?.isCold == true ? base + "\n\n" + LimitReplacements.coldNote : base)
+            }
+            .alert(String(localized: "Criar as \(readyBatch.count) ordens novas agora?"), isPresented: Binding(
+                get: { reviewing == nil && queued == nil && batch == nil && readyBatch.count > 1 },
+                set: { if !$0, batch == nil { center.postponedReplacements.formUnion(readyBatch.map(\.orderID)) } }
+            )) {
+                Button(String(localized: "Revisar as novas")) {
+                    let ids = readyBatch.compactMap { $0.replacement?.oldOrderID }
+                    center.postponedReplacements.formUnion(readyBatch.map(\.orderID))
+                    batch = .resume(oldOrderIDs: ids)
+                }
+                Button(String(localized: "Agora não"), role: .cancel) { center.postponedReplacements.formUnion(readyBatch.map(\.orderID)) }
+            } message: {
+                Text(String(localized: "Os cancelamentos foram provados na rede. As ordens novas abrem numa revisão só, com tudo conferido de novo. Nada é criado sem você."))
+            }
+            .fullScreenCover(item: $batch) { start in
+                RenewAllFlow(start: start) { batch = nil }
             }
             .alert(String(localized: "A ordem nova não foi criada"), isPresented: Binding(
                 get: { !center.replacementNotices.isEmpty && readyReplacement == nil && reviewing == nil },
@@ -125,8 +157,8 @@ struct LimitRenewalPrompts: ViewModifier {
 
     /// Quanto 1 unidade do vendido vale no comprado, pelos precos do app.
     private func marketRate(_ due: DueRenewal) -> Double? {
-        guard let sell = due.sell.coingeckoID.flatMap({ portfolio.quotes[$0]?.price }),
-              let buy = due.buy.coingeckoID.flatMap({ portfolio.quotes[$0]?.price }), sell > 0, buy > 0 else { return nil }
+        guard let sell = due.sell.coingeckoID.flatMap({ portfolio.firmQuote(coingeckoID: $0)?.price }),
+              let buy = due.buy.coingeckoID.flatMap({ portfolio.firmQuote(coingeckoID: $0)?.price }), sell > 0, buy > 0 else { return nil }
         return sell / buy
     }
 

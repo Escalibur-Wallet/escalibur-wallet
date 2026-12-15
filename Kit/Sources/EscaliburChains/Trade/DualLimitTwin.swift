@@ -71,6 +71,11 @@ public struct DualLimitTwin: Codable, Equatable, Identifiable, Sendable {
     /// A prova mostrou um `Trade` desta ordem entre a base e o cancelamento: a da CoW executou (em parte ou inteira) antes de
     /// ser cancelada, sem a leitura do `filledAmount` ter visto.
     public var cowFilledBeforeCancel: Bool?
+    /// A ordem da 1inch das gemeas pode ter saido do aparelho? A mesma marca do registro dela (`OneInchOrderRecord.attempted`,
+    /// 14/12/2026): falso, gravado antes do envio e ainda nao enviado; verdadeiro, gravado logo antes do POST; nil, os de
+    /// antes e os gravados sem a marca (pode ter saido). Falso e sem envio em curso neste processo, a gemea nao liga nada
+    /// (`OneInchOrderRecords.neverSent`): a da CoW, se foi, e uma ordem so dela.
+    public var oneInchAttempted: Bool?
 
     public var id: String { cowUID }
 
@@ -228,20 +233,49 @@ extension DualLimitTwin {
         if out.cowCancelBase == nil, out.cowCancelTx == other.cowCancelTx { out.cowCancelBase = other.cowCancelBase }
         if cowCancelProved == true || other.cowCancelProved == true { out.cowCancelProved = true }
         if cowFilledBeforeCancel == true || other.cowFilledBeforeCancel == true { out.cowFilledBeforeCancel = true }
+        out.oneInchAttempted = Self.attempted(oneInchAttempted, other.oneInchAttempted)
         return out
+    }
+
+    /// A marca de envio da 1inch de duas copias (14/12/2026): "pode ter saido" ganha de "nao saiu" (verdadeiro, depois nil).
+    static func attempted(_ a: Bool?, _ b: Bool?) -> Bool? {
+        if a == true || b == true { return true }
+        if a == nil || b == nil { return nil }
+        return false
+    }
+
+    /// Guarda o registro das gemeas no lugar do de mesmo id (o `addSigning` do iOS e o `gravarRegistro` do Android). A marca
+    /// de que a da 1inch pode ter saido (`oneInchAttempted`) nunca volta a "nao saiu": o "Enviar de novo" grava outra vez
+    /// antes do envio (14/12/2026).
+    public static func adding(_ twin: DualLimitTwin, to twins: [DualLimitTwin]?) -> [DualLimitTwin] {
+        var twin = twin
+        let list = twins ?? []
+        // Pentest de 15/12/2026, B2: so herda a marca da MESMA ordem da 1inch. O id e o UID da CoW; uma gemea nova da 1inch
+        // (outro hash) para a mesma CoW nao herda o "pode ter saido" da antiga, que fazia a nova, que nunca saiu, valer como
+        // ordem viva.
+        if twin.oneInchAttempted == false, let stored = list.first(where: { $0.id == twin.id }), stored.oneInchAttempted != false,
+           stored.oneInchHash.lowercased() == twin.oneInchHash.lowercased() {
+            twin.oneInchAttempted = stored.oneInchAttempted
+        }
+        return list.filter { $0.id != twin.id } + [twin]
     }
 
     /// Os registros guardados depois de uma leitura (a lista aberta, no iOS e no Android): `read`, os ids que foram ao motor
     /// (so das redes que responderam); `returned`, o que ele devolveu (sem os aposentados). Junta por id, sem trocar a lista
     /// inteira: o lido e devolvido e atualizado (`merging` com o guardado agora); o lido e nao devolvido saiu (aposentado); o
     /// resto fica como esta (uma gemea gravada durante a leitura nao some). O que voltou e ja nao esta guardado (tirado
-    /// durante a leitura) nao volta, e nada fica de uma carteira fora de `wallets` (removida durante a leitura).
+    /// durante a leitura) nao volta, e nada fica de uma carteira fora de `wallets` (removida durante a leitura). A gemea cuja
+    /// ordem da 1inch nunca saiu do aparelho (`OneInchOrderRecords.neverSent`, 14/12/2026) sai tambem.
     public static func afterRead(_ current: [DualLimitTwin], read: Set<String>, returned: [DualLimitTwin],
-                                 wallets: Set<UUID>) -> [DualLimitTwin] {
+                                 wallets: Set<UUID>, state: OneInchOrderRecords.SendState = .shared) -> [DualLimitTwin] {
         let fresh = Dictionary(returned.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return current.compactMap { twin in
-            guard wallets.contains(twin.walletID) else { return nil }
-            if let updated = fresh[twin.id] { return updated.merging(twin) }
+            guard wallets.contains(twin.walletID), !OneInchOrderRecords.neverSent(twin, state: state) else { return nil }
+            // A copia lida de outra ordem da 1inch (o mesmo UID da CoW, outro hash: gravada de novo durante a leitura) nao
+            // decide nada desta: fica a guardada (pentest de 15/12/2026, B1/B2).
+            if let updated = fresh[twin.id] {
+                return updated.oneInchHash.lowercased() == twin.oneInchHash.lowercased() ? updated.merging(twin) : twin
+            }
             return read.contains(twin.id) ? nil : twin
         }
     }

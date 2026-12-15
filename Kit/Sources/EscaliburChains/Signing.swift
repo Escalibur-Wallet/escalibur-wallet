@@ -227,6 +227,18 @@ public struct SigningPlan: Sendable {
                             outgoing: nil, incomingMinimum: nil, beneficiary: plans[0].review.beneficiary)
     }
 
+    /// "Renovar todas" na quente (pedido do dono, 14/12/2026): os cancelamentos de uma rede numa confirmacao so (as transacoes
+    /// `cancelOrders` da 1inch e as mensagens `OrderCancellations` da CoW), na ordem dada, com "Etapa n ·" em cada linha. So
+    /// cancelamentos ja validados pelos planejadores, sem valor que saia da carteira. Cada plano continua sendo enviado pelo
+    /// motor com o proprio id e a sua fatia das assinaturas; este so junta o que se assina.
+    public static func cancellationBatch(_ plans: [SigningPlan]) throws -> SigningPlan {
+        guard !plans.isEmpty, plans.allSatisfy({ $0.review.kind == .cancelOrder && ($0.review.outgoing?.amount ?? 0) == 0
+                                                    && $0.review.incomingMinimum == nil && $0.review.recipient == nil })
+        else { throw CompositionError.partsDoNotMatch }
+        return try sequence(plans, kind: .cancelOrder, title: kitText("\(plans.count) cancelamentos"), lead: [], stepPrefix: true,
+                            outgoing: nil, incomingMinimum: nil, beneficiary: nil)
+    }
+
     /// Planos ja validados, assinados de uma vez e transmitidos na ordem dada (a
     /// autorizacao antes da troca, as pernas de uma divisao, a linha de confianca antes
     /// da oferta).
@@ -332,8 +344,16 @@ public struct PlanReview: Sendable, Equatable {
         /// nao os da Circle nem os da Tether (revisao da ponte BNB, 14/10/2026, M1).
         case binancePeg(symbol: String)
         /// A troca vai para a fila publica da rede: um robo de sanduiche pode levar o que
-        /// ficar entre a estimativa e o minimo garantido (auditoria 4, M2).
+        /// ficar entre a estimativa e o minimo garantido (auditoria 4, M2). O plano continua levando o fato, mas a revisao
+        /// nao o mostra mais (pedido do dono, 14/12/2026; `shownInReview`).
         case publicMempool
+        /// Os avisos que a revisao mostra: todos, menos o da fila publica (pedido do dono, 14/12/2026). O minimo garantido,
+        /// o impacto no preco e o "abaixo do mercado" continuam na tela; nada do plano nem das recusas muda.
+        public var shownInReview: Bool {
+            if case .publicMempool = self { return false }
+            return true
+        }
+
         /// A cotacao nao teve com o que ser comparada: so uma fonte respondeu e o preco de
         /// referencia do mercado estava fora. O dono marcou que entende o risco (05/11/2026).
         case uncomparedPrice

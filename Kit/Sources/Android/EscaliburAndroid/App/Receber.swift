@@ -248,6 +248,11 @@ enum Receber {
         }
         // O texto como foi digitado: a porta do `CoinCatalog` olha as maiusculas.
         if let achados = try? await CoinCatalog.search(texto.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            // As logos que a busca do CoinGecko deu ficam conhecidas pelo id ("mercado.logo"): a moeda achada aqui ficava nas
+            // letras, porque so as 100 da lista do Mercado tinham endereco (pedido do dono, 14/12/2026). So os hosts de imagem do
+            // CoinGecko, so ids do CoinGecko, e nunca no lugar da logo da lista (`MarketService.rememberImage`). Todas as buscas do
+            // Android passam por aqui: Receber, Mercado e a escolha do token da troca.
+            _ = await MarketService.shared.rememberingImages(achados)
             let reserva = achados.isEmpty || achados.contains { $0.id.hasPrefix(CoinCatalog.paprikaPrefix) }
             let locais = reserva ? (lista()?.search(chave) ?? []) : []
             guard !locais.isEmpty else { return saida(achados) }
@@ -423,6 +428,11 @@ enum Receber {
             let pronta: Bool
             let verificada: Bool
             let moeda: String
+            /// A logo embarcada que esta linha pode mostrar (`TokenLogoPolicy`, com a moeda que as duas fontes confirmaram no
+            /// contrato desta rede, 14/12/2026: a SHIB da BNB Chain): nunca com alto risco, suspeito ou imitacao, e so com o
+            /// contrato ligado a moeda por um fato mais forte (`OnChainFind.logoCoinID`, pentest de 15/12/2026, D1). So a do
+            /// pacote: a tela nao baixa nada por ela.
+            let logoConfirmada: String?
         }
         let opcoes: [Opcao]
     }
@@ -445,8 +455,10 @@ enum Receber {
         }
         let achados = await TradeChainSearch.shared.find(results: validos, query: texto, chain: chain, list: lista(),
                                                          custom: metadata.customTokens, exclude: excluir)
+        let catalogo = lista()
         return NaRedeDaTroca(opcoes: achados.map {
-            NaRedeDaTroca.Opcao(ativo: Ativo($0.option.asset), pronta: $0.option.ready, verificada: $0.option.verified, moeda: $0.coinID)
+            NaRedeDaTroca.Opcao(ativo: Ativo($0.option.asset), pronta: $0.option.ready, verificada: $0.option.verified, moeda: $0.coinID,
+                                logoConfirmada: TokenLogoPolicy.logoID(for: $0.option.asset, catalog: catalogo, tiedCoinID: $0.logoCoinID))
         })
     }
 

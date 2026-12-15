@@ -191,6 +191,37 @@ struct TradeCloseoutTests {
                                  validFor: 3_600, venue: venue, old: old, cancelTransaction: nil, oneInchSlot: nil, now: savedAt)
     }
 
+    @Test("Pentest de 15/12/2026, A8: o registro do lote so sai pelos ids tentados; a antiga de outra troca e a gemea sem antiga nunca provam um registro")
+    func batchRecordsNotByHeuristic() throws {
+        let wallet = UUID()
+        let saved = Date().addingTimeInterval(-600)
+        let a = Self.old("0xaaaa"), b = Self.old("0xbbbb")
+        var batch = Self.replacement(a, wallet: wallet, savedAt: saved)
+        batch.replacement?.batch = true
+        let single = Self.replacement(b, wallet: wallet, savedAt: saved.addingTimeInterval(1))
+        let twin = OpenOrder(id: "0xgemea", chain: .base, sellAssetID: "a", buyAssetID: "b", remainingSell: 10, minimumBuy: 9, expiresAt: nil,
+                             sources: 2, cancellations: [.onchain], totalSell: 10, createdAt: Date())
+        // A ordem igual (a gemea criada sem antiga) nunca prova o registro do lote; o registro de uma ordem so continua como antes.
+        #expect(LimitReplacements.alreadyCreated([batch], open: [twin]).isEmpty)
+        #expect(LimitReplacements.alreadyCreated([batch, single], open: [twin]) == [b.id])
+        // Os ids das gemeas sem antiga que sairam viram "de outra troca" nos registros desta carteira: nem o de uma ordem so
+        // e provado por ela.
+        let foreign = LimitReplacements.notingForeign([twin.id], wallet: wallet, in: [batch, single])
+        #expect(foreign.allSatisfy { $0.replacement?.foreignOrderIDs == [twin.id.lowercased()] })
+        #expect(LimitReplacements.alreadyCreated(foreign, open: [twin]).isEmpty)
+        // A de outra carteira nao muda.
+        let other = LimitReplacements.notingForeign([twin.id], wallet: UUID(), in: [single])
+        #expect(other[0].replacement?.foreignOrderIDs == nil)
+        // A antiga (ou a irma da 1inch) de outra troca pendente nunca prova um registro, mesmo igual em tudo.
+        let lookalike = OpenOrder(id: "0xcccc", chain: .base, sellAssetID: "a", buyAssetID: "b", remainingSell: 10, minimumBuy: 9, expiresAt: nil,
+                                  sources: 2, cancellations: [.onchain], totalSell: 10, createdAt: Date())
+        let pendingOther = Self.replacement(lookalike, wallet: wallet, savedAt: saved.addingTimeInterval(2))
+        #expect(LimitReplacements.alreadyCreated([single, pendingOther], open: [lookalike]).isEmpty)
+        // O do lote sai pelo id tentado que existe (a presenca), como sempre.
+        let attempted = LimitReplacements.notingNewOrder(oldOrderID: a.id, ids: ["0xn1"], in: [batch])
+        #expect(LimitReplacements.alreadyCreated(attempted, open: []) == [a.id])
+    }
+
     @Test("M3: 'Renovar todas' com duas ordens iguais: a nova da primeira nao prova a segunda; o id anotado decide; cada ordem aberta prova um registro so")
     func replacementMatchesByNewOrderID() throws {
         let wallet = UUID()

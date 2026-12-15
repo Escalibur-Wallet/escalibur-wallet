@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -73,7 +74,7 @@ import org.json.JSONObject
 import java.util.Date
 
 /**
- * Ajustes > Seguranca > "Contratos instalados na conta" (pedido do dono, 08/12/2026), como o `InstalledContractsView` do iOS:
+ * Ajustes > Seguranca > "Contratos instalados na carteira" (pedido do dono, 08/12/2026), como o `InstalledContractsView` do iOS:
  * so quando o dono toca em "Conferir", o nucleo pergunta a dois operadores de cada rede EVM ligada se a conta da carteira em
  * uso tem contrato instalado por delegacao (EIP-7702), tres redes por vez, e cada linha chega pelo evento "contratos".
  * Tocar no contrato abre a remocao (`FolhaDaRemocao`). Tudo o que importa e decidido no nucleo; aqui so a tela.
@@ -124,15 +125,23 @@ fun TelaDeContratosInstalados() {
         else -> null
     }
     TelaComBarra(aoVoltar = { Navegacao.fechar() }, rodape = rodape) { espaco ->
-        // Conferindo, a cena e o andamento ficam no meio da tela (pedido do dono, 10/12/2026); nos outros estados, no alto.
+        // Conferindo, a cena e o andamento ficam no meio da tela (pedido do dono, 10/12/2026). Antes de conferir tambem
+        // (pedido do dono, 14/12/2026). So o resultado, que e uma lista, comeca no alto. No meio, o respiro de cima e o de
+        // baixo sao iguais (o mesmo do iOS).
+        val noMeio = fase != "resultado"
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(espaco).padding(top = Espaco.xs, bottom = Espaco.xl),
-            verticalArrangement = if (fase == "conferindo") Arrangement.Center else Arrangement.Top,
+            Modifier.fillMaxSize()
+                // O meio e o da tela, nao o da area entre a barra de cima e o rodape (14/12/2026): sobe metade da diferenca
+                // entre o que a barra tira em cima e o que o rodape tira embaixo (o mesmo do iOS).
+                .offset(y = if (noMeio) (espaco.calculateBottomPadding() - espaco.calculateTopPadding()) / 2 else 0.dp)
+                .verticalScroll(rememberScrollState()).padding(espaco)
+                .padding(top = Espaco.xs, bottom = if (noMeio) Espaco.xs else Espaco.xl),
+            verticalArrangement = if (noMeio) Arrangement.Center else Arrangement.Top,
         ) {
             Column(Modifier.padding(horizontal = Espaco.margem)) {
                 when (fase) {
                     "espera" -> CabecalhoDoContrato(
-                        ModoDoContrato.espera, t("Contratos instalados na conta"),
+                        ModoDoContrato.espera, t("Contratos instalados na carteira"),
                         if (linhas.isEmpty()) t("Nenhuma rede compatível com Ethereum está ligada.")
                         else t("Um contrato instalado na conta (EIP-7702) pode mover o que entrar nela. Aqui o app pergunta a dois operadores de cada rede se a sua conta tem um."),
                     )
@@ -354,7 +363,7 @@ fun FolhaDaRemocao(carteira: String, rede: String, aoSair: () -> Unit = {}) {
         "esperando" -> f?.opcional("conferindo") ?: t("Enviada. Esperando a rede confirmar.")
         "removido" -> f?.let { t("Na rede %@.", it.getString("redeNome")) }
         // A rede ainda nao confirmou, ou confirmou e os operadores ainda mostram o contrato: o texto vem do nucleo.
-        "pendente" -> f?.opcional("pendente") ?: t("A rede ainda não confirmou. Confira de novo em Contratos instalados na conta daqui a pouco.")
+        "pendente" -> f?.opcional("pendente") ?: t("A rede ainda não confirmou. Confira de novo em Contratos instalados na carteira daqui a pouco.")
         else -> null
     }
     val rodape: (@Composable ColumnScope.() -> Unit)? = when {

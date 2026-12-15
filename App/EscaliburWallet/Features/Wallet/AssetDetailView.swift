@@ -105,7 +105,9 @@ struct AssetDetailView: View {
     /// A linha de agora (o saldo pode ter mudado desde que a tela abriu).
     private var current: PortfolioRow { portfolio.allRows.first { $0.id == row.id } ?? row }
     /// As redes em que a moeda tem saldo.
-    private var funded: [Holding] { current.positions.filter { !$0.amount.isZero } }
+    /// Sem as posicoes nao lidas agora (pentest de 15/12/2026, D12): o ultimo saldo conhecido so aparece, nao vai para o envio,
+    /// a troca nem a ponte.
+    private var funded: [Holding] { current.positions.filter { !$0.amount.isZero && !current.notReadNow.contains($0.asset.id) } }
     private var tradable: [Holding] { funded.filter { TradeAccess.allows($0.asset) } }
 
     /// Todas as redes em que a carteira recebe esta moeda, com saldo ou nao: as da linha primeiro, depois as outras redes da
@@ -137,8 +139,7 @@ struct AssetDetailView: View {
     }
 
     private func openTrade(_ asset: Asset) {
-        router.tradePreset = (asset, true)
-        router.tab = .trade
+        router.openTrade(asset, sell: true)
     }
 
     private func openReceive(_ asset: Asset?) {
@@ -330,9 +331,21 @@ struct AssetDetailView: View {
             Text(hidden ? Redaction.short : Fmt.crypto(row.totalAmount, decimals: row.decimals, symbol: row.symbol, style: .full))
                 .typeStyle(.note).foregroundStyle(Palette.inkSoft)
             // Token que chegou sozinho: o preco vem de uma fonte so e o valor nao entra no total (C1).
-            if row.outsideTotal, row.fiatValue != nil {
+            if row.outsideTotal, row.fiatValue != nil, row.notReadSince.isEmpty {
                 Text("Estimativa de uma fonte só, fora do saldo total.").typeStyle(.note).foregroundStyle(Palette.inkSoft)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            // O saldo de uma rede nao foi lido agora: o valor e o da ultima leitura (pentest de 15/12/2026, D12).
+            ForEach(row.positions.filter { row.notReadNow.contains($0.asset.id) }.compactMap(\.asset.chain), id: \.id) { chain in
+                Text(chain.id == "xrpl" ? String(localized: "Não foi possível ler o saldo no \(chain.name). Os outros estão em dia.")
+                     : String(localized: "Não foi possível ler o saldo na \(chain.name). Os outros estão em dia."))
+                    .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
+            }
+            // Pentest de 15/12/2026, L1: sem leitura de verdade ha mais de 6 horas, o saldo sai do total e diz de quando e.
+            ForEach(row.positions.filter { row.notReadSince[$0.asset.id] != nil }, id: \.asset.id) { holding in
+                let since = (row.notReadSince[holding.asset.id] ?? Date()).formatted(date: .abbreviated, time: .shortened)
+                Text("Não lido desde \(since). Fora do saldo total até a próxima leitura.")
+                    .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -349,6 +362,8 @@ struct AssetDetailView: View {
                         .typeStyle(.note).foregroundStyle(Palette.inkSoft)
                 }
                 .frame(height: 36)
+                // Nao lido agora: apagado (pentest de 15/12/2026, D12).
+                .opacity(row.notReadNow.contains(holding.asset.id) ? 0.45 : 1)
             }
         }
         .padding(.horizontal, Space.gutter)

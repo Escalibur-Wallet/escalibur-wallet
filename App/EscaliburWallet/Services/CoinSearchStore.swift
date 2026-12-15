@@ -94,7 +94,9 @@ final class CoinSearchStore {
         // dicionario: so a lista embarcada responde.
         if CoinCatalog.mayCarrySecret(Self.typed(query)) {
             barred = (key, .loading)
-            let local = await localSearch(key)
+            // Sem as logos (pentest de 15/12/2026, D8): a linha com imagem baixaria a logo, e o texto que pode ser segredo nao
+            // dispara nada na rede, nem pela logo.
+            let local = await localSearch(key, images: false)
             if barred?.key == key { barred = (key, .loaded(local)) }
             return
         }
@@ -121,7 +123,10 @@ final class CoinSearchStore {
                     return
                 }
             }
-            if let found = try? await CoinCatalog.search(Self.typed(query)) {
+            if let answer = try? await CoinCatalog.search(Self.typed(query)) {
+                // As logos da busca do CoinGecko ficam conhecidas pelo id, para a lista de dentro do app usar depois; a resposta
+                // do CoinPaprika (`paprika:`, sem o id do CoinGecko) continua sem logo (14/12/2026).
+                let found = await MarketService.shared.rememberingImages(answer)
                 // Resposta do CoinPaprika (o CoinGecko em pausa) ou nada achado: a lista
                 // embarcada primeiro, que tem as moedas pequenas que o CoinPaprika nao tem.
                 let reserve = found.isEmpty || found.contains { $0.id.hasPrefix(CoinCatalog.paprikaPrefix) }
@@ -138,7 +143,7 @@ final class CoinSearchStore {
                 set(nil)
                 return
             }
-            // As duas fontes fora: a lista embarcada, sem logo, com as mesmas conferencias.
+            // As duas fontes fora: a lista embarcada, com as mesmas conferencias (a logo so a que o app ja conhece pelo id).
             let local = await localSearch(key)
             if !local.isEmpty {
                 set(.loaded(local))
@@ -153,10 +158,16 @@ final class CoinSearchStore {
         await coinList()?.coin(id: id)
     }
 
-    /// A busca na lista embarcada, fora da linha principal (sao 22 mil moedas).
-    private func localSearch(_ key: String) async -> [CoinSearchResult] {
+    /// A busca na lista embarcada, fora da linha principal (sao 22 mil moedas). A lista nao traz logo: a moeda com o id do
+    /// CoinGecko recebe a que o app ja conhece por ele (a da lista do Mercado ou de uma busca do CoinGecko, so dos hosts de
+    /// imagem dele; `MarketService.rememberingImages`), e as outras ficam com as letras (pedido do dono, 14/12/2026). Nada sai
+    /// do iPhone por isso.
+    /// `images` false: a busca barrada (o texto pode ser segredo) volta sem as logos, so com as letras.
+    private func localSearch(_ key: String, images: Bool = true) async -> [CoinSearchResult] {
         guard let list = await coinList() else { return [] }
-        return await Task.detached(priority: .userInitiated) { list.search(key) }.value
+        let found = await Task.detached(priority: .userInitiated) { list.search(key) }.value
+        guard images else { return found }
+        return await MarketService.shared.rememberingImages(found)
     }
 
     /// A lista embarcada, ou nil se o arquivo faltar ou nao abrir.

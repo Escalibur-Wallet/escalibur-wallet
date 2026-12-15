@@ -111,7 +111,7 @@ fun TelaDeSeguranca() {
             // A conferencia sob demanda da delegacao EIP-7702, com a remocao por rede (pedido do dono, 08/12/2026), como no iOS:
             // so na carteira com conta EVM.
             if (estado.carteira?.contas?.any { CONTA_EVM.matches(it.second) } == true) {
-                LinhaDeAjuste(Icones.documento, t("Contratos instalados na conta")) { Navegacao.abrir { TelaDeContratosInstalados() } }
+                LinhaDeAjuste(Icones.documento, t("Contratos instalados na carteira")) { Navegacao.abrir { TelaDeContratosInstalados() } }
             }
         }
         NotaDeAjuste(

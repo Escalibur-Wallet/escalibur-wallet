@@ -156,7 +156,7 @@ struct BridgeReviewFlow: View {
                             RemoveDelegationButton(wallet: wallet, chain: wallet.foreignControlOrigin(on: plan.chain) ?? plan.chain).padding(.top, Space.xs)
                         }
                     }
-                    ForEach(Array(plan.review.warnings.enumerated()), id: \.offset) { _, warning in
+                    ForEach(Array(plan.review.warnings.filter(\.shownInReview).enumerated()), id: \.offset) { _, warning in
                         Banner(kind: .caution, title: PlanWarningText.text(warning, chain: plan.chain)).padding(.top, Space.sm)
                     }
                 }

@@ -17,6 +17,9 @@ struct PortfolioRow: Identifiable, Hashable {
     let positions: [Holding]
     let price: Double?
     let change24h: Double?
+    /// A cotacao e a ultima conhecida, mais velha que `LastKnownQuotes.staleAfter`: a hora dela. A linha mostra o valor com
+    /// a hora no lugar da variacao, e o total avisa (pedido do dono, 15/12/2026). nil: recente.
+    var staleSince: Date? = nil
     /// Token fora da lista que o CoinGecko lista com o contrato exato: nome, simbolo e
     /// logo de la, sem o selo de nao verificado. Reconhecido nao e verificado: sem troca.
     var recognized: TokenIdentity? = nil
@@ -26,6 +29,14 @@ struct PortfolioRow: Identifiable, Hashable {
     /// trocou pelo app, com preco de uma fonte so (`WalletTotal`, pentest final, C1). Por posicao, e nao pela linha: a moeda
     /// em duas redes, uma que conta e outra que so chegou, soma a que conta (revisao de 08/12/2026; antes a linha inteira saia).
     var uncounted: Set<String> = []
+    /// As posicoes (ids dos ativos) com o ultimo saldo conhecido, nao lido agora (`ChainBalance.carried`, pentest de
+    /// 15/12/2026, D12): a linha fica apagada, e a tela do ativo nao envia, troca nem leva por ponte a partir delas.
+    var notReadNow: Set<String> = []
+    /// Pentest de 15/12/2026, L1: as posicoes levadas sem leitura de verdade ha mais de 6 horas, com a hora da ultima leitura:
+    /// fora do total (estao tambem em `uncounted`), e a tela do ativo diz "Não lido desde …".
+    var notReadSince: [String: Date] = [:]
+    /// Nenhuma posicao da linha foi lida agora.
+    var allNotReadNow: Bool { !notReadNow.isEmpty && positions.allSatisfy { notReadNow.contains($0.asset.id) } }
     /// Nenhuma posicao da linha conta: o valor dela e so estimativa, fora do total e da variacao da carteira.
     var outsideTotal: Bool { !uncounted.isEmpty && positions.allSatisfy { uncounted.contains($0.asset.id) } }
 
@@ -84,6 +95,8 @@ struct OtherToken: Identifiable, Hashable {
     let change24h: Double?
     /// Ja usado numa troca ou ordem pelo app: entra no total. O que so chegou fica de fora (`WalletTotal`).
     var countsInTotal = false
+    /// O preco e o ultimo conhecido, desatualizado desde esta hora (`PortfolioRow.staleSince`).
+    var staleSince: Date? = nil
 
     var id: String { holding.asset.id }
     var asset: Asset { holding.asset }
@@ -126,10 +139,27 @@ final class Portfolio {
 
     #if DEBUG
     /// `-tela token-grafico`: o preco por contrato de um token que a carteira de teste nao tem.
-    func debugSetTokenQuote(_ quote: Quote, for id: String) { tokenQuotes[id] = quote }
+    func debugSetTokenQuote(_ quote: Quote, for id: String) {
+        tokenQuotes[id] = quote
+        lastKnown.record([Self.contractQuotePrefix + id: DatedQuote(quote: quote, fetchedAt: Date())])
+    }
     #endif
     private(set) var lastUpdated: Date?
     private(set) var offline = false
+
+    /// A ultima cotacao de verdade de cada ativo, com a hora dela (pedido do dono, 15/12/2026): a resposta que falhou ou
+    /// veio sem alguns ids (o CoinGecko em pausa e a reserva sem os tokens menores) nunca tira o preco que a carteira ja
+    /// tinha, e a linha e o total mostram esse preco marcado com a hora, ate um dia (`LastKnownQuotes`). As chaves sao as do
+    /// cache. `quotes` e `tokenQuotes` NAO sao so a resposta de agora: guardam o cache da abertura, o convertido na troca de
+    /// moeda e o preco por contrato ate um dia. Quem DECIDE pelo preco (a tolerancia, o "abaixo do mercado", a voz, o valor
+    /// digitado em moeda) le `firmQuote` / `firmPrice`, so a resposta de verdade de ate `LastKnownQuotes.staleAfter`
+    /// (pentest de 15/12/2026, D6); quem so mostra le os mapas ou `shownQuote`.
+    private var lastKnown = LastKnownQuotes()
+    /// A cotacao desatualizada mais velha entre as que entram no total: o aviso sob o total diz de quando sao os precos.
+    private(set) var staleQuotesSince: Date?
+    /// A marca de desatualizado so aparece depois da espera do preco: na abertura, o cache fica na tela sem a marca ate a
+    /// leitura responder ou o prazo passar, como antes.
+    var showsStalePrices: Bool { !loading || priceWaitOver }
 
     /// A linha ainda espera a cotacao: no lugar do valor, a barra que brilha, em vez de
     /// "sem preco" (pedido do dono, 16/10/2026). Moeda da lista sempre tem preco, entao
@@ -176,12 +206,23 @@ final class Portfolio {
     /// 18/10/2026). Sem a cotacao do bitcoin nas duas, os precos saem ate os novos chegarem.
     func currencyChanged(_ wallet: WalletMeta?, session: AppSession, from old: String) {
         let new = session.metadata.settings.currency
+        // As ultimas conhecidas sao da moeda antiga: as que a resposta de agora nao trazia viram convertidas como as outras
+        // (no prazo do convertido), e a memoria recomeca na moeda nova.
+        let now = Date()
+        for (key, entry) in lastKnown.entries where converted[key] == nil {
+            if key.hasPrefix(Self.contractQuotePrefix) {
+                let id = String(key.dropFirst(Self.contractQuotePrefix.count))
+                if tokenQuotes[id] == nil, lastKnown.quote(key, now: now) != nil { tokenQuotes[id] = entry.quote }
+            } else if quotes[key] == nil, lastKnown.quote(key, now: now) != nil {
+                quotes[key] = entry.quote
+            }
+        }
+        lastKnown.removeAll()
         if let from = bitcoinPrices[old], let to = bitcoinPrices[new], from > 0, to > 0 {
             let factor = to / from
             quotes = quotes.mapValues { $0.converted(by: factor) }
             tokenQuotes = tokenQuotes.mapValues { $0.converted(by: factor) }
             // O prazo conta da primeira conversao: trocar de moeda de novo nao renova uma estimativa velha.
-            let now = Date()
             let keys = Array(quotes.keys) + tokenQuotes.keys.map { Self.contractQuotePrefix + $0 }
             converted = Dictionary(uniqueKeysWithValues: keys.map { ($0, converted[$0] ?? now) })
         } else {
@@ -205,8 +246,8 @@ final class Portfolio {
     }
 
     /// Os precos convertidos na troca de moeda, e quando: ficam na tela por 10 minutos enquanto o preco na moeda nova nao
-    /// chega. A fonte de reserva (o CoinGecko limita logo depois da troca) nao tem os tokens menores, e o BNBFROG ficava
-    /// carregando (relatado no iPhone). Fora isso, o que a resposta nao traz sai, como antes. O convertido nunca vai para o
+    /// chega. A fonte de reserva (o CoinGecko limita logo depois da troca) nao tem os tokens menores, e um token pequeno
+    /// ficava carregando (relatado no iPhone). Fora isso, o que a resposta nao traz sai, como antes. O convertido nunca vai para o
     /// cache e nunca decide a voz (`firmPrice`). As chaves: o id do CoinGecko, ou `contractQuotePrefix` + o `Asset.id`.
     private var converted: [String: Date] = [:]
     static let convertedHold: TimeInterval = 600
@@ -215,28 +256,37 @@ final class Portfolio {
         converted[key].map { now.timeIntervalSince($0) < Self.convertedHold } ?? false
     }
 
-    private func merged(_ fresh: [String: Quote]) -> [String: Quote] {
+    /// A resposta de agora: entra em `lastKnown`, com a hora de cada cotacao, e o que nao veio fica la (15/12/2026). Em
+    /// `quotes`, so a resposta e o convertido no prazo, como antes: quem decide pelo preco nao recebe o de horas atras.
+    private func merged(_ fresh: [String: DatedQuote]) -> [String: Quote] {
         let now = Date()
+        lastKnown.record(fresh)
         let keep = quotes.filter { key, _ in fresh[key] == nil && held(key, now) }
         converted = converted.filter { key, _ in key.hasPrefix(Self.contractQuotePrefix) || keep[key] != nil }
-        return fresh.merging(keep) { new, _ in new }
+        return fresh.mapValues(\.quote).merging(keep) { new, _ in new }
     }
 
-    /// Os precos por contrato novos, com os de antes: os de verdade ficam, como antes; os convertidos, so no prazo.
-    private func mergedTokens(_ found: [String: Quote]) -> [String: Quote] {
+    /// Os precos por contrato novos, com os de antes: os de verdade ficam ate vencer (`LastKnownQuotes.maxAge`); os
+    /// convertidos, so no prazo.
+    private func mergedTokens(_ found: [String: DatedQuote]) -> [String: Quote] {
         let now = Date()
+        lastKnown.record(Dictionary(uniqueKeysWithValues: found.map { (Self.contractQuotePrefix + $0.key, $0.value) }))
         let keep = tokenQuotes.filter { id, _ in
             let key = Self.contractQuotePrefix + id
-            return found[id] == nil && (converted[key] == nil || held(key, now))
+            guard found[id] == nil else { return false }
+            if converted[key] != nil { return held(key, now) }
+            // Sem hora (nunca deveria faltar): fica, como antes.
+            return lastKnown.entries[key] == nil || lastKnown.quote(key, now: now) != nil
         }
         converted = converted.filter { key, _ in
             !key.hasPrefix(Self.contractQuotePrefix) || keep[String(key.dropFirst(Self.contractQuotePrefix.count))] != nil
         }
-        return keep.merging(found) { $1 }
+        return keep.merging(found.mapValues(\.quote)) { $1 }
     }
 
     /// Tira dos mapas o convertido que passou do prazo: com as fontes fora, ele sumia so do `price(of:)`, e os totais, as
-    /// linhas e quem le `quotes` direto ainda o mostravam (revisao de seguranca de 05/11/2026).
+    /// linhas e quem le `quotes` direto ainda o mostravam (revisao de seguranca de 05/11/2026). E a cotacao de verdade que
+    /// passou de um dia sem resposta nova (`LastKnownQuotes.maxAge`): o ativo volta a "sem preco" (15/12/2026).
     private func purgeExpiredConverted() {
         let now = Date()
         for key in converted.keys where !held(key, now) {
@@ -247,13 +297,39 @@ final class Portfolio {
                 quotes[key] = nil
             }
         }
+        for key in lastKnown.expire(now: now) where converted[key] == nil {
+            if key.hasPrefix(Self.contractQuotePrefix) {
+                tokenQuotes[String(key.dropFirst(Self.contractQuotePrefix.count))] = nil
+            } else {
+                quotes[key] = nil
+            }
+        }
     }
 
-    /// O cache de cotacoes: so o que veio da fonte, na moeda de agora.
-    private var quoteCacheEntries: [String: Quote] {
-        var cache = quotes.filter { converted[$0.key] == nil }
-        for (id, quote) in tokenQuotes where converted[Self.contractQuotePrefix + id] == nil { cache[Self.contractQuotePrefix + id] = quote }
-        return cache
+    /// A cotacao que a linha mostra, e desde quando ela esta desatualizada. O convertido na troca de moeda mostra o que esta
+    /// em `current`, como antes; o resto, a ultima conhecida que ainda vale (`lastKnown`), com a hora dela.
+    private func shownQuote(_ key: String, current: Quote?, now: Date) -> (quote: Quote, staleSince: Date?)? {
+        if converted[key] != nil { return current.map { ($0, nil) } }
+        if let entry = lastKnown.quote(key, now: now) {
+            return (entry.quote, LastKnownQuotes.isStale(entry.fetchedAt, now: now) ? entry.fetchedAt : nil)
+        }
+        return current.map { ($0, nil) }
+    }
+
+    /// O cache de cotacoes: so o que veio da fonte, na moeda de agora, com a hora de cada uma. A ultima conhecida que a
+    /// resposta de agora nao trouxe vai junto: reabrir o app no meio da pausa do CoinGecko nao perde o preco (15/12/2026).
+    /// Toda cotacao de verdade passa por `lastKnown` (`merged`, `mergedTokens`, `refreshChain`); a que nao tem hora nao vai
+    /// para o disco, para nunca voltar na abertura seguinte como se fosse de agora.
+    private var quoteCacheEntries: (quotes: [String: Quote], dates: [String: Date]) {
+        let real = lastKnown.entries.filter { converted[$0.key] == nil }
+        return (real.mapValues(\.quote), real.mapValues(\.fetchedAt))
+    }
+
+    /// Grava o cache de cotacoes e a hora de cada uma.
+    private func storeQuoteCache(_ session: AppSession) {
+        let entries = quoteCacheEntries
+        session.metadata.quoteCache = entries.quotes
+        session.metadata.quoteDates = entries.dates
     }
 
     /// So os precos, na moeda de agora, para os saldos que ja estao na tela.
@@ -262,7 +338,7 @@ final class Portfolio {
         let base = session.metadata.settings.currency
         let ids = Set(Chain.all.map(\.coingeckoID) + TokenRegistry.tokens.compactMap(\.coingeckoID))
         if !loading { startPriceWait() }
-        let fresh = try? await MarketService.shared.quotes(ids: Array(ids), currency: base)
+        let fresh = try? await MarketService.shared.datedQuotes(ids: Array(ids), currency: base)
         guard walletID == wallet.id, stillIn(base, session) else { return }
         // A consulta terminou: com ou sem o preco de cada moeda, a espera acaba aqui.
         quotesFailed = fresh == nil
@@ -270,18 +346,18 @@ final class Portfolio {
         if let fresh, !fresh.isEmpty {
             // O convertido na troca de moeda fica ate o preco novo chegar (`merged`).
             quotes = merged(fresh)
-            if let btc = fresh["bitcoin"]?.price { bitcoinPrices[base] = btc }
+            if let btc = fresh["bitcoin"]?.quote.price { bitcoinPrices[base] = btc }
         }
         recompute(wallet)
         let priced = Self.contractPriced(balances)
         if !priced.isEmpty {
-            let found = await MarketService.shared.tokenQuotes(priced, currency: base, knownIDs: recognizedIDs)
+            let found = await MarketService.shared.datedTokenQuotes(priced, currency: base, knownIDs: recognizedIDs)
             guard walletID == wallet.id, stillIn(base, session) else { return }
             tokenQuotes = mergedTokens(found)
             recompute(wallet)
         }
         guard stillShown(wallet, session) else { return }
-        session.metadata.quoteCache = quoteCacheEntries
+        storeQuoteCache(session)
         prune(session)
         try? session.persist()
     }
@@ -293,6 +369,7 @@ final class Portfolio {
         AppSession.pruneAssetMaps(&session.metadata, keeping: held)
         // O convertido nao esta no cache e fica, no prazo dele (sai na troca de carteira, que zera `converted`).
         tokenQuotes = tokenQuotes.filter { session.metadata.quoteCache[Self.contractQuotePrefix + $0.key] != nil || converted[Self.contractQuotePrefix + $0.key] != nil }
+        lastKnown.keep { !$0.hasPrefix(Self.contractQuotePrefix) || session.metadata.quoteCache[$0] != nil }
         recognizedTokens = session.metadata.recognizedTokens ?? [:]
     }
 
@@ -318,6 +395,8 @@ final class Portfolio {
         allOthers = []
         suspicious = []
         tokenQuotes = [:]
+        lastKnown.removeAll()
+        staleQuotesSince = nil
         lastUpdated = nil
         offline = false
         balances = [:]
@@ -365,8 +444,14 @@ final class Portfolio {
             balancesSettled = false
             converted = [:]
             balances = session.metadata.balanceCache[wallet.id] ?? [:]
-            quotes = session.metadata.quoteCache.filter { !$0.key.hasPrefix(Self.contractQuotePrefix) }
-            tokenQuotes = Dictionary(uniqueKeysWithValues: session.metadata.quoteCache.compactMap { key, quote in
+            // O cache com a hora de cada cotacao; a gravada antes de 15/12/2026 leva a hora da ultima leitura. A que passou de
+            // um dia nao volta para a tela.
+            lastKnown = LastKnownQuotes(cache: session.metadata.quoteCache, dates: session.metadata.quoteDates,
+                                        fallback: session.metadata.cachedAt)
+            lastKnown.expire(now: Date())
+            let cached = lastKnown.quotes
+            quotes = cached.filter { !$0.key.hasPrefix(Self.contractQuotePrefix) }
+            tokenQuotes = Dictionary(uniqueKeysWithValues: cached.compactMap { key, quote in
                 key.hasPrefix(Self.contractQuotePrefix) ? (String(key.dropFirst(Self.contractQuotePrefix.count)), quote) : nil
             })
             lastUpdated = session.metadata.cachedAt
@@ -459,7 +544,17 @@ final class Portfolio {
     /// A ultima leitura boa da rede nao tinha saldo nem token nenhum.
     static func knownEmpty(_ balance: ChainBalance?) -> Bool {
         guard let balance else { return false }
-        return balance.holdings.allSatisfy { $0.amount.isZero } && (balance.unlisted ?? []).isEmpty
+        // Com um token nao lido (`carried`) a rede nao e "vazia conhecida": le de novo e avisa (pentest de 15/12/2026, D12).
+        return balance.holdings.allSatisfy { $0.amount.isZero } && (balance.unlisted ?? []).isEmpty && (balance.carried ?? []).isEmpty
+    }
+
+    /// As redes com algum saldo nao lido agora: as que falharam de todo e as com um token da lista nao lido, mostrado com o
+    /// ultimo saldo (`ChainBalance.carried`). O aviso da carteira diz qual (pentest de 15/12/2026, D12).
+    var unreadChains: [Chain] {
+        let partial = Chain.all.filter { chain in
+            !(balances[chain.id]?.carried ?? []).isEmpty && !failedChains.contains { $0.id == chain.id }
+        }
+        return failedChains + partial.sorted { $0.name < $1.name }
     }
 
     /// A logo que veio junto com o token na lista do CoinGecko: na fila do resolvedor
@@ -509,7 +604,7 @@ final class Portfolio {
         // As cotacoes saem junto com os saldos, nao depois deles.
         let ids = Set(Chain.all.map(\.coingeckoID) + TokenRegistry.tokens.compactMap(\.coingeckoID))
         let base = session.metadata.settings.currency
-        async let quoted = try? MarketService.shared.quotes(ids: Array(ids), currency: base)
+        async let quoted = try? MarketService.shared.datedQuotes(ids: Array(ids), currency: base)
         let market = referenceMarket
         let referencePrices = Task { await Self.bitcoinPrices(excluding: base, market: market) }
         // A cotacao do bitcoin nas outras moedas entra assim que chega, sem esperar os
@@ -537,7 +632,8 @@ final class Portfolio {
             // segura as outras.
             for await (chain, balance) in group {
                 next()
-                if let balance {
+                // O token da lista que nao foi lido agora fica com o ultimo saldo, so na tela (pentest de 15/12/2026, D12).
+                if let balance = balance?.carryingUnread(from: fresh[chain.id] ?? known[chain.id]) {
                     await Self.rememberLogos(balance)
                     fresh[chain.id] = balance
                     if walletID == wallet.id {
@@ -569,7 +665,7 @@ final class Portfolio {
                 for _ in 0..<Self.parallelReads { next() }
                 for await (chain, balance) in group {
                     next()
-                    if let balance {
+                    if let balance = balance?.carryingUnread(from: fresh[chain.id] ?? known[chain.id]) {
                         await Self.rememberLogos(balance)
                         fresh[chain.id] = balance
                         if walletID == wallet.id {
@@ -587,7 +683,7 @@ final class Portfolio {
 
         let newQuotes = await quoted
         var prices = await referencePrices.value
-        if let btc = newQuotes?["bitcoin"]?.price { prices[base] = btc }
+        if let btc = newQuotes?["bitcoin"]?.quote.price { prices[base] = btc }
         // Junta com o que ja havia: uma moeda que falhou agora (o CoinGecko limita) nao tira a
         // unidade dela do seletor, nem a conversao na troca de moeda.
         bitcoinPrices.merge(prices) { $1 }
@@ -611,7 +707,7 @@ final class Portfolio {
         // esta na tela.
         let priced = Self.contractPriced(balances)
         if !priced.isEmpty {
-            let found = await MarketService.shared.tokenQuotes(priced, currency: base, knownIDs: recognizedIDs)
+            let found = await MarketService.shared.datedTokenQuotes(priced, currency: base, knownIDs: recognizedIDs)
             guard walletID == wallet.id else { return }
             if stillIn(base, session) { tokenQuotes = mergedTokens(found) }
             recompute(wallet)
@@ -625,7 +721,7 @@ final class Portfolio {
         guard walletID == wallet.id, session.phase == .unlocked,
               session.metadata.wallets.contains(where: { $0.id == wallet.id }) else { return }
         session.metadata.balanceCache[wallet.id] = balances
-        if stillIn(base, session) { session.metadata.quoteCache = quoteCacheEntries }
+        if stillIn(base, session) { storeQuoteCache(session) }
         session.metadata.cachedAt = lastUpdated
         prune(session)
         try? session.persist()
@@ -690,10 +786,39 @@ final class Portfolio {
     }
 
     /// O preco que veio da fonte, na moeda de agora: o que decide se a voz e pedida. O convertido na troca de moeda, uma
-    /// estimativa pela razao do bitcoin, nao decide (revisao de seguranca de 05/11/2026): sem preco, a voz e pedida.
+    /// estimativa pela razao do bitcoin, nao decide (revisao de seguranca de 05/11/2026): sem preco, a voz e pedida. E a
+    /// ultima conhecida mais velha que `LastKnownQuotes.staleAfter` tambem nao (pentest de 15/12/2026, D6): `firmQuote`.
     func firmPrice(of asset: Asset) -> Double? {
-        guard converted[asset.coingeckoID ?? Self.contractQuotePrefix + asset.id] == nil else { return nil }
-        return price(of: asset)
+        firmQuote(asset)?.price
+    }
+
+    /// A cotacao que pode DECIDIR algo, ou nil (pentest de 15/12/2026, D6): so a resposta de verdade de uma fonte, na moeda
+    /// de agora, com no maximo `maxAge` (ate `LastKnownQuotes.staleAfter`). O convertido na troca de moeda, o cache da
+    /// abertura mais velho que isso e a ultima conhecida que a resposta de agora nao trouxe ficam de fora: para quem decide,
+    /// "sem preco", que ja pede o aceite ou desliga a conferencia dizendo isso. A tela continua com a ultima conhecida e a
+    /// marca de desatualizada. Pelo id do CoinGecko na lista; por contrato fora dela, como `price(of:)`.
+    func firmQuote(_ asset: Asset, maxAge: TimeInterval = LastKnownQuotes.staleAfter, now: Date = Date()) -> Quote? {
+        firmQuote(key: asset.coingeckoID ?? Self.contractQuotePrefix + asset.id, maxAge: maxAge, now: now)
+    }
+
+    /// O mesmo, so pelo id do CoinGecko (quem le `quotes[id]` direto).
+    func firmQuote(coingeckoID: String, maxAge: TimeInterval = LastKnownQuotes.staleAfter, now: Date = Date()) -> Quote? {
+        firmQuote(key: coingeckoID, maxAge: maxAge, now: now)
+    }
+
+    private func firmQuote(key: String, maxAge: TimeInterval, now: Date) -> Quote? {
+        guard converted[key] == nil else { return nil }
+        return lastKnown.firm(key, now: now, maxAge: maxAge)?.quote
+    }
+
+    /// A cotacao que a linha da carteira mostra para este ativo e desde quando ela esta desatualizada (nil: recente), a
+    /// mesma regra da linha (`shownQuote`): o detalhe de um token le daqui, e nao do mapa (pentest de 15/12/2026, D11).
+    func displayedQuote(_ asset: Asset, now: Date = Date()) -> (quote: Quote, staleSince: Date?)? {
+        let key = asset.coingeckoID ?? Self.contractQuotePrefix + asset.id
+        let current: Quote?
+        if let id = asset.coingeckoID { current = quotes[id] } else { current = tokenQuotes[asset.id] }
+        guard let shown = shownQuote(key, current: current, now: now) else { return nil }
+        return (shown.quote, showsStalePrices ? shown.staleSince : nil)
     }
 
     /// O preco do bitcoin nas moedas que nao sao a do app, para as outras unidades do
@@ -797,10 +922,17 @@ final class Portfolio {
         // Moeda custom removida pelo dono sai da tela na hora, mesmo com o cache antigo.
         let custom = Set(sessionCustomIDs)
         let traded = Set(sessionTradedIDs)
+        var notReadNow = Set<String>()
+        var notReadSince: [String: Date] = [:]
         for chain in Chain.all {
             guard let balance = balances[chain.id] else { continue }
+            // L1: o levado sem leitura de verdade ha mais de 6 horas sai do total, com a hora da ultima leitura.
+            for id in balance.carriedOutsideTotal(now: Date()) { notReadSince[id] = balance.carriedReadTime(id) }
             if let list = balance.unlisted { unlisted += list } else { unknown += balance.unknownTokenCount }
-            for holding in balance.holdings where !holding.amount.isZero {
+            // O token da lista nao lido agora entra na linha com o ultimo saldo, apagado (pentest de 15/12/2026, D12). So a
+            // tela: enviar, a troca e a ponte leem `balance.holdings`, onde ele nao esta.
+            notReadNow.formUnion((balance.carried ?? []).map(\.asset.id))
+            for holding in balance.holdings + (balance.carried ?? []) where !holding.amount.isZero {
                 if holding.asset.isCustom, !custom.contains(holding.asset.id) { continue }
                 // A moeda custom nunca se junta a um ativo da lista pelo simbolo: a chave
                 // dela e o proprio id (rede e contrato).
@@ -809,19 +941,27 @@ final class Portfolio {
                 grouped[key, default: []].append(holding)
             }
         }
+        // A cotacao de cada linha: a resposta de agora ou, sem ela, a ultima conhecida com a hora (`shownQuote`, 15/12/2026).
+        let now = Date()
         let curatedRows = order.compactMap { key -> PortfolioRow? in
             guard let holdings = grouped[key], let first = holdings.first?.asset else { return nil }
-            let quote = first.coingeckoID.map { quotes[$0] } ?? tokenQuotes[first.id]
+            let quoteKey = first.coingeckoID ?? Self.contractQuotePrefix + first.id
+            let shown = shownQuote(quoteKey, current: first.coingeckoID.map { quotes[$0] } ?? tokenQuotes[first.id], now: now)
             return PortfolioRow(
                 id: key, symbol: first.symbol, name: first.name, coingeckoID: first.coingeckoID,
-                isStablecoin: first.isStablecoin, positions: holdings, price: quote?.price, change24h: quote?.change24h
+                isStablecoin: first.isStablecoin, positions: holdings, price: shown?.quote.price, change24h: shown?.quote.change24h,
+                staleSince: shown?.staleSince,
+                uncounted: Set(holdings.map(\.asset.id).filter { notReadSince[$0] != nil }),
+                notReadNow: notReadNow.intersection(holdings.map(\.asset.id)),
+                notReadSince: notReadSince.filter { id, _ in holdings.contains { $0.asset.id == id } }
             )
         }
 
         let tokens = unlisted.map { holding in
-            let quote = holding.canBePriced ? tokenQuotes[holding.asset.id] : nil
-            return OtherToken(holding: holding, price: quote?.price, change24h: quote?.change24h,
-                              countsInTotal: WalletTotal.counts(holding.asset, traded: traded))
+            let shown = holding.canBePriced
+                ? shownQuote(Self.contractQuotePrefix + holding.asset.id, current: tokenQuotes[holding.asset.id], now: now) : nil
+            return OtherToken(holding: holding, price: shown?.quote.price, change24h: shown?.quote.change24h,
+                              countsInTotal: WalletTotal.counts(holding.asset, traded: traded), staleSince: shown?.staleSince)
         }
         // Reconhecidos pelo CoinGecko pelo contrato exato viram linha de Ativos, juntos so
         // entre si (chave "rec:" e o id), nunca com uma linha da lista conferida. Suspeito
@@ -847,7 +987,7 @@ final class Portfolio {
             return PortfolioRow(
                 id: key, symbol: group.identity.symbol, name: group.identity.name, coingeckoID: nil, isStablecoin: false,
                 positions: group.tokens.map { Holding(asset: $0.asset, amount: $0.holding.amount) },
-                price: priced?.price, change24h: priced?.change24h, recognized: group.identity,
+                price: priced?.price, change24h: priced?.change24h, staleSince: priced?.staleSince, recognized: group.identity,
                 recognizedLogoConfirmed: EmbeddedCatalog.loaded.map { list in
                     !group.tokens.isEmpty && group.tokens.allSatisfy { list.confirms(id: group.identity.coingeckoID, asset: $0.asset) }
                 } ?? false,
@@ -873,7 +1013,13 @@ final class Portfolio {
         let outside = others.filter { !$0.countsInTotal && ($0.fiatValue ?? 0) > 0 }
         outsideValue = rows.reduce(0) { $0 + $1.uncountedValue } + outside.reduce(0) { $0 + ($1.fiatValue ?? 0) }
         outsideCount = rows.reduce(0) { $0 + ($1.uncountedValue > 0 ? $1.uncountedPositions : 0) } + outside.count
-        let moves = rows.map { ($0.countedValue, $0.change24h) } + others.map { ($0.countedValue, $0.change24h) }
+        // A variacao de 24 h de uma cotacao desatualizada e de outro dia: fica fora da variacao do total.
+        let moves = rows.map { ($0.countedValue, $0.staleSince == nil ? $0.change24h : nil) }
+            + others.map { ($0.countedValue, $0.staleSince == nil ? $0.change24h : nil) }
+        // O total com algum preco desatualizado diz de quando e o mais velho (o aviso sob o total).
+        let staleDates = rows.filter { $0.countedValue != nil }.compactMap(\.staleSince)
+            + others.filter { $0.countedValue != nil }.compactMap(\.staleSince)
+        staleQuotesSince = staleDates.min()
         change24hFiat = moves.reduce(0) { sum, item in
             guard let value = item.0, let change = item.1 else { return sum }
             return sum + value - value / (1 + change / 100)
@@ -956,16 +1102,20 @@ final class Portfolio {
         let custom = session.metadata.customTokens
         let currency = session.metadata.settings.currency
         let job = Task {
-            guard let balance = try? await BalanceService.shared.balance(chain: chain, addresses: addresses, custom: custom),
+            guard let read = try? await BalanceService.shared.balance(chain: chain, addresses: addresses, custom: custom),
                   walletID == wallet.id else { return }
+            let balance = read.carryingUnread(from: balances[chain.id])
             balances[chain.id] = balance
             failedChains.removeAll { $0.id == chain.id }
             recompute(wallet)
             let priced = Self.contractPriced([chain.id: balance])
             guard !priced.isEmpty else { return }
-            let found = await MarketService.shared.tokenQuotes(priced, currency: currency, knownIDs: recognizedIDs)
+            let found = await MarketService.shared.datedTokenQuotes(priced, currency: currency, knownIDs: recognizedIDs)
             guard walletID == wallet.id, stillIn(currency, session) else { return }
-            tokenQuotes.merge(found) { $1 }
+            tokenQuotes.merge(found.mapValues(\.quote)) { $1 }
+            lastKnown.record(Dictionary(uniqueKeysWithValues: found.map { (Self.contractQuotePrefix + $0.key, $0.value) }))
+            // O preco que chegou substitui o convertido: o fim do prazo dele nao tira o de verdade.
+            for id in found.keys { converted[Self.contractQuotePrefix + id] = nil }
             recompute(wallet)
         }
         await job.value
@@ -997,7 +1147,8 @@ final class Portfolio {
             let real = balances[chain.id]
             let rest = (real?.holdings ?? []).filter { held in !extra.contains { $0.asset.id == held.asset.id } }
             return ChainBalance(chainID: chain.id, holdings: rest + extra, accountExists: true, unknownTokenCount: real?.unknownTokenCount ?? 0,
-                                fetchedAt: real?.fetchedAt ?? Date(), unlisted: real?.unlisted, reservedNative: real?.reservedNative)
+                                fetchedAt: real?.fetchedAt ?? Date(), unlisted: real?.unlisted, reservedNative: real?.reservedNative,
+                                carried: real?.carried, carriedReadAt: real?.carriedReadAt)
         }
         #endif
         return balances[chain.id]

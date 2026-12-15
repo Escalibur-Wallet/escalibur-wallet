@@ -63,6 +63,11 @@ public struct Quote: Sendable, Hashable, Codable {
 public struct DatedQuote: Sendable, Hashable {
     public let quote: Quote
     public let fetchedAt: Date
+
+    public init(quote: Quote, fetchedAt: Date) {
+        self.quote = quote
+        self.fetchedAt = fetchedAt
+    }
 }
 
 public enum ChartRange: String, CaseIterable, Sendable, Identifiable {
@@ -186,6 +191,30 @@ public actor MarketService {
     /// A imagem que a lista de mercado do CoinGecko deu para a moeda `id` (a "large", no host de imagens dele), para quem nao
     /// tem a logo no pacote (o Android). So o que veio da lista: nenhum pedido sai daqui.
     public func imageURL(id: String) -> URL? { knownImages[id].flatMap { ImageLoader.isAllowed($0) ? $0 : nil } }
+
+    /// A logo que a busca do CoinGecko deu para a moeda `id` (pedido do dono, 14/12/2026: a moeda achada na busca ficava nas
+    /// letras no Android, porque `imageURL` so conhecia as 100 da lista). Entra so o que a lista nao deu (a da lista de mercado
+    /// nunca e trocada pela da busca), so com o id no formato do CoinGecko (nada de `paprika:`) e so nos hosts de imagem do
+    /// CoinGecko (`ImageLoader.allowedHosts`, por HTTPS): uma resposta de busca nao aponta a logo para outro lugar. A logo que
+    /// vai dentro do app vem antes desta nas duas telas (`CoinLogo`, `LogoDaMoeda`), e esta nunca a substitui. Com teto.
+    public func rememberImage(id: String, url: URL) {
+        guard CoinCatalog.isValidID(id), knownImages[id] == nil, knownImages.count < Self.knownImagesLimit,
+              url.scheme == "https", ImageLoader.allowedHosts.contains(url.host ?? ""), ImageLoader.isAllowed(url)
+        else { return }
+        knownImages[id] = url
+    }
+
+    /// As logos de uma busca: as que vieram nela ficam guardadas (`rememberImage`), e a que veio sem (a do CoinPaprika, a da
+    /// lista que vai dentro do app) recebe a que o app ja conhece pelo id do CoinGecko, quando conhece (14/12/2026).
+    public func rememberingImages(_ results: [CoinSearchResult]) -> [CoinSearchResult] {
+        for result in results { if let image = result.image { rememberImage(id: result.id, url: image) } }
+        return results.map { result in
+            guard result.image == nil, CoinCatalog.isValidID(result.id), let known = imageURL(id: result.id) else { return result }
+            return CoinSearchResult(id: result.id, symbol: result.symbol, name: result.name, rank: result.rank, image: known)
+        }
+    }
+
+    static let knownImagesLimit = 4000
     private var charts: [String: ChartSnapshot] = [:]
     /// A pool escolhida de cada token no GeckoTerminal (ou nenhuma), por 30 minutos.
     private var dexPools: [String: (at: Date, pool: (address: String, info: DexPool)?)] = [:]
@@ -203,6 +232,8 @@ public actor MarketService {
     private var knownSymbols: [String: Set<String>] = MarketService.bundledSymbols
     private var geckoPausedUntil: Date?
     private var geckoPause: TimeInterval = 0
+    /// Quantas recusas (429) o CoinGecko ja deu: a resposta boa de um pedido que saiu antes da ultima nao zera a pausa.
+    private var geckoRefusals = 0
     /// Preco por contrato (moeda custom e token fora da lista), por moeda e por
     /// `Asset.id`. `nil` guardado: a fonte respondeu e nao tem preco para o contrato.
     private var tokenPrices: [String: [String: (at: Date, quote: Quote?)]] = [:]
@@ -288,18 +319,35 @@ public actor MarketService {
 
     /// O CoinGecko, se nao estiver de castigo. Um 429 poe de castigo, e o tempo dobra a
     /// cada recusa seguida; uma resposta boa zera.
+    ///
+    /// So zera a resposta boa de um pedido que SAIU depois da ultima recusa (pedido do dono, 14/12/2026: moedas lentas e "Nao
+    /// foi possivel carregar mais dados desta moeda agora"). Antes, qualquer resposta boa zerava: a de um pedido que saiu antes
+    /// do 429 e chegou depois, ou a de fora de um `fromGecko` dentro de outro (o detalhe, que pede o grafico do dia la dentro),
+    /// e o app voltava a bater no CoinGecko no meio da pausa, ganhando outro 429. A recusa e contada (`geckoRefusals`), e nao
+    /// marcada pelo relogio: duas leituras no mesmo instante nao dizem qual veio antes.
     private func fromGecko<T: Sendable>(_ operation: () async throws -> T) async throws -> T {
         if let until = geckoPausedUntil, now() < until { throw HTTPClient.Failure.status(429) }
+        let refusalsAtStart = geckoRefusals
         do {
             let value = try await operation()
-            geckoPause = 0
-            geckoPausedUntil = nil
+            if geckoRefusals == refusalsAtStart {
+                geckoPause = 0
+                geckoPausedUntil = nil
+            }
             return value
         } catch HTTPClient.Failure.status(429) {
+            geckoRefusals &+= 1
             geckoPause = min(max(geckoPause * 2, 60), 600)
             geckoPausedUntil = now().addingTimeInterval(geckoPause)
             throw HTTPClient.Failure.status(429)
         }
+    }
+
+    /// A mesma pausa do CoinGecko para quem pede a ele fora daqui: a busca e as redes de uma moeda (`CoinCatalog.search` e
+    /// `CoinCatalog.coin`, 14/12/2026). Em pausa, o `429` na hora, sem pedido, e quem chama vai a reserva de sempre; um 429
+    /// da operacao poe de castigo o Mercado tambem.
+    public func throughGecko<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T {
+        try await fromGecko(operation)
     }
 
     /// So para os testes: ate quando o CoinGecko esta de fora.
@@ -572,15 +620,24 @@ public actor MarketService {
     /// `knownIDs` (`Asset.id` para o id do CoinGecko, dos tokens ja reconhecidos pelo contrato
     /// exato): esses vao todos num pedido so, pelo id, e nao um pedido por contrato.
     public func tokenQuotes(_ assets: [Asset], currency: String, knownIDs: [String: String] = [:]) async -> [String: Quote] {
+        await datedTokenQuotes(assets, currency: currency, knownIDs: knownIDs).mapValues(\.quote)
+    }
+
+    /// Os mesmos precos por contrato, com a hora em que a fonte deu cada um: a do cache, a da resposta de agora ou a do
+    /// ultimo preco bom. A carteira marca o preco velho como velho, e nunca como de agora (pedido do dono, 15/12/2026).
+    public func datedTokenQuotes(_ assets: [Asset], currency: String, knownIDs: [String: String] = [:]) async -> [String: DatedQuote] {
         let moment = now()
-        var out: [String: Quote] = [:]
+        var out: [String: DatedQuote] = [:]
         var pending: [Asset] = []
         var seen = Set<String>()
+        func stale(_ asset: Asset) -> DatedQuote? {
+            tokenPrices[currency]?[asset.id].flatMap { entry in entry.quote.map { DatedQuote(quote: $0, fetchedAt: entry.at) } }
+        }
         for asset in assets where seen.insert(asset.id).inserted {
             guard case .token = asset.kind, Self.tokenPlatforms[asset.chainID] != nil else { continue }
             if let cached = tokenPrices[currency]?[asset.id],
                moment.timeIntervalSince(cached.at) < (cached.quote == nil ? Self.tokenMissLifetime : Self.tokenPriceLifetime) {
-                if let quote = cached.quote { out[asset.id] = quote }
+                if let quote = cached.quote { out[asset.id] = DatedQuote(quote: quote, fetchedAt: cached.at) }
                 continue
             }
             pending.append(asset)
@@ -590,25 +647,32 @@ public actor MarketService {
         for asset in assets { if let id = knownIDs[asset.id] { learnContract(asset, id: id) } }
         let byID = pending.compactMap { asset in knownIDs[asset.id].map { (asset: asset, id: $0) } }
         if !byID.isEmpty {
-            if let found = try? await quotes(ids: Array(Set(byID.map(\.id))).sorted(), currency: currency) {
+            if let found = try? await datedQuotes(ids: Array(Set(byID.map(\.id))).sorted(), currency: currency) {
                 for entry in byID {
-                    let quote = found[entry.id]
-                    tokenPrices[currency, default: [:]][entry.asset.id] = (moment, quote)
-                    if let quote { out[entry.asset.id] = quote }
+                    if let dated = found[entry.id] {
+                        tokenPrices[currency, default: [:]][entry.asset.id] = (dated.fetchedAt, dated.quote)
+                        out[entry.asset.id] = dated
+                    } else if let last = stale(entry.asset) {
+                        // A resposta veio sem este id (a reserva, com o CoinGecko em pausa, nao tem os tokens menores): o ultimo
+                        // preco bom, com a hora dele, e nenhum "sem preco" guardado por cima (15/12/2026).
+                        out[entry.asset.id] = last
+                    } else {
+                        tokenPrices[currency, default: [:]][entry.asset.id] = (moment, nil)
+                    }
                 }
             } else {
-                for entry in byID { if let stale = tokenPrices[currency]?[entry.asset.id]?.quote { out[entry.asset.id] = stale } }
+                for entry in byID { if let last = stale(entry.asset) { out[entry.asset.id] = last } }
             }
             pending.removeAll { knownIDs[$0.id] != nil }
         }
         for asset in pending.prefix(Self.tokenLookupsPerCall) {
             guard let answer = await tokenQuote(asset, currency: currency) else {
                 // As duas fontes falharam: o ultimo preco bom, se houver, e nada se guarda.
-                if let stale = tokenPrices[currency]?[asset.id]?.quote { out[asset.id] = stale }
+                if let last = stale(asset) { out[asset.id] = last }
                 continue
             }
             tokenPrices[currency, default: [:]][asset.id] = (moment, answer.quote)
-            if let quote = answer.quote { out[asset.id] = quote }
+            if let quote = answer.quote { out[asset.id] = DatedQuote(quote: quote, fetchedAt: moment) }
         }
         return out
     }
@@ -817,6 +881,20 @@ public actor MarketService {
     public func chartSnapshot(id: String, currency: String, range: ChartRange) async throws -> ChartSnapshot {
         let key = "\(id):\(currency):\(range.rawValue)"
         if let cached = charts[key], !cached.isStale, now().timeIntervalSince(cached.fetchedAt) < Self.chartLifetime(range) { return cached }
+        // O mesmo grafico ja sendo pedido: espera aquele, sem outro pedido (14/12/2026). A pagina da moeda pedia o do dia duas
+        // vezes ao mesmo tempo, pela secao do grafico e pelo detalhe (a faixa de 24 h), e a cota do CoinGecko sem chave ia
+        // em dobro.
+        if let running = chartsInFlight[key] { return try await running.value }
+        let task = Task { try await self.loadChart(id: id, currency: currency, range: range, key: key) }
+        chartsInFlight[key] = task
+        defer { chartsInFlight[key] = nil }
+        return try await task.value
+    }
+
+    /// Os graficos sendo pedidos agora, pela chave do cache.
+    private var chartsInFlight: [String: Task<ChartSnapshot, Error>] = [:]
+
+    private func loadChart(id: String, currency: String, range: ChartRange, key: String) async throws -> ChartSnapshot {
         let fresh: ChartSnapshot
         do {
             // "Tudo": o CoinGecko e o CoinPaprika sem chave so entregam os ultimos 365 dias. A
@@ -1359,9 +1437,17 @@ public actor ImageLoader {
     /// Logo que nao existe (404 da Trust Wallet, a maioria dos tokens) ou que nao passou nas conferencias: nao pede de novo
     /// nesta abertura do app.
     private var missing: Set<URL> = []
-    /// Logo que nao respondeu (sem rede, prazo, limite): so pede de novo depois do recuo, nunca em laco a cada redesenho.
-    private var failedUntil: [URL: Date] = [:]
-    static let retryAfter: TimeInterval = 300
+    /// Logo que nao respondeu (sem rede, prazo, limite): so pede de novo depois do recuo, nunca em laco a cada redesenho. O
+    /// recuo cresce a cada falha seguida da mesma logo (`retryDelay`), e a resposta boa zera.
+    private var failedUntil: [URL: (until: Date, failures: Int)] = [:]
+    /// O recuo depois da 1a, da 2a e da 3a falha em diante (pedido do dono, 14/12/2026). Antes eram 5 min ja na primeira, e
+    /// um prazo de 8 s numa rede lenta deixava a moeda nas letras por 5 min. A mesma regra do Android (`Logos.RECUOS_MS`).
+    static let retryDelays: [TimeInterval] = [20, 60, 300]
+
+    /// O recuo depois de `failures` falhas seguidas (1 ou mais).
+    static func retryDelay(afterFailures failures: Int) -> TimeInterval {
+        retryDelays[min(max(failures, 1), retryDelays.count) - 1]
+    }
     /// O prazo de cada logo: curto, e a linha fica com as letras enquanto isso.
     static let timeout: TimeInterval = 8
 
@@ -1387,7 +1473,7 @@ public actor ImageLoader {
     public func data(for url: URL, persist: Bool = false) async -> Data? {
         if let cached = cache[url] { return cached }
         guard Self.isAllowed(url), !missing.contains(url) else { return nil }
-        if let until = failedUntil[url], Date() < until { return nil }
+        if let failed = failedUntil[url], Date() < failed.until { return nil }
         switch persist ? Self.stored(url) : nil {
         case .image(let data):
             remember(data, for: url)
@@ -1410,9 +1496,11 @@ public actor ImageLoader {
             missing.insert(url)
             return nil
         } catch {
-            failedUntil[url] = Date().addingTimeInterval(Self.retryAfter)
+            let failures = (failedUntil[url]?.failures ?? 0) + 1
+            failedUntil[url] = (Date().addingTimeInterval(Self.retryDelay(afterFailures: failures)), failures)
             return nil
         }
+        failedUntil[url] = nil
         // So PNG e JPEG pelos bytes magicos, remontados pelo leitor rigido (dimensao ate 2048 px lida do cabecalho, sem
         // metadados, nada depois do fim). Recusada, a moeda fica com as letras e a logo nao e pedida de novo.
         guard fetched.count <= Self.maxBytes, Self.isPNGOrJPEG(fetched), let clean = StrictImage.sanitize(fetched) else {

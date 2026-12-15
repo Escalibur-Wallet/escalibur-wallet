@@ -255,7 +255,24 @@ fun FluxoDeReceber(preescolhido: String? = null, resultadoInicial: ResultadoDaBu
                     BackHandler { moeda = null }
                     EscolhaDaRede(escolhida, aoVoltar = { moeda = null }) { ativo = it }
                 }
-                else -> Escolha(moedas, aoEscolherResultado = { resultado = it; catalogo = null }) { if (it.redes == 1) ativo = it.ativos.first() else moeda = it }
+                else -> Escolha(moedas, aoEscolherResultado = { resultado = it; catalogo = null }, aoEscolherContrato = { linha ->
+                    // O contrato colado (pedido do dono, 14/12/2026): a da lista e a custom abrem o endereco delas; a da lista de
+                    // dentro do app abre o endereco nessa rede, como a moeda tocada na busca (sem ler nada: a moeda e a rede ja vem
+                    // da lista de dentro); a que a carteira tem fora da lista, a usada numa troca e a de buscar na rede abrem o
+                    // Adicionar moeda com o contrato, a previa de sempre.
+                    val doContrato = linha.ativo
+                    when {
+                        doContrato != null && (linha.tipo == "listed" || linha.tipo == "custom") ->
+                            ativo = moedas.flatMap { it.todas }.firstOrNull { it.id == doContrato.id } ?: doContrato
+                        doContrato != null && linha.tipo == "catalog" && linha.moeda != null -> {
+                            catalogo = MoedaDoCatalogo(linha.moeda, doContrato.simbolo, doContrato.nome, false, listOf(doContrato), emptySet(), emptyList())
+                            ativo = doContrato
+                        }
+                        linha.tipo == "held" || linha.tipo == "traded" || linha.tipo == "unknown" -> Navegacao.folha {
+                            app.escalibur.wallet.ui.carteira.AdicionarMoedaCustom(inicial = linha.contrato, rede = linha.rede) { Navegacao.fechar() }
+                        }
+                    }
+                }) { if (it.redes == 1) ativo = it.ativos.first() else moeda = it }
             }
         }
     }
@@ -303,7 +320,10 @@ internal fun AntesDaCopia(carteira: Carteira, manterFolha: Boolean = false) {
 
 /** So as moedas: a mesma moeda em redes diferentes e uma linha so; a rede vem depois. */
 @Composable
-private fun Escolha(moedas: List<MoedaRecebivel>, aoEscolherResultado: (ResultadoDaBusca) -> Unit, aoEscolher: (MoedaRecebivel) -> Unit) {
+private fun Escolha(
+    moedas: List<MoedaRecebivel>, aoEscolherResultado: (ResultadoDaBusca) -> Unit, aoEscolherContrato: (LinhaDoContrato) -> Unit,
+    aoEscolher: (MoedaRecebivel) -> Unit,
+) {
     var busca by remember { mutableStateOf("") }
     val termo = busca.trim()
     val buscando = termo.length >= 2
@@ -313,6 +333,8 @@ private fun Escolha(moedas: List<MoedaRecebivel>, aoEscolherResultado: (Resultad
     // Qualquer moeda, fora da lista verificada: a mesma busca do iOS (pedido do dono, 30/10/2026), e a mesma do Mercado.
     val buscaGeral = lembrarBuscaGeral(termo)
     val listadas = moedas.mapNotNull { it.coingecko }.toSet()
+    // O contrato colado: so as linhas dele, nas redes com conta, sem rede (pedido do dono, 14/12/2026).
+    val porContrato = lembrarBuscaPorContrato(termo, "receber")
     Column(Modifier.fillMaxSize()) {
         // A moeda que nao esta na lista, pelo contrato colado (o "+" do iOS).
         CabecalhoDaFolha(t("Receber"), { Navegacao.fechar() },
@@ -323,15 +345,19 @@ private fun Escolha(moedas: List<MoedaRecebivel>, aoEscolherResultado: (Resultad
             busca = it.take(BuscaGeral.TETO)
         }
         LazyColumn(Modifier.fillMaxSize().padding(top = Espaco.xs)) {
-            if (naCarteira.isNotEmpty()) {
-                item { TituloDeSecao(t("Na carteira")) }
-                items(naCarteira, key = { "c" + it.id }) { LinhaDeMoeda(it) { aoEscolher(it) } }
+            if (porContrato != null && porContrato.ehContrato(termo)) {
+                linhasDoContrato(porContrato) { aoEscolherContrato(it) }
+            } else {
+                if (naCarteira.isNotEmpty()) {
+                    item { TituloDeSecao(t("Na carteira")) }
+                    items(naCarteira, key = { "c" + it.id }) { LinhaDeMoeda(it) { aoEscolher(it) } }
+                }
+                if (outras.isNotEmpty()) {
+                    if (naCarteira.isNotEmpty() || buscando) item { TituloDeSecao(if (buscando) t("Verificadas") else t("Todas")) }
+                    items(outras, key = { "o" + it.id }) { LinhaDeMoeda(it) { aoEscolher(it) } }
+                }
+                resultadosDaBuscaGeral(buscaGeral, termo, listadas, filtradas.isEmpty()) { aoEscolherResultado(it) }
             }
-            if (outras.isNotEmpty()) {
-                if (naCarteira.isNotEmpty() || buscando) item { TituloDeSecao(if (buscando) t("Verificadas") else t("Todas")) }
-                items(outras, key = { "o" + it.id }) { LinhaDeMoeda(it) { aoEscolher(it) } }
-            }
-            resultadosDaBuscaGeral(buscaGeral, termo, listadas, filtradas.isEmpty()) { aoEscolherResultado(it) }
             item { Spacer(Modifier.height(Espaco.lg)) }
         }
     }

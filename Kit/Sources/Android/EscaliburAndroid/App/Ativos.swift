@@ -1,5 +1,6 @@
 import EscaliburChains
 import EscaliburCore
+import EscaliburEngines
 import EscaliburNetwork
 import Foundation
 
@@ -103,6 +104,13 @@ enum Ativos {
         case "tokens.remover":
             try remover(pedido["id"]?.stringValue ?? "")
             return try Nucleo.json(lista())
+        // O contrato colado numa busca de moeda (pedido do dono, 14/12/2026), sem rede nenhuma: as linhas para a tela.
+        case "tokens.porContrato":
+            let redes = (pedido["redes"]?.arrayValue ?? []).prefix(64).compactMap { $0.stringValue.flatMap(Chain.find) }
+            return try Nucleo.json(porContrato(
+                String((pedido["texto"]?.stringValue ?? "").prefix(128)), tela: pedido["tela"]?.stringValue ?? "",
+                rede: pedido["rede"]?.stringValue.flatMap(Chain.find), redes: Array(redes),
+                vende: pedido["vende"]?.boolValue ?? false, excluir: pedido["excluir"]?.stringValue))
         // A leitura do contrato (o `ContractReadingSection` do iOS), com o cartao montado no Kit (`ContractReading`), o mesmo do
         // iPhone. "lendo" responde na hora; "ler" espera a leitura, e "cancelar" a interrompe quando a tela sai.
         // Com "troca" (o alvo da troca), o token comprado fora da lista na revisao dela, com a compra na moeda da rede.
@@ -129,6 +137,122 @@ enum Ativos {
         default:
             throw Nucleo.Falha(erro: "metodo desconhecido: \(metodo)")
         }
+    }
+
+    // MARK: O contrato colado (pedido do dono, 14/12/2026)
+
+    /// Uma linha do contrato colado: o `ContractLookup.Match` do Kit, como a tela mostra. `tipo`: "listed" (a lista verificada),
+    /// "custom", "held" (a carteira tem, fora da lista), "traded" (usada numa troca), "catalog" (a lista de dentro do app) ou
+    /// "unknown" (a linha "Buscar este contrato na rede", sem `ativo`).
+    struct LinhaDoContrato: Encodable {
+        let id: String
+        let tipo: String
+        let ativo: Receber.Ativo?
+        /// O id do CoinGecko da moeda (o da lista verificada, ou o que a lista de dentro confirma no contrato); nil com imitacao.
+        let moeda: String?
+        /// A logo que vai dentro do app, so pelo id confirmado e pela regra inteira de `TokenLogoPolicy` (`Match.logoID`,
+        /// pentest de 15/12/2026, D9); nunca baixada por um contrato colado.
+        let logoConfirmada: Bool
+        let imita: Bool
+        /// As redes da linha (a de buscar na rede pode ter varias: o mesmo 0x em mais de uma EVM).
+        let redes: [String]
+        /// A rede, com uma so: o Adicionar moeda le direto nela.
+        let rede: String?
+        let redeNome: String?
+        let contrato: String
+        let contratoCurto: String
+        /// O saldo, na troca e no Enviar, em unidades da rede (`casas`).
+        let quantidade: String?
+        let casas: Int?
+    }
+
+    struct PorContrato: Encodable {
+        /// O texto tem cara de contrato e nao e segredo: a tela troca a busca por nome pelas linhas daqui.
+        let contrato: Bool
+        let linhas: [LinhaDoContrato]
+    }
+
+    /// O contrato colado numa busca: o `ContractLookup.resolveOffline` com o que esta carteira tem, e as linhas que a tela deixa,
+    /// pelas mesmas regras do iOS (`ContractMatchRows` e o `keep` de cada tela). Nada sai do aparelho: a leitura na rede so no
+    /// toque na linha de buscar na rede, que abre o Adicionar moeda.
+    /// - `tela`: "receber", "mercado" e "alertas" olham as redes com conta; "enviar", so os saldos (o token fora da lista e o
+    ///   contrato desconhecido abrem o Adicionar moeda); "troca", `rede` e as `redes` da troca, com `vende` e `excluir`.
+    static func porContrato(_ texto: String, tela: String, rede: Chain?, redes: [Chain], vende: Bool, excluir: String?) -> PorContrato {
+        guard ContractLookup.looksLikeContract(texto) else { return PorContrato(contrato: false, linhas: []) }
+        let metadata = Sessao.shared.metadata
+        guard let carteira = metadata.selectedWallet else { return PorContrato(contrato: true, linhas: []) }
+        let contas = Set(carteira.accounts.map(\.chainID))
+        let daConta = Chain.all.filter { contas.contains($0.id) && CustomToken.supports($0) }
+        let olhadas: [Chain]
+        if tela == "troca", let rede {
+            var vistas = Set<String>()
+            olhadas = ([rede] + redes).filter { contas.contains($0.id) && CustomToken.supports($0) && vistas.insert($0.id).inserted }
+        } else {
+            olhadas = daConta
+        }
+        let lista = Receber.lista()
+        let tidos = olhadas.flatMap { Saldos.shared.saldo($0, carteira: carteira.id)?.unlisted ?? [] }
+        let usados = metadata.trocados(carteira: carteira.id)
+        let trocados = (metadata.tradedAssets ?? []).filter { usados.contains($0.id) }
+        let achados = ContractLookup.resolveOffline(texto, chains: olhadas, custom: metadata.customTokens, held: tidos, traded: trocados, list: lista)
+        let posicoes = Saldos.shared.posicoes(carteira: carteira.id)
+
+        func quantia(_ ativo: Asset) -> BigUInt? {
+            if let tida = posicoes.first(where: { $0.asset.id == ativo.id }) { return tida.amount }
+            return tidos.first { $0.asset.id == ativo.id && !$0.isSuspicious }?.amount
+        }
+        // Onde a troca aceita fora da lista: EVM com motor; na Solana so vendendo (o `TradeAccess.supportsUnlisted` do iOS e o
+        // `compraFora` daqui).
+        func trocaFora(_ chain: Chain, comprando: Bool) -> Bool {
+            guard TradeEngines.engine(for: chain) != nil else { return false }
+            return chain.family == .evm || (chain.family == .solana && !comprando)
+        }
+        func fica(_ achado: ContractLookup.Match) -> Bool {
+            switch tela {
+            case "alertas":
+                return achado.coinID != nil && !achado.imitates
+            case "enviar":
+                switch achado.source {
+                case .listed, .custom: return achado.asset.map { ativo in posicoes.contains { $0.asset.id == ativo.id } } ?? false
+                case .held, .unknown: return true
+                case .traded, .catalog: return false
+                }
+            case "troca":
+                guard let rede else { return false }
+                if let ativo = achado.asset, ativo.id == excluir { return false }
+                switch achado.source {
+                case .listed, .custom, .held:
+                    guard let ativo = achado.asset, let chain = ativo.chain, TradeEngines.engine(for: chain) != nil else { return false }
+                    if achado.source != .listed, !trocaFora(chain, comprando: !vende) { return false }
+                    let temSaldo = quantia(ativo).map { !$0.isZero } ?? false
+                    return vende || chain.id != rede.id ? temSaldo : true
+                case .traded, .catalog, .unknown:
+                    return !vende && achado.chains.contains { $0.id == rede.id } && trocaFora(rede, comprando: true)
+                        && TradeCatalog.buysUnlisted(rede)
+                }
+            default:
+                return true
+            }
+        }
+        let linhas = achados.filter(fica).map { achado -> LinhaDoContrato in
+            // A da lista de dentro do app vai como a moeda da lista completa (o id so com a lista confirmando o contrato).
+            var ativo = achado.asset
+            if achado.source == .catalog, let chain = achado.chain, let lista,
+               let entrada = ContractLookup.catalogEntry(chain: chain, kind: achado.kind, list: lista) {
+                ativo = Receber.ativoDoCatalogo(entrada.coin, entrada.network) ?? ativo
+            }
+            // Na troca a linha de buscar na rede e so desta rede: o Adicionar moeda le direto nela.
+            let redeDaLinha = tela == "troca" && achado.source == .unknown ? rede : achado.chain
+            return LinhaDoContrato(
+                id: achado.id, tipo: achado.source.rawValue, ativo: ativo.map { Receber.Ativo($0) },
+                // A logo fora da lista: pela regra inteira de `TokenLogoPolicy` (`Match.logoID`; pentest de 15/12/2026, D9).
+                moeda: achado.imitates ? nil : achado.coinID, logoConfirmada: achado.logoID(list: lista) != nil,
+                imita: achado.imitates, redes: achado.chains.map(\.id), rede: redeDaLinha?.id, redeNome: redeDaLinha?.name,
+                contrato: achado.reference, contratoCurto: achado.shortReference,
+                quantidade: tela == "troca" || tela == "enviar" ? ativo.flatMap(quantia).flatMap { $0.isZero ? nil : $0.decimalString } : nil,
+                casas: ativo?.decimals)
+        }
+        return PorContrato(contrato: true, linhas: linhas)
     }
 
     // MARK: Gerenciar

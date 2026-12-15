@@ -60,6 +60,52 @@ public struct LimitRenewal: Codable, Equatable, Hashable, Identifiable, Sendable
         /// "Criar a ordem nova?" com a primeira ja criada: a ordem saia em dobro. Com eles, a retomada pergunta a REDE
         /// pelo id (`LimitReplacements.settle`). Sai na recusa firme. Opcional: o registro de antes le nil.
         public var attemptedOrderIDs: [String]?
+        /// "Renovar todas" na quente (14/12/2026, pedido do dono): a antiga da CoW foi cancelada FORA DA CADEIA (a assinatura
+        /// `OrderCancellations` de todo o lote), aceita pela CoW nesta hora. Sem transacao nem base: a prova e outra
+        /// (`requireCoWCancelledOffchain`), e nunca e lida como `invalidateOrder`. Opcional: o registro de antes le nil.
+        public var cowCancelOffchainAt: Date?
+        /// "Renovar todas" em lote (14/12/2026): a antiga da CoW deste registro sai no cancelamento fora da cadeia do lote. Gravado
+        /// ANTES de a assinatura ir a CoW: sem a hora do aceite (o app morreu no meio, ou a resposta nao veio certa), a retomada
+        /// pergunta a API pela ordem e so anota a hora quando a API a mostra cancelada; aberta, o registro sai (a antiga continua).
+        /// Opcional: o registro de antes le nil.
+        public var cowOffchainBatch: Bool?
+        /// "Renovar todas" em lote (14/12/2026): a ordem nova e a gemea da ordem que FICA no outro livro (o id dela: o UID da CoW
+        /// quando a nova vai a 1inch, o hash da 1inch quando a nova vai a CoW), com o prazo exato dela. Sem isto, a retomada
+        /// criaria uma ordem com outro prazo, que nao e gemea. Opcional: o registro de antes le nil.
+        public var twinOf: String?
+        /// Pentest de 15/12/2026, I3: "Renovar todas": a hora de onde o prazo (`validFor`) da ordem nova conta, a mesma de toda
+        /// a rodada. Opcional: o registro de antes le nil (o prazo conta da montagem, como antes).
+        public var deadlineBase: Date?
+        /// "Renovar todas" em lote (correcao D de 14/12/2026): a hora do ULTIMO envio do cancelamento fora da cadeia desta antiga
+        /// da CoW, gravada ANTES do envio (a gravacao que o precede; o reenvio por `prepareCoWCancel` grava de novo, so para
+        /// frente). A folga de "a CoW ainda mostra aberta" (`RenewBatchDriver.offchainMarkerGrace`) conta daqui, nunca de
+        /// `savedAt`: o dono pode ficar minutos na revisao, e a folga contada do plano tirava o registro na hora, com a antiga
+        /// cancelada e a API atrasada. nil: a mensagem desta antiga nunca saiu. Opcional: o registro de antes le nil.
+        public var cowCancelSentAt: Date?
+        /// A primeira leitura da API com a antiga ABERTA num registro marcado sem `cowCancelSentAt` (a mensagem nunca saiu): a
+        /// folga desse registro conta daqui (correcao D). Nunca e prova de envio. Opcional: o registro de antes le nil.
+        public var cowOpenSeenAt: Date?
+        /// A hora da ultima gravacao dos ids tentados (`attemptedOrderIDs`) pelo lote (correcao G de 14/12/2026): o reenvio de
+        /// uma ordem nova ja tentada so sai depois de `RenewBatchDriver.presenceAfterAttempt` disto e de duas leituras de
+        /// presenca espacadas. Opcional: o registro de antes le nil.
+        public var attemptedAt: Date?
+        /// Pentest de 15/12/2026, A8: o registro foi gravado pelo "Renovar todas" em lote. Ele so sai pelos ids tentados ou
+        /// enviados (`attemptedOrderIDs`, `newOrderIDs`), nunca pela ordem aberta parecida (`alreadyCreated`): no lote, outra
+        /// linha igual cria uma ordem que passaria por esta. Opcional: o registro de antes le nil.
+        public var batch: Bool?
+        /// Pentest de 15/12/2026, A1: quem anotou a ULTIMA tentativa (`notingAttempt`): o envio do lote grava o dele e, logo
+        /// antes de enviar, confere que ainda e o dele. Outra tela (o lote de novo, ou a pergunta de uma ordem so, que grava
+        /// nil) que anotou depois leva a ordem; este envio nao sai. Opcional: o registro de antes le nil.
+        public var attemptedBy: String?
+        /// Pentest de 15/12/2026, N4: o lote grava `false` junto com o registro que tem uma transacao de cancelamento da 1inch, e
+        /// so passa a `true` numa gravacao propria logo ANTES de transmitir aquela transacao. `false` depois de uma folga curta
+        /// (`CancellationWait.neverBroadcastAfter`) com a transacao sem resposta da rede: o cancelamento nunca saiu do aparelho
+        /// (o app morreu, travou ou a transmissao parou antes dele), e o registro sai logo, sem esperar as 3 h. nil: o registro
+        /// de uma ordem so, ou o de antes deste campo (vale a regra de sempre).
+        public var cancelBroadcast: Bool?
+        /// Pentest de 15/12/2026, N4: a hora em que o lote gravou o registro (a folga do "nunca transmitido" conta daqui; o
+        /// `savedAt` e a hora do plano, que pode ser minutos antes). Opcional: o registro de antes le nil.
+        public var cancelSavedAt: Date?
 
         public init(oldOrderID: String, oldVenue: LimitOrderVenue, cowCancelTx: String? = nil, cowCancelBase: CoWCancelBase? = nil,
                     oneInchHash: String? = nil, oneInchSlot: UInt64? = nil, oneInchCancelTx: String? = nil,
@@ -78,10 +124,15 @@ public struct LimitRenewal: Codable, Equatable, Hashable, Identifiable, Sendable
 
         public func hash(into hasher: inout Hasher) { hasher.combine(oldOrderID) }
 
-        /// A referencia do cancelamento da CoW, para a prova (`requireCoWCancelled`).
+        /// A referencia do cancelamento da CoW, para a prova (`requireCoWCancelled`). O fora da cadeia (`cowCancelOffchainAt`)
+        /// so sem transacao na rede: os dois juntos sao um registro que nao fecha, e nada se prova (nil).
         public var cowCancel: CoWCancelReference? {
-            guard oldVenue != .oneInch, let transaction = cowCancelTx, let uid = Hex.decode(oldOrderID), uid.count == CoWProtocol.uidLength
-            else { return nil }
+            guard oldVenue != .oneInch, let uid = Hex.decode(oldOrderID), uid.count == CoWProtocol.uidLength else { return nil }
+            if let accepted = cowCancelOffchainAt {
+                guard cowCancelTx == nil, cowCancelBase == nil else { return nil }
+                return CoWCancelReference(offchainUID: uid, acceptedAt: accepted)
+            }
+            guard let transaction = cowCancelTx else { return nil }
             return CoWCancelReference(uid: uid, transaction: transaction, base: cowCancelBase)
         }
 
@@ -505,20 +556,47 @@ public enum LimitReplacements {
     public static func record(walletID: UUID, chainID: String, sellAssetID: String, buyAssetID: String, amountIn: BigUInt,
                               minimumOut: BigUInt, validFor: TimeInterval?, venue: LimitOrderVenue, old: OpenOrder,
                               cancelTransaction: String?, oneInchSlot: UInt64?, oneInchCancelTx: String? = nil,
-                              renewLimit: Bool = false, now: Date = .now) -> LimitRenewal {
+                              renewLimit: Bool = false, now: Date = .now, oneInchCancelBase: OneInchCancelBase? = nil,
+                              cowCancelOffchainAt: Date? = nil) -> LimitRenewal {
         let shownSold = (old.totalSell ?? old.remainingSell).subtractingReportingUnderflow(old.remainingSell) ?? BigUInt()
         var record = LimitRenewal(
             orderID: LimitRenewal.replacementPrefix + old.id, walletID: walletID, chainID: chainID, sellAssetID: sellAssetID,
             buyAssetID: buyAssetID, amountIn: amountIn, minimumOut: minimumOut, validFor: validFor ?? CoWProtocol.untilCancelledValidity,
             expiresAt: old.expiresAt ?? now.addingTimeInterval(LimitRenewal.retirement), venue: venue
         )
+        // 14/12/2026 (correcao do bug da renovacao com parte na 1inch): a base do cancelamento da 1inch (o bloco em que a
+        // faixa estava aberta, `planOneInchCancel`) agora entra no registro. Antes ela so vivia no motor (`pendingOneInch`) e
+        // nada a gravava aqui: a prova (`requireOneInchClosed`) sem base nunca saia, e a troca ficava "esperando" ate a
+        // desistencia de 3 horas. O fora da cadeia da CoW (`cowCancelOffchainAt`) nunca vem junto com uma transacao na rede.
         record.replacement = LimitRenewal.Replacement(
-            oldOrderID: old.id, oldVenue: old.venue, cowCancelTx: old.venue == .oneInch ? nil : cancelTransaction,
+            oldOrderID: old.id, oldVenue: old.venue,
+            cowCancelTx: old.venue == .oneInch || cowCancelOffchainAt != nil ? nil : cancelTransaction,
             oneInchHash: old.venue == .oneInch ? nil : old.siblingID, oneInchSlot: oneInchSlot,
-            oneInchCancelTx: old.venue == .oneInch ? cancelTransaction : oneInchCancelTx, shownSold: shownSold, savedAt: now
+            oneInchCancelTx: old.venue == .oneInch ? cancelTransaction : oneInchCancelTx, oneInchCancelBase: oneInchCancelBase,
+            shownSold: shownSold, savedAt: now
         )
         record.replacement?.renewLimit = renewLimit ? true : nil
+        if old.venue != .oneInch { record.replacement?.cowCancelOffchainAt = cowCancelOffchainAt }
         return record
+    }
+
+    /// O cancelamento da 1inch da antiga (so na 1inch, ou a irma de um par) depois de montado ou enviado: a transacao e a base
+    /// (`OneInchCancelReference`) no registro da troca, para a prova (`requireOneInchClosed`). Correcao de 14/12/2026: antes
+    /// nada gravava a base aqui, e a troca com parte na 1inch nunca ficava pronta. Quem chama (iOS e Android): logo depois de
+    /// `TradeEngine.submit` devolver `TradeSubmission.oneInchCancels` (ou, no "Renovar todas", ANTES de transmitir, com
+    /// `RenewBatchEngine.oneInchCancelReferences`), junto com `DualLimitTwinStore.noteOneInchCancel` / o equivalente do
+    /// Android, na mesma gravacao. So o registro desta ordem antiga, e so com o hash dela (o id, so na 1inch; a irma, no par).
+    public static func updatingOneInchCancel(oldOrderID: String, reference: OneInchCancelReference, in list: [LimitRenewal]) -> [LimitRenewal] {
+        list.map { record in
+            guard record.orderID == LimitRenewal.replacementPrefix + oldOrderID, var replacement = record.replacement else { return record }
+            let hash = (replacement.oldVenue == .oneInch ? replacement.oldOrderID : replacement.oneInchHash)?.lowercased()
+            guard hash == reference.hashText else { return record }
+            replacement.oneInchCancelTx = reference.transaction
+            replacement.oneInchCancelBase = reference.base
+            var updated = record
+            updated.replacement = replacement
+            return updated
+        }
     }
 
     /// A lista com o registro (o de antes da mesma ordem antiga sai). `persist` grava; recusada, o erro sobe e a lista de quem
@@ -625,6 +703,99 @@ extension LimitReplacements {
         list.contains { $0.replacement?.oldOrderID.lowercased() == orderID.lowercased() }
     }
 
+    /// Pentest de 15/12/2026, N1 e N2: as ordens antigas (ids minusculos) de todas as trocas em curso da lista: a antiga de cada
+    /// registro e a irma dela na 1inch (`oneInchHash`). Com `wallet` e `chainID`, so as daquela carteira e rede.
+    public static func busyIDs(_ list: [LimitRenewal], wallet: UUID? = nil, chainID: String? = nil) -> Set<String> {
+        Set(list.flatMap { record -> [String] in
+            guard let replacement = record.replacement else { return [] }
+            if let wallet, record.walletID != wallet { return [] }
+            if let chainID, record.chainID != chainID { return [] }
+            return [replacement.oldOrderID, replacement.oneInchHash].compactMap { $0?.lowercased() }
+        })
+    }
+
+    /// Pentest de 15/12/2026, N1: a troca em curso que segura estas ordens (a antiga ou a irma dela, sem caixa), de qualquer
+    /// carteira e de qualquer caminho (o lote ou uma ordem so). `ownSavedAt`: a troca que a PROPRIA tela gravou (o "Enviar de
+    /// novo" grava de novo o mesmo registro), reconhecida pela hora em que foi gravada e por nao ser do lote; qualquer outra segura.
+    public static func blocking(_ orderIDs: [String], in list: [LimitRenewal], ownSavedAt: Date? = nil) -> LimitRenewal? {
+        let wanted = Set(orderIDs.map { $0.lowercased() })
+        guard !wanted.isEmpty else { return nil }
+        return list.first { record in
+            guard let replacement = record.replacement else { return false }
+            if let ownSavedAt, replacement.savedAt == ownSavedAt, replacement.batch != true { return false }
+            return [replacement.oldOrderID, replacement.oneInchHash].contains { $0.map { wanted.contains($0.lowercased()) } ?? false }
+        }
+    }
+
+    /// Pentest de 15/12/2026, N1: a ordem (ou a irma dela) esta numa troca em curso. A lista de ordens desliga o Editar, o
+    /// Renovar e o Cancelar dela enquanto isso (a marca de "cancelando" da lista vence em minutos; o registro, nao).
+    public static func inRenewal(_ order: OpenOrder, list: [LimitRenewal]) -> Bool {
+        blocking([order.id, order.siblingID].compactMap { $0 }, in: list) != nil
+    }
+
+    /// Pentest de 15/12/2026, N1: o registro de uma ordem so (Editar ou Renovar uma linha), gravado so se nenhuma outra troca em
+    /// curso segura a antiga ou a irma dela; senao, o erro com `inProgress` sobe, e nada e cancelado. `adding` sozinho trocava o
+    /// registro do lote pelo desta tela, e os dois caminhos podiam criar uma ordem nova no lugar da mesma antiga.
+    public static func addingSingle(_ record: LimitRenewal, old: OpenOrder, to list: [LimitRenewal], ownSavedAt: Date?,
+                                    persist: ([LimitRenewal]) throws -> Void) throws -> [LimitRenewal] {
+        let ids = [old.id, old.siblingID].compactMap { $0 } + [record.replacement?.oldOrderID, record.replacement?.oneInchHash].compactMap { $0 }
+        if blocking(ids, in: list, ownSavedAt: ownSavedAt) != nil { throw SendEngineError.message(inProgress) }
+        return try adding(record, to: list, persist: persist)
+    }
+
+    /// Pentest de 15/12/2026, N4: a marca de transmitido (`Replacement.cancelBroadcast = true`) nos registros desta carteira cujo
+    /// cancelamento da 1inch (o hash da antiga so na 1inch, ou a irma do par) e um destes `hashes`, com esta transacao. nil:
+    /// algum hash sem o registro (ja saiu, ou e de outra transacao): a lista nao muda e a transacao nao pode sair.
+    /// `transactions`: as transacoes do bloco pelas referencias da 1inch (`OneInchCancelReference.transaction`), as mesmas
+    /// gravadas nos registros.
+    public static func notingCancelBroadcast(hashes: [String], transactions: [String]?, wallet: UUID, in list: [LimitRenewal]) -> [LimitRenewal]? {
+        var left = Set(hashes.map { $0.lowercased() })
+        let wantedTransactions = transactions.map { Set($0.map { $0.lowercased() }) }
+        let next = list.map { record -> LimitRenewal in
+            guard record.walletID == wallet, var replacement = record.replacement,
+                  let hash = (replacement.oldVenue == .oneInch ? replacement.oldOrderID : replacement.oneInchHash)?.lowercased(),
+                  left.contains(hash) else { return record }
+            if let wantedTransactions, !wantedTransactions.contains(replacement.oneInchCancelTx?.lowercased() ?? "") { return record }
+            left.remove(hash)
+            replacement.cancelBroadcast = true
+            var updated = record
+            updated.replacement = replacement
+            return updated
+        }
+        return left.isEmpty ? next : nil
+    }
+
+    /// Pentest de 15/12/2026, N3 e N4: a marca de transmitido desfeita (a transmissao nao saiu depois da marca: o app travou).
+    public static func notingCancelNotBroadcast(hashes: [String], wallet: UUID, in list: [LimitRenewal]) -> [LimitRenewal] {
+        let wanted = Set(hashes.map { $0.lowercased() })
+        return list.map { record in
+            guard record.walletID == wallet, var replacement = record.replacement, replacement.cancelBroadcast == true,
+                  let hash = (replacement.oldVenue == .oneInch ? replacement.oldOrderID : replacement.oneInchHash)?.lowercased(),
+                  wanted.contains(hash) else { return record }
+            replacement.cancelBroadcast = false
+            var updated = record
+            updated.replacement = replacement
+            return updated
+        }
+    }
+
+    /// Pentest de 15/12/2026, N4: tira os registros destas antigas (desta carteira) que AINDA estao como nunca transmitidos
+    /// (`cancelBroadcast == false`), na mesma gravacao que le a marca. Devolve a lista e as antigas (minusculas) que sairam.
+    public static func droppingNeverBroadcast(oldOrderIDs: [String], wallet: UUID, in list: [LimitRenewal]) -> ([LimitRenewal], Set<String>) {
+        let wanted = Set(oldOrderIDs.map { $0.lowercased() })
+        var gone = Set<String>()
+        let next = list.filter { record in
+            guard record.walletID == wallet, let replacement = record.replacement, replacement.cancelBroadcast == false,
+                  wanted.contains(replacement.oldOrderID.lowercased()) else { return true }
+            gone.insert(replacement.oldOrderID.lowercased())
+            return false
+        }
+        return (next, gone)
+    }
+
+    /// Pentest de 15/12/2026, N1: a recusa do Editar, do Renovar e do Cancelar de uma ordem que ja esta numa troca em curso.
+    public static let inProgress = kitText("Esta ordem já está sendo trocada (uma edição ou renovação em curso). Nada foi enviado agora: espere a troca terminar na lista de ordens abertas.")
+
     /// B4 e M3 (fecho de 08/12/2026): as trocas cuja ordem nova ja saiu, pelo id da antiga; o registro delas sai sem pergunta.
     ///
     /// A prova e o id da ordem nova, anotado no envio da etapa 2 (`Replacement.newOrderIDs`). Antes bastava uma ordem aberta
@@ -635,20 +806,23 @@ extension LimitReplacements {
     /// ainda vale, com tudo isto: nao e a propria antiga (nem a irma dela na 1inch), nem a nova de outra troca
     /// (`foreignOrderIDs`, e as dos registros desta lista); mesma rede e mesmo livro; criada depois do registro; e cada ordem
     /// aberta prova UM registro so.
+    /// Pentest de 15/12/2026, A8: a antiga (e a irma da 1inch) de QUALQUER registro da lista nunca prova outro registro, e
+    /// o registro do lote (`Replacement.batch`) nunca sai por esta regra.
     public static func alreadyCreated(_ records: [LimitRenewal], open: [OpenOrder]) -> Set<String> {
         var created = Set<String>()
         var claimed = Set<String>()
+        let olds = Set(records.flatMap { record in [record.replacement?.oldOrderID, record.replacement?.oneInchHash].compactMap { $0?.lowercased() } })
         for record in records {
             guard let replacement = record.replacement, let ids = replacement.newOrderIDs, !ids.isEmpty else { continue }
             created.insert(replacement.oldOrderID)
             claimed.formUnion(ids.map { $0.lowercased() })
         }
         for record in records.sorted(by: { ($0.replacement?.savedAt ?? .distantPast) < ($1.replacement?.savedAt ?? .distantPast) }) {
-            guard let replacement = record.replacement, !created.contains(replacement.oldOrderID) else { continue }
+            guard let replacement = record.replacement, !created.contains(replacement.oldOrderID), replacement.batch != true else { continue }
             // A ordem que OUTRA troca tentou enviar (`attemptedOrderIDs`) tambem nao e prova desta.
             let attemptedByOthers = records.filter { $0.orderID != record.orderID }.flatMap { $0.replacement?.attemptedOrderIDs ?? [] }
             let excluded = Set(([replacement.oldOrderID, replacement.oneInchHash].compactMap { $0 } + (replacement.foreignOrderIDs ?? [])
-                                + attemptedByOthers).map { $0.lowercased() })
+                                + attemptedByOthers).map { $0.lowercased() }).union(olds)
             let venue = record.venue ?? .cow
             let proof = open.first { order in
                 let ids = [order.id, order.siblingID].compactMap { $0?.lowercased() }
@@ -683,6 +857,19 @@ extension LimitReplacements {
         }
     }
 
+    /// Pentest de 15/12/2026, A8: ordens novas sem troca (as gemeas sem antiga do lote) que sairam: os ids viram "de outra
+    /// troca" (`foreignOrderIDs`) em todos os registros de troca desta carteira, e nunca provam um deles.
+    public static func notingForeign(_ ids: [String], wallet: UUID, in list: [LimitRenewal]) -> [LimitRenewal] {
+        guard !ids.isEmpty else { return list }
+        return list.map { record in
+            guard record.walletID == wallet, var replacement = record.replacement else { return record }
+            replacement.foreignOrderIDs = Array(Set((replacement.foreignOrderIDs ?? []) + ids.map { $0.lowercased() })).sorted()
+            var updated = record
+            updated.replacement = replacement
+            return updated
+        }
+    }
+
     /// A gravacao da retirada foi recusada: o id da ordem nova fica no registro (na memoria), para a proxima leitura saber
     /// que ela ja saiu e tentar a retirada de novo, sem perguntar.
     public static func notingNewOrder(oldOrderID: String, ids: [String], in list: [LimitRenewal]) -> [LimitRenewal] {
@@ -708,13 +895,19 @@ public enum OrderPresence: Sendable, Equatable {
 
 extension LimitReplacements {
     /// Antes do envio da etapa 2: os ids da ordem nova que vai sair ficam no registro da troca (somados aos de uma tentativa
-    /// anterior: a ordem de qualquer tentativa que exista na rede prova que a nova saiu).
-    public static func notingAttempt(oldOrderID: String, ids: [String], in list: [LimitRenewal]) -> [LimitRenewal] {
+    /// anterior: a ordem de qualquer tentativa que exista na rede prova que a nova saiu). `at` (o lote, correcao G de
+    /// 14/12/2026): a hora desta gravacao vai junto (`attemptedAt`), e o reenvio espera a partir dela.
+    /// `by` (pentest de 15/12/2026, A1): quem tenta agora (o envio do lote, um por rodada); nil, uma tela de uma ordem so. Cada
+    /// anotacao troca o dono da tentativa: o lote que nao e mais o dono nao envia.
+    public static func notingAttempt(oldOrderID: String, ids: [String], in list: [LimitRenewal], at: Date? = nil,
+                                     by: String? = nil) -> [LimitRenewal] {
         list.map { record in
             guard !ids.isEmpty, record.orderID == LimitRenewal.replacementPrefix + oldOrderID, var replacement = record.replacement else { return record }
             var all = replacement.attemptedOrderIDs ?? []
             for id in ids.map({ $0.lowercased() }) where !all.contains(id) { all.append(id) }
             replacement.attemptedOrderIDs = all
+            replacement.attemptedBy = by
+            if let at { replacement.attemptedAt = max(replacement.attemptedAt ?? at, at) }
             var updated = record
             updated.replacement = replacement
             return updated
@@ -729,6 +922,10 @@ extension LimitReplacements {
                   let attempted = replacement.attemptedOrderIDs else { return record }
             let left = attempted.filter { !refused.contains($0.lowercased()) }
             replacement.attemptedOrderIDs = left.isEmpty ? nil : left
+            if left.isEmpty {
+                replacement.attemptedAt = nil
+                replacement.attemptedBy = nil
+            }
             var updated = record
             updated.replacement = replacement
             return updated
@@ -770,7 +967,9 @@ extension LimitReplacements {
                 continue
             }
             guard let attempted = replacement.attemptedOrderIDs, !attempted.isEmpty else {
-                rest.append(record)
+                // Pentest de 15/12/2026, A8: o registro do lote sem id tentado nunca sai pela ordem parecida; fica para o lote
+                // (ou para a pergunta de sempre).
+                if replacement.batch != true { rest.append(record) }
                 continue
             }
             var read = await presence(record)
@@ -784,7 +983,7 @@ extension LimitReplacements {
             case .unknown: settled.waiting.insert(replacement.oldOrderID)
             case .absent:
                 settled.absent.insert(replacement.oldOrderID)
-                rest.append(record)
+                if replacement.batch != true { rest.append(record) }
             }
         }
         var reads = [String: [OpenOrder]]()

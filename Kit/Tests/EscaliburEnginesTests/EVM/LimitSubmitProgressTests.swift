@@ -44,7 +44,7 @@ struct LimitSubmitProgressTests {
         #expect(log.all.first?.count == nil)
     }
 
-    @Test("Com a autorizacao: autorizando e esperando no passo 1 de 2, enviando no 2 de 2")
+    @Test("Com a autorizacao: autorizando no 1 de 3, a espera no passo dela (2 de 3, com a nota dos minutos), enviando no 3 de 3")
     func oneApproval() async throws {
         let engine = H.engine(cow: FakeCoW(), sources: [], transport: try H.baseTransport())
         let plan = try await engine.planLimitOrder(Self.request())
@@ -52,13 +52,15 @@ struct LimitSubmitProgressTests {
         let log = ProgressLog()
         let any: any TradeEngine = engine
         _ = try await any.submit(try EVMTestAccounts.sign(plan), plan: plan, beforeOneInch: {}, progress: { log.add($0) })
+        // 14/12/2026: a espera e um passo proprio (antes ficava no numero da autorizacao, "1 de 2" parado por minutos).
         #expect(log.all == [
-            LimitSubmitProgress(step: .approving, index: 1, total: 2),
-            LimitSubmitProgress(step: .confirming, index: 1, total: 2),
-            LimitSubmitProgress(step: .sending, index: 2, total: 2),
+            LimitSubmitProgress(step: .approving, index: 1, total: 3),
+            LimitSubmitProgress(step: .confirming, index: 2, total: 3),
+            LimitSubmitProgress(step: .sending, index: 3, total: 3),
         ])
         #expect(log.all.map(\.title) == ["Autorizando o token", "Esperando a confirmação na rede", "Enviando a ordem"])
-        #expect(log.all.map(\.count) == ["1 de 2", "1 de 2", "2 de 2"])
+        #expect(log.all.map(\.count) == ["1 de 3", "2 de 3", "3 de 3"])
+        #expect(log.all.map(\.note) == [nil, "Pode levar alguns minutos quando a rede está lenta. Não feche o app até terminar.", nil])
     }
 
     @Test("O envio sem `progress` (o de sempre) e a troca pela CoW nao avisam nada e saem iguais")
@@ -238,7 +240,7 @@ struct DualLimitSubmitProgressTests {
     typealias H = EVMTradeHarness
     typealias E = EVMOneInchEngineTests
 
-    @Test("Nas duas com duas autorizacoes: 1 e 2 de 4 autorizando, a espera no 2, a CoW no 3 e a 1inch no 4")
+    @Test("Nas duas com duas autorizacoes: 1 e 2 de 5 autorizando, a espera no 3, a CoW no 4 e a 1inch no 5")
     func dualTwoApprovals() async throws {
         let cow = FakeCoW()
         let oneInch = FakeOneInch()
@@ -250,12 +252,13 @@ struct DualLimitSubmitProgressTests {
         let any: any TradeEngine = engine
         let result = try await any.submit(try EVMTestAccounts.sign(plan), plan: plan, beforeOneInch: {}, progress: { log.add($0) })
         #expect(result.ids.count == 2)
+        // 14/12/2026: a espera e um passo proprio, depois das duas autorizacoes.
         #expect(log.all == [
-            LimitSubmitProgress(step: .approving, index: 1, total: 4),
-            LimitSubmitProgress(step: .approving, index: 2, total: 4),
-            LimitSubmitProgress(step: .confirming, index: 2, total: 4),
-            LimitSubmitProgress(step: .sendingToCoW, index: 3, total: 4),
-            LimitSubmitProgress(step: .sendingToOneInch, index: 4, total: 4),
+            LimitSubmitProgress(step: .approving, index: 1, total: 5),
+            LimitSubmitProgress(step: .approving, index: 2, total: 5),
+            LimitSubmitProgress(step: .confirming, index: 3, total: 5),
+            LimitSubmitProgress(step: .sendingToCoW, index: 4, total: 5),
+            LimitSubmitProgress(step: .sendingToOneInch, index: 5, total: 5),
         ])
         #expect(log.all.map(\.title).suffix(2) == ["Enviando a ordem à CoW", "Enviando a ordem à 1inch"])
         // O appData saiu uma vez so, durante a espera.

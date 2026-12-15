@@ -5,7 +5,7 @@ import EscaliburKeys
 import EscaliburNetwork
 import Foundation
 
-/// Ajustes > Seguranca > "Contratos instalados na conta" (pedido do dono, 08/12/2026), como o `InstalledContractsView` e o
+/// Ajustes > Seguranca > "Contratos instalados na carteira" (pedido do dono, 08/12/2026), como o `InstalledContractsView` e o
 /// `RemoveDelegationSheet` do iOS: confere, so quando o dono toca em "Conferir", se a conta EVM da carteira em uso tem
 /// contrato instalado por delegacao EIP-7702, rede por rede, com dois operadores de acordo em cada uma, e deixa remover uma
 /// de cada vez. O plano, a conferencia dos bytes, a assinatura e a transmissao sao do motor do Kit
@@ -273,7 +273,7 @@ enum ContratosInstalados {
             pedePassphrase: PortaDaPassphrase.precisa(carteira), semConferencia: PortaDaPassphrase.semConferencia(carteira),
             nomeDaCarteira: carteira?.name ?? "", numero: atual.numero, versao: atual.versao, plano: atual.plano?.id.uuidString ?? "",
             pendente: atual.confirmouSemMostrar ? EVMDelegationRevokeText.confirmedNotShown
-                : Textos.t("A rede ainda não confirmou. Confira de novo em Contratos instalados na conta daqui a pouco.")
+                : Textos.t("A rede ainda não confirmou. Confira de novo em Contratos instalados na carteira daqui a pouco.")
         )
     }
 

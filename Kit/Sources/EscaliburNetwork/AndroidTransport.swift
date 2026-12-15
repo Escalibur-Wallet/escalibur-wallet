@@ -36,8 +36,13 @@ public enum AndroidTransport {
         /// O transporte para de ler aqui: um byte alem do limite do HTTPClient, para ele ver
         /// que passou e recusar.
         public let limit: Int
+        /// Pentest de 15/12/2026, B5: o HTTPClient quer o corpo de uma recusa 4xx (`keepsRefusal`: o motivo da recusa da CoW e
+        /// da 1inch). Sem isso, o transporte devolve so o status de qualquer resposta fora de 2xx, sem ler o corpo.
+        public let keepsRefusal: Bool
 
-        public init(id: Int64, method: String, url: String, headers: [String: String], body: Data?, timeout: TimeInterval, deadline: TimeInterval, limit: Int) {
+        public init(id: Int64, method: String, url: String, headers: [String: String], body: Data?, timeout: TimeInterval, deadline: TimeInterval, limit: Int,
+                    keepsRefusal: Bool = false) {
+            self.keepsRefusal = keepsRefusal
             self.id = id
             self.method = method
             self.url = url
@@ -108,7 +113,7 @@ public enum AndroidTransport {
     /// `@inline(never)`, como `response`: o FoundationNetworking que eles usam fica neste objeto, o do lock por objeto
     /// (simbolos-swift-android.lock); no Release o otimizador os levava para o HTTPClient.o.
     @inline(never)
-    static func outgoing(_ request: URLRequest, limit: Int) -> Request? {
+    static func outgoing(_ request: URLRequest, limit: Int, keepsRefusal: Bool = false) -> Request? {
         guard let url = request.url else { return nil }
         var headers = request.allHTTPHeaderFields ?? [:]
         // O HttpsURLConnection mandaria "Dalvik/... (Linux; Android ...; modelo)": o aparelho
@@ -119,7 +124,8 @@ public enum AndroidTransport {
             id: nextID(), method: request.httpMethod ?? "GET", url: url.absoluteString, headers: headers,
             body: request.httpBody ?? read(request.httpBodyStream),
             timeout: request.timeoutInterval, deadline: HTTPClient.resourceTimeout,
-            limit: min(limit, HTTPClient.maxResponseBytes) + 1
+            limit: min(limit, HTTPClient.maxResponseBytes) + 1,
+            keepsRefusal: keepsRefusal
         )
     }
 
