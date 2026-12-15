@@ -217,6 +217,11 @@ final class Portfolio {
                 quotes[key] = entry.quote
             }
         }
+        // Pentest de 15/12/2026, F4: a hora em que cada preco foi buscado de verdade fica com o convertido (a conversao nao
+        // renova a idade): o ja convertido guarda a de antes, o resto a da ultima conhecida que ainda vale.
+        var origins: [String: Date] = [:]
+        for (key, entry) in lastKnown.entries where lastKnown.quote(key, now: now) != nil { origins[key] = entry.fetchedAt }
+        for (key, date) in convertedFetchedAt where converted[key] != nil { origins[key] = date }
         lastKnown.removeAll()
         if let from = bitcoinPrices[old], let to = bitcoinPrices[new], from > 0, to > 0 {
             let factor = to / from
@@ -225,10 +230,12 @@ final class Portfolio {
             // O prazo conta da primeira conversao: trocar de moeda de novo nao renova uma estimativa velha.
             let keys = Array(quotes.keys) + tokenQuotes.keys.map { Self.contractQuotePrefix + $0 }
             converted = Dictionary(uniqueKeysWithValues: keys.map { ($0, converted[$0] ?? now) })
+            convertedFetchedAt = origins.filter { converted[$0.key] != nil }
         } else {
             quotes = [:]
             tokenQuotes = [:]
             converted = [:]
+            convertedFetchedAt = [:]
         }
         if let wallet { recompute(wallet) }
         Task { await refreshQuotes(wallet, session: session) }
@@ -250,6 +257,10 @@ final class Portfolio {
     /// ficava carregando (relatado no iPhone). Fora isso, o que a resposta nao traz sai, como antes. O convertido nunca vai para o
     /// cache e nunca decide a voz (`firmPrice`). As chaves: o id do CoinGecko, ou `contractQuotePrefix` + o `Asset.id`.
     private var converted: [String: Date] = [:]
+    /// Pentest de 15/12/2026, F4: a hora em que o preco convertido foi buscado na fonte (na moeda antiga). So vale com a
+    /// chave em `converted`; o preco convertido mais velho que `LastKnownQuotes.staleAfter` mostra essa hora, como a ultima
+    /// conhecida (antes a conversao o mostrava como se fosse de agora).
+    private var convertedFetchedAt: [String: Date] = [:]
     static let convertedHold: TimeInterval = 600
 
     private func held(_ key: String, _ now: Date) -> Bool {
@@ -309,7 +320,11 @@ final class Portfolio {
     /// A cotacao que a linha mostra, e desde quando ela esta desatualizada. O convertido na troca de moeda mostra o que esta
     /// em `current`, como antes; o resto, a ultima conhecida que ainda vale (`lastKnown`), com a hora dela.
     private func shownQuote(_ key: String, current: Quote?, now: Date) -> (quote: Quote, staleSince: Date?)? {
-        if converted[key] != nil { return current.map { ($0, nil) } }
+        if converted[key] != nil {
+            // F4: a idade de verdade do convertido (a hora da busca na moeda antiga), e nao a da conversao.
+            let origin = convertedFetchedAt[key].flatMap { LastKnownQuotes.isStale($0, now: now) ? $0 : nil }
+            return current.map { ($0, origin) }
+        }
         if let entry = lastKnown.quote(key, now: now) {
             return (entry.quote, LastKnownQuotes.isStale(entry.fetchedAt, now: now) ? entry.fetchedAt : nil)
         }
@@ -914,6 +929,9 @@ final class Portfolio {
     }
 
     private func recompute(_ wallet: WalletMeta) {
+        #if DEBUG
+        debugApplyDemo()
+        #endif
         purgeExpiredConverted()
         var grouped: [String: [Holding]] = [:]
         var order: [String] = []
@@ -1139,6 +1157,32 @@ final class Portfolio {
     /// rede de origem da ponte, para a gravacao do site mostrar o fluxo com saldo. A carteira
     /// publica de teste nao tem USDC nem ETH nas redes da ponte.
     var debugHoldings: [String: [Holding]] = [:]
+    /// `-tela carteira-desatualizada` (15/12/2026), so a demonstracao de depuracao e so na tela: saldos de exemplo lidos
+    /// (`debugShown`) e levados sem leitura de agora (`debugCarried`) por rede, e a idade forcada da ultima cotacao conhecida
+    /// de algumas chaves (`debugQuoteAges`). Aplicados a cada recalculo, por cima do que a rede trouxe.
+    var debugShown: [String: [Holding]] = [:]
+    var debugCarried: [String: [Holding]] = [:]
+    var debugQuoteAges: [String: TimeInterval] = [:]
+
+    private func debugApplyDemo() {
+        let now = Date()
+        for (key, age) in debugQuoteAges {
+            guard let quote = lastKnown.entries[key]?.quote ?? quotes[key] else { continue }
+            lastKnown.keep { $0 != key }
+            lastKnown.record([key: DatedQuote(quote: quote, fetchedAt: now.addingTimeInterval(-age))], now: now)
+            if quotes[key] == nil { quotes[key] = quote }
+        }
+        for chainID in Set(debugShown.keys).union(debugCarried.keys) {
+            let shown = debugShown[chainID] ?? [], carried = debugCarried[chainID] ?? []
+            let real = balances[chainID]
+            let ids = Set((shown + carried).map(\.asset.id))
+            let rest = (real?.holdings ?? []).filter { !ids.contains($0.asset.id) }
+            balances[chainID] = ChainBalance(chainID: chainID, holdings: rest + shown, accountExists: true,
+                                             unknownTokenCount: real?.unknownTokenCount ?? 0, fetchedAt: real?.fetchedAt ?? now,
+                                             unlisted: real?.unlisted, reservedNative: real?.reservedNative, carried: carried,
+                                             carriedReadAt: Dictionary(uniqueKeysWithValues: carried.map { ($0.asset.id, now.addingTimeInterval(-1_800)) }))
+        }
+    }
     #endif
 
     func balance(_ chain: Chain) -> ChainBalance? {

@@ -305,6 +305,44 @@ struct OneInchUnsentRecordTests {
         }
     }
 
+    @Test("Pentest de 15/12/2026, F2: a sessao que assinou e conferida logo antes do POST a 1inch; mudou, a parte da 1inch nao sai do aparelho")
+    func sessionCheckedBeforeOneInchPost() async throws {
+        for venue in [LimitOrderVenue.both, .oneInch] {
+            for same in [false, true] {
+                let state = OneInchOrderRecords.SendState()
+                let cow = FakeCoW(), oneInch = FakeOneInch()
+                let engine = Self.isolated(E.engine(cow: cow, oneInch: oneInch, transport: try H.baseTransport()), state)
+                let plan = try await engine.planLimitOrder(E.request(venue))
+                let signed = try EVMTestAccounts.sign(plan)
+                let check: @Sendable () async -> Bool = { same }
+                if same {
+                    let result = try await engine.submit(signed, plan: plan, oneInchGate: { true }, stillSameSession: check,
+                                                         progress: { _ in }, stop: nil)
+                    #expect(result.ids.count == (venue == .both ? 2 : 1))
+                    #expect(await oneInch.submitted.count == 1)
+                    #expect(await engine.oneInchLeftDevice(plan: plan))
+                } else if venue == .both {
+                    // A CoW ja saiu; a 1inch nao: fica so na CoW, como o `notSent` de sempre.
+                    let result = try await engine.submit(signed, plan: plan, oneInchGate: { true }, stillSameSession: check,
+                                                         progress: { _ in }, stop: nil)
+                    #expect(result.ids.count == 1 && result.note == EVMTradeEngine.oneInchNotSentCoW && result.twin == nil)
+                } else {
+                    do {
+                        _ = try await engine.submit(signed, plan: plan, oneInchGate: { true }, stillSameSession: check, progress: { _ in }, stop: nil)
+                        Issue.record("nao devia sair")
+                    } catch let refusal as TradeRefusedForSure {
+                        #expect(refusal.reason == EVMTradeEngine.oneInchNotSent && refusal.signedOrder == nil)
+                    }
+                }
+                #expect(await oneInch.sessionChecks == 1)
+                if !same {
+                    #expect(await oneInch.submitted.isEmpty)
+                    #expect(await engine.oneInchLeftDevice(plan: plan) == false)
+                }
+            }
+        }
+    }
+
     @Test("Pentest de 15/12/2026, B8: o lote usa a mesma trava; recusada a gravacao, a 1inch nao sai e o registro nao enviado sai")
     func batchNetworkGate() async throws {
         for gate in [false, true] {
@@ -319,7 +357,7 @@ struct OneInchUnsentRecordTests {
                 engine: engine, chain: .base, account: request.account, oneInchRecords: { [] }, twins: { [] }, status: { _ in nil },
                 balance: { nil }, assets: { _ in nil }, beforeOneInch: { log.add(true) },
                 oneInchGate: { _, _ in gate }, oneInchNotSent: { _, _ in log.add(false) })
-            let submission = try await network.submit(signed, plan: plan)
+            let submission = try await network.submit(signed, plan: plan, stillSameSession: { true })
             #expect(await cow.submitted.count == 1)
             let posted = await oneInch.submitted.count
             if gate {

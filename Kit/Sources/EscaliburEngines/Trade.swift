@@ -1202,6 +1202,12 @@ public protocol TradeEngine: Sendable {
     /// sempre verdadeira).
     func submit(_ signed: [SignedTransaction], plan: SigningPlan, oneInchGate: @escaping @Sendable () async -> Bool,
                 progress: @escaping @Sendable (LimitSubmitProgress) -> Void, stop: LimitSubmitStop?) async throws -> TradeSubmission
+    /// Pentest de 15/12/2026, F2: o mesmo, com `stillSameSession`: a sessao que assinou ainda e a de agora? Conferido logo
+    /// antes do POST a 1inch, DEPOIS de a vez da 1inch ser dada (`OneInchClient.submit`); falso, a parte da 1inch nao sai do
+    /// aparelho (`notSent`, o caminho de sempre). O lote e os fluxos de uma ordem passam a epoca do travar que ja tem.
+    func submit(_ signed: [SignedTransaction], plan: SigningPlan, oneInchGate: @escaping @Sendable () async -> Bool,
+                stillSameSession: (@Sendable () async -> Bool)?,
+                progress: @escaping @Sendable (LimitSubmitProgress) -> Void, stop: LimitSubmitStop?) async throws -> TradeSubmission
     var supportsLimitOrders: Bool { get }
     /// O que os livros da ordem limite dizem deste par, por leitura publica e antes de qualquer assinatura
     /// (`LimitOrderPairSupport`): a tela pergunta ao escolher o par no modo Limite, mostra o motivo e tira das opcoes o livro
@@ -1445,6 +1451,13 @@ extension TradeEngine {
     public func submit(_ signed: [SignedTransaction], plan: SigningPlan, oneInchGate: @escaping @Sendable () async -> Bool,
                        progress: @escaping @Sendable (LimitSubmitProgress) -> Void, stop: LimitSubmitStop?) async throws -> TradeSubmission {
         try await submit(signed, plan: plan, beforeOneInch: { _ = await oneInchGate() }, progress: progress, stop: stop)
+    }
+
+    /// F2, o padrao (motores sem a 1inch): sem envio a 1inch, nao ha espera da vez para conferir; o envio e o de sempre.
+    public func submit(_ signed: [SignedTransaction], plan: SigningPlan, oneInchGate: @escaping @Sendable () async -> Bool,
+                       stillSameSession: (@Sendable () async -> Bool)?,
+                       progress: @escaping @Sendable (LimitSubmitProgress) -> Void, stop: LimitSubmitStop?) async throws -> TradeSubmission {
+        try await submit(signed, plan: plan, oneInchGate: oneInchGate, progress: progress, stop: stop)
     }
 
     public func planCancel(

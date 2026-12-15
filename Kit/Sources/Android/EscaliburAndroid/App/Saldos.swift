@@ -135,6 +135,9 @@ final class Saldos: @unchecked Sendable {
     /// fonte de reserva nao tem os tokens menores, e um token pequeno ficava carregando). O resto que a resposta nao traz sai, e
     /// o convertido nunca vai para o cache. As chaves: o id do CoinGecko, ou `prefixoDeContrato` + o `Asset.id`.
     private var convertidas: [String: Date] = [:]
+    /// Pentest de 15/12/2026, F4 (o `convertedFetchedAt` do iOS): a hora em que o preco convertido foi buscado na fonte (na
+    /// moeda antiga). So vale com a chave em `convertidas`; o mais velho que `LastKnownQuotes.staleAfter` mostra essa hora.
+    private var buscadasEm: [String: Date] = [:]
     static let prazoDasConvertidas: TimeInterval = 600
     private var cotacoesPorContrato: [String: Quote] = [:]
     /// A ultima cotacao de verdade de cada ativo, com a hora dela (o `lastKnown` do iOS, pedido do dono, 15/12/2026): a
@@ -205,7 +208,11 @@ final class Saldos: @unchecked Sendable {
     /// A cotacao que a linha mostra, e desde quando ela esta desatualizada (o `shownQuote` do iOS). O convertido mostra o
     /// que esta em `atual`, como antes; o resto, a ultima conhecida que ainda vale. Chamar com a trava.
     private func mostrada(_ chave: String, atual: Quote?, agora: Date) -> (cotacao: Quote, desde: Date?)? {
-        if convertidas[chave] != nil { return atual.map { ($0, nil) } }
+        if convertidas[chave] != nil {
+            // F4: a idade de verdade do convertido (a hora da busca na moeda antiga), e nao a da conversao.
+            let origem = buscadasEm[chave].flatMap { LastKnownQuotes.isStale($0, now: agora) ? $0 : nil }
+            return atual.map { ($0, origem) }
+        }
         if let conhecida = conhecidas.quote(chave, now: agora) {
             return (conhecida.quote, LastKnownQuotes.isStale(conhecida.fetchedAt, now: agora) ? conhecida.fetchedAt : nil)
         }
@@ -487,6 +494,11 @@ final class Saldos: @unchecked Sendable {
                     cotacoes[chave] = conhecida.quote
                 }
             }
+            // Pentest de 15/12/2026, F4 (como no iOS): a hora em que cada preco foi buscado de verdade fica com o convertido (a
+            // conversao nao renova a idade): o ja convertido guarda a de antes, o resto a da ultima conhecida que ainda vale.
+            var origens: [String: Date] = [:]
+            for (chave, conhecida) in conhecidas.entries where conhecidas.quote(chave, now: agora) != nil { origens[chave] = conhecida.fetchedAt }
+            for (chave, hora) in buscadasEm where convertidas[chave] != nil { origens[chave] = hora }
             conhecidas.removeAll()
             let de = moedaDasCotacoes ?? antiga
             if let daAntiga = precosDoBitcoin[de], let daNova = precosDoBitcoin[nova], daAntiga > 0, daNova > 0 {
@@ -496,10 +508,12 @@ final class Saldos: @unchecked Sendable {
                 // O prazo conta da primeira conversao: trocar de moeda de novo nao renova uma estimativa velha.
                 let chaves = Array(cotacoes.keys) + cotacoesPorContrato.keys.map { Self.prefixoDeContrato + $0 }
                 convertidas = Dictionary(uniqueKeysWithValues: chaves.map { ($0, convertidas[$0] ?? agora) })
+                buscadasEm = origens.filter { convertidas[$0.key] != nil }
             } else {
                 cotacoes = [:]
                 cotacoesPorContrato = [:]
                 convertidas = [:]
+                buscadasEm = [:]
             }
             moedaDasCotacoes = cotacoes.isEmpty && cotacoesPorContrato.isEmpty ? nil : nova
         }

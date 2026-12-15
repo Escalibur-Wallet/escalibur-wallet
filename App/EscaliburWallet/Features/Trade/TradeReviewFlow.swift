@@ -44,6 +44,10 @@ struct TradeReviewFlow: View {
         var venueNote: String? = nil
         /// Retirada: ha ordem aberta que usa esta autorizacao (`SignedOrders.usedByOpenOrder`); a revisao avisa.
         var allowanceInUse = false
+        /// Pentest de 15/12/2026, F3: a retomada de um registro de antes da A3 (a ordem nova sai na CoW separada da 1inch que fica
+        /// aberta, `RenewBatchDriver.unpairs`): o aviso antes de assinar e a marca de "as duas podem executar", obrigatoria.
+        var pairNote: String? = nil
+        var pairAcknowledgement: String? = nil
     }
 
     /// A ordem que a edicao substitui, e o jeito de cancelar.
@@ -410,6 +414,8 @@ struct TradeReviewFlow: View {
             #if DEBUG
             if let debugStage {
                 stage = debugStage
+                // `-tela enviando-confirmacao`: o passo da espera da confirmacao (2 de 3), com a nota de que pode levar minutos.
+                if DebugDemo.screen == "enviando-confirmacao" { sendProgress = LimitSubmitProgress(step: .confirming, index: 2, total: 3) }
                 return
             }
             #endif
@@ -495,8 +501,14 @@ struct TradeReviewFlow: View {
                     if isLimit, let venueNote = item.venueNote {
                         Banner(kind: .neutral, title: venueNote).padding(.top, Space.md)
                     }
-                    // A ordem nas duas: as duas podem executar, e o dono vende o dobro. Sem a marca, nada e assinado.
-                    if let acknowledgement = plan.review.acknowledgement {
+                    // F3: a ordem nova separada da 1inch que fica aberta: as duas podem executar, dito antes de assinar.
+                    if isLimit, cancelled, let pairNote = item.pairNote {
+                        Banner(kind: .caution, title: pairNote).padding(.top, Space.md)
+                            .accessibilityIdentifier("aviso-ordem-separada")
+                    }
+                    // A ordem nas duas: as duas podem executar, e o dono vende o dobro. Sem a marca, nada e assinado. F3: a ordem nova
+                    // separada da 1inch que fica pede a mesma marca.
+                    if let acknowledgement = requiredAcknowledgement {
                         ConsentCheckbox(checked: $acknowledged, text: acknowledgement, surface: Palette.rail, radius: Radius.track, inset: Space.sm)
                             .padding(.top, Space.md)
                             .accessibilityIdentifier("aceite-ordem-nas-duas")
@@ -1134,7 +1146,13 @@ struct TradeReviewFlow: View {
     }
 
     private var contractBlocks: Bool { readsContract && TradeContractReading.blocks(contractCard, accepted: riskAccepted) }
-    private var acknowledgementBlocks: Bool { plan?.review.acknowledgement != nil && !acknowledged }
+    private var acknowledgementBlocks: Bool { requiredAcknowledgement != nil && !acknowledged }
+
+    /// A marca que esta revisao pede: a do plano (a ordem nas duas) ou, na etapa da ordem nova, a da ordem separada da 1inch que
+    /// fica (pentest de 15/12/2026, F3).
+    private var requiredAcknowledgement: String? {
+        plan?.review.acknowledgement ?? (isLimit && cancelled ? item.pairAcknowledgement : nil)
+    }
 
     /// O valor vendido em moeda do dono, do que o plano move: e o que a voz e o
     /// "cerca de" usam. Sem plano, a estimativa da tela anterior.
@@ -1176,8 +1194,8 @@ struct TradeReviewFlow: View {
         guard planMatches(plan) else { return }
         // A leitura do contrato do token comprado: espera o veredito e, com risco alto, o aceite.
         if readsContract, TradeContractReading.waits(contractCard) || contractBlocks { return }
-        // O aceite da ordem nas duas.
-        if plan.review.acknowledgement != nil, !acknowledged { return }
+        // O aceite da ordem nas duas (e, F3, o da ordem nova separada da 1inch que fica).
+        if requiredAcknowledgement != nil, !acknowledged { return }
         // A conta que deixou de receber depois da revisao (a marca que chegou com a tela aberta): nada e assinado.
         if let closed = closedReason(plan) {
             error = closed
@@ -1351,6 +1369,8 @@ struct TradeReviewFlow: View {
             stage = unsureSigned == nil ? .review : .unsure
             return
         }
+        // Pentest de 15/12/2026, F2: a epoca do travar deste envio; o POST a 1inch so sai com ela igual (conferida depois da vez).
+        let sendEpoch = session.lockEpoch
         // Pentest de 15/12/2026, N1: o cancelamento (o Cancelar, ou a etapa 1 do Editar e do Renovar) de uma ordem que ja esta
         // numa troca em curso (o lote, outra tela) nao sai: a troca em curso ainda pode criar a nova no lugar dela. Antes da fila
         // de nonces, para nada ficar anotado.
@@ -1361,6 +1381,23 @@ struct TradeReviewFlow: View {
             refusedOrder = nil
             stage = .refused
             return
+        }
+        // Pentest de 15/12/2026, F5: o mesmo na gemea ("Criar tambem na ..."): a ordem que fica entrou numa troca em curso (o
+        // lote, outra tela) depois da revisao: a gemea nao sai (seria a gemea de uma ordem que esta sendo cancelada). A gemea da
+        // retomada de uma troca (o registro e desta tela) segue a conferencia da propria troca.
+        if case .limit(let request) = kind, let target = request.twinOf, item.cancelFirst == nil, item.resumeFrom == nil {
+            let kept: String
+            switch target {
+            case .cow(let uid): kept = uid
+            case .oneInch(let hash): kept = hash
+            }
+            if let blocked = LimitRenewalCenter.shared.blocking(ids: [kept], session: session) {
+                refusedReason = blocked
+                refusedNotes = []
+                refusedOrder = nil
+                stage = .refused
+                return
+            }
         }
         // A fila de nonces ANTES de qualquer outra anotacao e de qualquer envio (B3, revisao final de 08/12/2026): a gravacao
         // recusada nao e mais engolida. Sem ela nada sai, e nada mais e gravado (o registro da 1inch, o da troca de ordem).
@@ -1438,6 +1475,10 @@ struct TradeReviewFlow: View {
             // A marca de que esta carteira usou a 1inch nesta rede, logo antes de a ordem sair para ela: dali em diante a lista
             // de ordens pergunta a 1inch por esta conta (pentest de 29/11/2026).
             let session = self.session, walletID = plan.walletID, chain = plan.chain
+            // F2: travou (ou travou e destravou) enquanto a ordem esperava a vez da 1inch: a parte da 1inch nao sai do aparelho.
+            let sameSession: @Sendable () async -> Bool = {
+                await MainActor.run { session.phase == .unlocked && session.lockEpoch == sendEpoch }
+            }
             let submission = try await engine.submit(signed, plan: plan, oneInchGate: {
                 await MainActor.run { () -> Bool in
                     session.whenUnlocked { $0.noteOneInchUsed(wallet: walletID, chain: chain) }
@@ -1453,7 +1494,7 @@ struct TradeReviewFlow: View {
                         return false
                     }
                 }
-            }, progress: { progressSink.yield($0) }, stop: stop)
+            }, stillSameSession: sameSession, progress: { progressSink.yield($0) }, stop: stop)
             ids = submission.ids
             // A ordem da 1inch (e, nas duas, as gemeas): ja gravada antes do envio; de novo, inteira (o registro da 1inch e o
             // das gemeas), so se aquela gravacao falhou. Recusada de novo, a nota fica (revisao de 07/12/2026).

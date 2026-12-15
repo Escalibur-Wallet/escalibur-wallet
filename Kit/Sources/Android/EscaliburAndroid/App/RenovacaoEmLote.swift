@@ -252,8 +252,14 @@ final class RenovacaoEmLote: @unchecked Sendable {
             // "Refazer quando vencer" ligado em alguma ordem da linha: a nova herda, como no "Renovar" de uma so (14/12/2026, como
             // no iOS).
             let renovando = Set(linhas.flatMap(\.orders).map(\.id).filter(Renovacoes.renova).map { $0.lowercased() })
-            // Pentest de 15/12/2026, A2b (como no iOS): as trocas ja pendentes desta carteira ficam fora do lote.
-            let pendentes = LimitReplacements.pending(Sessao.shared.metadata.limitRenewals ?? [], wallet: carteira.id)
+            // Pentest de 15/12/2026, A2b (como no iOS): as trocas ja pendentes desta carteira ficam fora do lote. F6: e as de outra
+            // carteira com a mesma conta na rede (a mesma semente importada duas vezes): a gravacao do lote as recusa.
+            let carteiras = Sessao.shared.metadata.wallets
+            let pendentes = LimitReplacements.pendingSameAccount(Sessao.shared.metadata.limitRenewals ?? [], wallet: carteira.id) { outra, redeID in
+                guard let rede = Chain.all.first(where: { $0.id == redeID }), let minha = carteira.account(rede),
+                      let dela = carteiras.first(where: { $0.id == outra })?.account(rede) else { return false }
+                return minha.address.lowercased() == dela.address.lowercased()
+            }
             let plano = RenewBatchPlanner.plan(rows: linhas, books: livros, walletID: carteira.id, cold: false, accounts: contas,
                                                pairSupport: suporte, renewing: renovando, pending: pendentes)
             self.plano = plano
@@ -523,7 +529,7 @@ final class RenovacaoEmLote: @unchecked Sendable {
             criacaoPendente = nil
             // Pentest de 15/12/2026, A7 (como no iOS): o livro que a ordem alcancou de fato, com a nota.
             for item in relatorio.created {
-                let detalhe = [livros(item.reached), item.partialNote].compactMap { $0 }.joined(separator: " ")
+                let detalhe = [livros(item.reached), item.partialNote].compactMap { $0 }.joined(separator: ". ")
                 criadas.append(Linha(id: item.create.rowID, titulo: rotulo(item.create), detalhe: detalhe))
             }
             for item in relatorio.refused {
@@ -637,14 +643,18 @@ final class RenovacaoEmLote: @unchecked Sendable {
                 livros: livros(nova),
                 prazo: nova.twinOf != nil ? Textos.t("O mesmo da ordem que fica") : Textos.t("30 dias"),
                 abaixo: aceites.contains(nova.rowID.lowercased()),
-                avisos: item.plan.review.warnings.filter(\.shownInReview).map { AvisoDoPlano.textoDoAviso($0, chain: item.plan.chain, tipo: .tag) })
+                avisos: item.plan.review.warnings.filter(\.shownInReview).map { AvisoDoPlano.textoDoAviso($0, chain: item.plan.chain, tipo: .tag) }
+                    // Pentest de 15/12/2026, F3 (como no iOS): a ordem separada da 1inch que fica: o aviso antes de assinar.
+                    + (preparo.unpaired.contains(nova.rowID.lowercased()) ? [RenewBatchDriver.unpairsBeforeSigning] : []))
         }
         let abaixo = preparo.plans.planned.filter { aceites.contains($0.create.rowID.lowercased()) }
         let recusadasAqui = (preparo.excluded + preparo.plans.refused).map { Linha(id: $0.create.rowID, titulo: rotulo($0.create), detalhe: $0.reason) }
         let aceitePreco = abaixo.isEmpty ? nil
             : preencher(Textos.t("Criar mesmo abaixo do preço de agora: %@."), abaixo.map { rotulo($0.create) }.joined(separator: "; "))
         return Criacao(rede: cadeia?.name ?? preparo.chainID, ordens: ordens, deFora: deFora + recusadasAqui, aceitePreco: aceitePreco,
-                       abaixo: abaixo.map { $0.create.rowID.lowercased() }, aceiteDuas: preparo.acknowledgements.first,
+                       // F3 (como no iOS): todas as marcas distintas (a ordem nas duas e a separada da 1inch que fica), numa caixa so.
+                       abaixo: abaixo.map { $0.create.rowID.lowercased() },
+                       aceiteDuas: preparo.acknowledgements.isEmpty ? nil : preparo.acknowledgements.joined(separator: "\n"),
                        mais: preparo.remaining.count + preparo.remainingExtras.count, plano: preparo.combined?.id.uuidString ?? "")
     }
 

@@ -65,14 +65,16 @@ public actor OneInchRateLimiter {
     /// de quem pede (`patience`; sem valor, o do contexto, `OneInchRateLimiter.patience`): nada sai do aparelho e a vez nao e
     /// tomada. Cancelada no meio da espera, lanca o cancelamento (a vez reservada fica perdida: so mais devagar, nunca mais
     /// depressa).
-    public nonisolated func acquire(_ patience: Patience? = nil) async throws {
+    /// `maxWait`: um teto menor que o de quem pede (pentest de 15/12/2026, F2: o envio de uma ordem so, fora do lote, espera no
+    /// maximo `OneInchClient.singleSubmitWait`); nil, o de sempre.
+    public nonisolated func acquire(_ patience: Patience? = nil, maxWait: TimeInterval? = nil) async throws {
         let who = patience ?? Self.patience
-        guard let wait = await reserve(who) else { throw HTTPClient.Failure.status(429) }
+        guard let wait = await reserve(who, maxWait: maxWait) else { throw HTTPClient.Failure.status(429) }
         if wait > 0 { try await sleep(wait) }
     }
 
     /// Reserva a proxima vez e devolve quanto falta para ela; nil quando passaria do teto (nada e reservado).
-    func reserve(_ patience: Patience) -> TimeInterval? {
+    func reserve(_ patience: Patience, maxWait: TimeInterval? = nil) -> TimeInterval? {
         let now = clock()
         let slow = slowUntil.map { now < $0 } ?? false
         let early = slow ? 0 : tolerance
@@ -93,7 +95,8 @@ public actor OneInchRateLimiter {
         let base = current ?? now
         let at = max(now, base - early)
         let wait = at - now
-        guard wait <= (patience == .patient ? Self.patientWait : Self.interactiveWait) else { return nil }
+        let ceiling = patience == .patient ? Self.patientWait : Self.interactiveWait
+        guard wait <= min(ceiling, maxWait ?? ceiling) else { return nil }
         let next = max(base, now) + step
         if patience == .patient { patientTheoretical = next } else { theoretical = next }
         return wait

@@ -333,6 +333,7 @@ extension EVMTradeEngine {
     /// livro (nas duas, a CoW e depois a 1inch). So avisa.
     func submitOneInchOrder(_ signed: [SignedTransaction], plan: SigningPlan, entry: EVMPendingOneInchOrders.Entry,
                             oneInchGate: @Sendable () async -> Bool = { true },
+                            stillSameSession: (@Sendable () async -> Bool)? = nil,
                             progress: @escaping @Sendable (LimitSubmitProgress) -> Void = { _ in },
                             stop: LimitSubmitStop? = nil) async throws -> TradeSubmission {
         // A 1inch desligada (`OneInchProtocol.enabled`): nada vai a rede, nem as transacoes de antes.
@@ -451,7 +452,9 @@ extension EVMTradeEngine {
         steps.emit(dual ? .sendingToOneInch : .sending, at: steps.total)
         let outcome: OneInchSubmitOutcome
         do {
-            try await services.oneInch.submit(entry.oneInch, signature: signed[count - messages + (dual ? 1 : 0)], owner: owner)
+            // Pentest de 15/12/2026, F2: a sessao conferida depois da vez da 1inch e antes do POST (`notSent` se mudou).
+            try await services.oneInch.submit(entry.oneInch, signature: signed[count - messages + (dual ? 1 : 0)], owner: owner,
+                                              stillSameSession: stillSameSession)
             outcome = .created
         } catch {
             outcome = await oneInchOutcome(error, resend: resend, plan: entry.oneInch, owner: owner)

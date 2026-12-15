@@ -576,15 +576,23 @@ struct RenewBatchTests {
         }
         let single = try Self.plan([one], .oneInch).networks.flatMap(\.records)
         #expect(try Self.plan([one], .both, pending: single).skipped.map(\.reason) == [.renewalInProgress])
-        // A troca pendente de OUTRA carteira nao segura esta.
+        // Pentest de 15/12/2026, F6: a troca pendente de OUTRA carteira com a mesma conta (a mesma semente importada duas vezes)
+        // tambem segura a linha (a gravacao do lote a recusaria, e o lote inteiro parava). O app so passa as da mesma conta.
+        let otherWallet = UUID()
         let foreign = single.map { record -> LimitRenewal in
-            var other = LimitRenewal(orderID: record.orderID, walletID: UUID(), chainID: record.chainID, sellAssetID: record.sellAssetID,
+            var other = LimitRenewal(orderID: record.orderID, walletID: otherWallet, chainID: record.chainID, sellAssetID: record.sellAssetID,
                                      buyAssetID: record.buyAssetID, amountIn: record.amountIn, minimumOut: record.minimumOut,
                                      validFor: record.validFor, expiresAt: record.expiresAt, venue: record.venue ?? .cow)
             other.replacement = record.replacement
             return other
         }
-        #expect(try Self.plan([one], .both, pending: foreign).skipped.isEmpty)
+        let same = LimitReplacements.pendingSameAccount(foreign, wallet: Self.wallet) { wallet, chainID in wallet == otherWallet && chainID == Chain.base.id }
+        #expect(same.count == foreign.count)
+        #expect(try Self.plan([one], .both, pending: same).skipped.map(\.reason) == [.renewalInProgress])
+        // A de outra conta: o app nao a passa (`sameAccount` falso), e a linha entra.
+        let notSame = LimitReplacements.pendingSameAccount(foreign, wallet: Self.wallet) { _, _ in false }
+        #expect(notSame.isEmpty)
+        #expect(try Self.plan([one], .both, pending: notSame).skipped.isEmpty)
         // A3: o par ja nos dois livros com um livro so: fora, antes de qualquer cancelamento (a gemea na CoW teria o UID da que
         // sai; a gemea na 1inch so gastaria a taxa). Com as duas, entra.
         for books in [LimitOrderVenue.cow, .oneInch] {

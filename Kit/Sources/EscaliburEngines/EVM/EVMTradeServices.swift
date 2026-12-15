@@ -221,7 +221,9 @@ actor LimitSupportCache {
 /// O livro da 1inch direto na api.1inch.com (`OneInchClient`, sem relay): envio da ordem assinada e as ordens do dono,
 /// cada uma refeita e conferida no aparelho.
 protocol EVMOneInchService: Sendable {
-    func submit(_ plan: OneInchLimitOrderPlan, signature: SignedTransaction, owner: EVMAddress) async throws
+    /// Pentest de 15/12/2026, F2: `stillSameSession` conferido logo depois da vez da 1inch, antes do POST (`OneInchClient.submit`).
+    func submit(_ plan: OneInchLimitOrderPlan, signature: SignedTransaction, owner: EVMAddress,
+                stillSameSession: (@Sendable () async -> Bool)?) async throws
     func openOrders(owner: EVMAddress, chain: Chain) async throws -> OneInchOrderList
     func orders(owner: EVMAddress, chain: Chain, statuses: String) async throws -> OneInchOrderList
     func order(hash: [UInt8], owner: EVMAddress, chain: Chain) async throws -> OneInchListedOrder?

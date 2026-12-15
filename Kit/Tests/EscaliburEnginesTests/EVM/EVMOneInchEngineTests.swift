@@ -644,8 +644,15 @@ actor FakeOneInch: EVMOneInchService {
         return try OneInchClient.feeTerms(Data(#"{"whitelist":{"0x7246999fd1bab15b4ac7d1a23c3abeed63c51b86":"0x9c4dffb4f7e8217a8ac0555d67e125f8769284ba"},"feeBps":30,"whitelistDiscountPercent":0,"protocolFeeReceiver":"0x90cbe4bdd538d6e9b379bff5fe72c3d67a521de5","extensionAddress":"0xc0dfdb9e7a392c3dbbe7c6fbe8fbc1789c9fe05e","source":"74f8c15e"}"#.utf8), chain: chain)
     }
 
-    func submit(_ plan: OneInchLimitOrderPlan, signature: SignedTransaction, owner: EVMAddress) async throws {
+    /// Pentest de 15/12/2026, F2: como o cliente de verdade, a sessao e conferida antes do POST (a vez aqui e sempre dada).
+    private(set) var sessionChecks = 0
+    func submit(_ plan: OneInchLimitOrderPlan, signature: SignedTransaction, owner: EVMAddress,
+                stillSameSession: (@Sendable () async -> Bool)?) async throws {
         _ = try OneInchClient.submissionBody(plan, signature: signature, owner: owner)
+        if let stillSameSession {
+            sessionChecks += 1
+            guard await stillSameSession() else { throw OneInchClientError.notSent }
+        }
         await events?.add("1inch")
         if let submitFailure { throw submitFailure }
         submitted.append(plan.orderHash)

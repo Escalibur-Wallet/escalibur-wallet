@@ -545,6 +545,30 @@ struct TradeView: View {
                     model.amountText = "500"
                 }
             }
+            // `-tela limite-taxa-compra` e `limite-taxa-venda` (15/12/2026): a ordem limite de compra e de venda da KISHU na
+            // Ethereum (a lista do app marca a taxa em cada transferencia, sem rede). Na venda, 1.500.000 KISHU de exemplo, so na
+            // tela. `-tela limite-sem-sonda`: a compra de um token de exemplo fora da lista na Polygon (a rede sem a sonda da
+            // taxa), com a resposta dos livros fixada pela demonstracao (`DebugDemo.limitSupport`).
+            if ["limite-taxa-compra", "limite-taxa-venda"].contains(DebugDemo.screen), model.amountText.isEmpty {
+                model.reset(to: .ethereum)
+                let usdt = TokenRegistry.tokens.first { $0.chainID == "ethereum" && $0.symbol == "USDT" }
+                let kishu = TokenRegistry.tokens.first { $0.chainID == "ethereum" && $0.coingeckoID == "kishu-inu" }
+                if DebugDemo.screen == "limite-taxa-compra" {
+                    model.sell = usdt
+                    model.buy = kishu
+                    model.amountText = "100"
+                } else {
+                    model.sell = kishu
+                    model.buy = usdt
+                    model.amountText = "1000000"
+                }
+            }
+            if DebugDemo.screen == "limite-sem-sonda", model.amountText.isEmpty, let polygon = Chain.all.first(where: { $0.id == "polygon" }) {
+                model.reset(to: polygon)
+                model.sell = TokenRegistry.tokens.first { $0.chainID == "polygon" && $0.symbol == "USDC" }
+                model.buy = DebugDemo.unlistedPolygon
+                model.amountText = "100"
+            }
             if DebugDemo.screen == "limite-xrp", model.amountText.isEmpty {
                 model.reset(to: .xrpl)
                 model.buy = TokenRegistry.tokens.first { $0.chainID == "xrpl" && $0.symbol == "RLUSD" }
@@ -1340,6 +1364,13 @@ struct TradeView: View {
     private func refreshLimitSupport() async {
         let key = limitPairKey
         guard !key.isEmpty, let engine, engine.supportsLimitOrders, let sell = model.sell, let buy = model.buy else { return }
+        #if DEBUG
+        // `-tela limite-sem-sonda`: a resposta fixada pela demonstracao, sem rede (15/12/2026).
+        if let fixed = DebugDemo.limitSupport {
+            model.limitSupport = (key, fixed)
+            return
+        }
+        #endif
         // A sonda da taxa sem resposta (`LimitOrderPairSupport.checksAgain`, 15/12/2026): pergunta de novo a cada 15 s,
         // algumas vezes, enquanto o par for o mesmo; nada disso e guardado no motor. A sonda que nunca responde (a rede ou
         // o token sem a v2, `transferFeeUncheckable...`) nao pergunta de novo.
@@ -2841,7 +2872,11 @@ struct TokenPickerSheet: View {
         #if DEBUG
         // `-tela escolher-token -busca <texto>`: a busca ja digitada, para a captura (14/12/2026).
         .task {
-            if DebugDemo.screen == "escolher-token", query.isEmpty, let text = DemoContractReading.argument("-busca") { query = text }
+            if DebugDemo.screen == "escolher-token", query.isEmpty, let text = DemoContractReading.argument("-busca") {
+                query = text
+                // `-todas` (15/12/2026): o mesmo do toque em "Buscar ... em todas as moedas" (a busca de verdade, na rede).
+                if DebugDemo.arguments.contains("-todas") { widened = CoinSearchStore.key(text) }
+            }
         }
         #endif
         // Chegados os resultados da busca (ja com a espera da digitacao), a leitura nas duas fontes; o texto novo cancela a de

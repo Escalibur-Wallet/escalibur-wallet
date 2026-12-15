@@ -38651,6 +38651,82 @@
         }
       }
     },
+    "A ordem nova vai para a CoW com prazo novo de 30 dias, separada da ordem da 1inch que continua aberta. As duas podem executar, e você venderia o dobro: cancele uma delas depois, se quiser só uma." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يُرسَل الأمر الجديد إلى CoW بمهلة جديدة مدتها 30 يومًا، منفصلًا عن أمر 1inch الذي يبقى مفتوحًا. يمكن أن يُنفَّذ الاثنان، وستبيع ضعف الكمية: ألغِ أحدهما لاحقًا إذا كنت تريد أمرًا واحدًا فقط."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die neue Order geht auf die CoW mit einer neuen Laufzeit von 30 Tagen, getrennt von der 1inch-Order, die offen bleibt. Beide können ausgeführt werden, und du würdest die doppelte Menge verkaufen: Storniere später eine davon, wenn du nur eine willst."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The new order goes to CoW with a new 30-day deadline, separate from the 1inch order that stays open. Both can execute, and you would sell twice the amount: cancel one of them later if you want only one."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La orden nueva va a la CoW con un plazo nuevo de 30 días, separada de la orden de 1inch que sigue abierta. Las dos pueden ejecutarse, y venderías el doble: cancela una de ellas después si quieres solo una."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le nouvel ordre va sur la CoW avec un nouveau délai de 30 jours, séparé de l’ordre 1inch qui reste ouvert. Les deux peuvent être exécutés, et vous vendriez le double : annulez l’un d’eux ensuite si vous n’en voulez qu’un."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नया ऑर्डर CoW पर 30 दिन की नई समय-सीमा के साथ जाता है, 1inch के उस ऑर्डर से अलग जो खुला रहता है। दोनों एक्ज़ीक्यूट हो सकते हैं, और आप दोगुना बेच देंगे: अगर सिर्फ़ एक चाहिए तो बाद में उनमें से एक रद्द करें।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Order baru masuk ke CoW dengan batas waktu baru 30 hari, terpisah dari order 1inch yang tetap terbuka. Keduanya bisa tereksekusi, dan Anda akan menjual dua kali lipat: batalkan salah satunya nanti jika Anda hanya ingin satu."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しい注文は新しい 30 日の期限で CoW に出され、開いたままの 1inch の注文とは別になります。両方が約定する可能性があり、2 倍の量を売ることになります。1 つだけにしたい場合は、あとでどちらかをキャンセルしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "새 주문은 새로운 30일 기한으로 CoW에 나가며, 열려 있는 1inch 주문과는 별개입니다. 둘 다 체결될 수 있어 두 배를 팔게 됩니다. 하나만 원하면 나중에 둘 중 하나를 취소하세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yeni emir CoW'a 30 günlük yeni bir süreyle gider, açık kalan 1inch emrinden ayrı. İkisi de gerçekleşebilir ve iki katını satarsın: yalnızca birini istiyorsan sonra birini iptal et."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lệnh mới được đặt trên CoW với thời hạn mới 30 ngày, tách biệt với lệnh 1inch vẫn đang mở. Cả hai đều có thể khớp, và bạn sẽ bán gấp đôi: hãy hủy một trong hai sau đó nếu bạn chỉ muốn một lệnh."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新订单将在 CoW 上发出，有效期为新的 30 天，与仍未关闭的 1inch 订单相互独立。两者都可能成交，您会卖出双倍数量：如果只想保留一个，请稍后取消其中之一。"
+          }
+        }
+      }
+    },
     "A ordem nova é montada depois que o cancelamento da antiga confirmar." : {
       "localizations" : {
         "ar" : {
@@ -105620,6 +105696,7 @@
       }
     },
     "Criada" : {
+      "extractionState" : "stale",
       "localizations" : {
         "ar" : {
           "stringUnit" : {
@@ -210997,6 +211074,218 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法读取 %@ 上的余额。其他网络均已更新。"
+          }
+        }
+      }
+    },
+    "Não foi possível ler o saldo nestas redes: %@ e %@." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعذّرت قراءة الرصيد على هذه الشبكات: %@ و%@."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Guthaben auf diesen Netzwerken konnte nicht gelesen werden: %@ und %@."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't read the balance on these networks: %@ and %@."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo leer el saldo en estas redes: %@ y %@."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de lire le solde sur ces réseaux : %@ et %@."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इन नेटवर्क पर बैलेंस नहीं पढ़ा जा सका: %@ और %@."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tidak bisa membaca saldo di jaringan ini: %@ dan %@."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次のネットワークの残高を読み込めませんでした: %@ と %@。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "다음 네트워크의 잔액을 읽을 수 없습니다: %@, %@."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Não foi possível ler o saldo nestas redes: %1$@ e %2$@."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu ağlardaki bakiye okunamadı: %@ ve %@."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể đọc số dư trên các mạng này: %@ và %@."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取这些网络上的余额：%@ 和 %@。"
+          }
+        }
+      }
+    },
+    "Não foi possível ler o saldo nestas redes: %@, %@ e mais %lld." : {
+      "localizations" : {
+        "ar" : {
+          "variations" : {
+            "plural" : {
+              "few" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "تعذّرت قراءة الرصيد على هذه الشبكات: %@ و%@ و%lld شبكات أخرى."
+                }
+              },
+              "many" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "تعذّرت قراءة الرصيد على هذه الشبكات: %@ و%@ و%lld شبكة أخرى."
+                }
+              },
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "تعذّرت قراءة الرصيد على هذه الشبكات: %@ و%@ و%lld شبكة أخرى."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "تعذّرت قراءة الرصيد على هذه الشبكات: %@ و%@ و%lld شبكة أخرى."
+                }
+              },
+              "two" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "تعذّرت قراءة الرصيد على هذه الشبكات: %@ و%@ و%lld شبكتان أخريان."
+                }
+              },
+              "zero" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "تعذّرت قراءة الرصيد على هذه الشبكات: %@ و%@ و%lld شبكة أخرى."
+                }
+              }
+            }
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Guthaben auf diesen Netzwerken konnte nicht gelesen werden: %@, %@ und %lld weitere."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't read the balance on these networks: %@, %@ and %lld more."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo leer el saldo en estas redes: %@, %@ y %lld más."
+          }
+        },
+        "fr" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Impossible de lire le solde sur ces réseaux : %@, %@ et %lld autre."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Impossible de lire le solde sur ces réseaux : %@, %@ et %lld autres."
+                }
+              }
+            }
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इन नेटवर्क पर बैलेंस नहीं पढ़ा जा सका: %@, %@ और %lld अन्य."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tidak bisa membaca saldo di jaringan ini: %@, %@, dan %lld lainnya."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "次のネットワークの残高を読み込めませんでした: %@、%@ ほか %lld 個。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "다음 네트워크의 잔액을 읽을 수 없습니다: %@, %@ 외 %lld개."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Não foi possível ler o saldo nestas redes: %1$@, %2$@ e mais %3$lld."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu ağlardaki bakiye okunamadı: %@, %@ ve %lld ağ daha."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể đọc số dư trên các mạng này: %@, %@ và %lld mạng khác."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取这些网络上的余额：%@、%@ 和另外 %lld 个。"
           }
         }
       }

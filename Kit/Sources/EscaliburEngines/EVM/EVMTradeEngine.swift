@@ -1764,6 +1764,14 @@ struct EVMTightMinimumFailure: Error {
     /// falsa no primeiro envio, a ordem nao vai a 1inch (`submitOneInchOrder`).
     public func submit(_ signed: [SignedTransaction], plan: SigningPlan, oneInchGate: @escaping @Sendable () async -> Bool,
                        progress: @escaping @Sendable (LimitSubmitProgress) -> Void, stop: LimitSubmitStop?) async throws -> TradeSubmission {
+        try await submit(signed, plan: plan, oneInchGate: oneInchGate, stillSameSession: nil, progress: progress, stop: stop)
+    }
+
+    /// Pentest de 15/12/2026, F2: `stillSameSession` vai ate o envio a 1inch (`OneInchClient.submit`), conferido depois de a vez
+    /// ser dada e antes do POST.
+    public func submit(_ signed: [SignedTransaction], plan: SigningPlan, oneInchGate: @escaping @Sendable () async -> Bool,
+                       stillSameSession: (@Sendable () async -> Bool)?,
+                       progress: @escaping @Sendable (LimitSubmitProgress) -> Void, stop: LimitSubmitStop?) async throws -> TradeSubmission {
         // O que a cotacao guardou desta conta (a allowance de exibicao) deixa de valer: o que sai agora pode mudar.
         if let owner = (plan.transactions.first as? EVMTransaction)?.account.address ?? (plan.transactions.first as? EIP712ValidatedMessage)?.account.address {
             await services.chainState.forgetQuoteReadings(owner: owner)
@@ -1777,8 +1785,8 @@ struct EVMTightMinimumFailure: Error {
                 return TradeSubmission(ids: try await submitSwap(signed, plan: plan))
             case .limitOrder:
                 if let entry = await services.pendingOneInch.entry(plan.id) {
-                    return try await submitOneInchOrder(signed, plan: plan, entry: entry, oneInchGate: oneInchGate, progress: progress,
-                                                        stop: stop)
+                    return try await submitOneInchOrder(signed, plan: plan, entry: entry, oneInchGate: oneInchGate,
+                                                        stillSameSession: stillSameSession, progress: progress, stop: stop)
                 }
                 // So na CoW: cada transacao de antes e um passo, a espera da confirmacao outro (so com transacao antes), e o
                 // envio a CoW o ultimo.

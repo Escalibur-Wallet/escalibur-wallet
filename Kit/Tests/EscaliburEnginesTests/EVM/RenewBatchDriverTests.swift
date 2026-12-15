@@ -59,6 +59,9 @@ struct RenewBatchDriverTests {
         /// Quando cada leitura da presenca veio (o relogio do teste).
         var presenceTimes: [Date] = []
         var balance: BigUInt? = BigUInt(decimal: "1000000000000000000000000000000")
+        /// Pentest de 15/12/2026, F1 e F8: as linhas cuja ordem nova leva a autorizacao (`approve`) a estes spenders.
+        var approvalSpenders: [String: [EVMAddress]] = [:]
+        func setApprovals(_ row: String, _ spenders: [EVMAddress]) { approvalSpenders[row.lowercased()] = spenders }
 
         func log(_ event: String) { events.append(event) }
         func set(_ change: @Sendable (Script) async -> Void) async { await change(self) }
@@ -139,7 +142,8 @@ struct RenewBatchDriverTests {
                 return .accepted(uids.map { CoWCancelReference(offchainUID: Hex.decode($0)!, acceptedAt: at) })
             }
         }
-        func submit(_ signed: [SignedTransaction], plan: SigningPlan) async throws -> TradeSubmission {
+        func submit(_ signed: [SignedTransaction], plan: SigningPlan,
+                    stillSameSession: @escaping @Sendable () async -> Bool) async throws -> TradeSubmission {
             if let hashes = await s.oneInchPlans[plan.id] {
                 await s.log("1inch:\(hashes.count)")
                 if await s.oneInchBroadcastRefused { throw TradeRefusedForSure(reason: "nao saiu") }
@@ -183,7 +187,20 @@ struct RenewBatchDriverTests {
                 }
                 if await s.planRefused.contains(create.rowID) { refused.append(RenewRefusedCreate(create: create, reason: "montagem recusada")); continue }
                 await s.log("plan:\(create.rowID)")
-                let plan = Self.plan(.limitOrder, ack: create.venue == .both ? "vende o dobro" : nil)
+                var plan = Self.plan(.limitOrder, ack: create.venue == .both ? "vende o dobro" : nil)
+                // F1 e F8: a autorizacao de verdade (`approve(spender, valor)` ao contrato do token vendido) antes da ordem.
+                if let spenders = await s.approvalSpenders[create.rowID.lowercased()], case .token(let contract) = create.sell.kind,
+                   let token = try? EVMAddress(contract), let evm = try? EVMAccount(path: EVMTestAccounts.path, publicKey: account.publicKey) {
+                    var transactions: [any SignableTransaction] = []
+                    for (offset, spender) in spenders.enumerated() {
+                        if let approve = try? EVMTransaction(chain: .base, account: evm, nonce: UInt64(40 + offset),
+                                                             fee: .eip1559(maxPriorityFeePerGas: 1, maxFeePerGas: 10), gasLimit: 100_000,
+                                                             to: token, value: 0, data: ERC20.approve(spender: spender, amount: create.amountIn)) {
+                            transactions.append(approve)
+                        }
+                    }
+                    plan = SigningPlan(walletID: B.wallet, chain: .base, review: plan.review, transactions: transactions + [Dummy()])
+                }
                 await s.noteCreate(plan.id, create.rowID)
                 planned.append(RenewPlannedCreate(create: create, plan: plan, cowUID: create.venue == .oneInch ? nil : "0xnew-" + create.rowID,
                                                   oneInchHash: create.venue == .cow ? nil : "0xone-" + create.rowID, oneInchSlot: nil))
@@ -218,8 +235,11 @@ struct RenewBatchDriverTests {
         var nonces = 0
         var afterCancelled: [RenewCancelSent] = []
         var created: [String] = []
+        /// Pentest de 15/12/2026, F1: quantas vezes os nonces anotados de um plano sairam da fila (`releaseNonces`).
+        var released = 0
         let s: Script
         init(_ s: Script) { self.s = s }
+        func didRelease() { released += 1 }
         func update(_ transform: ([LimitRenewal]) -> [LimitRenewal]) async throws {
             guard !failing else { throw SendEngineError.message("travado") }
             list = transform(list)
@@ -256,9 +276,10 @@ struct RenewBatchDriverTests {
         }
     }
 
-    static func driver(_ s: Script, _ store: Store, _ clock: Clock, onSleep: OnSleep? = nil) throws -> RenewBatchDriver {
+    static func driver(_ s: Script, _ store: Store, _ clock: Clock, onSleep: OnSleep? = nil,
+                       beforeCreate: (@Sendable (RenewPlannedCreate) async -> Void)? = nil) throws -> RenewBatchDriver {
         let account = try B.account
-        let deps = RenewBatchDependencies(
+        var deps = RenewBatchDependencies(
             load: { await store.list },
             update: { transform in try await store.update(transform) },
             sign: { await store.signed($0) },
@@ -272,14 +293,18 @@ struct RenewBatchDriverTests {
                 if let job = await onSleep?.take() { await job() }
             }
         )
+        deps.releaseNonces = { _, _ in await store.didRelease() }
+        if let beforeCreate { deps.beforeCreate = { planned, _ in await beforeCreate(planned) } }
         return RenewBatchDriver(walletID: B.wallet, deps: deps, networks: [FakeNetwork(s: s, account: account)])
     }
 
-    static func rig(onSleep: OnSleep? = nil) throws -> Rig {
+    static func rig(onSleep: OnSleep? = nil, beforeCreate: (@Sendable (Store, RenewPlannedCreate) async -> Void)? = nil) throws -> Rig {
         let s = Script()
         let store = Store(s)
         let clock = Clock(Date())
-        return Rig(s: s, store: store, clock: clock, driver: try driver(s, store, clock, onSleep: onSleep))
+        var hook: (@Sendable (RenewPlannedCreate) async -> Void)?
+        if let beforeCreate { hook = { @Sendable planned in await beforeCreate(store, planned) } }
+        return Rig(s: s, store: store, clock: clock, driver: try driver(s, store, clock, onSleep: onSleep, beforeCreate: hook))
     }
 
     static func extras(_ network: RenewBatchNetworkPlan) -> [RenewCreate] {
@@ -1235,5 +1260,122 @@ struct RenewBatchDriverTests {
         let marked = LimitReplacements.notingCoWCancelSent(uids: [rows.cow.lead.id], at: at, in: [foreign, record], wallet: B.wallet)
         #expect(marked[0].replacement?.cowCancelSentAt == foreign.replacement?.cowCancelSentAt)
         #expect(marked[1].replacement?.cowCancelSentAt == at)
+    }
+
+    // MARK: Pentest de 15/12/2026, segunda rodada (F1, F3, F8)
+
+    /// O cancelamento e a prova de uma rede, e o preparo das ordens novas (os registros prontos e as gemeas sem antiga).
+    static func readyToCreate(_ r: Rig, _ network: RenewBatchNetworkPlan) async throws -> RenewCreatePrep {
+        if let prep = try await r.driver.prepareCancel(network) {
+            guard case .sent = await r.driver.executeCancel(prep) else { Issue.record("cancelamento"); throw CancellationError() }
+        }
+        await r.s.setProved(olds(network))
+        return try await r.driver.prepareCreates(chainID: Chain.base.id, oldOrderIDs: olds(network), extras: extras(network))
+    }
+
+    @Test("F1: os nonces anotados de uma ordem com transacao saem da fila nas duas saidas tardias (outra tela levou, a gemea segurada)")
+    func lateExitsReleaseNonces() async throws {
+        let rows = try B.rows()
+        // (a) Outra tela anota a tentativa dela logo depois de os nonces desta serem anotados: `handledOther`.
+        let network = try #require(try B.plan([rows.cow], .cow).networks.first)
+        let old = rows.cow.lead.id.lowercased()
+        let other = try Self.rig { store, _ in
+            await store.replace(LimitReplacements.notingAttempt(oldOrderID: old, ids: ["0xoutra"], in: await store.list, at: Date()))
+        }
+        await other.s.setApprovals(old, [CoWProtocol.vaultRelayer])
+        let prep = try await Self.readyToCreate(other, network)
+        guard case .sent(let report) = await other.driver.executeCreates(prep) else { Issue.record("criacao"); return }
+        #expect(report.handled.map(\.reason) == [RenewBatchDriver.handledOther])
+        let (otherNonces, otherReleased) = (await other.store.nonces, await other.store.released)
+        #expect(otherNonces == 1 && otherReleased == 1)
+        #expect(await other.s.events.allSatisfy { !$0.hasPrefix("create:") })
+        // (b) O registro saiu (a troca terminou em outra tela): `handledGone`, os nonces saem tambem.
+        let gone = try Self.rig { store, _ in await store.replace([]) }
+        await gone.s.setApprovals(old, [CoWProtocol.vaultRelayer])
+        guard case .sent(let goneReport) = await gone.driver.executeCreates(try await Self.readyToCreate(gone, network)) else { return }
+        #expect(goneReport.handled.map(\.reason) == [RenewBatchDriver.handledGone])
+        let (goneNonces, goneReleased) = (await gone.store.nonces, await gone.store.released)
+        #expect(goneNonces == 1 && goneReleased == 1)
+        // (c) A gemea sem antiga cuja ordem que fica entrou numa troca de outra tela no meio: `extraHeld`, os nonces saem.
+        let twin = try #require(try B.plan([rows.cow], .oneInch).networks.first)
+        let holder = try #require(network.records.first)
+        let held = try Self.rig { store, _ in await store.replace(await store.list + [holder]) }
+        let extra = try #require(Self.extras(twin).first)
+        await held.s.setApprovals(extra.rowID, [OneInchProtocol.router])
+        guard case .sent(let heldReport) = await held.driver.executeCreates(try await Self.readyToCreate(held, twin)) else { return }
+        #expect(heldReport.handled.map(\.reason) == [RenewBatchDriver.extraHeld])
+        let (heldNonces, heldReleased) = (await held.store.nonces, await held.store.released)
+        #expect(heldNonces == 1 && heldReleased == 1)
+        #expect(await held.s.events.allSatisfy { !$0.hasPrefix("create:") })
+        // Sem transacao, nada a soltar (a saida e a mesma).
+        let plain = try Self.rig { store, _ in await store.replace([]) }
+        guard case .sent = await plain.driver.executeCreates(try await Self.readyToCreate(plain, network)) else { return }
+        let (plainNonces, plainReleased) = (await plain.store.nonces, await plain.store.released)
+        #expect(plainNonces == 0 && plainReleased == 0)
+    }
+
+    @Test("F8: a ordem que levava a autorizacao do token nao saiu; a seguinte do mesmo token e spender (sem transacao) tambem nao sai, e fica para depois")
+    func skippedApprovalStopsDependents() async throws {
+        let rows = try B.rows()
+        // A linha so da CoW e a gemea na CoW da ordem so da 1inch: as duas vendem USDC na CoW; a primeira leva a autorizacao.
+        let network = try #require(try B.plan([rows.cow, rows.oneInch], .cow).networks.first)
+        let carrier = rows.cow.lead.id.lowercased()
+        let dependent = try #require(Self.extras(network).first)
+        #expect(dependent.venue == .cow && dependent.sell.id == F.usdc.id)
+        let r = try Self.rig()
+        await r.s.setApprovals(carrier, [CoWProtocol.vaultRelayer])
+        await r.s.setAnswer(carrier, .refused)
+        let prep = try await Self.readyToCreate(r, network)
+        #expect(prep.plans.planned.map(\.create.rowID) == [carrier, dependent.rowID])
+        guard case .sent(let report) = await r.driver.executeCreates(prep) else { Issue.record("criacao"); return }
+        #expect(report.created.isEmpty)
+        #expect(report.refused.map(\.create.rowID) == [carrier, dependent.rowID])
+        #expect(report.refused.last?.reason == RenewBatchDriver.nonceGap)
+        // A dependente nunca foi ao livro; o registro da recusada fica para a pergunta de sempre.
+        #expect(await r.s.events.filter { $0.hasPrefix("create:") } == ["create:\(carrier)"])
+        #expect(await r.store.list.contains { $0.replacement?.oldOrderID.lowercased() == carrier })
+        // A autorizacao de OUTRO spender (a da 1inch) nao segura uma ordem so da CoW: ela sai.
+        let other = try Self.rig()
+        await other.s.setApprovals(carrier, [OneInchProtocol.router])
+        await other.s.setAnswer(carrier, .refused)
+        guard case .sent(let otherReport) = await other.driver.executeCreates(try await Self.readyToCreate(other, network)) else { return }
+        #expect(otherReport.created.map(\.create.rowID) == [dependent.rowID])
+        // A que levava a autorizacao saiu: a seguinte sai.
+        let fine = try Self.rig()
+        await fine.s.setApprovals(carrier, [CoWProtocol.vaultRelayer])
+        guard case .sent(let fineReport) = await fine.driver.executeCreates(try await Self.readyToCreate(fine, network)) else { return }
+        #expect(fineReport.created.map(\.create.rowID) == [carrier, dependent.rowID])
+    }
+
+    @Test("F3: o registro de antes da A3 mostra o aviso ANTES de assinar e pede a marca de que as duas podem executar")
+    func preA3NoticeBeforeSigning() async throws {
+        let rows = try B.rows()
+        let network = try #require(try B.plan([rows.pair], .both).networks.first)
+        let r = try Self.rig()
+        guard case .sent = await r.driver.executeCancel(try #require(try await r.driver.prepareCancel(network))) else { Issue.record("cancelamento"); return }
+        let old = rows.pair.lead.id.lowercased()
+        // O registro como uma versao de antes da A3 gravava: a gemea na CoW da 1inch do mesmo par.
+        await r.store.replace(await r.store.list.map { record in
+            guard record.replacement?.oldOrderID.lowercased() == old else { return record }
+            var legacy = record
+            legacy.venue = .cow
+            legacy.replacement?.twinOf = B.hash(0x12)
+            return legacy
+        })
+        await r.s.setProved([old])
+        let prep = try await r.driver.prepareCreates(chainID: Chain.base.id, oldOrderIDs: [old])
+        let planned = try #require(prep.plans.planned.first)
+        #expect(planned.create.venue == .cow && planned.create.twinOf == nil)
+        #expect(prep.unpaired == [old])
+        // A marca e a mesma da ordem nas duas, com o dobro desta venda; a revisao de uma ordem so tambem a pede.
+        let text = RenewBatchDriver.unpairedAcknowledgement(planned.create)
+        #expect(prep.acknowledgements == [text])
+        let double = TradeText.tokenAmount(planned.create.amountIn * BigUInt(2), decimals: F.usdc.decimals, symbol: F.usdc.symbol)
+        #expect(text == DualLimitPlanner.dualAcknowledgementText(double: double))
+        // A linha comum (sem a gemea de antes da A3) nao pede nada a mais.
+        let plain = try #require(try B.plan([rows.cow], .cow).networks.first)
+        let q = try Self.rig()
+        let plainPrep = try await Self.readyToCreate(q, plain)
+        #expect(plainPrep.unpaired.isEmpty && plainPrep.acknowledgements.isEmpty)
     }
 }

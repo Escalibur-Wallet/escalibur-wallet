@@ -129,8 +129,9 @@ public protocol RenewBatchNetwork: Sendable {
     func oneInchCancelReferences(plan: SigningPlan, signed: [SignedTransaction]) async -> [OneInchCancelReference]
     func planCoWCancel(uids: [String], walletID: UUID) async throws -> SigningPlan
     func submitCoWCancel(_ signed: [SignedTransaction], plan: SigningPlan) async -> CoWOffchainCancelOutcome
-    /// Transmite um plano assinado (o cancelamento da 1inch, ou uma ordem nova): `TradeEngine.submit`.
-    func submit(_ signed: [SignedTransaction], plan: SigningPlan) async throws -> TradeSubmission
+    /// Transmite um plano assinado (o cancelamento da 1inch, ou uma ordem nova): `TradeEngine.submit`. Pentest de 15/12/2026,
+    /// F2: `stillSameSession` (a sessao da assinatura) vai ate o envio a 1inch, conferido depois da vez dela e antes do POST.
+    func submit(_ signed: [SignedTransaction], plan: SigningPlan, stillSameSession: @escaping @Sendable () async -> Bool) async throws -> TradeSubmission
     /// O recibo de uma transacao; nil sem resposta.
     func transactionStatus(_ id: String) async -> TransferStatus?
     /// O estado da ordem da CoW pela API (`orderProgress`); nil sem resposta.
@@ -210,13 +211,14 @@ public struct EngineRenewBatchNetwork: RenewBatchNetwork {
     public func submitCoWCancel(_ signed: [SignedTransaction], plan: SigningPlan) async -> CoWOffchainCancelOutcome {
         await engine.submitCoWOffchainCancellation(signed, plan: plan)
     }
-    public func submit(_ signed: [SignedTransaction], plan: SigningPlan) async throws -> TradeSubmission {
+    public func submit(_ signed: [SignedTransaction], plan: SigningPlan,
+                       stillSameSession: @escaping @Sendable () async -> Bool) async throws -> TradeSubmission {
         let beforeOneInch = beforeOneInch, gate = oneInchGate
         do {
             let submission = try await engine.submit(signed, plan: plan, oneInchGate: {
                 await beforeOneInch()
                 return await gate(plan, signed)
-            }, progress: { _ in }, stop: nil)
+            }, stillSameSession: stillSameSession, progress: { _ in }, stop: nil)
             if !(await engine.oneInchLeftDevice(plan: plan)) { await oneInchNotSent(plan, signed) }
             return submission
         } catch {
@@ -355,10 +357,19 @@ public struct RenewCreatePrep: Sendable {
     public let remainingExtras: [RenewCreate]
     /// As que nao entraram (prova ausente agora, ou recusa antes de montar), com o motivo.
     public let excluded: [RenewRefusedCreate]
-    /// O que o dono marca antes de assinar (a ordem nas duas: as duas podem executar). A tela pede a marca.
+    /// Pentest de 15/12/2026, F3: as ordens novas (o `rowID`, minusculo) de um registro de antes da A3 que saem na CoW separadas
+    /// da 1inch que fica aberta (`RenewBatchDriver.unpairs`): a revisao mostra `unpairsBeforeSigning` nelas e pede a marca de
+    /// "as duas podem executar" antes de assinar.
+    public var unpaired: Set<String> = []
+    /// O que o dono marca antes de assinar (a ordem nas duas: as duas podem executar; F3: e a ordem nova separada da 1inch que
+    /// fica). A tela pede a marca.
     public var acknowledgements: [String] {
         var seen: [String] = []
         for text in plans.planned.compactMap(\.plan.review.acknowledgement) where !seen.contains(text) { seen.append(text) }
+        for item in plans.planned where unpaired.contains(item.create.rowID.lowercased()) {
+            let text = RenewBatchDriver.unpairedAcknowledgement(item.create)
+            if !seen.contains(text) { seen.append(text) }
+        }
         return seen
     }
 }
@@ -743,7 +754,7 @@ public struct RenewBatchDriver: Sendable {
                 }
             }
             do {
-                let submission = try await network.submit(slice, plan: part.plan)
+                let submission = try await network.submit(slice, plan: part.plan, stillSameSession: { await sameSession(epoch) })
                 sent.oneInch += references.filter { hashes.contains($0.hashText) }
                 sent.orderIDs += hashes
                 guard let tx = submission.ids.last else {
@@ -1173,6 +1184,48 @@ public struct RenewBatchDriver: Sendable {
         return LimitTwinOffer.reusesCancelledUID(replacing: replacement.oldOrderID, twinValidTo: nil)
     }
 
+    /// Pentest de 15/12/2026, F8: as chaves "token|spender" (hex sem `0x`, minusculas) que a ordem nova usa: o relayer da CoW
+    /// no livro da CoW, o router da 1inch no da 1inch.
+    static func spenderKeys(_ create: RenewCreate) -> Set<String> {
+        guard case .token(let contract) = create.sell.kind, let token = try? EVMAddress(contract) else { return [] }
+        var spenders: [EVMAddress] = []
+        if create.venue != .oneInch { spenders.append(CoWProtocol.vaultRelayer) }
+        if create.venue != .cow { spenders.append(OneInchProtocol.router) }
+        return Set(spenders.map { approvalKey(token: token, spender: $0) })
+    }
+
+    static func approvalKey(token: EVMAddress, spender: EVMAddress) -> String {
+        Hex.encode(token.bytes).lowercased() + "|" + Hex.encode(spender.bytes).lowercased()
+    }
+
+    /// F8: as autorizacoes que o plano da ordem nova leva (o `approve(spender, valor)` de cada transacao). Uma transacao que nao
+    /// e um `approve` reconhecido conta como as de todos os livros da ordem (o lado seguro: as que dependem dela nao vao).
+    static func approvalKeys(_ plan: SigningPlan, create: RenewCreate) -> Set<String> {
+        var keys = Set<String>()
+        for transaction in RenewBatchComposer.evmTransactions(plan) {
+            if transaction.value.isZero, transaction.data.count == 68, Array(transaction.data.prefix(4)) == TradeOutcome.approveSelector,
+               let spender = try? EVMAddress("0x" + Hex.encode(Array(transaction.data[16..<36]))) {
+                keys.insert(approvalKey(token: transaction.to, spender: spender))
+            } else {
+                keys.formUnion(spenderKeys(create))
+            }
+        }
+        return keys
+    }
+
+    /// Pentest de 15/12/2026, F3: o mesmo aviso ANTES de assinar (a revisao do lote e a da retomada de uma ordem so).
+    public static let unpairsBeforeSigning = kitText("A ordem nova vai para a CoW com prazo novo de 30 dias, separada da ordem da 1inch que continua aberta. As duas podem executar, e você venderia o dobro: cancele uma delas depois, se quiser só uma.")
+
+    /// F3: a marca que a revisao pede antes de assinar a ordem nova separada da 1inch que fica: a mesma da ordem nas duas
+    /// (`DualLimitPlanner.dualAcknowledgementText`), com o dobro desta venda.
+    public static func unpairedAcknowledgement(_ create: RenewCreate) -> String {
+        unpairedAcknowledgement(amountIn: create.amountIn, sell: create.sell)
+    }
+
+    public static func unpairedAcknowledgement(amountIn: BigUInt, sell: Asset) -> String {
+        DualLimitPlanner.dualAcknowledgementText(double: TradeText.tokenAmount(amountIn * BigUInt(2), decimals: sell.decimals, symbol: sell.symbol))
+    }
+
     /// L6: o aviso da ordem nova que saiu separada da 1inch que ficou.
     public static let unpairedAfterA3 = kitText("A ordem nova saiu na CoW com prazo novo de 30 dias, separada da ordem da 1inch que ficou aberta. As duas podem executar, e você venderia o dobro: cancele uma delas se quiser só uma.")
 
@@ -1187,6 +1240,7 @@ public struct RenewBatchDriver: Sendable {
         var oneInchCancels: [String: OneInchCancelReference] = [:]
         let stored = await records(chainID: chainID, oldOrderIDs: oldOrderIDs)
         var remaining: [String] = []
+        var unpaired = Set<String>()
         for record in stored {
             guard let replacement = record.replacement else { continue }
             if creates.count >= Self.chunkSize { remaining.append(replacement.oldOrderID); continue }
@@ -1204,6 +1258,8 @@ public struct RenewBatchDriver: Sendable {
             }
             if let cow = replacement.cowCancel { cowCancels[cow.uidText] = cow }
             if let one = await network.oneInchCancel(for: replacement) { oneInchCancels[one.hashText] = one }
+            // F3: a ordem nova separada da 1inch que fica: a revisao avisa e pede a marca antes de assinar.
+            if Self.unpairs(replacement, venue: create.venue) { unpaired.insert(create.rowID.lowercased()) }
             creates.append(create)
         }
         var remainingExtras: [RenewCreate] = []
@@ -1229,7 +1285,7 @@ public struct RenewBatchDriver: Sendable {
         }
         let combined = built.isEmpty ? nil : built.count == 1 ? built[0] : try SigningPlan.limitOrderBatch(built)
         return RenewCreatePrep(chainID: chainID, plans: plans, combined: combined, remaining: remaining,
-                               remainingExtras: remainingExtras, excluded: excluded)
+                               remainingExtras: remainingExtras, excluded: excluded, unpaired: unpaired)
     }
 
     /// Correcao H: as gemeas sem antiga (`extras`) que voltam para a montagem seguinte. So as de que nada saiu: o plano venceu
@@ -1344,6 +1400,10 @@ public struct RenewBatchDriver: Sendable {
         let box = SubmissionBox()
         let parts = slices
         let deps = deps
+        // Pentest de 15/12/2026, F8: as autorizacoes que cada ordem leva, e as de que ela depende sem levar (a primeira do mesmo
+        // token e do mesmo spender neste bloco leva a de todas, `RenewBatchComposer.planRound`).
+        let carried: [Set<String>] = planned.map { Self.approvalKeys($0.plan, create: $0.create) }
+        let needed: [Set<String>] = planned.indices.map { Self.spenderKeys(planned[$0].create).subtracting(carried[$0]) }
         // Correcao G: antes de mandar de novo uma ordem ja tentada (de outra rodada, ou depois de um 429), espera
         // `presenceAfterAttempt` desde a tentativa gravada (a desta rodada vem depois de qualquer envio anterior) e desde o
         // ultimo envio desta rodada, e le a presenca duas vezes, `presenceRecheck` uma da outra. "Existe" em qualquer uma:
@@ -1406,9 +1466,23 @@ public struct RenewBatchDriver: Sendable {
             // Pentest de 15/12/2026 (segunda passada, semente 2328 de novo): a ordem tentada antes que ja esta no livro conta
             // como enviada SEM passar pelo envio, e a transacao desta montagem (a autorizacao, com o nonce novo) nunca sai. Com
             // transacao, abre o buraco, como no envio: a seguinte com transacao nao transmite com o nonce a frente deste.
-            if case .some(.some) = found, !RenewBatchComposer.evmTransactions(planned[index].plan).isEmpty { await box.openGap() }
+            if case .some(.some) = found, !RenewBatchComposer.evmTransactions(planned[index].plan).isEmpty {
+                await box.openGap()
+                // Pentest de 15/12/2026, F8: e a autorizacao desta montagem nao sai: as seguintes que dependiam dela nao vao.
+                await box.noteApprovalsNotSent(carried[index])
+            }
             return found
         }, submit: { index in
+            let attempt = await submitOne(index)
+            // Pentest de 15/12/2026, F8: a ordem que levava a autorizacao de um token (e spender) e nao saiu (recusada, ou de
+            // outra tela): as seguintes deste bloco que dependiam dela nao vao. A incerta e a travada param o envio inteiro.
+            switch attempt {
+            case .refused, .handled: await box.noteApprovalsNotSent(carried[index])
+            case .sent, .rateLimited, .uncertain, .locked: break
+            }
+            return attempt
+        })
+        @Sendable func submitOne(_ index: Int) async -> RenewSendAttempt {
             let item = planned[index]
             // Leitura de seguranca de 14/12/2026: os nonces do lote sao seguidos (`plannedAhead`). Se uma ordem com transacao
             // (a autorizacao) nao saiu com certeza, a transacao de uma ordem seguinte iria com um nonce a frente de um buraco
@@ -1417,6 +1491,12 @@ public struct RenewBatchDriver: Sendable {
             let hasTransactions = !RenewBatchComposer.evmTransactions(item.plan).isEmpty
             // Pentest de 15/12/2026, N3: o app travou desde a assinatura: esta e as seguintes nao saem.
             guard await sameSession(epoch) else { return .locked }
+            // Pentest de 15/12/2026, F8: so a primeira ordem de cada token (e spender) do bloco leva a autorizacao; as outras
+            // dependem dela. A que a levava nao saiu: esta tambem nao sai (o registro fica para depois), com o texto do buraco.
+            if !needed[index].isDisjoint(with: await box.approvalsNotSent) {
+                if hasTransactions { await box.openGap() }
+                return .refused(Self.nonceGap)
+            }
             // Pentest de 15/12/2026 (segunda passada, achado do modelo, semente 2328): toda saida daqui sem transmitir a
             // transacao desta ordem (outra tela levou, a ordem ja estava no livro) abre o buraco, como as de baixo. Antes, a ordem
             // seguinte transmitia com o nonce a frente do desta, que nunca saiu.
@@ -1454,12 +1534,19 @@ public struct RenewBatchDriver: Sendable {
             await deps.beforeCreate(item, parts[index])
             // E de novo logo antes do envio (a gravacao acima pode ter esperado): outra tela que anotou nesse meio leva a ordem.
             // Com transacao, os nonces ja anotados ficam a frente de um buraco: as seguintes com transacao nao vao.
+            // Pentest de 15/12/2026, F1: e os nonces anotados desta ordem saem da fila (nada saiu), como na saida da trava abaixo.
             if case .handled(let reason) = await ownership(index) {
-                if hasTransactions { await box.openGap() }
+                if hasTransactions {
+                    await box.openGap()
+                    await deps.releaseNonces(item.plan, parts[index])
+                }
                 return .handled(reason)
             }
             if let reason = await extraHeld(index) {
-                if hasTransactions { await box.openGap() }
+                if hasTransactions {
+                    await box.openGap()
+                    await deps.releaseNonces(item.plan, parts[index])
+                }
                 return .handled(reason)
             }
             // Pentest de 15/12/2026, N3: e de novo logo antes do envio; os nonces anotados desta ordem saem da fila (nada saiu).
@@ -1469,7 +1556,8 @@ public struct RenewBatchDriver: Sendable {
             }
             await box.noteSubmit(index, deps.now())
             do {
-                let submission = try await network.submit(parts[index], plan: item.plan)
+                // Pentest de 15/12/2026, F2: a sessao conferida de novo depois da vez da 1inch, logo antes do POST.
+                let submission = try await network.submit(parts[index], plan: item.plan, stillSameSession: { await sameSession(epoch) })
                 await box.set(index, submission)
                 await deps.progress(index + 1, planned.count)
                 return .sent(submission.ids)
@@ -1483,7 +1571,7 @@ public struct RenewBatchDriver: Sendable {
             } catch {
                 return .uncertain(error.localizedDescription)
             }
-        })
+        }
         var result = RenewCreateReport()
         var finished: [(String, [String])] = []
         var cleared: [(String, [String])] = []
@@ -1711,6 +1799,10 @@ actor SubmissionBox {
     /// Uma ordem com transacao nao saiu com certeza: as transacoes seguintes do lote nao vao (os nonces sao seguidos).
     private(set) var nonceGap = false
     func openGap() { nonceGap = true }
+    /// Pentest de 15/12/2026, F8: as autorizacoes (token e spender, `RenewBatchDriver.approvalKeys`) de ordens deste bloco que
+    /// nao sairam: as ordens seguintes que dependiam delas nao vao.
+    private(set) var approvalsNotSent = Set<String>()
+    func noteApprovalsNotSent(_ keys: Set<String>) { approvalsNotSent.formUnion(keys) }
     private var submits: [Int: Date] = [:]
     func set(_ index: Int, _ submission: TradeSubmission) { items[index] = submission }
     /// A hora do ultimo envio da ordem `index` nesta rodada (correcao G: o reenvio depois de um 429 espera a partir dela).

@@ -1091,6 +1091,12 @@ struct OpenOrdersSection: View {
             load = .loaded(demo)
             loadedWallet = wallet.id
             OpenOrdersBook.shared.update(demo, wallet: wallet.id)
+            // `-tela ordens-em-troca` (`-livre` sem a marca): a ordem so da CoW nas maos do lote aberto, com a folha dela aberta
+            // (15/12/2026). So na memoria da demonstracao; nada e gravado.
+            if let id = DemoOpenOrders.openSheetID, detail == nil, let order = demo.first(where: { $0.id == id }) {
+                if DemoOpenOrders.marksRenewal { LimitRenewalCenter.shared.batchHandled.insert(id.lowercased()) }
+                detail = .single(order)
+            }
             return
         }
         #endif

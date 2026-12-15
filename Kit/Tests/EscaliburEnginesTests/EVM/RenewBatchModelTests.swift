@@ -1213,7 +1213,10 @@ struct RBMNetwork: RenewBatchNetwork {
         return world.submitCoWCancel(uids: uids, signed: signed.map(\.id))
     }
 
-    func submit(_ signed: [SignedTransaction], plan: SigningPlan) async throws -> TradeSubmission {
+    /// Pentest de 15/12/2026, F2: `stillSameSession` e a conferencia logo antes do POST a 1inch, depois da vez do limitador. O
+    /// mundo nao tem a espera da vez (o condutor confere a sessao logo antes desta chamada): a conferencia daqui daria o mesmo.
+    func submit(_ signed: [SignedTransaction], plan: SigningPlan,
+                stillSameSession: @escaping @Sendable () async -> Bool) async throws -> TradeSubmission {
         switch world.planInfo(plan.id) {
         case .oneCancel(let chainID, let hashes, let nonce)?:
             return try world.submitOneInchCancel(chainID: chainID, hashes: hashes, nonce: nonce, txID: signed.first?.id ?? "")

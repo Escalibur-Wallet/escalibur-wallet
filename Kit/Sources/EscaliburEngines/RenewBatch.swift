@@ -171,17 +171,21 @@ public enum RenewBatchPlanner {
     /// `renewing`: os ids das ordens abertas (em minusculas) com "Refazer quando vencer" ligado (o `isRenewing` de cada app).
     /// A linha com uma delas leva o refazer para a ordem nova, como o "Renovar" de uma ordem so (pedido do dono, 14/12/2026:
     /// antes o lote o perdia). So no registro da troca: a linha sem antiga cancelada (a gemea da que fica) nao muda.
-    /// `pending`: os registros da troca gravados agora (`limitRenewals`, os de qualquer carteira; so os desta contam). A linha
-    /// com uma ordem que ja e a antiga (ou a irma da 1inch) de um deles fica de fora (pentest de 15/12/2026, A2).
+    /// `pending`: os registros da troca gravados agora (`limitRenewals`) desta carteira E das outras carteiras com a mesma conta
+    /// nesta rede (a mesma semente importada duas vezes; o app escolhe, `LimitReplacements.pendingSameAccount`). Todos contam:
+    /// a linha com uma ordem que ja e a antiga (ou a irma da 1inch) de um deles fica de fora (pentest de 15/12/2026, A2; F6: a
+    /// gravacao do lote recusa a troca em curso de QUALQUER carteira, `busyIDs`, e o lote inteiro parava toda vez).
     public static func plan(rows: [OpenOrderRow], books: LimitOrderVenue, walletID: UUID, cold: Bool,
                             accounts: [String: DerivedAccount], pairSupport: [String: LimitOrderPairSupport],
                             renewing: Set<String> = [], pending: [LimitRenewal] = [], now: Date = .now) -> RenewBatchPlan {
         var skipped: [RenewSkip] = []
         // Pentest de 15/12/2026, I3: a hora de onde contam os prazos de todas as ordens novas desta rodada, no segundo cheio.
         let base = Date(timeIntervalSince1970: now.timeIntervalSince1970.rounded(.down))
-        // As ordens que ja estao numa troca em curso desta carteira (a antiga, a irma da 1inch, e a chave do registro).
+        // As ordens que ja estao numa troca em curso desta carteira, ou de outra com a mesma conta (a antiga, a irma da 1inch, e
+        // a chave do registro). F6: os ids de ordem sao da conta (o UID da CoW leva o dono; o hash da 1inch, o maker): o registro
+        // de outra conta nunca segura uma linha desta.
         var inProgress = Set<String>()
-        for record in pending where record.walletID == walletID {
+        for record in pending {
             guard let replacement = record.replacement else { continue }
             inProgress.insert(replacement.oldOrderID.lowercased())
             if let hash = replacement.oneInchHash { inProgress.insert(hash.lowercased()) }

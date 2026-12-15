@@ -58,8 +58,12 @@ extension CancellationWait {
 
     /// Pentest de 15/12/2026, I5: a hora do aceite do cancelamento fora da cadeia: a maior entre o relogio do aparelho e a hora
     /// da rede lida logo depois do aceite, mas o relogio adiantado mais de 5 minutos da rede nao conta (vale a rede + 120 s).
-    /// Antes, sem teto, um relogio dias a frente adiava a prova (e a ordem nova) ate a desistencia. A rede lida DEPOIS do
-    /// aceite e sempre posterior a ele: a folga de 300 s da prova continua contada de uma hora nunca anterior ao aceite.
+    /// Antes, sem teto, um relogio dias a frente adiava a prova (e a ordem nova) ate a desistencia.
+    /// Pentest de 15/12/2026, F9: a hora da rede e a do bloco mais novo que as fontes conhecem, lida DEPOIS do aceite, mas esse
+    /// bloco pode ter sido produzido ANTES do aceite. O limite real: ela fica no maximo um intervalo de bloco antes do aceite (2 s
+    /// na Base, 12 s na Ethereum), mais o atraso do provedor em ver o bloco seguinte (segundos num provedor em dia). Com o
+    /// relogio do aparelho em dia, `max` da o proprio aceite ou depois; com o relogio atrasado, a hora gravada
+    /// pode ficar ate esse tanto antes do aceite, e a folga de 300 s da prova conta dali.
     public static let deviceAheadCap: TimeInterval = 300
     public static func offchainAcceptedAt(device: Date, chain: Date) -> Date {
         device.timeIntervalSince(chain) > deviceAheadCap ? chain.addingTimeInterval(120) : max(device, chain)

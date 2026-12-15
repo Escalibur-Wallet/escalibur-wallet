@@ -139,10 +139,17 @@ public struct OneInchClient: Sendable {
         return try JSONEncoder().encode(body)
     }
 
+    /// Pentest de 15/12/2026, F2: o teto da espera da vez no envio de uma ordem so (fora do lote, `OneInchRateLimiter.patience`
+    /// da tela): uma ordem so nunca espera minutos para sair. Passado, `notSent`, como o teto do lote.
+    public static let singleSubmitWait: TimeInterval = 30
+
     /// Envia a ordem assinada. So depois que o approve ao contrato da 1inch confirmou.
     /// O que para antes do POST (a rede, a conferencia do corpo, a chave, a vez do aparelho, o host) lanca `notSent`: nada
     /// saiu do aparelho (pentest de 15/12/2026, B3). Daqui em diante, so a resposta da 1inch (ou a falta dela).
-    public func submit(_ plan: OneInchLimitOrderPlan, signature: SignedTransaction, owner: EVMAddress) async throws {
+    /// `stillSameSession` (pentest de 15/12/2026, F2): a sessao que assinou ainda e a de agora (destravada, sem travar e destravar
+    /// no meio), conferida logo DEPOIS de a vez ser dada e antes de o pedido sair. Falso: `notSent`, nada saiu do aparelho.
+    public func submit(_ plan: OneInchLimitOrderPlan, signature: SignedTransaction, owner: EVMAddress,
+                       stillSameSession: (@Sendable () async -> Bool)? = nil) async throws {
         // A rede primeiro: com a 1inch desligada (`OneInchProtocol.enabled`), nada sai daqui.
         let url: URL
         let body: Data
@@ -157,11 +164,16 @@ public struct OneInchClient: Sendable {
         // O envio sempre espera a vez com a paciencia do lote (15/12/2026): a ordem ja foi assinada e as autorizacoes ja foram a
         // rede, e a recusa por pressa aqui diria "a 1inch recusou" de uma ordem que nem saiu. Passado o teto (so com o
         // aparelho inteiro acima do orcamento), ou cancelada a espera: `notSent`, sem sair do aparelho.
+        // Pentest de 15/12/2026, F2: fora do lote (o contexto e o da tela), o teto e curto (`singleSubmitWait`): o POST de uma
+        // ordem so nunca sai minutos depois do envio, com o app ja travado.
+        let batch = OneInchRateLimiter.patience == .patient
         do {
-            try await limiter.acquire(.patient)
+            try await limiter.acquire(.patient, maxWait: batch ? nil : Self.singleSubmitWait)
         } catch {
             throw OneInchClientError.notSent
         }
+        // F2: a vez saiu; a sessao que assinou ainda e a de agora? Travou (ou travou e destravou) durante a espera: nada sai.
+        if let stillSameSession, !(await stillSameSession()) { throw OneInchClientError.notSent }
         do {
             _ = try await client.postKeepingRefusal(url, json: body, headers: headers, timeout: 15)
         } catch let refusal as HTTPClient.Refusal {

@@ -274,8 +274,15 @@ private fun AvisosDeEstado(retrato: Retrato) {
         retrato.semRede ->
             Faixa(TipoDeFaixa.neutra, t("Sem internet. Os saldos aparecem quando a conexão voltar."), modificador,
                   tituloDaAcao = t("Tentar de novo"), acao = { escopo.launch { Saldos.atualizar(true) } })
+        // Pentest de 15/12/2026, F7 (como no iOS): com mais de uma rede nao lida, ate dois nomes e "e mais N", e sem "os outros
+        // estao em dia".
         retrato.falhas.isNotEmpty() ->
-            Faixa(TipoDeFaixa.neutra, t("Não foi possível ler o saldo na %@. Os outros estão em dia.", retrato.falhas.first()), modificador,
+            Faixa(TipoDeFaixa.neutra, when (retrato.falhas.size) {
+                      1 -> t("Não foi possível ler o saldo na %@. Os outros estão em dia.", retrato.falhas[0])
+                      2 -> t("Não foi possível ler o saldo nestas redes: %@ e %@.", retrato.falhas[0], retrato.falhas[1])
+                      else -> t("Não foi possível ler o saldo nestas redes: %@, %@ e mais %lld.", retrato.falhas[0], retrato.falhas[1],
+                                retrato.falhas.size - 2)
+                  }, modificador,
                   tituloDaAcao = t("Tentar de novo"), acao = { escopo.launch { Saldos.atualizar(true) } })
         // Algum preco do total e o ultimo conhecido, de mais de 20 minutos: o total usa esse preco e diz de quando ele e, com o
         // mesmo aviso do Mercado (pedido do dono, 15/12/2026).

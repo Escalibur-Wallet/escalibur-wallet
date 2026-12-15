@@ -20,6 +20,16 @@ enum DebugDemo {
     static var arguments: [String] { ProcessInfo.processInfo.arguments }
     static var enabled: Bool { arguments.contains("-demo") }
 
+    /// `-tela limite-sem-sonda` (15/12/2026): a resposta dos livros para o par, fixada sem rede. A Polygon nao tem a sonda da
+    /// taxa na carteira (sem o roteador v2 em `EVMSellSimulation.routers`) (`TradeStateReader.transferProbeAvailable`); a CoW, aqui, "sem resposta", o caminho que da
+    /// `transferFeeUncheckable` no motor.
+    static var limitSupport: LimitOrderPairSupport? {
+        enabled && screen == "limite-sem-sonda" ? .transferFeeUncheckable : nil
+    }
+    /// Um token de exemplo fora da lista na Polygon (o contrato e de exemplo; nada e lido nem assinado).
+    static let unlistedPolygon = Asset(chainID: "polygon", kind: .token(contract: "0x7a1b2c3d4e5f60718293a4b5c6d7e8f901a2b3c4"), symbol: "DEMO",
+                                         name: "Demo Token", decimals: 18, coingeckoID: nil, isStablecoin: false, origin: .discovered)
+
     /// `-sem-outra-chave` (so junto com `-demo`): a carteira de teste conta como conferida e limpa em todas as redes. Na rede
     /// de verdade, outras pessoas controlam varias contas dela (o contrato EIP-7702 na Ethereum, que fecha todas as EVM, outra
     /// chave no XRP Ledger, o dono trocado na Solana e na Tron), e os testes que precisam do endereco nunca passariam. So na
@@ -284,6 +294,45 @@ enum DebugDemo {
                     portfolio?.debugHoldings["ethereum"] = [Holding(asset: shib, amount: BigUInt(1_000_000) * BigUInt.power(of: 10, 18))]
                 }
             // `-tela ordens-gemea`: o modo Limite com as ordens abertas de exemplo (`DemoOpenOrders`), sem ler a rede.
+            // `-tela limite-taxa-compra`, `limite-taxa-venda` e `limite-sem-sonda` (15/12/2026): o formulario e montado na
+            // `TradeView`. Na venda, 1.500.000 KISHU de exemplo na Ethereum, so na tela. Com `-rolar-fim`, o aviso do livro a mostra.
+            case "limite-taxa-compra", "limite-taxa-venda", "limite-sem-sonda":
+                router.tab = .trade
+                router.tradeMode = .limit
+                if screen == "limite-taxa-venda",
+                   let kishu = TokenRegistry.tokens.first(where: { $0.chainID == "ethereum" && $0.coingeckoID == "kishu-inu" }) {
+                    portfolio?.debugHoldings["ethereum"] = [Holding(asset: kishu, amount: BigUInt(1_500_000) * BigUInt.power(of: 10, kishu.decimals))]
+                }
+                // Na compra, 1.000 USDT de exemplo na Ethereum; sem a sonda, 1.000 USDC de exemplo na Polygon (so na tela).
+                if screen == "limite-taxa-compra", let usdt = TokenRegistry.tokens.first(where: { $0.chainID == "ethereum" && $0.symbol == "USDT" }) {
+                    portfolio?.debugHoldings["ethereum"] = [Holding(asset: usdt, amount: BigUInt(1_000_000_000))]
+                }
+                if screen == "limite-sem-sonda", let usdc = TokenRegistry.tokens.first(where: { $0.chainID == "polygon" && $0.symbol == "USDC" }) {
+                    portfolio?.debugHoldings["polygon"] = [Holding(asset: usdc, amount: BigUInt(1_000_000_000))]
+                }
+            // `-tela carteira-desatualizada -estado precos|nao-lidas` (15/12/2026), so na tela: `precos`, 100 ETH e 1.250 USDC de
+            // exemplo com a ultima cotacao conhecida do ETH de 2 horas atras (o relogio na linha e o aviso sob o total); `nao-lidas`,
+            // 20 wstETH de exemplo na Arbitrum, na Base e na Polygon como "ultimo saldo conhecido" (nao lido agora): a linha
+            // apagada e o aviso com as redes. `-redes 2`: so Arbitrum e Base.
+            case "carteira-desatualizada":
+                router.tab = .wallet
+                if DemoContractReading.argument("-estado") == "nao-lidas" {
+                    let chains = DemoContractReading.argument("-redes") == "2" ? ["arbitrum", "base"] : ["arbitrum", "base", "polygon"]
+                    for chainID in chains {
+                        if let wst = TokenRegistry.tokens.first(where: { $0.chainID == chainID && $0.coingeckoID == "wrapped-steth" }) {
+                            portfolio?.debugCarried[chainID] = [Holding(asset: wst, amount: BigUInt(20) * BigUInt.power(of: 10, wst.decimals))]
+                        }
+                    }
+                } else {
+                    portfolio?.debugShown["ethereum"] = [Holding(asset: .native(.ethereum), amount: BigUInt(100) * BigUInt.power(of: 10, 18))]
+                    if let usdc = TokenRegistry.tokens.first(where: { $0.chainID == "base" && $0.symbol == "USDC" }) {
+                        portfolio?.debugShown["base"] = [Holding(asset: usdc, amount: BigUInt(1_250_000_000))]
+                    }
+                    portfolio?.debugQuoteAges["ethereum"] = 2 * 3_600
+                }
+            case "ordens-em-troca":
+                router.tab = .trade
+                router.tradeMode = .limit
             case "limite", "limite-xrp", "limite-recebe", "limite-compra", "limite-venda", "limite-bnb", "limite-compra-bnb", "ordens-gemea":
                 router.tab = .trade
                 router.tradeMode = .limit
@@ -573,7 +622,7 @@ struct DemoEnvelopes: ViewModifier {
             // Base, parada na etapa de montar ou de enviar. `-tela enviando-ethereum`: a mesma na
             // Ethereum, com a nota da autorizacao antes.
             .fullScreenCover(isPresented: Binding(get: { tradeStage != nil }, set: { if !$0 { tradeStage = nil } })) {
-                let chain: Chain = DebugDemo.screen == "enviando-ethereum" ? .ethereum : .base
+                let chain: Chain = ["enviando-ethereum", "enviando-confirmacao"].contains(DebugDemo.screen ?? "") ? .ethereum : .base
                 if let tradeStage, let wallet = session.selectedWallet, let account = wallet.account(chain),
                    let usdc = TokenRegistry.tokens.first(where: { $0.chainID == chain.id && $0.symbol == "USDC" }) {
                     let request = LimitOrderRequest(walletID: wallet.id, chain: chain, account: account, sell: .native(chain), buy: usdc,
@@ -651,7 +700,7 @@ struct DemoEnvelopes: ViewModifier {
                 if DebugDemo.screen == "revisao-envio-contrato" { sendReading = true }
                 if DebugDemo.screen == "adicionar-leitura" { addReading = true }
                 if DebugDemo.screen == "carregando" { tradeStage = .planning }
-                if ["enviando", "enviando-ethereum"].contains(DebugDemo.screen) { tradeStage = .sending }
+                if ["enviando", "enviando-ethereum", "enviando-confirmacao"].contains(DebugDemo.screen) { tradeStage = .sending }
                 if DebugDemo.screen == "ordem-criada" { tradeStage = .done }
                 if ["contratos", "contratos-vazio"].contains(DebugDemo.screen) { contracts = true }
                 if DebugDemo.screen == "contratos-remover", let account = first.account(.base) {
@@ -725,7 +774,11 @@ enum DemoContracts {
 /// CoW "negocia" o par da ordem so da 1inch, e a revisao da gemea da ordem so da CoW sai do planejador de verdade
 /// (`DualLimitPlanner.planSolo`), com um estado de rede de exemplo. Nada disto assina nem envia: o motor nao tem este plano.
 enum DemoOpenOrders {
-    static var active: Bool { DebugDemo.enabled && ["ordens-gemea", "limite-livre"].contains(DebugDemo.screen) }
+    static var active: Bool { DebugDemo.enabled && ["ordens-gemea", "limite-livre", "ordens-em-troca"].contains(DebugDemo.screen) }
+    /// `-tela ordens-em-troca` (15/12/2026): a folha da ordem so da CoW aberta sozinha, marcada como nas maos do lote aberto
+    /// (`LimitRenewalCenter.batchHandled`, so na memoria). Com `-livre`, a mesma folha sem a marca, para comparar.
+    static var openSheetID: String? { DebugDemo.enabled && DebugDemo.screen == "ordens-em-troca" ? cowOnlyID : nil }
+    static var marksRenewal: Bool { !DebugDemo.arguments.contains("-livre") }
     /// `-tela limite-livre-lendo`: a leitura das ordens abertas fica "em curso" para sempre, sem ir a rede, para a captura do
     /// livre antes da primeira leitura (14/12/2026).
     static var holdsReading: Bool { DebugDemo.enabled && DebugDemo.screen == "limite-livre-lendo" }
@@ -886,44 +939,74 @@ struct DemoContractReading: View {
 
     static var state: String { argument("-estado") ?? "vermelho" }
 
-    /// Os estados de exemplo do "Renovar todas" em lote (`-tela renovar-lote -estado ...`).
+    /// Os estados de exemplo do "Renovar todas" em lote (`-tela renovar-lote -estado ...`). Desde 15/12/2026 os nomes, valores e
+    /// livros das ordens saem pelas mesmas chaves e formatos da tela de verdade (no idioma do aparelho), e os avisos e motivos
+    /// sao os textos do app: a linha fora do lote "ja nas duas", o aviso do plano e o da ordem separada antes de assinar com a
+    /// marca, o X preso no envio, e o resumo com a ordem que ficou so na CoW, a que nao saiu do aparelho e a recusada.
     static var renewBatchScreen: RenewAllScreen {
         let line = { (id: String, title: String, detail: String) in RenewAllLine(id: id, title: title, detail: detail) }
+        func usdc(_ units: UInt64) -> BigUInt { BigUInt(units) * BigUInt.power(of: 10, 6) }
+        func amount(_ value: String, _ decimals: Int, _ symbol: String) -> String {
+            Fmt.crypto(BigUInt(decimal: value) ?? 0, decimals: decimals, symbol: symbol)
+        }
+        func sell(_ units: UInt64, _ buy: String) -> String {
+            String(localized: "Vender \(Fmt.crypto(usdc(units), decimals: 6, symbol: "USDC")) por \(buy)")
+        }
+        func price(_ minimum: String, _ units: UInt64) -> String {
+            String(localized: "\(minimum) por \(Fmt.crypto(usdc(units), decimals: 6, symbol: "USDC"))")
+        }
+        let first = sell(1_000, "WETH"), second = sell(250, "WETH"), third = sell(500, "cbBTC")
+        let wethFirst = amount("400000000000000000", 18, "WETH"), wethSecond = amount("90000000000000000", 18, "WETH")
+        let btcThird = amount("500000", 8, "cbBTC")
         switch argument("-estado") ?? "cancelar" {
         case "aguardando":
             return .waiting(RenewAllWait(minutes: 25, networks: [RenewAllWait.Network(id: "base", name: "Base", ready: 9, waiting: 3, gone: 0)],
                                          notices: [], cowStillOpen: 0))
         case "criar":
+            // A segunda abaixo do preco de agora (a caixa do consentimento) e com o aviso do plano; a primeira e um registro de
+            // antes da A3 (a ordem nova separada da 1inch que fica): o aviso antes de assinar e a marca das duas, na mesma caixa.
+            let double = String(localized: "As duas ordens podem executar: se executarem, você vende o dobro.")
+            let separate = DualLimitPlanner.dualAcknowledgementText(double: Fmt.crypto(usdc(2_000), decimals: 6, symbol: "USDC"))
             return .createReview(RenewAllCreateReview(
                 network: "Base",
                 orders: [
-                    .init(id: "1", sell: "Vender 1.000 USDC por WETH", minimum: "0,4 WETH", price: "0,4 WETH por 1.000 USDC", books: "CoW",
-                          deadline: String(localized: "30 dias"), needsConsent: false),
-                    .init(id: "2", sell: "Vender 250 USDC por WETH", minimum: "0,09 WETH", price: "0,09 WETH por 250 USDC", books: "CoW e 1inch",
-                          deadline: String(localized: "30 dias"), needsConsent: true),
-                    .init(id: "3", sell: "Vender 500 USDC por cbBTC", minimum: "0,005 cbBTC", price: "0,005 cbBTC por 500 USDC", books: "1inch",
+                    .init(id: "1", sell: first, minimum: wethFirst, price: price(wethFirst, 1_000), books: String(localized: "CoW"),
+                          deadline: String(localized: "30 dias"), needsConsent: false, warnings: [RenewBatchDriver.unpairsBeforeSigning]),
+                    .init(id: "2", sell: second, minimum: wethSecond, price: price(wethSecond, 250), books: String(localized: "CoW e 1inch"),
+                          deadline: String(localized: "30 dias"), needsConsent: true,
+                          warnings: [PlanWarningText.text(.publicMempool, chain: .base)]),
+                    .init(id: "3", sell: third, minimum: btcThird, price: price(btcThird, 500), books: String(localized: "1inch"),
                           deadline: String(localized: "O mesmo da ordem que fica"), needsConsent: false),
                 ],
-                excluded: [line("4", "Vender 80 DEGEN por USDC", String(localized: "Token fora da lista: renove esta ordem sozinha, com a leitura do contrato."))],
-                consentText: String(localized: "Criar mesmo abaixo do preço de agora: \("Vender 250 USDC por WETH")."),
-                doubleText: String(localized: "As duas ordens podem executar: se executarem, você vende o dobro."),
+                excluded: [],
+                consentText: String(localized: "Criar mesmo abaixo do preço de agora: \(second)."),
+                doubleText: [double, separate].joined(separator: "\n"),
                 more: 0))
         case "enviando":
             return .sending(RenewAllSending(done: 2, total: 3, lines: [
-                line("1", "Vender 1.000 USDC por WETH", String(localized: "Criada")),
-                line("2", "Vender 250 USDC por WETH", String(localized: "Criada")),
-                line("3", "Vender 500 USDC por cbBTC", String(localized: "Enviando…")),
+                line("1", first, String(localized: "Respondida")),
+                line("2", second, String(localized: "Respondida")),
+                line("3", third, String(localized: "Enviando…")),
             ]))
         case "resumo":
+            // A nas duas que ficou so na CoW (a parte da 1inch nao saiu do aparelho), a so da 1inch que nao saiu do aparelho, e
+            // a recusada pela CoW. Os textos sao os do motor, pelas mesmas chaves.
+            let cowOnly = String(localized: "A ordem ficou só na CoW: a parte da 1inch não saiu do aparelho (o envio parou antes de começar). A assinatura dessa parte foi descartada, e nada precisa ser cancelado na rede.")
+            let notSent = String(localized: "A ordem não saiu do aparelho: o envio à 1inch parou antes de começar. A assinatura dela foi descartada, e nada precisa ser cancelado na rede. Tente de novo em alguns minutos.")
+            let refused = String(localized: "A CoW recusou: o saldo do token não cobre o valor da venda.")
             return .summary(RenewAllSummary(
-                created: [line("1", "Vender 1.000 USDC por WETH", "CoW"), line("3", "Vender 500 USDC por cbBTC", "1inch")],
-                refused: [line("2", "Vender 250 USDC por WETH", "A 1inch recusou a ordem (INVALIDFEE).")],
+                created: [line("1", first, [String(localized: "CoW"), cowOnly].joined(separator: " "))],
+                refused: [line("3", third, notSent), line("2", second, refused)],
                 notSent: [], canRetry: true))
         default:
             return .cancelReview(RenewAllCancelReview(
-                networks: [RenewAllCancelReview.Network(id: "base", name: "Base", cowCancels: 10, oneInchCancels: 2, oneInchFee: "0,00004 ETH",
+                networks: [RenewAllCancelReview.Network(id: "base", name: "Base", cowCancels: 10, oneInchCancels: 2,
+                                                         oneInchFee: Fmt.crypto(BigUInt(40_000_000_000_000), decimals: 18, symbol: "ETH"),
                                                          cowCreates: 8, oneInchCreates: 2, bothCreates: 2, twins: 2, thirtyDays: 10, untouched: 2)],
-                skipped: [line("x", String(localized: "Ordem fora do lote"), String(localized: "A CoW não negocia este par."))],
+                skipped: [
+                    line("x", String(localized: "Ordem fora do lote"), String(localized: "Esta ordem já está nos dois livros. Para renová-la, escolha Nas duas.")),
+                    line("y", String(localized: "Ordem fora do lote"), String(localized: "A CoW não negocia este par.")),
+                ],
                 network: "Base"))
         }
     }

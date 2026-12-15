@@ -1234,7 +1234,8 @@ final class Troca: @unchecked Sendable {
                 minimumOut: registro.minimumOut, validFor: registro.validFor == CoWProtocol.untilCancelledValidity ? nil : registro.validFor,
                 venue: registro.book)
             // Pentest de 15/12/2026, L6 (como no iOS): o registro de antes da A3: a ordem nova sai na CoW com 30 dias, separada.
-            if RenewBatchDriver.unpairs(substituicao, venue: registro.book) {
+            let separa = RenewBatchDriver.unpairs(substituicao, venue: registro.book)
+            if separa {
                 pedido = LimitOrderRequest(walletID: carteira.id, chain: rede, account: conta, sell: venda, buy: compra,
                                            amountIn: registro.amountIn, minimumOut: registro.minimumOut, validFor: RenewBatchPlanner.validFor,
                                            venue: registro.book)
@@ -1251,6 +1252,11 @@ final class Troca: @unchecked Sendable {
             valorEmMoeda = nil
             let numero = comecarRevisao()
             cancelou = true
+            // Pentest de 15/12/2026, F3 (como no iOS): o aviso ANTES de assinar, e a marca de "as duas podem executar" obrigatoria.
+            if separa {
+                separada = (RenewBatchDriver.unpairsBeforeSigning,
+                            RenewBatchDriver.unpairedAcknowledgement(amountIn: registro.amountIn, sell: venda))
+            }
             cancelamentosCoWEnviados = substituicao.cowCancel.map { [$0] } ?? []
             cancelamentosEnviados = substituicao.oneInchCancel.map { [$0] } ?? []
             return numero
@@ -1332,6 +1338,7 @@ final class Troca: @unchecked Sendable {
         semAndamento = false
         progresso = nil
         salvo = nil
+        separada = nil
         rodada += 1
         etapa = .montando
         return rodada
@@ -1701,6 +1708,15 @@ final class Troca: @unchecked Sendable {
     /// pede a passphrase.
     /// O aceite da revisao (`PlanReview.acknowledgement`), marcado pela caixa de aceite da tela. Sai com cada plano novo.
     private var aceitouRevisao = false
+    /// Pentest de 15/12/2026, F3 (como no iOS): a retomada de um registro de antes da A3 (a ordem nova sai na CoW separada da
+    /// 1inch que fica aberta, `RenewBatchDriver.unpairs`): o aviso antes de assinar e a marca de "as duas podem executar",
+    /// obrigatoria. Sai com cada revisao nova (`comecarRevisao`).
+    private var separada: (nota: String, aceite: String)?
+
+    /// A marca que esta revisao pede: a do plano (a ordem nas duas) ou, F3, a da ordem nova separada da 1inch que fica.
+    private func aceiteExigido(_ plano: SigningPlan) -> String? {
+        plano.review.acknowledgement ?? (cancelou ? separada?.aceite : nil)
+    }
     /// O plano renovado em silencio antes de vencer (item 5, 09/12/2026, como no iOS): os ids dos planos de antes com a mesma
     /// revisao do de agora (o dono viu exatamente isso), e o id do primeiro deles (`Estado.Revisao.epoca`). Um plano novo
     /// com a revisao diferente zera os dois.
@@ -1716,7 +1732,7 @@ final class Troca: @unchecked Sendable {
     /// Um plano novo (vencido e remontado) zera o aceite e nao herda a marca de outro.
     func marcarAceiteDaRevisao(_ marcado: Bool, plano idDoPlano: String) {
         trava.withLock {
-            guard etapa == .revisao, let plano, plano.review.acknowledgement != nil,
+            guard etapa == .revisao, let plano, aceiteExigido(plano) != nil,
                   plano.id.uuidString == idDoPlano || revisaoEquivalente.contains(idDoPlano) else { return }
             aceitouRevisao = marcado
         }
@@ -1847,7 +1863,7 @@ final class Troca: @unchecked Sendable {
             }
             // A ordem nas duas pede o aceite (`PlanReview.acknowledgement`: as duas podem executar, e vende o dobro), marcado na
             // caixa da revisao, como no iOS. Sem a marca, nada e assinado.
-            if plano.review.acknowledgement != nil, !aceitouRevisao {
+            if aceiteExigido(plano) != nil, !aceitouRevisao {
                 erroDaRevisao = Textos.t("Marque que entendeu que as duas ordens podem executar para continuar.")
                 return nil
             }
@@ -1922,6 +1938,9 @@ final class Troca: @unchecked Sendable {
             return (atual, cancelou)
         }
         guard let (operacao, cancelouAoComecar) = comeco else { return }
+        // Pentest de 15/12/2026, F2 (como no iOS): a epoca do travar deste envio; o POST a 1inch so sai com ela igual (conferida
+        // depois da vez da 1inch, logo antes do pedido).
+        let epocaDoEnvio = Sessao.shared.epocaAtual
         // Pentest de 15/12/2026, N1 (como no iOS): o cancelamento (o Cancelar, ou a etapa 1 do Editar e do Renovar) de uma ordem
         // que ja esta numa troca em curso (o lote, outra tela) nao sai. Antes da fila de nonces, para nada ficar anotado.
         if case .cancelar(let antiga, _) = operacao, !cancelouAoComecar,
@@ -1934,6 +1953,26 @@ final class Troca: @unchecked Sendable {
             }
             avisar()
             return
+        }
+        // Pentest de 15/12/2026, F5 (como no iOS): o mesmo na gemea ("Criar tambem na ..."): a ordem que fica entrou numa troca em
+        // curso (o lote, outra tela) depois da revisao: a gemea nao sai. A gemea da retomada de uma troca segue a conferencia
+        // da propria troca.
+        if case .limite(let pedido) = operacao, let alvo = pedido.twinOf, trava.withLock({ cancelarAntes == nil }) {
+            let fica: String
+            switch alvo {
+            case .cow(let uid): fica = uid
+            case .oneInch(let hash): fica = hash
+            }
+            if let recusa = Renovacoes.segura(ids: [fica]) {
+                trava.withLock {
+                    motivoDaRecusa = recusa
+                    notasDaRecusa = []
+                    ordemRecusada = nil
+                    etapa = .recusada
+                }
+                avisar()
+                return
+            }
         }
         let parada = trava.withLock { paradaDoEnvio }
         defer { trava.withLock { if paradaDoEnvio === parada { paradaDoEnvio = nil } } }
@@ -2035,6 +2074,9 @@ final class Troca: @unchecked Sendable {
                 } catch {
                     return false
                 }
+            }, stillSameSession: {
+                // F2: travou (ou travou e destravou) enquanto a ordem esperava a vez da 1inch: a parte da 1inch nao sai do aparelho.
+                Sessao.shared.fase == .unlocked && Sessao.shared.epocaAtual == epocaDoEnvio
             }, progress: { [weak self] passo in
                 // O passo do envio da ordem limite chega a tela pelo retrato de sempre (`avisar`), so desta rodada e enquanto envia.
                 guard let self else { return }
@@ -3810,6 +3852,8 @@ final class Troca: @unchecked Sendable {
             // Editando ou renovando: a espera dita ANTES de o dono assinar o cancelamento (revisao de 08/12/2026, como no iOS).
             avisos: (cancelarAntes != nil && !cancelou ? [CancellationWait.notice(chains: [plano.chain])].compactMap { $0 } : [])
                 + (carteira?.foreignControl(on: plano.chain).map { [$0.message] } ?? [])
+                // F3: a ordem nova separada da 1inch que fica: as duas podem executar, dito antes de assinar.
+                + (cancelou && atual?.limite == true ? [separada?.nota].compactMap { $0 } : [])
                 // O de abaixo do preco de mercado e o do impacto a partir de 15% vao a parte (`abaixoDoMercado`, `impactoSevero`):
                 // a perda sai na moeda do dono, pelo Kotlin.
                 + review.warnings.filter(\.shownInReview).filter { if case .belowMarket = $0 { return false } else { return !Self.impactoVermelho($0) } }
@@ -3819,7 +3863,7 @@ final class Troca: @unchecked Sendable {
             // Na ordem limite, o aviso das duas assinaturas sai.
             transacoes: atual?.limite == true ? 1 : review.transactionCount, nota: nota, erro: erroDaRevisao,
             fechada: Troca.contaFechada(Sessao.shared.metadata.wallets.first { $0.id == plano.walletID }, plano),
-            aceite: review.acknowledgement, aceitou: aceitouRevisao, plano: plano.id.uuidString,
+            aceite: aceiteExigido(plano), aceitou: aceitouRevisao, plano: plano.id.uuidString,
             removerContrato: ContratosInstalados.alvo(carteira, em: plano.chain),
             abaixoDoMercado: Self.abaixoDoMercado(review.warnings, compra: compra),
             impactoSevero: Self.impactoSevero(review.warnings, compra: compra),

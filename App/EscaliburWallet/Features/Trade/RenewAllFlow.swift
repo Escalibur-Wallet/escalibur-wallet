@@ -141,6 +141,7 @@ struct RenewAllFlow: View {
                 .padding(.horizontal, Space.gutter)
                 .padding(.vertical, Space.base)
             }
+            .defaultScrollAnchor(demoAnchor)
             footer
         }
         .background(Palette.void.ignoresSafeArea())
@@ -172,11 +173,20 @@ struct RenewAllFlow: View {
         .interactiveDismissDisabled(stepRunning)
     }
 
+    /// A demonstracao com `-rolar-fim` abre rolada ate o fim (as caixas de aceite da criacao, 15/12/2026); fora dela, o alto.
+    private var demoAnchor: UnitPoint {
+        #if DEBUG
+        if demo != nil, DebugDemo.arguments.contains("-rolar-fim") { return .bottom }
+        #endif
+        return .top
+    }
+
     /// Um passo do lote em curso (montando, cancelando, criando, enviando): o X e o arrastar ficam presos (A1).
     private var stepRunning: Bool {
         if busy { return true }
         switch screen {
-        case .loading, .sending: return demo == nil
+        // A demonstracao (`-tela renovar-lote -estado enviando`) mostra o X preso, como o envio de verdade (15/12/2026).
+        case .loading, .sending: return true
         default: return false
         }
     }
@@ -558,8 +568,14 @@ final class RenewAllRunner {
             // "Refazer quando vencer" ligado em alguma ordem da linha: a nova herda, como no "Renovar" de uma so (14/12/2026).
             let renewing = Set(rows.flatMap(\.orders).map(\.id).filter { LimitRenewalCenter.shared.isRenewing($0, session: session) }
                 .map { $0.lowercased() })
-            // Pentest de 15/12/2026, A2b: as trocas ja pendentes desta carteira ficam fora do lote (nunca gravadas por cima).
-            let pending = LimitReplacements.pending(session.metadata.limitRenewals ?? [], wallet: wallet.id)
+            // Pentest de 15/12/2026, A2b: as trocas ja pendentes desta carteira ficam fora do lote (nunca gravadas por cima). F6: e
+            // as de outra carteira com a mesma conta na rede (a mesma semente importada duas vezes): a gravacao do lote as recusa.
+            let wallets = session.metadata.wallets
+            let pending = LimitReplacements.pendingSameAccount(session.metadata.limitRenewals ?? [], wallet: wallet.id) { other, chainID in
+                guard let chain = Chain.all.first(where: { $0.id == chainID }), let mine = wallet.account(chain),
+                      let theirs = wallets.first(where: { $0.id == other })?.account(chain) else { return false }
+                return mine.address.lowercased() == theirs.address.lowercased()
+            }
             let plan = RenewBatchPlanner.plan(rows: resolved, books: books, walletID: wallet.id, cold: false, accounts: accounts,
                                               pairSupport: support, renewing: renewing, pending: pending)
             self.plan = plan
@@ -791,7 +807,7 @@ final class RenewAllRunner {
             pendingCreate = nil
             // Pentest de 15/12/2026, A7: o livro que a ordem alcancou de fato (a nas duas sem a parte da 1inch diz "CoW", com a nota).
             for item in report.created {
-                let detail = [books(item.reached), item.partialNote].compactMap { $0 }.joined(separator: " ")
+                let detail = [books(item.reached), item.partialNote].compactMap { $0 }.joined(separator: ". ")
                 created.append(RenewAllLine(id: item.create.rowID, title: label(item.create), detail: detail))
             }
             for item in report.refused { refused.append(RenewAllLine(id: item.create.rowID, title: label(item.create), detail: item.reason)) }
@@ -896,6 +912,8 @@ final class RenewAllRunner {
                 deadline: create.twinOf != nil ? String(localized: "O mesmo da ordem que fica") : String(localized: "30 dias"),
                 needsConsent: consent.contains(create.rowID.lowercased()),
                 warnings: item.plan.review.warnings.filter(\.shownInReview).map { PlanWarningText.text($0, chain: item.plan.chain) }
+                    // Pentest de 15/12/2026, F3: a ordem separada da 1inch que fica: o aviso antes de assinar (a marca vai abaixo).
+                    + (prep.unpaired.contains(create.rowID.lowercased()) ? [RenewBatchDriver.unpairsBeforeSigning] : [])
             )
         }
         let consentLabels = prep.plans.planned.filter { consent.contains($0.create.rowID.lowercased()) }.map { label($0.create) }
@@ -903,7 +921,9 @@ final class RenewAllRunner {
         let consentText = consentLabels.isEmpty ? nil
             : String(localized: "Criar mesmo abaixo do preço de agora: \(consentLabels.joined(separator: "; ")).")
         return RenewAllCreateReview(network: chain?.name ?? prep.chainID, orders: orders, excluded: excluded + refusedHere,
-                                    consentText: consentText, doubleText: prep.acknowledgements.first,
+                                    // F3: todas as marcas distintas (a ordem nas duas e a separada da 1inch que fica), numa caixa so.
+                                    consentText: consentText,
+                                    doubleText: prep.acknowledgements.isEmpty ? nil : prep.acknowledgements.joined(separator: "\n"),
                                     more: prep.remaining.count + prep.remainingExtras.count)
     }
 

@@ -147,7 +147,12 @@ final class LimitRenewalCenter {
     /// Pentest de 15/12/2026, N1 e M1: o texto da recusa quando a ordem (ou a irma) esta numa troca em curso (o registro, de
     /// qualquer tela) ou nas maos do lote aberto (`batchHandled`, que inclui a ordem que fica de uma gemea sem antiga). nil: livre.
     func blocking(_ order: OpenOrder, ownSavedAt: Date? = nil, session: AppSession) -> String? {
-        let ids = [order.id, order.siblingID].compactMap { $0?.lowercased() }
+        blocking(ids: [order.id, order.siblingID].compactMap { $0 }, ownSavedAt: ownSavedAt, session: session)
+    }
+
+    /// O mesmo, pelos ids (pentest de 15/12/2026, F5: a gemea, pela ordem que fica).
+    func blocking(ids orderIDs: [String], ownSavedAt: Date? = nil, session: AppSession) -> String? {
+        let ids = orderIDs.map { $0.lowercased() }
         if ids.contains(where: batchHandled.contains) { return LimitReplacements.inProgress }
         return LimitReplacements.blocking(ids, in: session.metadata.limitRenewals ?? [], ownSavedAt: ownSavedAt) == nil ? nil : LimitReplacements.inProgress
     }
@@ -395,7 +400,8 @@ final class LimitRenewalCenter {
         if offchain, record.book == .oneInch { return nil }
         // Pentest de 15/12/2026, L6: o registro de antes da A3 (o mesmo prazo daria o UID da cancelada): a ordem nova sai na
         // CoW com 30 dias, separada da 1inch que ficou.
-        if RenewBatchDriver.unpairs(replacement, venue: record.book) {
+        let unpaired = RenewBatchDriver.unpairs(replacement, venue: record.book)
+        if unpaired {
             request = LimitOrderRequest(walletID: wallet.id, chain: chain, account: account, sell: sell, buy: buy, amountIn: record.amountIn,
                                         minimumOut: record.minimumOut, validFor: RenewBatchPlanner.validFor, signsOnColdDevice: wallet.isCold,
                                         venue: record.book)
@@ -407,6 +413,11 @@ final class LimitRenewalCenter {
         var item = TradeReviewFlow.Item(kind: .limit(request), chain: chain, fiat: nil)
         item.cancelFirst = TradeReviewFlow.Replacement(order: old, via: .onchain)
         item.resumeFrom = record
+        // Pentest de 15/12/2026, F3: o aviso ANTES de assinar, e a marca de "as duas podem executar" obrigatoria.
+        if unpaired {
+            item.pairNote = RenewBatchDriver.unpairsBeforeSigning
+            item.pairAcknowledgement = RenewBatchDriver.unpairedAcknowledgement(amountIn: record.amountIn, sell: sell)
+        }
         item.renewLimit = record.replacement?.renewLimit == true
         item.replacesRenewal = record.replacement?.oldOrderID
         return item

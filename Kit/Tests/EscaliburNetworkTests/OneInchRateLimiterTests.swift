@@ -241,6 +241,43 @@ struct OneInchClientBudgetTests {
         await #expect(throws: OneInchClientError.relayWithoutKey) { _ = try await keyless.openOrders(owner: C.owner, chain: .ethereum) }
     }
 
+    @Test("Pentest de 15/12/2026, F2: a ordem so espera a vez no maximo 30 s (o lote, ate 5 min); a sessao e conferida depois da vez, antes do POST")
+    func singleSubmitBoundAndSessionCheck() async throws {
+        let http = HTTPClient(protocolClasses: [OneInchBudgetStub.self], allowedHosts: ["api.1inch.com"])
+        let (plan, signature) = try Self.signedPlan()
+        // Uma vez por minuto, sem rajada, o relogio parado: depois de uma reserva do trilho do lote, a seguinte espera 90 s.
+        let clock = LimiterClock()
+        let single = clock.limiter(perMinute: 1, burst: 1, advancing: false)
+        _ = await single.reserve(.patient)
+        let before = OneInchBudgetStub.requests
+        let sender = OneInchClient(client: http, key: "chave-de-teste", limiter: single)
+        // Fora do lote: 90 s passa dos 30 s de uma ordem so. Nada sai, e a vez nao e tomada.
+        await #expect(throws: OneInchClientError.notSent) { try await sender.submit(plan, signature: signature, owner: C.owner) }
+        #expect(OneInchBudgetStub.requests == before)
+        #expect(await single.reserve(.patient, maxWait: OneInchClient.singleSubmitWait) == nil)
+        // No lote (o contexto paciente), a mesma espera cabe nos 5 minutos: sai.
+        try await OneInchRateLimiter.$patience.withValue(.patient) {
+            try await sender.submit(plan, signature: signature, owner: C.owner, stillSameSession: { true })
+        }
+        #expect(OneInchBudgetStub.requests == before + 1)
+        // A sessao mudou durante a espera da vez: a conferencia vem DEPOIS da espera, e nada sai.
+        let waiting = LimiterClock()
+        let slow = waiting.limiter(perMinute: 1, burst: 1)
+        _ = await slow.reserve(.patient)
+        let seen = SleepsSeen()
+        let late = OneInchClient(client: http, key: "chave-de-teste", limiter: slow)
+        await #expect(throws: OneInchClientError.notSent) {
+            try await OneInchRateLimiter.$patience.withValue(.patient) {
+                try await late.submit(plan, signature: signature, owner: C.owner, stillSameSession: {
+                    seen.set(waiting.sleeps)
+                    return false
+                })
+            }
+        }
+        #expect(seen.value == [90])
+        #expect(OneInchBudgetStub.requests == before + 1)
+    }
+
     @Test("O 429 da 1inch corta o ritmo do aparelho pela metade; o envio recusado com 429 segue a recusa certa de sempre")
     func serverRateLimit() async throws {
         let clock = LimiterClock()
@@ -255,4 +292,12 @@ struct OneInchClientBudgetTests {
         await #expect(throws: OneInchClientError.rejected(429, code: "TOOMANY")) { try await sender.submit(plan, signature: signature, owner: C.owner) }
         #expect(await other.isSlow())
     }
+}
+
+/// O que a conferencia da sessao viu do relogio quando rodou (F2).
+final class SleepsSeen: @unchecked Sendable {
+    private let lock = NSLock()
+    private var seen: [TimeInterval]?
+    var value: [TimeInterval]? { lock.withLock { seen } }
+    func set(_ sleeps: [TimeInterval]) { lock.withLock { seen = sleeps } }
 }

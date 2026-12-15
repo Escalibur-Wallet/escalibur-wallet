@@ -635,6 +635,14 @@ public enum LimitReplacements {
         list.filter { $0.isReplacement && $0.walletID == wallet }
     }
 
+    /// Pentest de 15/12/2026, F6: os registros de edicao em curso desta carteira e os de outras carteiras com a mesma conta na
+    /// rede do registro (`sameAccount(carteira, rede)`: o app compara o endereco das duas nela). E o que o planejador do lote
+    /// precisa (`RenewBatchPlanner.plan`, `pending`): a gravacao do lote recusa a troca em curso de qualquer carteira.
+    public static func pendingSameAccount(_ list: [LimitRenewal], wallet: UUID,
+                                          sameAccount: (_ wallet: UUID, _ chainID: String) -> Bool) -> [LimitRenewal] {
+        list.filter { $0.isReplacement && ($0.walletID == wallet || sameAccount($0.walletID, $0.chainID)) }
+    }
+
     /// A ordem antiga, refeita do registro para a etapa 2 da revisao: o que ela precisa e o id, o livro, a irma, a rede e o
     /// "vendido mostrado" (`totalSell - remainingSell`).
     public static func oldOrder(_ record: LimitRenewal, chain: Chain) -> OpenOrder? {

@@ -360,8 +360,7 @@ struct WalletHomeView: View {
             .padding(.horizontal, Space.gutter).padding(.top, Space.lg)
         } else if let failed = portfolio.unreadChains.first, !portfolio.offline {
             // Tambem a rede que leu, mas nao um token da lista (`ChainBalance.carried`, pentest de 15/12/2026, D12).
-            Banner(kind: .neutral, title: failed.id == "xrpl" ? String(localized: "Não foi possível ler o saldo no \(failed.name). Os outros estão em dia.")
-                : String(localized: "Não foi possível ler o saldo na \(failed.name). Os outros estão em dia."),
+            Banner(kind: .neutral, title: Self.unreadTitle(portfolio.unreadChains, first: failed),
                    actionTitle: String(localized: "Tentar de novo")) {
                 Task { await portfolio.refresh(wallet, session: session) }
             }
@@ -375,6 +374,20 @@ struct WalletHomeView: View {
             }
             .padding(.horizontal, Space.gutter).padding(.top, Space.lg)
             .accessibilityIdentifier("carteira-precos-desatualizados")
+        }
+    }
+
+    /// O aviso das redes nao lidas. Pentest de 15/12/2026, F7: com mais de uma, ate dois nomes e "e mais N", e sem "os outros
+    /// estao em dia" (antes so a primeira aparecia, e a frase dizia que as outras, tambem nao lidas, estavam em dia).
+    static func unreadTitle(_ chains: [Chain], first: Chain) -> String {
+        switch chains.count {
+        case ...1:
+            return first.id == "xrpl" ? String(localized: "Não foi possível ler o saldo no \(first.name). Os outros estão em dia.")
+                : String(localized: "Não foi possível ler o saldo na \(first.name). Os outros estão em dia.")
+        case 2:
+            return String(localized: "Não foi possível ler o saldo nestas redes: \(chains[0].name) e \(chains[1].name).")
+        default:
+            return String(localized: "Não foi possível ler o saldo nestas redes: \(chains[0].name), \(chains[1].name) e mais \(chains.count - 2).")
         }
     }
 
