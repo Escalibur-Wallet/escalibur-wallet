@@ -556,7 +556,7 @@ struct TradeChainSearchTests {
                                      local: list.coin(id: "foo-coin"), list: list, custom: [], exclude: nil) == copy.option)
     }
 
-    @Test("A sugestao sem rede leva a logo da moeda sugerida com qualquer numero de candidatos, com as travas da logo")
+    @Test("A sugestao sem rede leva a logo da moeda sugerida com qualquer numero de candidatos, todos ligados a ela pela lista embarcada, com as travas da logo")
     func suggestionLogo() throws {
         // A SHIB na BNB Chain: dois candidatos (Binance-Peg e Wormhole), a logo da SHIB (pedido do dono, 15/12/2026).
         let list = try Self.catalog()
@@ -566,12 +566,40 @@ struct TradeChainSearchTests {
         let fooList = try Self.fooList()
         let foo = try #require(TradeCatalog.nearby([Self.heldFOO], query: "foo", chain: Self.bnb, list: fooList, custom: [], exclude: nil).first)
         #expect(foo.contract == Self.one && foo.logoID(list: fooList, memory: ContractReadingMemory()) == "foo-coin")
-        // Um candidato que e de uma copia de mesmo simbolo: a linha sugere a FOO (nome e logo da lista embarcada), e o contrato
-        // so entra depois do toque, pela conferencia nas duas fontes; a achada dali segue a regra forte (`logoCopyGetsLetters`).
+        // Um candidato que e de uma copia de mesmo simbolo: a linha sugere a FOO, mas com as letras, porque a lista embarcada
+        // nao liga o contrato da copia a FOO (pentest de fechamento de 15/12/2026, M1).
         let withCopy = try Self.innerList([("foo-coin", "foo", "Foo Coin", ["ethereum": Self.three]),
                                            ("foo-copy", "foo", "Foo Copy", ["bnb": Self.one])])
         let copied = try #require(TradeCatalog.nearby([Self.heldFOO], query: "foo", chain: Self.bnb, list: withCopy, custom: [], exclude: nil).first)
-        #expect(copied.contract == Self.one && copied.logoID(list: withCopy, memory: ContractReadingMemory()) == "foo-coin")
+        #expect(copied.contract == Self.one && copied.logoID(list: withCopy, memory: ContractReadingMemory()) == nil)
+        // M1, misto: um candidato ligado (a ponte oficial) e um da copia, na mesma rede: as letras.
+        let mixed = try Self.innerList([("foo-coin", "foo", "Foo Coin", ["ethereum": Self.three]),
+                                        ("foo-copy", "foo", "Foo Copy", ["bnb": Self.one]),
+                                        ("binance-peg-foo-coin", "foo", "Binance-Peg Foo Coin", ["bnb": Self.two])])
+        #expect(mixed.bridges == ["binance-peg-foo-coin": "foo-coin"])
+        let both = try #require(TradeCatalog.nearby([Self.heldFOO], query: "foo", chain: Self.bnb, list: mixed, custom: [], exclude: nil).first)
+        #expect(both.candidates == [Self.one, Self.two] && both.logoID(list: mixed, memory: ContractReadingMemory()) == nil)
+        // M1 na lista de verdade: a Shiba Inu na Base (o unico candidato e a copia "SHIBA ON BASE", id `shiba-on-base`): as letras.
+        let shibBase = try #require(TradeCatalog.nearby(coinID: "shiba-inu", chain: Self.base, list: list, custom: [], exclude: nil))
+        #expect(shibBase.candidates == ["0xfca95aeb5bf44ae355806a5ad14659c940dc6bf7"])
+        #expect(shibBase.logoID(list: list, memory: ContractReadingMemory()) == nil)
+        // A Wrapped BNB na Avalanche: a da Wormhole (ponte oficial) e a da Multichain (`mutlichain-bridged-wbnb-avalanche`, sem
+        // lastro), os dois contratos que a lista embarcada tem ali: as letras. (A troca nao compra fora da lista na Avalanche, e
+        // `nearby` nem sugere; a linha e montada com os candidatos da lista de verdade.)
+        let avalanche = try #require(Chain.find("avalanche"))
+        let wormholeWBNB = "0x442f7f22b1ee2c842beaff52880d4573e9201158", multichainWBNB = "0x264c1383ea520f73dd837f915ef3a732e204a493"
+        let wbnbContracts = list.contracts(on: avalanche, id: "wbnb", symbol: "wbnb")
+        #expect(wbnbContracts == [wormholeWBNB, multichainWBNB])
+        let wbnb = TradeCatalog.Suggestion(coinID: "wbnb", symbol: "WBNB", name: "Wrapped BNB", chainID: "avalanche",
+                                           candidates: wbnbContracts.sorted())
+        #expect(wbnb.logoID(list: list, memory: ContractReadingMemory()) == nil)
+        // So a da Wormhole: ligada, a logo da WBNB (e a da Multichain que tira a logo do par).
+        let wormholeOnly = TradeCatalog.Suggestion(coinID: "wbnb", symbol: "WBNB", name: "Wrapped BNB", chainID: "avalanche",
+                                                   candidates: [wormholeWBNB])
+        #expect(wormholeOnly.logoID(list: list, memory: ContractReadingMemory()) == "wbnb")
+        // A UNI na Linea (um candidato, a ponte oficial) continua com a logo da Uniswap.
+        let uni = try #require(TradeCatalog.nearby([Self.heldUNI], query: "uni", chain: Self.linea, list: list, custom: [], exclude: nil).first)
+        #expect(uni.logoID(list: list, memory: ContractReadingMemory()) == "uniswap")
         // Alto risco no leitor de contrato em QUALQUER candidato: as letras.
         let risky = ContractReadingMemory()
         let wormholeAsset = Asset(chainID: "bnb", kind: try CustomToken.kind(chain: Self.bnb, address: Self.wormholeSHIB), symbol: "SHIB",

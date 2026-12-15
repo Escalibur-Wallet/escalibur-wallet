@@ -1910,17 +1910,22 @@ final class Troca: @unchecked Sendable {
         // 05/11/2026; ver `PortaDaPassphrase.assinar`). Cancelar uma ordem tambem assina, e sem a passphrase o
         // cofre nao tem como; a folga vale nele como no envio e na troca (pedido do dono, 08/11/2026): so comeca depois de
         // a passphrase conferir, e a biometria ou o PIN continuam.
+        // Pentest de 15/12/2026, F2: a epoca do travar deste envio; o POST a 1inch so sai com ela igual (conferida em
+        // `transmitir`). Pentest de fechamento de 15/12/2026, I1 (como no iOS): lida ANTES de assinar, e nao depois.
+        let epocaDoEnvio = Sessao.shared.epocaAtual
         let assinado = try PortaDaPassphrase.assinar(plano, carteira: dona, digitada: passphrase, folga: folga, credencial: credencial)
         // Travou entre assinar e enviar: nada sai (ver o envio). Destravado, o dono envia de novo.
         guard Sessao.shared.fase == .unlocked else { throw Sessao.Falha.travada }
-        await transmitir(assinado, plano: plano, motor: motor, numero: numero)
+        await transmitir(assinado, plano: plano, motor: motor, numero: numero, epocaDoEnvio: epocaDoEnvio)
     }
 
     /// Envia o que foi assinado. Erro aqui nao quer dizer que nada saiu: a resposta pode ter se
     /// perdido depois de a rede (ou a CoW) receber. A tela diz isso e so oferece enviar de novo os
     /// mesmos bytes, que tem o mesmo id e nao pagam duas vezes.
     /// `reenvio`: o "Enviar de novo" de um envio incerto; a ordem pode ja estar num livro, e o "Cancelar" nao e oferecido.
-    private func transmitir(_ assinado: [SignedTransaction], plano: SigningPlan, motor: any TradeEngine, numero: Int, reenvio: Bool = false) async {
+    /// `epocaDoEnvio`: a epoca do travar lida antes de assinar (o reenvio, que nao assina: a do toque).
+    private func transmitir(_ assinado: [SignedTransaction], plano: SigningPlan, motor: any TradeEngine, numero: Int, epocaDoEnvio: Int,
+                            reenvio: Bool = false) async {
         // Antes de tudo, a revisao tem de ser a mesma que assinou: fechada no meio da assinatura (a rodada mudou), nada e
         // gravado nem enviado. Antes o registro da ordem da 1inch era gravado primeiro, e a revisao fechada nesse instante
         // deixava na lista uma ordem que nunca foi enviada (pentest final de 07/12/2026). Daqui em diante a etapa e
@@ -1938,9 +1943,8 @@ final class Troca: @unchecked Sendable {
             return (atual, cancelou)
         }
         guard let (operacao, cancelouAoComecar) = comeco else { return }
-        // Pentest de 15/12/2026, F2 (como no iOS): a epoca do travar deste envio; o POST a 1inch so sai com ela igual (conferida
-        // depois da vez da 1inch, logo antes do pedido).
-        let epocaDoEnvio = Sessao.shared.epocaAtual
+        // Pentest de 15/12/2026, F2 (como no iOS): o POST a 1inch so sai com a epoca do travar igual a `epocaDoEnvio` (conferida
+        // depois da vez da 1inch, logo antes do pedido); I1: ela vem lida de antes da assinatura.
         // Pentest de 15/12/2026, N1 (como no iOS): o cancelamento (o Cancelar, ou a etapa 1 do Editar e do Renovar) de uma ordem
         // que ja esta numa troca em curso (o lote, outra tela) nao sai. Antes da fila de nonces, para nada ficar anotado.
         if case .cancelar(let antiga, _) = operacao, !cancelouAoComecar,
@@ -2465,7 +2469,7 @@ final class Troca: @unchecked Sendable {
             trava.withLock { if rodada == numero, etapa == .enviando { etapa = .incerta } }
             return
         }
-        await transmitir(assinado, plano: plano, motor: motor, numero: numero, reenvio: true)
+        await transmitir(assinado, plano: plano, motor: motor, numero: numero, epocaDoEnvio: Sessao.shared.epocaAtual, reenvio: true)
     }
 
     /// "troca.pararEnvio": o "Cancelar" da espera do envio da ordem limite. O motor decide num ponto so, logo antes de a ordem

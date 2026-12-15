@@ -257,11 +257,17 @@ extension TradeCatalog {
         /// `TokenLogoPolicy` em cada candidato: alto risco no leitor de contrato e `TokenSafety.reasons` (imitacao, link, isca,
         /// caractere escondido) dao as letras. Antes (pentest de 15/12/2026, D1) so com UM candidato que a lista embarcada
         /// reconhecia como a moeda, e a SHIB na BNB Chain (a Binance-Peg e a da Wormhole) voltava para as letras.
+        /// E TODO candidato tem de estar ligado a moeda pela lista embarcada (`CoinList.ties`: a propria moeda ou uma versao de
+        /// ponte oficial dela, com exatamente este contrato nesta rede); um so que nao esteja (a copia de mesmo simbolo, como a
+        /// "SHIBA ON BASE", ou a ponte sem lastro, como a da Multichain) da as letras, mesmo ao lado de um ligado (pentest de
+        /// fechamento de 15/12/2026, M1: a linha emprestava a logo da moeda a um contrato parecido). A SHIB na BNB Chain (a
+        /// Binance-Peg e a da Wormhole, as duas pontes oficiais) e a UNI na Linea continuam com a logo.
         public func logoID(list: CoinList?, memory: ContractReadingMemory = .session) -> String? {
             // `coin(id:)` confere o id (so o formato do CoinGecko) e o nome e simbolo da moeda na lista embarcada.
             guard let list, let chain, !candidates.isEmpty, !CoinCatalog.staysHome(coinID), list.coin(id: coinID) != nil
             else { return nil }
             for contract in candidates {
+                guard list.ties(contract: contract, chain: chain, to: coinID) else { return nil }
                 guard let kind = try? CustomToken.kind(chain: chain, address: contract) else { return nil }
                 let asset = Asset(chainID: chainID, kind: kind, symbol: symbol, name: name, decimals: 0, coingeckoID: nil,
                                   isStablecoin: false, origin: .discovered)

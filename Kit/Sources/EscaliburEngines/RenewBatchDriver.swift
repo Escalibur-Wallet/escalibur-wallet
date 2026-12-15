@@ -596,6 +596,9 @@ public struct RenewBatchDriver: Sendable {
     public func executeCancel(_ prep: RenewCancelPrep) async -> RenewCancelResult {
         guard let network = networks[prep.network.chain.id] else { return .notSaved(Self.balanceUnknown) }
         guard !prep.combined.isExpired(now: deps.now()) else { return .expired }
+        // Pentest de 15/12/2026, N3: a epoca da sessao na assinatura. Pentest de fechamento de 15/12/2026, I1: lida ANTES de
+        // assinar (como em `executeCreates`), e nao depois.
+        let epoch = await deps.sessionEpoch()
         let signed: [SignedTransaction]
         switch await deps.sign(prep.combined) {
         case .signed(let all): signed = all
@@ -603,9 +606,8 @@ public struct RenewBatchDriver: Sendable {
         case .failed(let text): return .notSigned(text)
         }
         guard signed.count == prep.combined.transactions.count else { return .notSaved(Self.noReferences) }
-        // Pentest de 15/12/2026, N3: a epoca da sessao na assinatura. Travada ja aqui: nada e gravado nem enviado.
-        let epoch = await deps.sessionEpoch()
-        guard epoch != nil else { return .notSaved(LimitReplacements.notSaved) }
+        // Travada ja aqui (ou travou e destravou durante a assinatura): nada e gravado nem enviado.
+        guard await sameSession(epoch) else { return .notSaved(LimitReplacements.notSaved) }
         // A fatia das assinaturas de cada parte, na ordem do plano junto.
         var slices: [[SignedTransaction]] = []
         var offset = 0
@@ -1329,6 +1331,9 @@ public struct RenewBatchDriver: Sendable {
     private func executeCreatesPaced(_ prep: RenewCreatePrep) async -> RenewCreateResult {
         guard let network = networks[prep.chainID], let combined = prep.combined else { return .sent(RenewCreateReport()) }
         guard !combined.isExpired(now: deps.now()) else { return .expired }
+        // Pentest de 15/12/2026, N3: a epoca da sessao na assinatura; conferida antes de cada envio. Pentest de fechamento de
+        // 15/12/2026, I1: lida ANTES de assinar, e nao depois: travar e destravar durante a assinatura tambem segura o envio.
+        let epoch = await deps.sessionEpoch()
         let signed: [SignedTransaction]
         switch await deps.sign(combined) {
         case .signed(let all): signed = all
@@ -1337,9 +1342,8 @@ public struct RenewBatchDriver: Sendable {
         }
         let planned = prep.plans.planned
         guard signed.count == combined.transactions.count else { return .notSaved(Self.noReferences) }
-        // Pentest de 15/12/2026, N3: a epoca da sessao na assinatura; conferida antes de cada envio.
-        let epoch = await deps.sessionEpoch()
-        guard epoch != nil else { return .notSaved(LimitReplacements.notSaved) }
+        // Travada ja aqui (ou travou e destravou durante a assinatura): nada e anotado nem enviado.
+        guard await sameSession(epoch) else { return .notSaved(LimitReplacements.notSaved) }
         var slices: [[SignedTransaction]] = []
         var offset = 0
         for item in planned {
@@ -1513,7 +1517,12 @@ public struct RenewBatchDriver: Sendable {
             case .check:
                 switch await presence(index) {
                 case .some(.some(let ids)):
-                    if hasTransactions { await box.openGap() }
+                    if hasTransactions {
+                        await box.openGap()
+                        // Pentest de fechamento de 15/12/2026, L5: como em `present:` acima, a autorizacao desta montagem nao
+                        // sai; as seguintes que dependiam dela nao vao.
+                        await box.noteApprovalsNotSent(carried[index])
+                    }
                     return .sent(ids)
                 case .some(.none): break
                 case .none: return .uncertain(nil)

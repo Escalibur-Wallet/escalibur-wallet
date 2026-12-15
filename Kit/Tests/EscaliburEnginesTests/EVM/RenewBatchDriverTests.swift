@@ -1347,6 +1347,48 @@ struct RenewBatchDriverTests {
         #expect(fineReport.created.map(\.create.rowID) == [carrier, dependent.rowID])
     }
 
+    @Test("L5: a ordem que levava a autorizacao ja estava no livro (pela presenca, depois do 429 ou pela conferencia do registro); a seguinte do mesmo token e spender nao sai")
+    func presentCarrierStopsDependents() async throws {
+        let rows = try B.rows()
+        let network = try #require(try B.plan([rows.cow, rows.oneInch], .cow).networks.first)
+        let carrier = rows.cow.lead.id.lowercased()
+        let dependent = try #require(Self.extras(network).first)
+        // (a) O caminho de `present:`: depois do 429, a presenca acha a ordem no livro; a autorizacao desta montagem nao sai.
+        // (b) O caminho da conferencia do registro (`ownership == .check`): depois do 429, o registro ganha um id tentado que
+        // esta rodada nao conhecia (com a marca dela); a presenca antes do reenvio nao acha nada nas duas leituras, e a do
+        // registro acha esse id no livro. Nos dois, a ordem conta como enviada sem transmitir a autorizacao.
+        for checkPath in [false, true] {
+            let onSleep = OnSleep()
+            let r = try Self.rig(onSleep: onSleep)
+            await r.s.setApprovals(carrier, [CoWProtocol.vaultRelayer])
+            await r.s.setAnswer(carrier, .rateLimited(times: 1))
+            let prep = try await Self.readyToCreate(r, network)
+            #expect(prep.plans.planned.map(\.create.rowID) == [carrier, dependent.rowID])
+            let (s, store) = (r.s, r.store)
+            await onSleep.set {
+                if checkPath {
+                    await store.replace(await store.list.map { record in
+                        guard record.replacement?.oldOrderID.lowercased() == carrier else { return record }
+                        var changed = record
+                        let earlier = record.replacement?.attemptedOrderIDs ?? []
+                        changed.replacement?.attemptedOrderIDs = earlier + ["0xoutra"]
+                        return changed
+                    })
+                    await s.setPresence([.absent, .absent])
+                    await s.setExisting(["0xoutra"])
+                } else {
+                    await s.setExisting(["0xnew-" + carrier])
+                }
+            }
+            guard case .sent(let report) = await r.driver.executeCreates(prep) else { Issue.record("criacao"); return }
+            #expect(report.created.map(\.create.rowID) == [carrier], "\(checkPath)")
+            #expect(report.refused.map(\.create.rowID) == [dependent.rowID], "\(checkPath)")
+            #expect(report.refused.last?.reason == RenewBatchDriver.nonceGap, "\(checkPath)")
+            // So o envio do 429 foi ao livro; a dependente nunca.
+            #expect(await r.s.events.filter { $0.hasPrefix("create:") } == ["create:\(carrier)"], "\(checkPath)")
+        }
+    }
+
     @Test("F3: o registro de antes da A3 mostra o aviso ANTES de assinar e pede a marca de que as duas podem executar")
     func preA3NoticeBeforeSigning() async throws {
         let rows = try B.rows()

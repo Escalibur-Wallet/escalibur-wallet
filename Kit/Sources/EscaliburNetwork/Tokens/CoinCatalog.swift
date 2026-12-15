@@ -188,12 +188,45 @@ public struct CoinList: Sendable {
     /// `-bridged-` no meio (as que o CoinGecko chama de "X Bridged Y", como a `polygon-pos-bridged-weth-polygon-pos` e a
     /// `arbitrum-bridged-wrapped-eeth`). Lista curta e fechada: um id fora destas marcas nunca e ponte, mesmo com o mesmo
     /// simbolo (a copia).
-    static func bridgeShaped(_ id: String) -> Bool {
-        // A ponte Multichain quebrou em 2023 e os tokens dela ficaram sem lastro (o CoinGecko escreve "mutlichain" no id):
-        // nunca levam a logo da moeda original (revisao de 15/12/2026).
-        guard !id.hasPrefix("mutlichain-"), !id.hasPrefix("multichain-") else { return false }
+    static func bridgeShaped(_ id: String, name: String = "") -> Bool {
+        // A ponte Multichain (antes Anyswap) quebrou em 2023 e os tokens dela ficaram sem lastro (o CoinGecko escreve
+        // "mutlichain" no id): nunca levam a logo da moeda original (revisao de 15/12/2026). Em qualquer lugar do id, nao so
+        // no comeco, e tambem pelo nome, em palavras inteiras (pentest de fechamento de 15/12/2026, L2).
+        let lower = id.lowercased()
+        guard !["multichain", "mutlichain", "anyswap"].contains(where: { lower.contains($0) }) else { return false }
+        let named = words(name)
+        guard !named.contains(" multichain "), !named.contains(" anyswap ") else { return false }
         return id.hasPrefix("binance-peg-") || id.hasSuffix("-wormhole") || id.hasPrefix("bridged-") || id.contains("-bridged-")
     }
+
+    /// As versoes de ponte que nunca levam a logo da moeda, mesmo passando na regra de `bridgeParents` (pentest de fechamento
+    /// de 15/12/2026, L3/L4): o emissor delas nao foi confirmado. Cada uma so sai desta lista com o emissor confirmado em duas
+    /// fontes independentes.
+    /// - `bridged-trueusd`: a TUSD (o emissor da TrueUSD nao responde pelas versoes de ponte; inclui a Binance-Peg TUSD da
+    ///   BNB Chain `0x14016e85…`, que esta nesta entrada);
+    /// - `stargate-bridged-usdt0` (a USDT0 da Stargate na Base, `0x102d758f…`) e `bridged-wbtc` (a da Celo, `0xd629eb00…`):
+    ///   a revisao de 08/12/2026 nao confirmou;
+    /// - `bridged-nxpc`, `bridged-wavax`, `celer-bridged-wavax-linea`, `celer-bridged-wbnb-linea`,
+    ///   `stargate-bridged-shell-avalanche`, `layerzero-bridged-sei`, `bridged-sttia-hyperlane`, `superbridge-bridged-scrvusd`,
+    ///   `ava-foundation-bridged-ava-bsc`: ponte de terceiro ou emissor sem confirmacao.
+    static let deniedBridges: Set<String> = [
+        "bridged-trueusd",
+        "stargate-bridged-usdt0",
+        "bridged-wbtc",
+        "bridged-nxpc",
+        "bridged-wavax",
+        "celer-bridged-wavax-linea",
+        "celer-bridged-wbnb-linea",
+        "stargate-bridged-shell-avalanche",
+        "layerzero-bridged-sei",
+        "bridged-sttia-hyperlane",
+        "superbridge-bridged-scrvusd",
+        "ava-foundation-bridged-ava-bsc",
+    ]
+
+    /// As moedas que nunca emprestam a logo a uma versao de ponte (pentest de fechamento de 15/12/2026, L3): a TrueUSD, cujo
+    /// emissor nao responde por nenhuma ponte. Sai daqui so com o emissor confirmado em duas fontes.
+    static let deniedBridgeParents: Set<String> = ["true-usd"]
 
     /// As versoes de ponte oficiais da lista (pedido do dono de 15/12/2026: a logo da moeda achada em outra rede, "e nao so
     /// para a Shiba"; no lugar da lista de uma entrada so, escrita a mao, do pentest de 15/12/2026, D1). A entrada E e a
@@ -208,7 +241,9 @@ public struct CoinList: Sendable {
     ///   concorre (a lista verificada decide de quem e o simbolo, e a copia nem entra na conta); senao, todas as da lista
     ///   embarcada. Duas casando: nenhuma;
     /// - P passa nas conferencias (`coin(id:)` aceitaria) e nao e nativa nem stablecoin da lista (`CoinCatalog.staysHome`):
-    ///   essas nunca entram por contrato em outra rede, e a logo delas tambem nao.
+    ///   essas nunca entram por contrato em outra rede, e a logo delas tambem nao;
+    /// - E nao esta em `deniedBridges` e P nao esta em `deniedBridgeParents` (emissor sem confirmacao, pentest de fechamento
+    ///   de 15/12/2026, L3/L4).
     ///
     /// O contrato que liga (E tem exatamente o contrato achado, nesta rede) e conferido em `ties`. O conjunto que esta regra
     /// aceita na lista de agora esta escrito no teste (`CoinListBridgeTests`): gerar a lista de novo e mudar o conjunto
@@ -217,7 +252,7 @@ public struct CoinList: Sendable {
         let shaped = entries.filter { entry in
             // O simbolo protegido vale aqui (a Binance-Peg SHIB tem o simbolo da SHIB da lista verificada): e a moeda P, de
             // simbolo igual, que precisa passar por `acceptable`. Do texto de E, so o limpo (sem link, isca, escondido).
-            bridgeShaped(entry.id) && CoinCatalog.isValidID(entry.id)
+            bridgeShaped(entry.id, name: entry.name) && CoinCatalog.isValidID(entry.id)
                 && !entry.symbol.trimmingCharacters(in: .whitespaces).isEmpty && !entry.name.trimmingCharacters(in: .whitespaces).isEmpty
                 && TokenSafety.textReasons(symbol: entry.symbol, name: entry.name).isEmpty
                 && entry.contracts.contains { chainID, contract in
@@ -230,12 +265,13 @@ public struct CoinList: Sendable {
         guard !shaped.isEmpty else { return [:] }
         let symbols = Set(shaped.map(\.foldedSymbol))
         var sameSymbol: [String: [Entry]] = [:]
-        for entry in entries where symbols.contains(entry.foldedSymbol) && !bridgeShaped(entry.id) {
+        for entry in entries where symbols.contains(entry.foldedSymbol) && !bridgeShaped(entry.id, name: entry.name) {
             sameSymbol[entry.foldedSymbol, default: []].append(entry)
         }
         var out: [String: String] = [:]
         for bridge in shaped {
-            guard let pool = sameSymbol[bridge.foldedSymbol] else { continue }
+            // A ponte sem emissor confirmado nao liga nada (`deniedBridges`, L3/L4).
+            guard !deniedBridges.contains(bridge.id), let pool = sameSymbol[bridge.foldedSymbol] else { continue }
             let listed = pool.filter { CoinCatalog.listedIDs.contains($0.id) }
             let rivals = listed.isEmpty ? pool : listed
             let name = words(bridge.name)
@@ -251,7 +287,7 @@ public struct CoinList: Sendable {
             guard Set(related.map(\.id)).count == 1, let parent = related.first, parent.id != bridge.id,
                   CoinCatalog.isValidID(parent.id),
                   CoinCatalog.acceptable(id: parent.id, symbol: parent.symbol, name: parent.name) != nil,
-                  !CoinCatalog.staysHome(parent.id)
+                  !CoinCatalog.staysHome(parent.id), !deniedBridgeParents.contains(parent.id)
             else { continue }
             out[bridge.id] = parent.id
         }

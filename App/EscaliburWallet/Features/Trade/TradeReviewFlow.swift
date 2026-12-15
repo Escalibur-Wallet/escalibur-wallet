@@ -1208,10 +1208,14 @@ struct TradeReviewFlow: View {
             error = reason
             return
         }
+        // Pentest de 15/12/2026, F2: a epoca do travar deste envio; o POST a 1inch so sai com ela igual (conferida depois da vez,
+        // em `transmit`). Pentest de fechamento de 15/12/2026, I1: lida ANTES de assinar (na quente e na fria), e nao depois:
+        // travar e destravar durante a assinatura tambem segura a parte da 1inch.
+        let sendEpoch = session.lockEpoch
         // A carteira fria: o mesmo plano, as mesmas conferencias de antes, e quem confirma e o dono no aparelho (PIN, revisao,
         // a passphrase so la, e o deslizar). Sem voz, Face ID nem passphrase no app.
         if signsOnCold {
-            await startCold(plan, engine: engine)
+            await startCold(plan, engine: engine, sendEpoch: sendEpoch)
             return
         }
         // Cancelar nao tira valor da carteira: a voz fica para o que tira.
@@ -1250,14 +1254,14 @@ struct TradeReviewFlow: View {
             stage = .review
             return
         }
-        await transmit(signed, plan: plan, engine: engine)
+        await transmit(signed, plan: plan, engine: engine, sendEpoch: sendEpoch)
     }
 
     /// Um pedido por transacao do plano (a autorizacao, o embrulho, a troca ou a ordem EIP-712, o cancelamento), com a carteira
     /// do aparelho de que as contas foram lidas. O que volta e conferido contra o plano (`ColdOrderCheck`), e so depois de
     /// todas as assinaturas conferidas o envio normal da tela transmite: os avisos, a renovacao, a edicao e o acompanhamento
     /// sao os mesmos da quente.
-    private func startCold(_ plan: SigningPlan, engine: any TradeEngine) async {
+    private func startCold(_ plan: SigningPlan, engine: any TradeEngine, sendEpoch: Int) async {
         guard let wallet = session.selectedWallet, wallet.id == plan.walletID else { return }
         // A rede que o aparelho nao tem (Unichain, Sonic, X Layer): ele nao mostraria a rede nem os tokens dela.
         guard ColdOrderBuilder.deviceKnows(plan.chain) else {
@@ -1267,7 +1271,7 @@ struct TradeReviewFlow: View {
         // A ordem da 1inch (so nela ou junto com a CoW): so pelo lote, em que o aparelho monta a ordem inteira sozinho (registro 13).
         // O cancelamento fora da cadeia da CoW nao e ordem da 1inch: segue um a um, como a ordem da CoW (`ColdBatch.isRequired`).
         if ColdBatch.isRequired(for: plan) {
-            await startColdBatch(plan, wallet: wallet, engine: engine)
+            await startColdBatch(plan, wallet: wallet, engine: engine, sendEpoch: sendEpoch)
             return
         }
         let orders: [ColdOrder]
@@ -1309,7 +1313,7 @@ struct TradeReviewFlow: View {
                 error = closed
                 return
             }
-            Task { await transmit(signed, plan: plan, engine: engine) }
+            Task { await transmit(signed, plan: plan, engine: engine, sendEpoch: sendEpoch) }
         } onClose: {
             coldSign = nil
         }
@@ -1317,7 +1321,7 @@ struct TradeReviewFlow: View {
 
     /// O plano inteiro num lote da Escalibur Cold (a ordem da 1inch so vai assim). As assinaturas voltam conferidas
     /// (`ColdBatch.signed`) e postas na ordem do plano antes do envio de sempre.
-    private func startColdBatch(_ plan: SigningPlan, wallet: WalletMeta, engine: any TradeEngine) async {
+    private func startColdBatch(_ plan: SigningPlan, wallet: WalletMeta, engine: any TradeEngine, sendEpoch: Int) async {
         // As ordens da 1inch do plano, como o motor as montou (com os termos da taxa): o lote refaz cada uma como o aparelho
         // (`ColdBatch.rebuild`) e so segue com o digesto igual ao revisado. O aparelho tem de montar a 1inch (2.13.1.6).
         let oneInchOrders = await engine.oneInchOrders(plan: plan)
@@ -1341,7 +1345,7 @@ struct TradeReviewFlow: View {
                 error = closed
                 return
             }
-            Task { await transmit(inOrder, plan: plan, engine: engine) }
+            Task { await transmit(inOrder, plan: plan, engine: engine, sendEpoch: sendEpoch) }
         } onClose: {
             coldSign = nil
         }
@@ -1357,7 +1361,9 @@ struct TradeReviewFlow: View {
     /// ter se perdido depois de a rede (ou a CoW) receber. A tela diz isso e so oferece
     /// enviar de novo os mesmos bytes, que tem o mesmo id e nao pagam duas vezes.
     /// `resending`: o "Enviar de novo" de um envio incerto; a ordem pode ja estar num livro, e o "Cancelar" nao e oferecido.
-    private func transmit(_ signed: [SignedTransaction], plan: SigningPlan, engine: any TradeEngine, resending: Bool = false) async {
+    /// `sendEpoch`: a epoca do travar lida antes de assinar (o reenvio, que nao assina: a do toque).
+    private func transmit(_ signed: [SignedTransaction], plan: SigningPlan, engine: any TradeEngine, sendEpoch: Int,
+                          resending: Bool = false) async {
         // A epoca dos avisos antes de tudo: um apagar tudo durante o envio nao acompanha a ordem (decima primeira
         // passada), e a leitura, que espera o ator, fica antes da trava, e nao entre ela e o envio (decima segunda).
         let noticeEpoch = await LimitOrderWatch.shared.currentEpoch()
@@ -1369,8 +1375,8 @@ struct TradeReviewFlow: View {
             stage = unsureSigned == nil ? .review : .unsure
             return
         }
-        // Pentest de 15/12/2026, F2: a epoca do travar deste envio; o POST a 1inch so sai com ela igual (conferida depois da vez).
-        let sendEpoch = session.lockEpoch
+        // Pentest de 15/12/2026, F2: o POST a 1inch so sai com a epoca do travar igual a `sendEpoch` (conferida depois da vez,
+        // em `sameSession`); I1: ela vem lida de antes da assinatura.
         // Pentest de 15/12/2026, N1: o cancelamento (o Cancelar, ou a etapa 1 do Editar e do Renovar) de uma ordem que ja esta
         // numa troca em curso (o lote, outra tela) nao sai: a troca em curso ainda pode criar a nova no lugar dela. Antes da fila
         // de nonces, para nada ficar anotado.
@@ -1874,7 +1880,8 @@ struct TradeReviewFlow: View {
             }
             PrimaryButton(title: String(localized: "Enviar de novo")) {
                 guard let signed = unsureSigned, let plan, let engine else { return }
-                Task { await transmit(signed, plan: plan, engine: engine, resending: true) }
+                let sendEpoch = session.lockEpoch
+                Task { await transmit(signed, plan: plan, engine: engine, sendEpoch: sendEpoch, resending: true) }
             }
             .padding(.top, Space.sm)
             TertiaryButton(title: String(localized: "Fechar e acompanhar na Atividade")) { onClose(true) }.frame(maxWidth: .infinity)
