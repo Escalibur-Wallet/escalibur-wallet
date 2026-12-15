@@ -30,8 +30,8 @@
     }
   },
   "notasDaVersao": {
-    "en-US": "Limit orders: you can now create the same order in the other book (CoW or 1inch) right from the order details. Cleaner order details, and \"redo when it expires\" is on by default. New contract reading, a clearer notice for tokens that charge a fee on transfer, and sharper logos.",
-    "pt-BR": "Ordens limite: agora dá para criar a mesma ordem no outro livro (CoW ou 1inch) direto nos detalhes da ordem. Detalhes da ordem mais limpos e \"refazer quando vencer\" ligado por padrão. Nova leitura de contrato, aviso mais claro para tokens com taxa na transferência e logos mais nítidas."
+    "en-US": "Renew all limit orders at once: cancel and recreate them in CoW, 1inch or both, with one signature per book. Faster sending to both books. Paste a token contract in any search to find the coin. Free balance now counts open orders correctly. Prices stay visible when a source is slow, and more bridged coins show their logo.",
+    "pt-BR": "Renovar todas as ordens limite de uma vez: cancela e recria na CoW, na 1inch ou nas duas, com uma assinatura por livro. Envio mais rápido para os dois livros. Cole o contrato de um token em qualquer busca para achar a moeda. O saldo livre agora conta as ordens abertas certo. Os preços continuam visíveis quando uma fonte demora, e mais moedas de ponte mostram a logo."
   },
   "icone": "build/loja-android/grafico/icone-512-lima.png"
 }
