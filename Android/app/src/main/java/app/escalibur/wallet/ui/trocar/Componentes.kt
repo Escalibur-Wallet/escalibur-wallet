@@ -977,7 +977,8 @@ internal fun FolhaDeTokens(controle: ControleDaTroca, vende: Boolean, r: Retrato
                 items(achadosAqui, key = { "aqui-" + it.getJSONObject("ativo").getString("id") }) { opcao ->
                     val ativo = AtivoRecebivel.de(opcao.getJSONObject("ativo"))
                     // A logo da moeda que as duas fontes confirmaram neste contrato (a SHIB na Binance-Peg da BNB Chain), pela
-                    // regra do nucleo (`TokenLogoPolicy`, sem alto risco, suspeita nem imitacao), so a do pacote (14/12/2026).
+                    // regra do nucleo (`TokenLogoPolicy`, sem alto risco, suspeita nem imitacao), so a do pacote (14/12/2026), e so
+                    // com o contrato na propria moeda ou numa ponte oficial dela pela lista embarcada (`CoinList.bridges`, 15/12/2026).
                     LinhaDaBuscaNaRede(ativo, logo = opcao.opcional("logoConfirmada")) {
                         if (opcao.getBoolean("pronta")) {
                             fechar { aoComprarDaBusca?.invoke(ativo.rede, ativo.id) }
@@ -1005,8 +1006,10 @@ internal fun FolhaDeTokens(controle: ControleDaTroca, vende: Boolean, r: Retrato
                     // A logo: so a do pacote da moeda da lista de dentro do app (`moeda`), nunca baixada antes do toque; sem ela no
                     // pacote, as letras. Antes ficavam sempre as letras; o dono pediu a logo (14/12/2026). O nome e a logo vem da
                     // mesma lista confiavel que vai dentro do app, nada sai do celular por eles, e o selo de nao verificada continua.
-                    // Pentest de 15/12/2026, D1: so a logo que o nucleo da (`logo`, `TradeCatalog.Suggestion.logoID`): um contrato
-                    // candidato so, que a lista embarcada reconhece como esta moeda. Sem o campo, ou com dois candidatos, as letras.
+                    // So a logo que o nucleo da (`logo`, `TradeCatalog.Suggestion.logoID`): desde 15/12/2026 (pedido do dono, a da
+                    // SHIB na BNB Chain tinha voltado para as letras) a da moeda sugerida com qualquer numero de candidatos, porque a
+                    // linha sugere a moeda e nenhum contrato foi escolhido ainda; o contrato so entra depois do toque, pelas duas
+                    // fontes. Sem o campo (alto risco ou imitacao num candidato), as letras.
                     val logoDaSugerida = if (sugerida.isNull("logo")) null else sugerida.optString("logo").takeIf { it.isNotEmpty() }
                     LinhaDaBuscaNaRede(ativo, logo = logoDaSugerida, nota = nota, conferindo = conferindo == id) {
                         if (conferindo != null) return@LinhaDaBuscaNaRede

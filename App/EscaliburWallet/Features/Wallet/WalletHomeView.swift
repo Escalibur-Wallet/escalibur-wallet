@@ -349,6 +349,7 @@ struct WalletHomeView: View {
     private var statusBanners: some View {
         if portfolio.offline, let updated = portfolio.lastUpdated {
             Banner(kind: .neutral, title: String(localized: "Sem internet. Valores de \(Fmt.relative(updated, inSentence: true))."))
+                .flatStyle()
                 .padding(.horizontal, Space.gutter).padding(.top, Space.lg)
         } else if portfolio.offline {
             // Sem cache nenhum (primeira abertura, carteira recem importada): sem este
@@ -357,6 +358,7 @@ struct WalletHomeView: View {
                    actionTitle: String(localized: "Tentar de novo")) {
                 Task { await portfolio.refresh(wallet, session: session) }
             }
+            .flatStyle()
             .padding(.horizontal, Space.gutter).padding(.top, Space.lg)
         } else if let failed = portfolio.unreadChains.first, !portfolio.offline {
             // Tambem a rede que leu, mas nao um token da lista (`ChainBalance.carried`, pentest de 15/12/2026, D12).
@@ -364,6 +366,7 @@ struct WalletHomeView: View {
                    actionTitle: String(localized: "Tentar de novo")) {
                 Task { await portfolio.refresh(wallet, session: session) }
             }
+            .flatStyle()
             .padding(.horizontal, Space.gutter).padding(.top, Space.lg)
         } else if portfolio.showsStalePrices, let since = portfolio.staleQuotesSince {
             // Algum preco do total e o ultimo conhecido, de mais de 20 minutos (a fonte nao respondeu por ele agora): o total
@@ -372,6 +375,7 @@ struct WalletHomeView: View {
                    message: String(localized: "Mostrando os preços de \(Fmt.stamp(since))."), actionTitle: String(localized: "Tentar de novo")) {
                 Task { await portfolio.refresh(wallet, session: session) }
             }
+            .flatStyle()
             .padding(.horizontal, Space.gutter).padding(.top, Space.lg)
             .accessibilityIdentifier("carteira-precos-desatualizados")
         }

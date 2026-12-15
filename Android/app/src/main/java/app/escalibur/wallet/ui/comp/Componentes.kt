@@ -85,13 +85,16 @@ fun Faixa(
     tipo: TipoDeFaixa, titulo: String, modifier: Modifier = Modifier, mensagem: String? = null,
     /** Sem fundo nem contorno, com o icone no meio da altura do texto (pedido do dono, 27/10/2026). */
     simples: Boolean = false,
+    /** Sem fundo nem contorno, com o icone no alto: os avisos de estado da Carteira (pedido do dono, 15/12/2026). Antes da
+     * acao: quem chama com a acao no fim, fora dos parenteses, continua valendo. */
+    semFundo: Boolean = false,
     tituloDaAcao: String? = null, acao: (() -> Unit)? = null,
 ) {
     val forma = RoundedCornerShape(Raio.cartao)
     Row(
         modifier
             .fillMaxWidth()
-            .then(if (simples) Modifier else Modifier
+            .then(if (simples || semFundo) Modifier else Modifier
                 .clip(forma)
                 .background(
                     when (tipo) {

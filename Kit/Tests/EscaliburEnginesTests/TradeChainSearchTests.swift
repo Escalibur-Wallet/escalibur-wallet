@@ -451,9 +451,15 @@ struct TradeChainSearchTests {
         #expect(TradeChainSearchStub.requests.count == 3)
     }
 
-    // MARK: A logo da moeda so com o contrato ligado a ela (pentest de 15/12/2026, D1)
+    // MARK: A logo da moeda so com o contrato ligado a ela (pentest de 15/12/2026, D1; pontes oficiais em geral, pedido do dono de 15/12/2026)
 
-    @Test("D1: a Binance-Peg SHIB (ponte conhecida da SHIB na lista embarcada) leva a logo da SHIB; a da Wormhole nao")
+    static let linea = Chain.find("linea")!
+    /// A UNI da Linea pela ponte oficial ("Linea Bridged UNI", id `linea-bridged-uni-linea` na lista embarcada).
+    static let lineaUNI = "0x636b22bc471c955a8db60f28d4795066a8201fa3"
+    /// A UNI que a carteira tem na Ethereum (da lista verificada).
+    static var heldUNI: Asset { TokenRegistry.tokens.first { $0.chainID == "ethereum" && $0.coingeckoID == "uniswap" }! }
+
+    @Test("A Binance-Peg SHIB e a SHIB da Wormhole (pontes oficiais pela regra da lista embarcada) levam a logo da SHIB")
     func logoTiedBridge() async throws {
         let list = try Self.catalog()
         TradeChainSearchStub.set(try Self.shibAnswers())
@@ -465,22 +471,59 @@ struct TradeChainSearchTests {
         #expect(find.logoTrusted && find.logoCoinID == "shiba-inu")
         #expect(TokenLogoPolicy.logoID(for: find.option.asset, catalog: list, memory: ContractReadingMemory(), tiedCoinID: find.logoCoinID)
                 == "shiba-inu")
-        // O CoinPaprika apontando a SHIB da Wormhole (outra entrada de mesmo simbolo, fora das pontes conhecidas): a compra segue
-        // como antes (aceito pelo dono em 10/12/2026), sem a logo da SHIB.
+        // O CoinPaprika apontando a SHIB da Wormhole: desde 15/12/2026 ela e ponte oficial pela regra (`CoinList.bridges`, o
+        // id `shiba-inu-wormhole` com "Shiba Inu" no nome), e leva a logo da SHIB tambem. A compra segue como antes.
+        #expect(list.bridges["shiba-inu-wormhole"] == "shiba-inu")
         let gecko = Self.coin("shiba-inu", [], symbol: "SHIB", name: "Shiba Inu")
         let wormhole = CoinSources(gecko: gecko, paprika: Self.coin("paprika:shib-shiba-inu", [.init(chainID: "bnb", contract: Self.wormholeSHIB)],
                                                                     symbol: "SHIB", name: "Shiba Inu"))
         let other = try #require(TradeCatalog.onChainFind(coinID: "shiba-inu", chain: Self.bnb, sources: wormhole,
                                                           local: list.coin(id: "shiba-inu"), list: list, custom: [], exclude: nil))
-        #expect(!other.logoTrusted && other.logoCoinID == nil)
-        #expect(!list.ties(contract: Self.wormholeSHIB, chain: Self.bnb, to: "shiba-inu"))
-        #expect(TokenLogoPolicy.logoID(for: other.option.asset, catalog: list, memory: ContractReadingMemory(), tiedCoinID: other.logoCoinID) == nil)
+        #expect(other.logoTrusted && other.logoCoinID == "shiba-inu")
+        #expect(list.ties(contract: Self.wormholeSHIB, chain: Self.bnb, to: "shiba-inu"))
+        #expect(TokenLogoPolicy.logoID(for: other.option.asset, catalog: list, memory: ContractReadingMemory(), tiedCoinID: other.logoCoinID)
+                == "shiba-inu")
+        // A copia de mesmo simbolo na lista de verdade ("SHIBA ON BASE", id sem marca de ponte), apontada pelo CoinPaprika na
+        // Base: confirma a compra pelas duas fontes como antes, mas fica com as letras.
+        let copyBase = "0xfca95aeb5bf44ae355806a5ad14659c940dc6bf7"
+        let base = CoinSources(gecko: gecko, paprika: Self.coin("paprika:shib-shiba-inu", [.init(chainID: "base", contract: copyBase)],
+                                                               symbol: "SHIB", name: "Shiba Inu"))
+        let copy = try #require(TradeCatalog.onChainFind(coinID: "shiba-inu", chain: Self.base, sources: base,
+                                                         local: list.coin(id: "shiba-inu"), list: list, custom: [], exclude: nil))
+        #expect(!copy.logoTrusted && copy.logoCoinID == nil)
+        #expect(TokenLogoPolicy.logoID(for: copy.option.asset, catalog: list, memory: ContractReadingMemory(), tiedCoinID: copy.logoCoinID) == nil)
     }
 
-    @Test("D1: a copia de mesmo simbolo confirma a compra pelas duas fontes, mas fica com as letras; o CoinGecko de agora na moeda liga")
+    @Test("Pontes em geral: a UNI da Linea (\"Linea Bridged UNI\") leva a logo da Uniswap, na sugestao e na achada")
+    func logoGeneralBridge() throws {
+        let list = try Self.catalog()
+        #expect(TradeCatalog.buysUnlisted(Self.linea))
+        #expect(list.bridges["linea-bridged-uni-linea"] == "uniswap")
+        #expect(list.ties(contract: Self.lineaUNI, chain: Self.linea, to: "uniswap"))
+        // A sugestao sem rede: "Uniswap · Linea", um candidato (a ponte), com a logo da Uniswap.
+        let suggestion = try #require(TradeCatalog.nearby([Self.heldUNI], query: "uni", chain: Self.linea, list: list, custom: [], exclude: nil).first)
+        #expect(suggestion.coinID == "uniswap" && suggestion.candidates == [Self.lineaUNI])
+        #expect(suggestion.logoID(list: list, memory: ContractReadingMemory()) == "uniswap")
+        // A achada depois do toque: o CoinGecko de agora sem a UNI na Linea, o CoinPaprika no contrato da ponte, que a lista
+        // embarcada tem na ponte oficial da Uniswap: a logo da Uniswap.
+        let sources = CoinSources(gecko: Self.coin("uniswap", [], symbol: "UNI", name: "Uniswap"),
+                                  paprika: Self.coin("paprika:uni-uniswap", [.init(chainID: "linea", contract: Self.lineaUNI)],
+                                                     symbol: "UNI", name: "Uniswap"))
+        let find = try #require(TradeCatalog.onChainFind(coinID: "uniswap", chain: Self.linea, sources: sources,
+                                                         local: list.coin(id: "uniswap"), list: list, custom: [], exclude: nil))
+        #expect(find.logoTrusted && find.logoCoinID == "uniswap")
+        #expect(TokenLogoPolicy.logoID(for: find.option.asset, catalog: list, memory: ContractReadingMemory(), tiedCoinID: find.logoCoinID)
+                == "uniswap")
+        // Nunca baixada: so a do pacote (`TokenLogoPolicy.source`; sem o arquivo, as letras).
+        #expect(TokenLogoPolicy.source(for: find.option.asset, catalog: list, memory: ContractReadingMemory(), tiedCoinID: find.logoCoinID) { _ in false }
+                == .letters)
+    }
+
+    @Test("D1: a copia de mesmo simbolo confirma a compra pelas duas fontes, mas fica com as letras; a ponte oficial e o CoinGecko de agora ligam")
     func logoCopyGetsLetters() throws {
         let list = try Self.innerList([("foo-coin", "foo", "Foo Coin", ["ethereum": Self.three]),
-                                       ("foo-copy", "foo", "Foo Copy", ["bnb": Self.one])])
+                                       ("foo-copy", "foo", "Foo Copy", ["bnb": Self.one]),
+                                       ("binance-peg-foo-coin", "foo", "Binance-Peg Foo Coin", ["bnb": Self.two])])
         let paprika = Self.coin("paprika:foo-foo-coin", [.init(chainID: "bnb", contract: Self.one)])
         // O CoinGecko de agora sem a FOO na BNB Chain: a copia (mesmo simbolo) confirma o contrato para a compra, como antes.
         let copy = try #require(TradeCatalog.onChainFind(coinID: "foo-coin", chain: Self.bnb,
@@ -495,6 +538,13 @@ struct TradeChainSearchTests {
         // Mesmo passando o id na mao, a lista embarcada nao reconhece a copia como a FOO.
         #expect(!list.ties(contract: Self.one, chain: Self.bnb, to: "foo-coin"))
         #expect(list.ties(contract: Self.one, chain: Self.bnb, to: "foo-copy"))
+        // A ponte oficial pela regra (`binance-peg-` no id, "Foo Coin" no nome, uma FOO so com esse nome): ligada.
+        #expect(list.bridges == ["binance-peg-foo-coin": "foo-coin"])
+        let pegged = try #require(TradeCatalog.onChainFind(coinID: "foo-coin", chain: Self.bnb,
+                                                           sources: CoinSources(gecko: Self.coin("foo-coin", []),
+                                                                                paprika: Self.coin("paprika:foo-foo-coin", [.init(chainID: "bnb", contract: Self.two)])),
+                                                           local: list.coin(id: "foo-coin"), list: list, custom: [], exclude: nil))
+        #expect(pegged.logoTrusted && pegged.logoCoinID == "foo-coin")
         // O CoinGecko de agora listando o contrato na PROPRIA moeda: ligado.
         let live = try #require(TradeCatalog.onChainFind(coinID: "foo-coin", chain: Self.bnb,
                                                          sources: CoinSources(gecko: Self.coin("foo-coin", [.init(chainID: "bnb", contract: Self.one)]),
@@ -506,22 +556,37 @@ struct TradeChainSearchTests {
                                      local: list.coin(id: "foo-coin"), list: list, custom: [], exclude: nil) == copy.option)
     }
 
-    @Test("D1: a sugestao sem rede so leva a logo com UM candidato que a lista embarcada reconhece como a moeda")
+    @Test("A sugestao sem rede leva a logo da moeda sugerida com qualquer numero de candidatos, com as travas da logo")
     func suggestionLogo() throws {
-        // A SHIB na BNB Chain: dois candidatos (Binance-Peg e Wormhole), as letras.
+        // A SHIB na BNB Chain: dois candidatos (Binance-Peg e Wormhole), a logo da SHIB (pedido do dono, 15/12/2026).
         let list = try Self.catalog()
         let shib = try shibSuggestion(list)
-        #expect(shib.candidates.count == 2 && shib.logoID(list: list) == nil)
-        // Um candidato, e a lista embarcada diz que ele e a propria FOO: a logo da FOO.
+        #expect(shib.candidates.count == 2 && shib.logoID(list: list, memory: ContractReadingMemory()) == "shiba-inu")
+        // Um candidato, a propria FOO: a logo da FOO.
         let fooList = try Self.fooList()
         let foo = try #require(TradeCatalog.nearby([Self.heldFOO], query: "foo", chain: Self.bnb, list: fooList, custom: [], exclude: nil).first)
-        #expect(foo.contract == Self.one && foo.logoID(list: fooList) == "foo-coin")
-        // Um candidato que e de uma copia de mesmo simbolo: as letras.
+        #expect(foo.contract == Self.one && foo.logoID(list: fooList, memory: ContractReadingMemory()) == "foo-coin")
+        // Um candidato que e de uma copia de mesmo simbolo: a linha sugere a FOO (nome e logo da lista embarcada), e o contrato
+        // so entra depois do toque, pela conferencia nas duas fontes; a achada dali segue a regra forte (`logoCopyGetsLetters`).
         let withCopy = try Self.innerList([("foo-coin", "foo", "Foo Coin", ["ethereum": Self.three]),
                                            ("foo-copy", "foo", "Foo Copy", ["bnb": Self.one])])
         let copied = try #require(TradeCatalog.nearby([Self.heldFOO], query: "foo", chain: Self.bnb, list: withCopy, custom: [], exclude: nil).first)
-        #expect(copied.contract == Self.one && copied.logoID(list: withCopy) == nil)
-        // Sem a lista: nada.
+        #expect(copied.contract == Self.one && copied.logoID(list: withCopy, memory: ContractReadingMemory()) == "foo-coin")
+        // Alto risco no leitor de contrato em QUALQUER candidato: as letras.
+        let risky = ContractReadingMemory()
+        let wormholeAsset = Asset(chainID: "bnb", kind: try CustomToken.kind(chain: Self.bnb, address: Self.wormholeSHIB), symbol: "SHIB",
+                                  name: "Shiba Inu", decimals: 0, coingeckoID: nil, isStablecoin: false, origin: .discovered)
+        _ = risky.record(wormholeAsset.id, ContractRisk(findings: [.selfDestruct], subject: .token(listed: false)))
+        #expect(shib.logoID(list: list, memory: risky) == nil)
+        // Imitacao, isca ou moeda que fica em casa (montadas a mao; `nearby` nem as sugere): as letras.
+        for (coinID, symbol, name) in [("shiba-inu", "USDT", "Tether USD"), ("shiba-inu", "SHIB", "Shiba Inu airdrop"), ("dogecoin", "DOGE", "Dogecoin")] {
+            let made = TradeCatalog.Suggestion(coinID: coinID, symbol: symbol, name: name, chainID: "bnb", candidates: shib.candidates)
+            #expect(made.logoID(list: list, memory: ContractReadingMemory()) == nil, "\(symbol) \(name)")
+        }
+        // Moeda que a lista embarcada nao tem, ou sem a lista: nada.
+        let unknown = TradeCatalog.Suggestion(coinID: "moeda-que-nao-existe-na-lista-0", symbol: "SHIB", name: "Shiba Inu", chainID: "bnb",
+                                              candidates: shib.candidates)
+        #expect(unknown.logoID(list: list, memory: ContractReadingMemory()) == nil)
         #expect(foo.logoID(list: nil) == nil)
     }
 }

@@ -3041,7 +3041,8 @@ final class Troca: @unchecked Sendable {
         let redeNome: String
         let redeCoingecko: String
         let contrato: String?
-        /// O logo da moeda (`Suggestion.logoID`), que a linha da sugestao no Kotlin le.
+        /// O logo da moeda sugerida (`Suggestion.logoID`), que a linha da sugestao no Kotlin le, so do pacote: com qualquer
+        /// numero de candidatos desde 15/12/2026 (pedido do dono), nil com alto risco ou imitacao num candidato.
         let logo: String?
     }
 

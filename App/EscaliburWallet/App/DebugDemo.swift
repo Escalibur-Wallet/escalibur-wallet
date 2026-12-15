@@ -447,11 +447,16 @@ enum DebugDemo {
             // `-tela escolher-token -busca <texto>`: a troca de agora vendendo USDT na BNB Chain, com a lista do que comprar ja
             // aberta e o texto ja digitado (`TokenPickerSheet`). 1 milhao de SHIB de exemplo na Ethereum, so na tela, para a
             // sugestao "Shiba Inu · BNB Chain" sair da lista de dentro do app, sem rede. Com um contrato em `-busca`, as linhas
-            // do contrato colado (14/12/2026).
+            // do contrato colado (14/12/2026). Com `-rede <rede>` (15/12/2026), vendendo USDC (ou USDT) daquela rede, e com 100
+            // UNI de exemplo na Ethereum tambem, para a sugestao "Uniswap · Linea" (a ponte oficial da Uniswap na Linea).
             case "escolher-token":
                 router.tab = .trade
                 if let shib = TokenRegistry.tokens.first(where: { $0.chainID == "ethereum" && $0.coingeckoID == "shiba-inu" }) {
                     portfolio?.debugHoldings["ethereum"] = [Holding(asset: shib, amount: BigUInt(1_000_000) * BigUInt.power(of: 10, 18))]
+                }
+                if DemoContractReading.argument("-rede") != nil,
+                   let uni = TokenRegistry.tokens.first(where: { $0.chainID == "ethereum" && $0.coingeckoID == "uniswap" }) {
+                    portfolio?.debugHoldings["ethereum", default: []].append(Holding(asset: uni, amount: BigUInt(100) * BigUInt.power(of: 10, 18)))
                 }
             case "atividade": router.tab = .activity
             case "ajustes": router.tab = .settings

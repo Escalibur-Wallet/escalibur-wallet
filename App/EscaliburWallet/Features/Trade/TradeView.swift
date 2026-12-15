@@ -600,10 +600,14 @@ struct TradeView: View {
             }
             // `-tela escolher-token -busca <texto>`: vendendo USDT na BNB Chain, com a lista do que comprar aberta um instante
             // depois, ja com o texto (`TokenPickerSheet`), sem tocar (14/12/2026).
+            // Com `-rede <rede>` (15/12/2026), vendendo o USDC (ou o USDT) daquela rede.
             if DebugDemo.screen == "escolher-token", picking == nil, model.amountText.isEmpty {
-                model.reset(to: .bnb)
-                model.sell = TokenRegistry.tokens.first { $0.chainID == "bnb" && $0.symbol == "USDT" }
-                model.buy = .native(.bnb)
+                let demoChain = DemoContractReading.argument("-rede").flatMap(Chain.find) ?? .bnb
+                model.reset(to: demoChain)
+                model.sell = demoChain == .bnb ? TokenRegistry.tokens.first { $0.chainID == "bnb" && $0.symbol == "USDT" }
+                    : TokenRegistry.tokens.first { $0.chainID == demoChain.id && $0.symbol == "USDC" }
+                        ?? TokenRegistry.tokens.first { $0.chainID == demoChain.id && $0.symbol == "USDT" }
+                model.buy = .native(demoChain)
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(1_200))
                     picking = .buy
@@ -2760,7 +2764,8 @@ struct TokenPickerSheet: View {
                             ForEach(found) { option in
                                 // A logo da moeda que as duas fontes confirmaram neste contrato (a SHIB na Binance-Peg da BNB Chain;
                                 // 14/12/2026), pela regra de `TokenLogoPolicy`: so a embarcada, nunca com alto risco, suspeita ou imitacao,
-                                // e so com o contrato ligado a moeda por um fato mais forte (`logoCoinID`; pentest de 15/12/2026, D1).
+                                // e so com o contrato ligado a moeda por um fato mais forte (`logoCoinID`; pentest de 15/12/2026, D1):
+                                // a propria moeda, ou uma ponte oficial dela pela regra da lista embarcada (`CoinList.bridges`, 15/12/2026).
                                 row(option.asset, showsNetwork: true, tiedCoinID: foundHere?.finds.first { $0.id == option.id }?.logoCoinID) {
                                     if option.ready { onPick(option.asset) } else { addingFound = option }
                                 }
@@ -3004,11 +3009,12 @@ struct TokenPickerSheet: View {
     /// verificada; o contrato, quando ha mais de um candidato, so sai da conferencia. `status`: a frase da conferencia embaixo
     /// do nome.
     ///
-    /// A logo: so a que vai dentro do app, e so quando a sugestao tem UM contrato candidato que a lista embarcada reconhece
-    /// como esta mesma moeda (`Suggestion.logoID`, pentest de 15/12/2026, D1); com dois ou mais candidatos (a SHIB na BNB
-    /// Chain), ou sem o arquivo no pacote, as letras. O dono pediu a logo em 14/12/2026; nada e baixado por ela antes do toque
-    /// (nenhum pedido sai, nada fica guardado), e o selo de nao verificada e o caminho do toque (as duas fontes, o Adicionar
-    /// moeda, o cartao do contrato) sao os mesmos.
+    /// A logo: so a que vai dentro do app, a da moeda sugerida (`Suggestion.logoID`), com qualquer numero de contratos
+    /// candidatos (pedido do dono de 15/12/2026: a da SHIB na BNB Chain tinha voltado para as letras). A linha sugere a moeda,
+    /// e nome e logo vem os dois da lista confiavel de dentro do app; nenhum contrato foi escolhido nem aparece ainda. Sem o
+    /// arquivo no pacote, ou com alto risco ou imitacao num candidato, as letras. Nada e baixado por ela antes do toque
+    /// (nenhum pedido sai, nada fica guardado: `coingeckoID` so com o arquivo no pacote, e sem `remoteURL` nem `logoAsset`),
+    /// e o selo de nao verificada e o caminho do toque (as duas fontes, o Adicionar moeda, o cartao do contrato) sao os mesmos.
     private func suggestionRow(_ suggestion: TradeCatalog.Suggestion, status: String?) -> some View {
         let busy = checking == suggestion.id
         let bundledID = suggestion.logoID(list: EmbeddedCatalog.loaded).flatMap { UIImage(named: "logo-\($0)") != nil ? $0 : nil }

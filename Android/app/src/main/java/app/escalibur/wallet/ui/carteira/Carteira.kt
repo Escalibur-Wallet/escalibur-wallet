@@ -270,10 +270,10 @@ private fun AvisosDeEstado(retrato: Retrato) {
     val atualizado = retrato.atualizado
     when {
         retrato.semRede && atualizado != null ->
-            Faixa(TipoDeFaixa.neutra, t("Sem internet. Valores de %@.", Formato.relativo(atualizado, naFrase = true)), modificador)
+            Faixa(TipoDeFaixa.neutra, t("Sem internet. Valores de %@.", Formato.relativo(atualizado, naFrase = true)), modificador, semFundo = true)
         retrato.semRede ->
             Faixa(TipoDeFaixa.neutra, t("Sem internet. Os saldos aparecem quando a conexão voltar."), modificador,
-                  tituloDaAcao = t("Tentar de novo"), acao = { escopo.launch { Saldos.atualizar(true) } })
+                  tituloDaAcao = t("Tentar de novo"), acao = { escopo.launch { Saldos.atualizar(true) } }, semFundo = true)
         // Pentest de 15/12/2026, F7 (como no iOS): com mais de uma rede nao lida, ate dois nomes e "e mais N", e sem "os outros
         // estao em dia".
         retrato.falhas.isNotEmpty() ->
@@ -283,13 +283,13 @@ private fun AvisosDeEstado(retrato: Retrato) {
                       else -> t("Não foi possível ler o saldo nestas redes: %@, %@ e mais %lld.", retrato.falhas[0], retrato.falhas[1],
                                 retrato.falhas.size - 2)
                   }, modificador,
-                  tituloDaAcao = t("Tentar de novo"), acao = { escopo.launch { Saldos.atualizar(true) } })
+                  tituloDaAcao = t("Tentar de novo"), acao = { escopo.launch { Saldos.atualizar(true) } }, semFundo = true)
         // Algum preco do total e o ultimo conhecido, de mais de 20 minutos: o total usa esse preco e diz de quando ele e, com o
         // mesmo aviso do Mercado (pedido do dono, 15/12/2026).
         retrato.precosDe != null ->
             Faixa(TipoDeFaixa.neutra, t("Sem conexão com os dados de mercado agora."), modificador,
                   mensagem = t("Mostrando os preços de %@.", Formato.carimbo(retrato.precosDe)), tituloDaAcao = t("Tentar de novo"),
-                  acao = { escopo.launch { Saldos.atualizar(true) } })
+                  acao = { escopo.launch { Saldos.atualizar(true) } }, semFundo = true)
     }
 }
 

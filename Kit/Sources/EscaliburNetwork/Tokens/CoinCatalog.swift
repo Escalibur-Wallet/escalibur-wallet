@@ -126,11 +126,15 @@ public struct CoinList: Sendable {
     /// "rede:contrato" (o contrato na forma de `CoinCatalog.shape`, minusculo na EVM) para o id da moeda, so com as mesmas
     /// conferencias de `coin(id:)`: e o reconhecimento sem rede, pela lista que vai dentro do app.
     let byContract: [String: String]
+    /// As versoes de ponte oficiais desta lista: o id da versao de ponte e o id da moeda que ela representa
+    /// (`bridgeParents`, 15/12/2026). Sai so das entradas da propria lista, que vem do pacote do app.
+    public let bridges: [String: String]
 
     public init(data: Data) throws {
         do { entries = try JSONDecoder().decode([Entry].self, from: data) } catch { throw HTTPClient.Failure.decoding("lista de moedas") }
         byID = Dictionary(entries.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         byContract = Self.contractIndex(entries)
+        bridges = Self.bridgeParents(entries)
     }
 
     /// Dois ids com o mesmo contrato na mesma rede (a lista do CoinGecko as vezes repete): vale o de melhor posicao por
@@ -178,21 +182,98 @@ public struct CoinList: Sendable {
         }
     }
 
-    /// As versoes de ponte conhecidas de uma moeda: o id que o CoinGecko da a versao de ponte e o id da moeda que ela
-    /// representa. Lista curta, escrita a mao e revisada (pentest de 15/12/2026): o mesmo simbolo nao basta, porque a copia
-    /// tambem tem o mesmo simbolo. So a ponte emitida por quem opera a ponte entra aqui.
-    public static let knownBridges: [String: String] = [
-        "binance-peg-shib": "shiba-inu",
-    ]
+    /// As marcas que o CoinGecko poe no id da versao atrelada ou de ponte que ele lista a parte da moeda, tiradas dos ids que
+    /// existem na lista embarcada (15/12/2026): `binance-peg-` no comeco (a atrelada da Binance na BNB Chain, como a
+    /// `binance-peg-shib`), `-wormhole` no fim (a da Wormhole, como a `shiba-inu-wormhole`), e `bridged-` no comeco ou
+    /// `-bridged-` no meio (as que o CoinGecko chama de "X Bridged Y", como a `polygon-pos-bridged-weth-polygon-pos` e a
+    /// `arbitrum-bridged-wrapped-eeth`). Lista curta e fechada: um id fora destas marcas nunca e ponte, mesmo com o mesmo
+    /// simbolo (a copia).
+    static func bridgeShaped(_ id: String) -> Bool {
+        // A ponte Multichain quebrou em 2023 e os tokens dela ficaram sem lastro (o CoinGecko escreve "mutlichain" no id):
+        // nunca levam a logo da moeda original (revisao de 15/12/2026).
+        guard !id.hasPrefix("mutlichain-"), !id.hasPrefix("multichain-") else { return false }
+        return id.hasPrefix("binance-peg-") || id.hasSuffix("-wormhole") || id.hasPrefix("bridged-") || id.contains("-bridged-")
+    }
+
+    /// As versoes de ponte oficiais da lista (pedido do dono de 15/12/2026: a logo da moeda achada em outra rede, "e nao so
+    /// para a Shiba"; no lugar da lista de uma entrada so, escrita a mao, do pentest de 15/12/2026, D1). A entrada E e a
+    /// versao de ponte da moeda P quando TUDO vale:
+    ///
+    /// - o id de E tem uma das marcas de `bridgeShaped`, nome e simbolo limpos (`TokenSafety.textReasons`: sem link, isca
+    ///   nem caractere escondido) e contrato numa rede de moeda custom, fora da lista verificada;
+    /// - P tem o mesmo simbolo de E (sem caixa e sem acento) e nao tem marca de ponte;
+    /// - P e a UNICA moeda com esse simbolo cujo nome casa com o de E: o nome de E contem o nome de P ("Shiba Inu (Wormhole)"
+    ///   e "Shiba Inu"), em palavras inteiras, sem caixa, acento nem pontuacao (o nome que e so o simbolo nao conta como
+    ///   nome); sem nenhuma assim, o nome de E contem o simbolo de P ("Binance-Peg SHIB"). Se a lista verificada (`CoinCatalog.listedIDs`) tem moeda com esse simbolo, so ela
+    ///   concorre (a lista verificada decide de quem e o simbolo, e a copia nem entra na conta); senao, todas as da lista
+    ///   embarcada. Duas casando: nenhuma;
+    /// - P passa nas conferencias (`coin(id:)` aceitaria) e nao e nativa nem stablecoin da lista (`CoinCatalog.staysHome`):
+    ///   essas nunca entram por contrato em outra rede, e a logo delas tambem nao.
+    ///
+    /// O contrato que liga (E tem exatamente o contrato achado, nesta rede) e conferido em `ties`. O conjunto que esta regra
+    /// aceita na lista de agora esta escrito no teste (`CoinListBridgeTests`): gerar a lista de novo e mudar o conjunto
+    /// quebra o teste, e alguem confere a mudanca.
+    static func bridgeParents(_ entries: [Entry]) -> [String: String] {
+        let shaped = entries.filter { entry in
+            // O simbolo protegido vale aqui (a Binance-Peg SHIB tem o simbolo da SHIB da lista verificada): e a moeda P, de
+            // simbolo igual, que precisa passar por `acceptable`. Do texto de E, so o limpo (sem link, isca, escondido).
+            bridgeShaped(entry.id) && CoinCatalog.isValidID(entry.id)
+                && !entry.symbol.trimmingCharacters(in: .whitespaces).isEmpty && !entry.name.trimmingCharacters(in: .whitespaces).isEmpty
+                && TokenSafety.textReasons(symbol: entry.symbol, name: entry.name).isEmpty
+                && entry.contracts.contains { chainID, contract in
+                    guard let chain = Chain.find(chainID), CustomToken.supports(chain), !CustomToken.usesIssuer(chain),
+                          let shaped = CoinCatalog.shape(contract, chain: chain)
+                    else { return false }
+                    return !CoinCatalog.listedContracts.contains("\(chain.id):\(shaped)")
+                }
+        }
+        guard !shaped.isEmpty else { return [:] }
+        let symbols = Set(shaped.map(\.foldedSymbol))
+        var sameSymbol: [String: [Entry]] = [:]
+        for entry in entries where symbols.contains(entry.foldedSymbol) && !bridgeShaped(entry.id) {
+            sameSymbol[entry.foldedSymbol, default: []].append(entry)
+        }
+        var out: [String: String] = [:]
+        for bridge in shaped {
+            guard let pool = sameSymbol[bridge.foldedSymbol] else { continue }
+            let listed = pool.filter { CoinCatalog.listedIDs.contains($0.id) }
+            let rivals = listed.isEmpty ? pool : listed
+            let name = words(bridge.name)
+            // Pelo nome primeiro ("Shiba Inu (Wormhole)"); so sem nenhum pelo nome, pelo simbolo ("Binance-Peg SHIB"), que
+            // casaria com toda copia de mesmo simbolo e por isso so resolve quando sobra uma. O nome que e so o simbolo (a
+            // "HYPE" de id `hype-3`, ao lado da Hyperliquid) conta como simbolo: senao a copia ganharia a "Wormhole Bridged HYPE".
+            let byName = rivals.filter { rival in
+                let rivalName = words(rival.name)
+                return rivalName != " " && rivalName != words(rival.symbol) && name.contains(rivalName)
+            }
+            let related = byName.isEmpty ? rivals.filter { words($0.symbol) != " " && name.contains(words($0.symbol)) } : byName
+            // Duas entradas com o mesmo id contam como uma (a primeira, como `byID`); dois ids, nenhuma.
+            guard Set(related.map(\.id)).count == 1, let parent = related.first, parent.id != bridge.id,
+                  CoinCatalog.isValidID(parent.id),
+                  CoinCatalog.acceptable(id: parent.id, symbol: parent.symbol, name: parent.name) != nil,
+                  !CoinCatalog.staysHome(parent.id)
+            else { continue }
+            out[bridge.id] = parent.id
+        }
+        return out
+    }
+
+    /// O texto em palavras, sem caixa, acento nem pontuacao, com um espaco antes e depois: "Binance-Peg SHIB" vira
+    /// " binance peg shib ". Contem outra assim so em palavras inteiras.
+    static func words(_ text: String) -> String {
+        let folded = fold(text).lowercased()
+        let parts = folded.split { !$0.isLetter && !$0.isNumber }
+        return " " + parts.joined(separator: " ") + " "
+    }
 
     /// A lista embarcada liga este contrato a moeda `coinID`: a entrada que tem exatamente este contrato nesta rede e a
-    /// propria moeda, ou uma versao de ponte conhecida dela (`knownBridges`). A moeda de mesmo simbolo qualquer (a copia)
-    /// nao liga nada (pentest de 15/12/2026, D1). E o que deixa a logo de uma moeda num contrato que `coinID(for:)` nao
-    /// reconhece; nunca escolhe contrato.
+    /// propria moeda, ou uma versao de ponte oficial dela (`bridges`, a regra de `bridgeParents`; 15/12/2026). A moeda de
+    /// mesmo simbolo qualquer (a copia) nao liga nada (pentest de 15/12/2026, D1). E o que deixa a logo de uma moeda num
+    /// contrato que `coinID(for:)` nao reconhece; nunca escolhe contrato.
     public func ties(contract: String, chain: Chain, to coinID: String) -> Bool {
         guard CoinCatalog.isValidID(coinID), let shaped = CoinCatalog.shape(contract, chain: chain) else { return false }
         return entries.contains { entry in
-            guard entry.id == coinID || Self.knownBridges[entry.id] == coinID, let listed = entry.contracts[chain.id],
+            guard entry.id == coinID || bridges[entry.id] == coinID, let listed = entry.contracts[chain.id],
                   let other = CoinCatalog.shape(listed, chain: chain)
             else { return false }
             return chain.family == .evm ? other.lowercased() == shaped.lowercased() : other == shaped
@@ -595,6 +676,14 @@ public enum CoinCatalog {
     static let issuerIDs: Set<String> = ["usdt0", "tether-gold-tokens"]
 
     static let listedIDs = Set(TokenRegistry.tokens.compactMap(\.coingeckoID) + Chain.all.map(\.coingeckoID))
+
+    /// A moeda que nunca entra por contrato em outra rede: a nativa de uma rede (o BNB antigo na Ethereum, o TON embrulhado
+    /// na BNB Chain seriam outra coisa com o mesmo nome) e a stablecoin da lista (o simbolo dela e protegido em toda rede).
+    /// Essas vao pela Ponte. A mesma regra da troca (`TradeCatalog.staysHome`) e das versoes de ponte da lista embarcada
+    /// (`CoinList.bridgeParents`, 15/12/2026).
+    public static func staysHome(_ coinID: String) -> Bool {
+        Chain.all.contains { $0.coingeckoID == coinID } || TokenRegistry.tokens.contains { $0.coingeckoID == coinID && $0.isStablecoin }
+    }
 
     /// A plataforma do CoinGecko de cada rede que recebe token por endereco.
     static let chains: [String: Chain] = {

@@ -26,7 +26,7 @@ struct CoinLogo: View {
     var suspicious: Bool = false
     /// A moeda que a busca da troca confirmou pelas duas fontes no contrato de `logoAsset` E que um fato mais forte liga a ele
     /// (`TradeCatalog.OnChainFind.logoCoinID`: o CoinGecko de agora na propria moeda, ou a lista embarcada na moeda ou numa
-    /// ponte conhecida dela; pentest de 15/12/2026, D1): vale so quando a lista embarcada nao reconhece o contrato, so a logo
+    /// ponte oficial dela, `CoinList.bridges`; pentest de 15/12/2026, D1): vale so quando a lista embarcada nao reconhece o contrato, so a logo
     /// embarcada, e com todas as travas de `TokenLogoPolicy`.
     var tiedCoinID: String? = nil
 

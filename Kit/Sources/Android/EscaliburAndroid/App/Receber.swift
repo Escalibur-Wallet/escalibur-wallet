@@ -430,7 +430,8 @@ enum Receber {
             let moeda: String
             /// A logo embarcada que esta linha pode mostrar (`TokenLogoPolicy`, com a moeda que as duas fontes confirmaram no
             /// contrato desta rede, 14/12/2026: a SHIB da BNB Chain): nunca com alto risco, suspeito ou imitacao, e so com o
-            /// contrato ligado a moeda por um fato mais forte (`OnChainFind.logoCoinID`, pentest de 15/12/2026, D1). So a do
+            /// contrato ligado a moeda por um fato mais forte (`OnChainFind.logoCoinID`, pentest de 15/12/2026, D1: a propria
+            /// moeda, ou uma ponte oficial dela pela regra da lista embarcada, `CoinList.bridges`, 15/12/2026). So a do
             /// pacote: a tela nao baixa nada por ela.
             let logoConfirmada: String?
         }

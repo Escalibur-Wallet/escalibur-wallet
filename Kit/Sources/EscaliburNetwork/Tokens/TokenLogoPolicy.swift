@@ -31,7 +31,8 @@ public enum TokenLogoPolicy {
     /// `tiedCoinID` (pedido do dono, 14/12/2026: a SHIB da BNB Chain achada na busca da troca ficava nas letras): a moeda que
     /// a busca da troca na rede da venda confirmou pelas DUAS fontes de agora no contrato desta rede E que um fato mais forte
     /// liga a este contrato: o CoinGecko de agora lista o contrato na propria moeda, ou a lista embarcada o tem na propria
-    /// moeda ou numa versao de ponte conhecida dela (`CoinList.ties`). So de `TradeCatalog.OnChainFind.logoCoinID`, que
+    /// moeda ou numa versao de ponte oficial dela (`CoinList.ties`, com a regra de `CoinList.bridgeParents` desde 15/12/2026,
+    /// pedido do dono). So de `TradeCatalog.OnChainFind.logoCoinID`, que
     /// carrega esse fato (`logoTrusted`). Pentest de 15/12/2026, D1: antes valia o `coinID` de toda achada, e a confirmacao
     /// por "alguma moeda de mesmo simbolo na lista embarcada tem este contrato" (que inclui a copia) deixava o CoinPaprika
     /// sozinho escolher o contrato que ganhava a logo. Vale so quando a lista embarcada nao reconhece o contrato
@@ -50,11 +51,18 @@ public enum TokenLogoPolicy {
         } else {
             return nil
         }
-        if let worst = memory.worstSeen(asset.id), worst.verdict == .high { return nil }
+        return allows(asset, memory: memory) ? id : nil
+    }
+
+    /// As travas de toda logo de token fora da lista, sem olhar de qual moeda: nada com alto risco no leitor de contrato, e
+    /// nada que `TokenSafety.reasons` marque (imitacao, link, isca, caractere escondido). Tambem as da linha da moeda sugerida
+    /// sem rede, em cada contrato candidato (`TradeCatalog.Suggestion.logoID`, 15/12/2026).
+    public static func allows(_ asset: Asset, suspicious: Bool = false, memory: ContractReadingMemory = .session) -> Bool {
+        guard case .token = asset.kind, !suspicious else { return false }
+        if let worst = memory.worstSeen(asset.id), worst.verdict == .high { return false }
         let reasons = TokenSafety.reasons(symbol: asset.symbol, name: asset.name, chainID: asset.chainID, kind: asset.kind,
                                           amount: BigUInt(1), decimals: asset.decimals, unsolicited: false)
-        guard reasons.isEmpty else { return nil }
-        return id
+        return reasons.isEmpty
     }
 
     /// De onde vem a logo deste token: `hasBundled` diz se o app tem o arquivo daquela moeda. A logo da moeda confirmada so

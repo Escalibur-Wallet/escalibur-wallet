@@ -118,8 +118,9 @@ extension TradeCatalog {
         public let option: Option
         /// O contrato esta ligado a ESTA moeda por um fato mais forte que a concordancia das duas fontes (pentest de 15/12/2026,
         /// D1): o CoinGecko de agora lista o contrato na propria moeda, ou a lista embarcada o tem na propria moeda ou numa
-        /// versao de ponte conhecida dela (`CoinList.ties`). A moeda de mesmo simbolo qualquer da lista embarcada (que inclui a
-        /// copia) confirma o contrato para a compra, mas nao empresta a logo: ali o CoinPaprika sozinho escolheria o contrato.
+        /// versao de ponte oficial dela (`CoinList.ties`, com as pontes da regra de `CoinList.bridgeParents` desde 15/12/2026,
+        /// pedido do dono). A moeda de mesmo simbolo qualquer da lista embarcada (que inclui a copia) confirma o contrato para
+        /// a compra, mas nao empresta a logo: ali o CoinPaprika sozinho escolheria o contrato.
         public let logoTrusted: Bool
         public var id: String { option.id }
         /// A moeda que pode emprestar a logo embarcada a este contrato (`TokenLogoPolicy`), so com `logoTrusted`.
@@ -140,9 +141,10 @@ extension TradeCatalog {
 
     /// A moeda que nunca entra por contrato em outra rede: a nativa de uma rede (o BNB antigo na Ethereum, o TON embrulhado
     /// na BNB Chain seriam outra coisa com o mesmo nome) e a stablecoin da lista (o simbolo dela e protegido em toda rede).
-    /// Essas vao pela Ponte.
+    /// Essas vao pela Ponte. A regra fica em `CoinCatalog.staysHome`, a mesma das versoes de ponte da lista embarcada
+    /// (`CoinList.bridgeParents`, 15/12/2026).
     static func staysHome(_ coinID: String) -> Bool {
-        Chain.all.contains { $0.coingeckoID == coinID } || TokenRegistry.tokens.contains { $0.coingeckoID == coinID && $0.isStablecoin }
+        CoinCatalog.staysHome(coinID)
     }
 
     /// As moedas da busca que valem a leitura nas duas fontes: as de simbolo ou nome igual ao texto, na ordem da busca, ou so a
@@ -178,7 +180,7 @@ extension TradeCatalog {
 
     /// O mesmo que `onChain`, com o fato que deixa a logo da moeda neste contrato (`OnChainFind.logoTrusted`, pentest de
     /// 15/12/2026, D1): o CoinGecko de agora lista o contrato na propria moeda (`geckoHere`), ou a lista embarcada liga o
-    /// contrato a ela (`CoinList.ties`: a propria moeda ou uma versao de ponte conhecida). A confirmacao pela moeda de mesmo
+    /// contrato a ela (`CoinList.ties`: a propria moeda ou uma versao de ponte oficial dela). A confirmacao pela moeda de mesmo
     /// simbolo qualquer (`geckoLists`) segue valendo para a compra, sem a logo.
     public static func onChainFind(coinID: String, chain: Chain, sources: CoinSources, local: CatalogCoin?, list: CoinList?,
                                    custom: [Asset], exclude: String?) -> OnChainFind? {
@@ -226,7 +228,7 @@ extension TradeCatalog {
 extension TradeCatalog {
     /// Uma moeda que a carteira tem em outra rede, achada na rede da venda so pela lista do CoinGecko que vai dentro do app.
     /// Nada saiu do aparelho para acha-la. A linha mostra so a moeda e a rede ("Shiba Inu · BNB Chain"), com o selo de nao
-    /// verificada, sem logo baixada e sem preco; nada entra antes da leitura nas duas fontes no toque
+    /// verificada, sem logo baixada (so a do pacote, `logoID`) e sem preco; nada entra antes da leitura nas duas fontes no toque
     /// (`TradeChainSearch.confirm`), e nunca so pela lista de dentro.
     public struct Suggestion: Sendable, Hashable, Identifiable {
         public let coinID: String
@@ -245,17 +247,27 @@ extension TradeCatalog {
         /// Wormhole), e o toque escolhe pelo CoinPaprika, so entre estes.
         public var contract: String? { candidates.count == 1 ? candidates.first : nil }
 
-        /// A logo embarcada que esta linha pode mostrar antes da conferencia do toque, ou nil (as letras). Pentest de
-        /// 15/12/2026, D1: so com UM contrato candidato e a lista embarcada reconhecendo esse contrato como esta mesma moeda
-        /// (`TokenLogoPolicy.logoID`, que passa por `CoinList.coinID(for:)` e por todas as travas: alto risco, imitacao,
-        /// isca). Com dois candidatos (a SHIB na BNB Chain: a Binance-Peg e a da Wormhole) nada diz ainda qual contrato
-        /// entra, e a linha nao pode emprestar a logo da moeda a um deles: as letras.
-        public func logoID(list: CoinList?) -> String? {
-            guard let contract, let chain, let kind = try? CustomToken.kind(chain: chain, address: contract) else { return nil }
-            let asset = Asset(chainID: chainID, kind: kind, symbol: symbol, name: name, decimals: 0, coingeckoID: nil,
-                              isStablecoin: false, origin: .discovered)
-            let id = TokenLogoPolicy.logoID(for: asset, catalog: list)
-            return id == coinID ? id : nil
+        /// O id da moeda cuja logo do PACOTE esta linha mostra antes da conferencia do toque, ou nil (as letras). Pedido do dono
+        /// de 15/12/2026 (a logo tinha sumido de novo da "Shiba Inu · BNB Chain"): a logo da moeda sugerida, com qualquer
+        /// numero de contratos candidatos. A linha sugere a MOEDA, e nome e logo vem os dois da lista confiavel que vai dentro
+        /// do app; nenhum contrato foi escolhido nem aparece ainda, nada e baixado antes do toque (so a logo do pacote: a tela
+        /// confere o arquivo e nunca baixa por ela), o selo de nao verificada e as frases continuam, e o contrato so entra
+        /// depois do toque, pela conferencia nas duas fontes (`TradeChainSearch.confirm`, a regra de `TradeCatalog.onChain`).
+        /// A linha achada depois do toque segue a regra forte (`OnChainFind.logoCoinID`). Continuam as travas de
+        /// `TokenLogoPolicy` em cada candidato: alto risco no leitor de contrato e `TokenSafety.reasons` (imitacao, link, isca,
+        /// caractere escondido) dao as letras. Antes (pentest de 15/12/2026, D1) so com UM candidato que a lista embarcada
+        /// reconhecia como a moeda, e a SHIB na BNB Chain (a Binance-Peg e a da Wormhole) voltava para as letras.
+        public func logoID(list: CoinList?, memory: ContractReadingMemory = .session) -> String? {
+            // `coin(id:)` confere o id (so o formato do CoinGecko) e o nome e simbolo da moeda na lista embarcada.
+            guard let list, let chain, !candidates.isEmpty, !CoinCatalog.staysHome(coinID), list.coin(id: coinID) != nil
+            else { return nil }
+            for contract in candidates {
+                guard let kind = try? CustomToken.kind(chain: chain, address: contract) else { return nil }
+                let asset = Asset(chainID: chainID, kind: kind, symbol: symbol, name: name, decimals: 0, coingeckoID: nil,
+                                  isStablecoin: false, origin: .discovered)
+                guard TokenLogoPolicy.allows(asset, memory: memory) else { return nil }
+            }
+            return coinID
         }
     }
 

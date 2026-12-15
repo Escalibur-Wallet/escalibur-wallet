@@ -16,6 +16,16 @@ struct Banner: View {
     /// Sem fundo nem contorno, com o icone no meio da altura do texto: o aviso que so explica a
     /// tela, como a conferencia do endereco em todo envio (pedido do dono, 27/10/2026).
     var plain = false
+    /// Sem fundo nem contorno, com o icone no alto, ao lado da primeira linha: os avisos de estado da Carteira (sem internet,
+    /// saldo nao lido, precos antigos), que tem titulo, mensagem e acao (pedido do dono, 15/12/2026).
+    var flat = false
+
+    /// O mesmo aviso sem fundo nem contorno (`flat`).
+    func flatStyle() -> Banner {
+        var copy = self
+        copy.flat = true
+        return copy
+    }
 
     var body: some View {
         HStack(alignment: plain ? .center : .top, spacing: Space.sm) {
@@ -39,9 +49,9 @@ struct Banner: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(plain ? 0 : Space.md)
+        .padding(plain || flat ? 0 : Space.md)
         .background {
-            if !plain {
+            if !plain, !flat {
                 RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
                     .fill(background)
                     .overlay(
