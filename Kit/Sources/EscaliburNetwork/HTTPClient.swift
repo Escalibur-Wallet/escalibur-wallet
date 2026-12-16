@@ -249,15 +249,19 @@ public final class HTTPClient: NSObject, @unchecked Sendable {
         do {
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
-                    // A conferencia do silencio e o registro sob a mesma trava: uma tela de
-                    // segredo que abre agora cancela esta tarefa, ou ela nem comeca.
-                    let paused = lock.withLock { () -> Bool in
-                        guard quietHolds == 0 else { return true }
+                    // A conferencia do silencio, a do cancelamento e o registro sob a mesma trava: uma tela de
+                    // segredo que abre agora cancela esta tarefa, ou ela nem comeca. A tarefa cancelada antes de
+                    // chegar aqui (o `onCancel` ja rodou o `task.cancel()`) nao sai, como no `performOnAndroid`: o
+                    // URLSession podia entregar o fim dela antes deste registro, o `didCompleteWithError` nao achava
+                    // ninguem, e quem pediu esperava para sempre (a suite inteira parada em 15/12/2026).
+                    let refused = lock.withLock { () -> Failure? in
+                        if quietHolds > 0 { return .offline }
+                        if Task.isCancelled { return Self.failure(for: URLError(.cancelled)) }
                         transfers[ObjectIdentifier(task)] = Transfer(continuation, task: task, limit: limit, keepsRefusal: keepsRefusal)
-                        return false
+                        return nil
                     }
-                    if paused {
-                        continuation.resume(throwing: Failure.offline)
+                    if let refused {
+                        continuation.resume(throwing: refused)
                         return
                     }
                     task.resume()

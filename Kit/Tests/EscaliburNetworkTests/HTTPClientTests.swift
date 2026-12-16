@@ -177,4 +177,65 @@ struct HTTPClientTests {
         let data = try await quiet.get(URL(string: "https://stub.example/pequeno")!)
         #expect(data == Data("{\"ok\":true}".utf8))
     }
+
+    final class Finished: @unchecked Sendable {
+        private let lock = NSLock()
+        private var total = 0, asCancelled = 0
+        var count: Int { lock.withLock { total } }
+        var cancelled: Int { lock.withLock { asCancelled } }
+        func add(cancelled: Bool) { lock.withLock { total += 1; if cancelled { asCancelled += 1 } } }
+    }
+
+    /// Conta os pedidos que chegaram a sair.
+    final class CountingStub: URLProtocol, @unchecked Sendable {
+        nonisolated(unsafe) private static var started = 0
+        private static let lock = NSLock()
+        static var count: Int { lock.withLock { started } }
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func startLoading() {
+            Self.lock.withLock { Self.started += 1 }
+            guard let url = request.url, let client else { return }
+            client.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:])!,
+                               cacheStoragePolicy: .notAllowed)
+            client.urlProtocol(self, didLoad: Data("{}".utf8))
+            client.urlProtocolDidFinishLoading(self)
+        }
+        override func stopLoading() {}
+    }
+
+    /// O pedido de uma tarefa ja cancelada (a fonte que a leitura agrupada largou bem quando ia sair, 15/12/2026): o
+    /// `onCancel` rodava o `task.cancel()` antes do registro, o URLSession podia entregar o fim antes dele, e quem pediu
+    /// esperava para sempre (cerca de 1 em 1.700 na sonda; a suite inteira parou num deles). Agora nem sai, e termina na
+    /// hora, com o erro do cancelado de sempre, como no caminho do Android.
+    @Test("Pedido de tarefa ja cancelada: termina na hora, como cancelado, e nao sai do aparelho")
+    func cancelledBeforeStart() async throws {
+        let client = HTTPClient(protocolClasses: [CountingStub.self], allowedHosts: ["stub.example"])
+        let url = URL(string: "https://stub.example/x")!
+        // Oito de cada vez (assim o pedido preso aparecia na sonda; todos de uma vez, nao), em tarefas soltas e nao num
+        // grupo: o pedido preso para sempre nao prende o teste (o grupo esperaria por ele), e o teste falha em vez de parar a
+        // suite. O prazo so conta se algum ficar preso; com todos terminando, cada rodada sai assim que o ultimo termina.
+        let finished = Finished()
+        var launched = 0
+        for _ in 0..<2_500 {
+            for _ in 0..<8 {
+                launched += 1
+                Task {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    var cancelled = false
+                    do { _ = try await client.post(url, json: Data("{}".utf8)) } catch { cancelled = error as? HTTPClient.Failure == .invalidResponse }
+                    finished.add(cancelled: cancelled)
+                }
+            }
+            let start = ContinuousClock.now
+            while finished.count < launched, ContinuousClock.now - start < .seconds(30) { try await Task.sleep(for: .milliseconds(1)) }
+            guard finished.count == launched else { break }
+        }
+        #expect(finished.count == launched, "\(launched - finished.count) pedido(s) preso(s) para sempre")
+        #expect(finished.cancelled == finished.count)
+        #expect(CountingStub.count == 0)
+        // O mesmo cliente, sem cancelamento: sai e volta.
+        #expect(try await client.post(url, json: Data("{}".utf8)) == Data("{}".utf8))
+        #expect(CountingStub.count == 1)
+    }
 }

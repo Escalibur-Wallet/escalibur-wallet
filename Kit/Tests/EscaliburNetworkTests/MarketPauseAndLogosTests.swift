@@ -62,6 +62,11 @@ struct MarketPauseAndLogosTests {
 
     static let gecko = "api.coingecko.com/api/v3/"
 
+    /// O teto do pedido que o teste segura no `Gate`. Com o de sempre (10 s de relogio de verdade), a suite inteira com a
+    /// maquina carregada passava dos 10 s entre o pedido chegar e o teste abrir: o pedido segurado dava `timeout`, ia para a
+    /// reserva do CoinPaprika, que este transporte nao tem, e o teste caia com `.status(404)`.
+    static let held: TimeInterval = 3600
+
     // MARK: A pausa do CoinGecko
 
     @Test("A resposta boa de um pedido que saiu antes do 429 nao zera a pausa; a de um pedido de depois dela, sim")
@@ -73,7 +78,7 @@ struct MarketPauseAndLogosTests {
             return markets
         }
         transport.on(Self.gecko + "simple/price", status: 429)
-        let service = MarketService(transport: transport, now: { clock.now })
+        let service = MarketService(transport: transport, now: { clock.now }, deadline: Self.held)
 
         // A lista sai e fica esperando a resposta; no meio, a cotacao ganha 429 e poe o CoinGecko de castigo.
         let slow = Task { try await service.marketSnapshot(currency: "brl") }
@@ -156,7 +161,7 @@ struct MarketPauseAndLogosTests {
             await gate.pass()
             return chart
         }
-        let service = MarketService(transport: transport, now: { clock.now })
+        let service = MarketService(transport: transport, now: { clock.now }, deadline: Self.held)
         let first = Task { try await service.chartSnapshot(id: "bitcoin", currency: "brl", range: .day) }
         await gate.arrived()
         let second = Task { try await service.chartSnapshot(id: "bitcoin", currency: "brl", range: .day) }

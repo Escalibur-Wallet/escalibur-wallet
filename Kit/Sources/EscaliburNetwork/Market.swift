@@ -266,7 +266,8 @@ public actor MarketService {
     }
 
     /// O teto de cada pedido, aqui e nao so no transporte: um transporte que nao responde nunca segura a tela nem o lote.
-    /// Nos testes, menor.
+    /// Nos testes, no lugar do de cada pedido: menor (o transporte que nao responde) ou maior (o teste que segura a resposta
+    /// de proposito: com a maquina carregada, os 10 s de relogio de verdade passavam e o pedido segurado ia para a reserva).
     private let deadline: TimeInterval?
 
     static let gecko = URL(string: "https://api.coingecko.com/api/v3")!
@@ -278,7 +279,7 @@ public actor MarketService {
     // MARK: Rede
 
     private func get<T: Decodable>(_ type: T.Type, _ url: URL, timeout: TimeInterval = 10) async throws -> T {
-        let limit = min(timeout, deadline ?? timeout)
+        let limit = deadline ?? timeout
         let transport = self.transport
         let data = try await Self.withDeadline(limit) { try await transport.send(ReaderRequest(method: .get, url: url, timeout: limit)) }
         do {
