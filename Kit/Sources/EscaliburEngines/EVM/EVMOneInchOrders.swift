@@ -107,12 +107,13 @@ extension EVMTradeEngine {
         // 1inch, e nas duas a lista da CoW e a leitura da CoW.
         let services = self.services, chain = self.chain, owner = account.address
         let buyContract = intent.buy.contract
-        let cowList: Task<BigUInt, any Error>? = request.venue == .both
-            ? Task { try await services.cow.openSellTotal(owner: owner, sellToken: sellToken.contract, chain: chain) } : nil
-        defer { cowList?.cancel() }
         // No lote, a lista e a taxa vem das leituras da volta (`OneInchRoundReads`, 15/12/2026): a lista lida uma vez no comeco
         // da volta serve a todas as ordens dela (nada da volta foi enviado ainda; as outras do lote entram pelas somas do lote).
+        // FIX 9b (17/12/2026): a soma aberta da CoW (nas duas) tambem.
         let shared = batch?.oneInchReads
+        let cowList: Task<BigUInt, any Error>? = request.venue == .both
+            ? Task { try await Self.openSellTotal(cow: services.cow, owner: owner, token: sellToken.contract, chain: chain, shared: shared) } : nil
+        defer { cowList?.cancel() }
         async let listing = Self.oneInchListingResult(services.oneInch, owner: owner, chain: chain, shared: shared)
         async let feeRead = Self.feeTermsResult(services.oneInch, chain: chain, sellToken: sellToken.contract, buyToken: buyContract,
                                                 making: intent.sellAmount, taking: intent.buyAmount, shared: shared)

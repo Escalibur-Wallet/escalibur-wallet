@@ -618,7 +618,8 @@ struct RenewAllFlow: View {
             .typeStyle(.body).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
         ForEach(review.networks) { network in
             VStack(alignment: .leading, spacing: Space.sm) {
-                RenewOrderGroup(title: network.name, orders: network.orders, id: "renovar-lote-criar-\(network.id)", limit: nil)
+                // FIX 9b (17/12/2026): todas as linhas numa revisao so; as primeiras e o "Ver todas", como as outras listas.
+                RenewOrderGroup(title: network.name, orders: network.orders, id: "renovar-lote-criar-\(network.id)")
                 // Auditoria de 16/12/2026: o que a confirmacao assina na rede, alem das ordens (que sao assinaturas, sem taxa).
                 card {
                     row(String(localized: "Transações"), network.transactions == 0 ? String(localized: "Nenhuma") : "\(network.transactions)")

@@ -522,8 +522,14 @@ public struct RenewBatchDriver: Sendable {
     /// Quanto vale a prova pronta da passada para a montagem seguinte (`RenewReadyMemo`).
     public static let readyReuse: TimeInterval = 20
     /// Ordens novas por confirmacao. O `SigningPlan` vence em 60 s, e a chave nunca fica aberta enquanto o lote seguinte e
-    /// montado na rede (docs/seguranca.md 2.9): uma confirmacao por bloco de ate 20.
-    public static let chunkSize = 20
+    /// montado na rede (docs/seguranca.md 2.9). FIX 9b (17/12/2026, pedido do dono: "100 ordens, uma confirmacao"): eram 20 por
+    /// rede, e 100 ordens pediam 5 passphrases. O que segurava o bloco era o tempo da montagem no toque (60 s do plano), e nao a
+    /// assinatura: a montagem agora le uma vez por volta o que e igual para todas as ordens dela (a lista da CoW do dono, as
+    /// somas por token, `OneInchRoundReads`), as primeiras de cada token sao montadas ao mesmo tempo (`RenewBatchComposer`), e a
+    /// prova pronta da rodada nao e lida de novo pelo condutor (o motor le ao montar). O teto e o de uma tela de revisao e de uma
+    /// assinatura so (`SigningPlan.limitOrderBatch`), muito acima de qualquer lote real; o que passar dele vai a confirmacao
+    /// seguinte, que a tela abre sozinha.
+    public static let chunkSize = 200
     /// A cadencia da espera das provas (a mesma da lista, `waitRenewals`).
     public static let pollInterval: Duration = .seconds(15)
     /// O recibo do cancelamento da 1inch: de 2 em 2 s (so leitura), ate 5 minutos. Sem recibo no prazo, a prova decide.

@@ -1608,10 +1608,27 @@ struct EVMTightMinimumFailure: Error {
     /// Nenhuma antiga cancelada fora da cadeia pode ainda aparecer aberta na lista da CoW: a soma das abertas (a autorizacao
     /// exata ao VaultRelayer) contaria a antiga E a nova. A lista e a prova discordando, ou a lista sem resposta: o plano para,
     /// e a tela tenta de novo (`CancelProofReadFailure`, a mesma espera da prova).
-    static func requireOffchainUnlisted(_ uids: [[UInt8]], cow: any EVMCoWService, owner: EVMAddress, chain: Chain) async throws {
+    /// A soma aberta do token na CoW (`EVMCoWService.openSellTotal`); no lote, uma vez por volta (FIX 9b).
+    static func openSellTotal(cow: any EVMCoWService, owner: EVMAddress, token: EVMAddress, chain: Chain,
+                              shared: OneInchRoundReads?) async throws -> BigUInt {
+        guard let shared else { return try await cow.openSellTotal(owner: owner, sellToken: token, chain: chain) }
+        return try await shared.cowOpenSellTotal(owner: owner, token: token, chain: chain) {
+            try await cow.openSellTotal(owner: owner, sellToken: token, chain: chain)
+        }
+    }
+
+    static func requireOffchainUnlisted(_ uids: [[UInt8]], cow: any EVMCoWService, owner: EVMAddress, chain: Chain,
+                                        shared: OneInchRoundReads? = nil) async throws {
         guard !uids.isEmpty else { return }
         let listed: [CoWOrderStatus]
-        do { listed = try await cow.openOrders(owner: owner, chain: chain) } catch { throw CancelProofReadFailure(cowCancelUnproven) }
+        do {
+            // FIX 9b: no lote, a lista lida uma vez na volta (`OneInchRoundReads.cowOpenOrders`).
+            if let shared {
+                listed = try await shared.cowOpenOrders(owner: owner, chain: chain) { try await cow.openOrders(owner: owner, chain: chain) }
+            } else {
+                listed = try await cow.openOrders(owner: owner, chain: chain)
+            }
+        } catch { throw CancelProofReadFailure(cowCancelUnproven) }
         let open = Set(listed.map(\.uid))
         guard uids.allSatisfy({ !open.contains($0) }) else { throw CancelProofReadFailure(cowCancelUnproven) }
     }
@@ -1659,15 +1676,17 @@ struct EVMTightMinimumFailure: Error {
         // A antiga cancelada fora da cadeia nunca sai da soma por subtracao (`replacing` nil para `replacedRemaining`): a CoW
         // ja nao a conta, e a prova (`requireCoWCancelledOffchain`) exigiu o estado cancelado. A lista e lida de novo abaixo.
         let replacing = request.replacingCoWCancel?.isOffchain == true ? nil : request.replacing
+        // FIX 9b (17/12/2026): no lote, a soma aberta e a lista da CoW vem das leituras da volta (`OneInchRoundReads`).
+        let shared = batch?.oneInchReads
         let openTotal: @Sendable () async throws -> BigUInt = {
             // Editando: a ordem substituida ja foi cancelada na cadeia, mas a CoW ainda a conta como aberta
             // ate indexar o cancelamento. Sem tira-la, o plano pedia saldo e autorizacao para as duas
             // (segunda passada da auditoria de 03/11/2026). As duas consultas a CoW ao mesmo tempo; a da substituida nunca falha.
-            async let listed = cow.openSellTotal(owner: owner, sellToken: token, chain: chain)
+            async let listed = Self.openSellTotal(cow: cow, owner: owner, token: token, chain: chain, shared: shared)
             async let replaced = Self.replacedRemaining(replacing, cow: cow, chain: chain, owner: owner, sellToken: token)
             var open = try await listed
             if let remaining = await replaced { open = open.subtractingReportingUnderflow(remaining) ?? BigUInt() }
-            try await Self.requireOffchainUnlisted(offchain, cow: cow, owner: owner, chain: chain)
+            try await Self.requireOffchainUnlisted(offchain, cow: cow, owner: owner, chain: chain, shared: shared)
             // Varias ordens assinadas juntas na fria: as outras da lista contam como abertas, e so o primeiro plano de cada
             // token autoriza a soma. Vender o nativo vai sozinha (o embrulho e por ordem).
             if let batch {

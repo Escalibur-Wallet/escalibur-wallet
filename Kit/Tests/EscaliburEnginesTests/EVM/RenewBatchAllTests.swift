@@ -143,6 +143,55 @@ struct RenewBatchAllTests {
         Dictionary(uniqueKeysWithValues: plan.networks.map { ($0.chain.id, D.olds($0)) })
     }
 
+    /// A rede de um plano trocada (os registros pelo JSON, como o app grava; as ordens novas com a rede nova).
+    static func moved(_ plan: RenewBatchNetworkPlan, to chain: Chain) throws -> RenewBatchNetworkPlan {
+        let records = try plan.records.map { record -> LimitRenewal in
+            var json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
+            json["chainID"] = chain.id
+            return try JSONDecoder().decode(LimitRenewal.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+        let creates = plan.creates.map { create in
+            RenewCreate(rowID: create.rowID, chain: chain, account: create.account, sell: create.sell, buy: create.buy,
+                        amountIn: create.amountIn, minimumOut: create.minimumOut, venue: create.venue, validFor: create.validFor,
+                        twinOf: create.twinOf, replacesCoW: create.replacesCoW, replacesOneInch: create.replacesOneInch,
+                        replacesOneInchSlot: create.replacesOneInchSlot, shownSold: create.shownSold, validFrom: create.validFrom)
+        }
+        return RenewBatchNetworkPlan(chain: chain, account: plan.account, cowCancels: plan.cowCancels, oneInchCancels: plan.oneInchCancels,
+                                     creates: creates, records: records)
+    }
+
+    @Test("FIX 9b: 100 linhas em duas redes: uma confirmacao para cancelar todas e uma para criar todas, nada fica para outro bloco")
+    func hundredRowsTwoNetworksOneConfirmationEach() async throws {
+        let validTo = UInt32(B.whole(5 * 86_400).timeIntervalSince1970)
+        let baseRows = try (0..<60).map { OpenOrderRow.single(B.cowOrder(try T.uid(validTo: validTo, fill: UInt8(0x10 + $0)), remaining: Self.F.amount + BigUInt($0))) }
+        let otherRows = try (0..<40).map { OpenOrderRow.single(B.cowOrder(try T.uid(validTo: validTo, fill: UInt8(0x60 + $0)), remaining: Self.F.amount + BigUInt(100 + $0))) }
+        let base = try #require(try B.plan(baseRows, .cow).networks.first)
+        let other = try Self.moved(try #require(try B.plan(otherRows, .cow).networks.first), to: .arbitrum)
+        let plan = RenewBatchPlan(networks: [base, other], skipped: [])
+        let r = try Self.rig()
+        let prep = await r.driver.prepareCancelAll(plan)
+        #expect(prep.preps.count == 2 && prep.failed.isEmpty)
+        guard case .done = await r.driver.executeCancelAll(prep) else { Issue.record("nao saiu"); return }
+        #expect(await r.confirmations.batches == [2])
+        await r.base.setProved(D.olds(base))
+        await r.other.setProved(D.olds(other))
+        let proofs = await r.driver.awaitProofs(Self.olds(plan))
+        #expect(proofs.readyCount == 100 && proofs.waitingCount == 0)
+        let creates = await r.driver.prepareCreatesAll(ready: proofs.ready, extras: [:])
+        let preps = try creates.values.map { try $0.get() }
+        #expect(preps.map(\.plans.planned.count).sorted() == [40, 60])
+        #expect(preps.allSatisfy { $0.remaining.isEmpty && $0.remainingExtras.isEmpty && $0.excluded.isEmpty })
+        guard case .done(let made) = await r.driver.executeCreatesAll(preps) else { Issue.record("criacao nao saiu"); return }
+        // Uma confirmacao para cancelar as duas redes, uma para criar as 100.
+        #expect(await r.confirmations.batches == [2, 2])
+        let created = made.values.reduce(0) { total, result in
+            if case .sent(let report) = result { return total + report.created.count }
+            return total
+        }
+        #expect(created == 100)
+        #expect(await r.store.list.isEmpty)
+    }
+
     // MARK: Caminho feliz
 
     @Test("Duas redes: uma confirmacao para cancelar as duas, as duas enviam, a prova sai na hora, uma confirmacao para criar todas")
@@ -481,19 +530,19 @@ struct RenewBatchAllTests {
         let q = try D.rig()
         guard case .sent = await q.driver.executeCancel(try #require(try await q.driver.prepareCancel(network))) else { Issue.record("nao saiu"); return }
         let olds = D.olds(network)
-        // So as 10 primeiras provadas: 10 montadas, 10 de fora (sem prova), 5 para o bloco seguinte.
+        // So as 10 primeiras provadas: 10 montadas, 15 de fora (sem prova). FIX 9b: todas no mesmo bloco (antes, 20 e 5).
         await q.s.setProved(Array(olds.prefix(10)))
         let chunk = try await q.driver.prepareCreates(chainID: Chain.base.id, oldOrderIDs: olds)
-        #expect(chunk.plans.planned.count == 10 && chunk.excluded.count == 10 && chunk.remaining.count == 5)
+        #expect(chunk.plans.planned.count == 10 && chunk.excluded.count == 15 && chunk.remaining.isEmpty)
         await q.s.setProved(olds)
         q.clock.advance(RenewBatchDriver.refreshAfter + 20)
         let redone = try #require(try await q.driver.refreshCreatesAll([chunk], extras: [:])[Chain.base.id]?.get())
-        #expect(redone.plans.planned.count == RenewBatchDriver.chunkSize && redone.remaining.count == 5)
+        #expect(redone.plans.planned.count == 25 && redone.remaining.isEmpty)
         let all = Set(redone.plans.planned.map { $0.create.rowID.lowercased() } + redone.remaining.map { $0.lowercased() })
         #expect(all == Set(olds.map { $0.lowercased() }))
     }
 
-    @Test("Auditoria do iOS, M1: 50 ordens numa rede saem em tres blocos (20, 20, 10), e uma rodada vencida nao perde nenhuma")
+    @Test("FIX 9b: 50 ordens numa rede saem numa confirmacao so, e uma rodada vencida nao perde nenhuma (antes: tres blocos, M1)")
     func fiftyOrdersThreeRounds() async throws {
         let validTo = UInt32(B.whole(5 * 86_400).timeIntervalSince1970)
         let many = try (0..<50).map { OpenOrderRow.single(B.cowOrder(try T.uid(validTo: validTo, fill: UInt8(0x40 + $0)), remaining: Self.F.amount + BigUInt($0))) }
@@ -539,7 +588,7 @@ struct RenewBatchAllTests {
             created += report.created.count
             next = carried
         }
-        #expect(rounds == 3 && created == 50)
+        #expect(rounds == 1 && created == 50)
         #expect(LimitReplacements.pendingAny(await q.store.list).isEmpty)
     }
 

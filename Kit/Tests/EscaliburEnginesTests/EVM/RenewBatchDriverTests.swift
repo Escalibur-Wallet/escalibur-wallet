@@ -717,7 +717,7 @@ struct RenewBatchDriverTests {
         #expect(await r.store.signs == signs)
     }
 
-    @Test("Blocos de 20: 25 ordens prontas, a primeira confirmacao leva 20 e diz quais ficam para a seguinte")
+    @Test("FIX 9b: 25 ordens prontas numa rede saem numa confirmacao so (antes, blocos de 20)")
     func chunks() async throws {
         let validTo = UInt32(B.whole(5 * 86_400).timeIntervalSince1970)
         let rows = try (0..<25).map { OpenOrderRow.single(B.cowOrder(try T.uid(validTo: validTo, fill: UInt8(0x40 + $0)), remaining: F.amount + BigUInt($0))) }
@@ -726,8 +726,9 @@ struct RenewBatchDriverTests {
         guard case .sent = await r.driver.executeCancel(try #require(try await r.driver.prepareCancel(network))) else { return }
         await r.s.setProved(Self.olds(network))
         let first = try await r.driver.prepareCreates(chainID: Chain.base.id, oldOrderIDs: Self.olds(network))
-        #expect(first.plans.planned.count == RenewBatchDriver.chunkSize && first.remaining.count == 5)
-        #expect(first.combined?.transactions.count == RenewBatchDriver.chunkSize)
+        #expect(first.plans.planned.count == 25 && first.remaining.isEmpty)
+        #expect(first.combined?.transactions.count == 25)
+        #expect(RenewBatchDriver.chunkSize >= 100)
     }
 
     // MARK: As correcoes de 14/12/2026 (a suite de modelo, `RenewBatchModelTests`)

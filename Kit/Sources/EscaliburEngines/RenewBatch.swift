@@ -548,21 +548,61 @@ public enum RenewBatchComposer {
         var round = Round()
         var ahead: UInt64 = 0
         var slots = storedSlots
-        // As primeiras de cada token, uma depois da outra: a autorizacao de cada uma tem o nonce seguinte ao da anterior.
-        for (create, cowCovered, oneCovered) in firsts {
-            guard let request = request(create, batch(create, cowCovered: cowCovered, oneCovered: oneCovered, ahead: ahead, slots: slots)) else {
-                round.failed.append((create, missingProof)); return round
+        // As primeiras de cada token: a autorizacao de cada uma tem o nonce seguinte ao da anterior. FIX 9b (17/12/2026): antes,
+        // uma depois da outra (30 tokens, 30 montagens em fila, e o bloco vencia antes do toque). Agora todas ao mesmo tempo com
+        // `ahead` zero, so para saber quantas transacoes cada uma leva; as que levam transacao depois de outra com transacao sao
+        // montadas de novo, ao mesmo tempo, com o `ahead` certo (a soma das anteriores), e o numero de transacoes tem de ser o
+        // mesmo da primeira montagem: diferente, a volta falha (`outOfOrder`) e a seguinte monta de novo, como antes. A que nao
+        // leva transacao, ou a primeira com transacao, fica com a primeira montagem (o nonce dela ja e o certo).
+        let firstRequests = firsts.map { request($0.0, batch($0.0, cowCovered: $0.cowCovered, oneCovered: $0.oneCovered, ahead: 0, slots: slots)) }
+        let probes = (try? await OrderedReads.run(count: firsts.count, width: width) { index -> Result<SigningPlan, RenewPlanFailure> in
+            guard let request = firstRequests[index] else { return .failure(RenewPlanFailure(message: missingProof)) }
+            do { return .success(try await engine.planLimitOrder(request)) } catch {
+                return .failure(RenewPlanFailure(message: error.localizedDescription))
             }
-            do {
-                let plan = try await engine.planLimitOrder(request)
-                let planned = describe(create, plan)
-                ahead += UInt64(evmTransactions(plan).count)
-                if let slot = planned.oneInchSlot { slots.insert(slot) }
-                round.planned.append(planned)
-            } catch {
-                round.failed.append((create, error.localizedDescription))
-                return round
+        }) ?? firsts.map { _ in .failure(RenewPlanFailure(message: outOfOrder)) }
+        var probed: [SigningPlan] = []
+        for (first, result) in zip(firsts, probes) {
+            switch result {
+            case .success(let plan): probed.append(plan)
+            case .failure(let failure): round.failed.append((first.0, failure.message))
             }
+        }
+        guard round.failed.isEmpty else { return round }
+        var offsets: [UInt64] = []
+        for plan in probed {
+            offsets.append(ahead)
+            ahead += UInt64(evmTransactions(plan).count)
+        }
+        let again = firsts.indices.filter { offsets[$0] > 0 && !evmTransactions(probed[$0]).isEmpty }
+        let againRequests = again.map { index in
+            request(firsts[index].0, batch(firsts[index].0, cowCovered: firsts[index].cowCovered, oneCovered: firsts[index].oneCovered,
+                                           ahead: offsets[index], slots: slots))
+        }
+        let replanned = (try? await OrderedReads.run(count: again.count, width: width) { position -> Result<SigningPlan, RenewPlanFailure> in
+            guard let request = againRequests[position] else { return .failure(RenewPlanFailure(message: missingProof)) }
+            do { return .success(try await engine.planLimitOrder(request)) } catch {
+                return .failure(RenewPlanFailure(message: error.localizedDescription))
+            }
+        }) ?? again.map { _ in .failure(RenewPlanFailure(message: outOfOrder)) }
+        for (position, index) in again.enumerated() {
+            switch replanned[position] {
+            case .success(let plan):
+                // O numero de transacoes mudou entre as duas montagens: os nonces das seguintes nao fecham.
+                guard evmTransactions(plan).count == evmTransactions(probed[index]).count else {
+                    round.failed.append((firsts[index].0, outOfOrder))
+                    continue
+                }
+                probed[index] = plan
+            case .failure(let failure):
+                round.failed.append((firsts[index].0, failure.message))
+            }
+        }
+        guard round.failed.isEmpty else { return round }
+        for (first, plan) in zip(firsts, probed) {
+            let planned = describe(first.0, plan)
+            if let slot = planned.oneInchSlot { slots.insert(slot) }
+            round.planned.append(planned)
         }
         // As outras ao mesmo tempo: nenhuma autoriza, nenhuma tem transacao.
         let requests = rest.map { request($0, batch($0, cowCovered: true, oneCovered: true, ahead: ahead, slots: slots)) }
@@ -633,6 +673,33 @@ actor OneInchRoundReads {
         lists[key] = task
         do { return try await task.value } catch {
             if lists[key] == task { lists[key] = nil }
+            throw error
+        }
+    }
+
+    /// FIX 9b (17/12/2026): a lista da CoW do dono (`openOrders`) e a soma aberta por token (`openSellTotal`), uma vez por volta,
+    /// pela mesma razao da lista da 1inch acima: nada da volta foi enviado, e as outras ordens novas entram pelas somas do lote.
+    /// Antes, cada ordem da CoW lia a lista inteira (ate 1000 ordens) duas vezes, e 100 ordens eram 200 leituras da API da CoW
+    /// a cada montagem. A falha nao fica (quem pergunta depois pergunta de novo).
+    private var cowLists: [String: Task<[CoWOrderStatus], any Error>] = [:]
+    private var cowTotals: [String: Task<BigUInt, any Error>] = [:]
+
+    func cowOpenOrders(owner: EVMAddress, chain: Chain, read: @escaping @Sendable () async throws -> [CoWOrderStatus]) async throws -> [CoWOrderStatus] {
+        let key = "\(chain.id)|\(Hex.encode(owner.bytes))"
+        let task = cowLists[key] ?? Task { try await read() }
+        cowLists[key] = task
+        do { return try await task.value } catch {
+            if cowLists[key] == task { cowLists[key] = nil }
+            throw error
+        }
+    }
+
+    func cowOpenSellTotal(owner: EVMAddress, token: EVMAddress, chain: Chain, read: @escaping @Sendable () async throws -> BigUInt) async throws -> BigUInt {
+        let key = "\(chain.id)|\(Hex.encode(owner.bytes))|\(Hex.encode(token.bytes))"
+        let task = cowTotals[key] ?? Task { try await read() }
+        cowTotals[key] = task
+        do { return try await task.value } catch {
+            if cowTotals[key] == task { cowTotals[key] = nil }
             throw error
         }
     }

@@ -62,14 +62,14 @@ struct OneInchBudgetBatchTests {
     }
 
     /// Antes (14/12/2026, medido com este mesmo teste no codigo de antes): 50 listas, 50 fee-info e 50 envios, 150 pedidos.
-    @Test("50 ordens nas duas: a lista uma vez por volta (3 blocos de ate 20), a taxa por pergunta, o envio por ordem")
+    @Test("50 ordens nas duas: a lista uma vez por volta (FIX 9b: um bloco so), a taxa por pergunta, o envio por ordem")
     func fiftyBoth() async throws {
         let same = try await Self.run(count: 50)
         #expect(same.planned == 50)
-        #expect(same == Counts(lists: 3, fees: 3, submits: 50, lookups: 0, planned: 50))
+        #expect(same == Counts(lists: 1, fees: 1, submits: 50, lookups: 0, planned: 50))
         // Os valores diferentes (o caso comum): uma taxa por ordem, a lista ainda uma por volta.
         let varied = try await Self.run(count: 50, varyAmounts: true)
-        #expect(varied == Counts(lists: 3, fees: 50, submits: 50, lookups: 0, planned: 50))
+        #expect(varied == Counts(lists: 1, fees: 50, submits: 50, lookups: 0, planned: 50))
         print("1inch, 50 nas duas (antes: 150): valores iguais \(same.total) (listas \(same.lists), fee-info \(same.fees), envios \(same.submits)); "
               + "valores diferentes \(varied.total) (listas \(varied.lists), fee-info \(varied.fees), envios \(varied.submits))")
     }
