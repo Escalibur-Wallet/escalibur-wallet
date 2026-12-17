@@ -17,6 +17,9 @@ struct AllWalletsHomeView: View {
     @Binding var receiving: Bool
     /// O ativo aberto na folha de quanto ha em cada carteira.
     @State private var breakdown: PortfolioRow?
+    /// A escolha da carteira do Enviar ou do Receber, e a escolhida, que abre o fluxo quando a folha termina de fechar.
+    @State private var picking: WalletPickPurpose?
+    @State private var picked: (purpose: WalletPickPurpose, wallet: WalletMeta)?
     private let loader = AllWalletsLoader.shared
 
     private var hide: Bool { session.metadata.settings.hideBalances }
@@ -57,6 +60,12 @@ struct AllWalletsHomeView: View {
         .background(Palette.void.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .statusBarBackdrop()
+        .sheet(item: $picking, onDismiss: handOff) { purpose in
+            WalletPickerSheet(purpose: purpose) { wallet in
+                picked = (purpose, wallet)
+                picking = nil
+            }
+        }
         .sheet(item: $breakdown) { row in
             AllWalletsAssetSheet(row: row, shares: result.shares[row.id] ?? [], currency: session.currency, unit: unit,
                                  rate: portfolio.convert(1, to: unit, base: session.currency), hidden: hide) { share in
@@ -197,9 +206,9 @@ struct AllWalletsHomeView: View {
 
     private var actions: some View {
         HStack(spacing: 0) {
-            QuickAction(title: String(localized: "Enviar"), systemImage: "arrow.up") { router.present(.send(nil)) }
+            QuickAction(title: String(localized: "Enviar"), systemImage: "arrow.up") { choose(.send) }
                 .accessibilityIdentifier("todas-enviar")
-            QuickAction(title: String(localized: "Receber"), systemImage: "arrow.down") { receiving = true }
+            QuickAction(title: String(localized: "Receber"), systemImage: "arrow.down") { choose(.receive) }
                 .accessibilityIdentifier("todas-receber")
             if !TradeEngines.chains.isEmpty {
                 // Trocar le e assina uma carteira so: apagado, com o motivo no toque (decisao do dono, 17/12/2026).
@@ -210,6 +219,34 @@ struct AllWalletsHomeView: View {
             }
         }
         .padding(.horizontal, Space.xs)
+    }
+
+    /// Enviar e Receber abrem antes a escolha da carteira; com uma carteira so que pode, vai direto nela.
+    private func choose(_ purpose: WalletPickPurpose) {
+        let allowed = session.metadata.wallets.filter(purpose.allows)
+        if allowed.count == 1, let only = allowed.first {
+            start(purpose, in: only)
+        } else if !allowed.isEmpty {
+            picking = purpose
+        }
+    }
+
+    private func handOff() {
+        guard let picked else { return }
+        self.picked = nil
+        start(picked.purpose, in: picked.wallet)
+    }
+
+    /// A escolhida passa a ser a de baixo do modo (o modo fica: fechar o fluxo volta para a soma), e o fluxo de sempre abre
+    /// nela: o Enviar e o Receber leem a carteira escolhida e a Carteira dela, como fora do modo.
+    private func start(_ purpose: WalletPickPurpose, in wallet: WalletMeta) {
+        // Antes de abrir uma carteira silenciosa (com passphrase ou fria), a leitura das outras para: ela e lida sozinha.
+        if wallet.silentWallet { loader.cancel() }
+        session.select(wallet, keepingAllWallets: true)
+        switch purpose {
+        case .send: router.present(.send(nil))
+        case .receive: receiving = true
+        }
     }
 
     // MARK: Carteiras
