@@ -297,11 +297,17 @@ fun LinhasDeRotuloEValor(linhas: List<Pair<String, String>>, modifier: Modifier 
     }
 }
 
-/** A barra que brilha no lugar de um valor que ainda vem. */
+/**
+ * A barra que pulsa no lugar de um valor que ainda vem (o `SkeletonBar` do iOS). Em `controle`, de 100% a 55% e de volta em
+ * 1,2 s: antes era `trilho` a no maximo 90% e, no fundo da pagina, quase nao se via (a secao parecia vazia e o conteudo
+ * pulava; pedido do dono, 17/12/2026). Com as animacoes desligadas, parada em 70%.
+ */
 @Composable
-fun Esqueleto(largura: Dp, altura: Dp = 14.dp, modifier: Modifier = Modifier, cor: Color = Paleta.trilho, raio: Dp = altura / 2) {
+fun Esqueleto(largura: Dp, altura: Dp = 14.dp, modifier: Modifier = Modifier, cor: Color = Paleta.controle, raio: Dp = altura / 2) {
+    val parado = movimentoReduzido()
     val transicao = rememberInfiniteTransition(label = "esqueleto")
-    val brilho by transicao.animateFloat(0.45f, 0.9f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "brilho")
+    val pulso by transicao.animateFloat(1f, 0.55f, infiniteRepeatable(tween(1200), RepeatMode.Reverse), label = "brilho")
+    val brilho = if (parado) 0.7f else pulso
     Box(
         modifier
             .width(largura)

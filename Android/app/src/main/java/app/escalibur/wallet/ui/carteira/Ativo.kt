@@ -42,6 +42,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import app.escalibur.wallet.nucleo.Api
@@ -265,15 +267,22 @@ private fun AtividadeDoAtivo(
     historico: List<Movimento>?, simbolo: String, oculto: Boolean, falhou: Boolean, semHistorico: String?, modifier: Modifier = Modifier,
     aoTentarDeNovo: () -> Unit,
 ) {
+    val lendoTexto = t("Lendo o histórico")
     Column(modifier) {
         Text(t("Atividade"), style = estilo(Tipo.cabecalho), color = Paleta.tinta, modifier = Modifier.padding(horizontal = Espaco.margem).padding(bottom = Espaco.xs))
+        // Lendo: tres linhas que pulsam, da altura e do desenho da linha lida (logo de 40, titulo, subtitulo, valor), e as linhas
+        // chegam num esmaecer; antes o lugar ficava escuro e o conteudo pulava (pedido do dono, 17/12/2026, como no iOS).
+        androidx.compose.animation.Crossfade(historico == null, animationSpec = androidx.compose.animation.core.tween(220), label = "atividade") { lendo ->
+        Column {
         when {
-            historico == null -> repeat(3) {
-                Row(Modifier.fillMaxWidth().heightIn(min = Altura.linha).padding(horizontal = Espaco.margem), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
-                    Box(Modifier.size(40.dp).clip(CircleShape).background(Paleta.corpo))
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { Esqueleto(120.dp); Esqueleto(80.dp) }
-                    Esqueleto(72.dp, 16.dp)
+            lendo || historico == null -> Column(Modifier.semantics(mergeDescendants = true) { contentDescription = lendoTexto }) {
+                repeat(3) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = Altura.linha).padding(horizontal = Espaco.margem), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
+                        Esqueleto(40.dp, 40.dp)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { Esqueleto(120.dp, 14.dp); Esqueleto(80.dp, 11.dp) }
+                        Esqueleto(72.dp, 14.dp)
+                    }
                 }
             }
             historico.isEmpty() && semHistorico != null -> Text(semHistorico, style = estilo(Tipo.nota), color = Paleta.tintaSuave,
@@ -291,6 +300,8 @@ private fun AtividadeDoAtivo(
                     }
                 }
             }
+        }
+        }
         }
     }
 }

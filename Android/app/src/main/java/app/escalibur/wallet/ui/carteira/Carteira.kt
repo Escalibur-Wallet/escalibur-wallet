@@ -412,13 +412,22 @@ private fun Ativos(retrato: Retrato, oculto: Boolean, unidade: String, taxa: Dou
                 Text(t("Gerenciar"), style = estilo(Tipo.corpo), color = Paleta.tintaSuave)
             }
         }
-        when {
-            retrato.linhas.isEmpty() && retrato.carregando && retrato.atualizado == null -> EsqueletoDosAtivos()
-            retrato.linhas.isEmpty() && retrato.atualizado == null && (retrato.semRede || retrato.falhas.isNotEmpty()) -> NaoLidos()
-            retrato.linhas.isEmpty() -> CarteiraVazia()
-            else -> Column(Modifier.padding(top = Espaco.xs)) {
-                for (linha in retrato.linhas) LinhaDeAtivo(linha, oculto, unidade, taxa, retrato.moeda) {
-                    Navegacao.abrir { DetalheDoAtivo(linha.id) }
+        // O esqueleto que pulsa e, quando a leitura chega, as linhas num esmaecer, sem pular (pedido do dono, 17/12/2026).
+        val estado = when {
+            retrato.linhas.isEmpty() && retrato.carregando && retrato.atualizado == null -> 0
+            retrato.linhas.isEmpty() && retrato.atualizado == null && (retrato.semRede || retrato.falhas.isNotEmpty()) -> 1
+            retrato.linhas.isEmpty() -> 2
+            else -> 3
+        }
+        androidx.compose.animation.Crossfade(estado, animationSpec = tween(220), label = "ativos") { mostrado ->
+            when (mostrado) {
+                0 -> EsqueletoDosAtivos()
+                1 -> NaoLidos()
+                2 -> CarteiraVazia()
+                else -> Column(Modifier.padding(top = Espaco.xs)) {
+                    for (linha in retrato.linhas) LinhaDeAtivo(linha, oculto, unidade, taxa, retrato.moeda) {
+                        Navegacao.abrir { DetalheDoAtivo(linha.id) }
+                    }
                 }
             }
         }
@@ -454,7 +463,7 @@ private fun EsqueletoDosAtivos() {
         repeat(4) {
             Row(Modifier.fillMaxWidth().heightIn(min = Altura.linha).padding(horizontal = Espaco.margem), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
-                Box(Modifier.size(40.dp).clip(CircleShape).background(Paleta.corpo))
+                Esqueleto(40.dp, 40.dp)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Esqueleto(56.dp); Esqueleto(88.dp) }
                 Spacer(Modifier.weight(1f))
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(8.dp)) { Esqueleto(72.dp); Esqueleto(48.dp) }

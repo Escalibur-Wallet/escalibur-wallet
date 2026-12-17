@@ -299,8 +299,11 @@ fun CartaoDaLeitura(
     fun texto(o: JSONObject, chave: String) = o.optString(chave).takeIf { o.has(chave) && !o.isNull(chave) && it.isNotEmpty() }
     val tom = c.optString("tone")
     val fase = c.optString("phase")
+    // O nivel informativo ("Para saber", e o neutro sem sinal): sem o "i" na frente (pedido do dono, 17/12/2026, como no
+    // iOS). O texto fica alinhado com o titulo, sem o vao da coluna da marca; atencao, risco alto, verde, erro e lendo seguem com a marca.
+    val semMarca = !c.optBoolean("spinsInMark") && fase != "failed" && fase != "reading" && tom != "high" && tom != "caution" && tom != "clear"
     // A coluna da marca mais o vao: o texto abaixo do veredito comeca aqui.
-    val recuo = COLUNA_DA_MARCA + Espaco.xs
+    val recuo = if (semMarca) 0.dp else COLUNA_DA_MARCA + Espaco.xs
     val estiloDoTitulo = estilo(Tipo.cabecalho)
     // O meio da marca na altura do meio das maiusculas do veredito.
     val meioDasMaiusculas = with(LocalDensity.current) { (estiloDoTitulo.fontSize * 0.35f).toPx().toInt() }
@@ -310,8 +313,8 @@ fun CartaoDaLeitura(
                 Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) { heading() }, verticalArrangement = Arrangement.spacedBy(Espaco.xxs)) {
                     Text(c.optString("heading"), style = estilo(Tipo.nota), color = Paleta.tintaSuave)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Espaco.xs)) {
-                        MarcaDoNivel(tom, fase, c.optBoolean("spinsInMark"),
-                                     Modifier.alignBy { it.measuredHeight / 2 + meioDasMaiusculas })
+                        if (!semMarca) MarcaDoNivel(tom, fase, c.optBoolean("spinsInMark"),
+                                                    Modifier.alignBy { it.measuredHeight / 2 + meioDasMaiusculas })
                         Text(c.optString("title"), style = estiloDoTitulo, color = if (tom == "high") Paleta.baixa else Paleta.tinta,
                              modifier = Modifier.weight(1f).alignByBaseline())
                         if (fase == "reading" && !c.optBoolean("spinsInMark")) {
@@ -335,7 +338,7 @@ fun CartaoDaLeitura(
                 val linhas = c.optJSONArray("lines").objetos()
                 if (linhas.isNotEmpty()) {
                     Column(Modifier.padding(top = Espaco.md), verticalArrangement = Arrangement.spacedBy(Espaco.sm)) {
-                        for (linha in linhas) LinhaDoAchado(linha)
+                        for (linha in linhas) LinhaDoAchado(linha, semColuna = semMarca)
                     }
                 }
                 c.optJSONObject("saleTest")?.let { PainelDoTeste(it, Modifier.padding(start = recuo, top = Espaco.lg)) }
@@ -419,7 +422,7 @@ private fun MarcaDoNivel(tom: String, fase: String, girando: Boolean, modifier: 
  * leitor de tela diz.
  */
 @Composable
-private fun LinhaDoAchado(linha: JSONObject) {
+private fun LinhaDoAchado(linha: JSONObject, semColuna: Boolean = false) {
     val tom = linha.optString("tone")
     val traco = when (tom) {
         "high" -> Paleta.baixa
@@ -430,8 +433,11 @@ private fun LinhaDoAchado(linha: JSONObject) {
     val meioDasMinusculas = with(LocalDensity.current) { (estiloDoTexto.fontSize * 0.27f).toPx().toInt() }
     Row(Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = linha.optString("spoken", linha.optString("text")) },
         horizontalArrangement = Arrangement.spacedBy(Espaco.xs)) {
-        Box(Modifier.width(COLUNA_DA_MARCA).alignBy { it.measuredHeight / 2 + meioDasMinusculas }, contentAlignment = Alignment.Center) {
-            Box(Modifier.size(width = 6.dp, height = 1.5.dp).clip(CircleShape).background(traco))
+        // No cartao informativo, sem marca: o achado alinhado com o titulo, sem a coluna.
+        if (!semColuna) {
+            Box(Modifier.width(COLUNA_DA_MARCA).alignBy { it.measuredHeight / 2 + meioDasMinusculas }, contentAlignment = Alignment.Center) {
+                Box(Modifier.size(width = 6.dp, height = 1.5.dp).clip(CircleShape).background(traco))
+            }
         }
         Text(linha.optString("text"), style = estiloDoTexto, color = if (tom == "neutral" || tom == "clear") Paleta.tintaSuave else Paleta.tinta,
              modifier = Modifier.weight(1f).alignByBaseline())
