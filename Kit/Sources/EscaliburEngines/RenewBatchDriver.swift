@@ -1019,6 +1019,8 @@ public struct RenewBatchDriver: Sendable {
         let start = deps.now()
         var last: TransferStatus?
         while deps.now().timeIntervalSince(start) < Self.receiptDeadline {
+            // Pentest de 16/12/2026, F7: a tarefa cancelada (a tela fechou) para de ler; o registro fica para a retomada.
+            if Task.isCancelled { return last }
             last = await network.transactionStatus(tx)
             switch last {
             case .confirmed?, .failed?: return last
@@ -1292,6 +1294,8 @@ public struct RenewBatchDriver: Sendable {
         let stored = await records(chainID: chainID, oldOrderIDs: oldOrderIDs)
         var remaining: [String] = []
         var unpaired = Set<String>()
+        // Pentest de 16/12/2026, F1: uma linha (`rowID`) entra uma vez so por montagem, venha do registro ou de `extras`.
+        var seen = Set<String>()
         // 16/12/2026: a prova de cada registro do bloco lida ate 4 ao mesmo tempo, antes (antes, uma por uma). O resto da regra
         // e o de sempre: so entra o registro pronto AGORA.
         let considered = Array(stored.prefix(Self.chunkSize))
@@ -1309,6 +1313,7 @@ public struct RenewBatchDriver: Sendable {
                 excluded.append(RenewRefusedCreate(create: Self.placeholder(record, network: network), reason: text.text))
                 continue
             }
+            guard seen.insert(create.rowID.lowercased()).inserted else { continue }
             // A prova, agora: nenhuma ordem nova sai de um registro que nao esta pronto.
             guard states[position] == .ready else {
                 excluded.append(RenewRefusedCreate(create: create, reason: Self.noProofYet))
@@ -1322,6 +1327,7 @@ public struct RenewBatchDriver: Sendable {
         }
         var remainingExtras: [RenewCreate] = []
         for extra in extras {
+            guard seen.insert(extra.rowID.lowercased()).inserted else { continue }
             guard extra.replacesCoW == nil, extra.replacesOneInch == nil else {
                 excluded.append(RenewRefusedCreate(create: extra, reason: Self.noProofYet))
                 continue

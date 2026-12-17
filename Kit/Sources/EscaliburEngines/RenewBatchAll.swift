@@ -62,11 +62,16 @@ public struct RenewCancelAllPrep: Sendable {
     /// As redes sem nada a cancelar (so gemeas sem antiga): vao direto a criacao.
     public var nothingToCancel: [String]
     public let preparedAt: Date
+    /// Pentest de 16/12/2026, F5: o teto que a revisao MOSTROU para cada rede, guardado na primeira montagem e levado pelas
+    /// remontagens que nao mudam a revisao. Antes, cada remontagem comparava contra o teto da anterior, e a taxa subia 25% a
+    /// cada toque sem a revisao aparecer de novo. So volta a ser calculado quando a revisao e mostrada de novo.
+    public var shownFees: [String: BigUInt] = [:]
 
     /// A taxa que a revisao mostra para a rede ("ate X"): a maxima montada com folga de 25%, para a remontagem no toque
     /// (`refreshCancelAll`) caber nela sem mostrar a revisao de novo. O que se assina nunca passa do mostrado.
     public func shownFee(_ chainID: String) -> BigUInt {
-        RenewBatchDriver.shownFee(preps.first { $0.network.chain.id == chainID }?.oneInchFee ?? 0)
+        if let shown = shownFees[chainID] { return shown }
+        return RenewBatchDriver.shownFee(preps.first { $0.network.chain.id == chainID }?.oneInchFee ?? 0)
     }
 }
 
@@ -146,7 +151,9 @@ extension RenewBatchDriver {
         var result = RenewCancelAllPrep(preps: [], failed: [:], nothingToCancel: [], preparedAt: deps.now())
         for (index, network) in wanted.enumerated() {
             switch outcomes[index] {
-            case .prep(let prep)?: result.preps.append(prep)
+            case .prep(let prep)?:
+                result.preps.append(prep)
+                result.shownFees[network.chain.id] = Self.shownFee(prep.oneInchFee)
             case .nothing?: result.nothingToCancel.append(network.chain.id)
             case .failed(let text)?: result.failed[network.chain.id] = text
             case nil: result.failed[network.chain.id] = Self.balanceUnknown
@@ -168,10 +175,13 @@ extension RenewBatchDriver {
         fresh.nothingToCancel = Array(Set(fresh.nothingToCancel + shown.nothingToCancel)).sorted()
         guard fresh.preps.count == shown.preps.count else { return (fresh, false) }
         for old in shown.preps {
+            // F5: contra o teto que a revisao mostrou (nunca contra o de uma remontagem).
             guard let new = fresh.preps.first(where: { $0.network.chain.id == old.network.chain.id }),
                   new.oneInchCount == old.oneInchCount, new.cowCount == old.cowCount,
-                  new.oneInchFee <= Self.shownFee(old.oneInchFee) else { return (fresh, false) }
+                  new.oneInchFee <= shown.shownFee(old.network.chain.id) else { return (fresh, false) }
         }
+        // A revisao nao muda: o teto mostrado segue o mesmo.
+        fresh.shownFees = shown.shownFees
         return (fresh, true)
     }
 
@@ -245,27 +255,37 @@ extension RenewBatchDriver {
         let start = deps.now()
         var current = olds.filter { !$0.value.isEmpty }
         var report = RenewProofsReport()
+        // F7: as prontas ficam prontas (a montagem le a prova de novo antes de criar); a passada seguinte so le as que esperam.
+        var readySoFar: [String: [String]] = [:]
         while true {
+            // F7: a tela fechou (a tarefa cancelada): para, e os registros ficam para a retomada.
+            if Task.isCancelled { return report }
             let statuses = await pollAll(current)
-            report.ready = [:]
             report.waiting = [:]
             report.cowStillOpen = [:]
             for (chain, status) in statuses {
-                report.ready[chain] = status.ready
+                readySoFar[chain, default: []] += status.ready.filter { id in
+                    !(readySoFar[chain] ?? []).contains { $0.lowercased() == id.lowercased() }
+                }
                 report.waiting[chain] = status.waiting
                 if !status.cowStillOpen.isEmpty { report.cowStillOpen[chain] = status.cowStillOpen }
                 for (old, notice) in status.gone { report.gone[old.lowercased()] = notice }
                 for (uid, hash) in status.converted { report.converted[uid.lowercased()] = hash }
                 report.dropPending += status.dropPending
                 let goneIDs = Set(status.gone.keys.map { $0.lowercased() })
+                let readyIDs = Set((readySoFar[chain] ?? []).map { $0.lowercased() })
                 current[chain] = (current[chain] ?? []).compactMap { old in
                     if goneIDs.contains(old.lowercased()) { return nil }
-                    return status.converted.first { $0.key.lowercased() == old.lowercased() }?.value ?? old
+                    let id = status.converted.first { $0.key.lowercased() == old.lowercased() }?.value ?? old
+                    return readyIDs.contains(id.lowercased()) ? nil : id
                 }
+                if current[chain]?.isEmpty == true { current[chain] = nil }
             }
+            report.ready = readySoFar.filter { !$0.value.isEmpty }
             guard await onPass(report) else { return report }
-            if report.waitingCount == 0 || deps.now().timeIntervalSince(start) >= ceiling { return report }
+            if report.waitingCount == 0 || current.isEmpty || deps.now().timeIntervalSince(start) >= ceiling { return report }
             await deps.sleep(Self.proofInterval)
+            if Task.isCancelled { return report }
         }
     }
 
@@ -294,30 +314,71 @@ extension RenewBatchDriver {
 
     /// O que a revisao das ordens novas mostra de cada ordem montada (pelo `rowID` minusculo): os avisos do plano, a marca que
     /// ela pede, e se sai separada da 1inch (F3). A remontagem no toque compara isto (`reviewDiffers`).
+    ///
+    /// Pentest de 16/12/2026, F4: tambem quantas transacoes cada ordem assina e cada autorizacao (o token, o contrato e o
+    /// valor exato, `approvals`): uma autorizacao que aparece ou muda de valor e revisao nova. E, na chave `reviewCostKey`, a
+    /// soma do custo maximo de execucao do bloco (o teto da revisao e ela com folga de 25%, `shownFee`).
+    public static let reviewCostKey = "*cost"
+
     public static func reviewFacts(_ prep: RenewCreatePrep) -> [String: [String]] {
         var facts: [String: [String]] = [:]
+        var cost = BigUInt()
         for item in prep.plans.planned {
             let row = item.create.rowID.lowercased()
             var list = item.plan.review.warnings.filter(\.shownInReview).map { "\($0)" }
             if let ack = item.plan.review.acknowledgement { list.append("ack:" + ack) }
             if prep.unpaired.contains(row) { list.append("unpaired") }
+            list.append("tx:\(item.plan.transactions.count)")
+            for approval in approvals(item.plan) {
+                list.append("approve:\(Hex.encode(approval.token.bytes)):\(Hex.encode(approval.spender.bytes)):\(approval.amount)")
+            }
             facts[row] = list
+            cost = item.plan.transactions.compactMap { $0 as? EVMTransaction }.reduce(cost) { $0 + $1.maxExecutionCost }
         }
+        facts[reviewCostKey] = ["\(cost)"]
         return facts
     }
 
+    /// Uma autorizacao (`approve`) que o plano assina: o token, o contrato autorizado e o valor exato.
+    public struct Approval: Sendable, Equatable {
+        public let token: EVMAddress
+        public let spender: EVMAddress
+        public let amount: BigUInt
+    }
+
+    /// As autorizacoes do plano, lidas das transacoes que serao assinadas (`approve(address,uint256)`).
+    public static func approvals(_ plan: SigningPlan) -> [Approval] {
+        plan.transactions.compactMap { $0 as? EVMTransaction }.compactMap { transaction in
+            let data = transaction.data
+            guard data.count == 68, Array(data.prefix(4)) == Array(ERC20.approveFunction.selector),
+                  let spender = EVMAddress(bytes: Array(data[16..<36])),
+                  let amount = try? ERC20.decodeUInt256(Array(data[36..<68])) else { return nil }
+            return Approval(token: transaction.to, spender: spender, amount: amount)
+        }
+    }
+
     /// A remontagem difere do que a revisao mostrava? `shown`: os fatos de cada ordem montada na revisao (`reviewFacts`).
-    /// `pendingShown`: as linhas que a revisao mostrava esperando a prova (sem plano ainda): entram so sem aviso nenhum.
+    /// `pendingShown`: as linhas que a revisao mostrava esperando a prova (sem plano ainda): entram so sem aviso nenhum, com
+    /// uma transacao so e sem autorizacao. F4: uma linha que a revisao mostrava montada e sumiu, ou o custo maximo do bloco
+    /// acima do teto mostrado (`shownFee` do custo da revisao), tambem e revisao nova.
     public static func reviewDiffers(_ fresh: RenewCreatePrep, shown: [String: [String]], pendingShown: Set<String>) -> Bool {
-        for (row, facts) in reviewFacts(fresh) {
+        var facts = reviewFacts(fresh)
+        let cost = facts.removeValue(forKey: reviewCostKey)?.first.flatMap { BigUInt(decimal: $0) } ?? BigUInt()
+        if let shownCost = shown[reviewCostKey]?.first.flatMap({ BigUInt(decimal: $0) }) {
+            if cost > shownFee(shownCost) { return true }
+        } else if cost > 0 {
+            return true
+        }
+        for (row, list) in facts {
             if let before = shown[row] {
-                if before != facts { return true }
+                if before != list { return true }
             } else if pendingShown.contains(row) {
-                if !facts.isEmpty { return true }
+                if list != ["tx:1"] { return true }
             } else {
                 return true
             }
         }
+        for row in shown.keys where row != reviewCostKey && facts[row] == nil { return true }
         return false
     }
 
@@ -333,11 +394,26 @@ extension RenewBatchDriver {
                 out[prep.chainID] = .success(prep)
                 continue
             }
-            again[prep.chainID] = prep.plans.planned.compactMap { item in
-                item.create.replacesCoW == nil && item.create.replacesOneInch == nil ? nil : item.create.rowID
+            // Pentest de 16/12/2026, F1: a remontagem leva TODAS as linhas da montagem (as montadas, as recusadas, as de fora
+            // por falta de prova e as que ficaram para o bloco seguinte), cada uma uma vez: antes, as gemeas sem antiga
+            // entravam duas vezes (as montadas mais `extras`, que ja as trazia), e o resto do bloco era esquecido.
+            let isExtra = { (create: RenewCreate) in create.replacesCoW == nil && create.replacesOneInch == nil }
+            let extraRows = Set((prep.plans.planned.map(\.create) + prep.plans.refused.map(\.create) + prep.remainingExtras
+                                 + (extras[prep.chainID] ?? [])).filter(isExtra).map { $0.rowID.lowercased() })
+            var rows: [String] = []
+            for row in prep.plans.planned.map(\.create).filter({ !isExtra($0) }).map(\.rowID)
+                + prep.plans.refused.map(\.create).filter({ !isExtra($0) }).map(\.rowID)
+                + prep.excluded.map(\.create.rowID).filter({ !extraRows.contains($0.lowercased()) })
+                + prep.remaining where !rows.contains(where: { $0.lowercased() == row.lowercased() }) {
+                rows.append(row)
             }
-            againExtras[prep.chainID] = (prep.plans.planned.map(\.create).filter { $0.replacesCoW == nil && $0.replacesOneInch == nil })
-                + (extras[prep.chainID] ?? [])
+            var keptExtras: [RenewCreate] = []
+            for extra in prep.plans.planned.map(\.create) + prep.plans.refused.map(\.create) + prep.remainingExtras + (extras[prep.chainID] ?? [])
+            where isExtra(extra) && !keptExtras.contains(where: { $0.rowID.lowercased() == extra.rowID.lowercased() }) {
+                keptExtras.append(extra)
+            }
+            again[prep.chainID] = rows
+            againExtras[prep.chainID] = keptExtras
         }
         guard !again.isEmpty else { return out }
         let fresh = await prepareCreatesAll(ready: again, extras: againExtras)

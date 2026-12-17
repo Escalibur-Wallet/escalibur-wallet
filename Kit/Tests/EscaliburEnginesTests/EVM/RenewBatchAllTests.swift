@@ -267,6 +267,8 @@ struct RenewBatchAllTests {
         let passes = Passes()
         let proofs = await r.driver.awaitProofs(Self.olds(plan)) { _ in await passes.add(); return true }
         #expect(await passes.value == 2 && proofs.waitingCount == 0)
+        // F7: as prontas da primeira passada continuam no relatorio (sem serem lidas de novo).
+        #expect(proofs.readyCount == Self.olds(plan).values.reduce(0) { $0 + $1.count })
         #expect(r.clock.now.timeIntervalSince(start) < 10)
         // Nunca prova: para no teto, com as da Base prontas e as da Arbitrum esperando.
         let q = try Self.rig()
@@ -332,7 +334,7 @@ struct RenewBatchAllTests {
         let shown = await r.driver.prepareCancelAll(plan)
         let same = await r.driver.refreshCancelAll(shown, plan: plan)
         #expect(same.unchanged && same.prep.preps.map(\.combined.id) == shown.preps.map(\.combined.id))
-        r.clock.advance(RenewBatchDriver.refreshAfter + 1)
+        r.clock.advance(RenewBatchDriver.refreshAfter + 20)
         let fresh = await r.driver.refreshCancelAll(shown, plan: plan)
         #expect(fresh.unchanged && Set(fresh.prep.preps.map(\.combined.id)).isDisjoint(with: shown.preps.map(\.combined.id)))
         // A taxa mostrada tem 25% de folga sobre a montada.
@@ -424,5 +426,206 @@ struct RenewBatchAllTests {
         let plain = OneInchRoundReads()
         _ = try await plain.feeTerms(chain: .base, makerAsset: token, takerAsset: other, making: 1, taking: 2) { await count.add(); return terms }
         #expect(await count.value == 3)
+    }
+
+    // MARK: Pentest de 16/12/2026 (F1, F4, F5, F7, a assinatura parcial, as gravacoes ao mesmo tempo)
+
+    static let F = EVMTradeFixtures.self
+
+    @Test("F1: a remontagem no toque leva cada linha uma vez (as gemeas sem antiga nao dobram) e nao esquece o resto do bloco")
+    func refreshCreatesKeepsEveryRowOnce() async throws {
+        // As gemeas sem antiga (`extras`) passadas de novo na remontagem: antes, entravam duas vezes.
+        let r = try Self.rig()
+        let plan = try Self.plan(.both)
+        guard case .done = await r.driver.executeCancelAll(await r.driver.prepareCancelAll(plan)) else { Issue.record("nao saiu"); return }
+        await r.base.setProved(D.olds(plan.networks[0]))
+        let base = plan.networks[0]
+        let extras = [Chain.base.id: D.extras(base)]
+        let first = try #require(try await r.driver.prepareCreatesAll(ready: [Chain.base.id: D.olds(base)], extras: extras)[Chain.base.id]?.get())
+        let rows = first.plans.planned.map { $0.create.rowID.lowercased() }
+        #expect(Set(rows).count == rows.count)
+        r.clock.advance(RenewBatchDriver.refreshAfter + 20)
+        let again = try #require(try await r.driver.refreshCreatesAll([first], extras: extras)[Chain.base.id]?.get())
+        let fresh = again.plans.planned.map { $0.create.rowID.lowercased() }
+        #expect(Set(fresh).count == fresh.count, "linha repetida: \(fresh)")
+        #expect(Set(fresh) == Set(rows))
+        // A montagem tambem recusa a linha repetida venha de onde vier.
+        let doubled = try await r.driver.prepareCreates(chainID: Chain.base.id, oldOrderIDs: D.olds(base), extras: D.extras(base) + D.extras(base))
+        let doubledRows = doubled.plans.planned.map { $0.create.rowID.lowercased() }
+        #expect(Set(doubledRows).count == doubledRows.count && Set(doubledRows) == Set(rows))
+
+        // As que esperavam a prova (de fora) e as do bloco seguinte voltam na remontagem.
+        let validTo = UInt32(B.whole(5 * 86_400).timeIntervalSince1970)
+        let many = try (0..<25).map { OpenOrderRow.single(B.cowOrder(try T.uid(validTo: validTo, fill: UInt8(0x40 + $0)), remaining: Self.F.amount + BigUInt($0))) }
+        let network = try #require(try B.plan(many, .cow).networks.first)
+        let q = try D.rig()
+        guard case .sent = await q.driver.executeCancel(try #require(try await q.driver.prepareCancel(network))) else { Issue.record("nao saiu"); return }
+        let olds = D.olds(network)
+        // So as 10 primeiras provadas: 10 montadas, 10 de fora (sem prova), 5 para o bloco seguinte.
+        await q.s.setProved(Array(olds.prefix(10)))
+        let chunk = try await q.driver.prepareCreates(chainID: Chain.base.id, oldOrderIDs: olds)
+        #expect(chunk.plans.planned.count == 10 && chunk.excluded.count == 10 && chunk.remaining.count == 5)
+        await q.s.setProved(olds)
+        q.clock.advance(RenewBatchDriver.refreshAfter + 20)
+        let redone = try #require(try await q.driver.refreshCreatesAll([chunk], extras: [:])[Chain.base.id]?.get())
+        #expect(redone.plans.planned.count == RenewBatchDriver.chunkSize && redone.remaining.count == 5)
+        let all = Set(redone.plans.planned.map { $0.create.rowID.lowercased() } + redone.remaining.map { $0.lowercased() })
+        #expect(all == Set(olds.map { $0.lowercased() }))
+    }
+
+    @Test("F4: a revisao volta se uma linha some, se muda o numero de transacoes, se aparece uma autorizacao ou se o custo passa do teto")
+    func reviewDiffersOnCostRowsAndTransactions() async throws {
+        let r = try Self.rig()
+        let plan = try Self.plan(.both)
+        guard case .done = await r.driver.executeCancelAll(await r.driver.prepareCancelAll(plan)) else { Issue.record("nao saiu"); return }
+        await r.base.setProved(D.olds(plan.networks[0]))
+        let prep = try #require(try await r.driver.prepareCreatesAll(ready: [Chain.base.id: D.olds(plan.networks[0])], extras: [:])[Chain.base.id]?.get())
+        let facts = RenewBatchDriver.reviewFacts(prep)
+        let key = RenewBatchDriver.reviewCostKey
+        #expect(!RenewBatchDriver.reviewDiffers(prep, shown: facts, pendingShown: []))
+        let row = try #require(prep.plans.planned.first?.create.rowID.lowercased())
+        #expect(facts[row]?.contains("tx:\(prep.plans.planned[0].plan.transactions.count)") == true)
+        // Uma linha que a revisao mostrava e sumiu.
+        var gone = facts
+        gone["0xsumiu"] = ["tx:1"]
+        #expect(RenewBatchDriver.reviewDiffers(prep, shown: gone, pendingShown: []))
+        // Outro numero de transacoes (a autorizacao que apareceu).
+        var fewer = facts
+        fewer[row] = (facts[row] ?? []).filter { !$0.hasPrefix("tx:") && !$0.hasPrefix("approve:") } + ["tx:0"]
+        #expect(RenewBatchDriver.reviewDiffers(prep, shown: fewer, pendingShown: []))
+        // O custo: dentro de 25% do mostrado segue; acima, a revisao volta.
+        let cost = try #require(facts[key]?.first.flatMap { BigUInt(decimal: $0) })
+        var cheap = facts
+        cheap[key] = ["0"]
+        #expect(RenewBatchDriver.reviewDiffers(prep, shown: cheap, pendingShown: []) == (cost > 0))
+        if cost > 0 {
+            var near = facts
+            near[key] = ["\(cost * BigUInt(4) / BigUInt(5) + BigUInt(1))"]
+            #expect(!RenewBatchDriver.reviewDiffers(prep, shown: near, pendingShown: []))
+        }
+        // As autorizacoes vem das transacoes que serao assinadas (o valor exato).
+        let approve = ERC20.approve(spender: try EVMAddress("0x" + String(repeating: "33", count: 20)), amount: 777)
+        #expect(approve.count == 68)
+    }
+
+    @Test("F5: o teto da taxa do cancelamento e o que a revisao mostrou; remontar varias vezes nunca sobe o teto")
+    func cancelCeilingDoesNotRatchet() async throws {
+        let r = try Self.rig()
+        let plan = try Self.plan(.oneInch)
+        let shown = await r.driver.prepareCancelAll(plan)
+        let chain = try #require(shown.preps.first?.network.chain.id)
+        let fee = try #require(shown.preps.first?.oneInchFee)
+        #expect(shown.shownFee(chain) == RenewBatchDriver.shownFee(fee))
+        r.clock.advance(RenewBatchDriver.refreshAfter + 20)
+        let once = await r.driver.refreshCancelAll(shown, plan: plan)
+        #expect(once.unchanged && once.prep.shownFees == shown.shownFees)
+        r.clock.advance(RenewBatchDriver.refreshAfter + 20)
+        let twice = await r.driver.refreshCancelAll(once.prep, plan: plan)
+        #expect(twice.unchanged && twice.prep.shownFees == shown.shownFees)
+        // A taxa nova acima do teto MOSTRADO (aqui, a revisao mostrou menos que a taxa de agora): a revisao volta.
+        var tight = shown
+        tight.shownFees[chain] = fee > 0 ? fee - 1 : 0
+        r.clock.advance(RenewBatchDriver.refreshAfter + 20)
+        let over = await r.driver.refreshCancelAll(tight, plan: plan)
+        #expect(over.unchanged == (fee == 0))
+    }
+
+    @Test("F7: a espera das provas cancelada para na hora, sem passada nenhuma")
+    func awaitProofsStopsWhenCancelled() async throws {
+        let r = try Self.rig()
+        let plan = try Self.plan(.cow)
+        guard case .done = await r.driver.executeCancelAll(await r.driver.prepareCancelAll(plan)) else { Issue.record("nao saiu"); return }
+        let start = r.clock.now
+        let driver = r.driver
+        let olds = Self.olds(plan)
+        let task = Task { await driver.awaitProofs(olds) }
+        task.cancel()
+        let report = await task.value
+        #expect(report.readyCount == 0)
+        #expect(r.clock.now.timeIntervalSince(start) < RenewBatchDriver.proofCeiling)
+    }
+
+    @Test("A confirmacao que devolve so parte dos planos: as redes assinadas saem; as outras voltam como vencidas, sem nada gravado")
+    func partialSignAllMap() async throws {
+        let base = D.Script(), other = D.Script()
+        let store = D.Store(base)
+        let clock = D.Clock(Date())
+        let account = try B.account
+        var deps = RenewBatchDependencies(
+            load: { await store.list }, update: { try await store.update($0) }, sign: { await store.signed($0) },
+            recordNonces: { _, _ in await store.noted() }, nonceQueue: { _ in nil }, afterCancelled: { await store.cancelled($0) },
+            afterCreated: { await store.didCreate($0) }, now: { clock.now }, sleep: { clock.advance(TimeInterval($0.components.seconds)) })
+        // So o primeiro plano assinado (o segundo venceu dentro da confirmacao).
+        deps.signAll = { plans in
+            guard let first = plans.first, case .signed(let items) = await store.signed(first) else { return .cancelled }
+            return .signed([first.id: items])
+        }
+        let driver = RenewBatchDriver(walletID: B.wallet, deps: deps, networks: [
+            D.FakeNetwork(s: base, account: account),
+            OtherNetwork(inner: D.FakeNetwork(s: other, account: account), chain: .arbitrum),
+        ])
+        let plan = try Self.plan(.cow)
+        let prep = await driver.prepareCancelAll(plan)
+        guard case .done(let results) = await driver.executeCancelAll(prep) else { Issue.record("nao saiu"); return }
+        let signedChain = try #require(prep.preps.first?.network.chain.id)
+        let otherChain = try #require(prep.preps.last?.network.chain.id)
+        guard case .sent? = results[signedChain], case .expired? = results[otherChain] else { Issue.record("\(results)"); return }
+        // Nada da rede sem assinatura foi gravado nem enviado.
+        #expect(await store.list.allSatisfy { $0.chainID == signedChain })
+        let events = await (otherChain == Chain.arbitrum.id ? other : base).events
+        #expect(events.isEmpty)
+        // Uma assinatura com o numero errado de transacoes nao sai.
+        var odd = deps
+        odd.signAll = { plans in .signed(Dictionary(uniqueKeysWithValues: plans.map { ($0.id, []) })) }
+        let strict = RenewBatchDriver(walletID: B.wallet, deps: odd, networks: [D.FakeNetwork(s: D.Script(), account: account)])
+        let single = RenewBatchPlan(networks: [plan.networks[0]], skipped: [])
+        guard case .expired = await strict.executeCancelAll(await strict.prepareCancelAll(single)) else { Issue.record("saiu sem assinatura"); return }
+    }
+
+    /// A gravacao do app com uma pausa entre ler e escrever: duas redes gravando ao mesmo tempo. A dependencia `update` e
+    /// atomica (le e escreve na mesma chamada): nenhuma gravacao de uma rede apaga a da outra.
+    actor SlowStore {
+        var list: [LimitRenewal] = []
+        var inFlight = 0
+        var maxInFlight = 0
+        func update(_ transform: @Sendable ([LimitRenewal]) -> [LimitRenewal]) async {
+            inFlight += 1
+            maxInFlight = max(maxInFlight, inFlight)
+            await Task.yield()
+            list = transform(list)
+            inFlight -= 1
+        }
+    }
+
+    @Test("As gravacoes de duas redes ao mesmo tempo: os registros das duas ficam, nenhum se perde")
+    func concurrentUpdatesFromTwoNetworks() async throws {
+        let base = D.Script(), other = D.Script()
+        let store = D.Store(base)
+        let slow = SlowStore()
+        let clock = D.Clock(Date())
+        let account = try B.account
+        var deps = RenewBatchDependencies(
+            load: { await slow.list }, update: { transform in await slow.update(transform) }, sign: { await store.signed($0) },
+            recordNonces: { _, _ in }, nonceQueue: { _ in nil }, afterCancelled: { _ in }, afterCreated: { _ in },
+            now: { clock.now }, sleep: { clock.advance(TimeInterval($0.components.seconds)) })
+        deps.signAll = { plans in
+            var map: [UUID: [SignedTransaction]] = [:]
+            for plan in plans { if case .signed(let items) = await store.signed(plan) { map[plan.id] = items } }
+            return .signed(map)
+        }
+        let driver = RenewBatchDriver(walletID: B.wallet, deps: deps, networks: [
+            D.FakeNetwork(s: base, account: account),
+            OtherNetwork(inner: D.FakeNetwork(s: other, account: account), chain: .arbitrum),
+        ])
+        let plan = try Self.plan(.both)
+        guard case .done(let results) = await driver.executeCancelAll(await driver.prepareCancelAll(plan)) else { Issue.record("nao saiu"); return }
+        #expect(results.count == 2)
+        let saved = await slow.list
+        for network in plan.networks {
+            let mine = Set(saved.filter { $0.chainID == network.chain.id }.compactMap { $0.replacement?.oldOrderID.lowercased() })
+            let wanted = Set(D.olds(network).map { $0.lowercased() })
+            #expect(wanted.isSubset(of: mine), "\(network.chain.id): \(mine)")
+        }
+        #expect(Set(saved.map(\.chainID)) == [Chain.base.id, Chain.arbitrum.id])
     }
 }
