@@ -235,7 +235,6 @@ final class RenovacaoEmLote: @unchecked Sendable {
     /// A revisao das novas que a tela mostra: o bloco de cada rede, o que a revisao mostrou de cada ordem (`reviewFacts`), as de
     /// fora pelo preco e as linhas (ids minusculos) que pedem a marca de preco.
     private var criacoes: [String: RenewCreatePrep] = [:]
-    private var fatos: [String: [String: [String]]] = [:]
     private var excluidasPendentes: [LinhaDeOrdem] = []
     private var aceitesPendentes: Set<String> = []
     /// O que sobrou de cada rede para o bloco seguinte (as antigas e as gemeas sem antiga).
@@ -575,16 +574,18 @@ final class RenovacaoEmLote: @unchecked Sendable {
     private func mostrarCriacao(_ montadas: [String: Result<RenewCreatePrep, RenewRefusalText>], deFora: [LinhaDeOrdem],
                                 aceites: Set<String>) -> Tela {
         criacoes = [:]
-        fatos = [:]
         for (rede, resultado) in montadas {
             switch resultado {
-            case .success(let preparo):
+            case .success(var preparo):
                 for recusa in preparo.excluded + preparo.plans.refused {
                     falhas.append(linha(recusa.create, nota: recusa.reason, cautela: true))
                 }
                 if preparo.combined != nil {
+                    // Re-auditoria de 16/12/2026, N4: o que a revisao mostra agora fica no proprio bloco, e o toque compara contra
+                    // ele (`changedSinceShown`), nunca contra o bloco remontado sem mostrar. As linhas esperando a prova nao
+                    // aparecem uma a uma nesta revisao: nenhuma pendente conta como mostrada, e a que chegar pede revisao nova.
+                    preparo.markShown(pending: [])
                     criacoes[rede] = preparo
-                    fatos[rede] = RenewBatchDriver.reviewFacts(preparo)
                 } else if !preparo.remaining.isEmpty || !preparo.remainingExtras.isEmpty {
                     fila[rede] = (preparo.remaining, preparo.remainingExtras)
                 }
@@ -625,12 +626,13 @@ final class RenovacaoEmLote: @unchecked Sendable {
         }
         // A remontagem no toque (o que passou de 15 s): o que a revisao mostra mudou, a revisao volta, sem assinar.
         let de_novo = await driver.refreshCreatesAll(Array(criacoes.values), extras: [:])
+        // Uma rede que a revisao mostrava e que a remontagem nao devolveu tambem pede a revisao de novo.
+        var mudou = Set(criacoes.keys) != Set(de_novo.keys)
         var frescas: [RenewCreatePrep] = []
-        var mudou = false
         for (rede, resultado) in de_novo {
             switch resultado {
             case .success(let preparo):
-                if preparo.combined == nil || RenewBatchDriver.reviewDiffers(preparo, shown: fatos[rede] ?? [:], pendingShown: []) { mudou = true }
+                if preparo.combined == nil || preparo.changedSinceShown { mudou = true }
                 frescas.append(preparo)
             case .failure(let texto):
                 mudou = true
@@ -717,7 +719,6 @@ final class RenovacaoEmLote: @unchecked Sendable {
             falhas += excluidasPendentes
             excluidasPendentes = []
             criacoes = [:]
-            fatos = [:]
             // As redes que nao montaram o bloco anterior seguem no proximo, junto.
             for (rede, sobra) in fila where proxima[rede] == nil { proxima[rede] = sobra }
             fila = [:]
@@ -972,7 +973,10 @@ final class RenovacaoEmLote: @unchecked Sendable {
         return preencher(Textos.t("Preço: 1 %@ = %@ %@"), vende.symbol, Troca.zerosCompactos(texto) ?? texto, compra.symbol)
     }
 
-    private func rotulo(_ registro: LimitRenewal) -> String {
+    private func rotulo(_ registro: LimitRenewal) -> String { Self.tituloDaTroca(registro) }
+
+    /// "Vender X por Y" do registro (a linha do lote e o aviso da troca solta na lista de ordens).
+    static func tituloDaTroca(_ registro: LimitRenewal) -> String {
         guard let rede = Chain.all.first(where: { $0.id == registro.chainID }),
               let venda = Self.ativo(registro.sellAssetID, rede: rede), let compra = Self.ativo(registro.buyAssetID, rede: rede) else {
             return Textos.t("Ordem limite")
@@ -1068,11 +1072,27 @@ final class RenovacaoEmLote: @unchecked Sendable {
             // carteira removida, o disco), o erro sobe e NADA mudou, nem na memoria.
             update: { transformar in
                 guard Sessao.shared.fase == .unlocked else { throw SendEngineError.message(LimitReplacements.notSaved) }
+                // Item 10 da API do Kit: o motivo de cada antiga tirada sem criar a nova, lido aqui dentro (TaskLocal).
+                let notas = RenewDropNotes.current
                 try Sessao.shared.alterar { metadata in
                     guard metadata.wallets.contains(where: { $0.id == carteiraID }) else {
                         throw SendEngineError.message(LimitReplacements.notSaved)
                     }
-                    metadata.limitRenewals = transformar(metadata.limitRenewals ?? [])
+                    let antes = metadata.limitRenewals ?? []
+                    let depois = transformar(antes)
+                    metadata.limitRenewals = depois
+                    // O aviso persistente na MESMA gravacao que tira o registro: nunca um sem o outro.
+                    guard !notas.isEmpty else { return }
+                    let ficaram = Set(depois.compactMap { $0.replacement?.oldOrderID.lowercased() })
+                    let agora = Date()
+                    for registro in antes {
+                        guard let antiga = registro.replacement?.oldOrderID.lowercased(), !ficaram.contains(antiga),
+                              let motivo = notas[antiga] else { continue }
+                        var soltas = metadata.trocasSoltas ?? []
+                        soltas.removeAll { $0.record.replacement?.oldOrderID.lowercased() == antiga }
+                        soltas.append(TrocaSolta(record: registro, motivo: motivo, hora: agora))
+                        metadata.trocasSoltas = soltas
+                    }
                 }
             },
             sign: { plano in Self.assinar(plano, carteiraID: carteiraID, confirmacao: confirmacao) },

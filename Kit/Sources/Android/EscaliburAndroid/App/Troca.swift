@@ -1524,7 +1524,10 @@ final class Troca: @unchecked Sendable {
                     if let transacao = referencia?.transaction, referencia?.proved != true {
                         _ = await CancellationWait.untilConfirmed(transacao, chain: rede)
                     }
-                    _ = try await motor.requireOneInchClosed(account: conta, slot: gemea.oneInchSlot, cancel: referencia)
+                    // So conferencia (re-auditoria de 16/12/2026, N5): nada aqui grava a marca `proved`. O Android nao tem a
+                    // carteira fria: a espera e a da quente (`strictFinality` falso).
+                    _ = try await motor.requireOneInchClosed(account: conta, slot: gemea.oneInchSlot, cancel: referencia,
+                                                             options: CancelProofOptions(strictFinality: false, stampProved: false))
                 }
                 novo = try await motor.planCancel(ordem, walletID: carteira.id, account: conta, via: via,
                                                   nonceQueue: await filaAgora(depoisDeEspera: primeiroPasso))
@@ -3950,6 +3953,9 @@ extension Troca {
             return try Nucleo.json(Ordens.shared.retrato())
         case "ordens.retrato":
             RenovacaoEmLote.fecharSemTela()
+            return try Nucleo.json(Ordens.shared.retrato())
+        case "ordens.dispensarSolta":
+            if let id = pedido["id"]?.stringValue { try Ordens.dispensarSolta(id) }
             return try Nucleo.json(Ordens.shared.retrato())
         case "ordens.esquecerSobra":
             if let id = pedido["id"]?.stringValue { Ordens.shared.esquecerSobra(id) }
