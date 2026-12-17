@@ -260,7 +260,11 @@ final class LimitRenewalCenter {
     /// o envio: o id fica no registro em memoria, e a retomada sem ele cai na leitura das ordens abertas (`settle`).
     func noteAttempt(oldOrderID: String, ids: [String], session: AppSession) {
         guard !ids.isEmpty, let list = session.metadata.limitRenewals else { return }
-        session.metadata.limitRenewals = LimitReplacements.notingAttempt(oldOrderID: oldOrderID, ids: ids, in: list)
+        // Auditoria de 17/12/2026, M1: a hora da tentativa vai junto (`at`), e a ausencia vista de uma tentativa anterior nao
+        // conta como a primeira leitura desta (nem o resultado guardado da conferencia).
+        session.metadata.limitRenewals = LimitReplacements.notingAttempt(oldOrderID: oldOrderID, ids: ids, in: list, at: Date())
+        absentAttempts[oldOrderID] = nil
+        lastSettle = nil
         try? session.persist()
     }
 
@@ -276,6 +280,15 @@ final class LimitRenewalCenter {
     @ObservationIgnored private var lastSettle: (at: Date, wallet: UUID, records: [LimitRenewal], result: LimitReplacements.Settled)?
     /// Quando a ordem tentada de cada troca foi vista ausente (`Settled.absent`), pelo id da antiga.
     @ObservationIgnored private var absentAttempts: [String: Date] = [:]
+    /// Auditoria de 17/12/2026, M1: a tentativa que cada ausencia viu (os ids tentados e a hora), pelo id da antiga. Outra
+    /// tentativa no mesmo registro apaga a ausencia anotada: a primeira leitura da tentativa 1 nunca vale como a segunda da 2.
+    @ObservationIgnored private var absentAttemptKeys: [String: String] = [:]
+
+    /// Os ids tentados e a hora da tentativa, como uma chave so.
+    private static func attemptKey(_ record: LimitRenewal) -> String {
+        let ids = (record.replacement?.attemptedOrderIDs ?? []).map { $0.lowercased() }.sorted().joined(separator: ",")
+        return ids + "|" + (record.replacement?.attemptedAt.map { String($0.timeIntervalSince1970) } ?? "")
+    }
 
     /// C4 (B4): as trocas que `alreadyCreated` achou com a ordem nova ja criada e cuja retirada a gravacao recusou. A retirada e
     /// tentada de novo na proxima leitura, e a pergunta "Criar a ordem nova?" nunca aparece para elas (nesta abertura do app).
@@ -546,6 +559,15 @@ final class LimitRenewalCenter {
         if let last = lastSettle, last.wallet == wallet.id, last.records == pending, Date().timeIntervalSince(last.at) < 60 {
             settled = last.result
         } else {
+            // M1: a ausencia anotada vale so para a mesma tentativa (os mesmos ids tentados e a mesma hora).
+            for record in pending {
+                guard let old = record.replacement?.oldOrderID else { continue }
+                let key = Self.attemptKey(record)
+                if absentAttemptKeys[old] != key {
+                    absentAttempts[old] = nil
+                    absentAttemptKeys[old] = key
+                }
+            }
             settled = await LimitReplacements.settle(pending, absentSince: absentAttempts, presence: { record in
                 guard let source = reading[record.chainID], let ids = record.replacement?.attemptedOrderIDs else { return .unknown }
                 return await source.engine.orderPresence(ids: ids, account: source.account, oneInchRecords: source.records)
@@ -557,6 +579,7 @@ final class LimitRenewalCenter {
             let seen = Date()
             for old in settled.absent where absentAttempts[old] == nil { absentAttempts[old] = seen }
             absentAttempts = absentAttempts.filter { settled.absent.contains($0.key) }
+            absentAttemptKeys = absentAttemptKeys.filter { key, _ in pending.contains { $0.replacement?.oldOrderID == key } }
             // Auditoria do iOS de 17/12/2026, H5: o resultado com alguma sem resposta nao vale por um minuto (a leitura seguinte
             // pergunta de novo); so o resultado inteiro fica guardado.
             lastSettle = settled.waiting.isEmpty ? (seen, wallet.id, pending, settled) : nil

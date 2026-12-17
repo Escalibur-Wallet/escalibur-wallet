@@ -1029,14 +1029,14 @@ struct DemoContractReading: View {
             below.notes = [String(localized: "Abaixo do preço de agora")]
             // A autorizacao que o plano assina, como a revisao de uma ordem so mostra (auditoria de 16/12/2026). Na primeira
             // ordem do token, o total das duas da CoW vendendo USDC (300 + 120): o texto do total (build 27, 17/12/2026).
-            var approving = arbRows[0]
-            approving.lines = [RenewBatchDriver.approvalTotalText(amount: Fmt.crypto(units(420, 6), decimals: 6, symbol: "USDC", style: .full),
-                                                                  symbol: "USDC"),
-                               String(localized: "Autorizado a gastar") + ": " + String(localized: "CoW") + " · " + CoWProtocol.vaultRelayer.checksummed]
+            // M2 (auditoria de 17/12/2026): no cartao da rede, fora da lista.
+            let approving = [RenewBatchDriver.approvalTotalText(amount: Fmt.crypto(units(420, 6), decimals: 6, symbol: "USDC", style: .full),
+                                                                symbol: "USDC"),
+                             String(localized: "Autorizado a gastar") + ": " + String(localized: "CoW") + " · " + CoWProtocol.vaultRelayer.checksummed]
             let arbFee = Fmt.crypto(BigUInt(20_000_000_000_000), decimals: 18, symbol: "ETH")
             return .createReview(RenewAllCreateReview(
                 networks: [.init(id: "base", name: "Base", orders: baseRows),
-                           .init(id: "arbitrum", name: "Arbitrum", orders: [approving, below], transactions: 1, fee: arbFee)],
+                           .init(id: "arbitrum", name: "Arbitrum", orders: [arbRows[0], below], transactions: 1, fee: arbFee, approvals: approving)],
                 waiting: ethRows.map { var row = $0; row.detail = String(localized: "Entra assim que a rede confirmar o cancelamento."); return row },
                 excluded: [],
                 consentText: String(localized: "Criar mesmo abaixo do preço de agora: \(Fmt.crypto(units(120, 6), decimals: 6, symbol: "USDC"))."),
@@ -1107,16 +1107,18 @@ struct DemoContractReading: View {
             return .progress(progress)
         // A criacao com uma rede de 8 linhas (com `-ver-todas`, todas abertas) e a linha do total da autorizacao (FIX 9b).
         case "criar-todas":
-            var approving = baseRows[0]
-            approving.lines = [RenewBatchDriver.approvalTotalText(amount: Fmt.crypto(units(2_150, 6), decimals: 6, symbol: "USDC", style: .full),
-                                                                  symbol: "USDC"),
-                               String(localized: "Autorizado a gastar") + ": " + String(localized: "CoW") + " · " + CoWProtocol.vaultRelayer.checksummed]
+            let approving = [RenewBatchDriver.approvalTotalText(amount: Fmt.crypto(units(2_150, 6), decimals: 6, symbol: "USDC", style: .full),
+                                                                symbol: "USDC"),
+                             String(localized: "Autorizado a gastar") + ": " + String(localized: "CoW") + " · " + CoWProtocol.vaultRelayer.checksummed,
+                             RenewBatchDriver.approvalTotalText(amount: Fmt.crypto(units(250, 6), decimals: 6, symbol: "USDC", style: .full),
+                                                                symbol: "USDC"),
+                             String(localized: "Autorizado a gastar") + ": " + String(localized: "1inch") + " · " + OneInchProtocol.router.checksummed]
             let more = (1...5).map { index in
                 order("m\(index)", .base, "USDC", units(UInt64(40 * index), 6), "WETH", BigUInt(16_000_000_000_000_000) * BigUInt(index), detail: thirty)
             }
-            let rows = [approving] + Array(baseRows.dropFirst()) + more
+            let rows = baseRows + more
             return .createReview(RenewAllCreateReview(
-                networks: [.init(id: "base", name: "Base", orders: rows, transactions: 1, fee: fee)],
+                networks: [.init(id: "base", name: "Base", orders: rows, transactions: 2, fee: fee, approvals: approving)],
                 more: 0, newOrders: rows.count,
                 counts: RenewAllCounts(total: rows.reduce(0) { $0 + $1.orders }, cancelled: rows.reduce(0) { $0 + $1.orders }, recreated: 0, left: 8)))
         // A criacao com a rede que nao cancelou no alto (build 27): o motivo no titulo, nada dela foi cancelado.

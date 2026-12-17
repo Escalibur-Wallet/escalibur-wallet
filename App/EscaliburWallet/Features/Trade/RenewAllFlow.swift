@@ -165,6 +165,9 @@ struct RenewAllCreateReview: Equatable {
         /// delas como o teto do toque (`RenewBatchDriver.shownFee`); nil sem transacao.
         var transactions: Int = 0
         var fee: String? = nil
+        /// Auditoria de 17/12/2026, M2: cada autorizacao que o bloco assina (o token, o valor exato, quem pode gastar com o
+        /// endereco), no cartao da rede, sempre a mostra: a lista das ordens recolhe depois de 5 linhas.
+        var approvals: [String] = []
     }
     var networks: [Network]
     /// Build 27: as redes que nao cancelaram nesta rodada (o motivo no titulo), no alto da revisao.
@@ -177,6 +180,8 @@ struct RenewAllCreateReview: Equatable {
     var excluded: [RenewAllOrder] = []
     /// O texto da marca de preco abaixo de 98% (uma so, listando as ordens); nil sem nenhuma.
     var consentText: String?
+    /// Auditoria de 17/12/2026, L1: a marca das antigas canceladas ha mais de 24 h, com a idade de cada uma; nil sem nenhuma.
+    var staleText: String? = nil
     /// O texto da marca "as duas podem executar" (a linha que vai aos dois livros); nil sem nenhuma.
     var doubleText: String?
     var more: Int
@@ -287,6 +292,7 @@ struct RenewAllFlow: View {
     @State private var busy = false
     @State private var consent = false
     @State private var doubleAck = false
+    @State private var staleAck = false
     @State private var note: String?
 
     var body: some View {
@@ -463,6 +469,7 @@ struct RenewAllFlow: View {
                               : review.newOrders == 1 ? String(localized: "Criar a ordem nova")
                               : String(localized: "Criar as \(review.newOrders) ordens novas"),
                               enabled: (review.consentText == nil || consent) && (review.doubleText == nil || doubleAck)
+                                  && (review.staleText == nil || staleAck)
                                   && (review.newOrders > 0 || !review.waiting.isEmpty),
                               loading: busy) {
                     act { await $0.confirmCreate() }
@@ -490,7 +497,7 @@ struct RenewAllFlow: View {
         Task {
             let next = await runner.perform(step)
             busy = false
-            if case .createReview = next { consent = false; doubleAck = false }
+            if case .createReview = next { consent = false; doubleAck = false; staleAck = false }
             note = runner.lastNote
             screen = next
         }
@@ -687,6 +694,9 @@ struct RenewAllFlow: View {
                 card {
                     row(String(localized: "Transações"), network.transactions == 0 ? String(localized: "Nenhuma") : "\(network.transactions)")
                     if let fee = network.fee { row(String(localized: "Taxa da rede (máxima)"), String(localized: "até \(fee)")) }
+                    ForEach(Array(network.approvals.enumerated()), id: \.offset) { _, text in
+                        Text(text).typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .accessibilityIdentifier("renovar-lote-criar-\(network.id)-rede")
             }
@@ -706,6 +716,11 @@ struct RenewAllFlow: View {
             Toggle(isOn: $doubleAck) { Text(text).typeStyle(.note).foregroundStyle(Palette.ink) }
                 .tint(Palette.accent)
                 .accessibilityIdentifier("renovar-lote-aceite-duas")
+        }
+        if let text = review.staleText {
+            Toggle(isOn: $staleAck) { Text(text).typeStyle(.note).foregroundStyle(Palette.ink) }
+                .tint(Palette.accent)
+                .accessibilityIdentifier("renovar-lote-aceite-antigas")
         }
         if !review.excluded.isEmpty {
             RenewOrderGroup(title: String(localized: "Não entram agora"), orders: review.excluded, id: "renovar-lote-excluidas")
@@ -794,7 +809,12 @@ struct RenewPairLogos: View {
     }
 
     private func logo(_ asset: Asset?, network: Chain?) -> some View {
-        let unverified = asset?.origin != nil
+        // Auditoria de 17/12/2026, L6: a marca de fora da lista pela lista de verdade, e nao pela origem gravada da moeda.
+        // A moeda da rede nao e token de lista nenhuma: nunca leva a marca.
+        let unverified = asset.map { asset in
+            if case .native = asset.kind { return false }
+            return !ContractReading.listed(asset)
+        } ?? false
         return CoinLogo(coingeckoID: asset?.coingeckoID, symbol: asset?.symbol ?? "?", size: Self.size, network: network,
                         ringColor: Palette.void, unverified: unverified, logoAsset: unverified ? asset : nil)
     }
@@ -1008,12 +1028,17 @@ enum RenewAllTexts {
     /// As autorizacoes que o plano da ordem assina (`RenewBatchDriver.approvals`), com as palavras da revisao de uma ordem so:
     /// o valor exato e quem pode gastar (o nome e o endereco inteiro). Acima do que a linha vende, o valor e o total do token
     /// naquele livro, e a linha diz isso (`RenewBatchDriver.approvalIsBookTotal`).
-    static func approvalLines(_ plan: SigningPlan, create: RenewCreate) -> [String] {
-        let sell = create.sell
+    /// Auditoria de 17/12/2026, M2: TODAS as autorizacoes do bloco de uma rede (o plano junto que a confirmacao assina), no
+    /// cartao da rede, fora da lista que recolhe depois de 5 linhas. `creates`: as linhas do bloco, para o token de cada uma.
+    static func approvalLines(_ plan: SigningPlan, creates: [RenewCreate]) -> [String] {
         return RenewBatchDriver.approvals(plan).flatMap { approval -> [String] in
             let token = "0x" + Hex.encode(approval.token.bytes)
+            let create = creates.first { create in
+                if case .token(let contract) = create.sell.kind { return contract.lowercased() == token.lowercased() }
+                return false
+            }
             let amount: String
-            if case .token(let contract) = sell.kind, contract.lowercased() == token.lowercased() {
+            if let sell = create?.sell {
                 amount = Fmt.crypto(approval.amount, decimals: sell.decimals, symbol: sell.symbol, style: .full)
             } else {
                 amount = "\(approval.amount) · \(approval.token.checksummed)"
@@ -1021,8 +1046,11 @@ enum RenewAllTexts {
             let name: String? = approval.spender == CoWProtocol.vaultRelayer ? String(localized: "CoW")
                 : approval.spender == OneInchProtocol.router ? String(localized: "1inch") : nil
             let spender = [name, approval.spender.checksummed].compactMap { $0 }.joined(separator: " · ")
-            let label = RenewBatchDriver.approvalIsBookTotal(approval, row: create)
-                ? RenewBatchDriver.approvalTotalText(amount: amount, symbol: sell.symbol)
+            // O total do livro: acima do que a MAIOR linha do token vende (a autorizacao e uma por token e livro).
+            let rows = creates.filter { $0.sell.id == create?.sell.id }
+            let largest = rows.max { $0.amountIn < $1.amountIn }
+            let label = largest.map { RenewBatchDriver.approvalIsBookTotal(approval, row: $0) } == true
+                ? RenewBatchDriver.approvalTotalText(amount: amount, symbol: create?.sell.symbol ?? "")
                 : String(localized: "Autorização") + ": " + String(localized: "Exata: \(amount), nunca ilimitada")
             return [label, String(localized: "Autorizado a gastar") + ": " + spender]
         }
@@ -1075,6 +1103,8 @@ final class RenewAllRunner {
     private var consentRows: Set<String> = []
     /// M9: as linhas de `consentRows` sem preco de mercado (nao "abaixo do preco").
     private var unpricedRows: Set<String> = []
+    /// Auditoria de 17/12/2026, L1: as antigas canceladas ha mais de 24 h (a pronta nao vence mais), com os dias: a marca propria.
+    private var staleRows: [String: Int] = [:]
     /// FIX 9a e M6 (17/12/2026): o que a rodada ja perguntou (o par a CoW, a leitura do contrato de cada token), guardado ate
     /// ela acabar; o aceite do risco alto de cada token (a chave de `RenewContractScans.key`).
     private var pairAnswers: [RenewPairProbes.Pair: LimitOrderPairSupport] = [:]
@@ -1255,6 +1285,7 @@ final class RenewAllRunner {
         reviewExcluded = []
         consentRows = []
         unpricedRows = []
+        staleRows = [:]
         cowStillOpen = [:]
         resentCoW = []
         created = []
@@ -1580,7 +1611,7 @@ final class RenewAllRunner {
         }
         let adoptedLines = olds.values.flatMap { $0 }.filter { adopted.contains($0.lowercased()) }.compactMap { oldOrder($0) }
         return RenewAllCancelReview(networks: networks, adopted: adoptedLines, failed: failedGroups(), skipped: skippedGroups, counts: counts,
-                                    contracts: contractsShown())
+                                    contracts: cancelSentAny ? [] : contractsShown())
     }
 
     /// As redes que nao montaram ou nao gravaram (o motivo no titulo): nada delas foi cancelado.
@@ -2055,9 +2086,15 @@ final class RenewAllRunner {
                     if let line = oldOrder(old, notes: [check.1]) ?? order(record) { reviewExcluded.append(line) }
                     continue
                 }
+                // Auditoria de 17/12/2026, L1: sem a conferencia (uma das moedas sem resolver), como sem preco: a marca explicita.
+                let state = check?.0 ?? .unknown
                 // Pelo id da antiga (o `rowID` da ordem nova que a substitui), e nao pelo texto: duas ordens podem ter o mesmo.
-                if check?.0.needsConsent == true { consentRows.insert(old.lowercased()) }
-                if check?.0 == .unknown { unpricedRows.insert(old.lowercased()) }
+                if state.needsConsent || state == .unknown { consentRows.insert(old.lowercased()) }
+                if state == .unknown { unpricedRows.insert(old.lowercased()) }
+                // L1: a pronta nao vence mais em 24 h: cancelada ha mais que isso, a idade vai na marca propria.
+                if let savedAt = record.replacement?.savedAt, Date().timeIntervalSince(savedAt) > 86_400 {
+                    staleRows[old.lowercased()] = max(1, Int(Date().timeIntervalSince(savedAt) / 86_400))
+                }
                 allowed[chainID, default: []].append(old)
             }
         }
@@ -2091,23 +2128,27 @@ final class RenewAllRunner {
                 } else if consentRows.contains(create.rowID.lowercased()) {
                     notes.insert(String(localized: "Abaixo do preço de agora"), at: 0)
                 }
-                var line = order(create, notes: notes)
-                line.lines = RenewAllTexts.approvalLines(item.plan, create: create)
-                return line
+                if let days = staleRows[create.rowID.lowercased()] { notes.append(Self.staleNote(days)) }
+                return order(create, notes: notes)
             }
             // O que a confirmacao assina na rede: as transacoes do bloco (o plano junto) e a taxa maxima delas com a folga do teto.
             let transactions = (prep.combined?.transactions ?? []).compactMap { $0 as? EVMTransaction }
             let cost = transactions.reduce(BigUInt()) { $0 + $1.maxExecutionCost }
             let fee = transactions.isEmpty || chain == nil ? nil
                 : Fmt.crypto(RenewBatchDriver.shownFee(cost), decimals: chain!.nativeDecimals, symbol: chain!.nativeSymbol)
+            // M2: as autorizacoes do bloco inteiro, do plano que a confirmacao assina, no cartao da rede.
+            let approvals = prep.combined.map { RenewAllTexts.approvalLines($0, creates: prep.plans.planned.map(\.create)) } ?? []
             return RenewAllCreateReview.Network(id: prep.chainID, name: chain?.name ?? prep.chainID, orders: orders,
-                                                transactions: transactions.count, fee: fee)
+                                                transactions: transactions.count, fee: fee, approvals: approvals)
         }
         reviewGeneration += 1
         let planned = createPreps.flatMap(\.plans.planned)
         let consentLabels = planned.filter { consentRows.contains($0.create.rowID.lowercased()) && !unpricedRows.contains($0.create.rowID.lowercased()) }
             .map { Self.label($0.create) }
         let unpricedLabels = planned.filter { unpricedRows.contains($0.create.rowID.lowercased()) }.map { Self.label($0.create) }
+        let staleLabels = planned.compactMap { item in
+            staleRows[item.create.rowID.lowercased()].map { Self.staleLabel(Self.label(item.create), days: $0) }
+        }
         let acknowledgements = createPreps.flatMap(\.acknowledgements).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         let waiting = chains.flatMap { waitingOlds[$0] ?? [] }.compactMap { oldOrder($0, notes: []) }
             .map { line -> RenewAllOrder in
@@ -2118,6 +2159,8 @@ final class RenewAllRunner {
         return RenewAllCreateReview(
             networks: networks, failed: failedGroups(), generation: reviewGeneration, waiting: waiting, excluded: reviewExcluded,
             consentText: Self.consentText(below: consentLabels, unpriced: unpricedLabels),
+            staleText: staleLabels.isEmpty ? nil
+                : String(localized: "Criar mesmo assim as que foram canceladas há mais de 24 horas: \(staleLabels.joined(separator: "; "))."),
             doubleText: acknowledgements.isEmpty ? nil : acknowledgements.joined(separator: "\n"),
             more: round.count + extras.values.reduce(0) { $0 + $1.count },
             newOrders: planned.count,
@@ -2204,6 +2247,12 @@ final class RenewAllRunner {
         }
         let consentBefore = consentRows
         let excludedBefore = reviewExcluded.count
+        let staleBefore = staleRows
+        // Auditoria de 17/12/2026, L1: as linhas que a revisao mostrou passam pelo degrau de preco de novo no toque (o preco
+        // mudou desde a revisao): a que agora fica de fora, ou pede a marca, faz a revisao voltar.
+        let shownChecked = priceChecked(ready: ready, extras: shownExtras)
+        ready = shownChecked.0
+        shownExtras = shownChecked.1
         let (newly, _) = priceChecked(ready: newlyReady, extras: [:])
         for (chainID, ids) in newly { ready[chainID, default: []] += ids }
         phase = .creating
@@ -2214,7 +2263,7 @@ final class RenewAllRunner {
         let results = RenewBatchDriver.carryingShown(from: shownPreps, into: await driver.prepareCreatesAll(ready: ready, extras: shownExtras))
         RenewAllTiming.note("remontagem das novas no toque", since: preparing)
         var fresh: [RenewCreatePrep] = []
-        var differs = consentRows != consentBefore || reviewExcluded.count != excludedBefore
+        var differs = consentRows != consentBefore || reviewExcluded.count != excludedBefore || staleRows != staleBefore
         for chainID in chains {
             switch results[chainID] {
             case .success(let prep)?:
@@ -2432,6 +2481,15 @@ final class RenewAllRunner {
     }
 
     // MARK: Textos
+
+    /// L1: a idade da antiga cancelada, na linha e na marca.
+    static func staleNote(_ days: Int) -> String {
+        days == 1 ? String(localized: "Cancelada há 1 dia") : String(localized: "Cancelada há \(days) dias")
+    }
+
+    static func staleLabel(_ label: String, days: Int) -> String {
+        days == 1 ? String(localized: "\(label) (cancelada há 1 dia)") : String(localized: "\(label) (cancelada há \(days) dias)")
+    }
 
     static func label(_ create: RenewCreate) -> String {
         String(localized: "Vender \(Fmt.crypto(create.amountIn, decimals: create.sell.decimals, symbol: create.sell.symbol)) por \(create.buy.symbol)")

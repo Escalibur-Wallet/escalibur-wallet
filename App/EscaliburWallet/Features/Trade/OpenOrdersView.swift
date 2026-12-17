@@ -339,6 +339,12 @@ struct OpenOrdersSection: View {
     @Environment(Router.self) private var router
     /// Redes que nao responderam na ultima leitura (as outras continuam na lista).
     @State private var unread: [Chain] = []
+    /// Auditoria de 17/12/2026, M3: as redes que a ultima leitura da lista leu de verdade (a rede desligada em Ajustes nao e lida,
+    /// e a antiga dela nao conta como fora do livro).
+    @State private var readChainIDs: Set<String> = []
+    /// M3: as tiradas (pela antiga) cuja faixa da 1inch as duas fontes dizem que nao esta aberta. A lista da 1inch sozinha nao
+    /// diz que a antiga da 1inch acabou.
+    @State private var oneInchSlotsClosed: Set<String> = []
     /// A lista da 1inch nao respondeu na ultima leitura: as ordens dela assinadas fora deste aparelho podem faltar.
     @State private var oneInchUnread = false
     /// "Renovar todas": a pergunta de onde, e as revisoes que faltam, uma por ordem (nas gemeas, o cancelamento da 1inch
@@ -538,7 +544,7 @@ struct OpenOrdersSection: View {
                     // Bug hunt H3 (17/12/2026): "Criar de novo" so com a antiga sabida fora do livro; senao, o aviso e so "Dispensar".
                     let closed = oldKnownClosed(item)
                     // L4: a linha de uma ordem que venceu (sem troca) nao tem antiga aberta a conferir.
-                    if !closed, item.record.isReplacement { row.notes.append(String(localized: "Confira em Ordens abertas: a ordem antiga pode continuar aberta.")) }
+                    if !closed, item.oldOrder != .ended, item.record.isReplacement { row.notes.append(String(localized: "Confira em Ordens abertas: a ordem antiga pode continuar aberta.")) }
                     return ReplacementsCard.Dropped(order: row, canRecreate: closed && recreation(item, row: row) != nil)
                 },
                 notices: center.replacementNotices, canSign: canSign,
@@ -557,13 +563,43 @@ struct OpenOrdersSection: View {
     /// Bug hunt H3 (17/12/2026): a antiga da troca tirada esta sabidamente fora do livro: o veredito disse que acabou (ou que
     /// foi cancelada), ou a leitura de agora da lista, bem-sucedida e desta carteira, com a rede (e a 1inch, se e dela) lida,
     /// nao a tem (nem a irma da 1inch do par). Senao, "Criar de novo" nao aparece: a nova poderia vender o mesmo duas vezes.
+    ///
+    /// Auditoria de 17/12/2026, M3: `.ended` e executada ou vencida (`oldEnded`, `pairCoWEnded`, `cowExecutedBeforeCancel`,
+    /// `oneInchFilledBeforeCancel`): criar de novo venderia uma segunda vez, e o botao nunca aparece (o motivo da linha ja diz
+    /// o que houve). So `.cancelled` dispensa a lista. A rede tem de ter sido lida nesta leitura (a desligada em Ajustes nao
+    /// e); a gemea que fica (`twinOf`) conta como a antiga; e a parte da 1inch so conta como fora com a faixa dela fechada nas
+    /// duas fontes (`oneInchSlotStateStrict`), nunca pela lista da 1inch sozinha.
     private func oldKnownClosed(_ item: DroppedReplacement) -> Bool {
-        if item.oldOrder == .ended || item.oldOrder == .cancelled { return true }
+        if item.oldOrder == .cancelled { return true }
+        if item.oldOrder == .ended { return false }
         guard case .loaded(let orders) = load, loadedWallet == session.selectedWallet?.id, item.record.walletID == loadedWallet,
-              !unread.contains(where: { $0.id == item.record.chainID }), let replacement = item.record.replacement else { return false }
-        let ids = Set([replacement.oldOrderID, replacement.oneInchHash].compactMap { $0?.lowercased() })
-        if replacement.oldVenue == .oneInch || replacement.oneInchHash != nil, oneInchUnread { return false }
+              readChainIDs.contains(item.record.chainID), !unread.contains(where: { $0.id == item.record.chainID }),
+              let replacement = item.record.replacement else { return false }
+        let ids = Set([replacement.oldOrderID, replacement.oneInchHash, replacement.twinOf].compactMap { $0?.lowercased() })
+        if Self.hasOneInchPart(replacement) {
+            if oneInchUnread || !oneInchSlotsClosed.contains(item.id) { return false }
+        }
         return !orders.contains { ids.contains($0.id.lowercased()) }
+    }
+
+    private static func hasOneInchPart(_ replacement: LimitRenewal.Replacement) -> Bool {
+        replacement.oldVenue != .cow || replacement.oneInchHash != nil
+    }
+
+    /// M3: a faixa da 1inch de cada tirada com parte na 1inch, lida nas duas fontes (estrita). Aberta, sem resposta, ou sem a
+    /// faixa gravada: fica de fora (sem "Criar de novo").
+    private func readDroppedOneInchSlots(wallet: WalletMeta) async {
+        let dropped = LimitRenewalCenter.shared.droppedReplacements(session: session).filter { $0.record.walletID == wallet.id }
+        // A faixa fechada nao reabre: so as ainda nao vistas fechadas sao lidas de novo.
+        var closed = oneInchSlotsClosed.intersection(dropped.map(\.id))
+        for item in dropped where !closed.contains(item.id) {
+            guard let replacement = item.record.replacement, Self.hasOneInchPart(replacement), item.oldOrder != .ended,
+                  let slot = replacement.oneInchSlot, let chain = Chain.all.first(where: { $0.id == item.record.chainID }),
+                  let engine = TradeEngines.engine(for: chain), let account = wallet.account(chain) else { continue }
+            if let state = try? await engine.oneInchSlotStateStrict(account: account, slot: slot), state != .open { closed.insert(item.id) }
+        }
+        guard session.selectedWallet?.id == wallet.id else { return }
+        oneInchSlotsClosed = closed
     }
 
     /// "Criar de novo" de uma troca que nao foi renovada: a ordem limite com o par, o valor, o minimo, o prazo, os livros e o
@@ -1353,6 +1389,7 @@ struct OpenOrdersSection: View {
         // carteira na tela, nem depois de o app travar (pentest de 15/12/2026, D4 e D5).
         guard !Task.isCancelled, stillCurrent() else { return }
         unread = failedChains.sorted { (order[$0.id] ?? .max) < (order[$1.id] ?? .max) }
+        readChainIDs = Set(answered.map(\.0.id))
         load = .loaded(orders)
         loadedWallet = wallet.id
         // Pentest de 15/12/2026, L7: a rede em que a carteira usa a 1inch e a lista dela nunca respondeu nesta sessao conta como
@@ -1368,6 +1405,7 @@ struct OpenOrdersSection: View {
         // M4: abrir a lista de ordens tambem confere as trocas em curso (a pergunta vem pelo `LimitRenewalPrompts`). Bug hunt
         // L3: a cada 6 s, so se a ultima leitura delas passou de 20 s (o vigia cuida do resto).
         await LimitRenewalCenter.shared.refreshReplacementsIfStale(session: session)
+        await readDroppedOneInchSlots(wallet: wallet)
     }
 
     /// "Renovar todas" (M4, 08/12/2026): uma espera so para todos os cancelamentos da fase A, a maior da rede
