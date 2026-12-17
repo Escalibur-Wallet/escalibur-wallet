@@ -428,37 +428,6 @@ public actor TradeStateReader {
         error.code == 3 || error.message.lowercased().contains("revert")
     }
 
-    /// O que `EVMPlanner.planRevoke` precisa: a conta (nonce, taxa, saldo nativo) com o gas do `approve(spender, 0)`, e o
-    /// token com a allowance de agora, tudo em duas fontes.
-    public func readRevoke(chain: Chain, owner: EVMAddress, token: EVMAddress, spender: EVMAddress,
-                           localNextNonce: UInt64? = nil, keep: BigUInt = 0, restore: Bool = false) async throws -> (network: EVMNetworkState, token: EVMTokenState) {
-        let data = ERC20.approve(spender: spender, amount: keep)
-        async let gas = revokeGas(chain: chain, owner: owner, token: token, spender: spender, data: data, keep: keep, restore: restore)
-        async let l1Gas = arbitrumL1Gas(chain: chain, to: token, data: data)
-        async let l1Fee = l1DataFee(chain: chain, calldataSize: data.count)
-        // A allowance pelo MAIOR das duas fontes (como na lista): uma fonte dizendo zero nao impede a retirada.
-        async let readings = tokenReadings(chain: chain, token: token, owner: owner, spender: spender)
-        let base = try await network(chain: chain, owner: owner, localNextNonce: localNextNonce, destinationHasCode: true)
-        let used = try await gas
-        // A folga de 20% do plano de troca (`TradePlanner.grossGas`), sobre o gas medido.
-        let network = EVMNetworkState(
-            chain: base.chain, pendingNonces: base.pendingNonces, localNextNonce: base.localNextNonce, baseFeePerGas: base.baseFeePerGas,
-            priorityFees: base.priorityFees, gasEstimate: TradePlanner.grossGas(used) + (try await l1Gas), l1DataFee: try await l1Fee,
-            nativeBalance: base.nativeBalance, destinationHasCode: true
-        )
-        let read = try await readings
-        // B2 (revisao final de 08/12/2026): a reducao nunca vira aumento: o valor que fica abaixo da MENOR das duas fontes.
-        if restore {
-            // C3: a volta ao que as ordens abertas usam so aumenta, e so ate `keep`: as duas fontes abaixo dele.
-            guard !keep.isZero, (read.allowances.max() ?? keep) < keep else {
-                throw TradeStateError.badResponse("a autorizacao ja nao esta abaixo do que as ordens usam")
-            }
-        } else if !keep.isZero, (read.allowances.min() ?? 0) <= keep {
-            throw TradeStateError.badResponse("a reducao nao fica abaixo da autorizacao atual")
-        }
-        return (network, EVMTokenState(contractHasCode: read.hasCode, balance: read.balances.min() ?? 0, allowance: read.allowances.max() ?? 0))
-    }
-
     /// O gas do `approve(spender, 0)` da retirada. Com simulacao na rede, a sonda `allowance(dono, spender)` vai logo
     /// depois, no mesmo bloco simulado, e tem de devolver zero nas duas fontes: antes a simulacao so media o gas, e o token
     /// cujo `approve` devolve sucesso sem zerar passava, com a taxa paga por nada (B5, 08/12/2026). Sem simulacao na rede

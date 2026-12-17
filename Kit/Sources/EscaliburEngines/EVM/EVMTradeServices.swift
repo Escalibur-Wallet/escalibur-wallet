@@ -56,20 +56,9 @@ protocol EVMTradeChainReading: Sendable {
     func forgetQuoteReadings(owner: EVMAddress) async
     /// Tela Autorizacoes: a allowance de cada par, o maior de duas fontes (`TradeStateReader.allowances`).
     func allowances(chain: Chain, owner: EVMAddress, pairs: [(token: EVMAddress, spender: EVMAddress)]) async throws -> [BigUInt]
-    /// Retirar: conta e token para `EVMPlanner.planRevoke` (`TradeStateReader.readRevoke`).
-    func readRevoke(chain: Chain, owner: EVMAddress, token: EVMAddress, spender: EVMAddress,
-                    localNextNonce: UInt64?, keep: BigUInt) async throws -> (network: EVMNetworkState, token: EVMTokenState)
-    /// C3: a volta da autorizacao do livro ao que as ordens abertas usam (`TradeStateReader.readRevoke` com `restore`).
-    func readRestore(chain: Chain, owner: EVMAddress, token: EVMAddress, spender: EVMAddress,
-                     localNextNonce: UInt64?, keep: BigUInt) async throws -> (network: EVMNetworkState, token: EVMTokenState)
 }
 
-extension TradeStateReader: EVMTradeChainReading {
-    func readRestore(chain: Chain, owner: EVMAddress, token: EVMAddress, spender: EVMAddress,
-                     localNextNonce: UInt64?, keep: BigUInt) async throws -> (network: EVMNetworkState, token: EVMTokenState) {
-        try await readRevoke(chain: chain, owner: owner, token: token, spender: spender, localNextNonce: localNextNonce, keep: keep, restore: true)
-    }
-}
+extension TradeStateReader: EVMTradeChainReading {}
 
 /// As leituras da prova do cancelamento da CoW e do "Refazer quando vencer" (pentest final de 07/12/2026). Separadas com um
 /// padrao que recusa: o leitor que nao as tem (os testes com respostas gravadas) nunca prova nada.
@@ -85,19 +74,6 @@ extension EVMTradeChainReading {
         var out = [BigUInt]()
         for pair in pairs { out.append(try await token(chain: chain, token: pair.token, owner: owner, spender: pair.spender).allowance ?? 0) }
         return out
-    }
-
-    func readRevoke(chain: Chain, owner: EVMAddress, token: EVMAddress, spender: EVMAddress,
-                    localNextNonce: UInt64?, keep: BigUInt) async throws -> (network: EVMNetworkState, token: EVMTokenState) {
-        let l1 = try await l1DataFee(chain: chain, calldataSize: ERC20.approve(spender: spender, amount: keep).count)
-        let state = try await network(chain: chain, owner: owner, localNextNonce: localNextNonce, gasEstimate: 60_000, l1DataFee: l1,
-                                      destinationHasCode: true)
-        return (state, try await self.token(chain: chain, token: token, owner: owner, spender: spender))
-    }
-
-    func readRestore(chain: Chain, owner: EVMAddress, token: EVMAddress, spender: EVMAddress,
-                     localNextNonce: UInt64?, keep: BigUInt) async throws -> (network: EVMNetworkState, token: EVMTokenState) {
-        try await readRevoke(chain: chain, owner: owner, token: token, spender: spender, localNextNonce: localNextNonce, keep: keep)
     }
 
     /// Os padroes dos leitores sem as leituras de cotacao (os testes com respostas gravadas): o caminho de sempre.

@@ -1202,10 +1202,8 @@ public protocol TradeEngine: Sendable {
     func quote(_ request: TradeRequest) async throws -> TradeQuote
     func plan(_ request: TradeRequest, quote: TradeQuote) async throws -> SigningPlan
     func planLimitOrder(_ request: LimitOrderRequest) async throws -> SigningPlan
-    /// Transmite qualquer plano deste motor: troca, ordem limite, cancelamento e retirada de autorizacao.
+    /// Transmite qualquer plano deste motor: troca, ordem limite e cancelamento.
     func submit(_ signed: [SignedTransaction], plan: SigningPlan) async throws -> [String]
-    /// A autorizacao ao livro de ordem limite que sobra acima do que ainda esta aberto (item 4, 08/12/2026).
-    func limitAllowanceLeft(account: DerivedAccount, sell: Asset, venue: LimitOrderVenue, openTotal: BigUInt) async -> TradeAllowance?
     /// O mesmo, com o que a tela de concluida diz (`TradeSubmission.note`). `beforeOneInch` roda logo antes de a ordem
     /// assinada sair para a 1inch (o envio da 1inch, e nao o das transacoes de antes): o app marca ali que esta carteira usou a
     /// 1inch nesta rede, e a lista passa a perguntar a ela. O registro da ordem (`oneInchSigning`) o app grava antes, com o
@@ -1423,8 +1421,6 @@ extension TradeEngine {
     public func limitOrderSupport(sell: Asset, buy: Asset, amountIn: BigUInt?) async -> LimitOrderPairSupport { .open }
 
     public func limitOrderSupportIfAnswered(sell: Asset, buy: Asset) async -> LimitOrderPairSupport? { .open }
-
-    public func limitAllowanceLeft(account: DerivedAccount, sell: Asset, venue: LimitOrderVenue, openTotal: BigUInt) async -> TradeAllowance? { nil }
 
 
     public func openOrders(account: DerivedAccount) async throws -> [OpenOrder] {

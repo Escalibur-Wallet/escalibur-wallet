@@ -1,0 +1,219 @@
+@testable import EscaliburChains
+import EscaliburCore
+import Foundation
+import Testing
+@testable import EscaliburEngines
+@testable import EscaliburNetwork
+
+/// The fifth audit round of 17/12/2026 on the Kit (L-3, L-4, INFO 1 and INFO 2; L-2 is in `AuditRound4Tests.resendRejectionAsksTheBook`).
+@Suite("Auditoria 5 de 17/12/2026: o par zerar e autorizar, a rede privada e o reenvio", .oneInchOn)
+struct AuditRound5Tests {
+    typealias F = EVMTradeFixtures
+    typealias H = EVMTradeHarness
+    typealias E = EVMOneInchEngineTests
+    typealias A3 = AuditRound3Tests
+
+    static let token = try! EVMAddress("0xfde4C96c8593536E31F229EA8f37b2ADa2699bb2")
+
+    static func approve(_ spender: EVMAddress, _ amount: BigUInt, nonce: UInt64, token: EVMAddress = token) throws -> EVMTransaction {
+        let account = try EVMAccount(path: EVMTestAccounts.path, publicKey: EVMTestAccounts.testAccount(on: .base).publicKey)
+        return try EVMTransaction(chain: .base, account: account, nonce: nonce, fee: .eip1559(maxPriorityFeePerGas: 1, maxFeePerGas: 10),
+                                  gasLimit: 60_000, to: token, value: 0, data: ERC20.approve(spender: spender, amount: amount))
+    }
+
+    static func ordered(_ transactions: [EVMTransaction]) throws -> [(EVMTransaction, SignedTransaction)] {
+        let plan = SigningPlan(walletID: UUID(), chain: .base, review: PlanReview(kind: .swap, title: "", lines: []), transactions: transactions)
+        return try EVMEngineSupport.pairs(try EVMTestAccounts.sign(plan), transactions)
+    }
+
+    /// The Base reader with the recorded chain id; `refuse` is the raw transaction every operator refuses.
+    static func reader(refusing refuse: SignedTransaction? = nil) throws -> EVMReader {
+        let transport = try H.baseTransport()
+        let refused = refuse.map { Hex.encode($0.raw, prefix: true).lowercased() }
+        transport.prepend { call in
+            if call.method == "eth_sendRawTransaction", let refused, (call.params.first as? String)?.lowercased() == refused {
+                throw HTTPClient.Failure.offline
+            }
+            return nil
+        }
+        return EVMReader(transport: transport, rpc: [Chain.base.id: testProviders("a", "b", "c")], history: [:],
+                         privateRelays: testProviders("relay1", "relay2"))
+    }
+
+    actor Gate {
+        var opened = 0
+        let open: Int
+        init(open: Int) { self.open = open }
+        func pass() -> Bool {
+            opened += 1
+            return opened <= open
+        }
+    }
+
+    // MARK: L-3
+
+    @Test("L-3: approve(0) seguido de approve(N) ao mesmo livro, no nonce seguinte, e um passo so; o resto nao")
+    func resetPairIsOneStep() throws {
+        let relayer = CoWProtocol.vaultRelayer, router = OneInchProtocol.router
+        let reset = try Self.approve(relayer, 0, nonce: 5)
+        #expect(EVMEngineSupport.completesReset(try Self.approve(relayer, 7, nonce: 6), after: reset))
+        #expect(EVMEngineSupport.completesReset(try Self.approve(router, 7, nonce: 6), after: try Self.approve(router, 0, nonce: 5)))
+        // Not after nothing, another nonce, another spender, another token, a zero set, or a set that is not after a reset.
+        #expect(!EVMEngineSupport.completesReset(try Self.approve(relayer, 7, nonce: 6), after: nil))
+        #expect(!EVMEngineSupport.completesReset(try Self.approve(relayer, 7, nonce: 7), after: reset))
+        #expect(!EVMEngineSupport.completesReset(try Self.approve(router, 7, nonce: 6), after: reset))
+        #expect(!EVMEngineSupport.completesReset(try Self.approve(relayer, 7, nonce: 6, token: F.usdcToken.contract), after: reset))
+        #expect(!EVMEngineSupport.completesReset(try Self.approve(relayer, 0, nonce: 6), after: reset))
+        #expect(!EVMEngineSupport.completesReset(try Self.approve(relayer, 7, nonce: 6), after: try Self.approve(relayer, 3, nonce: 5)))
+        // A swap router left at zero stops no open order: the gates stay as they were there.
+        let swapRouter = EVMTestAccounts.binance14
+        #expect(!EVMEngineSupport.completesReset(try Self.approve(swapRouter, 7, nonce: 6), after: try Self.approve(swapRouter, 0, nonce: 5)))
+    }
+
+    @Test("L-3: a trava entre o zerar e o autorizar nao separa os dois; a transacao seguinte para")
+    func gateClosedBetweenResetAndSet() async throws {
+        let relayer = CoWProtocol.vaultRelayer
+        let ordered = try Self.ordered([try Self.approve(relayer, 0, nonce: 5), try Self.approve(relayer, 7, nonce: 6),
+                                        try Self.approve(relayer, 0, nonce: 7)])
+        let reader = try Self.reader()
+        // The session check: open once (the reset), then locked. The batch check: the same.
+        let gate = Gate(open: 1), post = Gate(open: 1)
+        do {
+            _ = try await EVMEngineSupport.broadcast(ordered, chain: .base, route: .publicMempool, reader: reader,
+                                                     gate: { await gate.pass() }, mayPost: { await post.pass() })
+            Issue.record("a terceira saiu travada")
+        } catch let stopped as EVMBroadcastStopped {
+            #expect(stopped.sent.count == 2 && stopped.unsent == [ordered[2].1.id])
+        }
+        let gates = await gate.opened, posts = await post.opened
+        #expect(gates == 2 && posts == 1)
+
+        // The batch check alone closing between the two: the set still goes.
+        let alone = Gate(open: 1)
+        let ids = try await EVMEngineSupport.broadcast(Array(ordered.prefix(2)), chain: .base, route: .publicMempool, reader: reader,
+                                                       mayPost: { await alone.pass() })
+        #expect(ids.count == 2)
+
+        // Without the pair (two resets in a row) the lock stops at the second, as before.
+        let plain = try Self.ordered([try Self.approve(relayer, 0, nonce: 5), try Self.approve(relayer, 0, nonce: 6)])
+        await #expect(throws: EVMBroadcastStopped.self) {
+            _ = try await EVMEngineSupport.broadcast(plain, chain: .base, route: .publicMempool, reader: reader, gate: { await Gate(open: 0).pass() })
+        }
+    }
+
+    @Test("L-3: no reenvio, o zerar que ja confirmou faz o autorizar seguir sem as travas")
+    func landedResetCarriesTheSet() async throws {
+        let relayer = CoWProtocol.vaultRelayer
+        let reset = try Self.approve(relayer, 0, nonce: 5)
+        let set = try Self.ordered([try Self.approve(relayer, 7, nonce: 6)])
+        let reader = try Self.reader()
+        let ids = try await EVMEngineSupport.broadcast(set, chain: .base, route: .publicMempool, reader: reader,
+                                                       gate: { false }, mayPost: { false }, landed: reset)
+        #expect(ids.count == 1)
+        // Without the landed reset: the lock stops it.
+        await #expect(throws: EVMBroadcastStopped.self) {
+            _ = try await EVMEngineSupport.broadcast(set, chain: .base, route: .publicMempool, reader: reader, gate: { false })
+        }
+    }
+
+    @Test("L-3: o autorizar que nao sai depois do zerar diz que a autorizacao ficou zerada, com texto proprio")
+    func failedSetSaysAllowanceIsZero() async throws {
+        let relayer = CoWProtocol.vaultRelayer
+        let ordered = try Self.ordered([try Self.approve(relayer, 0, nonce: 5), try Self.approve(relayer, 7, nonce: 6)])
+        let reader = try Self.reader(refusing: ordered[1].1)
+        await #expect(throws: EVMEngineFailure.allowanceResetOnly) {
+            _ = try await EVMEngineSupport.broadcast(ordered, chain: .base, route: .publicMempool, reader: reader)
+        }
+        // The reset landed in an earlier attempt and only the set goes now: the same.
+        await #expect(throws: EVMEngineFailure.allowanceResetOnly) {
+            _ = try await EVMEngineSupport.broadcast([ordered[1]], chain: .base, route: .publicMempool, reader: reader, landed: ordered[0].0)
+        }
+        guard case .message(let text) = EVMEngineMessages.userFacing(EVMEngineFailure.allowanceResetOnly, .submit, chain: .base) else {
+            Issue.record("sem mensagem")
+            return
+        }
+        #expect(text.contains("zerada") && !text.contains("—") && !text.contains("–") && !text.contains("0x"))
+        #expect(text != EVMEngineMessages.specific(EVMEngineFailure.partialBroadcast, chain: .base))
+    }
+
+    // MARK: L-4
+
+    @Test("L-4: na rede sem fila publica (Base e as outras de rota privada), nunca 'desconhecida'")
+    func privateOrderflowNeverUnknown() async throws {
+        // Every operator answers: no receipt, no such transaction. The receipt alone says "unknown"; the chain never does.
+        let transport = try H.baseTransport()
+        transport.prepend { call in
+            ["eth_getTransactionReceipt", "eth_getTransactionByHash"].contains(call.method ?? "") ? EVMFixtures.result("null") : nil
+        }
+        let engine = E.engine(state: FakeTradeChain(tokenBalance: F.amount), oneInch: FakeOneInch(), transport: transport)
+        let tx = "0x" + String(repeating: "e8", count: 32)
+        let account = try EVMTestAccounts.testAccount(on: .base)
+        #expect(EVMTradeEngine.cancellationRoute(.base) == .publicMempool)
+        #expect(await engine.transactionUnknown(tx))
+        #expect(!(await engine.transactionUnknown(tx, from: account.address)))
+        for chain in Chain.all where chain.evmChainID.map(EVMTradeEngine.privateOrderflowChainIDs.contains) == true {
+            guard let other = EVMTradeEngine(chain: chain, services: engine.services) else { continue }
+            #expect(!(await other.transactionUnknown(tx, from: account.address)), "\(chain.id)")
+        }
+    }
+
+    // MARK: INFO 1
+
+    @Test("INFO 1: a troca travada no 'Enviar de novo', com transmissao anterior, diz que pode ter saido")
+    func lockedSwapResendMayHaveGone() async throws {
+        let engine = try A3.engine()
+        let transactions = [try Self.approve(EVMTestAccounts.binance14, 7, nonce: 5), try Self.approve(EVMTestAccounts.binance14, 8, nonce: 6)]
+        let plan = SigningPlan(walletID: UUID(), chain: .base, review: PlanReview(kind: .swap, title: "", lines: []), transactions: transactions)
+        let signed = try EVMTestAccounts.sign(plan)
+        func notes() async throws -> [String] {
+            do {
+                _ = try await engine.submitSwap(signed, plan: plan, stillSameSession: { false })
+                Issue.record("saiu travada")
+                return []
+            } catch let refused as TradeRefusedForSure {
+                #expect(refused.sessionChanged && refused.reason == EVMTradeEngine.lockedSwap)
+                return refused.notes
+            }
+        }
+        #expect(!(try await notes()).contains(EVMTradeEngine.swapMayHaveGone))
+        await engine.services.broadcastLedger.note(signed[0].id)
+        #expect(try await notes().contains(EVMTradeEngine.swapMayHaveGone))
+        #expect(!EVMTradeEngine.swapMayHaveGone.contains("—") && !EVMTradeEngine.swapMayHaveGone.contains("–"))
+    }
+
+    @Test("INFO 1: a ordem da CoW ja enviada e travada antes do livro no reenvio e incerta, nunca 'nada saiu'")
+    func lockedResendBeforeBookIsUncertain() async throws {
+        let engine = H.engine(state: FakeTradeChain(allowance: F.amount), sources: [], transport: try H.baseTransport())
+        let plan = try await engine.planLimitOrder(try EVMLimitOrderTests.request())
+        try #require(plan.transactions.count == 1)
+        let signed = try EVMTestAccounts.sign(plan)
+        func submit() async throws {
+            _ = try await engine.submit(signed, plan: plan, oneInchGate: { true }, stillSameSession: { false }, progress: { _ in }, stop: nil)
+        }
+        await #expect(throws: TradeRefusedForSure.self) { try await submit() }
+        await engine.services.pendingOrders.markOrderSent(plan.id)
+        do {
+            try await submit()
+            Issue.record("saiu travada")
+        } catch let uncertain as TradeSubmissionUncertain {
+            #expect(uncertain.signedOrder != nil)
+        }
+    }
+
+    // MARK: INFO 2
+
+    @Test("INFO 2: a metade da CoW do par com cowSent e reenvio, mesmo com a entrada dela sem a marca")
+    func pairCoWHalfResend() async throws {
+        let engine = H.engine(state: FakeTradeChain(allowance: F.amount), sources: [], transport: try H.baseTransport())
+        let plan = try await engine.planLimitOrder(try EVMLimitOrderTests.request())
+        let signed = try EVMTestAccounts.sign(plan)
+        // Called the way the pair calls it: the CoW entry has no mark, the pair's own entry does.
+        #expect(await engine.services.pendingOrders.entry(plan.id)?.orderSent == false)
+        await #expect(throws: TradeRefusedForSure.self) {
+            _ = try await engine.submitLimitOrder(signed, plan: plan, stillSameSession: { false }, resend: false)
+        }
+        await #expect(throws: TradeSubmissionUncertain.self) {
+            _ = try await engine.submitLimitOrder(signed, plan: plan, stillSameSession: { false }, resend: true)
+        }
+    }
+}

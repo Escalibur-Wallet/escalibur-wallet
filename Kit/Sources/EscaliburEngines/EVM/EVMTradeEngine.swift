@@ -1292,7 +1292,8 @@ struct EVMTightMinimumFailure: Error {
                                              from: EVMTradeContext.randomAddress(), chain: chain) == .unsupported(Self.denyListed)
         else { return false }
         guard await services.cow.orderAbsent(uid: uid, chain: chain) == true else { return false }
-        try? await Task.sleep(for: services.absentRecheck)
+        // The pause is the engine's (`services.pause`: real in the app, none in the tests).
+        guard (try? await services.pause(services.absentRecheck)) != nil else { return false }
         return await services.cow.orderAbsent(uid: uid, chain: chain) == true
     }
 
@@ -1933,28 +1934,6 @@ struct EVMTightMinimumFailure: Error {
                         .map { CoWCancelReference(offchainUID: $0, acceptedAt: accepted) }
                 }
                 return TradeSubmission(ids: ids, cowCancels: cowCancels, cowOffchainCancels: offchain)
-            case .revoke:
-                // `approve(spender, 0)`, uma transacao so, pela rota publica: nao ha preco para um robo explorar, e a rota
-                // publica nao descarta calada.
-                //
-                // Pentest de 12/12/2026: a reducao do token que exige zerar antes (USDT) sai do planejador com DUAS transacoes,
-                // `approve(spender, 0)` e `approve(spender, valor)`, e aqui so passava uma: o dono assinava as duas e o envio
-                // recusava, sem nada ir a rede. Agora passam uma ou duas, e as duas so nessa forma exata: o mesmo contrato, sem
-                // valor, a primeira zerando o MESMO spender da segunda, e os nonces seguidos. Qualquer outra coisa, recusa.
-                let transactions = plan.transactions.compactMap { $0 as? EVMTransaction }
-                guard transactions.count == plan.transactions.count, (1...2).contains(transactions.count),
-                      transactions.allSatisfy({ $0.value.isZero }) else { throw EVMEngineFailure.batchMismatch }
-                if transactions.count == 2 {
-                    let reset = transactions[0], set = transactions[1]
-                    // `approve(address,uint256)`: seletor (4), spender (32), valor (32). O spender da segunda e o da primeira.
-                    guard reset.to == set.to, set.nonce == reset.nonce + 1, reset.data.count == 68, set.data.count == 68,
-                          let spender = EVMAddress(bytes: Array(set.data[16..<36])),
-                          reset.data == ERC20.approve(spender: spender, amount: 0),
-                          set.data == ERC20.approve(spender: spender, amount: BigUInt(bigEndian: Array(set.data[36..<68])))
-                    else { throw EVMEngineFailure.batchMismatch }
-                }
-                let ordered = try EVMEngineSupport.pairs(signed, transactions)
-                return TradeSubmission(ids: try await EVMEngineSupport.broadcast(ordered, chain: chain, route: .publicMempool, reader: services.reader))
             default: throw EVMEngineFailure.batchMismatch
             }
         } catch let refusal as TradeRefusedForSure {
@@ -1977,8 +1956,12 @@ struct EVMTightMinimumFailure: Error {
     /// responde "nao confere" e fica fora das respostas, o que nunca da `.unknown`. Na Ethereum, o cancelamento vai pela rota
     /// privada (`cancellationRoute`), invisivel as fontes publicas enquanto pendente, e sem o nonce nao ha como saber se ele caiu
     /// (a regra da rota privada pede o nonce minerado da conta): false, e a espera segue ate as 24 h.
+    ///
+    /// Auditoria 5 de 17/12/2026, L-4: the same on every chain whose pending queue is not public (`privateOrderflowChainIDs`:
+    /// Ethereum and the single-sequencer L2s): "no source knows it" says nothing there, and the record waits to the 24 h.
     public func transactionUnknown(_ id: String, from: String) async -> Bool {
         guard Self.cancellationRoute(chain) == .publicMempool else { return false }
+        guard let chainID = chain.evmChainID, !Self.privateOrderflowChainIDs.contains(chainID) else { return false }
         guard await transactionUnknown(id) else { return false }
         return (try? await services.reader.sighting(id, chain: chain, from: from, nonce: .max)) == .unknown
     }
@@ -2017,15 +2000,23 @@ struct EVMTightMinimumFailure: Error {
         // Na Ethereum a troca vai direto aos construtores de bloco: no mempool publico um
         // robo veria a ordem e faria sanduiche dentro da tolerancia (docs/seguranca.md 4.3).
         let route: EVMBroadcastRoute = chain.evmChainID == 1 ? .mevProtected : .publicMempool
+        // Auditoria 5 de 17/12/2026, INFO 1: an earlier attempt of this same signed swap already handed some of it to a
+        // broadcast ("Enviar de novo"): a lock now does not mean the swap was not sent.
+        let all = ordered.map(\.1.id)
+        let handedBefore = await services.broadcastLedger.neverHanded(all).count < all.count
         do {
             return try await EVMEngineSupport.broadcast(ordered, chain: chain, route: route, reader: services.reader, gate: stillSameSession,
                                                         ledger: services.broadcastLedger)
         } catch let stopped as EVMBroadcastStopped {
-            let notes = stopped.sent.isEmpty ? [] : [kitText("A autorização do token entrou na rede antes da recusa e continua valendo.")]
+            var notes = stopped.sent.isEmpty ? [] : [kitText("A autorização do token entrou na rede antes da recusa e continua valendo.")]
+            if handedBefore { notes.append(Self.swapMayHaveGone) }
             throw TradeRefusedForSure(reason: Self.lockedSwap, notes: notes, sessionChanged: true,
                                       unbroadcast: await services.broadcastLedger.neverHanded(stopped.unsent))
         }
     }
+
+    /// INFO 1 (17/12/2026): the note of a swap locked on a resend after an earlier attempt handed transactions to the network.
+    public static let swapMayHaveGone = kitText("Uma tentativa anterior já transmitiu transações desta troca, e ela pode ter sido enviada. Confira a Atividade antes de enviar de novo.")
 
     /// Transmite a autorizacao (e o embrulho do nativo), espera confirmar, registra o
     /// appData e envia a ordem assinada. A CoW recusa ordem sem saldo e allowance.
@@ -2033,12 +2024,14 @@ struct EVMTightMinimumFailure: Error {
     /// `steps` e `send`: o andamento para a tela (o passo do envio a CoW e a posicao dele); sem eles, calado (a troca pela CoW).
     /// `confirmedNow`: nas duas, as transacoes de antes acabaram de confirmar no `submitOneInchOrder` (a nova tentativa da
     /// CoW atrasada, `submitRetryingLag`).
+    /// `resend` (auditoria 5, INFO 2): an earlier attempt already sent this order to the CoW (the pair's own mark,
+    /// `cowSent`), even if this entry lost the mark.
     /// `stop`: o "Cancelar" da tela (`LimitSubmitStop`), so na ordem so da CoW (nas duas, quem confere e o
     /// `submitOneInchOrder`, antes da CoW). A ordem que ja foi (ou pode ter ido) a CoW nunca para por ele.
     func submitLimitOrder(_ signed: [SignedTransaction], plan: SigningPlan, steps: LimitSubmitSteps = .silent,
                           send: (step: LimitSubmitProgress.Step, index: Int) = (.sending, 1), confirmedNow: Bool = false,
                           stop: LimitSubmitStop? = nil, stillSameSession: (@Sendable () async -> Bool)? = nil,
-                          beforeBook: (@Sendable () async -> Void)? = nil, swap: Bool = false) async throws -> String {
+                          beforeBook: (@Sendable () async -> Void)? = nil, swap: Bool = false, resend: Bool = false) async throws -> String {
         // Auditoria 4, INFO d: o motivo da trava (a troca tem o dela).
         let lockedReason = swap ? Self.lockedSwap : RenewBatchDriver.lockedCreate
         guard let entry = await services.pendingOrders.entry(plan.id) else {
@@ -2060,7 +2053,11 @@ struct EVMTightMinimumFailure: Error {
             throw TradeRefusedForSure(reason: EVMEngineMessages.specific(EVMEngineFailure.pendingOrderMissing, chain: chain)
                                       ?? EVMEngineMessages.fallback(.submit, chain: chain), unbroadcast: unsent)
         }
-        let stop = entry.orderSent ? nil : stop
+        // Auditoria 5 de 17/12/2026, INFO 2: the order already went (or may have gone) to the book in an earlier attempt: the
+        // entry says so, or the caller does (`resend`: the CoW half of a pair whose own entry was pruned and stored again
+        // fresh, without the mark).
+        let sentBefore = entry.orderSent || resend
+        let stop = sentBefore ? nil : stop
         let order = entry.plan
         guard order.signingPlan.transactions.count == plan.transactions.count, signed.count == plan.transactions.count,
               plan.transactions.last is EIP712ValidatedMessage, let signature = signed.last
@@ -2076,15 +2073,21 @@ struct EVMTightMinimumFailure: Error {
             // recibo em duas fontes basta (terceira passada da auditoria de 03/11/2026).
             var pending: [(EVMTransaction, SignedTransaction)] = []
             var positions: [Int] = []
+            // Auditoria 5, L-3: the confirmed one just before the first that goes again (a landed `approve(spender, 0)` makes
+            // the `approve(spender, N)` after it one step with it for the gates).
+            var landed: EVMTransaction?
             for (offset, pair) in try EVMEngineSupport.pairs(Array(signed.dropLast()), prerequisites).enumerated() {
-                if entry.prerequisitesSent, case .confirmed? = try? await services.reader.status(of: pair.1.id, chain: chain) { continue }
+                if entry.prerequisitesSent, case .confirmed? = try? await services.reader.status(of: pair.1.id, chain: chain) {
+                    if pending.isEmpty { landed = pair.0 }
+                    continue
+                }
                 pending.append(pair)
                 positions.append(offset + 1)
             }
             // Auditoria 4, L-1: o que esta entrada ja dizia antes desta tentativa (uma transmissao anterior).
             let earlier = entry.prerequisitesSent
             await services.pendingOrders.markPrerequisitesSent(plan.id, restoring: entry)
-            let sending = pending, places = positions
+            let sending = pending, places = positions, landedBefore = landed
             let ids: [String]
             do {
                 // Auditoria 3 de 17/12/2026, L-B: a sessao que assinou e conferida logo antes de CADA transmissao (antes, so o
@@ -2092,7 +2095,7 @@ struct EVMTightMinimumFailure: Error {
                 ids = sending.isEmpty ? [] : try await EVMEngineSupport.broadcast(
                     sending, chain: chain, route: .publicMempool, reader: services.reader,
                     beforeEach: { steps.emit(prerequisiteStep(sending[$0].0), at: places[$0]) }, gate: stillSameSession,
-                    mayPost: RenewSendGate.mayPost, ledger: services.broadcastLedger
+                    mayPost: RenewSendGate.mayPost, ledger: services.broadcastLedger, landed: landedBefore
                 )
             } catch let stopped as EVMBroadcastStopped {
                 throw await sessionStopped(stopped, prerequisites: prerequisites, earlier: earlier, reason: lockedReason)
@@ -2134,7 +2137,7 @@ struct EVMTightMinimumFailure: Error {
             } catch CoWClientError.rejected(let type) {
                 // No primeiro envio a ordem nem saiu do aparelho, e nao ha o que cancelar. No reenvio ela ja
                 // foi a CoW, e a recusa do appData nao diz nada sobre ela.
-                guard entry.orderSent else {
+                guard sentBefore else {
                     await services.pendingOrders.finish(plan.id)
                     throw TradeRefusedForSure(reason: EVMEngineMessages.cowRejection(type), notes: confirmed,
                                               prerequisitesConfirmed: !prerequisites.isEmpty)
@@ -2150,6 +2153,11 @@ struct EVMTightMinimumFailure: Error {
         // espera da confirmacao, ate 5 min, ainda mandava a ordem depois), e para a metade da CoW das duas (`beforeBook`
         // anota `cowSent` so depois desta conferencia).
         if let stillSameSession, !(await stillSameSession()) {
+            // Auditoria 5 de 17/12/2026, INFO 1: on a resend the order already went (or may have gone) to the book: a lock now
+            // is not "nothing was sent".
+            if sentBefore {
+                throw TradeSubmissionUncertain(detail: nil, notes: uncertainSigned, signedOrder: signedOrder)
+            }
             throw TradeRefusedForSure(reason: lockedReason,
                                       notes: prerequisites.isEmpty ? [] : stoppedBeforeBook(prerequisites).notes,
                                       sessionChanged: true, prerequisitesConfirmed: !prerequisites.isEmpty)
@@ -2180,14 +2188,18 @@ struct EVMTightMinimumFailure: Error {
             // perdeu), executado e gasto a autorizacao exata; a CoW recusa entao o reenvio com `InsufficientAllowance` ou
             // `InsufficientBalance`, e isso nao diz que a ordem nao existe. Como no `DuplicatedOrder` e na 1inch
             // (`oneInchOutcome(resend:)`): a CoW tem o UID, criada; nao tem (404), a recusa certa; sem resposta, incerta.
-            if entry.orderSent {
-                switch await services.cow.orderAbsent(uid: order.uid, chain: chain) {
-                case false?:
+            // Auditoria 5 de 17/12/2026, L-2: "the book has it" is the order read back by its UID and checked against the signed
+            // one (owner, tokens, amounts, deadline), as in `DuplicatedOrder`; any 2xx alone never was. Not having it is two 404
+            // reads `absentRecheck` apart (as `bookRefusesForGood`). Anything else (another order, another UID, a body that does
+            // not read, no answer) is uncertain.
+            if sentBefore {
+                switch await bookCopy(of: order) {
+                case .present:
                     await services.pendingOrders.finish(plan.id)
                     return Hex.encode(order.uid, prefix: true)
-                case true?:
+                case .absent:
                     break
-                case nil:
+                case .unknown:
                     throw TradeSubmissionUncertain(detail: EVMEngineMessages.cowRejection(type), notes: uncertainSigned, signedOrder: signedOrder)
                 }
             }
@@ -2208,6 +2220,29 @@ struct EVMTightMinimumFailure: Error {
         }
         await services.pendingOrders.finish(plan.id)
         return Hex.encode(uid, prefix: true)
+    }
+
+    /// Auditoria 5 de 17/12/2026, L-2: what the CoW book says of this signed order, read by its UID.
+    enum BookCopy: Equatable { case present, absent, unknown }
+
+    /// `present`: the book returns this very order (`order(uid:expected:)`, the UID and the signed terms checked). `absent`:
+    /// 404 on two reads `absentRecheck` apart (a 404 then the order is `present`: the API was behind). Anything else:
+    /// `unknown`.
+    func bookCopy(of order: CoWLimitOrderPlan) async -> BookCopy {
+        for read in 0..<2 {
+            if read > 0 {
+                do { try await services.pause(services.absentRecheck) } catch { return .unknown }
+            }
+            do {
+                _ = try await services.cow.order(uid: order.uid, chain: chain, expected: order.order)
+                return .present
+            } catch HTTPClient.Failure.status(404) {
+                continue
+            } catch {
+                return .unknown
+            }
+        }
+        return .absent
     }
 
     /// O que confirmou antes de a ordem ir a CoW: a autorizacao (sem valor) e o embrulho do nativo
@@ -2877,25 +2912,6 @@ extension EVMTradeEngine {
             gasEstimate: network.gasEstimate, l1DataFee: network.l1DataFee, nativeBalance: network.nativeBalance,
             destinationHasCode: network.destinationHasCode
         ))
-    }
-}
-
-// MARK: Autorizacoes (cartao depois da troca que falha ou da ordem que sai, 08/12/2026)
-
-extension EVMTradeEngine {
-    /// A autorizacao ao livro da ordem limite que sobra depois de um cancelamento, ou de uma ordem que venceu ou foi recusada
-    /// (item 4, 08/12/2026): a lida agora (o MAIOR de duas fontes) acima de `openTotal`, a soma do
-    /// que ainda esta aberto naquele livro vendendo o token. Devolve a reducao a `openTotal` (zero sem ordem aberta), ou `nil`
-    /// sem sobra, sem leitura, ou no token que exige zerar antes com ordem ainda aberta (ai fica como esta, sem cartao).
-    public func limitAllowanceLeft(account: DerivedAccount, sell: Asset, venue: LimitOrderVenue, openTotal: BigUInt) async -> TradeAllowance? {
-        guard venue != .both, case .token(let contract) = sell.kind, let token = try? EVMAddress(contract), sell.chainID == chain.id,
-              let owner = try? EVMEngineSupport.account(account, chain: chain).address,
-              let decimals = UInt8(exactly: sell.decimals) else { return nil }
-        let spender = venue == .oneInch ? OneInchProtocol.router : CoWProtocol.vaultRelayer
-        guard let amounts = try? await services.chainState.allowances(chain: chain, owner: owner, pairs: [(token, spender)]),
-              let amount = amounts.first, amount > openTotal else { return nil }
-        _ = decimals
-        return TradeAllowance(asset: sell, spender: spender, spenderName: venue == .oneInch ? "1inch" : "CoW Swap", amount: amount, keep: openTotal)
     }
 }
 

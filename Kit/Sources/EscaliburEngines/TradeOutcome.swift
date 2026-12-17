@@ -81,36 +81,6 @@ public enum TradeOutcome: Sendable, Equatable {
     public static func firstRead(_ chain: Chain) -> Duration { chain.evmChainID == 1 ? .seconds(12) : .seconds(2) }
     public static let readEvery: Duration = .seconds(4)
 
-    /// A troca falhou na rede e a autorizacao exata que o plano deu ficou valendo (F3b): o que retirar. `nil` sem
-    /// autorizacao no plano, ou com parte da troca saida. Na troca pela Uniswap a autorizacao do token e ao Permit2, e a
-    /// permissao do Permit2 ao router (`Permit2.approve`) vem depois: o que se oferece retirar e a do token ao Permit2,
-    /// tambem quando o plano so levou a permissao (o token ja estava autorizado ao Permit2).
-    public static func allowanceLeft(_ plan: SigningPlan?, sell: Asset, outcome: TradeOutcome) -> TradeAllowance? {
-        guard case .failed(_, let partial) = outcome, !partial, let plan, plan.review.kind == .swap,
-              case .token(let contract) = sell.kind, sell.chainID == plan.chain.id, let token = try? EVMAddress(contract) else { return nil }
-        let transactions = plan.transactions.compactMap { $0 as? EVMTransaction }
-        for transaction in transactions.reversed() {
-            guard transaction.to == token, transaction.value.isZero, transaction.data.count == 68,
-                  Array(transaction.data.prefix(4)) == approveSelector,
-                  let spender = try? EVMAddress("0x" + Hex.encode(Array(transaction.data[16..<36]))),
-                  let amount = try? ERC20.decodeUInt256(Array(transaction.data[36..<68])), !amount.isZero else { continue }
-            let name = TradeAllowanceSpenders.known(on: plan.chain).first { $0.address == spender }?.name ?? spender.checksummed
-            return TradeAllowance(asset: sell, spender: spender, spenderName: name, amount: amount)
-        }
-        for transaction in transactions.reversed() {
-            // `approve(token, spender, uint160 valor, uint48 prazo)` do Permit2: o token e o primeiro argumento.
-            guard transaction.to == EIP712ValidatedMessage.permit2, transaction.value.isZero, transaction.data.count == 132,
-                  Array(transaction.data.prefix(4)) == permit2ApproveSelector, Array(transaction.data[16..<36]) == token.bytes,
-                  transaction.data[4..<16].allSatisfy({ $0 == 0 }),
-                  let amount = try? ERC20.decodeUInt256(Array(transaction.data[68..<100])), !amount.isZero else { continue }
-            // O nome e o da lista de Autorizacoes, para a mesma autorizacao ter o mesmo nome nas duas telas.
-            let permit2 = EIP712ValidatedMessage.permit2
-            let name = TradeAllowanceSpenders.known(on: plan.chain).first { $0.address == permit2 }?.name ?? "Permit2"
-            return TradeAllowance(asset: sell, spender: permit2, spenderName: name, amount: amount)
-        }
-        return nil
-    }
-
     static let approveSelector: [UInt8] = [0x09, 0x5e, 0xa7, 0xb3]
     /// `approve(address,address,uint160,uint48)` do Permit2.
     static let permit2ApproveSelector: [UInt8] = [0x87, 0x51, 0x7c, 0x45]

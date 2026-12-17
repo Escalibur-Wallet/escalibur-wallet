@@ -410,22 +410,28 @@ extension EVMTradeEngine {
         if !prerequisites.isEmpty, !entry.prerequisitesDone {
             var pending: [(EVMTransaction, SignedTransaction)] = []
             var positions: [Int] = []
+            // Auditoria 5, L-3: the confirmed one just before the first that goes again (a landed `approve(spender, 0)` makes
+            // the `approve(spender, N)` after it one step with it for the gates).
+            var landed: EVMTransaction?
             for (offset, pair) in try EVMEngineSupport.pairs(Array(signed.prefix(prerequisites.count)), prerequisites).enumerated() {
-                if entry.prerequisitesSent, case .confirmed? = try? await services.reader.status(of: pair.1.id, chain: chain) { continue }
+                if entry.prerequisitesSent, case .confirmed? = try? await services.reader.status(of: pair.1.id, chain: chain) {
+                    if pending.isEmpty { landed = pair.0 }
+                    continue
+                }
                 pending.append(pair)
                 positions.append(offset + 1)
             }
             // Auditoria 4, L-1 e L-3: o que a entrada dizia antes desta tentativa; e a entrada podada no meio volta com a marca.
             let earlier = entry.prerequisitesSent
             await services.pendingOneInch.update(plan.id, restoring: entry) { $0.prerequisitesSent = true }
-            let sending = pending, places = positions
+            let sending = pending, places = positions, landedBefore = landed
             let ids: [String]
             do {
                 // Auditoria 3 de 17/12/2026, L-B: a sessao conferida logo antes de cada transmissao.
                 ids = sending.isEmpty ? [] : try await EVMEngineSupport.broadcast(
                     sending, chain: chain, route: .publicMempool, reader: services.reader,
                     beforeEach: { steps.emit(prerequisiteStep(sending[$0].0), at: places[$0]) }, gate: stillSameSession,
-                    mayPost: RenewSendGate.mayPost, ledger: services.broadcastLedger
+                    mayPost: RenewSendGate.mayPost, ledger: services.broadcastLedger, landed: landedBefore
                 )
             } catch let stopped as EVMBroadcastStopped {
                 throw await sessionStopped(stopped, prerequisites: prerequisites, earlier: earlier)
@@ -476,7 +482,8 @@ extension EVMTradeEngine {
                     uid = try await submitLimitOrder(cowSigned, plan: cow.signingPlan, steps: steps,
                                                      send: (.sendingToCoW, steps.total - 1), confirmedNow: justConfirmed,
                                                      stillSameSession: stillSameSession,
-                                                     beforeBook: { [entry] in await pending.update(dualID, restoring: entry) { $0.cowSent = true } })
+                                                     beforeBook: { [entry] in await pending.update(dualID, restoring: entry) { $0.cowSent = true } },
+                                                     resend: entry.cowSent)
                 } catch let refused as TradeRefusedForSure where refused.sessionChanged || refused.senderStopped {
                     // Nada foi a livro nenhum: as transacoes de antes (todas do plano, ja confirmadas) ficam na rede. Auditoria 4,
                     // INFO b: o mesmo com o envio em lote parado.

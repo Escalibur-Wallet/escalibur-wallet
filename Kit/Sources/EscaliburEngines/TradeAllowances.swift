@@ -21,15 +21,9 @@ public struct TradeAllowance: Sendable, Equatable, Identifiable {
         self.restore = restore
     }
 
-    /// C3 (B3, 08/12/2026): a autorizacao do livro de ordem limite ficou ABAIXO do que as ordens abertas usam (a reducao do USDT
-    /// em duas transacoes: o `approve(0)` entrou e o `approve(valor)` nao). O plano e `approve(spender, keep)` EXATO, so para o
-    /// VaultRelayer da CoW e o router da 1inch, e `keep` nunca passa da soma das ordens abertas (`limitAllowanceShort`).
+    /// C3 (B3, 08/12/2026): the `approve(spender, keep)` back up to what the open orders use, EXACT, only for the CoW
+    /// VaultRelayer and the 1inch router (`matches`).
     public var restore = false
-
-    /// Baixo 7 do fecho de 08/12/2026: o teto da volta, que e o `keep` da reducao que acabou de confirmar. Quem pede a volta
-    /// (a tela) passa esse valor ao motor (`limitAllowanceShort`), e o plano recusa `keep` acima dele (`planRevoke`): a volta
-    /// nunca autoriza mais do que a reducao tinha deixado.
-    public var restoreCeiling: BigUInt?
 
     /// O que fica autorizado depois: zero na retirada; na reducao (08/12/2026), a soma do que as ordens abertas daquele
     /// livro ainda vendem. Nunca abaixo disso.

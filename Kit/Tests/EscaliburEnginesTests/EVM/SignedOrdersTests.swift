@@ -188,11 +188,6 @@ struct SignedOrdersTests {
         let single = Self.venueOrder("0xaa", .cow, sell: 5)
         #expect(SignedOrders.locked([cow, oneInch], assetID: Self.usdcID, chainID: Chain.base.id) == 100_000_000)
         #expect(SignedOrders.locked([oneInch, single, cow], assetID: Self.usdcID, chainID: Chain.base.id) == 100_000_005)
-        // O piso da autorizacao e por spender: o VaultRelayer ve a da CoW (e a simples), o router da 1inch ve a da 1inch.
-        let orders = [cow, oneInch, single]
-        let usdc = EVMTradeFixtures.usdc
-        #expect(SignedOrders.openTotal(TradeAllowance(asset: usdc, spender: CoWProtocol.vaultRelayer, spenderName: "", amount: 0), orders: orders) == 100_000_005)
-        #expect(SignedOrders.openTotal(TradeAllowance(asset: usdc, spender: OneInchProtocol.router, spenderName: "", amount: 0), orders: orders) == 100_000_000)
     }
 
     @Test("As gemeas com o que falta vender diferente (a da CoW saiu em parte): conta a maior")

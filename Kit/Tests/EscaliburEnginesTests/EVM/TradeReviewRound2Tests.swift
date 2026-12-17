@@ -125,18 +125,14 @@ struct TradeReviewRound2Tests {
         return SigningPlan(walletID: UUID(), chain: .base, review: PlanReview(kind: .swap, title: "", lines: []), transactions: transactions)
     }
 
-    @Test("M2: troca pela Uniswap que reverte nao e \"parte da troca saiu\", e o cartao oferece retirar a autorizacao ao Permit2")
+    @Test("M2: troca pela Uniswap que reverte nao e \"parte da troca saiu\"; a permissao do Permit2 e autorizacao")
     func permit2GrantIsAnApproval() throws {
         let plan = try Self.uniswapPlan()
         let ids = ["0xapprove", "0xgrant", "0xswap"]
         let statuses: [String: TransferStatus] = ["0xapprove": .confirmed(detail: nil), "0xgrant": .confirmed(detail: nil), "0xswap": .failed(reason: "r")]
         let outcome = TradeOutcome.of(plan, ids: ids, statuses: statuses)
         #expect(outcome == .failed(reason: "r", partial: false))
-        let left = try #require(TradeOutcome.allowanceLeft(plan, sell: F.usdc, outcome: outcome))
-        #expect(left.spender == EIP712ValidatedMessage.permit2 && left.amount == F.amount && left.asset == F.usdc)
-        // O nome e o que a tela Autorizacoes da ao mesmo contrato.
-        let listed = try #require(TradeAllowanceSpenders.known(on: .base).first { $0.address == EIP712ValidatedMessage.permit2 })
-        #expect(left.spenderName == listed.name)
+        #expect(TradeOutcome.isApproval(plan, at: 0) && TradeOutcome.isApproval(plan, at: 1))
         // A troca confirmada cobre as duas autorizacoes antes dela: nenhuma e lida.
         #expect(TradeOutcome.toRead(plan, ids: ids, statuses: ["0xswap": .confirmed(detail: "ok")]).isEmpty)
 
@@ -144,10 +140,6 @@ struct TradeReviewRound2Tests {
         let short = try Self.uniswapPlan(withTokenApproval: false)
         let failed = TradeOutcome.of(short, ids: ["0xgrant", "0xswap"], statuses: ["0xgrant": .confirmed(detail: nil), "0xswap": .failed(reason: "r")])
         #expect(failed == .failed(reason: "r", partial: false))
-        let onlyGrant = try #require(TradeOutcome.allowanceLeft(short, sell: F.usdc, outcome: failed))
-        #expect(onlyGrant.spender == EIP712ValidatedMessage.permit2 && onlyGrant.spenderName == listed.name && onlyGrant.amount == F.amount)
-        // A permissao de OUTRO token nao vira oferta para este, e uma chamada qualquer ao Permit2 nao e autorizacao.
-        #expect(TradeOutcome.allowanceLeft(short, sell: E.weth, outcome: failed) == nil)
         #expect(!TradeOutcome.isApproval(plan, at: 2))
     }
 
@@ -186,43 +178,6 @@ struct TradeReviewRound2Tests {
                       sources: Int = 1) -> OpenOrder {
         OpenOrder(id: id, chain: chain, sellAssetID: sell, buyAssetID: E.weth.id, remainingSell: remaining, minimumBuy: 1, expiresAt: nil,
                   sources: sources, cancellations: [.onchain], totalSell: remaining, venue: venue)
-    }
-
-    @Test("M3: a autorizacao ao VaultRelayer ou ao router da 1inch com ordem aberta do mesmo token e \"em uso\"; as outras, nao")
-    func allowanceUsedByOpenOrder() throws {
-        let cow = TradeAllowance(asset: F.usdc, spender: CoWProtocol.vaultRelayer, spenderName: "CoW Swap", amount: 5)
-        let oneInch = TradeAllowance(asset: F.usdc, spender: OneInchProtocol.router, spenderName: "1inch", amount: 5)
-        let permit2 = TradeAllowance(asset: F.usdc, spender: EIP712ValidatedMessage.permit2, spenderName: "Permit2", amount: 5)
-        let onCoW = Self.order(venue: .cow), onOneInch = Self.order(venue: .oneInch)
-        #expect(SignedOrders.usedByOpenOrder(cow, orders: [onCoW]) && !SignedOrders.usedByOpenOrder(cow, orders: [onOneInch]))
-        #expect(SignedOrders.usedByOpenOrder(oneInch, orders: [onOneInch]) && !SignedOrders.usedByOpenOrder(oneInch, orders: [onCoW]))
-        #expect(!SignedOrders.usedByOpenOrder(permit2, orders: [onCoW, onOneInch]))
-        #expect(!SignedOrders.usedByOpenOrder(cow, orders: []))
-        // Outro token, outra rede, ou nada mais a vender: nao usa.
-        #expect(!SignedOrders.usedByOpenOrder(cow, orders: [Self.order(venue: .cow, sell: E.weth.id)]))
-        #expect(!SignedOrders.usedByOpenOrder(cow, orders: [Self.order(venue: .cow, chain: .ethereum)]))
-        #expect(!SignedOrders.usedByOpenOrder(cow, orders: [Self.order(venue: .cow, remaining: 0)]))
-        // A ordem que vende a moeda nativa usa a autorizacao da embrulhada.
-        let wrapped = try #require(CoWProtocol.wrappedNative(on: .base))
-        let weth = Asset(chainID: Chain.base.id, kind: .token(contract: wrapped.contract.checksummed), symbol: "WETH", name: "WETH", decimals: 18,
-                         coingeckoID: nil, isStablecoin: false)
-        let wethAllowance = TradeAllowance(asset: weth, spender: CoWProtocol.vaultRelayer, spenderName: "CoW Swap", amount: 5)
-        #expect(SignedOrders.usedByOpenOrder(wethAllowance, orders: [Self.order(venue: .cow, sell: Asset.native(.base).id)]))
-    }
-
-    @Test("M4: a ordem recusada oferece retirar a autorizacao do token vendido ao VaultRelayer")
-    func refusedOrderAllowance() throws {
-        var refused = Self.order("0x02", venue: .cow, remaining: 60_000_000, sources: 0)
-        refused.refusedByBook = true
-        let allowance = try #require(SignedOrders.allowance(of: refused, sell: F.usdc))
-        #expect(allowance.spender == CoWProtocol.vaultRelayer && allowance.asset == F.usdc && allowance.amount == 60_000_000)
-        #expect(SignedOrders.usedByOpenOrder(allowance, orders: [refused]))
-        // A que vende a moeda nativa: a embrulhada. Sem o ativo conhecido, ou fora da CoW: nada.
-        let native = Self.order(venue: .cow, sell: Asset.native(.base).id, sources: 0)
-        let wrapped = try #require(CoWProtocol.wrappedNative(on: .base))
-        #expect(SignedOrders.allowance(of: native, sell: .native(.base))?.asset.kind == .token(contract: wrapped.contract.checksummed))
-        #expect(SignedOrders.allowance(of: refused, sell: nil) == nil)
-        #expect(SignedOrders.allowance(of: Self.order(venue: .oneInch), sell: F.usdc) == nil)
     }
 
     @Test("M4: o \"recusada\" vence em 5 minutos como o \"nao\", e e perguntado de novo")

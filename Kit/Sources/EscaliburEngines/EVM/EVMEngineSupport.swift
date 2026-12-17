@@ -36,6 +36,10 @@ enum EVMEngineFailure: Error, Equatable, Sendable {
     case batchMismatch
     /// Parte do lote foi transmitida e parte nao.
     case partialBroadcast
+    /// Auditoria 5 de 17/12/2026, L-3: the `approve(spender, 0)` to a limit-order book of a token that needs the reset went out
+    /// (in this attempt or an earlier one) and the `approve(spender, N)` after it did not: the allowance is zero, and the open orders of that
+    /// token on that book do not fill until the next order sets it again.
+    case allowanceResetOnly
     /// A cotacao nao e deste pedido (outro par, outro valor, provedor desconhecido).
     case quoteMismatch
     /// Com a Escalibur Cold: a rede nao e uma das que o aparelho tem (Unichain, Sonic, X Layer), ou a perna nao e de uma
@@ -258,18 +262,26 @@ enum EVMEngineSupport {
     /// Nao muda a ordem, os nonces nem o que conta como erro.
     /// Auditoria 3 de 17/12/2026, L-B: `gate`, conferido logo antes de CADA transmissao (a sessao que assinou ainda e a de
     /// agora). Falso: nada mais sai, e `EVMBroadcastStopped` diz o que ja saiu e o que nunca saiu.
+    ///
+    /// Auditoria 5 de 17/12/2026, L-3: `approve(spender, 0)` followed by `approve(spender, N)` to a limit-order book (the tokens
+    /// that need the reset, `EVMPlanner`; `completesReset`) is one step for the gates: once the reset went out, the set goes out
+    /// without `gate` or `mayPost` (a lock between the two left the allowance at zero, and every open order of the token on that
+    /// book stopped filling). `landed`:
+    /// the transaction just before `ordered[0]` when it already went out in an earlier attempt (the resend skips what
+    /// confirmed). If the set then fails to go out, `EVMEngineFailure.allowanceResetOnly` says the allowance is zero.
     static func broadcast(
         _ ordered: [(EVMTransaction, SignedTransaction)], chain: Chain, route: EVMBroadcastRoute, reader: EVMReader,
         beforeEach: (Int) -> Void = { _ in }, gate: (@Sendable () async -> Bool)? = nil,
-        mayPost: (@Sendable () async -> Bool)? = nil, ledger: EVMBroadcastLedger? = nil
+        mayPost: (@Sendable () async -> Bool)? = nil, ledger: EVMBroadcastLedger? = nil, landed: EVMTransaction? = nil
     ) async throws -> [String] {
         var ids = [String]()
-        for (index, (_, signed)) in ordered.enumerated() {
-            if let gate, !(await gate()) {
+        for (index, (transaction, signed)) in ordered.enumerated() {
+            let completesReset = Self.completesReset(transaction, after: index > 0 ? ordered[index - 1].0 : landed)
+            if !completesReset, let gate, !(await gate()) {
                 throw EVMBroadcastStopped(sent: ids, unsent: ordered[index...].map(\.1.id))
             }
             // Auditoria 4, INFO b: e o envio em lote ainda corre (conferido por ultimo, logo antes da transmissao).
-            if let mayPost, !(await mayPost()) {
+            if !completesReset, let mayPost, !(await mayPost()) {
                 throw EVMBroadcastStopped(sent: ids, unsent: ordered[index...].map(\.1.id), senderStopped: true)
             }
             beforeEach(index)
@@ -284,12 +296,27 @@ enum EVMEngineSupport {
                     ids.append(local)
                     continue
                 }
+                if completesReset { throw EVMEngineFailure.allowanceResetOnly }
                 if ids.isEmpty { throw error }
                 throw EVMEngineFailure.partialBroadcast
             }
             ids.append(local)
         }
         return ids
+    }
+
+    /// L-3 (17/12/2026): `transaction` is the `approve(spender, N)`, N above zero, that completes `previous`, the
+    /// `approve(spender, 0)` of the same token to the same spender, at the next nonce, both without value. Only for the
+    /// limit-order books (the CoW VaultRelayer and the 1inch router), whose allowance the open orders use: a swap router
+    /// left at zero stops nothing, and there the gates stay as they were.
+    static func completesReset(_ transaction: EVMTransaction, after previous: EVMTransaction?) -> Bool {
+        guard let previous, previous.to == transaction.to, previous.value.isZero, transaction.value.isZero,
+              transaction.nonce == previous.nonce + 1, previous.data.count == 68, transaction.data.count == 68,
+              let spender = EVMAddress(bytes: Array(transaction.data[16..<36])),
+              spender == CoWProtocol.vaultRelayer || spender == OneInchProtocol.router else { return false }
+        let amount = BigUInt(bigEndian: Array(transaction.data[36..<68]))
+        return !amount.isZero && previous.data == ERC20.approve(spender: spender, amount: 0)
+            && transaction.data == ERC20.approve(spender: spender, amount: amount)
     }
 }
 

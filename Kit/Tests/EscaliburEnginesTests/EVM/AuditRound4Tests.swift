@@ -24,27 +24,46 @@ struct AuditRound4Tests {
 
     @Test("M-1: a recusa da CoW no 'Enviar de novo' (InsufficientAllowance depois de o primeiro envio entrar e executar) pergunta ao livro")
     func resendRejectionAsksTheBook() async throws {
-        for (answer, verdict) in [(Bool?.some(false), ResendVerdict.created), (.some(true), .refused), (nil, .uncertain)] {
+        // Auditoria 5, L-2: "the book has it" is the signed order read back by UID; not having it is two 404 reads.
+        let notFound = HTTPClient.Failure.status(404)
+        let cases: [(lookups: [(any Error)?], same: Bool, verdict: ResendVerdict, reads: Int)] = [
+            ([nil], true, .created, 1),
+            ([notFound, notFound], true, .refused, 2),
+            ([notFound, nil], true, .created, 2),
+            ([HTTPClient.Failure.status(502)], true, .uncertain, 1),
+            ([notFound, HTTPClient.Failure.status(502)], true, .uncertain, 2),
+            // A 200 with another order (or a body that does not read) never counts as this one created.
+            ([nil], false, .uncertain, 1),
+            ([CoWClientError.badResponse("ordem")], true, .uncertain, 1),
+        ]
+        for item in cases {
             let cow = FakeCoW()
             await cow.failSubmit(HTTPClient.Failure.status(502))
             let engine = H.engine(cow: cow, sources: [], transport: try H.baseTransport())
             let plan = try await engine.planLimitOrder(try L.request())
+            let order = try #require(await engine.services.pendingOrders.entry(plan.id)).plan.order
             let signed = try EVMTestAccounts.sign(plan)
             await #expect(throws: TradeSubmissionUncertain.self) { _ = try await engine.submit(signed, plan: plan) }
             // A resposta do primeiro envio se perdeu; a ordem executou e gastou a autorizacao exata.
             await cow.failSubmit(nil)
             await cow.rejectSubmit("InsufficientAllowance")
-            await cow.setAbsent([answer])
             let uid = try L.uid(of: plan)
+            let owner = try #require(EVMAddress(bytes: Array(uid[32..<52])))
+            await cow.setStatus(CoWOrderStatus(uid: uid, status: .fulfilled, invalidated: false, owner: owner, sellToken: order.sellToken,
+                                               buyToken: order.buyToken, receiver: order.receiver,
+                                               sellAmount: item.same ? order.sellAmount : order.sellAmount + 1, buyAmount: order.buyAmount,
+                                               validTo: order.validTo, executedSellAmount: order.sellAmount, executedBuyAmount: order.buyAmount))
+            await cow.setLookups(item.lookups)
             do {
                 let ids = try await engine.submit(signed, plan: plan)
-                #expect(verdict == .created && ids == [Hex.encode(uid, prefix: true)])
+                #expect(item.verdict == .created && ids == [Hex.encode(uid, prefix: true)], "\(item.lookups) \(item.same)")
             } catch let refusal as TradeRefusedForSure {
-                #expect(verdict == .refused && refusal.signedOrder != nil)
+                #expect(item.verdict == .refused && refusal.signedOrder != nil, "\(item.lookups) \(item.same)")
             } catch let uncertain as TradeSubmissionUncertain {
-                #expect(verdict == .uncertain && uncertain.signedOrder.cancellations == [.onchain])
+                #expect(item.verdict == .uncertain && uncertain.signedOrder.cancellations == [.onchain], "\(item.lookups) \(item.same)")
             }
-            #expect(await cow.absentQuestions == 1)
+            let reads = await cow.orderQuestions, absent = await cow.absentQuestions
+            #expect(reads == item.reads && absent == 0, "\(item.lookups)")
         }
     }
 

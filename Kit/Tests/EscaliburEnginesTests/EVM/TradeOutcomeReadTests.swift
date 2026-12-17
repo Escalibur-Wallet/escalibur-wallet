@@ -43,18 +43,6 @@ struct TradeOutcomeReadTests {
         #expect(TradeOutcome.readEvery == .seconds(4))
     }
 
-    @Test("F3b: troca falhou com a autorizacao confirmada, sobra o approve exato do plano; parcial ou concluida, nada")
-    func allowanceLeft() throws {
-        let plan = try Self.plan()
-        let failed = TradeOutcome.failed(reason: "r", partial: false)
-        let left = try #require(TradeOutcome.allowanceLeft(plan, sell: F.usdc, outcome: failed))
-        #expect(left.spender == Self.spender && left.amount == F.amount && left.asset == F.usdc)
-        #expect(TradeOutcome.allowanceLeft(plan, sell: F.usdc, outcome: .failed(reason: "r", partial: true)) == nil)
-        #expect(TradeOutcome.allowanceLeft(plan, sell: F.usdc, outcome: .done(detail: nil)) == nil)
-        #expect(TradeOutcome.allowanceLeft(plan, sell: .native(.base), outcome: failed) == nil)
-        // O approve(0) do USDT nao e autorizacao que ficou.
-        #expect(TradeOutcome.allowanceLeft(try Self.plan(approve: 0), sell: F.usdc, outcome: failed) == nil)
-    }
 }
 
 /// C9 (08/12/2026): a gorjeta da troca na Ethereum, pela rota privada.
