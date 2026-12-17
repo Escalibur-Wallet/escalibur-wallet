@@ -955,8 +955,8 @@ struct DemoContractReading: View {
             RenewAllOrder(id: id, chain: chain, sell: token(chain, sell), buy: token(chain, buy), amount: sold, minimum: minimum,
                           detail: detail, notes: notes, orders: orders)
         }
-        let thirty = String(localized: "CoW · prazo novo de 30 dias")
-        let both = String(localized: "CoW e 1inch · prazo novo de 30 dias")
+        let thirty = [String(localized: "CoW"), String(localized: "30 dias")].joined(separator: " · ")
+        let both = [String(localized: "CoW e 1inch"), String(localized: "30 dias")].joined(separator: " · ")
         let baseRows = [
             order("b1", .base, "USDC", units(1_000, 6), "WETH", BigUInt(400_000_000_000_000_000), detail: thirty),
             order("b2", .base, "USDC", units(250, 6), "WETH", BigUInt(90_000_000_000_000_000), detail: both, orders: 2),
@@ -976,7 +976,7 @@ struct DemoContractReading: View {
         case "andamento":
             return .progress(RenewAllProgress(phase: .cancelling, networks: [
                 .init(id: "base", name: "Base", text: String(localized: "Cancelamentos enviados"), done: true),
-                .init(id: "arbitrum", name: "Arbitrum", text: String(localized: "Enviando os cancelamentos…"), done: false),
+                .init(id: "arbitrum", name: "Arbitrum", text: String(localized: "Esperando o bloco da rede"), done: false),
                 .init(id: "ethereum", name: "Ethereum", text: String(localized: "Esperando a sua confirmação"), done: false),
             ], coins: coins, counts: RenewAllCounts(total: total, cancelled: 4, recreated: 0, left: 3), canClose: false))
         case "criar":
@@ -992,8 +992,8 @@ struct DemoContractReading: View {
                 counts: RenewAllCounts(total: total, cancelled: total, recreated: 0, left: 0)))
         case "enviando":
             return .progress(RenewAllProgress(phase: .confirming, networks: [
-                .init(id: "base", name: "Base", text: String(localized: "Cancelamento confirmado"), done: true),
-                .init(id: "arbitrum", name: "Arbitrum", text: String(localized: "Cancelamento confirmado"), done: true),
+                .init(id: "base", name: "Base", text: String(localized: "Cancelamentos confirmados"), done: true),
+                .init(id: "arbitrum", name: "Arbitrum", text: String(localized: "Cancelamentos confirmados"), done: true),
                 .init(id: "ethereum", name: "Ethereum", text: RenewAllTexts.confirming(1), done: false),
             ], coins: coins, counts: RenewAllCounts(total: total, cancelled: total, recreated: 0, left: 0), canClose: true))
         case "resumo":
