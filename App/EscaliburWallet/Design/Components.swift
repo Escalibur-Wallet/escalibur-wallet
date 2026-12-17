@@ -649,8 +649,10 @@ struct SheetHeader: View {
     /// Um botao a mais, antes do fechar, no mesmo desenho (o "+" do Receber).
     var extra: (icon: String, label: String, identifier: String, action: () -> Void)? = nil
     /// Um botao redondo logo depois do titulo, que liga e desliga (o "Todas as carteiras" da lista de carteiras, 17/12/2026):
-    /// desligado no cinza dos controles, ligado no lima.
+    /// o mesmo cinza dos controles nos dois estados; ligado, o icone na tinta cheia e um aro fino, sem cor (pedido do dono).
     var beside: RoundToggle? = nil
+    /// Antes do titulo, a marca do que a folha mostra (a logo da moeda, em "Todas as carteiras").
+    var icon: AnyView? = nil
 
     struct RoundToggle {
         let icon: String
@@ -662,14 +664,16 @@ struct SheetHeader: View {
 
     var body: some View {
         HStack(alignment: .center) {
+            if let icon { icon.padding(.trailing, Space.xxs) }
             Text(title).typeStyle(.title).foregroundStyle(Palette.ink)
             if let beside {
                 Button(action: beside.action) {
                     Image(systemName: beside.icon)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(beside.on ? Palette.onAccent : Palette.ink)
+                        .foregroundStyle(beside.on ? Palette.ink : Palette.inkSoft)
                         .frame(width: 30, height: 30)
-                        .background(Circle().fill(beside.on ? Palette.accent : Palette.control))
+                        .background(Circle().fill(Palette.control))
+                        .overlay(Circle().strokeBorder(beside.on ? Palette.edgeStrong : Color.clear, lineWidth: 1))
                         .frame(width: Height.touch, height: Height.touch)
                         .contentShape(Rectangle())
                 }
