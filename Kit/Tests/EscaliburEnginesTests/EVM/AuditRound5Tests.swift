@@ -210,11 +210,23 @@ struct AuditRound5Tests {
                                                      reader: try Self.halfSilentReader(refusing: ordered[1].1), landed: ordered[0].0)
         }
         #expect(!EVMEngineSupport.definitelyRefused(BroadcastUnanswered(reason: .insufficientFunds, code: "-32000")))
-        // Outside the pair, the engines still read the refusal itself, with its reason, as before.
+        // Info c (same audit): the first transaction refused with another operator silent stays `BroadcastUnanswered`, and the
+        // text never says nothing was debited (before, the refusal itself: "Nada foi debitado" on the unsure screen).
         let single = try Self.ordered([try Self.approve(relayer, 7, nonce: 5)])
-        await #expect(throws: ReaderError.broadcastRejected(.insufficientFunds, code: "-32000")) {
+        await #expect(throws: BroadcastUnanswered(reason: .insufficientFunds, code: "-32000")) {
             _ = try await EVMEngineSupport.broadcast(single, chain: .base, route: .publicMempool,
                                                      reader: try Self.halfSilentReader(refusing: single[0].1))
+        }
+        guard case .message(let silentText) = EVMEngineMessages.userFacing(BroadcastUnanswered(reason: .insufficientFunds, code: "-32000"),
+                                                                            .submit, chain: .base) else {
+            Issue.record("sem mensagem")
+            return
+        }
+        #expect(silentText == BroadcastUnansweredText.text(.insufficientFunds) && !silentText.contains("Nada foi debitado"))
+        // Every operator refused: the refusal itself, with its reason, as before.
+        await #expect(throws: ReaderError.broadcastRejected(.insufficientFunds, code: "-32000")) {
+            _ = try await EVMEngineSupport.broadcast(single, chain: .base, route: .publicMempool,
+                                                     reader: try Self.reader(refusing: single[0].1, definitely: true))
         }
         // The plain broadcast keeps the refusal too; the silence-aware one says the other operator was silent.
         await #expect(throws: ReaderError.broadcastRejected(.insufficientFunds, code: "-32000")) {

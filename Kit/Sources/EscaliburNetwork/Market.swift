@@ -496,9 +496,14 @@ public actor MarketService {
     /// do ultimo preco bom. `maxAge`: o que for mais velho fica de fora, inclusive o
     /// ultimo preco bom; sem nenhum novo o bastante, erro, como sem rede.
     public func datedQuotes(ids: [String], currency: String, maxAge: TimeInterval? = nil) async throws -> [String: DatedQuote] {
+        try await datedQuotes(ids: ids, currency: currency, maxAge: maxAge, epoch: eraseEpoch)
+    }
+
+    /// The same, with the epoch of a caller that started before (`usdRate`, audit of 17/12/2026, L-5): after an erase, the
+    /// answer goes back to the caller and nothing of it to the cache.
+    private func datedQuotes(ids: [String], currency: String, maxAge: TimeInterval?, epoch: Int) async throws -> [String: DatedQuote] {
         let unique = Array(Set(ids)).sorted()
         guard !unique.isEmpty else { return [:] }
-        let epoch = eraseEpoch
         let moment = now()
         let known = prices[currency] ?? [:]
         var out: [String: DatedQuote] = [:]
@@ -1059,10 +1064,16 @@ public actor MarketService {
     /// O historico com fonte e hora. CoinGecko; sem ele, as velas da OKX; sem os dois, o
     /// ultimo bom, marcado como antigo.
     public func chartSnapshot(id: String, currency: String, range: ChartRange) async throws -> ChartSnapshot {
+        try await chartSnapshot(id: id, currency: currency, range: range, epoch: eraseEpoch)
+    }
+
+    /// The same, for a caller that started before: `epoch` is the caller's (audit of 17/12/2026, L-5). The coin details still
+    /// in flight when the app locks ask for the day chart after the erase; with their own epoch, nothing of it is cached.
+    private func chartSnapshot(id: String, currency: String, range: ChartRange, epoch: Int) async throws -> ChartSnapshot {
+        guard current(epoch) else { throw CancellationError() }
         let key = "\(id):\(currency):\(range.rawValue)"
         noteForeground()
         if let cached = charts[key], !cached.isStale, now().timeIntervalSince(cached.fetchedAt) < Self.chartLifetime(range) { return cached }
-        let epoch = eraseEpoch
         // O mesmo grafico ja sendo pedido: espera aquele, sem outro pedido (14/12/2026). A pagina da moeda pedia o do dia duas
         // vezes ao mesmo tempo, pela secao do grafico e pelo detalhe (a faixa de 24 h), e a cota do CoinGecko sem chave ia
         // em dobro.
@@ -1094,7 +1105,7 @@ public actor MarketService {
         // fica a serie que comeca mais cedo: na OKX o BTC so existe desde 2017, e as
         // stablecoins nem estao (visto pelo dono, 17/10/2026); na Kraken o BTC vai a 2013 e
         // o USDT a 2017, mas a BNB so a 2025. O CoinGecko, de um ano, fica de reserva.
-        if range == .all, let (points, source) = await fullHistory(id: id, currency: currency) {
+        if range == .all, let (points, source) = await fullHistory(id: id, currency: currency, epoch: epoch) {
             let fresh = ChartSnapshot(points: points, fetchedAt: now(), source: source, isStale: false)
             if current(epoch) { charts[key] = fresh }
             return fresh
@@ -1130,7 +1141,7 @@ public actor MarketService {
 
     /// A reserva do grafico de uma moeda com id: as velas da OKX, se ela lista a moeda; senao (ou sem resposta), a pool de DEX.
     private func reserveChart(id: String, currency: String, range: ChartRange, epoch: Int) async throws -> ChartSnapshot {
-        if Self.okxSymbols[id] != nil, let points = try? await okxChart(id: id, currency: currency, range: range) {
+        if Self.okxSymbols[id] != nil, let points = try? await okxChart(id: id, currency: currency, range: range, epoch: epoch) {
             return ChartSnapshot(points: points, fetchedAt: now(), source: .okx, isStale: false)
         }
         guard let dex = await dexReserve(id: id, currency: currency, range: range, epoch: epoch) else { throw HTTPClient.Failure.offline }
@@ -1286,7 +1297,7 @@ public actor MarketService {
             return TokenChart(snapshot: cached, pool: pool.info)
         }
         // A conversao do dolar sai junto com as velas, e nao depois delas.
-        let rateTask = Task { try await self.usdRate(currency) }
+        let rateTask = Task { try await self.usdRate(currency, epoch: epoch) }
         let (timeframe, aggregate, limit, window): (String, String, Int, TimeInterval) = {
             switch range {
             case .day: return ("minute", "15", 96, 86_400)
@@ -1450,9 +1461,9 @@ public actor MarketService {
     private struct GeckoChart: Decodable { let prices: [[Double]] }
 
     /// A historia inteira pela Kraken e pela OKX, a que comeca mais cedo; nil sem nenhuma.
-    func fullHistory(id: String, currency: String) async -> ([PricePoint], MarketSource)? {
-        async let kraken = Self.krakenPairs[id] == nil ? nil : try? await krakenChart(id: id, currency: currency)
-        async let okx = Self.okxSymbols[id] == nil ? nil : try? await okxChart(id: id, currency: currency, range: .all)
+    func fullHistory(id: String, currency: String, epoch: Int? = nil) async -> ([PricePoint], MarketSource)? {
+        async let kraken = Self.krakenPairs[id] == nil ? nil : try? await krakenChart(id: id, currency: currency, epoch: epoch)
+        async let okx = Self.okxSymbols[id] == nil ? nil : try? await okxChart(id: id, currency: currency, range: .all, epoch: epoch)
         let options = [(await kraken, MarketSource.kraken), (await okx, MarketSource.okx)].compactMap { pair -> ([PricePoint], MarketSource)? in
             guard let points = pair.0, !points.isEmpty else { return nil }
             return (points, pair.1)
@@ -1462,11 +1473,11 @@ public actor MarketService {
 
     /// Velas semanais da Kraken em dolar (`OHLC`, `interval=10080`: as ultimas 720 semanas,
     /// mais que a historia de qualquer par la), convertidas pela cotacao do USDT na moeda pedida.
-    func krakenChart(id: String, currency: String) async throws -> [PricePoint] {
+    func krakenChart(id: String, currency: String, epoch: Int? = nil) async throws -> [PricePoint] {
         guard let pair = Self.krakenPairs[id] else { throw HTTPClient.Failure.offline }
         let json = try await get(JSONValue.self, Self.url(Self.kraken, "OHLC", [("pair", pair), ("interval", "10080")]))
         let rows = try Self.parseKraken(json)
-        let rate = try await usdRate(currency)
+        let rate = try await usdRate(currency, epoch: epoch)
         guard rate > 0 else { throw HTTPClient.Failure.invalidResponse }
         return rows.map { PricePoint(time: $0.time, price: $0.close * rate) }
     }
@@ -1501,7 +1512,7 @@ public actor MarketService {
 
     /// Contingencia de historico: velas publicas da OKX em USDT, convertidas pela
     /// cotacao do USDT na moeda pedida.
-    private func okxChart(id: String, currency: String, range: ChartRange) async throws -> [PricePoint] {
+    private func okxChart(id: String, currency: String, range: ChartRange, epoch: Int? = nil) async throws -> [PricePoint] {
         guard let symbol = Self.okxSymbols[id] else { throw HTTPClient.Failure.offline }
         let (bar, limit): (String, Int) = {
             switch range {
@@ -1524,7 +1535,7 @@ public actor MarketService {
             rows += page
             if page.count < limit { break }
         }
-        let rate = try await usdRate(currency)
+        let rate = try await usdRate(currency, epoch: epoch)
         guard rate > 0 else { throw HTTPClient.Failure.invalidResponse }
         let points = rows.compactMap { row -> PricePoint? in
             guard let ts = row[0]?.stringValue.flatMap(Double.init), let close = row[4]?.stringValue.flatMap(Double.init),
@@ -1629,7 +1640,7 @@ public actor MarketService {
         guard case .token(let contract) = asset.kind, let network = Self.geckoTerminalNetworks[asset.chainID] else {
             throw HTTPClient.Failure.invalidResponse
         }
-        let rateTask = Task { try await self.usdRate(currency) }
+        let rateTask = Task { try await self.usdRate(currency, epoch: epoch) }
         if dexPrices[asset.id].map({ now().timeIntervalSince($0.at) >= Self.quoteLifetime }) ?? true {
             let token = TokenRecognitionRules.canonical(contract, chainID: asset.chainID)
             guard try await dexPool(network: network, token: token, assetID: asset.id, fresh: true, epoch: epoch) != nil else {
@@ -1652,17 +1663,23 @@ public actor MarketService {
     /// Vale a cotacao guardada de ate uma hora: o que muda e o cambio, que nao anda em minutos o bastante para desenhar outro
     /// grafico. Antes cada reserva pedia o USDT de novo ao CoinGecko, e com ele pendurado eram mais 10 s ate o grafico. Os
     /// pedidos ao mesmo tempo esperam o mesmo.
-    func usdRate(_ currency: String) async throws -> Double {
+    ///
+    /// `epoch`: the caller's (a reserve chart or a pool price that started before an erase), so the USDT it asks for is not
+    /// cached after the erase (audit of 17/12/2026, L-5). A caller from before the erase never joins nor leaves a shared request.
+    func usdRate(_ currency: String, epoch: Int? = nil) async throws -> Double {
         if currency == "usd" { return 1 }
+        let epoch = epoch ?? eraseEpoch
         if let entry = prices[currency]?["tether"], now().timeIntervalSince(entry.at) < Self.rateLifetime, entry.quote.price > 0 {
             return entry.quote.price
         }
-        if let running = ratesInFlight[currency] { return try await running.value }
+        let shared = current(epoch)
+        if shared, let running = ratesInFlight[currency] { return try await running.value }
         let task = Task { () throws -> Double in
-            let price = try await self.datedQuotes(ids: ["tether"], currency: currency)["tether"]?.quote.price ?? 0
+            let price = try await self.datedQuotes(ids: ["tether"], currency: currency, maxAge: nil, epoch: epoch)["tether"]?.quote.price ?? 0
             guard price.isFinite, price > 0 else { throw HTTPClient.Failure.invalidResponse }
             return price
         }
+        guard shared else { return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() } }
         ratesInFlight[currency] = task
         defer { if ratesInFlight[currency] == task { ratesInFlight[currency] = nil } }
         return try await task.value
@@ -1774,13 +1791,13 @@ public actor MarketService {
                 return found
             }
             var reserve: (@Sendable () async throws -> MarketCoinDetails)?
-            if paprikaID(for: id) != nil { reserve = { try await self.paprikaDetails(id: id, currency: currency) } }
+            if paprikaID(for: id) != nil { reserve = { try await self.paprikaDetails(id: id, currency: currency, epoch: epoch) } }
             fresh = try await hedged(primary, reserve: reserve)
         } catch {
             do {
                 // A reserva ja correu junto (e falhou): nao pede de novo.
                 guard paprikaID(for: id) == nil else { throw error }
-                fresh = try await paprikaDetails(id: id, currency: currency)
+                fresh = try await paprikaDetails(id: id, currency: currency, epoch: epoch)
             } catch {
                 guard var last = details[key] else { throw error }
                 last.isStale = true
@@ -1803,10 +1820,11 @@ public actor MarketService {
         // preco vem do `simple/price` com precisao cheia, e a faixa do dia, do grafico.
         if details.price == nil {
             details.price = try? await geckoQuotes(ids: [id], currency: currency, epoch: epoch)[id]?.price
-            if details.price != nil, details.high24h == nil || details.low24h == nil {
-                let day = (try? await chartSnapshot(id: id, currency: currency, range: .day)).map { $0.points.map(\.price) } ?? []
-                details.high24h = details.high24h ?? day.max()
-                details.low24h = details.low24h ?? day.min()
+            // L-5: the day chart with the details' own epoch, and only before an erase (a lock in the middle caches nothing).
+            if details.price != nil, details.high24h == nil || details.low24h == nil, current(epoch) {
+                let day = Self.dayRange(try? await chartSnapshot(id: id, currency: currency, range: .day, epoch: epoch))
+                details.high24h = details.high24h ?? day.high
+                details.low24h = details.low24h ?? day.low
             }
         }
         return details
@@ -1834,7 +1852,16 @@ public actor MarketService {
         )
     }
 
-    private func paprikaDetails(id: String, currency: String) async throws -> MarketCoinDetails {
+    /// The 24 h high and low taken from a day chart: only from CoinGecko, OKX or Kraken, and fresh. A DEX pool's line (another
+    /// market, sometimes another token with the same symbol) or the last good chart kept from before gives none (audit of
+    /// 17/12/2026, info b).
+    static func dayRange(_ chart: ChartSnapshot?) -> (high: Double?, low: Double?) {
+        guard let chart, chart.source != .geckoTerminal, !chart.isStale else { return (nil, nil) }
+        let prices = chart.points.map(\.price)
+        return (prices.max(), prices.min())
+    }
+
+    private func paprikaDetails(id: String, currency: String, epoch: Int) async throws -> MarketCoinDetails {
         // A lista inteira (1,4 MB) so vale a pena para um id que o palpite pode atender.
         if paprikaID(for: id) == nil, knownSymbols[id] != nil { _ = try? await paprikaTickers(currency: currency) }
         guard let paprikaID = paprikaID(for: id) else { throw HTTPClient.Failure.offline }
@@ -1842,12 +1869,13 @@ public actor MarketService {
         guard ticker.id == paprikaID, let values = ticker.values(currency) else { throw HTTPClient.Failure.invalidResponse }
         struct Coin: Decodable { let id: String; let description: String? }
         let coin = try? await get(Coin.self, Self.url(Self.paprika, "coins/\(paprikaID)"))
-        // Maxima e minima de 24 h: o CoinPaprika sem chave nao tem; saem do grafico do dia.
-        let day = try? await chartSnapshot(id: id, currency: currency, range: .day)
-        let dayPrices = day.map { $0.points.map(\.price) } ?? []
+        // Maxima e minima de 24 h: o CoinPaprika sem chave nao tem; saem do grafico do dia (`dayRange`: nunca o da pool de DEX).
+        // L-5: com a epoca do detalhe, e so antes de um apagar.
+        let day = current(epoch) ? try? await chartSnapshot(id: id, currency: currency, range: .day, epoch: epoch) : nil
+        let range = Self.dayRange(day)
         var details = Self.parsePaprika(ticker, values: values, currency: currency, at: now())
-        details.high24h = dayPrices.max()
-        details.low24h = dayPrices.min()
+        details.high24h = range.high
+        details.low24h = range.low
         details.about = coin.flatMap { $0.id == paprikaID ? $0.description : nil }.flatMap(Self.about)
         return details
     }

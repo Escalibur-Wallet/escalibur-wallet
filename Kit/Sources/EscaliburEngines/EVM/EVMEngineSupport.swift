@@ -313,7 +313,11 @@ enum EVMEngineSupport {
                 if completesReset, index > 0 || landed != nil {
                     throw Self.definitelyRefused(thrown) ? EVMEngineFailure.allowanceResetOnly : EVMEngineFailure.partialBroadcast
                 }
-                if ids.isEmpty { throw error }
+                // Audit of 17/12/2026, info c: on the first transaction a refusal with another operator silent stays
+                // `BroadcastUnanswered`. As the refusal itself, every caller already took it as uncertain (the unsure screen,
+                // the bytes kept for "Enviar de novo"), but the text said "Nada foi debitado"; the silent one may have passed
+                // the bytes on. The text now says so (`EVMEngineMessages.specific`).
+                if ids.isEmpty { throw thrown is BroadcastUnanswered ? thrown : error }
                 throw EVMEngineFailure.partialBroadcast
             }
             ids.append(local)

@@ -73,6 +73,75 @@ struct MarketEraseTests {
         _ = try await service.dexChart(P.voltAsset, currency: "brl", range: .day)
         #expect(net.count(path: Self.poolsPath) == 2)
     }
+
+    static let detailsPath = P.gecko + "coins/\(P.voltID)"
+
+    @Test("L-5: o detalhe pedido antes do apagar nao pede o grafico do dia depois dele, e nada volta ao cache nem a memoria")
+    func detailsInFlightDoNotFetchTheChart() async throws {
+        let net = P.Net(), gate = Gate()
+        P.volt(net)
+        // `/coins/{id}` sem preco e sem a faixa do dia: o detalhe completa pelo `simple/price` e pelo grafico do dia.
+        let bare = Data(#"{"id":"volt-inu-2","market_data":{"market_cap":{"brl":70000000}}}"#.utf8)
+        net.on(Self.detailsPath) { _ in
+            await gate.pass()
+            return bare
+        }
+        let service = P.service(net)
+        let first = Task { try await service.coinDetails(id: P.voltID, currency: "brl") }
+        await gate.arrived()
+        await service.eraseCaches()
+        await gate.open()
+        let details = try await first.value
+        // A resposta volta a quem pediu, sem a faixa do dia: o grafico nao foi pedido depois do apagar.
+        #expect(details.high24h == nil && details.low24h == nil)
+        #expect(net.count(path: Self.chartPath) == 0)
+        #expect(await service.lastKnown(id: P.voltID, currency: "brl") == nil)
+        // O detalhe tambem nao ficou: a proxima leitura pergunta de novo, e essa (depois do apagar) completa com o grafico.
+        _ = try await service.coinDetails(id: P.voltID, currency: "brl")
+        #expect(net.count(path: Self.detailsPath) == 2)
+        #expect(net.count(path: Self.chartPath) == 1)
+        #expect(await service.lastKnown(id: P.voltID, currency: "brl")?.day.isEmpty == false)
+    }
+
+    @Test("L-5: o USDT da conversao pedido com a epoca de antes do apagar volta a quem pediu, mas nao ao cache de precos")
+    func rateOfAnEarlierEpochIsNotCached() async throws {
+        let net = P.Net()
+        P.volt(net)
+        let service = P.service(net)
+        // A epoca de um servico novo e 0; o apagar a leva a 1. Um grafico de reserva ou um preco de pool que comecou antes
+        // pede a conversao com a dele.
+        await service.eraseCaches()
+        #expect(try await service.usdRate("brl", epoch: 0) == 5.4)
+        #expect(net.count(path: Self.pricePath) == 1)
+        // O USDT nao ficou no cache: a cotacao dele pergunta de novo, e essa (da epoca de agora) fica.
+        _ = try await service.datedQuotes(ids: ["tether"], currency: "brl")
+        #expect(net.count(path: Self.pricePath) == 2)
+        #expect(try await service.usdRate("brl") == 5.4)
+        #expect(net.count(path: Self.pricePath) == 2)
+    }
+}
+
+/// Auditoria de 17/12/2026, info b: a maxima e a minima de 24 h so saem de um grafico do dia do CoinGecko, da OKX ou da Kraken,
+/// e de agora. A linha da pool de DEX ou o ultimo bom de antes nao dao faixa nenhuma.
+@Suite("A faixa de 24 h do detalhe")
+struct DetailsDayRangeTests {
+    static func chart(_ source: MarketSource, stale: Bool = false) -> ChartSnapshot {
+        let start = Date()
+        return ChartSnapshot(points: [1.0, 3.0, 2.0].enumerated().map { PricePoint(time: start.addingTimeInterval(Double($0.offset) * 60), price: $0.element) },
+                             fetchedAt: start, source: source, isStale: stale)
+    }
+
+    @Test("CoinGecko, OKX e Kraken de agora: a maxima e a minima da linha; pool de DEX, antigo ou nenhum: vazio")
+    func onlyFreshNonPool() {
+        for source in [MarketSource.coingecko, .okx, .kraken] {
+            let range = MarketService.dayRange(Self.chart(source))
+            #expect(range.high == 3 && range.low == 1)
+        }
+        for chart in [Self.chart(.geckoTerminal), Self.chart(.coingecko, stale: true), nil] {
+            let range = MarketService.dayRange(chart)
+            #expect(range.high == nil && range.low == nil)
+        }
+    }
 }
 
 /// Auditoria de 17/12/2026, L6: a regra dos 20% da pool de DEX, aberta para a pagina da moeda comparar com a linha que ja tem.

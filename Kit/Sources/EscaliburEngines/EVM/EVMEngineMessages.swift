@@ -51,6 +51,9 @@ enum EVMEngineMessages {
         case let failure as EVMEngineFailure: return engine(failure, chain: chain)
         case let failure as EVMPlanError: return plan(failure, chain: chain)
         case let failure as ReaderError: return reader(failure, chain: chain)
+        // One operator refused and another stayed silent (`EVMEngineSupport.broadcast`, audit of 17/12/2026, info c): never "nada
+        // foi debitado".
+        case let failure as BroadcastUnanswered: return BroadcastUnansweredText.text(failure.reason)
         case let failure as HTTPClient.Failure: return transport(failure)
         case let failure as TradeRefusal: return trade(failure, chain: chain)
         case let failure as TradeProviderError: return provider(failure, chain: chain)
