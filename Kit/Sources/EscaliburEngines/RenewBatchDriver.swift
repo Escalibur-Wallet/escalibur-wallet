@@ -470,6 +470,28 @@ public enum RenewDropNotes {
     @TaskLocal public static var current: [String: String] = [:]
 }
 
+/// Auditoria do iOS (17/12/2026), M4: o que se sabe da ordem ANTIGA de uma troca tirada sem a nova, pelo veredito do Kit
+/// que a tirou. So `cancelled` (provada cancelada e nao executada) deixa o app oferecer "Criar de novo"; as outras mostram o
+/// motivo e "Dispensar". O app grava o valor cru junto do aviso (no momento da retirada) e nunca o deduz do texto gravado.
+public enum RenewOldOrderState: String, Codable, Sendable, CaseIterable {
+    case cancelled, open, ended, unknown
+
+    /// O estado de cada veredito de retirada do Kit (os avisos sao as constantes do proprio Kit, comparadas por igualdade no
+    /// mesmo processo, na hora da retirada). Aviso que nao e um veredito do Kit: `unknown`.
+    public static func of(verdict notice: String) -> RenewOldOrderState {
+        switch notice {
+        case CancellationWait.neverBroadcastNotice, CancellationWait.pairNeverBroadcastNotice, RenewBatchDriver.cowRefused,
+             CancellationWait.replacementCancelFailed:
+            return .open
+        case RenewBatchDriver.oldEnded, RenewBatchDriver.pairCoWEnded, EVMTradeEngine.cowExecutedBeforeCancel,
+             EVMTradeEngine.oneInchFilledBeforeCancel:
+            return .ended
+        default:
+            return .unknown
+        }
+    }
+}
+
 public struct RenewBatchDriver: Sendable {
     /// Quanto vale a prova pronta da passada para a montagem seguinte (`RenewReadyMemo`).
     public static let readyReuse: TimeInterval = 20

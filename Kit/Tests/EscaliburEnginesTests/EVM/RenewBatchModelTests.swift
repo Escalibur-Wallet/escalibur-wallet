@@ -2135,4 +2135,26 @@ struct RenewBatchModelTests {
         }
         #expect(unexpected.isEmpty, Comment(rawValue: unexpected.joined(separator: "\n\n=====\n\n")))
     }
+
+    @Test("Auditoria do iOS, M4: o estado da antiga sai do veredito do Kit que tirou a troca; so a provada cancelada recria")
+    func oldOrderStateFromVerdict() {
+        #expect(RenewOldOrderState.of(verdict: CancellationWait.neverBroadcastNotice) == .open)
+        #expect(RenewOldOrderState.of(verdict: CancellationWait.pairNeverBroadcastNotice) == .open)
+        #expect(RenewOldOrderState.of(verdict: RenewBatchDriver.cowRefused) == .open)
+        #expect(RenewOldOrderState.of(verdict: CancellationWait.replacementCancelFailed) == .open)
+        #expect(RenewOldOrderState.of(verdict: RenewBatchDriver.oldEnded) == .ended)
+        #expect(RenewOldOrderState.of(verdict: RenewBatchDriver.pairCoWEnded) == .ended)
+        #expect(RenewOldOrderState.of(verdict: EVMTradeEngine.cowExecutedBeforeCancel) == .ended)
+        #expect(RenewOldOrderState.of(verdict: EVMTradeEngine.oneInchFilledBeforeCancel) == .ended)
+        #expect(RenewOldOrderState.of(verdict: RenewBatchDriver.markerUnproven) == .unknown)
+        #expect(RenewOldOrderState.of(verdict: CancellationWait.replacementUnproven) == .unknown)
+        #expect(RenewOldOrderState.of(verdict: CancellationWait.replacementExpired) == .unknown)
+        #expect(RenewOldOrderState.of(verdict: "qualquer outro texto") == .unknown)
+        // Nenhum veredito de retirada diz "cancelada": nenhuma retirada de hoje oferece "Criar de novo".
+        let verdicts = [CancellationWait.neverBroadcastNotice, CancellationWait.pairNeverBroadcastNotice, RenewBatchDriver.cowRefused,
+                        CancellationWait.replacementCancelFailed, RenewBatchDriver.oldEnded, RenewBatchDriver.pairCoWEnded,
+                        EVMTradeEngine.cowExecutedBeforeCancel, EVMTradeEngine.oneInchFilledBeforeCancel, RenewBatchDriver.markerUnproven,
+                        CancellationWait.replacementUnproven, CancellationWait.replacementExpired, EVMTradeEngine.oneInchEndedNotByApp]
+        #expect(!verdicts.map(RenewOldOrderState.of(verdict:)).contains(.cancelled))
+    }
 }

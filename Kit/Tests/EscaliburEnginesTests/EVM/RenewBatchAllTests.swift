@@ -492,6 +492,56 @@ struct RenewBatchAllTests {
         #expect(all == Set(olds.map { $0.lowercased() }))
     }
 
+    @Test("Auditoria do iOS, M1: 50 ordens numa rede saem em tres blocos (20, 20, 10), e uma rodada vencida nao perde nenhuma")
+    func fiftyOrdersThreeRounds() async throws {
+        let validTo = UInt32(B.whole(5 * 86_400).timeIntervalSince1970)
+        let many = try (0..<50).map { OpenOrderRow.single(B.cowOrder(try T.uid(validTo: validTo, fill: UInt8(0x40 + $0)), remaining: Self.F.amount + BigUInt($0))) }
+        let network = try #require(try B.plan(many, .cow).networks.first)
+        let q = try D.rig()
+        guard case .sent = await q.driver.executeCancel(try #require(try await q.driver.prepareCancel(network))) else { Issue.record("nao saiu"); return }
+        let olds = D.olds(network)
+        #expect(olds.count == 50)
+        await q.s.setProved(olds)
+        // Uma confirmacao que volta sem nada assinado (o plano venceu no meio): `.expired` do lote inteiro.
+        let account = try B.account
+        let store = q.store, clock = q.clock
+        var deps = RenewBatchDependencies(
+            load: { await store.list }, update: { try await store.update($0) }, sign: { await store.signed($0) },
+            recordNonces: { _, _ in await store.noted() }, nonceQueue: { _ in nil }, afterCancelled: { await store.cancelled($0) },
+            afterCreated: { await store.didCreate($0) }, now: { clock.now }, sleep: { clock.advance(TimeInterval($0.components.seconds)) })
+        deps.signAll = { _ in .signed([:]) }
+        let expiring = RenewBatchDriver(walletID: B.wallet, deps: deps, networks: [D.FakeNetwork(s: q.s, account: account)])
+        // O caminho do app (`RenewAllRunner.confirmCreate` e `nextRound`): o bloco mostrado, a remontagem so das linhas dele no
+        // toque, e o resto da rede (`remaining` da montagem) carregado para o bloco seguinte.
+        let chain = Chain.base.id
+        var next = olds
+        var created = 0, rounds = 0, expiredOnce = false
+        while !next.isEmpty, rounds < 6 {
+            let block = try #require(try await q.driver.prepareCreatesAll(ready: [chain: next], extras: [:])[chain]?.get())
+            let carried = block.remaining
+            let shown = block.plans.planned.compactMap { $0.create.replacesCoW ?? $0.create.replacesOneInch }
+            #expect(shown.count == min(RenewBatchDriver.chunkSize, next.count))
+            let rebuilt = try #require(try await q.driver.prepareCreatesAll(ready: [chain: shown], extras: [:])[chain]?.get())
+            // A remontagem do toque nao sabe do resto: e por isso que o app o carrega.
+            #expect(rebuilt.remaining.isEmpty)
+            if !expiredOnce {
+                expiredOnce = true
+                guard case .expired = await expiring.executeCreatesAll([rebuilt]) else { Issue.record("nao venceu"); return }
+                next = shown + carried
+                #expect(Set(next.map { $0.lowercased() }) == Set(olds.map { $0.lowercased() }))
+                continue
+            }
+            rounds += 1
+            guard case .done(let results) = await q.driver.executeCreatesAll([rebuilt]), case .sent(let report)? = results[chain] else {
+                Issue.record("bloco \(rounds) nao saiu"); return
+            }
+            created += report.created.count
+            next = carried
+        }
+        #expect(rounds == 3 && created == 50)
+        #expect(LimitReplacements.pendingAny(await q.store.list).isEmpty)
+    }
+
     @Test("F4: a revisao volta se uma linha some, se muda o numero de transacoes, se aparece uma autorizacao ou se o custo passa do teto")
     func reviewDiffersOnCostRowsAndTransactions() async throws {
         let r = try Self.rig()
