@@ -483,6 +483,10 @@ enum DebugDemo {
             // barra de abas (`DemoSettingsPush`); a primeira parada antes de conferir, a segunda conferindo (14/12/2026).
             // `-tela contratos-conferindo`: a mesma, parada no meio da conferencia (16/12/2026).
             case "contratos-espera", "contratos-aba", "contratos-conferindo": router.tab = .settings
+            // `-tela observada` e `-tela observada-vazia`: os ajustes de uma carteira so de observacao (`DemoObserved`).
+            case "observada", "observada-vazia":
+                DemoObserved.prepare(session)
+                router.tab = .settings
             // `-tela limite-livre` e `-tela limite-livre-lendo`: o Limite vendendo os 1.250 USDC de exemplo na Base, so na tela.
             // Com as ordens abertas de exemplo (`DemoOpenOrders`), o livre desconta as tres (860 USDC, "o resto em ordens"); no
             // `-lendo`, a leitura das ordens nunca termina (`DemoOpenOrders.holdsReading`): a nota "lendo ordens abertas" e o
@@ -783,6 +787,43 @@ struct DemoSettingsPush: ViewModifier {
                 guard DebugDemo.enabled, ["contratos-espera", "contratos-aba", "contratos-conferindo"].contains(DebugDemo.screen), !contracts else { return }
                 await DebugDemo.settle()
                 contracts = true
+            }
+            .modifier(DemoObservedPush())
+    }
+}
+
+/// `-tela observada`: os ajustes de uma carteira so de observacao com tres enderecos (o mesmo endereco EVM na Ethereum, na
+/// Base e na BNB Chain). `-tela observada-vazia`: a "Observada" das carteiras de exemplo, sem endereco nenhum, como o dono a
+/// viu (17/12/2026). So na memoria, como as carteiras de exemplo.
+enum DemoObserved {
+    static var name: String { DebugDemo.screen == "observada-vazia" ? "Observada" : "Pedro" }
+
+    @MainActor
+    static func prepare(_ session: AppSession) {
+        guard !session.metadata.wallets.contains(where: { $0.name == name }) else { return }
+        let chains: [Chain] = DebugDemo.screen == "observada-vazia" ? [] : [.ethereum, .base, .bnb]
+        let accounts = chains.map {
+            DerivedAccount(chainID: $0.id, path: DerivationPath(components: []), address: "0x8Ba1f109551bD432803012645Ac136ddd64DBA72",
+                           publicKey: [], accountXPub: nil)
+        }
+        session.metadata.wallets.append(WalletMeta(id: UUID(), name: name, kind: .watch(chainID: chains.first?.id ?? "bitcoin"),
+                                                   origin: .watch, createdAt: .now, accounts: accounts, fingerprint: nil,
+                                                   hasPassphrase: false, backupConfirmedAt: nil))
+    }
+}
+
+/// Empilha os ajustes da carteira de `DemoObserved` na aba Ajustes, um instante depois de a aba abrir.
+struct DemoObservedPush: ViewModifier {
+    @Environment(AppSession.self) private var session
+    @State private var wallet: UUID?
+
+    func body(content: Content) -> some View {
+        content
+            .navigationDestination(item: $wallet) { WalletSettingsView(walletID: $0) }
+            .task {
+                guard DebugDemo.enabled, ["observada", "observada-vazia"].contains(DebugDemo.screen), wallet == nil else { return }
+                await DebugDemo.settle()
+                wallet = session.metadata.wallets.first { $0.name == DemoObserved.name }?.id
             }
     }
 }

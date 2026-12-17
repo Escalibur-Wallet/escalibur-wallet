@@ -140984,6 +140984,82 @@
         }
       }
     },
+    "Esta carteira não tem endereço em nenhuma rede deste app. Para observar, remova e adicione o endereço de novo." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لا تملك هذه المحفظة عنوانًا على أي شبكة في هذا التطبيق. للمراقبة، أزلها ثم أضف العنوان مرة أخرى."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Wallet hat in keinem Netzwerk dieser App eine Adresse. Um sie zu beobachten, entferne sie und füge die Adresse erneut hinzu."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This wallet has no address on any network in this app. To watch it, remove it and add the address again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta billetera no tiene dirección en ninguna red de esta app. Para seguirla, quítala y vuelve a agregar la dirección."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce portefeuille n’a d’adresse sur aucun réseau de cette app. Pour le suivre, supprimez ce portefeuille et ajoutez de nouveau l’adresse."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस वॉलेट का इस ऐप के किसी भी नेटवर्क पर कोई पता नहीं है. देखने के लिए, इसे हटाएं और पता फिर से जोड़ें."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dompet ini tidak punya alamat di jaringan mana pun di aplikasi ini. Untuk memantaunya, hapus lalu tambahkan alamatnya lagi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このウォレットには、このアプリのどのネットワークにもアドレスがありません。閲覧するには、削除してからアドレスをもう一度追加してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 지갑에는 이 앱의 어떤 네트워크에도 주소가 없습니다. 보려면 지갑을 삭제하고 주소를 다시 추가하세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu cüzdanın bu uygulamadaki hiçbir ağda adresi yok. İzlemek için cüzdanı kaldır ve adresi yeniden ekle."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ví này không có địa chỉ trên mạng nào của ứng dụng này. Để theo dõi, hãy xóa ví và thêm lại địa chỉ."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此钱包在本 App 的任何网络上都没有地址。如需观察，请移除后重新添加该地址。"
+          }
+        }
+      }
+    },
     "Esta carteira não tem saldo do ativo vendido." : {
       "localizations" : {
         "ar" : {
@@ -150226,6 +150302,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此设备的安全芯片目前不可用。"
+          }
+        }
+      }
+    },
+    "Este app não tem a chave deste endereço. Você acompanha o saldo e o que chega, mas nada sai por aqui." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لا يملك هذا التطبيق مفتاح هذا العنوان. يمكنك متابعة الرصيد وما يصل إليه، لكن لا شيء يخرج من هنا."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese App hat nicht den Schlüssel für diese Adresse. Du siehst den Saldo und was eingeht, aber von hier geht nichts raus."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This app doesn't have the key for this address. You can follow the balance and what arrives, but nothing leaves from here."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Esta app no tiene la clave de esta dirección. Puedes seguir el saldo y lo que llega, pero nada sale desde aquí."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cette app n’a pas la clé de cette adresse. Vous suivez le solde et ce qui arrive, mais rien ne sort d’ici."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस ऐप के पास इस पते की कुंजी नहीं है. आप बैलेंस और आने वाली रकम देख सकते हैं, लेकिन यहां से कुछ भी बाहर नहीं जाता."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplikasi ini tidak memiliki kunci alamat ini. Anda bisa memantau saldo dan apa yang masuk, tetapi tidak ada yang keluar dari sini."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアプリにはこのアドレスのキーがありません。残高と入金は確認できますが、ここから送り出すことはできません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 앱에는 이 주소의 키가 없습니다. 잔액과 들어오는 자금은 볼 수 있지만, 여기서는 아무것도 보낼 수 없습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu uygulamada bu adresin anahtarı yok. Bakiyeyi ve gelenleri izleyebilirsin, ama buradan hiçbir şey çıkmaz."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng này không có khóa của địa chỉ này. Bạn theo dõi được số dư và những gì chuyển đến, nhưng không gì được chuyển đi từ đây."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 App 没有这个地址的密钥。你可以查看余额和转入的资产，但无法从这里转出任何资产。"
           }
         }
       }
@@ -196054,6 +196206,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无需新押金，nonce 账户已有余额"
+          }
+        }
+      }
+    },
+    "Nenhum endereço" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لا يوجد عنوان"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keine Adresse"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No addresses"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ninguna dirección"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucune adresse"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कोई पता नहीं"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tidak ada alamat"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アドレスがありません"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "주소 없음"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adres yok"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không có địa chỉ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有地址"
           }
         }
       }
@@ -281266,6 +281494,82 @@
         }
       }
     },
+    "Se alguém pediu para você observar um endereço e depositar nele, é golpe." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إذا طلب منك أحد مراقبة عنوان والإيداع فيه، فهذا احتيال."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn dich jemand gebeten hat, eine Adresse zu beobachten und darauf einzuzahlen, ist das Betrug."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If someone asked you to watch an address and deposit into it, it's a scam."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si alguien te pidió que sigas una dirección y deposites en ella, es una estafa."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si quelqu’un vous a demandé de suivre une adresse et d’y déposer des fonds, c’est une arnaque."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अगर किसी ने आपसे कोई पता देखने और उसमें डिपॉज़िट करने को कहा है, तो यह स्कैम है."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jika seseorang meminta Anda memantau sebuah alamat dan menyetor ke sana, itu penipuan."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アドレスを閲覧して入金するよう誰かに頼まれたなら、それは詐欺です。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "누군가 주소를 보기 전용으로 추가하고 입금하라고 했다면 사기입니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Biri senden bir adresi izlemeni ve ona para yatırmanı istediyse, bu dolandırıcılıktır."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nếu ai đó bảo bạn theo dõi một địa chỉ và nạp tiền vào đó, đó là lừa đảo."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果有人让你观察某个地址并向其存款，那是诈骗。"
+          }
+        }
+      }
+    },
     "Se as duas executarem" : {
       "localizations" : {
         "ar" : {
@@ -296180,6 +296484,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "仅 Apple 键盘"
+          }
+        }
+      }
+    },
+    "Só observa. Não envia." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "للمراقبة فقط. لا إرسال."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nur ansehen. Kein Senden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Watches only. Never sends."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Solo observa. No envía."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Observe seulement. N’envoie rien."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "सिर्फ़ देखने के लिए. भेजने के लिए नहीं."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hanya memantau. Tidak mengirim."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "見るだけ。送金はできません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "보기만 합니다. 보낼 수 없습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yalnızca izler. Gönderemez."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chỉ theo dõi. Không gửi được."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "只观察，不发送。"
           }
         }
       }

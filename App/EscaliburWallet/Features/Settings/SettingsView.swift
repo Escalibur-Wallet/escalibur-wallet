@@ -229,7 +229,12 @@ struct WalletSettingsView: View {
 
     var body: some View {
         ScrollView {
-            if let wallet {
+            if let wallet, wallet.isObserveOnly {
+                // A so de observacao tem a tela dela: a cena, o que ela e e o que nao e, os enderecos e o aviso de golpe numa
+                // linha (pedido do dono, 17/12/2026).
+                ObservedWalletContent(wallet: wallet, name: $name, onRename: { rename(wallet) }, onRemove: { confirmRemove = true })
+                    .onAppear { name = wallet.name }
+            } else if let wallet {
                 VStack(alignment: .leading, spacing: 0) {
                     TextField("", text: $name)
                         .typeStyle(.title).foregroundStyle(Palette.ink)
@@ -293,64 +298,11 @@ struct WalletSettingsView: View {
                             .accessibilityIdentifier("enderecos-bloqueados")
                         }
                     } else {
-                    if wallet.isObserveOnly {
-                        // O endereco observado nao e do dono: o aviso da recusa do Receber antes de qualquer copia (revisao de
-                        // 02/12/2026).
-                        Banner(kind: .caution, title: ObserveOnlyText.title, message: ObserveOnlyText.scam)
-                            .padding(.horizontal, Space.gutter).padding(.top, Space.lg)
-                            .accessibilityIdentifier("enderecos-so-observar")
-                    }
-                    SettingsSection(title: String(localized: "Endereços")) {
-                        ForEach(wallet.accounts, id: \.chainID) { account in
-                            if let chain = Chain.find(account.chainID), chain.family == .tron, wallet.tronForeignControl == true {
-                                // A conta da Tron tem outra chave no controle, visto na importacao:
-                                // o endereco nao aparece nem copia (segunda revisao, C7-05).
-                                SettingsRow(icon: "exclamationmark.octagon", title: String(localized: "Tron: controlada por outra chave"), valueColor: Palette.down, chevron: false)
-                            } else if let chain = Chain.find(account.chainID), wallet.foreignControl(on: chain) != nil || session.markedElsewhere(wallet, on: chain) != nil {
-                                // Outra chave, conta ou contrato no controle nesta rede, nesta carteira ou em outra com o mesmo endereco:
-                                // o endereco tambem nao copia (auditoria 8; a outra carteira desde 15/11/2026).
-                                SettingsRow(icon: "exclamationmark.octagon", title: String(localized: "\(chain.name): outra chave no controle"), valueColor: Palette.down, chevron: false)
-                            } else if let chain = Chain.find(account.chainID), wallet.signs, !wallet.controlChecked(on: chain),
-                                      session.metadata.settings.disabledChainIDs.contains(chain.id) {
-                                // A rede desligada nao e conferida: diz isso, em vez de "ainda nao conferida" para sempre (15/11/2026).
-                                SettingsRow(icon: "pause.circle", title: chain.name, value: String(localized: "Desligada"), chevron: false)
-                            } else if let chain = Chain.find(account.chainID),
-                                      !wallet.showsReceiveAddress(on: chain, waited: addressesWaited,
-                                                                  chainOff: session.metadata.settings.disabledChainIDs.contains(chain.id)) {
-                                // A rede ainda nao lida para outra chave no controle: o endereco copia depois da conferencia, ou, na
-                                // quente, da espera sem resposta (decisao do dono, 29/11/2026).
-                                SettingsRow(icon: "hourglass", title: String(localized: "\(chain.name): ainda não conferida"), chevron: false)
-                            } else if let chain = Chain.find(account.chainID) {
-                                Button {
-                                    // Conferido na carteira gravada, na hora do toque (rodada 9 da auditoria 8).
-                                    guard session.copyableAddress(wallet.id, chains: [chain], waited: addressesWaited) == account.address else { return }
-                                    // A so de observar pela copia comum, nunca pela do Receber, que trata o endereco como do dono.
-                                    if wallet.isObserveOnly {
-                                        Pasteboard.copyAddress(account.address)
-                                    } else {
-                                        Pasteboard.copyReceiveAddress(account.address, hasPassphrase: wallet.silentWallet, session: session)
-                                    }
-                                    toasts.show(String(localized: "Endereço copiado."))
-                                } label: {
-                                    HStack(spacing: Space.sm) {
-                                        NetworkBadge(chain: chain, size: 24, ring: Palette.body)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text(chain.name).typeStyle(.note).foregroundStyle(Palette.ink)
-                                            Text(verbatim: Fmt.address(account.address, chain: chain, head: 8, tail: 6)).typeStyle(.monoSmall).foregroundStyle(Palette.inkSoft)
-                                            if wallet.signs, !wallet.controlChecked(on: chain) {
-                                                Text(ReceiveText.unchecked)
-                                                    .typeStyle(.note).foregroundStyle(Palette.caution).fixedSize(horizontal: false, vertical: true)
-                                                    .multilineTextAlignment(.leading)
-                                            }
-                                        }
-                                        Spacer()
-                                        Image(systemName: "doc.on.doc").font(.system(size: 13)).foregroundStyle(Palette.inkMuted)
-                                    }
-                                    .padding(.horizontal, Space.md).frame(minHeight: Height.row)
-                                }
+                        SettingsSection(title: String(localized: "Endereços")) {
+                            ForEach(wallet.accounts, id: \.chainID) { account in
+                                WalletAddressRow(wallet: wallet, account: account, waited: addressesWaited)
                             }
                         }
-                    }
                     }
 
                     DestructiveButton(title: String(localized: "Remover deste iPhone")) { confirmRemove = true }
@@ -431,6 +383,67 @@ struct WalletSettingsView: View {
     private func remove() async {
         guard let wallet else { return }
         if await WalletRemoval.remove(wallet, session: session, auth: auth, toasts: toasts) { dismiss() }
+    }
+}
+
+/// Uma linha dos Enderecos de uma carteira, a mesma na de sempre e na so de observacao: a rede, o endereco curto e o copiar,
+/// ou o motivo de o endereco nao copiar.
+struct WalletAddressRow: View {
+    @Environment(AppSession.self) private var session
+    @Environment(ToastCenter.self) private var toasts
+    let wallet: WalletMeta
+    let account: DerivedAccount
+    /// Passou a espera da conferencia ao abrir (`WalletSettingsView.addressesWaited`).
+    let waited: Bool
+
+    var body: some View {
+        if let chain = Chain.find(account.chainID), chain.family == .tron, wallet.tronForeignControl == true {
+            // A conta da Tron tem outra chave no controle, visto na importacao:
+            // o endereco nao aparece nem copia (segunda revisao, C7-05).
+            SettingsRow(icon: "exclamationmark.octagon", title: String(localized: "Tron: controlada por outra chave"), valueColor: Palette.down, chevron: false)
+        } else if let chain = Chain.find(account.chainID), wallet.foreignControl(on: chain) != nil || session.markedElsewhere(wallet, on: chain) != nil {
+            // Outra chave, conta ou contrato no controle nesta rede, nesta carteira ou em outra com o mesmo endereco:
+            // o endereco tambem nao copia (auditoria 8; a outra carteira desde 15/11/2026).
+            SettingsRow(icon: "exclamationmark.octagon", title: String(localized: "\(chain.name): outra chave no controle"), valueColor: Palette.down, chevron: false)
+        } else if let chain = Chain.find(account.chainID), wallet.signs, !wallet.controlChecked(on: chain),
+                  session.metadata.settings.disabledChainIDs.contains(chain.id) {
+            // A rede desligada nao e conferida: diz isso, em vez de "ainda nao conferida" para sempre (15/11/2026).
+            SettingsRow(icon: "pause.circle", title: chain.name, value: String(localized: "Desligada"), chevron: false)
+        } else if let chain = Chain.find(account.chainID),
+                  !wallet.showsReceiveAddress(on: chain, waited: waited,
+                                              chainOff: session.metadata.settings.disabledChainIDs.contains(chain.id)) {
+            // A rede ainda nao lida para outra chave no controle: o endereco copia depois da conferencia, ou, na
+            // quente, da espera sem resposta (decisao do dono, 29/11/2026).
+            SettingsRow(icon: "hourglass", title: String(localized: "\(chain.name): ainda não conferida"), chevron: false)
+        } else if let chain = Chain.find(account.chainID) {
+            Button {
+                // Conferido na carteira gravada, na hora do toque (rodada 9 da auditoria 8).
+                guard session.copyableAddress(wallet.id, chains: [chain], waited: waited) == account.address else { return }
+                // A so de observar pela copia comum, nunca pela do Receber, que trata o endereco como do dono.
+                if wallet.isObserveOnly {
+                    Pasteboard.copyAddress(account.address)
+                } else {
+                    Pasteboard.copyReceiveAddress(account.address, hasPassphrase: wallet.silentWallet, session: session)
+                }
+                toasts.show(String(localized: "Endereço copiado."))
+            } label: {
+                HStack(spacing: Space.sm) {
+                    NetworkBadge(chain: chain, size: 24, ring: Palette.body)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(chain.name).typeStyle(.note).foregroundStyle(Palette.ink)
+                        Text(verbatim: Fmt.address(account.address, chain: chain, head: 8, tail: 6)).typeStyle(.monoSmall).foregroundStyle(Palette.inkSoft)
+                        if wallet.signs, !wallet.controlChecked(on: chain) {
+                            Text(ReceiveText.unchecked)
+                                .typeStyle(.note).foregroundStyle(Palette.caution).fixedSize(horizontal: false, vertical: true)
+                                .multilineTextAlignment(.leading)
+                        }
+                    }
+                    Spacer()
+                    Image(systemName: "doc.on.doc").font(.system(size: 13)).foregroundStyle(Palette.inkMuted)
+                }
+                .padding(.horizontal, Space.md).frame(minHeight: Height.row)
+            }
+        }
     }
 }
 

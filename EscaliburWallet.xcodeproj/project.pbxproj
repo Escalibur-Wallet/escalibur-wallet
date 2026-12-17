@@ -21,6 +21,7 @@
 		058694734FEFC6B7AF4B3F4E /* CoinSearchResults.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33AC6D385A9E1A8C5E98D2DD /* CoinSearchResults.swift */; };
 		05BDDE49082FBB137E2E2449 /* PassphraseGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A94C886D9AEDE00E2F9D99D5 /* PassphraseGate.swift */; };
 		05C409B16A91B20EA12D3F2C /* PassphrasePixelScenes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14D6ED61EE17EED0E7CACF5C /* PassphrasePixelScenes.swift */; };
+		66099E6451B0E926447419A4 /* ObservedWalletView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB50452D595DF265E42548EA /* ObservedWalletView.swift */; };
 		064C1633717C8CF730CD604F /* StoreSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72D48E55B3503C8D279F7CB6 /* StoreSync.swift */; };
 		070537641B2CF776DF3E21A7 /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC0C91AC7C8CD9C5B8D31703 /* Components.swift */; };
 		078B9BF6A0AF54BFB02DDCDD /* BridgeReviewFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = B219BABF4E367FFDCB8DC084 /* BridgeReviewFlow.swift */; };
@@ -264,6 +265,7 @@
 		76EBC2AEFD6236E25F8A8530 /* SwordCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = C07567528B0FFA2BAAED05D1 /* SwordCard.swift */; };
 		773D73A59DB9F06BE172A91F /* ReceiptWatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DDFFAB74FD774B9359BD3FE /* ReceiptWatch.swift */; };
 		776F9E242CD32EE56148D0DF /* PassphrasePixelScenes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14D6ED61EE17EED0E7CACF5C /* PassphrasePixelScenes.swift */; };
+		C8BB83278F8833B23E3B1A0A /* ObservedWalletView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB50452D595DF265E42548EA /* ObservedWalletView.swift */; };
 		78EF811CB4D355843FB41527 /* privacidade-en.md in Resources */ = {isa = PBXBuildFile; fileRef = 37D84E0A686FA11B05D65064 /* privacidade-en.md */; };
 		791BA8CE82C0BD3C1FE813EA /* AppStoreShotsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D714FB90DB9C124D640F7B2 /* AppStoreShotsTests.swift */; };
 		7A3C10239152543544703AAE /* TokenMarks.swift in Sources */ = {isa = PBXBuildFile; fileRef = C89672710E00E2856C3A1EB7 /* TokenMarks.swift */; };
@@ -564,6 +566,7 @@
 		FA20B0E5F30A0A6931DD5729 /* StoreSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72D48E55B3503C8D279F7CB6 /* StoreSync.swift */; };
 		FABE9F4C3D6EBE05D7CB48CE /* Marks.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7441E45998B7F6AA7BCE1E4 /* Marks.swift */; };
 		FB4EA535BD21188457C2AF1D /* PassphrasePixelScenes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14D6ED61EE17EED0E7CACF5C /* PassphrasePixelScenes.swift */; };
+		D467C90F97724779D84EF0D9 /* ObservedWalletView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB50452D595DF265E42548EA /* ObservedWalletView.swift */; };
 		FB6AA7BAE418415CDAB02FDD /* MarketFactsRetryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD645FD9DDCB081E0F558245 /* MarketFactsRetryTests.swift */; };
 		FC691E489067181D1E19950E /* bitcoin-frente.jpg in Resources */ = {isa = PBXBuildFile; fileRef = 337D396EA9D52ED4498C27CD /* bitcoin-frente.jpg */; };
 		FCD170BEABB7752C0DF67270 /* SwordCardLookTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E69562A3B34E6A12123BA181 /* SwordCardLookTests.swift */; };
@@ -632,6 +635,7 @@
 		1292233C35D3175EC36E4F70 /* EscaliburWallet.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = EscaliburWallet.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		1366E2043E5FB90A45156340 /* ReceiveOtherFormsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReceiveOtherFormsTests.swift; sourceTree = "<group>"; };
 		14D6ED61EE17EED0E7CACF5C /* PassphrasePixelScenes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PassphrasePixelScenes.swift; sourceTree = "<group>"; };
+		DB50452D595DF265E42548EA /* ObservedWalletView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ObservedWalletView.swift; sourceTree = "<group>"; };
 		15276BF5A254093B41A55B40 /* NewWalletFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewWalletFlow.swift; sourceTree = "<group>"; };
 		15BD461E4847F65BD1B64982 /* SafeImageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafeImageTests.swift; sourceTree = "<group>"; };
 		169BE54A34CA98272561BB9E /* UpdateGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateGuard.swift; sourceTree = "<group>"; };
@@ -1174,6 +1178,7 @@
 				9DDBB5924E1B23491D8B56CA /* OwnKeyboardView.swift */,
 				287BC5BD6D9300D42C5F8603 /* PassphraseHowItWorks.swift */,
 				14D6ED61EE17EED0E7CACF5C /* PassphrasePixelScenes.swift */,
+				DB50452D595DF265E42548EA /* ObservedWalletView.swift */,
 				B7E330A6D249E3EA26CE9BA4 /* PassphraseWalletView.swift */,
 				D13BB44FB767203C255AC794 /* PriceAlertsView.swift */,
 				676F5C1C45D103AD6705CD95 /* ReceiptWatchView.swift */,
@@ -1856,6 +1861,7 @@
 				6C3A7EF1701AF9E350DA26F7 /* PassphraseGate.swift in Sources */,
 				C2EDDDC529E64E8ACC69F0E4 /* PassphraseHowItWorks.swift in Sources */,
 				05C409B16A91B20EA12D3F2C /* PassphrasePixelScenes.swift in Sources */,
+				66099E6451B0E926447419A4 /* ObservedWalletView.swift in Sources */,
 				7C65178EC8C2BB1C79826CB0 /* PassphraseWalletView.swift in Sources */,
 				2738A11F981A29CD70B74543 /* PasswordCost.swift in Sources */,
 				6AA57C039E430848B8737BA2 /* PlanReviewViews.swift in Sources */,
@@ -2032,6 +2038,7 @@
 				646F46C479BB0A3FAC731D14 /* PassphraseGate.swift in Sources */,
 				CA4F079B247423EDF89DB6FF /* PassphraseHowItWorks.swift in Sources */,
 				776F9E242CD32EE56148D0DF /* PassphrasePixelScenes.swift in Sources */,
+				C8BB83278F8833B23E3B1A0A /* ObservedWalletView.swift in Sources */,
 				9900494741CB57E381BD5789 /* PassphraseWalletView.swift in Sources */,
 				DD552689B8CFC7E2681E0721 /* PasswordCost.swift in Sources */,
 				4F9CF8E04506280F18F92DA5 /* PlanReviewViews.swift in Sources */,
@@ -2178,6 +2185,7 @@
 				05BDDE49082FBB137E2E2449 /* PassphraseGate.swift in Sources */,
 				902875D85DDE04AC952F96F7 /* PassphraseHowItWorks.swift in Sources */,
 				FB4EA535BD21188457C2AF1D /* PassphrasePixelScenes.swift in Sources */,
+				D467C90F97724779D84EF0D9 /* ObservedWalletView.swift in Sources */,
 				5ECB862AD137C04F475B0CD2 /* PassphraseWalletView.swift in Sources */,
 				3967E001B19F4B47911C2FC2 /* PasswordCost.swift in Sources */,
 				17A65BEC30C064A2F585BA4E /* PlanReviewViews.swift in Sources */,
