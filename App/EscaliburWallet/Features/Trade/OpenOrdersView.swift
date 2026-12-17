@@ -529,6 +529,7 @@ struct OpenOrdersSection: View {
         if !records.isEmpty || !dropped.isEmpty || !center.replacementNotices.isEmpty {
             ReplacementsCard(
                 waiting: records.compactMap { renewRow($0) },
+                ready: records.filter { record in center.readyReplacements.contains { $0.orderID == record.orderID } }.count,
                 checking: records.filter { center.checkingReplacements.contains($0.replacement?.oldOrderID.lowercased() ?? "") }.count,
                 dropped: dropped.compactMap { item -> ReplacementsCard.Dropped? in
                     guard var row = renewRow(item.record) else { return nil }
@@ -1523,6 +1524,8 @@ struct ReplacementsCard: View {
     }
 
     let waiting: [RenewAllOrder]
+    /// Bug hunt M7 (17/12/2026): quantas das `waiting` tem o cancelamento provado. So estas sao "canceladas".
+    var ready = 0
     let checking: Int
     let dropped: [Dropped]
     let notices: [String]
@@ -1541,10 +1544,18 @@ struct ReplacementsCard: View {
         Card {
             VStack(alignment: .leading, spacing: Space.sm) {
                 if !waiting.isEmpty {
-                    Text(waitingOrders == 1 ? String(localized: "1 ordem cancelada esperando ser recriada")
-                         : String(localized: "\(waitingOrders) ordens canceladas esperando ser recriadas"))
-                        .typeStyle(.row).foregroundStyle(Palette.ink)
-                        .accessibilityIdentifier("ordens-trocas-esperando")
+                    let proved = min(ready, waitingOrders), confirming = waitingOrders - min(ready, waitingOrders)
+                    if proved > 0 {
+                        Text(proved == 1 ? String(localized: "1 ordem cancelada esperando ser recriada")
+                             : String(localized: "\(proved) ordens canceladas esperando ser recriadas"))
+                            .typeStyle(.row).foregroundStyle(Palette.ink)
+                            .accessibilityIdentifier("ordens-trocas-esperando")
+                    }
+                    if confirming > 0 {
+                        Text(String(localized: "\(confirming) esperando o cancelamento confirmar"))
+                            .typeStyle(.row).foregroundStyle(Palette.ink)
+                            .accessibilityIdentifier("ordens-trocas-confirmando")
+                    }
                     if checking > 0 {
                         Text(String(localized: "Conferindo \(checking) na rede…")).typeStyle(.note).foregroundStyle(Palette.inkSoft)
                             .accessibilityIdentifier("ordens-trocas-conferindo")

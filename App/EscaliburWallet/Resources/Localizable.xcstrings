@@ -10192,6 +10192,82 @@
         }
       }
     },
+    "%lld esperando o cancelamento confirmar" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld بانتظار تأكيد الإلغاء"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld warten auf die Bestätigung der Stornierung"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld waiting for the cancellation to confirm"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld esperando que se confirme la cancelación"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld en attente de la confirmation de l'annulation"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld रद्दीकरण की पुष्टि का इंतज़ार कर रहे हैं"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld menunggu pembatalan terkonfirmasi"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 件がキャンセルの確認待ち"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld건이 취소 확인을 기다리는 중"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld tanesi iptalin onaylanmasını bekliyor"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld lệnh đang chờ xác nhận hủy"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个正在等待取消确认"
+          }
+        }
+      }
+    },
     "%lld ficaram sem resposta certa: podem estar na CoW. Confira em Ordens abertas antes de criar de novo." : {
       "localizations" : {
         "ar" : {
@@ -62006,6 +62082,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "请稍候"
+          }
+        }
+      }
+    },
+    "Ainda confirmando os cancelamentos. As ordens novas aparecem aqui assim que a rede confirmar." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لا يزال تأكيد الإلغاءات جاريًا. تظهر الأوامر الجديدة هنا بمجرد أن تؤكد الشبكة."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Stornierungen werden noch bestätigt. Die neuen Orders erscheinen hier, sobald das Netzwerk bestätigt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Still confirming the cancellations. The new orders show up here as soon as the network confirms."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Todavía confirmando las cancelaciones. Las órdenes nuevas aparecen aquí en cuanto la red confirme."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirmation des annulations en cours. Les nouveaux ordres apparaissent ici dès que le réseau confirme."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "रद्दीकरण की पुष्टि अभी हो रही है। नेटवर्क के पुष्टि करते ही नए ऑर्डर यहाँ दिखेंगे।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Masih mengonfirmasi pembatalan. Order baru muncul di sini begitu jaringan mengonfirmasi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キャンセルを確認中です。ネットワークが確認すると、新しい注文がここに表示されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "취소를 아직 확인하고 있습니다. 네트워크가 확인하는 즉시 새 주문이 여기에 표시됩니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İptaller hâlâ onaylanıyor. Ağ onaylar onaylamaz yeni emirler burada görünür."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vẫn đang xác nhận việc hủy. Các lệnh mới sẽ hiện ở đây ngay khi mạng xác nhận."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仍在确认取消。网络确认后，新订单会立即显示在这里。"
           }
         }
       }

@@ -429,7 +429,9 @@ struct RenewAllFlow: View {
                     SecondaryButton(title: String(localized: "Cancelar na CoW de novo")) { act { await $0.resendCoW() } }
                         .accessibilityIdentifier("renovar-lote-cow-de-novo")
                 }
-                PrimaryButton(title: review.newOrders == 1 ? String(localized: "Criar a ordem nova")
+                // Bug hunt M1: nada pronto ainda: "Conferir de novo" (a espera das provas), nunca "Criar as 0 ordens novas".
+                PrimaryButton(title: review.newOrders == 0 ? String(localized: "Conferir de novo")
+                              : review.newOrders == 1 ? String(localized: "Criar a ordem nova")
                               : String(localized: "Criar as \(review.newOrders) ordens novas"),
                               enabled: (review.consentText == nil || consent) && (review.doubleText == nil || doubleAck)
                                   && (review.newOrders > 0 || !review.waiting.isEmpty),
@@ -609,7 +611,10 @@ struct RenewAllFlow: View {
             .accessibilityIdentifier("renovar-lote-redes-nao-cancelaram")
         }
         RenewCountsView(counts: review.counts)
-        Text("Os cancelamentos foram confirmados na rede. Confira as ordens novas: cada uma vende o que restava, pelo mesmo mínimo.")
+        // Bug hunt M1 (17/12/2026): sem nenhuma pronta, a revisao nao diz que os cancelamentos confirmaram.
+        Text(review.networks.isEmpty
+             ? String(localized: "Ainda confirmando os cancelamentos. As ordens novas aparecem aqui assim que a rede confirmar.")
+             : String(localized: "Os cancelamentos foram confirmados na rede. Confira as ordens novas: cada uma vende o que restava, pelo mesmo mínimo."))
             .typeStyle(.body).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
         ForEach(review.networks) { network in
             VStack(alignment: .leading, spacing: Space.sm) {
