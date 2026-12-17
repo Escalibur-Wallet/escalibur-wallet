@@ -1276,6 +1276,7 @@ final class RenewAllRunner {
         adopted = []
         oldOrders = [:]
         skippedGroups = []
+        refusedRows = []
         cancelPrep = nil
         cancelSentAny = false
         createPreps = []
@@ -1376,6 +1377,7 @@ final class RenewAllRunner {
         adopted = []
         oldOrders = [:]
         skippedGroups = []
+        refusedRows = []
         cancelPrep = nil
         failedChains = [:]
         failedOrders = [:]
@@ -1566,6 +1568,7 @@ final class RenewAllRunner {
             RenewAllTiming.note("montagem do cancelamento", since: started)
             note(failed: prep.failed)
             cancelPrep = prep
+            note(refused: prep)
             if !prep.preps.isEmpty { return .cancelReview(cancelReview()) }
             // Build 27: nenhuma rede montou o cancelamento: a revisao do cancelamento com o motivo e o "Tentar de novo", nunca
             // a criacao so das adotadas.
@@ -1592,6 +1595,31 @@ final class RenewAllRunner {
         }
     }
 
+    /// L4 do Kit (17/12/2026): as linhas cujo cancelamento da 1inch nao tem base saem do lote da rede (`RenewCancelPrep.refused`)
+    /// e ficam como estao, com o motivo: nada delas e cancelado nem criado, e a prova nunca espera por elas.
+    private var refusedRows: [(chain: String, old: String, reason: String, line: RenewAllOrder?)] = []
+
+    private func note(refused all: RenewCancelAllPrep?) {
+        for prep in all?.preps ?? [] {
+            let chainID = prep.network.chain.id
+            for (old, reason) in prep.refused.sorted(by: { $0.key < $1.key }) {
+                let key = old.lowercased()
+                olds[chainID]?.removeAll { $0.lowercased() == key }
+                guard !refusedRows.contains(where: { $0.old == key }) else { continue }
+                refusedRows.append((chainID, key, reason, oldOrder(key)))
+                counts.left += 1
+            }
+        }
+    }
+
+    /// As linhas de `refusedRows`, por rede e motivo (o titulo diz os dois).
+    private func refusedGroups() -> [RenewAllGroup] {
+        Dictionary(grouping: refusedRows, by: { $0.chain + "|" + $0.reason }).sorted { $0.key < $1.key }.map { key, rows in
+            let name = Chain.all.first { $0.id == rows[0].chain }?.name ?? rows[0].chain
+            return RenewAllGroup(id: "sem-base-\(key)", title: name + ": " + rows[0].reason, orders: rows.compactMap(\.line))
+        }
+    }
+
     // MARK: Cancelar
 
     private func cancelReview() -> RenewAllCancelReview {
@@ -1610,7 +1638,7 @@ final class RenewAllRunner {
                 orders: creates.map { order($0) })
         }
         let adoptedLines = olds.values.flatMap { $0 }.filter { adopted.contains($0.lowercased()) }.compactMap { oldOrder($0) }
-        return RenewAllCancelReview(networks: networks, adopted: adoptedLines, failed: failedGroups(), skipped: skippedGroups, counts: counts,
+        return RenewAllCancelReview(networks: networks, adopted: adoptedLines, failed: failedGroups(), skipped: skippedGroups + refusedGroups(), counts: counts,
                                     contracts: cancelSentAny ? [] : contractsShown())
     }
 
@@ -1675,6 +1703,7 @@ final class RenewAllRunner {
         let prep = await driver.prepareCancelAll(plan, only: chainIDs)
         note(failed: prep.failed)
         cancelPrep = prep
+        note(refused: prep)
         return nothingCancelled([:])
     }
 
@@ -1686,6 +1715,7 @@ final class RenewAllRunner {
         RenewAllTiming.note("remontagem do cancelamento no toque", since: refreshing)
         cancelPrep = fresh
         note(failed: fresh.failed)
+        note(refused: fresh)
         // Nunca assinar o que a revisao nao mostrou: mudou, a revisao volta com o novo.
         guard unchanged else {
             lastNote = RenewAllTexts.changed
@@ -1724,6 +1754,7 @@ final class RenewAllRunner {
         case .expired:
             lastNote = RenewAllTexts.expired
             cancelPrep = await driver.prepareCancelAll(plan, only: Set(fresh.preps.map(\.network.chain.id)))
+            note(refused: cancelPrep)
             return .cancelReview(cancelReview())
         case .notSigned(let text):
             lastNote = text
@@ -1759,6 +1790,7 @@ final class RenewAllRunner {
                 if !expired.isEmpty { lastNote = lastNote ?? RenewAllTexts.expired }
                 cancelPrep = await driver.prepareCancelAll(plan, only: again)
                 note(failed: cancelPrep?.failed ?? [:])
+                note(refused: cancelPrep)
                 if !cancelSentAny { return nothingCancelled(notSaved) }
                 if !(cancelPrep?.preps.isEmpty ?? true) { return .cancelReview(cancelReview()) }
             }
@@ -2475,7 +2507,7 @@ final class RenewAllRunner {
                                                    line: { self.oldOrder($0, notes: [RenewAllTexts.notSent]) })
         let notCreatedAll = once + leftover
         return RenewAllSummary(created: created, notCreated: notCreatedAll, waiting: waiting,
-                               skipped: skippedGroups + (failed.isEmpty ? [] : [RenewAllGroup(id: "redes", title: String(localized: "Redes que não montaram"), orders: failed)]),
+                               skipped: skippedGroups + refusedGroups() + (failed.isEmpty ? [] : [RenewAllGroup(id: "redes", title: String(localized: "Redes que não montaram"), orders: failed)]),
                                counts: counts,
                                canRetry: !notCreatedAll.isEmpty && hasPendingOfRound)
     }
