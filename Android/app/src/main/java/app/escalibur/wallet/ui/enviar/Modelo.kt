@@ -32,6 +32,10 @@ class OrdensDoEnvio(j: JSONObject) {
     val reservado: BigInteger = runCatching { BigInteger(j.getString("reservado")) }.getOrDefault(BigInteger.ZERO)
     val ordens: List<LinhaDaOrdem> = j.optJSONArray("ordens").objetos().map(::LinhaDaOrdem)
     val cancelando: Set<String> = j.optJSONArray("cancelando").textos().toSet()
+    /** Auditoria 4 de 17/12/2026 (como no iOS): a leitura inteira falhou sem nenhuma certa guardada desta carteira, rede e ativo. */
+    val naoLidas: Boolean = j.optBoolean("naoLidas")
+    /** A lista da 1inch nao respondeu e nunca respondeu nesta sessao: o reservado pode ser maior que o mostrado. */
+    val umInchNaoLida: Boolean = j.optBoolean("umInchNaoLida")
 }
 
 class RetratoDoEnvio(json: JSONObject) {

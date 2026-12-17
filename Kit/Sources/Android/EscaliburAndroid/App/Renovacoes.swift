@@ -353,6 +353,8 @@ enum Renovacoes {
         try Sessao.shared.alterar { metadata in
             metadata.limitRenewals = try LimitReplacements.addingSingle(registro, old: antiga, to: metadata.limitRenewals ?? [],
                                                                         ownSavedAt: propriaHora) { _ in }
+            // Pedido do dono de 17/12/2026 (como no iOS): as moedas fora da lista da ordem nova ficam guardadas com o registro.
+            RenovacaoEmLote.lembrarMoedas([nova.sell, nova.buy], dos: metadata.limitRenewals ?? [], carteira: nova.walletID, em: &metadata)
         }
         return registro.replacement?.savedAt ?? Date()
     }
@@ -655,8 +657,9 @@ enum Renovacoes {
     /// M3 (como no iOS): a ordem nova comparada com o preco de agora; o texto com ativo, valor e preco.
     static func conferenciaDaTroca(_ registro: LimitRenewal) -> (LimitResumeCheck, String)? {
         guard let rede = Chain.all.first(where: { $0.id == registro.chainID }),
-              let venda = Ordens.resolver(registro.sellAssetID, listado: TokenRegistry.tokens.first { $0.id == registro.sellAssetID }, rede: rede),
-              let compra = Ordens.resolver(registro.buyAssetID, listado: TokenRegistry.tokens.first { $0.id == registro.buyAssetID }, rede: rede)
+              // Pedido do dono de 17/12/2026 (como no iOS): as moedas pelo caminho da lista de ordens e do lote.
+              let venda = RenovacaoEmLote.ativoDoRegistro(registro.sellAssetID, rede: rede),
+              let compra = RenovacaoEmLote.ativoDoRegistro(registro.buyAssetID, rede: rede)
         else { return nil }
         let conferencia = LimitResumeCheck.of(amountIn: registro.amountIn, minimumOut: registro.minimumOut, sellDecimals: venda.decimals,
                                               buyDecimals: compra.decimals, sellPrice: Saldos.shared.precoFirme(venda), buyPrice: Saldos.shared.precoFirme(compra))
@@ -746,10 +749,21 @@ enum Renovacoes {
         // Com mais de uma pronta, a pergunta e a do lote (`perguntaDoLote`).
         guard prontasLivres().count < 2 else { return nil }
         guard let pronta = prontasLivres().first else { return nil }
-        let (conferencia, ordem) = conferenciaDaTroca(pronta) ?? (.unknown, "")
+        // Pedido do dono de 17/12/2026 (como no iOS): sem as duas moedas, a linha do cartao (o contrato curto), nunca vazio.
+        let (conferencia, ordem) = conferenciaDaTroca(pronta) ?? (.unknown, linhaDaTroca(pronta))
         return PerguntaDaTroca(id: pronta.orderID, titulo: LimitReplacements.readyQuestion,
                                texto: ordem + "\n\n" + Textos.t("A ordem nova abre na revisão, com tudo conferido de novo. Nada é criado sem você."),
                                bloqueia: conferencia.blocks, pedeAceite: conferencia.needsConsent)
+    }
+
+    /// "Vende X na rede" e "por no mínimo Y" de um registro, com o contrato curto no lugar da moeda que o app nao conhece.
+    static func linhaDaTroca(_ registro: LimitRenewal) -> String {
+        guard let rede = Chain.all.first(where: { $0.id == registro.chainID }) else { return "" }
+        let venda = RenovacaoEmLote.quantiaDoRegistro(registro.amountIn, RenovacaoEmLote.ativoDoRegistro(registro.sellAssetID, rede: rede),
+                                                      id: registro.sellAssetID, rede: rede)
+        let compra = RenovacaoEmLote.quantiaDoRegistro(registro.minimumOut, RenovacaoEmLote.ativoDoRegistro(registro.buyAssetID, rede: rede),
+                                                       id: registro.buyAssetID, rede: rede)
+        return preencher(Textos.t("Vende %@ na %@"), venda, rede.name) + "\n" + preencher(Textos.t("por no mínimo %@"), compra)
     }
 
     static func trocaPronta(_ id: String) -> LimitRenewal? { trava.withLock { trocasProntas.first { $0.orderID == id } } }

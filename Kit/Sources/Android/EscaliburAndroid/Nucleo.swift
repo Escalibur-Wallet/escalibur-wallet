@@ -453,8 +453,15 @@ enum Nucleo {
             return try json(esperar { try await Mercado.lista(moeda: moeda) })
         case "mercado.grafico":
             let id = pedido["id"]?.stringValue ?? "", moeda = pedido["moeda"]?.stringValue ?? Sessao.shared.metadata.settings.currency
-            let intervalo = pedido["intervalo"]?.stringValue ?? "day", reserva = pedido["reserva"]?.stringValue
-            return try json(esperar { try await Mercado.grafico(id: id, moeda: moeda, intervalo: intervalo, reserva: reserva) })
+            let intervalo = pedido["intervalo"]?.stringValue ?? "day"
+            return try json(esperar { try await Mercado.grafico(id: id, moeda: moeda, intervalo: intervalo) })
+        case "mercado.preco":
+            let id = pedido["id"]?.stringValue ?? "", moeda = pedido["moeda"]?.stringValue ?? Sessao.shared.metadata.settings.currency
+            return try json(esperar { try await Mercado.preco(id: id, moeda: moeda) })
+        case "mercado.memoria":
+            let id = pedido["id"]?.stringValue, contrato = pedido["contrato"]?.stringValue
+            let moeda = pedido["moeda"]?.stringValue ?? Sessao.shared.metadata.settings.currency
+            return try json(esperar { await Mercado.memoria(id: id, contrato: contrato, moeda: moeda) })
         case "mercado.graficoDoContrato":
             let id = pedido["id"]?.stringValue ?? "", moeda = pedido["moeda"]?.stringValue ?? Sessao.shared.metadata.settings.currency
             let intervalo = pedido["intervalo"]?.stringValue ?? "day"

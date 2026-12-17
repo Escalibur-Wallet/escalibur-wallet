@@ -43,6 +43,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import app.escalibur.wallet.BuildConfig
 import app.escalibur.wallet.nucleo.Api
 import app.escalibur.wallet.ui.App
@@ -218,6 +223,20 @@ fun AjustesDaCarteira(id: String) {
                 modifier = Modifier.fillMaxWidth().onFocusChanged { if (!it.isFocused) renomear() },
             )
         }
+        if (carteira.observacao) {
+            // Os ajustes da carteira so de observacao (pedido do dono, 17/12/2026, como no iOS `ObservedWalletContent`, no lugar
+            // do aviso ambar que tomava a tela): a cena do olho sobre o cofre sem chave, o que ela e e o que nao e.
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = Espaco.margem).padding(top = Espaco.md).semantics(mergeDescendants = true) {},
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Espaco.xs),
+            ) {
+                app.escalibur.wallet.ui.comp.ObservadaDePixels(Modifier.size(200.dp, 156.dp))
+                Text(t("Só observa. Não envia."), style = estilo(Tipo.cabecalho), color = Paleta.tinta, textAlign = TextAlign.Center,
+                     modifier = Modifier.padding(top = Espaco.xs))
+                Text(t("Este app não tem a chave deste endereço. Você acompanha o saldo e o que chega, mas nada sai por aqui."),
+                     style = estilo(Tipo.corpo), color = Paleta.tintaSuave, textAlign = TextAlign.Center)
+            }
+        }
         if (!carteira.observacao) {
             SecaoDeAjustes(t("Cópias")) {
                 LinhaDeAjuste(
@@ -263,16 +282,17 @@ fun AjustesDaCarteira(id: String) {
                 ) { Navegacao.cobrir { CopiaAgora(carteira) } }
             }
         } else {
-            if (carteira.observacao) {
-                // O endereco observado nao e do dono: o aviso da recusa do Receber antes de qualquer copia (revisao de 02/12/2026),
-                // como no iOS.
-                app.escalibur.wallet.ui.comp.Faixa(
-                    app.escalibur.wallet.ui.comp.TipoDeFaixa.cautela, t("Carteira só de observação"),
-                    Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.lg),
-                    mensagem = t("Este app não tem a chave deste endereço: o que chegar aqui não sai por este app. Se alguém pediu para você observar um endereço e depositar nele, é golpe."),
-                )
-            }
+            // A so de observacao nao tem conferencia de abertura: a espera nao conta para ela (como no iOS).
+            val esperouAqui = esperou || carteira.observacao
             SecaoDeAjustes(t("Endereços")) {
+                // Sem nenhuma rede que este app conheca, a lista nao fica vazia embaixo do titulo: diz que nao ha e o que fazer.
+                if (carteira.observacao && carteira.contas.none { Redes.rede(it.first) != null }) {
+                    Column(Modifier.fillMaxWidth().padding(Espaco.md).semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(t("Nenhum endereço"), style = estilo(Tipo.linha), color = Paleta.tinta)
+                        Text(t("Esta carteira não tem endereço em nenhuma rede deste app. Para observar, remova e adicione o endereço de novo."),
+                             style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+                    }
+                }
                 for ((rede, endereco) in carteira.contas) {
                     val info = Redes.rede(rede) ?: continue
                     if (info.familia == "tron" && carteira.tronOutraChave) {
@@ -287,7 +307,7 @@ fun AjustesDaCarteira(id: String) {
                     }
                     // A rede ainda nao lida para outra chave no controle: o endereco copia depois da conferencia, ou da espera sem
                     // resposta (decisao do dono, 29/11/2026), como no iOS.
-                    if (rede in carteira.naoLidas && (!esperou || rede in App.estado.redesDesligadas)) {
+                    if (rede in carteira.naoLidas && (!esperouAqui || rede in App.estado.redesDesligadas)) {
                         // A rede desligada nao e conferida: diz isso, em vez de "ainda nao conferida" para sempre (15/11/2026), como no iOS.
                         if (rede in App.estado.redesDesligadas) LinhaDeAjuste(Icones.ampulheta, info.nome, valor = t("Desligada"), seta = false)
                         else LinhaDeAjuste(Icones.ampulheta, t("%@: ainda não conferida", info.nome), seta = false)
@@ -297,7 +317,7 @@ fun AjustesDaCarteira(id: String) {
                         Modifier.fillMaxWidth().heightIn(min = Altura.linha).clickable {
                             // Conferido no nucleo na hora do toque, na carteira gravada (rodada 8 da auditoria 8).
                             escopo.launch {
-                                if (app.escalibur.wallet.ui.carteira.enderecoParaCopiar(carteira.id, listOf(rede), esperou) != endereco) return@launch
+                                if (app.escalibur.wallet.ui.carteira.enderecoParaCopiar(carteira.id, listOf(rede), esperouAqui) != endereco) return@launch
                                 // A so de observar pela copia comum, nunca pela do Receber, que trata o endereco como do dono.
                                 if (carteira.observacao) Transferencia.copiar(contexto, endereco)
                                 else Transferencia.copiarEndereco(contexto, endereco, carteira.id, rede)
@@ -316,8 +336,30 @@ fun AjustesDaCarteira(id: String) {
                     }
                 }
             }
+            if (carteira.observacao) {
+                // O endereco observado nao e do dono: o aviso de golpe fica, numa linha, antes de qualquer copia valer como
+                // deposito (revisao de 02/12/2026; uma linha so desde 17/12/2026, como no iOS).
+                app.escalibur.wallet.ui.comp.Faixa(
+                    app.escalibur.wallet.ui.comp.TipoDeFaixa.cautela, t("Se alguém pediu para você observar um endereço e depositar nele, é golpe."),
+                    Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.md), simples = true,
+                )
+            }
         }
-        BotaoDestrutivo(t("Remover deste celular"), Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.xl)) { removendo = true }
+        if (carteira.observacao) {
+            // O remover como linha, no peso do "Esquecer este aparelho" da carteira fria (como no iOS), com o que acontece embaixo.
+            GrupoDeAjustes(Modifier.padding(top = Espaco.xl)) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = Altura.linhaCompacta).clickable(role = Role.Button) { removendo = true }.padding(horizontal = Espaco.md),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.sm),
+                ) {
+                    Box(Modifier.width(28.dp), contentAlignment = Alignment.Center) { Icone(Icones.lixeira, Paleta.baixa, tamanho = 21.dp) }
+                    Text(t("Remover deste celular"), style = estilo(Tipo.corpo), color = Paleta.baixa, modifier = Modifier.weight(1f))
+                }
+            }
+            NotaDeAjuste(RemocaoDeCarteira.aviso(carteira), cor = Paleta.tintaSuave)
+        } else {
+            BotaoDestrutivo(t("Remover deste celular"), Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.xl)) { removendo = true }
+        }
     }
 
     if (removendo) {

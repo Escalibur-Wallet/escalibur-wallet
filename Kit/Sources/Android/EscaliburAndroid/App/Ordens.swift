@@ -317,7 +317,12 @@ final class Ordens: @unchecked Sendable {
     /// As ordens abertas que vendem o ativo do envio, lidas so na rede dele, e nao em todas (o
     /// `loadSellingOrders` do iOS): o Enviar mostra quanto esta reservado e deixa cancelar a ordem ou
     /// enviar so o livre.
-    private var doEnvio: (carteira: UUID, ordens: [OpenOrder])?
+    ///
+    /// Auditoria 4 de 17/12/2026 (como no iOS, 2b4a2353 e b74998c8): a leitura vale so para a carteira, a rede e o ativo dela
+    /// (`chave`); outra chave nao mostra nada dela. `umInchNaoLida`: a lista da 1inch nao respondeu e nunca respondeu nesta
+    /// sessao (o reservado pode ser maior). `envioNaoLido`: a chave cuja leitura inteira falhou sem nenhuma certa guardada.
+    private var doEnvio: (carteira: UUID, chave: String, ordens: [OpenOrder], umInchNaoLida: Bool)?
+    private var envioNaoLido: String?
 
     struct DoEnvio: Encodable {
         /// O que falta vender nelas, em unidades inteiras do ativo (texto decimal). As com cancelamento
@@ -325,6 +330,14 @@ final class Ordens: @unchecked Sendable {
         let reservado: String
         let ordens: [Linha]
         let cancelando: [String]
+        /// A leitura inteira falhou, sem nenhuma certa desta carteira, rede e ativo: o reservado nao foi lido.
+        var naoLidas = false
+        /// A lista da 1inch nao respondeu, e nenhuma dela foi lida nesta sessao: o reservado pode ser maior que o mostrado.
+        var umInchNaoLida = false
+    }
+
+    private static func chaveDoEnvio(_ carteira: UUID, _ ativo: Asset) -> String {
+        "\(carteira.uuidString)|\(ativo.chainID)|\(ativo.id.lowercased())"
     }
 
     func lerDoEnvio(_ ativo: Asset) async {
@@ -336,13 +349,53 @@ final class Ordens: @unchecked Sendable {
         // voltam nao sao gravados aqui (a lista de ordens grava os dela).
         let gemeas = Self.gemeas().filter { $0.walletID == carteira.id && $0.chainID == rede.id }
         let registros = Self.registrosUmInch().filter { $0.walletID == carteira.id && $0.chainID == rede.id }
+        let chave = Self.chaveDoEnvio(carteira.id, ativo)
+        // Auditoria 4 de 17/12/2026 (como no iOS): outra carteira, rede ou ativo: o que foi lido antes nao vale para este.
+        trava.withLock {
+            if let lida = doEnvio, lida.chave != chave { doEnvio = nil }
+            if envioNaoLido != chave { envioNaoLido = nil }
+        }
         // A 1inch so na conta que ja a usou nesta rede (pentest de 29/11/2026), como no iOS.
-        guard let lidas = try? await motor.openOrders(account: conta, includeOneInch: carteira.usesOneInch(on: rede), twins: gemeas,
-                                                      oneInchRecords: registros).orders else { return }
+        let usaUmInch = carteira.usesOneInch(on: rede)
+        guard let leitura = try? await motor.openOrders(account: conta, includeOneInch: usaUmInch, twins: gemeas, oneInchRecords: registros) else {
+            // A leitura inteira falhou: com uma certa desta chave guardada, ela fica; sem nenhuma, a tela diz que o reservado nao
+            // foi lido (antes ficava zero, calado).
+            trava.withLock { if doEnvio?.chave != chave { envioNaoLido = chave } }
+            return
+        }
+        var lidas = leitura.orders
+        var umInchNaoLida = false
         let id = ativo.id.lowercased()
+        // Como no iOS (b74998c8): a lista da 1inch nao veio (ou nao veio inteira): ficam as ordens da 1inch desta rede que a
+        // lista de ordens ou a leitura anterior deste envio conheciam e nao vieram agora, menos as que a rede deu por
+        // encerradas. Sem lista da 1inch nenhuma lida nesta sessao, a tela diz que o reservado pode ser maior.
+        if leitura.oneInchListFailed {
+            let vieram = Set(lidas.map { $0.id.lowercased() })
+            let encerradas = Set(leitura.oneInchClosed.map { $0.lowercased() })
+            let conhecidas = trava.withLock { () -> [OpenOrder] in
+                let daLista = carteiraID == carteira.id ? ordens ?? [] : []
+                let daLeituraAnterior = doEnvio.flatMap { $0.chave == chave ? $0.ordens : nil } ?? []
+                return daLista + daLeituraAnterior
+            }
+            var juntadas = Set<String>()
+            lidas += conhecidas.filter { ficou in
+                let baixo = ficou.id.lowercased()
+                return ficou.chain.id == rede.id && ficou.venue == .oneInch && !vieram.contains(baixo) && !encerradas.contains(baixo)
+                    && juntadas.insert(baixo).inserted
+            }
+            umInchNaoLida = usaUmInch && trava.withLock { !umInchListadas.contains(rede.id) }
+        } else if usaUmInch {
+            trava.withLock { _ = umInchListadas.insert(rede.id) }
+        }
         // So as que ainda podem vender (a gemea ja executada aparece na lista de ordens, e nao reserva nada). A executada em
         // parte que o livro ainda lista reserva o resto (`SignedOrders.finishedTwin`, como no iOS).
-        trava.withLock { doEnvio = (carteira.id, lidas.filter { $0.sellAssetID.lowercased() == id && $0.chain.id == rede.id && !SignedOrders.finishedTwin($0) }) }
+        let doAtivo = lidas.filter { $0.sellAssetID.lowercased() == id && $0.chain.id == rede.id && !SignedOrders.finishedTwin($0) }
+        trava.withLock {
+            // A carteira, a rede ou o ativo mudaram durante a leitura: esta nao vale mais.
+            guard Sessao.shared.metadata.selectedWalletID == carteira.id else { return }
+            doEnvio = (carteira.id, chave, doAtivo, umInchNaoLida)
+            if envioNaoLido == chave { envioNaoLido = nil }
+        }
     }
 
     /// Os registros das gemeas: os dos metadados e os que a gravacao recusou, da memoria (`OneInchSigningMemory`, como no
@@ -383,15 +436,22 @@ final class Ordens: @unchecked Sendable {
         let podeAssinar = carteira?.isWatchOnly == false
         let id = ativo.id.lowercased()
         return trava.withLock {
-            guard let lidas = doEnvio, lidas.carteira == carteira?.id else { return nil }
+            guard let carteira else { return nil }
+            let chave = Self.chaveDoEnvio(carteira.id, ativo)
+            // A leitura inteira falhou sem nenhuma certa guardada desta chave: so a nota (como no iOS).
+            if envioNaoLido == chave, doEnvio?.chave != chave {
+                return DoEnvio(reservado: "0", ordens: [], cancelando: [], naoLidas: true)
+            }
+            guard let lidas = doEnvio, lidas.carteira == carteira.id, lidas.chave == chave else { return nil }
             let doAtivo = lidas.ordens.filter { $0.sellAssetID.lowercased() == id && $0.chain.id == ativo.chainID }
-            guard !doAtivo.isEmpty else { return nil }
+            guard !doAtivo.isEmpty || lidas.umInchNaoLida else { return nil }
             return DoEnvio(
                 // As gemeas de uma ordem nas duas vendem o mesmo saldo: contam uma vez (`SignedOrders.locked`, o mesmo do
                 // "livre" da troca; pedido do dono, 14/12/2026). Antes o envio somava as duas e reservava o dobro.
                 reservado: SignedOrders.locked(lidas.ordens, assetID: ativo.id, chainID: ativo.chainID).decimalString,
                 ordens: doAtivo.map { linha(.single($0), podeAssinar: podeAssinar) },
-                cancelando: doAtivo.map(\.id).filter(cancelandoAgora)
+                cancelando: doAtivo.map(\.id).filter(cancelandoAgora),
+                umInchNaoLida: lidas.umInchNaoLida
             )
         }
     }

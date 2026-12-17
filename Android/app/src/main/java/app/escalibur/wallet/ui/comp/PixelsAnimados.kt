@@ -500,3 +500,101 @@ private fun DrawScope.desenharAbertura(t: Double, relogio: Double) {
         pixel(150f + (k - 2.5f) * 18, pontosY, (9 * tranco).toFloat(), 0.22 + 0.73 * digitado, alfa)
     }
 }
+
+/**
+ * A carteira so de observacao (o `WatchPixelScene` do iOS, 17/12/2026), em pixels cheios como a lixeira e o contrato: um olho em
+ * cima de um cofre trancado, com a fechadura vazia. O olho olha para um lado, para o outro e para o cofre; uma faixa clara le o
+ * cofre de cima a baixo, e a fechadura continua escura (nao ha chave neste app); o olho volta e pisca. Mesma celula, mesmos
+ * cinzas que cifram de leve, mesma volta de 6 s do iOS. Com o movimento reduzido, o olho aberto em cima do cofre, parado.
+ */
+@Composable
+fun ObservadaDePixels(modifier: Modifier = Modifier) {
+    val parado = movimentoReduzido()
+    val segundos by relogio(parado)
+    Canvas(modifier) {
+        val t = if (parado) 0.5 else segundos.toDouble() % 6.0
+        desenharObservada(t, if (parado) 0.0 else segundos.toDouble())
+    }
+}
+
+private val olhoDaObservada = listOf("....#######....", "..##ooooooo##..", ".#ooooooooooo#.", "#ooooooooooooo#",
+                                     ".#ooooooooooo#.", "..##ooooooo##..", "....#######....")
+private val cofreDaObservada = listOf("#################", "#---------------#", "#-ddddddddddddd-#", "h-ddddddddddddd-#",
+                                      "#-dddddkkkddddd-#", "#-ddddkkkkkdddd-#", "#-dddddkkkddddd-#", "#-ddddddkdddddd-#",
+                                      "h-dddddkkkddddd-#", "#-ddddddddddddd-#", "#---------------#", "#################",
+                                      "..###.......###..")
+
+/** Arredonda como o `.rounded()` do Swift nos valores daqui (positivos ou meio exato raro). */
+private fun arredondar(x: Double): Double = if (x >= 0) floor(x + 0.5) else -floor(-x + 0.5)
+
+/** Para onde a pupila olha, em pixels inteiros: esquerda, direita, o cofre, o meio (o `gaze` do iOS). */
+private fun olharDaObservada(t: Double): Pair<Int, Int> {
+    if (t < 2.6) {
+        val esquerda = arredondar(3 * suaveD((t - 0.8) / 0.3))
+        val direita = arredondar(6 * suaveD((t - 1.7) / 0.4))
+        return Pair((direita - esquerda).toInt(), 0)
+    }
+    val desce = arredondar(suaveD((t - 2.6) / 0.3)) - arredondar(suaveD((t - 4.2) / 0.3))
+    return Pair(arredondar(3 * (1 - suaveD((t - 2.6) / 0.3))).toInt(), desce.toInt())
+}
+
+/** Quanto o olho esta aberto, de 3 (aberto) a 0 (fechado), num piscar curto perto do fim da volta (o `openness` do iOS). */
+private fun aberturaDaObservada(t: Double): Int {
+    val passos = intArrayOf(3, 2, 1, 0, 0, 1, 2, 3)
+    if (t < 4.9 || t >= 5.22) return 3
+    return passos[min(((t - 4.9) / 0.04).toInt(), passos.size - 1)]
+}
+
+private fun DrawScope.desenharObservada(t: Double, relogio: Double) {
+    val p = 6.dp.toPx()
+    val celula = 4.9.dp.toPx()
+    val colunas = 33
+    val x0 = (size.width - colunas * p) / 2
+    val y0 = (size.height - 26 * p) / 2
+    val linhaDoOlho = 1
+    val linhaDoCofre = 11
+    fun tom(a: Int, b: Int) = cifra(a, b, relogio, 2.5, 0x7A5)
+    fun quadrado(coluna: Int, linha: Int, tom: Double) = pixel(x0 + (coluna + 0.5f) * p, y0 + (linha + 0.5f) * p, celula, tom.coerceIn(0.0, 1.0), canto = 0.22f)
+
+    // O olho: o contorno aperta para a linha do meio ao piscar; o branco so aparece entre as palpebras. A pupila, um disco escuro
+    // de 13 pixels com o brilho no alto a esquerda, anda dentro do branco.
+    val colunaDoOlho = (colunas - 15) / 2
+    val aberto = aberturaDaObservada(t)
+    val (dx, dy) = olharDaObservada(t)
+    olhoDaObservada.forEachIndexed { linha, texto ->
+        texto.forEachIndexed { coluna, marca ->
+            if (marca == '#') {
+                val apertada = arredondar(3 + (linha - 3).toDouble() * aberto / 3).toInt()
+                quadrado(colunaDoOlho + coluna, linhaDoOlho + apertada, 0.56 + 0.08 * tom(coluna, linha + 60))
+            } else if (marca == 'o' && abs(linha - 3) < aberto) {
+                val c = coluna - (7 + dx)
+                val r = linha - (3 + dy)
+                val pupila = (abs(c) <= 1 && abs(r) <= 1) || (abs(c) + abs(r) == 2 && (c == 0 || r == 0))
+                val t2 = if (pupila) (if (c == -1 && r == -1) 1.0 else 0.08) else 0.8 + 0.06 * tom(coluna, linha + 70)
+                quadrado(colunaDoOlho + coluna, linhaDoOlho + linha, t2)
+            }
+        }
+    }
+
+    // O cofre. A faixa clara desce uma vez enquanto o olho olha para ele; a fechadura nao clareia: esta vazia.
+    val colunaDoCofre = (colunas - 17) / 2
+    val lendo = t >= 2.9 && t <= 4.1
+    val linhaDaFaixa = (linhaDoCofre - 1).toDouble() + (cofreDaObservada.size + 1).toDouble() * suaveD((t - 2.9) / 1.2)
+    cofreDaObservada.forEachIndexed { linha, texto ->
+        texto.forEachIndexed { coluna, marca ->
+            if (marca == '.') return@forEachIndexed
+            var t2 = when (marca) {
+                '-' -> 0.28 + 0.05 * tom(coluna, linha)
+                'd' -> 0.64 + 0.08 * tom(coluna, linha + 20)
+                'k' -> 0.06
+                'h' -> 0.8
+                else -> 0.5 + 0.1 * tom(coluna, linha + 40)
+            }
+            if (lendo && marca != 'k') {
+                val distancia = ((linhaDoCofre + linha).toDouble() - linhaDaFaixa) / 1.1
+                t2 += (0.95 - t2) * 0.45 * exp(-distancia * distancia)
+            }
+            quadrado(colunaDoCofre + coluna, linhaDoCofre + linha, t2)
+        }
+    }
+}

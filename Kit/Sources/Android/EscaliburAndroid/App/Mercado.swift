@@ -31,33 +31,39 @@ enum Mercado {
     /// `fonte` "nenhuma": nem o CoinGecko lista o contrato nem ha pool com liquidez.
     struct Grafico: Encodable { let pontos: [Ponto]; let atualizado: Date; let fonte: String; let velho: Bool; var pool: Pool? = nil }
 
-    /// `reserva`: o token da lista com contrato. Se o CoinGecko e a OKX nao responderem (ou so
-    /// voltar o grafico antigo), o grafico vem da pool de DEX dele, como o `dexFallback` do iOS.
-    static func grafico(id: String, moeda: String, intervalo: String, reserva: String? = nil) async throws -> Grafico {
-        let faixa = ChartRange(rawValue: intervalo) ?? .day
-        let pelaPool = reserva.flatMap { id in TokenRegistry.tokens.first { $0.id == id } }
-        func daPool(_ faixa: ChartRange) async -> ChartSnapshot? {
-            guard let pelaPool, let grafico = try? await MarketService.shared.dexChart(pelaPool, currency: moeda, range: faixa),
-                  grafico.snapshot.points.count >= 2 else { return nil }
-            return grafico.snapshot
-        }
-        let retrato: ChartSnapshot
-        do {
-            retrato = try await MarketService.shared.chartSnapshot(id: id, currency: moeda, range: faixa)
-        } catch {
-            guard let pool = await daPool(faixa) else { throw error }
-            return Grafico(pontos: pool.points.map { Ponto(t: $0.time, p: $0.price) }, atualizado: pool.fetchedAt, fonte: "dex", velho: false)
-        }
-        if retrato.isStale, let pool = await daPool(faixa) {
-            return Grafico(pontos: pool.points.map { Ponto(t: $0.time, p: $0.price) }, atualizado: pool.fetchedAt, fonte: "dex", velho: false)
-        }
-        // "Tudo": o CoinGecko sem chave so da 365 dias; a pool de DEX tem a historia mais longa.
-        if faixa == .all, let primeiro = retrato.points.first?.time, Date().timeIntervalSince(primeiro) < 380 * 86_400,
-           let pool = await daPool(.all), let antes = pool.points.first?.time, antes < primeiro {
-            return Grafico(pontos: pool.points.map { Ponto(t: $0.time, p: $0.price) }, atualizado: pool.fetchedAt, fonte: "dex", velho: false)
-        }
+    /// O grafico de uma moeda com id. Como no iOS (f5f79a62): o CoinGecko e a reserva ao mesmo tempo ficam no Kit
+    /// (`MarketService.hedged`: a pool do GeckoTerminal, a OKX, o CoinPaprika); a reserva propria daqui (a pool de DEX do
+    /// contrato) saiu. `velho`: so voltou o ultimo guardado, e a tela tenta de novo.
+    static func grafico(id: String, moeda: String, intervalo: String) async throws -> Grafico {
+        let retrato = try await MarketService.shared.chartSnapshot(id: id, currency: moeda, range: ChartRange(rawValue: intervalo) ?? .day)
         return Grafico(pontos: retrato.points.map { Ponto(t: $0.time, p: $0.price) }, atualizado: retrato.fetchedAt,
                        fonte: retrato.source.rawValue, velho: retrato.isStale)
+    }
+
+    /// O preco da pagina de uma moeda (f5f79a62, como no iOS): o CoinGecko e a reserva ao mesmo tempo (`pageQuote`). Pode
+    /// ser o preco de uma pool de DEX: so a pagina mostra; nunca entra no saldo total, nos alertas nem em conferencia de ordem.
+    struct Preco: Encodable { let preco: Double; let variacao24h: Double?; let atualizado: Date }
+
+    static func preco(id: String, moeda: String) async throws -> Preco {
+        let cotacao = try await MarketService.shared.pageQuote(id: id, currency: moeda)
+        return Preco(preco: cotacao.quote.price, variacao24h: cotacao.quote.change24h, atualizado: cotacao.fetchedAt)
+    }
+
+    /// O ultimo preco e o ultimo grafico do dia bons da moeda (`lastKnown`), para a pagina pintar na hora em que abre. Pelo
+    /// id do CoinGecko, ou, com `contrato` (o id do ativo), pelo contrato. Nada guardado: tudo vazio.
+    struct Memoria: Encodable { let preco: Double?; let variacao24h: Double?; let dia: [Ponto] }
+
+    static func memoria(id: String?, contrato: String?, moeda: String) async -> Memoria {
+        let guardada: MarketPageMemory.Entry?
+        if let id, !id.isEmpty {
+            guardada = await MarketService.shared.lastKnown(id: id, currency: moeda)
+        } else if let contrato, let ativo = Ativos.ativo(contrato), Saldos.shared.foraDaLista(contrato)?.isSuspicious != true {
+            guardada = await MarketService.shared.lastKnown(contract: ativo, currency: moeda)
+        } else {
+            guardada = nil
+        }
+        return Memoria(preco: guardada?.quote?.price, variacao24h: guardada?.quote?.change24h,
+                       dia: guardada?.day.map { Ponto(t: $0.time, p: $0.price) } ?? [])
     }
 
     /// O grafico de um token fora da lista ou de uma moeda custom, pelo contrato: CoinGecko ou a

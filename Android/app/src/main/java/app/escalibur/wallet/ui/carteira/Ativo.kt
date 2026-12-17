@@ -239,14 +239,13 @@ fun DetalheDoAtivo(id: String) {
                     }
                 }
                 else -> {
-                    // Da lista: o grafico pelo id, com a pool de DEX do contrato de reserva. Sem id, pelo contrato, so se ele ja tem
-                    // preco (token suspeito nunca tem preco, entao nunca ganha grafico).
-                    val pelaPool = linha.posicoes.firstOrNull { it.contrato != null && !it.contrato.contains(":") }?.ativo
+                    // Da lista: o grafico pelo id (a reserva, a pool de DEX tambem, fica no Kit: f5f79a62). Sem id, pelo contrato, so
+                    // se ele ja tem preco (token suspeito nunca tem preco, entao nunca ganha grafico).
                     val peloContrato = if (linha.coingecko == null && linha.preco != null) primeira?.ativo else null
                     if (linha.coingecko != null || peloContrato != null) {
                         Box(Modifier.padding(top = Espaco.lg)) {
                             SecaoDoGrafico(linha.coingecko, linha.preco, linha.variacao24h, moeda, estavel = linha.estavel, precoGrande = false,
-                                           contrato = peloContrato, reserva = if (linha.coingecko != null) pelaPool else null)
+                                           contrato = peloContrato)
                         }
                     }
                     peloContrato?.let { AvisoDoContrato(it, Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.lg)) }

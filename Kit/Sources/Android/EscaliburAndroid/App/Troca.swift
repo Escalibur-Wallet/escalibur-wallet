@@ -2281,20 +2281,41 @@ final class Troca: @unchecked Sendable {
                 }
                 await continuarEdicao(numero, de: espera == nil ? [.enviando] : [.esperandoCancelamento])
             }
-        } catch let recusa as TradeRefusedForSure where reenvio && (recusa.sessionChanged || recusa.stoppedByOwner) {
-            // Auditoria 4 do Kit (17/12/2026), item 5: o "Enviar de novo" de um envio incerto que o app parou (travou) antes de
-            // sair: a primeira tentativa pode ja estar num livro. Nada e tirado do registro (nunca "criar de novo"); a tela volta
-            // ao incerto, com o motivo. So a recusa certa do livro (404 do UID) limpa a tentativa, abaixo.
+        } catch let recusa as TradeRefusedForSure where recusa.sessionChanged || (reenvio && recusa.stoppedByOwner) {
+            // Auditoria 2, 3 e 4 do Kit (17/12/2026), como no iOS (2b4a2353): o motor conferiu a sessao antes de uma transmissao
+            // ou do livro, e o app tinha travado depois do toque. Nao e recusa de vez: nada sai do registro da troca (a retomada
+            // confere a presenca antes de enviar de novo), as assinadas nunca transmitidas (`unbroadcast`) saem da fila de nonces,
+            // e a tela volta a revisao com o aviso. No "Enviar de novo" a primeira tentativa pode ja ter saido: a tela volta ao
+            // incerto, e o aviso nunca diz que nada foi enviado (nem o da troca, que diz que ela nao foi), so o do meio do envio,
+            // com as notas do motor (o que ja tinha saido, `EVMTradeEngine.swapMayHaveGone`).
             if !recusa.unbroadcast.isEmpty,
                let conta = Sessao.shared.metadata.wallets.first(where: { $0.id == plano.walletID })?.account(plano.chain) {
                 FilaDeNonces.esquecer(carteira: plano.walletID, rede: plano.chain, endereco: conta.address, hashes: recusa.unbroadcast)
             }
+            let notasDoDescarte = await Self.descartarUmInchNaoEnviada(registro, plano: plano, motor: motor)
+            let meio = Textos.t("O app travou no meio do envio. O que não tinha saído não foi enviado; destrave e tente de novo.")
+            let primeira: String
+            // Auditoria 5 do Kit (17/12/2026), INFO 1: a nota `swapMayHaveGone` diz que uma tentativa anterior ja entregou
+            // transacoes desta troca a rede: o aviso tambem nao diz que ela nao foi enviada.
+            if reenvio || recusa.notes.contains(EVMTradeEngine.swapMayHaveGone) {
+                primeira = meio
+            } else if case .troca = operacao {
+                primeira = recusa.reason
+            } else {
+                primeira = recusa.notes.isEmpty ? Textos.t("O app travou antes do envio. Nada foi enviado; destrave e tente de novo.") : meio
+            }
+            let texto = ([primeira] + recusa.notes + notasDoDescarte).joined(separator: " ")
             trava.withLock {
                 guard rodada == numero, cancelou == cancelouAoComecar else { return }
-                ids = assinado.map(\.id)
-                assinadoIncerto = assinado
-                detalheIncerto = recusa.reason
-                etapa = .incerta
+                if reenvio {
+                    ids = assinado.map(\.id)
+                    assinadoIncerto = assinado
+                    detalheIncerto = texto
+                    etapa = .incerta
+                } else {
+                    erroDaRevisao = texto
+                    etapa = .revisao
+                }
             }
         } catch let recusa as TradeRefusedForSure {
             // Auditoria 3 do Kit (17/12/2026), L-B/L-C: as transacoes assinadas que o motor com certeza nao transmitiu (o app que
@@ -2338,10 +2359,7 @@ final class Troca: @unchecked Sendable {
                 ordemRecusada = recusa.signedOrder?.id
                 // A recusa da 1inch nao e a da CoW: o titulo diz quem recusou, como no iOS.
                 // O dono cancelou antes de a ordem ir a um livro: o mesmo fim da recusa certa, com o titulo dele (como no iOS).
-                // Auditoria 2 do Kit (17/12/2026), A5: o app travou entre o toque e o livro (`sessionChanged`): nada saiu, e
-                // quem parou foi o app, nunca o livro. O motivo e `RenewBatchDriver.lockedCreate`.
                 tituloDaRecusa = recusa.stoppedByOwner ? Textos.t("Envio cancelado")
-                    : recusa.sessionChanged ? Self.tituloDaTrava(operacao, renovando: antigaDaTroca != nil)
                     : recusa.signedOrder?.venue == .oneInch ? Textos.t("A 1inch recusou a ordem") : nil
                 etapa = .recusada
             }
@@ -2379,13 +2397,6 @@ final class Troca: @unchecked Sendable {
 
     /// O registro da ordem da 1inch, o das gemeas e a marca de que a carteira usou a 1inch nesta rede, numa gravacao so
     /// (o `DualLimitTwinStore.addSigning` do iOS).
-    /// Auditoria 2 e 3 do Kit (17/12/2026), A5 e L-B: o titulo da recusa do motor porque o app travou entre o toque e a
-    /// transmissao ou o livro (`sessionChanged`): quem parou foi o app, e nada desta operacao saiu dali em diante.
-    static func tituloDaTrava(_ operacao: Operacao, renovando: Bool) -> String {
-        if case .cancelar = operacao { return Textos.t("O cancelamento não saiu. A ordem continua aberta.") }
-        return renovando ? Textos.t("A ordem nova não foi criada") : Textos.t("A troca não foi enviada")
-    }
-
     static func gravarRegistro(_ registro: OneInchSigning, rede: Chain, em metadata: inout Metadata) {
         metadata.oneInchOrders = OneInchOrderRecords.adding(registro.record, to: metadata.oneInchOrders)
         // A marca de que a da 1inch pode ter saido nunca volta a "nao saiu" (`DualLimitTwin.adding`, 14/12/2026, como no iOS).

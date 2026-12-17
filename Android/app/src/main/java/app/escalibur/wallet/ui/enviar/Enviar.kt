@@ -1105,6 +1105,15 @@ private fun ColumnScope.EtapaDoValor(controle: ControleDoEnvio, r: RetratoDoEnvi
             Icone(Icones.avancar, Paleta.tintaApagada, tamanho = 11.dp)
         }
     }
+    // Auditoria 4 de 17/12/2026 (como no iOS, 2b4a2353): as ordens abertas nao lidas, ou so a lista da 1inch, ditas na tela.
+    when {
+        r.ordens?.naoLidas == true ->
+            Text(t("As ordens abertas não foram lidas: o que está reservado em ordens de venda não foi lido, e o disponível pode ser menor que o mostrado."),
+                 style = estilo(Tipo.nota), color = Paleta.cautela, modifier = Modifier.padding(top = Espaco.xs))
+        r.ordens?.umInchNaoLida == true ->
+            Text(t("A 1inch não respondeu: o que está reservado em ordens de venda não foi lido, e o disponível pode ser menor que o mostrado."),
+                 style = estilo(Tipo.nota), color = Paleta.cautela, modifier = Modifier.padding(top = Espaco.xs))
+    }
     r.notaDeReserva?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.padding(top = Espaco.xs)) }
     r.notaDeTaxa?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.padding(top = Espaco.xxs)) }
     // No lugar da nota pequena da taxa: o aviso claro de que falta a moeda dela.

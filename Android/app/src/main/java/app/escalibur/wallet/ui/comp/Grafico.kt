@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import app.escalibur.wallet.nucleo.Api
 import app.escalibur.wallet.ui.Formato
 import app.escalibur.wallet.ui.App
+import app.escalibur.wallet.ui.Ciclo
 import app.escalibur.wallet.ui.carteira.Saldos
 import app.escalibur.wallet.ui.data
 import app.escalibur.wallet.ui.objetos
@@ -98,6 +99,17 @@ enum class Periodo(val chave: String) {
 /** Pelo contrato, CoinGecko e GeckoTerminal limitam por IP: de novo enquanto a tela esta aberta, como no iOS. */
 val esperasDoContrato = listOf(0L, 6_000L, 15_000L, 30_000L, 60_000L)
 
+/** Como o Kit (`MarketService.pageRetryDelay`): 2 s, 5 s, 15 s e dai a cada 30 s, depois de `falhas` falhas seguidas. */
+fun esperaDaPagina(falhas: Int): Long = when {
+    falhas <= 1 -> 2_000L
+    falhas == 2 -> 5_000L
+    falhas == 3 -> 15_000L
+    else -> 30_000L
+}
+
+/** Como o Kit (`MarketService.pagePatience`): sem dado novo em 15 s, a pagina diz. */
+const val PACIENCIA_DA_PAGINA = 15_000L
+
 /**
  * Preco com grafico e periodos, no detalhe do ativo e no Mercado. O dedo segurado no grafico
  * troca o preco pelo do ponto tocado. Linha em lima na alta e vermelho na queda. Tocar no preco
@@ -105,62 +117,110 @@ val esperasDoContrato = listOf(0L, 6_000L, 15_000L, 30_000L, 60_000L)
  *
  * Sem `coingecko`, o grafico vem pelo `contrato` (o id do ativo: token fora da lista ou moeda
  * custom), do CoinGecko ou da pool de DEX com mais liquidez, e a nota embaixo diz de onde.
- * `reserva`: o token da lista com contrato, para a pool de DEX quando o CoinGecko e a OKX nao respondem.
+ *
+ * Os dados (f5f79a62, como no iOS): ao abrir, o ultimo preco e o ultimo grafico do dia bons (`mercado.memoria`); sem nada, o
+ * grafico pulsa. Sem resposta nova, de novo em 2, 5 e 15 s e depois a cada 30 s enquanto a pagina esta na tela (para ao sair,
+ * ao travar e no modo calculadora). Passados 15 s sem nada, "Não foi possível carregar o gráfico agora." com "Tentar de novo";
+ * com o guardado na tela, "Sem atualização agora. Tentando de novo.". "Sem histórico" so com a resposta de verdade.
+ * O preco da pagina (`mercado.preco`) pode vir de uma pool de DEX: so esta secao o mostra, nunca o saldo total nem um alerta.
  */
 @Composable
 fun SecaoDoGrafico(
     coingecko: String?, precoAoVivo: Double?, variacaoAoVivo: Double?, moeda: String, estavel: Boolean = false, precoGrande: Boolean = true,
-    contrato: String? = null, reserva: String? = null,
+    contrato: String? = null,
 ) {
     var periodo by remember { mutableStateOf(Periodo.dia) }
     var pontos by remember(coingecko, contrato) { mutableStateOf<List<PontoDePreco>>(emptyList()) }
-    var carregando by remember { mutableStateOf(false) }
-    var falhou by remember { mutableStateOf(false) }
-    var velhoDesde by remember { mutableStateOf<Date?>(null) }
     var escolhido by remember { mutableStateOf<PontoDePreco?>(null) }
     // Pelo contrato: "coingecko", "dex" (com a pool) ou "nenhuma" (nenhuma das duas fontes tem o token).
     var origem by remember(contrato) { mutableStateOf<String?>(null) }
     var pool by remember(contrato) { mutableStateOf<JSONObject?>(null) }
+    // O grafico de agora chegou (nao o guardado), e a resposta foi dada (mesmo sem pontos: so entao "Sem histórico").
+    var fresco by remember(coingecko, contrato) { mutableStateOf(false) }
+    // O preco da pagina, o de agora (`fresco`) ou o guardado; e se o de agora chegou.
+    var precoDaPagina by remember(coingecko, moeda) { mutableStateOf<Double?>(null) }
+    var variacaoDaPagina by remember(coingecko, moeda) { mutableStateOf<Double?>(null) }
+    var precoFresco by remember(coingecko, moeda) { mutableStateOf(false) }
+    // Passaram `paciencia` sem dado novo: a linha calma (com o guardado) ou o Tentar de novo (sem nada).
+    var paciencia by remember(coingecko, contrato) { mutableStateOf(false) }
+    var resolvido by remember(coingecko, contrato) { mutableStateOf(false) }
+    var tentativas by remember { mutableStateOf(0) }
+    // So enquanto a pagina esta na tela, destravada e fora do modo calculadora.
+    val visivel = App.estado.fase == "unlocked" && Ciclo.primeiroPlano && !app.escalibur.wallet.ui.calculadora.ModoCalculadora.travada
     fun lidos(r: JSONObject) = r.optJSONArray("pontos").objetos().map { PontoDePreco(it.data("t") ?: Date(), it.getDouble("p")) }
-    LaunchedEffect(coingecko, contrato, periodo, moeda) {
-        if (coingecko == null) {
-            if (contrato == null) return@LaunchedEffect
-            carregando = true
-            for (espera in esperasDoContrato) {
-                if (espera > 0) delay(espera)
-                val r = runCatching {
-                    Api.objeto("mercado.graficoDoContrato", JSONObject().put("id", contrato).put("moeda", moeda).put("intervalo", periodo.chave))
-                }.getOrNull()
-                if (r == null) { falhou = true; continue }
-                falhou = false
-                pontos = lidos(r)
-                velhoDesde = if (r.optBoolean("velho")) r.data("atualizado") else null
-                origem = r.optString("fonte")
-                pool = r.optJSONObject("pool")
-                break
+    LaunchedEffect(coingecko, contrato, periodo, moeda, tentativas, visivel) {
+        if (!visivel || (coingecko == null && contrato == null)) return@LaunchedEffect
+        fresco = false
+        resolvido = false
+        // O ultimo bom, na hora: o grafico do dia e o preco.
+        val memoria = runCatching {
+            Api.objeto("mercado.memoria", JSONObject().put("moeda", moeda).apply { if (coingecko != null) put("id", coingecko) else put("contrato", contrato) })
+        }.getOrNull()
+        if (memoria != null) {
+            val dia = lidos(JSONObject().put("pontos", memoria.optJSONArray("dia")))
+            if (periodo == Periodo.dia && pontos.size < 2 && dia.size >= 2) pontos = dia
+            if (coingecko != null && precoDaPagina == null && memoria.has("preco")) {
+                precoDaPagina = memoria.optDouble("preco")
+                variacaoDaPagina = if (memoria.has("variacao24h")) memoria.optDouble("variacao24h") else null
             }
-            carregando = false
-            return@LaunchedEffect
         }
-        carregando = true
-        val pedido = JSONObject().put("id", coingecko).put("moeda", moeda).put("intervalo", periodo.chave)
-        reserva?.let { pedido.put("reserva", it) }
-        val resposta = runCatching { Api.objeto("mercado.grafico", pedido) }.getOrNull()
-        carregando = false
-        if (resposta == null) {
-            falhou = true
-            return@LaunchedEffect
+        var falhas = 0
+        while (true) {
+            val r = runCatching {
+                if (coingecko != null) Api.objeto("mercado.grafico", JSONObject().put("id", coingecko).put("moeda", moeda).put("intervalo", periodo.chave))
+                else Api.objeto("mercado.graficoDoContrato", JSONObject().put("id", contrato).put("moeda", moeda).put("intervalo", periodo.chave))
+            }.getOrNull()
+            resolvido = true
+            if (r != null) {
+                if (coingecko == null) {
+                    origem = r.optString("fonte")
+                    pool = r.optJSONObject("pool")
+                }
+                if (!r.optBoolean("velho")) {
+                    pontos = lidos(r)
+                    fresco = true
+                    return@LaunchedEffect
+                }
+                // So o ultimo guardado voltou: fica na tela (sem trocar o de agora), e tenta de novo.
+                val guardados = lidos(r)
+                if (!fresco && guardados.size >= 2) pontos = guardados
+            }
+            falhas++
+            delay(esperaDaPagina(falhas))
         }
-        falhou = false
-        pontos = lidos(resposta)
-        velhoDesde = if (resposta.optBoolean("velho")) resposta.data("atualizado") else null
     }
-    // Sem a lista do Mercado aberta, o 24h se atualiza sozinho de tempos em tempos.
-    LaunchedEffect(coingecko, periodo) {
-        while (coingecko != null && periodo == Periodo.dia) {
+    LaunchedEffect(coingecko, contrato, periodo, moeda, tentativas) {
+        paciencia = false
+        delay(PACIENCIA_DA_PAGINA)
+        paciencia = true
+    }
+    // O preco da pagina (so com id): o CoinGecko e a reserva ao mesmo tempo, de 15 em 15 s; sem resposta, 2, 5, 15 e 30 s.
+    LaunchedEffect(coingecko, moeda, visivel, tentativas) {
+        if (coingecko == null || !visivel) return@LaunchedEffect
+        // O grafico gasta a cota primeiro (ate 1,5 s), como no iOS.
+        val inicio = System.currentTimeMillis()
+        while (!resolvido && System.currentTimeMillis() - inicio < 1_500) delay(100)
+        var falhas = 0
+        while (true) {
+            val r = runCatching { Api.objeto("mercado.preco", JSONObject().put("id", coingecko).put("moeda", moeda)) }.getOrNull()
+            if (r != null && r.has("preco")) {
+                precoDaPagina = r.optDouble("preco")
+                variacaoDaPagina = if (r.has("variacao24h")) r.optDouble("variacao24h") else null
+                precoFresco = true
+                falhas = 0
+                delay(15_000)
+            } else {
+                falhas++
+                delay(esperaDaPagina(falhas))
+            }
+        }
+    }
+    // Sem a lista do Mercado aberta, o 24h se atualiza sozinho de tempos em tempos (so na tela, destravada).
+    LaunchedEffect(coingecko, periodo, visivel) {
+        while (visivel && coingecko != null && periodo == Periodo.dia) {
             delay(60_000)
             runCatching { Api.objeto("mercado.grafico", JSONObject().put("id", coingecko).put("moeda", moeda).put("intervalo", "day")) }.getOrNull()?.let { r ->
-                pontos = lidos(r)
+                if (!r.optBoolean("velho")) { pontos = lidos(r); fresco = true }
             }
         }
     }
@@ -175,13 +235,16 @@ fun SecaoDoGrafico(
     val mostrados = remember(pontos, fator) { if (fator == 1.0) pontos else pontos.map { PontoDePreco(it.tempo, it.preco * fator) } }
     val toque = toqueDeSelecao()
     // O ponto escolhido no grafico ja vem na unidade mostrada; o preco vivo, nao.
-    val preco = escolhido?.preco ?: (precoAoVivo ?: pontos.lastOrNull()?.preco)?.let { it * fator }
+    val preco = escolhido?.preco ?: (precoDaPagina ?: precoAoVivo ?: pontos.lastOrNull()?.preco)?.let { it * fator }
+    val variacaoDoDia = if (precoDaPagina != null) variacaoDaPagina ?: variacaoAoVivo else variacaoAoVivo
+    // Com o guardado na tela e nada novo depois da paciencia: a linha calma (o grafico, ou o preco da moeda com id).
+    val esperandoNovo = paciencia && (pontos.size >= 2 || preco != null) && (!fresco || (coingecko != null && !precoFresco && precoAoVivo == null))
     val primeiro = mostrados.firstOrNull()?.preco
     val variacao = when {
         escolhido != null && primeiro != null && primeiro > 0 -> (escolhido!!.preco - primeiro) / primeiro * 100
-        periodo == Periodo.dia && variacaoAoVivo != null -> variacaoAoVivo
+        periodo == Periodo.dia && variacaoDoDia != null -> variacaoDoDia
         primeiro != null && primeiro > 0 && mostrados.size > 1 -> (mostrados.last().preco - primeiro) / primeiro * 100
-        else -> variacaoAoVivo
+        else -> variacaoDoDia
     }
     Column {
         Text(preco?.let { Formato.preco(it, unidade) } ?: " ", style = estilo(if (precoGrande) Tipo.numero else Tipo.linha), color = Paleta.tinta,
@@ -199,14 +262,19 @@ fun SecaoDoGrafico(
                 t("desde %@", java.text.SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(Formato.locale, "MMMyyyy"), Formato.locale).format(pontos.first().tempo))
             } else periodo.legenda, style = estilo(Tipo.nota), color = Paleta.tintaApagada)
         }
-        GraficoDePreco(mostrados, carregando && pontos.isEmpty(), estavel, unidade, Modifier.padding(top = Espaco.sm), falhou = falhou) { escolhido = it }
+        // Pulsa enquanto nao ha grafico e a resposta nao veio (como no iOS, tambem durante as novas tentativas); "Sem histórico" so
+        // com a resposta de verdade (nunca numa falha).
+        GraficoDePreco(mostrados, !fresco && pontos.size < 2 && (coingecko != null || contrato != null), estavel, unidade, Modifier.padding(top = Espaco.sm), falhou = !fresco) { escolhido = it }
         when {
-            origem == "nenhuma" -> Text(t("Sem gráfico: o CoinGecko não lista este contrato e o GeckoTerminal não tem pool com liquidez para ele."),
-                                        style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.padding(horizontal = Espaco.margem))
-            falhou && pontos.isEmpty() -> Text(t("Não foi possível carregar o gráfico agora."), style = estilo(Tipo.nota), color = Paleta.tintaApagada,
-                                               modifier = Modifier.padding(horizontal = Espaco.margem))
-            velhoDesde != null -> Text(t("Gráfico de %@. As fontes de preço não responderam agora; o app tenta de novo sozinho.", Formato.carimbo(velhoDesde!!)),
-                                       style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.padding(horizontal = Espaco.margem))
+            origem == "nenhuma" && fresco -> Text(t("Sem gráfico: o CoinGecko não lista este contrato e o GeckoTerminal não tem pool com liquidez para ele."),
+                                                  style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.padding(horizontal = Espaco.margem))
+            paciencia && pontos.size < 2 && !fresco -> Row(Modifier.fillMaxWidth().padding(horizontal = Espaco.margem),
+                                                           verticalAlignment = Alignment.CenterVertically) {
+                Text(t("Não foi possível carregar o gráfico agora."), style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.weight(1f))
+                BotaoTerciario(t("Tentar de novo"), cor = Paleta.tinta) { tentativas++ }
+            }
+            esperandoNovo -> Text(t("Sem atualização agora. Tentando de novo."), style = estilo(Tipo.nota), color = Paleta.tintaApagada,
+                                  modifier = Modifier.padding(horizontal = Espaco.margem))
         }
         SeletorDePeriodo(periodo, Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.sm)) {
             escolhido = null

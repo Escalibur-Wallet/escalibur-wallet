@@ -6279,5 +6279,33 @@
     "zh-Hans": "在发送这笔兑换之前应用已锁定，兑换没有发送。请解锁并检查兑换后再重新发送。",
     "vi": "Ứng dụng đã khóa trước khi gửi giao dịch hoán đổi này, và nó chưa được gửi. Mở khóa và kiểm tra giao dịch hoán đổi trước khi gửi lại.",
     "ar": "قُفل التطبيق قبل إرسال هذه المبادلة، ولم تُرسل. افتح القفل وراجع المبادلة قبل إرسالها مرة أخرى."
+  },
+  "Uma tentativa anterior já transmitiu transações desta troca, e ela pode ter sido enviada. Confira a Atividade antes de enviar de novo.": {
+    "en": "An earlier attempt already broadcast transactions for this swap, and it may have been sent. Check Activity before sending again.",
+    "es": "Un intento anterior ya transmitió transacciones de este intercambio, y puede que se haya enviado. Revisa la Actividad antes de enviar de nuevo.",
+    "fr": "Une tentative précédente a déjà diffusé des transactions de cet échange, qui a peut-être été envoyé. Vérifiez l’Activité avant de renvoyer.",
+    "de": "Ein früherer Versuch hat bereits Transaktionen dieses Tauschs übertragen, und er wurde möglicherweise gesendet. Prüfe die Aktivität, bevor du erneut sendest.",
+    "hi": "पिछले प्रयास ने इस स्वैप के लेन-देन पहले ही प्रसारित कर दिए थे, और हो सकता है कि यह भेजा जा चुका हो। फिर से भेजने से पहले गतिविधि देखें।",
+    "id": "Percobaan sebelumnya sudah menyiarkan transaksi swap ini, dan swap mungkin sudah terkirim. Periksa Aktivitas sebelum mengirim lagi.",
+    "ja": "以前の試行でこのスワップの取引がすでに送信されており、スワップが送られた可能性があります。もう一度送る前にアクティビティを確認してください。",
+    "ko": "이전 시도에서 이 스왑의 거래가 이미 전송되어, 스왑이 보내졌을 수 있습니다. 다시 보내기 전에 활동을 확인하세요.",
+    "tr": "Önceki bir deneme bu takasın işlemlerini zaten yayınladı ve takas gönderilmiş olabilir. Yeniden göndermeden önce Etkinlik’i kontrol edin.",
+    "zh-Hans": "之前的一次尝试已经广播了这笔兑换的交易，兑换可能已经发出。再次发送前请先查看活动。",
+    "vi": "Một lần thử trước đã phát các giao dịch của lần hoán đổi này, và nó có thể đã được gửi. Hãy kiểm tra Hoạt động trước khi gửi lại.",
+    "ar": "أرسلت محاولة سابقة معاملات هذه المبادلة إلى الشبكة، وربما أُرسلت المبادلة. راجع النشاط قبل الإرسال من جديد."
+  },
+  "Parte das transações foi transmitida e parte não. A autorização deste token ficou zerada, e as ordens abertas dele não executam até a próxima ordem refazer a autorização. Confira a Atividade antes de tentar de novo.": {
+    "en": "Some transactions were broadcast and some were not. This token’s approval was left at zero, and its open orders will not fill until the next order sets the approval again. Check Activity before trying again.",
+    "es": "Algunas transacciones se transmitieron y otras no. La autorización de este token quedó en cero, y sus órdenes abiertas no se ejecutan hasta que la próxima orden rehaga la autorización. Revisa la Actividad antes de intentarlo de nuevo.",
+    "fr": "Certaines transactions ont été diffusées et d’autres non. L’autorisation de ce jeton est restée à zéro, et ses ordres ouverts ne s’exécutent pas tant que le prochain ordre ne refait pas l’autorisation. Vérifiez l’Activité avant de réessayer.",
+    "de": "Einige Transaktionen wurden übertragen, andere nicht. Die Freigabe dieses Tokens steht jetzt auf null, und seine offenen Orders werden erst ausgeführt, wenn die nächste Order die Freigabe neu setzt. Prüfe die Aktivität, bevor du es erneut versuchst.",
+    "hi": "कुछ लेन-देन प्रसारित हुए और कुछ नहीं। इस टोकन की अनुमति शून्य पर रह गई है, और इसके खुले ऑर्डर तब तक पूरे नहीं होंगे जब तक अगला ऑर्डर अनुमति फिर से न दे। फिर से कोशिश करने से पहले गतिविधि देखें।",
+    "id": "Sebagian transaksi disiarkan dan sebagian tidak. Persetujuan token ini tersisa nol, dan order terbukanya tidak tereksekusi sampai order berikutnya mengatur ulang persetujuan. Periksa Aktivitas sebelum mencoba lagi.",
+    "ja": "一部の取引は送信され、一部は送信されませんでした。このトークンの承認はゼロのままで、次の注文で承認がやり直されるまで、このトークンの未約定注文は約定しません。もう一度試す前にアクティビティを確認してください。",
+    "ko": "일부 거래는 전송되었고 일부는 전송되지 않았습니다. 이 토큰의 승인이 0으로 남아, 다음 주문이 승인을 다시 설정할 때까지 이 토큰의 미체결 주문은 체결되지 않습니다. 다시 시도하기 전에 활동을 확인하세요.",
+    "tr": "İşlemlerin bir kısmı yayınlandı, bir kısmı yayınlanmadı. Bu token’ın onayı sıfırda kaldı ve sonraki emir onayı yeniden verene kadar açık emirleri gerçekleşmez. Yeniden denemeden önce Etkinlik’i kontrol edin.",
+    "zh-Hans": "部分交易已广播，部分没有。此代币的授权已归零，在下一笔订单重新授权之前，它的未成交订单不会成交。重试前请先查看活动。",
+    "vi": "Một số giao dịch đã được phát và một số thì chưa. Quyền phê duyệt của token này đang ở mức 0, và các lệnh đang mở của nó sẽ không khớp cho đến khi lệnh tiếp theo cấp lại quyền. Hãy kiểm tra Hoạt động trước khi thử lại.",
+    "ar": "أُرسل بعض المعاملات إلى الشبكة ولم يُرسل بعضها. بقيت موافقة هذا الرمز عند الصفر، ولن تُنفَّذ أوامره المفتوحة حتى يعيد الأمر التالي ضبط الموافقة. راجع النشاط قبل المحاولة من جديد."
   }
 }

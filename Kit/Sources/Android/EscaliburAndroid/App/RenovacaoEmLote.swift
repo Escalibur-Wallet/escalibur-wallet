@@ -495,6 +495,42 @@ final class RenovacaoEmLote: @unchecked Sendable {
         return Ordens.resolver(id, listado: TokenRegistry.tokens.first { $0.id == id }, rede: rede) ?? Ordens.moedaVista(id, rede: rede)
     }
 
+    /// Pedido do dono de 17/12/2026 (como no iOS, `RenewAllOrder.amount`): o valor e a moeda de uma linha de troca. Com a moeda
+    /// resolvida, o valor e o simbolo; sem ela, o contrato curto (sem as casas, nenhum valor e dito); sem contrato, "um token
+    /// fora da lista".
+    static func quantiaDoRegistro(_ valor: BigUInt, _ ativo: Asset?, id: String, rede: Chain?) -> String {
+        if ativo == nil, let rede, let contrato = contrato(de: id, rede: rede) { return Fmt.endereco(contrato, chain: rede) }
+        return Ordens.quantia(valor, ativo)
+    }
+
+    /// So o simbolo (o "por" do titulo): o da moeda resolvida, o contrato curto, ou "um token fora da lista".
+    static func simboloDoRegistro(_ ativo: Asset?, id: String, rede: Chain?) -> String {
+        if let ativo { return ativo.symbol }
+        if let rede, let contrato = contrato(de: id, rede: rede) { return Fmt.endereco(contrato, chain: rede) }
+        return Textos.t("um token fora da lista")
+    }
+
+    /// O contrato de um id de token desta rede (`base:0x...`); nil na moeda da rede e no ativo emitido (codigo e emissor).
+    static func contrato(de id: String, rede: Chain) -> String? {
+        let prefixo = rede.id + ":"
+        guard id.hasPrefix(prefixo) else { return nil }
+        let resto = String(id.dropFirst(prefixo.count))
+        guard !resto.isEmpty, resto != "native", !resto.contains(":") else { return nil }
+        return resto
+    }
+
+    /// Pedido do dono de 17/12/2026 (como no iOS, `LimitRenewalCenter.rememberAssets`): as moedas fora da lista dos registros
+    /// de troca desta carteira entram na lista dos tokens ja negociados (nome, simbolo, casas e logo), na MESMA gravacao do
+    /// registro, para o cartao e a pergunta mostrarem a moeda depois que o token sai do saldo. So as que ainda nao estao la.
+    static func lembrarMoedas(_ ativos: [Asset], dos registros: [LimitRenewal], carteira: UUID, em metadata: inout Metadata) {
+        let ids = Set(registros.filter { $0.walletID == carteira }.flatMap { [$0.sellAssetID, $0.buyAssetID] })
+        let conhecidas = Set((metadata.tradedAssets ?? []).map(\.id))
+        var vistas = Set<String>()
+        let novas = ativos.filter { $0.origin != nil && ids.contains($0.id) && !conhecidas.contains($0.id) && vistas.insert($0.id).inserted }
+        guard !novas.isEmpty else { return }
+        metadata.lembrarTrocados(novas, carteira: carteira)
+    }
+
     private static var nenhuma: String { Textos.t("Nenhuma ordem pôde entrar no lote. As ordens continuam como estavam.") }
     /// Bug hunt 19: a retomada e o "Tentar de novo" nunca dizem "as ordens continuam como estavam" (as antigas ja sairam).
     private static var semAsNovas: String {
@@ -1970,8 +2006,9 @@ final class RenovacaoEmLote: @unchecked Sendable {
         return LinhaDeOrdem(
             id: ordem.id, rede: ordem.chain.id, redeNome: ordem.chain.name, redeCoingecko: ordem.chain.coingeckoID,
             vende: vende.map(Troca.dto), compra: compra.map(Troca.dto),
-            titulo: preencher(Textos.t("Vende %@ na %@"), Ordens.quantia(ordem.totalSell ?? ordem.remainingSell, vende), ordem.chain.name),
-            detalhe: preencher(Textos.t("por no mínimo %@"), Ordens.quantia(ordem.minimumBuy, compra)),
+            titulo: preencher(Textos.t("Vende %@ na %@"), quantiaDoRegistro(ordem.totalSell ?? ordem.remainingSell, vende, id: ordem.sellAssetID,
+                                                                            rede: ordem.chain), ordem.chain.name),
+            detalhe: preencher(Textos.t("por no mínimo %@"), quantiaDoRegistro(ordem.minimumBuy, compra, id: ordem.buyAssetID, rede: ordem.chain)),
             preco: Ordens.preco(ordem, vende: vende, compra: compra)?.linha, vence: ordem.expiresAt.map { $0.timeIntervalSince1970 * 1000 },
             nota: nota ?? linha.orders.map { Ordens.livro($0).nome }.joined(separator: " · "), cautela: false, ordens: linha.orders.count)
     }
@@ -2000,7 +2037,7 @@ final class RenovacaoEmLote: @unchecked Sendable {
         return LinhaDeOrdem(
             id: Self.linhaDoRegistro(registro), rede: registro.chainID, redeNome: rede?.name ?? registro.chainID, redeCoingecko: rede?.coingeckoID ?? "",
             vende: vende.map(Troca.dto), compra: compra.map(Troca.dto), titulo: rotulo(registro),
-            detalhe: preencher(Textos.t("por no mínimo %@"), Ordens.quantia(registro.minimumOut, compra)),
+            detalhe: preencher(Textos.t("por no mínimo %@"), Self.quantiaDoRegistro(registro.minimumOut, compra, id: registro.buyAssetID, rede: rede)),
             preco: vende.flatMap { v in compra.flatMap { Self.preco(registro.amountIn, registro.minimumOut, vende: v, compra: $0) } }, vence: nil,
             nota: nota, cautela: cautela, ordens: max(RenewBatchDriver.oldOrders(registro), 1))
     }
@@ -2024,11 +2061,12 @@ final class RenovacaoEmLote: @unchecked Sendable {
 
     /// "Vender X por Y" do registro (a linha do lote e o aviso da troca solta na lista de ordens).
     static func tituloDaTroca(_ registro: LimitRenewal) -> String {
-        guard let rede = Chain.all.first(where: { $0.id == registro.chainID }),
-              let venda = Self.ativo(registro.sellAssetID, rede: rede), let compra = Self.ativo(registro.buyAssetID, rede: rede) else {
-            return Textos.t("Ordem limite")
-        }
-        return tituloDaTroca(registro, venda: venda, compra: compra)
+        guard let rede = Chain.all.first(where: { $0.id == registro.chainID }) else { return Textos.t("Ordem limite") }
+        let venda = Self.ativo(registro.sellAssetID, rede: rede), compra = Self.ativo(registro.buyAssetID, rede: rede)
+        if let venda, let compra { return tituloDaTroca(registro, venda: venda, compra: compra) }
+        // Pedido do dono de 17/12/2026 (como no iOS): a moeda que nao resolve vira o contrato curto, sem valor.
+        return preencher(Textos.t("Vender %@ por %@"), quantiaDoRegistro(registro.amountIn, venda, id: registro.sellAssetID, rede: rede),
+                         simboloDoRegistro(compra, id: registro.buyAssetID, rede: rede))
     }
 
     static func tituloDaTroca(_ registro: LimitRenewal, venda: Asset, compra: Asset) -> String {
@@ -2150,6 +2188,8 @@ final class RenovacaoEmLote: @unchecked Sendable {
         let carteiraID = carteira.id
         let avisos = !carteira.hasPassphrase
         let confirmacao = confirmacao
+        // As moedas das ordens novas do plano (o token fora da lista com nome, casas e logo), para a gravacao dos registros.
+        let moedasDoPlano = plano?.networks.flatMap(\.creates).flatMap { [$0.sell, $0.buy] } ?? []
         var deps = RenewBatchDependencies(
             // A lista inteira como esta gravada agora.
             // A lista inteira como esta gravada agora (uma copia lida na trava da sessao: segura ao mesmo tempo, item 4).
@@ -2168,6 +2208,8 @@ final class RenovacaoEmLote: @unchecked Sendable {
                     let antes = metadata.limitRenewals ?? []
                     let depois = transformar(antes)
                     metadata.limitRenewals = depois
+                    // Pedido do dono de 17/12/2026 (como no iOS): as moedas fora da lista dos registros, na mesma gravacao.
+                    Self.lembrarMoedas(moedasDoPlano, dos: depois, carteira: carteiraID, em: &metadata)
                     let ficaram = Set(depois.compactMap { $0.replacement?.oldOrderID.lowercased() })
                     tiradas = antes.compactMap { $0.replacement?.oldOrderID.lowercased() }.filter { !ficaram.contains($0) }
                     // O aviso persistente na MESMA gravacao que tira o registro: nunca um sem o outro.
@@ -2280,8 +2322,7 @@ final class RenovacaoEmLote: @unchecked Sendable {
             guard let conta = Sessao.shared.metadata.wallets.first(where: { $0.id == carteiraID })?.account(plano.chain) else { return }
             FilaDeNonces.esquecer(carteira: carteiraID, rede: plano.chain, endereco: conta.address, hashes: assinado.map(\.id))
         }
-        let doPlano = plano?.networks.flatMap(\.creates).flatMap { [$0.sell, $0.buy] } ?? []
-        let conhecidos = Dictionary(doPlano.map { ($0.id, $0) }, uniquingKeysWith: { primeiro, _ in primeiro })
+        let conhecidos = Dictionary(moedasDoPlano.map { ($0.id, $0) }, uniquingKeysWith: { primeiro, _ in primeiro })
         let redesDoCondutor: [any RenewBatchNetwork] = redes.compactMap { redeID in
             guard let rede = Chain.all.first(where: { $0.id == redeID }), let motor = TradeEngines.engine(for: rede),
                   let conta = carteira.account(rede) else { return nil }
