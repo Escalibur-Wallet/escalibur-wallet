@@ -42,6 +42,18 @@ struct RenewAllOrder: Equatable, Identifiable {
     var notes: [String] = []
     /// Quantas ordens esta linha e (o par nas duas: duas).
     var orders: Int = 1
+    /// Auditoria de 16/12/2026: o que a ordem assina alem dela, na revisao das novas: cada autorizacao (`approve`) do plano,
+    /// com o token, o valor exato e quem pode gastar, como na revisao de uma ordem so.
+    var lines: [String] = []
+}
+
+/// Quantas ordens novas de uma rede saem com este prazo (em dias).
+struct RenewAllDeadline: Equatable, Identifiable {
+    var days: Int
+    var count: Int
+    var id: Int { days }
+
+    var label: String { days == 1 ? String(localized: "Prazo de 1 dia") : String(localized: "Prazo de \(days) dias") }
 }
 
 /// As contas do lote, sempre em ordens (nao em linhas).
@@ -71,7 +83,9 @@ struct RenewAllCancelReview: Equatable {
         var oneInchCreates: Int
         var bothCreates: Int
         var twins: Int
-        var thirtyDays: Int
+        /// Auditoria de 16/12/2026: o prazo de verdade de cada ordem nova (o `validFor` dela, do registro), contado por prazo,
+        /// em dias; nunca um "30 dias" fixo.
+        var deadlines: [RenewAllDeadline]
         var untouched: Int
         var orders: [RenewAllOrder]
     }
@@ -98,6 +112,9 @@ struct RenewAllProgress: Equatable {
     var counts: RenewAllCounts
     /// Esperando so a rede (a prova): da para fechar, e o app avisa.
     var canClose: Bool
+    /// Auditoria de 16/12/2026: as ordens da CoW cujo cancelamento nao saiu (ou ficou sem resposta) e que a CoW ainda mostra
+    /// abertas: o lote pede a confirmacao do cancelamento delas aqui mesmo, no andamento.
+    var cowPending: Int = 0
 }
 
 struct RenewAllCreateReview: Equatable {
@@ -105,8 +122,15 @@ struct RenewAllCreateReview: Equatable {
         var id: String
         var name: String
         var orders: [RenewAllOrder]
+        /// Auditoria de 16/12/2026: quantas transacoes na rede o bloco desta rede assina (as autorizacoes), e a taxa maxima
+        /// delas como o teto do toque (`RenewBatchDriver.shownFee`); nil sem transacao.
+        var transactions: Int = 0
+        var fee: String? = nil
     }
     var networks: [Network]
+    /// Cada revisao montada tem o seu numero: a tela marca o que mostrou (`markReviewShown`) a cada revisao que aparece, mesmo
+    /// igual a anterior.
+    var generation: Int = 0
     /// As que ainda esperam a confirmacao do cancelamento: entram no envio assim que a rede confirmar (ate uns 3 minutos).
     var waiting: [RenewAllOrder] = []
     var excluded: [RenewAllOrder] = []
@@ -206,11 +230,6 @@ struct RenewAllFlow: View {
             note = runner.lastNote
             screen = next
         }
-        // Auditoria final de 16/12/2026: a revisao das novas apareceu: o que ela mostra fica guardado (`markShown`) agora, e
-        // nao quando o bloco foi montado.
-        .onChange(of: screen) { _, shown in
-            if case .createReview = shown { runner?.markReviewShown() }
-        }
         // A tela acesa enquanto um passo trabalha (montando, cancelando, conferindo, enviando), e de volta ao normal em toda saida.
         .onChange(of: keepsAwake, initial: true) { _, awake in UIApplication.shared.isIdleTimerDisabled = awake }
         // Pentest de 15/12/2026, A1: fechar no meio de um passo (a tela some, o app trava) nao solta as trocas ja: o passo em
@@ -238,7 +257,9 @@ struct RenewAllFlow: View {
     private var stepRunning: Bool {
         if busy { return true }
         switch screen {
-        case .loading, .progress: return true
+        case .loading: return true
+        // O andamento parado no pedido da CoW espera o dono, e nao um passo.
+        case .progress(let progress): return progress.cowPending == 0
         default: return false
         }
     }
@@ -293,6 +314,10 @@ struct RenewAllFlow: View {
                 PrimaryButton(title: String(localized: "Cancelar as ordens"), loading: busy) { act { await $0.confirmCancel() } }
                     .accessibilityIdentifier("renovar-lote-cancelar")
             case .progress(let progress):
+                if progress.cowPending > 0 {
+                    PrimaryButton(title: String(localized: "Confirmar o cancelamento na CoW"), loading: busy) { act { await $0.resendCoW() } }
+                        .accessibilityIdentifier("renovar-lote-cow-confirmar")
+                }
                 if progress.canClose {
                     TertiaryButton(title: String(localized: "Fechar e avisar depois")) { close() }
                         .accessibilityIdentifier("renovar-lote-fechar-espera")
@@ -357,7 +382,11 @@ struct RenewAllFlow: View {
             Text(text).typeStyle(.body).foregroundStyle(Palette.ink).accessibilityIdentifier("renovar-lote-erro")
         case .cancelReview(let review): cancelReview(review)
         case .progress(let progress): progressView(progress)
-        case .createReview(let review): createReview(review)
+        case .createReview(let review):
+            // Auditoria final de 16/12/2026: o que a revisao das novas mostra fica guardado (`markShown`) quando ela aparece na
+            // tela, e de novo a cada revisao nova (o numero dela), nunca quando o bloco e montado.
+            VStack(alignment: .leading, spacing: Space.lg) { createReview(review) }
+                .task(id: review.generation) { runner?.markReviewShown() }
         case .summary(let summary): summaryView(summary)
         }
     }
@@ -398,7 +427,7 @@ struct RenewAllFlow: View {
                     if network.oneInchCreates > 0 { row(String(localized: "Criar na 1inch"), "\(network.oneInchCreates)") }
                     if network.bothCreates > 0 { row(String(localized: "Criar nas duas"), "\(network.bothCreates)") }
                     if network.twins > 0 { row(String(localized: "Com o prazo da que fica"), "\(network.twins)") }
-                    if network.thirtyDays > 0 { row(String(localized: "Prazo de 30 dias"), "\(network.thirtyDays)") }
+                    ForEach(network.deadlines) { deadline in row(deadline.label, "\(deadline.count)") }
                     if network.untouched > 0 { row(String(localized: "Não mudam"), "\(network.untouched)") }
                 }
                 RenewOrderList(orders: network.orders, id: "renovar-lote-rede-\(network.id)-ordens")
@@ -445,6 +474,11 @@ struct RenewAllFlow: View {
                 .accessibilityIdentifier("renovar-lote-andamento-\(network.id)")
             }
         }
+        if progress.cowPending > 0 {
+            Text(RenewAllTexts.cowPending(progress.cowPending))
+                .typeStyle(.body).foregroundStyle(Palette.caution).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("renovar-lote-cow-pendente")
+        }
         if progress.canClose {
             Text("Pode fechar: o app avisa quando der para criar as novas.")
                 .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
@@ -465,7 +499,15 @@ struct RenewAllFlow: View {
         Text("Os cancelamentos foram confirmados na rede. Confira as ordens novas: cada uma vende o que restava, pelo mesmo mínimo.")
             .typeStyle(.body).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
         ForEach(review.networks) { network in
-            RenewOrderGroup(title: network.name, orders: network.orders, id: "renovar-lote-criar-\(network.id)", limit: nil)
+            VStack(alignment: .leading, spacing: Space.sm) {
+                RenewOrderGroup(title: network.name, orders: network.orders, id: "renovar-lote-criar-\(network.id)", limit: nil)
+                // Auditoria de 16/12/2026: o que a confirmacao assina na rede, alem das ordens (que sao assinaturas, sem taxa).
+                card {
+                    row(String(localized: "Transações"), network.transactions == 0 ? String(localized: "Nenhuma") : "\(network.transactions)")
+                    if let fee = network.fee { row(String(localized: "Taxa da rede (máxima)"), String(localized: "até \(fee)")) }
+                }
+                .accessibilityIdentifier("renovar-lote-criar-\(network.id)-rede")
+            }
         }
         if !review.waiting.isEmpty {
             RenewOrderGroup(title: String(localized: "Ainda confirmando o cancelamento"), orders: review.waiting, id: "renovar-lote-confirmando")
@@ -537,6 +579,9 @@ struct RenewOrderRow: View {
                 }
                 if let detail = order.detail {
                     Text(detail).typeStyle(.note).foregroundStyle(Palette.inkMuted).fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(order.lines, id: \.self) { text in
+                    Text(text).typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(order.notes, id: \.self) { text in
                     Text(text).typeStyle(.note).foregroundStyle(Palette.caution).fixedSize(horizontal: false, vertical: true)
@@ -734,6 +779,42 @@ enum RenewAllTexts {
     static let changed = String(localized: "Algo mudou desde a revisão. Confira de novo antes de confirmar.")
     static let expired = String(localized: "Os dados da rede venceram. Confira de novo.")
     static let stillWaiting = String(localized: "O cancelamento ainda não foi confirmado. O app pergunta quando der para criar a nova.")
+
+    static func cowPending(_ count: Int) -> String {
+        count == 1 ? String(localized: "Falta confirmar o cancelamento na CoW de 1 ordem")
+            : String(localized: "Falta confirmar o cancelamento na CoW de \(count) ordens")
+    }
+
+    /// O prazo de uma ordem nova: o da gemea que fica, ou o `validFor` dela (o do registro), em dias. nil: sem prazo conhecido.
+    static func validity(_ create: RenewCreate) -> String? {
+        if create.twinOf != nil { return String(localized: "O mesmo da ordem que fica") }
+        guard let days = days(create) else { return nil }
+        return days == 1 ? String(localized: "1 dia") : String(localized: "\(days) dias")
+    }
+
+    static func days(_ create: RenewCreate) -> Int? {
+        guard create.twinOf == nil, let validFor = create.validFor, validFor > 0 else { return nil }
+        return max(1, Int((validFor / 86_400).rounded()))
+    }
+
+    /// As autorizacoes que o plano da ordem assina (`RenewBatchDriver.approvals`), com as palavras da revisao de uma ordem so:
+    /// o valor exato e quem pode gastar (o nome e o endereco inteiro).
+    static func approvalLines(_ plan: SigningPlan, sell: Asset) -> [String] {
+        RenewBatchDriver.approvals(plan).flatMap { approval -> [String] in
+            let token = "0x" + Hex.encode(approval.token.bytes)
+            let amount: String
+            if case .token(let contract) = sell.kind, contract.lowercased() == token.lowercased() {
+                amount = Fmt.crypto(approval.amount, decimals: sell.decimals, symbol: sell.symbol, style: .full)
+            } else {
+                amount = "\(approval.amount) · \(approval.token.checksummed)"
+            }
+            let name: String? = approval.spender == CoWProtocol.vaultRelayer ? String(localized: "CoW")
+                : approval.spender == OneInchProtocol.router ? String(localized: "1inch") : nil
+            let spender = [name, approval.spender.checksummed].compactMap { $0 }.joined(separator: " · ")
+            return [String(localized: "Autorização") + ": " + String(localized: "Exata: \(amount), nunca ilimitada"),
+                    String(localized: "Autorizado a gastar") + ": " + spender]
+        }
+    }
 }
 
 // MARK: O condutor da tela
@@ -831,9 +912,26 @@ final class RenewAllRunner {
 
     /// A tela fechou, por qualquer motivo: solta tudo o que o lote tomou, ja ou quando o passo em curso voltar (A1). A espera
     /// da prova para na passada seguinte. Chamar de novo nao faz nada.
+    ///
+    /// Auditoria de 16/12/2026: o aviso "Falta criar a ordem nova" e agendado AQUI, antes de a tela sumir (e nao so quando o
+    /// passo em curso voltar), e os planos montados e nao assinados saem da memoria ja: nada mais e assinado por esta rodada.
     func close() {
+        guard !closing else { return }
         closing = true
+        remindNow()
+        cancelPrep = nil
+        createPreps = []
+        shownPreps = []
         if running == 0 { release() }
+    }
+
+    /// Sobrou troca desta rodada sem a nova (pela ultima leitura destravada): o aviso sai em 3 minutos (criada antes, a
+    /// lista de ordens o cancela). A mesma identidade do sistema: agendar de novo no `release` so substitui.
+    private func remindNow() {
+        noteForLock()
+        guard leftBeforeLock, notifies else { return }
+        LimitRenewalCenter.scheduleEditReminder(afterMinutes: 3)
+        if session.phase == .unlocked { Task { _ = await PriceAlertCenter.requestPermission() } }
     }
 
     /// Solta as trocas e, se alguma ficou sem a nova, oferece de novo (pedido do dono, 16/12/2026: aceitar a pergunta e fechar
@@ -909,9 +1007,9 @@ final class RenewAllRunner {
         return line
     }
 
+    /// Os livros e o prazo de verdade da ordem nova (auditoria de 16/12/2026: antes, "30 dias" fixo).
     private func describe(_ create: RenewCreate) -> String {
-        [books(create.venue), create.twinOf != nil ? String(localized: "O mesmo da ordem que fica") : String(localized: "30 dias")]
-            .joined(separator: " · ")
+        [books(create.venue), RenewAllTexts.validity(create)].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func books(_ venue: LimitOrderVenue) -> String {
@@ -992,7 +1090,10 @@ final class RenewAllRunner {
             counts.total = rows.reduce(0) { $0 + $1.orders.count }
             counts.left = skippedGroups.flatMap(\.orders).reduce(0) { $0 + $1.orders }
         case .resume(let ids):
-            let wanted = Set(ids.map { $0.lowercased() })
+            // Auditoria de 16/12/2026: a troca que outra rodada do lote ainda segura (a tela fechada com o passo terminando) fica
+            // com ela: duas rodadas nunca conduzem o mesmo registro.
+            let held = LimitRenewalCenter.shared.batchHandled
+            let wanted = Set(ids.map { $0.lowercased() }).subtracting(held)
             for record in records where wanted.contains(record.replacement?.oldOrderID.lowercased() ?? "") {
                 guard let old = record.replacement?.oldOrderID else { continue }
                 olds[record.chainID, default: []].append(old)
@@ -1060,7 +1161,9 @@ final class RenewAllRunner {
                 id: network.chain.id, name: network.chain.name, cowCancels: prep.cowCount, oneInchCancels: prep.oneInchCount,
                 oneInchFee: fee, cowCreates: creates.filter { $0.venue == .cow }.count,
                 oneInchCreates: creates.filter { $0.venue == .oneInch }.count, bothCreates: creates.filter { $0.venue == .both }.count,
-                twins: creates.filter { $0.twinOf != nil }.count, thirtyDays: creates.filter { $0.twinOf == nil }.count,
+                twins: creates.filter { $0.twinOf != nil }.count,
+                deadlines: Dictionary(grouping: creates.compactMap(RenewAllTexts.days), by: { $0 })
+                    .map { RenewAllDeadline(days: $0.key, count: $0.value.count) }.sorted { $0.days < $1.days },
                 untouched: creates.filter { $0.twinOf != nil }.count,
                 orders: creates.map { order($0) })
         }
@@ -1127,21 +1230,36 @@ final class RenewAllRunner {
 
     private func absorbCancel(_ report: RenewCancelReport, prep: RenewCancelPrep) {
         let chainID = prep.network.chain.id
-        var sent = prep.network.records.reduce(0) { $0 + RenewBatchDriver.oldOrders($1) }
+        // Auditoria de 16/12/2026: "Canceladas" so conta a antiga com o cancelamento provado (a espera, `noteProven`): a CoW
+        // nao enviada ou sem resposta (`cowNotSent`, `cowUncertain`) e a 1inch sem recibo (`oneInchPending`) nunca contam antes.
         for (old, reason) in report.dropped {
             gone[old.lowercased()] = reason
             olds[chainID]?.removeAll { $0.lowercased() == old.lowercased() }
-            if let record = prep.network.records.first(where: { $0.replacement?.oldOrderID.lowercased() == old.lowercased() }) {
-                sent -= RenewBatchDriver.oldOrders(record)
-            }
         }
-        counts.cancelled += max(0, sent)
+        let unsent = report.cowNotSent.count + report.cowUncertain.count
+        if unsent > 0 { progressTexts[chainID] = (RenewAllTexts.cowPending(unsent), false) }
         convert(report.converted, chainID: chainID)
         // Pentest de 15/12/2026, N3: o app travou depois da assinatura; o resto nao saiu (os avisos de cada linha dizem).
         if report.locked { lastNote = RenewAllFlow.lockedNote }
         // Pentest de 15/12/2026, N4: a retirada que nao gravou: a conferencia das trocas tenta de novo.
         if !report.dropPending.isEmpty { LimitRenewalCenter.shared.retryDrops(report.dropPending, session: session) }
-        if !report.converted.isEmpty { lastNote = RenewBatchDriver.keptCoW }
+    }
+
+    /// As antigas provadas canceladas (minusculas), contadas uma vez em "Canceladas" (as adotadas ja entraram no comeco).
+    private var proven: Set<String> = []
+
+    private func noteProven(_ ready: [String: [String]]) {
+        for id in ready.values.flatMap({ $0 }) {
+            let key = id.lowercased()
+            guard !adopted.contains(key), proven.insert(key).inserted else { continue }
+            counts.cancelled += oldOrders[key]?.orders ?? 1
+        }
+    }
+
+    /// Mais um aviso na nota da tela (sem repetir).
+    private func addNote(_ text: String) {
+        guard !(lastNote?.contains(text) ?? false) else { return }
+        lastNote = [lastNote, text].compactMap { $0 }.joined(separator: "\n")
     }
 
     /// Correcao C (14/12/2026): o par que virou "a CoW fica, a 1inch e refeita como gemea dela": a antiga desta troca passa a
@@ -1149,14 +1267,16 @@ final class RenewAllRunner {
     private func convert(_ converted: [String: String], chainID: String) {
         for (uid, hash) in converted {
             olds[chainID] = (olds[chainID] ?? []).map { $0.lowercased() == uid.lowercased() ? hash : $0 }
-            if let line = oldOrders[uid.lowercased()] { oldOrders[hash.lowercased()] = line }
+            // A CoW fica aberta: a troca agora e so a da 1inch (uma ordem).
+            if var line = oldOrders[uid.lowercased()] { line.orders = 1; oldOrders[hash.lowercased()] = line }
             take([hash])
         }
+        if !converted.isEmpty { addNote(RenewBatchDriver.keptCoW) }
     }
 
     /// "Cancelar na CoW de novo": os UIDs que a API ainda mostra abertos, de todas as redes, numa confirmacao.
     func resendCoW() async -> RenewAllScreen {
-        guard let driver else { return .summary(summary()) }
+        guard let driver, !closing else { return .summary(summary()) }
         var preps: [RenewCancelPrep] = []
         for (chainID, uids) in cowStillOpen where !uids.isEmpty {
             do {
@@ -1175,7 +1295,27 @@ final class RenewAllRunner {
         for prep in preps { progressTexts[prep.network.chain.id] = (String(localized: "Esperando a sua confirmação"), false) }
         publish()
         let all = RenewCancelAllPrep(resending: preps, preparedAt: Date())
-        if case .notSigned(let text) = await driver.executeCancelAll(all) { lastNote = text }
+        resentCoW.formUnion(cowStillOpen.values.flatMap { $0 }.map { $0.lowercased() })
+        switch await driver.executeCancelAll(all) {
+        case .notSigned(let text):
+            // Nada foi assinado: o pedido continua no andamento.
+            lastNote = text
+            resentCoW.subtract(cowStillOpen.values.flatMap { $0 }.map { $0.lowercased() })
+            return cowPendingScreen()
+        case .expired:
+            lastNote = RenewAllTexts.expired
+            resentCoW.subtract(cowStillOpen.values.flatMap { $0 }.map { $0.lowercased() })
+            return cowPendingScreen()
+        case .done(let results):
+            for prep in preps {
+                switch results[prep.network.chain.id] {
+                case .sent(let report)?: absorbCancel(report, prep: prep)
+                case .notSaved(let text)?: lastNote = text
+                case .notSigned(let text)?: if let text { lastNote = text }
+                case .expired?, nil: break
+                }
+            }
+        }
         cowStillOpen = [:]
         return await confirmProofs()
     }
@@ -1185,7 +1325,7 @@ final class RenewAllRunner {
     /// A espera curta das provas de todas as redes (a regra nova: segundos), com o andamento na tela. Da para fechar: a espera
     /// para na passada seguinte e o app avisa depois.
     private func confirmProofs() async -> RenewAllScreen {
-        guard let driver else { return .summary(summary()) }
+        guard let driver, !closing else { return .summary(summary()) }
         let ids = olds.filter { !$0.value.isEmpty }
         guard !ids.isEmpty else { return await prepareCreateReview(ready: [:], waiting: [:]) }
         phase = .confirming
@@ -1197,22 +1337,53 @@ final class RenewAllRunner {
         }
         absorb(report)
         guard !closing else { return .summary(summary()) }
+        // Auditoria de 16/12/2026: a CoW que nao recebeu o cancelamento (nao enviado ou sem resposta) e ainda o mostra aberto:
+        // o lote termina o trabalho aqui, pedindo a confirmacao no proprio andamento.
+        if stoppedForCoW {
+            stoppedForCoW = false
+            return cowPendingScreen()
+        }
         return await prepareCreateReview(ready: report.ready, waiting: report.waiting)
+    }
+
+    /// As UIDs da CoW ja reenviadas nesta rodada: a espera nao para de novo por elas (a regra do marcador decide).
+    private var resentCoW: Set<String> = []
+    private var stoppedForCoW = false
+
+    private var cowPendingCount: Int {
+        cowStillOpen.values.flatMap { $0 }.filter { !resentCoW.contains($0.lowercased()) }.count
+    }
+
+    /// O andamento parado na CoW pendente, com o pedido de confirmar.
+    private func cowPendingScreen() -> RenewAllScreen {
+        phase = .confirming
+        let pending = cowStillOpen.values.flatMap { $0 }.count
+        for (chainID, uids) in cowStillOpen where !uids.isEmpty { progressTexts[chainID] = (RenewAllTexts.cowPending(uids.count), false) }
+        return .progress(progressValue(cowPending: pending))
     }
 
     /// Uma passada da espera: o andamento de cada rede. Falso: a tela fechou, a espera para.
     private func passed(_ report: RenewProofsReport) -> Bool {
+        noteProven(report.ready)
         for chainID in Set(report.ready.keys).union(report.waiting.keys) {
             let ready = report.ready[chainID]?.count ?? 0, waiting = report.waiting[chainID]?.count ?? 0
             progressTexts[chainID] = waiting == 0 ? (String(localized: "Cancelamentos confirmados"), true)
                 : (String(localized: "Confirmando: \(ready) de \(ready + waiting)"), false)
         }
         publish()
+        // A CoW pendente que ainda nao foi pedida de novo: a espera para, e o andamento pede a confirmacao.
+        let fresh = report.cowStillOpen.values.flatMap { $0 }.filter { !resentCoW.contains($0.lowercased()) }
+        if !fresh.isEmpty {
+            cowStillOpen = report.cowStillOpen
+            stoppedForCoW = true
+            return false
+        }
         return !closing
     }
 
     /// O que a espera tirou do lote (com o aviso), converteu (correcao C), e deixou aberto na CoW.
     private func absorb(_ report: RenewProofsReport) {
+        noteProven(report.ready)
         for (old, notice) in report.gone {
             gone[old.lowercased()] = notice
             for chainID in olds.keys { olds[chainID]?.removeAll { $0.lowercased() == old.lowercased() } }
@@ -1230,7 +1401,7 @@ final class RenewAllRunner {
     /// Monta o bloco seguinte de cada rede (ate 20) com as provadas e mostra a revisao de todas as redes. As que ainda esperam
     /// a prova aparecem junto e entram no envio assim que a rede confirmar.
     private func prepareCreateReview(ready: [String: [String]], waiting: [String: [String]]) async -> RenewAllScreen {
-        guard let driver else { return .summary(summary()) }
+        guard let driver, !closing else { return .summary(summary()) }
         onScreen?(.loading(RenewAllLoading(text: String(localized: "Montando as ordens novas…"), coins: coins)))
         let (allowed, allowedExtras) = priceChecked(ready: ready, extras: extras)
         let results = await driver.prepareCreatesAll(ready: allowed, extras: allowedExtras)
@@ -1320,10 +1491,19 @@ final class RenewAllRunner {
                 // Pentest de 15/12/2026, F3: a ordem separada da 1inch que fica: o aviso antes de assinar (a marca vai abaixo).
                 if prep.unpaired.contains(create.rowID.lowercased()) { notes.append(RenewBatchDriver.unpairsBeforeSigning) }
                 if consentRows.contains(create.rowID.lowercased()) { notes.insert(String(localized: "Abaixo do preço de agora"), at: 0) }
-                return order(create, notes: notes)
+                var line = order(create, notes: notes)
+                line.lines = RenewAllTexts.approvalLines(item.plan, sell: create.sell)
+                return line
             }
-            return RenewAllCreateReview.Network(id: prep.chainID, name: chain?.name ?? prep.chainID, orders: orders)
+            // O que a confirmacao assina na rede: as transacoes do bloco (o plano junto) e a taxa maxima delas com a folga do teto.
+            let transactions = (prep.combined?.transactions ?? []).compactMap { $0 as? EVMTransaction }
+            let cost = transactions.reduce(BigUInt()) { $0 + $1.maxExecutionCost }
+            let fee = transactions.isEmpty || chain == nil ? nil
+                : Fmt.crypto(RenewBatchDriver.shownFee(cost), decimals: chain!.nativeDecimals, symbol: chain!.nativeSymbol)
+            return RenewAllCreateReview.Network(id: prep.chainID, name: chain?.name ?? prep.chainID, orders: orders,
+                                                transactions: transactions.count, fee: fee)
         }
+        reviewGeneration += 1
         let planned = createPreps.flatMap(\.plans.planned)
         let consentLabels = planned.filter { consentRows.contains($0.create.rowID.lowercased()) }.map { Self.label($0.create) }
         let acknowledgements = createPreps.flatMap(\.acknowledgements).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
@@ -1334,13 +1514,15 @@ final class RenewAllRunner {
                 return line
             }
         return RenewAllCreateReview(
-            networks: networks, waiting: waiting, excluded: reviewExcluded,
+            networks: networks, generation: reviewGeneration, waiting: waiting, excluded: reviewExcluded,
             consentText: consentLabels.isEmpty ? nil : String(localized: "Criar mesmo abaixo do preço de agora: \(consentLabels.joined(separator: "; "))."),
             doubleText: acknowledgements.isEmpty ? nil : acknowledgements.joined(separator: "\n"),
             more: createPreps.reduce(0) { $0 + $1.remaining.count + $1.remainingExtras.count },
             newOrders: planned.reduce(0) { $0 + RenewBatchDriver.newOrders($1.create) },
-            counts: counts, cowStillOpen: cowStillOpen.values.reduce(0) { $0 + $1.count })
+            counts: counts, cowStillOpen: cowPendingCount)
     }
+
+    private var reviewGeneration = 0
 
     func confirmCreate() async -> RenewAllScreen {
         guard let driver else { return .summary(summary()) }
@@ -1450,7 +1632,7 @@ final class RenewAllRunner {
     private func absorbCreate(_ report: RenewCreateReport) -> Bool {
         // Pentest de 15/12/2026, A7: o livro que a ordem alcancou de fato (a nas duas sem a parte da 1inch diz "CoW", com a nota).
         for item in report.created {
-            var line = order(item.create, detail: [books(item.reached), describe(item.create).components(separatedBy: " · ").last ?? ""]
+            var line = order(item.create, detail: [books(item.reached), RenewAllTexts.validity(item.create)].compactMap { $0 }
                 .joined(separator: " · "), notes: item.partialNote.map { [$0] } ?? [])
             line.orders = item.reached == .both ? 2 : 1
             created.append(line)
@@ -1498,11 +1680,16 @@ final class RenewAllRunner {
     // MARK: Andamento e resumo
 
     private func publish() {
+        onScreen?(.progress(progressValue(cowPending: 0)))
+    }
+
+    private func progressValue(cowPending: Int) -> RenewAllProgress {
         let networks = chains.compactMap { chainID -> RenewAllProgress.Network? in
             guard let (text, done) = progressTexts[chainID] else { return nil }
             return RenewAllProgress.Network(id: chainID, name: Chain.all.first { $0.id == chainID }?.name ?? chainID, text: text, done: done)
         }
-        onScreen?(.progress(RenewAllProgress(phase: phase, networks: networks, coins: coins, counts: counts, canClose: phase == .confirming)))
+        return RenewAllProgress(phase: phase, networks: networks, coins: coins, counts: counts, canClose: phase == .confirming,
+                                cowPending: cowPending)
     }
 
     func noteCancel(_ progress: RenewCancelProgress) {

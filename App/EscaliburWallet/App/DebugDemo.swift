@@ -990,7 +990,8 @@ struct DemoContractReading: View {
         let baseRows = [
             order("b1", .base, "USDC", units(1_000, 6), "WETH", BigUInt(400_000_000_000_000_000), detail: thirty),
             order("b2", .base, "USDC", units(250, 6), "WETH", BigUInt(100_000_000_000_000_000), detail: both, orders: 2),
-            order("b3", .base, "USDC", units(500, 6), "cbBTC", BigUInt(500_000), detail: thirty),
+            order("b3", .base, "USDC", units(500, 6), "cbBTC", BigUInt(500_000),
+                  detail: [String(localized: "CoW"), String(localized: "7 dias")].joined(separator: " · ")),
         ]
         let arbRows = [
             order("a1", .arbitrum, "USDC", units(300, 6), "WETH", BigUInt(120_000_000_000_000_000), detail: thirty),
@@ -1013,8 +1014,15 @@ struct DemoContractReading: View {
             let double = DualLimitPlanner.dualAcknowledgementText(double: Fmt.crypto(units(500, 6), decimals: 6, symbol: "USDC"))
             var below = arbRows[1]
             below.notes = [String(localized: "Abaixo do preço de agora")]
+            // A autorizacao que o plano assina, como a revisao de uma ordem so mostra (auditoria de 16/12/2026).
+            var approving = arbRows[0]
+            approving.lines = [String(localized: "Autorização") + ": "
+                                   + String(localized: "Exata: \(Fmt.crypto(units(300, 6), decimals: 6, symbol: "USDC", style: .full)), nunca ilimitada"),
+                               String(localized: "Autorizado a gastar") + ": " + String(localized: "CoW") + " · " + CoWProtocol.vaultRelayer.checksummed]
+            let arbFee = Fmt.crypto(BigUInt(20_000_000_000_000), decimals: 18, symbol: "ETH")
             return .createReview(RenewAllCreateReview(
-                networks: [.init(id: "base", name: "Base", orders: baseRows), .init(id: "arbitrum", name: "Arbitrum", orders: [arbRows[0], below])],
+                networks: [.init(id: "base", name: "Base", orders: baseRows),
+                           .init(id: "arbitrum", name: "Arbitrum", orders: [approving, below], transactions: 1, fee: arbFee)],
                 waiting: ethRows.map { var row = $0; row.detail = String(localized: "Entra assim que a rede confirmar o cancelamento."); return row },
                 excluded: [],
                 consentText: String(localized: "Criar mesmo abaixo do preço de agora: \(Fmt.crypto(units(120, 6), decimals: 6, symbol: "USDC"))."),
@@ -1026,6 +1034,12 @@ struct DemoContractReading: View {
                 .init(id: "arbitrum", name: "Arbitrum", text: String(localized: "Cancelamentos confirmados"), done: true),
                 .init(id: "ethereum", name: "Ethereum", text: RenewAllTexts.confirming(1), done: false),
             ], coins: coins, counts: RenewAllCounts(total: total, cancelled: total, recreated: 0, left: 8), canClose: true))
+        // O andamento parado na CoW que nao recebeu o cancelamento: o pedido de confirmar ali mesmo (auditoria de 16/12/2026).
+        case "cow-pendente":
+            return .progress(RenewAllProgress(phase: .confirming, networks: [
+                .init(id: "base", name: "Base", text: RenewAllTexts.cowPending(2), done: false),
+                .init(id: "arbitrum", name: "Arbitrum", text: String(localized: "Cancelamentos confirmados"), done: true),
+            ], coins: coins, counts: RenewAllCounts(total: total, cancelled: total - 2, recreated: 0, left: 8), canClose: true, cowPending: 2))
         case "resumo":
             return .summary(RenewAllSummary(created: baseRows + arbRows + ethRows, notCreated: [], waiting: [], skipped: [],
                                             counts: RenewAllCounts(total: total, cancelled: total, recreated: total, left: 8), canRetry: false))
@@ -1044,11 +1058,11 @@ struct DemoContractReading: View {
             return .cancelReview(RenewAllCancelReview(
                 networks: [
                     .init(id: "base", name: "Base", cowCancels: 3, oneInchCancels: 1, oneInchFee: fee, cowCreates: 2, oneInchCreates: 0,
-                          bothCreates: 1, twins: 0, thirtyDays: 3, untouched: 0, orders: baseRows),
+                          bothCreates: 1, twins: 0, deadlines: [RenewAllDeadline(days: 7, count: 1), RenewAllDeadline(days: 30, count: 2)], untouched: 0, orders: baseRows),
                     .init(id: "arbitrum", name: "Arbitrum", cowCancels: 2, oneInchCancels: 0, oneInchFee: nil, cowCreates: 2, oneInchCreates: 0,
-                          bothCreates: 0, twins: 0, thirtyDays: 2, untouched: 0, orders: arbRows),
+                          bothCreates: 0, twins: 0, deadlines: [RenewAllDeadline(days: 30, count: 2)], untouched: 0, orders: arbRows),
                     .init(id: "ethereum", name: "Ethereum", cowCancels: 1, oneInchCancels: 0, oneInchFee: nil, cowCreates: 1, oneInchCreates: 0,
-                          bothCreates: 0, twins: 0, thirtyDays: 1, untouched: 0, orders: ethRows),
+                          bothCreates: 0, twins: 0, deadlines: [RenewAllDeadline(days: 30, count: 1)], untouched: 0, orders: ethRows),
                 ],
                 skipped: [RenewAllGroup(id: "par", title: pair, orders: many),
                           RenewAllGroup(id: "par-cow", title: unsupported, orders: [order("u1", .base, "USDC", units(80, 6), "cbBTC", BigUInt(90_000))])],
