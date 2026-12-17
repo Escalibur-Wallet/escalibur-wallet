@@ -941,19 +941,65 @@ final class Portfolio {
         debugApplyDemo()
         #endif
         purgeExpiredConverted()
+        let now = Date()
+        let composed = Self.compose(
+            balances: balances, customIDs: Set(sessionCustomIDs), traded: Set(sessionTradedIDs), hidden: wallet.hiddenAssetIDs,
+            recognized: recognizedTokens, catalog: EmbeddedCatalog.loaded, now: now
+        ) { asset in self.rowQuote(for: asset, now: now) }
+        allRows = composed.allRows
+        rows = composed.rows
+        allOthers = composed.allOthers
+        others = composed.others
+        suspicious = composed.suspicious
+        total = composed.total
+        outsideValue = composed.outsideValue
+        outsideCount = composed.outsideCount
+        change24hFiat = composed.change24hFiat
+        unknownTokens = composed.unknownTokens
+    }
+
+    /// A cotacao que a linha de um ativo mostra (`shownQuote`): a chave do cache dele e o preco de agora nos mapas. Tambem a
+    /// da soma de todas as carteiras (`WalletsAggregate`), que monta as outras carteiras com os precos desta tela.
+    func rowQuote(for asset: Asset, now: Date = Date()) -> (quote: Quote, staleSince: Date?)? {
+        let key = asset.coingeckoID ?? Self.contractQuotePrefix + asset.id
+        return shownQuote(key, current: asset.coingeckoID.map { quotes[$0] } ?? tokenQuotes[asset.id], now: now)
+    }
+
+    /// O que a Carteira mostra de uma carteira, montado so dos saldos e dos precos (sem estado): as linhas de Ativos, os
+    /// outros tokens, os suspeitos, o total e a variacao de 24 h. O `recompute` mostra o resultado; a soma de todas as
+    /// carteiras (`WalletsAggregate`) roda a mesma conta em cada carteira, e o subtotal de cada uma e o da Carteira dela.
+    struct Composition {
+        var allRows: [PortfolioRow] = []
+        var rows: [PortfolioRow] = []
+        var allOthers: [OtherToken] = []
+        var others: [OtherToken] = []
+        var suspicious: [OtherToken] = []
+        var total: Double = 0
+        var change24hFiat: Double = 0
+        var outsideValue: Double = 0
+        var outsideCount = 0
+        var unknownTokens = 0
+    }
+
+    /// `quote`: a cotacao mostrada de um ativo, pela chave do cache (`rowQuote`). `catalog`: a lista embarcada, se ja
+    /// foi lida (confirma a logo de um token reconhecido).
+    nonisolated static func compose(
+        balances: [String: ChainBalance], customIDs custom: Set<String>, traded: Set<String>, hidden: Set<String>,
+        recognized recognizedTokens: [String: TokenIdentity], catalog: CoinList?, now: Date,
+        quote: (Asset) -> (quote: Quote, staleSince: Date?)?
+    ) -> Composition {
+        var out = Composition()
         var grouped: [String: [Holding]] = [:]
         var order: [String] = []
         var unknown = 0
         var unlisted: [UnlistedHolding] = []
-        // Moeda custom removida pelo dono sai da tela na hora, mesmo com o cache antigo.
-        let custom = Set(sessionCustomIDs)
-        let traded = Set(sessionTradedIDs)
+        // Moeda custom removida pelo dono sai da tela na hora, mesmo com o cache antigo (`custom`: as salvas agora).
         var notReadNow = Set<String>()
         var notReadSince: [String: Date] = [:]
         for chain in Chain.all {
             guard let balance = balances[chain.id] else { continue }
             // L1: o levado sem leitura de verdade ha mais de 6 horas sai do total, com a hora da ultima leitura.
-            for id in balance.carriedOutsideTotal(now: Date()) { notReadSince[id] = balance.carriedReadTime(id) }
+            for id in balance.carriedOutsideTotal(now: now) { notReadSince[id] = balance.carriedReadTime(id) }
             if let list = balance.unlisted { unlisted += list } else { unknown += balance.unknownTokenCount }
             // O token da lista nao lido agora entra na linha com o ultimo saldo, apagado (pentest de 15/12/2026, D12). So a
             // tela: enviar, a troca e a ponte leem `balance.holdings`, onde ele nao esta.
@@ -968,11 +1014,9 @@ final class Portfolio {
             }
         }
         // A cotacao de cada linha: a resposta de agora ou, sem ela, a ultima conhecida com a hora (`shownQuote`, 15/12/2026).
-        let now = Date()
         let curatedRows = order.compactMap { key -> PortfolioRow? in
             guard let holdings = grouped[key], let first = holdings.first?.asset else { return nil }
-            let quoteKey = first.coingeckoID ?? Self.contractQuotePrefix + first.id
-            let shown = shownQuote(quoteKey, current: first.coingeckoID.map { quotes[$0] } ?? tokenQuotes[first.id], now: now)
+            let shown = quote(first)
             return PortfolioRow(
                 id: key, symbol: first.symbol, name: first.name, coingeckoID: first.coingeckoID,
                 isStablecoin: first.isStablecoin, positions: holdings, price: shown?.quote.price, change24h: shown?.quote.change24h,
@@ -984,8 +1028,7 @@ final class Portfolio {
         }
 
         let tokens = unlisted.map { holding in
-            let shown = holding.canBePriced
-                ? shownQuote(Self.contractQuotePrefix + holding.asset.id, current: tokenQuotes[holding.asset.id], now: now) : nil
+            let shown = holding.canBePriced ? quote(holding.asset) : nil
             return OtherToken(holding: holding, price: shown?.quote.price, change24h: shown?.quote.change24h,
                               countsInTotal: WalletTotal.counts(holding.asset, traded: traded), staleSince: shown?.staleSince)
         }
@@ -1014,40 +1057,43 @@ final class Portfolio {
                 id: key, symbol: group.identity.symbol, name: group.identity.name, coingeckoID: nil, isStablecoin: false,
                 positions: group.tokens.map { Holding(asset: $0.asset, amount: $0.holding.amount) },
                 price: priced?.price, change24h: priced?.change24h, staleSince: priced?.staleSince, recognized: group.identity,
-                recognizedLogoConfirmed: EmbeddedCatalog.loaded.map { list in
+                recognizedLogoConfirmed: catalog.map { list in
                     !group.tokens.isEmpty && group.tokens.allSatisfy { list.confirms(id: group.identity.coingeckoID, asset: $0.asset) }
                 } ?? false,
                 // Reconhecido pelo contrato continua sendo um token que chegou: so entra no total o que o dono ja trocou.
                 uncounted: Set(group.tokens.filter { !$0.countsInTotal }.map(\.id))
             )
         }
-        allRows = (curatedRows + recognizedRows).sorted { ($0.fiatValue ?? 0) > ($1.fiatValue ?? 0) }
-        rows = allRows.filter { !wallet.hiddenAssetIDs.contains($0.id) }
+        out.allRows = (curatedRows + recognizedRows).sorted { ($0.fiatValue ?? 0) > ($1.fiatValue ?? 0) }
+        let rows = out.allRows.filter { !hidden.contains($0.id) }
+        out.rows = rows
 
-        allOthers = plain
+        out.allOthers = plain
             .sorted { (($0.fiatValue ?? 0), $1.asset.symbol.lowercased()) > (($1.fiatValue ?? 0), $0.asset.symbol.lowercased()) }
         // Escondido em Gerenciar ativos: some da Carteira e do total, como os da lista.
-        others = allOthers.filter { !wallet.hiddenAssetIDs.contains($0.id) }
-        suspicious = tokens.filter(\.isSuspicious)
+        let others = out.allOthers.filter { !hidden.contains($0.id) }
+        out.others = others
+        out.suspicious = tokens.filter(\.isSuspicious)
 
         // O total so soma o que tem preco e o dono pos na carteira: a lista conferida, as moedas custom e os tokens que ele ja
         // trocou pelo app. O token que so chegou tem preco de uma fonte so (pode ser isca) e fica fora da soma e da variacao,
         // com o valor na linha como estimativa (pentest final, C1).
         let priced = rows.compactMap(\.countedValue) + others.compactMap(\.countedValue)
-        total = priced.reduce(0, +)
+        out.total = priced.reduce(0, +)
         // O que tem valor e ficou de fora: a Carteira diz quanto e em quantos tokens, sob o total (08/12/2026).
         let outside = others.filter { !$0.countsInTotal && ($0.fiatValue ?? 0) > 0 }
-        outsideValue = rows.reduce(0) { $0 + $1.uncountedValue } + outside.reduce(0) { $0 + ($1.fiatValue ?? 0) }
-        outsideCount = rows.reduce(0) { $0 + ($1.uncountedValue > 0 ? $1.uncountedPositions : 0) } + outside.count
+        out.outsideValue = rows.reduce(0) { $0 + $1.uncountedValue } + outside.reduce(0) { $0 + ($1.fiatValue ?? 0) }
+        out.outsideCount = rows.reduce(0) { $0 + ($1.uncountedValue > 0 ? $1.uncountedPositions : 0) } + outside.count
         // A variacao de 24 h do total e a soma das que as linhas mostram, a do ultimo preco conhecido inclusive (decisao do dono,
         // 16/12/2026): antes ela ficava de fora, e com a fonte toda sem resposta o total dizia "R$ 0,00 (0,00%)" sob linhas com
         // variacao.
         let moves = rows.map { ($0.countedValue, $0.change24h) } + others.map { ($0.countedValue, $0.change24h) }
-        change24hFiat = moves.reduce(0) { sum, item in
+        out.change24hFiat = moves.reduce(0) { sum, item in
             guard let value = item.0, let change = item.1 else { return sum }
             return sum + value - value / (1 + change / 100)
         }
-        unknownTokens = unknown
+        out.unknownTokens = unknown
+        return out
     }
 
     /// O valor estimado dos tokens que ficaram fora do total, e quantos sao (so os que estao a mostra na Carteira).
