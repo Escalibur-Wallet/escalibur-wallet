@@ -5999,5 +5999,19 @@
     "zh-Hans": "无链上交易，无手续费",
     "vi": "Không có giao dịch trên mạng, không phí",
     "ar": "لا معاملة على الشبكة، ولا رسوم"
+  },
+  "A ordem que não foi renovada, com o mesmo valor e o mesmo preço. Confira e siga para a revisão, como qualquer ordem.": {
+    "en": "The order that was not renewed, with the same amount and the same price. Check it and go on to the review, like any order.",
+    "es": "La orden que no se renovó, con la misma cantidad y el mismo precio. Revísala y sigue a la revisión, como cualquier orden.",
+    "fr": "L’ordre qui n’a pas été renouvelé, avec le même montant et le même prix. Vérifiez-le et passez à la vérification, comme pour tout ordre.",
+    "de": "Die Order, die nicht erneuert wurde, mit demselben Betrag und demselben Preis. Prüfe sie und geh weiter zur Überprüfung, wie bei jeder Order.",
+    "hi": "वह ऑर्डर जो नवीनीकृत नहीं हुआ, उसी राशि और उसी कीमत के साथ। जाँचें और किसी भी ऑर्डर की तरह समीक्षा पर जाएँ।",
+    "id": "Order yang tidak diperpanjang, dengan jumlah dan harga yang sama. Periksa lalu lanjutkan ke peninjauan, seperti order lainnya.",
+    "ja": "更新されなかった注文を、同じ数量・同じ価格で用意しました。確認して、ほかの注文と同じように確認画面へ進んでください。",
+    "ko": "갱신되지 않은 주문을 같은 수량과 같은 가격으로 준비했습니다. 확인한 뒤 다른 주문처럼 검토로 넘어가세요.",
+    "tr": "Yenilenmeyen emir, aynı miktar ve aynı fiyatla. Kontrol et ve her emirde olduğu gibi incelemeye geç.",
+    "zh-Hans": "未续期的订单，数量和价格不变。请核对后像其他订单一样进入审核。",
+    "vi": "Lệnh chưa được gia hạn, với cùng số lượng và cùng giá. Hãy kiểm tra rồi chuyển sang bước xem lại, như mọi lệnh khác.",
+    "ar": "الأمر الذي لم يُجدَّد، بنفس الكمية ونفس السعر. راجعه وانتقل إلى المراجعة كأي أمر آخر."
   }
 }

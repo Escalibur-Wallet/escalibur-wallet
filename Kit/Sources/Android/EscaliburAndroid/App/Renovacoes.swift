@@ -420,7 +420,7 @@ enum Renovacoes {
             guard let rede = Chain.all.first(where: { $0.id == registro.chainID }), let motor = TradeEngines.engine(for: rede),
                   let conta = carteira.account(rede) else { continue }
             // Pentest de 15/12/2026, N4 (como no iOS): o cancelamento da 1inch do lote que nunca foi transmitido sai ja, sem
-            // esperar as 3 h, e so se ainda estiver assim na gravacao (`droppingNeverBroadcast`).
+            // esperar as 24 h, e so se ainda estiver assim na gravacao (`droppingNeverBroadcast`).
             if let substituicao = registro.replacement, substituicao.cancelBroadcast == false {
                 let envio = SendEngines.engine(for: rede)
                 if let aviso = await CancellationWait.neverBroadcast(registro, now: Date(), status: { await envio?.status($0, chain: rede) }) {

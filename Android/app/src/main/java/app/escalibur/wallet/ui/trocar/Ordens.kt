@@ -113,7 +113,8 @@ fun OrdensAbertas(soComOrdens: Boolean, modifier: Modifier = Modifier) {
     }
     val o = ControleDasOrdens.retrato
     val temLinhas = o != null && (o.ordens.isNotEmpty() || o.terminadas.isNotEmpty())
-    if (soComOrdens && !temLinhas) return
+    // Bug hunt 1: sem linhas, a faixa "Criar agora" e os cartoes das que nao foram renovadas continuam a unica volta.
+    if (soComOrdens && !temLinhas && o?.recriar == null && o?.soltas.isNullOrEmpty()) return
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(if (o != null && o.ordens.isNotEmpty()) t("Ordens abertas (%lld)", o.ordens.size) else t("Ordens abertas"),
@@ -128,8 +129,9 @@ fun OrdensAbertas(soComOrdens: Boolean, modifier: Modifier = Modifier) {
         FaixaDeRecriar(o?.recriar)
         // Item 10 da API do Kit: a troca que o lote tirou sem criar a nova fica dita aqui, com o motivo, ate o dono dispensar.
         val escopoDaSolta = rememberCoroutineScope()
-        // api-kit 23, M4: sob "N ordens não foram renovadas"; cada uma com o motivo e "Dispensar" (o "Criar de novo" so viria com
-        // a antiga provada cancelada, e nenhum veredito de retirada de hoje e esse).
+        // api-kit 23, M4: sob "N ordens não foram renovadas"; cada uma com o motivo e "Dispensar". Build 27 (17/12/2026, como no
+        // iOS): e "Criar de novo" quando o nucleo conhece as duas moedas: a ordem limite preenchida, na tela propria; nada e
+        // criado sem a revisao de sempre, e a linha sai quando a ordem nova sair.
         val quantasSoltas = o?.soltas?.size ?: 0
         if (quantasSoltas > 0) Text(t("%lld ordens não foram renovadas", quantasSoltas), style = estilo(Tipo.cabecalho), color = Paleta.tinta)
         o?.soltas?.forEach { solta ->
@@ -137,6 +139,12 @@ fun OrdensAbertas(soComOrdens: Boolean, modifier: Modifier = Modifier) {
                 Text(t("A ordem nova não foi criada"), style = estilo(Tipo.linha), color = Paleta.tinta)
                 Text(solta.optString("titulo"), style = estilo(Tipo.nota), color = Paleta.tintaSuave, modifier = Modifier.padding(top = Espaco.xxs))
                 Text(solta.optString("motivo"), style = estilo(Tipo.nota), color = Paleta.cautela, modifier = Modifier.padding(top = Espaco.xxs))
+                if (o?.podeAssinar == true && solta.optBoolean("criarDeNovo")) {
+                    BotaoSecundario(t("Criar de novo"), Modifier.fillMaxWidth().padding(top = Espaco.sm), sobreCartao = true) {
+                        val id = solta.optString("id")
+                        Navegacao.cobrir { TelaDeCriarDeNovo(id) }
+                    }
+                }
                 BotaoSecundario(t("Dispensar"), Modifier.fillMaxWidth().padding(top = Espaco.sm), sobreCartao = true) {
                     escopoDaSolta.launch {
                         runCatching { Api.objeto("ordens.dispensarSolta", JSONObject().put("id", solta.optString("id"))) }

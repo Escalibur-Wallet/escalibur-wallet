@@ -1155,7 +1155,7 @@ final class RenovacaoEmLote: @unchecked Sendable {
                     avisos: item.plan.review.warnings.filter(\.shownInReview).map { AvisoDoPlano.textoDoAviso($0, chain: item.plan.chain, tipo: .tag) }
                         // Pentest de 15/12/2026, F3 (como no iOS): a ordem separada da 1inch que fica: o aviso antes de assinar.
                         + (preparo.unpaired.contains(nova.rowID.lowercased()) ? [RenewBatchDriver.unpairsBeforeSigning] : []),
-                    autorizacoes: RenewBatchDriver.approvals(item.plan).map { Self.textoDaAutorizacao($0, ativo: nova.sell, rede: item.plan.chain) })
+                    autorizacoes: RenewBatchDriver.approvals(item.plan).flatMap { Self.textoDaAutorizacao($0, nova: nova, rede: item.plan.chain) })
             }
             for marca in preparo.acknowledgements where !marcas.contains(marca) { marcas.append(marca) }
             // F3: as transacoes na rede e o teto da taxa: o custo maximo montado com a folga do Kit (`shownFee`, 125%), o mesmo
@@ -1181,10 +1181,13 @@ final class RenovacaoEmLote: @unchecked Sendable {
     }
 
     /// F3: "Autorizado a gastar: 120 USDC · CoW Swap", o valor como a lista de autorizacoes o escreve e o nome do contrato.
-    private static func textoDaAutorizacao(_ autorizacao: RenewBatchDriver.Approval, ativo: Asset, rede: Chain) -> String {
+    /// Build 27 (17/12/2026, como no iOS): acima do que a linha vende, o valor e o total do token naquele livro
+    /// (`RenewBatchDriver.approvalIsBookTotal`): a linha do total, e o contrato na linha de baixo.
+    private static func textoDaAutorizacao(_ autorizacao: RenewBatchDriver.Approval, nova: RenewCreate, rede: Chain) -> [String] {
         let nome = TradeAllowanceSpenders.known(on: rede).first { $0.address == autorizacao.spender }?.name ?? autorizacao.spender.checksummed
-        let valor = TradeAllowance(asset: ativo, spender: autorizacao.spender, spenderName: nome, amount: autorizacao.amount).amountText
-        return Textos.t("Autorizado a gastar") + ": " + valor + " · " + nome
+        let valor = TradeAllowance(asset: nova.sell, spender: autorizacao.spender, spenderName: nome, amount: autorizacao.amount).amountText
+        guard RenewBatchDriver.approvalIsBookTotal(autorizacao, row: nova) else { return [Textos.t("Autorizado a gastar") + ": " + valor + " · " + nome] }
+        return [RenewBatchDriver.approvalTotalText(amount: valor, symbol: nova.sell.symbol), Textos.t("Autorizado a gastar") + ": " + nome]
     }
 
     private func envio() -> Envio {

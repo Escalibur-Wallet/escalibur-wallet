@@ -257,6 +257,18 @@ fun TelaDeRefazerOrdem(ordem: String, continuar: Boolean) {
 }
 
 /**
+ * "Criar de novo" de uma ordem que nao foi renovada (build 27, 17/12/2026, como no iOS): a ordem limite com o valor, o preco, o
+ * prazo e os livros dela, como se o dono os tivesse digitado. Nada e criado sem a revisao de sempre; a linha do cartao sai
+ * quando a ordem nova sair.
+ */
+@Composable
+fun TelaDeCriarDeNovo(id: String) {
+    TelaDaOrdemPronta("criarDeNovo", t("Criar de novo"), t("A ordem que não foi renovada, com o mesmo valor e o mesmo preço. Confira e siga para a revisão, como qualquer ordem.")) {
+        it.chamar("troca.criarDeNovo", JSONObject().put("id", id))
+    }
+}
+
+/**
  * "Renovar todas" (como no iOS): cada ordem, cancelada na rede e criada de novo com o mesmo preco e prazo de 30 dias, no livro
  * escolhido. Uma revisao por ordem; terminada uma, abre a proxima. Fechar sem concluir para a fila.
  */

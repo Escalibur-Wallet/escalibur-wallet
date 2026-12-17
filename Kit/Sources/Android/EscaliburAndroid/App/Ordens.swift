@@ -690,6 +690,20 @@ final class Ordens: @unchecked Sendable {
         let id: String
         let titulo: String
         let motivo: String
+        /// "Criar de novo" (build 27, 17/12/2026, como no iOS): o registro guarda o par, o valor, o minimo, o prazo e os livros,
+        /// e as duas moedas sao conhecidas (`Troca.criarDeNovo`).
+        var criarDeNovo = false
+    }
+
+    /// A rede e as duas moedas de uma troca solta, como a lista de ordens as resolve. nil: alguma desconhecida, ou nada a vender.
+    static func moedasDaSolta(_ solta: TrocaSolta) -> (Chain, Asset, Asset)? {
+        let registro = solta.record
+        guard !registro.amountIn.isZero, !registro.minimumOut.isZero,
+              let rede = Chain.all.first(where: { $0.id == registro.chainID }),
+              let vende = resolver(registro.sellAssetID, listado: TokenRegistry.tokens.first { $0.id == registro.sellAssetID }, rede: rede),
+              let compra = resolver(registro.buyAssetID, listado: TokenRegistry.tokens.first { $0.id == registro.buyAssetID }, rede: rede)
+        else { return nil }
+        return (rede, vende, compra)
     }
 
     /// As trocas soltas da carteira escolhida (`Metadata.trocasSoltas`), da mais nova para a mais antiga.
@@ -698,7 +712,8 @@ final class Ordens: @unchecked Sendable {
         guard let carteira = metadata.selectedWalletID else { return [] }
         return (metadata.trocasSoltas ?? []).filter { $0.record.walletID == carteira }.sorted { $0.hora > $1.hora }.compactMap { solta in
             guard let antiga = solta.record.replacement?.oldOrderID.lowercased() else { return nil }
-            return Solta(id: antiga, titulo: RenovacaoEmLote.tituloDaTroca(solta.record), motivo: solta.motivo)
+            return Solta(id: antiga, titulo: RenovacaoEmLote.tituloDaTroca(solta.record), motivo: solta.motivo,
+                         criarDeNovo: moedasDaSolta(solta) != nil)
         }
     }
 

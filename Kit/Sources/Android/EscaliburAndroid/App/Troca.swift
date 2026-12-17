@@ -226,6 +226,9 @@ final class Troca: @unchecked Sendable {
     private var refazer = true
     /// A ordem vencida (ou editada) que esta substitui: sai das renovacoes quando a nova sair.
     private var substitui: String?
+    /// "Criar de novo" de uma troca que nao foi renovada (build 27, 17/12/2026, como no iOS): a antiga da linha do cartao
+    /// (`TrocaSolta`), que sai quando esta ordem sair.
+    private var solta: String?
     /// O minimo exato da ordem editada, renovada ou refeita, enquanto o par, o valor e o preco forem os que o app
     /// preencheu: "mesmo preco" e o mesmo minimo. Na venda, o preco do campo tem seis algarismos, e o minimo relido dele saia
     /// ate 0,0005% abaixo do da ordem original (pentest final de 07/12/2026). Mexeu no valor ou no preco, vale a conta do
@@ -324,6 +327,7 @@ final class Troca: @unchecked Sendable {
             } else {
                 // A ordem vencida era da carteira de antes: nesta, nada e substituido, e a ordem e nova, com o refazer de partida.
                 substitui = nil
+                solta = nil
                 refazer = true
             }
         }
@@ -2168,7 +2172,9 @@ final class Troca: @unchecked Sendable {
             case .limite(let r):
                 Self.lembrar([r.sell, r.buy], carteira: plano.walletID)
                 // A gemea criada depois nunca liga o refazer: a ordem que ja existia pode ter o dela.
-                let (renova, velha) = trava.withLock { (refazer && podeRefazer && r.twinOf == nil, substitui) }
+                let (renova, velha, daSolta) = trava.withLock { (refazer && podeRefazer && r.twinOf == nil, substitui, solta) }
+                // "Criar de novo": a linha do cartao sai com a ordem enviada (gravado; recusada a gravacao, fica).
+                if let daSolta { try? Ordens.dispensarSolta(daSolta) }
                 if let antiga = trava.withLock({ cancelou ? cancelarAntes?.ordem : nil }) { Renovacoes.esquecerTroca(antiga: antiga.id, novas: novos) }
                 if let velha { Renovacoes.esquecer(velha) }
                 // O livro e o prazo saem da ordem enviada: so na CoW, so na 1inch ou nas duas (29/11/2026), como no iOS.
@@ -2837,6 +2843,52 @@ final class Troca: @unchecked Sendable {
             troca.versaoDoPreco += 1
         }
         travaDasOutras.withLock { outras["refazer"] = troca }
+        return troca
+    }
+
+    /// "Criar de novo" de uma troca que nao foi renovada (build 27, 17/12/2026, como no iOS): a ordem limite com o par, o
+    /// valor, o preco, o prazo, os livros e o "Refazer quando vencer" gravados nela, como se o dono os tivesse digitado. Nada
+    /// e criado aqui: a revisao, as conferencias do motor (o saldo, a soma das ordens abertas) e a assinatura sao as de sempre.
+    /// nil: a linha nao e desta carteira, ou uma das moedas e desconhecida.
+    static func criarDeNovo(_ id: String) -> Troca? {
+        let metadata = Sessao.shared.metadata
+        guard let carteira = metadata.selectedWalletID,
+              let solta = (metadata.trocasSoltas ?? []).first(where: {
+                  $0.record.walletID == carteira && $0.record.replacement?.oldOrderID.lowercased() == id.lowercased()
+              }),
+              let moedas = Ordens.moedasDaSolta(solta) else { return nil }
+        let (rede, vende, compra) = moedas
+        let registro = solta.record
+        let troca = Troca(alvo: "criarDeNovo")
+        troca.trava.withLock {
+            troca.acompanharCarteira()
+            troca.reiniciar(rede)
+            troca.modo = .limite
+            troca.sell = vende
+            troca.buy = compra
+            troca.textoDoValor = Fmt.decimalSimples(registro.amountIn, casas: vende.decimals)
+            let quantia = Saldos.decimal(registro.amountIn, casas: vende.decimals)
+            if LimitPriceSide.of(sell: vende, buy: compra) == .buy {
+                if let texto = LimitPriceSide.buyPriceText(amountIn: registro.amountIn, minimumOut: registro.minimumOut, sellDecimals: vende.decimals,
+                                                           buyDecimals: compra.decimals, separator: NumberStyle.current.decimal) {
+                    troca.textoDoPreco = texto
+                    troca.precoAuto = nil
+                }
+            } else if quantia > 0 {
+                troca.textoDoPreco = textoDoPreco(Saldos.decimal(registro.minimumOut, casas: compra.decimals) / quantia)
+                troca.precoAuto = nil
+            }
+            troca.manterMinimo(registro.minimumOut)
+            let opcoes = validades(rede).compactMap(\.segundos)
+            troca.validade = opcoes.first { $0 >= registro.validFor - 1 } ?? opcoes.last ?? troca.validade
+            troca.refazer = registro.replacement?.renewLimit ?? true
+            troca.livro = registro.book
+            troca.solta = id.lowercased()
+            troca.chaveDoAlvo = "\(troca.par)|\(troca.modo.rawValue)|\(troca.precoDeMercado != nil)"
+            troca.versaoDoValor += 1
+            troca.versaoDoPreco += 1
+        }
+        travaDasOutras.withLock { outras["criarDeNovo"] = troca }
         return troca
     }
 
@@ -4091,6 +4143,9 @@ extension Troca {
         case "ordens.naoRefazer":
             Renovacoes.esquecer(pedido["ordem"]?.stringValue ?? "")
             return try Nucleo.json(["pergunta": Renovacoes.pergunta()])
+        case "troca.criarDeNovo":
+            guard let troca = criarDeNovo(pedido["id"]?.stringValue ?? "") else { throw Nucleo.Falha(erro: "troca.semOrdem") }
+            return try retrato(troca)
         case "troca.refazer":
             guard let vencida = Renovacoes.vencida(pedido["ordem"]?.stringValue ?? ""),
                   vencida.registro.walletID == Sessao.shared.metadata.selectedWalletID else { throw Nucleo.Falha(erro: "troca.semOrdem") }
