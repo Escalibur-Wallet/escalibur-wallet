@@ -63,6 +63,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import app.escalibur.wallet.ui.App
 import app.escalibur.wallet.ui.Formato
 import app.escalibur.wallet.ui.comp.BotaoSecundario
+import app.escalibur.wallet.ui.comp.Cartao
 import app.escalibur.wallet.ui.comp.BotaoTerciario
 import app.escalibur.wallet.ui.comp.Confirmacao
 import app.escalibur.wallet.ui.comp.AlertaDoIos
@@ -125,6 +126,21 @@ fun OrdensAbertas(soComOrdens: Boolean, modifier: Modifier = Modifier) {
         // "Renovar todas" (16/12/2026, nota 4 do Kit): a faixa fixa das ordens canceladas esperando ser recriadas, relida com a
         // lista (de 6 em 6 s).
         FaixaDeRecriar(o?.recriar)
+        // Item 10 da API do Kit: a troca que o lote tirou sem criar a nova fica dita aqui, com o motivo, ate o dono dispensar.
+        val escopoDaSolta = rememberCoroutineScope()
+        o?.soltas?.forEach { solta ->
+            Cartao(Modifier.fillMaxWidth()) {
+                Text(t("A ordem nova não foi criada"), style = estilo(Tipo.linha), color = Paleta.tinta)
+                Text(solta.optString("titulo"), style = estilo(Tipo.nota), color = Paleta.tintaSuave, modifier = Modifier.padding(top = Espaco.xxs))
+                Text(solta.optString("motivo"), style = estilo(Tipo.nota), color = Paleta.cautela, modifier = Modifier.padding(top = Espaco.xxs))
+                BotaoSecundario(t("Entendi"), Modifier.fillMaxWidth().padding(top = Espaco.sm), sobreCartao = true) {
+                    escopoDaSolta.launch {
+                        runCatching { Api.objeto("ordens.dispensarSolta", JSONObject().put("id", solta.optString("id"))) }
+                        ControleDasOrdens.reler()
+                    }
+                }
+            }
+        }
         // Item 4 (08/12/2026, como no iOS): a autorizacao ao livro que sobrou depois de uma ordem sair da lista.
         val escopoDaSobra = rememberCoroutineScope()
         o?.sobras?.forEach { sobra ->

@@ -978,6 +978,8 @@ final class Sessao: @unchecked Sendable {
             metadata.pendingEVM = metadata.pendingEVM?.filter { !$0.key.hasPrefix(prefixo) }
             metadata.unsureSends?.removeAll { $0.wallet == id }
             metadata.limitRenewals?.removeAll { $0.walletID == id }
+            metadata.trocasSoltas?.removeAll { $0.record.walletID == id }
+            if metadata.trocasSoltas?.isEmpty == true { metadata.trocasSoltas = nil }
             metadata.signedOrders?.removeAll { $0.walletID == id }
             metadata.dualTwins?.removeAll { $0.walletID == id }
             if metadata.dualTwins?.isEmpty == true { metadata.dualTwins = nil }

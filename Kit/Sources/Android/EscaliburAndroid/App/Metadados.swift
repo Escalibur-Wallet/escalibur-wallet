@@ -85,6 +85,10 @@ struct Metadata: Codable, Equatable {
     /// Cada ordem da 1inch assinada aqui (`OneInchOrderRecord`), como no iOS: a lista e o cancelamento na rede saem dela sem
     /// depender da API da 1inch. Opcional para os metadados gravados antes deste campo.
     var oneInchOrders: [OneInchOrderRecord]?
+    /// "Renovar todas" (16/12/2026, item 10 da API do Kit, como o `droppedReplacements` do iOS): a troca que o condutor tirou sem
+    /// criar a ordem nova, com o motivo, gravada na MESMA gravacao que tira o registro. A lista de ordens mostra ate o dono
+    /// dispensar. Nil nos metadados de antes.
+    var trocasSoltas: [TrocaSolta]?
 
     var customTokens: [Asset] { customAssets ?? [] }
 
@@ -406,4 +410,11 @@ enum MetadataStore {
     static func deleteFile() {
         if let file { try? FileManager.default.removeItem(at: file) }
     }
+}
+
+/// Uma troca tirada sem criar a ordem nova (`RenewDropNotes`): o registro inteiro, o motivo e a hora.
+struct TrocaSolta: Codable, Equatable {
+    let record: LimitRenewal
+    let motivo: String
+    let hora: Date
 }

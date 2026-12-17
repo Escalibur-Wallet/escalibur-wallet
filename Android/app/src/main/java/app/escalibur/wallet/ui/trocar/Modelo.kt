@@ -523,6 +523,8 @@ class RetratoDasOrdens(j: JSONObject) {
     val sobras: List<LinhaDaAutorizacao> = j.optJSONArray("sobras")?.objetos()?.map(::LinhaDaAutorizacao) ?: emptyList()
     /** "Renovar todas" (16/12/2026): a faixa fixa "N ordens canceladas esperando ser recriadas" (ordens e antigas); nula sem nenhuma. */
     val recriar: JSONObject? = j.optJSONObject("recriar")
+    /** As trocas tiradas sem criar a ordem nova (id da antiga, titulo, motivo), ate o dono dispensar. */
+    val soltas: List<JSONObject> = j.optJSONArray("soltas")?.objetos() ?: emptyList()
 }
 
 /** O livro das ordens abertas, lido pelo nucleo; uma ordem criada ou cancelada pede leitura nova. */

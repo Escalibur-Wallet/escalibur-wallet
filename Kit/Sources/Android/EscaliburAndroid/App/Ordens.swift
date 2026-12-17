@@ -682,6 +682,32 @@ final class Ordens: @unchecked Sendable {
         /// "Renovar todas" (16/12/2026, nota 4 do Kit): a faixa fixa no alto da lista, "N ordens canceladas esperando ser
         /// recriadas" com "Criar agora". Relida a cada leitura da lista (de 6 em 6 s com ela na tela).
         var recriar: RenovacaoEmLote.Recriar? = nil
+        /// Item 10 da API do Kit: as trocas tiradas sem criar a ordem nova, com o motivo, ate o dono dispensar.
+        var soltas: [Solta] = []
+    }
+
+    struct Solta: Encodable {
+        let id: String
+        let titulo: String
+        let motivo: String
+    }
+
+    /// As trocas soltas da carteira escolhida (`Metadata.trocasSoltas`), da mais nova para a mais antiga.
+    static func soltas() -> [Solta] {
+        let metadata = Sessao.shared.metadata
+        guard let carteira = metadata.selectedWalletID else { return [] }
+        return (metadata.trocasSoltas ?? []).filter { $0.record.walletID == carteira }.sorted { $0.hora > $1.hora }.compactMap { solta in
+            guard let antiga = solta.record.replacement?.oldOrderID.lowercased() else { return nil }
+            return Solta(id: antiga, titulo: RenovacaoEmLote.tituloDaTroca(solta.record), motivo: solta.motivo)
+        }
+    }
+
+    /// "ordens.dispensarSolta": o dono leu o aviso; sai da lista (gravado).
+    static func dispensarSolta(_ id: String) throws {
+        try Sessao.shared.alterar { metadata in
+            metadata.trocasSoltas?.removeAll { $0.record.replacement?.oldOrderID.lowercased() == id.lowercased() }
+            if metadata.trocasSoltas?.isEmpty == true { metadata.trocasSoltas = nil }
+        }
     }
 
     /// As da EVM que tem cancelamento na rede, sem as que executaram ou cuja gemea executou, como no iOS.
@@ -707,6 +733,7 @@ final class Ordens: @unchecked Sendable {
         var retrato = retratoSemFaixa()
         // Fora da trava da lista: a faixa le os registros da sessao e a tela do lote.
         retrato.recriar = retrato.podeAssinar ? RenovacaoEmLote.faixa() : nil
+        retrato.soltas = Self.soltas()
         return retrato
     }
 
