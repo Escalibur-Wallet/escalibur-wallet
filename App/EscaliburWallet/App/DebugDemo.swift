@@ -370,11 +370,16 @@ enum DebugDemo {
                                    record(2, buy: weth, sold: 250, minimum: BigUInt(100_000_000_000_000_000), venue: .both),
                                    record(3, buy: cbbtc, sold: 500, minimum: BigUInt(500_000), venue: .cow)]
                     session.metadata.limitRenewals = (session.metadata.limitRenewals ?? []) + waiting
+                    // Pedido do dono de 17/12/2026: uma das que nao foram renovadas compra um token fora da lista (o DEGEN na Base),
+                    // conhecido so pela lista dos ja negociados (na memoria), para a linha mostrar a moeda e o valor dele.
+                    let degen = Asset(chainID: Chain.base.id, kind: .token(contract: "0x4ed4E862860beD51a9570b96d89aF5E1B0Efefed"),
+                                      symbol: "DEGEN", name: "Degen", decimals: 18, coingeckoID: nil, isStablecoin: false, origin: .discovered)
+                    session.metadata.tradedAssets = [degen] + (session.metadata.tradedAssets ?? []).filter { $0.id != degen.id }
                     session.metadata.droppedReplacements = [
                         DroppedReplacement(record: record(4, buy: weth, sold: 300, minimum: BigUInt(110_000_000_000_000_000), venue: .cow),
                                            reason: CancellationWait.replacementExpired, at: Date(),
                                            oldState: RenewOldOrderState.of(verdict: CancellationWait.replacementExpired).rawValue),
-                        DroppedReplacement(record: record(5, buy: cbbtc, sold: 120, minimum: BigUInt(120_000), venue: .cow),
+                        DroppedReplacement(record: record(5, buy: degen, sold: 120, minimum: BigUInt(40_000) * BigUInt(1_000_000_000_000_000_000), venue: .cow),
                                            reason: CancellationWait.replacementUnproven, at: Date().addingTimeInterval(-60)),
                     ]
                     LimitRenewalCenter.shared.previewReplacements(checking: [waiting[2].replacement?.oldOrderID.lowercased() ?? ""])

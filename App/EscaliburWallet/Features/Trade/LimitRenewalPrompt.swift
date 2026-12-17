@@ -93,7 +93,8 @@ struct LimitRenewalPrompts: ViewModifier {
                 }
                 Button(String(localized: "Agora não"), role: .cancel) { center.postponedReplacements.insert(record.orderID) }
             } message: { record in
-                let order = center.resumeCheck(record, session: session, portfolio: portfolio)?.1 ?? ""
+                // Pedido do dono de 17/12/2026: sem as duas moedas resolvidas, a linha do cartao (o contrato curto), nunca vazio.
+                let order = center.describe(record, session: session, portfolio: portfolio)
                 let base = order + "\n\n" + String(localized: "A ordem nova abre na revisão, com tudo conferido de novo. Nada é criado sem você.")
                 Text(session.selectedWallet?.isCold == true ? base + "\n\n" + LimitReplacements.coldNote : base)
             }

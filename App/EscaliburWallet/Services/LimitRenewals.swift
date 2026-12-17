@@ -231,7 +231,32 @@ final class LimitRenewalCenter {
                 throw error
             }
         }
+        // Pedido do dono de 17/12/2026: as moedas da ordem nova ficam guardadas com o registro (nome, simbolo, casas e logo de
+        // quem esta fora da lista), para o cartao e a pergunta mostrarem a logo e o valor mesmo sem o saldo do token.
+        rememberAssets([next.sell, next.buy], wallet: next.walletID, session: session)
         return record.replacement?.savedAt ?? Date()
+    }
+
+    /// Pedido do dono de 17/12/2026: as moedas fora da lista de um registro de troca, guardadas na lista dos tokens ja negociados
+    /// (`TradedAssets.remember`: nome, simbolo, casas e logo; a da fria so na sessao). So as que ainda nao estao la: nada e
+    /// gravado de novo a toa. O registro (`LimitRenewal`, do Kit) guarda so os ids; e por aqui que a linha resolve as moedas.
+    func rememberAssets(_ assets: [Asset], wallet: UUID, session: AppSession) {
+        let known = Set((session.metadata.tradedAssets ?? []).map(\.id))
+        let fresh = assets.filter { $0.origin != nil && !known.contains($0.id) }
+        guard !fresh.isEmpty, session.phase == .unlocked else { return }
+        TradedAssets.remember(fresh, session: session, wallet: wallet)
+    }
+
+    /// O que o registro vende e o minimo, para a pergunta da raiz: o texto da conferencia de preco (`resumeCheck`) ou, sem as
+    /// duas moedas resolvidas, a linha do cartao (o contrato curto no lugar da moeda que o app nao conhece).
+    func describe(_ record: LimitRenewal, session: AppSession, portfolio: Portfolio) -> String {
+        if let text = resumeCheck(record, session: session, portfolio: portfolio)?.1 { return text }
+        guard let chain = Chain.all.first(where: { $0.id == record.chainID }) else { return "" }
+        let sell = RenewAllOrder.amount(record.amountIn, Self.resolved(record.sellAssetID, chain: chain, session: session, portfolio: portfolio),
+                                        id: record.sellAssetID, chain: chain)
+        let buy = RenewAllOrder.amount(record.minimumOut, Self.resolved(record.buyAssetID, chain: chain, session: session, portfolio: portfolio),
+                                       id: record.buyAssetID, chain: chain)
+        return String(localized: "Vende \(sell) na \(chain.name)") + "\n" + String(localized: "por no mínimo \(buy)")
     }
 
     /// Pentest de 15/12/2026, N1 e M1: o texto da recusa quando a ordem (ou a irma) esta numa troca em curso (o registro, de
@@ -729,8 +754,8 @@ final class LimitRenewalCenter {
     /// M3: a ordem nova comparada com o preco de agora (os precos da carteira, na moeda do dono).
     func resumeCheck(_ record: LimitRenewal, session: AppSession, portfolio: Portfolio) -> (LimitResumeCheck, String)? {
         guard let chain = Chain.all.first(where: { $0.id == record.chainID }),
-              let sell = TradedAssets.resolve(record.sellAssetID, listed: Self.listed(record.sellAssetID, chain: chain), chain: chain, session: session, portfolio: portfolio),
-              let buy = TradedAssets.resolve(record.buyAssetID, listed: Self.listed(record.buyAssetID, chain: chain), chain: chain, session: session, portfolio: portfolio)
+              let sell = Self.resolved(record.sellAssetID, chain: chain, session: session, portfolio: portfolio),
+              let buy = Self.resolved(record.buyAssetID, chain: chain, session: session, portfolio: portfolio)
         else { return nil }
         let price = { (asset: Asset) in asset.coingeckoID.flatMap { portfolio.firmQuote(coingeckoID: $0)?.price } }
         let check = LimitResumeCheck.of(amountIn: record.amountIn, minimumOut: record.minimumOut, sellDecimals: sell.decimals,

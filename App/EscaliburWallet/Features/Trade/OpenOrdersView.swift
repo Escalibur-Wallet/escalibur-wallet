@@ -633,14 +633,16 @@ struct OpenOrdersSection: View {
     }
 
     /// A linha de uma troca, como a das ordens abertas (as duas moedas, o valor, o minimo, o preco).
+    ///
+    /// Pedido do dono de 17/12/2026: as moedas pelo mesmo caminho das ordens abertas e do lote (`LimitRenewalCenter.resolved`:
+    /// a lista, os tokens adicionados, o que a carteira tem, os ja negociados, onde o registro guarda as moedas ao nascer), com a
+    /// logo e o valor. Sem moeda resolvida, o contrato curto (`sellID`, `buyID`) no lugar de "um token fora da lista".
     private func renewRow(_ record: LimitRenewal) -> RenewAllOrder? {
         guard let chain = Chain.all.first(where: { $0.id == record.chainID }) else { return nil }
-        let asset = { (id: String) in
-            TradedAssets.resolve(id, listed: LimitRenewalCenter.listed(id, chain: chain), chain: chain, session: session, portfolio: portfolio)
-        }
+        let asset = { (id: String) in LimitRenewalCenter.resolved(id, chain: chain, session: session, portfolio: portfolio) }
         return RenewAllOrder(id: record.replacement?.oldOrderID.lowercased() ?? record.orderID, chain: chain, sell: asset(record.sellAssetID),
                              buy: asset(record.buyAssetID), amount: record.amountIn, minimum: record.minimumOut,
-                             orders: RenewBatchDriver.oldOrders(record) == 2 ? 2 : 1)
+                             orders: RenewBatchDriver.oldOrders(record) == 2 ? 2 : 1, sellID: record.sellAssetID, buyID: record.buyAssetID)
     }
 
     /// "Criar agora": na quente, a tela do lote na criacao (as que ainda confirmam esperam no envio); na fria, a revisao de

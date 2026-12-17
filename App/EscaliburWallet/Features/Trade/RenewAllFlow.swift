@@ -46,6 +46,26 @@ struct RenewAllOrder: Equatable, Identifiable {
     /// Auditoria de 16/12/2026: o que a ordem assina alem dela, na revisao das novas: cada autorizacao (`approve`) do plano,
     /// com o token, o valor exato e quem pode gastar, como na revisao de uma ordem so.
     var lines: [String] = []
+    /// Os ids das duas moedas (`Chain:contrato`), para a linha de uma moeda que o app nao resolve: o contrato curto no lugar
+    /// de "um token fora da lista" (pedido do dono, 17/12/2026). nil: so a moeda resolvida conta.
+    var sellID: String? = nil
+    var buyID: String? = nil
+
+    /// O valor e a moeda da linha: com a moeda resolvida, o valor e o simbolo; sem ela, o contrato curto (sem as casas, nenhum
+    /// valor e dito); sem contrato, "um token fora da lista".
+    static func amount(_ value: BigUInt, _ asset: Asset?, id: String?, chain: Chain) -> String {
+        if asset == nil, let contract = id.flatMap({ contract(of: $0, chain: chain) }) { return Fmt.address(contract, chain: chain) }
+        return OpenOrdersSection.amount(value, asset)
+    }
+
+    /// O contrato de um id de token desta rede (`base:0x...`); nil na moeda da rede e no ativo emitido (codigo e emissor).
+    static func contract(of id: String, chain: Chain) -> String? {
+        let prefix = chain.id + ":"
+        guard id.hasPrefix(prefix) else { return nil }
+        let rest = String(id.dropFirst(prefix.count))
+        guard !rest.isEmpty, rest != "native", !rest.contains(":") else { return nil }
+        return rest
+    }
 }
 
 /// Quantas ordens novas de uma rede saem com este prazo (em dias).
@@ -865,9 +885,10 @@ struct RenewOrderRow: View {
         HStack(spacing: Space.sm) {
             RenewPairLogos(sell: order.sell, buy: order.buy, chain: order.chain)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Vende \(OpenOrdersSection.amount(order.amount, order.sell)) na \(order.chain.name)")
+                Text("Vende \(RenewAllOrder.amount(order.amount, order.sell, id: order.sellID, chain: order.chain)) na \(order.chain.name)")
                     .typeStyle(.row).foregroundStyle(Palette.ink)
-                Text("por no mínimo \(OpenOrdersSection.amount(order.minimum, order.buy))").typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                Text("por no mínimo \(RenewAllOrder.amount(order.minimum, order.buy, id: order.buyID, chain: order.chain))")
+                    .typeStyle(.note).foregroundStyle(Palette.inkSoft)
                 if let price = OpenOrdersSection.limitPrice(sold: order.amount, minimum: order.minimum, sell: order.sell, buy: order.buy) {
                     Text(price).typeStyle(.note).foregroundStyle(Palette.inkSoft).lineLimit(1).minimumScaleFactor(0.8)
                 }
@@ -1443,13 +1464,23 @@ final class RenewAllRunner {
         TradedAssets.resolve(id, listed: LimitRenewalCenter.listed(id, chain: chain), chain: chain, session: session, portfolio: portfolio)
     }
 
+    /// Pedido do dono de 17/12/2026: as moedas fora da lista dos registros que este lote gravou ficam guardadas com eles
+    /// (`LimitRenewalCenter.rememberAssets`), para o cartao da lista de ordens e a pergunta mostrarem a logo e o valor depois,
+    /// mesmo sem o saldo do token. So as das linhas deste lote (`plan`), e so as dos registros desta carteira.
+    private func rememberRecordAssets() {
+        guard let walletID else { return }
+        let ids = Set((session.metadata.limitRenewals ?? []).filter { $0.walletID == walletID }.flatMap { [$0.sellAssetID, $0.buyAssetID] })
+        let assets = (plan?.networks.flatMap(\.creates).flatMap { [$0.sell, $0.buy] } ?? []).filter { ids.contains($0.id) }
+        LimitRenewalCenter.shared.rememberAssets(assets, wallet: walletID, session: session)
+    }
+
     // MARK: Linhas
 
     private func order(_ record: LimitRenewal) -> RenewAllOrder? {
         guard let chain = Chain.all.first(where: { $0.id == record.chainID }) else { return nil }
         return RenewAllOrder(id: record.replacement?.oldOrderID ?? record.orderID, chain: chain, sell: asset(record.sellAssetID, chain: chain),
                              buy: asset(record.buyAssetID, chain: chain), amount: record.amountIn, minimum: record.minimumOut,
-                             orders: RenewBatchDriver.oldOrders(record) == 2 ? 2 : 1)
+                             orders: RenewBatchDriver.oldOrders(record) == 2 ? 2 : 1, sellID: record.sellAssetID, buyID: record.buyAssetID)
     }
 
     private func order(_ create: RenewCreate, detail: String? = nil, notes: [String] = []) -> RenewAllOrder {
@@ -1464,7 +1495,7 @@ final class RenewAllRunner {
         let lead = row.lead
         return RenewAllOrder(id: row.id, chain: lead.chain, sell: lead.sell ?? asset(lead.sellAssetID, chain: lead.chain),
                              buy: lead.buy ?? asset(lead.buyAssetID, chain: lead.chain), amount: lead.remainingSell, minimum: lead.minimumBuy,
-                             orders: row.orders.count)
+                             orders: row.orders.count, sellID: lead.sellAssetID, buyID: lead.buyAssetID)
     }
 
     /// A antiga como linha (do registro guardado; sem ele, so o id).
@@ -2862,6 +2893,7 @@ final class RenewAllRunner {
                 try await MainActor.run {
                     try Self.update(transform, session: session)
                     self?.noteForLock()
+                    self?.rememberRecordAssets()
                 }
             },
             // M2: a assinatura so abre com o passo ainda valendo (a tela aberta, destravado, sem ter travado desde o toque).
