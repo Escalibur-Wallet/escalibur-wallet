@@ -193,6 +193,8 @@ final class Portfolio {
     private(set) var bitcoinPrices: [String: Double] = [:]
 
     private var walletID: UUID?
+    /// A carteira cujos saldos estao em `balances` (a soma de todas as carteiras le a da tela daqui, e as outras do cache).
+    var shownWalletID: UUID? { walletID }
     /// Carteiras cujos saldos ja foram lidos da rede nesta sessao.
     private var refreshedIDs: Set<UUID> = []
 

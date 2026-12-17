@@ -196,3 +196,33 @@ enum WalletsAggregate {
         return (rows.sorted { ($0.fiatValue ?? 0) > ($1.fiatValue ?? 0) }, shares)
     }
 }
+
+extension WalletsAggregate {
+    /// A soma de agora: a carteira da tela com os saldos dela na memoria (`Portfolio.balances`), as outras com o cache, e os
+    /// precos da tela para todas.
+    @MainActor
+    static func current(session: AppSession, portfolio: Portfolio, loader: AllWalletsLoader, now: Date = Date()) -> Result {
+        let shown = portfolio.shownWalletID
+        let inputs = session.metadata.wallets.map { wallet -> Input in
+            let traded = session.metadata.tradedIDs(for: wallet.id)
+            if wallet.id == shown {
+                return Input(wallet: wallet, balances: portfolio.balances, traded: traded, loading: portfolio.readingBalances,
+                             failed: portfolio.offline || !portfolio.failedChains.isEmpty)
+            }
+            let cached = session.metadata.balanceCache[wallet.id] ?? [:]
+            return Input(wallet: wallet, balances: cached, traded: traded, loading: loader.reading == wallet.id,
+                         failed: loader.failed.contains(wallet.id))
+        }
+        return build(inputs, customIDs: Set(session.metadata.customTokens.map(\.id)), recognized: session.metadata.recognizedTokens ?? [:],
+                     catalog: EmbeddedCatalog.loaded, now: now) { portfolio.rowQuote(for: $0, now: now) }
+    }
+
+    /// A idade do ultimo saldo lido de uma carteira: "lida agora", "lida há 12 min", "lida há 3 h", "lida há 2 dias".
+    static func age(_ date: Date, now: Date = Date()) -> String {
+        let seconds = max(0, now.timeIntervalSince(date))
+        if seconds < 60 { return String(localized: "lida agora") }
+        if seconds < 3_600 { return String(localized: "lida há \(Int(seconds / 60)) min") }
+        if seconds < 48 * 3_600 { return String(localized: "lida há \(Int(seconds / 3_600)) h") }
+        return String(localized: "lida há \(Int(seconds / 86_400)) dias")
+    }
+}

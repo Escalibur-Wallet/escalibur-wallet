@@ -28,6 +28,12 @@ struct WalletHomeView: View {
 
     var body: some View {
         NavigationStack(path: Bindable(router).walletPath) {
+            Group {
+            // "Todas as carteiras" (17/12/2026): a soma de todas, na mesma pilha. A carteira de baixo continua escolhida, e o
+            // detalhe de um ativo, o Receber e o Enviar seguem por ela.
+            if session.allWalletsMode {
+                AllWalletsHomeView(switching: $switching, receiving: $receiving)
+            } else {
             ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -92,6 +98,9 @@ struct WalletHomeView: View {
             .background(Palette.void.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .statusBarBackdrop()
+            }
+            }
+            }
             .navigationDestination(for: PortfolioRow.self) { row in
                 AssetDetailView(row: row)
             }
@@ -99,7 +108,6 @@ struct WalletHomeView: View {
                 OtherTokenDetailView(holding: holding)
             }
             .navigationDestination(for: ManageAssetsRoute.self) { _ in ManageAssetsView() }
-            }
         }
         #if DEBUG
         // As telas que nao dependem do saldo abrem logo, depois de a Carteira assentar: a
@@ -613,6 +621,8 @@ struct AssetRowView: View {
     var awaitingPrice = false
     /// A consulta dos precos da lista nao respondeu: "nao carregou", e nao "sem preco" (puxar a lista tenta de novo).
     var priceFailed = false
+    /// Uma nota curta ao lado do simbolo ("em 2 carteiras", em Todas as carteiras).
+    var note: String? = nil
 
     private var shownUnit: Fmt.DisplayUnit { rate != nil ? (unit ?? Fmt.DisplayUnit(currency)) : Fmt.DisplayUnit(currency) }
     private func shown(_ value: Double) -> Double { value * (rate ?? 1) }
@@ -632,7 +642,10 @@ struct AssetRowView: View {
         HStack(spacing: Space.sm) {
             logo
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: row.symbol).typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(1)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(verbatim: row.symbol).typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(1)
+                    if let note { Text(note).typeStyle(.label).foregroundStyle(Palette.inkMuted).lineLimit(1) }
+                }
                 HStack(spacing: 6) {
                     if row.isCustom { TokenBadge(row.imitatesKnown ? .suspicious : .custom) }
                     priceAndChange
@@ -653,6 +666,7 @@ struct AssetRowView: View {
                 logo
                 Text(verbatim: row.symbol).typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(1)
                 if row.isCustom { TokenBadge(row.imitatesKnown ? .suspicious : .custom) }
+                if let note { Text(note).typeStyle(.label).foregroundStyle(Palette.inkMuted) }
             }
             fiatValue
             amount

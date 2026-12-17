@@ -40,6 +40,9 @@ final class Router {
 
     func present(_ flow: Flow) { self.flow = flow }
 
+    /// O motivo do Trocar apagado em "Todas as carteiras": a troca le e assina uma carteira so.
+    static var tradeLockedReason: String { String(localized: "Trocar funciona em uma carteira por vez. Escolha uma carteira.") }
+
     /// Comprar, Vender e Trocar de uma moeda (a pagina do Mercado, o detalhe da Carteira, o token fora da lista): a propria aba
     /// Trocar, sempre na troca imediata, com a moeda ja escolhida do lado certo (pedido do dono, 15/12/2026: "deve simplesmente
     /// abrir o swap"). O modo muda aqui, na hora, e nao depende de a aba ler a escolha: deixada no Limite ou na Ponte, ela podia

@@ -75,6 +75,7 @@
 		24B389A5CA9D884E101BDD46 /* CalculatorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46D887CE5E41B88A6BD196F4 /* CalculatorView.swift */; };
 		268378FE90CA1E00D3B2BF7A /* ActivityView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCC223F64D98A451F9C2AFD2 /* ActivityView.swift */; };
 		26ABABDDB73200E71CD0D50F /* WalletHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E3E554F1FF4F3B1B0A077A6 /* WalletHomeView.swift */; };
+		72BD71341EEA809D684694E4 /* AllWalletsHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1163654A3401D71C86D3D84 /* AllWalletsHomeView.swift */; };
 		271A5135782331B746AC5833 /* VoiceGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = C114911EA7725CA6C7171D11 /* VoiceGate.swift */; };
 		2738A11F981A29CD70B74543 /* PasswordCost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09712057581F9378B87996C5 /* PasswordCost.swift */; };
 		27B4E959438B7D8C976FB0DD /* DeviceIntegrity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5ECD2EB5627AA912E7957E4 /* DeviceIntegrity.swift */; };
@@ -411,6 +412,7 @@
 		BA5AD1947A82E4CFD7F0B75D /* MarketFacts.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAE7F2431E841450CA0BCE4D /* MarketFacts.swift */; };
 		BA67E5A656F3EABF6DD81757 /* bitcoin-borda.jpg in Resources */ = {isa = PBXBuildFile; fileRef = 80598DF1B8B49EF8C6EA3EB3 /* bitcoin-borda.jpg */; };
 		BBD3A99CDFA5A1CA16CC5AD9 /* WalletHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E3E554F1FF4F3B1B0A077A6 /* WalletHomeView.swift */; };
+		4E18BF0BBA7A343C2B9403D6 /* AllWalletsHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1163654A3401D71C86D3D84 /* AllWalletsHomeView.swift */; };
 		BE0B9CA8D54B77E5D146EB81 /* Offload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93F82527B4657BCDFC2DA884 /* Offload.swift */; };
 		BE1C31E2FF3088848B54C7EF /* BridgeTronTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C6A8431A9E5991DF29C0D3D /* BridgeTronTests.swift */; };
 		BE52EC4407B570755E5B70C7 /* AssetDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AB2C6C888DAF848A575AD7A /* AssetDetailView.swift */; };
@@ -541,6 +543,7 @@
 		F3E1FDB8F251CF56031EA047 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E67A652A823737F6EAC7745 /* RootView.swift */; };
 		F442789E52824CD5BF6184A6 /* CoinDetailTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D40F7F537F7FF07C6720903 /* CoinDetailTests.swift */; };
 		F53221FAE30F6F3383BBE466 /* WalletHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E3E554F1FF4F3B1B0A077A6 /* WalletHomeView.swift */; };
+		06E2E2995544E722B14AA5A9 /* AllWalletsHomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1163654A3401D71C86D3D84 /* AllWalletsHomeView.swift */; };
 		F53604CFC0EA8291A040E3F1 /* PriceAlertsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D13BB44FB767203C255AC794 /* PriceAlertsView.swift */; };
 		F5AF617A0583EFFBDA6F2945 /* PriceAlertsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB59914FCB0FFE63BC9FF2AE /* PriceAlertsTests.swift */; };
 		F5EC5DFE0A5FECD6FF4C6935 /* SliderLookTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 181F92A204322FBD6A14F483 /* SliderLookTests.swift */; };
@@ -613,6 +616,7 @@
 		0AB2C6C888DAF848A575AD7A /* AssetDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssetDetailView.swift; sourceTree = "<group>"; };
 		0BAD724431DF1B7C99C5C031 /* ActivityEmptyArt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityEmptyArt.swift; sourceTree = "<group>"; };
 		0E3E554F1FF4F3B1B0A077A6 /* WalletHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalletHomeView.swift; sourceTree = "<group>"; };
+		F1163654A3401D71C86D3D84 /* AllWalletsHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AllWalletsHomeView.swift; sourceTree = "<group>"; };
 		0EAD394919AC13D66F692817 /* CalculatorEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CalculatorEngineTests.swift; sourceTree = "<group>"; };
 		0F3FC7ED2F0ACB292691CA0A /* EnvelopeFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EnvelopeFlowTests.swift; sourceTree = "<group>"; };
 		0F76C16D398D30B3A8C5C1C6 /* voz-outra.m4a */ = {isa = PBXFileReference; path = "voz-outra.m4a"; sourceTree = "<group>"; };
@@ -993,6 +997,7 @@
 				2EC9A98DB32F891A29BDD3AC /* OtherTokens.swift */,
 				BEDF5B057ACFC03FB7CA324E /* PriceChart.swift */,
 				0E3E554F1FF4F3B1B0A077A6 /* WalletHomeView.swift */,
+				F1163654A3401D71C86D3D84 /* AllWalletsHomeView.swift */,
 			);
 			path = Wallet;
 			sourceTree = "<group>";
@@ -1886,6 +1891,7 @@
 				80D0907263ED106A37049DA6 /* VoiceListeningPanel.swift in Sources */,
 				47A860C847266F12D14C2972 /* VoiceSettingsView.swift in Sources */,
 				BBD3A99CDFA5A1CA16CC5AD9 /* WalletHomeView.swift in Sources */,
+				4E18BF0BBA7A343C2B9403D6 /* AllWalletsHomeView.swift in Sources */,
 				3DCB95039AFA47033930013F /* WalletOrbit.swift in Sources */,
 				1D2A7C12A3CB8B47D38C76D9 /* WatchAddressView.swift in Sources */,
 				2B7D1924584F59B5A34E21BF /* WelcomeHero.swift in Sources */,
@@ -2060,6 +2066,7 @@
 				2BAE7BAE0F581BD02FCA5F1C /* VoiceListeningPanel.swift in Sources */,
 				A4C24692988A725BFA6A8CED /* VoiceSettingsView.swift in Sources */,
 				F53221FAE30F6F3383BBE466 /* WalletHomeView.swift in Sources */,
+				06E2E2995544E722B14AA5A9 /* AllWalletsHomeView.swift in Sources */,
 				B653ECCF0B36DD9B8F6AFD07 /* WalletOrbit.swift in Sources */,
 				A8D733D75AB383F946E8F341 /* WatchAddressView.swift in Sources */,
 				DFD062AA375B027E73C2210B /* WelcomeHero.swift in Sources */,
@@ -2204,6 +2211,7 @@
 				A39D66D49D46DDDF65FF9C8A /* VoiceListeningPanel.swift in Sources */,
 				94DBFEF727803296C21B8924 /* VoiceSettingsView.swift in Sources */,
 				26ABABDDB73200E71CD0D50F /* WalletHomeView.swift in Sources */,
+				72BD71341EEA809D684694E4 /* AllWalletsHomeView.swift in Sources */,
 				2D73A0117C1A454535DEA85B /* WalletOrbit.swift in Sources */,
 				018964FF48D0175DEDF8AB78 /* WatchAddressView.swift in Sources */,
 				55E1A31667016B97FD8AD742 /* WelcomeHero.swift in Sources */,
