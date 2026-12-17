@@ -126,7 +126,10 @@ enum ContratosInstalados {
         for (rede, _) in itens { gravar(Linha(rede, estado: "conferindo"), carteira: carteira.id, conferencia: numero) }
         avisar()
         var indice = 0
-        while indice < itens.count, !Task.isCancelled, vale() {
+        // M3 (17/12/2026): o intervalo da troca. Sem a licenca (outra carteira escolhida na espera), nada sai.
+        let licenca = await IntervaloDaTroca.shared.licenca(carteira, enquanto: vale)
+        defer { IntervaloDaTroca.shared.terminou(licenca) }
+        while licenca != nil, indice < itens.count, !Task.isCancelled, vale() {
             let lote = Array(itens[indice..<min(indice + 3, itens.count)])
             indice += lote.count
             await withTaskGroup(of: Linha.self) { grupo in

@@ -92,14 +92,21 @@ final class Ponte: @unchecked Sendable {
     /// O travar tira da memoria o que o dono montou na ponte (valor, redes, moeda, cotacoes, revisao, plano, o andamento lido),
     /// salvo com o deposito em voo (transmitindo, ou incerto com o reenvio dos mesmos bytes): esse fica inteiro e sai quando o
     /// envio termina com o app travado (`avisar`), ou na primeira leitura depois de destravar.
-    func esquecerAoTravar() { trava.withLock { limparSePuder(marcar: true) } }
+    /// `tudo` (L6 da auditoria de 17/12/2026, o apagar tudo): sem a excecao do deposito em voo.
+    func esquecerAoTravar(tudo: Bool = false) { trava.withLock { limparSePuder(marcar: true, tudo: tudo) } }
 
     private var limparAoTerminar = false
 
     /// Chamar com a trava.
-    private func limparSePuder(marcar: Bool = false) {
+    private func limparSePuder(marcar: Bool = false, tudo: Bool = false) {
         guard marcar || limparAoTerminar else { return }
-        guard etapa != .enviando, etapa != .incerta else {
+        // L3 da auditoria de 17/12/2026: o deposito terminou com o app ja destravado: o resultado (enviada, incerta com o reenvio)
+        // fica para a tela; so o travar seguinte limpa.
+        if !marcar, Sessao.shared.fase == .unlocked, [.enviada, .incerta].contains(etapa) {
+            limparAoTerminar = false
+            return
+        }
+        guard tudo || (etapa != .enviando && etapa != .incerta) else {
             limparAoTerminar = true
             return
         }
@@ -323,6 +330,16 @@ final class Ponte: @unchecked Sendable {
             trava.withLock { if pedida == chave { erro = falha } }
             return
         }
+        // M3 (17/12/2026): a cotacao leva o endereco da conta: o intervalo da troca, com a carteira ainda escolhida. Sem a licenca,
+        // nada sai, e a tela cota de novo na proxima mudanca.
+        guard let escolhida = Sessao.shared.metadata.selectedWallet,
+              let licenca = await IntervaloDaTroca.shared.licenca(escolhida, enquanto: {
+                  Sessao.shared.fase == .unlocked && Sessao.shared.metadata.selectedWalletID == escolhida.id
+              }) else {
+            trava.withLock { if pedida == chave { cotando = false } }
+            return
+        }
+        defer { IntervaloDaTroca.shared.terminou(licenca) }
         do {
             let novas = try await BridgeEngine.shared.quotes(intencao)
             trava.withLock {
@@ -617,6 +634,10 @@ final class Ponte: @unchecked Sendable {
     }
 
     private func transmitir(_ assinado: [SignedTransaction], plano: SigningPlan, cotada: ValidatedBridgeQuote, numero: Int) async {
+        // M3 (17/12/2026): o envio em voo nao espera o intervalo da troca (a excecao aceita), mas conta como trafego da carteira
+        // dele: a carteira com passphrase aberta no meio espera ele terminar (ate 10 s) e mais 1,5 s.
+        let contada = IntervaloDaTroca.shared.contar(carteira: plano.walletID)
+        defer { IntervaloDaTroca.shared.terminou(contada) }
         guard trava.withLock({ () -> Bool in
             guard rodada == numero else { return false }
             etapa = .enviando

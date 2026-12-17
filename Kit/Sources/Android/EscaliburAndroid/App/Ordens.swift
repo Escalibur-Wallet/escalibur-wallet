@@ -201,10 +201,14 @@ final class Ordens: @unchecked Sendable {
     /// rede pelas transacoes desta.
     private var transacoesDeCancelamento: [String: (transacao: String, rede: Chain, carteira: UUID?)] = [:]
 
+    /// L5 (17/12/2026): de que carteira e cada cancelamento marcado (tambem o fora da cadeia, sem transacao).
+    private var donoDoCancelamento: [String: UUID] = [:]
+
     func marcarCancelando(_ id: String, transacao: String? = nil, rede: Chain? = nil, carteira: UUID? = nil) {
         let dona = carteira ?? Sessao.shared.metadata.selectedWalletID
         trava.withLock {
             cancelando[id] = Date()
+            donoDoCancelamento[id] = dona
             if let transacao, let rede { transacoesDeCancelamento[id] = (transacao, rede, dona) }
         }
     }
@@ -337,6 +341,7 @@ final class Ordens: @unchecked Sendable {
             if !manterEnvioEmVoo {
                 assinadas = [:]
                 cancelando = [:]
+                donoDoCancelamento = [:]
                 transacoesDeCancelamento = [:]
             }
         }
@@ -444,6 +449,12 @@ final class Ordens: @unchecked Sendable {
         }
         // A 1inch so na conta que ja a usou nesta rede (pentest de 29/11/2026), como no iOS.
         let usaUmInch = carteira.usesOneInch(on: rede)
+        // M3 (17/12/2026): o intervalo da troca, com a carteira ainda escolhida.
+        let dona = carteira.id
+        guard let licenca = await IntervaloDaTroca.shared.licenca(carteira, enquanto: {
+            Sessao.shared.fase == .unlocked && Sessao.shared.metadata.selectedWalletID == dona
+        }) else { return }
+        defer { IntervaloDaTroca.shared.terminou(licenca) }
         guard let leitura = try? await motor.openOrders(account: conta, includeOneInch: usaUmInch, twins: gemeas, oneInchRecords: registros) else {
             // A leitura inteira falhou: com uma certa desta chave guardada, ela fica; sem nenhuma, a tela diz que o reservado nao
             // foi lido (antes ficava zero, calado).
@@ -603,7 +614,10 @@ final class Ordens: @unchecked Sendable {
                 naoLidasDesde = [:]
                 umInchListadas = []
                 terminadas = []
-                cancelando = [:]
+                // L5 da auditoria de 17/12/2026: o cancelamento em voo desta carteira, guardado no travar, fica: sem ele a ordem
+                // voltava como aberta e um segundo cancelamento podia sair. So os da carteira (pela transacao anotada).
+                cancelando = cancelando.filter { (donoDoCancelamento[$0.key] ?? transacoesDeCancelamento[$0.key]?.carteira) == carteira.id }
+                donoDoCancelamento = donoDoCancelamento.filter { cancelando[$0.key] != nil }
             }
             if inicial {
                 terminadas = []
@@ -629,6 +643,8 @@ final class Ordens: @unchecked Sendable {
             // cancelamento na rede sem depender da API da 1inch.
             registrosPorRede[rede.id] = registrosDaUmInch.filter { $0.walletID == carteira.id && $0.chainID == rede.id }
         }
+        // L1 da auditoria de 17/12/2026: a carteira conferida de novo depois de `conferirCancelamentos`, antes do lote de leituras.
+        guard aindaEla() else { return }
         let resultados = await withTaskGroup(of: (Chain, OpenOrdersRead?).self) { grupo in
             for (rede, motor, conta) in alvos {
                 let comUmInch = carteira.usesOneInch(on: rede)
@@ -764,7 +780,7 @@ final class Ordens: @unchecked Sendable {
         }
         if let antesDoFim { avisarSeMudou(antesDoFim) }
         guard antesDoFim != nil, aindaEla() else { return }
-        await lerFaixasDasSoltas(carteira)
+        await lerFaixasDasSoltas(carteira, vez: vez)
         // A oferta de reduzir ou remover a autorizacao que ficou acima das ordens abertas saiu do app (decisao do dono,
         // 17/12/2026): nenhuma leitura da autorizacao aqui.
         // M4: abrir a lista de ordens tambem confere as trocas em curso (a pergunta vem pela mesma da abertura). Bug hunt 2: sem
@@ -970,16 +986,19 @@ final class Ordens: @unchecked Sendable {
 
     /// M3: a faixa da 1inch de cada troca solta com parte na 1inch, lida nas duas fontes (estrita). Aberta, sem resposta, ou sem
     /// a faixa gravada: fica de fora (sem "Criar de novo"). A fechada nao reabre: so as ainda nao vistas fechadas sao lidas.
-    private func lerFaixasDasSoltas(_ carteira: WalletMeta) async {
+    /// L2 da auditoria de 17/12/2026: com a `vez` da leitura; outra carteira escolhida no meio, nada mais vai a rede nem e gravado.
+    private func lerFaixasDasSoltas(_ carteira: WalletMeta, vez: Sessao.Vez) async {
         let soltas = (Sessao.shared.metadata.trocasSoltas ?? []).filter { $0.record.walletID == carteira.id }
         var fechadas = trava.withLock { faixasFechadas }.intersection(soltas.map(\.antiga))
         for solta in soltas where !fechadas.contains(solta.antiga) {
+            guard Sessao.shared.aindaNa(vez) else { return }
             guard let troca = solta.record.replacement, Self.temParteNaUmInch(troca), solta.oldState != RenewOldOrderState.ended.rawValue,
                   solta.oldState != RenewOldOrderState.open.rawValue, let faixa = troca.oneInchSlot,
                   let rede = Chain.all.first(where: { $0.id == solta.record.chainID }), let motor = TradeEngines.engine(for: rede),
                   let conta = carteira.account(rede) else { continue }
             if let estado = try? await motor.oneInchSlotStateStrict(account: conta, slot: faixa), estado != .open { fechadas.insert(solta.antiga) }
         }
+        guard Sessao.shared.aindaNa(vez) else { return }
         trava.withLock { if carteiraID == carteira.id { faixasFechadas = fechadas } }
     }
 

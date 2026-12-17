@@ -363,18 +363,26 @@ final class Saldos: @unchecked Sendable {
             }
             // Outro pedido chegou durante esta leitura: le de novo a carteira escolhida AGORA. Antes so lia se ainda fosse a
             // mesma, e a carteira escolhida no meio de uma leitura da anterior nunca era lida (sweep de 17/12/2026).
+            // A conferencia do pedido e o fim da leitura na mesma trava (17/12/2026): o pedido que chegava entre as duas se perdia.
             let mais = trava.withLock { () -> Bool in
-                defer { pendente = false }
-                return pendente
+                guard pendente else {
+                    carregando = false
+                    return false
+                }
+                pendente = false
+                return true
             }
-            guard mais, let escolhida = Sessao.shared.metadata.selectedWallet, let vezAgora = Sessao.shared.vez,
-                  vezAgora.carteira == escolhida.id else { break }
+            guard mais else { break }
+            guard let escolhida = Sessao.shared.metadata.selectedWallet, let vezAgora = Sessao.shared.vez, vezAgora.carteira == escolhida.id else {
+                // Travado ou sem carteira: nada a ler.
+                trava.withLock {
+                    pendente = false
+                    carregando = false
+                }
+                break
+            }
             alvo = (escolhida, vezAgora)
             forcarAgora = true
-        }
-        trava.withLock {
-            pendente = false
-            carregando = false
         }
         emitir()
         // A fila de nonces desta carteira (o `pruneAll` do iOS): a transacao que confirmou com o app em segundo plano ou em

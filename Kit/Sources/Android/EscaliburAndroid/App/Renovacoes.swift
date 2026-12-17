@@ -27,13 +27,14 @@ enum Renovacoes {
     /// Deixadas para depois nesta abertura do app. L-7 (17/12/2026): guardadas so pela `marca` do id, e nao pelo id (o UID da
     /// CoW traz o endereco do dono, e o travar guarda estas listas de proposito).
     nonisolated(unsafe) private static var depois: Set<String> = []
-    /// O sal das marcas, sorteado uma vez por processo.
-    private static let salDasMarcas: [UInt8] = (try? SecureRandom.bytes(32)) ?? Array(repeating: 0, count: 32)
+    /// O sal das marcas, sorteado uma vez por processo. Sem o sorteio (17/12/2026), nil: nenhuma marca e guardada (o "Agora nao"
+    /// nao fica lembrado e a pergunta volta), em vez de um sal fixo que deixaria o id adivinhavel.
+    private static let salDasMarcas: [UInt8]? = try? SecureRandom.bytes(32)
 
     /// L-7: o resumo com sal do id de uma ordem (ou de um registro de troca) adiada: a lista guardada com o app travado nao
-    /// tem endereco.
-    private static func marca(_ id: String) -> String {
-        Hex.encode(Array(Hash.hmacSHA256(key: salDasMarcas, data: Array(id.utf8)).prefix(16)))
+    /// tem endereco. nil sem o sal.
+    private static func marca(_ id: String) -> String? {
+        salDasMarcas.map { Hex.encode(Array(Hash.hmacSHA256(key: $0, data: Array(id.utf8)).prefix(16))) }
     }
     /// Cada leitura sobe a geracao, e so a ultima grava: uma leitura da carteira de antes, ou de antes de travar, nao
     /// poe as vencidas dela na pergunta de outra (revisao da decima terceira passada).
@@ -100,6 +101,9 @@ enum Renovacoes {
                 trocasProntas = []
                 ultimaConferencia = nil
                 avisosDeTroca = []
+                // L9 (17/12/2026): os ids das tentativas vistas ausentes tambem. Sem a hora anotada, a proxima leitura anota de
+                // novo e o veredito "ausente" so vem na seguinte (`LimitReplacements.settle`): apagar so atrasa, nunca causa.
+                tentativasAusentes = [:]
                 if !travando {
                     depois = []
                     trocasAdiadas = []
@@ -225,7 +229,7 @@ enum Renovacoes {
         let carteira = Sessao.shared.metadata.selectedWalletID
         trava.withLock {
             trocarCarteiraDosAvisos(carteira)
-            _ = depois.insert(marca(id))
+            if let marcada = marca(id) { depois.insert(marcada) }
         }
     }
 
@@ -249,7 +253,7 @@ enum Renovacoes {
 
     /// A primeira vencida que o dono nao deixou para depois.
     static func pergunta() -> Pergunta? {
-        let pendentes = daEscolhida(trava.withLock { vencidas.filter { !depois.contains(marca($0.registro.orderID)) } })
+        let pendentes = daEscolhida(trava.withLock { vencidas.filter { registro in marca(registro.registro.orderID).map { !depois.contains($0) } ?? true } })
         guard let v = pendentes.first else { return nil }
         let quantia = Saldos.decimal(v.quantia, casas: v.vende.decimals)
         let alvo = quantia > 0 ? Saldos.decimal(v.minimo, casas: v.compra.decimals) / quantia : 0
@@ -755,7 +759,7 @@ enum Renovacoes {
         let dona = Sessao.shared.metadata.selectedWalletID
         return trava.withLock {
             trocasProntas.filter { registro in
-                registro.walletID == dona && !trocasAdiadas.contains(marca(registro.orderID))
+                registro.walletID == dona && (marca(registro.orderID).map { !trocasAdiadas.contains($0) } ?? true)
                     && emLote[registro.replacement?.oldOrderID.lowercased() ?? ""] == nil
             }
         }
@@ -783,7 +787,7 @@ enum Renovacoes {
         trava.withLock {
             trocarCarteiraDosAvisos(carteira)
             for registro in trocasProntas where ids.contains(registro.replacement?.oldOrderID.lowercased() ?? "") {
-                trocasAdiadas.insert(marca(registro.orderID))
+                if let marcada = marca(registro.orderID) { trocasAdiadas.insert(marcada) }
             }
         }
     }
@@ -815,7 +819,7 @@ enum Renovacoes {
         let carteira = Sessao.shared.metadata.selectedWalletID
         trava.withLock {
             trocarCarteiraDosAvisos(carteira)
-            _ = trocasAdiadas.insert(marca(id))
+            if let marcada = marca(id) { trocasAdiadas.insert(marcada) }
         }
     }
     static func desistirTroca(_ id: String) {

@@ -239,6 +239,9 @@ final class RenovacaoEmLote: @unchecked Sendable {
         let id: String
         /// Auditoria de 16/12/2026, P4: cresce a cada retrato; a tela ignora um mais velho que o que ja mostra.
         let versao: Int
+        /// O numero da tela que abriu este lote (dado ao abrir): antes da primeira resposta, a tela aceita os eventos com o numero
+        /// dela, e o andamento da chamada de abertura aparece (17/12/2026).
+        let tela: String
         /// P2: as antigas desta rodada, para a tela reabrir dos registros se o lote fechar sem ela.
         let antigas: [String]
         /// "montando", "cancelar", "andamento", "criar", "enviando", "resumo" ou "falhou".
@@ -453,7 +456,7 @@ final class RenovacaoEmLote: @unchecked Sendable {
             case .enviando(let e): etapa = "enviando"; titulo = Textos.t("Criando as ordens"); envio = e
             case .resumo(let r): etapa = "resumo"; titulo = Textos.t("Resumo"); resumo = r
             }
-            return Retrato(id: id.uuidString, versao: versao, antigas: minhas.sorted(), etapa: etapa, titulo: titulo, ocupado: ocupado, nota: nota, texto: texto, moedas: moedas,
+            return Retrato(id: id.uuidString, versao: versao, tela: tela_, antigas: minhas.sorted(), etapa: etapa, titulo: titulo, ocupado: ocupado, nota: nota, texto: texto, moedas: moedas,
                            cancelamento: cancelamento, andamento: andamento, criacao: criacao, envio: envio, resumo: resumo,
                            pedePassphrase: PortaDaPassphrase.precisa(carteira), nomeDaCarteira: carteira?.name ?? "",
                            semConferencia: PortaDaPassphrase.semConferencia(carteira), avisa: carteira.map { !$0.hasPassphrase } ?? false)
@@ -2781,6 +2784,10 @@ final class RenovacaoEmLote: @unchecked Sendable {
         defer { travaDoPasso.unlock() }
         let epoca = Sessao.shared.fase == .unlocked ? Sessao.shared.epocaAtual : nil
         travaDoRetrato.withLock { ocupado = true; nota = nil; parar = false; epocaDoPasso = epoca }
+        // M3 (17/12/2026): o passo do lote nao espera o intervalo da troca (a excecao aceita), mas conta como trafego da carteira
+        // dele: a carteira com passphrase aberta no meio espera ele terminar (ate 10 s) e mais 1,5 s.
+        let contada = IntervaloDaTroca.shared.contar(carteira: carteiraID)
+        defer { IntervaloDaTroca.shared.terminou(contada) }
         let tela = (try? esperar { await corpo(self) }) ?? .falhou(Textos.t("Não foi possível montar agora. Tente de novo."))
         travaDoRetrato.withLock { self.tela = tela; ocupado = false; ultimoContato = Date() }
         // 17/12/2026 (a ordem nas duas parada em "4 de 4" no Android): o fim do passo vai a tela tambem por evento, e nao so pela
@@ -2803,6 +2810,10 @@ final class RenovacaoEmLote: @unchecked Sendable {
         defer { travaDoPasso.unlock() }
         let epoca = Sessao.shared.fase == .unlocked ? Sessao.shared.epocaAtual : nil
         travaDoRetrato.withLock { ocupado = true; nota = nil; parar = false; epocaDoPasso = epoca }
+        // M3 (17/12/2026): o passo do lote nao espera o intervalo da troca (a excecao aceita), mas conta como trafego da carteira
+        // dele: a carteira com passphrase aberta no meio espera ele terminar (ate 10 s) e mais 1,5 s.
+        let contada = IntervaloDaTroca.shared.contar(carteira: carteiraID)
+        defer { IntervaloDaTroca.shared.terminou(contada) }
         let resultado = (try? esperar { Embrulho(await corpo(self)) })?.valor
             ?? (.falhou(Textos.t("Não foi possível montar agora. Tente de novo.")), nil)
         travaDoRetrato.withLock { tela = resultado.0; ocupado = false; ultimoContato = Date() }

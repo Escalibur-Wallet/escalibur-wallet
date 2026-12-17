@@ -487,8 +487,13 @@ final class Envio: @unchecked Sendable {
         }
         if comecar {
             let uso = wallet.utxoUsage[chain.id]
+            let carteira = wallet
             Task {
-                let lido = try? await ActivitySources.source(for: chain)?.history(chain: chain, account: conta, usage: uso)
+                // M3 (17/12/2026): o intervalo da troca. Sem a licenca (outra carteira escolhida na espera), nada sai, e o prazo da
+                // tela vale como sem resposta.
+                let lido = await IntervaloDaTroca.shared.comLicenca(carteira) {
+                    try? await ActivitySources.source(for: chain)?.history(chain: chain, account: conta, usage: uso)
+                }
                 if self.aplicarHistorico(lido, chain: chain) { self.avisar() }
             }
         }
@@ -1478,6 +1483,10 @@ final class Envio: @unchecked Sendable {
     /// Transmite os bytes assinados. Erro aqui nao quer dizer que nada saiu: a tela diz isso,
     /// acompanha o id que ja se conhece e so oferece transmitir de novo os mesmos bytes.
     private func transmitir(_ assinado: [SignedTransaction], plano: SigningPlan, motor: any SendEngine, chain: Chain) async {
+        // M3 (17/12/2026): o envio em voo nao espera o intervalo da troca (a excecao aceita), mas conta como trafego da carteira
+        // dele: a carteira com passphrase aberta no meio espera ele terminar (ate 10 s) e mais 1,5 s.
+        let contada = IntervaloDaTroca.shared.contar(carteira: plano.walletID)
+        defer { IntervaloDaTroca.shared.terminou(contada) }
         // 17/12/2026 (a ordem nas duas parada em "4 de 4" no Android): toda saida daqui leva o retrato final a tela por evento,
         // e nao so pela resposta de "envio.assinar", que a tela do Android perdia ao sair da composicao no "enviando".
         defer { avisar() }

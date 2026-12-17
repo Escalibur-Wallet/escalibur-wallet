@@ -6405,5 +6405,33 @@
     "zh-Hans": "仍然再创建一个相同的订单",
     "vi": "Vẫn tạo thêm một lệnh giống hệt",
     "ar": "إنشاء أمر مطابق آخر على أي حال"
+  },
+  "Volte para a carteira %@ para criar a ordem nova.": {
+    "en": "Go back to the %@ wallet to create the new order.",
+    "es": "Vuelve a la billetera %@ para crear la nueva orden.",
+    "fr": "Revenez au portefeuille %@ pour créer le nouvel ordre.",
+    "de": "Wechsle zurück zur Wallet %@, um die neue Order zu erstellen.",
+    "hi": "नया ऑर्डर बनाने के लिए वॉलेट %@ पर वापस जाएँ।",
+    "id": "Kembali ke dompet %@ untuk membuat order baru.",
+    "ja": "新しい注文を作成するには、ウォレット「%@」に戻ってください。",
+    "ko": "새 주문을 만들려면 %@ 지갑으로 돌아가세요.",
+    "tr": "Yeni emri oluşturmak için %@ cüzdanına geri dönün.",
+    "zh-Hans": "请回到钱包“%@”以创建新订单。",
+    "vi": "Hãy quay lại ví %@ để tạo lệnh mới.",
+    "ar": "ارجع إلى المحفظة %@ لإنشاء الأمر الجديد."
+  },
+  "Volte para a carteira desta ordem para criar a ordem nova.": {
+    "en": "Go back to this order’s wallet to create the new order.",
+    "es": "Vuelve a la billetera de esta orden para crear la nueva orden.",
+    "fr": "Revenez au portefeuille de cet ordre pour créer le nouvel ordre.",
+    "de": "Wechsle zurück zur Wallet dieser Order, um die neue Order zu erstellen.",
+    "hi": "नया ऑर्डर बनाने के लिए इस ऑर्डर के वॉलेट पर वापस जाएँ।",
+    "id": "Kembali ke dompet order ini untuk membuat order baru.",
+    "ja": "新しい注文を作成するには、この注文のウォレットに戻ってください。",
+    "ko": "새 주문을 만들려면 이 주문의 지갑으로 돌아가세요.",
+    "tr": "Yeni emri oluşturmak için bu emrin cüzdanına geri dönün.",
+    "zh-Hans": "请回到此订单所属的钱包以创建新订单。",
+    "vi": "Hãy quay lại ví của lệnh này để tạo lệnh mới.",
+    "ar": "ارجع إلى محفظة هذا الأمر لإنشاء الأمر الجديد."
   }
 }

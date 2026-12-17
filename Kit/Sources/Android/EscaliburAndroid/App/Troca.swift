@@ -107,8 +107,15 @@ final class Troca: @unchecked Sendable {
     /// saem. A troca com um envio em voo (transmitindo, esperando o cancelamento, incerta com o reenvio, ou a edicao depois do
     /// cancelamento da antiga) fica inteira: o envio ainda usa o plano, a foto e o formulario da etapa 2. Ela e limpa quando o
     /// envio termina com o app travado (`avisar`), ou na primeira leitura depois de destravar.
-    static func esquecerAoTravar() {
-        for troca in [aba] + travaDasOutras.withLock({ Array(outras.values) }) { troca.trava.withLock { troca.limparSePuder(marcar: true) } }
+    /// `tudo` (L6 da auditoria de 17/12/2026, o apagar tudo): sem a excecao do envio em voo. L9: tambem a edicao guardada fora das
+    /// telas (`edicaoSuspensa`), que sai quando e limpa.
+    static func esquecerAoTravar(tudo: Bool = false) {
+        let suspensa = travaDasOutras.withLock { edicaoSuspensa }
+        for troca in [aba] + travaDasOutras.withLock({ Array(outras.values) }) + [suspensa].compactMap({ $0 }) {
+            troca.trava.withLock { troca.limparSePuder(marcar: true, tudo: tudo) }
+        }
+        guard let suspensa, !suspensa.trava.withLock({ suspensa.limparAoTerminar }) else { return }
+        travaDasOutras.withLock { if edicaoSuspensa === suspensa { edicaoSuspensa = nil } }
     }
 
     private var limparAoTerminar = false
@@ -117,9 +124,15 @@ final class Troca: @unchecked Sendable {
     private var envioEmVoo: Bool { [.enviando, .esperandoCancelamento, .incerta].contains(etapa) || (cancelou && cancelarAntes != nil) }
 
     /// Chamar com a trava. `marcar`: o travar; com o envio em voo, fica para quando ele terminar.
-    private func limparSePuder(marcar: Bool = false) {
+    private func limparSePuder(marcar: Bool = false, tudo: Bool = false) {
         guard marcar || limparAoTerminar else { return }
-        guard !envioEmVoo else {
+        // L3 da auditoria de 17/12/2026: o envio terminou com o app ja destravado: o resultado (enviada, recusada com o motivo e as
+        // notas, incerta com o reenvio) fica para a tela; so o travar seguinte limpa.
+        if !marcar, Sessao.shared.fase == .unlocked, [.enviada, .recusada, .incerta].contains(etapa) {
+            limparAoTerminar = false
+            return
+        }
+        guard tudo || !envioEmVoo else {
             limparAoTerminar = true
             return
         }
@@ -174,8 +187,22 @@ final class Troca: @unchecked Sendable {
         versaoDoValor += 1
         versaoDoRecebido += 1
         versaoDoPreco += 1
-        // A proxima leitura acompanha a carteira de novo (a vencida substituida e a linha do cartao eram desta).
-        if edicao == nil { carteiraID = nil }
+        // L9 (17/12/2026): os ids das ordens tambem saem: a edicao e a vencida substituida, a linha do cartao, os cancelamentos
+        // enviados, o par perguntado aos livros. A proxima leitura acompanha a carteira de novo.
+        edicao = nil
+        prazoDaEdicao = nil
+        renovacao = false
+        substitui = nil
+        solta = nil
+        refazer = true
+        cancelamentosEnviados = []
+        cancelamentosCoWEnviados = []
+        esperandoDefinitivo = false
+        esperandoDefinitivoCoW = false
+        notasDaProva = []
+        suporteDoPar = nil
+        parPerguntado = ""
+        carteiraID = nil
     }
 
     /// Na edicao, a espera do cancelamento e a montagem da ordem nova tambem: fechada a tela ali (um toque numa
@@ -862,7 +889,7 @@ final class Troca: @unchecked Sendable {
     /// entra, nem o erro dela.
     func cotar(_ pedida: String) async {
         struct Preparo: @unchecked Sendable {
-            let motor: any TradeEngine, carteira: UUID, chain: Chain, conta: DerivedAccount, sell: Asset, buy: Asset
+            let motor: any TradeEngine, carteira: UUID, silenciosa: Bool, chain: Chain, conta: DerivedAccount, sell: Asset, buy: Asset
             let tolerancia: Int, exato: Bool, querido: BigUInt?, quantidade: BigUInt?, partes: Bool, estimativa: BigUInt?
         }
         let preparo = trava.withLock { () -> Preparo? in
@@ -872,11 +899,25 @@ final class Troca: @unchecked Sendable {
             cotando = true
             erro = nil
             let querido = recebidoQuerido
-            return Preparo(motor: motor, carteira: carteira.id, chain: chain, conta: conta, sell: sell, buy: buy, tolerancia: toleranciaAgora(),
+            return Preparo(motor: motor, carteira: carteira.id, silenciosa: carteira.hasPassphrase, chain: chain, conta: conta, sell: sell, buy: buy,
+                           tolerancia: toleranciaAgora(),
                            exato: recebeExato, querido: querido, quantidade: quantidade, partes: emPartes,
                            estimativa: querido.flatMap { estimativa(querido: $0, sell: sell, buy: buy) })
         }
         guard let p = preparo else { return }
+        // M3 (17/12/2026): a cotacao leva o endereco da conta: o intervalo da troca, com a carteira ainda escolhida. Sem a licenca,
+        // nada sai, e a tela cota de novo na proxima mudanca.
+        guard let licenca = await IntervaloDaTroca.shared.licenca(id: p.carteira, silenciosa: p.silenciosa, enquanto: {
+            Sessao.shared.fase == .unlocked && Sessao.shared.metadata.selectedWalletID == p.carteira
+        }) else {
+            trava.withLock {
+                guard pedida == chave else { return }
+                cotando = false
+                resolvendo = false
+            }
+            return
+        }
+        defer { IntervaloDaTroca.shared.terminou(licenca) }
         do {
             if p.exato, let querido = p.querido {
                 let solucao = try await ExactOutSolver.solve(
@@ -1439,11 +1480,34 @@ final class Troca: @unchecked Sendable {
     }
 
     private func montar(_ numero: Int) async {
-        let preparo = trava.withLock { () -> (Operacao, WalletMeta)? in
-            guard rodada == numero, etapa == .montando, let atual, let carteira else { return nil }
-            return (atual, carteira)
+        // M1 da auditoria de 17/12/2026: na edicao (o cancelamento da antiga em curso ou feito), a carteira e a da ordem, e nao a
+        // escolhida. Com outra escolhida (a com passphrase, por exemplo) ou o app travado, NADA sai (a poda, a conferencia, as
+        // provas do cancelamento e o plano levariam o endereco de uma junto com a ordem da outra): a revisao fica com o aviso e o
+        // "Tentar de novo", que monta na volta para a carteira da ordem. Antes, travado na espera do cancelamento, a edicao ficava
+        // em "montando" para sempre (L4).
+        let preparo = trava.withLock { () -> (Operacao, WalletMeta)?? in
+            guard rodada == numero, etapa == .montando, let atual else { return nil }
+            guard cancelou || cancelarAntes != nil else { return carteira.map { (atual, $0) } }
+            let dona: UUID? = {
+                switch atual {
+                case .limite(let pedido): return pedido.walletID
+                case .troca(let pedido, _): return pedido.walletID
+                case .cancelar: return edicao?.carteira ?? carteiraID
+                }
+            }()
+            if Sessao.shared.fase == .unlocked, let dona, let escolhida = carteira, escolhida.id == dona { return (atual, escolhida) }
+            let nome = dona.flatMap { id in Sessao.shared.metadata.wallets.first { $0.id == id }?.name }
+            falhaDaMontagem = cancelou
+                ? nome.map { preencher(Textos.t("Volte para a carteira %@ para criar a ordem nova."), $0) }
+                    ?? Textos.t("Volte para a carteira desta ordem para criar a ordem nova.")
+                : Textos.t("Esta ordem é de outra carteira. Volte para ela para mudar a ordem.")
+            return .some(nil)
         }
-        guard let (operacao, carteira) = preparo else { return }
+        guard let preparo else { return }
+        guard let (operacao, carteira) = preparo else {
+            avisar()
+            return
+        }
         let rede = operacao.rede
         guard let motor = TradeEngines.engine(for: rede), let conta = carteira.account(rede) else {
             trava.withLock { falhou(Textos.t("Esta carteira não tem conta nesta rede.")) }
@@ -2091,6 +2155,10 @@ final class Troca: @unchecked Sendable {
     /// `epocaDoEnvio`: a epoca do travar lida antes de assinar (o reenvio, que nao assina: a do toque).
     private func transmitir(_ assinado: [SignedTransaction], plano: SigningPlan, motor: any TradeEngine, numero: Int, epocaDoEnvio: Int,
                             reenvio: Bool = false) async {
+        // M3 (17/12/2026): o envio em voo nao espera o intervalo da troca (a excecao aceita), mas conta como trafego da carteira
+        // dele: a carteira com passphrase aberta no meio espera ele terminar (ate 10 s) e mais 1,5 s.
+        let contada = IntervaloDaTroca.shared.contar(carteira: plano.walletID)
+        defer { IntervaloDaTroca.shared.terminou(contada) }
         // Antes de tudo, a revisao tem de ser a mesma que assinou: fechada no meio da assinatura (a rodada mudou), nada e
         // gravado nem enviado. Antes o registro da ordem da 1inch era gravado primeiro, e a revisao fechada nesse instante
         // deixava na lista uma ordem que nunca foi enviada (pentest final de 07/12/2026). Daqui em diante a etapa e
@@ -2233,7 +2301,11 @@ final class Troca: @unchecked Sendable {
         // (a fila de nonces, o registro da 1inch como nao enviado) sai tambem: nada foi transmitido. O registro da troca fica, e
         // a retomada pergunta de novo.
         // L-4 (17/12/2026): sem ids, ou sem o registro da troca, nada foi anotado: o texto diz isso, e nada sai.
-        let anotacao = antigaDaTroca.map { Renovacoes.anotarTentativa(antiga: $0, ids: idsTentados) } ?? .anotada
+        // M2 da auditoria de 17/12/2026: so o plano com a mensagem EIP-712 da ordem (CoW, 1inch) diz qual ordem cria; a oferta da
+        // XRP Ledger e da Stellar nao tem id antes do envio, e a etapa 2 delas segue como antes (sem ids a anotar). Antes, a
+        // exigencia de ids recusava toda edicao nessas redes depois de a antiga ja ter sido cancelada.
+        let planoComId = plano.transactions.contains { $0 is EIP712ValidatedMessage }
+        let anotacao = antigaDaTroca.map { planoComId ? Renovacoes.anotarTentativa(antiga: $0, ids: idsTentados) : .anotada } ?? .anotada
         if anotacao != .anotada {
             // No reenvio a primeira tentativa pode ja ter saido: "Nada foi enviado" nao vale, e fica o texto de sempre.
             let motivo = anotacao == .semRegistro && !reenvio

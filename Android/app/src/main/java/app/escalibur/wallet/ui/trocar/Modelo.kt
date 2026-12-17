@@ -428,10 +428,25 @@ class ControleDaTroca(val alvo: String) {
                             return@launch
                         }
                     }
-                    mantida = false
                     val podeReabrir = App.estado.fase == "unlocked" && epocaNoComeco >= 0 && retrato?.epocaDoTravar == epocaNoComeco &&
                         carteiraDoPlano != null && App.estado.selecionada == carteiraDoPlano
-                    if (telasNaFrente == 0 && podeReabrir) reabrir()
+                    if (podeReabrir) {
+                        mantida = false
+                        if (telasNaFrente == 0) reabrir()
+                        return@launch
+                    }
+                    // L7 da auditoria de 17/12/2026: sem reabrir agora. Enviada ou recusada: a troca sai do nucleo (o resultado fica na
+                    // lista de ordens; a edicao parada depois do cancelamento fica suspensa e volta pela lista). Incerta: fica, com os
+                    // bytes do "Enviar de novo", e a revisao volta assim que o app estiver destravado com a carteira do plano
+                    // escolhida. Antes ela ficava no nucleo sem tela nenhuma, e a troca critica prendia o toque nas notificacoes.
+                    if (retrato?.etapa == "incerta" && carteiraDoPlano != null) {
+                        while (!(App.estado.fase == "unlocked" && App.estado.selecionada == carteiraDoPlano)) delay(2_000)
+                        mantida = false
+                        if (telasNaFrente == 0) reabrir()
+                        return@launch
+                    }
+                    mantida = false
+                    if (telasNaFrente == 0) encerrar()
                     return@launch
                 }
                 // L-2: dez minutos ainda enviando: a espera para aqui, e a troca nao fica presa na memoria do nucleo para sempre (a

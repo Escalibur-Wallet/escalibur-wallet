@@ -141,15 +141,16 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
     fun doLote(corpo: JSONObject = JSONObject()): JSONObject = corpo.also { j -> r?.optString("id")?.ifEmpty { null }?.let { j.put("id", it) } }
 
     /**
-     * Revisao de 17/12/2026, h: o id do lote vem da primeira resposta da chamada DESTA tela (`primeira`); antes dela nenhum retrato
-     * vale (o evento de outro lote chegava com `r` ainda vazio e tomava a tela), e depois so o deste id.
+     * Revisao de 17/12/2026, h: o id do lote vem da primeira resposta da chamada DESTA tela (`primeira`), ou do primeiro evento
+     * com o numero desta tela (`tela`, dado ao abrir: o andamento da chamada de abertura aparece); antes disso nenhum outro
+     * retrato vale (o evento de outro lote chegava com `r` ainda vazio e tomava a tela), e depois so o deste id.
      */
     fun mostrar(novo: JSONObject?, primeira: Boolean = false) {
         if (novo == null) return
         val id = novo.optString("id")
         val meu = loteDaTela.get()
         if (meu == null) {
-            if (!primeira) return
+            if (!primeira && novo.optString("tela") != numero) return
             if (id.isNotEmpty()) loteDaTela.set(id)
         } else if (id != meu) return
         // Auditoria P4: um retrato mais velho (o evento que chegou depois da resposta do passo) nunca cobre o mais novo.

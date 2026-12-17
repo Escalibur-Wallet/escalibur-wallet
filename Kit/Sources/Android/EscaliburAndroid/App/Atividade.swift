@@ -94,6 +94,8 @@ final class Atividade: @unchecked Sendable {
     private var falhas: [Chain] = []
     private var indisponiveis: [(chain: Chain, motivo: String)] = []
     private var carregando = false
+    /// A vez da leitura em curso: ida e volta (A, B, A) deixa a de antes de A parar e a nova de A ler (17/12/2026).
+    private var vezDoCarregando: Sessao.Vez?
     private var lidaUmaVez = false
     private var restantes = 0
     private var geracao = 0
@@ -341,9 +343,10 @@ final class Atividade: @unchecked Sendable {
         let metadata = Sessao.shared.metadata
         guard segue(), let wallet = metadata.selectedWallet, wallet.id == escolhida.id else { return }
         let (minha, emCurso) = trava.withLock { () -> (Int, Bool) in
-            if carregando, carteiraID == wallet.id { return (geracao, true) }
+            if carregando, carteiraID == wallet.id, vezDoCarregando == vez { return (geracao, true) }
             geracao += 1
             carregando = true
+            vezDoCarregando = vez
             return (geracao, false)
         }
         guard !emCurso else { return }
