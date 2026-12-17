@@ -417,9 +417,9 @@ struct MarketChartSection: View {
     var seed: [Double] = []
     /// Sem id: o grafico pelo contrato deste token (`MarketService.contractChartSnapshot`).
     var contractAsset: Asset? = nil
-    /// Token da lista com id: se o CoinGecko e a OKX nao responderem, o grafico vem da pool
-    /// de DEX do contrato. Sem isso, o BNB Frog ficava "sem historico" sempre que o
-    /// CoinGecko sem chave recusava (visto no app de verdade, 17/10/2026).
+    /// Token da carteira com id: so o "Tudo" mais longo pela pool de DEX do contrato (abaixo, `loadListed`). A falta do
+    /// CoinGecko e da OKX fica com a reserva do Kit (`MarketService.chartSnapshot`: a pool de DEX do contrato que o app
+    /// conhece para o id, conferida contra o ultimo preco do CoinGecko ou do CoinPaprika), como no Android (17/12/2026).
     var dexFallback: Asset? = nil
     /// Aberto pelo saldo de uma carteira (e nao pelo Mercado): com a fria escolhida, a moeda nao vira a dos widgets, que
     /// ficam fora da sessao dela (decisao do dono, 29/11/2026).
@@ -800,15 +800,8 @@ struct MarketChartSection: View {
             guard !Task.isCancelled else { return .retry }
             failed = false
             if snapshot.isStale {
-                if let dexFallback,
-                   let chart = try? await MarketService.shared.dexChart(dexFallback, currency: currency, range: range),
-                   chart.snapshot.points.count >= 2 {
-                    points = chart.snapshot.points
-                    chartFromPool = true
-                    chartFresh = true
-                    return .fresh
-                }
-                // O ultimo bom fica na tela, sem a idade, e a pagina tenta de novo.
+                // O CoinGecko e a reserva do Kit (a OKX, ou a pool de DEX conferida) nao responderam: o ultimo bom fica na tela,
+                // sem a idade, e a pagina tenta de novo.
                 if !chartFresh, snapshot.points.count >= 2 {
                     points = snapshot.points
                     chartFromPool = snapshot.source == .geckoTerminal
@@ -837,14 +830,6 @@ struct MarketChartSection: View {
             }
             return .fresh
         } catch {
-            if let dexFallback, let chart = try? await MarketService.shared.dexChart(dexFallback, currency: currency, range: range),
-               chart.snapshot.points.count >= 2 {
-                points = chart.snapshot.points
-                chartFromPool = true
-                chartFresh = true
-                failed = false
-                return .fresh
-            }
             failed = true
             return .retry
         }
