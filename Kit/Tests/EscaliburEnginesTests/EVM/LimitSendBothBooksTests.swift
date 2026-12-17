@@ -321,25 +321,59 @@ struct OneInchUnsentRecordTests {
                     #expect(result.ids.count == (venue == .both ? 2 : 1))
                     #expect(await oneInch.submitted.count == 1)
                     #expect(await engine.oneInchLeftDevice(plan: plan))
-                } else if venue == .both {
-                    // A CoW ja saiu; a 1inch nao: fica so na CoW, como o `notSent` de sempre.
-                    let result = try await engine.submit(signed, plan: plan, oneInchGate: { true }, stillSameSession: check,
-                                                         progress: { _ in }, stop: nil)
-                    #expect(result.ids.count == 1 && result.note == EVMTradeEngine.oneInchNotSentCoW && result.twin == nil)
                 } else {
+                    // Auditoria 3 de 17/12/2026, L-B: a sessao e conferida antes de cada transmissao (as autorizacoes) e antes da
+                    // CoW: travada desde a assinatura, nada sai, nem a autorizacao, nem a CoW das duas (antes, a CoW saia e a
+                    // 1inch nao: o par pela metade).
                     do {
                         _ = try await engine.submit(signed, plan: plan, oneInchGate: { true }, stillSameSession: check, progress: { _ in }, stop: nil)
                         Issue.record("nao devia sair")
                     } catch let refusal as TradeRefusedForSure {
-                        #expect(refusal.reason == EVMTradeEngine.oneInchNotSent && refusal.signedOrder == nil)
+                        #expect(refusal.sessionChanged && refusal.reason == RenewBatchDriver.lockedCreate && refusal.signedOrder == nil)
+                        let transactions = zip(plan.transactions, signed).filter { $0.0 is EVMTransaction }.map(\.1.id)
+                        #expect(refusal.unbroadcast == transactions && !transactions.isEmpty)
                     }
+                    #expect(await cow.submitted.isEmpty)
                 }
-                #expect(await oneInch.sessionChecks == 1)
+                #expect(await oneInch.sessionChecks == (same ? 1 : 0))
                 if !same {
                     #expect(await oneInch.submitted.isEmpty)
                     #expect(await engine.oneInchLeftDevice(plan: plan) == false)
                 }
             }
+        }
+    }
+
+    @Test("Auditoria 3, L-B: a sessao que muda so logo antes do POST a 1inch: so na 1inch e a recusa de 'o app travou'; nas duas, a CoW ja saiu")
+    func sessionChangedRightBeforeOneInchPost() async throws {
+        actor Calls {
+            var count = 0
+            func next() -> Int { count += 1; return count }
+        }
+        for venue in [LimitOrderVenue.both, .oneInch] {
+            let state = OneInchOrderRecords.SendState()
+            let cow = FakeCoW(), oneInch = FakeOneInch()
+            let engine = Self.isolated(E.engine(cow: cow, oneInch: oneInch, transport: try H.baseTransport()), state)
+            let plan = try await engine.planLimitOrder(E.request(venue))
+            let signed = try EVMTestAccounts.sign(plan)
+            // As conferencias antes da 1inch: uma por transacao, e a da CoW nas duas. A seguinte (a da 1inch) diz que travou.
+            let before = plan.transactions.filter { $0 is EVMTransaction }.count + (venue == .both ? 1 : 0)
+            let calls = Calls()
+            let check: @Sendable () async -> Bool = { await calls.next() <= before }
+            if venue == .both {
+                let result = try await engine.submit(signed, plan: plan, oneInchGate: { true }, stillSameSession: check, progress: { _ in }, stop: nil)
+                #expect(result.ids.count == 1 && result.note == EVMTradeEngine.oneInchNotSentCoW)
+                #expect(await cow.submitted.count == 1)
+            } else {
+                do {
+                    _ = try await engine.submit(signed, plan: plan, oneInchGate: { true }, stillSameSession: check, progress: { _ in }, stop: nil)
+                    Issue.record("nao devia sair")
+                } catch let refusal as TradeRefusedForSure {
+                    #expect(refusal.reason == EVMTradeEngine.oneInchNotSent && refusal.sessionChanged && refusal.prerequisitesConfirmed)
+                    #expect(refusal.unbroadcast.isEmpty)
+                }
+            }
+            #expect(await oneInch.submitted.isEmpty)
         }
     }
 

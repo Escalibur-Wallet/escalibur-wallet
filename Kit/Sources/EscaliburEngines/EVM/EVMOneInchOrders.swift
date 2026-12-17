@@ -417,10 +417,16 @@ extension EVMTradeEngine {
             }
             await services.pendingOneInch.update(plan.id) { $0.prerequisitesSent = true }
             let sending = pending, places = positions
-            let ids = sending.isEmpty ? [] : try await EVMEngineSupport.broadcast(
-                sending, chain: chain, route: .publicMempool, reader: services.reader,
-                beforeEach: { steps.emit(prerequisiteStep(sending[$0].0), at: places[$0]) }
-            )
+            let ids: [String]
+            do {
+                // Auditoria 3 de 17/12/2026, L-B: a sessao conferida logo antes de cada transmissao.
+                ids = sending.isEmpty ? [] : try await EVMEngineSupport.broadcast(
+                    sending, chain: chain, route: .publicMempool, reader: services.reader,
+                    beforeEach: { steps.emit(prerequisiteStep(sending[$0].0), at: places[$0]) }, gate: stillSameSession
+                )
+            } catch let stopped as EVMBroadcastStopped {
+                throw sessionStopped(stopped, prerequisites: prerequisites)
+            }
             if !ids.isEmpty {
                 // A espera e o passo dela, depois das transacoes de antes (14/12/2026; antes ficava no numero da ultima).
                 steps.emit(.confirming, at: prerequisites.count + 1)
@@ -452,7 +458,6 @@ extension EVMTradeEngine {
         var twin: DualLimitTwin?
         if let cow = entry.cow {
             if !entry.cowDone {
-                await services.pendingOneInch.update(plan.id) { $0.cowSent = true }
                 // A ordem da CoW pelo caminho de sempre (appData, envio, UID conferido), com as
                 // assinaturas dela: as transacoes de antes da CoW (as primeiras do plano, ja
                 // confirmadas acima) e a ordem dela (a penultima).
@@ -460,8 +465,20 @@ extension EVMTradeEngine {
                 let cowSigned = Array(signed.prefix(cowPrerequisites)) + [signed[count - messages]]
                 if await services.pendingOrders.entry(cow.signingPlan.id) == nil { await services.pendingOrders.store(cow) }
                 await services.pendingOrders.markPrerequisitesDone(cow.signingPlan.id)
-                let uid = try await submitLimitOrder(cowSigned, plan: cow.signingPlan, steps: steps,
-                                                     send: (.sendingToCoW, steps.total - 1), confirmedNow: justConfirmed)
+                // Auditoria 3 de 17/12/2026, L-B: a sessao conferida logo antes do envio da metade da CoW (antes, nenhuma
+                // conferencia: a CoW saia depois de uma trava e a 1inch parava, o par pela metade). `cowSent` so depois dela.
+                let pending = services.pendingOneInch, dualID = plan.id
+                let uid: String
+                do {
+                    uid = try await submitLimitOrder(cowSigned, plan: cow.signingPlan, steps: steps,
+                                                     send: (.sendingToCoW, steps.total - 1), confirmedNow: justConfirmed,
+                                                     stillSameSession: stillSameSession,
+                                                     beforeBook: { await pending.update(dualID) { $0.cowSent = true } })
+                } catch let refused as TradeRefusedForSure where refused.sessionChanged {
+                    // Nada foi a livro nenhum: as transacoes de antes (todas do plano, ja confirmadas) ficam na rede.
+                    throw TradeRefusedForSure(reason: refused.reason, notes: stoppedBeforeBook(prerequisites).notes,
+                                              sessionChanged: true, prerequisitesConfirmed: !prerequisites.isEmpty)
+                }
                 guard uid == Hex.encode(cow.uid, prefix: true) else { throw EVMEngineFailure.batchMismatch }
                 await services.pendingOneInch.update(plan.id) { $0.cowDone = true }
             }
@@ -488,7 +505,10 @@ extension EVMTradeEngine {
                 return TradeSubmission(ids: [cowUID], note: Self.oneInchNotMarkedCoW)
             }
             // So na 1inch: a recusa certa de que nada foi a livro, com o que ja foi a rede antes (as mesmas notas do "Cancelar").
-            throw TradeRefusedForSure(reason: Self.oneInchNotMarked, notes: stoppedBeforeBook(prerequisites).notes)
+            // Auditoria 3, L-B: a gravacao recusada porque o app travou e, para o lote, "o app travou".
+            throw TradeRefusedForSure(reason: Self.oneInchNotMarked, notes: stoppedBeforeBook(prerequisites).notes,
+                                      sessionChanged: await sessionGone(stillSameSession),
+                                      prerequisitesConfirmed: !prerequisites.isEmpty)
         }
         await services.pendingOneInch.update(plan.id) { $0.oneInchSent = true }
         // A assinatura vai sair (14/12/2026): neste processo o registro vale como enviado dali em diante (o reenvio com a
@@ -515,7 +535,11 @@ extension EVMTradeEngine {
             // Pentest de 15/12/2026, N5: e o hash deixa de contar como tentado neste processo (so se foi este envio que o anotou).
             if notedHere { sendState.forgetAttempt(oneInchHash) }
             if let cowUID { return TradeSubmission(ids: [cowUID], note: Self.oneInchNotSentCoW) }
-            throw TradeRefusedForSure(reason: Self.oneInchNotSent, notes: stoppedBeforeBook(prerequisites).notes)
+            // Auditoria 3 de 17/12/2026, L-B: o `notSent` pela sessao que mudou (`OneInchClient.submit`, F2) volta como "o app
+            // travou" (`sessionChanged`), e o lote anota `.locked`, nao `.refused`.
+            throw TradeRefusedForSure(reason: Self.oneInchNotSent, notes: stoppedBeforeBook(prerequisites).notes,
+                                      sessionChanged: await sessionGone(stillSameSession),
+                                      prerequisitesConfirmed: !prerequisites.isEmpty)
         case .created:
             await services.pendingOneInch.finish(plan.id)
             return TradeSubmission(ids: [cowUID, hash].compactMap { $0 }, twin: twin)
@@ -534,7 +558,7 @@ extension EVMTradeEngine {
                 ? [kitText("A autorização do token entrou na rede antes da recusa e continua valendo.")] : []
             throw TradeRefusedForSure(reason: Self.oneInchRefusal(code: code), notes: approved,
                                       signedOrder: Self.signedOrder(entry.oneInch, chain: chain),
-                                      rateLimited: outcome == .rateLimited(code: code))
+                                      rateLimited: outcome == .rateLimited(code: code), prerequisitesConfirmed: !prerequisites.isEmpty)
         case .uncertain:
             if let cowUID {
                 // A da 1inch pode estar la, independente da da CoW: as duas podem executar. O registro das gemeas fica, e a ordem
@@ -551,6 +575,12 @@ extension EVMTradeEngine {
                 signedOrder: Self.signedOrder(entry.oneInch, chain: chain)
             )
         }
+    }
+
+    /// Auditoria 3, L-B: a sessao que assinou mudou (conferida agora). Sem conferencia (fora do lote e da tela que a passa): false.
+    func sessionGone(_ stillSameSession: (@Sendable () async -> Bool)?) async -> Bool {
+        guard let stillSameSession else { return false }
+        return !(await stillSameSession())
     }
 
     /// So o 4xx da 1inch e recusa certa. O que nao chegou a sair do aparelho (`notSent`) e outro caminho (pentest de 15/12/2026, B3).

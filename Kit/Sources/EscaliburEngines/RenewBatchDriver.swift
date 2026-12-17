@@ -1678,6 +1678,15 @@ public struct RenewBatchDriver: Sendable {
         min(2 * 3_600, 600 + 20 * TimeInterval(max(count, 0)))
     }
 
+    /// Auditoria 3 de 17/12/2026, L-C: a vida que o envio da aos planos do bloco, fixa: 2 h. O envio para de comecar ordens em
+    /// `RenewBatchSender.blockWallCeiling` (80 min), e a ultima que comecou dura no maximo o teto dela (`rowWallCeiling`, 10
+    /// min) mais a ultima volta (a presenca, 60 s + 15 s; a vez da 1inch, ate 5 min; a espera do recibo da autorizacao, ate 5
+    /// min): abaixo de 2 h. Antes, `pacedSendAllowance` (10 min mais 20 s por ordem) ficava curta para um bloco pequeno com
+    /// 429, e as entradas das seguintes venciam no meio. As assinaturas (`signed`) so vivem nesta chamada: no maximo isso.
+    static let pacedKeep: TimeInterval = 2 * 3_600
+    /// L-C: quando uma ordem comeca a esperar a 1inch (429), a vida dos planos e estendida de novo por isto (nunca encurta).
+    static let waitingKeep: TimeInterval = 30 * 60
+
     func sendCreatesPaced(_ prep: RenewCreatePrep, signed: [SignedTransaction], epoch: Int?) async -> RenewCreateResult {
         guard let network = networks[prep.chainID], let combined = prep.combined else { return .sent(RenewCreateReport()) }
         let planned = prep.plans.planned
@@ -1688,7 +1697,8 @@ public struct RenewBatchDriver: Sendable {
         // publico: a ordem, o UID, o hash, o appData) ficam vivos pelo tempo que o envio em ritmo pode levar
         // (`pacedSendAllowance`). Antes venciam 10 minutos depois da montagem, e o envio de um bloco grande parava no meio. As
         // assinaturas em si (`signed`, `parts`) so vivem nesta chamada e saem com ela.
-        await network.keepPending(planned.map(\.plan), until: deps.now().addingTimeInterval(Self.pacedSendAllowance(planned.count)))
+        let sendStart = deps.now()
+        await network.keepPending(planned.map(\.plan), until: sendStart.addingTimeInterval(max(Self.pacedKeep, Self.pacedSendAllowance(planned.count))))
         var slices: [[SignedTransaction]] = []
         var offset = 0
         for item in planned {
@@ -1882,12 +1892,15 @@ public struct RenewBatchDriver: Sendable {
         let cowLane = Set(planned.indices.filter { planned[$0].create.venue == .cow && !withTransactions.contains($0) })
         let marks = LimitedMarks()
         let chainID = prep.chainID
+        let keptPlans = planned.map(\.plan)
         let report = await RenewBatchSender.send(count: planned.count, attempted: attempted, sleep: deps.sleep,
                                                  parallel: cowLane, before: withTransactions,
                                                  limited: { index, waiting in
             // Item 2: a tela diz que a 1inch esta limitando; a linha fica "enviando", nada sai de novo sem a presenca.
             if await marks.set(index, waiting) { await deps.waiting(chainID, waiting ? .oneInchRateLimited : nil) }
-        }, present: { index in
+            // Auditoria 3, L-C: a ordem comecou a esperar: os planos do bloco ganham de novo `waitingKeep` (nunca encurta).
+            if waiting { await network.keepPending(keptPlans, until: deps.now().addingTimeInterval(Self.waitingKeep)) }
+        }, now: deps.now, blockDeadline: sendStart.addingTimeInterval(RenewBatchSender.blockWallCeiling), present: { index in
             let found = await firstPresence(index)
             // Pentest de 15/12/2026 (segunda passada, semente 2328 de novo): a ordem tentada antes que ja esta no livro conta
             // como enviada SEM passar pelo envio, e a transacao desta montagem (a autorizacao, com o nonce novo) nunca sai. Com
@@ -1902,12 +1915,21 @@ public struct RenewBatchDriver: Sendable {
             let attempt = await submitOne(index)
             // Pentest de 15/12/2026, F8: a ordem que levava a autorizacao de um token (e spender) e nao saiu (recusada, ou de
             // outra tela): as seguintes deste bloco que dependiam dela nao vao. A incerta e a travada param o envio inteiro.
+            // Auditoria 3 de 17/12/2026, INFO ii: a recusada cuja autorizacao ja confirmou na rede nao segura as que dependem
+            // dela (a autorizacao esta la, qualquer que tenha sido a resposta do livro a ordem dela).
             switch attempt {
-            case .refused, .handled: await box.noteApprovalsNotSent(carried[index])
+            case .refused: if !(await box.approvalsLanded(index)) { await box.noteApprovalsNotSent(carried[index]) }
+            case .handled: await box.noteApprovalsNotSent(carried[index])
             case .sent, .rateLimited, .uncertain, .locked: break
             }
             return attempt
         })
+        /// Auditoria 3, L-B e L-C: tira da fila de nonces so as transacoes desta ordem que o motor diz que nunca transmitiu.
+        @Sendable func release(_ index: Int, _ refused: TradeRefusedForSure) async {
+            let unsent = Set(refused.unbroadcast.map { $0.lowercased() })
+            let slice = parts[index].filter { unsent.contains($0.id.lowercased()) }
+            if !slice.isEmpty { await deps.releaseNonces(planned[index].plan, slice) }
+        }
         @Sendable func submitOne(_ index: Int) async -> RenewSendAttempt {
             let item = planned[index]
             // Leitura de seguranca de 14/12/2026: os nonces do lote sao seguidos (`plannedAhead`). Se uma ordem com transacao
@@ -1997,12 +2019,20 @@ public struct RenewBatchDriver: Sendable {
                 return .sent(submission.ids)
             } catch let refused as TradeRefusedForSure where refused.sessionChanged {
                 // Auditoria 2 de 17/12/2026, item 3: o motor conferiu a sessao logo antes do livro (so as sem transacao): travou,
-                // nada saiu. Como a trava conferida aqui antes do envio.
-                if hasTransactions { await box.openGap() }
+                // nada saiu. Como a trava conferida aqui antes do envio. Auditoria 3, L-B: agora para toda ordem, e antes de cada
+                // transmissao; as transacoes que o motor nunca transmitiu saem da fila de nonces.
+                if hasTransactions {
+                    await box.openGap()
+                    await release(index, refused)
+                }
                 return .locked
             } catch let refused as TradeRefusedForSure {
-                // A recusa certa de uma ordem com transacao: a transacao pode nao ter saido. Conta como buraco.
-                if hasTransactions, !refused.rateLimited { await box.openGap() }
+                // A recusa certa de uma ordem com transacao: a transacao pode nao ter saido. Conta como buraco. Auditoria 3: salvo
+                // com as transacoes de antes ja confirmadas na rede (os nonces foram usados; INFO ii), e as que o motor diz que
+                // nunca transmitiu saem da fila de nonces (L-C: antes ficavam la, um nonce pendente fantasma).
+                if refused.prerequisitesConfirmed { await box.noteLanded(index) }
+                if hasTransactions, !refused.rateLimited, !refused.prerequisitesConfirmed { await box.openGap() }
+                if hasTransactions { await release(index, refused) }
                 if !refused.rateLimited {
                     let done = await box.answered()
                     await deps.progress(done, planned.count)
@@ -2258,6 +2288,11 @@ actor SubmissionBox {
     /// nao sairam: as ordens seguintes que dependiam delas nao vao.
     private(set) var approvalsNotSent = Set<String>()
     func noteApprovalsNotSent(_ keys: Set<String>) { approvalsNotSent.formUnion(keys) }
+    /// Auditoria 3 de 17/12/2026, INFO ii: as ordens recusadas cujas autorizacoes ja tinham CONFIRMADO na rede
+    /// (`TradeRefusedForSure.prerequisitesConfirmed`): as que dependem delas seguem.
+    private var landed = Set<Int>()
+    func noteLanded(_ index: Int) { landed.insert(index) }
+    func approvalsLanded(_ index: Int) -> Bool { landed.contains(index) }
     private var submits: [Int: Date] = [:]
     func set(_ index: Int, _ submission: TradeSubmission) { items[index] = submission }
     /// A hora do ultimo envio da ordem `index` nesta rodada (correcao G: o reenvio depois de um 429 espera a partir dela).

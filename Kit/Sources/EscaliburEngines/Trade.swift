@@ -803,14 +803,23 @@ public struct TradeRefusedForSure: LocalizedError, Equatable, Sendable {
     /// Auditoria 2 de 17/12/2026, item 3: a sessao que assinou nao e mais a de agora (o app travou), conferida pelo motor logo
     /// antes de a ordem so da CoW (sem transacao antes) ir ao livro. Nada saiu do aparelho. O lote le como "o app travou".
     public let sessionChanged: Bool
+    /// Auditoria 3 de 17/12/2026, L-B e L-C: os ids das transacoes assinadas deste plano que o motor com certeza NAO transmitiu
+    /// (o plano vencido sem nada enviado, a sessao que mudou antes da transmissao). O lote tira so estas da fila local de nonces
+    /// (`RenewBatchDependencies.releaseNonces`). Vazio: nada a soltar (ou nao se sabe).
+    public let unbroadcast: [String]
+    /// Auditoria 3 de 17/12/2026, INFO ii: as transacoes de antes deste plano (as autorizacoes, o embrulho) ja CONFIRMARAM na
+    /// rede antes da recusa. O lote deixa seguir as ordens que dependem dessas autorizacoes, e nao abre o buraco de nonce.
+    public let prerequisitesConfirmed: Bool
     public init(reason: String, notes: [String] = [], signedOrder: OpenOrder? = nil, stoppedByOwner: Bool = false, rateLimited: Bool = false,
-                sessionChanged: Bool = false) {
+                sessionChanged: Bool = false, unbroadcast: [String] = [], prerequisitesConfirmed: Bool = false) {
         self.reason = reason
         self.notes = notes
         self.signedOrder = signedOrder
         self.stoppedByOwner = stoppedByOwner
         self.rateLimited = rateLimited
         self.sessionChanged = sessionChanged
+        self.unbroadcast = unbroadcast
+        self.prerequisitesConfirmed = prerequisitesConfirmed
     }
     public var errorDescription: String? { reason }
 }

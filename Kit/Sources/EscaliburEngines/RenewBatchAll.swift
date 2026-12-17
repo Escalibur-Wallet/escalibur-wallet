@@ -591,6 +591,8 @@ extension RenewBatchDriver {
     /// autorizacao, outro valor) traz a revisao de volta.
     static func reviewDiffers(_ fresh: RenewCreatePrep, shown: [String: [String]], pendingShown: [String: String]) -> Bool {
         var facts = reviewFacts(fresh)
+        // Auditoria 3 de 17/12/2026, INFO iv: as extensoes (os termos da taxa da 1inch) que a revisao mostrou em alguma linha.
+        let shownExtensions = Set(shown.filter { $0.key != reviewCostKey }.values.flatMap { $0.filter { $0.hasPrefix("ext:") } })
         let cost = facts.removeValue(forKey: reviewCostKey)?.first.flatMap { BigUInt(decimal: $0) } ?? BigUInt()
         if let shownCost = shown[reviewCostKey]?.first.flatMap({ BigUInt(decimal: $0) }) {
             if cost > shownFee(shownCost) { return true }
@@ -607,8 +609,10 @@ extension RenewBatchDriver {
                 var rest = list
                 guard rest.filter({ $0.hasPrefix("order:") }).allSatisfy({ pendingOrderFactAllowed($0, create: create) }) else { return true }
                 rest.removeAll { $0.hasPrefix("order:") }
-                // Item 1 (17/12/2026): a linha pendente nao mostrava extensao nenhuma (nao tinha plano); a dela e a dos termos
-                // da rodada, conferidos contra as constantes compiladas ao ler.
+                // Item 1 (17/12/2026): a linha pendente nao mostrava extensao nenhuma (nao tinha plano). Auditoria 3, INFO iv: ao
+                // entrar no bloco, a extensao dela (os termos da taxa) tem de ser uma das que a revisao mostrou em outra linha;
+                // termos que a revisao nunca mostrou (mudaram, ou nenhuma linha da 1inch foi mostrada) sao revisao nova.
+                guard rest.filter({ $0.hasPrefix("ext:") }).allSatisfy(shownExtensions.contains) else { return true }
                 rest.removeAll { $0.hasPrefix("ext:") }
                 if create.venue == .both {
                     guard rest.contains(where: { $0.hasPrefix("ack:") }) else { return true }

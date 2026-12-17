@@ -26,7 +26,9 @@ struct RenewBatchDriverTests {
     }
 
     /// `sentBoth`: a nas duas chegou aos dois livros (o UID e o hash). `sent` devolve so o UID (na nas duas, so a CoW).
-    enum CreateAnswer: Sendable { case sent, sentBoth, refused, rateLimited(times: Int), uncertain }
+    /// Auditoria 3 de 17/12/2026: `refusedLanded`, a recusa com as autorizacoes ja confirmadas na rede; `refusedUnsent`, a recusa
+    /// com nada transmitido (o plano vencido); `lockedUnsent`, a sessao que mudou antes da transmissao.
+    enum CreateAnswer: Sendable { case sent, sentBoth, refused, rateLimited(times: Int), uncertain, refusedLanded, refusedUnsent, lockedUnsent }
 
     /// O roteiro da rede falsa e tudo o que ela viu, na ordem.
     actor Script {
@@ -180,6 +182,10 @@ struct RenewBatchDriverTests {
             case .refused: throw TradeRefusedForSure(reason: "o livro recusou")
             case .rateLimited: throw TradeRefusedForSure(reason: "pressa", rateLimited: true)
             case .uncertain: throw TradeSubmissionUncertain(detail: nil, notes: [], signedOrder: B.cowOrder([UInt8](repeating: 1, count: 56)))
+            case .refusedLanded: throw TradeRefusedForSure(reason: "o livro recusou", prerequisitesConfirmed: true)
+            case .refusedUnsent: throw TradeRefusedForSure(reason: "venceu", unbroadcast: signed.dropLast().map(\.id))
+            case .lockedUnsent:
+                throw TradeRefusedForSure(reason: RenewBatchDriver.lockedCreate, sessionChanged: true, unbroadcast: signed.dropLast().map(\.id))
             }
         }
         func transactionStatus(_ id: String) async -> TransferStatus? { await s.oneInchReceipt }

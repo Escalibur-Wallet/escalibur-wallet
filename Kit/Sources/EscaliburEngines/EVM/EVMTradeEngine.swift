@@ -2001,7 +2001,8 @@ struct EVMTightMinimumFailure: Error {
     /// `submitOneInchOrder`, antes da CoW). A ordem que ja foi (ou pode ter ido) a CoW nunca para por ele.
     func submitLimitOrder(_ signed: [SignedTransaction], plan: SigningPlan, steps: LimitSubmitSteps = .silent,
                           send: (step: LimitSubmitProgress.Step, index: Int) = (.sending, 1), confirmedNow: Bool = false,
-                          stop: LimitSubmitStop? = nil, stillSameSession: (@Sendable () async -> Bool)? = nil) async throws -> String {
+                          stop: LimitSubmitStop? = nil, stillSameSession: (@Sendable () async -> Bool)? = nil,
+                          beforeBook: (@Sendable () async -> Void)? = nil) async throws -> String {
         guard let entry = await services.pendingOrders.entry(plan.id) else {
             // Auditoria de 17/12/2026, H2: o plano que venceu sem nada enviado (a entrada so fica viva sem envio, e com qualquer
             // envio ate o validTo) e a recusa certa: nada saiu do aparelho, e o lote segue para as outras. So a entrada tirada por
@@ -2014,8 +2015,10 @@ struct EVMTightMinimumFailure: Error {
             let sentCoW = await services.pendingOrders.wasSent(plan.id)
             let sentOneInch = await services.pendingOneInch.wasSent(plan.id)
             if finishedCoW || finishedOneInch || sentCoW || sentOneInch { throw EVMEngineFailure.pendingOrderMissing }
+            // Auditoria 3, L-C: nada deste plano saiu; as transacoes assinadas dele (as autorizacoes) nunca foram transmitidas.
+            let unsent = zip(plan.transactions, signed).filter { $0.0 is EVMTransaction }.map(\.1.id)
             throw TradeRefusedForSure(reason: EVMEngineMessages.specific(EVMEngineFailure.pendingOrderMissing, chain: chain)
-                                      ?? EVMEngineMessages.fallback(.submit, chain: chain))
+                                      ?? EVMEngineMessages.fallback(.submit, chain: chain), unbroadcast: unsent)
         }
         let stop = entry.orderSent ? nil : stop
         let order = entry.plan
@@ -2040,10 +2043,17 @@ struct EVMTightMinimumFailure: Error {
             }
             await services.pendingOrders.markPrerequisitesSent(plan.id)
             let sending = pending, places = positions
-            let ids = sending.isEmpty ? [] : try await EVMEngineSupport.broadcast(
-                sending, chain: chain, route: .publicMempool, reader: services.reader,
-                beforeEach: { steps.emit(prerequisiteStep(sending[$0].0), at: places[$0]) }
-            )
+            let ids: [String]
+            do {
+                // Auditoria 3 de 17/12/2026, L-B: a sessao que assinou e conferida logo antes de CADA transmissao (antes, so o
+                // condutor do lote, antes da chamada): travou durante a espera da vez, nada mais sai.
+                ids = sending.isEmpty ? [] : try await EVMEngineSupport.broadcast(
+                    sending, chain: chain, route: .publicMempool, reader: services.reader,
+                    beforeEach: { steps.emit(prerequisiteStep(sending[$0].0), at: places[$0]) }, gate: stillSameSession
+                )
+            } catch let stopped as EVMBroadcastStopped {
+                throw sessionStopped(stopped, prerequisites: prerequisites)
+            }
             if !ids.isEmpty {
                 // A espera e o passo dela, depois das transacoes de antes (14/12/2026; antes ficava no numero da ultima).
                 steps.emit(.confirming, at: prerequisites.count + 1)
@@ -2083,7 +2093,8 @@ struct EVMTightMinimumFailure: Error {
                 // foi a CoW, e a recusa do appData nao diz nada sobre ela.
                 guard entry.orderSent else {
                     await services.pendingOrders.finish(plan.id)
-                    throw TradeRefusedForSure(reason: EVMEngineMessages.cowRejection(type), notes: confirmed)
+                    throw TradeRefusedForSure(reason: EVMEngineMessages.cowRejection(type), notes: confirmed,
+                                              prerequisitesConfirmed: !prerequisites.isEmpty)
                 }
                 throw TradeSubmissionUncertain(detail: EVMEngineMessages.cowRejection(type), notes: uncertainSigned, signedOrder: signedOrder)
             }
@@ -2092,9 +2103,15 @@ struct EVMTightMinimumFailure: Error {
         // Auditoria 2 de 17/12/2026, item 3: a ordem so da CoW (sem transacao antes) do lote sai ao mesmo tempo que outras; a
         // sessao que assinou e conferida aqui, logo antes do envio ao livro (como o F2 da 1inch), e nao so antes da chamada:
         // o app que travou enquanto as outras saiam nao envia esta. Nada saiu do aparelho; a entrada fica (o reenvio confere).
-        if prerequisites.isEmpty, let stillSameSession, !(await stillSameSession()) {
-            throw TradeRefusedForSure(reason: RenewBatchDriver.lockedCreate, sessionChanged: true)
+        // Auditoria 3 de 17/12/2026, L-B: para TODA ordem (antes, so as sem transacao antes: com a autorizacao, a trava durante a
+        // espera da confirmacao, ate 5 min, ainda mandava a ordem depois), e para a metade da CoW das duas (`beforeBook`
+        // anota `cowSent` so depois desta conferencia).
+        if let stillSameSession, !(await stillSameSession()) {
+            throw TradeRefusedForSure(reason: RenewBatchDriver.lockedCreate,
+                                      notes: prerequisites.isEmpty ? [] : stoppedBeforeBook(prerequisites).notes,
+                                      sessionChanged: true, prerequisitesConfirmed: !prerequisites.isEmpty)
         }
+        await beforeBook?()
         await services.pendingOrders.markOrderSent(plan.id)
         let uid: [UInt8]
         do {
@@ -2109,7 +2126,8 @@ struct EVMTightMinimumFailure: Error {
             return Hex.encode(order.uid, prefix: true)
         } catch CoWClientError.rejected(let type) {
             await services.pendingOrders.finish(plan.id)
-            throw TradeRefusedForSure(reason: EVMEngineMessages.cowRejection(type), notes: refusedSigned, signedOrder: signedOrder)
+            throw TradeRefusedForSure(reason: EVMEngineMessages.cowRejection(type), notes: refusedSigned, signedOrder: signedOrder,
+                                      prerequisitesConfirmed: !prerequisites.isEmpty)
         } catch CoWClientError.uidMismatch {
             // A CoW respondeu outro UID: ela nao esta falando desta ordem, nao recusou, e a desta pode estar com ela.
             throw TradeSubmissionUncertain(detail: kitText("A CoW respondeu com outro código para esta ordem, e o app não a dá como criada."),
@@ -2226,6 +2244,14 @@ struct EVMTightMinimumFailure: Error {
     }
 
     static let stoppedReason = kitText("A ordem não foi enviada a nenhum livro, e a assinatura dela foi descartada.")
+
+    /// Auditoria 3 de 17/12/2026, L-B: a transmissao parou antes de uma transacao porque a sessao mudou. A recusa certa de "o app
+    /// travou" (`sessionChanged`), com o que ja saiu numa nota (fica na rede) e os ids que nunca sairam (`unbroadcast`, o lote
+    /// os tira da fila de nonces).
+    func sessionStopped(_ stopped: EVMBroadcastStopped, prerequisites: [EVMTransaction]) -> TradeRefusedForSure {
+        let notes = stopped.sent.isEmpty ? [] : stoppedBeforeBook(prerequisites).notes
+        return TradeRefusedForSure(reason: RenewBatchDriver.lockedCreate, notes: notes, sessionChanged: true, unbroadcast: stopped.unsent)
+    }
 
     /// O "Cancelar" aceito antes do ponto: a recusa certa, com o que ja foi a rede antes (nao e desfeito) numa linha so.
     func stoppedBeforeBook(_ prerequisites: [EVMTransaction]) -> TradeRefusedForSure {

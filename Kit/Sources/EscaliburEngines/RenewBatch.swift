@@ -442,6 +442,10 @@ public enum RenewBatchComposer {
     /// antes). Passados estes segundos de montagem, as ordens que ainda nao comecaram a ser montadas ficam para a confirmacao
     /// seguinte (a tela a abre sozinha), e a volta e montada de novo sem elas (as somas das autorizacoes mudam).
     public static let assemblyBudget: TimeInterval = 25
+    /// Auditoria 3 de 17/12/2026, INFO iii: as ja montadas que entram de novo numa volta refeita (`keep`) tambem tem prazo:
+    /// `assemblyBudget` mais isto. Passado, ficam para a confirmacao seguinte (`deferred`, que o condutor poe em `remaining`):
+    /// um bloco grande nao chega perto dos 60 s de vida do plano no toque.
+    public static let replanGrace: TimeInterval = 15
     /// O prazo da montagem em curso (o condutor o poe; nil: sem prazo).
     @TaskLocal static var assemblyDeadline: Date?
     /// Quantas voltas, no maximo: cada recusa muda as somas das outras (a autorizacao exata), e a volta seguinte monta de novo
@@ -687,6 +691,8 @@ public enum RenewBatchComposer {
         let restIDs = rest.map(\.rowID)
         let results = (try? await OrderedReads.run(count: rest.count, width: width) { index -> Result<SigningPlan, RenewPlanFailure>? in
             if let deadline, Date() >= deadline, !keep.contains(restIDs[index]) { return nil }
+            // INFO iii: a ja montada (`keep`) tambem para, um pouco depois (as leituras dela estao guardadas).
+            if let deadline, Date() >= deadline.addingTimeInterval(replanGrace) { return nil }
             guard let request = requests[index] else { return .failure(RenewPlanFailure(message: missingProof)) }
             do { return .success(try await engine.planLimitOrder(request)) } catch {
                 return .failure(RenewPlanFailure(message: error.localizedDescription))
@@ -1026,6 +1032,13 @@ public enum RenewBatchSender {
     /// Auditoria 2 de 17/12/2026, item 3: quantas ordens so da CoW (sem transacao) saem ao mesmo tempo. A CoW nao tem o limite
     /// da chave dividida; a 1inch continua uma de cada vez no trilho dela.
     public static let cowWidth = 4
+    /// Auditoria 3 de 17/12/2026, L-C: o teto do relogio de UMA ordem no envio (os 429, as conferencias de presenca e as esperas
+    /// da vez da 1inch juntas). Antes so as pausas contavam, e uma ordem segurava o trilho por mais de 30 minutos.
+    public static let rowWallCeiling: TimeInterval = 600
+    /// L-C: depois disto (contado do comeco do envio do bloco), nenhuma ordem comeca: as que faltam ficam `notTried` (o registro
+    /// fica; a retomada confere a presenca). Com o teto de uma ordem e a ultima volta dela (presenca, vez, recibo), o envio
+    /// inteiro cabe nas 2 h de vida que o condutor da aos planos (`RenewBatchDriver.pacedKeep`).
+    public static let blockWallCeiling: TimeInterval = 80 * 60
 
     /// Envia `count` ordens. `attempted`: as que uma rodada anterior ja tentou (gravadas em
     /// `LimitRenewal.Replacement.attemptedOrderIDs` antes de enviar): cada uma so vai de novo depois de `present` dizer que
@@ -1045,13 +1058,18 @@ public enum RenewBatchSender {
                             sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
                             parallel: Set<Int> = [], before: Set<Int> = [], width: Int = cowWidth,
                             limited: @escaping @Sendable (_ index: Int, _ waiting: Bool) async -> Void = { _, _ in },
+                            now: @escaping @Sendable () -> Date = { Date() }, blockDeadline: Date? = nil,
                             present: @escaping @Sendable (Int) async -> [String]??,
                             submit: @escaping @Sendable (Int) async -> RenewSendAttempt) async -> RenewBatchSendReport {
         let state = SenderState(count: count)
         @Sendable func one(_ index: Int) async -> Bool {
             let outcome = await attempt(index, mustCheck: attempted.contains(index), wait: wait, sleep: sleep, limited: limited,
-                                        present: present, submit: submit)
+                                        now: now, present: present, submit: submit)
             return await state.record(index, outcome)
+        }
+        /// L-C: passado o teto do bloco, nenhuma ordem comeca (as que faltam ficam `notTried`, e o envio para).
+        @Sendable func mayStart() async -> Bool {
+            await state.mayStart(pastDeadline: blockDeadline.map { now() >= $0 } ?? false)
         }
         let serial = (0..<count).filter { !parallel.contains($0) }
         let lane = (0..<count).filter { parallel.contains($0) }
@@ -1061,7 +1079,7 @@ public enum RenewBatchSender {
             group.addTask {
                 for (position, index) in serial.enumerated() {
                     if position > 0 { await sleep(spacing) }
-                    guard await state.running else { break }
+                    guard await mayStart() else { break }
                     _ = await one(index)
                     await state.finished(index, gate: gate)
                 }
@@ -1079,7 +1097,7 @@ public enum RenewBatchSender {
                             inFlight -= 1
                         }
                         if position > 0 { await sleep(spacing) }
-                        guard await state.running else { break }
+                        guard await mayStart() else { break }
                         inFlight += 1
                         cow.addTask { _ = await one(index) }
                     }
@@ -1091,12 +1109,17 @@ public enum RenewBatchSender {
 
     /// Uma ordem: a conferencia (se ja tentada), o envio, e o 429 com a espera da paciencia.
     static func attempt(_ index: Int, mustCheck first: Bool, wait: Duration, sleep: @Sendable (Duration) async -> Void,
-                        limited: @Sendable (Int, Bool) async -> Void, present: @Sendable (Int) async -> [String]??,
+                        limited: @Sendable (Int, Bool) async -> Void, now: @Sendable () -> Date = { Date() },
+                        present: @Sendable (Int) async -> [String]??,
                         submit: @Sendable (Int) async -> RenewSendAttempt) async -> RenewBatchSendReport.Outcome {
         var mustCheck = first
         var delay = wait
         var waited: Duration = .zero
         var throttled = false
+        // Auditoria 3 de 17/12/2026, L-C: a paciencia e tambem a do relogio, desde o comeco desta ordem (as pausas, as
+        // conferencias de presenca e as esperas da vez juntas), com o teto `rowWallCeiling`. Acaba a que vier primeiro.
+        let started = now()
+        func patient() -> Bool { waited < rateLimitPatience && now().timeIntervalSince(started) < rowWallCeiling }
         func pause() async {
             if !throttled { await limited(index, true) }
             throttled = true
@@ -1116,7 +1139,7 @@ public enum RenewBatchSender {
                 case .none:
                     // Item 2: depois de um 429, a conferencia sem resposta (a chave esgotada tambem para as leituras) espera; nunca
                     // reenvia sem "nao esta". Fora disso, ou passada a paciencia, incerta (o envio para, como sempre).
-                    guard throttled, waited < rateLimitPatience else { return await ended(.uncertain(nil)) }
+                    guard throttled, patient() else { return await ended(.uncertain(nil)) }
                     await pause()
                     continue
                 }
@@ -1130,7 +1153,7 @@ public enum RenewBatchSender {
             case .rateLimited:
                 // Nada foi aceito. Passada a paciencia, a ordem fica para a retomada, e o lote para (a tela segue dizendo que a
                 // 1inch limita: `limited(index, true)` sem o `false`).
-                guard waited < rateLimitPatience else { return .notTried }
+                guard patient() else { return .notTried }
                 await pause()
                 mustCheck = true
             }
@@ -1160,6 +1183,13 @@ actor SenderState {
     }
 
     func openGate() { gateOpen = true }
+
+    /// L-C: a proxima ordem pode comecar? Nao com o envio parado, nem passado o teto do bloco (que para o envio: as que faltam
+    /// ficam `notTried`). Uma leitura so do ator, como a de `running` antes.
+    func mayStart(pastDeadline: Bool) -> Bool {
+        if pastDeadline { running = false }
+        return running
+    }
 
     func gateReady(_ gate: Set<Int>) -> Bool { gateOpen || !running || gate.isSubset(of: done) }
 

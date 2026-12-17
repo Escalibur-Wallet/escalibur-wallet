@@ -256,12 +256,17 @@ enum EVMEngineSupport {
 
     /// `beforeEach`: so avisa, com a posicao em `ordered`, logo antes de cada transacao sair (o andamento da ordem limite).
     /// Nao muda a ordem, os nonces nem o que conta como erro.
+    /// Auditoria 3 de 17/12/2026, L-B: `gate`, conferido logo antes de CADA transmissao (a sessao que assinou ainda e a de
+    /// agora). Falso: nada mais sai, e `EVMBroadcastStopped` diz o que ja saiu e o que nunca saiu.
     static func broadcast(
         _ ordered: [(EVMTransaction, SignedTransaction)], chain: Chain, route: EVMBroadcastRoute, reader: EVMReader,
-        beforeEach: (Int) -> Void = { _ in }
+        beforeEach: (Int) -> Void = { _ in }, gate: (@Sendable () async -> Bool)? = nil
     ) async throws -> [String] {
         var ids = [String]()
         for (index, (_, signed)) in ordered.enumerated() {
+            if let gate, !(await gate()) {
+                throw EVMBroadcastStopped(sent: ids, unsent: ordered[index...].map(\.1.id))
+            }
             beforeEach(index)
             let local = Hex.encode(Hash.keccak256(signed.raw), prefix: true)
             do {
@@ -350,4 +355,11 @@ extension EVMEngineSupport {
         guard let limit = await transferLimit(of: token, reader: reader), amount > limit else { return }
         throw EVMEngineFailure.transferLimitExceeded(limit: limit, decimals: Int(token.decimals), symbol: token.symbol)
     }
+}
+
+/// Auditoria 3 de 17/12/2026, L-B: a transmissao parou antes de uma transacao (a sessao que assinou mudou). `sent`: as que ja
+/// sairam (ficam na rede); `unsent`: os ids assinados que nunca sairam.
+struct EVMBroadcastStopped: Error, Sendable {
+    let sent: [String]
+    let unsent: [String]
 }
