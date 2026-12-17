@@ -521,6 +521,15 @@ final class RenovacaoEmLote: @unchecked Sendable {
             recomecar()
             // As linhas que a lista mostra como renovaveis (sem as que estao sendo canceladas), lidas da ultima leitura.
             let mostradas = Set(Ordens.shared.retrato().renovaveis.map { $0.ordem.lowercased() })
+            // Auditoria 3 do Kit (17/12/2026), M-B: a rodada nunca comeca de uma lista pela metade (a CoW ou a 1inch que nao
+            // entregou a lista inteira, a rede que nao respondeu): nada e montado, e a tela diz onde e por que.
+            let incompletas = Ordens.shared.listasIncompletas(carteira: carteira)
+            guard incompletas.isEmpty else {
+                let linhas = incompletas.sorted { $0.key < $1.key }.map { rede, motivo in
+                    (Chain.all.first { $0.id == rede }?.name ?? rede) + ": " + motivo
+                }
+                return .falhou((linhas + [Textos.t("Nada foi cancelado. As ordens continuam como estavam.")]).joined(separator: "\n"))
+            }
             let todas = Ordens.renovaveis(Ordens.shared.abertas()).filter { mostradas.contains($0.lead.id.lowercased()) }
             var contas: [String: DerivedAccount] = [:]
             var parDaLinha: [String: RenewPairProbes.Pair] = [:]

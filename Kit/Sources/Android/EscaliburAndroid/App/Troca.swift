@@ -2251,6 +2251,13 @@ final class Troca: @unchecked Sendable {
                 await continuarEdicao(numero, de: espera == nil ? [.enviando] : [.esperandoCancelamento])
             }
         } catch let recusa as TradeRefusedForSure {
+            // Auditoria 3 do Kit (17/12/2026), L-B/L-C: as transacoes assinadas que o motor com certeza nao transmitiu (o app que
+            // travou antes da autorizacao, o plano vencido sem nada enviado) saem da fila de nonces anotada antes do envio, como
+            // no lote (`releaseNonces`). So estas: as transmitidas ficam.
+            if !recusa.unbroadcast.isEmpty,
+               let conta = Sessao.shared.metadata.wallets.first(where: { $0.id == plano.walletID })?.account(plano.chain) {
+                FilaDeNonces.esquecer(carteira: plano.walletID, rede: plano.chain, endereco: conta.address, hashes: recusa.unbroadcast)
+            }
             // O cancelamento da etapa 1 recusado: a ordem antiga continua, e o registro da troca sai (como no iOS).
             if case .cancelar(let antiga, _) = operacao, !cancelouAoComecar, trava.withLock({ cancelarAntes != nil }) {
                 Renovacoes.esquecerTroca(antiga: antiga.id)
@@ -2288,7 +2295,7 @@ final class Troca: @unchecked Sendable {
                 // Auditoria 2 do Kit (17/12/2026), A5: o app travou entre o toque e o livro (`sessionChanged`): nada saiu, e
                 // quem parou foi o app, nunca o livro. O motivo e `RenewBatchDriver.lockedCreate`.
                 tituloDaRecusa = recusa.stoppedByOwner ? Textos.t("Envio cancelado")
-                    : recusa.sessionChanged ? (antigaDaTroca != nil ? Textos.t("A ordem nova não foi criada") : Textos.t("A troca não foi enviada"))
+                    : recusa.sessionChanged ? Self.tituloDaTrava(operacao, renovando: antigaDaTroca != nil)
                     : recusa.signedOrder?.venue == .oneInch ? Textos.t("A 1inch recusou a ordem") : nil
                 etapa = .recusada
             }
@@ -2326,6 +2333,13 @@ final class Troca: @unchecked Sendable {
 
     /// O registro da ordem da 1inch, o das gemeas e a marca de que a carteira usou a 1inch nesta rede, numa gravacao so
     /// (o `DualLimitTwinStore.addSigning` do iOS).
+    /// Auditoria 2 e 3 do Kit (17/12/2026), A5 e L-B: o titulo da recusa do motor porque o app travou entre o toque e a
+    /// transmissao ou o livro (`sessionChanged`): quem parou foi o app, e nada desta operacao saiu dali em diante.
+    static func tituloDaTrava(_ operacao: Operacao, renovando: Bool) -> String {
+        if case .cancelar = operacao { return Textos.t("O cancelamento não saiu. A ordem continua aberta.") }
+        return renovando ? Textos.t("A ordem nova não foi criada") : Textos.t("A troca não foi enviada")
+    }
+
     static func gravarRegistro(_ registro: OneInchSigning, rede: Chain, em metadata: inout Metadata) {
         metadata.oneInchOrders = OneInchOrderRecords.adding(registro.record, to: metadata.oneInchOrders)
         // A marca de que a da 1inch pode ter saido nunca volta a "nao saiu" (`DualLimitTwin.adding`, 14/12/2026, como no iOS).

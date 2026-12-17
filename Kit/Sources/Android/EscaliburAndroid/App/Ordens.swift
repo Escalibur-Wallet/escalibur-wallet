@@ -65,6 +65,24 @@ final class Ordens: @unchecked Sendable {
         trava.withLock { carteiraID == Sessao.shared.metadata.selectedWallet?.id && lidaUmaVez }
     }
 
+    /// Auditoria 3 do Kit (17/12/2026), M-B: as redes desta carteira cuja ultima leitura nao trouxe a lista inteira, com o
+    /// motivo: a rede que nao respondeu (a lista da CoW pela metade, `CoWOwnerListIncomplete`, chega aqui como falha da rede) e
+    /// a rede em que a carteira usa a 1inch e a lista dela nao veio inteira agora (`OneInchOwnerListIncomplete` chega como
+    /// `oneInchListFailed`). A lista de ordens mostra nelas o "nao deu para ler" de sempre; o "Renovar todas" nao comeca.
+    func listasIncompletas(carteira: WalletMeta) -> [String: String] {
+        let usaUmInch = carteira.oneInchChains ?? []
+        return trava.withLock {
+            guard carteiraID == carteira.id, lidaUmaVez else { return [:] }
+            var saida: [String: String] = [:]
+            for rede in naoLidasDesde.keys {
+                saida[rede] = umInchFalhouAgora.contains(rede) ? DualLimitTexts.oneInchListFailed
+                    : Textos.t("Não foi possível ler as ordens agora. Tente de novo.")
+            }
+            for rede in umInchFalhouAgora where usaUmInch.contains(rede) && saida[rede] == nil { saida[rede] = DualLimitTexts.oneInchListFailed }
+            return saida
+        }
+    }
+
     /// M3 (o `ordersPending` do iOS): o livre desta rede ainda pode estar errado: a primeira leitura nao terminou, ou a ultima
     /// leitura desta rede falhou ha menos de `graca`. O botao espera e a linha do saldo gira.
     func pendente(rede: String?, agora: Date = Date()) -> Bool {

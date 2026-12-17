@@ -6237,5 +6237,33 @@
     "zh-Hans": "正在准备新订单",
     "vi": "Đang chuẩn bị các lệnh mới",
     "ar": "جارٍ تجهيز الأوامر الجديدة"
+  },
+  "A CoW respondeu que não aceitou esta ordem. A assinatura vale até %@, e a ordem pode executar pelo preço assinado se a CoW voltar a aceitar. Cancelar na cadeia impede isso. A autorização fica no valor exato e é refeita na próxima ordem deste token.": {
+    "en": "CoW answered that it did not accept this order. The signature stays valid until %@, and the order can execute at the signed price if CoW accepts it again. Canceling on chain prevents that. The approval stays at the exact amount and is rewritten at the next order for this token.",
+    "es": "La CoW respondió que no aceptó esta orden. La firma vale hasta %@, y la orden puede ejecutarse al precio firmado si la CoW vuelve a aceptarla. Cancelar en la cadena lo impide. La autorización queda en el valor exacto y se rehace en la próxima orden de este token.",
+    "fr": "La CoW a répondu qu’elle n’a pas accepté cet ordre. La signature reste valable jusqu’au %@, et l’ordre peut s’exécuter au prix signé si la CoW l’accepte de nouveau. Annuler sur la chaîne l’empêche. L’autorisation reste au montant exact et est refaite au prochain ordre de ce jeton.",
+    "de": "Die CoW hat geantwortet, dass sie diese Order nicht angenommen hat. Die Signatur gilt bis %@, und die Order kann zum signierten Preis ausgeführt werden, wenn die CoW sie wieder annimmt. On-chain stornieren verhindert das. Die Freigabe bleibt beim exakten Betrag und wird bei der nächsten Order dieses Tokens neu gesetzt.",
+    "hi": "CoW ने जवाब दिया कि उसने यह ऑर्डर स्वीकार नहीं किया. हस्ताक्षर %@ तक मान्य है, और अगर CoW इसे फिर से स्वीकार करे तो ऑर्डर साइन की गई कीमत पर पूरा हो सकता है. चेन पर रद्द करना इसे रोकता है. अनुमति सटीक राशि पर रहती है और इस टोकन के अगले ऑर्डर पर फिर से बनाई जाती है.",
+    "id": "CoW menjawab bahwa order ini tidak diterima. Tanda tangan berlaku sampai %@, dan order bisa tereksekusi pada harga yang ditandatangani jika CoW menerimanya lagi. Membatalkan di chain mencegah hal itu. Izin tetap pada jumlah persis dan dibuat ulang pada order berikutnya untuk token ini.",
+    "ja": "CoW はこの注文を受け付けなかったと応答しました。署名は %@ まで有効で、CoW が再び受け付けた場合、注文は署名した価格で実行される可能性があります。オンチェーンでキャンセルすると防げます。承認は正確な金額のまま残り、このトークンの次の注文で設定し直されます。",
+    "ko": "CoW가 이 주문을 받지 않았다고 응답했습니다. 서명은 %@까지 유효하며, CoW가 다시 받으면 주문이 서명한 가격으로 체결될 수 있습니다. 온체인에서 취소하면 막을 수 있습니다. 승인은 정확한 금액으로 유지되며 이 토큰의 다음 주문에서 다시 설정됩니다.",
+    "tr": "CoW bu emri kabul etmediğini yanıtladı. İmza %@ tarihine kadar geçerli ve CoW yeniden kabul ederse emir imzalanan fiyattan gerçekleşebilir. Zincir üzerinde iptal etmek bunu engeller. Onay tam tutarda kalır ve bu tokenin bir sonraki emrinde yeniden yapılır.",
+    "vi": "CoW trả lời rằng đã không nhận lệnh này. Chữ ký có hiệu lực đến %@, và lệnh có thể được thực hiện ở mức giá đã ký nếu CoW nhận lại. Hủy trên chuỗi sẽ ngăn điều đó. Quyền cho phép giữ đúng số tiền và được thiết lập lại ở lệnh tiếp theo của token này.",
+    "zh-Hans": "CoW 回复称没有接受这个订单。签名在 %@ 之前有效，如果 CoW 重新接受，订单可能按已签名的价格成交。在链上取消可以阻止这种情况。授权保持精确金额，并在该代币的下一个订单时重新设置。",
+    "ar": "ردّت CoW بأنها لم تقبل هذا الأمر. يبقى التوقيع صالحًا حتى %@، ويمكن تنفيذ الأمر بالسعر الموقّع إذا عادت CoW إلى قبوله. الإلغاء على السلسلة يمنع ذلك. يبقى الإذن بالمبلغ الدقيق ويُعاد إنشاؤه عند الأمر التالي لهذا الرمز."
+  },
+  "A CoW respondeu que não aceitou esta ordem. A assinatura vale até o prazo da ordem, e ela pode executar pelo preço assinado se a CoW voltar a aceitar. Cancelar na cadeia impede isso. A autorização fica no valor exato e é refeita na próxima ordem deste token.": {
+    "en": "CoW answered that it did not accept this order. The signature stays valid until the order's deadline, and it can execute at the signed price if CoW accepts it again. Canceling on chain prevents that. The approval stays at the exact amount and is rewritten at the next order for this token.",
+    "es": "La CoW respondió que no aceptó esta orden. La firma vale hasta el plazo de la orden, y puede ejecutarse al precio firmado si la CoW vuelve a aceptarla. Cancelar en la cadena lo impide. La autorización queda en el valor exacto y se rehace en la próxima orden de este token.",
+    "fr": "La CoW a répondu qu’elle n’a pas accepté cet ordre. La signature reste valable jusqu’à l’échéance de l’ordre, et il peut s’exécuter au prix signé si la CoW l’accepte de nouveau. Annuler sur la chaîne l’empêche. L’autorisation reste au montant exact et est refaite au prochain ordre de ce jeton.",
+    "de": "Die CoW hat geantwortet, dass sie diese Order nicht angenommen hat. Die Signatur gilt bis zum Ablauf der Order, und sie kann zum signierten Preis ausgeführt werden, wenn die CoW sie wieder annimmt. On-chain stornieren verhindert das. Die Freigabe bleibt beim exakten Betrag und wird bei der nächsten Order dieses Tokens neu gesetzt.",
+    "hi": "CoW ने जवाब दिया कि उसने यह ऑर्डर स्वीकार नहीं किया. हस्ताक्षर ऑर्डर की समय सीमा तक मान्य है, और अगर CoW इसे फिर से स्वीकार करे तो यह साइन की गई कीमत पर पूरा हो सकता है. चेन पर रद्द करना इसे रोकता है. अनुमति सटीक राशि पर रहती है और इस टोकन के अगले ऑर्डर पर फिर से बनाई जाती है.",
+    "id": "CoW menjawab bahwa order ini tidak diterima. Tanda tangan berlaku sampai batas waktu order, dan order bisa tereksekusi pada harga yang ditandatangani jika CoW menerimanya lagi. Membatalkan di chain mencegah hal itu. Izin tetap pada jumlah persis dan dibuat ulang pada order berikutnya untuk token ini.",
+    "ja": "CoW はこの注文を受け付けなかったと応答しました。署名は注文の期限まで有効で、CoW が再び受け付けた場合、署名した価格で実行される可能性があります。オンチェーンでキャンセルすると防げます。承認は正確な金額のまま残り、このトークンの次の注文で設定し直されます。",
+    "ko": "CoW가 이 주문을 받지 않았다고 응답했습니다. 서명은 주문 기한까지 유효하며, CoW가 다시 받으면 서명한 가격으로 체결될 수 있습니다. 온체인에서 취소하면 막을 수 있습니다. 승인은 정확한 금액으로 유지되며 이 토큰의 다음 주문에서 다시 설정됩니다.",
+    "tr": "CoW bu emri kabul etmediğini yanıtladı. İmza emrin süresi dolana kadar geçerli ve CoW yeniden kabul ederse emir imzalanan fiyattan gerçekleşebilir. Zincir üzerinde iptal etmek bunu engeller. Onay tam tutarda kalır ve bu tokenin bir sonraki emrinde yeniden yapılır.",
+    "vi": "CoW trả lời rằng đã không nhận lệnh này. Chữ ký có hiệu lực đến hạn của lệnh, và lệnh có thể được thực hiện ở mức giá đã ký nếu CoW nhận lại. Hủy trên chuỗi sẽ ngăn điều đó. Quyền cho phép giữ đúng số tiền và được thiết lập lại ở lệnh tiếp theo của token này.",
+    "zh-Hans": "CoW 回复称没有接受这个订单。签名在订单到期前有效，如果 CoW 重新接受，它可能按已签名的价格成交。在链上取消可以阻止这种情况。授权保持精确金额，并在该代币的下一个订单时重新设置。",
+    "ar": "ردّت CoW بأنها لم تقبل هذا الأمر. يبقى التوقيع صالحًا حتى انتهاء مهلة الأمر، ويمكن تنفيذه بالسعر الموقّع إذا عادت CoW إلى قبوله. الإلغاء على السلسلة يمنع ذلك. يبقى الإذن بالمبلغ الدقيق ويُعاد إنشاؤه عند الأمر التالي لهذا الرمز."
   }
 }
