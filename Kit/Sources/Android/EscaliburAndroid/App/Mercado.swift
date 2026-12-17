@@ -42,11 +42,12 @@ enum Mercado {
 
     /// O preco da pagina de uma moeda (f5f79a62, como no iOS): o CoinGecko e a reserva ao mesmo tempo (`pageQuote`). Pode
     /// ser o preco de uma pool de DEX: so a pagina mostra; nunca entra no saldo total, nos alertas nem em conferencia de ordem.
-    struct Preco: Encodable { let preco: Double; let variacao24h: Double?; let atualizado: Date }
+    /// `dePool`: o preco veio da pool de DEX (a tela diz "Preço de pool de DEX"); o Kit nunca o guarda como o ultimo bom.
+    struct Preco: Encodable { let preco: Double; let variacao24h: Double?; let atualizado: Date; let dePool: Bool }
 
     static func preco(id: String, moeda: String) async throws -> Preco {
         let cotacao = try await MarketService.shared.pageQuote(id: id, currency: moeda)
-        return Preco(preco: cotacao.quote.price, variacao24h: cotacao.quote.change24h, atualizado: cotacao.fetchedAt)
+        return Preco(preco: cotacao.quote.price, variacao24h: cotacao.quote.change24h, atualizado: cotacao.fetchedAt, dePool: cotacao.fromPool)
     }
 
     /// O ultimo preco e o ultimo grafico do dia bons da moeda (`lastKnown`), para a pagina pintar na hora em que abre. Pelo

@@ -6307,5 +6307,19 @@
     "zh-Hans": "部分交易已广播，部分没有。此代币的授权已归零，在下一笔订单重新授权之前，它的未成交订单不会成交。重试前请先查看活动。",
     "vi": "Một số giao dịch đã được phát và một số thì chưa. Quyền phê duyệt của token này đang ở mức 0, và các lệnh đang mở của nó sẽ không khớp cho đến khi lệnh tiếp theo cấp lại quyền. Hãy kiểm tra Hoạt động trước khi thử lại.",
     "ar": "أُرسل بعض المعاملات إلى الشبكة ولم يُرسل بعضها. بقيت موافقة هذا الرمز عند الصفر، ولن تُنفَّذ أوامره المفتوحة حتى يعيد الأمر التالي ضبط الموافقة. راجع النشاط قبل المحاولة من جديد."
+  },
+  "Preço de pool de DEX": {
+    "en": "DEX pool price",
+    "es": "Precio de pool de DEX",
+    "fr": "Prix d'un pool DEX",
+    "de": "Preis eines DEX Pools",
+    "hi": "DEX पूल का भाव",
+    "id": "Harga pool DEX",
+    "ja": "DEXプールの価格",
+    "ko": "DEX 풀 가격",
+    "tr": "DEX havuzu fiyatı",
+    "zh-Hans": "DEX 资金池价格",
+    "vi": "Giá từ pool DEX",
+    "ar": "سعر مجمع DEX"
   }
 }

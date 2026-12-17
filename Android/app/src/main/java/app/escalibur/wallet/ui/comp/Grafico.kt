@@ -141,6 +141,9 @@ fun SecaoDoGrafico(
     var precoDaPagina by remember(coingecko, moeda) { mutableStateOf<Double?>(null) }
     var variacaoDaPagina by remember(coingecko, moeda) { mutableStateOf<Double?>(null) }
     var precoFresco by remember(coingecko, moeda) { mutableStateOf(false) }
+    // A fonte (auditoria de 17/12/2026, B-L1, como no iOS): o preco ou o grafico na tela vieram de uma pool de DEX.
+    var precoDePool by remember(coingecko, moeda) { mutableStateOf(false) }
+    var graficoDePool by remember(coingecko, contrato) { mutableStateOf(false) }
     // Passaram `paciencia` sem dado novo: a linha calma (com o guardado) ou o Tentar de novo (sem nada).
     var paciencia by remember(coingecko, contrato) { mutableStateOf(false) }
     var resolvido by remember(coingecko, contrato) { mutableStateOf(false) }
@@ -161,6 +164,7 @@ fun SecaoDoGrafico(
             if (periodo == Periodo.dia && pontos.size < 2 && dia.size >= 2) pontos = dia
             if (coingecko != null && precoDaPagina == null && memoria.has("preco")) {
                 precoDaPagina = memoria.optDouble("preco")
+                precoDePool = false
                 variacaoDaPagina = if (memoria.has("variacao24h")) memoria.optDouble("variacao24h") else null
             }
         }
@@ -178,12 +182,16 @@ fun SecaoDoGrafico(
                 }
                 if (!r.optBoolean("velho")) {
                     pontos = lidos(r)
+                    graficoDePool = r.optString("fonte") in listOf("GeckoTerminal", "dex")
                     fresco = true
                     return@LaunchedEffect
                 }
                 // So o ultimo guardado voltou: fica na tela (sem trocar o de agora), e tenta de novo.
                 val guardados = lidos(r)
-                if (!fresco && guardados.size >= 2) pontos = guardados
+                if (!fresco && guardados.size >= 2) {
+                    pontos = guardados
+                    graficoDePool = r.optString("fonte") in listOf("GeckoTerminal", "dex")
+                }
             }
             falhas++
             delay(esperaDaPagina(falhas))
@@ -206,6 +214,7 @@ fun SecaoDoGrafico(
             if (r != null && r.has("preco")) {
                 precoDaPagina = r.optDouble("preco")
                 variacaoDaPagina = if (r.has("variacao24h")) r.optDouble("variacao24h") else null
+                precoDePool = r.optBoolean("dePool")
                 precoFresco = true
                 falhas = 0
                 delay(15_000)
@@ -220,7 +229,7 @@ fun SecaoDoGrafico(
         while (visivel && coingecko != null && periodo == Periodo.dia) {
             delay(60_000)
             runCatching { Api.objeto("mercado.grafico", JSONObject().put("id", coingecko).put("moeda", moeda).put("intervalo", "day")) }.getOrNull()?.let { r ->
-                if (!r.optBoolean("velho")) { pontos = lidos(r); fresco = true }
+                if (!r.optBoolean("velho")) { pontos = lidos(r); graficoDePool = r.optString("fonte") in listOf("GeckoTerminal", "dex"); fresco = true }
             }
         }
     }
@@ -261,6 +270,11 @@ fun SecaoDoGrafico(
             Text(escolhido?.let { Formato.relativo(it.tempo) } ?: if (periodo == Periodo.tudo && pontos.isNotEmpty()) {
                 t("desde %@", java.text.SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(Formato.locale, "MMMyyyy"), Formato.locale).format(pontos.first().tempo))
             } else periodo.legenda, style = estilo(Tipo.nota), color = Paleta.tintaApagada)
+        }
+        // A fonte, e nao a idade: o preco ou o grafico na tela vieram de uma pool de DEX (auditoria de 17/12/2026, B-L1, como no iOS).
+        if ((precoDePool && precoDaPagina != null) || (graficoDePool && pontos.size >= 2)) {
+            Text(t("Preço de pool de DEX"), style = estilo(Tipo.nota), color = Paleta.tintaSuave,
+                 modifier = Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.xxs))
         }
         // Pulsa enquanto nao ha grafico e a resposta nao veio (como no iOS, tambem durante as novas tentativas); "Sem histórico" so
         // com a resposta de verdade (nunca numa falha).

@@ -483,6 +483,9 @@ final class Sessao: @unchecked Sendable {
         }
         Saldos.shared.esquecer()
         Atividade.shared.esquecer()
+        // Quais moedas o dono abriu (precos, graficos, a memoria da pagina) nao ficam legiveis com o app travado (auditoria de
+        // 17/12/2026, B-I1, como no iOS).
+        Task { await MarketService.shared.eraseCaches() }
         // Bug hunt 20: o travar guarda o "Agora nao" desta carteira (so os ids das ordens adiadas).
         Renovacoes.esquecer(carteira: nil, travando: true)
         // Auditoria de 16/12/2026, P3: o "Renovar todas" aberto fecha, e a credencial e os planos dele saem da memoria.
@@ -1476,6 +1479,8 @@ final class Sessao: @unchecked Sendable {
     func apagarTudo() -> Bool {
         // As referencias dos cancelamentos da 1inch so moram na memoria do processo (dado publico, mas da carteira).
         OneInchCancelMemory.forgetAll()
+        // Quais moedas o dono abriu nao sobrevivem ao apagar, confirmado ou nao (auditoria de 17/12/2026, B-I1, como no iOS).
+        Task { await MarketService.shared.eraseCaches() }
         guard Chaves.root.wipeAll() else {
             // O dono pediu para apagar: o que vive fora do cofre e mostra enderecos e saldos (os arquivos do segundo plano)
             // sai mesmo sem a confirmacao, e as consultas de hora em hora param (pentest final, 30/11/2026). A fase e os
