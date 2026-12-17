@@ -1026,10 +1026,11 @@ struct DemoContractReading: View {
             let double = DualLimitPlanner.dualAcknowledgementText(double: Fmt.crypto(units(500, 6), decimals: 6, symbol: "USDC"))
             var below = arbRows[1]
             below.notes = [String(localized: "Abaixo do preço de agora")]
-            // A autorizacao que o plano assina, como a revisao de uma ordem so mostra (auditoria de 16/12/2026).
+            // A autorizacao que o plano assina, como a revisao de uma ordem so mostra (auditoria de 16/12/2026). Na primeira
+            // ordem do token, o total das duas da CoW vendendo USDC (300 + 120): o texto do total (build 27, 17/12/2026).
             var approving = arbRows[0]
-            approving.lines = [String(localized: "Autorização") + ": "
-                                   + String(localized: "Exata: \(Fmt.crypto(units(300, 6), decimals: 6, symbol: "USDC", style: .full)), nunca ilimitada"),
+            approving.lines = [RenewBatchDriver.approvalTotalText(amount: Fmt.crypto(units(420, 6), decimals: 6, symbol: "USDC", style: .full),
+                                                                  symbol: "USDC"),
                                String(localized: "Autorizado a gastar") + ": " + String(localized: "CoW") + " · " + CoWProtocol.vaultRelayer.checksummed]
             let arbFee = Fmt.crypto(BigUInt(20_000_000_000_000), decimals: 18, symbol: "ETH")
             return .createReview(RenewAllCreateReview(

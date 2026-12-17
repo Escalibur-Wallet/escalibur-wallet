@@ -887,9 +887,11 @@ enum RenewAllTexts {
     }
 
     /// As autorizacoes que o plano da ordem assina (`RenewBatchDriver.approvals`), com as palavras da revisao de uma ordem so:
-    /// o valor exato e quem pode gastar (o nome e o endereco inteiro).
-    static func approvalLines(_ plan: SigningPlan, sell: Asset) -> [String] {
-        RenewBatchDriver.approvals(plan).flatMap { approval -> [String] in
+    /// o valor exato e quem pode gastar (o nome e o endereco inteiro). Acima do que a linha vende, o valor e o total do token
+    /// naquele livro, e a linha diz isso (`RenewBatchDriver.approvalIsBookTotal`).
+    static func approvalLines(_ plan: SigningPlan, create: RenewCreate) -> [String] {
+        let sell = create.sell
+        return RenewBatchDriver.approvals(plan).flatMap { approval -> [String] in
             let token = "0x" + Hex.encode(approval.token.bytes)
             let amount: String
             if case .token(let contract) = sell.kind, contract.lowercased() == token.lowercased() {
@@ -900,8 +902,10 @@ enum RenewAllTexts {
             let name: String? = approval.spender == CoWProtocol.vaultRelayer ? String(localized: "CoW")
                 : approval.spender == OneInchProtocol.router ? String(localized: "1inch") : nil
             let spender = [name, approval.spender.checksummed].compactMap { $0 }.joined(separator: " · ")
-            return [String(localized: "Autorização") + ": " + String(localized: "Exata: \(amount), nunca ilimitada"),
-                    String(localized: "Autorizado a gastar") + ": " + spender]
+            let label = RenewBatchDriver.approvalIsBookTotal(approval, row: create)
+                ? RenewBatchDriver.approvalTotalText(amount: amount, symbol: sell.symbol)
+                : String(localized: "Autorização") + ": " + String(localized: "Exata: \(amount), nunca ilimitada")
+            return [label, String(localized: "Autorizado a gastar") + ": " + spender]
         }
     }
 }
@@ -1720,7 +1724,7 @@ final class RenewAllRunner {
                 if prep.unpaired.contains(create.rowID.lowercased()) { notes.append(RenewBatchDriver.unpairsBeforeSigning) }
                 if consentRows.contains(create.rowID.lowercased()) { notes.insert(String(localized: "Abaixo do preço de agora"), at: 0) }
                 var line = order(create, notes: notes)
-                line.lines = RenewAllTexts.approvalLines(item.plan, sell: create.sell)
+                line.lines = RenewAllTexts.approvalLines(item.plan, create: create)
                 return line
             }
             // O que a confirmacao assina na rede: as transacoes do bloco (o plano junto) e a taxa maxima delas com a folga do teto.

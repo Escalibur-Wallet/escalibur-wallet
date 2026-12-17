@@ -76205,6 +76205,82 @@
         }
       }
     },
+    "Autorização: exatos %@ no total, a soma de todas as suas ordens abertas de %@ neste livro; nunca ilimitada" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الموافقة: بالضبط %1$@ إجمالًا، وهو مجموع كل أوامرك المفتوحة لـ %2$@ في دفتر الأوامر هذا؛ وليست غير محدودة أبدًا"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Genehmigung: genau %1$@ insgesamt, die Summe all deiner offenen %2$@-Orders in diesem Orderbuch; nie unbegrenzt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Approval: exactly %1$@ in total, the sum of all your open %2$@ orders in this book; never unlimited"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autorización: exactamente %1$@ en total, la suma de todas tus órdenes abiertas de %2$@ en este libro; nunca ilimitada"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autorisation : exactement %1$@ au total, la somme de tous vos ordres ouverts en %2$@ dans ce carnet ; jamais illimitée"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अनुमति: कुल ठीक %1$@, इस ऑर्डर बुक में आपके सभी खुले %2$@ ऑर्डर का जोड़; कभी असीमित नहीं"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Persetujuan: tepat %1$@ secara total, jumlah semua order %2$@ terbuka Anda di buku order ini; tidak pernah tanpa batas"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "承認：合計でちょうど %1$@（このオーダーブックにある %2$@ の未約定の注文すべての合計。無制限にはしません）"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "승인: 총 정확히 %1$@, 이 오더북에 있는 모든 미체결 %2$@ 주문의 합계; 무제한 아님"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Onay: toplamda tam %1$@, bu emir defterindeki tüm açık %2$@ emirlerinin toplamı; asla sınırsız değil"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Phê duyệt: tổng cộng đúng %1$@, bằng tổng tất cả các lệnh %2$@ đang mở của bạn trong sổ lệnh này; không bao giờ là không giới hạn"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "授权：合计精确 %1$@，即你在此订单簿中所有未完成 %2$@ 订单的总和；绝不无限授权"
+          }
+        }
+      }
+    },
     "Autorização atual" : {
       "localizations" : {
         "ar" : {

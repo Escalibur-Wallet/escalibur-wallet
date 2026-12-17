@@ -438,6 +438,23 @@ extension RenewBatchDriver {
         }
     }
 
+    /// A autorizacao desta linha cobre mais que o que ela vende (build 27, 17/12/2026)? A autorizacao e uma por token e por
+    /// contrato, no valor exato da soma de todas as ordens abertas da carteira nesse livro vendendo o token, as novas do lote
+    /// inclusive (`EVMTradeEngine`, `openTotal`), e so a primeira ordem de cada token a assina: debaixo dela, o valor parecia
+    /// ser o que aquela ordem autorizava. Do token vendido pela linha e acima do valor dela: o texto do total
+    /// (`approvalTotalText`); igual, o de sempre.
+    public static func approvalIsBookTotal(_ approval: Approval, row create: RenewCreate) -> Bool {
+        guard case .token(let contract) = create.sell.kind,
+              contract.lowercased() == "0x" + Hex.encode(approval.token.bytes).lowercased() else { return false }
+        return approval.amount > create.amountIn
+    }
+
+    /// "Autorização: exatos 66.497.812,30 SHIB no total, a soma de todas as suas ordens abertas de SHIB neste livro; nunca
+    /// ilimitada". `amount`: o valor com o simbolo, escrito pelo app.
+    public static func approvalTotalText(amount: String, symbol: String) -> String {
+        kitText("Autorização: exatos \(amount) no total, a soma de todas as suas ordens abertas de \(symbol) neste livro; nunca ilimitada")
+    }
+
     /// A remontagem difere do que a revisao mostrava? `shown`: os fatos de cada ordem montada na revisao (`reviewFacts`).
     /// `pendingShown`: as linhas que a revisao mostrava esperando a prova (sem plano ainda): entram so sem aviso nenhum, com
     /// uma transacao so e sem autorizacao. F4: uma linha que a revisao mostrava montada e sumiu, ou o custo maximo do bloco
