@@ -8,11 +8,14 @@ import Observation
 /// outra, e grava so o cache de saldo de cada uma (`Metadata.balanceCache`), com as mesmas guardas da leitura da Carteira
 /// (`Portfolio.read`). Entrar no modo nao le nada: so este gesto le.
 ///
-/// So as carteiras que o aviso de recebimento ja le juntas (`ReceiptAccounts.all`): as do dono que assinam e nao sao
-/// silenciosas. A com passphrase, a fria e a de so observar nunca entram aqui: ler uma delas junto com as outras, do mesmo IP,
-/// deixaria o provedor ligar uma a outra, pior ainda a de base e a com passphrase dela. Elas sao lidas quando abertas, como
-/// sempre. A leitura para ao travar, ao sair do modo, a qualquer troca de carteira e antes de a escolha do Enviar e do Receber
-/// abrir uma carteira com passphrase.
+/// So as do dono que assinam e nao sao silenciosas (`sweepSet`). Lidas uma depois da outra, do mesmo IP, elas podem ser
+/// ligadas entre si pelo provedor: e o preco deste gesto, dito em docs/seguranca.md, 5.7. (O aviso de recebimento tambem le
+/// carteiras juntas, mas so quando o dono liga e so as com copia conferida: este puxar nao depende dele.) A com passphrase, a
+/// fria e a de so observar nunca entram: ler uma delas junto com as outras deixaria o provedor ligar uma a outra, pior ainda a
+/// de base e a com passphrase dela. Com uma silenciosa por baixo do modo, o puxar nao le carteira nenhuma, so os precos
+/// (auditoria de 17/12/2026, M1): o trafego dela (historico, fila de nonces, conferencia do dia, ordens) sai do mesmo IP. A
+/// leitura para ao travar, ao sair do modo, a qualquer troca de carteira e antes de a escolha do Enviar e do Receber abrir
+/// uma carteira com passphrase.
 @MainActor
 @Observable
 final class AllWalletsLoader {
@@ -28,6 +31,21 @@ final class AllWalletsLoader {
     private(set) var failed: Set<UUID> = []
     /// As carteiras abertas embaixo de "Ativos" (a seta do cabecalho): lembrado so ate travar, nunca gravado.
     var showsWallets = false
+    /// As redes de cada carteira que a ultima leitura daqui nao leu (fora as vazias conhecidas): a soma diz qual (auditoria de
+    /// 17/12/2026, L5). So nesta abertura do app.
+    private(set) var unreadChains: [UUID: [String]] = [:]
+
+    /// O que o puxar fez.
+    enum SweepOutcome: Equatable {
+        /// A leitura comecou.
+        case started
+        /// Nada a ler (todas lidas ha pouco): so os precos.
+        case nothingToRead
+        /// A carteira por baixo do modo e silenciosa: nenhuma carteira e lida, so os precos dela (quem chama pede e diz por que).
+        case silentUnderlying
+        /// Travado, fora do modo, no modo silencioso do app, ou ja lendo.
+        case refused
+    }
 
     @ObservationIgnored private var job: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
@@ -64,15 +82,28 @@ final class AllWalletsLoader {
     func forget() {
         cancel()
         failed = []
+        unreadChains = [:]
         showsWallets = false
     }
 
+    /// Uma carteira silenciosa (com passphrase ou fria) nao abre enquanto alguma leitura corre (esta ou a da Carteira): os
+    /// pedidos que ja sairam nao voltam, e ela sairia do mesmo IP logo atras deles (auditoria de 17/12/2026, M2). A que ja e a
+    /// de baixo do modo nao espera.
+    func mustWait(before wallet: WalletMeta, session: AppSession, portfolio: Portfolio) -> Bool {
+        wallet.silentWallet && wallet.id != session.selectedWallet?.id && (running || portfolio.loading)
+    }
+
+    /// Com uma carteira silenciosa por baixo do modo, o puxar nao le carteira nenhuma.
+    nonisolated static func refusesSweep(underlying: WalletMeta?) -> Bool { underlying?.silentWallet == true }
+
     /// Comeca a leitura, se ainda nao esta correndo. Volta na hora: o progresso aparece na tela ("Lendo 2 de 4").
-    func sweep(session: AppSession, portfolio: Portfolio) {
-        guard !running, session.phase == .unlocked, session.allWalletsMode, !HTTPClient.shared.isQuiet else { return }
+    @discardableResult
+    func sweep(session: AppSession, portfolio: Portfolio) -> SweepOutcome {
+        guard !running, session.phase == .unlocked, session.allWalletsMode, !HTTPClient.shared.isQuiet else { return .refused }
         let underlying = session.selectedWallet
-        // A carteira silenciosa por baixo do modo ainda sendo lida: as outras nao saem logo atras dela, do mesmo IP.
-        if let underlying, underlying.silentWallet, portfolio.loading { return }
+        // Auditoria de 17/12/2026, M1: com a silenciosa por baixo do modo, nenhuma outra carteira e lida, em momento nenhum (o
+        // trafego dela, e nao so a leitura do saldo, sai do mesmo IP). Antes so a leitura dela em curso segurava o puxar.
+        if Self.refusesSweep(underlying: underlying) { return .silentUnderlying }
         let now = Date()
         let candidates = Self.sweepSet(session.metadata.wallets)
         let targets = candidates.filter { wallet in
@@ -84,7 +115,7 @@ final class AllWalletsLoader {
         guard !targets.isEmpty else {
             // Nada a ler: so os precos, que nao levam endereco nenhum.
             Task { await portfolio.refreshQuotes(underlying, session: session) }
-            return
+            return .nothingToRead
         }
         running = true
         count = targets.count
@@ -121,6 +152,7 @@ final class AllWalletsLoader {
                 await portfolio.refreshQuotes(session.selectedWallet, session: session)
             }
         }
+        return .started
     }
 
     private func stillCurrent(_ generation: Int, _ session: AppSession) -> Bool {
@@ -142,9 +174,13 @@ final class AllWalletsLoader {
             }
             return (chain, Portfolio.addresses(for: account, chain: chain, usage: wallet.utxoUsage[chain.id]))
         }
-        guard !targets.isEmpty else { return true }
+        guard !targets.isEmpty else {
+            unreadChains[wallet.id] = nil
+            return true
+        }
         let custom = session.metadata.customTokens
         var fresh: [String: ChainBalance] = [:]
+        var missed: [String] = []
         await withTaskGroup(of: (Chain, ChainBalance?).self) { group in
             var queue = targets[...]
             func next() {
@@ -157,8 +193,13 @@ final class AllWalletsLoader {
             for _ in 0..<Portfolio.parallelReads { next() }
             for await (chain, balance) in group {
                 next()
-                if let balance = balance?.carryingUnread(from: known[chain.id]) { fresh[chain.id] = balance }
+                if let balance = balance?.carryingUnread(from: known[chain.id]) { fresh[chain.id] = balance } else { missed.append(chain.id) }
             }
+        }
+        // As redes que nao responderam (fora a vazia conhecida, como na Carteira): a soma diz qual, mesmo com a carteira lida agora.
+        if stillCurrent(generation, session) {
+            let unread = missed.filter { !Portfolio.knownEmpty(known[$0]) }
+            unreadChains[wallet.id] = unread.isEmpty ? nil : unread
         }
         // As guardas da Carteira ao gravar (`Portfolio.read`): a leitura ainda e a de agora, o app esta destravado, a carteira
         // ainda existe, e nao passou a ser a da tela no meio (a leitura da tela grava a dela).

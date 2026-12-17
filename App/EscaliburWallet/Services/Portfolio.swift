@@ -35,10 +35,23 @@ struct PortfolioRow: Identifiable, Hashable {
     /// Pentest de 15/12/2026, L1: as posicoes levadas sem leitura de verdade ha mais de 6 horas, com a hora da ultima leitura:
     /// fora do total (estao tambem em `uncounted`), e a tela do ativo diz "Não lido desde …".
     var notReadSince: [String: Date] = [:]
+    /// So nas linhas juntas de "Todas as carteiras" (`WalletsAggregate.merge`): a parte de uma posicao que fica fora do total
+    /// porque so chegou na carteira que a tem, quando outra carteira a conta (auditoria de 17/12/2026, info). Cada carteira
+    /// conta como a Carteira dela, e a soma junta depois.
+    var uncountedAmounts: [String: BigUInt] = [:]
     /// Nenhuma posicao da linha foi lida agora.
     var allNotReadNow: Bool { !notReadNow.isEmpty && positions.allSatisfy { notReadNow.contains($0.asset.id) } }
     /// Nenhuma posicao da linha conta: o valor dela e so estimativa, fora do total e da variacao da carteira.
-    var outsideTotal: Bool { !uncounted.isEmpty && positions.allSatisfy { uncounted.contains($0.asset.id) } }
+    var outsideTotal: Bool {
+        (!uncounted.isEmpty || !uncountedAmounts.isEmpty) && positions.allSatisfy { countedAmount($0).isZero }
+    }
+
+    /// O que a posicao soma no total: nada se ela fica fora, ou o que sobra da parte fora (`uncountedAmounts`).
+    func countedAmount(_ position: Holding) -> BigUInt {
+        if uncounted.contains(position.asset.id) { return BigUInt() }
+        guard let outside = uncountedAmounts[position.asset.id] else { return position.amount }
+        return position.amount.subtractingReportingUnderflow(outside) ?? BigUInt()
+    }
 
     /// As casas da linha: as maiores entre as redes (o USDT tem 6 na Ethereum e 18 na BNB).
     var decimals: Int { positions.map(\.asset.decimals).max() ?? 0 }
@@ -60,14 +73,19 @@ struct PortfolioRow: Identifiable, Hashable {
     /// O que a linha soma no total: so as posicoes que contam. Nada quando o valor inteiro e estimativa.
     var countedValue: Double? {
         guard let price, !outsideTotal else { return nil }
-        return positions.filter { !uncounted.contains($0.asset.id) }.reduce(0) { $0 + Fmt.double($1.amount, decimals: $1.asset.decimals) * price }
+        return positions.reduce(0) { $0 + Fmt.double(countedAmount($1), decimals: $1.asset.decimals) * price }
     }
     /// O valor das posicoes fora do total, e quantas sao.
     var uncountedValue: Double {
         guard let price else { return 0 }
-        return positions.filter { uncounted.contains($0.asset.id) }.reduce(0) { $0 + Fmt.double($1.amount, decimals: $1.asset.decimals) * price }
+        return positions.reduce(0) { sum, position in
+            let outside = position.amount.subtractingReportingUnderflow(countedAmount(position)) ?? BigUInt()
+            return sum + Fmt.double(outside, decimals: position.asset.decimals) * price
+        }
     }
-    var uncountedPositions: Int { price == nil ? 0 : positions.filter { uncounted.contains($0.asset.id) && !$0.amount.isZero }.count }
+    var uncountedPositions: Int {
+        price == nil ? 0 : positions.filter { !$0.amount.isZero && countedAmount($0) < $0.amount }.count
+    }
     /// A moeda que o dono adicionou imita uma protegida (o nome ou o simbolo de uma stablecoin, de uma nativa ou de um token
     /// da lista nesta rede): o aviso de quando ela foi adicionada continua em toda linha (pentest final, C3).
     var imitatesKnown: Bool { isCustom && positions.contains { TokenSafety.imitates($0.asset) } }
@@ -401,6 +419,8 @@ final class Portfolio {
     /// grava mais nada (o `esquecer` do Android). `wallet` nil esquece qualquer uma.
     func forget(_ wallet: UUID? = nil) {
         if let wallet, wallet != walletID { return }
+        // A leitura em curso para tambem: nada desta carteira sai mais depois de travar (auditoria de 17/12/2026, M2).
+        cancelRead()
         walletID = nil
         converted = [:]
         rows = []
@@ -514,6 +534,8 @@ final class Portfolio {
         loading = true
         balancesSettled = false
         startPriceWait()
+        readGeneration &+= 1
+        let generation = readGeneration
         // A leitura e da carteira, nao da tela que pediu: numa tarefa propria, que a
         // troca de aba nao cancela. Antes, sair da tela no meio cancelava os pedidos que
         // faltavam, e cada rede ainda sem resposta virava "nao foi possivel ler o saldo"
@@ -522,20 +544,54 @@ final class Portfolio {
             // As logos achadas desde a ultima leitura ficam guardadas para a proxima abertura.
             await saveLogos(session: session)
             await read(wallet, session: session, force: force)
-            while pendingRefresh, walletID == wallet.id {
+            while pendingRefresh, walletID == wallet.id, !Task.isCancelled {
                 pendingRefresh = false
                 await read(wallet, session: session, force: true)
             }
+            // Parada por `cancelRead` (outra carteira escolhida): quem parou ja soltou o `loading`, e nada desta carteira sai mais.
+            guard !Task.isCancelled, generation == readGeneration else { return }
+            let wanted = pendingRefresh
             pendingRefresh = false
             loading = false
+            readJob = nil
             await saveLogos(session: session)
             // A fila de nonces desta carteira: a transacao que confirmou com o app em segundo plano ou em outra tela deixa de
-            // segurar a conta na volta, sem o dono abrir um envio (08/12/2026).
-            if session.phase == .unlocked { await NonceQueue.pruneAll(session, wallet: wallet.id) }
+            // segurar a conta na volta, sem o dono abrir um envio (08/12/2026). So com ela ainda na tela: a consulta da fila sai
+            // com os enderecos dela, e nunca junto com a carteira que passou a ser a da tela (auditoria de 17/12/2026, M2).
+            if session.phase == .unlocked, walletID == wallet.id { await NonceQueue.pruneAll(session, wallet: wallet.id) }
+            // Auditoria de 17/12/2026, L1: a leitura pedida no meio desta, para a carteira que passou a ser a da tela, nao se perde.
+            if let next = Self.followUp(pending: wanted, read: wallet.id, shown: walletID), session.phase == .unlocked,
+               let shown = session.metadata.wallets.first(where: { $0.id == next }) {
+                Task { await self.refresh(shown, session: session, force: false) }
+            }
         }
+        readJob = job
         await job.value
     }
 
+    /// A leitura pedida enquanto outra corria (`pendingRefresh`) e de outra carteira, a que esta na tela agora: ela e lida
+    /// logo depois. Antes o pedido se perdia, e o Enviar abria a carteira escolhida com o saldo guardado de outra hora.
+    nonisolated static func followUp(pending: Bool, read: UUID, shown: UUID?) -> UUID? {
+        guard pending, let shown, shown != read else { return nil }
+        return shown
+    }
+
+    /// Para a leitura em curso na hora (auditoria de 17/12/2026, M2): outra carteira foi escolhida, e nada da anterior sai mais
+    /// do aparelho junto com ela (as redes que faltam, as novas tentativas, o reconhecimento, a fila de nonces). O que ja
+    /// tinha saido nao volta; o que a leitura parada achou nao e gravado.
+    func cancelRead() {
+        guard loading || readJob != nil else { return }
+        readJob?.cancel()
+        readJob = nil
+        readGeneration &+= 1
+        loading = false
+        pendingRefresh = false
+        balancesSettled = false
+    }
+
+    /// A leitura da carteira em curso (`refresh`), que `cancelRead` para.
+    private var readJob: Task<Void, Never>?
+    private var readGeneration = 0
     private var pendingRefresh = false
     /// Os reconhecimentos guardados nos metadados, para montar as linhas.
     private var recognizedTokens: [String: TokenIdentity] = [:]
@@ -597,6 +653,8 @@ final class Portfolio {
     }
 
     private func read(_ wallet: WalletMeta, session: AppSession, force: Bool) async {
+        // Parada antes de comecar (`cancelRead`): nada sai.
+        guard !Task.isCancelled else { return }
         let disabled = session.metadata.settings.disabledChainIDs
         let now = Date()
         let known = balances
@@ -611,7 +669,7 @@ final class Portfolio {
         }
         // As redes com saldo primeiro: sao elas que fazem o total.
         .sorted { (known[$0.0.id]?.holdings.isEmpty == false ? 1 : 0) > (known[$1.0.id]?.holdings.isEmpty == false ? 1 : 0) }
-        defer { lastRead[wallet.id] = .now }
+        defer { if !Task.isCancelled { lastRead[wallet.id] = .now } }
         balancesSettled = false
 
         var fresh: [String: ChainBalance] = [:]
@@ -639,7 +697,7 @@ final class Portfolio {
         await withTaskGroup(of: (Chain, ChainBalance?).self) { group in
             var queue = targets[...]
             func next() {
-                guard let (chain, addresses) = queue.popFirst() else { return }
+                guard !Task.isCancelled, let (chain, addresses) = queue.popFirst() else { return }
                 group.addTask {
                     let balance = try? await BalanceService.shared.balance(chain: chain, addresses: addresses, custom: custom)
                     return (chain, balance)
@@ -668,13 +726,15 @@ final class Portfolio {
         // recusa de passagem virava "Nao foi possivel ler o saldo" (relatado no iPhone com
         // a Litecoin). So o que falhar tres vezes vai para o aviso.
         for delay in [2, 6] where !failed.isEmpty {
+            guard !Task.isCancelled else { return }
             try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
             let retry = targets.filter { target in failed.contains { $0.id == target.0.id } }
             failed = []
             await withTaskGroup(of: (Chain, ChainBalance?).self) { group in
                 var queue = retry[...]
                 func next() {
-                    guard let (chain, addresses) = queue.popFirst() else { return }
+                    guard !Task.isCancelled, let (chain, addresses) = queue.popFirst() else { return }
                     group.addTask {
                         let balance = try? await BalanceService.shared.balance(chain: chain, addresses: addresses, custom: custom)
                         return (chain, balance)
@@ -696,6 +756,8 @@ final class Portfolio {
                 }
             }
         }
+        // Parada no meio (`cancelRead`): nada do que faltou sai, e nada desta leitura muda a tela da outra carteira.
+        guard !Task.isCancelled else { return }
         // Os saldos desta leitura terminaram, as tres tentativas incluidas: daqui para baixo so precos e reconhecimento.
         if walletID == wallet.id { balancesSettled = true }
 
@@ -737,7 +799,9 @@ final class Portfolio {
             if stillIn(base, session) { tokenQuotes = mergedTokens(found) }
             recompute(wallet)
         }
+        guard !Task.isCancelled else { return }
         await recognize(wallet, session: session)
+        guard !Task.isCancelled else { return }
         await rebuildColdTraded(wallet, session: session)
 
         // A leitura terminou depois das esperas: so grava no cache se a carteira ainda e a da tela e ainda existe. Trocar de

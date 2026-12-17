@@ -454,6 +454,9 @@ final class AppSession {
     /// sai ao travar e ao apagar tudo, e ao remover a carteira que esta na tela, e uma leitura em curso dela nao grava
     /// mais nada (revisao da decima terceira passada; o Android ja esquecia ao travar).
     var onForget: ((UUID?) -> Void)?
+    /// Outra carteira foi escolhida (`select`): a leitura da anterior para na hora (`Portfolio.cancelRead`, auditoria de
+    /// 17/12/2026, M2). O Portfolio e do App: a raiz liga.
+    @ObservationIgnored var onWalletChange: (() -> Void)?
 
     private func forgetMemory(_ wallet: UUID? = nil, erasing: Bool = false) {
         onForget?(wallet)
@@ -1176,8 +1179,14 @@ final class AppSession {
     /// `keepingAllWallets`: so a escolha da carteira no Enviar e no Receber de "Todas as carteiras" (`WalletPickerSheet`). A
     /// carteira escolhida passa a ser a de baixo do modo, e fechar o envio volta para a soma. Toda outra escolha sai do modo.
     func select(_ wallet: WalletMeta, keepingAllWallets: Bool = false) {
-        // A rodada de outra carteira para: a que passa a ser escolhida nao e consultada junto com ela (rodada 2 da auditoria 8).
-        if metadata.selectedWalletID != wallet.id { pauseControlChecks(keeping: wallet.id) }
+        // Auditoria de 17/12/2026, L4: travado (o lock troca os metadados por vazios) ou com a carteira fora da lista, nada muda.
+        guard phase == .unlocked, metadata.wallets.contains(where: { $0.id == wallet.id }) else { return }
+        if metadata.selectedWalletID != wallet.id {
+            // A rodada de outra carteira para: a que passa a ser escolhida nao e consultada junto com ela (rodada 2 da auditoria 8).
+            pauseControlChecks(keeping: wallet.id)
+            // M2: a leitura da anterior tambem para, e nada dela sai junto com a escolhida (antes ela seguia ate o fim).
+            onWalletChange?()
+        }
         // A leitura de "Todas as carteiras" para a qualquer escolha: a escolhida e lida pela Carteira, sozinha.
         AllWalletsLoader.shared.cancel()
         metadata.selectedWalletID = wallet.id
@@ -1197,7 +1206,9 @@ final class AppSession {
 
     /// Liga ou desliga o modo, gravado.
     func setAllWallets(_ on: Bool) {
-        if on { metadata.settings.allWallets = true } else { leaveAllWallets() }
+        // Com menos de duas carteiras o modo nao vale, e a marca nao fica guardada: ela ligaria o modo sozinha com a proxima
+        // carteira (auditoria de 17/12/2026, L3).
+        if on, metadata.wallets.count >= 2 { metadata.settings.allWallets = true } else { leaveAllWallets() }
         try? persist()
     }
 
@@ -1294,6 +1305,8 @@ final class AppSession {
         // A fria leva junto a credencial de reconexao deste iPhone e o registro de toques dela.
         if wallet.isCold { Task { await ColdServices.forget(wallet) } }
         metadata.wallets.removeAll { $0.id == wallet.id }
+        // L3: com menos de duas, o modo sai e a marca tambem (um envelope importado depois o ligaria de novo, sem o dono).
+        if metadata.wallets.count < 2 { leaveAllWallets() }
         // Tudo o que leva enderecos ou o rastro desta carteira sai junto (revisao de seguranca de
         // 24/10/2026): o historico, as transacoes em transito, as ordens a refazer e a conta de
         // passphrases erradas dela.
@@ -2235,6 +2248,8 @@ final class AppSession {
             sweptWallet = nil
         }
         metadata = metadata.persistable(coldIDs: ids, trail: coldTrail, fallbackSelection: persistedSelection)
+        // L3: com menos de duas carteiras, o modo sai e a marca tambem.
+        if metadata.wallets.count < 2 { leaveAllWallets() }
         coldTrail = ColdSessionTrail()
         for id in ids { forgetMemory(id) }
         pauseControlChecks(keeping: metadata.selectedWalletID)

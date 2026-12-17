@@ -53,17 +53,20 @@ struct WalletPickerSheet: View {
 
     private func card(_ subtotal: WalletsAggregate.Subtotal) -> some View {
         let wallet = subtotal.wallet
-        let allowed = purpose.allows(wallet)
+        // Auditoria de 17/12/2026, M2: a silenciosa espera a leitura em curso terminar, com o motivo na linha.
+        let waiting = purpose.allows(wallet) && loader.mustWait(before: wallet, session: session, portfolio: portfolio)
+        let allowed = purpose.allows(wallet) && !waiting
         return Button {
             guard allowed else { return }
             onPick(wallet)
         } label: {
             VStack(alignment: .leading, spacing: Space.sm) {
                 HStack(spacing: Space.sm) {
-                    WalletGlyph(id: wallet.id, size: 36, selected: allowed, passphrase: wallet.hasPassphrase, cold: wallet.isCold)
+                    WalletGlyph(id: wallet.id, size: 36, selected: allowed || waiting, passphrase: wallet.hasPassphrase, cold: wallet.isCold)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: wallet.name).typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(1)
-                        Text(allowed ? wallet.summaryLine : String(localized: "Só observar"))
+                        Text(waiting ? String(localized: "Aguarde a leitura terminar")
+                             : allowed ? wallet.summaryLine : String(localized: "Só observar"))
                             .typeStyle(.note)
                             .foregroundStyle(allowed && !wallet.hasBackup && !wallet.isWatchOnly ? Palette.caution : Palette.inkSoft)
                             .lineLimit(1)
@@ -87,7 +90,8 @@ struct WalletPickerSheet: View {
         .buttonStyle(.plain)
         .disabled(!allowed)
         .accessibilityElement(children: .combine)
-        .accessibilityHint(allowed ? "" : String(localized: "Só observar: sem a chave, esta carteira não envia nem recebe pelo app."))
+        .accessibilityHint(allowed ? "" : waiting ? String(localized: "Aguarde a leitura terminar")
+                           : String(localized: "Só observar: sem a chave, esta carteira não envia nem recebe pelo app."))
         .accessibilityIdentifier("escolher-carteira-\(wallet.name)")
     }
 
@@ -117,8 +121,9 @@ struct WalletPickerSheet: View {
                           alignment: .leading, spacing: Space.xs) {
                     ForEach(top) { row in
                         HStack(spacing: 6) {
+                            // So a logo embarcada ou guardada: os tokens de outras carteiras nao saem em rajada (L2).
                             CoinLogo(coingeckoID: row.logoID, symbol: row.symbol, size: 20, ringColor: Palette.body,
-                                     unverified: row.origin != nil, logoAsset: row.contractLogoAsset)
+                                     unverified: row.origin != nil, logoAsset: row.contractLogoAsset, storedOnly: true)
                             Text(verbatim: row.symbol).typeStyle(.label).foregroundStyle(Palette.inkSoft).lineLimit(1)
                             Text(hide ? Redaction.short : shown(row.countedValue ?? 0))
                                 .typeStyle(.note).foregroundStyle(Palette.ink).lineLimit(1).minimumScaleFactor(0.7)

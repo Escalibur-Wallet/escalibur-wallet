@@ -96,10 +96,51 @@ struct WalletsAggregateTests {
             .init(wallet: b, balances: ["ethereum": Self.eth(1, at: old)]),
             .init(wallet: c, balances: [:], failed: true),
         ])
-        #expect(partial.headline == .partial(missing: [c.id]))
+        #expect(partial.headline == .partial(.init(missing: [c.id], stale: [b.id])))
         #expect(partial.subtotal(c.id)?.state == .failed)
         #expect(Self.build([.init(wallet: a, balances: [:])]).subtotal(a.id)?.state == .unread)
-        #expect(Self.build([.init(wallet: a, balances: [:], loading: true)]).headline == .partial(missing: [a.id]))
+        #expect(Self.build([.init(wallet: a, balances: [:], loading: true)]).headline == .partial(.init(missing: [a.id])))
+    }
+
+    /// Auditoria de 17/12/2026, L5: um ativo que conta e esta sem preco, ou uma rede que nao respondeu, nunca deixam o numero
+    /// se chamar "Saldo total", mesmo com tudo lido agora.
+    @Test func headlineNeverCallsASumWithAnUnpricedRowTheTotal() {
+        let a = Self.wallet("A"), b = Self.wallet("B")
+        let sol = ChainBalance(chainID: "solana", holdings: [Holding(asset: .native(.solana), amount: BigUInt(5) * BigUInt.power(of: 10, 9))],
+                               accountExists: true, unknownTokenCount: 0, fetchedAt: Self.now)
+        let inputs: [WalletsAggregate.Input] = [.init(wallet: a, balances: ["ethereum": Self.eth(1)]),
+                                                .init(wallet: b, balances: ["solana": sol])]
+        let result = Self.build(inputs)
+        #expect(result.headline == .partial(.init(unpriced: [.init(wallet: b.id, item: "SOL")])))
+        #expect(result.total == 4_000)
+        // Antes de a espera dos precos acabar, o ativo ainda espera: nao e falta.
+        let waiting = WalletsAggregate.build(inputs, customIDs: [], recognized: [:], catalog: nil, now: Self.now, pricesSettled: false) { asset in
+            asset.coingeckoID.flatMap { Self.prices[$0] }.map { ($0, nil) }
+        }
+        #expect(waiting.headline == .complete)
+        // A rede que a ultima leitura nao leu, numa carteira lida agora.
+        let unread = Self.build([.init(wallet: a, balances: ["ethereum": Self.eth(1)], unreadChains: ["bitcoin"])])
+        #expect(unread.headline == .partial(.init(unread: [.init(wallet: a.id, item: "Bitcoin")])))
+    }
+
+    /// Info da auditoria de 17/12/2026: a parte que so chegou numa carteira continua fora do total na linha junta, mesmo com
+    /// outra carteira contando o mesmo token.
+    @Test func mergedRowCountsEachWalletLikeItsOwnHome() {
+        let a = Self.wallet("A"), b = Self.wallet("B")
+        let one = BigUInt.power(of: 10, 18)
+        func row(_ uncounted: Bool) -> PortfolioRow {
+            PortfolioRow(id: "ethereum", symbol: "ETH", name: "Ether", coingeckoID: "ethereum", isStablecoin: false,
+                         positions: [Holding(asset: .native(.ethereum), amount: one)], price: 4_000, change24h: nil,
+                         uncounted: uncounted ? [Asset.native(.ethereum).id] : [])
+        }
+        let merged = WalletsAggregate.merge([(a, [row(false)]), (b, [row(true)])]).rows
+        #expect(merged.count == 1)
+        #expect(merged.first?.fiatValue == 8_000)
+        #expect(merged.first?.countedValue == 4_000)
+        #expect(merged.first?.uncountedValue == 4_000)
+        #expect(merged.first?.outsideTotal == false)
+        let both = WalletsAggregate.merge([(a, [row(true)]), (b, [row(true)])]).rows
+        #expect(both.first?.outsideTotal == true && both.first?.countedValue == nil)
     }
 
     @Test func readTimeIgnoresKnownEmptyChains() {

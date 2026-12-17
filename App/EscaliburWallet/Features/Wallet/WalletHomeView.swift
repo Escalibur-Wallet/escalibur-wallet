@@ -623,6 +623,8 @@ struct AssetRowView: View {
     var priceFailed = false
     /// Uma nota curta ao lado do simbolo ("em 2 carteiras", em Todas as carteiras).
     var note: String? = nil
+    /// So a logo embarcada ou guardada (`CoinLogo.storedOnly`): as linhas de "Todas as carteiras".
+    var storedLogoOnly = false
 
     private var shownUnit: Fmt.DisplayUnit { rate != nil ? (unit ?? Fmt.DisplayUnit(currency)) : Fmt.DisplayUnit(currency) }
     private func shown(_ value: Double) -> Double { value * (rate ?? 1) }
@@ -680,7 +682,7 @@ struct AssetRowView: View {
             coingeckoID: row.logoID, symbol: row.symbol, size: 40,
             network: row.positions.count == 1 ? row.positions.first?.asset.chain : nil,
             networkCount: row.positions.count, unverified: row.origin != nil,
-            logoAsset: row.contractLogoAsset
+            logoAsset: row.contractLogoAsset, storedOnly: storedLogoOnly
         )
     }
 

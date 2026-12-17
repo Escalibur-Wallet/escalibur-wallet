@@ -29,6 +29,10 @@ struct CoinLogo: View {
     /// ponte oficial dela, `CoinList.bridges`; pentest de 15/12/2026, D1): vale so quando a lista embarcada nao reconhece o contrato, so a logo
     /// embarcada, e com todas as travas de `TokenLogoPolicy`.
     var tiedCoinID: String? = nil
+    /// So a logo embarcada ou a ja guardada no aparelho; nunca uma consulta (auditoria de 17/12/2026, L2): as telas de "Todas
+    /// as carteiras" mostram tokens de outras carteiras, as silenciosas inclusive, e a busca da logo pelo contrato (o CoinGecko
+    /// e o download) sairia em rajada com os contratos delas. Sem a guardada, as letras.
+    var storedOnly: Bool = false
 
     @State private var remote: UIImage?
     /// A lista embarcada, lida fora da linha principal: quando ela chega, a logo se redesenha.
@@ -62,6 +66,7 @@ struct CoinLogo: View {
                 // A guardada de 25 px (a miniatura da busca, de antes de 29/11/2026): aparece agora, e a grande e baixada uma vez.
                 guard ImageLoader.storedLogoNeedsUpgrade(id: id) else { return }
             }
+            guard !storedOnly else { return }
             // Ainda nao baixada: do CoinGecko (ou do repositorio da Trust Wallet) pelo contrato da moeda conferida, nunca da que o
             // criador do token escolheu, e pelo `SafeImage` antes do ImageIO (auditoria 8, 14/11/2026).
             if unverified || coingeckoID == nil, let logoAsset {

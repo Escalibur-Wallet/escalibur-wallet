@@ -120,6 +120,7 @@ struct RootView: View {
             PlatformGuards.beforeUncover = { [session] in session.lockIfDueOnReturn() }
             PlatformGuards.walletOpen = { [session] in session.phase == .unlocked }
             session.onForget = { [portfolio] wallet in portfolio.forget(wallet) }
+            session.onWalletChange = { [portfolio] in portfolio.cancelRead() }
             SafeKeyboardInstaller.shared.start()
         }
         #if DEBUG
@@ -262,7 +263,12 @@ struct MainTabs: View {
         // por um quadro antes de voltar (pedido do dono, 17/12/2026).
         .background(TradeTabGuard(locked: router.tradeLocked) { toasts.show(Router.tradeLockedReason, kind: .info) }
             .allowsHitTesting(false))
-        .onChange(of: session.allWalletsMode, initial: true) { _, on in router.tradeLocked = on }
+        .onChange(of: session.allWalletsMode, initial: true) { _, on in
+            // Auditoria de 17/12/2026, L3: o modo que liga com a aba Trocar na tela (uma carteira importada depois, por exemplo)
+            // leva para a Carteira: a troca nunca fica aberta com o modo ligado.
+            if on, router.tab == .trade { router.tab = .wallet }
+            router.tradeLocked = on
+        }
         .modifier(LimitRenewalPrompts())
         .fullScreenCover(item: Bindable(router).flow, onDismiss: askForReview) { flow in
             switch flow {

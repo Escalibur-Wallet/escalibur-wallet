@@ -9,9 +9,10 @@ import Foundation
 /// (`Metadata.balanceCache`, cada rede com a hora da leitura). Cada carteira passa pela mesma conta da Carteira dela
 /// (`Portfolio.compose`): o subtotal de cada uma e o total da Carteira dela.
 ///
-/// Nunca um total parcial ou velho com cara de total: tudo lido agora, "Saldo total"; alguma carteira so com o ultimo saldo,
-/// "Soma dos ultimos saldos lidos" com a hora de cada uma; alguma sem saldo nenhum (nunca lida, ou a leitura falhou), "Total
-/// parcial" com o nome das que faltam.
+/// Nunca um total parcial ou velho com cara de total: tudo lido agora e com preco, "Saldo total"; alguma carteira so com o
+/// ultimo saldo, "Soma dos ultimos saldos lidos" com a hora de cada uma; alguma sem saldo nenhum (nunca lida, ou a leitura
+/// falhou), um ativo que conta sem preco ou uma rede que nao respondeu, "Total parcial" com o que falta (auditoria de
+/// 17/12/2026, L5).
 enum WalletsAggregate {
     /// Lida ha menos disto: conta como lida agora.
     static let freshFor: TimeInterval = 10 * 60
@@ -47,6 +48,8 @@ enum WalletsAggregate {
         var traded: Set<String> = []
         var loading = false
         var failed = false
+        /// As redes que a ultima leitura nao leu (ids), fora as vazias conhecidas.
+        var unreadChains: [String] = []
     }
 
     /// Uma carteira na soma: a conta da Carteira dela e o estado do saldo.
@@ -67,17 +70,34 @@ enum WalletsAggregate {
     struct Share: Identifiable {
         let wallet: WalletMeta
         let row: PortfolioRow
+        /// A linha veio de "Outros tokens" desta carteira (o token que o dono ja trocou, que conta no total): abre o detalhe dele.
+        var other: UnlistedHolding? = nil
         var id: UUID { wallet.id }
     }
 
     /// O que o alto da tela diz sobre o numero grande.
     enum Headline: Equatable {
-        /// Todas lidas agora: "Saldo total".
+        /// Todas lidas agora, com preco: "Saldo total".
         case complete
         /// Alguma so com o ultimo saldo: "Soma dos ultimos saldos lidos", com a hora de cada uma.
         case lastRead(stale: [UUID])
-        /// Alguma sem saldo nenhum: "Total parcial", "sem" e o nome delas.
-        case partial(missing: [UUID])
+        /// Falta algo na soma: "Total parcial", e o que falta.
+        case partial(Gaps)
+    }
+
+    /// Um ativo sem preco ou uma rede nao lida, e a carteira dele.
+    struct Gap: Hashable {
+        let wallet: UUID
+        let item: String
+    }
+
+    /// O que falta num "Total parcial": as carteiras sem saldo nenhum, os ativos que contam e estao sem preco, as redes que a
+    /// ultima leitura nao leu; e as carteiras que entraram so com o ultimo saldo (a hora de cada uma continua dita).
+    struct Gaps: Equatable {
+        var missing: [UUID] = []
+        var unpriced: [Gap] = []
+        var unread: [Gap] = []
+        var stale: [UUID] = []
     }
 
     struct Result {
@@ -120,9 +140,11 @@ enum WalletsAggregate {
 
     /// A soma. `quote` e `catalog`: os da tela (`Portfolio.rowQuote`, a lista embarcada); `customIDs` e `recognized`: os dos
     /// metadados, que valem para todas as carteiras.
+    /// `pricesSettled`: a espera dos precos acabou (`Portfolio.priceWaitOver`); antes dela, o ativo sem preco ainda espera e nao
+    /// conta como falta.
     static func build(
         _ inputs: [Input], customIDs: Set<String>, recognized: [String: TokenIdentity], catalog: CoinList?, now: Date,
-        quote: (Asset) -> (quote: Quote, staleSince: Date?)?
+        pricesSettled: Bool = true, quote: (Asset) -> (quote: Quote, staleSince: Date?)?
     ) -> Result {
         var result = Result()
         result.subtotals = inputs.map { input in
@@ -136,21 +158,58 @@ enum WalletsAggregate {
         let counted = result.subtotals.filter(\.counts)
         result.total = counted.reduce(0) { $0 + $1.composition.total }
         result.change24hFiat = counted.reduce(0) { $0 + $1.composition.change24hFiat }
-        let missing = counted.filter { !$0.state.hasBalance }.map(\.id)
-        let stale = counted.compactMap { subtotal -> UUID? in
+        var gaps = Gaps()
+        gaps.missing = counted.filter { !$0.state.hasBalance }.map(\.id)
+        gaps.stale = counted.compactMap { subtotal -> UUID? in
             if case .stale = subtotal.state { return subtotal.id }
             return nil
         }
-        result.headline = !missing.isEmpty ? .partial(missing: missing) : (!stale.isEmpty ? .lastRead(stale: stale) : .complete)
-        let merged = merge(counted.map { ($0.wallet, $0.composition.rows) })
+        let unreadChains = Dictionary(inputs.map { ($0.wallet.id, $0.unreadChains) }, uniquingKeysWith: { first, _ in first })
+        for subtotal in counted where subtotal.state.hasBalance {
+            // O ativo que conta no total da carteira e esta sem preco fica fora da soma: a soma diz qual (L5).
+            if pricesSettled {
+                let rows = subtotal.composition.rows.filter { $0.price == nil && !$0.outsideTotal }.map(\.symbol)
+                let others = subtotal.composition.others.filter { $0.countsInTotal && $0.fiatValue == nil }.map(\.asset.symbol)
+                gaps.unpriced += (rows + others).map { Gap(wallet: subtotal.id, item: $0) }
+            }
+            gaps.unread += (unreadChains[subtotal.id] ?? []).map { Gap(wallet: subtotal.id, item: Chain.find($0)?.name ?? $0) }
+        }
+        if !gaps.missing.isEmpty || !gaps.unpriced.isEmpty || !gaps.unread.isEmpty {
+            result.headline = .partial(gaps)
+        } else {
+            result.headline = gaps.stale.isEmpty ? .complete : .lastRead(stale: gaps.stale)
+        }
+        // Os outros tokens que contam no total (os que o dono ja trocou) entram na lista como linhas: o total nao soma nada que a
+        // lista nao mostre (L5).
+        let merged = merge(counted.map { subtotal in
+            (subtotal.wallet, subtotal.composition.rows + subtotal.composition.others.filter(\.countsInTotal).map(row(for:)))
+        })
+        let others = Dictionary(counted.map { subtotal in
+            (subtotal.id, Dictionary(subtotal.composition.others.filter(\.countsInTotal).map { ($0.id, $0.holding) },
+                                     uniquingKeysWith: { first, _ in first }))
+        }, uniquingKeysWith: { first, _ in first })
         result.rows = merged.rows
-        result.shares = merged.shares
+        result.shares = merged.shares.mapValues { parts in
+            parts.map { share in
+                var share = share
+                share.other = others[share.wallet.id]?[share.row.id]
+                return share
+            }
+        }
         result.walletCount = merged.shares.mapValues(\.count)
         return result
     }
 
+    /// O outro token que conta no total, como linha de Ativos.
+    static func row(for token: OtherToken) -> PortfolioRow {
+        PortfolioRow(id: token.id, symbol: token.asset.symbol, name: token.asset.name, coingeckoID: nil, isStablecoin: false,
+                     positions: [Holding(asset: token.asset, amount: token.holding.amount)],
+                     price: token.holding.canBePriced ? token.price : nil, change24h: token.change24h, staleSince: token.staleSince)
+    }
+
     /// Junta as linhas das carteiras pela linha da Carteira: o mesmo `Asset.id` soma num saldo so, a cotacao e a da tela
-    /// (a mesma em todas). O que fica fora do total so fica fora na soma quando fica fora em toda carteira que o tem.
+    /// (a mesma em todas). Cada carteira conta como a Carteira dela: a parte que fica fora numa carteira (o token que so chegou
+    /// ali) continua fora na linha junta, mesmo com outra carteira contando o mesmo token (`uncountedAmounts`).
     static func merge(_ wallets: [(WalletMeta, [PortfolioRow])]) -> (rows: [PortfolioRow], shares: [String: [Share]]) {
         var order: [String] = []
         var shares: [String: [Share]] = [:]
@@ -167,6 +226,7 @@ enum WalletsAggregate {
             var assetOrder: [String] = []
             var uncountedIn: [String: Int] = [:]
             var heldIn: [String: Int] = [:]
+            var outside: [String: BigUInt] = [:]
             var notReadNow = Set<String>()
             var notReadSince: [String: Date] = [:]
             for part in parts {
@@ -179,19 +239,24 @@ enum WalletsAggregate {
                     amounts[key] = (amounts[key] ?? BigUInt()) + position.amount
                     heldIn[key, default: 0] += 1
                     if part.row.uncounted.contains(key) { uncountedIn[key, default: 0] += 1 }
+                    let away = position.amount.subtractingReportingUnderflow(part.row.countedAmount(position)) ?? BigUInt()
+                    if !away.isZero { outside[key] = (outside[key] ?? BigUInt()) + away }
                 }
                 notReadNow.formUnion(part.row.notReadNow)
                 notReadSince.merge(part.row.notReadSince) { min($0, $1) }
             }
             let positions = assetOrder.compactMap { key in assets[key].map { Holding(asset: $0, amount: amounts[key] ?? BigUInt()) } }
             let priced = parts.first { $0.row.price != nil }?.row ?? first
-            return PortfolioRow(
+            let wholly = Set(uncountedIn.filter { heldIn[$0.key] == $0.value }.keys)
+            var row = PortfolioRow(
                 id: id, symbol: first.symbol, name: first.name, coingeckoID: first.coingeckoID, isStablecoin: first.isStablecoin,
                 positions: positions, price: priced.price, change24h: priced.change24h, staleSince: priced.staleSince,
                 recognized: first.recognized, recognizedLogoConfirmed: parts.allSatisfy(\.row.recognizedLogoConfirmed),
-                uncounted: Set(uncountedIn.filter { heldIn[$0.key] == $0.value }.keys),
+                uncounted: wholly,
                 notReadNow: notReadNow, notReadSince: notReadSince
             )
+            row.uncountedAmounts = outside.filter { !wholly.contains($0.key) }
+            return row
         }
         return (rows.sorted { ($0.fiatValue ?? 0) > ($1.fiatValue ?? 0) }, shares)
     }
@@ -207,14 +272,15 @@ extension WalletsAggregate {
             let traded = session.metadata.tradedIDs(for: wallet.id)
             if wallet.id == shown {
                 return Input(wallet: wallet, balances: portfolio.balances, traded: traded, loading: portfolio.readingBalances,
-                             failed: portfolio.offline || !portfolio.failedChains.isEmpty)
+                             failed: portfolio.offline || !portfolio.failedChains.isEmpty,
+                             unreadChains: portfolio.readingBalances ? [] : portfolio.failedChains.map(\.id))
             }
             let cached = session.metadata.balanceCache[wallet.id] ?? [:]
             return Input(wallet: wallet, balances: cached, traded: traded, loading: loader.reading == wallet.id,
-                         failed: loader.failed.contains(wallet.id))
+                         failed: loader.failed.contains(wallet.id), unreadChains: loader.unreadChains[wallet.id] ?? [])
         }
         return build(inputs, customIDs: Set(session.metadata.customTokens.map(\.id)), recognized: session.metadata.recognizedTokens ?? [:],
-                     catalog: EmbeddedCatalog.loaded, now: now) { portfolio.rowQuote(for: $0, now: now) }
+                     catalog: EmbeddedCatalog.loaded, now: now, pricesSettled: portfolio.priceWaitOver) { portfolio.rowQuote(for: $0, now: now) }
     }
 
     /// A idade do ultimo saldo lido de uma carteira: "lida agora", "lida há 12 min", "lida há 3 h", "lida há 2 dias".

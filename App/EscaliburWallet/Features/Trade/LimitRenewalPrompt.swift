@@ -27,6 +27,9 @@ struct LimitRenewalPrompts: ViewModifier {
     /// As vencidas da carteira escolhida que ainda nao estao refeitas na lista "Para assinar" da fria (la elas esperam o
     /// dono encostar a Cold; a pergunta nao volta enquanto estiverem la).
     private var pending: [DueRenewal] {
+        // Auditoria de 17/12/2026, L6: em "Todas as carteiras" as perguntas esperam (nao dizem de qual carteira, e a de baixo
+        // do modo muda pela escolha do Enviar e do Receber): voltam quando o dono abre uma carteira.
+        guard !session.allWalletsMode else { return [] }
         let due = center.pending(for: session.selectedWallet?.id)
         let parked = Set(ColdToSignStore.shared.items.compactMap(\.entry.replacesRenewal))
         return due.filter { !parked.contains($0.id) }
@@ -42,6 +45,7 @@ struct LimitRenewalPrompts: ViewModifier {
     /// pergunta de uma ordem abria e fechava sozinha quando a segunda ficava pronta (build 27, 17/12/2026).
     /// Auditoria do iOS de 17/12/2026, H4: nem a que esta aberta numa revisao (a etapa 2 da mesma ordem, `screenHeld`).
     private var readyAll: [LimitRenewal] {
+        guard !session.allWalletsMode else { return [] }
         let held = center.screenHeld
         return center.askableReplacements.filter {
             let old = $0.replacement?.oldOrderID.lowercased() ?? ""
@@ -110,7 +114,8 @@ struct LimitRenewalPrompts: ViewModifier {
             // Bug hunt L2 (17/12/2026): o aviso da CoW que fica (a 1inch refeita como gemea dela) nao diz "nao foi criada".
             .alert(center.replacementNotices.first == RenewBatchDriver.keptCoW ? String(localized: "A ordem da CoW continua aberta")
                    : String(localized: "A ordem nova não foi criada"), isPresented: Binding(
-                get: { !center.replacementNotices.isEmpty && readyReplacement == nil && readyBatch.count < 2 && reviewing == nil && batch == nil },
+                get: { !session.allWalletsMode && !center.replacementNotices.isEmpty && readyReplacement == nil && readyBatch.count < 2
+                       && reviewing == nil && batch == nil },
                 set: { if !$0, !center.replacementNotices.isEmpty { center.replacementNotices.removeFirst() } }
             )) {
                 Button(String(localized: "Entendi"), role: .cancel) {}
