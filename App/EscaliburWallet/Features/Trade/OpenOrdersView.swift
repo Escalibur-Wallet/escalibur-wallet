@@ -544,7 +544,8 @@ struct OpenOrdersSection: View {
                     // Bug hunt H3 (17/12/2026): "Criar de novo" so com a antiga sabida fora do livro; senao, o aviso e so "Dispensar".
                     let closed = oldKnownClosed(item)
                     // L4: a linha de uma ordem que venceu (sem troca) nao tem antiga aberta a conferir.
-                    if !closed, item.oldOrder != .ended, item.record.isReplacement { row.notes.append(String(localized: "Confira em Ordens abertas: a ordem antiga pode continuar aberta.")) }
+                    // Auditoria do Kit (17/12/2026), L2: a antiga ainda aberta (`.open`, `replacementStillOpen`) ja diz isso no motivo.
+                    if !closed, item.oldOrder != .ended, item.oldOrder != .open, item.record.isReplacement { row.notes.append(String(localized: "Confira em Ordens abertas: a ordem antiga pode continuar aberta.")) }
                     return ReplacementsCard.Dropped(order: row, canRecreate: closed && recreation(item, row: row) != nil)
                 },
                 notices: center.replacementNotices, canSign: canSign,
@@ -571,7 +572,8 @@ struct OpenOrdersSection: View {
     /// duas fontes (`oneInchSlotStateStrict`), nunca pela lista da 1inch sozinha.
     private func oldKnownClosed(_ item: DroppedReplacement) -> Bool {
         if item.oldOrder == .cancelled { return true }
-        if item.oldOrder == .ended { return false }
+        // L2 do Kit: a antiga lida aberta nas duas fontes (`replacementStillOpen`) nunca ganha "Criar de novo".
+        if item.oldOrder == .ended || item.oldOrder == .open { return false }
         guard case .loaded(let orders) = load, loadedWallet == session.selectedWallet?.id, item.record.walletID == loadedWallet,
               readChainIDs.contains(item.record.chainID), !unread.contains(where: { $0.id == item.record.chainID }),
               let replacement = item.record.replacement else { return false }

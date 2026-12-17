@@ -1028,15 +1028,13 @@ enum RenewAllTexts {
     /// As autorizacoes que o plano da ordem assina (`RenewBatchDriver.approvals`), com as palavras da revisao de uma ordem so:
     /// o valor exato e quem pode gastar (o nome e o endereco inteiro). Acima do que a linha vende, o valor e o total do token
     /// naquele livro, e a linha diz isso (`RenewBatchDriver.approvalIsBookTotal`).
-    /// Auditoria de 17/12/2026, M2: TODAS as autorizacoes do bloco de uma rede (o plano junto que a confirmacao assina), no
-    /// cartao da rede, fora da lista que recolhe depois de 5 linhas. `creates`: as linhas do bloco, para o token de cada uma.
-    static func approvalLines(_ plan: SigningPlan, creates: [RenewCreate]) -> [String] {
-        return RenewBatchDriver.approvals(plan).flatMap { approval -> [String] in
-            let token = "0x" + Hex.encode(approval.token.bytes)
-            let create = creates.first { create in
-                if case .token(let contract) = create.sell.kind { return contract.lowercased() == token.lowercased() }
-                return false
-            }
+    /// Auditoria de 17/12/2026, M2: TODAS as autorizacoes do bloco de uma rede (`RenewBatchDriver.blockApprovals`, cada uma
+    /// com a linha que a assina), no cartao da rede, fora da lista que recolhe depois de 5 linhas.
+    static func approvalLines(_ prep: RenewCreatePrep) -> [String] {
+        let creates = prep.plans.planned.map(\.create)
+        return RenewBatchDriver.blockApprovals(prep).flatMap { item -> [String] in
+            let approval = item.approval
+            let create = creates.first { $0.rowID == item.rowID }
             let amount: String
             if let sell = create?.sell {
                 amount = Fmt.crypto(approval.amount, decimals: sell.decimals, symbol: sell.symbol, style: .full)
@@ -1046,10 +1044,8 @@ enum RenewAllTexts {
             let name: String? = approval.spender == CoWProtocol.vaultRelayer ? String(localized: "CoW")
                 : approval.spender == OneInchProtocol.router ? String(localized: "1inch") : nil
             let spender = [name, approval.spender.checksummed].compactMap { $0 }.joined(separator: " · ")
-            // O total do livro: acima do que a MAIOR linha do token vende (a autorizacao e uma por token e livro).
-            let rows = creates.filter { $0.sell.id == create?.sell.id }
-            let largest = rows.max { $0.amountIn < $1.amountIn }
-            let label = largest.map { RenewBatchDriver.approvalIsBookTotal(approval, row: $0) } == true
+            // O total do livro: acima do que a linha que assina vende (a autorizacao e uma por token e livro).
+            let label = create.map { RenewBatchDriver.approvalIsBookTotal(approval, row: $0) } == true
                 ? RenewBatchDriver.approvalTotalText(amount: amount, symbol: create?.sell.symbol ?? "")
                 : String(localized: "Autorização") + ": " + String(localized: "Exata: \(amount), nunca ilimitada")
             return [label, String(localized: "Autorizado a gastar") + ": " + spender]
@@ -2169,7 +2165,7 @@ final class RenewAllRunner {
             let fee = transactions.isEmpty || chain == nil ? nil
                 : Fmt.crypto(RenewBatchDriver.shownFee(cost), decimals: chain!.nativeDecimals, symbol: chain!.nativeSymbol)
             // M2: as autorizacoes do bloco inteiro, do plano que a confirmacao assina, no cartao da rede.
-            let approvals = prep.combined.map { RenewAllTexts.approvalLines($0, creates: prep.plans.planned.map(\.create)) } ?? []
+            let approvals = RenewAllTexts.approvalLines(prep)
             return RenewAllCreateReview.Network(id: prep.chainID, name: chain?.name ?? prep.chainID, orders: orders,
                                                 transactions: transactions.count, fee: fee, approvals: approvals)
         }
