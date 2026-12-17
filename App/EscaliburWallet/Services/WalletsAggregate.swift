@@ -1,5 +1,6 @@
 import EscaliburChains
 import EscaliburCore
+import EscaliburEngines
 import EscaliburNetwork
 import Foundation
 
@@ -281,5 +282,46 @@ extension WalletsAggregate {
         if seconds < 3_600 { return String(localized: "lida há \(Int(seconds / 60)) min") }
         if seconds < 48 * 3_600 { return String(localized: "lida há \(Int(seconds / 3_600)) h") }
         return String(localized: "lida há \(Int(seconds / 86_400)) dias")
+    }
+}
+
+extension WalletsAggregate {
+    /// Uma carteira com ordens limite esperando o dono, e quantas.
+    struct OrdersWaiting: Equatable {
+        let wallet: UUID
+        let count: Int
+    }
+
+    /// "Carteira X: N ordens limite esperando você" (auditoria de 17/12/2026): no modo, as perguntas das ordens limite esperam
+    /// (`LimitRenewalPrompts`) e o modo fica gravado, e quem vive na soma nunca saberia que uma troca esta pronta ou que uma
+    /// ordem nova nao foi criada. So do que o app ja tem, sem rede: dos registros cifrados de cada carteira (as trocas em curso,
+    /// as de "refazer quando vencer" com o prazo vencido pelo relogio e fora de uma troca, e as trocas tiradas sem a nova,
+    /// `droppedReplacements`) e, na de baixo do modo, do que a ultima leitura achou (`center`: as trocas prontas e as vencidas
+    /// lidas, ids) e dos avisos dela (`notices`). Na ordem das carteiras; so as com alguma coisa.
+    static func ordersWaiting(wallets: [WalletMeta], underlying: UUID?, records: [LimitRenewal], dropped: [DroppedReplacement],
+                              center: Set<String> = [], notices: Int = 0, now: Date) -> [OrdersWaiting] {
+        wallets.compactMap { wallet in
+            var ids = Set(records.filter { record in
+                record.walletID == wallet.id
+                    && (record.isReplacement || record.expiresAt <= now && !LimitReplacements.inReplacement(record.orderID, list: records))
+            }.map { $0.orderID.lowercased() })
+            var count = dropped.filter { $0.record.walletID == wallet.id }.count
+            if wallet.id == underlying {
+                ids.formUnion(center.map { $0.lowercased() })
+                count += notices
+            }
+            count += ids.count
+            return count > 0 ? OrdersWaiting(wallet: wallet.id, count: count) : nil
+        }
+    }
+
+    /// As de agora: os registros dos metadados e, na de baixo do modo, o `LimitRenewalCenter`, so lido.
+    @MainActor
+    static func ordersWaiting(session: AppSession, now: Date = Date()) -> [OrdersWaiting] {
+        let center = LimitRenewalCenter.shared
+        let underlying = session.selectedWallet?.id
+        let ids = Set(center.askableReplacements.filter { $0.walletID == underlying }.map(\.orderID) + center.pending(for: underlying).map(\.id))
+        return ordersWaiting(wallets: session.metadata.wallets, underlying: underlying, records: session.metadata.limitRenewals ?? [],
+                             dropped: session.metadata.droppedReplacements ?? [], center: ids, notices: center.replacementNotices.count, now: now)
     }
 }

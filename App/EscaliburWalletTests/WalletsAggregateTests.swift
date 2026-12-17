@@ -1,5 +1,6 @@
 import EscaliburChains
 import EscaliburCore
+import EscaliburEngines
 import EscaliburNetwork
 import Foundation
 import Testing
@@ -166,5 +167,32 @@ struct WalletsAggregateTests {
         }
         let rows = [row("a", 5), row("b", 50), row("c", nil), row("d", 0), row("e", 20), row("f", 1), row("g", 30)]
         #expect(WalletsAggregate.top(rows).map(\.id) == ["b", "g", "e", "a"])
+    }
+
+    /// Auditoria de 17/12/2026: no modo as perguntas das ordens limite esperam, e a soma diz, por carteira, quantas esperam o
+    /// dono, so do que ja esta gravado (e, na de baixo, do que a ultima leitura achou).
+    @Test func ordersWaitingCountsWhatIsStoredPerWallet() {
+        let a = Self.wallet("A"), b = Self.wallet("B"), c = Self.wallet("C"), d = Self.wallet("D")
+        func record(_ id: String, _ wallet: WalletMeta, expiresIn: TimeInterval) -> LimitRenewal {
+            LimitRenewal(orderID: id, walletID: wallet.id, chainID: Chain.base.id, sellAssetID: "a", buyAssetID: "b", amountIn: 1,
+                         minimumOut: 1, validFor: 3_600, expiresAt: Self.now.addingTimeInterval(expiresIn))
+        }
+        // B: uma troca em curso (a antiga cancelada, a nova por criar); o "refazer" da antiga nao conta de novo.
+        var swap = record("0xnova", b, expiresIn: 3_600)
+        swap.replacement = LimitRenewal.Replacement(oldOrderID: "0xVELHA", oldVenue: .cow, shownSold: 0)
+        let old = record("0xvelha", b, expiresIn: -60)
+        // C: uma vencida pelo relogio e uma ainda no prazo (esta nao espera ninguem).
+        let due = record("0xvencida", c, expiresIn: -60), open = record("0xaberta", c, expiresIn: 3_600)
+        // D: uma troca tirada sem a nova ("a ordem nova nao foi criada").
+        let dropped = DroppedReplacement(record: record("0xtirada", d, expiresIn: 3_600), reason: "x", at: Self.now)
+        let records = [swap, old, due, open]
+        let rows = WalletsAggregate.ordersWaiting(wallets: [a, b, c, d], underlying: a.id, records: records, dropped: [dropped], now: Self.now)
+        #expect(rows == [.init(wallet: b.id, count: 1), .init(wallet: c.id, count: 1), .init(wallet: d.id, count: 1)])
+        // Na de baixo, o que a ultima leitura achou e os avisos dela; o mesmo id nao conta duas vezes.
+        let underlying = WalletsAggregate.ordersWaiting(wallets: [a, b, c, d], underlying: c.id, records: records, dropped: [dropped],
+                                                        center: ["0xVENCIDA", "0xoutra"], notices: 1, now: Self.now)
+        #expect(underlying.first { $0.wallet == c.id }?.count == 3)
+        // Nada gravado: nenhuma linha.
+        #expect(WalletsAggregate.ordersWaiting(wallets: [a, b], underlying: a.id, records: [], dropped: [], now: Self.now).isEmpty)
     }
 }

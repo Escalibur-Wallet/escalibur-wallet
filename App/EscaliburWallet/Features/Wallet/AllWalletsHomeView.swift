@@ -31,6 +31,7 @@ struct AllWalletsHomeView: View {
             VStack(alignment: .leading, spacing: 0) {
                 header(result)
                 actions.padding(.top, Space.lg)
+                ordersWaiting
                 if session.hardenedHold > 0 {
                     Banner(kind: .caution, title: AuthCoordinator.hardenedHoldMessage(session.hardenedHold))
                         .padding(.horizontal, Space.gutter)
@@ -272,6 +273,60 @@ struct AllWalletsHomeView: View {
             }
         }
         .padding(.horizontal, Space.xs)
+    }
+
+    /// As ordens limite que esperam o dono, uma linha por carteira (ate tres, e quantas mais): as perguntas delas nao abrem por
+    /// cima da soma, e o toque leva a carteira e a lista de ordens, onde o cartao e as perguntas de sempre assumem (auditoria de
+    /// 17/12/2026). Nada quando nao ha nada.
+    @ViewBuilder
+    private var ordersWaiting: some View {
+        let waiting = WalletsAggregate.ordersWaiting(session: session)
+        if !waiting.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(waiting.prefix(3), id: \.wallet) { item in
+                    if let wallet = session.metadata.wallets.first(where: { $0.id == item.wallet }) {
+                        Button { openOrders(wallet) } label: {
+                            HStack(spacing: Space.xs) {
+                                WalletGlyph(id: wallet.id, size: 20, selected: true, passphrase: wallet.hasPassphrase, cold: wallet.isCold)
+                                Text(item.count == 1 ? String(localized: "\(wallet.name): 1 ordem limite esperando você")
+                                     : String(localized: "\(wallet.name): \(item.count) ordens limite esperando você"))
+                                    .typeStyle(.note).foregroundStyle(Palette.inkSoft).lineLimit(1).minimumScaleFactor(0.8)
+                                Spacer(minLength: Space.xs)
+                                Image(systemName: "chevron.forward").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.inkMuted)
+                            }
+                            .frame(minHeight: Height.touch)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("todas-ordens-\(wallet.name)")
+                    }
+                }
+                if waiting.count > 3 {
+                    Text(waiting.count == 4 ? String(localized: "Mais 1 carteira com ordens esperando você")
+                         : String(localized: "Mais \(waiting.count - 3) carteiras com ordens esperando você"))
+                        .typeStyle(.note).foregroundStyle(Palette.inkMuted)
+                }
+            }
+            .padding(.horizontal, Space.gutter).padding(.top, Space.md)
+        }
+    }
+
+    /// A carteira das ordens passa a ser a da tela (sai do modo, com as guardas da escolha do Enviar e do Receber), e a aba
+    /// Trocar abre na lista de ordens, como o toque no aviso de uma ordem.
+    private func openOrders(_ wallet: WalletMeta) {
+        guard session.phase == .unlocked, session.metadata.wallets.contains(where: { $0.id == wallet.id }) else { return }
+        if loader.mustWait(before: wallet, session: session, portfolio: portfolio) {
+            toasts.show(String(localized: "Aguarde a leitura terminar"), kind: .info)
+            return
+        }
+        if wallet.silentWallet { loader.cancel() }
+        session.select(wallet)
+        guard session.selectedWallet?.id == wallet.id, !session.allWalletsMode else { return }
+        portfolio.show(session.selectedWallet, session: session)
+        router.tradeLocked = false
+        router.tradeMode = .limit
+        router.tab = .trade
+        LimitRenewalCenter.shared.showOrdersCard(session: session)
     }
 
     /// Enviar e Receber abrem antes a escolha da carteira; com uma carteira so que pode, vai direto nela.

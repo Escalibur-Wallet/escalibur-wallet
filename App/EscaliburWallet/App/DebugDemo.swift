@@ -1639,6 +1639,18 @@ enum DemoAllWallets {
         }
         session.metadata.activityCache = activity
         session.metadata.activityFetched = fetched
+        // As ordens limite que esperam o dono (auditoria de 17/12/2026): na "Reserva", uma troca em curso e uma vencida; a soma
+        // diz "Reserva: 2 ordens limite esperando você".
+        var orders = (session.metadata.limitRenewals ?? []).filter { $0.walletID != reserve.id }
+        var swap = LimitRenewal(orderID: "0xdem0n0va", walletID: reserve.id, chainID: Chain.base.id, sellAssetID: "base",
+                                buyAssetID: "base", amountIn: ten(16), minimumOut: ten(6), validFor: 7 * 86_400,
+                                expiresAt: now.addingTimeInterval(7 * 86_400))
+        swap.replacement = LimitRenewal.Replacement(oldOrderID: "0xdem0ve1ha", oldVenue: .cow, shownSold: 0)
+        orders.append(swap)
+        orders.append(LimitRenewal(orderID: "0xdem0vencida", walletID: reserve.id, chainID: Chain.base.id, sellAssetID: "base",
+                                   buyAssetID: "base", amountIn: ten(16), minimumOut: ten(6), validFor: 86_400,
+                                   expiresAt: now.addingTimeInterval(-3_600)))
+        session.metadata.limitRenewals = orders
         session.metadata.settings.allWallets = on ? true : nil
     }
 }
