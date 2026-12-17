@@ -1355,9 +1355,14 @@ struct TradeReviewFlow: View {
                 guard !attemptedIDs.isEmpty else { throw CocoaError(.fileWriteUnknown) }
                 try LimitRenewalCenter.shared.noteAttempt(oldOrderID: old.id, ids: attemptedIDs, session: session)
             } catch {
-                // No "Enviar de novo" a primeira tentativa pode ter saido: ai nao se diz que nada foi enviado.
-                self.error = ([String(localized: "Não foi possível registrar a tentativa neste iPhone. Libere espaço e tente de novo.")]
-                              + (resending || unsureSigned != nil ? [] : [String(localized: "Nada foi enviado.")])).joined(separator: " ")
+                if attemptedIDs.isEmpty {
+                    // Sem id da ordem nova o problema e o plano, nao o espaco: este plano nunca passa daqui, nem no "Enviar de novo".
+                    self.error = String(localized: "Não foi possível identificar a ordem para registrar a tentativa. Nada foi enviado; monte a ordem de novo.")
+                } else {
+                    // No "Enviar de novo" a primeira tentativa pode ter saido: ai nao se diz que nada foi enviado.
+                    self.error = ([String(localized: "Não foi possível registrar a tentativa neste iPhone. Libere espaço e tente de novo.")]
+                                  + (resending || unsureSigned != nil ? [] : [String(localized: "Nada foi enviado.")])).joined(separator: " ")
+                }
                 stage = unsureSigned == nil ? .review : .unsure
                 return
             }
