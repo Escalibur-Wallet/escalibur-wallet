@@ -298,8 +298,10 @@ struct TradeAggregatorTests {
     /// que os provedores imediatos nunca alcancam), so a final. Depois dele, o lento so responde quando a parcial ja chegou
     /// (`QuoteGate`): a parcial sai pelo prazo mole, com o que chegou e o lento pendente, e a final espera o lento. Se a
     /// parcial nao saisse no prazo mole, o prazo duro (30 s) fecharia a rodada sem o lento, e o teste reprovaria pelo
-    /// resultado; o limite de 2 minutos so pega o que nem o prazo duro cortasse.
-    @Test("Prazo mole: a primeira parcial sai no prazo mole com o que chegou; a final espera o lento", .timeLimit(.minutes(2)))
+    /// resultado; o limite de 10 minutos so pega o que nem o prazo duro cortasse.
+    // Limite de 10 minutos, o da suite para travamento (17/12/2026): na suite inteira em paralelo, o tempo do teste conta a fila
+    // do pool cooperativo (de 40 a 100 s com a maquina carregada, para menos de 1 s de trabalho), e 1 ou 2 minutos falhavam a toa.
+    @Test("Prazo mole: a primeira parcial sai no prazo mole com o que chegou; a final espera o lento", .timeLimit(.minutes(10)))
     func softDeadline() async throws {
         let p = try Self.proposals()
         // Os prazos da tela nao mudaram: as parciais a partir de 1,5 s, a rodada fecha em 4 s.

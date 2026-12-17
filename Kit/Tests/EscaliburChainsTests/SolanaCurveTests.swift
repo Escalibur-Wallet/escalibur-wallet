@@ -73,26 +73,37 @@ struct SolanaCurveTests {
     }
 
     @Test("Concorda com o oraculo em Python em 414 entradas, inclusive as de borda do dalek")
-    func pythonOracle() throws {
+    func pythonOracle() async throws {
         let oracle = try SolanaFixtures.load("curve-oracle", as: SolanaFixtures.Oracle.self)
         #expect(oracle.cases.count == 414)
-        for item in oracle.cases {
-            #expect(Edwards25519.isOnCurve(try SolanaFixtures.hex(item.hex)) == item.onCurve, "\(item.note ?? item.hex)")
+        // Segundos de conta: fora do pool cooperativo (`foraDoPool`), e o `#expect` aqui fora.
+        let cases = oracle.cases.map { (hex: $0.hex, onCurve: $0.onCurve, label: $0.note ?? $0.hex) }
+        let wrong = try await foraDoPool {
+            try cases.filter { Edwards25519.isOnCurve(try SolanaFixtures.hex($0.hex)) != $0.onCurve }.map(\.label)
         }
+        #expect(wrong.isEmpty, "\(wrong)")
     }
 
     @Test("A raiz encontrada fecha a equacao da curva e respeita o bit de sinal")
-    func decompressedPointSatisfiesCurve() throws {
+    func decompressedPointSatisfiesCurve() async throws {
         let oracle = try SolanaFixtures.load("curve-oracle", as: SolanaFixtures.Oracle.self)
-        for item in oracle.cases where item.onCurve {
-            let bytes = try SolanaFixtures.hex(item.hex)
-            let (x, y) = try #require(Edwards25519.decompress(bytes))
-            // -x^2 + y^2 = 1 + d x^2 y^2
-            let x2 = x.squared, y2 = y.squared
-            #expect(y2 - x2 == FieldElement25519.one + FieldElement25519.d * x2 * y2)
-            // Bit de sinal: a paridade de x, salvo x = 0, que o dalek aceita com sinal 1.
-            if x != FieldElement25519.zero { #expect(x.parity == bytes[31] >> 7) }
+        let hexes = oracle.cases.filter(\.onCurve).map(\.hex)
+        // Segundos de conta: fora do pool cooperativo (`foraDoPool`), e o `#expect` aqui fora.
+        let wrong = try await foraDoPool { () -> [String] in
+            var wrong: [String] = []
+            for hex in hexes {
+                let bytes = try SolanaFixtures.hex(hex)
+                guard let point = Edwards25519.decompress(bytes) else { wrong.append("\(hex): sem raiz"); continue }
+                let (x, y) = point
+                // -x^2 + y^2 = 1 + d x^2 y^2
+                let x2 = x.squared, y2 = y.squared
+                if y2 - x2 != FieldElement25519.one + FieldElement25519.d * x2 * y2 { wrong.append("\(hex): fora da curva") }
+                // Bit de sinal: a paridade de x, salvo x = 0, que o dalek aceita com sinal 1.
+                if x != FieldElement25519.zero, x.parity != bytes[31] >> 7 { wrong.append("\(hex): sinal") }
+            }
+            return wrong
         }
+        #expect(!hexes.isEmpty && wrong.isEmpty, "\(wrong)")
     }
 
     @Test("Toda chave publica do CryptoKit esta na curva")

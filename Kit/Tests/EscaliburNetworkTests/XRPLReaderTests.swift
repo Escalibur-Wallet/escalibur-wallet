@@ -504,7 +504,9 @@ struct XRPLReaderTests {
     /// Um endereco da Ripple aceita e nao responde: o outro corre junto, na mesma onda, e a leitura sai assim que os tres donos
     /// responderam, sem esperar o pendurado (que e cancelado). Sem corte por relogio aqui (prazo de uma hora): voltar so
     /// pode ser obra de todo dono ter respondido. Os dois enderecos da Ripple nunca formam o par.
-    @Test("Um endereco da Ripple pendurado: o outro corre junto e a leitura nao espera o pendurado", .timeLimit(.minutes(1)))
+    // Limite de 10 minutos, o da suite para travamento (17/12/2026): na suite inteira em paralelo, o tempo do teste conta a fila
+    // do pool cooperativo (de 40 a 100 s com a maquina carregada, para menos de 1 s de trabalho), e 1 ou 2 minutos falhavam a toa.
+    @Test("Um endereco da Ripple pendurado: o outro corre junto e a leitura nao espera o pendurado", .timeLimit(.minutes(10)))
     func hungRippleAddress() async throws {
         for hung in ["s2.test", "s1.test"] {
             let fixtures = try Self.transport(accounts: [Self.owner: "account_info-dono-rippled"])
@@ -523,7 +525,9 @@ struct XRPLReaderTests {
     /// dois donos depois do corte curto (`headGrace`), sem esperar o timeout; os pendurados contam uma falha cada, e na
     /// terceira saem para o banco e nem sao perguntados. Sem o relogio que prove o par, nao ha corte: a espera e um timeout
     /// so, com s2 e s1 em paralelo (os dois parados antes de qualquer timeout), e duas pontas sem prova recusam.
-    @Test("Ripple pendurada: corte curto com o par em dia, banco na terceira; sem relogio, um timeout so e recusa", .timeLimit(.minutes(1)))
+    // Limite de 10 minutos, o da suite para travamento (17/12/2026): na suite inteira em paralelo, o tempo do teste conta a fila
+    // do pool cooperativo (de 40 a 100 s com a maquina carregada, para menos de 1 s de trabalho), e 1 ou 2 minutos falhavam a toa.
+    @Test("Ripple pendurada: corte curto com o par em dia, banco na terceira; sem relogio, um timeout so e recusa", .timeLimit(.minutes(10)))
     func hungRipple() async throws {
         let fixtures = try Self.transport(accounts: [Self.owner: "account_info-dono-rippled"])
         let transport = Hanging(fixtures, hanging: ["s1.test", "s2.test"])
@@ -591,7 +595,9 @@ struct XRPLReaderTests {
     /// Lote 2, F1: a reserva da leitura sai so de quem deu ponta. Com a Ripple pendurada e um do par falhando a leitura, nada
     /// vai a s2 nem a s1 (antes, os dois em serie, 10 s cada, a cada leitura). Com s2 morto e s1 bom, a reserva e s1, e o s2,
     /// cancelado sem resposta, nunca recebe o endereco.
-    @Test("Reserva so de quem deu ponta: Ripple pendurada nao e reserva; com s2 morto e s1 bom, a reserva e s1", .timeLimit(.minutes(1)))
+    // Limite de 10 minutos, o da suite para travamento (17/12/2026): na suite inteira em paralelo, o tempo do teste conta a fila
+    // do pool cooperativo (de 40 a 100 s com a maquina carregada, para menos de 1 s de trabalho), e 1 ou 2 minutos falhavam a toa.
+    @Test("Reserva so de quem deu ponta: Ripple pendurada nao e reserva; com s2 morto e s1 bom, a reserva e s1", .timeLimit(.minutes(10)))
     func reserveOnlyWitnesses() async throws {
         let failing = Data("{\"result\":{\"error\":\"lgrNotFound\",\"status\":\"error\"}}".utf8)
         let ankrFails = try Self.transport(accounts: [Self.owner: "account_info-dono-rippled"], perHost: ["ankr.test": ["account_info": failing]])
@@ -613,7 +619,9 @@ struct XRPLReaderTests {
 
     /// Lote 2, F3: o 2002 de um endereco da Ripple que responde primeiro nao fecha a Ripple enquanto o outro endereco dela
     /// ainda pode responder; sem isso, o outro, em dia, era cancelado e a Ripple ficava sem ponta.
-    @Test("2002 de s1 primeiro e s2 bom depois: a Ripple da ponta", .timeLimit(.minutes(1)))
+    // Limite de 10 minutos, o da suite para travamento (17/12/2026): na suite inteira em paralelo, o tempo do teste conta a fila
+    // do pool cooperativo (de 40 a 100 s com a maquina carregada, para menos de 1 s de trabalho), e 1 ou 2 minutos falhavam a toa.
+    @Test("2002 de s1 primeiro e s2 bom depois: a Ripple da ponta", .timeLimit(.minutes(10)))
     func outdatedAddressDoesNotCloseOperator() async throws {
         let fixtures = try Self.transport(perHost: ["s1.test": ["ledger": try Self.head(outdated: true)]])
         let transport = Hanging(fixtures, hanging: [], delayed: ["s2.test": .milliseconds(300)])

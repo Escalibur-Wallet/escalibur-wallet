@@ -199,30 +199,38 @@ struct AddressPoisoningTests {
     /// bytes. Mesmo assim, menos de 1 em 100 mil pares: com 50 enderecos conhecidos, na
     /// pior rede, um aviso a toa a cada 2 mil envios para endereco novo.
     @Test("Falso positivo ao acaso: desprezivel em toda rede")
-    func randomPairs() {
-        var random = SplitMix64(seed: 0x0E5C_A11B_0B5E_55ED)
-        let count = 10_000
-        let generators: [(Chain, (inout SplitMix64) -> String)] = [
-            (bitcoin, { UTXOScript.address(for: [0x00, 0x14] + $0.bytes(20), chain: .bitcoin)! }),
-            (bitcoin, { UTXOScript.address(for: [0x76, 0xA9, 0x14] + $0.bytes(20) + [0x88, 0xAC], chain: .bitcoin)! }),
-            (.litecoin, { UTXOScript.address(for: [0x00, 0x14] + $0.bytes(20), chain: .litecoin)! }),
-            (.dogecoin, { UTXOScript.address(for: [0x76, 0xA9, 0x14] + $0.bytes(20) + [0x88, 0xAC], chain: .dogecoin)! }),
-            (.tron, { Base58.bitcoin.encodeCheck([TronAddress.prefix] + $0.bytes(20)) }),
-            (.xrpl, { Base58.ripple.encodeCheck([0x00] + $0.bytes(20)) }),
-            (.solana, { Base58.bitcoin.encode($0.bytes(32)) }),
-            (.stellar, { StellarKey.encode(version: StellarKey.accountVersion, payload: $0.bytes(32)) }),
-            (.cardano, { CardanoAddress(bytes: [0x01] + $0.bytes(56)).bech32 }),
-            (.polkadot, { PolkadotAddress.encode($0.bytes(32), prefix: 0) }),
-            (.ton, { TONAddress(workchain: 0, hash: $0.bytes(32)).friendly(bounceable: false) }),
-            (ethereum, { "0x" + Hex.encode($0.bytes(20)) }),
-            (.sui, { "0x" + Hex.encode($0.bytes(32)) }),
-            (.near, { Hex.encode($0.bytes(32)) }),
-        ]
-        for (chain, generate) in generators {
-            let addresses = (0..<count).map { _ in generate(&random) }
-            let (flagged, pairs) = Self.falsePositives(addresses, chain: chain)
-            let rate = Double(flagged) / Double(pairs)
-            #expect(rate < 1.5e-5, "\(chain.name), \(addresses[0].prefix(4)): \(flagged) de \(pairs) pares")
+    func randomPairs() async throws {
+        // Minutos de conta: fora do pool cooperativo (`foraDoPool`), e o `#expect` aqui fora.
+        let (bitcoin, ethereum) = (self.bitcoin, self.ethereum)
+        let results = try await foraDoPool { () -> [(name: String, sample: String, flagged: Int, pairs: Int)] in
+            var random = SplitMix64(seed: 0x0E5C_A11B_0B5E_55ED)
+            let count = 10_000
+            let generators: [(Chain, (inout SplitMix64) -> String)] = [
+                (bitcoin, { UTXOScript.address(for: [0x00, 0x14] + $0.bytes(20), chain: .bitcoin)! }),
+                (bitcoin, { UTXOScript.address(for: [0x76, 0xA9, 0x14] + $0.bytes(20) + [0x88, 0xAC], chain: .bitcoin)! }),
+                (.litecoin, { UTXOScript.address(for: [0x00, 0x14] + $0.bytes(20), chain: .litecoin)! }),
+                (.dogecoin, { UTXOScript.address(for: [0x76, 0xA9, 0x14] + $0.bytes(20) + [0x88, 0xAC], chain: .dogecoin)! }),
+                (.tron, { Base58.bitcoin.encodeCheck([TronAddress.prefix] + $0.bytes(20)) }),
+                (.xrpl, { Base58.ripple.encodeCheck([0x00] + $0.bytes(20)) }),
+                (.solana, { Base58.bitcoin.encode($0.bytes(32)) }),
+                (.stellar, { StellarKey.encode(version: StellarKey.accountVersion, payload: $0.bytes(32)) }),
+                (.cardano, { CardanoAddress(bytes: [0x01] + $0.bytes(56)).bech32 }),
+                (.polkadot, { PolkadotAddress.encode($0.bytes(32), prefix: 0) }),
+                (.ton, { TONAddress(workchain: 0, hash: $0.bytes(32)).friendly(bounceable: false) }),
+                (ethereum, { "0x" + Hex.encode($0.bytes(20)) }),
+                (.sui, { "0x" + Hex.encode($0.bytes(32)) }),
+                (.near, { Hex.encode($0.bytes(32)) }),
+            ]
+            return generators.map { chain, generate in
+                let addresses = (0..<count).map { _ in generate(&random) }
+                let (flagged, pairs) = Self.falsePositives(addresses, chain: chain)
+                return (chain.name, String(addresses[0].prefix(4)), flagged, pairs)
+            }
+        }
+        #expect(results.count == 14)
+        for result in results {
+            let rate = Double(result.flagged) / Double(result.pairs)
+            #expect(rate < 1.5e-5, "\(result.name), \(result.sample): \(result.flagged) de \(result.pairs) pares")
         }
     }
 

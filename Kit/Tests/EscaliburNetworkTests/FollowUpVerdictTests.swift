@@ -73,8 +73,10 @@ struct FollowUpVerdictTests {
     /// No molde de `UnsettledVerdictLookupTests.benchedOwnerIsAsked` (XRPL, Tron e Sui): o "todos" do veredito negativo pergunta
     /// tambem a quem esta no banco do disjuntor (`ProviderPool.everyone`). Antes, na NEAR, na Aptos e na Polkadot, o `everyoneSays`
     /// recebia so os disponiveis: com tres donos e um no banco, respondiam dois, abaixo do piso de tres, e "venceu" nunca fechava.
+    // Limite de 10 minutos, o da suite para travamento (17/12/2026): na suite inteira em paralelo, o tempo do teste conta a fila
+    // do pool cooperativo (de 40 a 100 s com a maquina carregada, para menos de 1 s de trabalho), e 1 ou 2 minutos falhavam a toa.
     @Test("Revisao de 08/12/2026: o terceiro dono no banco do disjuntor tambem e perguntado, e a vencida fecha (NEAR, Aptos e Polkadot)",
-          .timeLimit(.minutes(1)))
+          .timeLimit(.minutes(10)))
     func benchedOwnerIsAsked() async throws {
         // Polkadot: os tres veem o numero da conta parado; o terceiro esta no banco.
         let polkadot = await Self.expiring(PolkadotRecorded.transport())

@@ -97,7 +97,9 @@ struct UnsettledVerdictLookupTests {
         #expect(await pool.benched(provider) != nil)
     }
 
-    @Test("B10: o terceiro dono no banco do disjuntor tambem e perguntado, e a vencida fecha (XRP Ledger, Tron e Sui)", .timeLimit(.minutes(1)))
+    // Limite de 10 minutos, o da suite para travamento (17/12/2026): na suite inteira em paralelo, o tempo do teste conta a fila
+    // do pool cooperativo (de 40 a 100 s com a maquina carregada, para menos de 1 s de trabalho), e 1 ou 2 minutos falhavam a toa.
+    @Test("B10: o terceiro dono no banco do disjuntor tambem e perguntado, e a vencida fecha (XRP Ledger, Tron e Sui)", .timeLimit(.minutes(10)))
     func benchedOwnerIsAsked() async throws {
         // Tron: tres donos, todos sem a transacao depois da expiracao; o terceiro esta no banco. Antes "todos" nunca fechava.
         typealias R = TronRecorded

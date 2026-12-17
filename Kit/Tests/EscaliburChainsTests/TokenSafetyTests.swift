@@ -86,25 +86,31 @@ struct TokenSafetyTests {
     /// moeda nativa ("bitcoin", "ethereum", "solana", "tron", "dogecoin", "sonic"), "usd" e "usd+", e "uusdc"/"uusdt". O teto do
     /// teste e 0,3% dos pares.
     @Test("Falso positivo das regras do quase igual contra a lista embarcada")
-    func nearMissFalsePositives() throws {
+    func nearMissFalsePositives() async throws {
         let url = URL(fileURLWithPath: caminhoNoAparelho(#filePath))
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("App/EscaliburWallet/Resources/catalogo-moedas.json")
         guard FileManager.default.fileExists(atPath: url.path) else { return }
-        let rows = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[Any]])
-        var pairs = 0, before = 0, added: [String] = []
-        for row in rows {
-            guard row.count >= 5, let symbol = row[1] as? String, let name = row[2] as? String, let platforms = row[4] as? [String: String] else { continue }
-            for (chainID, contract) in platforms where Chain.find(chainID) != nil {
-                let kind = Asset.Kind.token(contract: contract)
-                guard TokenRegistry.listed(chainID: chainID, kind: kind) == nil else { continue }
-                pairs += 1
-                if TokenSafety.protectedSymbols(chainID: chainID).contains(TokenSafety.protectedKey(symbol)) { before += 1; continue }
-                if TokenSafety.imitates(symbol: symbol, name: name, chainID: chainID, kind: kind) { added.append("\(symbol)|\(name)|\(chainID)") }
+        // Dezenas de segundos de conta: fora do pool cooperativo (`foraDoPool`), e o `#expect` aqui fora.
+        let counted = try await foraDoPool { () -> (pairs: Int, added: Int)? in
+            guard let rows = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[Any]] else { return nil }
+            var pairs = 0, before = 0, added: [String] = []
+            for row in rows {
+                guard row.count >= 5, let symbol = row[1] as? String, let name = row[2] as? String, let platforms = row[4] as? [String: String] else { continue }
+                for (chainID, contract) in platforms where Chain.find(chainID) != nil {
+                    let kind = Asset.Kind.token(contract: contract)
+                    guard TokenRegistry.listed(chainID: chainID, kind: kind) == nil else { continue }
+                    pairs += 1
+                    if TokenSafety.protectedSymbols(chainID: chainID).contains(TokenSafety.protectedKey(symbol)) { before += 1; continue }
+                    if TokenSafety.imitates(symbol: symbol, name: name, chainID: chainID, kind: kind) { added.append("\(symbol)|\(name)|\(chainID)") }
+                }
             }
+            _ = before
+            return (pairs, added.count)
         }
+        let (pairs, added) = try #require(counted)
         #expect(pairs > 20_000)
-        #expect(Double(added.count) / Double(pairs) < 0.003)
+        #expect(Double(added) / Double(pairs) < 0.003)
     }
 
     @Test("Tokens de ponte oficiais da Avalanche (.e) com o nome de um protegido nao sao imitacao; o mesmo nome em outro contrato, sim")

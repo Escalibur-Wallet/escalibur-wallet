@@ -698,10 +698,12 @@ struct EVMSellSimulatorTests {
     /// Todos os hosts param (o pedido dorme uma hora). O prazo injetado so acaba depois que um pedido ja esta parado no
     /// transporte, e entao voltar so pode ser obra do prazo. Sem relogio de parede: com a suite em paralelo ele media a
     /// fila do executor (8,4 s numa maquina carregada contra o teto de 5 s, e o mesmo no runner em 24/11/2026). O que
-    /// reprova a leitura que esperasse pelo transporte e o limite de 1 minuto, sessenta vezes menor que a hora dele. Nao se
+    /// reprova a leitura que esperasse pelo transporte e o limite de 10 minutos, seis vezes menor que a hora dele. Nao se
     /// espera o pedido parado ser cancelado: a conferencia de chainId em andamento nao atende ao cancelamento, e o prazo
     /// existe justamente para nao esperar por ela (`TokenInspector.race`).
-    @Test("Prazo: transporte que nunca responde termina no prazo (relogio injetado) e a leitura lanca", .timeLimit(.minutes(1)))
+    // Limite de 10 minutos, o da suite para travamento (17/12/2026): na suite inteira em paralelo, o tempo do teste conta a fila
+    // do pool cooperativo (de 40 a 100 s com a maquina carregada, para menos de 1 s de trabalho), e 1 ou 2 minutos falhavam a toa.
+    @Test("Prazo: transporte que nunca responde termina no prazo (relogio injetado) e a leitura lanca", .timeLimit(.minutes(10)))
     func deadlineReader() async throws {
         let watch = HangWatch()
         let (inspector, transport) = try Self.inspector(Market(), hanging: ["a.test", "b.test", "s1.test", "s2.test"], watch: watch, deadline: {
@@ -719,8 +721,10 @@ struct EVMSellSimulatorTests {
     /// parada, e de uma folga para a leitura, que corre em paralelo, terminar. A folga e a condicao do teste, nao o que ele
     /// prova: se a maquina carregada atrasa a leitura alem dela, o prazo pega a leitura tambem, que lanca (como deve), e o
     /// teste repete com uma folga maior, em vez de medir o relogio de parede. A simulacao que esperasse pelo transporte
-    /// (uma hora) reprova pelo limite de 2 minutos.
-    @Test("Prazo: a leitura termina e a simulacao que nao responde vira tempo esgotado", .timeLimit(.minutes(2)))
+    /// (uma hora) reprova pelo limite de 10 minutos.
+    // Limite de 10 minutos, o da suite para travamento (17/12/2026): na suite inteira em paralelo, o tempo do teste conta a fila
+    // do pool cooperativo (de 40 a 100 s com a maquina carregada, para menos de 1 s de trabalho), e 1 ou 2 minutos falhavam a toa.
+    @Test("Prazo: a leitura termina e a simulacao que nao responde vira tempo esgotado", .timeLimit(.minutes(10)))
     func deadlineSimulation() async throws {
         for grace: Duration in [.milliseconds(500), .seconds(5), .seconds(30)] {
             let watch = HangWatch()
@@ -745,7 +749,9 @@ struct EVMSellSimulatorTests {
 
     /// Segunda revisao (02/12/2026): a venda inteira reverteu nas duas fontes e o prazo global acabou durante a venda pequena;
     /// a tela dizia "venda nao testada" (Atencao) para um token que ja tinha a venda barrada.
-    @Test("Prazo durante a venda pequena, depois de a inteira reverter: o veredito provisorio, venda barrada, alto", .timeLimit(.minutes(2)))
+    // Limite de 10 minutos, o da suite para travamento (17/12/2026): na suite inteira em paralelo, o tempo do teste conta a fila
+    // do pool cooperativo (de 40 a 100 s com a maquina carregada, para menos de 1 s de trabalho), e 1 ou 2 minutos falhavam a toa.
+    @Test("Prazo durante a venda pequena, depois de a inteira reverter: o veredito provisorio, venda barrada, alto", .timeLimit(.minutes(10)))
     func deadlineProvisional() async throws {
         for grace: Duration in [.milliseconds(500), .seconds(5), .seconds(30)] {
             let watch = HangWatch()

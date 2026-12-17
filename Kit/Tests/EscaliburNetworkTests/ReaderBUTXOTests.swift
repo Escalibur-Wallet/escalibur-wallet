@@ -279,6 +279,15 @@ struct ReaderBUTXOTests {
     /// 20 ms, ganhava, e a contagem de pedidos variava).
     static let scanHedge: Duration = .milliseconds(500)
 
+    /// O `hedge` sem relogio (17/12/2026): a segunda pergunta sai quando a primeira esta no provedor mudo, e nunca com ela num
+    /// provedor que responde (a resposta dele cancela a espera). Com os 500 ms reais, a suite inteira em paralelo numa maquina
+    /// carregada fazia a resposta de mentira de um provedor sao passar do `hedge`, e o endereco ia tambem a outro provedor.
+    static func hedgeAtMute(_ host: String) -> @Sendable (Duration, ProviderTrace) async throws -> Void {
+        { _, first in
+            while first.current?.baseURL.host != host { try await Task.sleep(for: .milliseconds(2)) }
+        }
+    }
+
     /// Os enderecos que cada host recebeu, do registro do dublê.
     static func addresses(_ transport: ReaderBFakeTransport, host: String) -> [String] {
         transport.requests.filter { $0.url.host == host }.map(\.url.lastPathComponent)
@@ -290,10 +299,13 @@ struct ReaderBUTXOTests {
         let base = try Self.probeTransport(account: account)
         let transport = StalledHostTransport(base: base, stalled: "esplora-b.test")
         var reader = try UTXOReader(chain: .bitcoin, transport: transport, providers: T.esploraProviders)
-        // Sem depender da carga da maquina: a segunda resposta conta como rapida (`benchLatency`).
+        // Sem depender da carga da maquina: a segunda resposta conta como rapida (`benchLatency`), e a segunda pergunta sai
+        // pela primeira presa no mudo, e nao pelo relogio (`hedgeAtMute`).
         reader.benchLatency = .seconds(600)
         // O mudo nunca responde: sem o hedge, a varredura esperaria por ele para sempre.
-        let found = try await reader.discover(account, hedge: Self.scanHedge)
+        let found = try await UTXOReader.$hedgeWait.withValue(Self.hedgeAtMute("esplora-b.test")) {
+            try await reader.discover(account, hedge: Self.scanHedge)
+        }
         #expect(found.used.isEmpty && found.scanned.count == 40)
         #expect(found.nextReceive.index == 0 && found.nextChange.index == 0)
 
@@ -336,9 +348,12 @@ struct ReaderBUTXOTests {
         let transport = StalledHostTransport(base: base, stalled: "esplora-b.test")
         let providers = Array(T.esploraProviders.prefix(2))
         var reader = try UTXOReader(chain: .bitcoin, transport: transport, providers: providers)
-        // Sem depender da carga da maquina: a segunda resposta conta como rapida (`benchLatency`).
+        // Sem depender da carga da maquina: a segunda resposta conta como rapida (`benchLatency`), e a segunda pergunta sai
+        // pela primeira presa no mudo (`hedgeAtMute`).
         reader.benchLatency = .seconds(600)
-        let found = try await reader.discover(account, hedge: Self.scanHedge)
+        let found = try await UTXOReader.$hedgeWait.withValue(Self.hedgeAtMute("esplora-b.test")) {
+            try await reader.discover(account, hedge: Self.scanHedge)
+        }
         #expect(found.used.isEmpty && found.scanned.count == 40)
         // Cada atrasado conta uma falha (tres seguidas tiram por 60 s): o mudo recebe os do comeco e para de receber, em vez
         // de ir para o banco no primeiro e mandar a conta inteira para o outro desde ali.
@@ -415,7 +430,10 @@ struct ReaderBUTXOTests {
         let base = try Self.dogeTransport()
         let mute = StalledHostTransport(base: base, stalled: "bitcore.test")
         let reader = try UTXOReader(chain: .dogecoin, transport: mute, providers: Self.dogeProviders)
-        let slow = try await reader.discover(account, hedge: Self.scanHedge)
+        // A segunda pergunta pela primeira presa na Bitcore, e nao pelo relogio (`hedgeAtMute`).
+        let slow = try await UTXOReader.$hedgeWait.withValue(Self.hedgeAtMute("bitcore.test")) {
+            try await reader.discover(account, hedge: Self.scanHedge)
+        }
         #expect(slow.scanned.count == 40)
         let soChain = Self.addresses(base, host: "sochain.test")
         #expect(soChain.count == 40 && Set(soChain).count == 40, "\(soChain.count) \(Set(soChain).count) \(mute.stalledAddresses.count)")

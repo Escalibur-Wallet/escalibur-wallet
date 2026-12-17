@@ -314,8 +314,10 @@ struct AndroidTransportTests {
                     group.addTask {
                         switch mode {
                         case .racing, .stubborn:
-                            try? await Task.sleep(nanoseconds: cancelAfter)
-                            owner.cancel()
+                            // O instante sorteado num relogio fora do pool cooperativo (17/12/2026): com a suite inteira em
+                            // paralelo, o `Task.sleep` acordava depois de toda resposta de mentira (0 a 4 ms, numa thread
+                            // propria), e nenhum cancelamento caia no meio de um pedido.
+                            DispatchQueue.global().asyncAfter(deadline: .now() + .nanoseconds(Int(cancelAfter))) { owner.cancel() }
                         default: break
                         }
                         let result = await task.result

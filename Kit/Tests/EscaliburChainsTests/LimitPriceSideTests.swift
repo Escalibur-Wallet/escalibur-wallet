@@ -143,34 +143,45 @@ struct LimitPriceSideTests {
     }
 
     @Test("Ida e volta sem perda: o preco mostrado da sempre o mesmo minimo, e nenhum paga mais que o digitado")
-    func roundTrip() {
-        var generator = LimitSplitMix(seed: 2026_11_27)
-        for _ in 0..<600 {
-            let sellDecimals = [6, 8, 18].randomElement(using: &generator)!
-            let buyDecimals = [6, 8, 9, 18].randomElement(using: &generator)!
-            let amount = BigUInt(UInt64.random(in: 1...UInt64(1) << 63, using: &generator)) * Self.ten(Int.random(in: 0...12, using: &generator))
-            // Precos de 0,000000000001 a 10^12, com ate 9 algarismos.
-            let mantissa = BigUInt(UInt64.random(in: 1...999_999_999, using: &generator))
-            let price = mantissa * Self.ten(Int.random(in: 12...44, using: &generator))
-            guard let minimum = LimitPriceSide.buy.minimumOut(amountIn: amount, price: price, sellDecimals: sellDecimals, buyDecimals: buyDecimals)
-            else { Issue.record("sem minimo"); continue }
-            #expect(Self.neverWorse(amountIn: amount, minimumOut: minimum, price: price, sellDecimals: sellDecimals, buyDecimals: buyDecimals))
-            // Um a mais no minimo ja passaria do digitado? Nao: o minimo e o menor que respeita o preco.
-            if minimum > BigUInt(1) {
-                #expect(!Self.neverWorse(amountIn: amount, minimumOut: minimum - BigUInt(1), price: price,
-                                         sellDecimals: sellDecimals, buyDecimals: buyDecimals))
+    func roundTrip() async throws {
+        // Segundos de conta: fora do pool cooperativo (`foraDoPool`), e o `#expect` aqui fora (cada falha vira uma linha).
+        let problems = try await foraDoPool { () -> [String] in
+            var problems: [String] = []
+            var generator = LimitSplitMix(seed: 2026_11_27)
+            for round in 0..<600 {
+                let sellDecimals = [6, 8, 18].randomElement(using: &generator)!
+                let buyDecimals = [6, 8, 9, 18].randomElement(using: &generator)!
+                let amount = BigUInt(UInt64.random(in: 1...UInt64(1) << 63, using: &generator)) * Self.ten(Int.random(in: 0...12, using: &generator))
+                // Precos de 0,000000000001 a 10^12, com ate 9 algarismos.
+                let mantissa = BigUInt(UInt64.random(in: 1...999_999_999, using: &generator))
+                let price = mantissa * Self.ten(Int.random(in: 12...44, using: &generator))
+                let label = "rodada \(round): \(amount) a \(price), casas \(sellDecimals) e \(buyDecimals)"
+                guard let minimum = LimitPriceSide.buy.minimumOut(amountIn: amount, price: price, sellDecimals: sellDecimals, buyDecimals: buyDecimals)
+                else { problems.append("\(label): sem minimo"); continue }
+                if !Self.neverWorse(amountIn: amount, minimumOut: minimum, price: price, sellDecimals: sellDecimals, buyDecimals: buyDecimals) {
+                    problems.append("\(label): o minimo paga mais que o digitado")
+                }
+                // Um a mais no minimo ja passaria do digitado? Nao: o minimo e o menor que respeita o preco.
+                if minimum > BigUInt(1), Self.neverWorse(amountIn: amount, minimumOut: minimum - BigUInt(1), price: price,
+                                                         sellDecimals: sellDecimals, buyDecimals: buyDecimals) {
+                    problems.append("\(label): um a menos no minimo tambem respeita o preco")
+                }
+                let shown = LimitPriceSide.buyPrice(amountIn: amount, minimumOut: minimum, sellDecimals: sellDecimals, buyDecimals: buyDecimals)!
+                if LimitPriceSide.buy.minimumOut(amountIn: amount, price: shown, sellDecimals: sellDecimals, buyDecimals: buyDecimals) != minimum {
+                    problems.append("\(label): o preco mostrado da outro minimo")
+                }
+                // O texto le de volta o mesmo numero.
+                let text = LimitPriceSide.buyPriceText(amountIn: amount, minimumOut: minimum, sellDecimals: sellDecimals, buyDecimals: buyDecimals)!
+                if Self.price(text) != shown { problems.append("\(label): o texto \(text) le outro numero") }
+                // Um minimo qualquer (do recebido digitado): o preco mostrado, lido de novo, nunca da um minimo menor.
+                let other = minimum + BigUInt(UInt64.random(in: 1...1_000_000, using: &generator))
+                let otherShown = LimitPriceSide.buyPrice(amountIn: amount, minimumOut: other, sellDecimals: sellDecimals, buyDecimals: buyDecimals)!
+                let back = LimitPriceSide.buy.minimumOut(amountIn: amount, price: otherShown, sellDecimals: sellDecimals, buyDecimals: buyDecimals)!
+                if back < other { problems.append("\(label): o preco de um minimo maior volta menor") }
             }
-            let shown = LimitPriceSide.buyPrice(amountIn: amount, minimumOut: minimum, sellDecimals: sellDecimals, buyDecimals: buyDecimals)!
-            #expect(LimitPriceSide.buy.minimumOut(amountIn: amount, price: shown, sellDecimals: sellDecimals, buyDecimals: buyDecimals) == minimum)
-            // O texto le de volta o mesmo numero.
-            let text = LimitPriceSide.buyPriceText(amountIn: amount, minimumOut: minimum, sellDecimals: sellDecimals, buyDecimals: buyDecimals)!
-            #expect(Self.price(text) == shown)
-            // Um minimo qualquer (do recebido digitado): o preco mostrado, lido de novo, nunca da um minimo menor.
-            let other = minimum + BigUInt(UInt64.random(in: 1...1_000_000, using: &generator))
-            let otherShown = LimitPriceSide.buyPrice(amountIn: amount, minimumOut: other, sellDecimals: sellDecimals, buyDecimals: buyDecimals)!
-            let back = LimitPriceSide.buy.minimumOut(amountIn: amount, price: otherShown, sellDecimals: sellDecimals, buyDecimals: buyDecimals)!
-            #expect(back >= other)
+            return problems
         }
+        #expect(problems.isEmpty, "\(problems.count): \(problems.prefix(5))")
     }
 
     @Test("Valores extremos: um unidade, um trilhao, preco infimo e preco enorme; zero nao vira ordem")

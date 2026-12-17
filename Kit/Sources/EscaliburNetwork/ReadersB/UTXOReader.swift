@@ -44,6 +44,12 @@ public struct UTXOReader: Sendable {
     /// O limite de `hedgeBenchLatency` deste leitor. So os testes mudam: com a maquina carregada, a segunda resposta de mentira
     /// passava de 1 s e o provedor mudo nao ia para o banco (falha falsa na suite inteira, 11/12/2026).
     var benchLatency: Duration = UTXOReader.hedgeBenchLatency
+    /// A espera do `hedge` antes da segunda pergunta (`hedged`), com o provedor da primeira. So os testes trocam
+    /// (`$hedgeWait.withValue`): com a suite inteira em paralelo e a maquina carregada, a resposta de mentira de um provedor sao
+    /// passava dos 500 ms reais e o endereco ia tambem a um segundo provedor (falha falsa, 17/12/2026). Valor da tarefa, e nao
+    /// propriedade: uma propriedade guardada a mais mudava o init que lanca, e o transporte era solto duas vezes (SIGBUS no
+    /// `UTXOReader.init`, como em 22/10/2026).
+    @TaskLocal static var hedgeWait: (@Sendable (_ hedge: Duration, _ first: ProviderTrace) async throws -> Void)? = nil
 
     /// Teto de enderecos varridos por cadeia (recebimento ou troco). Uma conta real
     /// nao chega perto; um provedor que diz "usado" para tudo nao prende o app.
@@ -515,7 +521,7 @@ public struct UTXOReader: Sendable {
         return try await withThrowingTaskGroup(of: (second: Bool, stuck: ProviderPool.Provider?, fast: Bool, value: T).self) { group in
             group.addTask { (false, nil, false, try await self.withProvider(planned: planned, trace: first, operation)) }
             group.addTask {
-                try await Task.sleep(for: hedge)
+                if let wait = Self.hedgeWait { try await wait(hedge, first) } else { try await Task.sleep(for: hedge) }
                 let stuck = first.current ?? planned.first
                 let start = ContinuousClock.now
                 let value = try await self.withProvider(spread: spread, prefer: prefer, avoid: stuck, operation)
