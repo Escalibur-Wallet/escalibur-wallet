@@ -173,15 +173,4 @@ struct AllWalletsSweepSetTests {
         #expect(!AllWalletsLoader.readRecently(cache(90), now: now))
         #expect(!AllWalletsLoader.readRecently(nil, now: now))
     }
-
-    /// Os cartoes abertos embaixo de "Ativos" valem ate travar: o travar (`forget`) fecha, e nada disso e gravado.
-    @MainActor @Test func lockClosesTheWalletCards() {
-        let loader = AllWalletsLoader.shared
-        loader.showsWallets = true
-        loader.cancel()
-        #expect(loader.showsWallets)
-        loader.forget()
-        #expect(!loader.showsWallets)
-        #expect(loader.failed.isEmpty)
-    }
 }

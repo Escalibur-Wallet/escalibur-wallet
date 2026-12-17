@@ -6,8 +6,9 @@ import SwiftUI
 
 /// "Todas as carteiras" (pedido do dono, 17/12/2026): a Carteira com a soma de todas, na mesma pilha da Carteira. A soma sai
 /// do que o app ja tem (`WalletsAggregate`): entrar aqui nao consulta endereco nenhum, e so o puxar le as carteiras de novo,
-/// uma de cada vez (`AllWalletsLoader`). O numero grande nunca se chama total quando nao e: "Soma dos ultimos saldos lidos"
-/// com a hora de cada carteira velha, ou "Total parcial" com o nome das que faltam.
+/// uma de cada vez (`AllWalletsLoader`). O alto e o da Carteira de uma carteira ("Saldo total"); so quando falta algo na soma
+/// (uma carteira sem saldo, um ativo sem preco, uma rede nao lida) ele diz "Total parcial", com uma linha curta do que falta.
+/// A idade de cada leitura nao aparece aqui (pedido do dono, 17/12/2026): fica na escolha da carteira e na folha do ativo.
 struct AllWalletsHomeView: View {
     @Environment(AppSession.self) private var session
     @Environment(Portfolio.self) private var portfolio
@@ -21,7 +22,6 @@ struct AllWalletsHomeView: View {
     @State private var picking: WalletPickPurpose?
     @State private var picked: (purpose: WalletPickPurpose, wallet: WalletMeta)?
     private let loader = AllWalletsLoader.shared
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var hide: Bool { session.metadata.settings.hideBalances }
 
@@ -61,7 +61,7 @@ struct AllWalletsHomeView: View {
         .toolbar(.hidden, for: .navigationBar)
         .statusBarBackdrop()
         #if DEBUG
-        // `-tela todas-receber`, `todas-enviar`, `todas-ativo`, `todas-trocar` e `todas-carteiras` (17/12/2026).
+        // `-tela todas-receber`, `todas-enviar`, `todas-ativo` e `todas-trocar` (17/12/2026).
         .task {
             guard let screen = DebugDemo.screen, screen.hasPrefix("todas-") else { return }
             await DebugDemo.settle()
@@ -71,7 +71,6 @@ struct AllWalletsHomeView: View {
             case "todas-ativo":
                 breakdown = result.rows.first { (result.walletCount[$0.id] ?? 0) > 1 } ?? result.rows.first
             case "todas-trocar": toasts.show(Router.tradeLockedReason, kind: .info)
-            case "todas-carteiras": withAnimation { loader.showsWallets = true }
             default: break
             }
         }
@@ -202,10 +201,10 @@ struct AllWalletsHomeView: View {
     /// Alguma linha ja tem preco: o total e um numero de verdade.
     private func priced(_ result: WalletsAggregate.Result) -> Bool { result.rows.contains { $0.fiatValue != nil } }
 
+    /// O mesmo rotulo da Carteira de uma carteira; "Total parcial" so quando falta algo na soma.
     private func headlineTitle(_ headline: WalletsAggregate.Headline) -> String {
         switch headline {
         case .complete: return String(localized: "Saldo total")
-        case .lastRead: return String(localized: "Soma dos últimos saldos lidos")
         case .partial: return String(localized: "Total parcial")
         }
     }
@@ -225,50 +224,28 @@ struct AllWalletsHomeView: View {
         }
     }
 
-    /// Embaixo do numero: o nome das carteiras que faltam na soma, ou a hora de cada uma que entrou so com o ultimo saldo.
+    /// Embaixo do numero, so num "Total parcial": uma linha curta com o que falta ("Sem Viagem", "Sem preço: PEPE (Reserva)").
+    /// Uma leitura so velha nao aparece aqui (pedido do dono, 17/12/2026).
     @ViewBuilder
     private func headlineNotes(_ result: WalletsAggregate.Result) -> some View {
-        switch result.headline {
-        case .complete:
-            EmptyView()
-        case .partial(let gaps):
-            VStack(alignment: .leading, spacing: 2) {
-                if !gaps.missing.isEmpty {
-                    let names = gaps.missing.compactMap { id in result.subtotal(id)?.wallet.name }
-                    Text("sem \(ListFormatter.localizedString(byJoining: names))")
-                        .typeStyle(.note).foregroundStyle(Palette.caution)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("todas-parcial")
-                }
-                // Auditoria de 17/12/2026, L5: o ativo que conta e esta sem preco, e a rede que nao respondeu, com a carteira.
-                if !gaps.unpriced.isEmpty {
-                    Text("Sem preço: \(gapList(gaps.unpriced, result))")
-                        .typeStyle(.note).foregroundStyle(Palette.inkMuted).lineLimit(2)
-                        .accessibilityIdentifier("todas-sem-preco")
-                }
-                if !gaps.unread.isEmpty {
-                    Text("Não lida agora: \(gapList(gaps.unread, result))")
-                        .typeStyle(.note).foregroundStyle(Palette.inkMuted).lineLimit(2)
-                        .accessibilityIdentifier("todas-rede-nao-lida")
-                }
-                staleLines(gaps.stale, result)
-            }
-        case .lastRead(let stale):
-            staleLines(stale, result)
-                .accessibilityIdentifier("todas-ultimos-lidos")
+        if case .partial(let gaps) = result.headline {
+            Text(verbatim: gapsLine(gaps, result))
+                .typeStyle(.note).foregroundStyle(gaps.missing.isEmpty ? Palette.inkMuted : Palette.caution)
+                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("todas-parcial")
         }
     }
 
-    /// A hora de cada carteira que entrou so com o ultimo saldo (tambem num "Total parcial", com os cartoes fechados).
-    private func staleLines(_ stale: [UUID], _ result: WalletsAggregate.Result) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(stale, id: \.self) { id in
-                if let subtotal = result.subtotal(id), case .stale(let date) = subtotal.state {
-                    Text(verbatim: "\(subtotal.wallet.name): \(WalletsAggregate.age(date))")
-                        .typeStyle(.note).foregroundStyle(Palette.inkMuted).lineLimit(1)
-                }
-            }
+    /// O que falta, numa linha so: as carteiras sem saldo, os ativos sem preco, as redes nao lidas (auditoria de 17/12/2026, L5).
+    private func gapsLine(_ gaps: WalletsAggregate.Gaps, _ result: WalletsAggregate.Result) -> String {
+        var parts: [String] = []
+        if !gaps.missing.isEmpty {
+            let names = gaps.missing.compactMap { id in result.subtotal(id)?.wallet.name }
+            parts.append(String(localized: "Sem \(ListFormatter.localizedString(byJoining: names))"))
         }
+        if !gaps.unpriced.isEmpty { parts.append(String(localized: "Sem preço: \(gapList(gaps.unpriced, result))")) }
+        if !gaps.unread.isEmpty { parts.append(String(localized: "Não lida agora: \(gapList(gaps.unread, result))")) }
+        return parts.joined(separator: " · ")
     }
 
     /// "PEPE (Reserva), Ethereum (Viagem)": ate tres, e quantos mais.
@@ -335,146 +312,15 @@ struct AllWalletsHomeView: View {
         }
     }
 
-    // MARK: Carteiras
-
-    /// Os cartoes de cada carteira, abertos pela seta de "Ativos".
-    private func walletsStrip(_ result: WalletsAggregate.Result) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Space.xs) {
-                // Antes do primeiro preco, nenhum cartao mostra um R$ 0,00 que nao e de verdade (como o total).
-                let waiting = !priced(result) && !portfolio.priceWaitOver
-                ForEach(result.subtotals) { subtotal in walletCard(subtotal, waiting: waiting) }
-            }
-            .padding(.horizontal, Space.gutter)
-        }
-        .accessibilityIdentifier("todas-carteiras")
-    }
-
-    /// A seta ao lado de "Ativos": abre e fecha os cartoes das carteiras (fechados de inicio; o estado vale ate travar).
-    private var walletsToggle: some View {
-        Button {
-            withAnimation(reduceMotion ? Motion.fade : .spring(response: 0.35, dampingFraction: 0.86)) { loader.showsWallets.toggle() }
-        } label: {
-            Image(systemName: "chevron.down")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Palette.inkSoft)
-                .rotationEffect(.degrees(loader.showsWallets ? 180 : 0))
-                .frame(width: 30, height: 30)
-                .background(Circle().fill(Palette.control))
-                .frame(width: Height.touch, height: Height.touch, alignment: .trailing)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Ver por carteira")
-        .accessibilityAddTraits(loader.showsWallets ? .isSelected : [])
-        .accessibilityIdentifier("todas-ver-por-carteira")
-    }
-
-    private func walletCard(_ subtotal: WalletsAggregate.Subtotal, waiting: Bool) -> some View {
-        let wallet = subtotal.wallet
-        let mustWait = loader.mustWait(before: wallet, session: session, portfolio: portfolio)
-        return Button { open(wallet) } label: {
-            VStack(alignment: .leading, spacing: Space.xs) {
-                HStack(spacing: Space.xs) {
-                    WalletGlyph(id: wallet.id, size: 28, selected: true, passphrase: wallet.hasPassphrase, cold: wallet.isCold)
-                    Text(verbatim: wallet.name).typeStyle(.body).foregroundStyle(Palette.ink).lineLimit(1)
-                }
-                subtotalText(subtotal, waiting: waiting)
-                if mustWait {
-                    Text("Aguarde a leitura terminar").typeStyle(.note).foregroundStyle(Palette.inkMuted).lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                } else {
-                    stateLine(subtotal)
-                }
-            }
-            .padding(Space.sm)
-            .frame(width: 168, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Palette.body))
-            .contentShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .disabled(mustWait)
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Abre esta carteira")
-        .accessibilityIdentifier("todas-carteira-\(wallet.name)")
-    }
-
-    @ViewBuilder
-    private func subtotalText(_ subtotal: WalletsAggregate.Subtotal, waiting: Bool) -> some View {
-        if subtotal.state == .loading || loader.reading == subtotal.id && !subtotal.state.hasBalance
-            || waiting && subtotal.state.hasBalance {
-            SkeletonBar(width: 88, height: 14).padding(.vertical, 3)
-        } else if subtotal.state.hasBalance {
-            Text(hide ? Redaction.fiat : Fmt.value(shown(subtotal.total), unit: unit))
-                .typeStyle(.row).foregroundStyle(subtotal.counts ? Palette.ink : Palette.inkSoft)
-                .lineLimit(1).minimumScaleFactor(0.6)
-        } else {
-            Text("Sem saldo lido").typeStyle(.row).foregroundStyle(Palette.inkMuted).lineLimit(1).minimumScaleFactor(0.6)
-        }
-    }
-
-    /// O estado da carteira na soma: lida agora, a hora da ultima leitura, nunca lida, a leitura que falhou, ou fora do total.
-    @ViewBuilder
-    private func stateLine(_ subtotal: WalletsAggregate.Subtotal) -> some View {
-        let wallet = subtotal.wallet
-        if loader.reading == subtotal.id {
-            HStack(spacing: 4) {
-                ProgressView().tint(Palette.inkMuted).scaleEffect(0.6).frame(width: 14, height: 14)
-                Text("Lendo").typeStyle(.note).foregroundStyle(Palette.inkMuted)
-            }
-        } else if !wallet.hasBackup, !wallet.isWatchOnly {
-            Text(wallet.summaryLine).typeStyle(.note).foregroundStyle(Palette.caution).lineLimit(1)
-        } else if !subtotal.counts {
-            Text("Só observar, fora do total").typeStyle(.note).foregroundStyle(Palette.inkMuted).lineLimit(1)
-        } else {
-            switch subtotal.state {
-            case .current: Text("Lida agora").typeStyle(.note).foregroundStyle(Palette.inkMuted).lineLimit(1)
-            case .stale(let date): Text(WalletsAggregate.age(date)).typeStyle(.note).foregroundStyle(Palette.inkMuted).lineLimit(1)
-            case .loading: Text("Lendo").typeStyle(.note).foregroundStyle(Palette.inkMuted)
-            case .unread: retryLine(String(localized: "Ainda não lida"), action: String(localized: "Abrir"), wallet: wallet)
-            case .failed:
-                retryLine(String(localized: "Não foi possível ler"),
-                          action: AllWalletsLoader.sweepSet([wallet]).isEmpty ? String(localized: "Abrir") : String(localized: "Tentar de novo"),
-                          wallet: wallet)
-            }
-        }
-    }
-
-    private func retryLine(_ text: String, action: String, wallet: WalletMeta) -> some View {
-        HStack(spacing: 6) {
-            Text(text).typeStyle(.note).foregroundStyle(Palette.caution).lineLimit(1)
-            Text(action).typeStyle(.note).foregroundStyle(Palette.ink).underline()
-        }
-    }
-
-    /// Tocar numa carteira: a nao lida que pode ser lida junto com as outras le pelo puxar; o resto abre a carteira (sai do
-    /// modo), e ela e lida sozinha, como sempre.
-    private func open(_ wallet: WalletMeta) {
-        if loader.failed.contains(wallet.id), !AllWalletsLoader.sweepSet([wallet]).isEmpty {
-            Task { await pull() }
-            return
-        }
-        // M2: a silenciosa espera a leitura em curso terminar (o cartao diz; aqui, o toque que passou nao abre).
-        guard !loader.mustWait(before: wallet, session: session, portfolio: portfolio) else { return }
-        withAnimation(Motion.fade) { session.select(wallet) }
-    }
-
     // MARK: Ativos
 
     @ViewBuilder
     private func assets(_ result: WalletsAggregate.Result) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Ativos").typeStyle(.heading).foregroundStyle(Palette.ink)
-                Spacer()
-                walletsToggle
-            }
-            .padding(.horizontal, Space.gutter)
-            if loader.showsWallets {
-                walletsStrip(result)
-                    .padding(.top, Space.xs).padding(.bottom, Space.sm)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-            }
+            // A altura da linha de "Ativos" da Carteira (que tem o "Gerenciar" ao lado): as duas telas se alinham.
+            Text("Ativos").typeStyle(.heading).foregroundStyle(Palette.ink)
+                .frame(minHeight: Height.touch)
+                .padding(.horizontal, Space.gutter)
             if result.rows.isEmpty {
                 if result.subtotals.contains(where: { $0.state == .loading }) {
                     VStack(spacing: 0) {

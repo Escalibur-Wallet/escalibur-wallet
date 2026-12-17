@@ -29,8 +29,6 @@ final class AllWalletsLoader {
     private(set) var count = 0
     /// As carteiras cuja ultima leitura daqui nao trouxe rede nenhuma (so nesta abertura do app).
     private(set) var failed: Set<UUID> = []
-    /// As carteiras abertas embaixo de "Ativos" (a seta do cabecalho): lembrado so ate travar, nunca gravado.
-    var showsWallets = false
     /// As redes de cada carteira que a ultima leitura daqui nao leu (fora as vazias conhecidas): a soma diz qual (auditoria de
     /// 17/12/2026, L5). So nesta abertura do app.
     private(set) var unreadChains: [UUID: [String]] = [:]
@@ -83,7 +81,6 @@ final class AllWalletsLoader {
         cancel()
         failed = []
         unreadChains = [:]
-        showsWallets = false
     }
 
     /// Uma carteira silenciosa (com passphrase ou fria) nao abre enquanto alguma leitura corre (esta ou a da Carteira): os

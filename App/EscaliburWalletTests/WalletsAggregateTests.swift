@@ -6,7 +6,7 @@ import Testing
 @testable import EscaliburWallet
 
 /// "Todas as carteiras": a soma de cada carteira e a da Carteira dela, o mesmo ativo em varias carteiras vira uma linha, a de
-/// so observar fica fora do total, e o alto da tela nunca chama de total uma soma parcial ou velha.
+/// so observar fica fora do total, e o alto da tela nunca chama de total uma soma parcial (a so velha e o total).
 @MainActor
 struct WalletsAggregateTests {
     static let now = Date(timeIntervalSince1970: 1_900_000_000)
@@ -83,20 +83,28 @@ struct WalletsAggregateTests {
         #expect(unreadWatch.headline == .complete)
     }
 
-    @Test func headlineNeverCallsAPartialOrOldSumTheTotal() {
+    /// Pedido do dono, 17/12/2026: uma leitura so velha nao muda o alto da tela ("Saldo total", como a Carteira de uma
+    /// carteira; a idade fica na escolha da carteira e na folha do ativo). So o que falta de verdade faz o "Total parcial".
+    @Test func headlineIsPartialOnlyWhenSomethingIsMissing() {
         let a = Self.wallet("A"), b = Self.wallet("B"), c = Self.wallet("C")
         let old = Self.now.addingTimeInterval(-3 * 3_600)
         let stale = Self.build([.init(wallet: a, balances: ["ethereum": Self.eth(1)]), .init(wallet: b, balances: ["ethereum": Self.eth(1, at: old)])])
-        #expect(stale.headline == .lastRead(stale: [b.id]))
+        #expect(stale.headline == .complete)
+        // A idade continua no estado da carteira (a escolha do Enviar e do Receber e a folha do ativo a mostram).
         #expect(stale.subtotal(b.id)?.state == .stale(old))
         #expect(stale.total == 8_000)
+        // Todas velhas, de dias: ainda "Saldo total".
+        let days = Self.now.addingTimeInterval(-3 * 86_400)
+        let allOld = Self.build([.init(wallet: a, balances: ["ethereum": Self.eth(1, at: days)]), .init(wallet: b, balances: ["bitcoin": Self.btc(1_000, at: days)])])
+        #expect(allOld.headline == .complete)
 
+        // Uma carteira sem saldo nenhum: "Total parcial", so com ela (a velha nao entra no que falta).
         let partial = Self.build([
             .init(wallet: a, balances: ["ethereum": Self.eth(1)]),
             .init(wallet: b, balances: ["ethereum": Self.eth(1, at: old)]),
             .init(wallet: c, balances: [:], failed: true),
         ])
-        #expect(partial.headline == .partial(.init(missing: [c.id], stale: [b.id])))
+        #expect(partial.headline == .partial(.init(missing: [c.id])))
         #expect(partial.subtotal(c.id)?.state == .failed)
         #expect(Self.build([.init(wallet: a, balances: [:])]).subtotal(a.id)?.state == .unread)
         #expect(Self.build([.init(wallet: a, balances: [:], loading: true)]).headline == .partial(.init(missing: [a.id])))

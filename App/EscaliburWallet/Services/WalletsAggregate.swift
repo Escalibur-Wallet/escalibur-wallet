@@ -9,10 +9,10 @@ import Foundation
 /// (`Metadata.balanceCache`, cada rede com a hora da leitura). Cada carteira passa pela mesma conta da Carteira dela
 /// (`Portfolio.compose`): o subtotal de cada uma e o total da Carteira dela.
 ///
-/// Nunca um total parcial ou velho com cara de total: tudo lido agora e com preco, "Saldo total"; alguma carteira so com o
-/// ultimo saldo, "Soma dos ultimos saldos lidos" com a hora de cada uma; alguma sem saldo nenhum (nunca lida, ou a leitura
-/// falhou), um ativo que conta sem preco ou uma rede que nao respondeu, "Total parcial" com o que falta (auditoria de
-/// 17/12/2026, L5).
+/// Nunca um total parcial com cara de total: com alguma carteira sem saldo nenhum (nunca lida, ou a leitura falhou), um ativo
+/// que conta sem preco ou uma rede que nao respondeu, "Total parcial" e uma linha curta com o que falta (auditoria de
+/// 17/12/2026, L5). Uma leitura so velha nao muda o alto da tela: "Saldo total", como a Carteira de uma carteira; a idade de
+/// cada leitura fica na escolha da carteira do Enviar e do Receber e na folha de cada ativo (pedido do dono, 17/12/2026).
 enum WalletsAggregate {
     /// Lida ha menos disto: conta como lida agora.
     static let freshFor: TimeInterval = 10 * 60
@@ -77,10 +77,8 @@ enum WalletsAggregate {
 
     /// O que o alto da tela diz sobre o numero grande.
     enum Headline: Equatable {
-        /// Todas lidas agora, com preco: "Saldo total".
+        /// Toda carteira que conta tem saldo, com preco e com as redes lidas (agora ou antes): "Saldo total".
         case complete
-        /// Alguma so com o ultimo saldo: "Soma dos ultimos saldos lidos", com a hora de cada uma.
-        case lastRead(stale: [UUID])
         /// Falta algo na soma: "Total parcial", e o que falta.
         case partial(Gaps)
     }
@@ -92,12 +90,13 @@ enum WalletsAggregate {
     }
 
     /// O que falta num "Total parcial": as carteiras sem saldo nenhum, os ativos que contam e estao sem preco, as redes que a
-    /// ultima leitura nao leu; e as carteiras que entraram so com o ultimo saldo (a hora de cada uma continua dita).
+    /// ultima leitura nao leu. A carteira so com o ultimo saldo nao falta: o saldo dela esta na soma.
     struct Gaps: Equatable {
         var missing: [UUID] = []
         var unpriced: [Gap] = []
         var unread: [Gap] = []
-        var stale: [UUID] = []
+
+        var isEmpty: Bool { missing.isEmpty && unpriced.isEmpty && unread.isEmpty }
     }
 
     struct Result {
@@ -160,10 +159,6 @@ enum WalletsAggregate {
         result.change24hFiat = counted.reduce(0) { $0 + $1.composition.change24hFiat }
         var gaps = Gaps()
         gaps.missing = counted.filter { !$0.state.hasBalance }.map(\.id)
-        gaps.stale = counted.compactMap { subtotal -> UUID? in
-            if case .stale = subtotal.state { return subtotal.id }
-            return nil
-        }
         let unreadChains = Dictionary(inputs.map { ($0.wallet.id, $0.unreadChains) }, uniquingKeysWith: { first, _ in first })
         for subtotal in counted where subtotal.state.hasBalance {
             // O ativo que conta no total da carteira e esta sem preco fica fora da soma: a soma diz qual (L5).
@@ -174,11 +169,7 @@ enum WalletsAggregate {
             }
             gaps.unread += (unreadChains[subtotal.id] ?? []).map { Gap(wallet: subtotal.id, item: Chain.find($0)?.name ?? $0) }
         }
-        if !gaps.missing.isEmpty || !gaps.unpriced.isEmpty || !gaps.unread.isEmpty {
-            result.headline = .partial(gaps)
-        } else {
-            result.headline = gaps.stale.isEmpty ? .complete : .lastRead(stale: gaps.stale)
-        }
+        result.headline = gaps.isEmpty ? .complete : .partial(gaps)
         // Os outros tokens que contam no total (os que o dono ja trocou) entram na lista como linhas: o total nao soma nada que a
         // lista nao mostre (L5).
         let merged = merge(counted.map { subtotal in
