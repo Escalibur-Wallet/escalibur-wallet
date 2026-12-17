@@ -108,42 +108,6 @@ object RenovarTodas {
         if (!app.escalibur.wallet.BuildConfig.DEBUG) return
         Navegacao.cobrir { TelaDoLote("ordens.renovarTodas.demo", JSONObject().put("etapa", etapa)) }
     }
-
-    /**
-     * "Fechar e avisar depois" (nota 10 do Kit): com o app vivo e destravado, a conferencia das trocas de 15 em 15 s (ate 30
-     * minutos); com alguma pronta e o app fora da frente, UMA notificacao local, sem valor, ativo nem endereco (travado, so
-     * "Ordem limite"). Com o app na frente, a pergunta de sempre aparece sozinha. Travado, a conferencia para: no proximo
-     * destravar, a pergunta e a faixa da lista.
-     */
-    /** O aviso agendado agora (um so: o novo substitui o anterior). */
-    private var aviso: kotlinx.coroutines.Job? = null
-
-    /** api-kit 23, M3: o app voltou a frente com o lote aberto: o aviso agendado no fundo sai. */
-    internal fun pararAviso() {
-        aviso?.cancel()
-        aviso = null
-    }
-
-    internal fun avisarQuandoPronto(contexto: android.content.Context, antigas: JSONArray) {
-        if (antigas.length() == 0) return
-        val app = contexto.applicationContext
-        aviso?.cancel()
-        aviso = CoroutineScope(Dispatchers.IO).launch {
-            val fim = System.currentTimeMillis() + 30 * 60_000L
-            while (System.currentTimeMillis() < fim) {
-                delay(15_000)
-                val resposta = runCatching { Api.objeto("ordens.renovarTodas.prontas", JSONObject().put("antigas", antigas)) }.getOrNull() ?: break
-                if (resposta.optInt("prontas") > 0) {
-                    // O aviso vem pronto do nucleo (a etiqueta sorteada do canal de ordens); `publicar` confere tudo de novo.
-                    val aviso = resposta.optJSONObject("aviso")
-                    if (!Ciclo.primeiroPlano && aviso != null) Vigia.publicar(app, JSONArray().put(aviso))
-                    FilaDeRenovacao.trocasConferidas += 1
-                    break
-                }
-                if (resposta.optBoolean("fim")) break
-            }
-        }
-    }
 }
 
 @Composable
@@ -192,28 +156,25 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
     fun fechar() {
         if (saiu) return
         saiu = true
-        // api-kit 24: fechar sem nada desta rodada pendente tira o aviso que ela armou (o "Fechar e avisar depois" arma o dele).
-        if (!avisando && r?.optBoolean("armaAviso") != true) RenovarTodas.pararAviso()
         soltar()
         ControleDasOrdens.reler()
         if (viva.get()) Navegacao.fechar()
     }
 
     /**
-     * "Fechar e avisar depois" (auditoria F1): primeiro o nucleo para a leitura da prova e devolve as antigas desta rodada
-     * (com o lote ainda aberto), o aviso e armado no escopo do app, e so entao a tela fecha.
+     * "Fechar e avisar depois" (auditoria F1, re-auditoria R1): a permissao primeiro; o nucleo para a leitura da prova e arma o
+     * aviso persistente "Falta criar a ordem nova" das trocas pendentes desta rodada (vive alem do processo); so entao a tela
+     * fecha.
      */
     fun fecharEAvisar() {
         if (saiu || avisando) return
         avisando = true
         val avisa = r?.optBoolean("avisa") == true
         val pedido = doLote()
-        val app = contexto.applicationContext
         CoroutineScope(Dispatchers.Main).launch {
-            // api-kit 23, L7: a permissao pedida antes de agendar; recusada, a tela fecha sem prometer o aviso.
-            val permitido = avisa && runCatching { pedirPermissao() }.getOrDefault(false)
-            val antigas = runCatching { Api.objeto("ordens.renovarTodas.avisarDepois", pedido).optJSONArray("antigas") }.getOrNull()
-            if (permitido && antigas != null) RenovarTodas.avisarQuandoPronto(app, antigas)
+            // api-kit 23, L7: a permissao pedida antes de armar.
+            if (avisa) runCatching { pedirPermissao() }
+            runCatching { Api.objeto("ordens.renovarTodas.avisarDepois", pedido) }
             fechar()
         }
     }
@@ -225,18 +186,7 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
             if (!saiu && !avisando) soltar()
         }
     }
-    // api-kit 23, M3: o app no fundo com o lote aberto agenda o aviso se sobrou troca desta rodada (depois dos cancelamentos);
-    // de volta a frente, o aviso agendado sai.
-    val noFundo = !Ciclo.primeiroPlano
-    LaunchedEffect(noFundo) {
-        if (!noFundo) { RenovarTodas.pararAviso(); return@LaunchedEffect }
-        val retrato = r ?: return@LaunchedEffect
-        val antigas = retrato.optJSONArray("antigas") ?: return@LaunchedEffect
-        // api-kit 24: so com um envio em curso ou uma troca desta rodada pendente (o nucleo diz), nunca na montagem.
-        if (retrato.optBoolean("avisa") && retrato.optBoolean("armaAviso") && antigas.length() > 0 && Vigia.permitido(contexto)) {
-            RenovarTodas.avisarQuandoPronto(contexto.applicationContext, antigas)
-        }
-    }
+    // Re-auditoria R1: o aviso ao ir para o fundo e armado no nucleo (`Sessao.foiParaSegundoPlano`), persistente.
     // M2: a tela viva da sinal de 30 em 30 s; sem sinal por 2 minutos, fora de um passo, o nucleo solta as trocas do lote.
     LaunchedEffect(Unit) {
         while (true) {
@@ -778,7 +728,8 @@ private fun ColumnScope.ResumoDoLote(r: JSONObject) {
     val falhas = r.optJSONArray("falhas")
     if ((falhas?.length() ?: 0) > 0) {
         Column(verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
-            TituloDaSecao(t("Não criadas"), ordens((0 until falhas!!.length()).sumOf { falhas.optJSONObject(it)?.optInt("ordens") ?: 0 }))
+            // Re-auditoria R3: em linhas (a unidade do lote), sem as linhas de rede.
+            TituloDaSecao(t("Não criadas"), ordens((0 until falhas!!.length()).count { falhas.optJSONObject(it)?.optString("id")?.startsWith("rede:") == false }))
             LinhasDoLote(falhas)
             // Correcao I (14/12/2026): nem toda linha daqui tem a antiga cancelada (as que sairam do lote, as gemeas sem antiga).
             Text(t("Cada linha diz o que aconteceu com a ordem antiga. Onde ela já foi cancelada, o app pergunta de novo se quer criar a nova; nada é criado sem você."),
