@@ -856,14 +856,14 @@ final class RBMWorld: @unchecked Sendable {
 
     /// A prova honesta: so "pronta" com a verdade do mundo (antiga cancelada, sem executar alem do mostrado, janela fechada,
     /// a transacao da 1inch minerada e definitiva), e com o que o registro guarda (a transacao, a hora do aceite + 5 min).
-    /// As regras de tempo do app (24 h, 3 h) pelo relogio que o condutor passa, como a de verdade.
+    /// A regra de tempo do app (as 24 h de vida do registro) pelo relogio que o condutor passa, como a de verdade. Sem
+    /// veredito antes disso, espera (build 27, 17/12/2026: a desistencia de 3 h saiu).
     func replacementState(_ record: LimitRenewal, now device: Date) -> LimitReplacementState {
         locked {
             settle()
             guard let r = record.replacement else { return .gone(CancellationWait.replacementUnproven) }
             if device.timeIntervalSince(r.savedAt) > CancellationWait.replacementReadyLifetime { return .gone(CancellationWait.replacementExpired) }
-            let giveUp = device.timeIntervalSince(max(r.savedAt, r.cowCancelOffchainAt ?? r.savedAt)) > CancellationWait.replacementGiveUp
-            let wait: LimitReplacementState = giveUp ? .gone(CancellationWait.replacementUnproven) : .waiting
+            let wait: LimitReplacementState = .waiting
             if dead { return .waiting }
             if let hash = (r.oldVenue == .oneInch ? r.oldOrderID : r.oneInchHash)?.lowercased() {
                 guard let txID = r.oneInchCancelTx else { return wait }

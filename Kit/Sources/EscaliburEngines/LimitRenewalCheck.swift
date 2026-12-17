@@ -100,7 +100,7 @@ public struct LimitRenewal: Codable, Equatable, Hashable, Identifiable, Sendable
         /// Pentest de 15/12/2026, N4: o lote grava `false` junto com o registro que tem uma transacao de cancelamento da 1inch, e
         /// so passa a `true` numa gravacao propria logo ANTES de transmitir aquela transacao. `false` depois de uma folga curta
         /// (`CancellationWait.neverBroadcastAfter`) com a transacao sem resposta da rede: o cancelamento nunca saiu do aparelho
-        /// (o app morreu, travou ou a transmissao parou antes dele), e o registro sai logo, sem esperar as 3 h. nil: o registro
+        /// (o app morreu, travou ou a transmissao parou antes dele), e o registro sai logo, sem esperar as 24 h. nil: o registro
         /// de uma ordem so, ou o de antes deste campo (vale a regra de sempre).
         public var cancelBroadcast: Bool?
         /// Pentest de 15/12/2026, N4: a hora em que o lote gravou o registro (a folga do "nunca transmitido" conta daqui; o

@@ -36,8 +36,9 @@ import Foundation
 //    leitura aberta (`cowOpenSeenAt`) de quem nunca enviou; e so sai com duas leituras abertas, 15 s uma da outra, as duas
 //    passada a folga.
 // E. A hora do aceite so com a hora da rede (a maior entre ela e o relogio); sem ela, nada e anotado e a espera tenta depois.
-// F. A marca sem hora segue as mesmas idades do registro (`replacementGiveUp`, `replacementReadyLifetime`): passadas, sai com
-//    o aviso de que nao deu para provar (confira a lista de ordens abertas).
+// F. A marca sem hora segue a mesma idade do registro (`replacementReadyLifetime`, 24 h): passada, sai com o aviso de que nao
+//    deu para provar (confira a lista de ordens abertas). Sem resposta antes disso, espera (build 27, 17/12/2026: a
+//    desistencia de 3 h saiu).
 // G. O reenvio de uma ordem nova ja tentada (incerta, 429, ou de outra rodada) so com a presenca "nao existe" em duas leituras
 //    espacadas de 15 s, e 60 s depois da tentativa gravada (`attemptedAt`); "existe" conta como enviada, sem resposta para.
 // H. A gemea sem antiga (`extras`: o livro que a linha nao tinha) nao tem registro nem tentativa gravada: o lote NUNCA a
@@ -1242,7 +1243,7 @@ public struct RenewBatchDriver: Sendable {
         guard let replacement = record.replacement else { return .waiting }
         let old = replacement.oldOrderID
         // Pentest de 15/12/2026, N4: o cancelamento da 1inch que nunca foi transmitido (a marca de transmitido nunca foi
-        // gravada) sai logo, sem esperar a desistencia de 3 h; antes da marca da CoW (a do par nunca sai sem a 1inch).
+        // gravada) sai logo, sem esperar as 24 h; antes da marca da CoW (a do par nunca sai sem a 1inch).
         if let notice = await CancellationWait.neverBroadcast(record, now: deps.now(), status: { await network.transactionStatus($0) }) {
             return .neverSent(notice)
         }
@@ -1897,9 +1898,9 @@ public enum RenewOffchainMarker {
     public static func resolve(_ replacement: LimitRenewal.Replacement, state: OrderProgress.State?, chainTime: Date?, now: Date) -> Resolution? {
         guard isMarker(replacement) else { return nil }
         let age = now.timeIntervalSince(replacement.savedAt)
-        // Correcao F: as mesmas idades do registro. Sem prova ate a desistencia (3 h), sai; o estado da antiga nao e conhecido,
-        // e o aviso manda conferir a lista.
-        let gaveUp = age > CancellationWait.replacementGiveUp
+        // Correcao F: a mesma idade do registro. Sem prova ate as 24 h de vida dele, sai; o estado da antiga nao e conhecido, e
+        // o aviso manda conferir a lista. Antes disso, a falta de resposta nao e veredito: espera (build 27, 17/12/2026).
+        let gaveUp = age > CancellationWait.replacementReadyLifetime
         switch state {
         case .cancelled?:
             if let chainTime { return .stamp(CancellationWait.offchainAcceptedAt(device: now, chain: chainTime)) }
@@ -1926,7 +1927,7 @@ public enum RenewOffchainMarker {
                             oneInchStatus: @Sendable (String) async -> TransferStatus?,
                             sleep: @Sendable (Duration) async -> Void) async -> Action? {
         guard isMarker(replacement) else { return nil }
-        let gaveUp = now().timeIntervalSince(replacement.savedAt) > CancellationWait.replacementGiveUp
+        let gaveUp = now().timeIntervalSince(replacement.savedAt) > CancellationWait.replacementReadyLifetime
         let pair = isPair(replacement)
         if pair {
             let status: TransferStatus?

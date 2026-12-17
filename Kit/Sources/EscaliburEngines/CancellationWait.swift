@@ -42,10 +42,8 @@ public enum LimitReplacementState: Sendable, Equatable {
 }
 
 extension CancellationWait {
-    /// Quanto depois do envio do cancelamento a transacao ainda sem recibo (ou a prova recusada sem veredito) vira desistencia
-    /// com aviso. A leitura que falha nao conta (`replacementState`): so as 24 h de vida do registro a tiram.
-    public static let replacementGiveUp: TimeInterval = 3 * 3_600
-
+    /// As 24 h de vida do registro: a unica idade que tira uma troca sem veredito (build 27, 17/12/2026: a desistencia de 3 h
+    /// tirava trocas com o cancelamento minerado e a prova so atrasada; saiu).
     public static let replacementReadyLifetime: TimeInterval = 24 * 3_600
     public static let replacementExpired = kitText("Passaram 24 horas desde o cancelamento e a ordem nova não foi criada. Crie de novo pela troca, com o preço de agora.")
     public static let replacementCancelFailed = kitText("O cancelamento da ordem anterior falhou na rede. Ela continua aberta, e a ordem nova não foi criada.")
@@ -107,12 +105,6 @@ extension CancellationWait {
         // M3 (revisao final de 08/12/2026): a troca nao fica pronta para sempre. Passadas 24 h, sai com aviso; o preco de entao
         // ja nao e o de agora.
         if now.timeIntervalSince(replacement.savedAt) > replacementReadyLifetime { return .gone(replacementExpired) }
-        // Pentest de 15/12/2026 (segunda passada, achado do modelo, semente 3763): a desistencia de 3 h conta tambem da hora do
-        // aceite da CoW fora da cadeia, quando ela so foi descoberta depois (a marca resolvida tarde). Antes, a hora gravada
-        // agora ja nascia vencida, e a troca saia "sem prova" sem a espera de 5 min que a prova pede. So espera mais: as 24 h
-        // de cima continuam.
-        let giveUpFrom = max(replacement.savedAt, replacement.cowCancelOffchainAt ?? replacement.savedAt)
-        let expired = now.timeIntervalSince(giveUpFrom) > replacementGiveUp
         let send = SendEngines.engine(for: chain)
         let status: @Sendable (String) async -> TransferStatus? = transactionStatus ?? { await send?.status($0, chain: chain) }
         let oneInchCancel = resolvedOneInchCancel(replacement, records: oneInchRecords, twins: twins)
@@ -121,19 +113,21 @@ extension CancellationWait {
             switch await status(transaction) {
             case .failed?: return .gone(replacementCancelFailed)
             case .confirmed?: continue
-            case .pending?, nil: return expired ? .gone(replacementUnproven) : .waiting
+            // Sem recibo ou sem resposta: nao e veredito. Espera, ate as 24 h de vida do registro.
+            case .pending?, nil: return .waiting
             }
         }
         // Regra de 16/12/2026 (pedido do coordenador do lote): a leitura que falha (`CancelProofReadFailure`: a API ou um
         // operador sem resposta, as fontes discordando, a API da CoW ainda sem o cancelamento) e a espera de uma fonte ainda sem
-        // o bloco nunca tiram o registro: so um veredito (executou antes, encerrada por fora) ou as 24 h de vida dele. Antes,
-        // uma leitura passageira depois de 3 h tirava a troca com o cancelamento provavel e a ordem nova nunca criada.
+        // o bloco nunca tiram o registro: so um veredito (executou antes, encerrada por fora) ou as 24 h de vida dele. Build 27
+        // (17/12/2026): tambem a recusa sem veredito (a prova que ainda nao fecha) espera; antes, passadas 3 h, ela tirava a
+        // troca "sem prova" com o cancelamento minerado e a antiga longe do preco. Nada e criado sem a prova: so espera mais.
         func classify(_ error: Error) -> LimitReplacementState {
             if error is CancelProofReadFailure { return .waiting }
             let text = (error as? LocalizedError)?.errorDescription ?? ""
             if [EVMTradeEngine.cowExecutedBeforeCancel, EVMTradeEngine.oneInchFilledBeforeCancel, EVMTradeEngine.oneInchEndedNotByApp]
                 .contains(text) { return .gone(text) }
-            return expired ? .gone(replacementUnproven) : .waiting
+            return .waiting
         }
         if let slot = replacement.oneInchSlot {
             do {

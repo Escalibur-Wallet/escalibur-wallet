@@ -905,7 +905,7 @@ struct RenewBatchDriverTests {
         #expect(await r.store.list.first?.replacement?.cowCancelOffchainAt != nil)
     }
 
-    @Test("Correcoes E e F: a marca so anota com a hora da rede; sem prova ate a desistencia, sai com o aviso de conferir a lista")
+    @Test("Correcoes E e F: a marca so anota com a hora da rede; sem resposta espera ate as 24 h de vida do registro (depois de 3 h tambem), e entao sai com o aviso de conferir a lista")
     func markerRules() async throws {
         let rows = try B.rows()
         let network = try #require(try B.plan([rows.cow], .cow).networks.first)
@@ -919,15 +919,23 @@ struct RenewBatchDriverTests {
         #expect(M.resolve(replacement, state: .cancelled, chainTime: now.addingTimeInterval(-200), now: now) == .stamp(now))
         #expect(M.resolve(replacement, state: .cancelled, chainTime: now.addingTimeInterval(40), now: now) == .stamp(now.addingTimeInterval(40)))
         #expect(M.resolve(replacement, state: .open, chainTime: nil, now: now) == .noteOpen)
-        let late = replacement.savedAt.addingTimeInterval(CancellationWait.replacementGiveUp + 1)
+        // Build 27 (17/12/2026): passadas 3 h sem resposta, a marca ainda espera; so as 24 h de vida do registro a tiram.
+        let afterThreeHours = replacement.savedAt.addingTimeInterval(3 * 3_600 + 1)
+        #expect(M.resolve(replacement, state: nil, chainTime: nil, now: afterThreeHours) == .wait)
+        #expect(M.resolve(replacement, state: .cancelled, chainTime: nil, now: afterThreeHours) == .wait)
+        let late = replacement.savedAt.addingTimeInterval(CancellationWait.replacementReadyLifetime + 1)
         #expect(M.resolve(replacement, state: nil, chainTime: nil, now: late) == .drop(RenewBatchDriver.markerUnproven))
         #expect(M.resolve(replacement, state: .cancelled, chainTime: nil, now: late) == .drop(RenewBatchDriver.markerUnproven))
         #expect(M.resolve(replacement, state: nil, chainTime: nil, now: now) == .wait)
 
-        // Pela espera: a API calada ate a desistencia, o registro sai com o aviso.
+        // Pela espera: a API calada passadas 3 h, o registro fica; passadas as 24 h, sai com o aviso.
         let r = try Self.rig()
         await r.store.replace(network.records)
-        r.clock.advance(CancellationWait.replacementGiveUp + 1)
+        r.clock.advance(3 * 3_600 + 1)
+        let waited = await r.driver.poll(chainID: Chain.base.id)
+        let stillThere = await r.store.list
+        #expect(waited.gone.isEmpty && stillThere.count == network.records.count)
+        r.clock.advance(CancellationWait.replacementReadyLifetime)
         let status = await r.driver.poll(chainID: Chain.base.id)
         let emptied = await r.store.list
         #expect(status.gone[rows.cow.lead.id] == RenewBatchDriver.markerUnproven && emptied.isEmpty)

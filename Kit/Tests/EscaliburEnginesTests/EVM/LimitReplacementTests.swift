@@ -37,16 +37,32 @@ struct LimitReplacementTests {
         #expect(oneInch.oneInchCancel?.orderHash.count == 32 && oneInch.cowCancel == nil)
     }
 
-    @Test("Sem prova: calado enquanto a espera e possivel; passado o prazo, sai com o aviso; sem registro de troca, sai")
+    @Test("Sem prova: calado ate as 24 h de vida do registro, mesmo depois de 3 h; passadas, sai vencida; veredito sai na hora; sem registro de troca, sai")
     func states() async throws {
         let engine = H.engine(state: FakeTradeChain(), sources: [], transport: try H.baseTransport())
         let account = try EVMTestAccounts.testAccount(on: .base)
         // A CoW sem a transacao do cancelamento: nada se prova.
         let unproven = Self.record(LimitRenewal.Replacement(oldOrderID: Self.uid, oldVenue: .cow, shownSold: 0))
         #expect(await CancellationWait.replacementState(unproven, engine: engine, account: account, chain: .base) == .waiting)
-        let late = Date().addingTimeInterval(CancellationWait.replacementGiveUp + 60)
-        #expect(await CancellationWait.replacementState(unproven, engine: engine, account: account, chain: .base, now: late)
-                == .gone(CancellationWait.replacementUnproven))
+        // Build 27 (17/12/2026): a recusa sem veredito depois de 3 h espera; antes, saia "sem prova".
+        let afterThreeHours = Date().addingTimeInterval(3 * 3_600 + 60)
+        #expect(await CancellationWait.replacementState(unproven, engine: engine, account: account, chain: .base, now: afterThreeHours)
+                == .waiting)
+        let afterLifetime = Date().addingTimeInterval(CancellationWait.replacementReadyLifetime + 60)
+        #expect(await CancellationWait.replacementState(unproven, engine: engine, account: account, chain: .base, now: afterLifetime)
+                == .gone(CancellationWait.replacementExpired))
+        // O cancelamento na rede sem recibo (pendente ou sem resposta) depois de 3 h: espera. Falhou na rede: veredito, sai.
+        let sent = Self.record(LimitRenewal.Replacement(oldOrderID: Self.uid, oldVenue: .cow, cowCancelTx: "0x" + String(repeating: "11", count: 32),
+                                                        shownSold: 0))
+        #expect(await CancellationWait.replacementState(sent, engine: engine, account: account, chain: .base, now: afterThreeHours,
+                                                        transactionStatus: { _ in .pending }) == .waiting)
+        #expect(await CancellationWait.replacementState(sent, engine: engine, account: account, chain: .base, now: afterThreeHours,
+                                                        transactionStatus: { _ in nil }) == .waiting)
+        #expect(await CancellationWait.replacementState(sent, engine: engine, account: account, chain: .base, now: afterThreeHours,
+                                                        transactionStatus: { _ in .failed(reason: "revert") })
+                == .gone(CancellationWait.replacementCancelFailed))
+        #expect(await CancellationWait.replacementState(sent, engine: engine, account: account, chain: .base, now: afterLifetime,
+                                                        transactionStatus: { _ in .pending }) == .gone(CancellationWait.replacementExpired))
         #expect(await CancellationWait.replacementState(Self.record(nil), engine: engine, account: account, chain: .base)
                 == .gone(CancellationWait.replacementUnproven))
     }

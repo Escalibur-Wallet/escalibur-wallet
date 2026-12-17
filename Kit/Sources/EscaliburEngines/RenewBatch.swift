@@ -384,7 +384,7 @@ extension LimitReplacements {
         var record = LimitRenewal(orderID: key, walletID: old.walletID, chainID: old.chainID, sellAssetID: old.sellAssetID,
                                   buyAssetID: old.buyAssetID, amountIn: old.amountIn, minimumOut: old.minimumOut,
                                   validFor: CoWProtocol.untilCancelledValidity, expiresAt: old.expiresAt, venue: .oneInch)
-        // A hora do registro e a do par (as 3 h e as 24 h contam do cancelamento que saiu, nunca de agora).
+        // A hora do registro e a do par (as 24 h contam do cancelamento que saiu, nunca de agora).
         var replacement = LimitRenewal.Replacement(oldOrderID: hash, oldVenue: .oneInch, oneInchSlot: slot,
                                                    oneInchCancelTx: pair.oneInchCancelTx, oneInchCancelBase: pair.oneInchCancelBase,
                                                    shownSold: 0, savedAt: pair.savedAt)
