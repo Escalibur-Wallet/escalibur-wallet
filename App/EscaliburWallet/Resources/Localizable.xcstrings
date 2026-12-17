@@ -96972,6 +96972,82 @@
         }
       }
     },
+    "Confira em Ordens abertas: a ordem antiga pode continuar aberta." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "راجع الأوامر المفتوحة: قد يكون الأمر القديم لا يزال مفتوحًا."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prüfe Offene Orders: Die alte Order kann noch offen sein."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check Open orders: the old order may still be open."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revisa Órdenes abiertas: la orden antigua puede seguir abierta."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vérifiez Ordres ouverts : l'ancien ordre est peut-être encore ouvert."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "खुले ऑर्डर देखें: पुराना ऑर्डर अभी भी खुला हो सकता है।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Periksa Order terbuka: order lama mungkin masih terbuka."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未約定の注文を確認してください：古い注文がまだ有効な可能性があります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "미체결 주문을 확인하세요: 이전 주문이 아직 열려 있을 수 있습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Açık emirleri kontrol edin: eski emir hâlâ açık olabilir."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy xem Lệnh đang mở: lệnh cũ có thể vẫn còn mở."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请查看未完成订单：旧订单可能仍然有效。"
+          }
+        }
+      }
+    },
     "Confira o ID com quem vai receber." : {
       "localizations" : {
         "ar" : {

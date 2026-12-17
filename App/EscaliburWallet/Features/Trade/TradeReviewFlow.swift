@@ -31,6 +31,9 @@ struct TradeReviewFlow: View {
         var renewLimit = false
         /// Refazendo uma ordem vencida: o id dela, que sai da lista quando a nova sai.
         var replacesRenewal: String? = nil
+        /// "Criar de novo" de uma troca que nao foi renovada (build 27, 17/12/2026): a linha do cartao (`DroppedReplacement.id`),
+        /// que sai quando esta ordem sai.
+        var recreatesDropped: String? = nil
         /// Editando uma ordem aberta (pedido do dono, 17/10/2026): etapa 1, cancelar esta;
         /// etapa 2, a ordem nova de `kind`.
         var cancelFirst: Replacement? = nil
@@ -1585,15 +1588,24 @@ struct TradeReviewFlow: View {
                 LimitRenewalCenter.shared.forgetReplacement(oldOrderID: old.id, newIDs: ids, session: session)
             }
             if case .limit(let request) = kind, let orderID = ids.first {
-                let old = item.replacesRenewal, renew = item.renewLimit
+                let old = item.replacesRenewal, renew = item.renewLimit, dropped = item.recreatesDropped
                 let walletID = plan.walletID, sentIDs = ids
                 session.whenUnlocked { session in
                     // Depois de um apagar tudo, o destravar seguinte e o de outra carteira: a renovacao da ordem antiga,
                     // cujo UID traz o endereco antigo, nao entra nela (decima segunda passada da auditoria de 03/11/2026).
                     guard session.metadata.wallets.contains(where: { $0.id == walletID }) else { return }
                     if let old { LimitRenewalCenter.shared.forget(old, session: session) }
+                    // "Criar de novo": a linha do cartao sai com a ordem enviada, na mesma gravacao do registro de refazer
+                    // quando ha um (`register` grava), senao numa so dela.
+                    let droppedBefore = session.metadata.droppedReplacements
+                    if let dropped, let list = droppedBefore {
+                        session.metadata.droppedReplacements = list.filter { $0.id != dropped.lowercased() }
+                    }
                     // O livro e o prazo saem da ordem enviada: so na CoW, so na 1inch ou nas duas (29/11/2026).
                     if renew { LimitRenewalCenter.shared.register(ids: sentIDs, plan: plan, request: request, session: session, notify: orderNotices) }
+                    if dropped != nil, session.metadata.droppedReplacements != droppedBefore {
+                        do { try session.persist() } catch { session.metadata.droppedReplacements = droppedBefore }
+                    }
                 }
                 // Avisos de 24 horas antes de vencer e de executada: pede a permissao de
                 // notificacao aqui, com a ordem na tela, se ainda nao pediu. A carteira com

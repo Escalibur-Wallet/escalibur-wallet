@@ -1,4 +1,5 @@
 import EscaliburChains
+import EscaliburCore
 import EscaliburEngines
 import SwiftUI
 
@@ -29,6 +30,9 @@ final class Router {
     /// Editar uma ordem limite aberta (pedido do dono, 17/10/2026): a ordem limite abre com
     /// os valores dela, e a revisao cancela a atual antes de criar a nova.
     var limitEdit: LimitEdit?
+    /// "Criar de novo" de uma troca que nao foi renovada (build 27, 17/12/2026): a ordem limite da aba Trocar preenchida com
+    /// os valores dela, como se o dono os tivesse digitado (`TradeView.applyLimitPrefill`).
+    var limitPrefill: LimitPrefill?
     /// Envelope aberto pelo sistema (AirDrop, Arquivos) esperando o app destravar.
     var incomingEnvelope: URL?
     /// Moeda de um alerta de preco tocado: o Mercado abre a pagina dela.
@@ -44,6 +48,16 @@ final class Router {
     func openTrade(_ asset: Asset, sell: Bool) {
         tradeMode = .now
         tradePreset = (asset, sell)
+        tab = .trade
+        walletPath = NavigationPath()
+        marketPath = NavigationPath()
+    }
+
+    /// "Criar de novo" do cartao das trocas que nao foram renovadas: a aba Trocar, no modo Limite, com a ordem preenchida.
+    /// Nada e criado aqui: a revisao, a conferencia do motor e a assinatura sao as de sempre.
+    func openLimit(_ prefill: LimitPrefill) {
+        limitPrefill = prefill
+        tradeMode = .limit
         tab = .trade
         walletPath = NavigationPath()
         marketPath = NavigationPath()
@@ -68,6 +82,7 @@ final class Router {
         flow = nil
         tradePreset = nil
         limitEdit = nil
+        limitPrefill = nil
         pendingCoinID = nil
     }
 }
@@ -85,5 +100,20 @@ struct LimitEdit: Equatable, Identifiable {
     var id: String { order.id }
 
     static func == (a: LimitEdit, b: LimitEdit) -> Bool { a.order.id == b.order.id }
+}
+
+/// A ordem limite preenchida por "Criar de novo" (`Router.openLimit`): o par, o valor vendido, o minimo, o prazo, os livros e
+/// o "Refazer quando vencer" da troca que nao foi renovada, e a linha do cartao (`DroppedReplacement.id`) que sai quando a
+/// ordem nova for enviada.
+struct LimitPrefill: Identifiable {
+    let id = UUID()
+    let sell: Asset
+    let buy: Asset
+    let amountIn: BigUInt
+    let minimumOut: BigUInt
+    let validFor: TimeInterval?
+    let venue: LimitOrderVenue
+    let renew: Bool
+    let droppedID: String
 }
 

@@ -150,6 +150,9 @@ final class TradeModel {
     /// o mesmo minimo. Na venda, o preco do campo tem seis algarismos, e o minimo relido dele saia ate 0,0005% abaixo do da
     /// ordem original (pentest final de 07/12/2026). Mexeu no valor ou no preco, vale a conta do que esta digitado.
     var keptMinimum: (pair: String, amountText: String, priceText: String, minimum: BigUInt)?
+    /// "Criar de novo" de uma troca que nao foi renovada: o par preenchido e a linha do cartao (`DroppedReplacement.id`).
+    /// Com outro par na tela, a ordem ja nao e a da linha, e ela fica.
+    var recreating: (pair: String, droppedID: String)?
     /// O provedor que o dono escolheu na rota, para este par (pedido do dono, 17/10/2026): as
     /// recotacoes seguem nele enquanto ele estiver na rodada.
     var chosenProvider: (provider: String, pair: String)?
@@ -271,6 +274,8 @@ struct TradeView: View {
     @State private var balanceRound = 0
     /// A ordem aberta em edicao, na tela propria de editar.
     @State private var editingOrder: LimitEdit?
+    /// Sobe com o "Criar de novo": a tela volta ao topo, onde a ordem preenchida esta.
+    @State private var scrollToTop = 0
     /// Esta tela e a de editar uma ordem (pedido do dono, 17/10/2026): so a ordem limite,
     /// com os valores dela, sem a aba de troca em volta.
     private let fixedEdit: LimitEdit?
@@ -441,8 +446,11 @@ struct TradeView: View {
         return nil
     }
 
+    private static let topID = "trocar-topo"
+
     private var tradeScreen: some View {
         NavigationStack {
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     TabTitle(title: String(localized: "Trocar")) {
@@ -452,6 +460,7 @@ struct TradeView: View {
                             }
                         }
                     }
+                    .id(Self.topID)
                     if tradeChains.isEmpty {
                         VStack(alignment: .leading, spacing: Space.xs) {
                             Text("Trocas chegam numa atualização").typeStyle(.row).foregroundStyle(Palette.ink)
@@ -486,6 +495,8 @@ struct TradeView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(demoScrollAnchor)
+            .onChange(of: scrollToTop) { _, _ in withAnimation(Motion.fade) { proxy.scrollTo(Self.topID, anchor: .top) } }
+            }
             // A base do rodape desce ate o fim da tela, por baixo da barra de abas: o toque
             // que cai no vao entre os botoes da barra para nela, e nao numa ordem aberta
             // que esteja rolada por tras (relato do dono, 14/10/2026).
@@ -498,6 +509,7 @@ struct TradeView: View {
             if model.sell == nil, let first = tradeChains.first { model.reset(to: first) }
             applyPreset()
             applyEdit()
+            applyLimitPrefill()
             #if DEBUG
             // `-tela trocar-grande`: uma venda grande de ETH por USDC na Ethereum, com
             // cotacao ao vivo, para conferir a troca pela CoW e a opcao em partes.
@@ -627,9 +639,15 @@ struct TradeView: View {
         }
         .onChange(of: router.tradePreset?.asset.id) { _, _ in applyPreset() }
         .onChange(of: router.limitEdit?.order.id) { _, _ in applyEdit() }
+        // "Criar de novo": na volta seguinte, depois do `onChange` do modo desta mesma mudanca (que limpa o preco).
+        .onChange(of: router.limitPrefill?.id) { _, id in
+            if id != nil { Task { @MainActor in applyLimitPrefill() } }
+        }
         // Outro modo: o recebido digitado era do anterior (o valor a pagar fica), e o preco e o aceite da ordem
-        // limite tambem saem: o preco de agora volta pelo `prefillTarget` (quinta passada de 03/11/2026).
+        // limite tambem saem: o preco de agora volta pelo `prefillTarget` (quinta passada de 03/11/2026). O "Criar de novo"
+        // muda o modo junto com a ordem preenchida: nada sai.
         .onChange(of: router.tradeMode) { _, _ in
+            guard router.limitPrefill == nil else { return }
             model.clearExactOut()
             model.targetPriceText = ""
             model.autoTarget = nil
@@ -735,19 +753,7 @@ struct TradeView: View {
         model.sell = edit.sell
         model.buy = edit.buy
         let order = edit.order
-        model.typePay(Fmt.plainDecimal(order.remainingSell, decimals: edit.sell.decimals))
-        let sold = Fmt.double(order.remainingSell, decimals: edit.sell.decimals)
-        if LimitPriceSide.of(sell: edit.sell, buy: edit.buy) == .buy {
-            // Na compra, o preco do comprado, exato: lido de novo, ele da o mesmo minimo da ordem.
-            if let text = LimitPriceSide.buyPriceText(amountIn: order.remainingSell, minimumOut: order.minimumBuy, sellDecimals: edit.sell.decimals,
-                                                      buyDecimals: edit.buy.decimals, separator: Fmt.decimal) {
-                model.targetPriceText = text
-                model.autoTarget = nil
-            }
-        } else if sold > 0 {
-            model.targetPriceText = Self.priceText(Fmt.double(order.minimumBuy, decimals: edit.buy.decimals) / sold)
-            model.autoTarget = nil
-        }
+        fillLimit(amountIn: order.remainingSell, minimumOut: order.minimumBuy, sell: edit.sell, buy: edit.buy)
         let options = Self.validities(chain)
         if let expires = order.expiresAt {
             let left = expires.timeIntervalSinceNow
@@ -758,11 +764,60 @@ struct TradeView: View {
         model.editValidFor = model.validFor
         model.renewOnExpiry = LimitRenewalCenter.shared.isRenewing(order.id, session: session)
         model.editing = edit
-        if order.minimumBuy.isZero || model.targetPriceText.isEmpty {
+        keepMinimum(order.minimumBuy)
+    }
+
+    /// O valor vendido e o preco de uma ordem que ja existiu, como o dono os digitaria: o da edicao e o do "Criar de novo".
+    private func fillLimit(amountIn: BigUInt, minimumOut: BigUInt, sell: Asset, buy: Asset) {
+        model.typePay(Fmt.plainDecimal(amountIn, decimals: sell.decimals))
+        let sold = Fmt.double(amountIn, decimals: sell.decimals)
+        if LimitPriceSide.of(sell: sell, buy: buy) == .buy {
+            // Na compra, o preco do comprado, exato: lido de novo, ele da o mesmo minimo da ordem.
+            if let text = LimitPriceSide.buyPriceText(amountIn: amountIn, minimumOut: minimumOut, sellDecimals: sell.decimals,
+                                                      buyDecimals: buy.decimals, separator: Fmt.decimal) {
+                model.targetPriceText = text
+                model.autoTarget = nil
+            }
+        } else if sold > 0 {
+            model.targetPriceText = Self.priceText(Fmt.double(minimumOut, decimals: buy.decimals) / sold)
+            model.autoTarget = nil
+        }
+    }
+
+    /// "Mesmo preco" e o mesmo minimo, enquanto o par, o valor e o preco forem os que o app preencheu (`keptMinimum`).
+    private func keepMinimum(_ minimum: BigUInt) {
+        if minimum.isZero || model.targetPriceText.isEmpty {
             model.keptMinimum = nil
         } else {
-            model.keptMinimum = (pair: model.pairKey, amountText: model.amountText, priceText: model.targetPriceText, minimum: order.minimumBuy)
+            model.keptMinimum = (pair: model.pairKey, amountText: model.amountText, priceText: model.targetPriceText, minimum: minimum)
         }
+    }
+
+    /// "Criar de novo" de uma troca que nao foi renovada (build 27, 17/12/2026): a ordem limite com o par, o valor, o preco,
+    /// o prazo, os livros e o "Refazer quando vencer" dela, como se o dono os tivesse digitado. Nada e criado: a revisao, as
+    /// conferencias do motor (o saldo, a soma das ordens abertas) e a assinatura sao as de sempre. A linha do cartao sai so
+    /// quando esta ordem for enviada (`TradeReviewFlow.Item.recreatesDropped`).
+    private func applyLimitPrefill() {
+        guard let prefill = router.limitPrefill else { return }
+        router.limitPrefill = nil
+        guard fixedEdit == nil, let chain = prefill.sell.chain, tradeChains.contains(chain) else { return }
+        router.tradeMode = .limit
+        model.reset(to: chain)
+        model.editing = nil
+        model.sell = prefill.sell
+        model.buy = prefill.buy
+        fillLimit(amountIn: prefill.amountIn, minimumOut: prefill.minimumOut, sell: prefill.sell, buy: prefill.buy)
+        let options = Self.validities(chain).compactMap(\.seconds)
+        if let validFor = prefill.validFor {
+            model.validFor = options.first { $0 >= validFor - 1 } ?? options.last ?? model.validFor
+        } else if Self.validities(chain).contains(where: { $0.seconds == nil }) {
+            model.validFor = nil
+        }
+        model.venue = prefill.venue
+        model.renewOnExpiry = prefill.renew
+        keepMinimum(prefill.minimumOut)
+        model.recreating = (pair: model.pairKey, droppedID: prefill.droppedID)
+        scrollToTop += 1
     }
 
     private func applyPreset() {
@@ -1747,6 +1802,10 @@ struct TradeView: View {
                 guard edit.order.chain.family != .evm || edit.via == .onchain else { return }
                 item.cancelFirst = TradeReviewFlow.Replacement(order: edit.order, via: edit.via)
                 item.replacesRenewal = edit.order.id
+            }
+            // "Criar de novo" com o par que o app preencheu: a linha do cartao sai quando esta ordem for enviada.
+            if model.editing == nil, let recreating = model.recreating, recreating.pair == model.pairKey {
+                item.recreatesDropped = recreating.droppedID
             }
             reviewing = item
         case .bridge:

@@ -534,14 +534,45 @@ struct OpenOrdersSection: View {
                     guard var row = renewRow(item.record) else { return nil }
                     row.id = item.id
                     row.notes = [item.reason]
-                    return ReplacementsCard.Dropped(order: row)
+                    // Bug hunt H3 (17/12/2026): "Criar de novo" so com a antiga sabida fora do livro; senao, o aviso e so "Dispensar".
+                    let closed = oldKnownClosed(item)
+                    if !closed { row.notes.append(String(localized: "Confira em Ordens abertas: a ordem antiga pode continuar aberta.")) }
+                    return ReplacementsCard.Dropped(order: row, canRecreate: closed && recreation(item, row: row) != nil)
                 },
                 notices: center.replacementNotices, canSign: canSign,
                 onCreateNow: { createNow(records) },
                 onDismiss: { center.dismissDropped($0, session: session) },
+                onRecreate: { id in
+                    guard let item = dropped.first(where: { $0.id == id }), oldKnownClosed(item), let row = renewRow(item.record),
+                          let prefill = recreation(item, row: row) else { return }
+                    router.openLimit(prefill)
+                },
                 onNoticeSeen: { if !center.replacementNotices.isEmpty { center.replacementNotices.removeFirst() } }
             )
         }
+    }
+
+    /// Bug hunt H3 (17/12/2026): a antiga da troca tirada esta sabidamente fora do livro: o veredito disse que acabou (ou que
+    /// foi cancelada), ou a leitura de agora da lista, bem-sucedida e desta carteira, com a rede (e a 1inch, se e dela) lida,
+    /// nao a tem (nem a irma da 1inch do par). Senao, "Criar de novo" nao aparece: a nova poderia vender o mesmo duas vezes.
+    private func oldKnownClosed(_ item: DroppedReplacement) -> Bool {
+        if item.oldOrder == .ended || item.oldOrder == .cancelled { return true }
+        guard case .loaded(let orders) = load, loadedWallet == session.selectedWallet?.id, item.record.walletID == loadedWallet,
+              !unread.contains(where: { $0.id == item.record.chainID }), let replacement = item.record.replacement else { return false }
+        let ids = Set([replacement.oldOrderID, replacement.oneInchHash].compactMap { $0?.lowercased() })
+        if replacement.oldVenue == .oneInch || replacement.oneInchHash != nil, oneInchUnread { return false }
+        return !orders.contains { ids.contains($0.id.lowercased()) }
+    }
+
+    /// "Criar de novo" de uma troca que nao foi renovada: a ordem limite com o par, o valor, o minimo, o prazo, os livros e o
+    /// "Refazer quando vencer" do registro gravado. nil: uma das moedas desconhecida, ou nada a vender.
+    private func recreation(_ item: DroppedReplacement, row: RenewAllOrder) -> LimitPrefill? {
+        let record = item.record
+        guard let sell = row.sell, let buy = row.buy, !record.amountIn.isZero, !record.minimumOut.isZero,
+              record.walletID == session.selectedWallet?.id else { return nil }
+        return LimitPrefill(sell: sell, buy: buy, amountIn: record.amountIn, minimumOut: record.minimumOut,
+                            validFor: record.validFor > 0 ? record.validFor : nil, venue: record.book,
+                            renew: record.replacement?.renewLimit ?? true, droppedID: item.id)
     }
 
     /// A linha de uma troca, como a das ordens abertas (as duas moedas, o valor, o minimo, o preco).
@@ -1483,8 +1514,11 @@ struct OrderExpiryText: View {
 /// "Dispensar") e os avisos de agora. Fica ate cada uma ser criada ou dispensada.
 struct ReplacementsCard: View {
     struct Dropped: Identifiable {
-        /// Passada final do iOS (17/12/2026): nesta versao, a linha e o motivo, e so "Dispensar" (sem "Criar de novo").
+        /// A linha e o motivo, com "Dispensar" e, quando o app conhece as duas moedas, "Criar de novo" (build 27, 17/12/2026).
         var order: RenewAllOrder
+        /// O registro guarda o que a ordem limite precisa (o par, o valor, o minimo, o prazo, os livros) e as duas moedas
+        /// sao conhecidas: "Criar de novo" aparece.
+        var canRecreate = false
         var id: String { order.id }
     }
 
@@ -1495,6 +1529,8 @@ struct ReplacementsCard: View {
     let canSign: Bool
     let onCreateNow: () -> Void
     let onDismiss: (String) -> Void
+    /// "Criar de novo": a ordem limite da aba Trocar preenchida com a da linha. Nada e criado sem a revisao de sempre.
+    var onRecreate: (String) -> Void = { _ in }
     let onNoticeSeen: () -> Void
     @State private var allDropped = false
 
@@ -1532,6 +1568,10 @@ struct ReplacementsCard: View {
                         VStack(alignment: .leading, spacing: Space.xs) {
                             RenewOrderRow(order: item.order)
                             HStack(spacing: Space.sm) {
+                                if canSign, item.canRecreate {
+                                    SecondaryButton(title: String(localized: "Criar de novo"), surface: .body) { onRecreate(item.id) }
+                                        .accessibilityIdentifier("ordens-trocas-criar-de-novo")
+                                }
                                 SecondaryButton(title: String(localized: "Dispensar"), surface: .body) { onDismiss(item.id) }
                                     .accessibilityIdentifier("ordens-trocas-dispensar")
                             }
