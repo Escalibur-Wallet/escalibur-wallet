@@ -351,8 +351,10 @@ final class LimitRenewalCenter {
                 }
                 continue
             }
+            // Re-auditoria de 16/12/2026, N2: o registro da Escalibur Cold so fica pronto com o bloco definitivo.
             switch await CancellationWait.replacementState(record, engine: engine, account: account, chain: chain,
-                                                           oneInchRecords: source?.records ?? [], twins: source?.twins ?? []) {
+                                                           oneInchRecords: source?.records ?? [], twins: source?.twins ?? [],
+                                                           strictFinality: wallet.isCold) {
             case .waiting: continue
             case .ready: ready.append(record)
             case .gone(let notice):
