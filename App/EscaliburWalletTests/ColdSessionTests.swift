@@ -696,4 +696,58 @@ struct RenewAllRoundTests {
         round.reset()
         #expect(!round.hasMoreOlds && round.next([:]).isEmpty)
     }
+
+    @Test("Auditoria 2 (item 3): o andamento conta as respondidas e so sobe, mesmo com as contagens chegando fora de ordem")
+    func outOfOrderCreateCounts() {
+        var round = RenewAllRound()
+        // O trilho da CoW (4 ao mesmo tempo): a 3 chega antes da 1 e da 2.
+        #expect(round.noteCreated(chainID: "base", done: 3, total: 8) == .init(done: 3, total: 8))
+        #expect(round.noteCreated(chainID: "base", done: 1, total: 8) == .init(done: 3, total: 8))
+        #expect(round.noteCreated(chainID: "base", done: 2, total: 8) == .init(done: 3, total: 8))
+        #expect(round.noteCreated(chainID: "arbitrum", done: 1, total: 2) == .init(done: 1, total: 2))
+        #expect(round.createdSoFar == .init(done: 4, total: 10))
+        #expect(round.noteCreated(chainID: "base", done: 5, total: 8).done == 5)
+        // Nunca acima do total, e a rede termina com a ultima resposta, chegue ela quando chegar.
+        #expect(round.noteCreated(chainID: "base", done: 9, total: 8) == .init(done: 8, total: 8))
+        #expect(round.noteCreated(chainID: "base", done: 7, total: 8) == .init(done: 8, total: 8))
+        #expect(round.noteCreated(chainID: "arbitrum", done: 2, total: 2) == .init(done: 2, total: 2))
+        #expect(round.createdSoFar == .init(done: 10, total: 10))
+        // A fila das antigas nao mexe nas contas, e um envio novo comeca do zero.
+        round.reset()
+        #expect(round.createdSoFar == .init(done: 10, total: 10))
+        round.resetCreateCounts()
+        #expect(round.createdSoFar == .init() && round.createCounts.isEmpty)
+    }
+
+    @Test("Auditoria 2 (item 6): a linha que a 1inch adiou espera com o motivo, entra sozinha no bloco seguinte e nunca e nao criada")
+    func rateLimitedDeferralStaysWaiting() {
+        let olds = ["0x0", "0xA", "0xb", "0xc"]
+        var round = RenewAllRound()
+        // A montagem: 0x0 no bloco; 0xA e 0xb adiadas pela 1inch (429); 0xc alem do bloco (o prazo da montagem).
+        round.reset()
+        round.carry(["0xA", "0xb"], chainID: "base", limited: true)
+        round.carry(["0xc"], chainID: "base")
+        #expect(round.count == 3 && round.limitedCount == 2)
+        #expect(round.waitingForOneInch(olds) == ["0xA", "0xb"])
+        #expect(round.waitingForOneInch(["0xa"]) == ["0xa"])
+        // O resumo (o lote parou antes): as adiadas esperam, fora das nao criadas e da conta "nao saiu nesta rodada".
+        let created = [Self.line("0x0")]
+        let limited = round.waitingForOneInch(olds).map(Self.line)
+        let (notCreated, leftover) = RenewAllRound.tally(created: created, notCreated: [Self.line("0xb")], waiting: limited, elsewhere: [],
+                                                         olds: olds, line: Self.line)
+        #expect(notCreated.isEmpty && leftover.map(\.id) == ["0xc"])
+        let summary = RenewAllSummary(created: created, notCreated: notCreated + leftover, waiting: [], skipped: [],
+                                      counts: RenewAllCounts(total: 4, cancelled: 4, recreated: 1, left: 0), canRetry: true, limited: limited)
+        #expect(summary.planned == 4 && summary.limited.count == 2)
+        // Segue sozinha: o pedido seguinte as leva, e a montagem nova (que as montou) tira a marca.
+        #expect(round.next([:])["base"] == ["0xA", "0xb", "0xc"])
+        round.reset()
+        #expect(round.waitingForOneInch(olds).isEmpty && round.limitedCount == 0)
+        // O envio parado pela 1inch alem da paciencia: as nao tentadas voltam para a fila com a marca, sem repetir.
+        round.carry(["0xA"], chainID: "base", limited: true)
+        round.carry(["0xa", "0xb"], chainID: "base", limited: true)
+        #expect(round.next([:])["base"] == ["0xA", "0xb"] && round.limitedCount == 2)
+        // A rede que nao montou sai da fila com elas, e a marca vai junto.
+        #expect(round.drop("base") == ["0xA", "0xb"] && round.waitingForOneInch(olds).isEmpty)
+    }
 }

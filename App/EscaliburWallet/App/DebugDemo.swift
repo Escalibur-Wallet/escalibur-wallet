@@ -994,7 +994,8 @@ struct DemoContractReading: View {
     /// Os estados de exemplo do "Renovar todas" em lote (`-tela renovar-lote -estado ...`), refeitos em 16/12/2026 para a tela
     /// nova (todas as redes numa confirmacao): `carregando`, `cancelar`, `andamento`, `criar`, `enviando`, `resumo` e
     /// `resumo-falha`; do build 27, `cancelar-contrato`, `nada-cancelado`, `andamento-conta`, `confirmando-conta`,
-    /// `criar-todas` (com `-ver-todas`) e `criar-falhou`. As moedas sao as da lista do app (as logos de verdade); valores, redes e textos como na tela real.
+    /// `criar-todas` (com `-ver-todas`) e `criar-falhou`; da auditoria 2 (17/12/2026), `limitando`. As moedas sao as da lista do
+    /// app (as logos de verdade); valores, redes e textos como na tela real.
     static var renewBatchScreen: RenewAllScreen {
         func token(_ chain: Chain, _ symbol: String) -> Asset? { TokenRegistry.assets(on: chain).first { $0.symbol == symbol } }
         func units(_ value: UInt64, _ decimals: Int) -> BigUInt { BigUInt(value) * BigUInt.power(of: 10, decimals) }
@@ -1109,6 +1110,17 @@ struct DemoContractReading: View {
                 .init(id: "ethereum", name: "Ethereum", text: String(localized: "Confirmando: \(0) de \(1)"), done: false),
             ], coins: coins, counts: RenewAllCounts(total: total, cancelled: total, recreated: 0, left: 8), canClose: true)
             progress.line = RenewAllRunner.counter(String(localized: "Confirmando"), 5, of: total)
+            return .progress(progress)
+        // Auditoria 2 de 17/12/2026, item 2: o envio das novas com a 1inch limitando as chamadas numa rede (a linha calma
+        // embaixo dela; as linhas seguem enviando) e a conta pelas respondidas.
+        case "limitando":
+            let reason = RenewWaitReason.oneInchRateLimited.text
+            var progress = RenewAllProgress(phase: .creating, networks: [
+                .init(id: "base", name: "Base", text: String(localized: "Criando: \(2) de \(3)"), done: false, note: reason),
+                .init(id: "arbitrum", name: "Arbitrum", text: String(localized: "Criando: \(2) de \(2)"), done: true),
+                .init(id: "ethereum", name: "Ethereum", text: String(localized: "Criando: \(1) de \(1)"), done: true),
+            ], coins: coins, counts: RenewAllCounts(total: total, cancelled: total, recreated: 5, left: 8), canClose: false)
+            progress.line = RenewAllRunner.counter(String(localized: "Criando"), 5, of: 6)
             return .progress(progress)
         // A criacao com uma rede de 8 linhas (com `-ver-todas`, todas abertas) e a linha do total da autorizacao (FIX 9b).
         case "criar-todas":

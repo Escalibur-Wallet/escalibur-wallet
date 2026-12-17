@@ -137,6 +137,9 @@ struct RenewAllProgress: Equatable {
         var name: String
         var text: String
         var done: Bool
+        /// Auditoria 2 de 17/12/2026, item 2: por que esta rede espera agora (`RenewWaitReason.text`, a 1inch limitando as
+        /// chamadas), numa linha calma embaixo; nil quando ela volta a andar. Nao e erro: as linhas seguem "enviando".
+        var note: String? = nil
     }
     var phase: Phase
     var networks: [Network]
@@ -154,6 +157,9 @@ struct RenewAllProgress: Equatable {
     /// FIX 9c (17/12/2026): a conta de todas as redes juntas ("Cancelando: 37 de 100", "Confirmando: 91 de 100"), no lugar da
     /// frase da fase.
     var line: String? = nil
+    /// Auditoria 2 de 17/12/2026, item 2: a espera de todas as redes (a 1inch limitando as chamadas enquanto os termos da
+    /// taxa sao lidos, ou antes de montar de novo as que ela adiou), numa linha calma; nil sem espera.
+    var waitNote: String? = nil
 }
 
 struct RenewAllCreateReview: Equatable {
@@ -189,6 +195,11 @@ struct RenewAllCreateReview: Equatable {
     var newOrders: Int
     var counts: RenewAllCounts
     var cowStillOpen: Int = 0
+    /// Auditoria 2 de 17/12/2026, itens 2 e 6: a montagem adiou linhas da 1inch porque ela limitava as chamadas
+    /// (`RenewCreatePrep.waitReason`): o motivo, numa linha calma, e as linhas adiadas (as antigas), que entram sozinhas na
+    /// confirmacao seguinte. Nao e recusa: nada delas foi assinado.
+    var waitNote: String? = nil
+    var limited: [RenewAllOrder] = []
 }
 
 struct RenewAllSummary: Equatable {
@@ -198,10 +209,13 @@ struct RenewAllSummary: Equatable {
     var skipped: [RenewAllGroup]
     var counts: RenewAllCounts
     var canRetry: Bool
+    /// Auditoria 2 de 17/12/2026, item 6: as que esperam a 1inch liberar as chamadas (adiadas por ela), com o motivo no titulo;
+    /// nunca entre as nao criadas.
+    var limited: [RenewAllOrder] = []
 
     /// As ordens que esta rodada tentou recriar (as criadas, as que nao sairam e as que ainda esperam).
     /// Em linhas, como a lista de ordens abertas (o par nas duas e uma).
-    var planned: Int { counts.recreated + counts.adoptedRecreated + notCreated.count + waiting.count }
+    var planned: Int { counts.recreated + counts.adoptedRecreated + notCreated.count + waiting.count + limited.count }
 }
 
 /// Re-auditoria do iOS de 17/12/2026: a fila das rodadas da criacao e a conta do resumo, sem rede e sem sessao (testada
@@ -212,23 +226,76 @@ struct RenewAllRound: Equatable {
     /// bloco seguinte, e nunca se perdem (M1).
     private(set) var blockRemaining: [String: [String]] = [:]
 
+    /// Auditoria 2 de 17/12/2026, item 6: das antigas na fila, as (minusculas) que a 1inch adiou: a montagem com 429
+    /// (`RenewCreatePrep.waitReason`) ou o envio parado por ela alem da paciencia (`RenewCreateReport.waitReason`). Ficam
+    /// esperando, com o motivo, e entram sozinhas no bloco seguinte: nunca "nao criadas".
+    private(set) var limited: Set<String> = []
+
     var hasMoreOlds: Bool { blockRemaining.values.contains { !$0.isEmpty } }
     var count: Int { blockRemaining.values.reduce(0) { $0 + $1.count } }
+    /// Quantas da fila esperam a 1inch (fora do "mais N na confirmacao seguinte", que conta as outras).
+    var limitedCount: Int { blockRemaining.values.reduce(0) { $0 + $1.filter { limited.contains($0.lowercased()) }.count } }
 
-    /// Uma revisao nova: a fila volta a ser so o que esta montagem deixou para depois.
-    mutating func reset() { blockRemaining = [:] }
+    /// Uma revisao nova: a fila volta a ser so o que esta montagem deixou para depois (e as marcas da 1inch, as dela).
+    mutating func reset() {
+        blockRemaining = [:]
+        limited = []
+    }
 
-    /// Mais antigas para depois nesta rede (cada uma uma vez).
-    mutating func carry(_ ids: [String], chainID: String) {
-        for id in ids where !(blockRemaining[chainID] ?? []).contains(where: { $0.lowercased() == id.lowercased() }) {
+    /// Mais antigas para depois nesta rede (cada uma uma vez). `limited`: a 1inch as adiou (item 6).
+    mutating func carry(_ ids: [String], chainID: String, limited: Bool = false) {
+        for id in ids {
+            if limited { self.limited.insert(id.lowercased()) }
+            guard !(blockRemaining[chainID] ?? []).contains(where: { $0.lowercased() == id.lowercased() }) else { continue }
             blockRemaining[chainID, default: []].append(id)
         }
     }
 
     /// A rede sai da fila (nao montou): devolve o que ela tinha para depois.
     mutating func drop(_ chainID: String) -> [String] {
-        defer { blockRemaining[chainID] = nil }
-        return blockRemaining[chainID] ?? []
+        let ids = blockRemaining[chainID] ?? []
+        blockRemaining[chainID] = nil
+        limited.subtract(ids.map { $0.lowercased() })
+        return ids
+    }
+
+    /// Item 6: destas antigas, as que esperam a 1inch (na fila, adiadas por ela). O resumo as mostra esperando, com o motivo.
+    func waitingForOneInch(_ olds: [String]) -> [String] {
+        let queued = Set(blockRemaining.values.flatMap { $0 }.map { $0.lowercased() })
+        return olds.filter { limited.contains($0.lowercased()) && queued.contains($0.lowercased()) }
+    }
+
+    // MARK: O andamento da criacao
+
+    /// Auditoria 2 de 17/12/2026, item 3: a conta de uma rede ("Criando: X de N").
+    struct CreateCount: Equatable {
+        var done = 0
+        var total = 0
+    }
+
+    /// Por rede, a conta do envio em curso. O Kit manda a CONTAGEM de respondidas (nao a posicao da ordem), e com o trilho da
+    /// CoW (ate 4 ao mesmo tempo) as chamadas podem chegar fora da ordem em que foram contadas: a conta de cada rede so sobe.
+    private(set) var createCounts: [String: CreateCount] = [:]
+
+    /// Um envio novo: as contas comecam do zero.
+    mutating func resetCreateCounts() { createCounts = [:] }
+
+    /// Mais uma resposta de uma rede (`createProgress`): a maior contagem vista, nunca acima do total.
+    @discardableResult
+    mutating func noteCreated(chainID: String, done: Int, total: Int) -> CreateCount {
+        var count = createCounts[chainID] ?? CreateCount()
+        count.total = max(count.total, total)
+        count.done = min(max(count.done, done), count.total)
+        createCounts[chainID] = count
+        return count
+    }
+
+    /// Todas as redes juntas ("Criando: 37 de 100").
+    var createdSoFar: CreateCount {
+        createCounts.values.reduce(into: CreateCount()) { sum, count in
+            sum.done += count.done
+            sum.total += count.total
+        }
     }
 
     /// O pedido do bloco seguinte: as de agora (`next`, primeiro) e o resto de cada rede, cada antiga uma vez.
@@ -470,7 +537,7 @@ struct RenewAllFlow: View {
                               : String(localized: "Criar as \(review.newOrders) ordens novas"),
                               enabled: (review.consentText == nil || consent) && (review.doubleText == nil || doubleAck)
                                   && (review.staleText == nil || staleAck)
-                                  && (review.newOrders > 0 || !review.waiting.isEmpty),
+                                  && (review.newOrders > 0 || !review.waiting.isEmpty || review.waitNote != nil),
                               loading: busy) {
                     act { await $0.confirmCreate() }
                 }
@@ -628,21 +695,33 @@ struct RenewAllFlow: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, Space.base)
             .accessibilityIdentifier("renovar-lote-andamento")
+        // Auditoria 2 de 17/12/2026, item 2: a espera de todas as redes, calma (nao e erro).
+        if let wait = progress.waitNote {
+            Text(wait).typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("renovar-lote-espera")
+        }
         RenewCountsView(counts: progress.counts)
         VStack(spacing: Space.xs) {
             ForEach(progress.networks) { network in
-                HStack(spacing: Space.sm) {
-                    Text(network.name).typeStyle(.row).foregroundStyle(Palette.ink)
-                    Spacer(minLength: Space.sm)
-                    Text(network.text).typeStyle(.note).foregroundStyle(network.done ? Palette.ink : Palette.inkSoft)
-                        .multilineTextAlignment(.trailing)
-                    if network.done {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.up).accessibilityHidden(true)
-                    } else {
-                        ProgressView().tint(Palette.inkSoft).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    HStack(spacing: Space.sm) {
+                        Text(network.name).typeStyle(.row).foregroundStyle(Palette.ink)
+                        Spacer(minLength: Space.sm)
+                        Text(network.text).typeStyle(.note).foregroundStyle(network.done ? Palette.ink : Palette.inkSoft)
+                            .multilineTextAlignment(.trailing)
+                        if network.done {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(Palette.up).accessibilityHidden(true)
+                        } else {
+                            ProgressView().tint(Palette.inkSoft).accessibilityHidden(true)
+                        }
+                    }
+                    .frame(minHeight: Height.rowCompact)
+                    // Item 2: a rede esperando a 1inch liberar as chamadas; as linhas dela seguem enviando.
+                    if let note = network.note {
+                        Text(note).typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
+                            .padding(.bottom, Space.sm)
                     }
                 }
-                .frame(minHeight: Height.rowCompact)
                 .padding(.horizontal, Space.md)
                 .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Palette.body))
                 .accessibilityElement(children: .combine)
@@ -681,11 +760,14 @@ struct RenewAllFlow: View {
             .accessibilityIdentifier("renovar-lote-redes-nao-cancelaram")
         }
         RenewCountsView(counts: review.counts)
-        // Bug hunt M1 (17/12/2026): sem nenhuma pronta, a revisao nao diz que os cancelamentos confirmaram.
-        Text(review.networks.isEmpty
-             ? String(localized: "Ainda confirmando os cancelamentos. As ordens novas aparecem aqui assim que a rede confirmar.")
-             : String(localized: "Os cancelamentos foram confirmados na rede. Confira as ordens novas: cada uma vende o que restava, pelo mesmo mínimo."))
-            .typeStyle(.body).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
+        // Bug hunt M1 (17/12/2026): sem nenhuma pronta, a revisao nao diz que os cancelamentos confirmaram. Auditoria 2 (item 6):
+        // so a espera da 1inch (o teto passou), o motivo dela abaixo basta.
+        if !(review.networks.isEmpty && review.waiting.isEmpty && review.waitNote != nil) {
+            Text(review.networks.isEmpty
+                 ? String(localized: "Ainda confirmando os cancelamentos. As ordens novas aparecem aqui assim que a rede confirmar.")
+                 : String(localized: "Os cancelamentos foram confirmados na rede. Confira as ordens novas: cada uma vende o que restava, pelo mesmo mínimo."))
+                .typeStyle(.body).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
+        }
         ForEach(review.networks) { network in
             VStack(alignment: .leading, spacing: Space.sm) {
                 // FIX 9b (17/12/2026): todas as linhas numa revisao so; as primeiras e o "Ver todas", como as outras listas.
@@ -703,6 +785,16 @@ struct RenewAllFlow: View {
         }
         if !review.waiting.isEmpty {
             RenewOrderGroup(title: String(localized: "Ainda confirmando o cancelamento"), orders: review.waiting, id: "renovar-lote-confirmando")
+        }
+        // Auditoria 2 de 17/12/2026, itens 2 e 6: as que a 1inch adiou (o motivo no titulo); entram sozinhas na confirmacao
+        // seguinte. Sem linha da fila (so as sem antiga), so o motivo, numa linha calma.
+        if let wait = review.waitNote {
+            if review.limited.isEmpty {
+                Text(wait).typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("renovar-lote-espera")
+            } else {
+                RenewOrderGroup(title: wait, orders: review.limited, id: "renovar-lote-esperando-1inch")
+            }
         }
         if review.more > 0 {
             Text("Depois destas, mais \(review.more) na confirmação seguinte.").typeStyle(.note).foregroundStyle(Palette.inkSoft)
@@ -739,7 +831,11 @@ struct RenewAllFlow: View {
         if !summary.waiting.isEmpty {
             RenewOrderGroup(title: String(localized: "Ainda confirmando o cancelamento"), orders: summary.waiting, id: "renovar-lote-ainda-confirmando")
         }
-        if !summary.notCreated.isEmpty || !summary.waiting.isEmpty {
+        // Auditoria 2 de 17/12/2026, item 6: as que esperam a 1inch, com o motivo no titulo (nunca entre as nao criadas).
+        if !summary.limited.isEmpty {
+            RenewOrderGroup(title: RenewWaitReason.oneInchRateLimited.text, orders: summary.limited, id: "renovar-lote-resumo-esperando-1inch")
+        }
+        if !summary.notCreated.isEmpty || !summary.waiting.isEmpty || !summary.limited.isEmpty {
             // Correcao I (14/12/2026): as linhas daqui nao tem todas a antiga cancelada (as que sairam do lote, as gemeas sem
             // antiga); cada uma diz o que aconteceu.
             Text("Cada linha diz o que aconteceu com a ordem antiga. Onde ela já foi cancelada, o app pergunta de novo se quer criar a nova; nada é criado sem você.")
@@ -1067,7 +1163,23 @@ final class RenewAllRunner {
     /// O andamento (cancelando, conferindo, criando), para a tela.
     var onScreen: ((RenewAllScreen) -> Void)?
 
+    /// Auditoria 2 de 17/12/2026, item 1: o MESMO condutor da revisao do cancelamento ate a criacao (os termos da taxa da 1inch
+    /// aquecidos e a memoria das provas vivem nele, `feeCache` e `readyMemo`). O aceite de uma leitura e o "Ler de novo" montam a
+    /// rodada de novo com ele (`begin`); so outra carteira, ou uma rede que ele nao tem, pede um condutor novo.
     private var driver: RenewBatchDriver?
+    private var driverWallet: UUID?
+    private var driverChains: Set<String> = []
+    /// Item 1: o aquecimento dos termos da taxa da 1inch, desde a revisao do cancelamento (so leitura). Cancelado ao fechar.
+    private var warmTask: Task<Void, Never>?
+    /// Item 2: por que cada rede espera no envio das novas (`RenewBatchDependencies.waiting`), e a espera das provas ou da
+    /// montagem (`RenewProofsReport.waitReason`, a 1inch adiando linhas). Mudados so no ator principal.
+    private var waitReasons: [String: RenewWaitReason] = [:]
+    private var roundWait: RenewWaitReason?
+    /// Item 2: a ultima montagem das novas adiou linhas porque a 1inch limitava (`RenewCreatePrep.waitReason`).
+    private var createWait: RenewWaitReason?
+    /// Item 7: cada linha da tabela de ordens abertas (pelos ids de cada ordem dela e o da linha, minusculos), para listar a
+    /// linha tirada do lote mesmo sem o registro dela.
+    private var rowLines: [String: RenewAllOrder] = [:]
     private var plan: RenewBatchPlan?
     private var walletID: UUID?
     /// As redes do lote, na ordem do lote.
@@ -1175,6 +1287,9 @@ final class RenewAllRunner {
     func close() {
         guard !closing else { return }
         closing = true
+        // Item 1: as leituras da taxa param (nada delas assina nem envia).
+        warmTask?.cancel()
+        warmTask = nil
         remindNow()
         // Passada final (L-A): o aviso que esta rodada armou ao ir para o fundo, sem nada dela pendente agora: sai (destravado,
         // so se nenhuma outra troca em curso precisa dele).
@@ -1292,7 +1407,15 @@ final class RenewAllRunner {
         proven = []
         mine = []
         renewNetworks = [:]
+        warmTask?.cancel()
+        warmTask = nil
+        waitReasons = [:]
+        roundWait = nil
+        createWait = nil
+        rowLines = [:]
         driver = nil
+        driverWallet = nil
+        driverChains = []
         plan = nil
     }
 
@@ -1413,6 +1536,10 @@ final class RenewAllRunner {
         walletID = wallet.id
         let records = LimitReplacements.pending(session.metadata.limitRenewals ?? [], wallet: wallet.id)
         var order: [String] = []
+        // Item 1 (auditoria 2 de 17/12/2026): as redes e as moedas de TODAS as linhas pedidas, para o condutor servir tambem a
+        // rodada montada de novo (o aceite de uma leitura traz linhas que a primeira montagem deixou de fora).
+        var rowChains = Set<String>()
+        var rowAssets: [Asset] = []
         switch start {
         case .fresh(let allRows, let books):
             // FIX 9a: o aceite de uma leitura (ou o "Ler de novo") monta a rodada de novo, antes de qualquer envio.
@@ -1421,11 +1548,17 @@ final class RenewAllRunner {
             var rowPair: [String: RenewPairProbes.Pair] = [:]
             var engines: [RenewPairProbes.Pair: (any TradeEngine, Asset, Asset)] = [:]
             var scanRows: [(rowID: String, chain: Chain, buy: Asset, purchase: BigUInt?)] = []
+            rowLines = [:]
             for row in allRows {
                 let lead = row.lead
+                // Item 7: a linha como a tabela a mostra, por cada id dela.
+                let line = self.order(row)
+                for id in [row.id] + row.orders.map(\.id) { rowLines[id.lowercased()] = line }
                 guard let account = wallet.account(lead.chain) else { continue }
                 accounts[lead.chain.id] = account
+                rowChains.insert(lead.chain.id)
                 guard let sell = asset(lead.sellAssetID, chain: lead.chain), let buy = asset(lead.buyAssetID, chain: lead.chain) else { continue }
+                rowAssets += [sell, buy]
                 if lead.chain.family == .evm {
                     let purchase = ContractReading.nativeEquivalent(amount: lead.remainingSell, sell: sell, chain: lead.chain,
                                                                     sellPrice: portfolio.firmPrice(of: sell),
@@ -1553,7 +1686,16 @@ final class RenewAllRunner {
         take(olds.values.flatMap { $0 })
         // Pentest de 15/12/2026, M1: a ordem que fica e ganha a gemea sem antiga tambem fica segura enquanto o lote vive.
         take(extras.values.flatMap { $0 }.flatMap(Self.heldIDs))
-        driver = makeDriver(wallet: wallet)
+        // Item 1: o condutor fica o mesmo na rodada montada de novo (o aceite de uma leitura, o "Ler de novo"), para os termos
+        // da taxa ja lidos valerem; outra carteira, ou uma rede que ele nao tem, pede um novo.
+        let needed = Set(chains).union(rowChains)
+        if driver == nil || driverWallet != wallet.id || !Set(chains).isSubset(of: driverChains) {
+            warmTask?.cancel()
+            warmTask = nil
+            driver = makeDriver(wallet: wallet, chainIDs: needed, rowAssets: rowAssets)
+            driverWallet = wallet.id
+            driverChains = needed
+        }
         guard let driver, !chains.isEmpty else {
             return .failed(String(localized: "Nenhuma ordem pôde entrar no lote. As ordens continuam como estavam."))
         }
@@ -1565,6 +1707,8 @@ final class RenewAllRunner {
             note(failed: prep.failed)
             cancelPrep = prep
             note(refused: prep)
+            // Item 1: a revisao do cancelamento aparece agora: os termos da taxa das novas da 1inch sao lidos enquanto o dono le.
+            warm()
             if !prep.preps.isEmpty { return .cancelReview(cancelReview()) }
             // Build 27: nenhuma rede montou o cancelamento: a revisao do cancelamento com o motivo e o "Tentar de novo", nunca
             // a criacao so das adotadas.
@@ -1574,7 +1718,20 @@ final class RenewAllRunner {
             return failedChains.isEmpty ? .failed(String(localized: "Nenhuma ordem pôde entrar no lote. As ordens continuam como estavam."))
                 : .summary(summary())
         }
+        // Item 1: sem cancelamento para revisar (so as adotadas, ou as sem antiga), as leituras comecam ja.
+        warm()
         return await confirmProofs()
+    }
+
+    /// Auditoria 2 de 17/12/2026, item 1: le e guarda no condutor (`RenewBatchDriver.warmCreates`) os termos da taxa da 1inch de
+    /// todas as linhas da 1inch do plano, na vez do lote. So leitura (nada assina nem envia); a montagem das novas e a espera das
+    /// provas usam o guardado, e uma pergunta ja em curso nao e repetida. De novo a cada rodada montada de novo (as linhas
+    /// mudaram); ao fechar, para.
+    private func warm() {
+        warmTask?.cancel()
+        warmTask = nil
+        guard let driver, let plan, plan.networks.contains(where: { $0.creates.contains { $0.venue != .cow } }) else { return }
+        warmTask = Task { _ = await driver.warmCreates(plan) }
     }
 
     /// As redes que nao montaram: nada delas e cancelado nem criado nesta rodada (as ordens ficam como estavam).
@@ -1602,17 +1759,19 @@ final class RenewAllRunner {
                 let key = old.lowercased()
                 olds[chainID]?.removeAll { $0.lowercased() == key }
                 guard !refusedRows.contains(where: { $0.old == key }) else { continue }
-                refusedRows.append((chainID, key, reason, oldOrder(key)))
+                refusedRows.append((chainID, key, reason, oldOrder(key) ?? rowLines[key]))
                 counts.left += 1
             }
         }
     }
 
-    /// As linhas de `refusedRows`, por rede e motivo (o titulo diz os dois).
+    /// As linhas de `refusedRows`, por rede e motivo (o titulo diz os dois). Auditoria 2 de 17/12/2026, item 7 (como o
+    /// Android): cada linha contada aparece na lista, na revisao e no resumo; sem o registro, pela linha da tabela.
     private func refusedGroups() -> [RenewAllGroup] {
         Dictionary(grouping: refusedRows, by: { $0.chain + "|" + $0.reason }).sorted { $0.key < $1.key }.map { key, rows in
             let name = Chain.all.first { $0.id == rows[0].chain }?.name ?? rows[0].chain
-            return RenewAllGroup(id: "sem-base-\(key)", title: name + ": " + rows[0].reason, orders: rows.compactMap(\.line))
+            let lines = rows.compactMap { row in row.line ?? oldOrder(row.old) ?? rowLines[row.old] }
+            return RenewAllGroup(id: "sem-base-\(key)", title: name + ": " + rows[0].reason, orders: lines)
         }
     }
 
@@ -1922,6 +2081,7 @@ final class RenewAllRunner {
         }
         RenewAllTiming.note("prova dos cancelamentos", since: proving)
         headline = nil
+        roundWait = nil
         stopsForCoW = false
         absorb(report)
         guard !closing else { return .summary(summary()) }
@@ -1947,7 +2107,6 @@ final class RenewAllRunner {
     private var headline: String?
     private var cancelRows: [String: Int] = [:]
     private var cancelDone: Set<String> = []
-    private var createDone: [String: (Int, Int)] = [:]
 
     /// M9: a marca da revisao das novas, separada: abaixo do preco de agora, e sem preco de mercado para comparar.
     static func consentText(below: [String], unpriced: [String]) -> String? {
@@ -1994,7 +2153,11 @@ final class RenewAllRunner {
     private func passed(_ report: RenewProofsReport) -> Bool {
         noteProven(report.ready)
         let readyCount = report.ready.values.reduce(0) { $0 + $1.count }
-        headline = Self.counter(String(localized: "Confirmando"), readyCount, of: readyCount + report.waiting.values.reduce(0) { $0 + $1.count })
+        // Auditoria 2 de 17/12/2026, item 1: as provas chegaram e os termos da taxa da 1inch ainda estao sendo lidos (a espera
+        // segue por eles, para a revisao das novas ser uma confirmacao so). Item 2: a 1inch limitando, a linha calma.
+        roundWait = report.waitReason
+        headline = report.preparingCreates && report.waitingCount == 0 ? String(localized: "Preparando as ordens novas")
+            : Self.counter(String(localized: "Confirmando"), readyCount, of: readyCount + report.waiting.values.reduce(0) { $0 + $1.count })
         for chainID in Set(report.ready.keys).union(report.waiting.keys) {
             let ready = report.ready[chainID]?.count ?? 0, waiting = report.waiting[chainID]?.count ?? 0
             progressTexts[chainID] = waiting == 0 ? (String(localized: "Cancelamentos confirmados"), true)
@@ -2034,8 +2197,36 @@ final class RenewAllRunner {
 
     /// Monta o bloco seguinte de cada rede (ate 20) com as provadas e mostra a revisao de todas as redes. As que ainda esperam
     /// a prova aparecem junto e entram no envio assim que a rede confirmar.
+    ///
+    /// Auditoria 2 de 17/12/2026, item 6 (re-auditoria): um laco, e nao a chamada dela mesma. O bloco sem nada para assinar
+    /// com mais na fila monta o seguinte ja; se foi a 1inch que adiou tudo, antes espera `oneInchPause`, ate `oneInchCeiling`
+    /// de relogio. Passado o teto, a revisao fica na espera calma, com as linhas esperando e o "Conferir de novo".
     private func prepareCreateReview(ready: [String: [String]], waiting: [String: [String]]) async -> RenewAllScreen {
-        guard let driver, !closing else { return .summary(summary()) }
+        var ready = ready, waiting = waiting
+        var limitedSince: Date?
+        while true {
+            let (screen, limitedChains) = await assembleCreateReview(ready: ready, waiting: waiting)
+            if let screen { return screen }
+            // M1: o bloco desta passada nao tinha nada para assinar (todas recusadas), mas sobrou mais: o bloco seguinte, ja.
+            if limitedChains.isEmpty {
+                limitedSince = nil
+            } else {
+                // Item 6: a 1inch adiou tudo o que esta passada montaria: espera aqui, com o motivo, e monta de novo sozinha
+                // (nada foi assinado; da para fechar). Sem a pausa, a montagem seguinte gastaria de novo a chave que ela limita.
+                let since = limitedSince ?? Date()
+                limitedSince = since
+                if Date().timeIntervalSince(since) >= Self.oneInchCeiling { return .createReview(createReview()) }
+                guard await waitOutOneInch(limitedChains) else { return .summary(summary()) }
+            }
+            ready = round.next([:])
+            waiting = [:]
+        }
+    }
+
+    /// Uma passada de `prepareCreateReview`: a tela, ou nil quando o bloco nao tinha nada para assinar e sobrou mais na fila
+    /// (com as redes em que a 1inch adiou linhas).
+    private func assembleCreateReview(ready: [String: [String]], waiting: [String: [String]]) async -> (RenewAllScreen?, Set<String>) {
+        guard let driver, !closing else { return (.summary(summary()), []) }
         onScreen?(.loading(RenewAllLoading(text: String(localized: "Montando as ordens novas…"), coins: coins)))
         let (allowed, allowedExtras) = priceChecked(ready: ready, extras: extras)
         let preparing = Date()
@@ -2044,14 +2235,18 @@ final class RenewAllRunner {
         createPreps = []
         round.reset()
         var heldBack: [String: [String]] = [:]
+        // Auditoria 2 de 17/12/2026, itens 2 e 6: as redes em que a 1inch adiou linhas (429 na montagem).
+        var limitedChains = Set<String>()
         for chainID in chains {
             switch results[chainID] {
             case .success(let prep)?:
                 // H7: sem a prova lida agora, a linha espera (nunca sai do lote por uma leitura).
                 if !prep.waiting.isEmpty { heldBack[chainID] = prep.waiting }
                 extras[chainID] = prep.remainingExtras
-                // M1: as antigas alem do bloco ficam guardadas por rede (o toque remonta so o bloco).
-                round.carry(prep.remaining, chainID: chainID)
+                // M1: as antigas alem do bloco ficam guardadas por rede (o toque remonta so o bloco). Item 6: as que a 1inch
+                // adiou esperam com o motivo e entram sozinhas no bloco seguinte (nunca "nao criadas").
+                if prep.waitReason != nil { limitedChains.insert(chainID) }
+                round.carry(prep.remaining, chainID: chainID, limited: prep.waitReason != nil)
                 for refusal in prep.excluded + prep.plans.refused {
                     reviewExcluded.append(order(refusal.create, notes: [refusal.reason]))
                 }
@@ -2071,16 +2266,14 @@ final class RenewAllRunner {
             let known = Set((waitingOlds[chainID] ?? []).map { $0.lowercased() })
             waitingOlds[chainID, default: []] += ids.filter { !known.contains($0.lowercased()) }
         }
-        // M1: o bloco desta passada nao tinha nada para assinar (todas recusadas), mas sobrou mais: o bloco seguinte, ja.
-        if createPreps.isEmpty, waitingOlds.isEmpty, hasMore {
-            return await prepareCreateReview(ready: round.next([:]), waiting: [:])
-        }
+        createWait = limitedChains.isEmpty ? nil : .oneInchRateLimited
+        if createPreps.isEmpty, waitingOlds.isEmpty, hasMore { return (nil, limitedChains) }
         guard !createPreps.isEmpty || !waitingOlds.isEmpty else {
             notCreated += reviewExcluded
             reviewExcluded = []
-            return .summary(summary())
+            return (.summary(summary()), [])
         }
-        return .createReview(createReview())
+        return (.createReview(createReview()), [])
     }
 
     /// A revisao das novas apareceu na tela (a tela chama ao mostrar): o que ela mostra fica guardado em cada bloco, com as
@@ -2184,15 +2377,20 @@ final class RenewAllRunner {
                 line.detail = String(localized: "Entra assim que a rede confirmar o cancelamento.")
                 return line
             }
-        return RenewAllCreateReview(
+        // Auditoria 2 de 17/12/2026, item 6: as que a 1inch adiou, listadas com o motivo (e fora do "mais N").
+        let limited = round.waitingForOneInch(chains.flatMap { olds[$0] ?? [] }).compactMap { oldOrder($0, notes: []) }
+        var review = RenewAllCreateReview(
             networks: networks, failed: failedGroups(), generation: reviewGeneration, waiting: waiting, excluded: reviewExcluded,
             consentText: Self.consentText(below: consentLabels, unpriced: unpricedLabels),
             staleText: staleLabels.isEmpty ? nil
                 : String(localized: "Criar mesmo assim as que foram canceladas há mais de 24 horas: \(staleLabels.joined(separator: "; "))."),
             doubleText: acknowledgements.isEmpty ? nil : acknowledgements.joined(separator: "\n"),
-            more: round.count + extras.values.reduce(0) { $0 + $1.count },
+            more: max(0, round.count - limited.count) + extras.values.reduce(0) { $0 + $1.count },
             newOrders: planned.count,
             counts: counts, cowStillOpen: cowPendingCount)
+        review.waitNote = (createWait ?? (limited.isEmpty ? nil : .oneInchRateLimited))?.text
+        review.limited = limited
+        return review
     }
 
     private var reviewGeneration = 0
@@ -2217,6 +2415,29 @@ final class RenewAllRunner {
         extras[chainID] = merged
     }
 
+    /// Auditoria 2 de 17/12/2026, item 6: a 1inch adiou tudo o que a montagem faria: o andamento diz por que (calmo, nao e
+    /// erro), espera `oneInchPause`, e a montagem segue sozinha. Nada foi assinado: da para fechar (o cartao da lista de ordens e
+    /// o aviso ficam). Falso: a tela fechou.
+    private func waitOutOneInch(_ chainIDs: Set<String>) async -> Bool {
+        phase = .confirming
+        progressTexts = [:]
+        headline = nil
+        for chainID in chainIDs { progressTexts[chainID] = (String(localized: "Esperando"), false) }
+        roundWait = .oneInchRateLimited
+        publish()
+        let end = Date().addingTimeInterval(Self.oneInchPause)
+        while Date() < end, !closing { try? await Task.sleep(for: .seconds(1)) }
+        roundWait = nil
+        return !closing
+    }
+
+    /// Quanto a montagem espera a 1inch antes de tentar de novo, quando ela adiou tudo (o `OneInchRateLimiter` desacelera por
+    /// 3 minutos depois de um 429; a montagem seguinte ja anda no ritmo dele).
+    static let oneInchPause: TimeInterval = 20
+    /// Re-auditoria: quanto, de relogio, a montagem segue tentando sozinha enquanto a 1inch adia tudo (o mesmo teto da paciencia
+    /// do envio, `RenewBatchSender.rateLimitPatience`). Passado isso, a revisao fica na espera calma com o "Conferir de novo".
+    static let oneInchCeiling: TimeInterval = 10 * 60
+
     /// O bloco seguinte de cada rede (as antigas `next`, as alem do bloco e as sem antiga), ou o resumo sem mais nada.
     private func nextRound(_ next: [String: [String]]) async -> RenewAllScreen {
         let ready = round.next(next)
@@ -2235,6 +2456,7 @@ final class RenewAllRunner {
                 await MainActor.run { self?.passed(report) ?? false }
             }
             headline = nil
+            roundWait = nil
             absorb(report)
             guard !closing else { return .summary(summary()) }
             return await prepareCreateReview(ready: report.ready, waiting: report.waiting)
@@ -2256,6 +2478,8 @@ final class RenewAllRunner {
             let report = await driver.awaitProofs(waitingOlds, ceiling: createPreps.isEmpty ? RenewBatchDriver.proofCeiling : 0) { [weak self] report in
                 await MainActor.run { self?.passed(report) ?? false }
             }
+            headline = nil
+            roundWait = nil
             absorb(report)
             guard !closing else { return .summary(summary()) }
             newlyReady = report.ready.filter { !$0.value.isEmpty }
@@ -2300,8 +2524,9 @@ final class RenewAllRunner {
                 for old in prep.waiting where !(waitingOlds[chainID] ?? []).contains(where: { $0.lowercased() == old.lowercased() }) {
                     waitingOlds[chainID, default: []].append(old)
                 }
-                // M1: o que a remontagem deixou para depois (as recem-provadas alem de 20) vai junto com o resto da rede.
-                round.carry(prep.remaining, chainID: chainID)
+                // M1: o que a remontagem deixou para depois (as recem-provadas alem de 20) vai junto com o resto da rede. Item 6
+                // (auditoria 2 de 17/12/2026): as que a 1inch adiou no toque esperam com o motivo.
+                round.carry(prep.remaining, chainID: chainID, limited: prep.waitReason != nil)
                 if !prep.remainingExtras.isEmpty { restoreExtras(prep.remainingExtras, chainID: chainID) }
                 guard prep.combined != nil else { continue }
                 if prep.changedSinceShown { differs = true }
@@ -2333,11 +2558,14 @@ final class RenewAllRunner {
         signingOrders = fresh.flatMap(\.plans.planned).count
         signingBoth = fresh.flatMap(\.plans.planned).filter { $0.create.venue == .both }.count
         executing = true
-        createDone = [:]
+        // Auditoria 2 de 17/12/2026, item 3: as contas do envio comecam do zero (a contagem de cada rede so sobe).
+        round.resetCreateCounts()
+        waitReasons = [:]
         let sending = Date()
         let createOutcome = await driver.executeCreatesAll(fresh)
         RenewAllTiming.note("assinatura e envio das novas", since: sending)
         headline = nil
+        waitReasons = [:]
         executing = false
         switch createOutcome {
         case .expired:
@@ -2361,6 +2589,13 @@ final class RenewAllRunner {
                 switch results[prep.chainID] {
                 case .sent(let report)?:
                     stop = absorbCreate(report) || stop
+                    // Auditoria 2 de 17/12/2026, item 6: o envio parou pela 1inch (429 alem da paciencia): as antigas que nao foram
+                    // tentadas esperam com o motivo e entram sozinhas no bloco seguinte (a montagem confere a presenca antes de
+                    // reenviar). Nao sao "nao criadas".
+                    if report.waitReason != nil {
+                        let waits = report.notTried.compactMap { $0.replacesCoW ?? $0.replacesOneInch }
+                        round.carry(waits, chainID: prep.chainID, limited: true)
+                    }
                     let handled = Set((report.created.map(\.create.rowID) + report.refused.map(\.create.rowID)
                                        + report.handled.map(\.create.rowID)).map { $0.lowercased() })
                     olds[prep.chainID] = (olds[prep.chainID] ?? []).filter { !handled.contains($0.lowercased()) }
@@ -2408,13 +2643,20 @@ final class RenewAllRunner {
             notCreated.append(order(item, notes: [RenewBatchDriver.extraNotice(item, uncertain: true)
                 ?? String(localized: "Sem resposta certa do livro. A retomada confere antes de enviar de novo.")]))
         }
-        for item in report.notTried {
+        // Auditoria 2 de 17/12/2026, item 6: parado pela 1inch (429 alem da paciencia), a antiga nao tentada espera a 1inch (quem
+        // chama a poe na fila com a marca dela) e nunca entra aqui; a sem antiga segue com o aviso dela.
+        let limitedStop = report.waitReason != nil
+        for item in report.notTried where !(limitedStop && (item.replacesCoW ?? item.replacesOneInch) != nil) {
             notCreated.append(order(item, notes: [RenewBatchDriver.extraNotice(item, uncertain: false)
                 ?? String(localized: "O envio parou antes desta ordem. A retomada confere antes de enviar.")]))
         }
-        // Pentest de 15/12/2026, N3: o app travou depois da assinatura: estas nao sairam.
+        // Pentest de 15/12/2026, N3: o app travou depois da assinatura: estas nao sairam. Auditoria 2 de 17/12/2026, item 5: a
+        // trava conferida pelo motor logo antes do livro (`TradeRefusedForSure.sessionChanged`) chega aqui do mesmo jeito (o Kit
+        // a le como `.locked`): nada saiu, e a linha diz que o app pergunta de novo, nunca uma recusa de vez.
         for item in report.locked { notCreated.append(order(item, notes: [RenewBatchDriver.lockedCreate])) }
-        return !report.uncertain.isEmpty || !report.notTried.isEmpty || !report.locked.isEmpty
+        if !report.locked.isEmpty { addNote(RenewAllFlow.lockedNote) }
+        // A incerta e a trava param tudo. O 429 alem da paciencia para so este envio: a fila segue sozinha (item 6).
+        return !report.uncertain.isEmpty || !report.locked.isEmpty || (!report.notTried.isEmpty && !limitedStop)
     }
 
     /// "Tentar de novo": os registros que ficaram desta rodada (a presenca e conferida antes de cada envio).
@@ -2445,10 +2687,13 @@ final class RenewAllRunner {
     private func progressValue(cowPending: Int) -> RenewAllProgress {
         let networks = chains.compactMap { chainID -> RenewAllProgress.Network? in
             guard let (text, done) = progressTexts[chainID] else { return nil }
-            return RenewAllProgress.Network(id: chainID, name: Chain.all.first { $0.id == chainID }?.name ?? chainID, text: text, done: done)
+            // Item 2: no envio, a rede que espera a 1inch diz por que.
+            return RenewAllProgress.Network(id: chainID, name: Chain.all.first { $0.id == chainID }?.name ?? chainID, text: text, done: done,
+                                            note: phase == .creating ? waitReasons[chainID]?.text : nil)
         }
         return RenewAllProgress(phase: phase, networks: networks, coins: coins, counts: counts, canClose: phase == .confirming,
-                                cowPending: cowPending, notifies: notifies && notificationsAllowed != false, line: headline)
+                                cowPending: cowPending, notifies: notifies && notificationsAllowed != false, line: headline,
+                                waitNote: phase == .creating ? nil : roundWait?.text)
     }
 
     func noteCancel(_ progress: RenewCancelProgress) {
@@ -2472,10 +2717,20 @@ final class RenewAllRunner {
         if phase == .cancelling { publish() }
     }
 
+    /// Auditoria 2 de 17/12/2026, item 3: `done` e a CONTAGEM de respondidas da rede (nao a posicao de uma ordem), e pode chegar
+    /// fora de ordem (o trilho da CoW manda ate 4 ao mesmo tempo): a conta de cada rede so sobe (`RenewAllRound.noteCreated`).
     func noteCreate(_ chainID: String, done: Int, total: Int) {
-        progressTexts[chainID] = (String(localized: "Criando: \(done) de \(total)"), done >= total)
-        createDone[chainID] = (done, total)
-        headline = Self.counter(String(localized: "Criando"), createDone.values.reduce(0) { $0 + $1.0 }, of: createDone.values.reduce(0) { $0 + $1.1 })
+        let count = round.noteCreated(chainID: chainID, done: done, total: total)
+        progressTexts[chainID] = (String(localized: "Criando: \(count.done) de \(count.total)"), count.done >= count.total)
+        let all = round.createdSoFar
+        headline = Self.counter(String(localized: "Criando"), all.done, of: all.total)
+        if phase == .creating { publish() }
+    }
+
+    /// Auditoria 2 de 17/12/2026, item 2: a rede espera a 1inch liberar as chamadas (`reason`) ou voltou a andar (nil). So a
+    /// tela: as linhas seguem "enviando", e nada sai de novo sem a presenca lida.
+    func noteWaiting(_ chainID: String, _ reason: RenewWaitReason?) {
+        waitReasons[chainID] = reason
         if phase == .creating { publish() }
     }
 
@@ -2497,15 +2752,18 @@ final class RenewAllRunner {
                 return line
             }
         }
+        // Auditoria 2 de 17/12/2026, item 6: as que a 1inch adiou esperam, com o motivo; nunca entre as nao criadas.
+        let allOlds = chains.flatMap { olds[$0] ?? [] }
+        let limited = round.waitingForOneInch(allOlds).compactMap { oldOrder($0, notes: []) }
         // M1 e N5: as nao criadas uma vez por linha; a antiga desta rodada que nenhuma lista mostra conta como nao criada.
-        let (once, leftover) = RenewAllRound.tally(created: created, notCreated: notCreated + reviewExcluded + goneLines, waiting: waiting,
-                                                   elsewhere: failed, olds: chains.flatMap { olds[$0] ?? [] },
+        let (once, leftover) = RenewAllRound.tally(created: created, notCreated: notCreated + reviewExcluded + goneLines, waiting: waiting + limited,
+                                                   elsewhere: failed, olds: allOlds,
                                                    line: { self.oldOrder($0, notes: [RenewAllTexts.notSent]) })
         let notCreatedAll = once + leftover
         return RenewAllSummary(created: created, notCreated: notCreatedAll, waiting: waiting,
                                skipped: skippedGroups + refusedGroups() + (failed.isEmpty ? [] : [RenewAllGroup(id: "redes", title: String(localized: "Redes que não montaram"), orders: failed)]),
                                counts: counts,
-                               canRetry: !notCreatedAll.isEmpty && hasPendingOfRound)
+                               canRetry: (!notCreatedAll.isEmpty || !limited.isEmpty) && hasPendingOfRound, limited: limited)
     }
 
     // MARK: Textos
@@ -2577,7 +2835,9 @@ final class RenewAllRunner {
 
     // MARK: As dependencias do app
 
-    private func makeDriver(wallet: WalletMeta) -> RenewBatchDriver {
+    /// `chainIDs`: as redes do lote e as de todas as linhas pedidas; `rowAssets`: as moedas dessas linhas (item 1 da auditoria
+    /// 2 de 17/12/2026: o condutor serve tambem a rodada montada de novo, sem ser trocado).
+    private func makeDriver(wallet: WalletMeta, chainIDs: Set<String>, rowAssets: [Asset]) -> RenewBatchDriver {
         let session = session, auth = auth, walletID = wallet.id, portfolio = portfolio
         let silent = wallet.silentWallet
         var deps = RenewBatchDependencies(
@@ -2646,6 +2906,9 @@ final class RenewAllRunner {
         }
         deps.cancelProgress = { [weak self] progress in await MainActor.run { self?.noteCancel(progress) } }
         deps.createProgress = { [weak self] chainID, done, total in await MainActor.run { self?.noteCreate(chainID, done: done, total: total) } }
+        // Auditoria 2 de 17/12/2026, item 2: a rede esperando a 1inch (429) ou de volta (nil). Item 4: como o andamento, pode vir de
+        // varias ordens da mesma rede ao mesmo tempo; cada chamada muda o estado da tela so no ator principal, numa vez.
+        deps.waiting = { [weak self] chainID, reason in await MainActor.run { self?.noteWaiting(chainID, reason) } }
         // Pentest de 15/12/2026, N1: as antigas (e as irmas) marcadas "cancelando" na lista logo depois de gravar os registros,
         // antes de qualquer envio; as que sairam do lote sem nada enviado, desmarcadas.
         deps.afterSaved = { _, marked, released in
@@ -2669,10 +2932,10 @@ final class RenewAllRunner {
             }
         }
         let creates = plan?.networks.flatMap(\.creates) ?? []
-        let networks: [any RenewBatchNetwork] = chains.compactMap { chainID -> (any RenewBatchNetwork)? in
+        let networks: [any RenewBatchNetwork] = chainIDs.sorted().compactMap { chainID -> (any RenewBatchNetwork)? in
             guard let chain = Chain.all.first(where: { $0.id == chainID }), let engine = TradeEngines.engine(for: chain),
                   let account = wallet.account(chain) else { return nil }
-            let assets = Dictionary(creates.flatMap { [$0.sell, $0.buy] }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let assets = Dictionary((creates.flatMap { [$0.sell, $0.buy] } + rowAssets).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let resolver: [String: Asset] = assets.merging(
                 (session.metadata.limitRenewals ?? []).filter { $0.chainID == chainID }.flatMap { [$0.sellAssetID, $0.buyAssetID] }
                     .reduce(into: [String: Asset]()) { map, id in if let found = asset(id, chain: chain) { map[id] = found } },

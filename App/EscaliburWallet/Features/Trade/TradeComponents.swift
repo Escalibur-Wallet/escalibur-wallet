@@ -582,26 +582,3 @@ struct CoinFlipBadge: View {
         }
     }
 }
-
-/// C3 (B3, 08/12/2026): o cartao "As ordens abertas ficaram sem autorizacao." depois de uma reducao do token que exige zerar
-/// antes (USDT) em que so o `approve(0)` entrou; o botao leva a volta ao que as ordens abertas usam. A oferta de reduzir ou
-/// retirar a autorizacao que sobrou saiu (decisao do dono, 17/12/2026): quem quer sair cancela a ordem.
-struct AllowanceLeftCard: View {
-    let left: TradeAllowance
-    let action: () -> Void
-
-    var body: some View {
-        Card {
-            VStack(alignment: .leading, spacing: Space.xs) {
-                Text(String(localized: "As ordens abertas ficaram sem autorização."))
-                    .typeStyle(.row).foregroundStyle(Palette.ink)
-                Text(String(localized: "As ordens abertas usam \(left.keepText), e \(left.spenderName) só pode gastar \(left.amountText). Autorizar custa a taxa de uma transação."))
-                    .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
-                SecondaryButton(title: String(localized: "Autorizar"), surface: .body, action: action)
-                    .padding(.top, Space.xxs)
-            }
-            .multilineTextAlignment(.leading)
-        }
-        .padding(.top, Space.lg)
-    }
-}

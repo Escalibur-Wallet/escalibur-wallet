@@ -17,7 +17,8 @@ struct TradeReviewFlow: View {
         case limit(LimitOrderRequest)
         /// Cancelar uma ordem aberta, pelo jeito escolhido.
         case cancel(OpenOrder, OpenOrder.Cancellation)
-        /// Retirar uma autorizacao de token: `approve(spender, 0)` (cartao depois da troca que falha e ordem recusada ou que saiu).
+        /// Retirar uma autorizacao de token: `approve(spender, 0)`. Decisao do dono (17/12/2026): nenhuma tela oferece mais
+        /// reduzir nem retirar uma autorizacao (a ultima oferta, a da ordem recusada pela CoW, saiu das ordens abertas).
         case revoke(TradeAllowance)
     }
 
@@ -97,8 +98,6 @@ struct TradeReviewFlow: View {
     @State private var doneNote: String?
     /// A troca imediata enviada, como a rede responde, todas as transacoes do plano.
     @State private var swapOutcome: TradeOutcome = .pending
-    /// F3b: a retirada da autorizacao que a troca que falhou deixou valendo.
-    @State private var revoking: Item?
     @State private var cancellingRefused: Item?
     /// Edicao: a etapa 1 (cancelar a atual) ja saiu, e a etapa da vez e a ordem nova.
     @State private var cancelled = false
@@ -223,40 +222,6 @@ struct TradeReviewFlow: View {
         }
     }
     private var isRevoke: Bool { if case .revoke = kind { return true }; return false }
-    /// B3 (revisao final de 08/12/2026): reduzir ao que as ordens abertas usam tem textos proprios.
-    private var isReduction: Bool { if case .revoke(let allowance) = kind { return !allowance.keep.isZero }; return false }
-    /// C3: a volta da autorizacao do livro ao que as ordens abertas usam.
-    private var isRestore: Bool { if case .revoke(let allowance) = kind { return allowance.restore }; return false }
-    /// C3 (B3): a reducao do token que exige zerar antes (USDT) confirmou e a autorizacao relida ficou abaixo do que as ordens
-    /// abertas usam (o `approve(0)` entrou e o `approve(valor)` nao): o cartao "As ordens abertas ficaram sem autorizacao."
-    @State private var restoreNeeded: TradeAllowance?
-
-    /// O token que exige zerar antes (o USDT da Ethereum) nao reduz para outro valor numa transacao so.
-    private static func zeroFirst(_ allowance: TradeAllowance, chain: Chain) -> Bool {
-        guard case .token(let contract) = allowance.asset.kind, let address = try? EVMAddress(contract),
-              let decimals = UInt8(exactly: allowance.asset.decimals) else { return true }
-        return EVMPlanner.requiresZeroFirstApproval(EVMToken(chain: chain, contract: address, symbol: allowance.asset.symbol, decimals: decimals))
-    }
-
-    /// C3: depois de as transacoes da reducao confirmarem (ou o prazo da espera passar), a autorizacao relida em duas fontes.
-    /// Abaixo do que as ordens abertas usam agora, a volta ao valor delas, nunca mais que a soma.
-    private func checkReductionShort() {
-        guard case .revoke(let allowance) = kind, !allowance.keep.isZero, !allowance.restore,
-              Self.zeroFirst(allowance, chain: item.chain), let engine = TradeEngines.engine(for: item.chain),
-              let account = session.selectedWallet?.account(item.chain), session.selectedWallet?.trades(on: item.chain) == true else { return }
-        let chain = item.chain
-        let sent = ids
-        // As ordens desta carteira, e nao as da que estiver na tela quando a espera acabar (14/12/2026).
-        let walletID = session.selectedWallet?.id
-        Task {
-            for id in sent { _ = await CancellationWait.untilConfirmed(id, chain: chain) }
-            // A regra unica (B6, caca de bugs de 09/12/2026): a ordem com cancelamento enviado ainda conta. Nunca acima do `keep`.
-            let open = SignedOrders.isBookSpender(allowance.spender)
-                ? min(SignedOrders.openTotal(allowance, orders: OpenOrdersBook.shared.orders(for: walletID)), allowance.keep) : 0
-            restoreNeeded = await engine.limitAllowanceShort(account: account, sell: allowance.asset, spender: allowance.spender,
-                                                             spenderName: allowance.spenderName, openTotal: open, ceiling: allowance.keep)
-        }
-    }
 
     /// Os textos de cada etapa, por tipo: troca, ordem limite, cancelamento ou retirada de autorizacao.
     private func text(swap: String, limit: String, cancel: String, revoke: String? = nil) -> String {
@@ -382,7 +347,6 @@ struct TradeReviewFlow: View {
         } message: {
             Text(belowMarket?.text ?? "")
         }
-        .onChange(of: stage) { _, now in if now == .done { checkReductionShort() } }
         .onChange(of: keepsAwake, initial: true) { _, awake in UIApplication.shared.isIdleTimerDisabled = awake }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
         // Auditoria do iOS de 17/12/2026, H4: a etapa 2 desta ordem esta nesta tela; a pergunta da raiz espera ela fechar.
@@ -410,7 +374,6 @@ struct TradeReviewFlow: View {
             if editPending, remindable { LimitRenewalCenter.scheduleEditReminder(afterMinutes: 0) }
         }
         .fullScreenCover(item: $coldSign) { sign in ColdSignFlow(model: sign) }
-        .sheet(item: $revoking) { next in TradeReviewFlow(item: next) { _ in revoking = nil } }
         // A folha "Remover contrato desta conta" do aviso de delegacao fica aqui, e nao no botao que some com a marca (A5).
         .removeDelegationHost()
         // O cancelamento na cadeia da ordem que a CoW diz ter recusado: a mesma revisao das ordens abertas.
@@ -559,7 +522,7 @@ struct TradeReviewFlow: View {
         .safeAreaInset(edge: .bottom) {
             PrimaryButton(title: signsOnCold ? String(localized: "Continuar na Escalibur Cold")
                             : text(swap: String(localized: "Confirmar troca"), limit: String(localized: "Criar ordem limite"), cancel: String(localized: "Cancelar a ordem"),
-                                   revoke: isRestore ? String(localized: "Autorizar") : String(localized: "Retirar autorização")),
+                                   revoke: String(localized: "Retirar autorização")),
                           enabled: (plan.map { closedReason($0) == nil } ?? true) && !contractBlocks && !acknowledgementBlocks,
                           loading: readsContract && TradeContractReading.waits(contractCard),
                           // Risco alto aceito: laca branca, nunca lima (tela com risco alto nao tem lima).
@@ -589,7 +552,7 @@ struct TradeReviewFlow: View {
             SwapProcessingIndicator(sell: assets.sell, buy: assets.buy, cancelling: isCancel).frame(maxWidth: .infinity)
             Text(isLimit ? sendProgress?.title ?? String(localized: "Enviando a ordem")
                  : text(swap: String(localized: "Enviando a troca"), limit: String(localized: "Enviando a ordem"), cancel: String(localized: "Enviando o cancelamento"),
-                      revoke: isRestore ? String(localized: "Autorizando") : String(localized: "Retirando a autorização"))).typeStyle(.title).foregroundStyle(Palette.ink)
+                      revoke: String(localized: "Retirando a autorização"))).typeStyle(.title).foregroundStyle(Palette.ink)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity).padding(.top, Space.lg)
                 .accessibilityIdentifier("envio-passo")
@@ -682,15 +645,13 @@ struct TradeReviewFlow: View {
                 // A moeda da ordem e o checkmark, girando como uma moeda jogada.
                 CoinFlipBadge(asset: assets.sell)
                 Text(text(swap: String(localized: "Troca enviada"), limit: String(localized: "Ordem limite criada"), cancel: String(localized: "Ordem cancelada"),
-                          revoke: isRestore ? String(localized: "Autorização refeita") : String(localized: "Autorização retirada")))
+                          revoke: String(localized: "Autorização retirada")))
                     .typeStyle(.title).foregroundStyle(Palette.ink).padding(.top, Space.lg)
                     .multilineTextAlignment(.center)
                 Text(doneMessage)
                     .typeStyle(.body).foregroundStyle(Palette.inkSoft).padding(.top, Space.xs)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                // C3: a reducao em duas transacoes deixou as ordens abertas sem autorizacao.
-                if let short = restoreNeeded { AllowanceLeftCard(left: short) { revoking = Item(kind: .revoke(short), chain: item.chain, fiat: nil) } }
                 // A dupla que ficou so na CoW: a 1inch recusou a parte dela, ou nao respondeu com certeza.
                 if isLimit, let doneNote {
                     Text(doneNote)
@@ -817,8 +778,7 @@ struct TradeReviewFlow: View {
         case .limit: return String(localized: "A ordem fica aberta até executar, vencer ou você cancelar.")
         case .cancel(_, .offchain): return String(localized: "A CoW recebeu o pedido. Se um solver já estava executando a ordem, ela ainda pode sair.")
         case .cancel(_, .onchain): return String(localized: "A ordem deixa de valer quando a rede confirmar a transação.")
-        case .revoke: return isReduction ? String(localized: "A autorização fica no valor das ordens abertas quando a rede confirmar.")
-            : String(localized: "A autorização deixa de valer quando a rede confirmar a transação.")
+        case .revoke: return String(localized: "A autorização deixa de valer quando a rede confirmar a transação.")
         }
     }
 
@@ -1657,6 +1617,14 @@ struct TradeReviewFlow: View {
             }
             stage = .done
             portfolio.show(session.selectedWallet, session: session, force: true)
+        } catch let refusal as TradeRefusedForSure where refusal.sessionChanged {
+            // Auditoria 2 de 17/12/2026, item 5: o motor conferiu a sessao logo antes de a ordem so da CoW ir ao livro, e o app
+            // tinha travado depois do toque: nada saiu do aparelho. O mesmo fim do travar antes do envio (acima): a revisao volta
+            // com o aviso, e o dono envia de novo destravado. Nunca a tela de recusa (nao e recusa de vez). Os ids tentados ficam
+            // no registro da troca: a retomada confere a presenca antes de enviar de novo.
+            _ = await dropUnsentOneInch(signing, plan: plan, engine: engine)
+            error = WalletError.locked.errorDescription
+            stage = unsureSigned == nil ? .review : .unsure
         } catch let refusal as TradeRefusedForSure {
             // O cancelamento da etapa 1 recusado: a ordem antiga continua, e o registro da troca sai.
             if item.cancelFirst != nil, !cancelled, case .cancel(let old, _) = kind {

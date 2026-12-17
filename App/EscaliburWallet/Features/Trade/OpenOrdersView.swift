@@ -948,26 +948,9 @@ struct OpenOrdersSection: View {
             }
             .buttonStyle(.plain)
             .accessibilityHint("Ver os detalhes da ordem")
-            // A recusada pela CoW: a outra saida, ao lado do cancelar na cadeia (que fica na folha da ordem).
-            if let allowance = refusedAllowance(order, sell: sell) {
-                SecondaryButton(title: String(localized: "Retirar autorização")) { revoke(allowance, chain: order.chain) }
-                    .padding(.bottom, Space.xs)
-                    .accessibilityIdentifier("ordem-retirar-autorizacao")
-            }
+            // Auditoria 2 de 17/12/2026 (decisao do dono): a recusada pela CoW nao oferece mais "Retirar autorização"; a saida
+            // dela e o cancelamento na cadeia, na folha da ordem. Nenhuma tela oferece reduzir nem retirar uma autorizacao.
         }
-    }
-
-    /// A autorizacao que a ordem recusada pela CoW usa (o token vendido ao VaultRelayer), numa carteira que assina: retirar
-    /// impede a ordem de executar, como o cancelamento na cadeia (M4, 08/12/2026, o mesmo do Android).
-    private func refusedAllowance(_ order: OpenOrder, sell: Asset?) -> TradeAllowance? {
-        guard order.refusedByBook, order.sources == 0, canSign, session.selectedWallet?.trades(on: order.chain) == true else { return nil }
-        return SignedOrders.allowance(of: order, sell: sell)
-    }
-
-    /// A revisao da retirada, com o aviso de que ha ordem aberta que usa a autorizacao (esta, e as outras do mesmo token).
-    private func revoke(_ allowance: TradeAllowance, chain: Chain) {
-        reviewing = TradeReviewFlow.Item(kind: .revoke(allowance), chain: chain, fiat: nil,
-                                         allowanceInUse: SignedOrders.usedByOpenOrder(allowance, orders: OpenOrdersBook.shared.orders(for: session.selectedWallet?.id)))
     }
 
     // MARK: Detalhes
@@ -1079,15 +1062,6 @@ struct OpenOrdersSection: View {
         } bottom: {
             if cancellable {
                 VStack(spacing: Space.sm) {
-                    // A recusada pela CoW: retirar a autorizacao, ao lado do cancelar na cadeia.
-                    if !isPair, let allowance = refusedAllowance(order, sell: sell) {
-                        SecondaryButton(title: String(localized: "Retirar autorização")) {
-                            detail = nil
-                            // Depois que a folha sai: uma revisao por cima da folha que fecha derruba a revisao.
-                            Task { try? await Task.sleep(for: .milliseconds(700)); revoke(allowance, chain: order.chain) }
-                        }
-                        .accessibilityIdentifier("ordem-retirar-autorizacao-folha")
-                    }
                     // A gemea no outro livro: uma ordem nova, pela revisao de sempre, com o aceite das duas ordens.
                     if let twin, let title = LimitTwinOffer.title(for: twin.venue) {
                         SecondaryButton(title: title) { startTwin(twin.order, cancellable: cancellable) }
