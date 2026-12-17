@@ -5911,5 +5911,121 @@
     "zh-Hans": "取消已发送",
     "vi": "Đã gửi lệnh hủy",
     "ar": "أُرسلت الإلغاءات"
+  },
+  "A tela do lote ficou parada e foi fechada. Nada foi assinado depois disso; confira de novo.": {
+    "en": "The batch screen sat idle and was closed. Nothing was signed after that; check again.",
+    "es": "La pantalla del lote quedó inactiva y se cerró. No se firmó nada después; revisa de nuevo.",
+    "fr": "L'écran du lot est resté inactif et a été fermé. Rien n'a été signé depuis ; vérifiez à nouveau.",
+    "de": "Der Stapel-Bildschirm war inaktiv und wurde geschlossen. Danach wurde nichts signiert; prüfen Sie erneut.",
+    "hi": "बैच स्क्रीन रुकी रही और बंद हो गई। उसके बाद कुछ भी हस्ताक्षरित नहीं हुआ; फिर से जाँचें।",
+    "id": "Layar batch diam terlalu lama dan ditutup. Tidak ada yang ditandatangani sesudahnya; periksa lagi.",
+    "ja": "一括画面が操作されないまま閉じられました。その後は何も署名されていません。もう一度確認してください。",
+    "ko": "일괄 화면이 멈춰 있어 닫혔습니다. 그 후로 서명된 것은 없습니다. 다시 확인하세요.",
+    "tr": "Toplu işlem ekranı boşta kaldı ve kapatıldı. Sonrasında hiçbir şey imzalanmadı; tekrar kontrol edin.",
+    "zh-Hans": "批量页面闲置太久，已关闭。之后没有签署任何内容；请重新核对。",
+    "vi": "Màn hình lô bị bỏ không và đã đóng. Sau đó không có gì được ký; hãy kiểm tra lại.",
+    "ar": "ظلت شاشة الدفعة دون نشاط فأُغلقت. لم يُوقَّع شيء بعد ذلك؛ راجع مرة أخرى."
+  },
+  "Vale até %@": {
+    "en": "Valid until %@",
+    "es": "Válida hasta %@",
+    "fr": "Valable jusqu'au %@",
+    "de": "Gültig bis %@",
+    "hi": "%@ तक मान्य",
+    "id": "Berlaku hingga %@",
+    "ja": "%@ まで有効",
+    "ko": "%@까지 유효",
+    "tr": "%@ tarihine kadar geçerli",
+    "zh-Hans": "有效期至 %@",
+    "vi": "Hiệu lực đến %@",
+    "ar": "صالحة حتى %@"
+  },
+  "Falta confirmar o cancelamento na CoW de %lld ordens": {
+    "pt-BR": {
+      "one": "Falta confirmar o cancelamento na CoW de %lld ordem",
+      "other": "Falta confirmar o cancelamento na CoW de %lld ordens"
+    },
+    "en": {
+      "one": "The CoW cancellation of %lld order still needs your confirmation",
+      "other": "The CoW cancellation of %lld orders still needs your confirmation"
+    },
+    "es": {
+      "one": "Falta confirmar la cancelación en CoW de %lld orden",
+      "other": "Falta confirmar la cancelación en CoW de %lld órdenes"
+    },
+    "fr": {
+      "one": "L'annulation sur CoW de %lld ordre reste à confirmer",
+      "other": "L'annulation sur CoW de %lld ordres reste à confirmer"
+    },
+    "de": {
+      "one": "Die CoW-Stornierung von %lld Order muss noch bestätigt werden",
+      "other": "Die CoW-Stornierung von %lld Orders muss noch bestätigt werden"
+    },
+    "hi": "%lld ऑर्डर का CoW पर रद्दीकरण अभी पुष्टि माँगता है",
+    "id": "Pembatalan di CoW untuk %lld order masih perlu dikonfirmasi",
+    "ja": "%lld 件の注文の CoW でのキャンセルがまだ確認待ちです",
+    "ko": "주문 %lld개의 CoW 취소를 아직 확인해야 합니다",
+    "tr": "%lld emrin CoW iptalinin hâlâ onaylanması gerekiyor",
+    "zh-Hans": "还需确认 %lld 个订单在 CoW 上的取消",
+    "vi": "Còn cần xác nhận lệnh hủy trên CoW của %lld lệnh",
+    "ar": "لا يزال إلغاء %lld أوامر على CoW بحاجة إلى تأكيدك"
+  },
+  "A CoW não recebeu o cancelamento destas ordens, ou não respondeu. Uma assinatura, sem taxa, termina o cancelamento; depois a rede confirma e as novas aparecem para você conferir.": {
+    "en": "CoW did not receive the cancellation of these orders, or did not answer. One signature, with no fee, finishes the cancellation; then the network confirms and the new ones appear for you to check.",
+    "es": "CoW no recibió la cancelación de estas órdenes, o no respondió. Una firma, sin comisión, termina la cancelación; luego la red confirma y las nuevas aparecen para que las revises.",
+    "fr": "CoW n'a pas reçu l'annulation de ces ordres, ou n'a pas répondu. Une signature, sans frais, termine l'annulation ; ensuite le réseau confirme et les nouveaux apparaissent pour que vous les vérifiiez.",
+    "de": "CoW hat die Stornierung dieser Orders nicht erhalten oder nicht geantwortet. Eine Signatur ohne Gebühr schließt die Stornierung ab; danach bestätigt das Netzwerk, und die neuen erscheinen zum Prüfen.",
+    "hi": "CoW को इन ऑर्डर का रद्दीकरण नहीं मिला, या उसने जवाब नहीं दिया। एक हस्ताक्षर, बिना शुल्क, रद्दीकरण पूरा करता है; फिर नेटवर्क पुष्टि करता है और नए ऑर्डर जाँचने के लिए दिखते हैं।",
+    "id": "CoW tidak menerima pembatalan order ini, atau tidak menjawab. Satu tanda tangan, tanpa biaya, menyelesaikan pembatalan; lalu jaringan mengonfirmasi dan order baru muncul untuk Anda periksa.",
+    "ja": "CoW がこれらの注文のキャンセルを受け取っていないか、応答がありません。手数料なしの署名1回でキャンセルが完了し、ネットワークが確認すると新しい注文が表示されます。",
+    "ko": "CoW가 이 주문들의 취소를 받지 못했거나 응답하지 않았습니다. 수수료 없는 서명 한 번으로 취소가 끝나고, 네트워크가 확인하면 새 주문이 나타납니다.",
+    "tr": "CoW bu emirlerin iptalini almadı ya da yanıt vermedi. Ücretsiz tek bir imza iptali tamamlar; ardından ağ onaylar ve yeni emirler kontrol etmeniz için görünür.",
+    "zh-Hans": "CoW 没有收到这些订单的取消，或没有回应。一次无手续费的签名即可完成取消；之后网络确认，新订单就会出现供你核对。",
+    "vi": "CoW chưa nhận được lệnh hủy của các lệnh này, hoặc chưa trả lời. Một chữ ký, không phí, sẽ hoàn tất việc hủy; sau đó mạng xác nhận và các lệnh mới hiện ra để bạn kiểm tra.",
+    "ar": "لم تستلم CoW إلغاء هذه الأوامر، أو لم ترد. توقيع واحد بلا رسوم يُكمل الإلغاء؛ ثم تؤكد الشبكة وتظهر الأوامر الجديدة لتراجعها."
+  },
+  "Na rede: %lld transações, taxa até %@": {
+    "pt-BR": {
+      "one": "Na rede: %lld transação, taxa até %@",
+      "other": "Na rede: %lld transações, taxa até %@"
+    },
+    "en": {
+      "one": "On the network: %lld transaction, fee up to %@",
+      "other": "On the network: %lld transactions, fee up to %@"
+    },
+    "es": {
+      "one": "En la red: %lld transacción, comisión hasta %@",
+      "other": "En la red: %lld transacciones, comisión hasta %@"
+    },
+    "fr": {
+      "one": "Sur le réseau : %lld transaction, frais jusqu'à %@",
+      "other": "Sur le réseau : %lld transactions, frais jusqu'à %@"
+    },
+    "de": {
+      "one": "Im Netzwerk: %lld Transaktion, Gebühr bis %@",
+      "other": "Im Netzwerk: %lld Transaktionen, Gebühr bis %@"
+    },
+    "hi": "नेटवर्क पर: %lld लेन-देन, शुल्क %@ तक",
+    "id": "Di jaringan: %lld transaksi, biaya hingga %@",
+    "ja": "ネットワーク上：取引 %lld 件、手数料は最大 %@",
+    "ko": "네트워크: 거래 %lld건, 수수료 최대 %@",
+    "tr": "Ağda: %lld işlem, ücret en fazla %@",
+    "zh-Hans": "链上：%lld 笔交易，手续费最多 %@",
+    "vi": "Trên mạng: %lld giao dịch, phí tối đa %@",
+    "ar": "على الشبكة: %lld معاملات، والرسوم حتى %@"
+  },
+  "Sem transação na rede, sem taxa": {
+    "en": "No network transaction, no fee",
+    "es": "Sin transacción en la red, sin comisión",
+    "fr": "Aucune transaction sur le réseau, sans frais",
+    "de": "Keine Netzwerktransaktion, keine Gebühr",
+    "hi": "नेटवर्क पर कोई लेन-देन नहीं, कोई शुल्क नहीं",
+    "id": "Tanpa transaksi jaringan, tanpa biaya",
+    "ja": "ネットワーク上の取引なし、手数料なし",
+    "ko": "네트워크 거래 없음, 수수료 없음",
+    "tr": "Ağda işlem yok, ücret yok",
+    "zh-Hans": "无链上交易，无手续费",
+    "vi": "Không có giao dịch trên mạng, không phí",
+    "ar": "لا معاملة على الشبكة، ولا رسوم"
   }
 }

@@ -115,10 +115,20 @@ object RenovarTodas {
      * "Ordem limite"). Com o app na frente, a pergunta de sempre aparece sozinha. Travado, a conferencia para: no proximo
      * destravar, a pergunta e a faixa da lista.
      */
+    /** O aviso agendado agora (um so: o novo substitui o anterior). */
+    private var aviso: kotlinx.coroutines.Job? = null
+
+    /** api-kit 23, M3: o app voltou a frente com o lote aberto: o aviso agendado no fundo sai. */
+    internal fun pararAviso() {
+        aviso?.cancel()
+        aviso = null
+    }
+
     internal fun avisarQuandoPronto(contexto: android.content.Context, antigas: JSONArray) {
         if (antigas.length() == 0) return
         val app = contexto.applicationContext
-        CoroutineScope(Dispatchers.IO).launch {
+        aviso?.cancel()
+        aviso = CoroutineScope(Dispatchers.IO).launch {
             val fim = System.currentTimeMillis() + 30 * 60_000L
             while (System.currentTimeMillis() < fim) {
                 delay(15_000)
@@ -148,11 +158,21 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
     var aceitePreco by remember { mutableStateOf(false) }
     var aceiteDuas by remember { mutableStateOf(false) }
     var saiu by remember { mutableStateOf(false) }
+    // A tela ainda esta na pilha (o fechar que chega depois de ela sair nunca fecha outra tela).
+    val viva = remember { java.util.concurrent.atomic.AtomicBoolean(true) }
+    val pedirPermissao = app.escalibur.wallet.ui.avisos.rememberPermissaoDeNotificar()
+    var avisando by remember { mutableStateOf(false) }
     // Pentest de 15/12/2026, M2: o numero desta tela, dado ao abrir.
     val numero = remember { java.util.UUID.randomUUID().toString() }
 
+    /** Auditoria F7: todo pedido leva o id deste lote; o nucleo recusa o de outra tela. */
+    fun doLote(corpo: JSONObject = JSONObject()): JSONObject = corpo.also { j -> r?.optString("id")?.ifEmpty { null }?.let { j.put("id", it) } }
+
     fun mostrar(novo: JSONObject?) {
         if (novo == null) return
+        // Auditoria P4: um retrato mais velho (o evento que chegou depois da resposta do passo) nunca cobre o mais novo.
+        val antes = r
+        if (antes != null && antes.optString("id") == novo.optString("id") && novo.optInt("versao") < antes.optInt("versao")) return
         // A revisao nova (outro plano) pede as marcas de novo, como no iOS.
         val planoAntes = r?.optJSONObject("criacao")?.optString("plano")
         val planoAgora = novo.optJSONObject("criacao")?.optString("plano")
@@ -172,26 +192,49 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
     fun fechar() {
         if (saiu) return
         saiu = true
+        // api-kit 24: fechar sem nada desta rodada pendente tira o aviso que ela armou (o "Fechar e avisar depois" arma o dele).
+        if (!avisando && r?.optBoolean("armaAviso") != true) RenovarTodas.pararAviso()
         soltar()
         ControleDasOrdens.reler()
-        Navegacao.fechar()
+        if (viva.get()) Navegacao.fechar()
     }
 
-    /** "Fechar e avisar depois": a leitura da prova para, a tela fecha, e o aviso vem quando der para criar as novas. */
+    /**
+     * "Fechar e avisar depois" (auditoria F1): primeiro o nucleo para a leitura da prova e devolve as antigas desta rodada
+     * (com o lote ainda aberto), o aviso e armado no escopo do app, e so entao a tela fecha.
+     */
     fun fecharEAvisar() {
-        if (saiu) return
+        if (saiu || avisando) return
+        avisando = true
         val avisa = r?.optBoolean("avisa") == true
-        escopo.launch {
-            val antigas = runCatching { Api.objeto("ordens.renovarTodas.avisarDepois").optJSONArray("antigas") }.getOrNull()
-            if (avisa && antigas != null) RenovarTodas.avisarQuandoPronto(contexto, antigas)
+        val pedido = doLote()
+        val app = contexto.applicationContext
+        CoroutineScope(Dispatchers.Main).launch {
+            // api-kit 23, L7: a permissao pedida antes de agendar; recusada, a tela fecha sem prometer o aviso.
+            val permitido = avisa && runCatching { pedirPermissao() }.getOrDefault(false)
+            val antigas = runCatching { Api.objeto("ordens.renovarTodas.avisarDepois", pedido).optJSONArray("antigas") }.getOrNull()
+            if (permitido && antigas != null) RenovarTodas.avisarQuandoPronto(app, antigas)
+            fechar()
         }
-        fechar()
     }
     DisposableEffect(Unit) {
         RenovarTodas.abriu()
         onDispose {
+            viva.set(false)
             RenovarTodas.saiu()
-            if (!saiu) soltar()
+            if (!saiu && !avisando) soltar()
+        }
+    }
+    // api-kit 23, M3: o app no fundo com o lote aberto agenda o aviso se sobrou troca desta rodada (depois dos cancelamentos);
+    // de volta a frente, o aviso agendado sai.
+    val noFundo = !Ciclo.primeiroPlano
+    LaunchedEffect(noFundo) {
+        if (!noFundo) { RenovarTodas.pararAviso(); return@LaunchedEffect }
+        val retrato = r ?: return@LaunchedEffect
+        val antigas = retrato.optJSONArray("antigas") ?: return@LaunchedEffect
+        // api-kit 24: so com um envio em curso ou uma troca desta rodada pendente (o nucleo diz), nunca na montagem.
+        if (retrato.optBoolean("avisa") && retrato.optBoolean("armaAviso") && antigas.length() > 0 && Vigia.permitido(contexto)) {
+            RenovarTodas.avisarQuandoPronto(contexto.applicationContext, antigas)
         }
     }
     // M2: a tela viva da sinal de 30 em 30 s; sem sinal por 2 minutos, fora de um passo, o nucleo solta as trocas do lote.
@@ -199,7 +242,7 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
         while (true) {
             delay(30_000)
             if (saiu) break
-            runCatching { Api.objeto("ordens.renovarTodas.retrato") }
+            runCatching { Api.objeto("ordens.renovarTodas.retrato", doLote()) }
         }
     }
     LaunchedEffect(Unit) {
@@ -244,12 +287,25 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
         }
     }
 
+    /**
+     * Auditoria P2: o lote fechou sem esta tela (parada por mais de 2 minutos, o app travado): diz isso e reabre das trocas
+     * gravadas desta rodada, com tudo conferido de novo. Sem nenhuma (nada foi cancelado ainda), so fecha.
+     */
+    fun reabrir(ultimo: JSONObject?) {
+        val antigas = ultimo?.optJSONArray("antigas")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
+        Avisos.mostrar(t("A tela do lote ficou parada e foi fechada. Nada foi assinado depois disso; confira de novo."), Avisos.Tipo.falha)
+        fechar()
+        if (antigas.isNotEmpty()) RenovarTodas.retomar(antigas)
+    }
+
     /** A confirmacao: a passphrase antes (se a carteira tem), depois a biometria ou o PIN, para os planos que a tela mostra. */
     fun confirmar(metodoDaConfirmacao: String, extra: JSONObject, motivo: String, pedidoDaPassphrase: String?, naoSaiu: String) {
         val atual = r ?: return
         if (trabalhando) return
         escopo.launch {
             recusa = null
+            // api-kit 24: a permissao de avisar e pedida no toque do cancelamento, antes do primeiro envio.
+            if (metodoDaConfirmacao == "ordens.renovarTodas.cancelar" && atual.optBoolean("avisa")) runCatching { pedirPermissao() }
             if (atual.optBoolean("semConferencia")) {
                 recusa = t("Esta versão do app não consegue conferir a passphrase desta carteira, e ela não assina aqui. As palavras com a passphrase continuam abrindo a carteira em qualquer carteira BIP-39.")
                 return@launch
@@ -264,13 +320,13 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
                 passphrase?.let { Api.comSegredo("passphrase.entregar", JSONObject(), it.bytes) }
                 if (passphrase != null && !Ciclo.primeiroPlano) return@launch
                 Autorizacao.tentando(motivo) { credencial ->
-                    val pedido = JSONObject(extra.toString()).put("credencial", credencial.json())
+                    val pedido = doLote(JSONObject(extra.toString())).put("credencial", credencial.json())
                     passphrase?.folga?.let { pedido.put("folga", it) }
                     mostrar(Api.comSegredo(metodoDaConfirmacao, pedido, *credencial.partes()))
                 }
             } catch (falha: FalhaDoNucleo) {
-                if (falha.codigo == "troca.semOrdem") { fechar(); return@launch }
-                mostrar(runCatching { Api.objeto("ordens.renovarTodas.retrato") }.getOrNull())
+                if (falha.codigo == "troca.semOrdem") { reabrir(atual); return@launch }
+                mostrar(runCatching { Api.objeto("ordens.renovarTodas.retrato", doLote()) }.getOrNull())
                 recusa = when (falha.codigo) {
                     "passphrase.errada" -> t("A passphrase não confere. Nada foi assinado. Escreva igual ao que você anotou: maiúscula, acento e espaço contam.")
                     "passphrase.espera" -> t("Muitas passphrases erradas. Tente de novo às %@.", Formato.relogio(Date(falha.dados.optDouble("ate", 0.0).toLong())))
@@ -288,16 +344,31 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
 
     fun passo(metodoDoPasso: String) {
         if (trabalhando) return
+        val antes = r
         escopo.launch {
             recusa = null
             trabalhando = true
             try {
-                mostrar(Api.objeto(metodoDoPasso))
+                mostrar(Api.objeto(metodoDoPasso, doLote()))
             } catch (_: FalhaDoNucleo) {
-                fechar()
+                reabrir(antes)
             } finally {
                 trabalhando = false
             }
+        }
+    }
+
+    // Auditoria F5: a revisao das novas so conta como vista quando aparece aqui (o plano e a vez dela).
+    val planoNaTela = if (etapa == "criar") r?.optJSONObject("criacao")?.optString("plano") else null
+    val vezNaTela = r?.optJSONObject("criacao")?.optInt("vez") ?: -1
+    LaunchedEffect(planoNaTela, vezNaTela) {
+        val plano = planoNaTela ?: return@LaunchedEffect
+        repeat(10) {
+            val marcado = runCatching {
+                Api.objeto("ordens.renovarTodas.mostrou", doLote(JSONObject().put("plano", plano).put("vez", vezNaTela))).optBoolean("marcado")
+            }.getOrDefault(false)
+            if (marcado) return@LaunchedEffect
+            delay(500)
         }
     }
 
@@ -344,16 +415,29 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
                 "cancelar" -> {
                     val c = atual?.optJSONObject("cancelamento")
                     val ordens = c?.optInt("cancelar") ?: 0
-                    BotaoPrimario(t("Cancelar as %lld ordens", ordens), ligado = ordens > 0, carregando = ocupado) {
+                    val reenvio = c?.optBoolean("reenvio") == true
+                    // api-kit 23, L1: o motivo da biometria com varias redes diz o total de ordens e de redes.
+                    val redesDoCancelamento = c?.optJSONArray("redes")?.length() ?: 0
+                    val nasDuasNoCancelamento = c?.optJSONArray("redes")?.let { a -> (0 until a.length()).sumOf { a.optJSONObject(it)?.optInt("nasDuas") ?: 0 } } ?: 0
+                    // api-kit 24: N linhas, M delas nos dois livros, R redes; sem par nos dois livros, a frase curta.
+                    val motivoDoCancelamento = when {
+                        redesDoCancelamento <= 1 -> t("Cancelar as ordens")
+                        nasDuasNoCancelamento > 0 -> t("Cancelar %lld ordens (%lld nos dois livros) em %lld redes", ordens, nasDuasNoCancelamento, redesDoCancelamento)
+                        else -> t("Cancelar %lld ordens em %lld redes", ordens, redesDoCancelamento)
+                    }
+                    BotaoPrimario(if (reenvio) t("Cancelar na CoW") else t("Cancelar as %lld ordens", ordens), ligado = ordens > 0, carregando = ocupado) {
                         val plano = c?.optString("plano") ?: return@BotaoPrimario
-                        confirmar("ordens.renovarTodas.cancelar", JSONObject().put("plano", plano), t("Cancelar as ordens"),
+                        confirmar("ordens.renovarTodas.cancelar", JSONObject().put("plano", plano), motivoDoCancelamento,
                                   t("Para cancelar as ordens de %@, digite a passphrase. Depois vem a biometria ou o PIN, como sempre.",
                                     atual?.optString("nomeDaCarteira") ?: ""),
                                   t("O cancelamento não saiu. A ordem continua aberta."))
                     }
+                    // F6 e api-kit 23, L3: segue para as novas ja liberadas; as que esperam a CoW ficam gravadas para depois.
+                    if (reenvio) BotaoTerciario(t("Criar as prontas agora"), Modifier.fillMaxWidth()) { passo("ordens.renovarTodas.pularReenvio") }
                 }
                 "andamento" -> if (podeFecharNoAndamento) {
-                    BotaoTerciario(t("Fechar e avisar depois"), Modifier.fillMaxWidth()) { fecharEAvisar() }
+                    // api-kit 23, L7: a carteira sem aviso do sistema (com passphrase) nao promete o aviso.
+                    BotaoTerciario(if (atual?.optBoolean("avisa") == true) t("Fechar e avisar depois") else t("Fechar"), Modifier.fillMaxWidth()) { fecharEAvisar() }
                 }
                 "criar" -> {
                     val c = atual?.optJSONObject("criacao")
@@ -365,9 +449,16 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
                         val plano = c?.optString("plano") ?: return@BotaoPrimario
                         // As marcas vao pelo id de cada linha abaixo do preco: o nucleo confere que todas estao aqui.
                         val aceites = if (precisaPreco && aceitePreco) c?.optJSONArray("abaixo") ?: JSONArray() else JSONArray()
+                        val redesDaCriacao = c?.optJSONArray("redes")?.length() ?: 0
+                        val nasDuas = c?.optJSONArray("redes")?.let { a -> (0 until a.length()).sumOf { a.optJSONObject(it)?.optInt("nasDuas") ?: 0 } } ?: 0
                         confirmar("ordens.renovarTodas.criar",
                                   JSONObject().put("plano", plano).put("aceites", aceites).put("duas", precisaDuas && aceiteDuas),
-                                  t("Criar as ordens novas"), null, t("A ordem não saiu. Nada foi debitado."))
+                                  when {
+                                      redesDaCriacao <= 1 -> t("Criar as ordens novas")
+                                      nasDuas > 0 -> t("Criar %lld ordens novas (%lld nos dois livros) em %lld redes", novas, nasDuas, redesDaCriacao)
+                                      else -> t("Criar %lld ordens novas em %lld redes", novas, redesDaCriacao)
+                                  },
+                                  null, t("A ordem não saiu. Nada foi debitado."))
                     }
                 }
                 "enviando" -> BotaoPrimario(t("Enviando…"), ligado = false, carregando = true) {}
@@ -438,6 +529,11 @@ private fun LinhaDoLote(l: JSONObject) {
             l.opcional("nota")?.let {
                 Text(it, style = estilo(Tipo.nota), color = if (l.optBoolean("cautela")) Paleta.cautela else Paleta.tintaApagada)
             }
+            // Auditoria F4: o fim de verdade da ordem nova, com data e hora.
+            if (l.has("valeAte") && !l.isNull("valeAte")) {
+                val fim = Date(l.optDouble("valeAte").toLong())
+                Text(t("Vale até %@", Formato.diaLongo(fim) + ", " + Formato.relogio(fim)), style = estilo(Tipo.nota), color = Paleta.tintaApagada)
+            }
         }
         if (l.has("vence") && !l.isNull("vence")) {
             Text(vencimento(l.optDouble("vence").toLong()), style = estilo(Tipo.nota), color = Paleta.tintaSuave, textAlign = TextAlign.End)
@@ -474,6 +570,17 @@ private fun ordens(n: Int) = t("%lld ordens", n)
 
 @Composable
 private fun ColumnScope.RevisaoDoCancelamentoEmLote(c: JSONObject) {
+    if (c.optBoolean("reenvio")) {
+        // Auditoria F6: a CoW nao recebeu (ou nao confirmou) o cancelamento destas: termina aqui, numa assinatura sem taxa.
+        Text(t("Falta confirmar o cancelamento na CoW de %lld ordens", c.optInt("cancelar")), style = estilo(Tipo.cabecalho), color = Paleta.tinta)
+        Text(t("A CoW não recebeu o cancelamento destas ordens, ou não respondeu. Uma assinatura, sem taxa, termina o cancelamento; depois a rede confirma e as novas aparecem para você conferir."),
+             style = estilo(Tipo.corpo), color = Paleta.tintaSuave)
+        Cartao {
+            val redes = c.optJSONArray("redes") ?: JSONArray()
+            LinhasDeRotuloEValor((0 until redes.length()).mapNotNull { redes.optJSONObject(it) }.map { it.optString("nome") to ordens(it.optInt("cancelar")) })
+        }
+        return
+    }
     Text(t("As ordens antigas de todas as redes são canceladas numa confirmação só: as da CoW por assinatura, sem taxa; as da 1inch numa transação por rede, com a taxa da rede. Assim que a rede confirmar cada cancelamento, as novas aparecem para você conferir e criar."),
          style = estilo(Tipo.corpo), color = Paleta.tintaSuave)
     // As contas em ORDENS (nota 9 do Kit).
@@ -580,11 +687,16 @@ private fun ColumnScope.RevisaoDasNovas(c: JSONObject, aceitePreco: Boolean, aoM
         val rede = redes.optJSONObject(i) ?: continue
         Column(verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
             TituloDaSecao(rede.optString("nome"), t("%lld ordens novas", rede.optInt("novas")))
+            // Auditoria F3: as transacoes na rede e a taxa maxima (so mensagens da CoW: sem transacao e sem taxa).
+            Text(rede.opcional("taxa")?.let { t("Na rede: %lld transações, taxa até %@", rede.optInt("transacoes"), it) } ?: t("Sem transação na rede, sem taxa"),
+                 style = estilo(Tipo.nota), color = Paleta.tintaSuave)
             val lista = rede.optJSONArray("ordens") ?: JSONArray()
             var todas by remember(lista) { mutableStateOf(false) }
             for (j in 0 until if (todas) lista.length() else minOf(lista.length(), 5)) {
                 val ordem = lista.optJSONObject(j) ?: continue
                 ordem.optJSONObject("linha")?.let { LinhaDoLote(it) }
+                val autorizacoes = ordem.optJSONArray("autorizacoes") ?: JSONArray()
+                for (k in 0 until autorizacoes.length()) Text(autorizacoes.optString(k), style = estilo(Tipo.nota), color = Paleta.tinta)
                 if (ordem.optBoolean("abaixo")) Text(t("Abaixo do preço de agora"), style = estilo(Tipo.rotulo), color = Paleta.cautela)
                 // Pentest de 15/12/2026, A4: os avisos do plano desta ordem, ja traduzidos pelo nucleo.
                 val avisos = ordem.optJSONArray("avisos") ?: JSONArray()
@@ -655,10 +767,11 @@ private fun ColumnScope.ResumoDoLote(r: JSONObject) {
         LinhasDeRotuloEValor(linhas)
     }
     val redes = r.optJSONArray("redes") ?: JSONArray()
-    if (redes.length() > 1) {
+    if (redes.length() > 1 || (0 until redes.length()).any { redes.optJSONObject(it)?.optInt("esperando") ?: 0 > 0 }) {
         Cartao {
             LinhasDeRotuloEValor((0 until redes.length()).mapNotNull { redes.optJSONObject(it) }.map { rede ->
-                rede.optString("nome") to t("Criadas") + ": " + "${rede.optInt("recriadas")}/${rede.optInt("canceladas")}"
+                rede.optString("nome") to t("Criadas") + ": " + "${rede.optInt("recriadas")}/${rede.optInt("canceladas")}" +
+                    (if (rede.optInt("esperando") > 0) " · " + t("Ainda confirmando o cancelamento") + ": " + ordens(rede.optInt("esperando")) else "")
             })
         }
     }

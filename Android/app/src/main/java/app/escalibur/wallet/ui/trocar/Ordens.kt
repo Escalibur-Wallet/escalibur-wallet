@@ -128,12 +128,16 @@ fun OrdensAbertas(soComOrdens: Boolean, modifier: Modifier = Modifier) {
         FaixaDeRecriar(o?.recriar)
         // Item 10 da API do Kit: a troca que o lote tirou sem criar a nova fica dita aqui, com o motivo, ate o dono dispensar.
         val escopoDaSolta = rememberCoroutineScope()
+        // api-kit 23, M4: sob "N ordens não foram renovadas"; cada uma com o motivo e "Dispensar" (o "Criar de novo" so viria com
+        // a antiga provada cancelada, e nenhum veredito de retirada de hoje e esse).
+        val quantasSoltas = o?.soltas?.size ?: 0
+        if (quantasSoltas > 0) Text(t("%lld ordens não foram renovadas", quantasSoltas), style = estilo(Tipo.cabecalho), color = Paleta.tinta)
         o?.soltas?.forEach { solta ->
             Cartao(Modifier.fillMaxWidth()) {
                 Text(t("A ordem nova não foi criada"), style = estilo(Tipo.linha), color = Paleta.tinta)
                 Text(solta.optString("titulo"), style = estilo(Tipo.nota), color = Paleta.tintaSuave, modifier = Modifier.padding(top = Espaco.xxs))
                 Text(solta.optString("motivo"), style = estilo(Tipo.nota), color = Paleta.cautela, modifier = Modifier.padding(top = Espaco.xxs))
-                BotaoSecundario(t("Entendi"), Modifier.fillMaxWidth().padding(top = Espaco.sm), sobreCartao = true) {
+                BotaoSecundario(t("Dispensar"), Modifier.fillMaxWidth().padding(top = Espaco.sm), sobreCartao = true) {
                     escopoDaSolta.launch {
                         runCatching { Api.objeto("ordens.dispensarSolta", JSONObject().put("id", solta.optString("id"))) }
                         ControleDasOrdens.reler()
