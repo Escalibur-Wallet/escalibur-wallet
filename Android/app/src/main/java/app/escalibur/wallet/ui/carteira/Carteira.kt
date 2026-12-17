@@ -222,7 +222,8 @@ fun TelaDaCarteira() {
             }
             NumeroDoSaldo(total, unidade, ocultar, Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.xxs))
             LinhaDaVariacao(variacao, retrato, unidade, ocultar, Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.xxs))
-            LinhaForaDoTotal(retrato, ocultar)
+            // Sem a linha "≈ ... em N tokens fora do total" sob o total (decisao do dono, 16/12/2026, como no iOS): o total
+            // continua sem eles.
 
             Row(Modifier.fillMaxWidth().padding(horizontal = Espaco.xs).padding(top = Espaco.lg)) {
                 if (!carteira.observacao) {
@@ -357,28 +358,6 @@ private fun LinhaDaVariacaoAgora(variacao: Double, retrato: Retrato, unidade: St
                       Modifier.alignByBaseline(), variacao)
         Text(if (retrato.falhas.isEmpty()) "24h" else t("24h, sem %@", retrato.falhas.joinToString(", ")), style = estilo(Tipo.nota), color = Paleta.tintaApagada,
              modifier = Modifier.alignByBaseline())
-    }
-}
-
-/**
- * O que tem valor e nao entrou no total (tokens que chegaram sozinhos, com preco de uma fonte so): uma linha discreta sob o
- * total, e o toque explica (revisao de 08/12/2026, como no iOS).
- */
-@Composable
-private fun LinhaForaDoTotal(retrato: Retrato, oculto: Boolean) {
-    if (oculto || retrato.tokensForaDoTotal <= 0 || retrato.valorForaDoTotal < 0.01) return
-    var explicando by remember { mutableStateOf(false) }
-    val valor = Formato.valor(retrato.valorForaDoTotal, retrato.moeda)
-    Text(if (retrato.tokensForaDoTotal == 1) t("≈ %@ em 1 token fora do total", valor)
-         else t("≈ %@ em %lld tokens fora do total", valor, retrato.tokensForaDoTotal),
-         style = estilo(Tipo.nota), color = Paleta.tintaApagada,
-         modifier = Modifier.padding(horizontal = Espaco.margem).heightIn(min = 28.dp).clickable { explicando = true }.wrapContentHeight(Alignment.CenterVertically))
-    if (explicando) {
-        AlertaDoIos(
-            t("Fora do total"),
-            t("Tokens que chegaram sem você pedir têm preço de uma fonte só. O valor deles é uma estimativa e não entra no total. Eles ficam em Outros tokens."),
-            cancelar = BotaoDeAlerta(t("OK"), acao = { explicando = false }), acoes = emptyList(), aoFechar = { explicando = false },
-        )
     }
 }
 

@@ -13,8 +13,6 @@ struct WalletHomeView: View {
     @State private var switching = false
     @State private var addingWallet = false
     @State private var receiving = false
-    /// A explicacao da linha "fora do total".
-    @State private var explainingOutside = false
     @State private var backingUp = false
     /// Os ajustes da carteira fria, abertos pelo cartao "Conectada a este iPhone".
     @State private var coldSettings: UUID?
@@ -272,30 +270,7 @@ struct WalletHomeView: View {
 
             changeLine
                 .padding(.horizontal, Space.gutter).padding(.top, Space.xxs)
-            outsideLine
-        }
-    }
-
-    /// O que tem valor e nao entrou no total (tokens que chegaram sozinhos, com preco de uma fonte so): uma linha discreta
-    /// sob o total, e o toque explica (revisao de 08/12/2026).
-    @ViewBuilder
-    private var outsideLine: some View {
-        if !hide, portfolio.outsideCount > 0, portfolio.outsideValue >= 0.01 {
-            let value = Fmt.fiat(portfolio.outsideValue, session.currency)
-            Button { explainingOutside = true } label: {
-                Text(portfolio.outsideCount == 1 ? "≈ \(value) em 1 token fora do total" : "≈ \(value) em \(portfolio.outsideCount) tokens fora do total")
-                    .typeStyle(.note).foregroundStyle(Palette.inkMuted)
-                    .frame(minHeight: 28, alignment: .leading)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .padding(.horizontal, Space.gutter)
-            .accessibilityIdentifier("carteira-fora-do-total")
-            .whiteAlert("Fora do total", isPresented: $explainingOutside) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text("Tokens que chegaram sem você pedir têm preço de uma fonte só. O valor deles é uma estimativa e não entra no total. Eles ficam em Outros tokens.")
-            }
+            // Sem a linha "≈ ... em N tokens fora do total" sob o total (decisao do dono, 16/12/2026): o total continua sem eles.
         }
     }
 
