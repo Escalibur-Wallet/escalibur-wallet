@@ -37,6 +37,20 @@ struct RenewBatchDriverTests {
         var badReferences = false
         /// Pentest de 15/12/2026, A6: a base da prova que a rede nao deu.
         var unknownBase = false
+        /// Build 27: a base que a montagem viu e a referencia assinada perdeu (o recurso de reserva do `sendCancel`).
+        var baseLostAfterPrepare = false
+        /// Build 27: quantas montagens seguidas saem sem a base antes de uma com ela; e quantas vezes a montagem perguntou.
+        var baseMisses = 0
+        var baseAsks = 0
+        func baseKnown() -> Bool {
+            baseAsks += 1
+            if unknownBase { return false }
+            if baseMisses > 0 {
+                baseMisses -= 1
+                return false
+            }
+            return true
+        }
         var oneInchReceipt: TransferStatus? = .confirmed(detail: nil)
         var oneInchBroadcastRefused = false
         var cowAnswer: String = "accepted"   // accepted, refused, uncertain
@@ -76,6 +90,8 @@ struct RenewBatchDriverTests {
         func setPresenceUnknown(_ value: Bool) { presenceUnknown = value }
         func setBadReferences(_ value: Bool) { badReferences = value }
         func setUnknownBase(_ value: Bool) { unknownBase = value }
+        func setBaseLostAfterPrepare(_ value: Bool) { baseLostAfterPrepare = value }
+        func setBaseMisses(_ value: Int) { baseMisses = value }
         func setGone(_ old: String, _ text: String) { gone[old.lowercased()] = text }
         func noteOneInchPlan(_ id: UUID, _ hashes: [String]) { oneInchPlans[id] = hashes }
         func noteCoWPlan(_ id: UUID, _ uids: [String]) { cowPlans[id] = uids }
@@ -122,9 +138,12 @@ struct RenewBatchDriverTests {
         }
         func oneInchCancelReferences(plan: SigningPlan, signed: [SignedTransaction]) async -> [OneInchCancelReference] {
             guard await !s.badReferences, let hashes = await s.oneInchPlans[plan.id] else { return [] }
-            let base: OneInchCancelBase? = await s.unknownBase ? nil : OneInchCancelBase(number: 100, hash: "0x" + String(repeating: "ab", count: 32))
+            let unknown = await s.unknownBase, lostLater = await s.baseLostAfterPrepare
+            let lost = unknown || lostLater
+            let base: OneInchCancelBase? = lost ? nil : OneInchCancelBase(number: 100, hash: "0x" + String(repeating: "ab", count: 32))
             return hashes.map { OneInchCancelReference(orderHash: Hex.decode($0)!, transaction: "0xtx-" + signed[0].id, base: base) }
         }
+        func oneInchCancelBaseKnown(_ plan: SigningPlan) async -> Bool { await s.baseKnown() }
         func planCoWCancel(uids: [String], walletID: UUID) async throws -> SigningPlan {
             let plan = Self.plan(.cancelOrder)
             await s.noteCoWPlan(plan.id, uids)
@@ -1196,18 +1215,55 @@ struct RenewBatchDriverTests {
         #expect(await r.store.nonces == 0)
     }
 
-    @Test("A6: sem a base da prova da 1inch (a rede nao respondeu ao montar): nada gravado, nada cancelado, com o aviso")
+    @Test("A6 e build 27: sem a base da prova da 1inch em nenhuma montagem, a rede para na montagem, antes da senha")
     func unknownBaseRefused() async throws {
         let rows = try B.rows()
         let network = try #require(try B.plan([rows.oneInch, rows.cow], .both).networks.first)
         let r = try Self.rig()
         await r.s.setUnknownBase(true)
-        let prep = try #require(try await r.driver.prepareCancel(network))
-        #expect(await r.driver.executeCancel(prep) == .notSaved(RenewBatchDriver.oneInchBaseUnknown))
+        await #expect(throws: SendEngineError.message(RenewBatchDriver.oneInchBaseUnknown)) {
+            _ = try await r.driver.prepareCancel(network)
+        }
+        #expect(await r.s.baseAsks == RenewBatchDriver.baseAttempts)
         let writes = await r.store.writes
         #expect(await r.store.list.isEmpty)
         #expect(writes == 0)
         #expect(await r.s.events.allSatisfy { !$0.hasPrefix("cow:") && !$0.hasPrefix("1inch:") })
+    }
+
+    @Test("Build 27: a base que falta na primeira montagem e lida de novo; com ela na segunda, a rede segue")
+    func baseRetriedAtPrepare() async throws {
+        let rows = try B.rows()
+        let network = try #require(try B.plan([rows.oneInch], .both).networks.first)
+        let r = try Self.rig()
+        await r.s.setBaseMisses(1)
+        let prep = try #require(try await r.driver.prepareCancel(network))
+        #expect(await r.s.baseAsks == 2)
+        #expect(prep.oneInchCount == 1)
+        guard case .sent(let report) = await r.driver.executeCancel(prep) else { Issue.record("cancelamento"); return }
+        #expect(report.dropped.isEmpty)
+        #expect(await r.s.events.contains("1inch:1"))
+    }
+
+    @Test("Build 27: o bloco da 1inch que chega sem base a assinatura sai sozinho, com o motivo; as outras linhas seguem")
+    func baselessChunkDoesNotBlockOthers() async throws {
+        let rows = try B.rows()
+        for lead in [rows.oneInch, rows.pair] {
+            let network = try #require(try B.plan([lead, rows.cow], .both).networks.first)
+            let r = try Self.rig()
+            await r.s.setBaseLostAfterPrepare(true)
+            let prep = try #require(try await r.driver.prepareCancel(network))
+            guard case .sent(let report) = await r.driver.executeCancel(prep) else { Issue.record("cancelamento"); return }
+            let old = lead.lead.id.lowercased()
+            #expect(report.dropped == [old: RenewBatchDriver.oneInchBaseUnknown])
+            let events = await r.s.events
+            #expect(!events.contains { $0.hasPrefix("1inch:") })
+            #expect(events.contains("cow:1"))
+            // So o registro da linha da CoW foi gravado; nada da linha sem base, nem os nonces dela.
+            let saved = await r.store.list.compactMap { $0.replacement?.oldOrderID.lowercased() }
+            #expect(saved == [rows.cow.lead.id.lowercased()])
+            #expect(await r.store.nonces == 0)
+        }
     }
 
     @Test("A7: a nas duas que chegou so a CoW volta como parcial, com o livro alcancado e o aviso; a que chegou aos dois, inteira")

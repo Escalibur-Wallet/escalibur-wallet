@@ -1030,6 +1030,13 @@ extension EVMTradeEngine {
         return stored.hashes.map { OneInchCancelReference(orderHash: $0, transaction: tx, base: stored.base) }
     }
 
+    /// Build 27 (17/12/2026): o cancelamento da 1inch montado aqui tem a base guardada. Sem o plano guardado: false (a
+    /// referencia tambem nao sairia).
+    public func oneInchCancelBaseKnown(plan: SigningPlan) async -> Bool {
+        guard plan.chain.id == chain.id, let stored = await services.pendingOneInch.cancel(plan.id) else { return false }
+        return stored.base != nil
+    }
+
     /// Transmite o cancelamento e devolve a transacao com a base de cada ordem dele (`oneInchCancels`), que o app grava no
     /// registro e guarda na memoria (`OneInchCancelMemory`) para a prova.
     func submitOneInchCancellation(_ signed: [SignedTransaction], plan: SigningPlan) async throws -> TradeSubmission {

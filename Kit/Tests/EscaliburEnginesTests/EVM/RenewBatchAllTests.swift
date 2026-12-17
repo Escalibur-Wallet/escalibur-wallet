@@ -29,6 +29,7 @@ struct RenewBatchAllTests {
         func oneInchCancelReferences(plan: SigningPlan, signed: [SignedTransaction]) async -> [OneInchCancelReference] {
             await inner.oneInchCancelReferences(plan: plan, signed: signed)
         }
+        func oneInchCancelBaseKnown(_ plan: SigningPlan) async -> Bool { await inner.oneInchCancelBaseKnown(plan) }
         func planCoWCancel(uids: [String], walletID: UUID) async throws -> SigningPlan {
             if prepareFails { throw SendEngineError.message("rede sem resposta") }
             return try await inner.planCoWCancel(uids: uids, walletID: walletID)

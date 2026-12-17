@@ -40,6 +40,78 @@ struct OneInchSlotReadTests {
     }
 }
 
+/// A base do cancelamento da 1inch (`TradeStateReader.cancelBase`, build 27, 17/12/2026): a leitura que falha numa altura passa
+/// para a seguinte; so a ultima falha sobe; a faixa acabada e a discordancia sobre a faixa sobem na hora.
+@Suite("Base do cancelamento da 1inch")
+struct OneInchCancelBaseTests {
+    struct ReadFailure: Error {}
+    final class Reads: @unchecked Sendable {
+        let lock = NSLock()
+        var asked: [UInt64] = []
+        func note(_ number: UInt64) { lock.withLock { asked.append(number) } }
+    }
+
+    static func hash(_ number: UInt64) -> String { "0x" + String(repeating: String(format: "%02x", number % 256), count: 32) }
+
+    @Test("Erro de leitura na primeira altura: a seguinte e usada")
+    func errorThenDeeper() async throws {
+        let reads = Reads()
+        let base = try await TradeStateReader.cancelBase(head: 1_000, depths: [2, 6, 12], slotCount: 2, hashes: { number in
+            reads.note(number)
+            if number == 998 { throw ReadFailure() }
+            return [Self.hash(number), Self.hash(number)]
+        }, words: { _ in [[0, 0], [0, 0]] })
+        #expect(base.number == 994 && base.hash == Self.hash(994))
+        #expect(reads.asked == [998, 994])
+        // A falha na leitura das faixas tambem passa para a altura seguinte.
+        let second = try await TradeStateReader.cancelBase(head: 1_000, depths: [6, 12, 24], slotCount: 1, hashes: { [Self.hash($0), Self.hash($0)] },
+                                                           words: { hash in
+                                                               if hash == Self.hash(994) { throw ReadFailure() }
+                                                               return [[0], [0]]
+                                                           })
+        #expect(second.number == 988)
+    }
+
+    @Test("Todas as alturas falham: o erro sobe")
+    func allDepthsFail() async {
+        await #expect(throws: ReadFailure.self) {
+            _ = try await TradeStateReader.cancelBase(head: 1_000, depths: [2, 6, 12], slotCount: 1, hashes: { _ in throw ReadFailure() },
+                                                      words: { _ in [[0], [0]] })
+        }
+    }
+
+    @Test("Hashes diferentes nas fontes: a altura seguinte")
+    func hashDisagreement() async throws {
+        let base = try await TradeStateReader.cancelBase(head: 1_000, depths: [2, 6, 12], slotCount: 1, hashes: { number in
+            number == 998 ? [Self.hash(1), Self.hash(2)] : [Self.hash(number), Self.hash(number)]
+        }, words: { _ in [[0], [0]] })
+        #expect(base.number == 994)
+    }
+
+    @Test("Faixa acabada e fontes discordando sobre a faixa: sobem na hora, sem procurar mais atras")
+    func verdictsRethrown() async {
+        let reads = Reads()
+        await #expect(throws: OneInchSlotEnded.self) {
+            _ = try await TradeStateReader.cancelBase(head: 1_000, depths: [2, 6, 12], slotCount: 2, hashes: { number in
+                reads.note(number)
+                return [Self.hash(number), Self.hash(number)]
+            }, words: { _ in [[0, 1], [0, 1]] })
+        }
+        #expect(reads.asked == [998])
+        await #expect(throws: TradeStateError.badResponse("faixa da 1inch discorda")) {
+            _ = try await TradeStateReader.cancelBase(head: 1_000, depths: [2, 6, 12], slotCount: 1, hashes: { [Self.hash($0), Self.hash($0)] },
+                                                      words: { _ in [[0], [1]] })
+        }
+    }
+
+    @Test("Ethereum comeca 2 blocos atras; as redes de blocos rapidos, 6")
+    func depthsPerChain() {
+        #expect(TradeStateReader.baseDepths(.ethereum) == [2, 6, 12])
+        #expect(TradeStateReader.baseDepths(.bnb) == [6, 12, 24])
+        #expect(TradeStateReader.baseDepths(.base) == [6, 12, 24])
+    }
+}
+
 /// A prova do cancelamento da 1inch sem estado historico (revisao de 07/12/2026): recibo nas duas fontes, bloco definitivo,
 /// base e bloco do cancelamento na cadeia que vale, e nenhum `OrderFilled` da ordem desde a base.
 @Suite("Prova do cancelamento da 1inch")

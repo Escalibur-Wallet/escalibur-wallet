@@ -140,6 +140,9 @@ public protocol RenewBatchNetwork: Sendable {
     func planOneInchCancel(_ orders: [OpenOrder], walletID: UUID, nonceQueue: PendingNonceQueue?) async throws -> SigningPlan
     /// A transacao e a base de cada ordem do cancelamento da 1inch ja assinado (`TradeEngine.oneInchCancelReferences`).
     func oneInchCancelReferences(plan: SigningPlan, signed: [SignedTransaction]) async -> [OneInchCancelReference]
+    /// Build 27 (17/12/2026): o cancelamento da 1inch montado (`planOneInchCancel`) tem a base da prova? Lido antes de
+    /// qualquer assinatura (`TradeEngine.oneInchCancelBaseKnown`).
+    func oneInchCancelBaseKnown(_ plan: SigningPlan) async -> Bool
     func planCoWCancel(uids: [String], walletID: UUID) async throws -> SigningPlan
     func submitCoWCancel(_ signed: [SignedTransaction], plan: SigningPlan) async -> CoWOffchainCancelOutcome
     /// Transmite um plano assinado (o cancelamento da 1inch, ou uma ordem nova): `TradeEngine.submit`. Pentest de 15/12/2026,
@@ -217,6 +220,9 @@ public struct EngineRenewBatchNetwork: RenewBatchNetwork {
     }
     public func oneInchCancelReferences(plan: SigningPlan, signed: [SignedTransaction]) async -> [OneInchCancelReference] {
         await engine.oneInchCancelReferences(plan: plan, signed: signed)
+    }
+    public func oneInchCancelBaseKnown(_ plan: SigningPlan) async -> Bool {
+        await engine.oneInchCancelBaseKnown(plan: plan)
     }
     public func planCoWCancel(uids: [String], walletID: UUID) async throws -> SigningPlan {
         try await engine.planCoWOffchainCancellation(walletID: walletID, account: account, uids: uids)
@@ -491,6 +497,8 @@ public enum RenewOldOrderState: String, Codable, Sendable, CaseIterable {
         ("pairCancelNotSent", RenewBatchDriver.pairCancelNotSent, .open),
         ("lockedNotSent", RenewBatchDriver.lockedNotSent, .open),
         ("pairLockedNotSent", RenewBatchDriver.pairLockedNotSent, .open),
+        // Build 27: o bloco da 1inch sem a base na assinatura nao saiu (nada da linha foi gravado nem enviado).
+        ("oneInchBaseUnknown", RenewBatchDriver.oneInchBaseUnknown, .open),
         ("cowStillOpenNotice", RenewBatchDriver.cowStillOpenNotice, .open),
         ("oldEnded", RenewBatchDriver.oldEnded, .ended),
         ("pairCoWEnded", RenewBatchDriver.pairCoWEnded, .ended),
@@ -538,6 +546,9 @@ public struct RenewBatchDriver: Sendable {
     static let cowRefused = kitText("A CoW não aceitou o cancelamento desta ordem, e nada foi criado no lugar. Confira na lista de ordens abertas se ela ainda está lá.")
     static let cowStillOpenNotice = kitText("A CoW não mostrou o cancelamento desta ordem, e nada foi criado no lugar. Confira na lista de ordens abertas se ela ainda está lá.")
     /// Pentest de 15/12/2026, A6: a base da prova do cancelamento da 1inch nao foi lida. O lote nao cancela sem ela.
+    /// Build 27: as montagens do cancelamento da 1inch ate ter a base da prova, e a pausa entre elas.
+    static let baseAttempts = 3
+    static let baseRetryPause: Duration = .seconds(2)
     static let oneInchBaseUnknown = kitText("Não deu para ler a rede para a conferência do cancelamento. Nada foi cancelado. Tente de novo.")
     /// Pentest de 15/12/2026, A2: uma linha do lote ganhou um registro de troca enquanto o lote era montado.
     static let recordConflict = kitText("A renovação de uma destas ordens começou em outra tela enquanto o lote era montado. Nada foi cancelado. Monte o lote de novo.")
@@ -674,9 +685,21 @@ public struct RenewBatchDriver: Sendable {
         var queue = await deps.nonceQueue(plan.chain.id)
         for (index, chunk) in plan.oneInchCancels.enumerated() where !chunk.isEmpty {
             // A consulta pelo hash da 1inch (a ordem sem o registro local) espera a vez com a paciencia do lote (15/12/2026).
-            let built = try await OneInchRateLimiter.$patience.withValue(.patient) {
-                try await network.planOneInchCancel(chunk, walletID: walletID, nonceQueue: queue)
+            // Build 27 (17/12/2026): sem a base da prova (a rede nao respondeu a leitura dela), o bloco e montado de novo, ate
+            // `baseAttempts` vezes, com `baseRetryPause` entre elas; sem base na ultima, a rede para AQUI, antes da senha, com o
+            // motivo. Antes, a falta so aparecia depois da assinatura, e a rede inteira saia sem nada cancelado.
+            var built: SigningPlan?
+            for attempt in 1...Self.baseAttempts {
+                let plan = try await OneInchRateLimiter.$patience.withValue(.patient) {
+                    try await network.planOneInchCancel(chunk, walletID: walletID, nonceQueue: queue)
+                }
+                if await network.oneInchCancelBaseKnown(plan) {
+                    built = plan
+                    break
+                }
+                if attempt < Self.baseAttempts { await deps.sleep(Self.baseRetryPause) }
             }
+            guard let built else { throw SendEngineError.message(Self.oneInchBaseUnknown) }
             parts.append(RenewCancelPart(venue: .oneInch, orders: chunk, plan: built))
             if let last = built.transactions.compactMap({ $0 as? EVMTransaction }).last {
                 queue = PendingNonceQueue(nextNonce: last.nonce + 1,
@@ -728,18 +751,35 @@ public struct RenewBatchDriver: Sendable {
         }
         // As referencias da 1inch das transacoes ASSINADAS: cada ordem do bloco tem a sua, ou nada sai.
         var references: [OneInchCancelReference] = []
+        // Pentest de 15/12/2026, A6: sem a base (a rede nao respondeu ao montar), a prova nunca sai, e a linha ficaria com a
+        // antiga cancelada e a nova presa. Build 27 (17/12/2026): a montagem ja recusa a rede sem base (`prepareCancel`); se
+        // ainda assim um bloco chega aqui sem ela, so ele e os blocos da 1inch seguintes (os nonces deles ficariam a frente de
+        // um buraco) saem do lote, sem registro gravado e sem envio, com o motivo; o resto da rede segue.
+        var baseless = Set<String>()
         for (part, slice) in zip(prep.parts, slices) where part.venue == .oneInch {
             let found = await network.oneInchCancelReferences(plan: part.plan, signed: slice)
             let wanted = Set(part.orders.map { $0.id.lowercased() })
             guard Set(found.map(\.hashText)) == wanted else { return .notSaved(Self.noReferences) }
-            // Pentest de 15/12/2026, A6: sem a base (a rede nao respondeu ao montar), a prova nunca sai, e o lote ficaria com a
-            // antiga cancelada e a nova presa. Nada e gravado nem enviado.
-            guard found.allSatisfy({ $0.base != nil }) else { return .notSaved(Self.oneInchBaseUnknown) }
+            guard baseless.isEmpty, found.allSatisfy({ $0.base != nil }) else {
+                baseless.formUnion(wanted)
+                continue
+            }
             references += found
+        }
+        // As linhas desses blocos (a antiga da 1inch, ou a da CoW do par cuja 1inch esta neles): fora da gravacao e do envio.
+        let baselessRows = Set(prep.network.records.compactMap { record -> String? in
+            guard let replacement = record.replacement,
+                  let hash = (replacement.oldVenue == .oneInch ? replacement.oldOrderID : replacement.oneInchHash)?.lowercased(),
+                  baseless.contains(hash) else { return nil }
+            return replacement.oldOrderID.lowercased()
+        })
+        let savedRecords = prep.network.records.filter { record in
+            guard let old = record.replacement?.oldOrderID.lowercased() else { return true }
+            return !baselessRows.contains(old)
         }
         // 2. TODOS os registros numa gravacao so, com as referencias da 1inch e a marca do fora da cadeia (o planejador ja pos).
         if prep.savesRecords {
-            var records = prep.network.records
+            var records = savedRecords
             for reference in references {
                 for record in records {
                     guard let old = record.replacement?.oldOrderID else { continue }
@@ -783,8 +823,8 @@ public struct RenewBatchDriver: Sendable {
             // Editar, o Renovar e o Cancelar delas somem enquanto o lote cuida delas.
             await deps.afterSaved(prep.network.chain.id, mine.sorted(), [])
         }
-        // 3. Os nonces das transacoes da 1inch, antes de qualquer transmissao.
-        for (part, slice) in zip(prep.parts, slices) where part.venue == .oneInch {
+        // 3. Os nonces das transacoes da 1inch, antes de qualquer transmissao (os blocos sem base, que nao saem, ficam fora).
+        for (part, slice) in zip(prep.parts, slices) where part.venue == .oneInch && baseless.isDisjoint(with: part.orders.map { $0.id.lowercased() }) {
             do { try await deps.recordNonces(part.plan, slice) } catch {
                 if prep.savesRecords {
                     let olds = prep.network.records.compactMap(\.replacement?.oldOrderID)
@@ -818,6 +858,8 @@ public struct RenewBatchDriver: Sendable {
         for (part, slice) in zip(prep.parts, slices) where part.venue == .oneInch {
             let hashes = part.orders.map { $0.id.lowercased() }
             oneInchIndex += 1
+            // Build 27: o bloco sem a base nao sai (nada dele foi gravado, nem os nonces).
+            if !baseless.isDisjoint(with: hashes) { continue }
             if stopped {
                 notBroadcast.formUnion(hashes)
                 if report.locked { lockedOneInch.formUnion(hashes) }
@@ -902,8 +944,9 @@ public struct RenewBatchDriver: Sendable {
         // As linhas cuja 1inch falhou, ou nao saiu: registro fora, e nada da linha foi cancelado (a da CoW do par nunca sai sem
         // a 1inch confirmada, correcao A).
         var dropped: [String: String] = [:]
+        for old in baselessRows { dropped[old] = Self.oneInchBaseUnknown }
         for record in prep.network.records {
-            guard let replacement = record.replacement,
+            guard let replacement = record.replacement, !baselessRows.contains(replacement.oldOrderID.lowercased()),
                   let hash = (replacement.oldVenue == .oneInch ? replacement.oldOrderID : replacement.oneInchHash)?.lowercased() else { continue }
             let pair = RenewOffchainMarker.isPair(replacement)
             if failedOneInch.contains(hash) {

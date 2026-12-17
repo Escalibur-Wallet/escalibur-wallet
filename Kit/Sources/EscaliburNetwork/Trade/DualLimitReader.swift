@@ -485,8 +485,15 @@ extension TradeStateReader {
 
     /// A base do cancelamento (`OneInchCancelBase`): um bloco um pouco atras do ultimo das duas fontes, com o mesmo hash
     /// nas duas, em que a faixa de cada ordem tem o bit 0 desligado nas duas (`eth_call` fixado pelo hash, EIP-1898). Com
-    /// o bit 0 ligado nas duas, a ordem ja acabou (`OneInchSlotEnded`); fontes discordando, erro. Ate 3 tentativas, cada uma
-    /// mais atras.
+    /// o bit 0 ligado nas duas, a ordem ja acabou (`OneInchSlotEnded`); fontes discordando sobre a faixa, erro. Ate 3
+    /// tentativas, cada uma mais atras (`baseDepths`).
+    ///
+    /// Build 27 (17/12/2026): a leitura que falha numa altura (o no balanceado da BNB Chain sem o bloco `head-2`, "header not
+    /// found"; um operador sem resposta) passa para a altura seguinte, mais atras, e so a ultima falha sobe. Antes, o primeiro
+    /// erro saia da funcao, e o "Renovar todas" nas duas recusava a rede inteira depois da assinatura. A base mais antiga so
+    /// alarga a faixa que a prova confere (`OneInchCancelProver`: nenhum `OrderFilled` de base+1 ate o bloco do cancelamento):
+    /// e o lado seguro. As faixas de todas as ordens vao num lote JSON-RPC so por fonte, fixado no mesmo hash, quando todas as
+    /// fontes da rede aceitam lote; senao, uma a uma, como antes.
     public func oneInchCancelBase(chain: Chain, owner: EVMAddress, slots: [UInt64]) async throws -> OneInchCancelBase {
         guard OneInchProtocol.deployed(chain), !slots.isEmpty, slots.allSatisfy(OneInchNonces.slotRange.contains) else {
             throw TradeStateError.badResponse("faixa da 1inch")
@@ -495,28 +502,94 @@ extension TradeStateReader {
         let latest = try await collect(providers, count: 2, what: "eth_blockNumber") { provider in
             try Self.hex(try await self.rpc(provider, chain: chain, "eth_blockNumber", [], as: String.self)).uint64 ?? 0
         }
-        guard let head = latest.map(\.1).min(), head > 16 else { throw TradeStateError.badResponse("eth_blockNumber") }
-        for back in [UInt64(2), 6, 12] {
+        guard let head = latest.map(\.1).min(), head > 32 else { throw TradeStateError.badResponse("eth_blockNumber") }
+        let batched = await batchesSupported(chain)
+        let proof = LiveOneInchProof(reader: self, chain: chain)
+        return try await Self.cancelBase(head: head, depths: Self.baseDepths(chain), slotCount: slots.count,
+                                         hashes: { try await proof.blockHashes($0) },
+                                         words: { hash in
+                                             try await self.slotWords(chain: chain, providers: providers, owner: owner, slots: slots,
+                                                                      blockHash: hash, batched: batched)
+                                         })
+    }
+
+    /// A procura da base por altura (`oneInchCancelBase`), com as leituras de fora: `hashes`, o hash do bloco em cada fonte;
+    /// `words`, a palavra de cada faixa naquele hash (`[fonte][faixa]`). A falha de leitura numa altura passa para a
+    /// seguinte; o bloco de hashes diferentes tambem. A faixa acabada (`OneInchSlotEnded`) e as fontes discordando sobre a
+    /// faixa no mesmo bloco sobem na hora. Nenhuma altura deu: sobe a ultima falha.
+    static func cancelBase(head: UInt64, depths: [UInt64], slotCount: Int, hashes: @Sendable (UInt64) async throws -> [String],
+                           words: @Sendable (String) async throws -> [[BigUInt]]) async throws -> OneInchCancelBase {
+        var lastFailure: Error = TradeStateError.badResponse("bloco da base")
+        for back in depths where head > back {
             let number = head - back
-            let hashes = try await LiveOneInchProof(reader: self, chain: chain).blockHashes(number)
-            guard Set(hashes).count == 1, let hash = hashes.first else { continue }
-            for slot in slots {
-                let params = try Self.bitInvalidatorCall(owner: owner, slot: slot, block: "")
-                let pinned = [params[0], JSONValue.object(["blockHash": .string(hash)])]
-                let words = try await collect(providers, count: 2, what: "bitInvalidatorForOrder") { provider in
-                    let text = try await self.rpc(provider, chain: chain, "eth_call", pinned, as: String.self)
-                    guard let bytes = Hex.decode(text.hasPrefix("0x") ? String(text.dropFirst(2)) : text), bytes.count == 32 else {
-                        throw TradeStateError.badResponse("bitInvalidatorForOrder")
-                    }
-                    return BigUInt(bigEndian: bytes)
-                }.map(\.1)
-                let bits = Set(words.map { $0 % 2 })
-                guard bits.count == 1 else { throw TradeStateError.badResponse("faixa da 1inch discorda") }
-                if bits.first == 1 { throw OneInchSlotEnded() }
+            do {
+                let read = try await hashes(number)
+                guard read.count >= 2, Set(read).count == 1, let hash = read.first else {
+                    lastFailure = TradeStateError.badResponse("bloco da base")
+                    continue
+                }
+                let bySource = try await words(hash)
+                guard bySource.count >= 2, bySource.allSatisfy({ $0.count == slotCount }) else {
+                    throw TradeStateError.badResponse("bitInvalidatorForOrder")
+                }
+                for index in 0..<slotCount {
+                    let bits = Set(bySource.map { $0[index] % 2 })
+                    guard bits.count == 1 else { throw TradeStateError.badResponse("faixa da 1inch discorda") }
+                    if bits.first == 1 { throw OneInchSlotEnded() }
+                }
+                return OneInchCancelBase(number: number, hash: hash)
+            } catch let ended as OneInchSlotEnded {
+                throw ended
+            } catch let error as TradeStateError where error == .badResponse("faixa da 1inch discorda") {
+                // As duas fontes no MESMO bloco (pelo hash) dizendo coisas diferentes da faixa: nao e falta de bloco, e nada
+                // se escolhe.
+                throw error
+            } catch {
+                lastFailure = error
             }
-            return OneInchCancelBase(number: number, hash: hash)
         }
-        throw TradeStateError.badResponse("bloco da base")
+        throw lastFailure
+    }
+
+    /// Quantos blocos atras do ultimo a base e procurada, em ordem. Fora da Ethereum (blocos de 12 s), as redes de blocos
+    /// rapidos e nos publicos balanceados (BNB Chain, Arbitrum, Polygon, Base, Optimism, Gnosis) comecam mais atras: o no
+    /// que respondeu o ultimo bloco nem sempre ja tem os de 2 atras.
+    static func baseDepths(_ chain: Chain) -> [UInt64] {
+        chain.evmChainID == 1 ? [2, 6, 12] : [6, 12, 24]
+    }
+
+    /// A palavra do invalidador de cada faixa (`bitInvalidatorForOrder`), no bloco do hash, de duas fontes de operadores
+    /// diferentes: `[fonte][faixa]`.
+    private func slotWords(chain: Chain, providers: [ProviderPool.Provider], owner: EVMAddress, slots: [UInt64], blockHash: String,
+                           batched: Bool) async throws -> [[BigUInt]] {
+        let calls = try slots.map { slot -> (method: String, params: [JSONValue]) in
+            let params = try Self.bitInvalidatorCall(owner: owner, slot: slot, block: "")
+            return ("eth_call", [params[0], JSONValue.object(["blockHash": .string(blockHash)])])
+        }
+        @Sendable func word(_ text: String?) throws -> BigUInt {
+            guard let text, let bytes = Hex.decode(text.hasPrefix("0x") ? String(text.dropFirst(2)) : text), bytes.count == 32 else {
+                throw TradeStateError.badResponse("bitInvalidatorForOrder")
+            }
+            return BigUInt(bigEndian: bytes)
+        }
+        if batched, calls.count > 1 {
+            return try await collect(providers, count: 2, what: "bitInvalidatorForOrder") { provider in
+                guard case .answers(let items) = try await self.rpcBatch(provider, chain: chain, calls), items.count == calls.count else {
+                    throw TradeStateError.badResponse("bitInvalidatorForOrder")
+                }
+                return try items.map { try word($0.stringValue) }
+            }.map(\.1)
+        }
+        var bySource: [[BigUInt]] = [[], []]
+        for call in calls {
+            let words = try await collect(providers, count: 2, what: "bitInvalidatorForOrder") { provider in
+                try word(try await self.rpc(provider, chain: chain, "eth_call", call.params, as: String.self))
+            }.map(\.1)
+            guard words.count == 2 else { throw TradeStateError.badResponse("bitInvalidatorForOrder") }
+            bySource[0].append(words[0])
+            bySource[1].append(words[1])
+        }
+        return bySource
     }
 }
 

@@ -1206,6 +1206,8 @@ struct RBMNetwork: RenewBatchNetwork {
         }
     }
 
+    func oneInchCancelBaseKnown(_ plan: SigningPlan) async -> Bool { true }
+
     func planCoWCancel(uids: [String], walletID: UUID) async throws -> SigningPlan {
         if world.dead { throw SendEngineError.message("morto") }
         let plan = world.makePlan(chain, .cancelOrder, [RBMMessage(chain: chain)])

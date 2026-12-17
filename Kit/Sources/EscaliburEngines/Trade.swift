@@ -1255,6 +1255,9 @@ public protocol TradeEngine: Sendable {
     /// 14/12/2026): a transacao (o id da assinada) e a base de cada ordem dele, para o app gravar no registro da troca
     /// (`LimitReplacements.updatingOneInchCancel`) antes de a transacao sair. Vazio fora de um cancelamento da 1inch.
     func oneInchCancelReferences(plan: SigningPlan, signed: [SignedTransaction]) async -> [OneInchCancelReference]
+    /// Build 27 (17/12/2026): o cancelamento da 1inch deste plano (`planOneInchCancel`) foi montado com a base da prova? Lido
+    /// antes de assinar ("Renovar todas" recusa a rede sem ela antes da senha). Fora de um cancelamento da 1inch: true.
+    func oneInchCancelBaseKnown(plan: SigningPlan) async -> Bool
     /// A ordem da 1inch deste plano saiu (ou pode ter saido) do aparelho? false so quando o motor sabe que nao: o envio parou
     /// antes (a autorizacao falhou, a CoW recusou a dela). O app tira o registro gravado antes de enviar. Sem saber, true.
     func oneInchLeftDevice(plan: SigningPlan) async -> Bool
@@ -1421,6 +1424,8 @@ extension TradeEngine {
     public func oneInchSigning(plan: SigningPlan, signed: [SignedTransaction]) async -> OneInchSigning? { nil }
 
     public func oneInchCancelReferences(plan: SigningPlan, signed: [SignedTransaction]) async -> [OneInchCancelReference] { [] }
+
+    public func oneInchCancelBaseKnown(plan: SigningPlan) async -> Bool { true }
 
     public func oneInchLeftDevice(plan: SigningPlan) async -> Bool { true }
 
