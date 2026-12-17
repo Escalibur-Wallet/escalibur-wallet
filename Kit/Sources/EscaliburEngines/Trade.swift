@@ -1273,6 +1273,9 @@ public protocol TradeEngine: Sendable {
     /// Auditoria 2 de 17/12/2026, item 1: le e guarda (no `OneInchFeeCache.current` da tarefa) os termos da taxa da 1inch das
     /// linhas da 1inch destas ordens novas, antes do toque (so leitura: nada assina nem envia). Padrao: nada.
     func warmOneInchFees(_ creates: [RenewCreate]) async -> RenewFeeWarmth
+    /// Auditoria 3 de 17/12/2026, L-A: a transacao e desconhecida de todas as fontes que responderam (nem pendente, nem num
+    /// bloco: nunca chegou, ou caiu da fila). So leitura. Na duvida (sem resposta, fontes discordando), false. Padrao: false.
+    func transactionUnknown(_ id: String) async -> Bool
     /// A ordem da 1inch deste plano saiu (ou pode ter saido) do aparelho? false so quando o motor sabe que nao: o envio parou
     /// antes (a autorizacao falhou, a CoW recusou a dela). O app tira o registro gravado antes de enviar. Sem saber, true.
     func oneInchLeftDevice(plan: SigningPlan) async -> Bool
@@ -1445,6 +1448,7 @@ extension TradeEngine {
     public func oneInchCancelBase(plan: SigningPlan) async -> OneInchCancelBase? { nil }
     public func keepPendingPlans(_ ids: [UUID], until: Date) async {}
     public func warmOneInchFees(_ creates: [RenewCreate]) async -> RenewFeeWarmth { RenewFeeWarmth() }
+    public func transactionUnknown(_ id: String) async -> Bool { false }
 
     public func oneInchLeftDevice(plan: SigningPlan) async -> Bool { true }
 

@@ -424,6 +424,19 @@ actor EVMPendingOneInchOrders {
     private var plans: [UUID: Entry] = [:]
     /// H2: os planos que sairam com resposta certa (`finish`), por 24 h: a entrada que falta e nao esta aqui nunca mandou nada.
     private var finishedAt: [UUID: Date] = [:]
+    /// Auditoria 3 de 17/12/2026, M-A: os planos que mandaram alguma coisa (a transacao de antes, a CoW das duas, a 1inch),
+    /// guardados ate 24 h depois do validTo da ordem (`sentUntil`): a entrada que venceu depois de um envio nunca e lida como
+    /// "nada saiu". So o id e a hora, na memoria.
+    private var sentUntil: [UUID: Date] = [:]
+
+    /// M-A: o plano mandou alguma coisa e a marca ainda vale.
+    func wasSent(_ id: UUID, now: Date = .now) -> Bool { (sentUntil[id]).map { now < $0 } ?? false }
+
+    private func noteSent(_ id: UUID, entry: Entry, now: Date) {
+        let validTo = Date(timeIntervalSince1970: TimeInterval(OneInchProtocol.expiration(ofTraits: entry.oneInch.order.makerTraits)))
+        sentUntil = sentUntil.filter { now < $0.value }
+        sentUntil[id] = max(validTo, now).addingTimeInterval(86_400)
+    }
 
     /// H2 (17/12/2026): estende ate `until` a vida das entradas ainda vivas destes planos (o envio do lote, que pode passar dos
     /// 10 minutos da montagem). Nunca ressuscita uma entrada ja vencida.
@@ -448,8 +461,19 @@ actor EVMPendingOneInchOrders {
         return entry
     }
 
-    func update(_ id: UUID, _ change: (inout Entry) -> Void) {
-        if var entry = plans[id] { change(&entry); plans[id] = entry }
+    func update(_ id: UUID, now: Date = .now, _ change: (inout Entry) -> Void) {
+        if var entry = plans[id] {
+            change(&entry)
+            plans[id] = entry
+            // M-A: a marca de envio e escrita no mesmo passo que liga `prerequisitesSent`, `cowSent` ou `oneInchSent`.
+            if entry.prerequisitesSent || entry.cowSent || entry.oneInchSent { noteSent(id, entry: entry, now: now) }
+        }
+    }
+
+    /// M-A: a 1inch nao chegou a sair do aparelho (`notSent`) e nada mais saiu deste plano: a marca de envio sai.
+    func forgetSentIfNothingSent(_ id: UUID) {
+        guard let entry = plans[id], !entry.prerequisitesSent, !entry.cowSent, !entry.oneInchSent else { return }
+        sentUntil[id] = nil
     }
 
     func finish(_ id: UUID, now: Date = .now) {
@@ -655,6 +679,19 @@ actor EVMPendingLimitOrders {
     private var plans: [UUID: Entry] = [:]
     /// H2: os planos que sairam com resposta certa (`finish`), por 24 h: a entrada que falta e nao esta aqui nunca mandou nada.
     private var finishedAt: [UUID: Date] = [:]
+    /// Auditoria 3 de 17/12/2026, M-A: os planos que mandaram alguma coisa (a autorizacao, a ordem), ate 24 h depois do validTo
+    /// (`sentUntil`). So o id e a hora, na memoria.
+    private var sentUntil: [UUID: Date] = [:]
+
+    /// M-A: o plano mandou alguma coisa e a marca ainda vale.
+    func wasSent(_ id: UUID, now: Date = .now) -> Bool { (sentUntil[id]).map { now < $0 } ?? false }
+
+    private func noteSent(_ id: UUID, now: Date) {
+        guard let entry = plans[id] else { return }
+        let validTo = CoWProtocol.validTo(ofUID: entry.plan.uid).map { Date(timeIntervalSince1970: TimeInterval($0)) } ?? now
+        sentUntil = sentUntil.filter { now < $0.value }
+        sentUntil[id] = max(validTo, now).addingTimeInterval(86_400)
+    }
 
     /// H2 (17/12/2026): estende ate `until` a vida das entradas ainda vivas destes planos. Nunca ressuscita uma vencida.
     func keep(_ ids: [UUID], until: Date, now: Date = .now) {
@@ -686,16 +723,18 @@ actor EVMPendingLimitOrders {
         plans[id]?.prerequisitesDone = true
     }
 
-    func markPrerequisitesSent(_ id: UUID) {
+    func markPrerequisitesSent(_ id: UUID, now: Date = .now) {
         plans[id]?.prerequisitesSent = true
+        noteSent(id, now: now)
     }
 
     func markAppDataDone(_ id: UUID) {
         plans[id]?.appDataDone = true
     }
 
-    func markOrderSent(_ id: UUID) {
+    func markOrderSent(_ id: UUID, now: Date = .now) {
         plans[id]?.orderSent = true
+        noteSent(id, now: now)
     }
 
     /// A CoW respondeu com certeza (criou ou recusou): a ordem sai do registro.

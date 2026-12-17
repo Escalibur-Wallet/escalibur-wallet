@@ -511,6 +511,7 @@ extension EVMTradeEngine {
             // Nada saiu do aparelho (pentest de 15/12/2026, B3): como a trava recusada. A marca volta a "nao saiu"
             // (`oneInchLeftDevice` falso) e o app tira o registro gravado antes; nada de "cancele na rede".
             await services.pendingOneInch.update(plan.id) { $0.oneInchSent = false }
+            await services.pendingOneInch.forgetSentIfNothingSent(plan.id)
             // Pentest de 15/12/2026, N5: e o hash deixa de contar como tentado neste processo (so se foi este envio que o anotou).
             if notedHere { sendState.forgetAttempt(oneInchHash) }
             if let cowUID { return TradeSubmission(ids: [cowUID], note: Self.oneInchNotSentCoW) }

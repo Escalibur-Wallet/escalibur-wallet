@@ -1323,16 +1323,15 @@ struct EVMTightMinimumFailure: Error {
             } else if bytes.count == 32, OneInchProtocol.deployed(chain), let round = OrderPresenceRound.current {
                 // Auditoria de 17/12/2026, H2: na leitura do bloco, a faixa na rede (do registro, ou da ordem que este processo
                 // enviou) e UMA lista da 1inch do dono por rede para todas as ordens do bloco. A consulta pelo hash (uma chamada da
-                // 1inch por ordem) so para a ordem sem faixa conhecida e fora da lista.
+                // 1inch por ordem) so para a ordem fora da lista (auditoria 3, M-B: com a faixa aberta tambem). A lista cortada
+                // (`OneInchOwnerListIncomplete`) e leitura sem resposta: `.unknown`.
                 let hash = id.lowercased()
                 var slot = oneInchRecords.first(where: { $0.orderHash == hash && $0.chainID == chain.id })?.slot
                 if slot == nil, let sent = await services.pendingOneInch.sentOrder(hash: bytes, maker: owner) {
                     slot = OneInchNonces.slot(ofNonce: OneInchProtocol.nonce(ofTraits: sent.order.makerTraits))
                 }
-                var slotOpen = false
-                if let slot, let state = try? await oneInchSlotStateStrict(account: account, slot: slot) {
-                    if state != .open { return .exists }
-                    slotOpen = true
+                if let slot, let state = try? await oneInchSlotStateStrict(account: account, slot: slot), state != .open {
+                    return .exists
                 }
                 let service = services.oneInch, listChain = self.chain
                 guard let listed = try? await round.oneInchList(chain: listChain, owner: owner, read: {
@@ -1342,8 +1341,15 @@ struct EVMTightMinimumFailure: Error {
                     continue
                 }
                 if listed.orders.contains(where: { $0.orderHash == bytes }) { return .exists }
-                if !slotOpen, (try? await services.oneInch.order(hash: bytes, owner: owner, chain: chain)) != nil { return .exists }
-                answers.append(.absent)
+                // Auditoria 3 de 17/12/2026, M-B: fora da lista, SEMPRE a consulta pelo hash (antes so sem a faixa aberta: a faixa
+                // aberta e o estado de uma ordem aceita e ainda viva, e a lista que demora a mostrar a ordem nova ou vem cortada dava
+                // "ausente" para uma ordem aceita). Poucas por leitura (so as que faltam na lista). A consulta sem resposta certa
+                // (429, sem rede, 5xx) nao e ausencia: fica sem resposta, e o lote espera.
+                switch await oneInchLookup(hash: bytes, owner: owner) {
+                case true?: return .exists
+                case false?: answers.append(.absent)
+                case nil: answers.append(.unknown)
+                }
             } else if bytes.count == 32, OneInchProtocol.deployed(chain) {
                 let hash = id.lowercased()
                 if let slot = oneInchRecords.first(where: { $0.orderHash == hash && $0.chainID == chain.id })?.slot,
@@ -1362,6 +1368,20 @@ struct EVMTightMinimumFailure: Error {
             }
         }
         return answers.allSatisfy { $0 == .absent } ? .absent : .unknown
+    }
+
+    /// M-B: a ordem da 1inch pelo hash. true: a 1inch a tem (conferida); false: a 1inch respondeu que nao (nil na resposta, ou
+    /// um 4xx que nao e o 429); nil: sem resposta certa (429, 5xx, sem rede, resposta que nao se le).
+    func oneInchLookup(hash: [UInt8], owner: EVMAddress) async -> Bool? {
+        do {
+            return try await services.oneInch.order(hash: hash, owner: owner, chain: chain) != nil
+        } catch HTTPClient.Failure.status(let status) where (400..<500).contains(status) && status != 429 {
+            return false
+        } catch let refusal as HTTPClient.Refusal where (400..<500).contains(refusal.status) && refusal.status != 429 {
+            return false
+        } catch {
+            return nil
+        }
     }
 
     /// O unico `errorType` da CoW que solta o saldo da guardada: o token esta na lista de bloqueio dela.
@@ -1936,6 +1956,12 @@ struct EVMTightMinimumFailure: Error {
         }
     }
 
+    /// Auditoria 3 de 17/12/2026, L-A: `.notFound` do leitor (todas as testemunhas que responderam nao conhecem o hash); a
+    /// pendente, a minerada, a sem resposta: false.
+    public func transactionUnknown(_ id: String) async -> Bool {
+        (try? await services.reader.status(of: id, chain: chain)) == .notFound
+    }
+
     /// Auditoria de 17/12/2026, H2: o envio do lote estende a vida dos planos de ordem limite ainda nao enviados destes ids ate
     /// `until` (as duas listas de planos pendentes: so dado publico, nada de chave nem de assinatura).
     public func keepPendingPlans(_ ids: [UUID], until: Date) async {
@@ -1980,9 +2006,14 @@ struct EVMTightMinimumFailure: Error {
             // Auditoria de 17/12/2026, H2: o plano que venceu sem nada enviado (a entrada so fica viva sem envio, e com qualquer
             // envio ate o validTo) e a recusa certa: nada saiu do aparelho, e o lote segue para as outras. So a entrada tirada por
             // uma resposta certa da CoW (`finish`) continua sendo o erro de sempre.
+            // Auditoria 3 de 17/12/2026, M-A: a entrada tambem vence no validTo depois de um envio (a ordem, a transacao de antes,
+            // a CoW das duas, a 1inch); a marca de envio (`wasSent`, ate 24 h depois do validTo) faz esse caso continuar incerto,
+            // e so o plano sem marca de envio nem de fim e a recusa certa.
             let finishedCoW = await services.pendingOrders.wasFinished(plan.id)
             let finishedOneInch = await services.pendingOneInch.wasFinished(plan.id)
-            if finishedCoW || finishedOneInch { throw EVMEngineFailure.pendingOrderMissing }
+            let sentCoW = await services.pendingOrders.wasSent(plan.id)
+            let sentOneInch = await services.pendingOneInch.wasSent(plan.id)
+            if finishedCoW || finishedOneInch || sentCoW || sentOneInch { throw EVMEngineFailure.pendingOrderMissing }
             throw TradeRefusedForSure(reason: EVMEngineMessages.specific(EVMEngineFailure.pendingOrderMissing, chain: chain)
                                       ?? EVMEngineMessages.fallback(.submit, chain: chain))
         }

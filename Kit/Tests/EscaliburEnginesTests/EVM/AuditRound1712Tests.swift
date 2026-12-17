@@ -45,17 +45,21 @@ struct AuditRound1712Tests {
         let fresh = try Self.soloRecord(slot: 9, tx: tx, savedAt: Date().addingTimeInterval(-600))
         #expect(await CancellationWait.replacementState(fresh, engine: r.engine, account: account, chain: .base,
                                                         transactionStatus: pending) == .waiting)
-        // Passada meia hora, pendente ou sem resposta, com a faixa aberta: o veredito novo, com a antiga aberta.
+        // Passada meia hora, sem recibo e desconhecida das fontes (auditoria 3, L-A), com a faixa aberta: o veredito novo.
         let old = try Self.soloRecord(slot: 9, tx: tx, savedAt: Date().addingTimeInterval(-31 * 60))
         for status in [pending, unknown] {
             #expect(await CancellationWait.replacementState(old, engine: r.engine, account: account, chain: .base,
-                                                            transactionStatus: status) == .gone(CancellationWait.replacementStillOpen))
+                                                            transactionStatus: status, transactionUnknown: { _ in true })
+                    == .gone(CancellationWait.replacementStillOpen))
+            // L-A: pendente numa fonte (so lenta): espera.
+            #expect(await CancellationWait.replacementState(old, engine: r.engine, account: account, chain: .base,
+                                                            transactionStatus: status, transactionUnknown: { _ in false }) == .waiting)
         }
         #expect(RenewOldOrderState.of(verdict: CancellationWait.replacementStillOpen) == .open)
         // A faixa ja fechada (o cancelamento minerou, recibo ainda nao lido): espera, nunca "aberta".
         await r.chain.setWord(9, 3)
         #expect(await CancellationWait.replacementState(old, engine: r.engine, account: account, chain: .base,
-                                                        transactionStatus: pending) == .waiting)
+                                                        transactionStatus: pending, transactionUnknown: { _ in true }) == .waiting)
     }
 
     // MARK: H2

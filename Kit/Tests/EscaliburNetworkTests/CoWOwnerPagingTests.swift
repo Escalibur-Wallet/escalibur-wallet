@@ -63,7 +63,8 @@ struct CoWOwnerPagingTests {
         let open = try await CoWClient.pagedOpenOrders(owner: try Self.owner, chain: .base, limit: 10, cap: 20) { try book.page($0, $1) }
         #expect(open.count == 13)
         #expect(open.map(\.sellAmount).contains(BigUInt(1_024)))
-        #expect(book.asked.map(\.0) == [0, 10, 20])
+        // A terceira (5 ordens) nao encerra mais: so a pagina vazia (auditoria 3, INFO i).
+        #expect(book.asked.map(\.0) == [0, 10, 20, 25])
         // A soma sai da lista inteira: sem as mais velhas faltariam 1020, 1022 e 1024.
         let total = open.reduce(BigUInt()) { $0 + $1.remainingSellAmount }
         #expect(total == (0..<25).filter { $0 % 2 == 0 }.reduce(BigUInt()) { $0 + BigUInt(1_000 + $1) })
@@ -106,8 +107,34 @@ struct CoWOwnerPagingTests {
         await #expect(throws: CoWOwnerListIncomplete(reason: .pageCap, pagesRead: 3)) {
             _ = try await CoWClient.pagedOpenOrders(owner: try Self.owner, chain: .base, limit: 10, cap: 3) { try book.page($0, $1) }
         }
-        #expect(book.asked.count == 3)
+        // Tres paginas com ordens e a quarta, que devia vir vazia, ainda com ordens.
+        #expect(book.asked.count == 4)
+        // Trinta ordens em tres paginas cheias: a quarta vem vazia e a lista esta inteira, no teto.
+        let exact = Book(Array(orders.prefix(30)))
+        let all = try await CoWClient.pagedOpenOrders(owner: try Self.owner, chain: .base, limit: 10, cap: 3) { try exact.page($0, $1) }
+        #expect(all.count == 30 && exact.asked.map(\.0) == [0, 10, 20, 30])
         #expect(CoWClient.ownerPageLimit == 1_000 && CoWClient.ownerPageCap == 20)
+    }
+
+    @Test("Auditoria 3, INFO i: um servidor que devolve menos que o limite por pagina nao corta a lista; a vazia encerra")
+    func shortPagesDoNotTruncate() async throws {
+        // O servidor serve 7 por pagina mesmo com limit 10: antes a primeira pagina (7 < 10) encerrava com 7 de 25.
+        final class Short: @unchecked Sendable {
+            let book: Book
+            init(_ book: Book) { self.book = book }
+            func page(_ offset: Int, _ limit: Int) throws -> Data { try book.page(offset, min(limit, 7)) }
+        }
+        let orders = try (0..<25).map { try Self.order($0, status: "open") }
+        let short = Short(Book(orders))
+        let open = try await CoWClient.pagedOpenOrders(owner: try Self.owner, chain: .base, limit: 10, cap: 20) { try short.page($0, $1) }
+        #expect(open.count == 25)
+        #expect(short.book.asked.map(\.0) == [0, 7, 14, 21, 25])
+        // A pagina vazia de conferir que falha: incompleta, nunca as 25 como inteiras.
+        let failing = Short(Book(orders))
+        failing.book.failAtOffset = 25
+        await #expect(throws: CoWOwnerListIncomplete(reason: .pageFailed, pagesRead: 4)) {
+            _ = try await CoWClient.pagedOpenOrders(owner: try Self.owner, chain: .base, limit: 10, cap: 20) { try failing.page($0, $1) }
+        }
     }
 
     @Test("O pedido pela rede leva offset e limit de 1000")

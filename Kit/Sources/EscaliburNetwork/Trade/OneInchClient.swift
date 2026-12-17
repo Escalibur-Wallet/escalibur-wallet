@@ -49,6 +49,15 @@ public struct OneInchListedOrder: Sendable, Equatable {
     public var expiration: UInt64 { OneInchProtocol.expiration(ofTraits: order.makerTraits) }
 }
 
+/// Auditoria 3 de 17/12/2026, M-B: a lista do dono na 1inch nao veio inteira (o cursor ainda apontava para mais depois do teto
+/// de paginas, `OneInchClient.ownerPageCap`). Nao e veredito: a presenca fica sem resposta, a soma e as faixas conhecidas nao
+/// sao montadas com a lista pela metade.
+public struct OneInchOwnerListIncomplete: Error, Equatable, Sendable {
+    /// Quantas paginas vieram antes de parar.
+    public let pagesRead: Int
+    public init(pagesRead: Int) { self.pagesRead = pagesRead }
+}
+
 public struct OneInchOrderList: Sendable, Equatable {
     public let orders: [OneInchListedOrder]
     /// Ordens deste dono que a API listou e nao tem a forma da Escalibur (ou nao conferem).
@@ -394,18 +403,32 @@ public struct OneInchClient: Sendable {
         try await orders(owner: owner, chain: chain, statuses: "1,2")
     }
 
+    /// O teto de paginas da lista do dono (100 por pagina): 2.000 ordens. Acima disso, `OneInchOwnerListIncomplete`.
+    public static let ownerPageCap = 20
+    public static let ownerPageSize = 100
+
     /// As ordens do dono nos status pedidos ("1,2" abertas; "1,2,3" com as encerradas, para achar a
-    /// irma que executou). Ate 5 paginas de 100; a lista da carteira e pequena. A "1,2,3" e a lista das ordens ja assinadas
+    /// irma que executou). A "1,2,3" e a lista das ordens ja assinadas
     /// (a de Ordens abertas): segue onde o contrato existe (`deployed`), fora do interruptor, para nao esconder uma ordem viva.
     /// A "1,2" (a soma das abertas para uma ordem nova) segue no interruptor.
+    ///
+    /// Auditoria 3 de 17/12/2026, M-B: a lista NAO e pequena (a "1,2,3" traz o historico encerrado, e um lote renova centenas
+    /// de ordens). Antes eram 5 paginas de 100 e o que passava disso sumia calado: a presenca dava "ausente" para uma ordem
+    /// aceita que so estava depois do corte. Agora le ate `ownerPageCap` paginas; com o cursor ainda apontando para mais depois
+    /// do teto, `OneInchOwnerListIncomplete` (nunca a lista pela metade). A ordem da resposta: a documentacao publica do
+    /// Orderbook da 1inch (portal.1inch.dev) nao diz a ordem padrao, e o SDK oficial (github.com/1inch/limit-order-sdk,
+    /// src/api/api.ts, `getOrdersByMaker`) nao manda `sortBy` (valores 'createDateTime' | 'takerRate' | 'makerRate' |
+    /// 'makerAmount' | 'takerAmount', types.ts `SortKey`), com paginas por cursor (`meta.hasMore`, `meta.nextCursor`,
+    /// limit padrao 100, pager.ts). Lido em 17/12/2026. Por isso nada aqui supoe ordem: a lista so vale inteira, e quem
+    /// procura um hash que nao esta nela pergunta pelo hash (`EVMTradeEngine.orderPresence`).
     public func orders(owner: EVMAddress, chain: Chain, statuses: String) async throws -> OneInchOrderList {
         guard ["1,2", "1,2,3"].contains(statuses) else { throw OneInchClientError.badResponse("status") }
         var orders = [OneInchListedOrder]()
         var unrecognized = 0
         var cursor: String?
-        for _ in 0..<5 {
+        for index in 0..<Self.ownerPageCap {
             var components = URLComponents(url: try api(chain, existingOrder: statuses == "1,2,3").appendingPathComponent("address/\(TradeWire.lower(owner))"), resolvingAgainstBaseURL: false)!
-            var query = [URLQueryItem(name: "statuses", value: statuses), URLQueryItem(name: "limit", value: "100")]
+            var query = [URLQueryItem(name: "statuses", value: statuses), URLQueryItem(name: "limit", value: "\(Self.ownerPageSize)")]
             if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
             components.queryItems = query
             guard let url = components.url else { throw OneInchClientError.badResponse("url") }
@@ -416,10 +439,12 @@ public struct OneInchClient: Sendable {
             let (page, next) = try Self.list(data, chain: chain, owner: owner)
             orders += page.orders
             unrecognized += page.unrecognized
-            guard let next else { break }
+            guard let next else { return OneInchOrderList(orders: orders, unrecognized: unrecognized) }
+            // M-B: o cursor ainda aponta para mais depois da ultima pagina permitida: a lista nao veio inteira.
+            guard index + 1 < Self.ownerPageCap else { throw OneInchOwnerListIncomplete(pagesRead: index + 1) }
             cursor = next
         }
-        return OneInchOrderList(orders: orders, unrecognized: unrecognized)
+        throw OneInchOwnerListIncomplete(pagesRead: Self.ownerPageCap)
     }
 
     /// Uma ordem pelo hash, conferida. Nil se a API nao conhece ou se nao confere.
