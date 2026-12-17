@@ -224709,6 +224709,82 @@
         }
       }
     },
+    "O app travou antes do envio. Nada foi enviado; destrave e tente de novo." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "قُفل التطبيق قبل الإرسال. لم يُرسل أي شيء؛ افتح القفل وحاول مرة أخرى."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die App wurde vor dem Senden gesperrt. Es wurde nichts gesendet; entsperre die App und versuche es erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The app locked before sending. Nothing was sent; unlock and try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La app se bloqueó antes del envío. No se envió nada; desbloquéala e inténtalo de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’app s’est verrouillée avant l’envoi. Rien n’a été envoyé ; déverrouillez et réessayez."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "भेजने से पहले ऐप लॉक हो गया. कुछ भी नहीं भेजा गया; अनलॉक करें और फिर से कोशिश करें."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplikasi terkunci sebelum pengiriman. Tidak ada yang terkirim; buka kunci dan coba lagi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "送信の前にアプリがロックされました。何も送信されていません。ロックを解除してもう一度お試しください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "보내기 전에 앱이 잠겼습니다. 아무것도 보내지 않았습니다. 잠금을 해제하고 다시 시도하세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uygulama gönderimden önce kilitlendi. Hiçbir şey gönderilmedi; kilidi aç ve tekrar dene."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng đã khóa trước khi gửi. Chưa có gì được gửi; hãy mở khóa và thử lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用在发送前已锁定。没有发送任何内容；请解锁后重试。"
+          }
+        }
+      }
+    },
     "O app travou durante o envio. O que ainda não tinha saído não foi enviado; cada linha diz o que ficou." : {
       "localizations" : {
         "ar" : {
@@ -224781,6 +224857,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "应用在发送过程中锁定了。尚未发出的内容没有发送；每一行都说明了剩下的内容。"
+          }
+        }
+      }
+    },
+    "O app travou no meio do envio. O que não tinha saído não foi enviado; destrave e tente de novo." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "قُفل التطبيق في أثناء الإرسال. ما لم يكن قد خرج لم يُرسل؛ افتح القفل وحاول مرة أخرى."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die App wurde während des Sendens gesperrt. Was noch nicht raus war, wurde nicht gesendet; entsperre die App und versuche es erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The app locked in the middle of sending. What had not gone out was not sent; unlock and try again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La app se bloqueó a mitad del envío. Lo que no había salido no se envió; desbloquéala e inténtalo de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’app s’est verrouillée pendant l’envoi. Ce qui n’était pas encore parti n’a pas été envoyé ; déverrouillez et réessayez."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "भेजते समय बीच में ऐप लॉक हो गया. जो अभी तक नहीं गया था, वह नहीं भेजा गया; अनलॉक करें और फिर से कोशिश करें."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplikasi terkunci di tengah pengiriman. Yang belum keluar tidak terkirim; buka kunci dan coba lagi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "送信の途中でアプリがロックされました。まだ出ていなかったものは送信されていません。ロックを解除してもう一度お試しください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "보내는 도중에 앱이 잠겼습니다. 아직 나가지 않은 것은 보내지 않았습니다. 잠금을 해제하고 다시 시도하세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uygulama gönderimin ortasında kilitlendi. Henüz çıkmamış olan gönderilmedi; kilidi aç ve tekrar dene."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng đã khóa giữa lúc gửi. Phần chưa đi thì chưa được gửi; hãy mở khóa và thử lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用在发送过程中锁定。尚未发出的内容没有发送；请解锁后重试。"
           }
         }
       }
