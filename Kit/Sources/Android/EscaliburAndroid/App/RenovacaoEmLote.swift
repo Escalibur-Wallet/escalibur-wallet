@@ -2783,6 +2783,9 @@ final class RenovacaoEmLote: @unchecked Sendable {
         travaDoRetrato.withLock { ocupado = true; nota = nil; parar = false; epocaDoPasso = epoca }
         let tela = (try? esperar { await corpo(self) }) ?? .falhou(Textos.t("Não foi possível montar agora. Tente de novo."))
         travaDoRetrato.withLock { self.tela = tela; ocupado = false; ultimoContato = Date() }
+        // 17/12/2026 (a ordem nas duas parada em "4 de 4" no Android): o fim do passo vai a tela tambem por evento, e nao so pela
+        // resposta, que a tela perde se o pedido dela foi cancelado no meio.
+        emitir()
         soltarSeAcabou(tela)
         soltarSeFechou()
         return try Nucleo.json(retrato())
@@ -2803,6 +2806,7 @@ final class RenovacaoEmLote: @unchecked Sendable {
         let resultado = (try? esperar { Embrulho(await corpo(self)) })?.valor
             ?? (.falhou(Textos.t("Não foi possível montar agora. Tente de novo.")), nil)
         travaDoRetrato.withLock { tela = resultado.0; ocupado = false; ultimoContato = Date() }
+        emitir()
         soltarSeAcabou(resultado.0)
         soltarSeFechou()
         if let erro = resultado.1 { throw erro }

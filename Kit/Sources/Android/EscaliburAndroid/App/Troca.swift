@@ -1532,8 +1532,12 @@ final class Troca: @unchecked Sendable {
             let naoVista = FilaDeNonces.motivoDoBloqueio(carteira: carteira.id, rede: rede, endereco: conta.address, ativo: nil,
                                                          usaNonce: novo.transactions.contains { $0 is EVMTransaction })
             await conferencia?.value
+            // Fora da trava desta troca: a lista das ordens tem a dela.
+            var igual: Date?
+            if case .limite(let r) = operacao, r.twinOf == nil, trava.withLock({ cancelarAntes == nil }) { igual = Self.ordemIgualAberta(r) }
             trava.withLock {
                 guard rodada == numero, etapa == .montando else { return }
+                igualAbertaEm = igual
                 if let motivo = naoConfere(novo) {
                     falhou(motivo)
                     return
@@ -1559,6 +1563,28 @@ final class Troca: @unchecked Sendable {
                 falhou((error as? LocalizedError)?.errorDescription ?? Textos.t("Não foi possível montar agora. Tente de novo."))
             }
         }
+    }
+
+    /// Quanto tempo depois de criada uma ordem aberta igual ainda e dita na revisao da nova (item 5 de 17/12/2026).
+    static let janelaDaIgual: TimeInterval = 30 * 60
+
+    /// A ordem aberta igual a nova (a mesma rede, venda, compra, valor e minimo, num dos livros pedidos), criada nos ultimos 30
+    /// minutos, pela ultima leitura da lista desta carteira: quando a mais nova foi criada. Sem a lista lida, nil (nada a dizer
+    /// com certeza). Os valores com 1% de folga: a ordem gravada pode ter o arredondamento do livro.
+    static func ordemIgualAberta(_ r: LimitOrderRequest, agora: Date = Date()) -> Date? {
+        let livros: Set<LimitOrderVenue> = r.venue == .both ? [.cow, .oneInch] : [r.venue]
+        func perto(_ a: BigUInt, _ b: BigUInt) -> Bool {
+            let maior = Swift.max(a, b), menor = Swift.min(a, b)
+            return maior > 0 && (maior - menor) * 100 <= maior
+        }
+        return Ordens.shared.abertas().compactMap { o -> Date? in
+            guard o.chain.id == r.chain.id, livros.contains(o.venue),
+                  o.sellAssetID.lowercased() == r.sell.id.lowercased(), o.buyAssetID.lowercased() == r.buy.id.lowercased(),
+                  perto(o.totalSell ?? o.remainingSell, r.amountIn), perto(o.minimumBuy, r.minimumOut),
+                  let criada = o.createdAt else { return nil }
+            let idade = agora.timeIntervalSince(criada)
+            return idade >= -60 && idade <= janelaDaIgual ? criada : nil
+        }.max()
     }
 
     /// Item 5 (09/12/2026, como no iOS): a ordem limite nova na revisao monta o plano de novo em silencio pouco antes de ele
@@ -1702,6 +1728,10 @@ final class Troca: @unchecked Sendable {
     /// pede a passphrase.
     /// O aceite da revisao (`PlanReview.acknowledgement`), marcado pela caixa de aceite da tela. Sai com cada plano novo.
     private var aceitouRevisao = false
+    /// Item 5 do conserto de 17/12/2026 (Play 1016): a ordem limite nova igual a uma aberta criada ha pouco (a tentativa de
+    /// antes, que a tela deixou parada no ultimo passo, criou as duas): quando a mais nova delas foi criada. A revisao diz antes
+    /// de assinar, e o dono escolhe seguir. nil: nenhuma igual.
+    private var igualAbertaEm: Date?
     /// Pentest de 15/12/2026, F3 (como no iOS): a retomada de um registro de antes da A3 (a ordem nova sai na CoW separada da
     /// 1inch que fica aberta, `RenewBatchDriver.unpairs`): o aviso antes de assinar e a marca de "as duas podem executar",
     /// obrigatoria. Sai com cada revisao nova (`comecarRevisao`).
@@ -1937,6 +1967,10 @@ final class Troca: @unchecked Sendable {
             return (atual, cancelou)
         }
         guard let (operacao, cancelouAoComecar) = comeco else { return }
+        // 17/12/2026 (Play 1016, a ordem nas duas parada em "4 de 4"): toda saida daqui leva o retrato final a tela por evento.
+        // Antes o fim (enviada, recusada, incerta) so voltava como resposta de "troca.assinar", e a tela do Android que pediu a
+        // assinatura ja tinha saido da composicao no primeiro "enviando": a resposta caia, e a tela ficava no ultimo passo.
+        defer { avisar() }
         // Pentest de 15/12/2026, F2 (como no iOS): o POST a 1inch so sai com a epoca do travar igual a `epocaDoEnvio` (conferida
         // depois da vez da 1inch, logo antes do pedido); I1: ela vem lida de antes da assinatura.
         // Pentest de 15/12/2026, N1 (como no iOS): o cancelamento (o Cancelar, ou a etapa 1 do Editar e do Renovar) de uma ordem
@@ -2081,6 +2115,9 @@ final class Troca: @unchecked Sendable {
             avisar()
             return
         }
+        // Os ativos da ordem limite ficam lembrados antes do envio (17/12/2026, Play 1016): o app fechado a forca no meio deixava
+        // as ordens criadas sem eles, e a lista mostrava o token fora da lista sem nome nem casas. Lembrar sem a ordem nao muda nada.
+        if case .limite(let r) = operacao { Self.lembrar([r.sell, r.buy], carteira: plano.walletID) }
         avisar()
         do {
             // A marca de que esta carteira usou a 1inch nesta rede, logo antes de a ordem sair para ela: dali em diante a lista
@@ -3308,6 +3345,8 @@ final class Troca: @unchecked Sendable {
             /// O conteudo da revisao (`idDaRevisao`): muda so quando o que a tela mostra muda (um plano novo diferente). O
             /// Kotlin refaz a leitura do contrato e o aceite do risco quando ele muda, como o iOS na remontagem.
             var epoca = ""
+            /// Item 5 de 17/12/2026: ha quantos minutos foi criada a ordem aberta igual a esta (`ordemIgualAberta`). nil: nenhuma.
+            var igualAbertaHaMinutos: Int? = nil
         }
         /// A porcentagem, a faixa vermelha (acima de 15%) e, nela, a perda: na moeda do dono (o Kotlin formata) ou, sem preco,
         /// no token.
@@ -3431,7 +3470,10 @@ final class Troca: @unchecked Sendable {
         /// passo so). nil fora do envio.
         var progresso: Progresso? = nil
         /// `cancelavel`: o "Cancelar" aparece (o passo e de antes do livro, e o motor ainda nao aceitou o pedido).
-        struct Progresso: Encodable { let titulo: String; let contagem: String?; let cancelavel: Bool }
+        /// `livro`: o passo e o pedido a um livro (um POST com prazo, sem espera de bloco): passado o teto dele sem resposta, a
+        /// tela do Android pergunta o estado e, sem fim, diz o incerto e deixa fechar (17/12/2026). `umInch`: o pedido a 1inch
+        /// da ordem nas duas (a da CoW ja foi).
+        struct Progresso: Encodable { let titulo: String; let contagem: String?; let cancelavel: Bool; var livro = false; var umInch = false }
     }
 
     static func dto(_ ativo: Asset) -> Estado.Ativo {
@@ -3546,7 +3588,8 @@ final class Troca: @unchecked Sendable {
             soRefazer: etapa == .formulario && soRefazer != nil, salvo: salvo,
             notaSoRefazer: modo == .limite && edicao?.editaSoRefazer == true ? LimitRenewOnlyEdit.onlyRenewNote : nil,
             progresso: etapa == .enviando && atual?.limite == true ? progresso.map {
-                Estado.Progresso(titulo: $0.title, contagem: $0.count, cancelavel: $0.cancellable && paradaDoEnvio != nil && !paradaAceita)
+                Estado.Progresso(titulo: $0.title, contagem: $0.count, cancelavel: $0.cancellable && paradaDoEnvio != nil && !paradaAceita,
+                                 livro: [.sending, .sendingToCoW, .sendingToOneInch].contains($0.step), umInch: $0.step == .sendingToOneInch)
             } : nil
         )
     }
@@ -3922,7 +3965,8 @@ final class Troca: @unchecked Sendable {
             removerContrato: ContratosInstalados.alvo(carteira, em: plano.chain),
             abaixoDoMercado: Self.abaixoDoMercado(review.warnings, compra: compra),
             impactoSevero: Self.impactoSevero(review.warnings, compra: compra),
-            epoca: idDaRevisao.isEmpty ? plano.id.uuidString : idDaRevisao
+            epoca: idDaRevisao.isEmpty ? plano.id.uuidString : idDaRevisao,
+            igualAbertaHaMinutos: igualAbertaEm.map { Swift.max(1, Int(Date().timeIntervalSince($0) / 60)) }
         )
     }
 

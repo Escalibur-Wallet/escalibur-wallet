@@ -223,8 +223,13 @@ class ControleDoEnvio {
         // O Revisar tambem: passando na frente da ultima digitacao do valor, abria a revisao com o valor de antes (pentest de
         // 07/12/2026).
         if (metodo == "envio.continuar" || metodo == "envio.revisar") fila.withLock { }
-        val resposta = if (metodo in longas) Api.objeto(metodo, corpo) else fila.withLock { Api.objeto(metodo, corpo) }
-        aplicar(resposta)
+        // A chamada e a aplicacao da resposta nao sao canceladas com a etapa que pediu (17/12/2026, Play 1016): a etapa que sai
+        // da composicao no meio (o "Transmitir de novo" no primeiro "enviando") cancelava o pedido, e a resposta caia. O `id`
+        // do envio e o numero, em `aplicar`, deixam de fora o retrato de outro envio e o mais velho.
+        withContext(NonCancellable) {
+            val resposta = if (metodo in longas) Api.objeto(metodo, corpo) else fila.withLock { Api.objeto(metodo, corpo) }
+            aplicar(resposta)
+        }
         true
     } catch (erro: FalhaDoNucleo) {
         falha = erro.dados.optString("mensagem", "").ifEmpty { null }

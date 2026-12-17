@@ -72,6 +72,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.NonCancellable
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Date
@@ -288,7 +290,8 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
                 Autorizacao.tentando(motivo) { credencial ->
                     val pedido = doLote(JSONObject(extra.toString())).put("credencial", credencial.json())
                     passphrase?.folga?.let { pedido.put("folga", it) }
-                    mostrar(Api.comSegredo(metodoDaConfirmacao, pedido, *credencial.partes()))
+                    // 17/12/2026 (Play 1016): a resposta e aplicada mesmo com a chamada cancelada no meio.
+                    withContext(NonCancellable) { mostrar(Api.comSegredo(metodoDaConfirmacao, pedido, *credencial.partes())) }
                 }
             } catch (falha: FalhaDoNucleo) {
                 if (falha.codigo == "troca.semOrdem") { reabrir(atual); return@launch }
@@ -315,7 +318,7 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
             recusa = null
             trabalhando = true
             try {
-                mostrar(Api.objeto(metodoDoPasso, doLote(corpoDoPasso)))
+                withContext(NonCancellable) { mostrar(Api.objeto(metodoDoPasso, doLote(corpoDoPasso))) }
             } catch (falha: FalhaDoNucleo) {
                 // Bug hunt 19: so o lote que fechou sem esta tela reabre; outra falha diz o que foi e a tela fica.
                 if (falha.codigo == "troca.semOrdem") reabrir(antes)

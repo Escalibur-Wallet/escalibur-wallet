@@ -84,6 +84,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
@@ -184,12 +186,14 @@ object ControleDaPonte {
     private val escopo = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     suspend fun chamar(metodo: String, corpo: JSONObject = JSONObject()): Boolean = try {
-        val resposta = if (metodo in longas) {
-            // A revisao so parte depois das mudancas do formulario que ainda estao na fila: congela o pedido que a tela mostra.
-            if (metodo == "ponte.revisar") fila.withLock { }
-            Api.objeto(metodo, corpo)
-        } else fila.withLock { Api.objeto(metodo, corpo) }
-        aplicar(resposta)
+        // A revisao so parte depois das mudancas do formulario que ainda estao na fila: congela o pedido que a tela mostra.
+        if (metodo == "ponte.revisar") fila.withLock { }
+        // A chamada e a aplicacao da resposta nao sao canceladas com a etapa que pediu (17/12/2026, Play 1016); o numero deixa
+        // de fora o retrato mais velho.
+        withContext(NonCancellable) {
+            val resposta = if (metodo in longas) Api.objeto(metodo, corpo) else fila.withLock { Api.objeto(metodo, corpo) }
+            aplicar(resposta)
+        }
         true
     } catch (erro: FalhaDoNucleo) {
         false
@@ -449,6 +453,15 @@ fun RevisaoDaPonte() {
             delay(6_000)
         }
     }
+    // A rede de seguranca (17/12/2026, Play 1016): ninguem mais espera a resposta da assinatura e a etapa ainda e "enviando":
+    // o estado vem do nucleo, de 3 em 3 s, ate sair dela.
+    LaunchedEffect(etapa, controle.trabalhando) {
+        if (etapa != "enviando" || controle.trabalhando) return@LaunchedEffect
+        while (controle.retrato?.etapa == "enviando") {
+            delay(3_000)
+            controle.chamar("ponte.estado")
+        }
+    }
     val transmitindo = etapa == "enviando"
     // Transmitindo, ou com a assinatura em curso (`trabalhando`): a tela nao fecha.
     val presa = transmitindo || controle.trabalhando
@@ -587,7 +600,9 @@ private suspend fun assinarPonte(r: RetratoDaPonte, motivo: String): String? {
         Autorizacao.tentando(motivo) { credencial ->
             val corpo = JSONObject().put("credencial", credencial.json())
             passphrase?.folga?.let { corpo.put("folga", it) }
-            controle.aplicar(Api.comSegredo("ponte.assinar", corpo, *credencial.partes()))
+            // Play 1016 (17/12/2026): o "enviando" tira a revisao (e o escopo que lancou esta chamada) da composicao, e a
+            // resposta caia com o cancelamento. A chamada e a aplicacao do retrato final nao sao canceladas.
+            withContext(NonCancellable) { controle.aplicar(Api.comSegredo("ponte.assinar", corpo, *credencial.partes())) }
         }
         return null
     } catch (falha: FalhaDoNucleo) {

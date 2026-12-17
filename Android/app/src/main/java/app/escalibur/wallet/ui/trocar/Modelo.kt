@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -232,6 +233,8 @@ class RetratoDaTroca(json: JSONObject) {
         val plano: String = j.optString("plano", "")
         /** O conteudo da revisao: muda so quando o que a tela mostra muda (o plano renovado com outra revisao, item 5, como no iOS). */
         val epoca: String = j.optString("epoca", "")
+        /** A ordem aberta igual a esta, criada ha poucos minutos (17/12/2026): ha quantos minutos. nil: nenhuma. */
+        val igualAbertaHaMinutos: Int? = if (j.has("igualAbertaHaMinutos")) j.optInt("igualAbertaHaMinutos") else null
         /** O botao "Remover contrato desta conta" no aviso de delegacao (08/12/2026): a carteira e a rede, ou nada. */
         val removerContrato: JSONObject? = j.optJSONObject("removerContrato")
         /** A revisao repete o aviso de abaixo do preco de mercado do formulario (revisao final de 08/12/2026, como no iOS). */
@@ -295,9 +298,10 @@ class RetratoDaTroca(json: JSONObject) {
 
     /** O passo do envio da ordem limite (como no iOS): o titulo e a contagem ("1 de 2"; nula com um passo so). */
     /** `cancelavel`: o "Cancelar" aparece (o passo e de antes de a ordem ir a um livro, e o nucleo ainda nao aceitou o pedido). */
-    class Progresso(val titulo: String, val contagem: String?, val cancelavel: Boolean)
+    /** `livro`: o passo e o pedido a um livro (com prazo, sem espera de bloco); `umInch`: o da 1inch na ordem nas duas. */
+    class Progresso(val titulo: String, val contagem: String?, val cancelavel: Boolean, val livro: Boolean, val umInch: Boolean)
     val progresso: Progresso? = e.optJSONObject("progresso")?.let {
-        Progresso(it.getString("titulo"), it.opcional("contagem"), it.optBoolean("cancelavel"))
+        Progresso(it.getString("titulo"), it.opcional("contagem"), it.optBoolean("cancelavel"), it.optBoolean("livro"), it.optBoolean("umInch"))
     }
     val ordemRecusada: String? = e.opcional("ordemRecusada")
     /** O titulo da recusa quando nao e a da CoW (a ordem so da 1inch); nulo, o de sempre. */
@@ -332,9 +336,14 @@ class ControleDaTroca(val alvo: String) {
     /** Na aba: a Ponte escolhida no seletor (ela tem o proprio formulario, fora da troca). */
     var naPonte by mutableStateOf(false)
 
-    fun aplicar(json: JSONObject) {
+    /**
+     * `instancia`: a troca do nucleo de quando a chamada comecou. A resposta que chega depois (a tela que pediu ja saiu) so vale
+     * para ela: de outra troca no mesmo alvo (a tela seguinte de uma fila), fica de fora (17/12/2026).
+     */
+    fun aplicar(json: JSONObject, instancia: String? = null) {
         val novo = runCatching { RetratoDaTroca(json) }.getOrNull() ?: return
         if (novo.alvo != alvo) return
+        if (!instancia.isNullOrEmpty() && novo.instancia.isNotEmpty() && novo.instancia != instancia) return
         val atual = retrato
         if (atual != null && novo.numero <= atual.numero) return
         retrato = novo
@@ -346,14 +355,19 @@ class ControleDaTroca(val alvo: String) {
     /** As que vao a rede: fora da fila, para nao segurar a digitacao. */
     private val longas = setOf("troca.cotar", "troca.revisar", "troca.remontar", "troca.cancelar", "troca.retransmitir", "troca.acompanhar", "troca.lerSaldo")
 
+    /**
+     * A chamada e a aplicacao da resposta nao sao canceladas com a tela que pediu (17/12/2026, Play 1016): a tela que sai da
+     * composicao no meio (o "Tentar de novo" ou o "Enviar de novo" trocam de ramo no primeiro evento) cancelava o pedido, e a
+     * resposta do nucleo, que chega de qualquer jeito, caia. Aplicada sempre, pelo numero (o retrato mais velho fica de fora).
+     */
     suspend fun chamar(metodo: String, corpo: JSONObject = JSONObject()): Boolean = try {
         corpo.put("alvo", alvo)
-        val resposta = if (metodo in longas) {
-            // A revisao so parte depois das mudancas do formulario que ainda estao na fila: congela o pedido que a tela mostra.
-            if (metodo == "troca.revisar") fila.withLock { }
-            Api.objeto(metodo, corpo)
-        } else fila.withLock { Api.objeto(metodo, corpo) }
-        aplicar(resposta)
+        // A revisao so parte depois das mudancas do formulario que ainda estao na fila: congela o pedido que a tela mostra.
+        if (metodo == "troca.revisar") fila.withLock { }
+        withContext(NonCancellable) {
+            val resposta = if (metodo in longas) Api.objeto(metodo, corpo) else fila.withLock { Api.objeto(metodo, corpo) }
+            aplicar(resposta)
+        }
         true
     } catch (erro: FalhaDoNucleo) {
         false
@@ -362,6 +376,26 @@ class ControleDaTroca(val alvo: String) {
     /** Uma mudanca do formulario ("troca.definir"), na fila da digitacao. */
     fun definir(mudanca: JSONObject) {
         escopo.launch { chamar("troca.definir", mudanca) }
+    }
+
+    /**
+     * A revisao fechada sem resposta, passado o teto do envio (17/12/2026): o nucleo fica em "enviando" ate o envio acabar, e o
+     * "troca.fechar" so vale depois. Le de 5 em 5 s, por ate 10 minutos; quando o envio acaba (enviada, incerta ou recusada), a
+     * troca fecha (o formulario volta limpo) e a lista das ordens rele. Outra etapa (uma revisao nova) nao e tocada.
+     */
+    fun fecharAoTerminar() {
+        escopo.launch {
+            repeat(120) {
+                delay(5_000)
+                if (!chamar("troca.estado")) return@repeat
+                when (retrato?.etapa) {
+                    "enviando", "esperandoCancelamento" -> return@repeat
+                    "enviada", "incerta", "recusada" -> chamar("troca.fechar")
+                }
+                ControleDasOrdens.reler()
+                return@launch
+            }
+        }
     }
 
     /** Uma chamada longa, com o botao carregando. */

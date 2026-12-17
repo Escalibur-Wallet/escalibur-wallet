@@ -80,8 +80,10 @@ import app.escalibur.wallet.ui.tema.Tipo
 import app.escalibur.wallet.ui.tema.estilo
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.Date
 
@@ -116,9 +118,53 @@ fun RevisaoDaTroca(controle: ControleDaTroca, encerra: Boolean = false, aoSair: 
         vista.keepScreenOn = acesa
         onDispose { vista.keepScreenOn = false }
     }
-    // Transmitindo, esperando o cancelamento da edicao, ou com a assinatura em curso (`trabalhando`): a tela nao fecha.
-    val presa = transmitindo || controle.trabalhando
+    // A rede de seguranca do envio (17/12/2026, Play 1016: a ordem nas duas parada em "4 de 4", sem Cancelar nem fechar).
+    // 1) Ninguem mais espera a resposta da assinatura (a chamada acabou, ou a tela abriu com o envio no meio) e a etapa ainda e
+    //    "enviando": o estado vem do nucleo, de 3 em 3 s, ate sair dela.
+    LaunchedEffect(etapa, controle.trabalhando) {
+        if (etapa != "enviando" || controle.trabalhando) return@LaunchedEffect
+        while (controle.retrato?.etapa == "enviando") {
+            delay(3_000)
+            controle.chamar("troca.estado")
+        }
+    }
+    // 2) O teto do passo de um livro (um pedido com prazo, sem espera de bloco): 45 s parado no mesmo passo, o estado e lido do
+    //    nucleo; ainda sem fim, a tela diz o incerto de verdade (a ordem pode ter sido criada) e deixa fechar, com a confirmacao.
+    val passoDoEnvio = r?.progresso
+    val chaveDoPasso = if (etapa == "enviando") "${passoDoEnvio?.titulo}|${passoDoEnvio?.contagem}" else null
+    var semResposta by remember(chaveDoPasso) { mutableStateOf(false) }
+    LaunchedEffect(chaveDoPasso) {
+        if (chaveDoPasso == null || passoDoEnvio?.livro != true) return@LaunchedEffect
+        delay(TETO_DO_LIVRO_MS)
+        controle.chamar("troca.estado")
+        val agora = controle.retrato
+        if (agora?.etapa == "enviando" && "${agora.progresso?.titulo}|${agora.progresso?.contagem}" == chaveDoPasso) semResposta = true
+    }
+    // Sem resposta passado o teto: o nucleo continua sendo lido (o fim, quando vier, troca a tela).
+    LaunchedEffect(semResposta) {
+        while (semResposta && controle.retrato?.etapa == "enviando") {
+            delay(5_000)
+            controle.chamar("troca.estado")
+        }
+    }
+    var confirmandoFechar by remember { mutableStateOf(false) }
+    // Transmitindo, esperando o cancelamento da edicao, ou com a assinatura em curso (`trabalhando`): a tela nao fecha. Passado o
+    // teto sem resposta, fecha, com a confirmacao de que a ordem pode ter sido criada.
+    val presa = (transmitindo || controle.trabalhando) && !semResposta
+    /** Fecha sem o "troca.fechar" (o nucleo recusa no meio do envio): a ordem pode existir, e a lista e relida. */
+    fun fecharSemResposta(conferir: Boolean) {
+        confirmandoFechar = false
+        Navegacao.fechar()
+        ControleDasOrdens.reler()
+        controle.fecharAoTerminar()
+        aoSair()
+        if (conferir) Navegacao.aba = app.escalibur.wallet.ui.principal.Aba.trocar
+    }
     fun fechar() {
+        if (semResposta && (transmitindo || controle.trabalhando)) {
+            confirmandoFechar = true
+            return
+        }
         if (presa) return
         val saiu = r != null && (r.etapa == "enviada" || r.etapa == "incerta" || r.cancelou)
         escopo.launch {
@@ -154,7 +200,8 @@ fun RevisaoDaTroca(controle: ControleDaTroca, encerra: Boolean = false, aoSair: 
                 "revisao" -> Revisao(controle, r, frases)
                 // A ordem limite diz em que passo do envio esta (como no iOS): o titulo do passo e a contagem embaixo dele. A
                 // etapa da edicao ("Etapa 2 de 2") continua em cima.
-                "enviando" -> Espera(r, frases.passo, r.revisao?.nota ?: t("Não feche o app até terminar."), r.progresso?.titulo ?: frases.enviando,
+                "enviando" -> if (semResposta) SemResposta(r, frases, aoConferir = { fecharSemResposta(conferir = true) }) { confirmandoFechar = true }
+                else Espera(r, frases.passo, r.revisao?.nota ?: t("Não feche o app até terminar."), r.progresso?.titulo ?: frases.enviando,
                                      contagem = r.progresso?.contagem,
                                      // O "Cancelar" (como no iOS): so nos passos de antes de a ordem ir a um livro. O nucleo decide
                                      // num ponto so; o toque que chega depois dele nao tem efeito.
@@ -167,6 +214,39 @@ fun RevisaoDaTroca(controle: ControleDaTroca, encerra: Boolean = false, aoSair: 
             }
         }
     }
+    if (confirmandoFechar) {
+        app.escalibur.wallet.ui.comp.Confirmacao(
+            t("A ordem pode ter sido criada"),
+            t("A resposta não chegou. Confira em Ordens abertas antes de criar outra: criar de novo pode deixar duas ordens iguais."),
+            t("Fechar mesmo assim"),
+            aoConfirmar = { fecharSemResposta(conferir = true) },
+            aoCancelar = { confirmandoFechar = false }, tituloDoCancelar = t("Continuar esperando"), destrutiva = false,
+        )
+    }
+}
+
+/** Quanto o passo do pedido a um livro espera antes de a tela dizer o incerto: o pedido tem prazo de 15 s, e a resposta lenta, 30 s. */
+private const val TETO_DO_LIVRO_MS = 45_000L
+
+/**
+ * O passo do livro passou do teto sem resposta, e o nucleo ainda nao tem o fim (17/12/2026): o incerto de verdade, a lista para
+ * conferir, e o fechar (com a confirmacao). O nucleo continua sendo lido; o fim, quando vier, troca a tela.
+ */
+@Composable
+private fun ColumnScope.SemResposta(r: RetratoDaTroca, frases: RetratoDaTroca.Frases, aoConferir: () -> Unit, aoFechar: () -> Unit) {
+    Spacer(Modifier.weight(1f))
+    Icone(Icones.pergunta, Paleta.cautela, tamanho = 44.dp)
+    Text(frases.incerto, style = estilo(Tipo.titulo), color = Paleta.tinta, modifier = Modifier.padding(top = Espaco.md))
+    Text(if (r.progresso?.umInch == true) t("A ordem está na CoW e pode estar também na 1inch, que não respondeu com certeza. Confira em Ordens abertas.")
+         else t("A resposta não chegou. Confira em Ordens abertas antes de criar outra: criar de novo pode deixar duas ordens iguais."),
+         style = estilo(Tipo.corpo), color = Paleta.tintaSuave, modifier = Modifier.padding(top = Espaco.xs))
+    Row(Modifier.padding(top = Espaco.md), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.xs)) {
+        Girando(Paleta.tintaSuave, 14.dp)
+        Text(r.progresso?.titulo ?: frases.enviando, style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+    }
+    Spacer(Modifier.weight(1f))
+    BotaoPrimario(t("Conferir"), acao = aoConferir)
+    BotaoTerciario(t("Fechar"), Modifier.fillMaxWidth(), acao = aoFechar)
 }
 
 /** Montando ou enviando: as duas moedas e o texto, no meio da tela. */
@@ -258,6 +338,11 @@ private fun ColumnScope.Revisao(controle: ControleDaTroca, r: RetratoDaTroca, fr
     // A ordem nas duas: as duas podem executar, e o dono vende o dobro. A marca vive no nucleo, por plano: um plano novo chega
     // sem ela, e sem ela nada e assinado (o nucleo recusa de novo), como no iOS.
     val barraPeloAceite = revisao.aceite != null && !revisao.aceitou
+    // A ordem igual a uma aberta criada ha poucos minutos (17/12/2026, Play 1016: a tentativa de antes ficou parada no ultimo
+    // passo e criou as duas): a revisao diz antes de assinar, e o dono marca que quer outra para seguir.
+    val igualAberta = revisao.igualAbertaHaMinutos
+    var seguirComIgual by remember(epoca) { mutableStateOf(false) }
+    val barraPelaIgual = igualAberta != null && !seguirComIgual
     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = Espaco.md, bottom = Espaco.lg)) {
         frases.passo?.let { Text(it, style = estilo(Tipo.nota), fontWeight = FontWeight.SemiBold, color = Paleta.tintaSuave, modifier = Modifier.padding(bottom = Espaco.sm)) }
         if (revisao.sai != null || revisao.entra != null) Direcao(r, revisao.sai, revisao.entra)
@@ -302,6 +387,12 @@ private fun ColumnScope.Revisao(controle: ControleDaTroca, r: RetratoDaTroca, fr
                 }
             }
         }
+        igualAberta?.let { minutos ->
+            Faixa(TipoDeFaixa.risco, t("Você já tem uma ordem igual aberta, criada há %lld min.", minutos), Modifier.padding(top = Espaco.md),
+                  mensagem = t("Confira em Ordens abertas. Criar de novo deixa duas ordens iguais, e as duas podem executar."))
+            Aceite(seguirComIgual, t("Criar outra ordem igual mesmo assim"), Modifier.padding(top = Espaco.sm), fundo = Paleta.trilho, raio = Raio.trilho,
+                   respiro = Espaco.sm) { seguirComIgual = it }
+        }
         revisao.aceite?.let { texto ->
             Aceite(revisao.aceitou, texto, Modifier.padding(top = Espaco.md), fundo = Paleta.trilho, raio = Raio.trilho, respiro = Espaco.sm) { marcou ->
                 escopo.launch { controle.chamar("troca.aceitarRevisao", JSONObject().put("marcado", marcou).put("plano", revisao.plano)) }
@@ -337,9 +428,9 @@ private fun ColumnScope.Revisao(controle: ControleDaTroca, r: RetratoDaTroca, fr
         (erro ?: revisao.erro)?.let { Faixa(TipoDeFaixa.falha, it, Modifier.padding(top = Espaco.md)) }
     }
     // Risco alto: laca branca, nunca lima (tela com risco alto nao tem lima).
-    BotaoPrimario(frases.confirmar, Modifier.padding(top = Espaco.sm), ligado = revisao.fechada == null && !barraPeloRisco && !barraPeloAceite,
+    BotaoPrimario(frases.confirmar, Modifier.padding(top = Espaco.sm), ligado = revisao.fechada == null && !barraPeloRisco && !barraPeloAceite && !barraPelaIgual,
                   carregando = controle.trabalhando || esperaLeitura, claro = compra != null && consentimento != null) {
-        if (esperaLeitura || barraPeloRisco || barraPeloAceite) return@BotaoPrimario
+        if (esperaLeitura || barraPeloRisco || barraPeloAceite || barraPelaIgual) return@BotaoPrimario
         escopo.launch {
             erro = null
             erro = assinar(controle, r, frases, revisao.titulo)
@@ -411,7 +502,10 @@ private suspend fun assinar(controle: ControleDaTroca, r: RetratoDaTroca, frases
             // O plano que a tela mostra: renovado em silencio com outra revisao, o nucleo nao assina (item 5, como no iOS).
             val corpo = JSONObject().put("credencial", credencial.json()).put("alvo", controle.alvo).put("plano", r.revisao?.plano ?: "")
             passphrase?.folga?.let { corpo.put("folga", it) }
-            controle.aplicar(Api.comSegredo("troca.assinar", corpo, *credencial.partes()))
+            // Play 1016 (17/12/2026), a ordem nas duas parada em "4 de 4": o primeiro "enviando" tira a revisao (e o escopo que
+            // lancou esta chamada) da composicao, e a resposta, o unico caminho do fim ate ali, caia com o cancelamento. Agora a
+            // chamada e a aplicacao do retrato final nao sao canceladas, e so valem para a troca que assinou.
+            withContext(NonCancellable) { controle.aplicar(Api.comSegredo("troca.assinar", corpo, *credencial.partes()), r.instancia) }
         }
         return null
     } catch (falha: FalhaDoNucleo) {

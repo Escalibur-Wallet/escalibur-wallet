@@ -549,6 +549,9 @@ final class Ponte: @unchecked Sendable {
             etapa = .enviando
             return true
         }) else { return }
+        // 17/12/2026 (a ordem nas duas parada em "4 de 4" no Android): toda saida daqui leva o retrato final a tela por evento,
+        // e nao so pela resposta de "ponte.assinar", que a tela do Android perdia ao sair da composicao no "enviando".
+        defer { avisar() }
         if let conta = Sessao.shared.metadata.wallets.first(where: { $0.id == plano.walletID })?.account(plano.chain) {
             // Na Ethereum a ponte sai pela rota privada (protecao de MEV), e a poda espera mais por ela.
             // A gravacao da fila recusada: nada sai (B3, revisao final de 08/12/2026, como no iOS).

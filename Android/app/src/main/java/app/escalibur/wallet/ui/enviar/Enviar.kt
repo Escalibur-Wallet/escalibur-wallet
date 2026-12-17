@@ -152,6 +152,8 @@ import androidx.compose.runtime.key
 import app.escalibur.wallet.ui.comp.DeslizeParaSeguir
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.NonCancellable
 import org.json.JSONObject
 import java.math.BigInteger
 import java.util.Date
@@ -1339,7 +1341,9 @@ private suspend fun assinar(controle: ControleDoEnvio, r: RetratoDoEnvio, motivo
         Autorizacao.tentando(motivo) { credencial ->
             val corpo = JSONObject().put("credencial", credencial.json()).put("versao", versao)
             passphrase?.folga?.let { corpo.put("folga", it) }
-            controle.aplicar(Api.comSegredo("envio.assinar", corpo, *credencial.partes()))
+            // Play 1016 (17/12/2026): o "enviando" tira a revisao (e o escopo que lancou esta chamada) da composicao, e a
+            // resposta caia com o cancelamento. A chamada e a aplicacao do retrato final nao sao canceladas.
+            withContext(NonCancellable) { controle.aplicar(Api.comSegredo("envio.assinar", corpo, *credencial.partes())) }
         }
         return null
     } catch (falha: FalhaDoNucleo) {
@@ -1364,6 +1368,15 @@ private suspend fun assinar(controle: ControleDoEnvio, r: RetratoDoEnvio, motivo
 private fun ColumnScope.EtapaDoStatus(controle: ControleDoEnvio, r: RetratoDoEnvio) {
     val contexto = LocalContext.current
     val resultado = r.resultado
+    // A rede de seguranca (17/12/2026, Play 1016): ninguem mais espera a resposta da assinatura e a etapa ainda e "enviando":
+    // o estado vem do nucleo, de 3 em 3 s, ate sair dela.
+    LaunchedEffect(r.etapa, controle.trabalhando) {
+        if (r.etapa != "enviando" || controle.trabalhando) return@LaunchedEffect
+        while (controle.retrato?.etapa == "enviando") {
+            delay(3_000)
+            controle.chamar("envio.estado")
+        }
+    }
     // Enviado: pergunta a rede pela confirmacao, ate ela responder.
     LaunchedEffect(r.etapa, resultado?.id) {
         if (r.etapa != "enviado" || resultado == null) return@LaunchedEffect

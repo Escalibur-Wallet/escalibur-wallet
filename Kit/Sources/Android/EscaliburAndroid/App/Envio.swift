@@ -1469,6 +1469,9 @@ final class Envio: @unchecked Sendable {
     /// Transmite os bytes assinados. Erro aqui nao quer dizer que nada saiu: a tela diz isso,
     /// acompanha o id que ja se conhece e so oferece transmitir de novo os mesmos bytes.
     private func transmitir(_ assinado: [SignedTransaction], plano: SigningPlan, motor: any SendEngine, chain: Chain) async {
+        // 17/12/2026 (a ordem nas duas parada em "4 de 4" no Android): toda saida daqui leva o retrato final a tela por evento,
+        // e nao so pela resposta de "envio.assinar", que a tela do Android perdia ao sair da composicao no "enviando".
+        defer { avisar() }
         // Fora da EVM, o envio fica anotado antes de os bytes sairem (`UnsureSend`): se a resposta nao vier, ou o app morrer
         // no meio, a Atividade segue mostrando a linha e a conta nao monta outro envio por cima dele. Antes, travar ou fechar
         // a tela do envio sem resposta apagava o unico rastro, e o dono podia pagar duas vezes (pentest de 17/11/2026).

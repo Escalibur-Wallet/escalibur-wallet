@@ -544,6 +544,9 @@ final class Ordens: @unchecked Sendable {
         let gemeasLidas = Set(leituras.flatMap { rede, _ in (gemeasPorRede[rede.id] ?? []).map(\.id) })
         Self.gravarGemeas(lidas: gemeasLidas, novas: leituras.flatMap(\.1.twins))
         VigiaDeOrdens.atualizarGemeas(leituras.flatMap(\.1.twins), epoca: epocaDosAvisos)
+        // A ordem nas duas criada por um envio que nao terminou (o app fechado a forca no ultimo passo, 17/12/2026): o vigia do
+        // segundo plano passa a acompanhar as gemeas dela tambem. A carteira com passphrase fica de fora, como no envio.
+        if !carteira.hasPassphrase { VigiaDeOrdens.acompanharGemeasQueFaltam(leituras.flatMap(\.1.twins), epoca: epocaDosAvisos) }
         // Os registros da 1inch encerrados na rede (ou vencidos) saem; a lista da 1inch que falhou vira a nota, como no iOS.
         Self.gravarRegistrosUmInch(encerrados: leituras.reduce(into: Set<String>()) { $0.formUnion($1.1.oneInchClosed) })
         let umInchSemResposta = leituras.contains { $0.1.oneInchListFailed }

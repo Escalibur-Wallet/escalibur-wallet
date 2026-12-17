@@ -650,6 +650,28 @@ enum VigiaDeOrdens {
         }
     }
 
+    /// As gemeas lidas na lista que o vigia do segundo plano ainda nao acompanha (17/12/2026, Play 1016): a copia so era feita
+    /// no fim do envio (`acompanharGemeas`), e o app fechado a forca no ultimo passo da ordem nas duas deixava as duas ordens
+    /// criadas sem o aviso de que uma executou e a outra ainda vale. So a que pode ter saido do aparelho (`oneInchAttempted`
+    /// nao falso) e nao resolvida; a que ja esta no arquivo fica como esta.
+    static func acompanharGemeasQueFaltam(_ lidas: [DualLimitTwin], agora: Date = .now, epoca: Int) {
+        let candidatas = lidas.filter { $0.oneInchAttempted != false && !$0.retired(now: agora, chainTime: nil) }
+        guard !candidatas.isEmpty else { return }
+        let ja = Set((arquivo().twinWatch ?? []).map(\.id))
+        let faltam = candidatas.filter { !ja.contains($0.id) }
+        guard !faltam.isEmpty else { return }
+        mudar { arquivo in
+            guard Vigias.epocaDoApagar == epoca else { return }
+            var lista = arquivo.twinWatch ?? []
+            for gemea in faltam where !lista.contains(where: { $0.id == gemea.id }) {
+                let dono = String(String(gemea.cowUID.lowercased().dropFirst(2)).dropFirst(64).prefix(40))
+                guard !donosEsquecidos.contains(dono) else { continue }
+                lista.append(DualLimitTwinWatchEntry(gemea))
+            }
+            arquivo.twinWatch = lista.isEmpty ? nil : lista
+        }
+    }
+
     /// O que a lista aberta ou a checagem leram: as ja avisadas e as resolvidas saem, como no iOS. O prazo, so pela hora da
     /// rede que a checagem leu (`horas`, por rede); o relogio do aparelho so tira a copia 30 dias depois do prazo (pentest
     /// final de 07/12/2026).
