@@ -555,7 +555,13 @@ final class Portfolio {
             await saveLogos(session: session)
             // Logo depois de trocar de ou para uma carteira silenciosa, o primeiro pedido espera o intervalo (`WalletSwitchGap`,
             // ate 1,5 s); a tela fica com o saldo guardado e o carregando de sempre. Parada no meio (`cancelRead`): nada sai.
-            if await WalletSwitchGap.shared.clear(for: wallet, stillWanted: { self.walletID == wallet.id && generation == self.readGeneration }) {
+            let cleared = await WalletSwitchGap.shared.clear(for: wallet, stillWanted: {
+                self.walletID == wallet.id && generation == self.readGeneration
+            })
+            // Auditoria de 17/12/2026, L1: a leitura que saiu diz `ended` em toda saida, a parada no meio tambem, com a fila de
+            // nonces la dentro; o intervalo da troca conta do fim dela.
+            defer { if cleared { WalletSwitchGap.shared.ended(wallet.id) } }
+            if cleared {
                 await read(wallet, session: session, force: force)
                 while pendingRefresh, walletID == wallet.id, !Task.isCancelled {
                     pendingRefresh = false
@@ -573,7 +579,6 @@ final class Portfolio {
             // com os enderecos dela, e nunca junto com a carteira que passou a ser a da tela (auditoria de 17/12/2026, M2). A
             // tarefa fica em `readJob` ate aqui: trocar de carteira no meio da fila a cancela tambem.
             if session.phase == .unlocked, walletID == wallet.id, !Task.isCancelled { await NonceQueue.pruneAll(session, wallet: wallet.id) }
-            WalletSwitchGap.shared.ended(wallet.id)
             guard !Task.isCancelled, generation == readGeneration else { return }
             readJob = nil
             // Auditoria de 17/12/2026, L1: a leitura pedida no meio desta, para a carteira que passou a ser a da tela, nao se perde.
@@ -598,8 +603,7 @@ final class Portfolio {
     /// tinha saido nao volta; o que a leitura parada achou nao e gravado.
     func cancelRead() {
         guard loading || readJob != nil else { return }
-        // O cancelamento chega ao HTTP na hora: o ultimo pedido desta carteira e agora (`WalletSwitchGap` conta daqui).
-        WalletSwitchGap.shared.ended(walletID)
+        // O cancelamento chega ao HTTP na hora; a leitura parada diz `ended` ao sair, e o `WalletSwitchGap` conta de la (L1).
         readJob?.cancel()
         readJob = nil
         readGeneration &+= 1
@@ -827,7 +831,9 @@ final class Portfolio {
         // A leitura terminou depois das esperas: so grava no cache se a carteira ainda e a da tela e ainda existe. Trocar de
         // carteira no meio gravava os saldos da outra no cache desta, e remover a carteira com a leitura em voo trazia o
         // rastro dela de volta (decima terceira passada da auditoria de 03/11/2026).
-        guard walletID == wallet.id, session.phase == .unlocked,
+        // Parada no meio (re-auditoria de 17/12/2026): nada desta leitura e gravado, mesmo de volta a esta carteira antes de
+        // ela sair (a leitura nova grava a dela). O cache, as cotacoes e a poda vao juntos, sem espera no meio, ou nada vai.
+        guard !Task.isCancelled, walletID == wallet.id, session.phase == .unlocked,
               session.metadata.wallets.contains(where: { $0.id == wallet.id }) else { return }
         session.metadata.balanceCache[wallet.id] = balances
         if stillIn(base, session) { storeQuoteCache(session) }

@@ -52,7 +52,8 @@ struct RootView: View {
                 PlatformGuards.sceneBecameActive()
                 Task { await PriceAlertCenter.shared.check() }
                 Task { await ReceiptWatchCenter.shared.check() }
-                Task { await LimitOrderWatch.shared.check() }
+                // Auditoria de 17/12/2026, M1: so com uma carteira comum aberta, e pelo intervalo da troca (travado, no destravar).
+                LimitOrderForegroundCheck.run(session: session)
                 Task { await LimitRenewalCenter.shared.refresh(session: session, portfolio: portfolio) }
                 Task { await UpdateGuard.shared.check() }
                 Task { await StoreSync.shared.run(session: session) }
@@ -87,6 +88,8 @@ struct RootView: View {
         // oferta do Face ID e em "Sua primeira carteira" (visto no iPhone).
         .onChange(of: session.phase) { _, phase in
             if phase == .unlocked, !session.metadata.wallets.isEmpty { firstRun = false }
+            // A checagem das ordens que a volta para a frente pulou por estar travado (M1): agora, com a carteira aberta.
+            if phase == .unlocked, scenePhase == .active { LimitOrderForegroundCheck.run(session: session) }
         }
         // A sessao da Escalibur Cold aberta pelo link, por cima da lista vazia: a Carteira aparece com ela.
         .onChange(of: session.coldSession?.id) { _, id in
@@ -121,12 +124,15 @@ struct RootView: View {
             PlatformGuards.walletOpen = { [session] in session.phase == .unlocked }
             session.onForget = { [portfolio] wallet in
                 portfolio.forget(wallet)
+                LimitOrderForegroundCheck.cancel()
                 WalletSwitchGap.shared.forget(wallet)
             }
             // A troca de carteira para as leituras da anterior, na hora: o saldo e o historico (re-auditoria de 17/12/2026, M-B).
             // De ou para uma silenciosa, o primeiro pedido da nova espera o intervalo (`WalletSwitchGap`), contado daqui.
             session.onWalletChange = { [portfolio] in
                 portfolio.cancelRead()
+                // A checagem das ordens acompanhadas (M1): fica para a proxima volta do app com uma comum aberta.
+                LimitOrderForegroundCheck.cancel()
                 ActivityFeed.shared.cancelRead()
                 // As vencidas, as trocas em curso e o vigia de 20 s da anterior tambem param (`LimitRenewalCenter.cancelReads`).
                 LimitRenewalCenter.shared.cancelReads()

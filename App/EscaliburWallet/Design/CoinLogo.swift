@@ -68,8 +68,10 @@ struct CoinLogo: View {
             }
             guard !storedOnly else { return }
             // A logo baixada conta como pedido da carteira aberta: logo depois de uma troca de ou para uma silenciosa, so depois
-            // do intervalo (`WalletSwitchGap`).
-            guard await WalletSwitchGap.shared.settle() else { return }
+            // do intervalo (`WalletSwitchGap`), e no ar ate terminar (auditoria de 17/12/2026, L1).
+            let pass = await WalletSwitchGap.shared.settle()
+            guard pass.go else { return }
+            defer { WalletSwitchGap.shared.ended(pass.wallet) }
             // Ainda nao baixada: do CoinGecko (ou do repositorio da Trust Wallet) pelo contrato da moeda conferida, nunca da que o
             // criador do token escolheu, e pelo `SafeImage` antes do ImageIO (auditoria 8, 14/11/2026).
             if unverified || coingeckoID == nil, let logoAsset {

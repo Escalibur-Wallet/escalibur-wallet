@@ -813,11 +813,14 @@ struct MarketChartSection: View {
             chartFresh = true
             // "Tudo" de token: o CoinGecko sem chave so da 365 dias, e o "Tudo" saia igual
             // a "1 ano" (visto no BNB Frog, 17/10/2026). A pool de DEX tem a historia mais
-            // longa; se ela comeca antes, vale ela.
-            if range == .all, let dexFallback, let first = points.first?.time,
+            // longa; se ela comeca antes, vale ela. So se o ultimo fechamento da pool estiver a ate 20% do ultimo ponto da
+            // linha que ja esta na tela (`MarketService.dexAgrees`, a regra do Kit; auditoria de 17/12/2026, L6): senao a
+            // linha de agora fica.
+            if range == .all, let dexFallback, let first = points.first?.time, let reference = points.last?.price,
                Date().timeIntervalSince(first) < 380 * 86_400,
                let chart = try? await MarketService.shared.dexChart(dexFallback, currency: currency, range: .all),
-               let older = chart.snapshot.points.first?.time, older < first, chart.snapshot.points.count >= 2 {
+               let older = chart.snapshot.points.first?.time, older < first, chart.snapshot.points.count >= 2,
+               let close = chart.snapshot.points.last?.price, MarketService.dexAgrees(close, reference: reference) {
                 points = chart.snapshot.points
                 chartFromPool = true
             }

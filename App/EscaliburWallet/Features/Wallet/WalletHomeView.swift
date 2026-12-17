@@ -1151,19 +1151,27 @@ struct WalletSwitcherSheet: View {
             // `leaveAllWallets`); a gravacao cifrada vem depois do esmaecer da Carteira, e se falhar a marca volta (o modo nunca
             // fica ligado sem estar gravado).
             let before = session.metadata.settings.allWallets
+            let lock = session.lockEpoch
             withAnimation(Motion.crossfade) {
                 session.setAllWallets(on, persist: false)
                 requested = nil
             }
+            // O que esta escolha deixou na memoria: so ela e desfeita se a gravacao falhar.
+            let set = session.metadata.settings.allWallets, chosen = session.metadata.selectedWalletID
             try? await Task.sleep(for: .milliseconds(260))
-            // Outro toque, uma carteira escolhida ou o app travado durante o esmaecer: quem veio depois grava o dele, e esta
-            // nem grava nem desfaz por cima.
-            guard ticket == commits, session.phase == .unlocked else { return }
+            // Outro toque, uma carteira escolhida ou o app travado durante o esmaecer (mesmo destravado de novo: a memoria
+            // voltou do disco, sem esta marca): quem veio depois grava o dele, e esta nem grava nem desfaz por cima.
+            guard ticket == commits, session.phase == .unlocked, session.lockEpoch == lock else { return }
             do {
                 try session.persist()
             } catch {
-                guard ticket == commits, session.phase == .unlocked else { return }
-                withAnimation(Motion.crossfade) { session.setAllWallets(before == true, persist: false) }
+                // Re-auditoria de 17/12/2026: desfaz so se nada mudou a marca nem a carteira no meio (uma escolha de carteira
+                // que saiu do modo fica), e grava de novo o de antes, se der: outra gravacao no esmaecer pode ter levado esta
+                // marca ao disco.
+                guard ticket == commits, session.phase == .unlocked, session.lockEpoch == lock,
+                      session.metadata.settings.allWallets == set, session.metadata.selectedWalletID == chosen else { return }
+                withAnimation(Motion.crossfade) { _ = session.setAllWallets(before == true, persist: false) }
+                try? session.persist()
             }
         }
     }

@@ -101,8 +101,8 @@ final class ActivityFeed {
     /// hora, e nada mais sai com os enderecos da anterior (as redes que faltam, as novas tentativas). O que ja tinha saido nao
     /// volta; o que a leitura parada achou nao entra na tela nem no disco. A tela fica como estava ate a leitura da nova.
     func cancelRead() {
-        // O cancelamento chega ao HTTP na hora: o ultimo pedido da carteira lida e agora (`WalletSwitchGap` conta daqui).
-        if loading { WalletSwitchGap.shared.ended(currentWalletID ?? shownWalletID) }
+        // O cancelamento chega ao HTTP na hora; a leitura parada diz `ended` ao sair (`run`), e o `WalletSwitchGap` conta de la
+        // (auditoria de 17/12/2026, L1).
         current?.cancel()
         current = nil
         currentWalletID = nil

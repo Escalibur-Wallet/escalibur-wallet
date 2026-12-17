@@ -1208,12 +1208,22 @@ final class AppSession {
     var allWalletsMode: Bool { metadata.settings.allWallets == true && metadata.wallets.count >= 2 }
 
     /// Liga ou desliga o modo, gravado. `persist: false`: so a marca na memoria, e quem chama grava depois (o seletor, depois
-    /// do esmaecer).
-    func setAllWallets(_ on: Bool, persist: Bool = true) {
+    /// do esmaecer). A gravacao que falha devolve a marca de antes (re-auditoria de 17/12/2026): a memoria nunca diz um modo
+    /// que o disco nao tem. Devolve se gravou (ou se nao era para gravar).
+    @discardableResult
+    func setAllWallets(_ on: Bool, persist: Bool = true) -> Bool {
+        let before = metadata.settings.allWallets
         // Com menos de duas carteiras o modo nao vale, e a marca nao fica guardada: ela ligaria o modo sozinha com a proxima
         // carteira (auditoria de 17/12/2026, L3).
         if on, metadata.wallets.count >= 2 { metadata.settings.allWallets = true } else { leaveAllWallets() }
-        if persist { try? self.persist() }
+        guard persist else { return true }
+        do {
+            try self.persist()
+            return true
+        } catch {
+            metadata.settings.allWallets = before
+            return false
+        }
     }
 
     /// Sai do modo, sem gravar (quem chama grava): uma carteira passou a ser a escolhida por outro caminho que a escolha do

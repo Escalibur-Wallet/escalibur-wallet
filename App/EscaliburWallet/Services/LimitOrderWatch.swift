@@ -293,7 +293,7 @@ actor LimitOrderWatch {
     }
 
     /// Pergunta a CoW pelo andamento de cada ordem acompanhada. Sem resposta, fica para a
-    /// proxima vez.
+    /// proxima vez. A tarefa cancelada (a checagem com o app na frente, numa troca de carteira) para antes do proximo pedido.
     func check(now: Date = .now) async {
         let orders = file().orders
         let entries = twins()
@@ -309,15 +309,15 @@ actor LimitOrderWatch {
         var oneInchOpen = Set<String>()
         if !entries.isEmpty {
             let report = await DualLimitTwinWatch.live(entries.map(\.twin), now: now)
-            guard epoch == start else { return }
+            guard epoch == start, !Task.isCancelled else { return }
             oneInchOpen = report.oneInchMayLive
             await notify(report.events, epoch: start)
             updateTwins(report.twins, chainTimes: report.chainTimes, now: now)
         }
         let client = CoWClient()
         for order in orders {
-            // Apagou tudo no meio: a lista lida antes nao vai mais a CoW (o UID traz o dono).
-            guard epoch == start else { return }
+            // Apagou tudo no meio: a lista lida antes nao vai mais a CoW (o UID traz o dono). Cancelada, tambem nao.
+            guard epoch == start, !Task.isCancelled else { return }
             guard let chain = Chain.all.first(where: { $0.id == order.chainID }), let uid = Hex.decode(order.id) else {
                 forget(order.id)
                 continue

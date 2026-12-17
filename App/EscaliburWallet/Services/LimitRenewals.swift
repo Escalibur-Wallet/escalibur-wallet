@@ -912,6 +912,8 @@ final class LimitRenewalCenter {
             guard await WalletSwitchGap.shared.clear(for: wallet, stillWanted: {
                 self.generation == mine && session.phase == .unlocked && session.selectedWallet?.id == wallet.id
             }) else { return }
+            // Em toda saida deste bloco (auditoria de 17/12/2026, L1).
+            defer { WalletSwitchGap.shared.ended(wallet.id) }
             let reading = Task {
                 await withTaskGroup(of: (Int, LimitRenewalLeft).self) { group in
                     var queue = jobs.makeIterator()
@@ -930,7 +932,6 @@ final class LimitRenewalCenter {
             expiryReads[mine] = reading
             results = await withTaskCancellationHandler { await reading.value } onCancel: { reading.cancel() }
             expiryReads[mine] = nil
-            WalletSwitchGap.shared.ended(wallet.id)
         }
         var found: [DueRenewal] = []
         for job in jobs {

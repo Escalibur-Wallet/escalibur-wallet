@@ -250,9 +250,10 @@ struct AllWalletsReauditTests {
         #expect(abs(gap.remaining(before: hidden) - 1.4) < 1e-9)
         #expect(await gap.clear(for: hidden))
         #expect(clock.slept.count == 1 && abs(clock.slept[0] - 1.4) < 1e-9)
-        // A mesma carteira de novo (o historico depois do saldo): nenhuma espera.
+        // A mesma carteira de novo (o historico depois do saldo): nenhuma espera. Cada `clear` que deixou sair tem o seu `ended`.
         #expect(await gap.clear(for: hidden))
         #expect(clock.slept.count == 1)
+        gap.ended(hidden.id)
         // Da silenciosa para uma comum: a comum espera 1,5 s do ultimo pedido da silenciosa.
         gap.ended(hidden.id)
         #expect(await gap.clear(for: a))
@@ -269,6 +270,140 @@ struct AllWalletsReauditTests {
         // Travou: nada fica, e a proxima nao espera.
         gap.forget()
         #expect(gap.remaining(before: b) == 0)
+    }
+
+    @Test("Auditoria de 17/12/2026, L1: com uma leitura da anterior ainda no ar, a nova espera ela terminar e mais o intervalo")
+    func switchGapWaitsForReadsInFlight() async {
+        let gap = WalletSwitchGap()
+        let clock = FakeClock()
+        gap.now = { clock.now }
+        let a = AllWalletsModeTests.wallet("A")
+        let hidden = AllWalletsModeTests.wallet("Com passphrase", passphrase: true)
+        // A leitura de A comecou e a troca nao a cancelou: 5 s depois do comeco dela, ainda no ar.
+        #expect(await gap.clear(for: a))
+        #expect(gap.inFlight[a.id] == 1)
+        clock.advance(5)
+        // Antes o intervalo contava do comeco dela (ja passado): agora a silenciosa espera, de `poll` em `poll`, ate ela
+        // terminar (na terceira espera), e mais 1,5 s do fim.
+        gap.sleep = { seconds in
+            clock.slept.append(seconds)
+            clock.advance(seconds)
+            if clock.slept.count == 3 { gap.ended(a.id) }
+        }
+        #expect(await gap.clear(for: hidden))
+        #expect(clock.slept.count == 4)
+        #expect(clock.slept.prefix(3).allSatisfy { abs($0 - WalletSwitchGap.poll) < 1e-9 })
+        #expect(abs(clock.slept[3] - WalletSwitchGap.interval) < 1e-9)
+        #expect(gap.inFlight[a.id] == nil && gap.inFlight[hidden.id] == 1)
+        gap.ended(hidden.id)
+
+        // Duas leituras da mesma carteira no ar: a primeira que termina nao solta a troca; e um `ended` a mais nao fica negativo.
+        clock.advance(10)
+        #expect(await gap.clear(for: a))
+        #expect(await gap.clear(for: a))
+        gap.ended(a.id)
+        #expect(gap.inFlight[a.id] == 1)
+        gap.ended(a.id)
+        gap.ended(a.id)
+        #expect(gap.inFlight[a.id] == nil)
+
+        // A logo baixada (`settle`) conta como leitura da carteira aberta, e diz qual para o `ended`.
+        gap.selected = { a }
+        let pass = await gap.settle()
+        #expect(pass.go && pass.wallet == a.id && gap.inFlight[a.id] == 1)
+        gap.ended(pass.wallet)
+        #expect(gap.inFlight[a.id] == nil)
+    }
+
+    @Test("L1: um `ended` que faltasse nunca prende a carteira nova: o teto de 10 s, contado do comeco da espera")
+    func switchGapCeiling() async {
+        let gap = WalletSwitchGap()
+        let clock = FakeClock()
+        gap.now = { clock.now }
+        gap.sleep = { seconds in
+            clock.slept.append(seconds)
+            clock.advance(seconds)
+        }
+        let a = AllWalletsModeTests.wallet("A")
+        let hidden = AllWalletsModeTests.wallet("Com passphrase", passphrase: true)
+        // A leitura de A nunca diz `ended`.
+        #expect(await gap.clear(for: a))
+        let start = clock.now
+        #expect(await gap.clear(for: hidden))
+        let waited = clock.now.timeIntervalSince(start)
+        #expect(waited >= WalletSwitchGap.ceiling - 1e-9 && waited < WalletSwitchGap.ceiling + WalletSwitchGap.poll)
+        #expect(gap.lastWallet?.id == hidden.id)
+        // A espera que deixou de valer no meio (outra troca) nao sai nem conta.
+        gap.forget()
+        #expect(await gap.clear(for: a))
+        #expect(!(await gap.clear(for: hidden, stillWanted: { clock.slept.count < 45 })))
+        #expect(gap.inFlight[hidden.id] == nil && gap.lastWallet?.id == a.id)
+    }
+
+    @Test("Auditoria de 17/12/2026, M1: a checagem das ordens com o app na frente so roda com uma carteira comum aberta")
+    func foregroundOrderCheckOnlyWithPlainWalletOpen() async {
+        let cold = AllWalletsModeTests.wallet("Fria", kind: .cold(device: String(repeating: "ab", count: 32)))
+        let plain = AllWalletsModeTests.wallet("A")
+        let hidden = AllWalletsModeTests.wallet("Com passphrase", passphrase: true)
+        #expect(LimitOrderForegroundCheck.allowed(open: plain))
+        #expect(!LimitOrderForegroundCheck.allowed(open: hidden))
+        #expect(!LimitOrderForegroundCheck.allowed(open: cold))
+        #expect(!LimitOrderForegroundCheck.allowed(open: nil))
+
+        // Com a silenciosa aberta, nada passa pelo intervalo (nenhum pedido sai); com a comum, a checagem passa por ele, como
+        // leitura da aberta, e diz `ended` ao terminar.
+        let gap = WalletSwitchGap.shared
+        gap.forget()
+        LimitOrderForegroundCheck.cancel()
+        let session = AllWalletsModeTests.session([hidden, plain])
+        defer {
+            LimitOrderForegroundCheck.cancel()
+            gap.forget()
+            session.lock()
+        }
+        LimitOrderForegroundCheck.run(session: session)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(gap.lastWallet == nil && gap.inFlight.isEmpty)
+        session.select(plain)
+        LimitOrderForegroundCheck.run(session: session)
+        var waited = 0
+        while gap.lastWallet == nil, waited < 400 {
+            try? await Task.sleep(for: .milliseconds(5))
+            waited += 1
+        }
+        #expect(gap.lastWallet?.id == plain.id)
+        waited = 0
+        while !gap.inFlight.isEmpty, waited < 400 {
+            try? await Task.sleep(for: .milliseconds(5))
+            waited += 1
+        }
+        #expect(gap.inFlight.isEmpty)
+    }
+
+    @Test("Re-auditoria de 17/12/2026: a gravacao do modo que falha devolve a marca de antes")
+    func failedPersistRevertsTheMode() {
+        let a = AllWalletsModeTests.wallet("A"), b = AllWalletsModeTests.wallet("B")
+        let first = AllWalletsModeTests.session([a, b])
+        #expect(first.setAllWallets(false))
+        // Outra sessao, com outra chave, por cima do arquivo da primeira: a gravacao recusa (`IndexCipher.StaleKey`).
+        var metadata = Metadata()
+        metadata.wallets = [a, b]
+        metadata.selectedWalletID = a.id
+        let stale = AppSession()
+        stale.openForTesting(key: SymmetricKey(size: .bits256), metadata: metadata)
+        defer {
+            stale.lock()
+            first.lock()
+            MetadataStore.deleteFile()
+        }
+        #expect(!stale.setAllWallets(true))
+        #expect(stale.metadata.settings.allWallets == nil && !stale.allWalletsMode)
+        // Sem gravar (o seletor, que grava depois): a marca fica na memoria.
+        #expect(stale.setAllWallets(true, persist: false))
+        #expect(stale.allWalletsMode)
+        // Desligar com a gravacao recusada: a marca de antes volta (ligada).
+        #expect(!stale.setAllWallets(false))
+        #expect(stale.metadata.settings.allWallets == true)
     }
 
     @Test("As leituras das ordens da carteira aberta (vencidas e trocas) esperam o intervalo; a troca no meio da espera nao deixa nada sair")

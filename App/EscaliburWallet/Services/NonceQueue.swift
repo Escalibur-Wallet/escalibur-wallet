@@ -147,7 +147,9 @@ enum NonceQueue {
         let agoraDaPoda = Date()
         // Sem o nonce minerado lido agora, a marca `included` gravada so segue com a prova ainda viva em memoria (B2).
         let proven = result.minedRead ? true : await engine.inclusionProven(chain: chain, from: address)
-        guard session.phase == .unlocked, var current = session.metadata.pendingEVM?[key] else { return }
+        // Parada no meio (a troca de carteira cancela a leitura dela, re-auditoria de 17/12/2026): as leituras canceladas nao
+        // sao resposta, e nada e gravado; a proxima poda refaz.
+        guard !Task.isCancelled, session.phase == .unlocked, var current = session.metadata.pendingEVM?[key] else { return }
         let before = current
         // A que outra transacao da conta substituiu (o numero dela foi gasto por outra, e nenhum operador conhece o hash): a
         // linha da Atividade deixa de dizer "Pendente" (B1). So a conferida aqui, que sai da fila nesta poda.
@@ -189,6 +191,7 @@ enum NonceQueue {
     static func pruneAll(_ session: AppSession, wallet: UUID) async {
         let prefix = wallet.uuidString + "|"
         for key in (session.metadata.pendingEVM ?? [:]).keys.sorted() where key.hasPrefix(prefix) {
+            guard !Task.isCancelled else { return }
             let parts = key.split(separator: "|").map(String.init)
             guard parts.count == 3, let chain = Chain.find(parts[1]), session.phase == .unlocked,
                   let address = session.metadata.pendingEVM?[key]?.isEmpty == false ? parts[2] : nil else { continue }
@@ -291,6 +294,8 @@ enum UnsureSendLedger {
             if let known = Chain.find(record.chainID), let engine = SendEngines.engine(for: known) {
                 answer = await engine.lookup(record, chain: known)
             }
+            // Parada no meio: a consulta cancelada nao e resposta. O que ja foi conferido antes fica, cada registro inteiro.
+            guard !Task.isCancelled else { break }
             let step = UnsureSends.step(record, lookup: answer)
             if case .keep(let same) = step, same == record { continue }
             // Depois da espera: so o registro conferido aqui, com o app ainda destravado. O confirmado sai sempre; o resto, so
