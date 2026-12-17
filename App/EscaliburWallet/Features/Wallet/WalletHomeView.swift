@@ -725,33 +725,53 @@ struct WalletSwitcherSheet: View {
     /// dono, 17/10/2026). Antes no alto da Carteira; agora aqui, em cada carteira (pedido do
     /// dono, 18/10/2026).
     @State private var copying: WalletMeta?
+    /// "Todas as carteiras" (17/12/2026): as carteiras que ja voaram para a linha de cima no agrupar, e se o agrupar esta
+    /// correndo (os toques esperam).
+    @State private var grouped: Set<UUID> = []
+    @State private var grouping = false
+    @Namespace private var glyphs
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Quantas carteiras entram empilhadas na linha de "Todas as carteiras".
+    private static let stacked = 3
+    /// O agrupar: a mola de cada carteira, o intervalo entre uma e a proxima, e a pausa antes de fechar.
+    private static let groupSpring = Animation.spring(response: 0.45, dampingFraction: 0.82)
+    private static let stagger: Duration = .milliseconds(40)
+    private static let hold: Duration = .milliseconds(250)
+
+    /// A linha "Todas as carteiras" no alto: no modo, ou enquanto as carteiras voam para ela.
+    private var showsAllRow: Bool { session.allWalletsMode || grouping }
+    /// A linha da carteira leva o "escolhida": fora do modo.
+    private func isChosen(_ wallet: WalletMeta) -> Bool { !showsAllRow && wallet.id == session.selectedWallet?.id }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SheetHeader(title: String(localized: "Carteiras")) { dismiss() }
+            SheetHeader(title: String(localized: "Carteiras"), close: { dismiss() }, beside: allWalletsToggle)
             ScrollView {
                 VStack(spacing: 0) {
                     let wallets = session.metadata.wallets
+                    if showsAllRow { allWalletsRow(wallets).transition(.opacity) }
                     ForEach(Array(wallets.enumerated()), id: \.element.id) { index, wallet in
                         Button {
-                            guard !reorder.justDropped, !SwipeToDelete.recentlySwiped else { return }
+                            guard !grouping, !reorder.justDropped, !SwipeToDelete.recentlySwiped else { return }
                             // Com uma linha aberta no apagar, tocar noutra so fecha, como no iOS.
                             if swiped != nil {
                                 withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { swiped = nil }
                                 return
                             }
+                            // Tocar numa carteira e "esta carteira": sai de "Todas as carteiras" (`AppSession.select`).
                             session.select(wallet)
                             dismiss()
                         } label: {
                             HStack(spacing: Space.sm) {
-                                WalletGlyph(id: wallet.id, size: 36, selected: wallet.id == session.selectedWallet?.id, passphrase: wallet.hasPassphrase, cold: wallet.isCold)
+                                rowGlyph(wallet, index: index)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(verbatim: wallet.name).typeStyle(.row).foregroundStyle(Palette.ink)
                                     Text(subtitle(wallet)).typeStyle(.note)
                                         .foregroundStyle(!wallet.hasBackup && !wallet.isWatchOnly ? Palette.caution : Palette.inkSoft)
                                 }
                                 Spacer()
-                                if wallet.id == session.selectedWallet?.id {
+                                if isChosen(wallet) {
                                     Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.ink)
                                 }
                                 // O lugar do copiar, que vai por cima da linha (abaixo).
@@ -770,7 +790,7 @@ struct WalletSwitcherSheet: View {
                             }
                             .padding(.horizontal, Space.gutter)
                             .frame(height: Height.row)
-                            .background(wallet.id == session.selectedWallet?.id || reorder.dragging == wallet.id ? Palette.rail : Color.clear)
+                            .background(isChosen(wallet) || reorder.dragging == wallet.id ? Palette.rail : Color.clear)
                         }
                         .buttonStyle(RowStyle(surface: .void))
                         // Por cima da linha, e nao dentro dela: com o toque e o nome proprios, sem
@@ -829,6 +849,106 @@ struct WalletSwitcherSheet: View {
         }
     }
 
+    // MARK: Todas as carteiras
+
+    /// O botao redondo ao lado do titulo, so com duas carteiras ou mais. Desligado, agrupa as carteiras e liga o modo; ligado,
+    /// sai do modo (a carteira de baixo volta a ser a da tela).
+    private var allWalletsToggle: SheetHeader.RoundToggle? {
+        guard session.metadata.wallets.count >= 2 else { return nil }
+        return SheetHeader.RoundToggle(icon: MainTabs.walletSymbol, label: String(localized: "Todas as carteiras"),
+                                       identifier: "carteiras-todas", on: showsAllRow) {
+            guard !grouping else { return }
+            if session.allWalletsMode {
+                withAnimation(reduceMotion ? Motion.fade : Self.groupSpring) { session.setAllWallets(false) }
+            } else {
+                group()
+            }
+        }
+    }
+
+    /// O agrupar: a linha de cima aparece, as tres primeiras carteiras voam para ela uma a uma (40 ms entre elas, a mola em
+    /// ate uns 0,7 s), o toque, um quarto de segundo parado, e a folha fecha com o modo ligado. Com Reduzir movimento, so o
+    /// esmaecer.
+    private func group() {
+        let ids = session.metadata.wallets.prefix(Self.stacked).map(\.id)
+        withAnimation(Motion.fade) { grouping = true }
+        Task { @MainActor in
+            if reduceMotion {
+                withAnimation(Motion.fade) { grouped = Set(ids) }
+                try? await Task.sleep(for: .milliseconds(150))
+            } else {
+                for (index, id) in ids.enumerated() {
+                    if index > 0 { try? await Task.sleep(for: Self.stagger) }
+                    withAnimation(Self.groupSpring) { _ = grouped.insert(id) }
+                }
+                try? await Task.sleep(for: .milliseconds(450))
+            }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            try? await Task.sleep(for: Self.hold)
+            session.setAllWallets(true)
+            grouping = false
+            dismiss()
+        }
+    }
+
+    /// O icone da carteira na linha dela: as que voam para a linha de cima saem daqui no agrupar (o lugar fica, sem pular); as
+    /// outras so esmaecem.
+    @ViewBuilder
+    private func rowGlyph(_ wallet: WalletMeta, index: Int) -> some View {
+        let glyph = WalletGlyph(id: wallet.id, size: 36, selected: isChosen(wallet), passphrase: wallet.hasPassphrase, cold: wallet.isCold)
+        if index < Self.stacked {
+            ZStack {
+                if !grouped.contains(wallet.id) {
+                    glyph.flies(id: wallet.id, in: glyphs, enabled: !reduceMotion)
+                }
+            }
+            .frame(width: 36, height: 36)
+        } else {
+            glyph.opacity(grouping ? 0.35 : 1).animation(Motion.fade, value: grouping)
+        }
+    }
+
+    /// A linha "Todas as carteiras": as primeiras carteiras empilhadas, 10 pt uma da outra, o nome e quantas sao. No modo,
+    /// leva o "escolhida"; tocar fecha.
+    private func allWalletsRow(_ wallets: [WalletMeta]) -> some View {
+        let stack = Array(wallets.prefix(Self.stacked))
+        let stackedIDs = session.allWalletsMode && !grouping ? Set(stack.map(\.id)) : grouped
+        return Button {
+            guard !grouping else { return }
+            dismiss()
+        } label: {
+            HStack(spacing: Space.sm) {
+                ZStack(alignment: .leading) {
+                    ForEach(Array(stack.enumerated().reversed()), id: \.element.id) { index, wallet in
+                        if stackedIDs.contains(wallet.id) {
+                            WalletGlyph(id: wallet.id, size: 36, selected: true, passphrase: wallet.hasPassphrase, cold: wallet.isCold)
+                                .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(Palette.rail, lineWidth: 2))
+                                // Fora do agrupar, outro id: a linha da carteira tambem mostra o icone dela.
+                                .flies(id: grouping ? AnyHashable(wallet.id) : AnyHashable("todas-\(wallet.id)"), in: glyphs, enabled: !reduceMotion)
+                                .offset(x: CGFloat(index) * 10)
+                        }
+                    }
+                }
+                .frame(width: 36 + CGFloat(Self.stacked - 1) * 10, height: 36, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Todas as carteiras").typeStyle(.row).foregroundStyle(Palette.ink)
+                    Text(wallets.count == 1 ? String(localized: "1 carteira") : String(localized: "\(wallets.count) carteiras"))
+                        .typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                }
+                Spacer()
+                if session.allWalletsMode, !grouping {
+                    Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.ink)
+                }
+            }
+            .padding(.horizontal, Space.gutter)
+            .frame(height: Height.row)
+            .background(Palette.rail)
+        }
+        .buttonStyle(RowStyle(surface: .void))
+        .accessibilityIdentifier("linha-todas-as-carteiras")
+        .accessibilityAddTraits(session.allWalletsMode ? .isSelected : [])
+    }
+
     /// O nome passa pelo mesmo saneamento dos nomes vindos de envelope: sem controle,
     /// sem caractere invisivel, ate 40 caracteres.
     private func saveName() {
@@ -847,6 +967,14 @@ struct WalletSwitcherSheet: View {
     /// (revisao de 02/12/2026).
     static func canCopy(_ wallet: WalletMeta) -> Bool {
         !wallet.accounts.isEmpty && (wallet.hasBackup || wallet.isWatchOnly)
+    }
+}
+
+private extension View {
+    /// O icone que voa de uma linha para outra no agrupar das carteiras. Com Reduzir movimento, nao voa: so esmaece.
+    @ViewBuilder
+    func flies(id: AnyHashable, in namespace: Namespace.ID, enabled: Bool) -> some View {
+        if enabled { matchedGeometryEffect(id: id, in: namespace) } else { self }
     }
 }
 

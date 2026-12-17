@@ -648,10 +648,37 @@ struct SheetHeader: View {
     var close: (() -> Void)? = nil
     /// Um botao a mais, antes do fechar, no mesmo desenho (o "+" do Receber).
     var extra: (icon: String, label: String, identifier: String, action: () -> Void)? = nil
+    /// Um botao redondo logo depois do titulo, que liga e desliga (o "Todas as carteiras" da lista de carteiras, 17/12/2026):
+    /// desligado no cinza dos controles, ligado no lima.
+    var beside: RoundToggle? = nil
+
+    struct RoundToggle {
+        let icon: String
+        let label: String
+        let identifier: String
+        let on: Bool
+        let action: () -> Void
+    }
 
     var body: some View {
         HStack(alignment: .center) {
             Text(title).typeStyle(.title).foregroundStyle(Palette.ink)
+            if let beside {
+                Button(action: beside.action) {
+                    Image(systemName: beside.icon)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(beside.on ? Palette.onAccent : Palette.ink)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(beside.on ? Palette.accent : Palette.control))
+                        .frame(width: Height.touch, height: Height.touch)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .animation(Motion.select, value: beside.on)
+                .accessibilityLabel(beside.label)
+                .accessibilityIdentifier(beside.identifier)
+                .accessibilityAddTraits(beside.on ? .isSelected : [])
+            }
             Spacer()
             if let extra {
                 Button(action: extra.action) {
