@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -19,7 +20,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,8 +28,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -129,22 +127,21 @@ fun TelaDeContratosInstalados() {
         else -> null
     }
     TelaComBarra(aoVoltar = { Navegacao.fechar() }, rodape = rodape) { espaco ->
-        // Antes de conferir e conferindo, a cena comeca na mesma altura da TELA (pedido do dono, 16/12/2026: "tem que subir o
-        // conteudo dela um pouco", e o "conferindo" junto; o mesmo do iOS). Antes, os dois ficavam centrados no meio da tela
-        // (14/12/2026): baixos demais, e cada um numa altura. Agora o que se ve da cena (sem o vao de cima, o caminho do bloco na
-        // remocao) comeca a 33% da altura da tela: o bloco de antes de conferir sobe uns 40 pt ("era pra subir so um pouco";
-        // a 28% tinha subido 84 e ficou alto demais), e passar de um ao outro nao faz a cena pular. O resultado, que e uma
-        // lista, continua comecando no alto.
-        val densidade = LocalDensity.current
-        val alturaDaTela = LocalView.current.rootView.height.toFloat()
-        var topoDaArea by remember { mutableFloatStateOf(0f) }
-        val folgaDaCena = 156.dp - 6.dp * 17
-        val topo = with(densidade) { (alturaDaTela * 0.33f - topoDaArea).toDp() } - espaco.calculateTopPadding() - folgaDaCena
+        // Conferindo, a cena e o andamento ficam no meio da tela (pedido do dono, 10/12/2026). Antes de conferir tambem
+        // (pedido do dono, 14/12/2026). So o resultado, que e uma lista, comeca no alto. No meio, o respiro de cima e o de
+        // baixo sao iguais (o mesmo do iOS).
+        val noMeio = fase != "resultado"
+        // Centrado, o conteudo sobe um pouco do meio: 2,3% da altura da tela, uns 20 pt no iPhone 17 (pedido do dono, 16/12/2026:
+        // "era pra subir somente um pouco"; o mesmo do iOS).
+        val subida = with(LocalDensity.current) { (LocalView.current.rootView.height * 0.023f).toDp() }
         Column(
             Modifier.fillMaxSize()
-                .onGloballyPositioned { topoDaArea = it.positionInWindow().y }
+                // O meio e o da tela, nao o da area entre a barra de cima e o rodape (14/12/2026): sobe metade da diferenca
+                // entre o que a barra tira em cima e o que o rodape tira embaixo (o mesmo do iOS).
+                .offset(y = if (noMeio) (espaco.calculateBottomPadding() - espaco.calculateTopPadding()) / 2 - subida else 0.dp)
                 .verticalScroll(rememberScrollState()).padding(espaco)
-                .padding(top = if (fase == "resultado") Espaco.xs else maxOf(Espaco.xs, topo), bottom = if (fase == "resultado") Espaco.xl else Espaco.xs),
+                .padding(top = Espaco.xs, bottom = if (noMeio) Espaco.xs else Espaco.xl),
+            verticalArrangement = if (noMeio) Arrangement.Center else Arrangement.Top,
         ) {
             Column(Modifier.padding(horizontal = Espaco.margem)) {
                 when (fase) {

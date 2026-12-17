@@ -57,8 +57,9 @@ struct InstalledContractsView: View {
 
     private var wallet: WalletMeta? { session.selectedWallet }
 
-    /// Onde o que se ve da cena comeca, em fracao da altura da tela (16/12/2026).
-    private static let sceneTop: CGFloat = 0.33
+    /// Quanto o conteudo centrado sobe do meio, em fracao da altura da tela (pedido do dono, 16/12/2026: "era pra subir somente
+    /// um pouco"): uns 20 pt no iPhone 17, cada estado a partir da propria posicao centrada.
+    private static let lift: CGFloat = 0.023
 
     /// As linhas so valem para a carteira que as conferiu.
     private func state(_ chainID: String) -> Row { rowsWallet == wallet?.id ? rows[chainID] ?? .idle : .idle }
@@ -100,23 +101,30 @@ struct InstalledContractsView: View {
     var body: some View {
         let phase = phase
         let buckets = buckets
+        // Conferindo, a cena e o andamento ficam no meio da tela (pedido do dono, 10/12/2026): nao ha mais nada nela, e
+        // colados no alto sobrava a tela inteira embaixo. Antes de conferir tambem (pedido do dono, 14/12/2026): a cena e o
+        // texto ficavam no alto, com a tela vazia ate o botao. So o resultado, que e uma lista, comeca no alto. No meio, o
+        // respiro de cima e o de baixo sao iguais: com o de baixo maior, o conteudo ficava acima do centro.
+        let centered = phase != .result
         GeometryReader { area in
-            // Antes de conferir e conferindo, a cena comeca na mesma altura da TELA (pedido do dono, 16/12/2026: "tem que subir
-            // o conteudo dela um pouco", e o "conferindo" junto). Antes, os dois ficavam centrados no meio da tela (14/12/2026):
-            // baixos demais, e cada um numa altura, porque o texto de baixo tem tamanhos diferentes. Agora o que se ve da cena
-            // (sem o vao de cima, `ContractSceneHeader.headroom`) comeca a 33% da altura da tela: o bloco de antes de conferir
-            // sobe uns 40 pt ("era pra subir so um pouco", 16/12/2026; a 28% tinha subido 84 pt e ficou alto demais), e passar
-            // de um ao outro nao faz a cena nem o titulo pular. O resultado, que e uma lista, continua comecando no alto.
-            // Respiro, e nao `offset`: com texto grande, o conteudo rola ate o fim, sem ficar embaixo do rodape.
-            let top = UIScreen.main.bounds.height * Self.sceneTop - area.frame(in: .global).minY - ContractSceneHeader.headroom
+            // O meio e o da TELA, nao o da area entre a barra de cima e o rodape (14/12/2026, conferido na captura): a
+            // barra de cima e o rodape (botao e abas) tiram alturas diferentes de cada lado. A diferenca entre o meio da tela
+            // e o meio desta area vira respiro so de um lado (o dobro dela, para o meio andar a diferenca). Respiro, e nao
+            // `offset`: com texto grande, o conteudo passa da area e rola, e o `offset` deixava o fim dele embaixo do rodape,
+            // sem rolar ate la (14/12/2026).
+            // A cena tem um vao vazio no alto (o caminho do bloco na remocao, `ContractSceneHeader.headroom`): sem descontar a
+            // metade dele, o que se ve (cena e texto) ficava uns 26 pt abaixo do meio (medido na captura, 14/12/2026).
+            // Centrado, o conteudo sobe um pouco do meio (`lift`, 16/12/2026): o meio otico fica acima do meio da tela.
+            let shift = centered ? UIScreen.main.bounds.midY - area.frame(in: .global).midY - ContractSceneHeader.headroom / 2
+                - UIScreen.main.bounds.height * Self.lift : 0
             ScrollView {
                 VStack(spacing: 0) {
                     header(phase, buckets).padding(.horizontal, Space.gutter)
                     if phase == .result { results(buckets) }
                 }
-                .padding(.top, phase == .result ? Space.xs : max(Space.xs, top))
-                .padding(.bottom, phase == .result ? Space.xl : Space.xs)
-                .frame(maxWidth: .infinity, alignment: .top)
+                .padding(.top, Space.xs + max(0, 2 * shift))
+                .padding(.bottom, (centered ? Space.xs : Space.xl) + max(0, -2 * shift))
+                .frame(maxWidth: .infinity, minHeight: centered ? area.size.height : nil, alignment: centered ? .center : .top)
             }
             .scrollBounceBehavior(.basedOnSize)
         }
