@@ -54,6 +54,10 @@ public final class HTTPClient: NSObject, @unchecked Sendable {
     private let injectedLaunch: (@Sendable (@escaping @Sendable () -> Void) -> Void)?
     #endif
 
+    /// O `Retry-After` dos 429 que este cliente recebeu, por host (`MarketService` le o do CoinGecko). De cada cliente, e
+    /// nao do processo: um cliente nao pausa nem solta outro.
+    let rateLimitHints = RateLimitHints()
+
     /// A rede de verdade (sem o `URLProtocol` dos testes): os leitores sorteiam a ordem dos donos a cada consenso.
     public var drawsProviders: Bool {
         #if os(Android) || DEBUG
@@ -380,6 +384,7 @@ extension HTTPClient: URLSessionDataDelegate {
     ) {
         guard let transfer = transfer(dataTask) else { return completionHandler(.cancel) }
         let (refusal, refusedStatus) = Self.screen(response, limit: transfer.limit, keepsRefusal: transfer.keepsRefusal)
+        if let http = response as? HTTPURLResponse { rateLimitHints.note(http) }
         lock.withLock {
             if let refusedStatus { transfer.refusedStatus = refusedStatus }
             transfer.failure = refusal
@@ -646,7 +651,6 @@ extension HTTPClient {
     /// (`keepsRefusal`), cujo corpo e lido ate 16 KB.
     static func screen(_ response: URLResponse, limit: Int, keepsRefusal: Bool) -> (refusal: Failure?, refusedStatus: Int?) {
         guard let http = response as? HTTPURLResponse else { return (.invalidResponse, nil) }
-        if http.statusCode == 429 { RateLimitHints.shared.note(http) }
         if (300..<400).contains(http.statusCode) { return (.redirectRefused, nil) }
         if keepsRefusal, (400..<500).contains(http.statusCode) {
             // O corpo da recusa e lido, ate 16 KB, para quem pediu o motivo. Anunciado maior,
@@ -738,6 +742,7 @@ extension HTTPClient {
     private func finishAndroidCall(_ id: Int64, url: URL, result: Result<AndroidTransport.Response, Error>, limit: Int, keepsRefusal: Bool) {
         guard let call = lock.withLock({ androidCalls.removeValue(forKey: id) }) else { return }
         let (outcome, failure, error) = Self.androidOutcome(result, url: url, limit: limit, keepsRefusal: keepsRefusal)
+        if case .success(let reply) = result, let http = AndroidTransport.response(reply, for: url) { rateLimitHints.note(http) }
         #if DEBUG
         NetworkDiagnostics.shared.record(host: url.host ?? "?", failure: failure, error: error)
         #endif

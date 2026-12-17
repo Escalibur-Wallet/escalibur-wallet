@@ -48,7 +48,12 @@ struct MarketPageLoadTests {
 
     /// As respostas da Volt Inu: o CoinGecko (grafico, preco e detalhe, com o comportamento pedido), a pool dela na
     /// Ethereum no GeckoTerminal e o USDT no CoinPaprika. Sem espera de relogio: a ordem das respostas sai dos portoes.
-    static func volt(_ net: Net,
+    static let weth = "eth_0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+    static let voltAsset = Asset(chainID: "ethereum", kind: .token(contract: voltToken), symbol: "VOLT", name: "Volt Inu", decimals: 18,
+                                 coingeckoID: voltID, isStablecoin: false)
+
+    /// `pools`: a lista de pools do GeckoTerminal (por padrao, a VOLT / WETH de 350 mil dolares).
+    static func volt(_ net: Net, pools poolList: [String]? = nil,
                      gecko: @escaping @Sendable (URL) async throws -> Void = { _ in }) {
         let nowMs = Date().timeIntervalSince1970 * 1000
         let chart = Data(("{\"prices\":[" + (0..<288).map { "[\(nowMs - Double(287 - $0) * 300_000),\(0.0000012 + Double($0) * 1e-10)]" }
@@ -58,12 +63,7 @@ struct MarketPageLoadTests {
         net.on(Self.gecko + "coins/\(voltID)/market_chart") { url in try await gecko(url); return chart }
         net.on(Self.gecko + "simple/price") { url in try await gecko(url); return price }
         net.on(Self.gecko + "coins/\(voltID)") { url in try await gecko(url); return details }
-        let pools = Data(#"""
-        {"data":[{"attributes":{"address":"0x00000000000000000000000000000000000000bb","reserve_in_usd":"350000","name":"VOLT / WETH",
-        "base_token_price_usd":"0.00000024","quote_token_price_usd":"3000","price_change_percentage":{"h24":"-2.5"}},
-        "relationships":{"base_token":{"data":{"id":"eth_0x7f792db54b0e580cdc755178443f0430cf799aca"}},
-        "quote_token":{"data":{"id":"eth_0xc02aaa39b223fe8d0a5e4c27ead9083c756cc2"}},"dex":{"data":{"id":"uniswap_v2"}}}}]}
-        """#.utf8)
+        let pools = Data(("{\"data\":[" + (poolList ?? [Self.poolJSON()]).joined(separator: ",") + "]}").utf8)
         net.on(gt + "networks/eth/tokens/\(voltToken)/pools") { _ in pools }
         let end = Date().timeIntervalSince1970
         let rows = (0..<96).map { "[\(Int(end) - $0 * 900),1,1,1,\(0.00000024 + Double($0) * 1e-10),10]" }
@@ -74,15 +74,26 @@ struct MarketPageLoadTests {
         net.on(paprika + "tickers") { _ in Data("[]".utf8) }
     }
 
-    /// A espera da reserva: a longa por padrao (a reserva so sai na falha ou na pausa), curta so no teste da corrida. Os
-    /// testes medem por portao e por teto folgado, nao por relogio apertado: com a suite inteira rodando, a maquina para 10 s.
+    /// Uma pool da Volt no GeckoTerminal: o endereco, a liquidez informada, o preco da Volt em dolar e a outra ponta.
+    static func poolJSON(address: String = pool, reserve: String = "350000", usd: String = "0.00000024", counter: String = weth) -> String {
+        """
+        {"attributes":{"address":"\(address)","reserve_in_usd":"\(reserve)","name":"VOLT / X",
+        "base_token_price_usd":"\(usd)","quote_token_price_usd":"3000","price_change_percentage":{"h24":"-2.5"}},
+        "relationships":{"base_token":{"data":{"id":"eth_\(voltToken)"}},
+        "quote_token":{"data":{"id":"\(counter)"}},"dex":{"data":{"id":"uniswap_v2"}}}}
+        """
+    }
+
+    /// A espera da reserva: a longa por padrao (a reserva so sai na falha ou na pausa), curta so no teste da corrida. O relogio
+    /// do servico e sempre o de mentira, parado se o teste nao o avanca: com os tres alvos do Kit no mesmo processo, um teste
+    /// levou 80 s de relogio de verdade, e a pausa de 20 s do CoinGecko acabava no meio dele (17/12/2026).
+    /// O prazo de cada pedido, por padrao uma hora: o de 10 s, de relogio de verdade, vencia o CoinGecko preso no portao com a
+    /// maquina carregada, e a reserva respondia no lugar dele (17/12/2026).
     static func service(_ net: Net, clock: MarketFallbackTests.Clock? = nil, hedge: TimeInterval = MarketService.unhurriedHedge,
-                        deadline: TimeInterval? = nil,
+                        deadline: TimeInterval? = 3600,
                         retryAfter: @escaping @Sendable (String) -> TimeInterval? = { _ in nil }) -> MarketService {
-        if let clock {
-            return MarketService(transport: net, now: { clock.now }, deadline: deadline, hedgeDelay: hedge, retryAfter: retryAfter)
-        }
-        return MarketService(transport: net, deadline: deadline, hedgeDelay: hedge, retryAfter: retryAfter)
+        let clock = clock ?? MarketFallbackTests.Clock()
+        return MarketService(transport: net, now: { clock.now }, deadline: deadline, hedgeDelay: hedge, retryAfter: retryAfter)
     }
 
     /// O CoinGecko recusa um pedido qualquer com 429: a pausa comeca.
@@ -98,12 +109,10 @@ struct MarketPageLoadTests {
         // O CoinGecko nao responde ate o fim do teste (e o prazo aqui e de 5 minutos).
         Self.volt(net) { _ in await held.pass() }
         let service = Self.service(net, hedge: 0.2, deadline: 300)
-        let start = Date()
         async let chart = service.chartSnapshot(id: Self.voltID, currency: "brl", range: .day)
         async let quote = service.pageQuote(id: Self.voltID, currency: "brl")
+        // So a reserva que sai junto explica a resposta com o CoinGecko parado (o portao so abre no fim, e o prazo e de 5 min).
         let (snapshot, price) = try await (chart, quote)
-        // So a reserva que sai junto explica a resposta com o CoinGecko parado.
-        #expect(Date().timeIntervalSince(start) < 60)
         #expect(snapshot.source == .geckoTerminal && !snapshot.isStale && snapshot.points.count >= 96)
         // 0,00000024 dolar a 5,4 reais o USDT, e a variacao da pool (o token e a base dela).
         #expect(abs(price.quote.price - 0.00000024 * 5.4) < 1e-15)
@@ -117,13 +126,14 @@ struct MarketPageLoadTests {
     func pausedGeckoReserveAtOnce() async throws {
         let net = Net()
         Self.volt(net)
-        let service = Self.service(net, deadline: 300)
+        let service = Self.service(net, hedge: 3600, deadline: 3600)
         await Self.refuse(service)
         let start = Date()
         let snapshot = try await service.chartSnapshot(id: Self.voltID, currency: "brl", range: .day)
         let price = try await service.pageQuote(id: Self.voltID, currency: "brl")
-        // Com a espera da reserva em 2 minutos, so a saida na hora explica a resposta antes.
-        #expect(Date().timeIntervalSince(start) < 60)
+        // Com a espera da reserva em uma hora, so a saida na hora explica a resposta antes de 10 minutos (folga para a maquina
+        // carregada: com os tres alvos do Kit e outro build juntos, um teste levou 71 s).
+        #expect(Date().timeIntervalSince(start) < 600)
         #expect(snapshot.source == .geckoTerminal && price.quote.price > 0)
         #expect(net.count("api.coingecko.com") == 0)
     }
@@ -153,7 +163,7 @@ struct MarketPageLoadTests {
         #expect(first.source == .geckoTerminal)
         await gate.open()
         var second = first
-        for _ in 0..<100 where second.source != .coingecko {
+        for _ in 0..<1200 where second.source != .coingecko {
             try await Task.sleep(for: .milliseconds(100))
             second = try await service.chartSnapshot(id: Self.voltID, currency: "brl", range: .day)
         }
@@ -196,6 +206,144 @@ struct MarketPageLoadTests {
         let page = try await service.pageQuote(id: Self.voltID, currency: "brl")
         #expect(page.quote.price > 0)
         await #expect(throws: (any Error).self) { try await service.quotes(ids: [Self.voltID], currency: "brl") }
+    }
+
+    @Test("O preco da pool nunca chega as cotacoes da carteira: nem na pausa, nem como ultimo preco bom depois dela")
+    func poolPriceNeverInWalletQuotes() async throws {
+        let net = Net(), clock = MarketFallbackTests.Clock()
+        Self.volt(net)
+        let service = Self.service(net, clock: clock)
+        await Self.refuse(service)
+        // A pagina tem preco, e ele veio da pool (o CoinGecko de castigo nao recebeu nada).
+        let page = try await service.pageQuote(id: Self.voltID, currency: "brl")
+        #expect(abs(page.quote.price - 0.00000024 * 5.4) < 1e-15 && net.count("api.coingecko.com") == 0)
+        // Na pausa, as cotacoes da carteira nao tem o que mostrar: a pool nao conta.
+        await #expect(throws: (any Error).self) { try await service.datedQuotes(ids: [Self.voltID], currency: "brl") }
+        await #expect(throws: (any Error).self) { try await service.quotes(ids: [Self.voltID], currency: "brl") }
+        // Acabada a pausa, com o CoinGecko e o CoinPaprika fora: nem o "ultimo preco bom" e o da pool.
+        clock.advance(21)
+        net.on(Self.gecko + "simple/price", status: 500)
+        net.on(Self.paprika + "tickers", status: 500)
+        await #expect(throws: (any Error).self) { try await service.datedQuotes(ids: [Self.voltID], currency: "brl") }
+        // Nem a memoria da pagina: o preco da pool nunca volta como "ultimo bom" na proxima abertura (B-L1).
+        #expect(page.fromPool)
+        #expect(await service.lastKnown(id: Self.voltID, currency: "brl") == nil)
+    }
+
+    // MARK: A pool de DEX confiavel (auditoria de 17/12/2026, B-L1, B-I2, B-I3)
+
+    @Test("Pool com um token que alguem cunhou nao vale, por maior que seja a liquidez informada; a com WETH, menor, vale")
+    func fakeCounterPoolRejected() async throws {
+        let net = Net(), clock = MarketFallbackTests.Clock()
+        let fake = "eth_0x00000000000000000000000000000000000bad01"
+        Self.volt(net, pools: [
+            Self.poolJSON(address: "0x00000000000000000000000000000000000000cc", reserve: "90000000", usd: "0.5", counter: fake),
+            Self.poolJSON(reserve: "350000"),
+        ])
+        let service = Self.service(net, clock: clock)
+        await Self.refuse(service)
+        let page = try await service.pageQuote(id: Self.voltID, currency: "brl")
+        #expect(page.fromPool && abs(page.quote.price - 0.00000024 * 5.4) < 1e-15)
+        let chart = try await service.chartSnapshot(id: Self.voltID, currency: "brl", range: .day)
+        #expect(chart.source == .geckoTerminal && net.count(path: Self.gt + "networks/eth/pools/0x00000000000000000000000000000000000000cc/ohlcv/minute") == 0)
+        // So a pool falsa: nenhuma pool, nenhum preco, nenhum grafico.
+        let alone = Net()
+        Self.volt(alone, pools: [Self.poolJSON(reserve: "90000000", usd: "0.5", counter: fake)])
+        let lonely = Self.service(alone, clock: MarketFallbackTests.Clock())
+        await Self.refuse(lonely)
+        await #expect(throws: (any Error).self) { try await lonely.pageQuote(id: Self.voltID, currency: "brl") }
+        await #expect(throws: (any Error).self) { try await lonely.chartSnapshot(id: Self.voltID, currency: "brl", range: .day) }
+        // A ponta que nao e da rede, ou a pool do token com ele mesmo, tambem nao.
+        #expect(!MarketService.isTrustedCounter("bsc_0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", network: "eth"))
+        #expect(!MarketService.isTrustedCounter(nil, network: "eth"))
+        #expect(MarketService.isTrustedCounter(Self.weth, network: "eth"))
+        #expect(MarketService.isTrustedCounter("solana_so11111111111111111111111111111111111111112", network: "solana"))
+    }
+
+    @Test("A pool que se afasta mais de 20% do ultimo preco do CoinGecko nao vira o preco da moeda; sem referencia, vale")
+    func poolFarFromReferenceRejected() async throws {
+        let net = Net(), clock = MarketFallbackTests.Clock()
+        // A pool diz 0,0000012 dolar: 6,48e-6 reais, cinco vezes o 1,3e-6 do CoinGecko.
+        Self.volt(net, pools: [Self.poolJSON(usd: "0.0000012")])
+        let service = Self.service(net, clock: clock)
+        _ = try await service.quotes(ids: [Self.voltID], currency: "brl")
+        clock.advance(31)
+        await Self.refuse(service)
+        await #expect(throws: (any Error).self) { try await service.pageQuote(id: Self.voltID, currency: "brl") }
+        // Sem nenhum preco do CoinGecko ou do CoinPaprika guardado: a pool passa, com a fonte dita na tela.
+        let fresh = Net()
+        Self.volt(fresh, pools: [Self.poolJSON(usd: "0.0000012")])
+        let other = Self.service(fresh, clock: MarketFallbackTests.Clock())
+        await Self.refuse(other)
+        let page = try await other.pageQuote(id: Self.voltID, currency: "brl")
+        #expect(page.fromPool && abs(page.quote.price - 0.0000012 * 5.4) < 1e-13)
+    }
+
+    @Test("Preco da pool que nao e numero, zero ou absurdo nao chega a pagina")
+    func poolPriceMustBeSane() async throws {
+        for usd in ["NaN", "0", "1e300", "inf"] {
+            let net = Net()
+            Self.volt(net, pools: [Self.poolJSON(usd: usd)])
+            let service = Self.service(net, clock: MarketFallbackTests.Clock())
+            await Self.refuse(service)
+            await #expect(throws: (any Error).self, "\(usd)") { try await service.pageQuote(id: Self.voltID, currency: "brl") }
+        }
+        // 1e300 dolar passa pela pool (finito) e estoura na conversao: o teto barra.
+        let net = Net()
+        Self.volt(net, pools: [Self.poolJSON(usd: "1e300")])
+        let service = Self.service(net, clock: MarketFallbackTests.Clock())
+        await #expect(throws: HTTPClient.Failure.invalidResponse) {
+            try await service.dexQuote(Self.voltAsset, currency: "brl")
+        }
+    }
+
+    @Test("A corrida: o prazo posto depois do fim sai cancelado, e so quem soltou a reserva diz que soltou (o CoinGecko lento)")
+    func hedgeTimerAndReserveOnce() async throws {
+        // O CoinGecko falhou cedo: a reserva saiu pela falha; o prazo que vence depois nao a solta de novo, e nao marca lento.
+        let failed = HedgeRace<Int>(reserve: { 7 })
+        let value = try await withCheckedThrowingContinuation { continuation in
+            failed.install(continuation)
+            failed.primaryFailed(HTTPClient.Failure.status(500))
+        }
+        #expect(value == 7 && !failed.startReserve())
+        // O CoinGecko respondeu antes do prazo: o prazo posto depois do fim sai cancelado na hora, e a reserva nunca sai.
+        let won = HedgeRace<Int>(reserve: { Issue.record("a reserva saiu"); return 0 })
+        let first = try await withCheckedThrowingContinuation { continuation in
+            won.install(continuation)
+            won.win(3, fromPrimary: true)
+        }
+        let timer = Task<Void, Never> { try? await Task.sleep(for: .seconds(600)) }
+        won.timer = timer
+        #expect(first == 3 && timer.isCancelled && !won.startReserve())
+        // O prazo de uma corrida em curso para com `stopTimer` (a saida do `hedged`, qualquer que seja).
+        let running = HedgeRace<Int>(reserve: { 0 })
+        let pending = Task<Void, Never> { try? await Task.sleep(for: .seconds(600)) }
+        running.timer = pending
+        #expect(!pending.isCancelled)
+        running.stopTimer()
+        #expect(pending.isCancelled)
+        running.abandon()
+    }
+
+    @Test("O Retry-After e de cada cliente: o 429 de um nao pausa o Mercado de outro, e a lista de hosts tem teto")
+    func retryAfterPerClient() throws {
+        let one = HTTPClient(protocolClasses: nil), other = HTTPClient(protocolClasses: nil)
+        let now = Date()
+        let url = URL(string: "https://api.coingecko.com/api/v3/simple/price")!
+        one.rateLimitHints.note(try #require(HTTPURLResponse(url: url, statusCode: 429, httpVersion: nil, headerFields: ["Retry-After": "60"])), now: now)
+        #expect(other.rateLimitHints.retryAfter(host: "api.coingecko.com", now: now) == nil)
+        #expect(one.rateLimitHints.retryAfter(host: "api.geckoterminal.com", now: now) == nil)
+        #expect(one.rateLimitHints.retryAfter(host: "api.coingecko.com", now: now) == 60)
+        // Um cabecalho de um dia vale 5 minutos; mais hosts que o teto, sai o que vence primeiro.
+        let hints = RateLimitHints()
+        hints.note(try #require(HTTPURLResponse(url: url, statusCode: 429, httpVersion: nil, headerFields: ["Retry-After": "86400"])), now: now)
+        for index in 0..<RateLimitHints.capacity {
+            let host = URL(string: "https://h\(index).example/x")!
+            hints.note(try #require(HTTPURLResponse(url: host, statusCode: 429, httpVersion: nil, headerFields: ["Retry-After": "\(10 + index)"])), now: now)
+        }
+        #expect(hints.retryAfter(host: "h0.example", now: now) == nil)
+        #expect(hints.retryAfter(host: "api.coingecko.com", now: now) == RateLimitHints.ceiling)
+        #expect(hints.retryAfter(host: "h\(RateLimitHints.capacity - 1).example", now: now) == TimeInterval(10 + RateLimitHints.capacity - 1))
     }
 
     // MARK: A pausa
@@ -397,15 +545,14 @@ struct MarketPageLoadTests {
         #expect(restored == memory)
     }
 
-    @Test("Grafico pelo contrato: o do dia fica na memoria da pagina do token")
-    func contractDayRemembered() async throws {
+    @Test("Grafico pelo contrato vindo da pool de DEX: nunca volta da memoria da pagina (B-L1)")
+    func contractPoolDayNotRemembered() async throws {
         let fake = MarketFallbackTests.Fake(), clock = MarketFallbackTests.Clock()
         var routes = 0
         try MarketFallbackTests.dexRoutes(fake, clock, pools: &routes)
         let service = MarketService(transport: fake, now: { clock.now })
         let chart = try await service.tokenChart(MarketFallbackTests.volt, currency: "usd", range: .day)
         #expect(chart.pool != nil)
-        let memory = try #require(await service.lastKnown(contract: MarketFallbackTests.volt, currency: "usd"))
-        #expect(memory.day.count >= 2)
+        #expect(await service.lastKnown(contract: MarketFallbackTests.volt, currency: "usd") == nil)
     }
 }

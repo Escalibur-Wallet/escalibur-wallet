@@ -73,6 +73,20 @@ public struct DatedQuote: Sendable, Hashable {
     }
 }
 
+/// O preco da pagina de uma moeda (`MarketService.pageQuote`), com a fonte: `fromPool` quando veio da pool de DEX
+/// (GeckoTerminal), e a tela diz "Preco de pool de DEX" embaixo dele.
+public struct PageQuote: Sendable, Hashable {
+    public let quote: Quote
+    public let fetchedAt: Date
+    public let fromPool: Bool
+
+    public init(quote: Quote, fetchedAt: Date, fromPool: Bool) {
+        self.quote = quote
+        self.fetchedAt = fetchedAt
+        self.fromPool = fromPool
+    }
+}
+
 public enum ChartRange: String, CaseIterable, Sendable, Identifiable {
     case day, week, month, year, all
 
@@ -269,7 +283,8 @@ public actor MarketService {
     static func chartLifetime(_ range: ChartRange) -> TimeInterval { range == .day ? 120 : 600 }
 
     public init(client: HTTPClient = .shared) {
-        self.init(transport: client, now: { Date() }, deadline: nil, hedgeDelay: Self.hedgeDelay)
+        self.init(transport: client, now: { Date() }, deadline: nil, hedgeDelay: Self.hedgeDelay,
+                  retryAfter: { [client] host in client.rateLimitHints.retryAfter(host: host) }, hints: client.rateLimitHints)
     }
 
     init(transport: ReaderTransport, now: @escaping @Sendable () -> Date = { Date() }) {
@@ -280,17 +295,21 @@ public actor MarketService {
     /// espera: com a maquina carregada, 1,5 s de relogio de verdade passavam e a reserva saia num teste que nao era dela.
     init(transport: ReaderTransport, now: @escaping @Sendable () -> Date = { Date() }, deadline: TimeInterval?,
          hedgeDelay: TimeInterval = MarketService.unhurriedHedge,
-         retryAfter: @escaping @Sendable (String) -> TimeInterval? = { RateLimitHints.shared.retryAfter(host: $0) }) {
+         retryAfter: @escaping @Sendable (String) -> TimeInterval? = { _ in nil }, hints: RateLimitHints? = nil) {
         self.transport = transport
         self.now = now
         self.deadline = deadline
         self.hedgeWait = hedgeDelay
         self.retryAfter = retryAfter
+        self.clientHints = hints
     }
 
     /// Quanto a reserva espera pelo CoinGecko antes de sair tambem (`hedged`). Nos testes, menor.
     private let hedgeWait: TimeInterval
-    /// O `Retry-After` do ultimo 429 do host, quando veio (`RateLimitHints`).
+    /// O `Retry-After` guardado pelo cliente deste servico, apagado com os caches (`eraseCaches`).
+    private let clientHints: RateLimitHints?
+    /// O `Retry-After` do ultimo 429 do host, quando veio: o do proprio cliente (`HTTPClient.rateLimitHints`); com
+    /// transporte de mentira, nenhum.
     private let retryAfter: @Sendable (String) -> TimeInterval?
 
     /// O teto de cada pedido, aqui e nao so no transporte: um transporte que nao responde nunca segura a tela nem o lote.
@@ -398,8 +417,9 @@ public actor MarketService {
 
     /// Quanto a reserva espera pelo CoinGecko antes de sair tambem.
     public static let hedgeDelay: TimeInterval = 1.5
-    /// A espera dos testes que nao pedem outra (`init(transport:now:deadline:)`).
-    static let unhurriedHedge: TimeInterval = 120
+    /// A espera dos testes que nao pedem outra (`init(transport:now:deadline:)`): uma hora, que nenhum teste alcanca, nem com a
+    /// maquina carregada (um teste levou 71 s de relogio de verdade com dois builds juntos).
+    static let unhurriedHedge: TimeInterval = 3600
 
     /// Ate quando o CoinGecko conta como lento: um pedido dele passou de `hedgeWait` sem resposta, e por 30 s a reserva sai
     /// junto com ele. A resposta boa zera.
@@ -425,6 +445,8 @@ public actor MarketService {
         let race = HedgeRace<T>(reserve: reserve)
         // O CoinGecko ja deixou um pedido sem resposta por 1,5 s ha pouco: a reserva sai junto, sem esperar de novo.
         let wait = (geckoSlowUntil.map { now() < $0 } ?? false) ? 0 : hedgeWait
+        // O prazo nunca sobrevive a corrida: quem sair (ganhou, as duas falharam, cancelado) leva ele junto.
+        defer { race.stopTimer() }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 race.install(continuation)
@@ -434,8 +456,8 @@ public actor MarketService {
                 race.timer = Task {
                     if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
                     guard !Task.isCancelled else { return }
-                    race.startReserve()
-                    if wait > 0 { self.noteGeckoSlow() }
+                    // Lento so quando foi o prazo que soltou a reserva (e nao a falha do CoinGecko, nem o fim da corrida).
+                    if race.startReserve(), wait > 0 { self.noteGeckoSlow() }
                 }
             }
         } onCancel: {
@@ -1026,7 +1048,10 @@ public actor MarketService {
             if range == .day { painted["\(id):\(currency)"] = now() }
         }
         let snapshot = try await task.value
-        if range == .day, !snapshot.isStale { pageMemory.record(day: snapshot.points, at: snapshot.fetchedAt, key: "\(id):\(currency)", now: now()) }
+        // O grafico da pool de DEX nunca volta como "ultimo bom": so o do CoinGecko e o da OKX (auditoria de 17/12/2026, B-L1).
+        if range == .day, !snapshot.isStale, snapshot.source != .geckoTerminal {
+            pageMemory.record(day: snapshot.points, at: snapshot.fetchedAt, key: "\(id):\(currency)", now: now())
+        }
         return snapshot
     }
 
@@ -1109,7 +1134,8 @@ public actor MarketService {
     /// primeiras redes que tiver pool acima do minimo.
     private func dexReserve(id: String, currency: String, range: ChartRange) async -> ChartSnapshot? {
         for asset in contractAssets(forID: id).prefix(3) {
-            if let chart = try? await dexChart(asset, currency: currency, range: range), chart.snapshot.points.count >= 2 {
+            if let chart = try? await dexChart(asset, currency: currency, range: range), chart.snapshot.points.count >= 2,
+               let last = chart.snapshot.points.last?.price, agreesWithReference(last, id: id, currency: currency) {
                 return chart.snapshot
             }
         }
@@ -1177,7 +1203,7 @@ public actor MarketService {
                 switch answer {
                 case .chart(let chart):
                     group.cancelAll()
-                    if range == .day, !chart.snapshot.isStale {
+                    if range == .day, !chart.snapshot.isStale, chart.pool == nil {
                         self.rememberContractDay(asset, currency: currency, chart.snapshot)
                     }
                     return chart
@@ -1297,7 +1323,10 @@ public actor MarketService {
             else { continue }
             let base = entry["relationships"]?["base_token"]?["data"]?["id"]?.stringValue?.lowercased()
             let quote = entry["relationships"]?["quote_token"]?["data"]?["id"]?.stringValue?.lowercased()
-            guard base == id || quote == id else { continue }
+            guard base == id || quote == id, base != quote else { continue }
+            // A outra ponta tem de ser um token da lista conferida desta rede, ou o embrulhado da moeda da rede: uma pool do
+            // token com um token que alguem cunhou informa a liquidez que quiser (auditoria de 17/12/2026, B-L1).
+            guard let other = base == id ? quote : base, Self.isTrustedCounter(other, network: network) else { continue }
             let dex = entry["relationships"]?["dex"]?["data"]?["id"]?.stringValue ?? ""
             best = (address, DexPool(name: Self.clean(attributes["name"]?.stringValue ?? ""), dex: Self.dexName(dex), reserveUSD: reserve))
             // A variacao de 24 h do GeckoTerminal e a do token base da pool: so vale quando o token e a base.
@@ -1313,6 +1342,29 @@ public actor MarketService {
         dexPools[assetID] = (now(), best)
         if let bestPrice { dexPrices[assetID] = (now(), bestPrice.usd, bestPrice.change) } else { dexPrices[assetID] = nil }
         return best
+    }
+
+    /// O embrulhado da moeda da rede que nao esta na `TokenRegistry`: o wSOL (o mint nativo do programa Token da Solana). Nas
+    /// redes EVM, os embrulhados que o app usa ja estao na lista (WETH, WBNB, WPOL, WAVAX, WXPL).
+    static let wrappedNativeTokens: [String: String] = ["solana": "So11111111111111111111111111111111111111112"]
+
+    /// Os ids do GeckoTerminal ("rede_contrato", em minusculas) aceitos como a outra ponta de uma pool: os contratos da lista
+    /// conferida e o embrulhado da moeda, por rede.
+    static let trustedCounters: Set<String> = {
+        var ids = Set<String>()
+        for asset in TokenRegistry.tokens {
+            guard case .token(let contract) = asset.kind, let network = geckoTerminalNetworks[asset.chainID] else { continue }
+            ids.insert("\(network)_\(TokenRecognitionRules.canonical(contract, chainID: asset.chainID))".lowercased())
+        }
+        for (chainID, address) in wrappedNativeTokens {
+            if let network = geckoTerminalNetworks[chainID] { ids.insert("\(network)_\(address)".lowercased()) }
+        }
+        return ids
+    }()
+
+    static func isTrustedCounter(_ id: String?, network: String) -> Bool {
+        guard let id, id.hasPrefix("\(network.lowercased())_"), id.count > network.count + 1 else { return false }
+        return trustedCounters.contains(id)
     }
 
     /// "pancakeswap_v2" vira "PancakeSwap v2".
@@ -1459,41 +1511,63 @@ public actor MarketService {
     ///
     /// O preco da pool so serve a esta pagina: nunca entra nas cotacoes da carteira (`quotes`) nem no saldo total, como o
     /// grafico de DEX (`dexMinimumReserveUSD`). A resposta boa fica na memoria da pagina (`lastKnown`).
-    public func pageQuote(id: String, currency: String) async throws -> DatedQuote {
+    public func pageQuote(id: String, currency: String) async throws -> PageQuote {
         noteForeground()
         let key = "\(id):\(currency)"
         defer { painted[key] = now() }
         if let entry = prices[currency]?[id], now().timeIntervalSince(entry.at) < Self.quoteLifetime {
             let dated = DatedQuote(quote: entry.quote, fetchedAt: entry.at)
             pageMemory.record(quote: dated, key: key, now: now())
-            return dated
+            return PageQuote(quote: entry.quote, fetchedAt: entry.at, fromPool: false)
         }
-        let primary = geckoOut ? nil : Task { () throws -> DatedQuote in
+        let primary = geckoOut ? nil : Task { () throws -> PageQuote in
             let found = try await self.fromGecko { try await self.geckoQuotes(ids: [id], currency: currency) }
             self.remember(found, currency: currency)
             guard let quote = found[id] else { throw HTTPClient.Failure.status(404) }
-            return DatedQuote(quote: quote, fetchedAt: self.now())
+            return PageQuote(quote: quote, fetchedAt: self.now(), fromPool: false)
         }
         let canReserve = paprikaID(for: id) != nil || !contractAssets(forID: id).isEmpty
-        var reserve: (@Sendable () async throws -> DatedQuote)?
+        var reserve: (@Sendable () async throws -> PageQuote)?
         if canReserve { reserve = { try await self.reserveQuote(id: id, currency: currency) } }
         let found = try await hedged(primary, reserve: reserve)
-        pageMemory.record(quote: found, key: key, now: now())
+        // O preco da pool de DEX nunca volta como "ultimo bom" (auditoria de 17/12/2026, B-L1): so o do CoinGecko e o do
+        // CoinPaprika ficam na memoria da pagina.
+        if !found.fromPool { pageMemory.record(quote: DatedQuote(quote: found.quote, fetchedAt: found.fetchedAt), key: key, now: now()) }
         return found
     }
 
     /// A reserva do preco da pagina: o CoinPaprika, se lista a moeda; senao (ou sem resposta), a pool de DEX das tres
-    /// primeiras redes com contrato conhecido.
-    private func reserveQuote(id: String, currency: String) async throws -> DatedQuote {
+    /// primeiras redes com contrato conhecido, se o preco dela nao se afasta mais de 20% do ultimo do CoinGecko ou do
+    /// CoinPaprika que o app tem desta moeda (`dexAgreement`).
+    private func reserveQuote(id: String, currency: String) async throws -> PageQuote {
         if paprikaID(for: id) != nil, let found = try? await paprikaQuotes(ids: [id], currency: currency)[id] {
             remember([id: found], currency: currency)
-            return DatedQuote(quote: found, fetchedAt: now())
+            return PageQuote(quote: found, fetchedAt: now(), fromPool: false)
         }
         for asset in contractAssets(forID: id).prefix(3) {
-            if let quote = try? await dexQuote(asset, currency: currency) { return quote }
+            guard let pool = try? await dexQuote(asset, currency: currency), agreesWithReference(pool.quote.price, id: id, currency: currency)
+            else { continue }
+            return PageQuote(quote: pool.quote, fetchedAt: pool.fetchedAt, fromPool: true)
         }
         throw HTTPClient.Failure.offline
     }
+
+    /// Quanto o preco de uma pool de DEX pode se afastar do ultimo preco do CoinGecko ou do CoinPaprika da moeda: uma pool
+    /// montada com um token que alguem cunhou pode informar a liquidez que quiser, e o preco dela nao vira o da moeda.
+    static let dexAgreement = 0.20
+
+    /// O preco (ou o ultimo ponto do grafico) da pool concorda com o ultimo do CoinGecko ou do CoinPaprika desta moeda, se o
+    /// app tem um das ultimas 24 horas. Sem referencia, passa: a tela diz que e preco de pool de DEX.
+    private func agreesWithReference(_ value: Double, id: String, currency: String) -> Bool {
+        guard value.isFinite, value > 0 else { return false }
+        guard let entry = prices[currency]?[id], now().timeIntervalSince(entry.at) < LastKnownQuotes.maxAge,
+              entry.quote.price.isFinite, entry.quote.price > 0
+        else { return true }
+        return abs(value / entry.quote.price - 1) <= Self.dexAgreement
+    }
+
+    /// O teto de um preco convertido da pool: acima disso e numero quebrado, e nao chega a tela.
+    static let dexPriceCeiling: Double = 1e9
 
     /// O preco do token na pool de DEX com mais liquidez (acima do minimo), em dolar convertido pelo USDT. A pool ja escolhida
     /// vale 30 minutos; o preco, 30 s, e depois a lista de pools e pedida de novo.
@@ -1514,8 +1588,10 @@ public actor MarketService {
             throw HTTPClient.Failure.status(404)
         }
         let rate = try await rateTask.value
-        guard rate > 0 else { throw HTTPClient.Failure.invalidResponse }
-        return DatedQuote(quote: Quote(price: price.usd * rate, change24h: price.change), fetchedAt: price.at)
+        // Finito, positivo e abaixo do teto, ou nada (auditoria de 17/12/2026, B-I2).
+        let value = price.usd * rate
+        guard rate.isFinite, rate > 0, value.isFinite, value > 0, value < Self.dexPriceCeiling else { throw HTTPClient.Failure.invalidResponse }
+        return DatedQuote(quote: Quote(price: value, change24h: price.change.flatMap(Self.finite)), fetchedAt: price.at)
     }
 
     /// Quanto vale um dolar (o USDT) na moeda pedida, para as reservas que respondem em dolar (OKX, Kraken, GeckoTerminal).
@@ -1562,17 +1638,37 @@ public actor MarketService {
 
     public func restorePageMemory(_ memory: MarketPageMemory) { pageMemory.merge(memory, now: now()) }
 
-    public func erasePageMemory() { pageMemory = MarketPageMemory() }
+    /// Apaga tudo o que diz quais moedas o dono olhou: precos, graficos, detalhes, pools, a memoria da pagina e o
+    /// `Retry-After` guardado. Ao trancar e ao apagar tudo (auditoria de 17/12/2026, B-I1).
+    public func eraseCaches() {
+        prices = [:]
+        lists = [:]
+        charts = [:]
+        dexPools = [:]
+        details = [:]
+        paprikaLists = [:]
+        learnedPaprikaIDs = [:]
+        knownImages = [:]
+        pageMemory = MarketPageMemory()
+        dexPrices = [:]
+        painted = [:]
+        tokenPrices = [:]
+        contractCoins = [:]
+        learnedContracts = [:]
+        paprikaContracts = [:]
+        foregroundUntil = nil
+        clientHints?.erase()
+    }
 
     /// O detalhe espera a primeira pintura da pagina (o grafico do dia que esta sendo pedido) ate `firstPaintWait`: o preco e
     /// o grafico gastam a cota primeiro, e o resto vem depois.
     private func awaitFirstPaint(id: String, currency: String) async {
         let key = "\(id):\(currency)"
         if let at = painted[key], now().timeIntervalSince(at) < 120 { return }
-        let start = Date()
+        let start = now()
         // A secao do grafico e o detalhe abrem juntos: um instante para o pedido do grafico chegar aqui primeiro.
         try? await Task.sleep(for: .milliseconds(120))
-        while chartsInFlight["\(key):day"] != nil, Date().timeIntervalSince(start) < Self.firstPaintWait, !Task.isCancelled {
+        while chartsInFlight["\(key):day"] != nil, now().timeIntervalSince(start) < Self.firstPaintWait, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(100))
         }
     }
@@ -1768,10 +1864,19 @@ final class HedgeRace<T: Sendable>: @unchecked Sendable {
     private var reserveStarted = false
     private var primaryError: Error?
     private var reserveError: Error?
+    /// O prazo da reserva. Posto depois que a corrida acabou (o CoinGecko respondeu antes), sai cancelado na hora.
     var timer: Task<Void, Never>? {
         get { lock.withLock { timerTask } }
-        set { lock.withLock { timerTask = newValue } }
+        set {
+            let late = lock.withLock { () -> Bool in
+                timerTask = newValue
+                return finished
+            }
+            if late { newValue?.cancel() }
+        }
     }
+
+    func stopTimer() { lock.withLock { timerTask }?.cancel() }
     private var timerTask: Task<Void, Never>?
 
     init(reserve: @escaping @Sendable () async throws -> T) { self.reserve = reserve }
@@ -1802,13 +1907,15 @@ final class HedgeRace<T: Sendable>: @unchecked Sendable {
         failIfBothFailed()
     }
 
-    func startReserve() {
+    /// Solta a reserva, uma vez so. `true`: foi esta chamada que soltou.
+    @discardableResult
+    func startReserve() -> Bool {
         let start = lock.withLock { () -> Bool in
             guard !finished, !reserveStarted else { return false }
             reserveStarted = true
             return true
         }
-        guard start else { return }
+        guard start else { return false }
         let reserve = self.reserve
         let task = Task {
             do { self.win(try await reserve(), fromPrimary: false) } catch {
@@ -1817,6 +1924,7 @@ final class HedgeRace<T: Sendable>: @unchecked Sendable {
             }
         }
         lock.withLock { reserveTask = task }
+        return true
     }
 
     private func failIfBothFailed() {
@@ -1844,20 +1952,31 @@ final class HedgeRace<T: Sendable>: @unchecked Sendable {
     }
 }
 
-/// O `Retry-After` do ultimo 429 de cada host (17/12/2026): o HTTPClient anota ao ver a recusa (`HTTPClient.screen`), e o
-/// Mercado le uma vez ao pausar o CoinGecko. So o numero de segundos ou a data HTTP; o resto e ignorado.
-public final class RateLimitHints: @unchecked Sendable {
-    public static let shared = RateLimitHints()
+/// O `Retry-After` do ultimo 429 de cada host (17/12/2026): cada HTTPClient tem o seu (`rateLimitHints`) e anota ao ver a
+/// recusa; o Mercado daquele cliente le uma vez ao pausar o CoinGecko. Nada do processo inteiro: um cliente, ou um teste,
+/// nao pausa nem solta o CoinGecko de outro. So o numero de segundos ou a data HTTP, ate 5 minutos, ate 32 hosts.
+final class RateLimitHints: @unchecked Sendable {
     private let lock = NSLock()
     private var until: [String: Date] = [:]
+    /// Quantos hosts guarda, e o teto do que um host pode pedir: um cabecalho estranho nao cresce a memoria nem prende o app.
+    static let capacity = 32
+    static let ceiling: TimeInterval = 300
 
     func note(_ response: HTTPURLResponse, now: Date = Date()) {
         guard response.statusCode == 429, let host = response.url?.host,
               let value = response.allHeaderFields.first(where: { ($0.key as? String)?.lowercased() == "retry-after" })?.value as? String,
               let seconds = Self.seconds(value, now: now)
         else { return }
-        lock.withLock { until[host] = now.addingTimeInterval(seconds) }
+        lock.withLock {
+            until = until.filter { $0.value > now }
+            if until[host] == nil, until.count >= Self.capacity, let soonest = until.min(by: { $0.value < $1.value })?.key {
+                until[soonest] = nil
+            }
+            until[host] = now.addingTimeInterval(min(seconds, Self.ceiling))
+        }
     }
+
+    func erase() { lock.withLock { until = [:] } }
 
     /// Quanto falta do que o host pediu, lido uma vez (a anotacao sai daqui). `nil`: nao pediu, ou ja passou.
     func retryAfter(host: String, now: Date = Date()) -> TimeInterval? {
