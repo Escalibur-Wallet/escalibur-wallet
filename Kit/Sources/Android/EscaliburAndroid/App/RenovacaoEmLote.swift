@@ -209,9 +209,6 @@ final class RenovacaoEmLote: @unchecked Sendable {
         let semConferencia: Bool
         /// A carteira avisa pelo sistema (sem passphrase): o "Fechar e avisar depois" agenda a notificacao.
         let avisa: Bool
-        /// api-kit 24: o aviso "Falta criar a ordem nova" pode ser armado ao ir para o fundo: um envio em curso (do toque
-        /// confirmado ate o envio voltar) ou uma troca desta rodada pendente; nunca na montagem.
-        let armaAviso: Bool
     }
 
     enum Tela {
@@ -308,6 +305,9 @@ final class RenovacaoEmLote: @unchecked Sendable {
     private var emEnvio = false
     /// Re-auditoria R1: as antigas cujo aviso persistente "Falta criar a ordem nova" esta rodada armou (na trava do retrato).
     private var avisosArmados = Set<String>()
+    /// Re-auditoria N1: as antigas cujos registros o condutor ja gravou nesta rodada (antes de `tomar`), para armar o aviso
+    /// de quem sai do app no meio do envio do cancelamento (na trava do retrato).
+    private var salvas = Set<String>()
     /// Re-auditoria R2: as antigas que a prova liberou nesta rodada, por rede (a conta de "Canceladas" nunca conta duas vezes).
     private var provadas: [String: Set<String>] = [:]
 
@@ -323,7 +323,6 @@ final class RenovacaoEmLote: @unchecked Sendable {
 
     func retrato() -> Retrato {
         let carteira = Sessao.shared.metadata.wallets.first { $0.id == carteiraID }
-        let pendente = temPendente()
         return travaDoRetrato.withLock {
             versao += 1
             var etapa = "montando", titulo = Textos.t("Renovar todas")
@@ -343,8 +342,7 @@ final class RenovacaoEmLote: @unchecked Sendable {
             return Retrato(id: id.uuidString, versao: versao, antigas: minhas.sorted(), etapa: etapa, titulo: titulo, ocupado: ocupado, nota: nota, texto: texto, moedas: moedas,
                            cancelamento: cancelamento, andamento: andamento, criacao: criacao, envio: envio, resumo: resumo,
                            pedePassphrase: PortaDaPassphrase.precisa(carteira), nomeDaCarteira: carteira?.name ?? "",
-                           semConferencia: PortaDaPassphrase.semConferencia(carteira), avisa: carteira.map { !$0.hasPassphrase } ?? false,
-                           armaAviso: emEnvio || pendente)
+                           semConferencia: PortaDaPassphrase.semConferencia(carteira), avisa: carteira.map { !$0.hasPassphrase } ?? false)
         }
     }
 
@@ -562,6 +560,8 @@ final class RenovacaoEmLote: @unchecked Sendable {
             for rede in redesQueFalharam.keys { extras[rede] = [] }
             let olds = pendentesDoLote(redes: Set(redes))
             tomar(olds.values.flatMap { $0 })
+            // N1: o app foi para o fundo durante o envio: as trocas desta rodada armam o aviso agora.
+            if Sessao.shared.noFundo { armarAviso() }
             let tela = await provar(olds)
             if !avisos.isEmpty { travaDoRetrato.withLock { nota = avisos.joined(separator: " ") } }
             return (tela, nil)
@@ -857,6 +857,8 @@ final class RenovacaoEmLote: @unchecked Sendable {
         travaDoRetrato.withLock { vezDaRevisao += 1 }
         mostradas = []
         guard !criacoes.isEmpty else {
+            // Nada a revisar: o resto guardado nao segue (as gemeas sem antiga ao resumo, com o motivo).
+            for rede in Array(resto.keys) { perderResto(rede) }
             falhas += deFora
             excluidasPendentes = []
             return .resumo(resumo())
@@ -879,6 +881,8 @@ final class RenovacaoEmLote: @unchecked Sendable {
     private func marcarMostrada(plano mostrado: String, vez: Int) -> Bool {
         guard travaDoPasso.try() else { return false }
         defer { travaDoPasso.unlock() }
+        // Re-auditoria N5: o travar que fechou o lote durante esta marca solta as trocas aqui (com a trava do passo).
+        defer { soltarSeFechou() }
         guard case .criar = travaDoRetrato.withLock({ tela }), travaDoRetrato.withLock({ vezDaRevisao }) == vez,
               !criacoes.isEmpty, revisaoDasNovas().plano == mostrado else { return false }
         for rede in criacoes.keys { criacoes[rede]?.markShown(pending: []) }
@@ -920,6 +924,8 @@ final class RenovacaoEmLote: @unchecked Sendable {
             case .failure(let texto):
                 mudou = true
                 redesQueFalharam[rede] = texto.text
+                // Re-auditoria (info b): o resto desta rede nao segue; as gemeas sem antiga vao ao resumo com o motivo.
+                perderResto(rede)
             }
         }
         guard !mudou else {
@@ -1160,8 +1166,9 @@ final class RenovacaoEmLote: @unchecked Sendable {
                 : Fmt.cripto(RenewBatchDriver.shownFee(custo), casas: cadeia!.nativeDecimals, simbolo: cadeia!.nativeSymbol)
             return RedeDaCriacao(id: rede, nome: cadeia?.name ?? rede, ordens: ordens,
                                  novas: preparo.plans.planned.count, nasDuas: preparo.plans.planned.filter { $0.create.venue == .both }.count,
-                                 mais: preparo.remaining.count + preparo.remainingExtras.count
-                                     + (resto[rede]?.antigas.count ?? 0) + (resto[rede]?.extras.count ?? 0),
+                                 // Re-auditoria N4: o resto guardado e o `remaining` da mesma montagem: um ou outro.
+                                 mais: resto[rede].map { $0.antigas.count + $0.extras.count }
+                                     ?? (preparo.remaining.count + preparo.remainingExtras.count),
                                  transacoes: transacoes.count, taxa: taxa)
         }
         let aceitePreco = rotulosAbaixo.isEmpty ? nil
@@ -1432,10 +1439,11 @@ final class RenovacaoEmLote: @unchecked Sendable {
             load: { Sessao.shared.metadata.limitRenewals ?? [] },
             // Uma gravacao so, atomica (`Sessao.alterar`: copia, grava, e so entao troca a da memoria). Recusada (travado, a
             // carteira removida, o disco), o erro sobe e NADA mudou, nem na memoria.
-            update: { transformar in
+            update: { [weak self] transformar in
                 guard Sessao.shared.fase == .unlocked else { throw SendEngineError.message(LimitReplacements.notSaved) }
                 // Item 10 da API do Kit: o motivo de cada antiga tirada sem criar a nova, lido aqui dentro (TaskLocal).
                 let notas = RenewDropNotes.current
+                var tiradas: [String] = []
                 try Sessao.shared.alterar { metadata in
                     guard metadata.wallets.contains(where: { $0.id == carteiraID }) else {
                         throw SendEngineError.message(LimitReplacements.notSaved)
@@ -1443,13 +1451,22 @@ final class RenovacaoEmLote: @unchecked Sendable {
                     let antes = metadata.limitRenewals ?? []
                     let depois = transformar(antes)
                     metadata.limitRenewals = depois
+                    let ficaram = Set(depois.compactMap { $0.replacement?.oldOrderID.lowercased() })
+                    tiradas = antes.compactMap { $0.replacement?.oldOrderID.lowercased() }.filter { !ficaram.contains($0) }
                     // O aviso persistente na MESMA gravacao que tira o registro: nunca um sem o outro.
                     guard !notas.isEmpty else { return }
-                    let ficaram = Set(depois.compactMap { $0.replacement?.oldOrderID.lowercased() })
                     for registro in antes {
                         guard let antiga = registro.replacement?.oldOrderID.lowercased(), !ficaram.contains(antiga),
                               let motivo = notas[antiga] else { continue }
                         Renovacoes.anotarSolta(registro, motivo: motivo, em: &metadata)
+                    }
+                }
+                // Re-auditoria N3: gravado, a troca que saiu (criada ou largada) leva o aviso "Falta criar" dela.
+                for antiga in tiradas { VigiaDeOrdens.desmarcarEdicaoPendente(antiga: antiga) }
+                if let self, !tiradas.isEmpty {
+                    self.travaDoRetrato.withLock {
+                        self.avisosArmados.subtract(tiradas)
+                        self.salvas.subtract(tiradas)
                     }
                 }
             },
@@ -1523,8 +1540,11 @@ final class RenovacaoEmLote: @unchecked Sendable {
         deps.afterSaved = { [weak self] _, marcadas, soltas in
             for id in marcadas { Ordens.shared.marcarCancelando(id) }
             for id in soltas { Ordens.shared.desmarcarCancelando(id) }
-            // Re-auditoria R1: os registros gravados com o app ja no fundo tambem armam o aviso persistente.
-            if Sessao.shared.noFundo { self?.armarAviso(antigas: Set(marcadas.map { $0.lowercased() })) }
+            // Re-auditoria R1 e N1: os registros gravados ficam lembrados (o alvo do aviso antes de `tomar`); com o app ja no
+            // fundo, armam o aviso persistente agora.
+            guard let self else { return }
+            self.travaDoRetrato.withLock { self.salvas.formUnion(marcadas.map { $0.lowercased() }) }
+            if Sessao.shared.noFundo { self.armarAviso(antigas: Set(marcadas.map { $0.lowercased() })) }
         }
         // Pentest de 15/12/2026, N3: a epoca da sessao; travada (ou outra carteira escolhida), nil. Mudou desde a assinatura,
         // nada mais sai.
@@ -1739,32 +1759,6 @@ final class RenovacaoEmLote: @unchecked Sendable {
                        antigas: pendentes.compactMap { $0.replacement?.oldOrderID })
     }
 
-    struct Prontas: Encodable {
-        let prontas: Int
-        let esperando: Int
-        let fim: Bool
-        /// A notificacao a publicar (so com alguma pronta, na carteira sem passphrase, como os outros avisos de ordem).
-        var aviso: Aviso? = nil
-    }
-
-    /// "Fechar e avisar depois" (nota 10 do Kit): a tela fechou com a prova ainda vindo. O Kotlin pergunta aqui de 15 em 15 s,
-    /// com o app vivo e destravado: a conferencia de sempre das trocas (`Renovacoes.atualizarTrocas`) le a prova; com alguma
-    /// pronta, ele publica a notificacao (sem valor nem endereco). Travado, ou sem nada pendente, a pergunta acaba: no proximo
-    /// destravar, a pergunta e a faixa de sempre.
-    static func prontas(_ antigas: [String]) async -> Prontas {
-        guard Sessao.shared.fase == .unlocked, let carteira = Sessao.shared.metadata.selectedWallet, !carteira.isWatchOnly else {
-            return Prontas(prontas: 0, esperando: 0, fim: true)
-        }
-        let ids = Set(antigas.map { $0.lowercased() })
-        let pendentes = LimitReplacements.pending(Sessao.shared.metadata.limitRenewals ?? [], wallet: carteira.id)
-            .filter { ids.contains($0.replacement?.oldOrderID.lowercased() ?? "") }
-        guard !pendentes.isEmpty else { return Prontas(prontas: 0, esperando: 0, fim: true) }
-        await Renovacoes.atualizarTrocas()
-        let prontas = Renovacoes.prontas(entre: Array(ids))
-        return Prontas(prontas: prontas, esperando: pendentes.count - prontas, fim: prontas > 0,
-                       aviso: prontas > 0 && !carteira.hasPassphrase ? VigiaDeOrdens.avisoDoLotePronto() : nil)
-    }
-
     // MARK: A ponte
 
     /// Os metodos "ordens.renovarTodas.*" sem segredo.
@@ -1815,9 +1809,6 @@ final class RenovacaoEmLote: @unchecked Sendable {
             lote.armarAviso()
             let antigas = lote.travaDoRetrato.withLock { lote.minhas.sorted() }
             return try Nucleo.json(Recriar(ordens: 0, antigas: antigas))
-        case "ordens.renovarTodas.prontas":
-            let antigas = (pedido["antigas"]?.arrayValue ?? []).compactMap(\.stringValue)
-            return try Nucleo.json(try esperar { await prontas(antigas) })
         case "ordens.renovarTodas.fechar":
             // Com o id, so a tela que pediu. Pentest de 15/12/2026, M2: a tela que saiu ainda "Montando o lote…" nao tem o id do
             // lote; ela manda o numero dela ("tela"), dado ao abrir. Sem id e sem numero (o id vazio), fecha o lote aberto.
@@ -1926,6 +1917,7 @@ final class RenovacaoEmLote: @unchecked Sendable {
         gemeasGuardadas = [:]
         cowPendente = [:]
         uidsDoReenvio = [:]
+        travaDoRetrato.withLock { salvas = [] }
     }
 
     /// Pentest de 15/12/2026, M1: o lote vivo trabalhando (um passo em curso) ou numa etapa de assinatura e envio: a notificacao
@@ -1949,12 +1941,16 @@ final class RenovacaoEmLote: @unchecked Sendable {
     /// da passphrase e gravado, e o aviso nao diz valor, ativo nem endereco.
     private func armarAviso(antigas: Set<String>? = nil) {
         guard let carteira = Sessao.shared.metadata.wallets.first(where: { $0.id == carteiraID }), !carteira.hasPassphrase else { return }
-        let alvo = antigas ?? travaDoRetrato.withLock { minhas }
+        let (alvo, jaArmadas) = antigas.map { ($0, travaDoRetrato.withLock { avisosArmados }) }
+            ?? travaDoRetrato.withLock { (minhas.union(salvas), avisosArmados) }
         guard !alvo.isEmpty else { return }
         let em = Date().addingTimeInterval(180), epoca = Vigias.epocaAgora
         var armadas: [String] = []
         for registro in LimitReplacements.pending(Sessao.shared.metadata.limitRenewals ?? [], wallet: carteiraID) {
             guard let antiga = registro.replacement?.oldOrderID, alvo.contains(antiga.lowercased()) else { continue }
+            // Re-auditoria (info a): o aviso que outra tela armou (a troca de uma ordem) nao e deste lote: nem a hora dele muda,
+            // nem o desarmar do lote o tira.
+            if !jaArmadas.contains(antiga.lowercased()), VigiaDeOrdens.temEdicaoPendente(antiga: antiga) { continue }
             VigiaDeOrdens.marcarEdicaoPendente(antiga: antiga, em: em, epoca: epoca)
             armadas.append(antiga.lowercased())
         }
@@ -2032,8 +2028,11 @@ final class RenovacaoEmLote: @unchecked Sendable {
         travaDoRetrato.withLock { fechado = true }
         Renovacoes.soltarDoLote(Array(tomadas), dono: id)
         esvaziar()
-        // Re-auditoria R1: fechar sem nada desta rodada pendente tira o aviso que ela armou.
-        if !temPendente() { desarmarAviso() }
+        // Re-auditoria R1 e N2: fechar sem nada desta rodada pendente tira o aviso que ela armou; travado (os metadados vazios)
+        // nao se sabe, e o aviso fica.
+        if Sessao.shared.fase == .unlocked, Sessao.shared.metadata.wallets.contains(where: { $0.id == carteiraID }), !temPendente() {
+            desarmarAviso()
+        }
     }
 
     /// Pentest de 15/12/2026, M2: o lote que acabou (o resumo, a falha) solta as trocas na hora, com a tela ainda aberta. O

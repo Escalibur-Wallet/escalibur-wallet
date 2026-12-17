@@ -5758,34 +5758,6 @@
     "vi": "Tạo ngay",
     "ar": "أنشئ الآن"
   },
-  "As ordens novas podem ser criadas": {
-    "en": "The new orders can be created",
-    "es": "Ya se pueden crear las órdenes nuevas",
-    "fr": "Les nouveaux ordres peuvent être créés",
-    "de": "Die neuen Orders können erstellt werden",
-    "hi": "नए ऑर्डर बनाए जा सकते हैं",
-    "id": "Order baru bisa dibuat",
-    "ja": "新しい注文を作成できます",
-    "ko": "새 주문을 만들 수 있습니다",
-    "tr": "Yeni emirler oluşturulabilir",
-    "zh-Hans": "可以创建新订单了",
-    "vi": "Có thể tạo các lệnh mới",
-    "ar": "يمكن إنشاء الأوامر الجديدة"
-  },
-  "A rede provou os cancelamentos. Abra a Escalibur para conferir e criar as ordens novas.": {
-    "en": "The network confirmed the cancellations. Open Escalibur to check and create the new orders.",
-    "es": "La red confirmó las cancelaciones. Abre Escalibur para revisar y crear las órdenes nuevas.",
-    "fr": "Le réseau a confirmé les annulations. Ouvrez Escalibur pour vérifier et créer les nouveaux ordres.",
-    "de": "Das Netzwerk hat die Stornierungen bestätigt. Öffnen Sie Escalibur, um die neuen Orders zu prüfen und zu erstellen.",
-    "hi": "नेटवर्क ने रद्दीकरण की पुष्टि कर दी। नए ऑर्डर जाँचने और बनाने के लिए Escalibur खोलें।",
-    "id": "Jaringan sudah mengonfirmasi pembatalan. Buka Escalibur untuk memeriksa dan membuat order baru.",
-    "ja": "ネットワークがキャンセルを確認しました。Escalibur を開いて新しい注文を確認・作成してください。",
-    "ko": "네트워크가 취소를 확인했습니다. Escalibur를 열어 새 주문을 확인하고 만드세요.",
-    "tr": "Ağ iptalleri onayladı. Yeni emirleri kontrol edip oluşturmak için Escalibur'u açın.",
-    "zh-Hans": "网络已确认取消。打开 Escalibur 核对并创建新订单。",
-    "vi": "Mạng đã xác nhận các lệnh hủy. Mở Escalibur để kiểm tra và tạo các lệnh mới.",
-    "ar": "أكدت الشبكة الإلغاءات. افتح Escalibur لمراجعة الأوامر الجديدة وإنشائها."
-  },
   "Algo mudou desde a revisão. Confira de novo antes de confirmar.": {
     "en": "Something changed since the review. Check again before confirming.",
     "es": "Algo cambió desde la revisión. Revisa de nuevo antes de confirmar.",
