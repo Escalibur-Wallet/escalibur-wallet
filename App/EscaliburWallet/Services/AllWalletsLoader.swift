@@ -15,7 +15,7 @@ import Observation
 /// de base e a com passphrase dela. Com uma silenciosa por baixo do modo, o puxar nao le carteira nenhuma, so os precos
 /// (auditoria de 17/12/2026, M1): o trafego dela (historico, fila de nonces, conferencia do dia, ordens) sai do mesmo IP. A
 /// leitura para ao travar, ao sair do modo, a qualquer troca de carteira e antes de a escolha do Enviar e do Receber abrir
-/// uma carteira com passphrase.
+/// uma carteira com passphrase. O puxar da Atividade de todas passa por aqui, pelas mesmas regras (`sweep(activity:)`).
 @MainActor
 @Observable
 final class AllWalletsLoader {
@@ -93,25 +93,40 @@ final class AllWalletsLoader {
     /// Com uma carteira silenciosa por baixo do modo, o puxar nao le carteira nenhuma.
     nonisolated static func refusesSweep(underlying: WalletMeta?) -> Bool { underlying?.silentWallet == true }
 
-    /// Comeca a leitura, se ainda nao esta correndo. Volta na hora: o progresso aparece na tela ("Lendo 2 de 4").
+    /// O historico de uma carteira foi lido ha menos de `recentInterval` (a rede lida mais recente dela).
+    nonisolated static func activityReadRecently(_ records: [String: ActivityFetch]?, now: Date) -> Bool {
+        guard let last = records?.values.map(\.at).max() else { return false }
+        return now.timeIntervalSince(last) < recentInterval
+    }
+
+    /// As carteiras que o puxar le agora: as do `sweepSet`, fora as lidas ha pouco (a de baixo do modo entra sempre). Uma regra
+    /// so para o saldo e para a Atividade.
+    @MainActor
+    static func targets(session: AppSession, activity: Bool, now: Date) -> [WalletMeta] {
+        let underlying = session.selectedWallet?.id
+        return sweepSet(session.metadata.wallets).filter { wallet in
+            if wallet.id == underlying { return true }
+            return activity ? !activityReadRecently(session.metadata.activityFetched?[wallet.id], now: now)
+                : !readRecently(session.metadata.balanceCache[wallet.id], now: now)
+        }
+    }
+
+    /// Comeca a leitura, se ainda nao esta correndo. Volta na hora: o progresso aparece na tela ("Lendo 2 de 4"). `activity`:
+    /// o puxar da Atividade de todas (pedido do dono, 17/12/2026), pelas mesmas regras: le o historico, e nao o saldo, de cada
+    /// carteira e grava so o guardado dela (`ActivityFeed.readStored`).
     @discardableResult
-    func sweep(session: AppSession, portfolio: Portfolio) -> SweepOutcome {
+    func sweep(session: AppSession, portfolio: Portfolio, activity: Bool = false) -> SweepOutcome {
         guard !running, session.phase == .unlocked, session.allWalletsMode, !HTTPClient.shared.isQuiet else { return .refused }
         let underlying = session.selectedWallet
         // Auditoria de 17/12/2026, M1: com a silenciosa por baixo do modo, nenhuma outra carteira e lida, em momento nenhum (o
         // trafego dela, e nao so a leitura do saldo, sai do mesmo IP). Antes so a leitura dela em curso segurava o puxar.
         if Self.refusesSweep(underlying: underlying) { return .silentUnderlying }
-        let now = Date()
-        let candidates = Self.sweepSet(session.metadata.wallets)
-        let targets = candidates.filter { wallet in
-            if wallet.id == underlying?.id { return true }
-            return !Self.readRecently(session.metadata.balanceCache[wallet.id], now: now)
-        }
+        let targets = Self.targets(session: session, activity: activity, now: Date())
         generation &+= 1
         let generation = generation
         guard !targets.isEmpty else {
             // Nada a ler: so os precos, que nao levam endereco nenhum.
-            Task { await portfolio.refreshQuotes(underlying, session: session) }
+            if !activity { Task { await portfolio.refreshQuotes(underlying, session: session) } }
             return .nothingToRead
         }
         running = true
@@ -136,16 +151,24 @@ final class AllWalletsLoader {
                 self.position = index + 1
                 self.reading = wallet.id
                 if wallet.id == session.selectedWallet?.id {
-                    // A de baixo do modo e a da tela: a leitura dela e a da Carteira, que grava pelas guardas de sempre.
+                    // A de baixo do modo e a da tela: a leitura dela e a da Carteira (ou a da Atividade), que grava pelas guardas
+                    // de sempre.
                     readUnderlying = true
-                    await portfolio.refresh(wallet, session: session, force: false)
+                    if activity {
+                        await ActivityFeed.shared.load(wallet, disabled: session.metadata.settings.disabledChainIDs, session: session,
+                                                       balances: portfolio.balances, force: true)
+                    } else {
+                        await portfolio.refresh(wallet, session: session, force: false)
+                    }
+                } else if activity {
+                    _ = await ActivityFeed.readStored(wallet, session: session) { self.stillCurrent(generation, session) }
                 } else if await self.read(wallet, session: session, generation: generation) {
                     self.failed.remove(wallet.id)
                 } else if self.stillCurrent(generation, session) {
                     self.failed.insert(wallet.id)
                 }
             }
-            if !readUnderlying, self.stillCurrent(generation, session) {
+            if !activity, !readUnderlying, self.stillCurrent(generation, session) {
                 await portfolio.refreshQuotes(session.selectedWallet, session: session)
             }
         }

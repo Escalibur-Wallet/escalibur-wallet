@@ -1,6 +1,7 @@
 import CryptoKit
 import EscaliburChains
 import EscaliburCore
+import EscaliburEngines
 import EscaliburNetwork
 import Foundation
 import Testing
@@ -172,5 +173,101 @@ struct AllWalletsSweepSetTests {
         #expect(AllWalletsLoader.readRecently(cache(30), now: now))
         #expect(!AllWalletsLoader.readRecently(cache(90), now: now))
         #expect(!AllWalletsLoader.readRecently(nil, now: now))
+    }
+}
+
+/// A Atividade de "Todas as carteiras" (pedido do dono, 17/12/2026): junta o que ja esta guardado de cada carteira e a leitura
+/// da tela da de baixo, por data, cada linha com a sua carteira; entrar nao le nada, e o puxar segue as regras do saldo.
+@MainActor
+@Suite(.serialized)
+struct AllWalletsActivityTests {
+    static let now = Date(timeIntervalSince1970: 1_900_000_000)
+
+    static func entry(_ tag: String, hoursAgo: Double, direction: ActivityEntry.Direction = .received, hash: String? = nil,
+                      suspicious: Bool = false, pending: Bool = false) -> ActivityEntry {
+        let hash = hash ?? tag
+        return ActivityEntry(id: "\(direction.rawValue)-ethereum-\(hash)", chainID: "ethereum", direction: direction, asset: .native(.ethereum),
+                             amount: BigUInt(1), counterparty: nil, date: now.addingTimeInterval(-hoursAgo * 3_600),
+                             status: pending ? .pending(nil) : .confirmed, fee: nil, hash: hash, suspicious: suspicious)
+    }
+
+    @Test("Junta por data, a mais nova primeiro, cada linha com a carteira dela")
+    func mergeOrdersByDateWithTheWallet() {
+        let a = AllWalletsModeTests.wallet("A"), b = AllWalletsModeTests.wallet("B"), c = AllWalletsModeTests.wallet("C", passphrase: true)
+        let result = ActivityMerge.build(
+            wallets: [a, b, c], underlying: a.id,
+            live: [Self.entry("a1", hoursAgo: 1), Self.entry("a2", hoursAgo: 5)], liveSuspicious: 1,
+            cached: [b.id: [Self.entry("b1", hoursAgo: 2), Self.entry("b-isca", hoursAgo: 0.5, suspicious: true)],
+                     c.id: [Self.entry("c1", hoursAgo: 3)],
+                     // O guardado da de baixo nao entra: a tela ja mostra a leitura dela.
+                     a.id: [Self.entry("a-velho", hoursAgo: 0.1)]],
+            unsure: [b.id: [Self.entry("b1", hoursAgo: 2, direction: .received), Self.entry("b-pendente", hoursAgo: 0.2, direction: .sent, pending: true)]]
+        )
+        #expect(result.items.map(\.entry.hash) == ["b-pendente", "a1", "b1", "c1", "a2"])
+        #expect(result.items.map(\.wallet) == [b.id, a.id, b.id, c.id, a.id])
+        // O suspeito guardado fica escondido e contado, como na Atividade de uma carteira.
+        #expect(result.suspicious == 2)
+        #expect(Set(result.items.map(\.id)).count == result.items.count)
+    }
+
+    @Test("A transferencia entre duas carteiras do dono aparece uma vez em cada uma")
+    func ownTransferAppearsOncePerWallet() {
+        let a = AllWalletsModeTests.wallet("A"), b = AllWalletsModeTests.wallet("B")
+        let result = ActivityMerge.build(
+            wallets: [a, b], underlying: nil, live: nil,
+            cached: [a.id: [Self.entry("sent", hoursAgo: 1, direction: .sent, hash: "0xabc")],
+                     b.id: [Self.entry("recv", hoursAgo: 1, direction: .received, hash: "0xabc")]],
+            unsure: [:]
+        )
+        #expect(result.items.count == 2)
+        #expect(result.items.map(\.wallet) == [a.id, b.id])
+    }
+
+    @Test("A carteira nunca lida fica sem linhas, e e dita uma vez")
+    func neverReadWallets() {
+        let a = AllWalletsModeTests.wallet("A"), b = AllWalletsModeTests.wallet("B"), c = AllWalletsModeTests.wallet("C")
+        let cached: [UUID: [CachedActivity]] = [b.id: []]
+        let fetched: [UUID: [String: ActivityFetch]] = [b.id: ["ethereum": ActivityFetch(at: Self.now, balanceMark: nil, empty: true)]]
+        // A de baixo (A) e lida pela tela; a B ja foi lida (vazia); so a C nunca.
+        #expect(ActivityMerge.neverRead(wallets: [a, b, c], underlying: a.id, cached: cached, fetched: fetched).map(\.name) == ["C"])
+    }
+
+    @Test("Entrar no modo monta a Atividade de todas sem ler nada")
+    func enteringReadsNothing() {
+        let a = AllWalletsModeTests.wallet("A"), b = AllWalletsModeTests.wallet("B")
+        let session = AllWalletsModeTests.session([a, b])
+        session.metadata.activityCache = [b.id: [CachedActivity(Self.entry("b1", hoursAgo: 1))]]
+        let loader = AllWalletsLoader.shared
+        loader.cancel()
+        session.setAllWallets(true)
+        let feed = ActivityFeed()
+        let result = ActivityMerge.current(session: session, feed: feed)
+        #expect(result.items.map(\.entry.hash) == ["b1"])
+        #expect(result.items.first?.wallet == b.id)
+        #expect(!loader.running && loader.reading == nil)
+        #expect(!feed.loading && feed.shownWalletID == nil)
+        session.lock()
+    }
+
+    @Test("O puxar da Atividade le so as do sweepSet, e nenhuma com uma silenciosa por baixo")
+    func activityPullFollowsTheBalanceRules() {
+        let plain = AllWalletsModeTests.wallet("Frase"), recent = AllWalletsModeTests.wallet("Lida agora")
+        let hidden = AllWalletsModeTests.wallet("Com passphrase", passphrase: true)
+        let watched = AllWalletsModeTests.wallet("Observada", kind: .watch(chainID: "ethereum"))
+        let session = AllWalletsModeTests.session([plain, recent, hidden, watched])
+        session.metadata.activityFetched = [recent.id: ["ethereum": ActivityFetch(at: .now, balanceMark: nil, empty: false)]]
+        session.setAllWallets(true)
+        // A de baixo entra sempre; a lida ha menos de 60 s fica; a com passphrase e a de so observar, nunca.
+        #expect(AllWalletsLoader.targets(session: session, activity: true, now: .now).map(\.name) == ["Frase"])
+        #expect(AllWalletsLoader.targets(session: session, activity: false, now: .now).map(\.name) == ["Frase", "Lida agora"])
+
+        let silent = AllWalletsModeTests.session([hidden, plain])
+        silent.setAllWallets(true)
+        let loader = AllWalletsLoader.shared
+        loader.cancel()
+        #expect(loader.sweep(session: silent, portfolio: Portfolio(), activity: true) == .silentUnderlying)
+        #expect(!loader.running && loader.reading == nil)
+        silent.lock()
+        session.lock()
     }
 }

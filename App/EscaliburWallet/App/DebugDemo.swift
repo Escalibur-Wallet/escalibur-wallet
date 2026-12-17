@@ -1610,6 +1610,35 @@ enum DemoAllWallets {
         session.metadata.balanceCache[watched.id] = [
             "bitcoin": balance(.bitcoin, [Holding(asset: .native(.bitcoin), amount: BigUInt(15_000_000))], at: now),
         ]
+        // A Atividade de todas (17/12/2026): o ultimo historico guardado de cada uma, so na memoria. A "Observada" nunca foi
+        // lida: a Atividade diz "Sem Observada: abra a carteira para ler".
+        var serial = 0
+        func move(_ direction: ActivityEntry.Direction, _ chain: Chain, _ asset: Asset, _ amount: BigUInt, hoursAgo: Double,
+                  to counterparty: String) -> CachedActivity {
+            serial += 1
+            let hash = String(repeating: "e5", count: 28) + String(format: "%08x", UInt32(serial))
+            let prefix = direction == .received ? "recebido" : "enviado"
+            return CachedActivity(ActivityEntry(id: "\(prefix)-\(chain.id)-\(hash)", chainID: chain.id, direction: direction, asset: asset,
+                                                amount: amount, counterparty: counterparty, date: now.addingTimeInterval(-hoursAgo * 3_600),
+                                                status: .confirmed, fee: nil, hash: hash, suspicious: false))
+        }
+        let evm = "0x8Ba1f109551bD432803012645Ac136ddd64DBA72", btcAddress = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq"
+        var activity = session.metadata.activityCache ?? [:]
+        var fetched = session.metadata.activityFetched ?? [:]
+        activity[reserve.id] = [
+            move(.received, .bitcoin, .native(.bitcoin), BigUInt(1_200_000), hoursAgo: 3.5, to: btcAddress),
+            move(.received, .solana, .native(.solana), BigUInt(6) * ten(9), hoursAgo: 30, to: "7EcDhSYGxXyscszYEp35KHN8vvw3svAuLKTzXwCFLtV"),
+        ] + (usdt.map { [move(.sent, .ethereum, $0, BigUInt(150) * ten(6), hoursAgo: 52, to: evm)] } ?? [])
+        activity[trip.id] = [move(.sent, .ethereum, .native(.ethereum), BigUInt(5) * ten(16), hoursAgo: 0.6, to: evm)]
+            + (usdt.map { [move(.received, .ethereum, $0, BigUInt(400) * ten(6), hoursAgo: 20, to: evm)] } ?? [])
+        activity[vault.id] = [move(.received, .bitcoin, .native(.bitcoin), BigUInt(8_000_000), hoursAgo: 27, to: btcAddress)]
+        for id in [reserve.id, trip.id, vault.id] {
+            fetched[id] = Dictionary(uniqueKeysWithValues: Set((activity[id] ?? []).map(\.chainID)).map {
+                ($0, ActivityFetch(at: now.addingTimeInterval(-3 * 3_600), balanceMark: nil, empty: false))
+            })
+        }
+        session.metadata.activityCache = activity
+        session.metadata.activityFetched = fetched
         session.metadata.settings.allWallets = on ? true : nil
     }
 }

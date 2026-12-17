@@ -226,6 +226,59 @@ final class ActivityFeed {
         }
     }
 
+    /// "Todas as carteiras" (pedido do dono, 17/12/2026): o puxar le o historico de uma carteira que nao e a da tela, todas as
+    /// redes dela, e grava so o guardado dela (`activityCache` e `activityFetched`, nos metadados cifrados de sempre), sem
+    /// mexer na tela da Atividade. So o `AllWalletsLoader` chama, uma carteira de cada vez e so as do `sweepSet`. `current`: a
+    /// leitura ainda vale (o modo, o destravado, a rodada). Devolve se leu alguma rede.
+    static func readStored(_ wallet: WalletMeta, session: AppSession, current: @escaping @MainActor () -> Bool) async -> Bool {
+        let disabled = session.metadata.settings.disabledChainIDs
+        let jobs: [Job] = wallet.accounts.compactMap { account in
+            guard let chain = Chain.find(account.chainID), !disabled.contains(chain.id),
+                  let source = ActivitySources.source(for: chain) else { return nil }
+            return (chain, account, source, wallet.utxoUsage[chain.id])
+        }
+        guard !jobs.isEmpty else { return false }
+        var read: [String: [ActivityEntry]] = [:]
+        var gone = Set<String>()
+        await withTaskGroup(of: (Chain, Outcome).self) { group in
+            var queue = jobs[...]
+            func next() {
+                guard !Task.isCancelled, let (chain, account, source, usage) = queue.popFirst() else { return }
+                group.addTask { (chain, await Self.read(source, chain: chain, account: account, usage: usage)) }
+            }
+            for _ in 0..<Self.parallelReads { next() }
+            for await (chain, outcome) in group {
+                next()
+                switch outcome {
+                case .items(let items): read[chain.id] = items
+                case .unavailable: gone.insert(chain.id)
+                case .failed: break
+                }
+            }
+        }
+        // As guardas da leitura da tela ao gravar: a leitura ainda vale, a carteira ainda existe e nao passou a ser a da tela
+        // no meio (a da tela grava pela Atividade).
+        guard current(), !read.isEmpty || !gone.isEmpty, session.phase == .unlocked,
+              session.metadata.wallets.contains(where: { $0.id == wallet.id }), session.selectedWallet?.id != wallet.id
+        else { return false }
+        // A rede que falhou agora fica com o que estava guardado dela.
+        let kept = (session.metadata.activityCache?[wallet.id] ?? []).filter { read[$0.chainID] == nil && !gone.contains($0.chainID) }
+        let fresh = read.values.flatMap { $0 }.map(CachedActivity.init)
+        var cache = session.metadata.activityCache ?? [:]
+        cache[wallet.id] = Array((kept + fresh).sorted { $0.date > $1.date }.prefix(CachedActivity.limit))
+        session.metadata.activityCache = cache
+        var fetched = session.metadata.activityFetched ?? [:]
+        var records = fetched[wallet.id] ?? [:]
+        let balances = session.metadata.balanceCache[wallet.id] ?? [:]
+        for (chainID, items) in read {
+            records[chainID] = ActivityFetch(at: .now, balanceMark: ActivityFetch.mark(balances[chainID]), empty: items.isEmpty)
+        }
+        fetched[wallet.id] = records
+        session.metadata.activityFetched = fetched
+        try? session.persist()
+        return !read.isEmpty
+    }
+
     /// Os envios feitos agora por este app que a leitura da rede ainda nao trouxe, por carteira: aparecem ja em "Pendentes" e
     /// saem quando a leitura traz o mesmo envio, ou depois de um dia (pedido do dono, 08/11/2026: o envio demorava a aparecer).
     /// Um dia, e nao uma hora: um Bitcoin de taxa baixa espera mais que isso, e sumir de "Pendentes" levava a enviar de novo.
@@ -307,31 +360,113 @@ final class ActivityFeed {
     }
 }
 
+/// Uma linha da Atividade e a carteira dela. Fora de "Todas as carteiras", sem carteira (a da tela).
+struct WalletActivity: Identifiable, Hashable {
+    let wallet: UUID?
+    let entry: ActivityEntry
+    /// A mesma movimentacao em duas carteiras do dono (uma envia, a outra recebe) sao duas linhas.
+    var id: String { "\(wallet?.uuidString ?? "")|\(entry.id)" }
+}
+
+/// "Todas as carteiras" (pedido do dono, 17/12/2026): a Atividade de todas juntas, montada so do que o app ja tem. A carteira
+/// de baixo do modo entra com a leitura da tela (`ActivityFeed`), as outras com o ultimo historico guardado de cada uma
+/// (`metadata.activityCache`, nos metadados cifrados) e os envios sem resposta delas (`UnsureSendLedger`). Montar a lista nao
+/// consulta endereco nenhum: so o puxar le as outras, pelas regras do saldo (`AllWalletsLoader`, docs/seguranca.md 5.7).
+enum ActivityMerge {
+    struct Result {
+        var items: [WalletActivity] = []
+        var suspicious = 0
+    }
+
+    /// Junta por data, a mais nova primeiro (empate: a ordem das carteiras). `live`: a leitura da tela da carteira de baixo, ou
+    /// nil quando a tela ainda mostra outra (entra o guardado dela). A transferencia entre duas carteiras do dono aparece uma
+    /// vez em cada uma, como em cada Atividade.
+    static func build(wallets: [WalletMeta], underlying: UUID?, live: [ActivityEntry]?, liveSuspicious: Int = 0,
+                      cached: [UUID: [ActivityEntry]], unsure: [UUID: [ActivityEntry]]) -> Result {
+        var result = Result()
+        var rank: [UUID: Int] = [:]
+        for (index, wallet) in wallets.enumerated() {
+            rank[wallet.id] = index
+            if wallet.id == underlying, let live {
+                result.items += live.map { WalletActivity(wallet: wallet.id, entry: $0) }
+                result.suspicious += liveSuspicious
+                continue
+            }
+            let stored = cached[wallet.id] ?? []
+            result.suspicious += stored.filter(\.suspicious).count
+            let shown = stored.filter { !$0.suspicious }
+            let hashes = Set(shown.map { $0.hash.lowercased() })
+            let open = (unsure[wallet.id] ?? []).filter { !hashes.contains($0.hash.lowercased()) }
+            result.items += (shown + open).map { WalletActivity(wallet: wallet.id, entry: $0) }
+        }
+        result.items.sort { a, b in
+            if a.entry.date != b.entry.date { return a.entry.date > b.entry.date }
+            let ra = a.wallet.flatMap { rank[$0] } ?? 0, rb = b.wallet.flatMap { rank[$0] } ?? 0
+            return ra != rb ? ra < rb : a.entry.id < b.entry.id
+        }
+        return result
+    }
+
+    /// As carteiras nunca lidas neste aparelho (sem historico guardado nem registro de leitura): a lista nao tem linhas delas,
+    /// e uma linha no alto diz quais. A de baixo do modo e lida pela tela.
+    static func neverRead(wallets: [WalletMeta], underlying: UUID?, cached: [UUID: [CachedActivity]]?,
+                          fetched: [UUID: [String: ActivityFetch]]?) -> [WalletMeta] {
+        wallets.filter { wallet in
+            wallet.id != underlying && cached?[wallet.id] == nil && (fetched?[wallet.id]?.isEmpty ?? true)
+        }
+    }
+
+    /// A lista de agora, do que o app ja tem.
+    @MainActor
+    static func current(session: AppSession, feed: ActivityFeed) -> Result {
+        let underlying = session.selectedWallet?.id
+        let wallets = session.metadata.wallets
+        let stored = session.metadata.activityCache ?? [:]
+        let cached = Dictionary(uniqueKeysWithValues: wallets.map { ($0.id, (stored[$0.id] ?? []).compactMap(\.entry)) })
+        let unsure = Dictionary(uniqueKeysWithValues: wallets.map { ($0.id, UnsureSendLedger.entries(session, wallet: $0.id)) })
+        let live = feed.shownWalletID == underlying && underlying != nil ? feed.entries : nil
+        return build(wallets: wallets, underlying: underlying, live: live, liveSuspicious: feed.suspiciousCount,
+                     cached: cached, unsure: unsure)
+    }
+}
+
 /// H1: Atividade.
 struct ActivityView: View {
     @Environment(AppSession.self) private var session
     @Environment(Router.self) private var router
     @Environment(Portfolio.self) private var portfolio
     @Environment(\.openURL) private var openURL
+    @Environment(ToastCenter.self) private var toasts
     private var feed: ActivityFeed { .shared }
+    private var loader: AllWalletsLoader { .shared }
     @State private var receiving = false
     /// Quantas movimentacoes ja concluidas aparecem: 20 por vez, mais 20 ao chegar no fim.
     @State private var visibleCount = 20
 
-    private var pending: [ActivityEntry] {
-        feed.entries.filter { if case .pending = $0.status { return true }; return false }
+    /// "Todas as carteiras": a Atividade de todas juntas (pedido do dono, 17/12/2026).
+    private var merged: Bool { session.allWalletsMode }
+
+    /// As linhas da tela: a carteira da tela, ou todas juntas no modo, cada uma com a carteira dela.
+    private var list: ActivityMerge.Result {
+        if merged { return ActivityMerge.current(session: session, feed: feed) }
+        return ActivityMerge.Result(items: feed.entries.map { WalletActivity(wallet: nil, entry: $0) }, suspicious: feed.suspiciousCount)
     }
 
-    private var doneEntries: [ActivityEntry] {
-        feed.entries.filter { if case .pending = $0.status { return false }; return true }
+    private func pending(_ items: [WalletActivity]) -> [WalletActivity] {
+        items.filter { if case .pending = $0.entry.status { return true }; return false }
     }
 
-    private var grouped: [(String, [ActivityEntry])] {
+    private func done(_ items: [WalletActivity]) -> [WalletActivity] {
+        items.filter { if case .pending = $0.entry.status { return false }; return true }
+    }
+
+    private func grouped(_ items: [WalletActivity]) -> [(String, [WalletActivity])] {
         let calendar = Calendar(identifier: .gregorian)
-        let done = doneEntries.prefix(visibleCount)
+        let done = self.done(items).prefix(visibleCount)
         var order: [String] = []
-        var groups: [String: [ActivityEntry]] = [:]
-        for entry in done {
+        var groups: [String: [WalletActivity]] = [:]
+        for item in done {
+            let entry = item.entry
             let title: String
             if calendar.isDateInToday(entry.date) { title = String(localized: "Hoje") }
             else if calendar.isDateInYesterday(entry.date) { title = String(localized: "Ontem") }
@@ -343,33 +478,32 @@ struct ActivityView: View {
                 title = entry.date.formatted(.dateTime.day().month(.wide).year().locale(Fmt.locale))
             }
             if groups[title] == nil { order.append(title) }
-            groups[title, default: []].append(entry)
+            groups[title, default: []].append(item)
         }
         return order.map { ($0, groups[$0] ?? []) }
     }
 
     /// Sem nada na lista e lendo pela primeira vez: o carregando no meio da tela.
-    private var loadingFirstTime: Bool { feed.entries.isEmpty && (feed.loading || !feed.loadedOnce) }
+    private func loadingFirstTime(_ items: [WalletActivity]) -> Bool { items.isEmpty && (feed.loading || !feed.loadedOnce) }
 
     var body: some View {
+        let list = self.list
+        let items = list.items
+        let pendingItems = self.pending(items)
+        let doneCount = self.done(items).count
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     TabTitle(String(localized: "Atividade"))
-                    // Em "Todas as carteiras", a Atividade e a da carteira de baixo do modo: o nome dela, para nao parecer de todas.
-                    if session.allWalletsMode, let wallet = session.selectedWallet {
-                        Text("Atividade de \(wallet.name)").typeStyle(.note).foregroundStyle(Palette.inkSoft)
-                            .padding(.horizontal, Space.gutter)
-                            .accessibilityIdentifier("atividade-de-carteira")
-                    }
+                    if merged { mergedHeader }
 
                     if !feed.failed.isEmpty {
                         RefreshNotice(chains: Self.names(feed.failed), retry: { Task { await reload(force: true) } })
                             .padding(.horizontal, Space.gutter).padding(.top, Space.sm)
                     }
 
-                    if feed.entries.isEmpty {
-                        if loadingFirstTime {
+                    if items.isEmpty {
+                        if loadingFirstTime(items) {
                             // O carregando fica por cima da lista, no meio da tela (abaixo).
                             Color.clear.frame(height: 1)
                         } else {
@@ -379,10 +513,10 @@ struct ActivityView: View {
                         }
                     }
 
-                    if !pending.isEmpty {
-                        section(String(localized: "Pendentes"), pending)
+                    if !pendingItems.isEmpty {
+                        section(String(localized: "Pendentes"), pendingItems)
                     }
-                    if feed.loading, !feed.entries.isEmpty, feed.remaining > 0 {
+                    if feed.loading, !items.isEmpty, feed.remaining > 0 {
                         HStack(spacing: Space.xs) {
                             ProgressView().controlSize(.small).tint(Palette.inkSoft)
                             Text(feed.remaining == 1 ? "Lendo mais 1 rede" : "Lendo mais \(feed.remaining) redes")
@@ -390,10 +524,10 @@ struct ActivityView: View {
                         }
                         .padding(.horizontal, Space.gutter).padding(.top, Space.sm)
                     }
-                    ForEach(grouped, id: \.0) { title, items in
-                        section(title, items)
+                    ForEach(grouped(items), id: \.0) { title, rows in
+                        section(title, rows)
                     }
-                    if doneEntries.count > visibleCount {
+                    if doneCount > visibleCount {
                         // Chegar ao fim da lista ja traz as proximas 20; o botao fica para
                         // quem navega pelo VoiceOver.
                         SecondaryButton(title: String(localized: "Mostrar mais")) { visibleCount += 20 }
@@ -426,10 +560,10 @@ struct ActivityView: View {
                         .padding(.horizontal, Space.gutter).padding(.top, Space.lg)
                     }
 
-                    if feed.suspiciousCount > 0 {
-                        Text(feed.suspiciousCount == 1
+                    if list.suspicious > 0 {
+                        Text(list.suspicious == 1
                              ? "1 recebimento suspeito escondido. São envios de valor zero ou de tokens fora da lista, muitas vezes de endereços parecidos com os seus."
-                             : "\(feed.suspiciousCount) recebimentos suspeitos escondidos. São envios de valor zero ou de tokens fora da lista, muitas vezes de endereços parecidos com os seus.")
+                             : "\(list.suspicious) recebimentos suspeitos escondidos. São envios de valor zero ou de tokens fora da lista, muitas vezes de endereços parecidos com os seus.")
                             .typeStyle(.note).foregroundStyle(Palette.inkMuted)
                             .padding(.horizontal, Space.gutter).padding(.top, Space.lg)
                             .fixedSize(horizontal: false, vertical: true)
@@ -437,9 +571,9 @@ struct ActivityView: View {
                 }
                 .padding(.bottom, Space.xl)
             }
-            .refreshable { await reload(force: true) }
+            .refreshable { if merged { await pullAll() } else { await reload(force: true) } }
             .overlay {
-                if loadingFirstTime {
+                if loadingFirstTime(items) {
                     ActivityLoading(chains: session.selectedWallet?.accounts.compactMap { Chain.find($0.chainID) } ?? [])
                         .frame(maxWidth: .infinity)
                         .allowsHitTesting(false)
@@ -448,7 +582,8 @@ struct ActivityView: View {
             .background(Palette.void.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .statusBarBackdrop()
-            .navigationDestination(for: ActivityEntry.self) { entry in ActivityDetailView(entry: entry) }
+            // O detalhe na carteira da linha (no modo, a de cada movimentacao), e nao na escolhida.
+            .navigationDestination(for: WalletActivity.self) { item in ActivityDetailView(entry: item.entry, walletID: item.wallet) }
         }
         .task(id: session.selectedWallet?.id) { visibleCount = 20; await reload() }
         // O aviso das redes sem historico depende do saldo: quem abre direto na
@@ -482,19 +617,60 @@ struct ActivityView: View {
         }
     }
 
+    /// O alto da Atividade de todas: de quem e a lista, o progresso do puxar, e uma linha so com as carteiras nunca lidas.
+    @ViewBuilder
+    private var mergedHeader: some View {
+        let never = ActivityMerge.neverRead(wallets: session.metadata.wallets, underlying: session.selectedWallet?.id,
+                                            cached: session.metadata.activityCache, fetched: session.metadata.activityFetched)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: Space.xs) {
+                Text("Todas as carteiras").typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                if loader.running {
+                    ProgressView().tint(Palette.inkMuted).scaleEffect(0.7)
+                    Text("Lendo \(loader.position) de \(loader.count)").typeStyle(.note).foregroundStyle(Palette.inkMuted)
+                }
+            }
+            if !never.isEmpty {
+                Text("Sem \(ListFormatter.localizedString(byJoining: never.map(\.name))): abra a carteira para ler")
+                    .typeStyle(.note).foregroundStyle(Palette.inkMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("atividade-nunca-lidas")
+            }
+        }
+        .padding(.horizontal, Space.gutter)
+        .accessibilityIdentifier("atividade-todas")
+    }
+
+    /// O puxar da Atividade de todas: as mesmas regras do puxar do saldo (`AllWalletsLoader`, so as do `sweepSet`, uma de
+    /// cada vez). Com uma silenciosa por baixo do modo, so ela, a da tela, e o motivo.
+    private func pullAll() async {
+        switch loader.sweep(session: session, portfolio: portfolio, activity: true) {
+        case .silentUnderlying:
+            toasts.show(String(localized: "Com esta carteira aberta, as outras não são lidas agora."), kind: .info)
+            await reload(force: true)
+        case .nothingToRead:
+            await reload(force: true)
+        case .started, .refused:
+            break
+        }
+    }
+
     /// Ao abrir, so o que pode ter mudado; ao puxar ou tentar de novo, todas as redes.
     private func reload(force: Bool = false) async {
         await feed.load(session.selectedWallet, disabled: session.metadata.settings.disabledChainIDs, session: session,
                         balances: portfolio.balances, force: force)
     }
 
-    private func section(_ title: String, _ items: [ActivityEntry]) -> some View {
+    private func section(_ title: String, _ items: [WalletActivity]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(title).typeStyle(.heading).foregroundStyle(Palette.ink)
                 .padding(.horizontal, Space.gutter).padding(.top, Space.lg).padding(.bottom, Space.xs)
-            ForEach(items) { entry in
-                NavigationLink(value: entry) { ActivityRow(entry: entry, currency: session.currency, hidden: session.metadata.settings.hideBalances) }
-                    .buttonStyle(RowStyle())
+            ForEach(items) { item in
+                NavigationLink(value: item) {
+                    ActivityRow(entry: item.entry, currency: session.currency, hidden: session.metadata.settings.hideBalances,
+                                wallet: item.wallet.flatMap { id in session.metadata.wallets.first { $0.id == id } })
+                }
+                .buttonStyle(RowStyle())
             }
         }
     }
@@ -515,7 +691,8 @@ struct ActivityView: View {
             }
             .multilineTextAlignment(.center)
             .padding(.top, Space.md)
-            if session.selectedWallet?.isObserveOnly != true {
+            // No modo, o Receber pede a carteira na Carteira; aqui, nao.
+            if session.selectedWallet?.isObserveOnly != true, !merged {
                 PrimaryButton(title: String(localized: "Receber")) { receiving = true }.padding(.top, Space.lg)
             }
         }
@@ -527,6 +704,8 @@ struct ActivityRow: View {
     let entry: ActivityEntry
     let currency: Fmt.Currency
     var hidden = false
+    /// Em "Todas as carteiras", a carteira da movimentacao: o icone pequeno e o nome, embaixo.
+    var wallet: WalletMeta? = nil
 
     private var title: String {
         let symbol = entry.asset?.symbol ?? entry.chain?.nativeSymbol ?? ""
@@ -568,6 +747,14 @@ struct ActivityRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(1).minimumScaleFactor(0.7)
                 Text(subtitle).typeStyle(.note).foregroundStyle(isFailed ? Palette.down : Palette.inkSoft).lineLimit(1)
+                if let wallet {
+                    HStack(spacing: 4) {
+                        WalletGlyph(id: wallet.id, size: 16, selected: true, passphrase: wallet.hasPassphrase, cold: wallet.isCold)
+                        Text(verbatim: wallet.name).typeStyle(.note).foregroundStyle(Palette.inkSoft).lineLimit(1)
+                    }
+                    .padding(.top, 2)
+                    .accessibilityIdentifier("atividade-carteira-\(wallet.name)")
+                }
             }
             Spacer(minLength: Space.sm)
             if entry.direction == .swap, let received = entry.receivedAsset, let amount = entry.receivedAmount {
@@ -593,6 +780,7 @@ struct ActivityRow: View {
             }
         }
         .padding(.horizontal, Space.gutter)
+        .padding(.vertical, wallet == nil ? 0 : Space.xs)
         .frame(minHeight: Height.row)
         .contentShape(Rectangle())
     }
@@ -664,16 +852,26 @@ struct ActivityDetailView: View {
     @Environment(AppSession.self) private var session
     @Environment(Portfolio.self) private var portfolio
     let entry: ActivityEntry
+    /// A carteira da movimentacao (a Atividade de "Todas as carteiras"); nil: a da tela.
+    var walletID: UUID? = nil
     /// Recebimento EVM conferido em dois RPCs (auditoria 3, M2). Nil: ainda nao.
     @State private var check: Check?
     /// "Anular" o envio da Escalibur Cold na Solana que ainda pode entrar.
     @State private var voiding = false
+
+    /// A carteira da movimentacao: a da linha tocada, nunca a escolhida no lugar dela (pedido do dono, 17/12/2026). Removida,
+    /// nenhuma: nada se confere nem se assina por ela.
+    private var wallet: WalletMeta? {
+        guard let walletID else { return session.selectedWallet }
+        return session.metadata.wallets.first { $0.id == walletID }
+    }
 
     /// O envio sem resposta da fria na Solana, com o nonce ainda valido (`SendLookup.stillValid`): a carteira fria dona dele.
     private var voidable: (wallet: WalletMeta, account: DerivedAccount)? {
         guard entry.direction == .sent, case .pending = entry.status, entry.chainID == Chain.solana.id,
               let record = session.metadata.unsureSends?.first(where: {
                   "enviado-\($0.chainID)-\($0.hash)" == entry.id && $0.context?.hasPrefix("nonce:") == true && $0.seen == true
+                      && (walletID == nil || $0.wallet == walletID)
               }),
               let wallet = session.metadata.wallets.first(where: { $0.id == record.wallet }), wallet.isCold,
               let account = wallet.account(.solana), account.address == record.address
@@ -973,7 +1171,7 @@ struct ActivityDetailView: View {
 
     private func verify() async {
         guard verifiable, check == nil, let chain = entry.chain,
-              let text = session.selectedWallet?.account(chain)?.address, let owner = try? EVMAddress(text) else { return }
+              let text = wallet?.account(chain)?.address, let owner = try? EVMAddress(text) else { return }
         check = .checking
         var contract: EVMAddress?
         if case .token(let address) = entry.asset?.kind { contract = try? EVMAddress(address.lowercased()) }
