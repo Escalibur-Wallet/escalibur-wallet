@@ -70,21 +70,28 @@ struct MarketFallbackTests {
         #expect(snapshot.coins.map(\.id) == ["bitcoin", "ethereum", "tether", "binancecoin", "ripple", "usd-coin"])
         #expect(snapshot.coins.first?.symbol == "BTC" && snapshot.coins.first?.rank == 1)
         #expect(snapshot.coins.allSatisfy { $0.imageURL == nil && $0.marketCap != nil })
-        #expect(await service.geckoPaused() == clock.now.addingTimeInterval(60))
+        // A primeira pausa e curta (17/12/2026): 20 s, e nao mais 1 minuto.
+        #expect(await service.geckoPaused() == clock.now.addingTimeInterval(20))
 
-        // 30 s depois a tela pede de novo: o CoinGecko ainda esta de fora e nem e chamado,
-        // e a lista do CoinPaprika (1,4 MB) vale um minuto.
-        clock.advance(30)
+        // 10 s depois a tela pede de novo: o CoinGecko ainda esta de fora e nem e chamado.
+        clock.advance(10)
         let geckoCalls = fake.count("api.coingecko.com")
+        _ = try await service.marketSnapshot(currency: "brl")
+        #expect(fake.count("api.coingecko.com") == geckoCalls)
+
+        // 30 s depois a pausa acabou: um pedido so (a sonda) vai ao CoinGecko, ganha outro 429 e a pausa dobra; a lista do
+        // CoinPaprika (1,4 MB) vale um minuto e nao e pedida de novo.
+        clock.advance(20)
         let again = try await service.marketSnapshot(currency: "brl")
         #expect(again.source == .coinpaprika)
-        #expect(fake.count("api.coingecko.com") == geckoCalls)
+        #expect(fake.count("api.coingecko.com") == geckoCalls + 1)
         #expect(fake.count("api.coinpaprika.com") == 1)
+        #expect(await service.geckoPaused() == clock.now.addingTimeInterval(40))
 
         // A lista preenche as cotacoes: o preco do bitcoin sai sem nova chamada.
         let quotes = try await service.quotes(ids: ["bitcoin"], currency: "brl")
         #expect(quotes["bitcoin"]?.price == snapshot.coins.first?.price)
-        #expect(fake.requests.count == geckoCalls + 1)
+        #expect(fake.requests.count == geckoCalls + 2)
     }
 
     @Test("Lista de reserva reusa as logos que o CoinGecko ja trouxe (o CDN do CoinPaprika recusa o app)")

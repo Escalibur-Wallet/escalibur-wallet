@@ -448,17 +448,32 @@ struct MarketChartSection: View {
         case dex(DexPool)
         case none
     }
-    /// Hora do grafico na tela quando as fontes falharam e ele e o ultimo bom.
-    @State private var staleSince: Date?
     @State private var price: Double?
     @State private var change: Double?
     @State private var tick: Color = Palette.ink
-    /// O preco nao chegou em 10 s: no lugar da barra que brilha, "Sem preco" ou "Nao deu para carregar" com Tentar de novo.
-    /// A barra nunca fica para sempre (relato do dono, 28/11/2026: BNB Frog carregando por mais de um minuto).
+    /// O preco nao chegou em `MarketService.pagePatience`: no lugar da barra que brilha, "Sem preco" ou "Nao deu para
+    /// carregar" com Tentar de novo. A barra nunca fica para sempre (relato do dono, 28/11/2026: BNB Frog carregando por mais
+    /// de um minuto).
     @State private var priceGaveUp = false
     /// Tentar de novo: a leitura recomeca do zero.
     @State private var reloads = 0
-    static let priceWait: Duration = .seconds(10)
+    /// Chegou grafico de agora para o periodo escolhido (e nao so o da memoria, a linha da lista ou o ultimo bom).
+    @State private var chartFresh = false
+    /// Chegou preco de agora desde que a pagina abriu.
+    @State private var priceFresh = false
+    /// A primeira leitura do grafico terminou (boa ou nao): o preco pede depois dela, e a primeira pintura gasta um pedido
+    /// so ao CoinGecko (17/12/2026).
+    @State private var chartSettled = false
+    /// Passou `MarketService.pagePatience` sem grafico ou preco de agora.
+    @State private var patienceOver = false
+    static let priceWait: Duration = .seconds(MarketService.pagePatience)
+
+    /// O que esta na tela nao e de agora e nada novo chegou a tempo: o grafico (ou o preco) da memoria, a linha da lista ou
+    /// o ultimo bom.
+    private var waitingForFresh: Bool {
+        guard patienceOver, points.count >= 2 || shownPrice != nil else { return false }
+        return !chartFresh || (coingeckoID != nil && !priceFresh)
+    }
 
     private var shownPrice: Double? { selection?.price ?? price ?? livePrice ?? points.last?.price }
 
@@ -558,20 +573,31 @@ struct MarketChartSection: View {
             .padding(.horizontal, Space.gutter)
             .padding(.top, Space.xxs)
 
-            PriceChart(points: displayPoints, loading: loading && points.isEmpty, isStable: isStable, selection: $selection, unit: displayUnit)
+            // Sem nada para mostrar, a linha fantasma pulsa enquanto o app tenta (nunca "sem historico" por uma falha).
+            PriceChart(points: displayPoints, loading: loading && points.count < 2, isStable: isStable, selection: $selection, unit: displayUnit)
                 .padding(.top, Space.sm)
             if tokenSource == TokenChartSource.none {
                 Text("Sem gráfico: o CoinGecko não lista este contrato e o GeckoTerminal não tem pool com liquidez para ele.")
                     .typeStyle(.note).foregroundStyle(Palette.inkMuted).fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, Space.gutter)
-            } else if failed && points.isEmpty {
-                Text("Não foi possível carregar o gráfico agora.").typeStyle(.note).foregroundStyle(Palette.inkMuted)
+            } else if patienceOver && points.count < 2 && !chartFresh {
+                // 15 s sem nada: uma linha calma e o Tentar de novo; o app continua tentando sozinho a cada 30 s.
+                HStack(spacing: Space.sm) {
+                    Text("Não foi possível carregar o gráfico agora.").typeStyle(.note).foregroundStyle(Palette.inkMuted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button(String(localized: "Tentar de novo")) { reloads += 1 }
+                        .typeStyle(.action).foregroundStyle(Palette.ink)
+                        .accessibilityIdentifier("grafico-tentar-de-novo")
+                }
+                .padding(.horizontal, Space.gutter)
+                .fadesIn()
+            } else if waitingForFresh {
+                // O ultimo bom continua na tela, sem a idade (o dono tirou as idades dos precos), mas nunca passa por de agora.
+                Text("Sem atualização agora. Tentando de novo.").typeStyle(.note).foregroundStyle(Palette.inkMuted)
                     .padding(.horizontal, Space.gutter)
-            } else if let staleSince {
-                // O motivo comum e o limite por IP do CoinGecko sem chave, nao a conexao do
-                // aparelho: o texto diz que as fontes nao responderam e que tenta de novo.
-                Text("Gráfico de \(Fmt.stamp(staleSince)). As fontes de preço não responderam agora; o app tenta de novo sozinho.").typeStyle(.note).foregroundStyle(Palette.inkMuted)
-                    .padding(.horizontal, Space.gutter)
+                    .accessibilityIdentifier("grafico-sem-atualizacao")
+                    .fadesIn()
             }
             PeriodPicker(range: $range)
                 .padding(.horizontal, Space.gutter)
@@ -582,11 +608,16 @@ struct MarketChartSection: View {
                     .padding(.top, Space.sm)
             }
         }
+        // A rede que volta entra na proxima tentativa do recuo (2, 5, 15 s, depois a cada 30 s): o app nao observa a rede
+        // por conta propria (tools/verificar.sh, "conexao propria").
         .task(id: "\(range)-\(reloads)") { await load() }
         .task(id: "\(range)-\(reloads)") {
             priceGaveUp = false
+            patienceOver = false
             try? await Task.sleep(for: Self.priceWait)
-            if !Task.isCancelled, shownPrice == nil { priceGaveUp = true }
+            guard !Task.isCancelled else { return }
+            if shownPrice == nil { priceGaveUp = true }
+            withAnimation(Motion.fade) { patienceOver = true }
         }
         .task(id: reloads) { await live() }
         .task { await referencePrices() }
@@ -608,7 +639,8 @@ struct MarketChartSection: View {
         }
     }
 
-    static let referenceRetryDelays: [Double] = [0, 5, 15, 30, 60]
+    /// A primeira depois de 2 s: o preco e o grafico da pagina saem antes (17/12/2026).
+    static let referenceRetryDelays: [Double] = [2, 5, 15, 30, 60]
 
     /// O preco que nao veio, em tempo limitado: a fonte respondeu sem preco, ou nao respondeu.
     @ViewBuilder
@@ -652,11 +684,30 @@ struct MarketChartSection: View {
         }
     }
 
+    /// O resultado de uma leitura do grafico.
+    private enum ChartOutcome {
+        /// O de agora chegou (ou a fonte disse que o periodo nao tem historico).
+        case fresh
+        /// Nenhuma fonte tem grafico para este token: para de tentar.
+        case absent
+        /// So o ultimo bom, ou nada: tenta de novo.
+        case retry
+    }
+
+    /// O grafico do periodo, ate chegar o de agora (17/12/2026, a Volt Inu que nunca carregava). Primeiro pinta o que ja
+    /// tem (a linha da lista, ou o ultimo grafico e o ultimo preco desta moeda na memoria do Mercado), sem a idade; depois
+    /// pede, e o `MarketService` corre o CoinGecko e a reserva juntos. Sem o de agora, tenta de novo em 2 s, 5 s, 15 s e
+    /// dai a cada 30 s enquanto a pagina esta na tela (antes parava depois de 90 s e o grafico ficava vazio).
     private func load() async {
         guard coingeckoID != nil || contractAsset != nil else { return }
-        if points.isEmpty {
-            points = Self.seeded(seed, range: range, anchor: price ?? livePrice, currency: session.metadata.settings.currency)
+        let currency = session.metadata.settings.currency
+        chartFresh = false
+        await paintLastKnown(currency: currency)
+        if points.count < 2 {
+            let seeded = Self.seeded(seed, range: range, anchor: price ?? livePrice, currency: currency)
+            if seeded.count >= 2 { points = seeded }
         }
+        // A ultima resposta veio sem historico e o periodo mudou: o carregando so aparece se a resposta demorar.
         let quiet = emptyAnswer && points.count < 2
         let slow: Task<Void, Never>? = quiet ? Task {
             try? await Task.sleep(for: .milliseconds(600))
@@ -666,64 +717,90 @@ struct MarketChartSection: View {
         defer {
             slow?.cancel()
             loading = false
-            emptyAnswer = points.count < 2
+            chartSettled = true
         }
-        let currency = session.metadata.settings.currency
-        if let coingeckoID {
-            // O CoinGecko sem chave limita por IP; sem ele e sem a OKX, volta o ultimo grafico
-            // marcado como antigo. Antes de mostrar o antigo, a pool de DEX; e, com a tela
-            // aberta, nova tentativa sozinha (BNB Frog com "sem conexao", relato do dono,
-            // 17/10/2026).
-            for delay in Self.staleRetryDelays {
-                if delay > 0 {
-                    try? await Task.sleep(for: .seconds(delay))
-                    guard !Task.isCancelled else { return }
-                }
-                await loadListed(coingeckoID, currency: currency)
-                if staleSince == nil, !failed { return }
-            }
-            return
-        }
-        // Pelo contrato: CoinGecko e GeckoTerminal limitam por IP (o CoinGecko fica de fora
-        // pelo menos 1 minuto depois de um 429). Tenta de novo enquanto a tela esta aberta;
-        // "nao listado em nenhum" e resposta, e para.
-        for delay in Self.contractRetryDelays {
-            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
-            guard !Task.isCancelled, let asset = contractAsset else { return }
-            do {
-                let chart = try await MarketService.shared.tokenChart(asset, currency: currency, range: range)
-                points = chart.snapshot.points
-                staleSince = chart.snapshot.isStale ? chart.snapshot.fetchedAt : nil
-                tokenSource = chart.pool.map { .dex($0) } ?? .coingecko
-                failed = false
+        var failures = 0
+        while !Task.isCancelled {
+            let outcome: ChartOutcome
+            if let coingeckoID { outcome = await loadListed(coingeckoID, currency: currency) } else { outcome = await loadContract(currency: currency) }
+            chartSettled = true
+            switch outcome {
+            case .fresh, .absent:
+                emptyAnswer = points.count < 2
                 return
-            } catch HTTPClient.Failure.status(404) {
-                tokenSource = TokenChartSource.none
-                points = []
-                return
-            } catch {
-                failed = true
+            case .retry:
+                failures += 1
+                try? await Task.sleep(for: .seconds(MarketService.pageRetryDelay(afterFailures: failures)))
             }
         }
     }
 
-    /// Grafico antigo (as fontes nao responderam): de novo em 20 s, 45 s e 90 s.
-    static let staleRetryDelays: [Double] = [0, 20, 45, 90]
+    /// O que a memoria do Mercado tem desta moeda: o grafico do dia e o preco, se a tela ainda nao tem nada melhor.
+    private func paintLastKnown(currency: String) async {
+        let memory: MarketPageMemory.Entry?
+        if let coingeckoID {
+            memory = await MarketService.shared.lastKnown(id: coingeckoID, currency: currency)
+        } else if let contractAsset {
+            memory = await MarketService.shared.lastKnown(contract: contractAsset, currency: currency)
+        } else {
+            memory = nil
+        }
+        guard let memory else { return }
+        if range == .day, points.count < 2, memory.day.count >= 2 { points = memory.day }
+        if coingeckoID != nil, price == nil, livePrice == nil, let quote = memory.quote {
+            price = quote.price
+            change = quote.change24h
+        }
+    }
 
-    /// Uma leitura da moeda com id: CoinGecko (ou OKX), e a pool de DEX quando o que voltou e
-    /// o grafico antigo ou nada.
-    private func loadListed(_ coingeckoID: String, currency: String) async {
+    /// Uma leitura do grafico pelo contrato: CoinGecko e GeckoTerminal ao mesmo tempo (`tokenChart`); "nao listado em
+    /// nenhum" e resposta, e para.
+    private func loadContract(currency: String) async -> ChartOutcome {
+        guard let asset = contractAsset else { return .absent }
+        do {
+            let chart = try await MarketService.shared.tokenChart(asset, currency: currency, range: range)
+            guard !Task.isCancelled else { return .retry }
+            tokenSource = chart.pool.map { .dex($0) } ?? .coingecko
+            failed = false
+            if chart.snapshot.isStale {
+                if !chartFresh { points = chart.snapshot.points }
+                return .retry
+            }
+            points = chart.snapshot.points
+            chartFresh = true
+            return .fresh
+        } catch HTTPClient.Failure.status(404) {
+            tokenSource = TokenChartSource.none
+            points = []
+            chartFresh = true
+            return .absent
+        } catch {
+            failed = true
+            return .retry
+        }
+    }
+
+    /// Uma leitura da moeda com id: o CoinGecko e a reserva (OKX ou a pool de DEX) pelo `MarketService`, e a pool de DEX do
+    /// ativo da carteira quando o que voltou e o grafico antigo ou nada.
+    private func loadListed(_ coingeckoID: String, currency: String) async -> ChartOutcome {
         do {
             let snapshot = try await MarketService.shared.chartSnapshot(id: coingeckoID, currency: currency, range: range)
-            points = snapshot.points
-            staleSince = snapshot.isStale ? snapshot.fetchedAt : nil
+            guard !Task.isCancelled else { return .retry }
             failed = false
-            if snapshot.isStale, let dexFallback,
-               let chart = try? await MarketService.shared.dexChart(dexFallback, currency: currency, range: range),
-               chart.snapshot.points.count >= 2 {
-                points = chart.snapshot.points
-                staleSince = nil
+            if snapshot.isStale {
+                if let dexFallback,
+                   let chart = try? await MarketService.shared.dexChart(dexFallback, currency: currency, range: range),
+                   chart.snapshot.points.count >= 2 {
+                    points = chart.snapshot.points
+                    chartFresh = true
+                    return .fresh
+                }
+                // O ultimo bom fica na tela, sem a idade, e a pagina tenta de novo.
+                if !chartFresh, snapshot.points.count >= 2 { points = snapshot.points }
+                return .retry
             }
+            points = snapshot.points
+            chartFresh = true
             // "Tudo" de token: o CoinGecko sem chave so da 365 dias, e o "Tudo" saia igual
             // a "1 ano" (visto no BNB Frog, 17/10/2026). A pool de DEX tem a historia mais
             // longa; se ela comeca antes, vale ela.
@@ -734,20 +811,22 @@ struct MarketChartSection: View {
                 points = chart.snapshot.points
             }
             // A ultima moeda aberta vira a dos widgets, com a linha que acabou de chegar.
-            if range == .day, !snapshot.isStale, !(walletContext && session.selectedWallet?.isCold == true),
+            if range == .day, !(walletContext && session.selectedWallet?.isCold == true),
                let fiat = Fmt.Currency(rawValue: currency.uppercased()) {
                 WidgetFeed.shared.viewed(coinID: coingeckoID, symbol: symbol, name: name, points: snapshot.points,
                                          price: livePrice, change: liveChange, currency: fiat)
             }
+            return .fresh
         } catch {
             if let dexFallback, let chart = try? await MarketService.shared.dexChart(dexFallback, currency: currency, range: range),
                chart.snapshot.points.count >= 2 {
                 points = chart.snapshot.points
-                staleSince = nil
+                chartFresh = true
                 failed = false
-            } else {
-                failed = true
+                return .fresh
             }
+            failed = true
+            return .retry
         }
     }
 
@@ -782,11 +861,21 @@ struct MarketChartSection: View {
         }
     }
 
-    /// Preco vivo: consulta a cada 15 s e pisca a cor da mudanca por 600 ms.
+    /// Preco vivo: a cada 15 s, e pisca a cor da mudanca por 600 ms. O primeiro pedido espera a primeira leitura do grafico
+    /// (ate 1,5 s): o grafico do dia ja traz o preco, e a pagina abre com um pedido so ao CoinGecko. Falhou: de novo em 2 s,
+    /// 5 s, 15 s e dai a cada 30 s. O preco vem do CoinGecko ou da reserva (o CoinPaprika, ou a pool de DEX para a moeda que
+    /// ele nao lista), so para esta tela (`MarketService.pageQuote`).
     private func live() async {
         guard let coingeckoID else { return }
+        let started = Date()
+        while !chartSettled, Date().timeIntervalSince(started) < MarketService.hedgeDelay, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        var failures = 0
         while !Task.isCancelled {
-            if let quote = try? await MarketService.shared.quotes(ids: [coingeckoID], currency: session.metadata.settings.currency)[coingeckoID] {
+            do {
+                let quote = try await MarketService.shared.pageQuote(id: coingeckoID, currency: session.metadata.settings.currency).quote
+                guard !Task.isCancelled else { return }
                 if let old = price ?? livePrice, quote.price != old {
                     tick = quote.price > old ? Palette.up : Palette.down
                     Task { @MainActor in
@@ -796,8 +885,13 @@ struct MarketChartSection: View {
                 }
                 price = quote.price
                 change = quote.change24h
+                priceFresh = true
+                failures = 0
+                try? await Task.sleep(for: .seconds(15))
+            } catch {
+                failures += 1
+                try? await Task.sleep(for: .seconds(MarketService.pageRetryDelay(afterFailures: failures)))
             }
-            try? await Task.sleep(for: .seconds(15))
         }
     }
 }

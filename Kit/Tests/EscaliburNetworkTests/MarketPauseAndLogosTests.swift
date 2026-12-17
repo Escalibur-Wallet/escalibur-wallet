@@ -84,7 +84,7 @@ struct MarketPauseAndLogosTests {
         let slow = Task { try await service.marketSnapshot(currency: "brl") }
         await gate.arrived()
         _ = try? await service.quotes(ids: ["bitcoin"], currency: "brl")
-        let paused = clock.now.addingTimeInterval(60)
+        let paused = clock.now.addingTimeInterval(20)
         #expect(await service.geckoPaused() == paused)
 
         // A lista chega boa depois do 429: vale, mas a pausa continua.
@@ -94,15 +94,16 @@ struct MarketPauseAndLogosTests {
         #expect(await service.geckoPaused() == paused)
 
         // Na pausa, nada vai ao CoinGecko.
-        clock.advance(30)
+        clock.advance(10)
         let before = transport.count("api.coingecko.com/api/v3/coins/markets")
         _ = try? await service.quotes(ids: ["dogecoin"], currency: "brl")
         _ = try? await service.chartSnapshot(id: "foo-coin", currency: "brl", range: .week)
         #expect(transport.count("api.coingecko.com/api/v3/coins/markets") == before)
         #expect(transport.count("api.coingecko.com/api/v3/simple/price") == 1)
 
-        // Passada a pausa, a lista pedida de novo sai depois da recusa: a resposta boa zera.
-        clock.advance(31)
+        // Passada a pausa (e os 20 s em que a lista espera a pagina que pediu o grafico), a lista pedida de novo sai depois da
+        // recusa: a resposta boa zera.
+        clock.advance(21)
         let fresh = try await service.marketSnapshot(currency: "brl")
         #expect(fresh.source == .coingecko)
         #expect(await service.geckoPaused() == nil)
@@ -121,7 +122,7 @@ struct MarketPauseAndLogosTests {
 
         let details = try await service.coinDetails(id: "foo-coin", currency: "brl")
         #expect(details.source == .coingecko && details.price == 2.5 && details.high24h == nil)
-        #expect(await service.geckoPaused() == clock.now.addingTimeInterval(60))
+        #expect(await service.geckoPaused() == clock.now.addingTimeInterval(20))
     }
 
     @Test("A pausa vale para quem pede por fora (`throughGecko`): na pausa, 429 sem pedido; um 429 de la poe de castigo")
@@ -131,13 +132,13 @@ struct MarketPauseAndLogosTests {
         await #expect(throws: HTTPClient.Failure.self) {
             try await service.throughGecko { () async throws -> Data in throw HTTPClient.Failure.status(429) }
         }
-        #expect(await service.geckoPaused() == clock.now.addingTimeInterval(60))
+        #expect(await service.geckoPaused() == clock.now.addingTimeInterval(20))
         let ran = Counter()
         await #expect(throws: HTTPClient.Failure.self) {
             try await service.throughGecko { () async throws -> Data in ran.add(); return Data() }
         }
         #expect(ran.value == 0)
-        clock.advance(61)
+        clock.advance(21)
         _ = try await service.throughGecko { () async throws -> Data in ran.add(); return Data() }
         #expect(ran.value == 1)
         #expect(await service.geckoPaused() == nil)

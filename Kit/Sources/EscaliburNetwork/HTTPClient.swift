@@ -646,6 +646,7 @@ extension HTTPClient {
     /// (`keepsRefusal`), cujo corpo e lido ate 16 KB.
     static func screen(_ response: URLResponse, limit: Int, keepsRefusal: Bool) -> (refusal: Failure?, refusedStatus: Int?) {
         guard let http = response as? HTTPURLResponse else { return (.invalidResponse, nil) }
+        if http.statusCode == 429 { RateLimitHints.shared.note(http) }
         if (300..<400).contains(http.statusCode) { return (.redirectRefused, nil) }
         if keepsRefusal, (400..<500).contains(http.statusCode) {
             // O corpo da recusa e lido, ate 16 KB, para quem pediu o motivo. Anunciado maior,

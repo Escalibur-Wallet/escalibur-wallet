@@ -112,3 +112,85 @@ public struct LastKnownQuotes: Sendable, Equatable {
         return entry.fetchedAt
     }
 }
+
+/// O ultimo preco e o ultimo grafico do dia bons de cada moeda aberta no Mercado ou na carteira (pedido do dono,
+/// 17/12/2026: a pagina da Volt Inu abria vazia). A pagina pinta estes na hora, sem a idade (o dono tirou as idades dos
+/// precos), e diz "Sem atualizacao agora" se o de agora nao chega em `MarketService.pagePatience`.
+///
+/// Com teto: `capacity` moedas, a usada ha mais tempo sai primeiro; o grafico vai reduzido a `maxPoints` pontos; e o que
+/// passou de `maxAge` nao pinta mais nada. Diz quais moedas o dono abriu: fica na memoria do `MarketService`, e no aparelho
+/// so dentro do arquivo cifrado da carteira, junto das cotacoes (`MarketService.pageMemorySnapshot`).
+public struct MarketPageMemory: Sendable, Codable, Equatable {
+    public struct Entry: Sendable, Codable, Equatable {
+        public var quote: Quote?
+        public var quoteAt: Date?
+        public var day: [PricePoint]
+        public var dayAt: Date?
+        public var usedAt: Date
+    }
+
+    public static let capacity = 40
+    public static let maxPoints = 160
+    /// Um dia, como `LastKnownQuotes.maxAge`: depois disso o numero velho engana mais do que ajuda.
+    public static let maxAge: TimeInterval = LastKnownQuotes.maxAge
+
+    public private(set) var entries: [String: Entry] = [:]
+
+    public init() {}
+
+    /// O que ainda vale desta chave: o preco e o grafico com no maximo `maxAge` (e nunca do futuro).
+    public func entry(_ key: String, now: Date) -> Entry? {
+        guard var entry = entries[key] else { return nil }
+        func valid(_ date: Date?) -> Bool { date.map { now.timeIntervalSince($0) >= 0 && now.timeIntervalSince($0) < Self.maxAge } ?? false }
+        if !valid(entry.quoteAt) { entry.quote = nil; entry.quoteAt = nil }
+        if !valid(entry.dayAt) { entry.day = []; entry.dayAt = nil }
+        guard entry.quote != nil || entry.day.count >= 2 else { return nil }
+        return entry
+    }
+
+    public mutating func record(quote: DatedQuote, key: String, now: Date) {
+        guard quote.quote.price.isFinite, quote.quote.price > 0 else { return }
+        var entry = entries[key] ?? Entry(quote: nil, quoteAt: nil, day: [], dayAt: nil, usedAt: now)
+        if let kept = entry.quoteAt, kept > quote.fetchedAt, kept <= now { return }
+        entry.quote = quote.quote
+        entry.quoteAt = min(quote.fetchedAt, now)
+        entry.usedAt = now
+        entries[key] = entry
+        trim()
+    }
+
+    public mutating func record(day points: [PricePoint], at: Date, key: String, now: Date) {
+        let clean = points.filter { $0.price.isFinite && $0.price > 0 }
+        guard clean.count >= 2 else { return }
+        var entry = entries[key] ?? Entry(quote: nil, quoteAt: nil, day: [], dayAt: nil, usedAt: now)
+        entry.day = Self.reduced(clean)
+        entry.dayAt = min(at, now)
+        entry.usedAt = now
+        entries[key] = entry
+        trim()
+    }
+
+    /// A memoria guardada por cima da de agora: em cada chave fica a mais nova.
+    public mutating func merge(_ other: MarketPageMemory, now: Date) {
+        for (key, entry) in other.entries {
+            guard entries[key].map({ $0.usedAt < entry.usedAt }) ?? true else { continue }
+            var clean = entry
+            clean.day = Self.reduced(entry.day.filter { $0.price.isFinite && $0.price > 0 })
+            entries[key] = clean
+        }
+        trim()
+    }
+
+    /// No maximo `maxPoints` pontos, tirados por igual, sempre com o primeiro e o ultimo.
+    static func reduced(_ points: [PricePoint]) -> [PricePoint] {
+        guard points.count > maxPoints else { return points }
+        let step = Double(points.count - 1) / Double(maxPoints - 1)
+        return (0..<maxPoints).map { points[Int((Double($0) * step).rounded())] }
+    }
+
+    private mutating func trim() {
+        guard entries.count > Self.capacity else { return }
+        let gone = entries.sorted { $0.value.usedAt < $1.value.usedAt }.prefix(entries.count - Self.capacity).map(\.key)
+        for key in gone { entries[key] = nil }
+    }
+}
