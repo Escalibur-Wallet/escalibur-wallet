@@ -38,6 +38,14 @@ struct DroppedReplacement: Codable, Equatable, Identifiable, Sendable {
     let record: LimitRenewal
     let reason: String
     let at: Date
+    /// Auditoria do iOS de 17/12/2026, M4: o que se sabe da antiga (`RenewOldOrderState`, cru), pelo veredito do Kit que tirou
+    /// a troca, gravado na mesma hora; nil (gravado antes deste build): desconhecido. Nunca deduzido do texto gravado depois.
+    var oldState: String? = nil
+
+    /// A antiga provada cancelada e nao executada: so entao "Criar de novo" (senao, uma ordem duplicada ao lado da antiga
+    /// ainda aberta, ou de novo o que ja executou).
+    var oldOrder: RenewOldOrderState { oldState.flatMap(RenewOldOrderState.init(rawValue:)) ?? .unknown }
+    var canRecreate: Bool { oldOrder == .cancelled }
 
     /// A antiga (minuscula).
     var id: String { (record.replacement?.oldOrderID ?? record.orderID).lowercased() }
@@ -56,7 +64,7 @@ struct DroppedReplacement: Codable, Equatable, Identifiable, Sendable {
         for record in before where !left.contains(record.orderID) {
             guard let old = record.replacement?.oldOrderID.lowercased(), let reason = lowered[old] else { continue }
             out.removeAll { $0.id == old }
-            out.append(DroppedReplacement(record: record, reason: reason, at: at))
+            out.append(DroppedReplacement(record: record, reason: reason, at: at, oldState: RenewOldOrderState.of(verdict: reason).rawValue))
         }
         return Array(out.suffix(limit))
     }
@@ -91,6 +99,10 @@ final class LimitRenewalCenter {
             due = []
             postponed = []
             generation += 1
+            // Auditoria do iOS de 17/12/2026: nenhuma antiga (id ou registro) fica na memoria com o app travado. A pergunta volta
+            // sozinha ao destravar (a leitura seguinte), sem lembrar quais o lote soltou.
+            readyReplacements = []
+            postponedReplacements = []
             return
         }
         due.removeAll { $0.record.walletID == wallet }
@@ -147,8 +159,6 @@ final class LimitRenewalCenter {
     var replacementNotices: [String] = []
     /// Pedido de 16/12/2026: as antigas (minusculas) cujo registro esta sendo lido agora ("conferindo N" no cartao).
     private(set) var checkingReplacements: Set<String> = []
-    /// As antigas que o lote soltou com o app travado: ao destravar, a pergunta volta para elas (`refreshReplacements`).
-    @ObservationIgnored private var releasedWhileLocked: Set<String> = []
     @ObservationIgnored private var replacementRead: Task<Void, Never>?
     @ObservationIgnored private var watch: Task<Void, Never>?
     /// As que o dono adiou nesta abertura: a pergunta volta na proxima.
@@ -231,12 +241,35 @@ final class LimitRenewalCenter {
     /// "Renovar todas" em lote (14/12/2026): as antigas (ids minusculos) das trocas que a tela do lote (`RenewAllFlow`) esta
     /// cuidando agora. A conferencia daqui nao pergunta nada sobre elas enquanto a tela esta aberta: a mesma ordem nova nunca
     /// e montada pelos dois caminhos ao mesmo tempo.
-    var batchHandled: Set<String> = []
+    private(set) var batchHandled: Set<String> = []
+    /// Auditoria do iOS de 17/12/2026: quem tomou cada antiga (a rodada do lote). Soltar so solta as proprias.
+    @ObservationIgnored private var batchOwners: [String: UUID] = [:]
+
+    /// A rodada `owner` toma estas antigas (minusculas); a que outra rodada ja tem fica com ela. Devolve as tomadas.
+    @discardableResult
+    func claimBatch(_ ids: Set<String>, owner: UUID) -> Set<String> {
+        let claimed = ids.filter { batchOwners[$0] == nil || batchOwners[$0] == owner }
+        for id in claimed { batchOwners[id] = owner }
+        batchHandled.formUnion(claimed)
+        return claimed
+    }
+
+    /// Solta so as antigas que `owner` tomou.
+    func releaseBatch(_ ids: Set<String>, owner: UUID) {
+        let own = ids.filter { batchOwners[$0] == owner }
+        for id in own { batchOwners[id] = nil }
+        batchHandled.subtract(own)
+    }
+
+    /// Só a demonstracao (`DemoOpenOrders.marksRenewal`): a marca, sem dono.
+    func markBatchForDemo(_ id: String) { batchHandled.insert(id.lowercased()) }
 
     /// Pentest de 15/12/2026, N4: o lote tirou estas trocas, e a gravacao da retirada nao foi aceita (travado, disco). A
     /// conferencia das trocas decide de novo (pela prova, e pela marca de nunca transmitido), agora ou no proximo destravar.
     func retryDrops(_ olds: [String], session: AppSession) {
-        batchHandled.subtract(olds.map { $0.lowercased() })
+        let lowered = olds.map { $0.lowercased() }
+        for id in lowered { batchOwners[id] = nil }
+        batchHandled.subtract(lowered)
         session.whenUnlocked { session in
             Task { @MainActor in await LimitRenewalCenter.shared.refreshReplacements(session: session) }
         }
@@ -295,10 +328,11 @@ final class LimitRenewalCenter {
     }
 
     /// "Criar de novo": a revisao normal de uma ordem limite com o par, o valor e o minimo da troca tirada, no livro dela,
-    /// com prazo novo de 30 dias. Nada e cancelado: a antiga ja nao vale. O degrau de preco de agora vale como na retomada.
+    /// com o prazo do registro. Nada e cancelado: a antiga ja nao vale. O degrau de preco de agora vale como na retomada.
+    /// Auditoria do iOS de 17/12/2026, M4: so com a antiga provada cancelada (`canRecreate`).
     func recreateItem(_ dropped: DroppedReplacement, session: AppSession, portfolio: Portfolio) -> TradeReviewFlow.Item? {
         let record = dropped.record
-        guard let wallet = session.selectedWallet, wallet.id == record.walletID, let chain = Chain.all.first(where: { $0.id == record.chainID }),
+        guard dropped.canRecreate, let wallet = session.selectedWallet, wallet.id == record.walletID, let chain = Chain.all.first(where: { $0.id == record.chainID }),
               let account = wallet.account(chain),
               let sell = TradedAssets.resolve(record.sellAssetID, listed: Self.listed(record.sellAssetID, chain: chain), chain: chain,
                                               session: session, portfolio: portfolio),
@@ -307,8 +341,10 @@ final class LimitRenewalCenter {
         else { return nil }
         // A fria nao assina a da 1inch por aqui; a quente, no livro da troca.
         let venue: LimitOrderVenue = wallet.isCold && record.book != .cow ? .cow : record.book
+        // O prazo do registro (como a retomada, `validFor` cru), e nao 30 dias fixos.
         let request = LimitOrderRequest(walletID: wallet.id, chain: chain, account: account, sell: sell, buy: buy, amountIn: record.amountIn,
-                                        minimumOut: record.minimumOut, validFor: RenewBatchPlanner.validFor,
+                                        minimumOut: record.minimumOut,
+                                        validFor: record.validFor == CoWProtocol.untilCancelledValidity ? nil : record.validFor,
                                         signsOnColdDevice: wallet.isCold, venue: venue)
         return TradeReviewFlow.Item(kind: .limit(request), chain: chain, fiat: nil)
     }
@@ -318,10 +354,8 @@ final class LimitRenewalCenter {
     func offerAgain(oldOrderIDs: Set<String>, session: AppSession) {
         let ids = Set(oldOrderIDs.map { $0.lowercased() })
         guard !ids.isEmpty else { return }
-        guard session.phase == .unlocked else {
-            releasedWhileLocked.formUnion(ids)
-            return
-        }
+        // Travado: o travar ja esvaziou as prontas e as adiadas (`forget(nil)`): ao destravar, a pergunta volta para todas.
+        guard session.phase == .unlocked else { return }
         let records = (session.metadata.limitRenewals ?? []).filter { ids.contains($0.replacement?.oldOrderID.lowercased() ?? "") }
         postponedReplacements.subtract(records.map(\.orderID))
         // A pergunta volta na leitura seguinte (`watchReplacements`, ate 20 s), e nao no instante em que a tela do lote fecha.
@@ -414,12 +448,6 @@ final class LimitRenewalCenter {
 
     private func readReplacements(session: AppSession) async {
         guard session.phase == .unlocked, let wallet = session.selectedWallet, wallet.signs else { return }
-        // As que o lote soltou com o app travado: a pergunta volta para elas agora.
-        if !releasedWhileLocked.isEmpty {
-            let released = releasedWhileLocked
-            releasedWhileLocked = []
-            offerAgain(oldOrderIDs: released, session: session)
-        }
         let pending = LimitReplacements.pending(session.metadata.limitRenewals ?? [], wallet: wallet.id)
         guard !pending.isEmpty else {
             readyReplacements = []
@@ -516,6 +544,8 @@ final class LimitRenewalCenter {
     private func apply(_ outcome: ReplacementRead, to record: LimitRenewal, wallet: UUID, session: AppSession) -> Bool {
         guard let replacement = record.replacement else { return false }
         let old = replacement.oldOrderID
+        // Auditoria do iOS de 17/12/2026, L6: o lote pode ter tomado a antiga durante a leitura em paralelo: nada daqui.
+        guard !batchHandled.contains(old.lowercased()) else { return false }
         switch outcome {
         case .neverBroadcast(let notice):
             guard let list = session.metadata.limitRenewals else { return false }

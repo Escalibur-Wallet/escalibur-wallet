@@ -500,7 +500,9 @@ struct OpenOrdersSection: View {
             Button("Agora não", role: .cancel) {}
         } message: {
             // A espera, dita antes de comecar (revisao de 08/12/2026): com os minutos das redes das ordens.
-            let wait = CancellationWait.notice(chains: renewable.map(\.lead.chain)).map { "\n\n" + $0 } ?? ""
+            // Auditoria do iOS de 17/12/2026, L5: na Escalibur Cold, a espera do bloco definitivo (`strict`).
+            let wait = CancellationWait.notice(chains: renewable.map(\.lead.chain), strict: session.selectedWallet?.isCold == true)
+                .map { "\n\n" + $0 } ?? ""
             if session.selectedWallet?.isCold != true {
                 // O lote na quente (14/12/2026): um cancelamento por livro, a espera, e as novas todas de uma vez.
                 Text((renewVenues
@@ -540,7 +542,7 @@ struct OpenOrdersSection: View {
                     row.notes = [item.reason]
                     let check = center.resumeCheck(item.record, session: session, portfolio: portfolio)
                     return ReplacementsCard.Dropped(order: row, blocked: check.flatMap { $0.0.blocks ? $0.1 : nil },
-                                                    consent: check?.0.needsConsent == true)
+                                                    consent: check?.0.needsConsent == true, canRecreate: item.canRecreate)
                 },
                 notices: center.replacementNotices, canSign: canSign,
                 onCreateNow: { createNow(records) },
@@ -1171,7 +1173,7 @@ struct OpenOrdersSection: View {
             // `-tela ordens-em-troca` (`-livre` sem a marca): a ordem so da CoW nas maos do lote aberto, com a folha dela aberta
             // (15/12/2026). So na memoria da demonstracao; nada e gravado.
             if let id = DemoOpenOrders.openSheetID, detail == nil, let order = demo.first(where: { $0.id == id }) {
-                if DemoOpenOrders.marksRenewal { LimitRenewalCenter.shared.batchHandled.insert(id.lowercased()) }
+                if DemoOpenOrders.marksRenewal { LimitRenewalCenter.shared.markBatchForDemo(id) }
                 detail = .single(order)
             }
             return
@@ -1352,7 +1354,9 @@ struct OpenOrdersSection: View {
         // fila: com a ultima na Base e outra na Arbitrum, a espera acabava antes de a da Arbitrum ficar definitiva.
         let chains = LimitReplacements.pending(session.metadata.limitRenewals ?? [], wallet: wallet.id)
             .compactMap { record in Chain.all.first { $0.id == record.chainID } } + [chain]
-        let minutes = chains.map { OneInchFinality.waitMinutes($0).high }.max() ?? OneInchFinality.waitMinutes(chain).high
+        // Auditoria do iOS de 17/12/2026, L5: a Escalibur Cold espera o bloco definitivo (`finalWaitMinutes`).
+        let wait = { (chain: Chain) in wallet.isCold ? OneInchFinality.finalWaitMinutes(chain).high : OneInchFinality.waitMinutes(chain).high }
+        let minutes = chains.map(wait).max() ?? wait(chain)
         let deadline = Date().addingTimeInterval(TimeInterval(minutes * 60 + 120))
         while Date() < deadline, !Task.isCancelled, session.selectedWallet?.id == wallet.id {
             await LimitRenewalCenter.shared.refreshReplacements(session: session)
@@ -1489,7 +1493,7 @@ struct OrderExpiryText: View {
 }
 
 /// O cartao da lista de ordens (pedido de 16/12/2026): as ordens canceladas esperando ser recriadas (sempre todas, em
-/// ordens), as que ainda estao sendo conferidas, as que nao foram recriadas (cada uma com o motivo, "Criar de novo" e
+/// ordens), as que ainda estao sendo conferidas, as que nao foram renovadas (cada uma com o motivo, "Criar de novo" so com a antiga provada cancelada, e
 /// "Dispensar") e os avisos de agora. Fica ate cada uma ser criada ou dispensada.
 struct ReplacementsCard: View {
     struct Dropped: Identifiable {
@@ -1497,6 +1501,8 @@ struct ReplacementsCard: View {
         /// O degrau de preco de agora: abaixo de metade do mercado, nao cria por aqui (o texto diz por que).
         var blocked: String?
         var consent: Bool
+        /// Auditoria do iOS de 17/12/2026, M4: so a antiga provada cancelada e nao executada (o veredito gravado) recria.
+        var canRecreate: Bool
         var id: String { order.id }
     }
 
@@ -1533,8 +1539,9 @@ struct ReplacementsCard: View {
                 }
                 if !dropped.isEmpty {
                     let count = dropped.reduce(0) { $0 + $1.order.orders }
-                    Text(count == 1 ? String(localized: "1 ordem cancelada não foi recriada")
-                         : String(localized: "\(count) ordens canceladas não foram recriadas"))
+                    // M4: nem toda tirada teve a antiga cancelada (ainda aberta, executada, sem prova): o titulo nao diz "canceladas".
+                    Text(count == 1 ? String(localized: "1 ordem não foi renovada")
+                         : String(localized: "\(count) ordens não foram renovadas"))
                         .typeStyle(.row).foregroundStyle(Palette.ink)
                         .padding(.top, waiting.isEmpty ? 0 : Space.sm)
                         .accessibilityIdentifier("ordens-trocas-tiradas")
@@ -1542,11 +1549,11 @@ struct ReplacementsCard: View {
                     ForEach(shown) { item in
                         VStack(alignment: .leading, spacing: Space.xs) {
                             RenewOrderRow(order: item.order)
-                            if let blocked = item.blocked {
+                            if item.canRecreate, let blocked = item.blocked {
                                 Text(blocked).typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
                             }
                             HStack(spacing: Space.sm) {
-                                if canSign, item.blocked == nil {
+                                if canSign, item.canRecreate, item.blocked == nil {
                                     SecondaryButton(title: item.consent ? String(localized: "Criar mesmo assim") : String(localized: "Criar de novo"),
                                                     surface: .body) { onRecreate(item.id) }
                                         .accessibilityIdentifier("ordens-trocas-criar-de-novo")

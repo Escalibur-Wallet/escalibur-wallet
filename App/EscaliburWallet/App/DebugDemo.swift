@@ -357,7 +357,8 @@ enum DebugDemo {
                     session.metadata.limitRenewals = (session.metadata.limitRenewals ?? []) + waiting
                     session.metadata.droppedReplacements = [
                         DroppedReplacement(record: record(4, buy: weth, sold: 300, minimum: BigUInt(110_000_000_000_000_000), venue: .cow),
-                                           reason: CancellationWait.replacementExpired, at: Date()),
+                                           reason: CancellationWait.replacementExpired, at: Date(),
+                                           oldState: RenewOldOrderState.cancelled.rawValue),
                         DroppedReplacement(record: record(5, buy: cbbtc, sold: 120, minimum: BigUInt(120_000), venue: .cow),
                                            reason: CancellationWait.replacementUnproven, at: Date().addingTimeInterval(-60)),
                     ]
@@ -1039,7 +1040,8 @@ struct DemoContractReading: View {
             return .progress(RenewAllProgress(phase: .confirming, networks: [
                 .init(id: "base", name: "Base", text: RenewAllTexts.cowPending(2), done: false),
                 .init(id: "arbitrum", name: "Arbitrum", text: String(localized: "Cancelamentos confirmados"), done: true),
-            ], coins: coins, counts: RenewAllCounts(total: total, cancelled: total - 2, recreated: 0, left: 8), canClose: true, cowPending: 2))
+            ], coins: coins, counts: RenewAllCounts(total: total, cancelled: total - 2, recreated: 0, left: 8), canClose: true, cowPending: 2,
+                                              cowOrders: Array(baseRows.prefix(2))))
         case "resumo":
             return .summary(RenewAllSummary(created: baseRows + arbRows + ethRows, notCreated: [], waiting: [], skipped: [],
                                             counts: RenewAllCounts(total: total, cancelled: total, recreated: total, left: 8), canRetry: false))
@@ -1058,11 +1060,11 @@ struct DemoContractReading: View {
             return .cancelReview(RenewAllCancelReview(
                 networks: [
                     .init(id: "base", name: "Base", cowCancels: 3, oneInchCancels: 1, oneInchFee: fee, cowCreates: 2, oneInchCreates: 0,
-                          bothCreates: 1, twins: 0, deadlines: [RenewAllDeadline(days: 7, count: 1), RenewAllDeadline(days: 30, count: 2)], untouched: 0, orders: baseRows),
+                          bothCreates: 1, twins: 0, deadlines: [RenewAllDeadline(days: 7, count: 1), RenewAllDeadline(days: 30, count: 2)], orders: baseRows),
                     .init(id: "arbitrum", name: "Arbitrum", cowCancels: 2, oneInchCancels: 0, oneInchFee: nil, cowCreates: 2, oneInchCreates: 0,
-                          bothCreates: 0, twins: 0, deadlines: [RenewAllDeadline(days: 30, count: 2)], untouched: 0, orders: arbRows),
+                          bothCreates: 0, twins: 0, deadlines: [RenewAllDeadline(days: 30, count: 2)], orders: arbRows),
                     .init(id: "ethereum", name: "Ethereum", cowCancels: 1, oneInchCancels: 0, oneInchFee: nil, cowCreates: 1, oneInchCreates: 0,
-                          bothCreates: 0, twins: 0, deadlines: [RenewAllDeadline(days: 30, count: 1)], untouched: 0, orders: ethRows),
+                          bothCreates: 0, twins: 0, deadlines: [RenewAllDeadline(days: 30, count: 1)], orders: ethRows),
                 ],
                 skipped: [RenewAllGroup(id: "par", title: pair, orders: many),
                           RenewAllGroup(id: "par-cow", title: unsupported, orders: [order("u1", .base, "USDC", units(80, 6), "cbBTC", BigUInt(90_000))])],

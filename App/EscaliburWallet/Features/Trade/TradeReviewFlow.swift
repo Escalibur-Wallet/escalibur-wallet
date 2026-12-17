@@ -388,7 +388,10 @@ struct TradeReviewFlow: View {
             switch phase {
             case .background:
                 if editPending, remindable {
-                    LimitRenewalCenter.scheduleEditReminder(afterMinutes: cancelled || stage == .waitingCancel ? OneInchFinality.waitMinutes(item.chain).high : 1)
+                    // Auditoria do iOS de 17/12/2026, L5: a Escalibur Cold espera o bloco definitivo (`finalWaitMinutes`); o aviso de 2
+                    // minutos diria cedo demais que ja da para criar.
+                    let wait = signsOnCold ? OneInchFinality.finalWaitMinutes(item.chain).high : OneInchFinality.waitMinutes(item.chain).high
+                    LimitRenewalCenter.scheduleEditReminder(afterMinutes: cancelled || stage == .waitingCancel ? wait : 1)
                 }
             case .active: LimitRenewalCenter.cancelEditReminder()
             default: break
@@ -1028,7 +1031,9 @@ struct TradeReviewFlow: View {
                     if let transaction = reference?.transaction, reference?.proved != true {
                         _ = await CancellationWait.untilConfirmed(transaction, chain: item.chain)
                     }
-                    _ = try await engine.requireOneInchClosed(account: account, slot: twin.oneInchSlot, cancel: reference)
+                    // Auditoria do iOS de 17/12/2026: so le (a marca `proved` e de quem grava a prova), e a fria pelo bloco definitivo.
+                    _ = try await engine.requireOneInchClosed(account: account, slot: twin.oneInchSlot, cancel: reference,
+                                                              options: CancelProofOptions(strictFinality: wallet.isCold, stampProved: false))
                 }
                 built = try await engine.planCancel(order, walletID: wallet.id, account: account, via: via,
                                                     nonceQueue: await queueNow(afterWait: item.cancelFirst != nil && !cancelled),
