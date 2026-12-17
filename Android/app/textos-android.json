@@ -5371,5 +5371,545 @@
     "zh-Hans": "要取消 %@ 的这些订单，请输入 passphrase。之后照常进行生物识别或 PIN。",
     "vi": "Để hủy các lệnh của %@, hãy nhập passphrase. Sau đó là sinh trắc học hoặc mã PIN, như mọi khi.",
     "ar": "لإلغاء أوامر %@، اكتب الـ passphrase. وبعدها المصادقة الحيوية أو رمز PIN كالمعتاد."
+  },
+  "Cancelar as %lld ordens": {
+    "pt-BR": {
+      "one": "Cancelar %lld ordem",
+      "other": "Cancelar as %lld ordens"
+    },
+    "en": {
+      "one": "Cancel %lld order",
+      "other": "Cancel the %lld orders"
+    },
+    "es": {
+      "one": "Cancelar %lld orden",
+      "other": "Cancelar las %lld órdenes"
+    },
+    "fr": {
+      "one": "Annuler %lld ordre",
+      "other": "Annuler les %lld ordres"
+    },
+    "de": {
+      "one": "%lld Order stornieren",
+      "other": "Die %lld Orders stornieren"
+    },
+    "hi": "%lld ऑर्डर रद्द करें",
+    "id": "Batalkan %lld order",
+    "ja": "%lld 件の注文をキャンセル",
+    "ko": "주문 %lld개 취소",
+    "tr": "%lld emri iptal et",
+    "zh-Hans": "取消 %lld 个订单",
+    "vi": "Hủy %lld lệnh",
+    "ar": "إلغاء %lld أوامر"
+  },
+  "Ver todas (%lld)": {
+    "en": "See all (%lld)",
+    "es": "Ver todas (%lld)",
+    "fr": "Tout voir (%lld)",
+    "de": "Alle anzeigen (%lld)",
+    "hi": "सभी देखें (%lld)",
+    "id": "Lihat semua (%lld)",
+    "ja": "すべて表示（%lld）",
+    "ko": "모두 보기 (%lld)",
+    "tr": "Tümünü gör (%lld)",
+    "zh-Hans": "查看全部（%lld）",
+    "vi": "Xem tất cả (%lld)",
+    "ar": "عرض الكل (%lld)"
+  },
+  "%lld ordens": {
+    "pt-BR": {
+      "one": "%lld ordem",
+      "other": "%lld ordens"
+    },
+    "en": {
+      "one": "%lld order",
+      "other": "%lld orders"
+    },
+    "es": {
+      "one": "%lld orden",
+      "other": "%lld órdenes"
+    },
+    "fr": {
+      "one": "%lld ordre",
+      "other": "%lld ordres"
+    },
+    "de": {
+      "one": "%lld Order",
+      "other": "%lld Orders"
+    },
+    "hi": "%lld ऑर्डर",
+    "id": "%lld order",
+    "ja": "%lld 件の注文",
+    "ko": "주문 %lld개",
+    "tr": "%lld emir",
+    "zh-Hans": "%lld 个订单",
+    "vi": "%lld lệnh",
+    "ar": "%lld أوامر"
+  },
+  "As ordens antigas de todas as redes são canceladas numa confirmação só: as da CoW por assinatura, sem taxa; as da 1inch numa transação por rede, com a taxa da rede. Assim que a rede confirmar cada cancelamento, as novas aparecem para você conferir e criar.": {
+    "en": "The old orders on every network are cancelled in a single confirmation: the CoW ones by signature, with no fee; the 1inch ones in one transaction per network, with the network fee. As soon as the network confirms each cancellation, the new ones appear for you to check and create.",
+    "es": "Las órdenes antiguas de todas las redes se cancelan en una sola confirmación: las de CoW por firma, sin comisión; las de 1inch en una transacción por red, con la comisión de la red. En cuanto la red confirma cada cancelación, las nuevas aparecen para que las revises y las crees.",
+    "fr": "Les anciens ordres de tous les réseaux sont annulés en une seule confirmation : ceux de CoW par signature, sans frais ; ceux de 1inch en une transaction par réseau, avec les frais du réseau. Dès que le réseau confirme chaque annulation, les nouveaux apparaissent pour que vous les vérifiiez et les créiez.",
+    "de": "Die alten Orders aller Netzwerke werden mit einer einzigen Bestätigung storniert: die von CoW per Signatur, ohne Gebühr; die von 1inch in einer Transaktion pro Netzwerk, mit der Netzwerkgebühr. Sobald das Netzwerk jede Stornierung bestätigt, erscheinen die neuen zum Prüfen und Erstellen.",
+    "hi": "सभी नेटवर्क के पुराने ऑर्डर एक ही पुष्टि में रद्द होते हैं: CoW वाले हस्ताक्षर से, बिना शुल्क; 1inch वाले हर नेटवर्क पर एक लेन-देन में, नेटवर्क शुल्क के साथ। जैसे ही नेटवर्क हर रद्दीकरण की पुष्टि करता है, नए ऑर्डर जाँचने और बनाने के लिए दिखते हैं।",
+    "id": "Order lama di semua jaringan dibatalkan dalam satu konfirmasi: yang di CoW dengan tanda tangan, tanpa biaya; yang di 1inch dalam satu transaksi per jaringan, dengan biaya jaringan. Begitu jaringan mengonfirmasi tiap pembatalan, order baru muncul untuk Anda periksa dan buat.",
+    "ja": "すべてのネットワークの古い注文を1回の確認でキャンセルします。CoW の注文は署名で手数料なし、1inch の注文はネットワークごとに1件の取引でネットワーク手数料がかかります。ネットワークが各キャンセルを確認すると、新しい注文が表示され、確認して作成できます。",
+    "ko": "모든 네트워크의 기존 주문을 한 번의 확인으로 취소합니다. CoW 주문은 서명으로 수수료 없이, 1inch 주문은 네트워크마다 거래 하나로 네트워크 수수료가 듭니다. 네트워크가 각 취소를 확인하면 새 주문이 나타나 확인하고 만들 수 있습니다.",
+    "tr": "Tüm ağlardaki eski emirler tek bir onayla iptal edilir: CoW'dakiler imzayla, ücretsiz; 1inch'tekiler her ağda tek işlemle, ağ ücretiyle. Ağ her iptali onayladığı anda yeni emirler kontrol edip oluşturmanız için görünür.",
+    "zh-Hans": "所有网络上的旧订单只需一次确认即可取消：CoW 的通过签名，无手续费；1inch 的每个网络一笔交易，需支付网络手续费。网络一确认每笔取消，新订单就会出现，供你核对并创建。",
+    "vi": "Các lệnh cũ trên mọi mạng được hủy trong một lần xác nhận: lệnh CoW bằng chữ ký, không phí; lệnh 1inch bằng một giao dịch mỗi mạng, có phí mạng. Ngay khi mạng xác nhận từng lệnh hủy, các lệnh mới hiện ra để bạn kiểm tra và tạo.",
+    "ar": "تُلغى الأوامر القديمة على كل الشبكات بتأكيد واحد: أوامر CoW بتوقيع ومن دون رسوم، وأوامر 1inch بمعاملة واحدة لكل شبكة مع رسوم الشبكة. بمجرد أن تؤكد الشبكة كل إلغاء، تظهر الأوامر الجديدة لتراجعها وتنشئها."
+  },
+  "Criar": {
+    "en": "Create",
+    "es": "Crear",
+    "fr": "Créer",
+    "de": "Erstellen",
+    "hi": "बनाएँ",
+    "id": "Buat",
+    "ja": "作成",
+    "ko": "생성",
+    "tr": "Oluştur",
+    "zh-Hans": "创建",
+    "vi": "Tạo",
+    "ar": "إنشاء"
+  },
+  "Já canceladas, só falta criar": {
+    "en": "Already cancelled, only creating left",
+    "es": "Ya canceladas, solo falta crear",
+    "fr": "Déjà annulés, reste à créer",
+    "de": "Schon storniert, nur noch erstellen",
+    "hi": "पहले से रद्द, बस बनाना बाकी",
+    "id": "Sudah dibatalkan, tinggal dibuat",
+    "ja": "キャンセル済み、作成のみ残り",
+    "ko": "이미 취소됨, 생성만 남음",
+    "tr": "Zaten iptal edildi, yalnızca oluşturma kaldı",
+    "zh-Hans": "已取消，只差创建",
+    "vi": "Đã hủy, chỉ còn tạo",
+    "ar": "أُلغيت بالفعل، بقي الإنشاء فقط"
+  },
+  "sem taxa": {
+    "en": "no fee",
+    "es": "sin comisión",
+    "fr": "sans frais",
+    "de": "ohne Gebühr",
+    "hi": "बिना शुल्क",
+    "id": "tanpa biaya",
+    "ja": "手数料なし",
+    "ko": "수수료 없음",
+    "tr": "ücretsiz",
+    "zh-Hans": "无手续费",
+    "vi": "không phí",
+    "ar": "بلا رسوم"
+  },
+  "%@: não foi possível montar. %@ Nada desta rede é cancelado.": {
+    "en": "%@: could not be prepared. %@ Nothing on this network is cancelled.",
+    "es": "%@: no se pudo preparar. %@ No se cancela nada de esta red.",
+    "fr": "%@ : préparation impossible. %@ Rien n'est annulé sur ce réseau.",
+    "de": "%@: konnte nicht vorbereitet werden. %@ In diesem Netzwerk wird nichts storniert.",
+    "hi": "%@: तैयार नहीं हो सका। %@ इस नेटवर्क पर कुछ भी रद्द नहीं होता।",
+    "id": "%@: tidak dapat disiapkan. %@ Tidak ada yang dibatalkan di jaringan ini.",
+    "ja": "%@：準備できませんでした。%@ このネットワークでは何もキャンセルされません。",
+    "ko": "%@: 준비할 수 없습니다. %@ 이 네트워크에서는 아무것도 취소되지 않습니다.",
+    "tr": "%@: hazırlanamadı. %@ Bu ağda hiçbir şey iptal edilmez.",
+    "zh-Hans": "%@：无法准备。%@ 此网络上不会取消任何订单。",
+    "vi": "%@: không thể chuẩn bị. %@ Không có gì trên mạng này bị hủy.",
+    "ar": "%@: تعذّر التجهيز. %@ لا يُلغى شيء على هذه الشبكة."
+  },
+  "Conferindo os cancelamentos": {
+    "en": "Checking the cancellations",
+    "es": "Verificando las cancelaciones",
+    "fr": "Vérification des annulations",
+    "de": "Stornierungen werden geprüft",
+    "hi": "रद्दीकरण जाँचे जा रहे हैं",
+    "id": "Memeriksa pembatalan",
+    "ja": "キャンセルを確認中",
+    "ko": "취소 확인 중",
+    "tr": "İptaller kontrol ediliyor",
+    "zh-Hans": "正在核对取消",
+    "vi": "Đang kiểm tra các lệnh hủy",
+    "ar": "جارٍ التحقق من الإلغاءات"
+  },
+  "Cancelando as ordens": {
+    "en": "Cancelling the orders",
+    "es": "Cancelando las órdenes",
+    "fr": "Annulation des ordres",
+    "de": "Orders werden storniert",
+    "hi": "ऑर्डर रद्द हो रहे हैं",
+    "id": "Membatalkan order",
+    "ja": "注文をキャンセル中",
+    "ko": "주문 취소 중",
+    "tr": "Emirler iptal ediliyor",
+    "zh-Hans": "正在取消订单",
+    "vi": "Đang hủy lệnh",
+    "ar": "جارٍ إلغاء الأوامر"
+  },
+  "Confirmando: %@ de %@": {
+    "en": "Confirming: %@ of %@",
+    "es": "Confirmando: %@ de %@",
+    "fr": "Confirmation : %@ sur %@",
+    "de": "Wird bestätigt: %@ von %@",
+    "hi": "पुष्टि हो रही है: %2$@ में से %1$@",
+    "id": "Mengonfirmasi: %@ dari %@",
+    "ja": "確認中：%2$@ 件中 %1$@ 件",
+    "ko": "확인 중: %2$@개 중 %1$@개",
+    "tr": "Onaylanıyor: %2$@ içinden %1$@",
+    "zh-Hans": "确认中：%@/%@",
+    "vi": "Đang xác nhận: %@ / %@",
+    "ar": "جارٍ التأكيد: %@ من %@"
+  },
+  "Pode fechar: o app avisa quando der para criar as novas.": {
+    "en": "You can close: the app lets you know when the new ones can be created.",
+    "es": "Puedes cerrar: la app avisa cuando se puedan crear las nuevas.",
+    "fr": "Vous pouvez fermer : l'app vous prévient quand les nouveaux pourront être créés.",
+    "de": "Sie können schließen: Die App meldet sich, sobald die neuen erstellt werden können.",
+    "hi": "आप बंद कर सकते हैं: नए ऑर्डर बन सकने पर ऐप बताएगा।",
+    "id": "Anda bisa menutup: aplikasi memberi tahu saat order baru bisa dibuat.",
+    "ja": "閉じても大丈夫です。新しい注文を作成できるようになるとアプリが知らせます。",
+    "ko": "닫아도 됩니다. 새 주문을 만들 수 있게 되면 앱이 알려 드립니다.",
+    "tr": "Kapatabilirsiniz: yeni emirler oluşturulabilir olduğunda uygulama haber verir.",
+    "zh-Hans": "可以关闭：可以创建新订单时，应用会通知你。",
+    "vi": "Bạn có thể đóng: ứng dụng sẽ báo khi có thể tạo lệnh mới.",
+    "ar": "يمكنك الإغلاق: سينبهك التطبيق عندما يصبح إنشاء الأوامر الجديدة ممكنًا."
+  },
+  "Os cancelamentos foram confirmados na rede. Confira as ordens novas: cada uma vende o que restava, pelo mesmo mínimo.": {
+    "en": "The cancellations were confirmed on the network. Check the new orders: each one sells what was left, for the same minimum.",
+    "es": "Las cancelaciones se confirmaron en la red. Revisa las órdenes nuevas: cada una vende lo que quedaba, por el mismo mínimo.",
+    "fr": "Les annulations ont été confirmées sur le réseau. Vérifiez les nouveaux ordres : chacun vend ce qui restait, pour le même minimum.",
+    "de": "Die Stornierungen wurden im Netzwerk bestätigt. Prüfen Sie die neuen Orders: Jede verkauft, was übrig war, zum selben Minimum.",
+    "hi": "रद्दीकरण की नेटवर्क पर पुष्टि हो गई। नए ऑर्डर जाँचें: हर एक बची हुई राशि उसी न्यूनतम पर बेचता है।",
+    "id": "Pembatalan sudah dikonfirmasi di jaringan. Periksa order baru: masing-masing menjual sisanya, dengan minimum yang sama.",
+    "ja": "キャンセルはネットワークで確認されました。新しい注文を確認してください。どれも残っていた分を同じ最低価格で売ります。",
+    "ko": "네트워크에서 취소가 확인되었습니다. 새 주문을 확인하세요. 각 주문은 남아 있던 수량을 같은 최소 금액으로 판매합니다.",
+    "tr": "İptaller ağda onaylandı. Yeni emirleri kontrol edin: her biri kalanı aynı asgari tutarla satar.",
+    "zh-Hans": "取消已在网络上确认。请核对新订单：每个都以相同的最低价卖出剩余部分。",
+    "vi": "Các lệnh hủy đã được xác nhận trên mạng. Kiểm tra các lệnh mới: mỗi lệnh bán phần còn lại, với cùng mức tối thiểu.",
+    "ar": "تأكدت الإلغاءات على الشبكة. راجع الأوامر الجديدة: كل منها يبيع ما تبقّى بالحد الأدنى نفسه."
+  },
+  "%lld ordens novas": {
+    "pt-BR": {
+      "one": "%lld ordem nova",
+      "other": "%lld ordens novas"
+    },
+    "en": {
+      "one": "%lld new order",
+      "other": "%lld new orders"
+    },
+    "es": {
+      "one": "%lld orden nueva",
+      "other": "%lld órdenes nuevas"
+    },
+    "fr": {
+      "one": "%lld nouvel ordre",
+      "other": "%lld nouveaux ordres"
+    },
+    "de": {
+      "one": "%lld neue Order",
+      "other": "%lld neue Orders"
+    },
+    "hi": "%lld नए ऑर्डर",
+    "id": "%lld order baru",
+    "ja": "新しい注文 %lld 件",
+    "ko": "새 주문 %lld개",
+    "tr": "%lld yeni emir",
+    "zh-Hans": "%lld 个新订单",
+    "vi": "%lld lệnh mới",
+    "ar": "%lld أوامر جديدة"
+  },
+  "Ainda confirmando o cancelamento": {
+    "en": "Still confirming the cancellation",
+    "es": "Aún confirmando la cancelación",
+    "fr": "Annulation encore en confirmation",
+    "de": "Stornierung wird noch bestätigt",
+    "hi": "रद्दीकरण की पुष्टि अभी जारी है",
+    "id": "Masih mengonfirmasi pembatalan",
+    "ja": "キャンセルを確認中",
+    "ko": "아직 취소 확인 중",
+    "tr": "İptal hâlâ onaylanıyor",
+    "zh-Hans": "仍在确认取消",
+    "vi": "Vẫn đang xác nhận lệnh hủy",
+    "ar": "لا يزال تأكيد الإلغاء جاريًا"
+  },
+  "O cancelamento ainda não foi confirmado. O app pergunta quando der para criar a nova.": {
+    "en": "The cancellation is not confirmed yet. The app will ask when the new one can be created.",
+    "es": "La cancelación aún no se confirmó. La app pregunta cuando se pueda crear la nueva.",
+    "fr": "L'annulation n'est pas encore confirmée. L'app vous demandera quand le nouvel ordre pourra être créé.",
+    "de": "Die Stornierung ist noch nicht bestätigt. Die App fragt, sobald die neue erstellt werden kann.",
+    "hi": "रद्दीकरण की पुष्टि अभी नहीं हुई। नया ऑर्डर बन सकने पर ऐप पूछेगा।",
+    "id": "Pembatalan belum dikonfirmasi. Aplikasi akan bertanya saat order baru bisa dibuat.",
+    "ja": "キャンセルはまだ確認されていません。新しい注文を作成できるようになるとアプリが尋ねます。",
+    "ko": "취소가 아직 확인되지 않았습니다. 새 주문을 만들 수 있게 되면 앱이 묻습니다.",
+    "tr": "İptal henüz onaylanmadı. Yeni emir oluşturulabildiğinde uygulama soracak.",
+    "zh-Hans": "取消尚未确认。可以创建新订单时，应用会询问你。",
+    "vi": "Lệnh hủy chưa được xác nhận. Ứng dụng sẽ hỏi khi có thể tạo lệnh mới.",
+    "ar": "لم يتأكد الإلغاء بعد. سيسألك التطبيق عندما يصبح إنشاء الأمر الجديد ممكنًا."
+  },
+  "Criando: %@ de %@": {
+    "en": "Creating: %@ of %@",
+    "es": "Creando: %@ de %@",
+    "fr": "Création : %@ sur %@",
+    "de": "Wird erstellt: %@ von %@",
+    "hi": "बन रहे हैं: %2$@ में से %1$@",
+    "id": "Membuat: %@ dari %@",
+    "ja": "作成中：%2$@ 件中 %1$@ 件",
+    "ko": "생성 중: %2$@개 중 %1$@개",
+    "tr": "Oluşturuluyor: %2$@ içinden %1$@",
+    "zh-Hans": "创建中：%@/%@",
+    "vi": "Đang tạo: %@ / %@",
+    "ar": "جارٍ الإنشاء: %@ من %@"
+  },
+  "Nenhuma ordem foi recriada": {
+    "en": "No order was recreated",
+    "es": "No se recreó ninguna orden",
+    "fr": "Aucun ordre n'a été recréé",
+    "de": "Keine Order wurde neu erstellt",
+    "hi": "कोई ऑर्डर फिर से नहीं बना",
+    "id": "Tidak ada order yang dibuat ulang",
+    "ja": "再作成された注文はありません",
+    "ko": "다시 만든 주문이 없습니다",
+    "tr": "Hiçbir emir yeniden oluşturulmadı",
+    "zh-Hans": "没有重新创建任何订单",
+    "vi": "Không lệnh nào được tạo lại",
+    "ar": "لم يُعَد إنشاء أي أمر"
+  },
+  "%@ de %@ ordens recriadas": {
+    "en": "%@ of %@ orders recreated",
+    "es": "%@ de %@ órdenes recreadas",
+    "fr": "%@ ordres recréés sur %@",
+    "de": "%@ von %@ Orders neu erstellt",
+    "hi": "%2$@ में से %1$@ ऑर्डर फिर से बने",
+    "id": "%@ dari %@ order dibuat ulang",
+    "ja": "%2$@ 件中 %1$@ 件の注文を再作成",
+    "ko": "주문 %2$@개 중 %1$@개 다시 만듦",
+    "tr": "%2$@ emirden %1$@ tanesi yeniden oluşturuldu",
+    "zh-Hans": "已重新创建 %@/%@ 个订单",
+    "vi": "Đã tạo lại %@ / %@ lệnh",
+    "ar": "أُعيد إنشاء %@ من %@ أوامر"
+  },
+  "Canceladas": {
+    "en": "Cancelled",
+    "es": "Canceladas",
+    "fr": "Annulés",
+    "de": "Storniert",
+    "hi": "रद्द",
+    "id": "Dibatalkan",
+    "ja": "キャンセル済み",
+    "ko": "취소됨",
+    "tr": "İptal edilen",
+    "zh-Hans": "已取消",
+    "vi": "Đã hủy",
+    "ar": "أُلغيت"
+  },
+  "Não criadas": {
+    "en": "Not created",
+    "es": "No creadas",
+    "fr": "Non créés",
+    "de": "Nicht erstellt",
+    "hi": "नहीं बने",
+    "id": "Tidak dibuat",
+    "ja": "未作成",
+    "ko": "만들지 못함",
+    "tr": "Oluşturulmayan",
+    "zh-Hans": "未创建",
+    "vi": "Chưa tạo",
+    "ar": "لم تُنشأ"
+  },
+  "%lld ordens canceladas esperando ser recriadas": {
+    "pt-BR": {
+      "one": "%lld ordem cancelada esperando ser recriada",
+      "other": "%lld ordens canceladas esperando ser recriadas"
+    },
+    "en": {
+      "one": "%lld cancelled order waiting to be recreated",
+      "other": "%lld cancelled orders waiting to be recreated"
+    },
+    "es": {
+      "one": "%lld orden cancelada esperando ser recreada",
+      "other": "%lld órdenes canceladas esperando ser recreadas"
+    },
+    "fr": {
+      "one": "%lld ordre annulé en attente d'être recréé",
+      "other": "%lld ordres annulés en attente d'être recréés"
+    },
+    "de": {
+      "one": "%lld stornierte Order wartet auf Neuerstellung",
+      "other": "%lld stornierte Orders warten auf Neuerstellung"
+    },
+    "hi": "%lld रद्द ऑर्डर फिर से बनने का इंतज़ार कर रहे हैं",
+    "id": "%lld order yang dibatalkan menunggu dibuat ulang",
+    "ja": "キャンセル済みの注文 %lld 件が再作成待ち",
+    "ko": "취소된 주문 %lld개가 다시 만들기를 기다리는 중",
+    "tr": "İptal edilen %lld emir yeniden oluşturulmayı bekliyor",
+    "zh-Hans": "%lld 个已取消的订单等待重新创建",
+    "vi": "%lld lệnh đã hủy đang chờ tạo lại",
+    "ar": "%lld أوامر ملغاة بانتظار إعادة إنشائها"
+  },
+  "Criar agora": {
+    "en": "Create now",
+    "es": "Crear ahora",
+    "fr": "Créer maintenant",
+    "de": "Jetzt erstellen",
+    "hi": "अभी बनाएँ",
+    "id": "Buat sekarang",
+    "ja": "今すぐ作成",
+    "ko": "지금 만들기",
+    "tr": "Şimdi oluştur",
+    "zh-Hans": "立即创建",
+    "vi": "Tạo ngay",
+    "ar": "أنشئ الآن"
+  },
+  "As ordens novas podem ser criadas": {
+    "en": "The new orders can be created",
+    "es": "Ya se pueden crear las órdenes nuevas",
+    "fr": "Les nouveaux ordres peuvent être créés",
+    "de": "Die neuen Orders können erstellt werden",
+    "hi": "नए ऑर्डर बनाए जा सकते हैं",
+    "id": "Order baru bisa dibuat",
+    "ja": "新しい注文を作成できます",
+    "ko": "새 주문을 만들 수 있습니다",
+    "tr": "Yeni emirler oluşturulabilir",
+    "zh-Hans": "可以创建新订单了",
+    "vi": "Có thể tạo các lệnh mới",
+    "ar": "يمكن إنشاء الأوامر الجديدة"
+  },
+  "A rede provou os cancelamentos. Abra a Escalibur para conferir e criar as ordens novas.": {
+    "en": "The network confirmed the cancellations. Open Escalibur to check and create the new orders.",
+    "es": "La red confirmó las cancelaciones. Abre Escalibur para revisar y crear las órdenes nuevas.",
+    "fr": "Le réseau a confirmé les annulations. Ouvrez Escalibur pour vérifier et créer les nouveaux ordres.",
+    "de": "Das Netzwerk hat die Stornierungen bestätigt. Öffnen Sie Escalibur, um die neuen Orders zu prüfen und zu erstellen.",
+    "hi": "नेटवर्क ने रद्दीकरण की पुष्टि कर दी। नए ऑर्डर जाँचने और बनाने के लिए Escalibur खोलें।",
+    "id": "Jaringan sudah mengonfirmasi pembatalan. Buka Escalibur untuk memeriksa dan membuat order baru.",
+    "ja": "ネットワークがキャンセルを確認しました。Escalibur を開いて新しい注文を確認・作成してください。",
+    "ko": "네트워크가 취소를 확인했습니다. Escalibur를 열어 새 주문을 확인하고 만드세요.",
+    "tr": "Ağ iptalleri onayladı. Yeni emirleri kontrol edip oluşturmak için Escalibur'u açın.",
+    "zh-Hans": "网络已确认取消。打开 Escalibur 核对并创建新订单。",
+    "vi": "Mạng đã xác nhận các lệnh hủy. Mở Escalibur để kiểm tra và tạo các lệnh mới.",
+    "ar": "أكدت الشبكة الإلغاءات. افتح Escalibur لمراجعة الأوامر الجديدة وإنشائها."
+  },
+  "Algo mudou desde a revisão. Confira de novo antes de confirmar.": {
+    "en": "Something changed since the review. Check again before confirming.",
+    "es": "Algo cambió desde la revisión. Revisa de nuevo antes de confirmar.",
+    "fr": "Quelque chose a changé depuis la vérification. Vérifiez à nouveau avant de confirmer.",
+    "de": "Seit der Prüfung hat sich etwas geändert. Prüfen Sie erneut, bevor Sie bestätigen.",
+    "hi": "समीक्षा के बाद कुछ बदल गया। पुष्टि करने से पहले फिर से जाँचें।",
+    "id": "Ada yang berubah sejak peninjauan. Periksa lagi sebelum mengonfirmasi.",
+    "ja": "確認後に変更がありました。確定する前にもう一度確認してください。",
+    "ko": "검토 이후 변경된 내용이 있습니다. 확인하기 전에 다시 살펴보세요.",
+    "tr": "İncelemeden bu yana bir şey değişti. Onaylamadan önce tekrar kontrol edin.",
+    "zh-Hans": "审核后有内容变化。确认前请再核对一次。",
+    "vi": "Đã có thay đổi kể từ lúc xem lại. Hãy kiểm tra lại trước khi xác nhận.",
+    "ar": "تغيّر شيء منذ المراجعة. راجع مرة أخرى قبل التأكيد."
+  },
+  "Esperando a sua confirmação": {
+    "en": "Waiting for your confirmation",
+    "es": "Esperando tu confirmación",
+    "fr": "En attente de votre confirmation",
+    "de": "Wartet auf Ihre Bestätigung",
+    "hi": "आपकी पुष्टि का इंतज़ार",
+    "id": "Menunggu konfirmasi Anda",
+    "ja": "あなたの確認を待っています",
+    "ko": "확인을 기다리는 중",
+    "tr": "Onayınız bekleniyor",
+    "zh-Hans": "等待你的确认",
+    "vi": "Đang chờ bạn xác nhận",
+    "ar": "بانتظار تأكيدك"
+  },
+  "Os dados da rede venceram. Nada desta rede foi cancelado.": {
+    "en": "The network data expired. Nothing on this network was cancelled.",
+    "es": "Los datos de la red vencieron. No se canceló nada de esta red.",
+    "fr": "Les données du réseau ont expiré. Rien n'a été annulé sur ce réseau.",
+    "de": "Die Netzwerkdaten sind abgelaufen. In diesem Netzwerk wurde nichts storniert.",
+    "hi": "नेटवर्क का डेटा पुराना हो गया। इस नेटवर्क पर कुछ भी रद्द नहीं हुआ।",
+    "id": "Data jaringan kedaluwarsa. Tidak ada yang dibatalkan di jaringan ini.",
+    "ja": "ネットワークのデータが期限切れになりました。このネットワークでは何もキャンセルされていません。",
+    "ko": "네트워크 데이터가 만료되었습니다. 이 네트워크에서는 아무것도 취소되지 않았습니다.",
+    "tr": "Ağ verilerinin süresi doldu. Bu ağda hiçbir şey iptal edilmedi.",
+    "zh-Hans": "网络数据已过期。此网络上没有取消任何订单。",
+    "vi": "Dữ liệu mạng đã hết hạn. Không có gì trên mạng này bị hủy.",
+    "ar": "انتهت صلاحية بيانات الشبكة. لم يُلغَ شيء على هذه الشبكة."
+  },
+  "Cancelamentos confirmados": {
+    "en": "Cancellations confirmed",
+    "es": "Cancelaciones confirmadas",
+    "fr": "Annulations confirmées",
+    "de": "Stornierungen bestätigt",
+    "hi": "रद्दीकरण की पुष्टि हुई",
+    "id": "Pembatalan dikonfirmasi",
+    "ja": "キャンセル確認済み",
+    "ko": "취소 확인됨",
+    "tr": "İptaller onaylandı",
+    "zh-Hans": "取消已确认",
+    "vi": "Đã xác nhận lệnh hủy",
+    "ar": "تأكدت الإلغاءات"
+  },
+  "Gravando antes de enviar": {
+    "en": "Saving before sending",
+    "es": "Guardando antes de enviar",
+    "fr": "Enregistrement avant l'envoi",
+    "de": "Wird vor dem Senden gespeichert",
+    "hi": "भेजने से पहले सहेजा जा रहा है",
+    "id": "Menyimpan sebelum mengirim",
+    "ja": "送信前に保存中",
+    "ko": "보내기 전에 저장 중",
+    "tr": "Göndermeden önce kaydediliyor",
+    "zh-Hans": "发送前正在保存",
+    "vi": "Đang lưu trước khi gửi",
+    "ar": "جارٍ الحفظ قبل الإرسال"
+  },
+  "Enviando o cancelamento à 1inch": {
+    "en": "Sending the cancellation to 1inch",
+    "es": "Enviando la cancelación a 1inch",
+    "fr": "Envoi de l'annulation à 1inch",
+    "de": "Stornierung wird an 1inch gesendet",
+    "hi": "रद्दीकरण 1inch को भेजा जा रहा है",
+    "id": "Mengirim pembatalan ke 1inch",
+    "ja": "1inch にキャンセルを送信中",
+    "ko": "1inch에 취소를 보내는 중",
+    "tr": "İptal 1inch'e gönderiliyor",
+    "zh-Hans": "正在向 1inch 发送取消",
+    "vi": "Đang gửi lệnh hủy đến 1inch",
+    "ar": "جارٍ إرسال الإلغاء إلى 1inch"
+  },
+  "Esperando o bloco da rede": {
+    "en": "Waiting for the network block",
+    "es": "Esperando el bloque de la red",
+    "fr": "En attente du bloc du réseau",
+    "de": "Wartet auf den Netzwerkblock",
+    "hi": "नेटवर्क ब्लॉक का इंतज़ार",
+    "id": "Menunggu blok jaringan",
+    "ja": "ネットワークのブロックを待っています",
+    "ko": "네트워크 블록을 기다리는 중",
+    "tr": "Ağ bloğu bekleniyor",
+    "zh-Hans": "等待网络出块",
+    "vi": "Đang chờ khối của mạng",
+    "ar": "بانتظار كتلة الشبكة"
+  },
+  "Enviando o cancelamento à CoW": {
+    "en": "Sending the cancellation to CoW",
+    "es": "Enviando la cancelación a CoW",
+    "fr": "Envoi de l'annulation à CoW",
+    "de": "Stornierung wird an CoW gesendet",
+    "hi": "रद्दीकरण CoW को भेजा जा रहा है",
+    "id": "Mengirim pembatalan ke CoW",
+    "ja": "CoW にキャンセルを送信中",
+    "ko": "CoW에 취소를 보내는 중",
+    "tr": "İptal CoW'a gönderiliyor",
+    "zh-Hans": "正在向 CoW 发送取消",
+    "vi": "Đang gửi lệnh hủy đến CoW",
+    "ar": "جارٍ إرسال الإلغاء إلى CoW"
+  },
+  "Cancelamentos enviados": {
+    "en": "Cancellations sent",
+    "es": "Cancelaciones enviadas",
+    "fr": "Annulations envoyées",
+    "de": "Stornierungen gesendet",
+    "hi": "रद्दीकरण भेजे गए",
+    "id": "Pembatalan terkirim",
+    "ja": "キャンセル送信済み",
+    "ko": "취소 전송됨",
+    "tr": "İptaller gönderildi",
+    "zh-Hans": "取消已发送",
+    "vi": "Đã gửi lệnh hủy",
+    "ar": "أُرسلت الإلغاءات"
   }
 }

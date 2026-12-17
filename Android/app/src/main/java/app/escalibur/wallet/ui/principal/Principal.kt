@@ -235,6 +235,14 @@ fun Principal() {
             Navegacao.telaDeDepuracao = null
             Navegacao.fecharTudo()
             if (tela.startsWith("enviar-")) Navegacao.cobrir { app.escalibur.wallet.ui.enviar.FluxoDeEnviar("demo:" + tela.removePrefix("enviar-")) }
+            // "Renovar todas" (16/12/2026): cada etapa do lote com ordens de exemplo; "renovar-faixa" e a faixa da lista de ordens.
+            if (tela == "renovar-faixa") {
+                runCatching { app.escalibur.wallet.nucleo.Api.objeto("ordens.renovarTodas.demo", org.json.JSONObject().put("etapa", "faixa")) }
+                Navegacao.aba = Aba.trocar
+                app.escalibur.wallet.ui.trocar.ControleDasOrdens.reler()
+            } else if (tela.startsWith("renovar-")) {
+                app.escalibur.wallet.ui.trocar.RenovarTodas.demonstrar(tela.removePrefix("renovar-"))
+            }
             when (tela) {
                 // Como no importar: o fechar no alto, abaixo da barra de status.
                 "checagem" -> Navegacao.cobrir {

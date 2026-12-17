@@ -2,6 +2,7 @@ package app.escalibur.wallet.ui.trocar
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,9 +12,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -30,11 +35,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import app.escalibur.wallet.nucleo.Api
 import app.escalibur.wallet.nucleo.Eventos
 import app.escalibur.wallet.nucleo.FalhaDoNucleo
@@ -50,14 +54,19 @@ import app.escalibur.wallet.ui.comp.CabecalhoDaFolha
 import app.escalibur.wallet.ui.comp.Cartao
 import app.escalibur.wallet.ui.comp.Girando
 import app.escalibur.wallet.ui.comp.LinhasDeRotuloEValor
+import app.escalibur.wallet.ui.comp.LogoDaMoeda
+import app.escalibur.wallet.ui.comp.movimentoReduzido
+import app.escalibur.wallet.ui.comp.relogio
 import app.escalibur.wallet.ui.enviar.PedidoDePassphrase
 import app.escalibur.wallet.ui.principal.Navegacao
 import app.escalibur.wallet.ui.receber.opcional
 import app.escalibur.wallet.ui.t
+import app.escalibur.wallet.ui.tema.Altura
 import app.escalibur.wallet.ui.tema.Espaco
 import app.escalibur.wallet.ui.tema.Paleta
 import app.escalibur.wallet.ui.tema.Tipo
 import app.escalibur.wallet.ui.tema.estilo
+import app.escalibur.wallet.vigias.Vigia
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -66,12 +75,15 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Date
+import kotlin.math.PI
+import kotlin.math.sin
 
 /**
- * "Renovar todas" em lote na carteira quente (pedido do dono, 14/12/2026), o `RenewAllFlow` do iOS: uma confirmacao para
- * cancelar (por rede: as da CoW numa assinatura so, sem taxa; as da 1inch numa transacao so), a espera da prova de que
- * nenhuma executou, e uma confirmacao para criar as novas (ate 20 por confirmacao). Quem decide tudo e o nucleo
- * (`RenovacaoEmLote`, com o condutor do Kit): a tela so mostra o retrato dele e devolve o toque do dono, com a credencial.
+ * "Renovar todas" em lote na carteira quente (pedido do dono, 14/12/2026; todas as redes de uma vez desde 16/12/2026), o
+ * `RenewAllFlow` do iOS: uma revisao do cancelamento de todas as redes e UMA confirmacao; o andamento de cada rede, que passa
+ * sozinho a revisao das novas quando a rede prova os cancelamentos; uma confirmacao por bloco de ate 20 ordens novas por rede;
+ * e o resumo, em ordens. Quem decide tudo e o nucleo (`RenovacaoEmLote`, com o condutor do Kit): a tela so mostra o retrato dele e
+ * devolve o toque do dono, com a credencial.
  */
 object RenovarTodas {
     /** Pentest de 15/12/2026, I4: telas do lote abertas agora. A pergunta das vencidas e das trocas fica calada enquanto ha uma. */
@@ -86,26 +98,57 @@ object RenovarTodas {
         Navegacao.cobrir { TelaDoLote("ordens.renovarTodas.planejar", JSONObject().put("livros", livros)) }
     }
 
-    /** Da pergunta "Criar as N ordens novas agora?": as trocas prontas, pelo id da antiga. */
+    /** Da pergunta "Criar as N ordens novas agora?" e da faixa da lista ("Criar agora"): as trocas pendentes, pelo id da antiga. */
     fun retomar(antigas: List<String>) {
         Navegacao.cobrir { TelaDoLote("ordens.renovarTodas.retomar", JSONObject().put("antigas", JSONArray(antigas))) }
+    }
+
+    /** So no build de depuracao (`--es tela renovar-<etapa>`): cada tela do lote com ordens de exemplo, sem rede e sem chave. */
+    fun demonstrar(etapa: String) {
+        if (!app.escalibur.wallet.BuildConfig.DEBUG) return
+        Navegacao.cobrir { TelaDoLote("ordens.renovarTodas.demo", JSONObject().put("etapa", etapa)) }
+    }
+
+    /**
+     * "Fechar e avisar depois" (nota 10 do Kit): com o app vivo e destravado, a conferencia das trocas de 15 em 15 s (ate 30
+     * minutos); com alguma pronta e o app fora da frente, UMA notificacao local, sem valor, ativo nem endereco (travado, so
+     * "Ordem limite"). Com o app na frente, a pergunta de sempre aparece sozinha. Travado, a conferencia para: no proximo
+     * destravar, a pergunta e a faixa da lista.
+     */
+    internal fun avisarQuandoPronto(contexto: android.content.Context, antigas: JSONArray) {
+        if (antigas.length() == 0) return
+        val app = contexto.applicationContext
+        CoroutineScope(Dispatchers.IO).launch {
+            val fim = System.currentTimeMillis() + 30 * 60_000L
+            while (System.currentTimeMillis() < fim) {
+                delay(15_000)
+                val resposta = runCatching { Api.objeto("ordens.renovarTodas.prontas", JSONObject().put("antigas", antigas)) }.getOrNull() ?: break
+                if (resposta.optInt("prontas") > 0) {
+                    // O aviso vem pronto do nucleo (a etiqueta sorteada do canal de ordens); `publicar` confere tudo de novo.
+                    val aviso = resposta.optJSONObject("aviso")
+                    if (!Ciclo.primeiroPlano && aviso != null) Vigia.publicar(app, JSONArray().put(aviso))
+                    FilaDeRenovacao.trocasConferidas += 1
+                    break
+                }
+                if (resposta.optBoolean("fim")) break
+            }
+        }
     }
 }
 
 @Composable
 private fun TelaDoLote(metodo: String, corpo: JSONObject) {
     val escopo = rememberCoroutineScope()
-    val dono = LocalLifecycleOwner.current
+    val contexto = LocalContext.current
     var r by remember { mutableStateOf<JSONObject?>(null) }
-    // A chamada em curso daqui (a confirmacao com a credencial, uma passada da espera): os botoes esperam.
+    // A chamada em curso daqui (a confirmacao com a credencial, um passo): os botoes esperam.
     var trabalhando by remember { mutableStateOf(false) }
     // O texto da recusa da credencial (PIN, passphrase), que o nucleo devolve como erro e nao no retrato.
     var recusa by remember { mutableStateOf<String?>(null) }
     var aceitePreco by remember { mutableStateOf(false) }
     var aceiteDuas by remember { mutableStateOf(false) }
     var saiu by remember { mutableStateOf(false) }
-    // Pentest de 15/12/2026, M2: o numero desta tela, dado ao abrir. A tela que sai ainda montando (sem o id do lote) fecha
-    // o lote dela por ele, e nunca o de outra tela.
+    // Pentest de 15/12/2026, M2: o numero desta tela, dado ao abrir.
     val numero = remember { java.util.UUID.randomUUID().toString() }
 
     fun mostrar(novo: JSONObject?) {
@@ -133,9 +176,17 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
         ControleDasOrdens.reler()
         Navegacao.fechar()
     }
-    // A tela que sai sem o toque (o app travou e as telas cobertas sairam): o lote no nucleo sai junto.
-    // Pentest de 15/12/2026, M2: tambem a que sai ainda "Montando o lote…" (antes, sem retrato, o lote ficava segurando as
-    // trocas ate o app fechar).
+
+    /** "Fechar e avisar depois": a leitura da prova para, a tela fecha, e o aviso vem quando der para criar as novas. */
+    fun fecharEAvisar() {
+        if (saiu) return
+        val avisa = r?.optBoolean("avisa") == true
+        escopo.launch {
+            val antigas = runCatching { Api.objeto("ordens.renovarTodas.avisarDepois").optJSONArray("antigas") }.getOrNull()
+            if (avisa && antigas != null) RenovarTodas.avisarQuandoPronto(contexto, antigas)
+        }
+        fechar()
+    }
     DisposableEffect(Unit) {
         RenovarTodas.abriu()
         onDispose {
@@ -151,55 +202,49 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
             runCatching { Api.objeto("ordens.renovarTodas.retrato") }
         }
     }
-
     LaunchedEffect(Unit) {
+        trabalhando = true
         try {
             mostrar(Api.objeto(metodo, JSONObject(corpo.toString()).put("tela", numero)))
         } catch (_: FalhaDoNucleo) {
             Avisos.mostrar(t("Nenhuma ordem pôde entrar no lote. As ordens continuam como estavam."), Avisos.Tipo.falha)
             fechar()
+        } finally {
+            trabalhando = false
         }
     }
-    // O andamento do envio, que o nucleo avisa sem a tela perguntar.
+    // O andamento (cancelamentos, prova, envio), que o nucleo avisa sem a tela perguntar.
     LaunchedEffect(Unit) {
-        // Pentest de 15/12/2026, I4: so o retrato DESTE lote (o de outro lote, de uma tela que ja saiu, nao muda esta).
+        // Pentest de 15/12/2026, I4: so o retrato DESTE lote.
         Eventos.eventos.filter { it.nome == "renovarTodas" }.collect { evento ->
             runCatching {
                 val novo = JSONObject(evento.json)
                 val meu = r?.optString("id")
-                if (meu != null && novo.optString("id") == meu) mostrar(novo)
+                if (meu == null || novo.optString("id") == meu) mostrar(novo)
             }
         }
     }
     val etapa = r?.optString("etapa") ?: "montando"
-    // A espera: uma passada a cada 15 s, so com a tela na frente.
-    LaunchedEffect(etapa == "esperando") {
-        if (etapa != "esperando") return@LaunchedEffect
-        dono.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
-                delay(15_000)
-                if (trabalhando) continue
-                val novo = runCatching { Api.objeto("ordens.renovarTodas.estado") }.getOrNull()
-                if (novo == null) { fechar(); return@repeatOnLifecycle }
-                mostrar(novo)
-                if (novo.optString("etapa") != "esperando") return@repeatOnLifecycle
-            }
-        }
-    }
-    // Criando as ordens: a tela nao apaga no meio.
+    val ocupado = trabalhando || r?.optBoolean("ocupado") == true
+    val podeFecharNoAndamento = etapa == "andamento" && r?.optJSONObject("andamento")?.optBoolean("podeFechar") == true
+    // Nota 2 do Kit: a tela acesa enquanto um passo trabalha (montando, cancelando, provando, enviando); apagada em toda saida.
     val vista = LocalView.current
-    val enviando = etapa == "enviando"
-    DisposableEffect(enviando) {
-        vista.keepScreenOn = enviando
+    val acesa = ocupado || etapa == "montando" || etapa == "andamento" || etapa == "enviando"
+    DisposableEffect(acesa) {
+        vista.keepScreenOn = acesa
         onDispose { vista.keepScreenOn = false }
     }
-    val ocupado = trabalhando || r?.optBoolean("ocupado") == true
-    // Enviando, ou com a confirmacao daqui em curso: a tela nao fecha (o voltar nao faz nada), como a revisao de uma ordem. A
-    // passada da espera nao prende: fechar no meio dela espera so ela terminar, no nucleo.
-    val presa = trabalhando || enviando
-    BackHandler(enabled = true) { if (!presa) fechar() }
+    // Enviando, assinando ou cancelando: a tela nao fecha (o voltar nao faz nada), como a revisao de uma ordem. Na leitura da
+    // prova, o voltar e o "Fechar e avisar depois".
+    val presa = !podeFecharNoAndamento && (ocupado || etapa == "enviando" || etapa == "andamento")
+    BackHandler(enabled = true) {
+        when {
+            podeFecharNoAndamento -> fecharEAvisar()
+            !presa -> fechar()
+        }
+    }
 
-    /** A confirmacao: a passphrase antes (se a carteira tem), depois a biometria ou o PIN, para o plano que a tela mostra. */
+    /** A confirmacao: a passphrase antes (se a carteira tem), depois a biometria ou o PIN, para os planos que a tela mostra. */
     fun confirmar(metodoDaConfirmacao: String, extra: JSONObject, motivo: String, pedidoDaPassphrase: String?, naoSaiu: String) {
         val atual = r ?: return
         if (trabalhando) return
@@ -215,8 +260,7 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
             }
             trabalhando = true
             try {
-                // A passphrase vai ao nucleo antes do PIN, num buffer seguro dele, e a daqui sai zerada ja (como na revisao de uma
-                // ordem). Entregue com o app ja no fundo, nada segue.
+                // A passphrase vai ao nucleo antes do PIN, num buffer seguro dele, e a daqui sai zerada ja.
                 passphrase?.let { Api.comSegredo("passphrase.entregar", JSONObject(), it.bytes) }
                 if (passphrase != null && !Ciclo.primeiroPlano) return@launch
                 Autorizacao.tentando(motivo) { credencial ->
@@ -258,30 +302,39 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
     }
 
     val atual = r
+    val moedas = atual?.optJSONArray("moedas")
     Column(Modifier.fillMaxSize().background(Paleta.vazio).statusBarsPadding().navigationBarsPadding()) {
-        CabecalhoDaFolha(atual?.optString("titulo")?.ifEmpty { null } ?: t("Renovar todas"), if (presa) null else ({ fechar() }))
-        Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Espaco.margem)
-                .padding(top = Espaco.md, bottom = Espaco.md),
-            verticalArrangement = Arrangement.spacedBy(Espaco.lg),
-        ) {
-            when (etapa) {
-                "montando" -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
-                    Girando(Paleta.tintaSuave, 18.dp)
-                    Text(atual?.opcional("texto") ?: t("Montando o lote…"), style = estilo(Tipo.corpo), color = Paleta.tintaSuave)
+        CabecalhoDaFolha(atual?.optString("titulo")?.ifEmpty { null } ?: t("Renovar todas"),
+                         when { podeFecharNoAndamento -> ({ fecharEAvisar() }); presa -> null; else -> ({ fechar() }) })
+        if (etapa == "montando") {
+            // Nota 8 do Kit: o carregando no meio da tela, com as logos das moedas do lote.
+            Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Espaco.margem), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Espaco.lg)) {
+                    LogosDoLote(moedas)
+                    Text(atual?.opcional("texto") ?: t("Montando o lote…"), style = estilo(Tipo.corpo), color = Paleta.tintaSuave,
+                         textAlign = TextAlign.Center)
                 }
-                "falhou" -> Text(atual?.opcional("texto") ?: "", style = estilo(Tipo.corpo), color = Paleta.tinta)
-                "cancelar" -> atual?.optJSONObject("cancelamento")?.let { RevisaoDoCancelamentoEmLote(it) }
-                "esperando" -> atual?.optJSONObject("espera")?.let { EsperaDoLote(it) }
-                "criar" -> atual?.optJSONObject("criacao")?.let { c ->
-                    RevisaoDasNovas(c, aceitePreco, { aceitePreco = it }, aceiteDuas, { aceiteDuas = it }, habilitado = !ocupado)
-                }
-                "enviando" -> atual?.optJSONObject("envio")?.let { EnvioDoLote(it) }
-                "resumo" -> atual?.optJSONObject("resumo")?.let { ResumoDoLote(it) }
             }
-            // A nota do nucleo (os dados venceram, a fila da conta, a recusa antes de assinar) e a da credencial.
-            for (texto in listOfNotNull(atual?.opcional("nota"), recusa).distinct()) {
-                Text(texto, style = estilo(Tipo.nota), color = Paleta.cautela)
+        } else {
+            Column(
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Espaco.margem)
+                    .padding(top = Espaco.md, bottom = Espaco.md),
+                verticalArrangement = Arrangement.spacedBy(Espaco.lg),
+            ) {
+                when (etapa) {
+                    "falhou" -> Text(atual?.opcional("texto") ?: "", style = estilo(Tipo.corpo), color = Paleta.tinta)
+                    "cancelar" -> atual?.optJSONObject("cancelamento")?.let { RevisaoDoCancelamentoEmLote(it) }
+                    "andamento" -> atual?.optJSONObject("andamento")?.let { AndamentoDoLote(it, moedas) }
+                    "criar" -> atual?.optJSONObject("criacao")?.let { c ->
+                        RevisaoDasNovas(c, aceitePreco, { aceitePreco = it }, aceiteDuas, { aceiteDuas = it }, habilitado = !ocupado)
+                    }
+                    "enviando" -> atual?.optJSONObject("envio")?.let { EnvioDoLote(it) }
+                    "resumo" -> atual?.optJSONObject("resumo")?.let { ResumoDoLote(it) }
+                }
+                // A nota do nucleo (os dados venceram, a fila da conta) e a da credencial.
+                for (texto in listOfNotNull(atual?.opcional("nota"), recusa).distinct()) {
+                    Text(texto, style = estilo(Tipo.nota), color = Paleta.cautela)
+                }
             }
         }
         // O rodape: os botoes de cada etapa.
@@ -290,7 +343,8 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
             when (etapa) {
                 "cancelar" -> {
                     val c = atual?.optJSONObject("cancelamento")
-                    BotaoPrimario(t("Cancelar as ordens"), carregando = ocupado) {
+                    val ordens = c?.optInt("cancelar") ?: 0
+                    BotaoPrimario(t("Cancelar as %lld ordens", ordens), ligado = ordens > 0, carregando = ocupado) {
                         val plano = c?.optString("plano") ?: return@BotaoPrimario
                         confirmar("ordens.renovarTodas.cancelar", JSONObject().put("plano", plano), t("Cancelar as ordens"),
                                   t("Para cancelar as ordens de %@, digite a passphrase. Depois vem a biometria ou o PIN, como sempre.",
@@ -298,21 +352,18 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
                                   t("O cancelamento não saiu. A ordem continua aberta."))
                     }
                 }
-                "esperando" -> {
-                    if ((atual?.optJSONObject("espera")?.optInt("cowAbertas") ?: 0) > 0) {
-                        BotaoSecundario(t("Cancelar na CoW de novo"), ligado = !ocupado) { passo("ordens.renovarTodas.cowDeNovo") }
-                    }
-                    BotaoTerciario(t("Fechar e avisar depois"), Modifier.fillMaxWidth()) { if (!presa) fechar() }
+                "andamento" -> if (podeFecharNoAndamento) {
+                    BotaoTerciario(t("Fechar e avisar depois"), Modifier.fillMaxWidth()) { fecharEAvisar() }
                 }
                 "criar" -> {
                     val c = atual?.optJSONObject("criacao")
-                    val ordens = c?.optJSONArray("ordens")?.length() ?: 0
+                    val novas = c?.optInt("novas") ?: 0
                     val precisaPreco = c?.opcional("aceitePreco") != null
                     val precisaDuas = c?.opcional("aceiteDuas") != null
-                    BotaoPrimario(if (ordens == 1) t("Criar a ordem nova") else t("Criar as %lld ordens novas", ordens),
-                                  ligado = ordens > 0 && (!precisaPreco || aceitePreco) && (!precisaDuas || aceiteDuas), carregando = ocupado) {
+                    BotaoPrimario(t("Criar as %lld ordens novas", novas),
+                                  ligado = novas > 0 && (!precisaPreco || aceitePreco) && (!precisaDuas || aceiteDuas), carregando = ocupado) {
                         val plano = c?.optString("plano") ?: return@BotaoPrimario
-                        // As marcas vao pelo id da antiga de cada ordem abaixo do preco: o nucleo confere que todas estao aqui.
+                        // As marcas vao pelo id de cada linha abaixo do preco: o nucleo confere que todas estao aqui.
                         val aceites = if (precisaPreco && aceitePreco) c?.optJSONArray("abaixo") ?: JSONArray() else JSONArray()
                         confirmar("ordens.renovarTodas.criar",
                                   JSONObject().put("plano", plano).put("aceites", aceites).put("duas", precisaDuas && aceiteDuas),
@@ -332,123 +383,321 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
     }
 }
 
+// MARK: As pecas
+
+/**
+ * As logos das moedas do lote em laco suave (nota 8 do Kit): cada uma sobe e desce um pouco, uma depois da outra. Com o
+ * movimento reduzido, paradas.
+ */
 @Composable
-private fun ColumnScope.ListaDoLote(titulo: String, linhas: JSONArray?) {
-    if (linhas == null || linhas.length() == 0) return
+private fun LogosDoLote(moedas: JSONArray?, tamanho: androidx.compose.ui.unit.Dp = 44.dp) {
+    val lista = (0 until (moedas?.length() ?: 0)).mapNotNull { moedas?.optJSONObject(it)?.let(::AtivoDaTroca) }.take(6)
+    val parado = movimentoReduzido()
+    val tempo by relogio(parado)
+    if (lista.isEmpty()) {
+        Girando(Paleta.tintaSuave, 22.dp)
+        return
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy((-10).dp), verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.height(tamanho + 16.dp)) {
+        lista.forEachIndexed { indice, ativo ->
+            val fase = if (parado) 0f else sin((tempo * 2f * PI.toFloat() / 1.6f) - indice * 0.7f)
+            LogoDaMoeda(ativo.coingecko, ativo.simbolo, tamanho, modifier = Modifier.offset(y = (fase * 6f).dp),
+                        rede = ativo.rede, redeCoingecko = ativo.redeCoingecko, naoConferido = !ativo.conferido)
+        }
+    }
+}
+
+/** As duas logos da ordem: a vendida (com a rede) e, menor, a comprada no canto, como a linha da lista de ordens abertas. */
+@Composable
+internal fun LogosDoPar(vende: AtivoDaTroca?, compra: AtivoDaTroca?, rede: String?, redeCoingecko: String?) {
+    Box(Modifier.width(if (compra != null) 46.dp else 36.dp).height(36.dp)) {
+        LogoDaMoeda(vende?.coingecko, vende?.simbolo ?: "?", 36.dp, rede = rede, redeCoingecko = redeCoingecko,
+                    naoConferido = vende?.conferido != true)
+        if (compra != null) {
+            LogoDaMoeda(compra.coingecko, compra.simbolo, 20.dp, modifier = Modifier.align(Alignment.TopEnd),
+                        naoConferido = !compra.conferido)
+        }
+    }
+}
+
+/** Uma linha de ordem do lote: a mesma da lista de ordens abertas (`LinhaDaOrdemAberta`), as duas logos, os mesmos tamanhos. */
+@Composable
+private fun LinhaDoLote(l: JSONObject) {
+    val vende = l.optJSONObject("vende")?.let(::AtivoDaTroca)
+    val compra = l.optJSONObject("compra")?.let(::AtivoDaTroca)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = Altura.linha).padding(vertical = Espaco.xxs),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.sm),
+    ) {
+        LogosDoPar(vende, compra, l.optString("rede").ifEmpty { null }, l.optString("redeCoingecko").ifEmpty { null })
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(l.optString("titulo"), style = estilo(Tipo.linha), color = Paleta.tinta)
+            l.opcional("detalhe")?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave) }
+            l.opcional("preco")?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave, maxLines = 1) }
+            l.opcional("nota")?.let {
+                Text(it, style = estilo(Tipo.nota), color = if (l.optBoolean("cautela")) Paleta.cautela else Paleta.tintaApagada)
+            }
+        }
+        if (l.has("vence") && !l.isNull("vence")) {
+            Text(vencimento(l.optDouble("vence").toLong()), style = estilo(Tipo.nota), color = Paleta.tintaSuave, textAlign = TextAlign.End)
+        }
+    }
+}
+
+/** Ate 5 linhas e "Ver todas (N)" (nota 7 do Kit). */
+@Composable
+private fun LinhasDoLote(linhas: JSONArray?, limite: Int = 5) {
+    val total = linhas?.length() ?: 0
+    if (total == 0) return
+    var todas by remember(linhas) { mutableStateOf(false) }
+    Column {
+        for (i in 0 until if (todas) total else minOf(total, limite)) linhas?.optJSONObject(i)?.let { LinhaDoLote(it) }
+        if (!todas && total > limite) {
+            Text(t("Ver todas (%lld)", total), style = estilo(Tipo.acao), color = Paleta.tinta,
+                 modifier = Modifier.clickable { todas = true }.padding(vertical = Espaco.sm))
+        }
+    }
+}
+
+@Composable
+private fun TituloDaSecao(titulo: String, conta: String? = null) {
+    Row(Modifier.fillMaxWidth().padding(top = Espaco.xs), verticalAlignment = Alignment.CenterVertically) {
+        Text(titulo, style = estilo(Tipo.cabecalho), color = Paleta.tinta, modifier = Modifier.weight(1f))
+        conta?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave) }
+    }
+}
+
+private fun ordens(n: Int) = t("%lld ordens", n)
+
+// MARK: As etapas
+
+@Composable
+private fun ColumnScope.RevisaoDoCancelamentoEmLote(c: JSONObject) {
+    Text(t("As ordens antigas de todas as redes são canceladas numa confirmação só: as da CoW por assinatura, sem taxa; as da 1inch numa transação por rede, com a taxa da rede. Assim que a rede confirmar cada cancelamento, as novas aparecem para você conferir e criar."),
+         style = estilo(Tipo.corpo), color = Paleta.tintaSuave)
+    // As contas em ORDENS (nota 9 do Kit).
+    Cartao {
+        val linhas = mutableListOf(t("Cancelar") to ordens(c.optInt("cancelar")), t("Criar") to ordens(c.optInt("novas")))
+        if (c.optInt("ficam") > 0) linhas += t("Ficam como estão") to ordens(c.optInt("ficam"))
+        if (c.optInt("adotadas") > 0) linhas += t("Já canceladas, só falta criar") to ordens(c.optInt("adotadas"))
+        LinhasDeRotuloEValor(linhas)
+    }
+    val redes = c.optJSONArray("redes") ?: JSONArray()
+    for (i in 0 until redes.length()) {
+        val rede = redes.optJSONObject(i) ?: continue
+        Column(verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
+            TituloDaSecao(rede.optString("nome"), ordens(rede.optInt("cancelar")))
+            val partes = mutableListOf<String>()
+            if (rede.optInt("cancelarCoW") > 0) partes += "CoW: " + ordens(rede.optInt("cancelarCoW")) + " · " + t("sem taxa")
+            if (rede.optInt("cancelarUmInch") > 0) partes += "1inch: " + ordens(rede.optInt("cancelarUmInch")) +
+                (rede.opcional("taxaUmInch")?.let { " · " + t("até %@", it) } ?: "")
+            if (partes.isNotEmpty()) Text(partes.joinToString(" · "), style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+            LinhasDoLote(rede.optJSONArray("linhas"))
+        }
+    }
+    val falharam = c.optJSONArray("falharam") ?: JSONArray()
+    for (i in 0 until falharam.length()) {
+        val rede = falharam.optJSONObject(i) ?: continue
+        Text(t("%@: não foi possível montar. %@ Nada desta rede é cancelado.", rede.optString("nome"), rede.optString("motivo")), style = estilo(Tipo.nota), color = Paleta.cautela)
+    }
+    GruposDeFora(c.optJSONArray("grupos"))
+}
+
+/** "Ficam como estão" agrupado pelo motivo (nota 7 do Kit): o motivo uma vez, a conta em ordens, ate 5 linhas e "Ver todas". */
+@Composable
+private fun GruposDeFora(grupos: JSONArray?) {
+    if (grupos == null || grupos.length() == 0) return
     Column(verticalArrangement = Arrangement.spacedBy(Espaco.sm)) {
-        Text(titulo, style = estilo(Tipo.rotulo), color = Paleta.tintaApagada)
-        for (i in 0 until linhas.length()) {
-            val linha = linhas.optJSONObject(i) ?: continue
+        TituloDaSecao(t("Ficam como estão"))
+        for (i in 0 until grupos.length()) {
+            val grupo = grupos.optJSONObject(i) ?: continue
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(linha.optString("titulo"), style = estilo(Tipo.linha), color = Paleta.tinta)
-                Text(linha.optString("detalhe"), style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+                Text(grupo.optString("motivo"), style = estilo(Tipo.corpo), color = Paleta.tinta)
+                Text(ordens(grupo.optInt("ordens")), style = estilo(Tipo.nota), color = Paleta.tintaApagada)
+                LinhasDoLote(grupo.optJSONArray("linhas"))
             }
         }
     }
 }
 
 @Composable
-private fun ColumnScope.RevisaoDoCancelamentoEmLote(c: JSONObject) {
-    Text(t("Primeiro, as ordens antigas são canceladas: as da CoW numa assinatura só, sem taxa; as da 1inch numa transação só, com a taxa da rede. Depois de a rede provar que nenhuma executou, as novas são criadas, numa confirmação."),
-         style = estilo(Tipo.corpo), color = Paleta.tintaSuave)
-    c.optJSONObject("rede")?.let { rede ->
-        Cartao {
-            Text(rede.optString("nome"), style = estilo(Tipo.cabecalho), color = Paleta.tinta, modifier = Modifier.padding(bottom = Espaco.xs))
-            val linhas = mutableListOf<Pair<String, String>>()
-            if (rede.optInt("cancelarCoW") > 0) linhas += t("Cancelar na CoW") to t("%lld · sem taxa", rede.optInt("cancelarCoW"))
-            if (rede.optInt("cancelarUmInch") > 0) linhas += t("Cancelar na 1inch") to t("%lld · até %@", rede.optInt("cancelarUmInch"), rede.opcional("taxaUmInch") ?: "")
-            if (rede.optInt("criarCoW") > 0) linhas += t("Criar na CoW") to "${rede.optInt("criarCoW")}"
-            if (rede.optInt("criarUmInch") > 0) linhas += t("Criar na 1inch") to "${rede.optInt("criarUmInch")}"
-            if (rede.optInt("criarNasDuas") > 0) linhas += t("Criar nas duas") to "${rede.optInt("criarNasDuas")}"
-            if (rede.optInt("gemeas") > 0) linhas += t("Com o prazo da que fica") to "${rede.optInt("gemeas")}"
-            if (rede.optInt("trintaDias") > 0) linhas += t("Prazo de 30 dias") to "${rede.optInt("trintaDias")}"
-            if (rede.optInt("naoMudam") > 0) linhas += t("Não mudam") to "${rede.optInt("naoMudam")}"
-            LinhasDeRotuloEValor(linhas)
+private fun ColumnScope.AndamentoDoLote(a: JSONObject, moedas: JSONArray?) {
+    val provando = a.optString("fase") == "provando"
+    Column(Modifier.fillMaxWidth().padding(vertical = Espaco.md), horizontalAlignment = Alignment.CenterHorizontally,
+           verticalArrangement = Arrangement.spacedBy(Espaco.md)) {
+        LogosDoLote(moedas, 36.dp)
+        Text(if (provando) t("Conferindo os cancelamentos") else t("Cancelando as ordens"),
+             style = estilo(Tipo.corpo), color = Paleta.tinta, textAlign = TextAlign.Center)
+        if (provando) {
+            Text(t("Confirmando: %@ de %@", "${a.optInt("provadas")}", "${a.optInt("provadas") + a.optInt("esperando")}"),
+                 style = estilo(Tipo.nota), color = Paleta.tintaSuave, textAlign = TextAlign.Center)
+            // A barra da espera: ate o teto de 3 minutos, depois as prontas seguem e o resto fica para depois.
+            val fracao = (a.optInt("segundos").toFloat() / maxOf(a.optInt("teto"), 1)).coerceIn(0f, 1f)
+            Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(Paleta.trilho)) {
+                Box(Modifier.fillMaxWidth(fracao).fillMaxHeight().clip(CircleShape).background(Paleta.acento))
+            }
+            if (a.optBoolean("podeFechar")) {
+                Text(t("Pode fechar: o app avisa quando der para criar as novas."), style = estilo(Tipo.nota), color = Paleta.tintaApagada,
+                     textAlign = TextAlign.Center)
+            }
         }
     }
-    ListaDoLote(t("Ficam como estão"), c.optJSONArray("deFora"))
-}
-
-@Composable
-private fun ColumnScope.EsperaDoLote(e: JSONObject) {
-    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
-        Girando(Paleta.tintaSuave, 18.dp, Modifier.padding(top = 2.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
-            Text(t("Conferindo na rede que as ordens foram canceladas e que nenhuma executou."), style = estilo(Tipo.corpo), color = Paleta.tinta)
-            Text(t("Leva até uns %lld minutos. Pode fechar: o app pergunta quando der para criar as novas.", e.optInt("minutos")),
-                 style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+    val redes = a.optJSONArray("redes") ?: JSONArray()
+    Cartao {
+        for (i in 0 until redes.length()) {
+            val rede = redes.optJSONObject(i) ?: continue
+            val estado = rede.optString("estado")
+            Row(Modifier.fillMaxWidth().heightIn(min = Altura.linhaCompacta), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
+                Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) {
+                    when (estado) {
+                        "pronto" -> Box(Modifier.size(10.dp).clip(CircleShape).background(Paleta.alta))
+                        "falhou" -> Box(Modifier.size(10.dp).clip(CircleShape).background(Paleta.baixa))
+                        else -> Girando(Paleta.tintaSuave, 18.dp)
+                    }
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(rede.optString("nome"), style = estilo(Tipo.linha), color = Paleta.tinta)
+                    Text(rede.optString("texto"), style = estilo(Tipo.nota),
+                         color = if (estado == "falhou") Paleta.cautela else Paleta.tintaSuave)
+                }
+                if (rede.optInt("ordens") > 0) Text(ordens(rede.optInt("ordens")), style = estilo(Tipo.nota), color = Paleta.tintaApagada)
+            }
         }
     }
-    e.optJSONObject("rede")?.let { rede ->
-        Cartao {
-            Text(rede.optString("nome"), style = estilo(Tipo.cabecalho), color = Paleta.tinta, modifier = Modifier.padding(bottom = Espaco.xs))
-            val linhas = mutableListOf(t("Provadas") to "${rede.optInt("provadas")}", t("Esperando") to "${rede.optInt("esperando")}")
-            if (rede.optInt("sairam") > 0) linhas += t("Saíram do lote") to "${rede.optInt("sairam")}"
-            LinhasDeRotuloEValor(linhas)
-        }
-    }
-    val abertas = e.optInt("cowAbertas")
-    if (abertas > 0) {
-        Text(t("A CoW ainda mostra %lld ordem(ns) aberta(s). Sem o cancelamento, nada é criado no lugar delas.", abertas),
-             style = estilo(Tipo.nota), color = Paleta.cautela)
-    }
-    val avisos = e.optJSONArray("avisos")
+    val avisos = a.optJSONArray("avisos")
     for (i in 0 until (avisos?.length() ?: 0)) Text(avisos!!.optString(i), style = estilo(Tipo.nota), color = Paleta.cautela)
 }
 
 @Composable
 private fun ColumnScope.RevisaoDasNovas(c: JSONObject, aceitePreco: Boolean, aoMarcarPreco: (Boolean) -> Unit, aceiteDuas: Boolean,
                                          aoMarcarDuas: (Boolean) -> Unit, habilitado: Boolean) {
-    Text(t("Os cancelamentos foram provados na %@. Confira as ordens novas: cada uma vende o que restava, pelo mesmo mínimo.", c.optString("rede")),
+    Text(t("Os cancelamentos foram confirmados na rede. Confira as ordens novas: cada uma vende o que restava, pelo mesmo mínimo."),
          style = estilo(Tipo.corpo), color = Paleta.tintaSuave)
-    val ordens = c.optJSONArray("ordens") ?: JSONArray()
-    for (i in 0 until ordens.length()) {
-        val ordem = ordens.optJSONObject(i) ?: continue
-        Cartao {
-            Text(ordem.optString("vende"), style = estilo(Tipo.linha), color = Paleta.tinta, modifier = Modifier.padding(bottom = Espaco.xs))
-            LinhasDeRotuloEValor(listOf(
-                t("Mínimo") to ordem.optString("minimo"),
-                t("Preço") to ordem.optString("preco"),
-                t("Livro") to ordem.optString("livros"),
-                t("Prazo") to ordem.optString("prazo"),
-            ))
-            if (ordem.optBoolean("abaixo")) {
-                Text(t("Abaixo do preço de agora"), style = estilo(Tipo.rotulo), color = Paleta.cautela, modifier = Modifier.padding(top = Espaco.xs))
+    val redes = c.optJSONArray("redes") ?: JSONArray()
+    for (i in 0 until redes.length()) {
+        val rede = redes.optJSONObject(i) ?: continue
+        Column(verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
+            TituloDaSecao(rede.optString("nome"), t("%lld ordens novas", rede.optInt("novas")))
+            val lista = rede.optJSONArray("ordens") ?: JSONArray()
+            var todas by remember(lista) { mutableStateOf(false) }
+            for (j in 0 until if (todas) lista.length() else minOf(lista.length(), 5)) {
+                val ordem = lista.optJSONObject(j) ?: continue
+                ordem.optJSONObject("linha")?.let { LinhaDoLote(it) }
+                if (ordem.optBoolean("abaixo")) Text(t("Abaixo do preço de agora"), style = estilo(Tipo.rotulo), color = Paleta.cautela)
+                // Pentest de 15/12/2026, A4: os avisos do plano desta ordem, ja traduzidos pelo nucleo.
+                val avisos = ordem.optJSONArray("avisos") ?: JSONArray()
+                for (k in 0 until avisos.length()) Text(avisos.optString(k), style = estilo(Tipo.nota), color = Paleta.cautela)
             }
-            // Pentest de 15/12/2026, A4: os avisos do plano desta ordem, ja traduzidos pelo nucleo.
-            val avisos = ordem.optJSONArray("avisos") ?: JSONArray()
-            for (j in 0 until avisos.length()) {
-                Text(avisos.optString(j), style = estilo(Tipo.nota), color = Paleta.cautela, modifier = Modifier.padding(top = Espaco.xs))
+            if (!todas && lista.length() > 5) {
+                Text(t("Ver todas (%lld)", lista.length()), style = estilo(Tipo.acao), color = Paleta.tinta,
+                     modifier = Modifier.clickable { todas = true }.padding(vertical = Espaco.sm))
+            }
+            if (rede.optInt("mais") > 0) {
+                Text(t("Depois destas, mais %lld na confirmação seguinte.", rede.optInt("mais")), style = estilo(Tipo.nota), color = Paleta.tintaSuave)
             }
         }
     }
-    val mais = c.optInt("mais")
-    if (mais > 0) Text(t("Depois destas, mais %lld na confirmação seguinte.", mais), style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+    if (c.optInt("esperando") > 0) {
+        Text(t("Ainda confirmando o cancelamento") + ": " + ordens(c.optInt("esperando")) + ". " +
+             t("O cancelamento ainda não foi confirmado. O app pergunta quando der para criar a nova."),
+             style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+    }
     c.opcional("aceitePreco")?.let { Aceite(aceitePreco, it, habilitado = habilitado, aoMudar = aoMarcarPreco) }
     c.opcional("aceiteDuas")?.let { Aceite(aceiteDuas, it, habilitado = habilitado, aoMudar = aoMarcarDuas) }
-    ListaDoLote(t("Não entram agora"), c.optJSONArray("deFora"))
+    val deFora = c.optJSONArray("deFora")
+    if ((deFora?.length() ?: 0) > 0) {
+        TituloDaSecao(t("Não entram agora"))
+        LinhasDoLote(deFora)
+    }
 }
 
 @Composable
 private fun ColumnScope.EnvioDoLote(e: JSONObject) {
     val feitas = e.optInt("feitas")
     val total = maxOf(e.optInt("total"), 1)
+    Text(t("Criando: %@ de %@", "$feitas", "${e.optInt("total")}"), style = estilo(Tipo.cabecalho), color = Paleta.tinta)
     // A barra do andamento: o trilho e o acento, sem cor nova.
     Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(Paleta.trilho)) {
         Box(Modifier.fillMaxWidth(feitas.coerceIn(0, total).toFloat() / total).fillMaxHeight().clip(CircleShape).background(Paleta.acento))
     }
-    Text(t("%lld de %lld", feitas, e.optInt("total")), style = estilo(Tipo.corpo), color = Paleta.tintaSuave)
-    ListaDoLote(t("Ordens"), e.optJSONArray("linhas"))
+    val redes = e.optJSONArray("redes") ?: JSONArray()
+    Cartao {
+        LinhasDeRotuloEValor((0 until redes.length()).mapNotNull { redes.optJSONObject(it) }.map { rede ->
+            rede.optString("nome") to "${rede.optInt("feitas")}/${rede.optInt("total")}"
+        })
+    }
+    LinhasDoLote(e.optJSONArray("linhas"), limite = 8)
 }
 
 @Composable
 private fun ColumnScope.ResumoDoLote(r: JSONObject) {
-    ListaDoLote(t("Criadas"), r.optJSONArray("criadas"))
-    ListaDoLote(t("Recusadas"), r.optJSONArray("recusadas"))
-    ListaDoLote(t("Não enviadas"), r.optJSONArray("naoEnviadas"))
-    if ((r.optJSONArray("recusadas")?.length() ?: 0) > 0 || (r.optJSONArray("naoEnviadas")?.length() ?: 0) > 0) {
-        // Correcao I (14/12/2026): nem toda linha daqui tem a antiga cancelada (as que sairam do lote, as gemeas sem antiga).
-        Text(t("Cada linha diz o que aconteceu com a ordem antiga. Onde ela já foi cancelada, o app pergunta de novo se quer criar a nova; nada é criado sem você."),
-             style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+    // Nota 6 do Kit: no topo, o resultado.
+    val estado = r.optString("estado")
+    val (cor, fundo) = when (estado) {
+        "ok" -> Paleta.alta to Paleta.altaFundo
+        "parcial" -> Paleta.cautela to Paleta.cautelaFundo
+        else -> Paleta.baixa to Paleta.baixaFundo
+    }
+    Column(Modifier.fillMaxWidth().padding(vertical = Espaco.md), horizontalAlignment = Alignment.CenterHorizontally,
+           verticalArrangement = Arrangement.spacedBy(Espaco.sm)) {
+        Box(Modifier.size(56.dp).clip(CircleShape).background(fundo), contentAlignment = Alignment.Center) {
+            Text(if (estado == "ok") "✓" else if (estado == "parcial") "!" else "×", style = estilo(Tipo.titulo), color = cor)
+        }
+        Text(if (r.optInt("recriadas") == 0) t("Nenhuma ordem foi recriada") else t("%@ de %@ ordens recriadas", "${r.optInt("recriadas")}", "${r.optInt("total")}"), style = estilo(Tipo.titulo), color = Paleta.tinta,
+             textAlign = TextAlign.Center)
+    }
+    Cartao {
+        val linhas = mutableListOf(t("Canceladas") to ordens(r.optInt("canceladas")), t("Criadas") to ordens(r.optInt("recriadas")))
+        if (r.optInt("ficaram") > 0) linhas += t("Ficam como estão") to ordens(r.optInt("ficaram"))
+        if (r.optInt("esperando") > 0) linhas += t("Ainda confirmando o cancelamento") to ordens(r.optInt("esperando"))
+        LinhasDeRotuloEValor(linhas)
+    }
+    val redes = r.optJSONArray("redes") ?: JSONArray()
+    if (redes.length() > 1) {
+        Cartao {
+            LinhasDeRotuloEValor((0 until redes.length()).mapNotNull { redes.optJSONObject(it) }.map { rede ->
+                rede.optString("nome") to t("Criadas") + ": " + "${rede.optInt("recriadas")}/${rede.optInt("canceladas")}"
+            })
+        }
+    }
+    val falhas = r.optJSONArray("falhas")
+    if ((falhas?.length() ?: 0) > 0) {
+        Column(verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
+            TituloDaSecao(t("Não criadas"), ordens((0 until falhas!!.length()).sumOf { falhas.optJSONObject(it)?.optInt("ordens") ?: 0 }))
+            LinhasDoLote(falhas)
+            // Correcao I (14/12/2026): nem toda linha daqui tem a antiga cancelada (as que sairam do lote, as gemeas sem antiga).
+            Text(t("Cada linha diz o que aconteceu com a ordem antiga. Onde ela já foi cancelada, o app pergunta de novo se quer criar a nova; nada é criado sem você."),
+                 style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+        }
+    }
+    val criadas = r.optJSONArray("criadas")
+    if ((criadas?.length() ?: 0) > 0) {
+        Column(verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
+            TituloDaSecao(t("Criadas"), ordens(r.optInt("recriadas")))
+            LinhasDoLote(criadas)
+        }
+    }
+}
+
+/**
+ * A faixa fixa no alto da lista de ordens abertas (nota 4 do Kit): "N ordens canceladas esperando ser recriadas" e "Criar agora",
+ * que abre o lote na criacao (ou no andamento, se alguma ainda espera a prova). Relida com a lista, de 6 em 6 s.
+ */
+@Composable
+internal fun FaixaDeRecriar(recriar: JSONObject?) {
+    val n = recriar?.optInt("ordens") ?: 0
+    if (n <= 0 || RenovarTodas.abertas > 0) return
+    val antigas = recriar?.optJSONArray("antigas") ?: JSONArray()
+    Row(Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).background(Paleta.cautelaFundo)
+            .padding(horizontal = Espaco.md, vertical = Espaco.sm),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
+        Text(t("%lld ordens canceladas esperando ser recriadas", n), style = estilo(Tipo.nota), color = Paleta.tinta, modifier = Modifier.weight(1f))
+        Box(Modifier.height(34.dp).clip(CircleShape).background(Paleta.acento)
+                .clickable { RenovarTodas.retomar((0 until antigas.length()).map { antigas.optString(it) }) }
+                .padding(horizontal = Espaco.md), contentAlignment = Alignment.Center) {
+            Text(t("Criar agora"), style = estilo(Tipo.rotulo), color = Paleta.sobreAcento)
+        }
     }
 }

@@ -439,6 +439,8 @@ class LinhaDaOrdem(j: JSONObject) {
     val redeNome: String = j.getString("redeNome")
     val redeCoingecko: String = j.getString("redeCoingecko")
     val vende: AtivoDaTroca? = j.optJSONObject("vende")?.let(::AtivoDaTroca)
+    /** O ativo comprado: a segunda logo da linha (16/12/2026, a mesma linha do "Renovar todas"). */
+    val compra: AtivoDaTroca? = j.optJSONObject("compra")?.let(::AtivoDaTroca)
     val titulo: String = j.getString("titulo")
     val tituloCurto: String = j.getString("tituloCurto")
     val detalhe: String = j.getString("detalhe")
@@ -519,6 +521,8 @@ class RetratoDasOrdens(j: JSONObject) {
     val esperaDeRenovar: String? = j.opcional("esperaDeRenovar")
     /** Item 4: "A autorizacao ficou valendo", depois de uma ordem sair da lista. */
     val sobras: List<LinhaDaAutorizacao> = j.optJSONArray("sobras")?.objetos()?.map(::LinhaDaAutorizacao) ?: emptyList()
+    /** "Renovar todas" (16/12/2026): a faixa fixa "N ordens canceladas esperando ser recriadas" (ordens e antigas); nula sem nenhuma. */
+    val recriar: JSONObject? = j.optJSONObject("recriar")
 }
 
 /** O livro das ordens abertas, lido pelo nucleo; uma ordem criada ou cancelada pede leitura nova. */
