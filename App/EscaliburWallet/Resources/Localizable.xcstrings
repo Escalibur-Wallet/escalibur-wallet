@@ -17641,6 +17641,82 @@
         }
       }
     },
+    "A 1inch está limitando as chamadas agora. As ordens esperam aqui e seguem sozinhas quando ela liberar." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تحدّ 1inch من الطلبات الآن. تنتظر الأوامر هنا وتتابع تلقائيًا عندما يُرفع الحد."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch begrenzt gerade die Anfragen. Die Orders warten hier und gehen von selbst weiter, sobald es wieder frei ist."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch is limiting requests right now. The orders wait here and continue on their own when it frees up."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch está limitando las solicitudes ahora. Las órdenes esperan aquí y siguen solas cuando se libere."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch limite les requêtes en ce moment. Les ordres attendent ici et reprennent d’eux-mêmes quand elle se libère."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch अभी अनुरोधों को सीमित कर रहा है। ऑर्डर यहीं इंतज़ार करते हैं और उसके खुलते ही अपने आप आगे बढ़ते हैं।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch sedang membatasi permintaan saat ini. Order menunggu di sini dan lanjut sendiri saat sudah longgar."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inchが現在リクエストを制限しています。注文はここで待機し、解除されると自動で進みます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch가 지금 요청을 제한하고 있습니다. 주문은 여기서 기다렸다가 풀리면 자동으로 진행됩니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch şu anda istekleri sınırlıyor. Emirler burada bekler ve sınır kalkınca kendiliğinden devam eder."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch đang giới hạn yêu cầu lúc này. Các lệnh chờ ở đây và tự tiếp tục khi được giải phóng."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch 目前正在限制请求。订单会在这里等待，解除后自动继续。"
+          }
+        }
+      }
+    },
     "A 1inch executou primeiro. Esta ficou sem saldo para executar; cancele para tirar da lista." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -25640,82 +25716,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "代币授权先执行，兑换紧随其后，二者是不同的交易。如果兑换未完成，授权仍然有效，仅限此金额，且仅对此兑换的合约有效。"
-          }
-        }
-      }
-    },
-    "A autorização fica no valor das ordens abertas quando a rede confirmar." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يبقى الإذن عند مبلغ الأوامر المفتوحة عندما تؤكد الشبكة."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Die Freigabe bleibt beim Betrag der offenen Orders, sobald das Netzwerk bestätigt."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The approval stays at the open orders' amount once the network confirms."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La autorización queda en el valor de las órdenes abiertas cuando la red confirme."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L'autorisation reste au montant des ordres ouverts dès que le réseau confirme."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "नेटवर्क की पुष्टि होते ही अनुमति खुले ऑर्डर की राशि पर रहेगी।"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Izin tetap di jumlah order terbuka setelah jaringan mengonfirmasi."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ネットワークが確認すると、承認は未約定の注文の額になります。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "네트워크가 확인하면 승인은 열린 주문의 금액으로 남습니다."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ağ onayladığında onay, açık emirlerin tutarında kalır."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Khi mạng xác nhận, quyền cho phép giữ ở mức của các lệnh đang mở."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "网络确认后，授权将保留为未成交订单的额度。"
           }
         }
       }
@@ -71226,164 +71226,6 @@
         }
       }
     },
-    "As ordens abertas ficaram sem autorização." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "أصبحت الأوامر المفتوحة بلا إذن."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Die offenen Orders haben keine Freigabe mehr."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The open orders were left without approval."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Las órdenes abiertas se quedaron sin autorización."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Les ordres ouverts sont restés sans autorisation."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "खुले ऑर्डर बिना अनुमति के रह गए।"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Order terbuka jadi tanpa izin."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未約定の注文の承認がなくなりました。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "미체결 주문에 승인이 없는 상태입니다."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Açık emirler onaysız kaldı."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Các lệnh đang mở không còn quyền."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未成交订单已没有授权。"
-          }
-        }
-      }
-    },
-    "As ordens abertas usam %@, e %@ só pode gastar %@. Autorizar custa a taxa de uma transação." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تستخدم الأوامر المفتوحة %1$@، ولا يستطيع %2$@ إنفاق سوى %3$@. منح الإذن يكلف رسوم معاملة واحدة."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Die offenen Orders nutzen %1$@, und %2$@ darf nur %3$@ ausgeben. Die Freigabe kostet die Gebühr einer Transaktion."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The open orders use %1$@, and %2$@ can only spend %3$@. Approving costs one transaction fee."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Las órdenes abiertas usan %1$@, y %2$@ solo puede gastar %3$@. Autorizar cuesta la comisión de una transacción."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Les ordres ouverts utilisent %1$@, et %2$@ ne peut dépenser que %3$@. Autoriser coûte les frais d'une transaction."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "खुले ऑर्डर %1$@ इस्तेमाल करते हैं, और %2$@ सिर्फ़ %3$@ खर्च कर सकता है। अनुमति देने में एक ट्रांज़ैक्शन का शुल्क लगता है।"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Order terbuka memakai %1$@, dan %2$@ hanya bisa memakai %3$@. Memberi izin dikenai biaya satu transaksi."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未約定の注文は %1$@ を使いますが、%2$@ が使えるのは %3$@ だけです。承認には1回分の取引手数料がかかります。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "미체결 주문은 %1$@를 쓰는데, %2$@는 %3$@만 쓸 수 있습니다. 승인에는 거래 수수료 한 번이 듭니다."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "As ordens abertas usam %1$@, e %2$@ só pode gastar %3$@. Autorizar custa a taxa de uma transação."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Açık emirler %1$@ kullanıyor, %2$@ ise yalnızca %3$@ harcayabiliyor. Onay vermek bir işlem ücretine mal olur."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Các lệnh đang mở dùng %1$@, còn %2$@ chỉ được chi %3$@. Cấp quyền tốn phí của một giao dịch."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未成交订单使用 %1$@，而 %2$@ 只能动用 %3$@。授权需要支付一笔交易的费用。"
-          }
-        }
-      }
-    },
     "As ordens são assinadas juntas na Escalibur Cold, cada uma com a sua sequência. Nada vai para a rede antes de todas as assinaturas voltarem conferidas, e elas saem na ordem da lista." : {
       "localizations" : {
         "ar" : {
@@ -76573,82 +76415,6 @@
         }
       }
     },
-    "Autorizando" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "جارٍ منح الإذن"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Wird freigegeben"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Approving"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Autorizando"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Autorisation en cours"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "अनुमति दी जा रही है"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Memberi izin"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "承認中"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "승인 중"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Onay veriliyor"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Đang cấp quyền"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在授权"
-          }
-        }
-      }
-    },
     "Autorizando o token" : {
       "localizations" : {
         "ar" : {
@@ -76721,82 +76487,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在授权代币"
-          }
-        }
-      }
-    },
-    "Autorizar" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "منح الإذن"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Freigeben"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Approve"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Autorizar"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Autoriser"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "अनुमति दें"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Izinkan"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "承認"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "승인"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Onay ver"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cấp quyền"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "授权"
           }
         }
       }
@@ -77481,82 +77171,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "授权已减少"
-          }
-        }
-      }
-    },
-    "Autorização refeita" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تمت استعادة الإذن"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Freigabe wiederhergestellt"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Approval restored"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Autorización restablecida"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Autorisation rétablie"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "अनुमति फिर से दी गई"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Izin dipulihkan"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "承認を戻しました"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "승인이 복구됨"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Onay geri verildi"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Đã khôi phục quyền"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "授权已恢复"
           }
         }
       }
@@ -264746,6 +264360,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在准备检查"
+          }
+        }
+      }
+    },
+    "Preparando as ordens novas" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "جارٍ تجهيز الأوامر الجديدة"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Neue Orders werden vorbereitet"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preparing the new orders"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preparando las órdenes nuevas"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Préparation des nouveaux ordres"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नए ऑर्डर तैयार किए जा रहे हैं"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Menyiapkan order baru"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しい注文を準備しています"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "새 주문을 준비하는 중"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yeni emirler hazırlanıyor"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang chuẩn bị các lệnh mới"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备新订单"
           }
         }
       }
