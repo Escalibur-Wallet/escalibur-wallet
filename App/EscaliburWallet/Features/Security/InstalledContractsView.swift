@@ -58,7 +58,7 @@ struct InstalledContractsView: View {
     private var wallet: WalletMeta? { session.selectedWallet }
 
     /// Onde o que se ve da cena comeca, em fracao da altura da tela (16/12/2026).
-    private static let sceneTop: CGFloat = 0.28
+    private static let sceneTop: CGFloat = 0.33
 
     /// As linhas so valem para a carteira que as conferiu.
     private func state(_ chainID: String) -> Row { rowsWallet == wallet?.id ? rows[chainID] ?? .idle : .idle }
@@ -101,20 +101,20 @@ struct InstalledContractsView: View {
         let phase = phase
         let buckets = buckets
         GeometryReader { area in
-            // A cena começa sempre na mesma altura da TELA, antes de conferir, conferindo e no resultado (pedido do dono,
-            // 16/12/2026: "tem que subir o conteudo dela um pouco", e o "conferindo" junto). Antes, o "antes de conferir" e o
-            // "conferindo" ficavam centrados no meio da tela (14/12/2026): baixos demais, e cada um numa altura, porque o texto
-            // de baixo tem tamanhos diferentes; o resultado comecava no alto. Agora o que se ve da cena (sem o vao de cima,
-            // `ContractSceneHeader.headroom`) comeca a 28% da altura da tela: o bloco de antes de conferir fica com o meio a
-            // uns 40% (o centro otico), e trocar de estado nao faz a cena nem o titulo pular. Respiro, e nao `offset`: com
-            // texto grande, o conteudo rola ate o fim, sem ficar embaixo do rodape.
+            // Antes de conferir e conferindo, a cena comeca na mesma altura da TELA (pedido do dono, 16/12/2026: "tem que subir
+            // o conteudo dela um pouco", e o "conferindo" junto). Antes, os dois ficavam centrados no meio da tela (14/12/2026):
+            // baixos demais, e cada um numa altura, porque o texto de baixo tem tamanhos diferentes. Agora o que se ve da cena
+            // (sem o vao de cima, `ContractSceneHeader.headroom`) comeca a 33% da altura da tela: o bloco de antes de conferir
+            // sobe uns 40 pt ("era pra subir so um pouco", 16/12/2026; a 28% tinha subido 84 pt e ficou alto demais), e passar
+            // de um ao outro nao faz a cena nem o titulo pular. O resultado, que e uma lista, continua comecando no alto.
+            // Respiro, e nao `offset`: com texto grande, o conteudo rola ate o fim, sem ficar embaixo do rodape.
             let top = UIScreen.main.bounds.height * Self.sceneTop - area.frame(in: .global).minY - ContractSceneHeader.headroom
             ScrollView {
                 VStack(spacing: 0) {
                     header(phase, buckets).padding(.horizontal, Space.gutter)
                     if phase == .result { results(buckets) }
                 }
-                .padding(.top, max(Space.xs, top))
+                .padding(.top, phase == .result ? Space.xs : max(Space.xs, top))
                 .padding(.bottom, phase == .result ? Space.xl : Space.xs)
                 .frame(maxWidth: .infinity, alignment: .top)
             }

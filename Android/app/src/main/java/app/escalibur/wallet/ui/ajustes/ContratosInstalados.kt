@@ -129,21 +129,22 @@ fun TelaDeContratosInstalados() {
         else -> null
     }
     TelaComBarra(aoVoltar = { Navegacao.fechar() }, rodape = rodape) { espaco ->
-        // A cena comeca sempre na mesma altura da TELA, antes de conferir, conferindo e no resultado (pedido do dono,
-        // 16/12/2026: "tem que subir o conteudo dela um pouco", e o "conferindo" junto; o mesmo do iOS). Antes, o "antes de
-        // conferir" e o "conferindo" ficavam centrados no meio da tela (14/12/2026): baixos demais, e cada um numa altura; o
-        // resultado comecava no alto. Agora o que se ve da cena (sem o vao de cima, o caminho do bloco na remocao) comeca a 28%
-        // da altura da tela: o bloco de antes de conferir fica com o meio a uns 40%, e trocar de estado nao faz a cena pular.
+        // Antes de conferir e conferindo, a cena comeca na mesma altura da TELA (pedido do dono, 16/12/2026: "tem que subir o
+        // conteudo dela um pouco", e o "conferindo" junto; o mesmo do iOS). Antes, os dois ficavam centrados no meio da tela
+        // (14/12/2026): baixos demais, e cada um numa altura. Agora o que se ve da cena (sem o vao de cima, o caminho do bloco na
+        // remocao) comeca a 33% da altura da tela: o bloco de antes de conferir sobe uns 40 pt ("era pra subir so um pouco";
+        // a 28% tinha subido 84 e ficou alto demais), e passar de um ao outro nao faz a cena pular. O resultado, que e uma
+        // lista, continua comecando no alto.
         val densidade = LocalDensity.current
         val alturaDaTela = LocalView.current.rootView.height.toFloat()
         var topoDaArea by remember { mutableFloatStateOf(0f) }
         val folgaDaCena = 156.dp - 6.dp * 17
-        val topo = with(densidade) { (alturaDaTela * 0.28f - topoDaArea).toDp() } - espaco.calculateTopPadding() - folgaDaCena
+        val topo = with(densidade) { (alturaDaTela * 0.33f - topoDaArea).toDp() } - espaco.calculateTopPadding() - folgaDaCena
         Column(
             Modifier.fillMaxSize()
                 .onGloballyPositioned { topoDaArea = it.positionInWindow().y }
                 .verticalScroll(rememberScrollState()).padding(espaco)
-                .padding(top = maxOf(Espaco.xs, topo), bottom = if (fase == "resultado") Espaco.xl else Espaco.xs),
+                .padding(top = if (fase == "resultado") Espaco.xs else maxOf(Espaco.xs, topo), bottom = if (fase == "resultado") Espaco.xl else Espaco.xs),
         ) {
             Column(Modifier.padding(horizontal = Espaco.margem)) {
                 when (fase) {
