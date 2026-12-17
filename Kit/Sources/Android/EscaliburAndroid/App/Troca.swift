@@ -1534,10 +1534,19 @@ final class Troca: @unchecked Sendable {
             await conferencia?.value
             // Fora da trava desta troca: a lista das ordens tem a dela.
             var igual: Date?
-            if case .limite(let r) = operacao, r.twinOf == nil, trava.withLock({ cancelarAntes == nil }) { igual = Self.ordemIgualAberta(r) }
+            // Revisao de 17/12/2026, L4: sem a lista desta rede lida (o app reaberto chega a revisao antes da primeira leitura, que
+            // sai um segundo depois), a falta da igual nao quer dizer nada. Uma leitura esperada ate 4 s; sem ela, a revisao diz
+            // que nao deu para conferir, em vez de calar.
+            var igualSemConferir = false
+            if case .limite(let r) = operacao, r.twinOf == nil, trava.withLock({ cancelarAntes == nil }) {
+                let lida = await Ordens.shared.esperarLista(rede: r.chain.id, teto: Self.esperaDaListaDaIgual)
+                igual = Self.ordemIgualAberta(r)
+                igualSemConferir = igual == nil && !lida
+            }
             trava.withLock {
                 guard rodada == numero, etapa == .montando else { return }
                 igualAbertaEm = igual
+                igualNaoConferida = igualSemConferir
                 if let motivo = naoConfere(novo) {
                     falhou(motivo)
                     return
@@ -1567,6 +1576,8 @@ final class Troca: @unchecked Sendable {
 
     /// Quanto tempo depois de criada uma ordem aberta igual ainda e dita na revisao da nova (item 5 de 17/12/2026).
     static let janelaDaIgual: TimeInterval = 30 * 60
+    /// L4: quanto a revisao espera pela lista das ordens desta rede, quando ela ainda nao foi lida, antes de conferir a igual.
+    static let esperaDaListaDaIgual: TimeInterval = 4
 
     /// A ordem aberta igual a nova (a mesma rede, venda, compra, valor e minimo, num dos livros pedidos), criada nos ultimos 30
     /// minutos, pela ultima leitura da lista desta carteira: quando a mais nova foi criada. Sem a lista lida, nil (nada a dizer
@@ -1732,6 +1743,9 @@ final class Troca: @unchecked Sendable {
     /// antes, que a tela deixou parada no ultimo passo, criou as duas): quando a mais nova delas foi criada. A revisao diz antes
     /// de assinar, e o dono escolhe seguir. nil: nenhuma igual.
     private var igualAbertaEm: Date?
+    /// L4 (revisao de 17/12/2026): a lista das ordens desta rede nao respondeu a tempo e nenhuma igual foi achada: a revisao diz
+    /// que nao deu para conferir, numa linha neutra, em vez de calar.
+    private var igualNaoConferida = false
     /// Pentest de 15/12/2026, F3 (como no iOS): a retomada de um registro de antes da A3 (a ordem nova sai na CoW separada da
     /// 1inch que fica aberta, `RenewBatchDriver.unpairs`): o aviso antes de assinar e a marca de "as duas podem executar",
     /// obrigatoria. Sai com cada revisao nova (`comecarRevisao`).
@@ -3347,6 +3361,8 @@ final class Troca: @unchecked Sendable {
             var epoca = ""
             /// Item 5 de 17/12/2026: ha quantos minutos foi criada a ordem aberta igual a esta (`ordemIgualAberta`). nil: nenhuma.
             var igualAbertaHaMinutos: Int? = nil
+            /// L4: a lista das ordens desta rede nao respondeu a tempo, e a igual nao foi conferida.
+            var igualNaoConferida = false
         }
         /// A porcentagem, a faixa vermelha (acima de 15%) e, nela, a perda: na moeda do dono (o Kotlin formata) ou, sem preco,
         /// no token.
@@ -3966,7 +3982,8 @@ final class Troca: @unchecked Sendable {
             abaixoDoMercado: Self.abaixoDoMercado(review.warnings, compra: compra),
             impactoSevero: Self.impactoSevero(review.warnings, compra: compra),
             epoca: idDaRevisao.isEmpty ? plano.id.uuidString : idDaRevisao,
-            igualAbertaHaMinutos: igualAbertaEm.map { Swift.max(1, Int(Date().timeIntervalSince($0) / 60)) }
+            igualAbertaHaMinutos: igualAbertaEm.map { Swift.max(1, Int(Date().timeIntervalSince($0) / 60)) },
+            igualNaoConferida: igualNaoConferida
         )
     }
 

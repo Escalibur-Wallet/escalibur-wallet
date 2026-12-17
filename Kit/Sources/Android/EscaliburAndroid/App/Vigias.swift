@@ -93,10 +93,12 @@ enum Vigias {
 
     /// A conferencia: os tres vigias e o que ficou na fila. `forcar` ignora o intervalo minimo
     /// (a checagem do segundo plano e a moeda nova na lista).
-    static func conferir(forcar: Bool) async -> [Aviso] {
+    /// `semOrdens`: a checagem das ordens fica para depois (a carteira com passphrase aberta, com o app na frente; ver
+    /// "vigias.conferir").
+    static func conferir(forcar: Bool, semOrdens: Bool = false) async -> [Aviso] {
         async let precos = AlertasDePreco.conferir(forcar: forcar)
         async let recebidos = AvisoDeRecebimento.conferir(forcar: forcar)
-        async let ordens = VigiaDeOrdens.conferir()
+        async let ordens: [Aviso] = semOrdens ? [] : VigiaDeOrdens.conferir()
         let novos = await precos + recebidos + ordens
         let pendentes = trava.withLock { () -> [Aviso] in
             let saida = fila
@@ -1081,7 +1083,14 @@ extension Vigias {
             // iOS, `CalculatorMode.notificationsAllowed`). Desligar o modo devolve a agenda.
             if Calculadora.calaAvisos { return try Nucleo.json(Estado(agendar: false, avisos: [])) }
             let forcar = pedido["forcar"]?.boolValue ?? false
-            let avisos = try esperar { await conferir(forcar: forcar) }
+            // Revisao de 17/12/2026 (o M1 do iOS, `LimitOrderForegroundCheck`): a checagem das ordens pede a CoW o andamento de
+            // cada ordem acompanhada (o UID traz o dono) e roda o vigia das gemeas, de TODAS as carteiras sem passphrase com
+            // ordens no arquivo. Com o app na frente e a carteira com passphrase aberta, esses pedidos e a leitura dela sairiam
+            // juntos do mesmo IP: a parte das ordens fica para a proxima checagem sem ela aberta. A checagem do segundo plano
+            // (app fora da tela, sem leitura de carteira ao mesmo tempo) segue como estava. O Android nao tem carteira fria.
+            let naFrente = pedido["naFrente"]?.boolValue ?? false
+            let semOrdens = naFrente && Sessao.shared.fase == .unlocked && Sessao.shared.metadata.selectedWallet?.hasPassphrase == true
+            let avisos = try esperar { await conferir(forcar: forcar, semOrdens: semOrdens) }
             // A marca que chegou durante a conferencia (o dono ligou o modo com ela no meio) tambem cala.
             if Calculadora.calaAvisos { return try Nucleo.json(Estado(agendar: false, avisos: [])) }
             return try Nucleo.json(Estado(agendar: precisaDeAgenda, avisos: avisos))

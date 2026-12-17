@@ -256,6 +256,26 @@ final class Ordens: @unchecked Sendable {
         }
     }
 
+    /// Revisao de 17/12/2026, L4: a lista desta carteira ja respondeu nesta rede (a primeira leitura terminou, e a rede nao esta
+    /// entre as sem resposta). So entao a falta de uma ordem igual na lista quer dizer alguma coisa.
+    func lidaNaRede(_ rede: String) -> Bool {
+        trava.withLock { carteiraID == Sessao.shared.metadata.selectedWallet?.id && lidaUmaVez && naoLidasDesde[rede] == nil }
+    }
+
+    /// L4: sem a lista desta rede (o app reaberto que chega a revisao antes da primeira leitura, a rede que nao respondeu), uma
+    /// leitura agora (ou a que ja esta em curso), esperada ate `teto`. Devolve se a lista desta rede respondeu. A leitura que
+    /// passar do teto continua sozinha, e o fim dela refaz o retrato da troca.
+    func esperarLista(rede: String, teto: TimeInterval) async -> Bool {
+        if lidaNaRede(rede) { return true }
+        if trava.withLock({ lendoAgora == 0 }) { Task { await self.ler(inicial: false) } }
+        let fim = Date().addingTimeInterval(teto)
+        while Date() < fim {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            if lidaNaRede(rede) { return true }
+        }
+        return lidaNaRede(rede)
+    }
+
     /// As ordens abertas da carteira em uso, pela ultima leitura (vazio sem leitura).
     func abertas() -> [OpenOrder] {
         trava.withLock { carteiraID == Sessao.shared.metadata.selectedWallet?.id ? ordens ?? [] : [] }

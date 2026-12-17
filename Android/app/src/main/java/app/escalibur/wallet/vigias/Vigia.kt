@@ -169,7 +169,9 @@ object Vigia {
             agendar(contexto, false)
             return@withContext
         }
-        val resposta = runCatching { Api.objeto("vigias.conferir", JSONObject().put("forcar", forcar)) }.getOrNull() ?: return@withContext
+        // Com o app na frente, o nucleo deixa as ordens para depois quando a carteira aberta tem passphrase (revisao de 17/12/2026).
+        val naFrente = app.escalibur.wallet.ui.Ciclo.primeiroPlano
+        val resposta = runCatching { Api.objeto("vigias.conferir", JSONObject().put("forcar", forcar).put("naFrente", naFrente)) }.getOrNull() ?: return@withContext
         publicar(contexto, resposta.optJSONArray("avisos"))
         agendar(contexto, resposta.optBoolean("agendar"))
     }

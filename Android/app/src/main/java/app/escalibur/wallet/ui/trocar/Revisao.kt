@@ -103,6 +103,10 @@ fun RevisaoDaTroca(controle: ControleDaTroca, encerra: Boolean = false, aoSair: 
         iniciar(controle)
         pediu = true
     }
+    DisposableEffect(Unit) {
+        controle.telasNaFrente += 1
+        onDispose { controle.telasNaFrente -= 1 }
+    }
     if (encerra) DisposableEffect(Unit) { onDispose { controle.encerrar() } }
     val r = controle.retrato
     val etapa = r?.etapa ?: "formulario"
@@ -392,6 +396,11 @@ private fun ColumnScope.Revisao(controle: ControleDaTroca, r: RetratoDaTroca, fr
                   mensagem = t("Confira em Ordens abertas. Criar de novo deixa duas ordens iguais, e as duas podem executar."))
             Aceite(seguirComIgual, t("Criar outra ordem igual mesmo assim"), Modifier.padding(top = Espaco.sm), fundo = Paleta.trilho, raio = Raio.trilho,
                    respiro = Espaco.sm) { seguirComIgual = it }
+        }
+        // L4 (revisao de 17/12/2026): a lista das ordens desta rede nao respondeu a tempo. Nada a afirmar: uma linha neutra, e
+        // nao o silencio que parecia dizer que nao ha ordem igual.
+        if (igualAberta == null && revisao.igualNaoConferida) {
+            Faixa(TipoDeFaixa.neutra, t("Não deu para conferir se você já tem uma ordem igual aberta."), Modifier.padding(top = Espaco.md))
         }
         revisao.aceite?.let { texto ->
             Aceite(revisao.aceitou, texto, Modifier.padding(top = Espaco.md), fundo = Paleta.trilho, raio = Raio.trilho, respiro = Espaco.sm) { marcou ->

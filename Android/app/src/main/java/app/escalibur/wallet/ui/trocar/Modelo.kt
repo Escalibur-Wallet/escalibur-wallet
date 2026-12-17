@@ -235,6 +235,8 @@ class RetratoDaTroca(json: JSONObject) {
         val epoca: String = j.optString("epoca", "")
         /** A ordem aberta igual a esta, criada ha poucos minutos (17/12/2026): ha quantos minutos. nil: nenhuma. */
         val igualAbertaHaMinutos: Int? = if (j.has("igualAbertaHaMinutos")) j.optInt("igualAbertaHaMinutos") else null
+        /** L4 (revisao de 17/12/2026): a lista das ordens desta rede nao respondeu a tempo, e a igual nao foi conferida. */
+        val igualNaoConferida: Boolean = j.optBoolean("igualNaoConferida")
         /** O botao "Remover contrato desta conta" no aviso de delegacao (08/12/2026): a carteira e a rede, ou nada. */
         val removerContrato: JSONObject? = j.optJSONObject("removerContrato")
         /** A revisao repete o aviso de abaixo do preco de mercado do formulario (revisao final de 08/12/2026, como no iOS). */
@@ -378,23 +380,60 @@ class ControleDaTroca(val alvo: String) {
         escopo.launch { chamar("troca.definir", mudanca) }
     }
 
+    /** As revisoes desta troca na tela agora: o vigia do fim (`fecharAoTerminar`) so reabre a tela com nenhuma. */
+    var telasNaFrente = 0
+    /** Fechada no "sem resposta": a troca fica no nucleo (o `encerrar` da tela que saiu nao a tira) ate o fim voltar a tela. */
+    private var mantida = false
+
     /**
-     * A revisao fechada sem resposta, passado o teto do envio (17/12/2026): o nucleo fica em "enviando" ate o envio acabar, e o
-     * "troca.fechar" so vale depois. Le de 5 em 5 s, por ate 10 minutos; quando o envio acaba (enviada, incerta ou recusada), a
-     * troca fecha (o formulario volta limpo) e a lista das ordens rele. Outra etapa (uma revisao nova) nao e tocada.
+     * A revisao fechada sem resposta, passado o teto do envio (17/12/2026): o nucleo fica em "enviando" ate o envio acabar. Le de
+     * 5 em 5 s, por ate 10 minutos, so a troca desta tela (outra no mesmo alvo, a tela seguinte de uma fila, fica de fora). Quando
+     * o envio acaba, a tela volta na aba Trocar com o fim, e o dono fecha: o incerto guarda o "Enviar de novo" dos mesmos bytes, a
+     * recusa diz o motivo, e a etapa 2 de uma edicao continua dali. Antes o vigia fechava a troca no incerto (o reenvio sumia) e
+     * na recusa (o motivo nunca aparecia) (revisao de 17/12/2026, L5).
      */
     fun fecharAoTerminar() {
+        val minha = retrato?.instancia.orEmpty()
+        mantida = true
         escopo.launch {
-            repeat(120) {
-                delay(5_000)
-                if (!chamar("troca.estado")) return@repeat
-                when (retrato?.etapa) {
-                    "enviando", "esperandoCancelamento" -> return@repeat
-                    "enviada", "incerta", "recusada" -> chamar("troca.fechar")
+            try {
+                repeat(120) {
+                    delay(5_000)
+                    val resposta = try {
+                        Api.objeto("troca.estado", JSONObject().put("alvo", alvo))
+                    } catch (erro: FalhaDoNucleo) {
+                        return@repeat
+                    }
+                    val novo = runCatching { RetratoDaTroca(resposta) }.getOrNull() ?: return@repeat
+                    // Outra troca tomou o alvo (a tela seguinte de uma fila): esta nao e mais lida daqui, e nada da outra e tocado.
+                    if (minha.isNotEmpty() && novo.instancia.isNotEmpty() && novo.instancia != minha) {
+                        mantida = false
+                        return@launch
+                    }
+                    aplicar(resposta, minha)
+                    when (retrato?.etapa) {
+                        "enviando", "esperandoCancelamento" -> return@repeat
+                        "formulario" -> {
+                            mantida = false
+                            return@launch
+                        }
+                    }
+                    mantida = false
+                    if (telasNaFrente == 0) reabrir()
+                    return@launch
                 }
+            } finally {
                 ControleDasOrdens.reler()
-                return@launch
             }
+        }
+    }
+
+    /** A revisao desta troca de novo, na aba Trocar, com o que o nucleo tem agora (o fim do envio, ou a etapa 2 da edicao). */
+    private fun reabrir() {
+        val controle = this
+        app.escalibur.wallet.ui.principal.Navegacao.aba = app.escalibur.wallet.ui.principal.Aba.trocar
+        app.escalibur.wallet.ui.principal.Navegacao.cobrir {
+            RevisaoDaTroca(controle, encerra = controle.alvo != "aba") { it.chamar("troca.estado") }
         }
     }
 
@@ -410,7 +449,7 @@ class ControleDaTroca(val alvo: String) {
 
     /** A tela de editar ou de cancelar fechou: a troca dela sai da memoria do nucleo. */
     fun encerrar() {
-        if (alvo == "aba") return
+        if (alvo == "aba" || mantida) return
         CoroutineScope(Dispatchers.IO).launch {
             // Com a troca que esta tela tinha: o nucleo so tira da memoria essa. Numa fila, a tela seguinte ja pos a dela no
             // mesmo alvo, e este pedido chegando depois apagava a da seguinte (pentest final de 07/12/2026).
