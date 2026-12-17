@@ -17,7 +17,8 @@ final class LimiterClock: @unchecked Sendable {
     func advance(_ seconds: TimeInterval) { lock.withLock { current += seconds } }
     func sleep(_ seconds: TimeInterval) { lock.withLock { slept.append(seconds); current += seconds } }
 
-    func limiter(perMinute: Double = OneInchRateLimiter.defaultPerMinute, burst: Int = OneInchRateLimiter.defaultBurst,
+    /// Os testes do mecanismo (GCRA, trilhos, teto) rodam a 30 por minuto, o ritmo de antes; o padrao do app e conferido a parte.
+    func limiter(perMinute: Double = 30, burst: Int = OneInchRateLimiter.defaultBurst,
                  advancing: Bool = true) -> OneInchRateLimiter {
         OneInchRateLimiter(perMinute: perMinute, burst: burst, clock: { self.now },
                            sleep: { seconds in if advancing { self.sleep(seconds) } })
@@ -28,6 +29,21 @@ final class LimiterClock: @unchecked Sendable {
 /// tela, 5 minutos no lote), e o ritmo pela metade por 3 minutos depois de um 429 da 1inch.
 @Suite("Rede: o orcamento da 1inch no aparelho")
 struct OneInchRateLimiterTests {
+    @Test("Auditoria de 17/12/2026, H2: o padrao e o teto publicado do plano da chave (60 por minuto); o lote anda a 40 (1,5 s)")
+    func publishedCeiling() async throws {
+        #expect(OneInchRateLimiter.defaultPerMinute == 60)
+        let clock = LimiterClock()
+        let batch = OneInchRateLimiter(clock: { clock.now }, sleep: { clock.sleep($0) })
+        var times: [TimeInterval] = []
+        for _ in 0..<100 {
+            try await batch.acquire(.patient)
+            times.append(clock.now)
+        }
+        #expect(zip(times.dropFirst(5), times.dropFirst(6)).allSatisfy { abs($1 - $0 - 1.5) < 0.000_1 })
+        // 100 vezes no trilho do lote: a rajada de 6 e depois 1,5 s cada (menos de 2,5 minutos).
+        #expect(clock.now - 1_000 < 150)
+    }
+
     @Test("Rajada: as 6 primeiras saem sem espera; a 7a espera um intervalo (2 s)")
     func burst() async throws {
         let clock = LimiterClock()

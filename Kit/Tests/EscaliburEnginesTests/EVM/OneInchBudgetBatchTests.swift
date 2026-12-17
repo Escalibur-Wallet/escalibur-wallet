@@ -134,8 +134,9 @@ struct OneInchBudgetBatchTests {
         let same = await lastWait(3 + 3 + 50)
         // Antes, o envio ja tinha 400 ms entre uma ordem e a seguinte (`RenewBatchSender.spacing`): 49 x 0,4 s.
         let before = 49 * 0.4
-        // Pentest de 15/12/2026, I2: o lote anda a 2/3 do ritmo (3 s), e a tela fica com o resto.
-        #expect(abs(varied - 296) < 0.001 && abs(same - 155) < 0.001)
+        // Pentest de 15/12/2026, I2: o lote anda a 2/3 do ritmo, e a tela fica com o resto. Auditoria de 17/12/2026, H2: o ritmo
+        // e o teto publicado da chave (60 por minuto): o lote a 40 (1,5 s); eram 3 s (296 e 155).
+        #expect(abs(varied - 148) < 0.001 && abs(same - 77.5) < 0.001)
         print("1inch, tempo do lote de 50: valores diferentes \(varied) s (antes ~\(before) s), valores iguais \(same) s")
     }
 }

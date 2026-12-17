@@ -24,12 +24,17 @@ public actor OneInchRateLimiter {
 
     public static let shared = OneInchRateLimiter()
 
-    /// Metade do que a 1inch da para a chave inteira: sobra para os outros aparelhos.
-    public static let defaultPerMinute: Double = 30
+    /// Auditoria de 17/12/2026, H2: o teto publicado do plano da chave (o gratis "Dev" da 1inch Business: 60 pedidos por minuto,
+    /// 1 por segundo, e 100 mil por mes; business.1inch.com/pricing e help.1inch.com, artigo 8703748). Era a metade (30), um
+    /// teto nosso: o lote andava a 20 por minuto, e 100 ordens da 1inch nao saiam em menos de 5 minutos. Agora o lote anda a 40
+    /// (`patientShare`) e a tela a 60 sem lote. O 429 da 1inch (a chave e uma so para todos os aparelhos) corta o ritmo pela
+    /// metade por `backoffTime` (`noteRateLimited`), e o envio em lote espera e confere antes de mandar de novo
+    /// (`RenewBatchSender.rateLimitRetries`).
+    public static let defaultPerMinute: Double = 60
     public static let defaultBurst = 6
     /// O teto da espera de uma chamada da tela (montar uma ordem, a lista das abertas, cancelar).
     public static let interactiveWait: TimeInterval = 20
-    /// O teto da espera de uma chamada do lote (a fila do lote inteiro cabe nele com folga: 50 ordens a 30 por minuto).
+    /// O teto da espera de uma chamada do lote (a fila do lote inteiro cabe nele com folga: 200 ordens a 40 por minuto).
     public static let patientWait: TimeInterval = 5 * 60
     /// Quanto tempo o ritmo fica pela metade depois de um 429 da 1inch.
     public static let backoffTime: TimeInterval = 3 * 60

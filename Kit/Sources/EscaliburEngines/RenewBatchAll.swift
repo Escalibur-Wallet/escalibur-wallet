@@ -438,6 +438,17 @@ extension RenewBatchDriver {
         }
     }
 
+    /// Auditoria de 17/12/2026, M2: uma autorizacao do bloco e a linha que a assina.
+    public struct BlockApproval: Sendable, Equatable {
+        public let rowID: String
+        public let approval: Approval
+    }
+
+    /// M2: todas as autorizacoes do bloco desta rede, na ordem do envio, para a revisao lista-las fora da lista recolhida.
+    public static func blockApprovals(_ prep: RenewCreatePrep) -> [BlockApproval] {
+        prep.plans.planned.flatMap { item in approvals(item.plan).map { BlockApproval(rowID: item.create.rowID, approval: $0) } }
+    }
+
     /// A autorizacao desta linha cobre mais que o que ela vende (build 27, 17/12/2026)? A autorizacao e uma por token e por
     /// contrato, no valor exato da soma de todas as ordens abertas da carteira nesse livro vendendo o token, as novas do lote
     /// inclusive (`EVMTradeEngine`, `openTotal`), e so a primeira ordem de cada token a assina: debaixo dela, o valor parecia

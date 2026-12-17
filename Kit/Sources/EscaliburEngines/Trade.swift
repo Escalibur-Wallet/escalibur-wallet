@@ -1262,6 +1262,9 @@ public protocol TradeEngine: Sendable {
     /// ANTES do envio (o envio a consome). A tela de uma ordem so usa esta no lugar de `base: nil` quando o envio nao devolveu
     /// as referencias. Nil: sem base guardada (ou fora de um cancelamento da 1inch).
     func oneInchCancelBase(plan: SigningPlan) async -> OneInchCancelBase?
+    /// Auditoria de 17/12/2026, H2: o envio do lote estende a vida dos planos de ordem limite ainda nao enviados (so dado
+    /// publico) ate `until`. Padrao: nada (os motores sem planos guardados).
+    func keepPendingPlans(_ ids: [UUID], until: Date) async
     /// A ordem da 1inch deste plano saiu (ou pode ter saido) do aparelho? false so quando o motor sabe que nao: o envio parou
     /// antes (a autorizacao falhou, a CoW recusou a dela). O app tira o registro gravado antes de enviar. Sem saber, true.
     func oneInchLeftDevice(plan: SigningPlan) async -> Bool
@@ -1432,6 +1435,7 @@ extension TradeEngine {
     public func oneInchCancelBaseKnown(plan: SigningPlan) async -> Bool { true }
 
     public func oneInchCancelBase(plan: SigningPlan) async -> OneInchCancelBase? { nil }
+    public func keepPendingPlans(_ ids: [UUID], until: Date) async {}
 
     public func oneInchLeftDevice(plan: SigningPlan) async -> Bool { true }
 

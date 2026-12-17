@@ -671,9 +671,12 @@ struct RenewBatchDriverTests {
         guard case .sent(let report) = await r.driver.executeCreates(prep) else { Issue.record("nao saiu"); return }
         #expect(report.created.map(\.create.rowID) == [ids[0]])
         #expect(report.uncertain.map(\.rowID) == [ids[1]] && report.notTried.map(\.rowID) == [ids[2]])
-        // As tentativas das tres ficaram gravadas ANTES do primeiro envio (a terceira tambem, sem ter ido).
+        // As tentativas das tres ficaram gravadas ANTES do primeiro envio. Auditoria de 17/12/2026, H2: depois do envio, a que
+        // nunca chegou ao envio (a terceira) perde os ids desta rodada; a incerta (enviada) fica com os dela.
         let list = await r.store.list
-        #expect(list.count == 2 && list.allSatisfy { ($0.replacement?.attemptedOrderIDs ?? []).isEmpty == false })
+        #expect(list.count == 2)
+        #expect(list.first { $0.replacement?.oldOrderID.lowercased() == ids[1] }?.replacement?.attemptedOrderIDs?.isEmpty == false)
+        #expect(list.first { $0.replacement?.oldOrderID.lowercased() == ids[2] }?.replacement?.attemptedOrderIDs == nil)
 
         // A retomada (o app morreu): a incerta esta no livro, nao vai de novo; a outra nao esta, vai.
         await r.s.setExisting(["0xnew-" + ids[1]])

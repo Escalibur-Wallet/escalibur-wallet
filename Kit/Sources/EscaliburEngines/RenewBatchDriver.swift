@@ -169,6 +169,13 @@ public protocol RenewBatchNetwork: Sendable {
     func presence(ids: [String]) async -> OrderPresence
     /// O ativo pelo id (`Asset.id`), dos que a carteira resolve; nil: a ordem nova nao e montada.
     func asset(id: String) -> Asset?
+    /// Auditoria de 17/12/2026, H2: estende a vida dos planos montados do bloco ate `until` (o envio em ritmo pode passar dos
+    /// 10 minutos da montagem). Padrao: nada.
+    func keepPending(_ plans: [SigningPlan], until: Date) async
+}
+
+extension RenewBatchNetwork {
+    public func keepPending(_ plans: [SigningPlan], until: Date) async {}
 }
 
 /// A rede de verdade: o motor de troca dela. Os registros da 1inch e das gemeas, o recibo e o saldo vem do app.
@@ -266,6 +273,9 @@ public struct EngineRenewBatchNetwork: RenewBatchNetwork {
     public func nativeBalance() async -> BigUInt? { await balance() }
     public func presence(ids: [String]) async -> OrderPresence {
         await engine.orderPresence(ids: ids, account: account, oneInchRecords: await oneInchRecords())
+    }
+    public func keepPending(_ plans: [SigningPlan], until: Date) async {
+        await engine.keepPendingPlans(plans.map(\.id), until: until)
     }
     public func asset(id: String) -> Asset? { assets(id) }
 }
@@ -1562,8 +1572,20 @@ public struct RenewBatchDriver: Sendable {
                                          creates: creates, records: [])
         let queue = await deps.nonceQueue(chainID)
         let wallet = walletID
+        // Auditoria de 17/12/2026, M5: a montagem tem prazo (`RenewBatchComposer.assemblyBudget`); o que passar dele fica para a
+        // confirmacao seguinte, como o que passa de `chunkSize` (`remaining` / `remainingExtras`).
+        let deadline = Date().addingTimeInterval(RenewBatchComposer.assemblyBudget)
         let plans = await OneInchFeeCache.$current.withValue(feeCache) {
-            await network.planCreates(plan, walletID: wallet, cowCancels: cowCancels, oneInchCancels: oneInchCancels, nonceQueue: queue)
+            await RenewBatchComposer.$assemblyDeadline.withValue(deadline) {
+                await network.planCreates(plan, walletID: wallet, cowCancels: cowCancels, oneInchCancels: oneInchCancels, nonceQueue: queue)
+            }
+        }
+        for later in plans.deferred {
+            if later.replacesCoW == nil, later.replacesOneInch == nil {
+                remainingExtras.append(later)
+            } else if let old = stored.first(where: { $0.replacement?.oldOrderID.lowercased() == later.rowID.lowercased() })?.replacement?.oldOrderID {
+                remaining.append(old)
+            }
         }
         let built = plans.planned.map(\.plan)
         if !built.isEmpty {
@@ -1632,12 +1654,23 @@ public struct RenewBatchDriver: Sendable {
 
     /// O que vem depois da assinatura das ordens novas de uma rede (16/12/2026: separado para `executeCreatesAll`, que assina
     /// todas as redes numa confirmacao so). Chamar dentro da paciencia do lote (`OneInchRateLimiter.patience`).
+    /// H2 (17/12/2026): quanto o envio em ritmo de `count` ordens pode levar, com folga: 10 minutos mais 20 s por ordem (o
+    /// espaco entre envios, a vez da 1inch no trilho do lote, a espera do recibo da autorizacao, as esperas do 429), ate 2 h.
+    static func pacedSendAllowance(_ count: Int) -> TimeInterval {
+        min(2 * 3_600, 600 + 20 * TimeInterval(max(count, 0)))
+    }
+
     func sendCreatesPaced(_ prep: RenewCreatePrep, signed: [SignedTransaction], epoch: Int?) async -> RenewCreateResult {
         guard let network = networks[prep.chainID], let combined = prep.combined else { return .sent(RenewCreateReport()) }
         let planned = prep.plans.planned
         guard signed.count == combined.transactions.count else { return .notSaved(Self.noReferences) }
         // Travada ja aqui (ou travou e destravou durante a assinatura): nada e anotado nem enviado.
         guard await sameSession(epoch) else { return .notSaved(LimitReplacements.notSaved) }
+        // Auditoria de 17/12/2026, H2: as assinaturas chegaram; os planos do bloco (as entradas pendentes do motor, so dado
+        // publico: a ordem, o UID, o hash, o appData) ficam vivos pelo tempo que o envio em ritmo pode levar
+        // (`pacedSendAllowance`). Antes venciam 10 minutos depois da montagem, e o envio de um bloco grande parava no meio. As
+        // assinaturas em si (`signed`, `parts`) so vivem nesta chamada e saem com ela.
+        await network.keepPending(planned.map(\.plan), until: deps.now().addingTimeInterval(Self.pacedSendAllowance(planned.count)))
         var slices: [[SignedTransaction]] = []
         var offset = 0
         for item in planned {
@@ -1763,8 +1796,11 @@ public struct RenewBatchDriver: Sendable {
             for round in 0..<2 where !(round == 0 ? targets : absent).isEmpty {
                 let asking = round == 0 ? targets : absent
                 if round > 0 { await deps.sleep(Self.presenceRecheck) }
-                let reads = (try? await OrderedReads.run(count: asking.count, width: Self.pollWidth) { await network.presence(ids: asking[$0].ids) })
-                    ?? asking.map { _ in .unknown }
+                // H2: uma lista da 1inch por leitura do bloco, dividida por todas as ordens dela (`OrderPresenceRound`).
+                let reads = await OrderPresenceRound.$current.withValue(OrderPresenceRound()) {
+                    (try? await OrderedReads.run(count: asking.count, width: Self.pollWidth) { await network.presence(ids: asking[$0].ids) })
+                        ?? asking.map { _ in .unknown }
+                }
                 var stillAbsent: [(index: Int, ids: [String])] = []
                 for (target, read) in zip(asking, reads) {
                     switch read {
@@ -1954,6 +1990,16 @@ public struct RenewBatchDriver: Sendable {
                     if !mine.isEmpty { unlockedClears.append((stored.oldOrderID, mine)) }
                 }
                 continue
+            }
+            // Auditoria de 17/12/2026, H2: a ordem que nunca chegou ao envio (`submit` nunca chamado: o envio parou antes dela,
+            // ou a presenca nao respondeu) perde os ids que SO esta rodada anotou; os de uma tentativa anterior ficam (a presenca
+            // decide). Antes ficavam todos, e a retomada esperava a presenca de cada uma (60 s e duas leituras) sem razao.
+            var neverSubmitted = outcome == .notTried
+            if case .uncertain = outcome { neverSubmitted = true }
+            if neverSubmitted, await box.lastSubmit(index) == nil, let stored = record(item.create)?.replacement {
+                let earlier = Set((stored.attemptedOrderIDs ?? []).map { $0.lowercased() })
+                let mine = newIDs[index].filter { !earlier.contains($0) }
+                if !mine.isEmpty { unlockedClears.append((stored.oldOrderID, mine)) }
             }
             switch outcome {
             case .sent(let ids):
@@ -2175,6 +2221,25 @@ actor SubmissionBox {
 }
 
 /// H6 (17/12/2026): a presenca das ja tentadas lida antes do envio, uma vez por ordem (`take` tira).
+/// Auditoria de 17/12/2026, H2: uma leitura de presenca do bloco inteiro (`sendCreatesPaced`) le a lista da 1inch do dono UMA
+/// vez por rede (`OneInchClient.orders(owner:statuses:)`), em vez de duas chamadas da 1inch por id (a consulta pelo hash e a
+/// lista). Cada leitura do bloco (a primeira e a segunda, `presenceRecheck` depois) tem a dela: a segunda le de novo. Fora de
+/// uma leitura do bloco (`current` nil), a presenca e a de sempre. A falha nao fica (quem pergunta depois pergunta de novo).
+actor OrderPresenceRound {
+    @TaskLocal static var current: OrderPresenceRound?
+    private var lists: [String: Task<OneInchOrderList, any Error>] = [:]
+
+    func oneInchList(chain: Chain, owner: EVMAddress, read: @escaping @Sendable () async throws -> OneInchOrderList) async throws -> OneInchOrderList {
+        let key = "\(chain.id)|\(Hex.encode(owner.bytes))"
+        let task = lists[key] ?? Task { try await read() }
+        lists[key] = task
+        do { return try await task.value } catch {
+            if lists[key] == task { lists[key] = nil }
+            throw error
+        }
+    }
+}
+
 actor PresenceMemo {
     private var answers: [Int: (Date, [String]??)] = [:]
     func put(_ index: Int, _ answer: [String]??, at: Date) { answers[index] = (at, answer) }

@@ -1320,6 +1320,30 @@ struct EVMTightMinimumFailure: Error {
                 case true?: answers.append(.absent)
                 case nil: answers.append(.unknown)
                 }
+            } else if bytes.count == 32, OneInchProtocol.deployed(chain), let round = OrderPresenceRound.current {
+                // Auditoria de 17/12/2026, H2: na leitura do bloco, a faixa na rede (do registro, ou da ordem que este processo
+                // enviou) e UMA lista da 1inch do dono por rede para todas as ordens do bloco. A consulta pelo hash (uma chamada da
+                // 1inch por ordem) so para a ordem sem faixa conhecida e fora da lista.
+                let hash = id.lowercased()
+                var slot = oneInchRecords.first(where: { $0.orderHash == hash && $0.chainID == chain.id })?.slot
+                if slot == nil, let sent = await services.pendingOneInch.sentOrder(hash: bytes, maker: owner) {
+                    slot = OneInchNonces.slot(ofNonce: OneInchProtocol.nonce(ofTraits: sent.order.makerTraits))
+                }
+                var slotOpen = false
+                if let slot, let state = try? await oneInchSlotStateStrict(account: account, slot: slot) {
+                    if state != .open { return .exists }
+                    slotOpen = true
+                }
+                let service = services.oneInch, listChain = self.chain
+                guard let listed = try? await round.oneInchList(chain: listChain, owner: owner, read: {
+                    try await service.orders(owner: owner, chain: listChain, statuses: "1,2,3")
+                }) else {
+                    answers.append(.unknown)
+                    continue
+                }
+                if listed.orders.contains(where: { $0.orderHash == bytes }) { return .exists }
+                if !slotOpen, (try? await services.oneInch.order(hash: bytes, owner: owner, chain: chain)) != nil { return .exists }
+                answers.append(.absent)
             } else if bytes.count == 32, OneInchProtocol.deployed(chain) {
                 let hash = id.lowercased()
                 if let slot = oneInchRecords.first(where: { $0.orderHash == hash && $0.chainID == chain.id })?.slot,
@@ -1911,6 +1935,13 @@ struct EVMTightMinimumFailure: Error {
         }
     }
 
+    /// Auditoria de 17/12/2026, H2: o envio do lote estende a vida dos planos de ordem limite ainda nao enviados destes ids ate
+    /// `until` (as duas listas de planos pendentes: so dado publico, nada de chave nem de assinatura).
+    public func keepPendingPlans(_ ids: [UUID], until: Date) async {
+        await services.pendingOrders.keep(ids, until: until)
+        await services.pendingOneInch.keep(ids, until: until)
+    }
+
     /// Redes onde a troca vai para uma fila que robos leem antes do bloco. Na Ethereum ela
     /// vai direto aos construtores (`mevProtected`); nas L2 de sequenciador unico (Arbitrum,
     /// Base, Optimism, Unichain, Linea, e Celo e X Layer desde que passaram ao OP Stack)
@@ -1944,7 +1975,16 @@ struct EVMTightMinimumFailure: Error {
     func submitLimitOrder(_ signed: [SignedTransaction], plan: SigningPlan, steps: LimitSubmitSteps = .silent,
                           send: (step: LimitSubmitProgress.Step, index: Int) = (.sending, 1), confirmedNow: Bool = false,
                           stop: LimitSubmitStop? = nil) async throws -> String {
-        guard let entry = await services.pendingOrders.entry(plan.id) else { throw EVMEngineFailure.pendingOrderMissing }
+        guard let entry = await services.pendingOrders.entry(plan.id) else {
+            // Auditoria de 17/12/2026, H2: o plano que venceu sem nada enviado (a entrada so fica viva sem envio, e com qualquer
+            // envio ate o validTo) e a recusa certa: nada saiu do aparelho, e o lote segue para as outras. So a entrada tirada por
+            // uma resposta certa da CoW (`finish`) continua sendo o erro de sempre.
+            let finishedCoW = await services.pendingOrders.wasFinished(plan.id)
+            let finishedOneInch = await services.pendingOneInch.wasFinished(plan.id)
+            if finishedCoW || finishedOneInch { throw EVMEngineFailure.pendingOrderMissing }
+            throw TradeRefusedForSure(reason: EVMEngineMessages.specific(EVMEngineFailure.pendingOrderMissing, chain: chain)
+                                      ?? EVMEngineMessages.fallback(.submit, chain: chain))
+        }
         let stop = entry.orderSent ? nil : stop
         let order = entry.plan
         guard order.signingPlan.transactions.count == plan.transactions.count, signed.count == plan.transactions.count,

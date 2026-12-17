@@ -408,15 +408,35 @@ actor EVMPendingOneInchOrders {
         /// A ordem assinada ja saiu (ou pode ter saido) para a 1inch: fica ate o prazo dela, para o "Enviar de novo" mandar a
         /// mesma ordem e o cancelamento na cadeia nao depender de a 1inch lista-la.
         var oneInchSent = false
+        /// Auditoria de 17/12/2026, H2: o envio do lote estende a vida do plano ainda nao enviado ate o fim do envio dele
+        /// (`keep`). So dado publico (a ordem, o hash, o UID); nada de chave nem de assinatura.
+        var keptUntil: Date? = nil
 
         func alive(_ now: Date) -> Bool {
             let validTo = TimeInterval(OneInchProtocol.expiration(ofTraits: oneInch.order.makerTraits))
-            if prerequisitesSent || oneInchSent { return now.timeIntervalSince1970 < validTo }
+            // H2: a CoW das duas ja enviada tambem segura a entrada (antes, so a transacao de antes e a 1inch).
+            if prerequisitesSent || oneInchSent || cowSent { return now.timeIntervalSince1970 < validTo }
+            if let keptUntil, now < keptUntil, now.timeIntervalSince1970 < validTo { return true }
             return now.timeIntervalSince(storedAt) < EVMPendingLimitOrders.lifetime
         }
     }
 
     private var plans: [UUID: Entry] = [:]
+    /// H2: os planos que sairam com resposta certa (`finish`), por 24 h: a entrada que falta e nao esta aqui nunca mandou nada.
+    private var finishedAt: [UUID: Date] = [:]
+
+    /// H2 (17/12/2026): estende ate `until` a vida das entradas ainda vivas destes planos (o envio do lote, que pode passar dos
+    /// 10 minutos da montagem). Nunca ressuscita uma entrada ja vencida.
+    func keep(_ ids: [UUID], until: Date, now: Date = .now) {
+        for id in ids {
+            guard var entry = plans[id], entry.alive(now) else { continue }
+            entry.keptUntil = max(entry.keptUntil ?? until, until)
+            plans[id] = entry
+        }
+    }
+
+    /// H2: o plano saiu daqui por uma resposta certa (`finish`) nas ultimas 24 h.
+    func wasFinished(_ id: UUID) -> Bool { finishedAt[id] != nil }
 
     func store(id: UUID, cow: CoWLimitOrderPlan?, oneInch: OneInchLimitOrderPlan, existingCoWUID: [UInt8]? = nil, now: Date = .now) {
         plans = plans.filter { $0.value.alive(now) }
@@ -432,7 +452,11 @@ actor EVMPendingOneInchOrders {
         if var entry = plans[id] { change(&entry); plans[id] = entry }
     }
 
-    func finish(_ id: UUID) { plans[id] = nil }
+    func finish(_ id: UUID, now: Date = .now) {
+        plans[id] = nil
+        finishedAt = finishedAt.filter { now.timeIntervalSince($0.value) < 86_400 }
+        finishedAt[id] = now
+    }
 
     /// As bases dos cancelamentos da 1inch montados (`planOneInchCancel`), pelo id do plano: o envio as devolve com a
     /// transacao (`TradeSubmission.oneInchCancels`), e o app grava as duas juntas.
@@ -614,14 +638,35 @@ actor EVMPendingLimitOrders {
         /// A ordem assinada ja saiu para a CoW (ou pode ter saido): toda saida dali em diante leva a ordem,
         /// para o dono cancelar na cadeia.
         var orderSent = false
+        /// Auditoria de 17/12/2026, H2: o envio do lote estende a vida do plano ate o fim do envio dele (`keep`). So dado publico.
+        var keptUntil: Date? = nil
 
         func alive(_ now: Date) -> Bool {
-            if orderSent, let validTo = CoWProtocol.validTo(ofUID: plan.uid) { return now.timeIntervalSince1970 < TimeInterval(validTo) }
+            // H2: a autorizacao ja transmitida tambem segura a entrada ate o validTo (a ordem pode sair depois dela); antes, so a
+            // ordem enviada, e a entrada vencia com a autorizacao no ar.
+            if orderSent || prerequisitesSent, let validTo = CoWProtocol.validTo(ofUID: plan.uid) {
+                return now.timeIntervalSince1970 < TimeInterval(validTo)
+            }
+            if let keptUntil, now < keptUntil { return true }
             return now.timeIntervalSince(storedAt) < EVMPendingLimitOrders.lifetime
         }
     }
 
     private var plans: [UUID: Entry] = [:]
+    /// H2: os planos que sairam com resposta certa (`finish`), por 24 h: a entrada que falta e nao esta aqui nunca mandou nada.
+    private var finishedAt: [UUID: Date] = [:]
+
+    /// H2 (17/12/2026): estende ate `until` a vida das entradas ainda vivas destes planos. Nunca ressuscita uma vencida.
+    func keep(_ ids: [UUID], until: Date, now: Date = .now) {
+        for id in ids {
+            guard var entry = plans[id], entry.alive(now) else { continue }
+            entry.keptUntil = max(entry.keptUntil ?? until, until)
+            plans[id] = entry
+        }
+    }
+
+    /// H2: o plano saiu daqui por uma resposta certa (`finish`) nas ultimas 24 h.
+    func wasFinished(_ id: UUID) -> Bool { finishedAt[id] != nil }
 
     func store(_ plan: CoWLimitOrderPlan, twinOfOneInch: OneInchOrderRecord? = nil, now: Date = .now) {
         plans = plans.filter { $0.value.alive(now) }
@@ -654,8 +699,10 @@ actor EVMPendingLimitOrders {
     }
 
     /// A CoW respondeu com certeza (criou ou recusou): a ordem sai do registro.
-    func finish(_ id: UUID) {
+    func finish(_ id: UUID, now: Date = .now) {
         plans[id] = nil
+        finishedAt = finishedAt.filter { now.timeIntervalSince($0.value) < 86_400 }
+        finishedAt[id] = now
     }
 }
 

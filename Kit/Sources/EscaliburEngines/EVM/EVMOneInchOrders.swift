@@ -138,9 +138,14 @@ extension EVMTradeEngine {
         // primeira na ordem, como antes.
         let selling = known.filter { $0.makerAsset == sellToken.contract }
         let oneInchChain = services.oneInchChain
+        // Auditoria de 17/12/2026, M4: no lote, cada faixa e lida uma vez por volta (`OneInchRoundReads.slotWord`): antes cada
+        // ordem do mesmo token lia as faixas de todas as outras (100 ordens: ~10 mil leituras por fonte a cada montagem).
         let words = try await OrderedReads.run(count: selling.count, width: Self.slotReadWidth) { index in
             let slot = OneInchNonces.slot(ofNonce: OneInchProtocol.nonce(ofTraits: selling[index].makerTraits))
-            return try await oneInchChain.oneInchSlotWord(chain: chain, owner: owner, slot: slot)
+            guard let shared else { return try await oneInchChain.oneInchSlotWord(chain: chain, owner: owner, slot: slot) }
+            return try await shared.slotWord(chain: chain, owner: owner, slot: slot) {
+                try await oneInchChain.oneInchSlotWord(chain: chain, owner: owner, slot: slot)
+            }
         }
         var oneInchOpen = BigUInt()
         for (order, word) in zip(selling, words) where OneInchNonces.state(ofWord: word) == .open {
@@ -224,7 +229,8 @@ extension EVMTradeEngine {
                 guard var open = try await cowList?.value else { throw EVMEngineFailure.batchMismatch }
                 // A antiga cancelada fora da cadeia nunca sai por subtracao (o `filledAmount` dela nao e o maximo, e a
                 // subtracao abaixo so vale com ele); se ainda aparece aberta na lista da CoW, o plano para.
-                try await EVMTradeEngine.requireOffchainUnlisted(offchain, cow: cow, owner: owner, chain: chain)
+                // M4 (17/12/2026): no lote, a lista da volta (a mesma leitura da soma acima), nao uma lista inteira por ordem.
+                try await EVMTradeEngine.requireOffchainUnlisted(offchain, cow: cow, owner: owner, chain: chain, shared: shared)
                 // Renovando: a ordem substituida ja foi cancelada na rede, mas a CoW ainda pode lista-la ate indexar.
                 // Sai da soma so se a rede confirma o cancelamento (filledAmount no maximo), como na edicao.
                 if let replacing, let uid = Hex.decode(replacing), uid.count == CoWProtocol.uidLength,

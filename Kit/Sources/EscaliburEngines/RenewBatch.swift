@@ -422,11 +422,25 @@ public struct RenewRefusedCreate: Sendable, Equatable {
 public struct RenewCreatePlans: Sendable {
     public let planned: [RenewPlannedCreate]
     public let refused: [RenewRefusedCreate]
+    /// Auditoria de 17/12/2026, M5: as que nao couberam no tempo da montagem (`RenewBatchComposer.assemblyBudget`): ficam para a
+    /// confirmacao seguinte, sem recusa (o condutor as devolve em `RenewCreatePrep.remaining` / `remainingExtras`).
+    public var deferred: [RenewCreate] = []
+    public init(planned: [RenewPlannedCreate], refused: [RenewRefusedCreate], deferred: [RenewCreate] = []) {
+        self.planned = planned
+        self.refused = refused
+        self.deferred = deferred
+    }
 }
 
 public enum RenewBatchComposer {
     /// Quantas montagens ao mesmo tempo (o limite dos RPCs publicos, como `EVMTradeEngine.slotReadWidth`).
     public static let width = 4
+    /// Auditoria de 17/12/2026, M5: o plano junto vence 60 s depois da parte mais velha (as primeiras de cada token, montadas
+    /// antes). Passados estes segundos de montagem, as ordens que ainda nao comecaram a ser montadas ficam para a confirmacao
+    /// seguinte (a tela a abre sozinha), e a volta e montada de novo sem elas (as somas das autorizacoes mudam).
+    public static let assemblyBudget: TimeInterval = 25
+    /// O prazo da montagem em curso (o condutor o poe; nil: sem prazo).
+    @TaskLocal static var assemblyDeadline: Date?
     /// Quantas voltas, no maximo: cada recusa muda as somas das outras (a autorizacao exata), e a volta seguinte monta de novo
     /// sem a recusada.
     /// Revisao do lote (14/12/2026): eram 3, e com 50 ordens tres recusas individuais (as primeiras de um token, montadas uma a
@@ -480,11 +494,23 @@ public enum RenewBatchComposer {
         let oldUIDs = Set(network.cowCancels.flatMap { $0 }.map { $0.id.lowercased() })
         let replacedAll = active.compactMap(\.replacesCoW)
         let storedSlots = knownSlots.union(oneInchRecords.filter { $0.chainID == network.chain.id }.map(\.slot))
-        for _ in 0..<maxRounds {
+        var deferred: [RenewCreate] = []
+        var failedRounds = 0
+        while failedRounds < maxRounds {
             let round = await planRound(active, network: network, engine: engine, walletID: walletID, cowCancels: cowCancels,
                                         oneInchCancels: oneInchCancels, nonceQueue: nonceQueue, oneInchRecords: oneInchRecords,
                                         backgroundWatch: backgroundWatch, replacedAll: replacedAll, storedSlots: storedSlots)
             var failed = round.failed
+            // M5: as que passaram do prazo ficam para a confirmacao seguinte; a volta e montada de novo sem elas (as somas das
+            // autorizacoes das primeiras contavam com elas). Nao conta como volta recusada: cada uma tira pelo menos uma ordem.
+            if failed.isEmpty, !round.deferred.isEmpty {
+                let later = Set(round.deferred.map(\.rowID))
+                deferred += round.deferred
+                active.removeAll { later.contains($0.rowID) }
+                if active.isEmpty { break }
+                continue
+            }
+            failedRounds += 1
             if failed.isEmpty {
                 // As conferencias depois de montar: UIDs e faixas unicos.
                 var uids = oldUIDs, slots = storedSlots
@@ -492,7 +518,7 @@ public enum RenewBatchComposer {
                     if let uid = planned.cowUID, !uids.insert(uid).inserted { failed.append((planned.create, duplicateUID)) }
                     if let slot = planned.oneInchSlot, !slots.insert(slot).inserted { failed.append((planned.create, duplicateUID)) }
                 }
-                if failed.isEmpty { return RenewCreatePlans(planned: round.planned, refused: refused) }
+                if failed.isEmpty { return RenewCreatePlans(planned: round.planned, refused: refused, deferred: deferred) }
             }
             let gone = Set(failed.map(\.0.rowID))
             refused += failed.map { RenewRefusedCreate(create: $0.0, reason: $0.1) }
@@ -501,12 +527,13 @@ public enum RenewBatchComposer {
         }
         // As voltas acabaram com recusas: nada desta rede e montado (as somas da ultima volta nao fecham). Cada uma diz por que.
         refused += active.map { RenewRefusedCreate(create: $0, reason: tooManyRounds) }
-        return RenewCreatePlans(planned: [], refused: refused)
+        return RenewCreatePlans(planned: [], refused: refused, deferred: deferred)
     }
 
     private struct Round {
         var planned: [RenewPlannedCreate] = []
         var failed: [(RenewCreate, String)] = []
+        var deferred: [RenewCreate] = []
     }
 
     private static func planRound(_ creates: [RenewCreate], network: RenewBatchNetworkPlan, engine: any TradeEngine, walletID: UUID,
@@ -603,6 +630,13 @@ public enum RenewBatchComposer {
             }
         }
         guard round.failed.isEmpty else { return round }
+        // Auditoria de 17/12/2026, L5: cada primeira montagem le a base de nonce dela; o numero de transacoes igual nao basta.
+        // Os nonces de todas as transacoes das primeiras, na ordem do bloco, tem de ser seguidos, sem buraco nem repeticao
+        // (uma transacao que confirmou entre duas leituras mudaria a base de uma so). Senao a volta falha (`outOfOrder`).
+        if !consecutiveNonces(probed) {
+            for (index, first) in firsts.enumerated() where !evmTransactions(probed[index]).isEmpty { round.failed.append((first.0, outOfOrder)) }
+            return round
+        }
         for (first, plan) in zip(firsts, probed) {
             let planned = describe(first.0, plan)
             if let slot = planned.oneInchSlot { slots.insert(slot) }
@@ -610,13 +644,20 @@ public enum RenewBatchComposer {
         }
         // As outras ao mesmo tempo: nenhuma autoriza, nenhuma tem transacao.
         let requests = rest.map { request($0, batch($0, cowCovered: true, oneCovered: true, ahead: ahead, slots: slots)) }
-        let results = (try? await OrderedReads.run(count: rest.count, width: width) { index -> Result<SigningPlan, RenewPlanFailure> in
+        // M5: passado o prazo da montagem, a que ainda nao comecou nao e montada (fica para a confirmacao seguinte).
+        let deadline = assemblyDeadline
+        let results = (try? await OrderedReads.run(count: rest.count, width: width) { index -> Result<SigningPlan, RenewPlanFailure>? in
+            if let deadline, Date() >= deadline { return nil }
             guard let request = requests[index] else { return .failure(RenewPlanFailure(message: missingProof)) }
             do { return .success(try await engine.planLimitOrder(request)) } catch {
                 return .failure(RenewPlanFailure(message: error.localizedDescription))
             }
         }) ?? []
-        for (create, result) in zip(rest, results) {
+        for (create, maybe) in zip(rest, results) {
+            guard let result = maybe else {
+                round.deferred.append(create)
+                continue
+            }
             switch result {
             case .success(let plan):
                 guard evmTransactions(plan).isEmpty else { round.failed.append((create, outOfOrder)); continue }
@@ -629,6 +670,17 @@ public enum RenewBatchComposer {
     }
 
     struct RenewPlanFailure: Error, Sendable { let message: String }
+
+    /// L5 (17/12/2026): os nonces das transacoes destes planos, na ordem, sao seguidos a partir do primeiro (sem buraco nem
+    /// repeticao). Sem transacao nenhuma: sim.
+    static func consecutiveNonces(_ plans: [SigningPlan]) -> Bool {
+        consecutive(plans.flatMap { evmTransactions($0).map(\.nonce) })
+    }
+
+    static func consecutive(_ nonces: [UInt64]) -> Bool {
+        guard let first = nonces.first else { return true }
+        return nonces.enumerated().allSatisfy { $0.element == first + UInt64($0.offset) }
+    }
 
     static func describe(_ create: RenewCreate, _ plan: SigningPlan) -> RenewPlannedCreate {
         let ids = LimitRenewal.plannedOrderIDs(plan)
@@ -704,6 +756,20 @@ actor OneInchRoundReads {
         cowTotals[key] = task
         do { return try await task.value } catch {
             if cowTotals[key] == task { cowTotals[key] = nil }
+            throw error
+        }
+    }
+
+    /// Auditoria de 17/12/2026, M4: a palavra de cada faixa do invalidador da 1inch, uma vez por volta, por rede, dono e faixa
+    /// (cada ordem do mesmo token lia as faixas de todas as outras). A falha nao fica.
+    private var slotWords: [String: Task<BigUInt, any Error>] = [:]
+
+    func slotWord(chain: Chain, owner: EVMAddress, slot: UInt64, read: @escaping @Sendable () async throws -> BigUInt) async throws -> BigUInt {
+        let key = "\(chain.id)|\(Hex.encode(owner.bytes))|\(slot)"
+        let task = slotWords[key] ?? Task { try await read() }
+        slotWords[key] = task
+        do { return try await task.value } catch {
+            if slotWords[key] == task { slotWords[key] = nil }
             throw error
         }
     }
