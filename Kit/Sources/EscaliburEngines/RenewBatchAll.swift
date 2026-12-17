@@ -143,6 +143,9 @@ extension RenewBatchDriver {
     public static let proofCeiling: TimeInterval = 180
     public static let proofInterval: Duration = .seconds(3)
 
+    /// As assinaturas que voltaram nao conferem com os planos revisados: nada sai.
+    static let signaturesMismatch = kitText("As assinaturas não conferiram com o que foi revisado. Nada foi enviado.")
+
     /// A taxa mostrada para uma taxa maxima montada (folga de 25%).
     public static func shownFee(_ fee: BigUInt) -> BigUInt { fee * BigUInt(5) / BigUInt(4) }
 
@@ -240,7 +243,11 @@ extension RenewBatchDriver {
             let result = await signAll(plans)
             if case .signed(let map) = result {
                 // Cada plano com o numero certo de assinaturas; o que nao confere nao sai.
-                return .signed(map.filter { id, items in plans.first { $0.id == id }?.transactions.count == items.count })
+                let kept = map.filter { id, items in plans.first { $0.id == id }?.transactions.count == items.count }
+                // Auditoria de 16/12/2026: assinado e nada conferiu: o motivo de verdade, e nao "venceu" (a tela voltaria a
+                // revisao sem fim). O mapa vazio de verdade (todos vencidos antes de assinar) continua `expired`.
+                if kept.isEmpty, !map.isEmpty { return .failed(Self.signaturesMismatch) }
+                return .signed(kept)
             }
             return result
         }

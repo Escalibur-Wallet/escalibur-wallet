@@ -598,7 +598,14 @@ struct RenewBatchAllTests {
         odd.signAll = { plans in .signed(Dictionary(uniqueKeysWithValues: plans.map { ($0.id, []) })) }
         let strict = RenewBatchDriver(walletID: B.wallet, deps: odd, networks: [D.FakeNetwork(s: D.Script(), account: account)])
         let single = RenewBatchPlan(networks: [plan.networks[0]], skipped: [])
-        guard case .expired = await strict.executeCancelAll(await strict.prepareCancelAll(single)) else { Issue.record("saiu sem assinatura"); return }
+        // Auditoria de 16/12/2026: e com o motivo de verdade, nao "venceu" (a tela voltava a revisao sem fim).
+        guard case .notSigned(let text) = await strict.executeCancelAll(await strict.prepareCancelAll(single)),
+              text == RenewBatchDriver.signaturesMismatch else { Issue.record("saiu sem assinatura, ou sem o motivo"); return }
+        // Nada assinado (todos vencidos antes da chave): continua `expired`.
+        var none = deps
+        none.signAll = { _ in .signed([:]) }
+        let empty = RenewBatchDriver(walletID: B.wallet, deps: none, networks: [D.FakeNetwork(s: D.Script(), account: account)])
+        guard case .expired = await empty.executeCancelAll(await empty.prepareCancelAll(single)) else { Issue.record("vazio sem expired"); return }
     }
 
     /// A gravacao do app com uma pausa entre ler e escrever: duas redes gravando ao mesmo tempo. A dependencia `update` e
