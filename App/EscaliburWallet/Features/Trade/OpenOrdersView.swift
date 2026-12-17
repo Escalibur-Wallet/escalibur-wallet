@@ -352,6 +352,8 @@ struct OpenOrdersSection: View {
     @State private var renewalWait: Task<Void, Never>?
     /// Item 4 (08/12/2026): autorizacoes ao livro que sobraram depois de uma ordem vencer, executar ou sair da lista.
     @State private var leftovers: [TradeAllowance] = []
+    /// "Criar de novo" de uma troca tirada sem a nova (pedido de 16/12/2026): o aviso sai quando a ordem e criada.
+    @State private var recreating: String?
 
     /// As redes com ordem limite em que a carteira tem conta, ligadas em Ajustes.
     private var chains: [Chain] { OpenOrdersBook.limitChains(session.selectedWallet, session: session) }
@@ -400,6 +402,7 @@ struct OpenOrdersSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
+            replacementsCard
             if !hidesWhenEmpty || hasRows {
                 // Com quantas estao abertas, entre parenteses (pedido do dono, 18/10/2026).
                 HStack(alignment: .firstTextBaseline) {
@@ -425,6 +428,8 @@ struct OpenOrdersSection: View {
         // A lista saiu da tela: a espera do "Renovar todas" para. A abertura seguinte retoma pela pergunta.
         .onDisappear { renewalWait?.cancel() }
         .task(id: "\(session.selectedWallet?.id.uuidString ?? "")-\(refresh)") {
+            // O cartao das trocas em curso: conferidas ja, e a cada 20 s enquanto alguma espera.
+            LimitRenewalCenter.shared.watchReplacements(session: session)
             await reload(initial: true)
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.pollInterval)
@@ -461,6 +466,10 @@ struct OpenOrdersSection: View {
             TradeReviewFlow(item: item) { completed in
                 if completed, case .cancel(let order, _) = item.kind {
                     OpenOrdersBook.shared.markCancelling(order.id)
+                }
+                if let id = recreating {
+                    if completed { LimitRenewalCenter.shared.dismissDropped(id, session: session) }
+                    recreating = nil
                 }
                 reviewing = nil
                 if completed { Task { await reload() } }
@@ -510,6 +519,64 @@ struct OpenOrdersSection: View {
                 .presentationCornerRadius(Radius.sheet)
                 // Uma consulta por abertura da folha, cancelada quando ela fecha.
                 .task(id: row.id) { await askTwinCoWSupport(row) }
+        }
+    }
+
+    // MARK: As trocas em curso e as tiradas sem a nova (pedido de 16/12/2026)
+
+    /// As trocas em curso da carteira (todas, prontas ou nao), as tiradas sem a nova e os avisos de agora, num cartao que fica
+    /// ate cada uma ser criada ou dispensada. "Agora nao" na pergunta nao o esconde.
+    @ViewBuilder private var replacementsCard: some View {
+        let center = LimitRenewalCenter.shared
+        let records = session.selectedWallet.map { LimitReplacements.pending(session.metadata.limitRenewals ?? [], wallet: $0.id) } ?? []
+        let dropped = center.droppedReplacements(session: session)
+        if !records.isEmpty || !dropped.isEmpty || !center.replacementNotices.isEmpty {
+            ReplacementsCard(
+                waiting: records.compactMap { renewRow($0) },
+                checking: records.filter { center.checkingReplacements.contains($0.replacement?.oldOrderID.lowercased() ?? "") }.count,
+                dropped: dropped.compactMap { item -> ReplacementsCard.Dropped? in
+                    guard var row = renewRow(item.record) else { return nil }
+                    row.id = item.id
+                    row.notes = [item.reason]
+                    let check = center.resumeCheck(item.record, session: session, portfolio: portfolio)
+                    return ReplacementsCard.Dropped(order: row, blocked: check.flatMap { $0.0.blocks ? $0.1 : nil },
+                                                    consent: check?.0.needsConsent == true)
+                },
+                notices: center.replacementNotices, canSign: canSign,
+                onCreateNow: { createNow(records) },
+                onRecreate: { id in
+                    guard let item = dropped.first(where: { $0.id == id }),
+                          let next = center.recreateItem(item, session: session, portfolio: portfolio) else { return }
+                    recreating = id
+                    reviewing = next
+                },
+                onDismiss: { center.dismissDropped($0, session: session) },
+                onNoticeSeen: { if !center.replacementNotices.isEmpty { center.replacementNotices.removeFirst() } }
+            )
+        }
+    }
+
+    /// A linha de uma troca, como a das ordens abertas (as duas moedas, o valor, o minimo, o preco).
+    private func renewRow(_ record: LimitRenewal) -> RenewAllOrder? {
+        guard let chain = Chain.all.first(where: { $0.id == record.chainID }) else { return nil }
+        let asset = { (id: String) in
+            TradedAssets.resolve(id, listed: LimitRenewalCenter.listed(id, chain: chain), chain: chain, session: session, portfolio: portfolio)
+        }
+        return RenewAllOrder(id: record.replacement?.oldOrderID.lowercased() ?? record.orderID, chain: chain, sell: asset(record.sellAssetID),
+                             buy: asset(record.buyAssetID), amount: record.amountIn, minimum: record.minimumOut,
+                             orders: RenewBatchDriver.oldOrders(record) == 2 ? 2 : 1)
+    }
+
+    /// "Criar agora": na quente, a tela do lote na criacao (as que ainda confirmam esperam no envio); na fria, a revisao de
+    /// uma ordem, a primeira pronta (ou a primeira da lista).
+    private func createNow(_ records: [LimitRenewal]) {
+        guard canSign, !records.isEmpty else { return }
+        let center = LimitRenewalCenter.shared
+        if session.selectedWallet?.isCold == true {
+            let first = center.readyReplacements.first { ready in records.contains { $0.orderID == ready.orderID } } ?? records[0]
+            reviewing = center.resumeItem(first, session: session, portfolio: portfolio)
+        } else {
+            renewingAll = .resume(oldOrderIDs: records.compactMap { $0.replacement?.oldOrderID })
         }
     }
 
@@ -743,14 +810,24 @@ struct OpenOrdersSection: View {
 
     /// A moeda de referencia, o valor e a moeda do preco, pelo lado que a tela usa (`LimitPriceSide`).
     private static func limitPriceParts(_ order: OpenOrder, sell: Asset?, buy: Asset?) -> (base: String, amount: String, quote: String)? {
-        guard let sell, let buy, !order.remainingSell.isZero else { return nil }
+        limitPriceParts(sold: order.remainingSell, minimum: order.minimumBuy, sell: sell, buy: buy)
+    }
+
+    /// O preco limite pelo valor vendido e o minimo (as linhas do "Renovar todas", como as das ordens abertas).
+    static func limitPrice(sold: BigUInt, minimum: BigUInt, sell: Asset?, buy: Asset?) -> String? {
+        guard let parts = limitPriceParts(sold: sold, minimum: minimum, sell: sell, buy: buy) else { return nil }
+        return String(localized: "Preço: 1 \(parts.base) = \(parts.amount) \(parts.quote)")
+    }
+
+    private static func limitPriceParts(sold remaining: BigUInt, minimum: BigUInt, sell: Asset?, buy: Asset?) -> (base: String, amount: String, quote: String)? {
+        guard let sell, let buy, !remaining.isZero else { return nil }
         if LimitPriceSide.of(sell: sell, buy: buy) == .buy {
-            guard let text = LimitPriceSide.buyPriceText(amountIn: order.remainingSell, minimumOut: order.minimumBuy, sellDecimals: sell.decimals,
+            guard let text = LimitPriceSide.buyPriceText(amountIn: remaining, minimumOut: minimum, sellDecimals: sell.decimals,
                                                          buyDecimals: buy.decimals, separator: Fmt.decimal) else { return nil }
             return (buy.symbol, Fmt.compactZeros(text) ?? text, sell.symbol)
         }
-        let sold = Fmt.double(order.remainingSell, decimals: sell.decimals)
-        let bought = Fmt.double(order.minimumBuy, decimals: buy.decimals)
+        let sold = Fmt.double(remaining, decimals: sell.decimals)
+        let bought = Fmt.double(minimum, decimals: buy.decimals)
         guard sold > 0, bought > 0 else { return nil }
         let text = TradeView.priceText(bought / sold)
         return (sell.symbol, Fmt.compactZeros(text) ?? text, buy.symbol)
@@ -1408,5 +1485,103 @@ struct OrderExpiryText: View {
                     .monospacedDigit()
             }
         }
+    }
+}
+
+/// O cartao da lista de ordens (pedido de 16/12/2026): as ordens canceladas esperando ser recriadas (sempre todas, em
+/// ordens), as que ainda estao sendo conferidas, as que nao foram recriadas (cada uma com o motivo, "Criar de novo" e
+/// "Dispensar") e os avisos de agora. Fica ate cada uma ser criada ou dispensada.
+struct ReplacementsCard: View {
+    struct Dropped: Identifiable {
+        var order: RenewAllOrder
+        /// O degrau de preco de agora: abaixo de metade do mercado, nao cria por aqui (o texto diz por que).
+        var blocked: String?
+        var consent: Bool
+        var id: String { order.id }
+    }
+
+    let waiting: [RenewAllOrder]
+    let checking: Int
+    let dropped: [Dropped]
+    let notices: [String]
+    let canSign: Bool
+    let onCreateNow: () -> Void
+    let onRecreate: (String) -> Void
+    let onDismiss: (String) -> Void
+    let onNoticeSeen: () -> Void
+    @State private var allDropped = false
+
+    private var waitingOrders: Int { waiting.reduce(0) { $0 + $1.orders } }
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: Space.sm) {
+                if !waiting.isEmpty {
+                    Text(waitingOrders == 1 ? String(localized: "1 ordem cancelada esperando ser recriada")
+                         : String(localized: "\(waitingOrders) ordens canceladas esperando ser recriadas"))
+                        .typeStyle(.row).foregroundStyle(Palette.ink)
+                        .accessibilityIdentifier("ordens-trocas-esperando")
+                    if checking > 0 {
+                        Text(String(localized: "Conferindo \(checking) na rede…")).typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                            .accessibilityIdentifier("ordens-trocas-conferindo")
+                    }
+                    RenewOrderList(orders: waiting, id: "ordens-trocas-lista")
+                    if canSign {
+                        SecondaryButton(title: String(localized: "Criar agora"), surface: .body, action: onCreateNow)
+                            .accessibilityIdentifier("ordens-trocas-criar-agora")
+                    }
+                }
+                if !dropped.isEmpty {
+                    let count = dropped.reduce(0) { $0 + $1.order.orders }
+                    Text(count == 1 ? String(localized: "1 ordem cancelada não foi recriada")
+                         : String(localized: "\(count) ordens canceladas não foram recriadas"))
+                        .typeStyle(.row).foregroundStyle(Palette.ink)
+                        .padding(.top, waiting.isEmpty ? 0 : Space.sm)
+                        .accessibilityIdentifier("ordens-trocas-tiradas")
+                    let shown = allDropped ? dropped : Array(dropped.prefix(5))
+                    ForEach(shown) { item in
+                        VStack(alignment: .leading, spacing: Space.xs) {
+                            RenewOrderRow(order: item.order)
+                            if let blocked = item.blocked {
+                                Text(blocked).typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
+                            }
+                            HStack(spacing: Space.sm) {
+                                if canSign, item.blocked == nil {
+                                    SecondaryButton(title: item.consent ? String(localized: "Criar mesmo assim") : String(localized: "Criar de novo"),
+                                                    surface: .body) { onRecreate(item.id) }
+                                        .accessibilityIdentifier("ordens-trocas-criar-de-novo")
+                                }
+                                SecondaryButton(title: String(localized: "Dispensar"), surface: .body) { onDismiss(item.id) }
+                                    .accessibilityIdentifier("ordens-trocas-dispensar")
+                            }
+                        }
+                        .padding(.vertical, Space.xxs)
+                    }
+                    if dropped.count > 5 {
+                        Button { withAnimation(Motion.fade) { allDropped.toggle() } } label: {
+                            Text(allDropped ? String(localized: "Ver menos") : String(localized: "Ver todas (\(dropped.count))"))
+                                .typeStyle(.action).foregroundStyle(Palette.ink)
+                                .frame(maxWidth: .infinity, minHeight: Height.bar, alignment: .leading)
+                        }
+                        .accessibilityIdentifier("ordens-trocas-ver-todas")
+                    }
+                }
+                ForEach(Array(notices.enumerated()), id: \.offset) { index, notice in
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        Text(notice).typeStyle(.note).foregroundStyle(Palette.caution).fixedSize(horizontal: false, vertical: true)
+                        if index == 0 {
+                            Button(action: onNoticeSeen) {
+                                Text("Entendi").typeStyle(.action).foregroundStyle(Palette.ink)
+                                    .frame(minHeight: Height.bar, alignment: .leading)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .multilineTextAlignment(.leading)
+        }
+        .padding(.bottom, Space.sm)
+        .accessibilityIdentifier("ordens-trocas")
     }
 }

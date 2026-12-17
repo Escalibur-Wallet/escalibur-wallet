@@ -439,6 +439,84 @@ struct ColdSessionTests {
         #expect(ColdOpenGate.decide(state(active: false)) == .wait)
         #expect(ColdOpenGate.decide(state(unlocked: false)) == .wait)
     }
+
+    // MARK: Trocas tiradas sem a nova (pedido de 16/12/2026)
+
+    private static func replacement(_ old: String, wallet: UUID) -> LimitRenewal {
+        var record = LimitRenewal(orderID: LimitRenewal.replacementPrefix + old, walletID: wallet, chainID: Chain.base.id,
+                                  sellAssetID: Asset.native(.base).id, buyAssetID: Asset.native(.base).id, amountIn: 5, minimumOut: 7,
+                                  validFor: 30 * 86_400, expiresAt: .now.addingTimeInterval(3600), venue: .cow)
+        record.replacement = LimitRenewal.Replacement(oldOrderID: old, oldVenue: .cow, shownSold: 0)
+        return record
+    }
+
+    @Test("A troca tirada pelo lote com motivo vira o aviso persistente NA MESMA gravacao; a que fica nao; travado, nada muda")
+    func droppedNoticeSameWrite() throws {
+        let key = SymmetricKey(size: .bits256)
+        let hot = Self.hot()
+        var metadata = Metadata()
+        metadata.wallets = [hot]
+        metadata.selectedWalletID = hot.id
+        let gone = "0x" + String(repeating: "a1", count: 56), kept = "0x" + String(repeating: "b2", count: 56)
+        metadata.limitRenewals = [Self.replacement(gone, wallet: hot.id), Self.replacement(kept, wallet: hot.id)]
+        let session = AppSession()
+        Self.startFromNoFile()
+        session.openForTesting(key: key, metadata: metadata)
+        // A nota da que fica e ignorada: so a antiga de fato tirada.
+        try RenewAllRunner.update({ list in list.filter { $0.replacement?.oldOrderID != gone } }, session: session,
+                                  notes: [gone.uppercased(): "Executou antes do cancelamento.", kept: "nao"])
+        let dropped = session.metadata.droppedReplacements ?? []
+        #expect(dropped.map(\.id) == [gone] && dropped.first?.reason == "Executou antes do cancelamento.")
+        #expect(dropped.first?.record.amountIn == 5 && dropped.first?.record.minimumOut == 7)
+        // No disco, na mesma gravacao: o registro saiu e o aviso entrou.
+        let saved = try JSONDecoder().decode(Metadata.self, from: try Self.savedMetadata(key))
+        #expect(saved.limitRenewals?.map(\.orderID) == [LimitRenewal.replacementPrefix + kept])
+        #expect(saved.droppedReplacements?.map(\.id) == [gone])
+        #expect(LimitRenewalCenter.shared.droppedReplacements(session: session).map(\.id) == [gone])
+        // Gravacao sem nota (a nova criada): nenhum aviso a mais.
+        try RenewAllRunner.update({ _ in [] }, session: session, notes: [:])
+        #expect(session.metadata.droppedReplacements?.count == 1)
+        // "Dispensar": sai, gravado.
+        LimitRenewalCenter.shared.dismissDropped(gone, session: session)
+        #expect(try JSONDecoder().decode(Metadata.self, from: try Self.savedMetadata(key)).droppedReplacements?.isEmpty == true)
+        session.lock()
+        #expect(throws: (any Error).self) { try RenewAllRunner.update({ $0 }, session: session, notes: [gone: "x"]) }
+    }
+
+    @Test("A conferencia das trocas tira com aviso gravado junto; a fria nunca vai ao disco")
+    func forgetWithNotice() throws {
+        let key = SymmetricKey(size: .bits256)
+        let hot = Self.hot(), cold = Self.savedCold()
+        var metadata = Metadata()
+        metadata.wallets = [hot]
+        metadata.selectedWalletID = hot.id
+        let old = "0x" + String(repeating: "c3", count: 56)
+        metadata.limitRenewals = [Self.replacement(old, wallet: hot.id)]
+        let session = AppSession()
+        Self.startFromNoFile()
+        session.openForTesting(key: key, metadata: metadata)
+        #expect(LimitRenewalCenter.shared.forgetReplacement(oldOrderID: old, notice: "A rede nao provou.", session: session))
+        let saved = try JSONDecoder().decode(Metadata.self, from: try Self.savedMetadata(key))
+        #expect(saved.limitRenewals?.isEmpty == true && saved.droppedReplacements?.first?.reason == "A rede nao provou.")
+        // O aviso de uma carteira fria fica so na sessao.
+        var withCold = session.metadata
+        withCold.wallets.append(cold)
+        withCold.droppedReplacements?.append(DroppedReplacement(record: Self.replacement("0xdd", wallet: cold.id), reason: "x", at: .now))
+        #expect(withCold.persistable(coldIDs: [cold.id]).droppedReplacements?.map(\.id) == [old])
+    }
+
+    @Test("O aviso persistente: a mesma antiga substitui, o registro que ficou nunca entra, e a lista tem teto")
+    func droppedNoting() {
+        let wallet = UUID()
+        let records = (0..<70).map { Self.replacement("0x\($0)", wallet: wallet) }
+        let notes = Dictionary(uniqueKeysWithValues: records.map { ($0.replacement!.oldOrderID, "motivo") })
+        let all = DroppedReplacement.noting(removedFrom: records, to: [], notes: notes, at: .now, in: nil) ?? []
+        #expect(all.count == DroppedReplacement.limit && all.last?.id == "0x69")
+        let again = DroppedReplacement.noting(removedFrom: [records[69]], to: [], notes: ["0x69": "outro"], at: .now, in: all) ?? []
+        #expect(again.count == DroppedReplacement.limit && again.filter { $0.id == "0x69" }.map(\.reason) == ["outro"])
+        #expect(DroppedReplacement.noting(removedFrom: records, to: records, notes: notes, at: .now, in: nil)?.isEmpty == true)
+        #expect(DroppedReplacement.noting(removedFrom: records, to: [], notes: [:], at: .now, in: nil) == nil)
+    }
 }
 
 /// O endereco da rede ainda nao lida para outra chave no controle (decisao do dono, 29/11/2026, no lugar da de 15/11/2026): a

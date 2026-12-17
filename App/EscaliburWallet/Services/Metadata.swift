@@ -54,6 +54,9 @@ struct Metadata: Codable, Equatable {
     /// Ordens limite que o dono pediu para refazer quando vencerem (`LimitRenewal`).
     /// Opcional para os metadados gravados antes deste campo abrirem.
     var limitRenewals: [LimitRenewal]?
+    /// As trocas de ordem tiradas sem a ordem nova (o motivo, de cada uma), gravadas na MESMA gravacao que tira o registro
+    /// (`DroppedReplacement`, pedido de 16/12/2026): a lista de ordens mostra ate o dono dispensar. Nil nos metadados de antes.
+    var droppedReplacements: [DroppedReplacement]?
     /// O ultimo historico lido de cada carteira (`CachedActivity`), para a Atividade abrir
     /// na hora. Opcional para os metadados gravados antes deste campo abrirem.
     var activityCache: [UUID: [CachedActivity]]?
@@ -288,6 +291,7 @@ extension Metadata {
         out.pendingEVM = pendingEVM?.filter { key, _ in !prefixes.contains { key.hasPrefix($0) } }
         out.unsureSends = unsureSends?.filter { !cold.contains($0.wallet) }
         out.limitRenewals = limitRenewals?.filter { !cold.contains($0.walletID) }
+        out.droppedReplacements = droppedReplacements?.filter { !cold.contains($0.record.walletID) }
         out.signedOrders = signedOrders?.filter { !cold.contains($0.walletID) }
         out.dualTwins = dualTwins?.filter { !cold.contains($0.walletID) }
         out.oneInchOrders = oneInchOrders?.filter { !cold.contains($0.walletID) }

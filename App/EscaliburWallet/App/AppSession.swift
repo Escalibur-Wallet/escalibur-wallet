@@ -1277,6 +1277,7 @@ final class AppSession {
         // de uma versao anterior levava o UID da ordem, com o endereco (sexta passada da auditoria de 03/11/2026).
         UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         metadata.limitRenewals?.removeAll { $0.walletID == wallet.id }
+        metadata.droppedReplacements?.removeAll { $0.record.walletID == wallet.id }
         // As ordens assinadas guardadas e os avisos de ordem limite dela: o UID traz o endereco, e o arquivo dos
         // avisos abre com o iPhone bloqueado (quarta passada da auditoria de 03/11/2026).
         // So os enderecos que nenhuma carteira que fica usa (uma carteira so para ver o mesmo endereco segue com os
