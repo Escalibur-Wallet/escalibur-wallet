@@ -386,7 +386,13 @@ enum Renovacoes {
         guard !ids.isEmpty else { return }
         try? Sessao.shared.alterar { (metadata: inout Metadata) -> Void in
             guard let lista = metadata.limitRenewals else { return }
-            metadata.limitRenewals = LimitReplacements.notingAttempt(oldOrderID: antiga, ids: ids, in: lista)
+            // Auditoria de 17/12/2026, M1 (como no iOS): a hora da tentativa vai junto (`at`), e a ausencia vista de uma tentativa
+            // anterior nao conta como a primeira leitura desta (nem o resultado guardado da conferencia).
+            metadata.limitRenewals = LimitReplacements.notingAttempt(oldOrderID: antiga, ids: ids, in: lista, at: Date())
+        }
+        trava.withLock {
+            tentativasAusentes = tentativasAusentes.filter { $0.key != antiga && !$0.key.hasPrefix(antiga + "|") }
+            ultimaConferencia = nil
         }
     }
 
@@ -494,10 +500,9 @@ enum Renovacoes {
         let gemeas = Ordens.gemeas().filter { $0.walletID == carteira.id }
         let registrosUmInch = Ordens.registrosUmInch().filter { $0.walletID == carteira.id }
         let (guardada, ausentes) = trava.withLock { () -> (LimitReplacements.Settled?, [String: Date]) in
-            // K9 (17/12/2026, `LimitReplacements.settle` novo): a ausente vista pela primeira vez volta em `waiting` e a segunda
-            // leitura e a seguinte passados 15 s; com uma delas, a conferencia guardada vale so 15 s (as outras, 60 s).
-            let validade: TimeInterval = ultimaConferencia.map { $0.resultado.absent.isDisjoint(with: $0.resultado.waiting) } == false ? 15 : 60
-            if let ultima = ultimaConferencia, ultima.carteira == carteira.id, ultima.registros == pendentes, Date().timeIntervalSince(ultima.em) < validade {
+            // So o resultado inteiro (nada esperando, nem a ausente vista pela primeira vez, K9) fica guardado por um minuto,
+            // como no iOS (H5): a leitura seguinte pergunta de novo.
+            if let ultima = ultimaConferencia, ultima.carteira == carteira.id, ultima.registros == pendentes, Date().timeIntervalSince(ultima.em) < 60 {
                 return (ultima.resultado, tentativasAusentes)
             }
             return (nil, tentativasAusentes)
@@ -520,9 +525,12 @@ enum Renovacoes {
           let lida = resolvidas
           trava.withLock {
               let agora = Date()
-              for antiga in lida.absent where tentativasAusentes[antiga] == nil { tentativasAusentes[antiga] = agora }
-              tentativasAusentes = tentativasAusentes.filter { lida.absent.contains($0.key) }
-              ultimaConferencia = (agora, carteira.id, pendentes, lida)
+              // Auditoria de 17/12/2026, M1 (como no iOS): a hora vai pela chave da tentativa (`absentKeys`); a anotacao de outra
+              // tentativa, ou de antes do prazo dela (a troca fica em `waiting`, fora de `absent`), sai aqui.
+              let chaves = Set(lida.absent.map { lida.absentKeys[$0] ?? $0 })
+              for chave in chaves where tentativasAusentes[chave] == nil { tentativasAusentes[chave] = agora }
+              tentativasAusentes = tentativasAusentes.filter { chaves.contains($0.key) }
+              ultimaConferencia = lida.waiting.isEmpty ? (agora, carteira.id, pendentes, lida) : nil
           }
         }
         guard Sessao.shared.fase == .unlocked, Sessao.shared.metadata.selectedWalletID == carteira.id else { return }
