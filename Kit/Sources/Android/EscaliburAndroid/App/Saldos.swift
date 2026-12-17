@@ -337,7 +337,9 @@ final class Saldos: @unchecked Sendable {
     /// mais de 1 minuto, e pula a rede vazia lida ha pouco.
     func atualizar(forcar: Bool) async {
         _ = mostrar()
-        guard let wallet = Sessao.shared.metadata.selectedWallet else { return }
+        // A vez da carteira (17/12/2026): outra escolhida (a com passphrase, por exemplo) ou travado no meio, nenhum pedido mais
+        // desta leitura sai (`Sessao.aindaNa`), e nada pela metade e gravado: a proxima abertura dela le de novo.
+        guard let wallet = Sessao.shared.metadata.selectedWallet, let vez = Sessao.shared.vez, vez.carteira == wallet.id else { return }
         let seguir = trava.withLock { () -> Bool in
             if !forcar, lidas.contains(wallet.id), let ultima = ultimaLeitura[wallet.id],
                Date().timeIntervalSince(ultima) < Self.intervaloAutomatico {
@@ -350,10 +352,25 @@ final class Saldos: @unchecked Sendable {
         }
         guard seguir else { return }
         emitir()
-        await ler(wallet, forcar: forcar)
-        while trava.withLock({ pendente && carteiraID == wallet.id }) {
-            trava.withLock { pendente = false }
-            await ler(wallet, forcar: true)
+        var alvo = (carteira: wallet, vez: vez)
+        var forcarAgora = forcar
+        while true {
+            // De ou para uma carteira com passphrase, o primeiro pedido espera o intervalo da troca (`IntervaloDaTroca`).
+            let atual = alvo
+            if let licenca = await IntervaloDaTroca.shared.licenca(atual.carteira, enquanto: { Sessao.shared.aindaNa(atual.vez) }) {
+                await ler(atual.carteira, forcar: forcarAgora, vez: atual.vez)
+                IntervaloDaTroca.shared.terminou(licenca)
+            }
+            // Outro pedido chegou durante esta leitura: le de novo a carteira escolhida AGORA. Antes so lia se ainda fosse a
+            // mesma, e a carteira escolhida no meio de uma leitura da anterior nunca era lida (sweep de 17/12/2026).
+            let mais = trava.withLock { () -> Bool in
+                defer { pendente = false }
+                return pendente
+            }
+            guard mais, let escolhida = Sessao.shared.metadata.selectedWallet, let vezAgora = Sessao.shared.vez,
+                  vezAgora.carteira == escolhida.id else { break }
+            alvo = (escolhida, vezAgora)
+            forcarAgora = true
         }
         trava.withLock {
             pendente = false
@@ -361,17 +378,22 @@ final class Saldos: @unchecked Sendable {
         }
         emitir()
         // A fila de nonces desta carteira (o `pruneAll` do iOS): a transacao que confirmou com o app em segundo plano ou em
-        // outra tela deixa de segurar a conta na volta, sem o dono abrir um envio (08/12/2026).
-        if Sessao.shared.fase == .unlocked { await FilaDeNonces.podarTodas(carteira: wallet.id) }
+        // outra tela deixa de segurar a conta na volta, sem o dono abrir um envio (08/12/2026). So com ela ainda escolhida, e
+        // parando a cada conta se deixar de ser.
+        if Sessao.shared.aindaNa(alvo.vez) { await FilaDeNonces.podarTodas(carteira: alvo.carteira.id, vez: alvo.vez) }
     }
 
     /// Le uma rede so, agora (o `refreshChain` do iOS): a troca le de novo o saldo da rede ao abrir
     /// e depois de cada troca, para o "Max" nunca usar um saldo velho (visto pelo dono, 03/11/2026).
     func atualizarRede(_ rede: Chain) async {
         let metadata = Sessao.shared.metadata
-        guard let wallet = metadata.selectedWallet, let conta = wallet.account(rede), !metadata.settings.disabledChainIDs.contains(rede.id) else { return }
+        guard let wallet = metadata.selectedWallet, let conta = wallet.account(rede), !metadata.settings.disabledChainIDs.contains(rede.id),
+              let vez = Sessao.shared.vez, vez.carteira == wallet.id else { return }
         let enderecos = Self.enderecos(conta, rede: rede, uso: wallet.utxoUsage[rede.id])
-        guard let lido = try? await BalanceService.shared.balance(chain: rede, addresses: enderecos, custom: metadata.customTokens) else { return }
+        guard let licenca = await IntervaloDaTroca.shared.licenca(wallet, enquanto: { Sessao.shared.aindaNa(vez) }) else { return }
+        defer { IntervaloDaTroca.shared.terminou(licenca) }
+        guard let lido = try? await BalanceService.shared.balance(chain: rede, addresses: enderecos, custom: metadata.customTokens),
+              Sessao.shared.aindaNa(vez) else { return }
         let mesma = trava.withLock { () -> Bool in
             guard carteiraID == wallet.id else { return false }
             saldos[rede.id] = lido.carryingUnread(from: saldos[rede.id])
@@ -386,7 +408,8 @@ final class Saldos: @unchecked Sendable {
         return saldo.holdings.allSatisfy { $0.amount.isZero } && (saldo.unlisted ?? []).isEmpty && (saldo.carried ?? []).isEmpty
     }
 
-    private func ler(_ wallet: WalletMeta, forcar: Bool) async {
+    private func ler(_ wallet: WalletMeta, forcar: Bool, vez: Sessao.Vez) async {
+        let segue = { Sessao.shared.aindaNa(vez) }
         let metadata = Sessao.shared.metadata
         let desligadas = metadata.settings.disabledChainIDs
         let agora = Date()
@@ -400,7 +423,9 @@ final class Saldos: @unchecked Sendable {
             return (rede, Self.enderecos(conta, rede: rede, uso: wallet.utxoUsage[rede.id]))
         }
         .sorted { (conhecidos[$0.0.id]?.holdings.isEmpty == false ? 1 : 0) > (conhecidos[$1.0.id]?.holdings.isEmpty == false ? 1 : 0) }
-        defer { trava.withLock { ultimaLeitura[wallet.id] = .now } }
+        // A hora da leitura so com a leitura inteira: a que parou na troca de carteira nao segura a proxima abertura dela.
+        var inteira = false
+        defer { if inteira { trava.withLock { ultimaLeitura[wallet.id] = .now } } }
         trava.withLock { saldosLidos = false }
 
         let custom = metadata.customTokens
@@ -415,7 +440,8 @@ final class Saldos: @unchecked Sendable {
             await withTaskGroup(of: (Chain, ChainBalance?).self) { tarefas in
                 var fila = grupo[...]
                 func proxima() {
-                    guard let (rede, enderecos) = fila.popFirst() else { return }
+                    // Outra carteira escolhida: nenhuma rede mais desta vai a rede.
+                    guard segue(), let (rede, enderecos) = fila.popFirst() else { return }
                     tarefas.addTask { (rede, try? await BalanceService.shared.balance(chain: rede, addresses: enderecos, custom: custom)) }
                 }
                 for _ in 0..<Self.leiturasParalelas { proxima() }
@@ -439,11 +465,15 @@ final class Saldos: @unchecked Sendable {
         await lerGrupo(alvos)
         // Mais duas tentativas, 2 s e 6 s depois: provedor gratis corta rajada.
         for espera in [2, 6] where !falharam.isEmpty {
+            guard segue() else { return }
             try? await Task.sleep(nanoseconds: UInt64(espera) * 1_000_000_000)
+            guard segue() else { return }
             let denovo = alvos.filter { alvo in falharam.contains { $0.id == alvo.0.id } }
             falharam = []
             await lerGrupo(denovo)
         }
+        // Parou na troca de carteira: o resumo (falhas, lida, hora) nao e gravado pela metade; cada rede lida ja ficou inteira.
+        guard segue() else { return }
         // Os saldos desta leitura terminaram: daqui para baixo so precos e reconhecimento, e o Enviar ja pode responder.
         let mesmaCarteira = trava.withLock { () -> Bool in
             guard carteiraID == wallet.id else { return false }
@@ -458,6 +488,7 @@ final class Saldos: @unchecked Sendable {
         #endif
         var precos = await referencias
         if let btc = novasCotacoes?["bitcoin"]?.quote.price { precos[moeda] = btc }
+        guard segue() else { return }
         let continua = trava.withLock { () -> Bool in
             // A moeda conferida dentro da trava, a mesma do `moedaMudou`: conferida fora, uma troca de moeda no meio deixava a
             // lista numa moeda e o rotulo em outra (decima terceira passada). Dentro dela, a leitura grava antes da conversao
@@ -477,14 +508,18 @@ final class Saldos: @unchecked Sendable {
             return true
         }
         guard continua else { return }
+        inteira = true
         emitir()
-        await precificarPorContrato(wallet, moeda: moeda)
-        await reconhecer(wallet)
+        // Os precos por contrato e o reconhecimento levam os contratos que esta carteira tem: so com ela ainda escolhida.
+        guard segue() else { return }
+        await precificarPorContrato(wallet, moeda: moeda, vez: vez)
+        guard segue() else { return }
+        await reconhecer(wallet, vez: vez)
         guarda(wallet, moeda: moeda)
     }
 
     /// Preco por contrato: moedas custom e outros tokens sem suspeita. Nunca pelo simbolo.
-    private func precificarPorContrato(_ wallet: WalletMeta, moeda: String) async {
+    private func precificarPorContrato(_ wallet: WalletMeta, moeda: String, vez: Sessao.Vez? = nil) async {
         let comPrecoPorContrato = Self.precificadosPorContrato(trava.withLock { saldos })
         guard !comPrecoPorContrato.isEmpty else { return }
         // Os ja reconhecidos pelo contrato exato vao num pedido so, pelo id do CoinGecko, e nao
@@ -501,7 +536,9 @@ final class Saldos: @unchecked Sendable {
                 if let id = lista.coinID(for: ativo) { reconhecidos[ativo.id] = id }
             }
         }
+        guard Sessao.shared.segue(vez) else { return }
         let achados = await MarketService.shared.datedTokenQuotes(comPrecoPorContrato, currency: moeda, knownIDs: reconhecidos)
+        guard Sessao.shared.segue(vez) else { return }
         trava.withLock {
             let aindaNaMoeda = Sessao.shared.metadata.settings.currency == moeda && (moedaDasCotacoes ?? moeda) == moeda
             if carteiraID == wallet.id, aindaNaMoeda { cotacoesPorContrato = juntarPorContrato(achados) }
@@ -562,7 +599,7 @@ final class Saldos: @unchecked Sendable {
     /// So os precos, na moeda de agora, para os saldos que ja estao na tela (o `refreshQuotes` do iPhone).
     func atualizarCotacoes() async {
         let metadata = Sessao.shared.metadata
-        guard let wallet = metadata.selectedWallet else { return }
+        guard let wallet = metadata.selectedWallet, let vez = Sessao.shared.vez, vez.carteira == wallet.id else { return }
         let moeda = metadata.settings.currency
         let ids = Set(Chain.all.map(\.coingeckoID) + TokenRegistry.tokens.compactMap(\.coingeckoID))
         async let cotadas = try? MarketService.shared.datedQuotes(ids: Array(ids), currency: moeda)
@@ -584,7 +621,8 @@ final class Saldos: @unchecked Sendable {
         }
         guard segue else { return }
         emitir()
-        await precificarPorContrato(wallet, moeda: moeda)
+        await precificarPorContrato(wallet, moeda: moeda, vez: vez)
+        guard Sessao.shared.aindaNa(vez) else { return }
         guarda(wallet, moeda: moeda)
     }
 
@@ -624,7 +662,8 @@ final class Saldos: @unchecked Sendable {
 
     /// Pergunta ao CoinGecko pelos tokens fora da lista, sem suspeita, ainda sem resposta de menos
     /// de 7 dias: no maximo 8 por leitura, um a cada 1,5 s.
-    private func reconhecer(_ wallet: WalletMeta) async {
+    /// `vez`: outra carteira escolhida no meio, nenhum contrato mais desta vai ao CoinGecko, e nada desta rodada e gravado.
+    private func reconhecer(_ wallet: WalletMeta, vez: Sessao.Vez) async {
         let agora = Date.now
         let metadata = Sessao.shared.metadata
         var conhecidos = metadata.recognizedTokens ?? [:]
@@ -642,6 +681,7 @@ final class Saldos: @unchecked Sendable {
         var conferidos: Set<String> = []
         for (indice, ativo) in pendentes.prefix(8).enumerated() {
             if indice > 0 { try? await Task.sleep(nanoseconds: 1_500_000_000) }
+            guard Sessao.shared.aindaNa(vez) else { return }
             do {
                 if let identidade = try await MarketService.shared.tokenIdentity(ativo, now: agora) {
                     conhecidos[ativo.id] = identidade
@@ -658,7 +698,7 @@ final class Saldos: @unchecked Sendable {
         }
         // A mesma guarda do cache de saldo: so a carteira que ainda e a da tela e ainda existe. Depois de remover ou de
         // apagar tudo, a lista de tokens dela nao volta (revisao da decima terceira passada).
-        guard mudou, trava.withLock({ carteiraID == wallet.id }) else { return }
+        guard mudou, Sessao.shared.aindaNa(vez), trava.withLock({ carteiraID == wallet.id }) else { return }
         try? Sessao.shared.alterar { metadata in
             guard metadata.wallets.contains(where: { $0.id == wallet.id }) else { return }
             // So o que esta rodada conferiu, por cima do que esta no disco: a foto do comeco desfazia a poda feita no meio.

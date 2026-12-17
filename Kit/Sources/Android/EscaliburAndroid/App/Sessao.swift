@@ -101,6 +101,7 @@ final class Sessao: @unchecked Sendable {
             var copia = metadados
             corpo(&copia)
             guard (try? MetadataStore.save(copia, key: chaveDeIndice)) != nil else { return false }
+            if copia.selectedWalletID != metadados.selectedWalletID { epocaDaCarteira &+= 1 }
             metadados = copia
             return true
         }
@@ -117,6 +118,8 @@ final class Sessao: @unchecked Sendable {
             var copia = metadados
             let resultado = try corpo(&copia)
             try MetadataStore.save(copia, key: chaveDeIndice)
+            // A carteira escolhida mudou (escolher, remover, criar, importar): o que a de antes tinha em curso para (`aindaNa`).
+            if copia.selectedWalletID != metadados.selectedWalletID { epocaDaCarteira &+= 1 }
             metadados = copia
             return resultado
         }
@@ -145,6 +148,7 @@ final class Sessao: @unchecked Sendable {
         try trava.withLock {
             chaveDeIndice = chave
             metadados = Metadata()
+            epocaDaCarteira &+= 1
             // Nada de uma instalacao anterior espera o destravar desta (revisao de seguranca, 08/11/2026).
             depoisDeDestravar = []
             // A ultima removida com o app travado no meio nao vale para a instalacao seguinte (rodada 15).
@@ -273,6 +277,46 @@ final class Sessao: @unchecked Sendable {
     private var epocaDeTravar = 0
     /// A vez do travar agora: quem le a rede e grava depois confere que o app nao travou no meio (rodada 5 da auditoria 8).
     var epocaAtual: Int { trava.withLock { epocaDeTravar } }
+
+    // MARK: A carteira da vez (17/12/2026)
+
+    /// Sobe a cada troca da carteira escolhida (escolher, remover, criar, importar), a cada travar, destravar e apagar tudo. O
+    /// trabalho de uma carteira que vai a rede em varios passos (o saldo e as novas tentativas, o historico, as pontes, as
+    /// trocas em curso, a fila de nonces) le a `vez` no comeco e confere `aindaNa` antes de CADA pedido: escolhida outra (a com
+    /// passphrase, por exemplo), nada mais da anterior sai do mesmo IP junto com as leituras dela. O pedido que ja saiu termina.
+    /// A excecao aceita: o envio em voo (a transmissao, a ordem assinada a caminho da CoW ou da 1inch, a espera do
+    /// cancelamento) termina os pedidos dele, porque parar no meio deixaria uma transacao ou uma ordem sem acompanhamento.
+    private var epocaDaCarteira = 0
+
+    struct Vez: Sendable, Equatable {
+        let carteira: UUID
+        let epoca: Int
+    }
+
+    /// A carteira escolhida agora e a epoca da troca; nil travado ou sem carteira.
+    var vez: Vez? {
+        trava.withLock {
+            guard faseAtual == .unlocked, let id = metadados.selectedWalletID else { return nil }
+            return Vez(carteira: id, epoca: epocaDaCarteira)
+        }
+    }
+
+    /// Destravado, sem troca de carteira desde `epoca`, e com `carteira` ainda escolhida.
+    func aindaNa(carteira: UUID, epoca: Int) -> Bool {
+        trava.withLock { faseAtual == .unlocked && epocaDaCarteira == epoca && metadados.selectedWalletID == carteira }
+    }
+
+    func aindaNa(_ vez: Vez?) -> Bool {
+        guard let vez else { return false }
+        return aindaNa(carteira: vez.carteira, epoca: vez.epoca)
+    }
+
+    /// Para quem pode ser chamado com ou sem a `vez` (a poda da fila de nonces e a dos envios sem resposta: o envio em voo passa
+    /// nil e termina os pedidos dele; as leituras da carteira passam a vez delas): nil sempre segue.
+    func segue(_ vez: Vez?) -> Bool { vez.map { aindaNa($0) } ?? true }
+
+    /// A vez de agora, so se `carteira` for a escolhida: para o trabalho de uma carteira ja conhecida (a revisao da troca, a ponte).
+    func vez(de carteira: UUID) -> Vez? { vez.flatMap { $0.carteira == carteira ? $0 : nil } }
 
     /// Redes que entraram numa versao nova ainda nao tem endereco nas carteiras antigas: com a RK
     /// aberta neste desbloqueio, os enderecos que faltam sao derivados agora. A carteira com
@@ -404,6 +448,7 @@ final class Sessao: @unchecked Sendable {
         if migrou || !novasContas.isEmpty { try? MetadataStore.save(lidos, key: chave) }
         let abriu = trava.withLock { () -> Bool in
             guard epocaDeTravar == epoca else { return false }
+            epocaDaCarteira &+= 1
             metadados = lidos
             chaveDeIndice = chave
             faseAtual = .unlocked
@@ -470,6 +515,7 @@ final class Sessao: @unchecked Sendable {
         let envioEmVoo = Troca.algumEnvioEmVoo || RenovacaoEmLote.critico
         trava.withLock {
             epocaDeTravar &+= 1
+            epocaDaCarteira &+= 1
             Importacao.esquecerPreviasEVM()
             // As conferencias das carteiras com passphrase param: a tarefa guardava as contas dela na memoria com o app travado
             // (rodada 3 da auditoria 8), como no iOS. A que nao terminou a primeira e conferida de novo quando escolhida (rodada 4).
@@ -488,6 +534,10 @@ final class Sessao: @unchecked Sendable {
         // L-7 (17/12/2026, como o iOS): a lista de ordens da ultima carteira (os UIDs trazem o endereco do dono, tambem o da
         // carteira com passphrase) sai da memoria; so fica o que um envio em voo ainda usa.
         Ordens.shared.esquecer(manterEnvioEmVoo: envioEmVoo)
+        IntervaloDaTroca.shared.esquecer()
+        // 17/12/2026: o formulario, as cotacoes e o plano da troca e da ponte saem, salvo o que um envio em voo ainda usa.
+        Troca.esquecerAoTravar()
+        Ponte.shared.esquecerAoTravar()
         // Quais moedas o dono abriu (precos, graficos, a memoria da pagina) nao ficam legiveis com o app travado (auditoria de
         // 17/12/2026, B-I1, como no iOS).
         Task { await MarketService.shared.eraseCaches() }
@@ -901,11 +951,16 @@ final class Sessao: @unchecked Sendable {
 
     func selecionar(_ id: UUID) throws {
         // A rodada de outra carteira para: a que passa a ser escolhida nao e consultada junto com ela (rodada 2 da auditoria 8).
-        if metadata.selectedWalletID != id { pararConferencias(mantendo: id) }
+        let anterior = metadata.selectedWallet
+        if anterior?.id != id { pararConferencias(mantendo: id) }
         try alterar { metadata in
             guard metadata.wallets.contains(where: { $0.id == id }) else { throw Falha.carteiraNaoEncontrada }
             metadata.selectedWalletID = id
         }
+        // A epoca ja subiu no `alterar`. A tela de envio da carteira de antes fecha, salvo com um envio em voo: a transmissao e
+        // o acompanhamento dela terminam os pedidos deles (a excecao aceita; ver `epocaDaCarteira`).
+        if anterior?.id != id, Envio.atual?.emVoo != true { Envio.encerrar() }
+
         // A conferencia do dia e so da carteira em uso: a que passa a ser escolhida e conferida agora, se ja for a hora dela.
         agendarConferencias()
     }
@@ -1398,6 +1453,9 @@ final class Sessao: @unchecked Sendable {
                 // Na saida, tambem com a conferencia de outra carteira no ar, e so se ainda for a hora (rodada 6), como no iOS.
                 let devida = { Sessao.shared.metadata.wallets.first { $0.id == id }?.foreignControlCheckedAt.map { Date().timeIntervalSince($0) > ForeignControlCheck.interval } ?? true }
                 guard atual(), devida(), !Sessao.shared.outrasConferindo(id) else { return }
+                // De ou para uma carteira com passphrase: o intervalo da troca antes do primeiro pedido (17/12/2026).
+                guard let licenca = await IntervaloDaTroca.shared.licenca(carteira, enquanto: atual) else { return }
+                defer { IntervaloDaTroca.shared.terminou(licenca) }
                 _ = await Sessao.shared.conferirTron(id).value
                 guard atual() else { return }
                 _ = await Sessao.shared.conferirControle(id).value
@@ -1523,6 +1581,7 @@ final class Sessao: @unchecked Sendable {
             rascunho = nil
             chaveDeIndice = nil
             metadados = Metadata()
+            epocaDaCarteira &+= 1
             depoisDeDestravar = []
             // A ultima removida com o app travado no meio nao vale para a instalacao seguinte (rodada 15).
             apagarAoDestravar = false
@@ -1531,6 +1590,7 @@ final class Sessao: @unchecked Sendable {
         Saldos.shared.esquecer()
         Atividade.shared.esquecer()
         Ordens.shared.esquecer(manterEnvioEmVoo: false)
+        IntervaloDaTroca.shared.esquecer()
         Renovacoes.esquecer(carteira: nil)
         // Auditoria de 16/12/2026, P3: o "Renovar todas" aberto fecha, e a credencial e os planos dele saem da memoria.
         RenovacaoEmLote.fecharAoTravar()
@@ -1862,4 +1922,90 @@ enum Textos {
     static func carteira(_ numero: Int) -> String { t("Carteira %lld").replacingOccurrences(of: "%lld", with: "\(numero)") }
     static var envelope: String { t("envelope") }
     static var importada: String { t("importada") }
+}
+
+/// O intervalo na troca de carteira (17/12/2026, o `WalletSwitchGap` do iOS): o trafego da carteira com passphrase e o de outra
+/// nao saem colados do mesmo IP. A troca para o trabalho da anterior antes do proximo pedido dela (`Sessao.aindaNa`), mas o
+/// pedido que ja saiu termina. Por isso, de ou para uma carteira com passphrase, a primeira leitura da nova espera a anterior
+/// nao ter mais nenhuma leitura no ar (no maximo `teto`, contado do comeco da espera) e mais `intervalo` desde o ultimo pedido
+/// dela. Entre duas sem passphrase, nenhuma espera. Durante a espera a tela mostra o carregando de sempre.
+///
+/// Cada leitura da carteira aberta (o saldo e a rede do saldo, o historico, a lista de ordens, as vencidas e as trocas em
+/// curso, as pontes, a rodada do dia) pede a `licenca` antes do primeiro pedido e diz `terminou` em toda saida.
+final class IntervaloDaTroca: @unchecked Sendable {
+    static let shared = IntervaloDaTroca()
+    static let intervalo: TimeInterval = 1.5
+    static let teto: TimeInterval = 10
+    static let passo: TimeInterval = 0.25
+
+    struct Licenca: Sendable {
+        let carteira: UUID
+        let geracao: Int
+    }
+
+    private let trava = NSLock()
+    /// O ultimo pedido de cada carteira: comecando (`licenca`) ou terminado (`terminou`).
+    private var ultimoTrafego: [UUID: Date] = [:]
+    /// Quantas leituras de cada carteira estao no ar.
+    private var noAr: [UUID: Int] = [:]
+    /// Se cada carteira que pediu algo tem passphrase.
+    private var silenciosa: [UUID: Bool] = [:]
+    /// Sobe a cada `esquecer` (travar, apagar tudo): o `terminou` de uma leitura de antes nao conta mais.
+    private var geracao = 0
+
+    /// Quanto falta para `carteira` poder pedir. Abrindo uma com passphrase, conta toda outra com leitura no ar ou com trafego
+    /// ha menos de `intervalo`; abrindo uma sem, so as com passphrase. Chamar com a trava.
+    private func falta(_ carteira: WalletMeta, desde comeco: Date, agora: Date) -> TimeInterval {
+        // Cada carteira em `noAr` tambem esta em `ultimoTrafego` (a licenca anota as duas).
+        func conta(_ outra: UUID) -> Bool { outra != carteira.id && (carteira.hasPassphrase || silenciosa[outra] == true) }
+        var intervalo: TimeInterval = 0
+        var ocupada = false
+        for (outra, ultimo) in ultimoTrafego where conta(outra) {
+            intervalo = max(intervalo, ultimo.addingTimeInterval(Self.intervalo).timeIntervalSince(agora))
+            if (noAr[outra] ?? 0) > 0 { ocupada = true }
+        }
+        guard ocupada else { return intervalo }
+        let resta = comeco.addingTimeInterval(Self.teto).timeIntervalSince(agora)
+        return resta > 0 ? min(Self.passo, resta) : intervalo
+    }
+
+    /// Espera o intervalo, se houver, e conta mais uma leitura de `carteira` no ar. nil: a leitura nao vale mais (`enquanto`
+    /// falso durante a espera: outra carteira escolhida, travado) e nada deve sair; senao, `terminou` com a licenca em toda
+    /// saida.
+    func licenca(_ carteira: WalletMeta, enquanto: () -> Bool) async -> Licenca? {
+        let comeco = Date()
+        var espera = trava.withLock { falta(carteira, desde: comeco, agora: Date()) }
+        while espera > 0 {
+            try? await Task.sleep(nanoseconds: UInt64((espera * 1_000).rounded(.up)) * 1_000_000)
+            guard enquanto() else { return nil }
+            espera = trava.withLock { falta(carteira, desde: comeco, agora: Date()) }
+        }
+        guard enquanto() else { return nil }
+        return trava.withLock {
+            silenciosa[carteira.id] = carteira.hasPassphrase
+            ultimoTrafego[carteira.id] = Date()
+            noAr[carteira.id, default: 0] += 1
+            return Licenca(carteira: carteira.id, geracao: geracao)
+        }
+    }
+
+    /// Uma leitura terminou ou parou agora. A de antes de um `esquecer` nao conta.
+    func terminou(_ licenca: Licenca?) {
+        guard let licenca else { return }
+        trava.withLock {
+            guard licenca.geracao == geracao else { return }
+            ultimoTrafego[licenca.carteira] = Date()
+            if let conta = noAr[licenca.carteira] { noAr[licenca.carteira] = conta > 1 ? conta - 1 : nil }
+        }
+    }
+
+    /// Travou ou apagou tudo: nada das carteiras fica na memoria.
+    func esquecer() {
+        trava.withLock {
+            geracao &+= 1
+            ultimoTrafego = [:]
+            noAr = [:]
+            silenciosa = [:]
+        }
+    }
 }

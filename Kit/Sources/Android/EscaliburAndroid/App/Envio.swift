@@ -45,6 +45,10 @@ final class Envio: @unchecked Sendable {
     /// poderia mandar de novo (caca de bugs de 27/10/2026).
     var critico: Bool { trava.withLock { [.revisao, .enviando, .incerto].contains(etapa) } }
 
+    /// Transmitindo ou sem resposta (com o reenvio dos mesmos bytes): outra carteira escolhida nao encerra este envio (a excecao
+    /// aceita da `Sessao.epocaDaCarteira`, 17/12/2026).
+    var emVoo: Bool { trava.withLock { [.enviando, .incerto].contains(etapa) } }
+
     /// A tela que fechou encerra o envio dela, nunca o de uma tela aberta depois.
     static func encerrar(_ id: String) { trava.withLock { if corrente?.id.uuidString == id { corrente = nil } } }
 
@@ -1180,7 +1184,11 @@ final class Envio: @unchecked Sendable {
         let limite = Date().addingTimeInterval(Self.esperaDaFila)
         // B1 (caca de bugs de 09/12/2026): durante esta espera a tela deixa sair (voltar e X, como no iOS). O voltar muda a etapa;
         // o X encerra o envio: nos dois, a espera para na proxima volta, sem aviso.
-        func segue() -> Bool { naTela && trava.withLock({ etapa == .valor && pedidoNaTela == pedido }) }
+        // E so com esta carteira ainda escolhida (17/12/2026): a poda vai a rede com o endereco dela.
+        func segue() -> Bool {
+            naTela && Sessao.shared.fase == .unlocked && Sessao.shared.metadata.selectedWalletID == wallet.id
+                && trava.withLock({ etapa == .valor && pedidoNaTela == pedido })
+        }
         while Date() < limite {
             try? await Task.sleep(nanoseconds: Self.passoDaFila)
             guard segue() else { return false }
@@ -1207,6 +1215,7 @@ final class Envio: @unchecked Sendable {
             return (chain, conta)
         }) else { return }
         let mostrado = motivoDaFila(rede: rede, endereco: conta.address)
+        guard Sessao.shared.fase == .unlocked, Sessao.shared.metadata.selectedWalletID == wallet.id else { return }
         await FilaDeNonces.podar(carteira: wallet.id, rede: rede, endereco: conta.address)
         guard motivoDaFila(rede: rede, endereco: conta.address) == nil else { return }
         trava.withLock {
@@ -1600,12 +1609,15 @@ final class Envio: @unchecked Sendable {
         }
         let carteira = wallet.id
         Sessao.shared.alterarOuDepois { metadata in metadata.activityFetched?[carteira]?[chain.id] = nil }
+        // As leituras sao da carteira escolhida: travado, ou com outra carteira na tela, nada a reler (o iOS faz igual).
+        func aindaNela() -> Bool { Sessao.shared.fase == .unlocked && Sessao.shared.metadata.selectedWalletID == carteira }
+        // Sweep da M-1 (17/12/2026): a poda pergunta a rede pelo endereco e pelas transacoes desta carteira: so com ela ainda
+        // escolhida (antes saia antes da conferencia, tambem com a carteira com passphrase ja aberta).
+        guard aindaNela() else { return }
         // A fila de nonces solta a conta na hora em que a tela ve a confirmacao, sem esperar o proximo envio (08/12/2026).
         if chain.family == .evm, let endereco = trava.withLock({ conta?.address }) {
             await FilaDeNonces.podar(carteira: carteira, rede: chain, endereco: endereco)
         }
-        // As leituras sao da carteira escolhida: travado, ou com outra carteira na tela, nada a reler (o iOS faz igual).
-        func aindaNela() -> Bool { Sessao.shared.fase == .unlocked && Sessao.shared.metadata.selectedWalletID == carteira }
         guard aindaNela() else { return }
         await Saldos.shared.atualizarRede(chain)
         guard aindaNela() else { return }
@@ -1818,10 +1830,14 @@ enum FilaDeNonces {
         }
     }
 
-    static func podar(carteira: UUID, rede: Chain, endereco: String) async {
+    /// `vez` (17/12/2026): a da leitura da carteira que chamou. Outra carteira escolhida (ou travado) no meio, nada mais vai a
+    /// rede e nada e gravado (a poda seguinte refaz inteira). O envio em voo passa nil e termina os pedidos dele.
+    static func podar(carteira: UUID, rede: Chain, endereco: String, vez: Sessao.Vez? = nil) async {
         let chave = chave(carteira: carteira, rede: rede, endereco: endereco)
         guard rede.family == .evm, let entradas = Sessao.shared.metadata.pendingEVM?[chave], !entradas.isEmpty,
               let motor = SendEngines.engine(for: rede) else { return }
+        let segue: @Sendable () -> Bool = { Sessao.shared.segue(vez) }
+        guard segue() else { return }
         // A mesma regra do iOS (`NonceQueuePruning`): sai a confirmada ou falha, a que a rede nao conhece depois
         // do prazo de propagacao, com tudo acima (salvo a de nonce ja minerado, que sai sozinha), e fica marcada a que
         // a rede ja viu (terceira e quarta passadas
@@ -1836,10 +1852,16 @@ enum FilaDeNonces {
             },
             minedNonce: minerado,
             settled: { entrada in
+                guard segue() else { return false }
                 if case .pending = await motor.status(entrada.hash, chain: rede) { return false }
                 return true
             },
-            known: { await motor.sighting($0.hash, chain: rede, from: endereco, nonce: $0.nonce) })
+            known: { entrada in
+                guard segue() else { return nil }
+                return await motor.sighting(entrada.hash, chain: rede, from: endereco, nonce: entrada.nonce)
+            })
+        // Parou no meio: as respostas que faltaram viriam como "pendente" e "nao vista": nada e gravado.
+        guard segue() else { return }
         // So muda o que foi conferido aqui, pelo hash e pela hora do envio: um envio anotado durante as leituras
         // fica, e um "Enviar de novo" dos mesmos bytes tambem. Travado, nada e gravado; a proxima poda refaz
         // (caca de bugs de 25/10/2026).
@@ -1847,6 +1869,7 @@ enum FilaDeNonces {
         let agoraDaPoda = Date()
         // Sem o nonce minerado lido agora, a marca `included` gravada so segue com a prova ainda viva em memoria (B2).
         let provada = resultado.minedRead ? true : await motor.inclusionProven(chain: rede, from: endereco)
+        guard segue() else { return }
         var substituidas: [String] = []
         try? Sessao.shared.alterar { metadata in
             guard var atuais = metadata.pendingEVM?[chave] else { return }
@@ -1888,12 +1911,13 @@ enum FilaDeNonces {
 
     /// A poda de todas as contas desta carteira com transacao na fila (o `pruneAll` do iOS): na leitura dos saldos, a
     /// transacao que confirmou com o app fechado ou em outra tela deixa de segurar sem o dono abrir um envio (08/12/2026).
-    static func podarTodas(carteira: UUID) async {
+    static func podarTodas(carteira: UUID, vez: Sessao.Vez? = nil) async {
         let prefixo = carteira.uuidString + "|"
         for chave in (Sessao.shared.metadata.pendingEVM ?? [:]).keys.sorted() where chave.hasPrefix(prefixo) {
+            guard Sessao.shared.segue(vez) else { return }
             let partes = chave.split(separator: "|").map(String.init)
             guard partes.count == 3, let rede = Chain.find(partes[1]) else { continue }
-            await podar(carteira: carteira, rede: rede, endereco: partes[2])
+            await podar(carteira: carteira, rede: rede, endereco: partes[2], vez: vez)
         }
     }
 
@@ -1982,16 +2006,20 @@ enum EnviosSemResposta {
     /// (`UnsureSends.step`): o confirmado vira envio feito; o que falhou com prova sai; o que a rede conhece deixa de
     /// segurar a conta; o que ela diz nao conhecer sai 30 minutos depois da primeira resposta dessas; sem resposta, nada
     /// muda. Travado no meio, nada e gravado, e a proxima poda refaz.
-    static func podar(carteira: UUID, rede: Chain? = nil, endereco: String? = nil) async {
+    /// `vez` (17/12/2026): a da leitura que chamou; outra carteira escolhida no meio, o resto nao vai a rede (cada registro e
+    /// gravado inteiro ou nao).
+    static func podar(carteira: UUID, rede: Chain? = nil, endereco: String? = nil, vez: Sessao.Vez? = nil) async {
         let registros = (Sessao.shared.metadata.unsureSends ?? []).filter { registro in
             registro.wallet == carteira && rede.map { $0.id == registro.chainID } != false && endereco.map { $0 == registro.address } != false
         }
         for registro in registros {
+            guard Sessao.shared.segue(vez) else { return }
             // Rede que esta versao nao conhece mais, ou sem motor: nao ha a quem perguntar, e so o tempo decide.
             var resposta = SendLookup.unknowable
             if let chain = Chain.find(registro.chainID), let motor = SendEngines.engine(for: chain) {
                 resposta = await motor.lookup(registro, chain: chain)
             }
+            guard Sessao.shared.segue(vez) else { return }
             let passo = UnsureSends.step(registro, lookup: resposta)
             if case .keep(let igual) = passo, igual == registro { continue }
             let gravou = (try? Sessao.shared.alterar { metadata -> Bool in

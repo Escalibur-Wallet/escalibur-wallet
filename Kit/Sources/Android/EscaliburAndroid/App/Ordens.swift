@@ -585,8 +585,13 @@ final class Ordens: @unchecked Sendable {
             return proximaLeitura - 1
         }
         defer { trava.withLock { lendoAgora -= 1 } }
-        // Sweep da M-1 (17/12/2026): a carteira mudou no meio da leitura: nada mais desta vai a rede (os UIDs trazem o dono).
-        let aindaEla = { Sessao.shared.fase == .unlocked && Sessao.shared.metadata.selectedWalletID == carteira.id }
+        // Sweep da M-1 (17/12/2026): a carteira mudou no meio da leitura: nada mais desta vai a rede (os UIDs trazem o dono). Pela
+        // vez da carteira (`Sessao.aindaNa`): tambem a ida e volta (A, B, A) para a leitura de antes.
+        guard let vez = Sessao.shared.vez(de: carteira.id) else { return }
+        let aindaEla = { Sessao.shared.aindaNa(vez) }
+        // De ou para uma carteira com passphrase, o primeiro pedido espera o intervalo da troca (`IntervaloDaTroca`).
+        guard let licenca = await IntervaloDaTroca.shared.licenca(carteira, enquanto: aindaEla) else { return }
+        defer { IntervaloDaTroca.shared.terminou(licenca) }
         let antes = trava.withLock { () -> [OpenOrder] in
             if carteiraID != carteira.id {
                 carteiraID = carteira.id

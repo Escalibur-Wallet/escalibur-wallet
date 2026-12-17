@@ -101,6 +101,83 @@ final class Troca: @unchecked Sendable {
         }
     }
 
+    // MARK: O travar (17/12/2026)
+
+    /// O travar tira da memoria o que o dono montou nas trocas (valores, ativos, cotacoes, revisao e plano), como as telas que
+    /// saem. A troca com um envio em voo (transmitindo, esperando o cancelamento, incerta com o reenvio, ou a edicao depois do
+    /// cancelamento da antiga) fica inteira: o envio ainda usa o plano, a foto e o formulario da etapa 2. Ela e limpa quando o
+    /// envio termina com o app travado (`avisar`), ou na primeira leitura depois de destravar.
+    static func esquecerAoTravar() {
+        for troca in [aba] + travaDasOutras.withLock({ Array(outras.values) }) { troca.trava.withLock { troca.limparSePuder(marcar: true) } }
+    }
+
+    private var limparAoTerminar = false
+
+    /// Chamar com a trava.
+    private var envioEmVoo: Bool { [.enviando, .esperandoCancelamento, .incerta].contains(etapa) || (cancelou && cancelarAntes != nil) }
+
+    /// Chamar com a trava. `marcar`: o travar; com o envio em voo, fica para quando ele terminar.
+    private func limparSePuder(marcar: Bool = false) {
+        guard marcar || limparAoTerminar else { return }
+        guard !envioEmVoo else {
+            limparAoTerminar = true
+            return
+        }
+        limparAoTerminar = false
+        etapa = .formulario
+        rodada += 1
+        plano = nil
+        operacao = nil
+        cancelarAntes = nil
+        cancelou = false
+        horaDaTroca = nil
+        faseAConcluida = false
+        conferindoFila = false
+        ativosDaRevisao = (nil, nil)
+        erroDaRevisao = nil
+        falhaDaMontagem = nil
+        valorEmMoeda = nil
+        ids = []
+        assinadoIncerto = nil
+        detalheIncerto = nil
+        motivoDaRecusa = nil
+        notasDaRecusa = []
+        ordemRecusada = nil
+        tituloDaRecusa = nil
+        abaixoNaEdicao = nil
+        aceitouAbaixoNaEdicao = false
+        notaDaEnviada = nil
+        situacao = .pending
+        situacoes = [:]
+        parcial = false
+        andamento = nil
+        semAndamento = false
+        progresso = nil
+        paradaDoEnvio = nil
+        paradaAceita = false
+        salvo = nil
+        aceitouRevisao = false
+        revisaoEquivalente = []
+        idDaRevisao = ""
+        textoDoPreco = ""
+        precoAceito = nil
+        precoAuto = nil
+        chaveDoAlvo = nil
+        impactoAceito = nil
+        taxaAceita = nil
+        semComparacaoAceita = nil
+        semComparacaoCaiu = false
+        abaixoDoMercadoAceito = nil
+        abaixoDoMercadoCaiu = false
+        // Os ativos, o valor, o recebido e a cotacao: os de partida da rede (`reiniciar`).
+        if let chain { reiniciar(chain) } else { textoDoValor = ""; limparRecebido(); cotacao = nil; chaveDaCotacao = nil; erro = nil; erroDoPlano = nil }
+        versaoDoValor += 1
+        versaoDoRecebido += 1
+        versaoDoPreco += 1
+        // A proxima leitura acompanha a carteira de novo (a vencida substituida e a linha do cartao eram desta).
+        if edicao == nil { carteiraID = nil }
+    }
+
     /// Na edicao, a espera do cancelamento e a montagem da ordem nova tambem: fechada a tela ali (um toque numa
     /// notificacao ou um envelope de outro app), a ordem antiga saia cancelada e a nova nunca era criada (decima
     /// passada da auditoria de 03/11/2026).
@@ -316,6 +393,8 @@ final class Troca: @unchecked Sendable {
     /// criada nao tirava o registro vencido nem a linha do cartao (e o refazer voltava a ligar). O envio usa a foto de quando
     /// comecou; a mudanca vale no proximo retrato.
     private func acompanharCarteira() {
+        // O envio em voo no travar terminou: o que ficou para ele sai agora (17/12/2026).
+        limparSePuder()
         let id = carteira?.id
         if id != nil, id != carteiraID, ![.enviando, .esperandoCancelamento, .incerta].contains(etapa) {
             carteiraID = id
@@ -1407,14 +1486,32 @@ final class Troca: @unchecked Sendable {
         if motivoDaFila() != nil {
             trava.withLock { conferindoFila = true }
             avisar()
+            // A vez da carteira (17/12/2026): outra escolhida ou travado, a espera para e a revisao volta ao formulario. A edicao
+            // e a renovacao (a antiga em cancelamento ou ja cancelada) seguem: e o envio em voo, a excecao aceita.
+            let vezDaEspera = Sessao.shared.vez(de: carteira.id)
+            let emEdicao = trava.withLock { cancelou || cancelarAntes != nil }
             let limite = Date().addingTimeInterval(Envio.esperaDaFila)
+            var parou = false
             while Date() < limite {
                 try? await Task.sleep(nanoseconds: Envio.passoDaFila)
                 guard trava.withLock({ rodada == numero && etapa == .montando }) else { break }
-                await FilaDeNonces.podar(carteira: carteira.id, rede: rede, endereco: conta.address)
+                guard emEdicao || Sessao.shared.aindaNa(vezDaEspera) else { parou = true; break }
+                await FilaDeNonces.podar(carteira: carteira.id, rede: rede, endereco: conta.address, vez: emEdicao ? nil : vezDaEspera)
                 if motivoDaFila() == nil { break }
             }
             trava.withLock { conferindoFila = false }
+            if parou {
+                trava.withLock {
+                    guard rodada == numero, etapa == .montando else { return }
+                    etapa = .formulario
+                    rodada += 1
+                    self.operacao = nil
+                    plano = nil
+                    falhaDaMontagem = nil
+                }
+                avisar()
+                return
+            }
             avisar()
         }
         if let motivo = motivoDaFila() {
@@ -1634,15 +1731,20 @@ final class Troca: @unchecked Sendable {
             return (pedido, carteira)
         }
         guard let (r, carteira) = preparo, let motor = TradeEngines.engine(for: r.chain), let conta = carteira.account(r.chain) else { return }
-        await FilaDeNonces.podar(carteira: carteira.id, rede: r.chain, endereco: conta.address)
-        guard FilaDeNonces.motivoDoBloqueio(carteira: carteira.id, rede: r.chain, endereco: conta.address, ativo: r.sell, usaNonce: false) == nil
+        // A vez da carteira (17/12/2026): outra escolhida (ou travado) no meio, nenhum pedido mais desta remontagem sai, e o plano
+        // mostrado fica como esta (o confirmar remonta, como quando a remontagem falha).
+        guard let vez = Sessao.shared.vez(de: carteira.id) else { return }
+        await FilaDeNonces.podar(carteira: carteira.id, rede: r.chain, endereco: conta.address, vez: vez)
+        guard Sessao.shared.aindaNa(vez),
+              FilaDeNonces.motivoDoBloqueio(carteira: carteira.id, rede: r.chain, endereco: conta.address, ativo: r.sell, usaNonce: false) == nil
         else { return }
         let registros = Ordens.registrosUmInch().filter { $0.walletID == carteira.id && $0.chainID == r.chain.id }
         let fila = FilaDeNonces.fila(Sessao.shared.metadata, carteira: carteira.id, rede: r.chain, endereco: conta.address)
         guard let novo = try? await motor.planLimitOrder(LimitOrderRequest(walletID: r.walletID, chain: r.chain, account: r.account, sell: r.sell,
                                                                          buy: r.buy, amountIn: r.amountIn, minimumOut: r.minimumOut,
                                                                          validFor: r.validFor, nonceQueue: fila, venue: r.venue,
-                                                                         backgroundWatch: !carteira.hasPassphrase, oneInchRecords: registros))
+                                                                         backgroundWatch: !carteira.hasPassphrase, oneInchRecords: registros)),
+              Sessao.shared.aindaNa(vez)
         else { return }
         guard FilaDeNonces.motivoDoBloqueio(carteira: carteira.id, rede: r.chain, endereco: conta.address, ativo: nil,
                                             usaNonce: novo.transactions.contains { $0 is EVMTransaction }) == nil else { return }
@@ -1651,6 +1753,7 @@ final class Troca: @unchecked Sendable {
             let marcadas = r.chain.family == .evm ? Set((carteira.foreignControl ?? [:]).keys.filter { Chain.find($0)?.family == .evm }) : []
             _ = await Sessao.shared.conferirControle(carteira.id, redes: marcadas.union([r.chain.id])).value
         }
+        guard Sessao.shared.aindaNa(vez) else { return }
         let trocou = trava.withLock { () -> Bool in
             guard rodada == numero, etapa == .revisao, !assinando, let mostrado = plano, mostrado.id == id, naoConfere(novo) == nil else { return false }
             if novo.review == mostrado.review {
@@ -1671,12 +1774,17 @@ final class Troca: @unchecked Sendable {
 
     /// Com o aviso da fila no formulario: confere de novo a cada 10 segundos, por ate 10 minutos, e apaga o aviso quando a
     /// conta solta. So apaga o aviso que e o da fila: outro erro que tenha entrado no lugar fica.
+    /// So com a carteira do aviso ainda escolhida (17/12/2026): outra escolhida ou travado, a vigia para (o aviso era da outra, e o
+    /// `acompanharCarteira` o tira na proxima leitura do formulario).
     private func vigiarFila(_ mostrado: String, carteira: UUID, rede: Chain, endereco: String, ativo: Asset?) {
+        guard let vez = Sessao.shared.vez(de: carteira) else { return }
         Task { [weak self] in
             for _ in 0..<60 {
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
-                guard let self, self.trava.withLock({ self.etapa == .formulario && self.erroDoPlano == mostrado }) else { return }
-                await FilaDeNonces.podar(carteira: carteira, rede: rede, endereco: endereco)
+                guard let self, Sessao.shared.aindaNa(vez), self.trava.withLock({ self.etapa == .formulario && self.erroDoPlano == mostrado })
+                else { return }
+                await FilaDeNonces.podar(carteira: carteira, rede: rede, endereco: endereco, vez: vez)
+                guard Sessao.shared.aindaNa(vez) else { return }
                 guard FilaDeNonces.motivoDoBloqueio(carteira: carteira, rede: rede, endereco: endereco, ativo: ativo, usaNonce: false) == nil
                 else { continue }
                 self.trava.withLock { if self.erroDoPlano == mostrado { self.erroDoPlano = nil } }
@@ -4267,6 +4375,8 @@ extension Troca {
     /// A etapa mudou no meio de uma chamada longa (montando, transmitindo): a interface fica
     /// sabendo sem esperar a resposta.
     func avisar() {
+        // O envio em voo no travar terminou com o app ainda travado: o que ficou para ele sai aqui (17/12/2026).
+        if Sessao.shared.fase != .unlocked { trava.withLock { limparSePuder() } }
         guard let json = try? Self.retrato(self) else { return }
         Eventos.emitir("troca", json)
     }

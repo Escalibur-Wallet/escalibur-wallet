@@ -325,14 +325,21 @@ final class Atividade: @unchecked Sendable {
 
     func atualizar(forcar: Bool) async {
         _ = mostrar()
+        // A vez da carteira (17/12/2026): outra escolhida (a com passphrase, por exemplo) ou travado no meio, nenhuma rede mais
+        // desta leitura vai a rede, e o cache nao e gravado pela metade; a proxima abertura dela le de novo.
+        guard let escolhida = Sessao.shared.metadata.selectedWallet, let vez = Sessao.shared.vez, vez.carteira == escolhida.id else { return }
+        let segue = { Sessao.shared.aindaNa(vez) }
+        // De ou para uma carteira com passphrase, o primeiro pedido espera o intervalo da troca (`IntervaloDaTroca`).
+        guard let licenca = await IntervaloDaTroca.shared.licenca(escolhida, enquanto: segue) else { return }
+        defer { IntervaloDaTroca.shared.terminou(licenca) }
         // Os envios sem resposta desta carteira perguntam a rede a cada atualizacao: o que confirmou ou falhou sai de
         // "Pendentes" e libera a conta sem o dono ter de abrir outro envio.
-        if let carteira = Sessao.shared.metadata.selectedWallet?.id, Sessao.shared.metadata.unsureSends?.contains(where: { $0.wallet == carteira }) == true {
-            await EnviosSemResposta.podar(carteira: carteira)
+        if Sessao.shared.metadata.unsureSends?.contains(where: { $0.wallet == escolhida.id }) == true {
+            await EnviosSemResposta.podar(carteira: escolhida.id, vez: vez)
             emitir()
         }
         let metadata = Sessao.shared.metadata
-        guard let wallet = metadata.selectedWallet else { return }
+        guard segue(), let wallet = metadata.selectedWallet, wallet.id == escolhida.id else { return }
         let (minha, emCurso) = trava.withLock { () -> (Int, Bool) in
             if carregando, carteiraID == wallet.id { return (geracao, true) }
             geracao += 1
@@ -362,13 +369,15 @@ final class Atividade: @unchecked Sendable {
         var semHistorico: [(chain: Chain, motivo: String)] = []
         for tentativa in 0...Self.esperas.count {
             if tentativa > 0 { try? await Task.sleep(nanoseconds: Self.esperas[tentativa - 1] * 1_000_000_000) }
+            guard segue() else { return }
             guard trava.withLock({ geracao == minha }), !pendentes.isEmpty else { break }
             trava.withLock { restantes = pendentes.count }
             falharam = []
             await withTaskGroup(of: (Chain, Resultado).self) { grupo in
                 var fila = pendentes[...]
                 func proxima() {
-                    guard let (chain, conta, source, uso) = fila.popFirst() else { return }
+                    // Outra carteira escolhida: nenhuma rede mais desta (as que ja sairam terminam).
+                    guard segue(), let (chain, conta, source, uso) = fila.popFirst() else { return }
                     grupo.addTask { (chain, await Self.ler(source, chain: chain, account: conta, usage: uso)) }
                 }
                 for _ in 0..<Self.leiturasParalelas { proxima() }
@@ -396,6 +405,8 @@ final class Atividade: @unchecked Sendable {
             }
             pendentes = ler.filter { t in falharam.contains { $0.id == t.chain.id } }
         }
+        // Parou na troca de carteira: o cache e as horas das redes nao sao gravados pela metade.
+        guard segue() else { return }
         // A guarda e a leitura do historico na mesma trava: uma troca de carteira entre as duas punha o da outra no cache
         // desta (revisao da decima terceira passada).
         guard let todos = trava.withLock({ () -> [ActivityEntry]? in

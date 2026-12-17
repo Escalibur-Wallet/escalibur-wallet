@@ -152,9 +152,16 @@ enum Renovacoes {
     /// Le na rede as ordens vencidas da carteira escolhida. Executada ou cancelada sai da lista;
     /// vencida com algo a vender vira pergunta; sem resposta da rede, fica para a proxima vez.
     static func atualizar() async {
-        guard Sessao.shared.fase == .unlocked, let carteira = Sessao.shared.metadata.selectedWallet, !carteira.isWatchOnly else { return }
+        guard Sessao.shared.fase == .unlocked, let carteira = Sessao.shared.metadata.selectedWallet, !carteira.isWatchOnly,
+              let vez = Sessao.shared.vez(de: carteira.id) else { return }
+        // A vez da carteira (17/12/2026): outra escolhida (a com passphrase, por exemplo) ou travado no meio, nenhuma ordem mais
+        // desta vai a rede, e a lista das vencidas nao e trocada pela metade. De ou para uma carteira com passphrase, o primeiro
+        // pedido espera o intervalo da troca (`IntervaloDaTroca`).
+        guard let licenca = await IntervaloDaTroca.shared.licenca(carteira, enquanto: { Sessao.shared.aindaNa(vez) }) else { return }
+        defer { IntervaloDaTroca.shared.terminou(licenca) }
         // As trocas de ordem que morreram na espera (M4): a pergunta, ou o aviso de que sairam.
         await atualizarTrocas()
+        guard Sessao.shared.aindaNa(vez) else { return }
         let minha = trava.withLock { () -> Int in
             geracao += 1
             return geracao
@@ -171,10 +178,14 @@ enum Renovacoes {
                 continue
             }
             guard let vende = ativo(registro.sellAssetID, rede), let compra = ativo(registro.buyAssetID, rede) else { continue }
+            guard Sessao.shared.aindaNa(vez) else { return }
             // Pela rede, em qualquer livro (`renewalLeft`, como no iOS): sem resposta, fica para a proxima vez. O relogio do
             // aparelho (o `expiresAt <= agora` acima) e so o filtro de quais registros vale a pena ler: quem diz que a ordem
             // venceu e a hora da rede, dentro do `renewalLeft` (pentest final de 07/12/2026).
-            switch await motor.renewalLeft(registro, account: conta, now: agora) {
+            let resposta = await motor.renewalLeft(registro, account: conta, now: agora)
+            // A resposta que chegou depois da troca de carteira nao muda nada (a proxima abertura desta le de novo).
+            guard Sessao.shared.aindaNa(vez) else { return }
+            switch resposta {
             case .unknown, .open:
                 continue
             case .done(let executada):
@@ -193,8 +204,7 @@ enum Renovacoes {
         }
         // A carteira ainda e a escolhida, ainda existe e o app nao travou no meio.
         let metadata = Sessao.shared.metadata
-        guard Sessao.shared.fase == .unlocked, metadata.selectedWalletID == carteira.id, metadata.wallets.contains(where: { $0.id == carteira.id })
-        else { return }
+        guard Sessao.shared.aindaNa(vez), metadata.wallets.contains(where: { $0.id == carteira.id }) else { return }
         trava.withLock {
             guard geracao == minha else { return }
             vencidas = achadas
@@ -505,7 +515,11 @@ enum Renovacoes {
     /// Le a prova de cada troca em curso da carteira escolhida: pronta, entra na pergunta; saiu com aviso, o registro sai e o
     /// aviso fica; esperando, calado. Na abertura destravada (`atualizar`) e ao abrir a lista de ordens.
     static func atualizarTrocas() async {
-        guard Sessao.shared.fase == .unlocked, let carteira = Sessao.shared.metadata.selectedWallet, !carteira.isWatchOnly else { return }
+        guard Sessao.shared.fase == .unlocked, let carteira = Sessao.shared.metadata.selectedWallet, !carteira.isWatchOnly,
+              let vez = Sessao.shared.vez(de: carteira.id) else { return }
+        // A vez da carteira (17/12/2026): outra escolhida ou travado no meio, nenhum pedido mais desta leitura sai, e nada lido
+        // pela metade e gravado (as tentativas ausentes, a conferencia guardada, as prontas).
+        let segue: @Sendable () -> Bool = { Sessao.shared.aindaNa(vez) }
         // Bug hunt 2: uma leitura das trocas por vez; a chamada que chega com outra em curso volta ja (a lista nao espera).
         guard trava.withLock({ () -> Bool in
             guard !lendoTrocas else { return false }
@@ -514,6 +528,8 @@ enum Renovacoes {
         }) else { return }
         defer { trava.withLock { lendoTrocas = false } }
         trava.withLock { trocarCarteiraDosAvisos(carteira.id) }
+        guard let licenca = await IntervaloDaTroca.shared.licenca(carteira, enquanto: segue) else { return }
+        defer { IntervaloDaTroca.shared.terminou(licenca) }
         var prontas: [LimitRenewal] = []
         let pendentes = LimitReplacements.pending(Sessao.shared.metadata.limitRenewals ?? [], wallet: carteira.id)
         guard !pendentes.isEmpty else {
@@ -540,16 +556,20 @@ enum Renovacoes {
             resolvidas = guardada
         } else {
           resolvidas = await LimitReplacements.settle(pendentes, absentSince: ausentes, presence: { registro in
+            guard segue() else { return .unknown }
             guard let rede = Chain.all.first(where: { $0.id == registro.chainID }), let motor = TradeEngines.engine(for: rede),
                   let conta = carteira.account(rede), let ids = registro.replacement?.attemptedOrderIDs else { return .unknown }
             return await motor.orderPresence(ids: ids, account: conta, oneInchRecords: registrosUmInch.filter { $0.chainID == rede.id })
         }, openOrders: { redeID in
+            guard segue() else { return nil }
             guard let rede = Chain.all.first(where: { $0.id == redeID }), let motor = TradeEngines.engine(for: rede),
                   motor.supportsLimitOrders, let conta = carteira.account(rede) else { return nil }
             return try? await motor.openOrders(account: conta, includeOneInch: carteira.usesOneInch(on: rede),
                                                twins: gemeas.filter { $0.chainID == rede.id },
                                                oneInchRecords: registrosUmInch.filter { $0.chainID == rede.id }).orders
           })
+          // Parou na troca de carteira: as respostas que faltaram viriam como "sem resposta", e a hora das ausentes sairia.
+          guard segue() else { return }
           let lida = resolvidas
           trava.withLock {
               let agora = Date()
@@ -561,7 +581,7 @@ enum Renovacoes {
               ultimaConferencia = lida.waiting.isEmpty ? (agora, carteira.id, pendentes, lida) : nil
           }
         }
-        guard Sessao.shared.fase == .unlocked, Sessao.shared.metadata.selectedWalletID == carteira.id else { return }
+        guard segue() else { return }
         // Bug hunt 2: cada registro numa leitura propria, 4 ao mesmo tempo (a marca da CoW passada a folga dorme 15 s na
         // leitura dela, sem segurar as outras).
         @Sendable func lerUma(_ registro: LimitRenewal) async -> LimitRenewal? {
@@ -569,6 +589,7 @@ enum Renovacoes {
             // nada e perguntado por cima (a mesma ordem nova nunca e montada pelos dois caminhos ao mesmo tempo). Pentest de
             // 15/12/2026, A8 (como no iOS): antes de tudo, tambem antes de tirar o registro como criado.
             if let antiga = registro.replacement?.oldOrderID.lowercased(), trava.withLock({ emLote[antiga] != nil }) { return nil }
+            guard segue() else { return nil }
             // B4 (como no iOS): a ordem nova ja saiu, o registro sai sem perguntar. C4: com a gravacao recusada, fica lembrada
             // como criada (nunca vira pergunta) e a retirada e tentada de novo na proxima leitura.
             if let antiga = registro.replacement?.oldOrderID,
@@ -585,8 +606,8 @@ enum Renovacoes {
             // esperar as 24 h, e so se ainda estiver assim na gravacao (`droppingNeverBroadcast`).
             if let substituicao = registro.replacement, substituicao.cancelBroadcast == false {
                 let envio = SendEngines.engine(for: rede)
-                if let aviso = await CancellationWait.neverBroadcast(registro, now: Date(), status: { await envio?.status($0, chain: rede) }) {
-                    guard Sessao.shared.fase == .unlocked else { return nil }
+                if let aviso = await CancellationWait.neverBroadcast(registro, now: Date(), status: { segue() ? await envio?.status($0, chain: rede) : nil }) {
+                    guard segue() else { return nil }
                     let saiu = (try? Sessao.shared.alterar { metadata -> Bool in
                         let antes = metadata.limitRenewals ?? []
                         let (nova, foram) = LimitReplacements.droppingNeverBroadcast(oldOrderIDs: [substituicao.oldOrderID], wallet: carteira.id,
@@ -617,11 +638,11 @@ enum Renovacoes {
                 let envio = SendEngines.engine(for: rede)
                 let acao = await RenewOffchainMarker.step(
                     substituicao, now: { Date() },
-                    state: { try? await motor.orderProgress(id: $0, account: conta).state },
-                    chainTime: { await motor.acceptanceChainTime() },
-                    oneInchStatus: { await envio?.status($0, chain: rede) },
+                    state: { segue() ? try? await motor.orderProgress(id: $0, account: conta).state : nil },
+                    chainTime: { segue() ? await motor.acceptanceChainTime() : nil },
+                    oneInchStatus: { segue() ? await envio?.status($0, chain: rede) : nil },
                     sleep: { try? await Task.sleep(for: $0) })
-                guard Sessao.shared.fase == .unlocked else { return nil }
+                guard segue() else { return nil }
                 let antiga = substituicao.oldOrderID
                 switch acao {
                 case .stamp(let hora)?:
@@ -656,9 +677,11 @@ enum Renovacoes {
             }
             // G1 do "Renovar todas" (14/12/2026, como no iOS): os registros da 1inch e das gemeas desta rede vao junto, de onde a
             // prova le a faixa e a transacao do cancelamento quando o registro da troca ainda nao as tem.
-            switch await CancellationWait.replacementState(registro, engine: motor, account: conta, chain: rede,
-                                                           oneInchRecords: registrosUmInch.filter { $0.chainID == rede.id },
-                                                           twins: gemeas.filter { $0.chainID == rede.id }) {
+            let estado = await CancellationWait.replacementState(registro, engine: motor, account: conta, chain: rede,
+                                                                 oneInchRecords: registrosUmInch.filter { $0.chainID == rede.id },
+                                                                 twins: gemeas.filter { $0.chainID == rede.id })
+            guard segue() else { return nil }
+            switch estado {
             case .waiting: return nil
             case .ready: return registro
             case .gone(let aviso):
@@ -668,7 +691,7 @@ enum Renovacoes {
             return nil
         }
         prontas = await lerEmParalelo(pendentes, largura: 4, lerUma).compactMap { $0 }
-        guard Sessao.shared.metadata.selectedWalletID == carteira.id else { return }
+        guard segue() else { return }
         trava.withLock { trocasProntas = prontas }
     }
 

@@ -87,8 +87,55 @@ final class Ponte: @unchecked Sendable {
 
     private var chave: String { "\(carteiraID?.uuidString ?? "")|\(de.id)|\(para.id)|\(moeda.rawValue)|\(textoDoValor)" }
 
+    // MARK: O travar (17/12/2026)
+
+    /// O travar tira da memoria o que o dono montou na ponte (valor, redes, moeda, cotacoes, revisao, plano, o andamento lido),
+    /// salvo com o deposito em voo (transmitindo, ou incerto com o reenvio dos mesmos bytes): esse fica inteiro e sai quando o
+    /// envio termina com o app travado (`avisar`), ou na primeira leitura depois de destravar.
+    func esquecerAoTravar() { trava.withLock { limparSePuder(marcar: true) } }
+
+    private var limparAoTerminar = false
+
+    /// Chamar com a trava.
+    private func limparSePuder(marcar: Bool = false) {
+        guard marcar || limparAoTerminar else { return }
+        guard etapa != .enviando, etapa != .incerta else {
+            limparAoTerminar = true
+            return
+        }
+        limparAoTerminar = false
+        etapa = .formulario
+        rodada += 1
+        pedido = nil
+        cotada = nil
+        plano = nil
+        erroDaRevisao = nil
+        falhaDaMontagem = nil
+        avisoDoMinimo = nil
+        conferindoFila = false
+        valorEmMoeda = nil
+        registro = nil
+        assinadoIncerto = nil
+        detalheIncerto = nil
+        carteiraID = nil
+        de = .base
+        para = .arbitrum
+        moeda = .usdc
+        textoDoValor = ""
+        versaoDoValor += 1
+        rota = .cctpFast
+        opcoes = []
+        erro = nil
+        sugeridaPara = nil
+        manual = false
+        destinoConferido = nil
+        andamentos = [:]
+    }
+
     /// Chamar com a trava.
     private func acompanharCarteira() {
+        // O deposito em voo no travar terminou: o que ficou para ele sai agora.
+        limparSePuder()
         let id = carteira?.id
         guard id != carteiraID else { return }
         carteiraID = id
@@ -358,12 +405,16 @@ final class Ponte: @unchecked Sendable {
             return (pedido.intencao, pedido.rota, pedido.minimo, carteira)
         }
         guard let (intencao, rotaPedida, minimoMostrado, carteira) = preparo else { return }
+        // A vez da carteira (17/12/2026): outra escolhida ou travado no meio, nenhum pedido mais desta montagem sai, e a revisao
+        // volta ao formulario (nada fica "montando").
+        guard let vez = Sessao.shared.vez(de: carteira.id) else { return parouNaTroca(numero) }
         guard let conta = carteira.account(intencao.from.chain), let destino = carteira.account(intencao.to.chain) else {
             trava.withLock { if rodada == numero { falhaDaMontagem = Textos.t("Esta carteira não tem conta nas duas redes.") } }
             return
         }
         let origem = intencao.from.chain
-        await FilaDeNonces.podar(carteira: carteira.id, rede: origem, endereco: conta.address)
+        await FilaDeNonces.podar(carteira: carteira.id, rede: origem, endereco: conta.address, vez: vez)
+        guard Sessao.shared.aindaNa(vez) else { return parouNaTroca(numero) }
         // A fila segurando: a revisao confere sozinha, de 5 em 5 segundos por ate um minuto, e segue quando a conta solta
         // (revisao de 08/12/2026, como o envio e o iOS). Passado o minuto, o aviso fica na tela, e o nucleo continua
         // conferindo a cada 10 segundos e monta a ponte quando a conta soltar.
@@ -374,12 +425,14 @@ final class Ponte: @unchecked Sendable {
             while Date() < limite {
                 try? await Task.sleep(nanoseconds: Envio.passoDaFila)
                 guard trava.withLock({ rodada == numero && etapa == .montando }) else { break }
-                await FilaDeNonces.podar(carteira: carteira.id, rede: origem, endereco: conta.address)
+                guard Sessao.shared.aindaNa(vez) else { break }
+                await FilaDeNonces.podar(carteira: carteira.id, rede: origem, endereco: conta.address, vez: vez)
                 if Self.emTransito(intencao, carteira: carteira.id, endereco: conta.address) == nil { break }
             }
             trava.withLock { conferindoFila = false }
             avisar()
         }
+        guard Sessao.shared.aindaNa(vez) else { return parouNaTroca(numero) }
         if let motivo = Self.emTransito(intencao, carteira: carteira.id, endereco: conta.address) {
             let ficou = trava.withLock { () -> Bool in
                 guard rodada == numero, etapa == .montando else { return false }
@@ -393,7 +446,10 @@ final class Ponte: @unchecked Sendable {
                         try? await Task.sleep(nanoseconds: 10_000_000_000)
                         guard let self, self.trava.withLock({ self.rodada == numero && self.etapa == .montando && self.falhaDaMontagem == motivo })
                         else { return }
-                        await FilaDeNonces.podar(carteira: carteira.id, rede: origem, endereco: conta.address)
+                        // Outra carteira escolhida ou travado: a espera para (a revisao volta ao formulario).
+                        guard Sessao.shared.aindaNa(vez) else { return self.parouNaTroca(numero) }
+                        await FilaDeNonces.podar(carteira: carteira.id, rede: origem, endereco: conta.address, vez: vez)
+                        guard Sessao.shared.aindaNa(vez) else { return self.parouNaTroca(numero) }
                         guard Self.emTransito(intencao, carteira: carteira.id, endereco: conta.address) == nil else { continue }
                         self.trava.withLock { if self.falhaDaMontagem == motivo { self.falhaDaMontagem = nil } }
                         self.avisar()
@@ -407,6 +463,7 @@ final class Ponte: @unchecked Sendable {
         }
         do {
             let novas = try await BridgeEngine.shared.quotes(intencao)
+            guard Sessao.shared.aindaNa(vez) else { return parouNaTroca(numero) }
             guard !novas.isEmpty else {
                 trava.withLock { if rodada == numero { falhaDaMontagem = Textos.t("A ponte não cotou esta rota agora. Tente de novo.") } }
                 return
@@ -425,7 +482,9 @@ final class Ponte: @unchecked Sendable {
             // copia lida antes da espera saia velha quando a poda tirava uma transacao descartada, e o plano saia com um
             // buraco no nonce (o approve e o deposito do CCTP nao tem prazo, e executariam tarde).
             let fila = FilaDeNonces.fila(Sessao.shared.metadata, carteira: carteira.id, rede: origem, endereco: conta.address)
+            guard Sessao.shared.aindaNa(vez) else { return parouNaTroca(numero) }
             let novo = try await BridgeEngine.shared.plan(fresca, walletID: carteira.id, account: conta, destination: destino, nonceQueue: fila)
+            guard Sessao.shared.aindaNa(vez) else { return parouNaTroca(numero) }
             trava.withLock {
                 guard rodada == numero, etapa == .montando else { return }
                 guard confere(novo, cotada: fresca) else {
@@ -446,6 +505,20 @@ final class Ponte: @unchecked Sendable {
                 falhaDaMontagem = (error as? LocalizedError)?.errorDescription ?? Textos.t("Não foi possível montar agora. Tente de novo.")
             }
         }
+    }
+
+    /// A montagem parou porque outra carteira foi escolhida (ou o app travou): a revisao desta rodada volta ao formulario.
+    private func parouNaTroca(_ numero: Int) {
+        let voltou = trava.withLock { () -> Bool in
+            guard rodada == numero, etapa == .montando else { return false }
+            etapa = .formulario
+            rodada += 1
+            pedido = nil
+            falhaDaMontagem = nil
+            conferindoFila = false
+            return true
+        }
+        if voltou { avisar() }
     }
 
     /// Uma transacao anterior desta conta com o ativo da ponte (troca, envio, ponte) ainda nao
@@ -649,8 +722,17 @@ final class Ponte: @unchecked Sendable {
             return true
         }) else { return }
         defer { trava.withLock { lendo = false } }
-        for registro in registros() where registro.state == .pending {
-            guard let lido = try? await BridgeEngine.shared.progress(registro) else { continue }
+        // A vez da carteira (17/12/2026): outra escolhida ou travado no meio, nenhuma ponte mais desta vai a rede. Cada ponte lida
+        // e gravada inteira; as que faltaram sao lidas na proxima abertura dela.
+        guard let carteira = Sessao.shared.metadata.selectedWallet, let vez = Sessao.shared.vez(de: carteira.id) else { return }
+        let pendentes = registros().filter { $0.state == .pending && $0.walletID == carteira.id }
+        guard !pendentes.isEmpty else { return }
+        // De ou para uma carteira com passphrase, o primeiro pedido espera o intervalo da troca (`IntervaloDaTroca`).
+        guard let licenca = await IntervaloDaTroca.shared.licenca(carteira, enquanto: { Sessao.shared.aindaNa(vez) }) else { return }
+        defer { IntervaloDaTroca.shared.terminou(licenca) }
+        for registro in pendentes {
+            guard Sessao.shared.aindaNa(vez) else { return }
+            guard let lido = try? await BridgeEngine.shared.progress(registro), Sessao.shared.aindaNa(vez) else { continue }
             trava.withLock { andamentos[registro.id] = lido }
             switch lido {
             case .arrived(let hash, let quantia):
@@ -990,6 +1072,7 @@ extension Ponte {
     nonisolated(unsafe) private static var ultimoNumero = 0
 
     func avisar() {
+        if Sessao.shared.fase != .unlocked { trava.withLock { limparSePuder() } }
         guard let json = try? Self.retrato() else { return }
         Eventos.emitir("ponte", json)
     }
