@@ -38,8 +38,7 @@ struct LimitPriceTextTests {
     }
 }
 
-/// Auditoria do iOS de 17/12/2026: as regras puras das trocas em curso (H4, H5) e da linha das autorizacoes acima das ordens
-/// (FIX 7).
+/// Auditoria do iOS de 17/12/2026: as regras puras das trocas em curso (H4, H5).
 @MainActor
 struct LimitReplacementRulesTests {
     static let wallet = UUID()
@@ -57,10 +56,6 @@ struct LimitReplacementRulesTests {
             item.replacement?.oneInchHash = oneInchHash
         }
         return item
-    }
-
-    static func allowance(_ spender: EVMAddress, asset: Asset = usdc) -> TradeAllowance {
-        TradeAllowance(asset: asset, spender: spender, spenderName: "", amount: BigUInt(5_000_000_000), keep: BigUInt(1_000_000))
     }
 
     // MARK: H5
@@ -97,54 +92,6 @@ struct LimitReplacementRulesTests {
         #expect(!center.screenHeld.contains(old.lowercased()))
         center.releaseFromScreen(old)
         #expect(!center.screenHeld.contains(old.lowercased()))
-    }
-
-    // MARK: FIX 7
-
-    @Test func noOfferWhileAReplacementUsesTheTokenAndBook() {
-        let cow = Self.allowance(CoWProtocol.vaultRelayer), oneInch = Self.allowance(OneInchProtocol.router)
-        // Troca da CoW para as duas: os dois livros ocupados.
-        let both = LeftoverAllowances.busy(replacements: [Self.record(1, book: .both)], due: [], dropped: [])
-        #expect(!LeftoverAllowances.offerAllowed(cow, busy: both, batchOpen: false))
-        #expect(!LeftoverAllowances.offerAllowed(oneInch, busy: both, batchOpen: false))
-        // Da 1inch para a CoW: os dois (o livro novo e o da antiga).
-        let moved = LeftoverAllowances.busy(replacements: [Self.record(2, book: .cow, oldVenue: .oneInch)], due: [], dropped: [])
-        #expect(!LeftoverAllowances.offerAllowed(oneInch, busy: moved, batchOpen: false))
-        #expect(!LeftoverAllowances.offerAllowed(cow, busy: moved, batchOpen: false))
-        // O par (a irma na 1inch): a 1inch tambem.
-        let pair = LeftoverAllowances.busy(replacements: [Self.record(3, book: .cow, oneInchHash: "0x" + String(repeating: "44", count: 32))],
-                                           due: [], dropped: [])
-        #expect(!LeftoverAllowances.offerAllowed(oneInch, busy: pair, batchOpen: false))
-        // So a CoW, sem irma: a 1inch fica livre.
-        let cowOnly = LeftoverAllowances.busy(replacements: [Self.record(4)], due: [], dropped: [])
-        #expect(LeftoverAllowances.offerAllowed(oneInch, busy: cowOnly, batchOpen: false))
-        #expect(!LeftoverAllowances.offerAllowed(cow, busy: cowOnly, batchOpen: false))
-        // Outro token: livre.
-        #expect(LeftoverAllowances.offerAllowed(Self.allowance(CoWProtocol.vaultRelayer, asset: Self.weth), busy: both, batchOpen: false))
-    }
-
-    @Test func noOfferForDueRenewalsDroppedRowsOrAnOpenBatch() {
-        let cow = Self.allowance(CoWProtocol.vaultRelayer), oneInch = Self.allowance(OneInchProtocol.router)
-        let due = LeftoverAllowances.busy(replacements: [], due: [Self.record(5, book: .oneInch, replacement: false)], dropped: [])
-        #expect(!LeftoverAllowances.offerAllowed(oneInch, busy: due, batchOpen: false))
-        #expect(LeftoverAllowances.offerAllowed(cow, busy: due, batchOpen: false))
-        let dropped = LeftoverAllowances.busy(replacements: [], due: [], dropped: [Self.record(6)])
-        #expect(!LeftoverAllowances.offerAllowed(cow, busy: dropped, batchOpen: false))
-        #expect(!LeftoverAllowances.offerAllowed(cow, busy: [], batchOpen: true))
-        #expect(LeftoverAllowances.offerAllowed(cow, busy: [], batchOpen: false))
-    }
-
-    @Test func pendingNewOrdersCountAsUse() {
-        let key = LeftoverAllowances.Key(chainID: Chain.base.id, assetID: Self.usdc.id, book: .cow)
-        let used = LeftoverAllowances.pendingUse(key, replacements: [Self.record(1, book: .both), Self.record(2, book: .oneInch),
-                                                                    Self.record(3, sell: Self.weth), Self.record(4)])
-        #expect(used == BigUInt(5_000_000))
-    }
-
-    @Test func rowNamesEachTokenWithItsBooks() {
-        let text = LeftoverAllowances.summary([Self.allowance(CoWProtocol.vaultRelayer), Self.allowance(OneInchProtocol.router),
-                                               Self.allowance(CoWProtocol.vaultRelayer, asset: Self.weth)])
-        #expect(text == "USDC (1inch, CoW), WETH (CoW)")
     }
 }
 

@@ -258,31 +258,6 @@ struct TradeReviewFlow: View {
         }
     }
 
-    /// A troca falhou e a autorizacao exata do plano ficou valendo, numa carteira que assina (F3b).
-    /// Item 4 (08/12/2026): depois de o cancelamento confirmar (na cadeia, pela transacao; fora dela, a resposta da CoW), a
-    /// autorizacao ao livro da ordem acima da soma do que ainda esta aberto nele vendendo o token. O plano do cancelamento nao
-    /// muda: a reducao e uma revisao a parte, por escolha do dono.
-    private func checkCancelLeft(_ order: OpenOrder, transaction: String?) {
-        guard let sell = order.sell, let engine = TradeEngines.engine(for: order.chain),
-              let account = session.selectedWallet?.account(order.chain), session.selectedWallet?.trades(on: order.chain) == true else { return }
-        let chain = order.chain
-        let walletID = session.selectedWallet?.id
-        Task {
-            if let transaction, await CancellationWait.untilConfirmed(transaction, chain: chain) != .confirmed { return }
-            // B1: o que as ordens abertas ainda precisam, pela regra de `usedByOpenOrder`.
-            let spender = order.venue == .oneInch ? OneInchProtocol.router : CoWProtocol.vaultRelayer
-            let remaining = OpenOrdersBook.shared.orders(for: walletID).filter { $0.id != order.id && !OpenOrdersBook.shared.isCancelling($0.id) }
-            let open = SignedOrders.openTotal(TradeAllowance(asset: sell, spender: spender, spenderName: "", amount: 0), orders: remaining)
-            cancelLeft = await engine.limitAllowanceLeft(account: account, sell: sell, venue: order.venue, openTotal: open)
-        }
-    }
-    @State private var cancelLeft: TradeAllowance?
-
-    private var allowanceLeft: TradeAllowance? {
-        guard case .swap(let request, _) = kind, session.selectedWallet?.trades(on: item.chain) == true else { return nil }
-        return TradeOutcome.allowanceLeft(plan, sell: request.sell, outcome: swapOutcome)
-    }
-
     /// Os textos de cada etapa, por tipo: troca, ordem limite, cancelamento ou retirada de autorizacao.
     private func text(swap: String, limit: String, cancel: String, revoke: String? = nil) -> String {
         switch kind {
@@ -584,7 +559,7 @@ struct TradeReviewFlow: View {
         .safeAreaInset(edge: .bottom) {
             PrimaryButton(title: signsOnCold ? String(localized: "Continuar na Escalibur Cold")
                             : text(swap: String(localized: "Confirmar troca"), limit: String(localized: "Criar ordem limite"), cancel: String(localized: "Cancelar a ordem"),
-                                   revoke: isRestore ? String(localized: "Autorizar") : isReduction ? String(localized: "Reduzir autorização") : String(localized: "Retirar autorização")),
+                                   revoke: isRestore ? String(localized: "Autorizar") : String(localized: "Retirar autorização")),
                           enabled: (plan.map { closedReason($0) == nil } ?? true) && !contractBlocks && !acknowledgementBlocks,
                           loading: readsContract && TradeContractReading.waits(contractCard),
                           // Risco alto aceito: laca branca, nunca lima (tela com risco alto nao tem lima).
@@ -614,7 +589,7 @@ struct TradeReviewFlow: View {
             SwapProcessingIndicator(sell: assets.sell, buy: assets.buy, cancelling: isCancel).frame(maxWidth: .infinity)
             Text(isLimit ? sendProgress?.title ?? String(localized: "Enviando a ordem")
                  : text(swap: String(localized: "Enviando a troca"), limit: String(localized: "Enviando a ordem"), cancel: String(localized: "Enviando o cancelamento"),
-                      revoke: isRestore ? String(localized: "Autorizando") : isReduction ? String(localized: "Reduzindo a autorização") : String(localized: "Retirando a autorização"))).typeStyle(.title).foregroundStyle(Palette.ink)
+                      revoke: isRestore ? String(localized: "Autorizando") : String(localized: "Retirando a autorização"))).typeStyle(.title).foregroundStyle(Palette.ink)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity).padding(.top, Space.lg)
                 .accessibilityIdentifier("envio-passo")
@@ -707,15 +682,13 @@ struct TradeReviewFlow: View {
                 // A moeda da ordem e o checkmark, girando como uma moeda jogada.
                 CoinFlipBadge(asset: assets.sell)
                 Text(text(swap: String(localized: "Troca enviada"), limit: String(localized: "Ordem limite criada"), cancel: String(localized: "Ordem cancelada"),
-                          revoke: isRestore ? String(localized: "Autorização refeita") : isReduction ? String(localized: "Autorização reduzida") : String(localized: "Autorização retirada")))
+                          revoke: isRestore ? String(localized: "Autorização refeita") : String(localized: "Autorização retirada")))
                     .typeStyle(.title).foregroundStyle(Palette.ink).padding(.top, Space.lg)
                     .multilineTextAlignment(.center)
                 Text(doneMessage)
                     .typeStyle(.body).foregroundStyle(Palette.inkSoft).padding(.top, Space.xs)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                // Item 4 (08/12/2026): o cancelamento confirmou e a autorizacao ao livro ficou acima do que ainda esta aberto.
-                if let left = cancelLeft { AllowanceLeftCard(left: left) { revoking = Item(kind: .revoke(left), chain: item.chain, fiat: nil) } }
                 // C3: a reducao em duas transacoes deixou as ordens abertas sem autorizacao.
                 if let short = restoreNeeded { AllowanceLeftCard(left: short) { revoking = Item(kind: .revoke(short), chain: item.chain, fiat: nil) } }
                 // A dupla que ficou so na CoW: a 1inch recusou a parte dela, ou nao respondeu com certeza.
@@ -753,23 +726,6 @@ struct TradeReviewFlow: View {
                     Text(partial ? String(localized: "Parte da troca saiu antes da falha. Confira o saldo e a Atividade.")
                                  : String(localized: "Moedas que cobram taxa na compra ou na venda costumam falhar assim. O que você vendia continua na carteira."))
                         .typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
-                    // F3b (08/12/2026): a autorizacao exata do plano ficou valendo. Retirar e uma transacao a mais, por escolha.
-                    if let left = allowanceLeft {
-                        Card {
-                            VStack(alignment: .leading, spacing: Space.xs) {
-                                Text("A autorização ficou valendo. Retirar?").typeStyle(.row).foregroundStyle(Palette.ink)
-                                Text("\(left.spenderName) ainda pode gastar \(left.amountText). Retirar custa a taxa de uma transação.")
-                                    .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
-                                SecondaryButton(title: String(localized: "Retirar"), surface: .body) {
-                                    revoking = Item(kind: .revoke(left), chain: item.chain, fiat: nil,
-                                                    allowanceInUse: SignedOrders.usedByOpenOrder(left, orders: OpenOrdersBook.shared.orders(for: session.selectedWallet?.id)))
-                                }
-                                .padding(.top, Space.xxs)
-                            }
-                            .multilineTextAlignment(.leading)
-                        }
-                        .padding(.top, Space.lg)
-                    }
                 case .done(let detail):
                     CoinFlipBadge(asset: assets.sell)
                     Text("Troca concluída").typeStyle(.title).foregroundStyle(Palette.ink).padding(.top, Space.lg)
@@ -1615,7 +1571,6 @@ struct TradeReviewFlow: View {
             // que some da lista); falhou, a ordem volta.
             case .cancel(let order, let via):
                 OpenOrdersBook.shared.markCancelling(order.id, transaction: via == .onchain ? ids.last : nil, chain: order.chain)
-                if item.cancelFirst == nil { checkCancelLeft(order, transaction: via == .onchain ? ids.last : nil) }
             case .revoke: break
             }
             // A ordem nova saiu: o registro da troca em curso sai junto.

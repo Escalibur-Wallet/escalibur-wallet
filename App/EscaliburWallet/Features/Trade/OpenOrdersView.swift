@@ -350,14 +350,6 @@ struct OpenOrdersSection: View {
     @State private var renewQueue: [TradeReviewFlow.Item] = []
     /// A espera da fase B do "Renovar todas" (B4, revisao final de 08/12/2026): para quando a lista de ordens sai da tela.
     @State private var renewalWait: Task<Void, Never>?
-    /// Item 4 (08/12/2026): autorizacoes ao livro que sobraram depois de uma ordem vencer, executar ou sair da lista.
-    @State private var leftovers: [TradeAllowance] = []
-    /// FIX 7 (17/12/2026): os token e livro cuja leitura da sobra espera uma troca em curso acabar (a leitura e refeita depois,
-    /// com as ordens novas na lista), e a folha da linha "Autorizacoes acima das suas ordens".
-    @State private var heldLeftovers: [LeftoverAllowances.Key: LeftoverAllowances.Target] = [:]
-    @State private var showingLeftovers = false
-    /// A revisao da reducao escolhida na folha, aberta quando a folha termina de sair.
-    @State private var leftoverReview: TradeReviewFlow.Item?
 
     /// As redes com ordem limite em que a carteira tem conta, ligadas em Ajustes.
     private var chains: [Chain] { OpenOrdersBook.limitChains(session.selectedWallet, session: session) }
@@ -370,25 +362,6 @@ struct OpenOrdersSection: View {
     private var listShown: Bool {
         guard case .loaded = load else { return false }
         return loadedWallet != nil && loadedWallet == session.selectedWallet?.id
-    }
-
-    /// FIX 7: os token e livro com troca em curso nesta carteira (o registro, pronto ou conferindo, tambem o do lote), com vencida
-    /// esperando a pergunta, ou com linha no cartao das que nao foram renovadas.
-    private var leftoverBusy: Set<LeftoverAllowances.Key> {
-        guard let wallet = session.selectedWallet?.id else { return [] }
-        let center = LimitRenewalCenter.shared
-        return LeftoverAllowances.busy(replacements: LimitReplacements.pending(session.metadata.limitRenewals ?? [], wallet: wallet),
-                                       due: center.due.filter { $0.record.walletID == wallet }.map(\.record),
-                                       dropped: center.droppedReplacements(session: session).map(\.record))
-    }
-
-    /// FIX 7: o lote do "Renovar todas" aberto (daqui ou da pergunta), ou com antigas tomadas.
-    private var batchOpen: Bool { renewingAll != nil || !LimitRenewalCenter.shared.batchHandled.isEmpty }
-
-    /// As sobras que a lista oferece agora (FIX 7).
-    private var offeredLeftovers: [TradeAllowance] {
-        let busy = leftoverBusy, batch = batchOpen
-        return leftovers.filter { LeftoverAllowances.offerAllowed($0, busy: busy, batchOpen: batch) }
     }
 
     private var hasRows: Bool {
@@ -446,24 +419,6 @@ struct OpenOrdersSection: View {
                     }
                 }
                 content
-            }
-            // FIX 7 (17/12/2026): no lugar dos cartoes grandes, uma linha discreta no fim da secao; a folha lista cada token e livro.
-            let offered = offeredLeftovers
-            if !offered.isEmpty {
-                LeftoverAllowancesRow(summary: LeftoverAllowances.summary(offered)) { showingLeftovers = true }
-            }
-        }
-        .sheet(isPresented: $showingLeftovers, onDismiss: {
-            // Uma por cima da outra que sai derruba a segunda: a revisao abre depois.
-            if let next = leftoverReview {
-                leftoverReview = nil
-                reviewing = next
-            }
-        }) {
-            LeftoverAllowancesSheet(allowances: offeredLeftovers, onClose: { showingLeftovers = false }) { left in
-                leftovers.removeAll { $0.id == left.id }
-                leftoverReview = TradeReviewFlow.Item(kind: .revoke(left), chain: Chain.all.first { $0.id == left.asset.chainID } ?? .ethereum, fiat: nil)
-                showingLeftovers = false
             }
         }
         // A lista saiu da tela: a espera do "Renovar todas" para. A abertura seguinte retoma pela pergunta.
@@ -1230,7 +1185,6 @@ struct OpenOrdersSection: View {
     private func reload(initial: Bool = true) async {
         guard let wallet = session.selectedWallet else { return }
         #if DEBUG
-        seedDemoLeftovers()
         // `-tela limite-livre-lendo`: a leitura fica em curso, sem ir a rede e sem terminar (14/12/2026).
         if DemoOpenOrders.holdsReading {
             load = .loading
@@ -1265,11 +1219,6 @@ struct OpenOrdersSection: View {
         if initial {
             load = .loading
             finished = []
-            // FIX 7: as sobras sao desta carteira; outra na tela comeca sem elas.
-            if let loadedWallet, loadedWallet != wallet.id {
-                leftovers = []
-                heldLeftovers = [:]
-            }
         }
         // A epoca dos avisos antes de qualquer leitura: um apagar tudo durante elas nao recria o arquivo das ordens.
         let epocaDosAvisos = await LimitOrderWatch.shared.currentEpoch()
@@ -1416,11 +1365,9 @@ struct OpenOrdersSection: View {
         }.map(\.0.id))
         OpenOrdersBook.shared.noteOneInchListed(wallet.id, chains: listed, epoch: epoch)
         OpenOrdersBook.shared.update(orders, wallet: wallet.id, unread: Set(failedChains.map(\.id)).union(oneInchMissing), epoch: epoch)
-        await checkLeftovers(gone: before.filter { answeredIDs.contains($0.chain.id) && !current.contains($0.id) }, open: orders, wallet: wallet)
         // M4: abrir a lista de ordens tambem confere as trocas em curso (a pergunta vem pelo `LimitRenewalPrompts`). Bug hunt
         // L3: a cada 6 s, so se a ultima leitura delas passou de 20 s (o vigia cuida do resto).
         await LimitRenewalCenter.shared.refreshReplacementsIfStale(session: session)
-        await settleLeftovers(wallet: wallet)
     }
 
     /// "Renovar todas" (M4, 08/12/2026): uma espera so para todos os cancelamentos da fase A, a maior da rede
@@ -1444,86 +1391,6 @@ struct OpenOrdersSection: View {
             if pending.allSatisfy({ ready.contains($0.orderID) }) { return }
             try? await Task.sleep(for: .seconds(15))
         }
-    }
-
-    /// Item 4 (08/12/2026): a ordem que saiu da lista (venceu, executou, foi recusada ou cancelada em outro lugar) pode deixar a
-    /// autorizacao ao livro acima do que ainda esta aberto nele. Uma por token e livro, que leva a revisao da reducao (ou da
-    /// retirada, sem ordem aberta). Nada e assinado daqui.
-    private func checkLeftovers(gone: [OpenOrder], open: [OpenOrder], wallet: WalletMeta) async {
-        guard wallet.signs else { return }
-        var seen = Set<String>()
-        var targets: [LeftoverAllowances.Target] = []
-        for order in gone where order.chain.family == .evm {
-            guard seen.insert("\(order.chain.id)|\(order.sellAssetID)|\(order.venue)").inserted, let sell = order.sell else { continue }
-            targets.append(LeftoverAllowances.Target(chain: order.chain, sell: sell, venue: order.venue))
-        }
-        await readLeftovers(targets, open: open, wallet: wallet)
-    }
-
-    /// FIX 7 (17/12/2026): com troca em curso no token e livro (ou o lote aberto), a sobra nao e lida nem oferecida: a leitura
-    /// espera (`heldLeftovers`) e e refeita quando a troca acaba, com as ordens novas contadas. As ordens novas ainda por criar
-    /// contam como uso (`pendingUse`). A conta do motor e o que a reducao faz nao mudam.
-    private func readLeftovers(_ targets: [LeftoverAllowances.Target], open: [OpenOrder], wallet: WalletMeta) async {
-        guard wallet.signs else { return }
-        let busy = leftoverBusy, batch = batchOpen
-        let replacements = LimitReplacements.pending(session.metadata.limitRenewals ?? [], wallet: wallet.id)
-        var found: [TradeAllowance] = []
-        for target in targets {
-            let key = target.key
-            if batch || busy.contains(key) {
-                heldLeftovers[key] = target
-                continue
-            }
-            guard let engine = TradeEngines.engine(for: target.chain), let account = wallet.account(target.chain) else { continue }
-            let spender = target.venue == .oneInch ? OneInchProtocol.router : CoWProtocol.vaultRelayer
-            let total = SignedOrders.openTotal(TradeAllowance(asset: target.sell, spender: spender, spenderName: "", amount: 0), orders: open)
-                + LeftoverAllowances.pendingUse(key, replacements: replacements)
-            if let left = await engine.limitAllowanceLeft(account: account, sell: target.sell, venue: target.venue, openTotal: total) { found.append(left) }
-        }
-        guard session.selectedWallet?.id == wallet.id else { return }
-        let fresh = found.filter { left in !leftovers.contains { $0.id == left.id } }
-        leftovers += fresh
-    }
-
-    #if DEBUG
-    @State private var demoLeftoversSeeded = false
-
-    /// `-sobras` (FIX 7, 17/12/2026): duas autorizacoes de exemplo acima das ordens (USDC na Base, 1inch e CoW), so na memoria,
-    /// para a captura da linha e da folha. Com `-tela ordens-trocas`, as trocas em curso do mesmo token as escondem.
-    private func seedDemoLeftovers() {
-        guard !demoLeftoversSeeded, DebugDemo.enabled, DebugDemo.arguments.contains("-sobras"), let usdc = DemoOpenOrders.usdc else { return }
-        demoLeftoversSeeded = true
-        let unit = BigUInt.power(of: 10, 6)
-        leftovers = [
-            TradeAllowance(asset: usdc, spender: OneInchProtocol.router, spenderName: "1inch", amount: BigUInt(5_000) * unit, keep: BigUInt(140) * unit),
-            TradeAllowance(asset: usdc, spender: CoWProtocol.vaultRelayer, spenderName: "CoW Swap", amount: BigUInt(5_000) * unit, keep: BigUInt(290) * unit),
-        ]
-        // `-sobras-folha`: a folha da linha aberta sozinha, para a captura.
-        if DebugDemo.arguments.contains("-sobras-folha") {
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(2))
-                showingLeftovers = true
-            }
-        }
-    }
-    #endif
-
-    /// FIX 7: a cada leitura da lista, a sobra que ficou presa numa troca sai da lista (e espera), e a que esperava uma troca
-    /// que acabou e lida de novo, com a lista de agora.
-    private func settleLeftovers(wallet: WalletMeta) async {
-        guard session.selectedWallet?.id == wallet.id else { return }
-        let busy = leftoverBusy, batch = batchOpen
-        for left in leftovers where !LeftoverAllowances.offerAllowed(left, busy: busy, batchOpen: batch) {
-            guard let target = LeftoverAllowances.Target(left) else { continue }
-            heldLeftovers[target.key] = target
-        }
-        let heldKeys = Set(heldLeftovers.keys)
-        leftovers.removeAll { left in LeftoverAllowances.key(left).map { heldKeys.contains($0) } == true }
-        guard !batch, case .loaded(let orders) = load, loadedWallet == wallet.id else { return }
-        let free = heldLeftovers.filter { !busy.contains($0.key) }
-        guard !free.isEmpty else { return }
-        for key in free.keys { heldLeftovers[key] = nil }
-        await readLeftovers(Array(free.values), open: orders, wallet: wallet)
     }
 
     /// Le na cadeia o que as ordens assinadas guardadas ja liquidaram, e tira a vencida e a terminada.
@@ -1737,102 +1604,5 @@ struct ReplacementsCard: View {
         }
         .padding(.bottom, Space.sm)
         .accessibilityIdentifier("ordens-trocas")
-    }
-}
-
-/// FIX 7 (17/12/2026): quando a lista de ordens oferece reduzir ou retirar a autorizacao que sobrou de um token num livro. O dono
-/// viu, logo depois de um lote que cancelou as ordens de SHIB sem as novas criadas ainda, dois cartoes grandes "A autorizacao
-/// ficou valendo" que pediam para reduzir o que as ordens novas iam usar. Nunca com troca em curso no token e livro: o registro
-/// da troca (pronto, conferindo, ou nas maos do lote), a vencida esperando a pergunta, a linha das que nao foram renovadas, e
-/// o lote aberto. As ordens novas por criar contam como uso.
-enum LeftoverAllowances {
-    struct Key: Hashable, Sendable {
-        let chainID: String
-        let assetID: String
-        /// `.cow` ou `.oneInch` (nunca `.both`).
-        let book: LimitOrderVenue
-    }
-
-    /// O que ler de novo: a rede, o token e o livro.
-    struct Target: Sendable {
-        let chain: Chain
-        let sell: Asset
-        let venue: LimitOrderVenue
-        var key: Key { Key(chainID: chain.id, assetID: sell.id, book: venue) }
-
-        init(chain: Chain, sell: Asset, venue: LimitOrderVenue) {
-            self.chain = chain
-            self.sell = sell
-            self.venue = venue
-        }
-
-        init?(_ allowance: TradeAllowance) {
-            guard let key = LeftoverAllowances.key(allowance), let chain = Chain.all.first(where: { $0.id == key.chainID }) else { return nil }
-            self.init(chain: chain, sell: allowance.asset, venue: key.book)
-        }
-    }
-
-    /// Os livros de um registro: `.both` sao os dois.
-    static func books(_ venue: LimitOrderVenue) -> [LimitOrderVenue] { venue == .both ? [.cow, .oneInch] : [venue] }
-
-    static func keys(chainID: String, assetID: String, venue: LimitOrderVenue) -> [Key] {
-        books(venue).map { Key(chainID: chainID, assetID: assetID, book: $0) }
-    }
-
-    /// O livro da autorizacao, pelo gastador; nil fora dos dois livros.
-    static func book(of spender: EVMAddress) -> LimitOrderVenue? {
-        if spender == OneInchProtocol.router { return .oneInch }
-        if spender == CoWProtocol.vaultRelayer { return .cow }
-        return nil
-    }
-
-    static func key(_ allowance: TradeAllowance) -> Key? {
-        book(of: allowance.spender).map { Key(chainID: allowance.asset.chainID, assetID: allowance.asset.id, book: $0) }
-    }
-
-    /// Os token e livro ocupados: de cada troca em curso (e de cada linha das que nao foram renovadas), o livro novo e o da
-    /// antiga (e a 1inch da irma, no par); de cada vencida esperando a pergunta, o livro dela.
-    static func busy(replacements: [LimitRenewal], due: [LimitRenewal], dropped: [LimitRenewal]) -> Set<Key> {
-        var out = Set<Key>()
-        for record in replacements + dropped + due {
-            out.formUnion(keys(chainID: record.chainID, assetID: record.sellAssetID, venue: record.book))
-            guard let replacement = record.replacement else { continue }
-            out.formUnion(keys(chainID: record.chainID, assetID: record.sellAssetID, venue: replacement.oldVenue))
-            if replacement.oneInchHash != nil { out.insert(Key(chainID: record.chainID, assetID: record.sellAssetID, book: .oneInch)) }
-        }
-        return out
-    }
-
-    /// A lista pode oferecer reduzir ou retirar esta autorizacao agora.
-    static func offerAllowed(_ allowance: TradeAllowance, busy: Set<Key>, batchOpen: Bool) -> Bool {
-        guard !batchOpen else { return false }
-        guard let key = key(allowance) else { return true }
-        return !busy.contains(key)
-    }
-
-    /// O que as ordens novas por criar vao usar neste token e livro.
-    static func pendingUse(_ key: Key, replacements: [LimitRenewal]) -> BigUInt {
-        replacements.filter { $0.isReplacement && $0.chainID == key.chainID && $0.sellAssetID == key.assetID && books($0.book).contains(key.book) }
-            .reduce(BigUInt(0)) { $0 + $1.amountIn }
-    }
-
-    /// "SHIB (1inch, CoW)", um token por vez, na ordem em que apareceram.
-    static func summary(_ allowances: [TradeAllowance]) -> String {
-        var order: [String] = []
-        var symbols: [String: String] = [:]
-        var books: [String: Set<LimitOrderVenue>] = [:]
-        for allowance in allowances {
-            let token = "\(allowance.asset.chainID)|\(allowance.asset.id)"
-            if symbols[token] == nil {
-                order.append(token)
-                symbols[token] = allowance.asset.symbol
-            }
-            if let book = book(of: allowance.spender) { books[token, default: []].insert(book) }
-        }
-        return order.map { token in
-            let names = [LimitOrderVenue.oneInch, .cow].filter { books[token]?.contains($0) == true }.map { $0 == .oneInch ? "1inch" : "CoW" }
-            let symbol = symbols[token] ?? ""
-            return names.isEmpty ? symbol : "\(symbol) (\(names.joined(separator: ", ")))"
-        }.joined(separator: ", ")
     }
 }
