@@ -622,6 +622,10 @@ public enum RenewBatchComposer {
 actor OneInchRoundReads {
     private var lists: [String: Task<OneInchOrderList, any Error>] = [:]
     private var fees: [String: Task<OneInchFeeTerms, any Error>] = [:]
+    /// 16/12/2026: os termos da taxa que o condutor guarda entre as voltas e as montagens do mesmo lote (`OneInchFeeCache`,
+    /// pelo `RenewBatchDriver.feeCache` da tarefa). Sem ela, cada montagem pedia de novo um `/fee-info` por ordem (3 s cada na
+    /// fila do lote), e o bloco de 20 vencia (60 s) antes de ser assinado.
+    private let cache: OneInchFeeCache? = OneInchFeeCache.current
 
     func openOrders(owner: EVMAddress, chain: Chain, read: @escaping @Sendable () async throws -> OneInchOrderList) async throws -> OneInchOrderList {
         let key = "\(chain.id)|\(Hex.encode(owner.bytes))"
@@ -637,13 +641,43 @@ actor OneInchRoundReads {
                   read: @escaping @Sendable () async throws -> OneInchFeeTerms) async throws -> OneInchFeeTerms {
         let key = [chain.id, Hex.encode(makerAsset.bytes), Hex.encode(takerAsset.bytes), making.decimalString, taking.decimalString]
             .joined(separator: "|")
+        if let cache, let kept = await cache.terms(key) { return kept }
         let task = fees[key] ?? Task { try await read() }
         fees[key] = task
-        do { return try await task.value } catch {
+        do {
+            let terms = try await task.value
+            await cache?.keep(terms, for: key)
+            return terms
+        } catch {
             if fees[key] == task { fees[key] = nil }
             throw error
         }
     }
+}
+
+/// 16/12/2026: os termos da taxa da 1inch (`/fee-info`) de cada pergunta (o par E os valores), guardados por `lifetime` entre
+/// as montagens do mesmo lote. Os termos ainda sao conferidos contra as constantes compiladas a cada montagem
+/// (`OneInchClient.feeTerms` so devolve os conferidos); se a 1inch os mudar nesse meio, ela recusa a ordem no envio, com
+/// certeza, e a linha fica para a retomada.
+public actor OneInchFeeCache {
+    public static let lifetime: TimeInterval = 10 * 60
+    @TaskLocal public static var current: OneInchFeeCache?
+
+    private var entries: [String: (OneInchFeeTerms, Date)] = [:]
+    private let now: @Sendable () -> Date
+
+    public init(now: @escaping @Sendable () -> Date = { Date() }) { self.now = now }
+
+    func terms(_ key: String) -> OneInchFeeTerms? {
+        guard let (terms, at) = entries[key] else { return nil }
+        guard now().timeIntervalSince(at) < Self.lifetime else {
+            entries[key] = nil
+            return nil
+        }
+        return terms
+    }
+
+    func keep(_ terms: OneInchFeeTerms, for key: String) { entries[key] = (terms, now()) }
 }
 
 extension OneInchRoundReads: Equatable {

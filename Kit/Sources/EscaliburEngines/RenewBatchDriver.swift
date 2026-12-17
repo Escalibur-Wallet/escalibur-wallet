@@ -95,6 +95,16 @@ public struct RenewBatchDependencies: Sendable {
     /// Pentest de 15/12/2026, N4: as transacoes deste plano assinado que NUNCA foram transmitidas saem da fila local de nonces
     /// (no iOS, `NonceQueue.forget`; no Android, `FilaDeNonces.esquecer`), para o nonce delas nao segurar a fila.
     public var releaseNonces: @Sendable (SigningPlan, [SignedTransaction]) async -> Void = { _, _ in }
+    /// 16/12/2026 (o lote de todas as redes): assina VARIOS planos (um por rede, ou um bloco de ordens novas por rede) numa
+    /// confirmacao so: uma passphrase e um rosto ou PIN, a chave aberta uma vez, e cada plano assinado pelo assinador de sempre
+    /// (`Signer.sign`, a conferencia da passphrase e o vencimento de cada um). O plano ja vencido quando a chave abre nao e
+    /// assinado (fica fora do resultado). nil: o app nao tem isto, e o condutor pede uma confirmacao por plano (`sign`).
+    public var signAll: (@Sendable ([SigningPlan]) async -> RenewSignAllResult)? = nil
+    /// 16/12/2026: o andamento do cancelamento de cada rede, so para a tela (assinando, gravando, a transacao da 1inch k de n,
+    /// esperando o bloco, a mensagem da CoW, pronto).
+    public var cancelProgress: @Sendable (RenewCancelProgress) async -> Void = { _ in }
+    /// 16/12/2026: o mesmo `progress` das ordens novas, com a rede (o envio de varias redes corre ao mesmo tempo).
+    public var createProgress: @Sendable (_ chainID: String, _ done: Int, _ total: Int) async -> Void = { _, _, _ in }
 
     public init(load: @escaping @Sendable () async -> [LimitRenewal],
                 update: @escaping @Sendable (@Sendable ([LimitRenewal]) -> [LimitRenewal]) async throws -> Void,
@@ -422,8 +432,8 @@ public struct RenewBatchDriver: Sendable {
     public static let chunkSize = 20
     /// A cadencia da espera das provas (a mesma da lista, `waitRenewals`).
     public static let pollInterval: Duration = .seconds(15)
-    /// O recibo do cancelamento da 1inch: de 5 em 5 s, ate 5 minutos. Sem recibo no prazo, a prova decide.
-    public static let receiptPoll: Duration = .seconds(5)
+    /// O recibo do cancelamento da 1inch: de 2 em 2 s (so leitura), ate 5 minutos. Sem recibo no prazo, a prova decide.
+    public static let receiptPoll: Duration = .seconds(2)
     public static let receiptDeadline: TimeInterval = 300
     /// Quanto o registro marcado para o fora da cadeia espera a API mostrar a antiga cancelada antes de sair (a antiga fica),
     /// contado do ultimo envio (`cowCancelSentAt`) ou da primeira leitura aberta de quem nunca enviou (`cowOpenSeenAt`).
@@ -492,6 +502,8 @@ public struct RenewBatchDriver: Sendable {
     public let walletID: UUID
     public let deps: RenewBatchDependencies
     public let networks: [String: any RenewBatchNetwork]
+    /// 16/12/2026: os termos da taxa da 1inch guardados entre as montagens deste lote (`OneInchFeeCache`).
+    public let feeCache = OneInchFeeCache()
 
     public init(walletID: UUID, deps: RenewBatchDependencies, networks: [any RenewBatchNetwork]) {
         self.walletID = walletID
@@ -594,20 +606,31 @@ public struct RenewBatchDriver: Sendable {
 
     /// Assina e envia os cancelamentos de uma rede, na ordem documentada no topo do arquivo.
     public func executeCancel(_ prep: RenewCancelPrep) async -> RenewCancelResult {
-        guard let network = networks[prep.network.chain.id] else { return .notSaved(Self.balanceUnknown) }
+        guard networks[prep.network.chain.id] != nil else { return .notSaved(Self.balanceUnknown) }
         guard !prep.combined.isExpired(now: deps.now()) else { return .expired }
         // Pentest de 15/12/2026, N3: a epoca da sessao na assinatura. Pentest de fechamento de 15/12/2026, I1: lida ANTES de
         // assinar (como em `executeCreates`), e nao depois.
         let epoch = await deps.sessionEpoch()
+        await deps.cancelProgress(RenewCancelProgress(chainID: prep.network.chain.id, stage: .signing))
         let signed: [SignedTransaction]
         switch await deps.sign(prep.combined) {
         case .signed(let all): signed = all
         case .cancelled: return .notSigned(nil)
         case .failed(let text): return .notSigned(text)
         }
+        return await sendCancel(prep, signed: signed, epoch: epoch)
+    }
+
+    /// O que vem depois da assinatura de uma rede (16/12/2026: separado para o lote de todas as redes, `executeCancelAll`, que
+    /// assina todas numa confirmacao so e chama este por rede, ao mesmo tempo). `signed`: as assinaturas do plano junto
+    /// (`prep.combined`), na ordem dele. `epoch`: a da sessao lida ANTES de assinar.
+    func sendCancel(_ prep: RenewCancelPrep, signed: [SignedTransaction], epoch: Int?) async -> RenewCancelResult {
+        guard let network = networks[prep.network.chain.id] else { return .notSaved(Self.balanceUnknown) }
+        let chainID = prep.network.chain.id
         guard signed.count == prep.combined.transactions.count else { return .notSaved(Self.noReferences) }
         // Travada ja aqui (ou travou e destravou durante a assinatura): nada e gravado nem enviado.
         guard await sameSession(epoch) else { return .notSaved(LimitReplacements.notSaved) }
+        await deps.cancelProgress(RenewCancelProgress(chainID: chainID, stage: .saving))
         // A fatia das assinaturas de cada parte, na ordem do plano junto.
         var slices: [[SignedTransaction]] = []
         var offset = 0
@@ -702,8 +725,11 @@ public struct RenewBatchDriver: Sendable {
         var stopped = false
         // Pentest de 15/12/2026, N3: os blocos que nao sairam porque o app travou (o aviso e outro).
         var lockedOneInch = Set<String>()
+        let oneInchParts = prep.parts.filter { $0.venue == .oneInch }.count
+        var oneInchIndex = 0
         for (part, slice) in zip(prep.parts, slices) where part.venue == .oneInch {
             let hashes = part.orders.map { $0.id.lowercased() }
+            oneInchIndex += 1
             if stopped {
                 notBroadcast.formUnion(hashes)
                 if report.locked { lockedOneInch.formUnion(hashes) }
@@ -756,6 +782,7 @@ public struct RenewBatchDriver: Sendable {
                 }
             }
             do {
+                await deps.cancelProgress(RenewCancelProgress(chainID: chainID, stage: .sendingOneInch(oneInchIndex, oneInchParts)))
                 let submission = try await network.submit(slice, plan: part.plan, stillSameSession: { await sameSession(epoch) })
                 sent.oneInch += references.filter { hashes.contains($0.hashText) }
                 sent.orderIDs += hashes
@@ -764,6 +791,7 @@ public struct RenewBatchDriver: Sendable {
                     stopped = true
                     continue
                 }
+                await deps.cancelProgress(RenewCancelProgress(chainID: chainID, stage: .waitingReceipt(oneInchIndex, oneInchParts)))
                 switch await receipt(tx, network: network) {
                 case .confirmed?: confirmedOneInch.formUnion(hashes)
                 case .failed?:
@@ -800,6 +828,9 @@ public struct RenewBatchDriver: Sendable {
         }
         // 5. A da CoW, bloco a bloco. A mensagem assinada leva todos os UIDs do bloco: um que nao pode sair segura o bloco
         // inteiro (os UIDs vao a `cowNotSent`, e a mensagem assinada e descartada).
+        if prep.parts.contains(where: { $0.venue == .cow }) {
+            await deps.cancelProgress(RenewCancelProgress(chainID: chainID, stage: .sendingCoW))
+        }
         for (part, slice) in zip(prep.parts, slices) where part.venue == .cow {
             let uids = part.orders.map { $0.id.lowercased() }
             let current = await deps.load()
@@ -933,6 +964,7 @@ public struct RenewBatchDriver: Sendable {
             }
         }
         if !sent.orderIDs.isEmpty { await deps.afterCancelled(sent) }
+        await deps.cancelProgress(RenewCancelProgress(chainID: chainID, stage: .done))
         return .sent(report)
     }
 
@@ -1049,39 +1081,25 @@ public struct RenewBatchDriver: Sendable {
         guard let network = networks[chainID] else { return status }
         var drop: [String: String] = [:]
         var neverSent: [String: String] = [:]
-        for record in await records(chainID: chainID, oldOrderIDs: oldOrderIDs) {
-            guard let replacement = record.replacement else { continue }
-            let old = replacement.oldOrderID
-            // Pentest de 15/12/2026, N4: o cancelamento da 1inch que nunca foi transmitido (a marca de transmitido nunca foi
-            // gravada) sai logo, sem esperar a desistencia de 3 h; antes da marca da CoW (a do par nunca sai sem a 1inch).
-            if let notice = await CancellationWait.neverBroadcast(record, now: deps.now(), status: { await network.transactionStatus($0) }) {
-                neverSent[old] = notice
-                continue
-            }
-            if RenewOffchainMarker.isMarker(replacement) {
-                switch await resolveMarker(replacement, network: network) {
-                case .stamped: break
-                case .waiting:
-                    status.waiting.append(old)
-                    continue
-                case .stillOpen:
-                    status.cowStillOpen.append(old)
-                    status.waiting.append(old)
-                    continue
-                case .drop(let notice):
-                    drop[old] = notice
-                    continue
-                case .converted(let hash):
-                    status.converted[old] = hash
-                    status.waiting.append(hash)
-                    continue
-                }
-            }
-            let current = await records(chainID: chainID, oldOrderIDs: [old]).first ?? record
-            switch await network.replacementState(current, now: deps.now()) {
-            case .ready: status.ready.append(old)
+        // 16/12/2026: os registros lidos ate 4 ao mesmo tempo (o limite dos RPCs publicos); antes, um por um, e 56 ordens
+        // levavam minutos por passada. Cada registro so mexe no dele (gravacoes atomicas, `deps.update`).
+        let pending = await records(chainID: chainID, oldOrderIDs: oldOrderIDs)
+        let outcomes = (try? await OrderedReads.run(count: pending.count, width: Self.pollWidth) { index in
+            await pollOne(pending[index], chainID: chainID, network: network)
+        }) ?? pending.map { _ in .waiting }
+        for (record, outcome) in zip(pending, outcomes) {
+            guard let old = record.replacement?.oldOrderID else { continue }
+            switch outcome {
+            case .neverSent(let notice): neverSent[old] = notice
             case .waiting: status.waiting.append(old)
-            case .gone(let notice): drop[old] = notice
+            case .stillOpen:
+                status.cowStillOpen.append(old)
+                status.waiting.append(old)
+            case .drop(let notice): drop[old] = notice
+            case .converted(let hash):
+                status.converted[old] = hash
+                status.waiting.append(hash)
+            case .ready: status.ready.append(old)
             }
         }
         if !neverSent.isEmpty {
@@ -1115,6 +1133,37 @@ public struct RenewBatchDriver: Sendable {
         }
         status.gone = drop
         return status
+    }
+
+    /// Quantos registros a passada le ao mesmo tempo.
+    static let pollWidth = 4
+
+    enum PollOutcome: Sendable, Equatable { case neverSent(String), waiting, stillOpen, drop(String), converted(String), ready }
+
+    /// A passada de um registro (a regra de sempre, a mesma ordem): nunca transmitido, a marca do fora da cadeia, a prova.
+    func pollOne(_ record: LimitRenewal, chainID: String, network: any RenewBatchNetwork) async -> PollOutcome {
+        guard let replacement = record.replacement else { return .waiting }
+        let old = replacement.oldOrderID
+        // Pentest de 15/12/2026, N4: o cancelamento da 1inch que nunca foi transmitido (a marca de transmitido nunca foi
+        // gravada) sai logo, sem esperar a desistencia de 3 h; antes da marca da CoW (a do par nunca sai sem a 1inch).
+        if let notice = await CancellationWait.neverBroadcast(record, now: deps.now(), status: { await network.transactionStatus($0) }) {
+            return .neverSent(notice)
+        }
+        if RenewOffchainMarker.isMarker(replacement) {
+            switch await resolveMarker(replacement, network: network) {
+            case .stamped: break
+            case .waiting: return .waiting
+            case .stillOpen: return .stillOpen
+            case .drop(let notice): return .drop(notice)
+            case .converted(let hash): return .converted(hash)
+            }
+        }
+        let current = await records(chainID: chainID, oldOrderIDs: [old]).first ?? record
+        switch await network.replacementState(current, now: deps.now()) {
+        case .ready: return .ready
+        case .waiting: return .waiting
+        case .gone(let notice): return .drop(notice)
+        }
     }
 
     enum MarkerOutcome: Equatable { case stamped, waiting, stillOpen, drop(String), converted(String) }
@@ -1243,9 +1292,16 @@ public struct RenewBatchDriver: Sendable {
         let stored = await records(chainID: chainID, oldOrderIDs: oldOrderIDs)
         var remaining: [String] = []
         var unpaired = Set<String>()
-        for record in stored {
+        // 16/12/2026: a prova de cada registro do bloco lida ate 4 ao mesmo tempo, antes (antes, uma por uma). O resto da regra
+        // e o de sempre: so entra o registro pronto AGORA.
+        let considered = Array(stored.prefix(Self.chunkSize))
+        let now = deps.now()
+        let states = (try? await OrderedReads.run(count: considered.count, width: Self.pollWidth) { index in
+            await network.replacementState(considered[index], now: now)
+        }) ?? considered.map { _ in .waiting }
+        for (position, record) in stored.enumerated() {
             guard let replacement = record.replacement else { continue }
-            if creates.count >= Self.chunkSize { remaining.append(replacement.oldOrderID); continue }
+            if creates.count >= Self.chunkSize || position >= considered.count { remaining.append(replacement.oldOrderID); continue }
             let create: RenewCreate
             switch Self.create(from: record, network: network) {
             case .success(let built): create = built
@@ -1254,7 +1310,7 @@ public struct RenewBatchDriver: Sendable {
                 continue
             }
             // A prova, agora: nenhuma ordem nova sai de um registro que nao esta pronto.
-            guard await network.replacementState(record, now: deps.now()) == .ready else {
+            guard states[position] == .ready else {
                 excluded.append(RenewRefusedCreate(create: create, reason: Self.noProofYet))
                 continue
             }
@@ -1278,8 +1334,11 @@ public struct RenewBatchDriver: Sendable {
         }
         let plan = RenewBatchNetworkPlan(chain: network.chain, account: network.account, cowCancels: [], oneInchCancels: [],
                                          creates: creates, records: [])
-        let plans = await network.planCreates(plan, walletID: walletID, cowCancels: cowCancels, oneInchCancels: oneInchCancels,
-                                              nonceQueue: await deps.nonceQueue(chainID))
+        let queue = await deps.nonceQueue(chainID)
+        let wallet = walletID
+        let plans = await OneInchFeeCache.$current.withValue(feeCache) {
+            await network.planCreates(plan, walletID: wallet, cowCancels: cowCancels, oneInchCancels: oneInchCancels, nonceQueue: queue)
+        }
         let built = plans.planned.map(\.plan)
         if !built.isEmpty {
             guard let balance = await network.nativeBalance() else { throw SendEngineError.message(Self.balanceUnknown) }
@@ -1329,7 +1388,7 @@ public struct RenewBatchDriver: Sendable {
     }
 
     private func executeCreatesPaced(_ prep: RenewCreatePrep) async -> RenewCreateResult {
-        guard let network = networks[prep.chainID], let combined = prep.combined else { return .sent(RenewCreateReport()) }
+        guard networks[prep.chainID] != nil, let combined = prep.combined else { return .sent(RenewCreateReport()) }
         guard !combined.isExpired(now: deps.now()) else { return .expired }
         // Pentest de 15/12/2026, N3: a epoca da sessao na assinatura; conferida antes de cada envio. Pentest de fechamento de
         // 15/12/2026, I1: lida ANTES de assinar, e nao depois: travar e destravar durante a assinatura tambem segura o envio.
@@ -1340,6 +1399,13 @@ public struct RenewBatchDriver: Sendable {
         case .cancelled: return .notSigned(nil)
         case .failed(let text): return .notSigned(text)
         }
+        return await sendCreatesPaced(prep, signed: signed, epoch: epoch)
+    }
+
+    /// O que vem depois da assinatura das ordens novas de uma rede (16/12/2026: separado para `executeCreatesAll`, que assina
+    /// todas as redes numa confirmacao so). Chamar dentro da paciencia do lote (`OneInchRateLimiter.patience`).
+    func sendCreatesPaced(_ prep: RenewCreatePrep, signed: [SignedTransaction], epoch: Int?) async -> RenewCreateResult {
+        guard let network = networks[prep.chainID], let combined = prep.combined else { return .sent(RenewCreateReport()) }
         let planned = prep.plans.planned
         guard signed.count == combined.transactions.count else { return .notSaved(Self.noReferences) }
         // Travada ja aqui (ou travou e destravou durante a assinatura): nada e anotado nem enviado.
@@ -1569,11 +1635,15 @@ public struct RenewBatchDriver: Sendable {
                 let submission = try await network.submit(parts[index], plan: item.plan, stillSameSession: { await sameSession(epoch) })
                 await box.set(index, submission)
                 await deps.progress(index + 1, planned.count)
+                await deps.createProgress(prep.chainID, index + 1, planned.count)
                 return .sent(submission.ids)
             } catch let refused as TradeRefusedForSure {
                 // A recusa certa de uma ordem com transacao: a transacao pode nao ter saido. Conta como buraco.
                 if hasTransactions, !refused.rateLimited { await box.openGap() }
-                if !refused.rateLimited { await deps.progress(index + 1, planned.count) }
+                if !refused.rateLimited {
+                    await deps.progress(index + 1, planned.count)
+                    await deps.createProgress(prep.chainID, index + 1, planned.count)
+                }
                 return refused.rateLimited ? .rateLimited : .refused(refused.reason)
             } catch let uncertain as TradeSubmissionUncertain {
                 return .uncertain(uncertain.localizedDescription)
