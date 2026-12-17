@@ -26,7 +26,7 @@ struct Aviso: Encodable {
     /// "precos", "recebimentos", "ordens" ou "pontes": o canal de notificacao do Android.
     let canal: String
     /// precos: passou, caiu, subiu, desceu, discreto, mais. recebimentos: recebeu, discreto,
-    /// mais. ordens: executada, vence24h, prazo, edicaoPendente, lotePronto. pontes: chegou.
+    /// mais. ordens: executada, vence24h, prazo, edicaoPendente. pontes: chegou.
     let tipo: String
     var moeda: String? = nil
     var nome: String? = nil
@@ -690,13 +690,6 @@ enum VigiaDeOrdens {
     /// ordem. O mesmo resumo no "24h" e na "executada" ligava as duas horas da mesma ordem para um leitor de
     /// notificacao, que as cruzava com os eventos publicos da cadeia (setima passada da auditoria de 03/11/2026). Sem
     /// sorteio, nenhum aviso. O toque so diz que e uma ordem.
-    /// "Renovar todas", "Fechar e avisar depois" (16/12/2026, nota 10 do Kit): as ordens novas do lote podem ser criadas. A
-    /// etiqueta sorteada e a do fim do prazo (o formato fechado do canal, como a `edicaoPendente`); o texto nao tem ativo, valor
-    /// nem endereco, e travado sai so "Ordem limite".
-    static func avisoDoLotePronto() -> Aviso? {
-        avisoDeOrdem("prazo").map { Aviso(id: $0.id, canal: $0.canal, tipo: "lotePronto", ordem: "1") }
-    }
-
     private static func avisoDeOrdem(_ etiqueta: String) -> Aviso? {
         // "executada-gemea": a da CoW executou e a gemea na 1inch pode ter executado tambem ou ainda valer; "gemea-1inch": a da
         // 1inch executou e a da CoW
@@ -778,6 +771,12 @@ enum VigiaDeOrdens {
 
     static func chaveDaEdicao(_ antiga: String, epoca: Int? = nil) -> String? {
         resumo(antiga.lowercased(), epoca: epoca).map { prefixoDaEdicao + "." + $0 }
+    }
+
+    /// Ja ha um aviso "Falta criar a ordem nova" gravado para esta antiga (de qualquer tela).
+    static func temEdicaoPendente(antiga: String) -> Bool {
+        guard let chave = chaveDaEdicao(antiga) else { return false }
+        return arquivo().notices?.contains { $0.key == chave } == true
     }
 
     static func marcarEdicaoPendente(antiga: String, em: Date, epoca: Int) {
