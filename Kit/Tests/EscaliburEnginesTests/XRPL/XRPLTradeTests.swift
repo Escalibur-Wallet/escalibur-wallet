@@ -227,6 +227,8 @@ struct XRPLTradeTests {
         let expiration = try #require(offer.expiration)
         let expected = try #require(XRPLPlanner.rippleTime(before.addingTimeInterval(86_400)))
         #expect(expiration >= expected && expiration <= expected + 5)
+        // Auditoria de 17/12/2026, item 1: a oferta nao tem id antes de entrar na rede, e a etapa 2 da edicao sai sem pedir um.
+        #expect(LimitRenewal.plannedOrderIDs(plan).isEmpty && !LimitRenewal.attemptIDsRequired(plan))
     }
 
     @Test("Transmissao em ordem: a oferta so sai se a linha de confianca foi aceita")

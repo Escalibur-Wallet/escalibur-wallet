@@ -103,6 +103,24 @@ struct MarketEraseTests {
         #expect(await service.lastKnown(id: P.voltID, currency: "brl")?.day.isEmpty == false)
     }
 
+    @Test("Item 6: o detalhe que esperava o grafico pintar (nada no cache) nao pede nada depois de um apagar no meio")
+    func detailsWaitingTheFirstPaintSendNothing() async throws {
+        let net = P.Net(), gate = Gate()
+        P.volt(net) { url in if url.path.hasSuffix("market_chart") { await gate.pass() } }
+        let service = P.service(net)
+        // O grafico do dia no ar: o detalhe espera ele pintar primeiro (`awaitFirstPaint`).
+        let chart = Task { try await service.chartSnapshot(id: P.voltID, currency: "brl", range: .day) }
+        await gate.arrived()
+        let details = Task { try await service.coinDetails(id: P.voltID, currency: "brl") }
+        try await Task.sleep(for: .milliseconds(400))
+        await service.eraseCaches()
+        await gate.open()
+        _ = try? await chart.value
+        await #expect(throws: CancellationError.self) { try await details.value }
+        #expect(net.count(path: Self.detailsPath) == 0)
+        #expect(await service.lastKnown(id: P.voltID, currency: "brl") == nil)
+    }
+
     @Test("L-5: o USDT da conversao pedido com a epoca de antes do apagar volta a quem pediu, mas nao ao cache de precos")
     func rateOfAnEarlierEpochIsNotCached() async throws {
         let net = P.Net()

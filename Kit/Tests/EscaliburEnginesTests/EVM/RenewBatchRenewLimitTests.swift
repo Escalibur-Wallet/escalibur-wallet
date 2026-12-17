@@ -11,11 +11,14 @@ import Testing
 struct RenewBatchRenewLimitTests {
     typealias R = RenewBatchTests
 
+    /// Um relogio fixo: duas montagens comparadas (`creates`, cujo `==` inclui o `validFrom`) nunca caem em segundos diferentes.
+    static let now = Date(timeIntervalSince1970: 1_797_000_000)
+
     static func plan(_ rows: [OpenOrderRow], _ books: LimitOrderVenue, renewing: Set<String>) throws -> RenewBatchPlan {
         var answers: [String: LimitOrderPairSupport] = [:]
         for row in rows { answers[row.id] = .open }
         return RenewBatchPlanner.plan(rows: rows, books: books, walletID: R.wallet, cold: false, accounts: [Chain.base.id: try R.account],
-                                      pairSupport: answers, renewing: renewing)
+                                      pairSupport: answers, renewing: renewing, now: Self.now)
     }
 
     /// O refazer do registro da linha (pela antiga do registro), nil sem registro.

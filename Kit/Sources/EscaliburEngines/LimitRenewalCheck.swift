@@ -225,6 +225,13 @@ public struct LimitRenewal: Codable, Equatable, Hashable, Identifiable, Sendable
         return [cow, oneInch].compactMap { $0 }
     }
 
+    /// Se a etapa 2 de uma edicao precisa dos ids da ordem nova antes do envio (auditoria de 17/12/2026, item 1): so o plano
+    /// de rede EVM com uma ordem assinada por EIP-712 (a CoW, a 1inch) carrega o id dela. A oferta do XRP Ledger e a ordem da
+    /// Stellar so ganham id ao entrar na rede: nada a anotar antes, e a etapa 2 sai sem a trava (antes era recusada sempre).
+    public static func attemptIDsRequired(_ plan: SigningPlan) -> Bool {
+        plan.chain.family == .evm && plan.transactions.contains { $0 is EIP712ValidatedMessage }
+    }
+
     /// O `validTo` de um UID da CoW (56 bytes, hex com `0x`). Outro tamanho, nil.
     static func cowValidTo(_ id: String) -> UInt32? {
         guard id.hasPrefix("0x"), let uid = Hex.decode(id), uid.count == CoWProtocol.uidLength else { return nil }

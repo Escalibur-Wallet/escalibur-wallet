@@ -1782,6 +1782,8 @@ public actor MarketService {
         if let cached = details[key], !cached.isStale, now().timeIntervalSince(cached.fetchedAt) < Self.detailLifetime { return cached }
         let epoch = eraseEpoch
         await awaitFirstPaint(id: id, currency: currency)
+        // Audit of 17/12/2026, item 6: an erase (lock, erase all) that landed while this waited for the first paint sends nothing.
+        guard current(epoch) else { throw CancellationError() }
         let fresh: MarketCoinDetails
         do {
             // Moeda que o CoinPaprika lista: ele sai junto se o CoinGecko demorar, como o preco e o grafico.
@@ -1796,7 +1798,7 @@ public actor MarketService {
         } catch {
             do {
                 // A reserva ja correu junto (e falhou): nao pede de novo.
-                guard paprikaID(for: id) == nil else { throw error }
+                guard paprikaID(for: id) == nil, current(epoch) else { throw error }
                 fresh = try await paprikaDetails(id: id, currency: currency, epoch: epoch)
             } catch {
                 guard var last = details[key] else { throw error }

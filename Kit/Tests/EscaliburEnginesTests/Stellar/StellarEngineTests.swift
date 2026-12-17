@@ -563,6 +563,8 @@ struct StellarTradeTests {
         }
         #expect(selling.code == "USDC" && buying.isNative)
         #expect(price.n == 5 && price.d == 1)
+        // Auditoria de 17/12/2026, item 1: a ordem da Stellar nao tem id antes do envio; a etapa 2 da edicao nao pede um.
+        #expect(LimitRenewal.plannedOrderIDs(plan).isEmpty && !LimitRenewal.attemptIDsRequired(plan))
     }
 
     @Test("Ordem limite sem prazo pedido: a Stellar nao expira ofertas, e a revisao diz isso")

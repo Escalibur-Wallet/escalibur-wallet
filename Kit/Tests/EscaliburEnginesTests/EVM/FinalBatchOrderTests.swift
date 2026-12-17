@@ -75,6 +75,8 @@ struct FinalBatchOrderTests {
         let ids = LimitRenewal.plannedOrderIDs(only)
         #expect(ids == [Hex.encode(onlyEntry.plan.uid, prefix: true).lowercased()])
         #expect(Hex.decode(ids[0])?.count == CoWProtocol.uidLength)
+        // Auditoria de 17/12/2026, item 1: os tres planos EVM com ordem EIP-712 pedem os ids na etapa 2 da edicao.
+        #expect([solo, both, only].allSatisfy(LimitRenewal.attemptIDsRequired))
     }
 
     @Test("O campo novo e opcional: o registro de antes nao o grava; anotado antes do envio, soma tentativas; a recusa firme tira")
