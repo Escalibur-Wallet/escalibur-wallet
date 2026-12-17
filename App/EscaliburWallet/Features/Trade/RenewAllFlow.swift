@@ -102,6 +102,26 @@ struct RenewAllCancelReview: Equatable {
     var failed: [RenewAllGroup] = []
     var skipped: [RenewAllGroup] = []
     var counts: RenewAllCounts
+    /// FIX 9a: a leitura do contrato de cada token fora da lista (uma por rede e token).
+    var contracts: [RenewAllContract] = []
+}
+
+/// FIX 9a (17/12/2026): a leitura do contrato de um token comprado fora da lista, na revisao do cancelamento.
+struct RenewAllContract: Equatable, Identifiable {
+    var id: String
+    var title: String
+    var card: ContractReadingCard
+    var accepted: Bool
+    var unreadable: Bool
+}
+
+/// FIX 9e (17/12/2026): o tempo de cada fase do lote, so no Debug, sem endereco nem valor.
+enum RenewAllTiming {
+    static func note(_ phase: String, since start: Date) {
+        #if DEBUG
+        print("[renovar-lote] \(phase): \(String(format: "%.1f", Date().timeIntervalSince(start))) s")
+        #endif
+    }
 }
 
 struct RenewAllProgress: Equatable {
@@ -125,6 +145,9 @@ struct RenewAllProgress: Equatable {
     var cowOrders: [RenewAllOrder] = []
     /// L7: a carteira com aviso do sistema (sem passphrase). Sem ele, a tela nao promete aviso: as que faltam ficam no cartao.
     var notifies: Bool = true
+    /// FIX 9c (17/12/2026): a conta de todas as redes juntas ("Cancelando: 37 de 100", "Confirmando: 91 de 100"), no lugar da
+    /// frase da fase.
+    var line: String? = nil
 }
 
 struct RenewAllCreateReview: Equatable {
@@ -521,6 +544,32 @@ struct RenewAllFlow: View {
         RenewCountsView(counts: review.counts)
         Text("As ordens antigas de todas as redes são canceladas numa confirmação só: as da CoW por assinatura, sem taxa; as da 1inch numa transação por rede, com a taxa da rede. Assim que a rede confirmar cada cancelamento, as novas aparecem para você conferir e criar.")
             .typeStyle(.body).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
+        // FIX 9a: a leitura do contrato de cada token fora da lista, o mesmo cartao da revisao de uma ordem so; o aceite do
+        // risco alto (ou o "Ler de novo") monta o lote de novo, com as linhas dele.
+        if !review.contracts.isEmpty, !review.retry {
+            VStack(alignment: .leading, spacing: Space.lg) {
+                ForEach(review.contracts) { contract in
+                    VStack(alignment: .leading, spacing: Space.sm) {
+                        Text(contract.title).typeStyle(.label).foregroundStyle(Palette.inkMuted)
+                        ContractReadingCardView(card: contract.card, retrying: busy,
+                                                onRetry: contract.unreadable ? { act { await $0.rereadContract(contract.id) } } : nil) {
+                            if let refusal = contract.card.refusesTrade {
+                                Text(refusal).typeStyle(.note).foregroundStyle(Palette.down).fixedSize(horizontal: false, vertical: true)
+                                    .padding(.top, Space.base)
+                            }
+                            if let consent = contract.card.riskConsent {
+                                ConsentCheckbox(checked: Binding(get: { contract.accepted }, set: { value in
+                                    act { await $0.setContractAccepted(contract.id, value) }
+                                }), text: consent, surface: .clear, inset: 0)
+                                .padding(.top, Space.base)
+                                .accessibilityIdentifier("renovar-lote-aceite-\(contract.id)")
+                            }
+                        }
+                    }
+                }
+            }
+            .accessibilityIdentifier("renovar-lote-leituras")
+        }
         ForEach(review.networks) { network in
             VStack(alignment: .leading, spacing: Space.sm) {
                 card {
@@ -554,7 +603,7 @@ struct RenewAllFlow: View {
 
     @ViewBuilder
     private func progressView(_ progress: RenewAllProgress) -> some View {
-        RenewCoinsLoader(coins: progress.coins, text: progressLine(progress))
+        RenewCoinsLoader(coins: progress.coins, text: progress.line ?? progressLine(progress))
             .frame(maxWidth: .infinity)
             .padding(.vertical, Space.base)
             .accessibilityIdentifier("renovar-lote-andamento")
@@ -995,6 +1044,12 @@ final class RenewAllRunner {
     private var reviewExcluded: [RenewAllOrder] = []
     /// As linhas (minusculas) que pedem a marca de "abaixo do preco".
     private var consentRows: Set<String> = []
+    /// FIX 9a e M6 (17/12/2026): o que a rodada ja perguntou (o par a CoW, a leitura do contrato de cada token), guardado ate
+    /// ela acabar; o aceite do risco alto de cada token (a chave de `RenewContractScans.key`).
+    private var pairAnswers: [RenewPairProbes.Pair: LimitOrderPairSupport] = [:]
+    private var contractGroups: [String: RenewContractScans.Group] = [:]
+    private var contractOrder: [String] = []
+    private var contractAccepted: Set<String> = []
     private var cowStillOpen: [String: [String]] = [:]
 
     // O resultado.
@@ -1244,6 +1299,46 @@ final class RenewAllRunner {
 
     // MARK: Inicio
 
+    /// Antes de montar a rodada de novo (o aceite de uma leitura): nada desta rodada foi enviado ainda.
+    private func resetPlan() {
+        plan = nil
+        olds = [:]
+        extras = [:]
+        adopted = []
+        oldOrders = [:]
+        skippedGroups = []
+        cancelPrep = nil
+        failedChains = [:]
+        failedOrders = [:]
+        counts = RenewAllCounts()
+    }
+
+    /// FIX 9a: o aceite do risco alto de um token (a caixa da leitura na revisao do cancelamento), ou o "Ler de novo" da
+    /// leitura que nao veio: a rodada e montada de novo, com as linhas dele dentro (ou fora). So antes de qualquer envio.
+    func setContractAccepted(_ key: String, _ accepted: Bool) async -> RenewAllScreen {
+        guard !cancelSentAny, case .fresh = start else { return cancelPrep.map { _ in .cancelReview(cancelReview()) } ?? .summary(summary()) }
+        if accepted { contractAccepted.insert(key) } else { contractAccepted.remove(key) }
+        return await begin()
+    }
+
+    func rereadContract(_ key: String) async -> RenewAllScreen {
+        guard !cancelSentAny, case .fresh = start else { return cancelPrep.map { _ in .cancelReview(cancelReview()) } ?? .summary(summary()) }
+        contractGroups[key] = nil
+        return await begin()
+    }
+
+    /// As leituras desta rodada, para a revisao do cancelamento (o cartao de cada token, como na revisao de uma ordem so).
+    private func contractsShown() -> [RenewAllContract] {
+        contractOrder.compactMap { key -> RenewAllContract? in
+            guard let group = contractGroups[key] else { return nil }
+            let card = group.card ?? ContractReading.failedCard(worst: nil, listed: false)
+            let count = group.rowIDs.count
+            let rows = count == 1 ? String(localized: "1 linha") : String(localized: "\(count) linhas")
+            return RenewAllContract(id: key, title: "\(group.asset.symbol) · \(group.chain.name) · \(rows)",
+                                    card: card, accepted: contractAccepted.contains(key), unreadable: group.card == nil)
+        }
+    }
+
     func begin() async -> RenewAllScreen {
         guard let wallet = session.selectedWallet, !wallet.isCold else {
             return .failed(String(localized: "O lote é só da carteira quente. Na Escalibur Cold, cada ordem tem a sua revisão."))
@@ -1252,20 +1347,56 @@ final class RenewAllRunner {
         let records = LimitReplacements.pending(session.metadata.limitRenewals ?? [], wallet: wallet.id)
         var order: [String] = []
         switch start {
-        case .fresh(let rows, let books):
+        case .fresh(let allRows, let books):
+            // FIX 9a: o aceite de uma leitura (ou o "Ler de novo") monta a rodada de novo, antes de qualquer envio.
+            resetPlan()
             var accounts: [String: DerivedAccount] = [:]
-            var support: [String: LimitOrderPairSupport] = [:]
-            for row in rows {
+            var rowPair: [String: RenewPairProbes.Pair] = [:]
+            var engines: [RenewPairProbes.Pair: (any TradeEngine, Asset, Asset)] = [:]
+            var scanRows: [(rowID: String, chain: Chain, buy: Asset, purchase: BigUInt?)] = []
+            for row in allRows {
                 let lead = row.lead
                 guard let account = wallet.account(lead.chain) else { continue }
                 accounts[lead.chain.id] = account
+                guard let sell = asset(lead.sellAssetID, chain: lead.chain), let buy = asset(lead.buyAssetID, chain: lead.chain) else { continue }
+                if lead.chain.family == .evm {
+                    let purchase = ContractReading.nativeEquivalent(amount: lead.remainingSell, sell: sell, chain: lead.chain,
+                                                                    sellPrice: portfolio.firmPrice(of: sell),
+                                                                    nativePrice: portfolio.firmPrice(of: .native(lead.chain)))
+                    scanRows.append((row.id, lead.chain, buy, purchase))
+                }
                 guard books != .oneInch || row.orders.contains(where: { $0.venue == .oneInch }),
-                      let engine = TradeEngines.engine(for: lead.chain),
-                      let sell = asset(lead.sellAssetID, chain: lead.chain), let buy = asset(lead.buyAssetID, chain: lead.chain)
-                else { continue }
-                // A CoW respondeu se negocia o par? Sem resposta, a linha fica de fora (a antiga nao e cancelada).
-                if let answer = await engine.limitOrderSupportIfAnswered(sell: sell, buy: buy) { support[row.id] = answer }
+                      let engine = TradeEngines.engine(for: lead.chain) else { continue }
+                let pair = RenewPairProbes.Pair(chainID: lead.chain.id, sell: sell.id, buy: buy.id)
+                rowPair[row.id] = pair
+                engines[pair] = (engine, sell, buy)
             }
+            // M6: a CoW negocia o par? Uma pergunta por par, ate 4 ao mesmo tempo, a calada de novo uma vez; sem resposta, a
+            // linha fica de fora (a antiga nao e cancelada). FIX 9a: ao mesmo tempo, a leitura do contrato do comprado fora da
+            // lista, uma por token, guardada para a rodada.
+            let started = Date()
+            let asking = engines
+            let known = pairAnswers
+            async let answered = RenewPairProbes.ask(Array(rowPair.values), known: known) { pair in
+                guard let (engine, sell, buy) = asking[pair] else { return nil }
+                return await engine.limitOrderSupportIfAnswered(sell: sell, buy: buy)
+            }
+            let missing = RenewContractScans.requests(scanRows).filter { contractGroups[$0.id] == nil }
+            async let scanned = RenewContractScans.scan(missing)
+            pairAnswers = await answered
+            for group in await scanned { contractGroups[group.id] = group }
+            RenewAllTiming.note("pergunta do par e leitura do contrato", since: started)
+            var support: [String: LimitOrderPairSupport] = [:]
+            for (rowID, pair) in rowPair { if let answer = pairAnswers[pair] { support[rowID] = answer } }
+            // A linha so sai pelo que a revisao de uma ordem so recusaria (`RenewContractScans.block`).
+            contractOrder = RenewContractScans.requests(scanRows).map(\.id)
+            var blocked: [RenewContractScans.Block: [String]] = [:]
+            for key in contractOrder {
+                guard let group = contractGroups[key], let block = group.block(accepted: contractAccepted.contains(key)) else { continue }
+                blocked[block, default: []] += group.rowIDs
+            }
+            let blockedRows = Set(blocked.values.flatMap { $0 })
+            let rows = allRows.filter { !blockedRows.contains($0.id) }
             // "Refazer quando vencer" ligado em alguma ordem da linha: a nova herda, como no "Renovar" de uma so (14/12/2026).
             let renewing = Set(rows.flatMap(\.orders).map(\.id).filter { LimitRenewalCenter.shared.isRenewing($0, session: session) }
                 .map { $0.lowercased() })
@@ -1277,8 +1408,13 @@ final class RenewAllRunner {
                       let theirs = wallets.first(where: { $0.id == other })?.account(chain) else { return false }
                 return mine.address.lowercased() == theirs.address.lowercased()
             }
+            let liveSession = self.session, livePortfolio = self.portfolio
             let plan = RenewBatchPlanner.plan(rows: rows, books: books, walletID: wallet.id, cold: false, accounts: accounts,
-                                              pairSupport: support, renewing: renewing, pending: pending)
+                                              pairSupport: support, renewing: renewing, pending: pending,
+                                              assets: { id, chain in
+                                                  TradedAssets.resolve(id, listed: LimitRenewalCenter.listed(id, chain: chain), chain: chain,
+                                                                       session: liveSession, portfolio: livePortfolio)
+                                              })
             self.plan = plan
             for network in plan.networks {
                 order.append(network.chain.id)
@@ -1300,17 +1436,22 @@ final class RenewAllRunner {
                 if !order.contains(chainID) { order.append(chainID) }
             }
             let adoptedIDs = adopted
-            let rowsByID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let rowsByID = Dictionary(allRows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let skipped = plan.skipped.filter { skip in
                 // A linha que a rodada adotou nao aparece como "ficam como estao": ela entra na criacao.
                 !(rowsByID[skip.rowID]?.orders.contains { adoptedIDs.contains($0.id.lowercased()) } ?? false)
             }
-            skippedGroups = RenewBatchDriver.grouped(skipped).map { group in
+            // FIX 9a: as linhas que a leitura do contrato tirou, com o motivo de cada uma, antes das outras de fora.
+            let contractSkipped = [RenewContractScans.Block.refused, .notAccepted, .unreadable].compactMap { block -> RenewAllGroup? in
+                guard let ids = blocked[block], !ids.isEmpty else { return nil }
+                return RenewAllGroup(id: "contrato-\(block)", title: Self.reason(block), orders: ids.compactMap { rowsByID[$0].map(self.order) })
+            }
+            skippedGroups = contractSkipped + RenewBatchDriver.grouped(skipped).map { group in
                 RenewAllGroup(id: "\(group.reason)", title: Self.reason(group.reason),
                               orders: group.rowIDs.compactMap { rowsByID[$0].map(self.order) })
             }
             // Re-auditoria do iOS: a unidade e a linha da lista de ordens abertas (o par nas duas e uma), em todos os contadores.
-            counts.total = rows.count
+            counts.total = allRows.count
             counts.left = skippedGroups.flatMap(\.orders).count
         case .resume(let ids):
             // Auditoria de 16/12/2026: a troca que outra rodada do lote ainda segura (a tela fechada com o passo terminando) fica
@@ -1351,7 +1492,9 @@ final class RenewAllRunner {
         }
         onScreen?(.loading(RenewAllLoading(text: String(localized: "Montando o lote…"), coins: coins)))
         if let plan, plan.networks.contains(where: { !$0.cowCancels.isEmpty || !$0.oneInchCancels.isEmpty }) {
+            let started = Date()
             let prep = await driver.prepareCancelAll(plan)
+            RenewAllTiming.note("montagem do cancelamento", since: started)
             note(failed: prep.failed)
             cancelPrep = prep
             if !prep.preps.isEmpty { return .cancelReview(cancelReview()) }
@@ -1398,7 +1541,8 @@ final class RenewAllRunner {
                 orders: creates.map { order($0) })
         }
         let adoptedLines = olds.values.flatMap { $0 }.filter { adopted.contains($0.lowercased()) }.compactMap { oldOrder($0) }
-        return RenewAllCancelReview(networks: networks, adopted: adoptedLines, failed: failedGroups(), skipped: skippedGroups, counts: counts)
+        return RenewAllCancelReview(networks: networks, adopted: adoptedLines, failed: failedGroups(), skipped: skippedGroups, counts: counts,
+                                    contracts: contractsShown())
     }
 
     /// As redes que nao montaram ou nao gravaram (o motivo no titulo): nada delas foi cancelado.
@@ -1468,7 +1612,9 @@ final class RenewAllRunner {
     func confirmCancel() async -> RenewAllScreen {
         guard let shown = cancelPrep, let plan, let driver else { return .summary(summary()) }
         lastNote = nil
+        let refreshing = Date()
         let (fresh, unchanged) = await driver.refreshCancelAll(shown, plan: plan)
+        RenewAllTiming.note("remontagem do cancelamento no toque", since: refreshing)
         cancelPrep = fresh
         note(failed: fresh.failed)
         // Nunca assinar o que a revisao nao mostrou: mudou, a revisao volta com o novo.
@@ -1492,7 +1638,16 @@ final class RenewAllRunner {
         signingOrders = fresh.preps.reduce(0) { $0 + ($1.network.records.isEmpty ? $1.cowCount + $1.oneInchCount : $1.network.records.count) }
         signingBoth = fresh.preps.reduce(0) { $0 + $1.network.records.filter { RenewBatchDriver.oldOrders($0) == 2 }.count }
         executing = true
+        cancelRows = Dictionary(fresh.preps.map { prep in
+            (prep.network.chain.id, prep.network.records.isEmpty ? prep.cowCount + prep.oneInchCount : prep.network.records.count)
+        }, uniquingKeysWith: +)
+        cancelDone = []
+        headline = Self.counter(String(localized: "Cancelando"), 0, of: cancelRows.values.reduce(0, +))
+        publish()
+        let sending = Date()
         let cancelOutcome = await driver.executeCancelAll(fresh)
+        RenewAllTiming.note("assinatura e envio dos cancelamentos", since: sending)
+        headline = nil
         executing = false
         switch cancelOutcome {
         case .expired:
@@ -1659,11 +1814,15 @@ final class RenewAllRunner {
         phase = .confirming
         progressTexts = [:]
         for chainID in ids.keys { progressTexts[chainID] = (RenewAllTexts.confirming(ids[chainID]?.count ?? 0), false) }
+        headline = Self.counter(String(localized: "Confirmando"), 0, of: ids.values.reduce(0) { $0 + $1.count })
         publish()
         stopsForCoW = true
+        let proving = Date()
         let report = await driver.awaitProofs(ids, ceiling: ceiling) { [weak self] report in
             await MainActor.run { self?.passed(report) ?? false }
         }
+        RenewAllTiming.note("prova dos cancelamentos", since: proving)
+        headline = nil
         stopsForCoW = false
         absorb(report)
         guard !closing else { return .summary(summary()) }
@@ -1685,6 +1844,16 @@ final class RenewAllRunner {
     private var signingOrders = 0
     /// Passada final do iOS: quantas dessas linhas estao nos dois livros (duas ordens cada), dito no motivo.
     private var signingBoth = 0
+    /// FIX 9c: a conta de todas as redes no andamento (`RenewAllProgress.line`), e o que ela soma.
+    private var headline: String?
+    private var cancelRows: [String: Int] = [:]
+    private var cancelDone: Set<String> = []
+    private var createDone: [String: (Int, Int)] = [:]
+
+    /// "Cancelando: 37 de 100".
+    static func counter(_ verb: String, _ done: Int, of total: Int) -> String {
+        String(localized: "\(verb): \(done) de \(total)")
+    }
     /// Passada final do iOS (L-A): um envio desta rodada em curso (do toque confirmado ate o envio voltar).
     private var executing = false
     /// So a espera depois dos cancelamentos para pela CoW pendente; a do toque em "Criar" segue (o botao da revisao oferece).
@@ -1715,6 +1884,8 @@ final class RenewAllRunner {
     /// Uma passada da espera: o andamento de cada rede. Falso: a tela fechou, a espera para.
     private func passed(_ report: RenewProofsReport) -> Bool {
         noteProven(report.ready)
+        let readyCount = report.ready.values.reduce(0) { $0 + $1.count }
+        headline = Self.counter(String(localized: "Confirmando"), readyCount, of: readyCount + report.waiting.values.reduce(0) { $0 + $1.count })
         for chainID in Set(report.ready.keys).union(report.waiting.keys) {
             let ready = report.ready[chainID]?.count ?? 0, waiting = report.waiting[chainID]?.count ?? 0
             progressTexts[chainID] = waiting == 0 ? (String(localized: "Cancelamentos confirmados"), true)
@@ -1756,7 +1927,9 @@ final class RenewAllRunner {
         guard let driver, !closing else { return .summary(summary()) }
         onScreen?(.loading(RenewAllLoading(text: String(localized: "Montando as ordens novas…"), coins: coins)))
         let (allowed, allowedExtras) = priceChecked(ready: ready, extras: extras)
+        let preparing = Date()
         let results = await driver.prepareCreatesAll(ready: allowed, extras: allowedExtras)
+        RenewAllTiming.note("montagem das novas", since: preparing)
         createPreps = []
         round.reset()
         for chainID in chains {
@@ -1952,7 +2125,9 @@ final class RenewAllRunner {
         progressTexts = [:]
         onScreen?(.loading(RenewAllLoading(text: String(localized: "Montando as ordens novas…"), coins: coins)))
         // O que a revisao mostrou passa para os blocos remontados (`carryingShown`); a rede sem bloco mostrado volta na revisao.
+        let preparing = Date()
         let results = RenewBatchDriver.carryingShown(from: shownPreps, into: await driver.prepareCreatesAll(ready: ready, extras: shownExtras))
+        RenewAllTiming.note("remontagem das novas no toque", since: preparing)
         var fresh: [RenewCreatePrep] = []
         var differs = consentRows != consentBefore || reviewExcluded.count != excludedBefore
         for chainID in chains {
@@ -1992,7 +2167,11 @@ final class RenewAllRunner {
         signingOrders = fresh.flatMap(\.plans.planned).count
         signingBoth = fresh.flatMap(\.plans.planned).filter { $0.create.venue == .both }.count
         executing = true
+        createDone = [:]
+        let sending = Date()
         let createOutcome = await driver.executeCreatesAll(fresh)
+        RenewAllTiming.note("assinatura e envio das novas", since: sending)
+        headline = nil
         executing = false
         switch createOutcome {
         case .expired:
@@ -2103,7 +2282,7 @@ final class RenewAllRunner {
             return RenewAllProgress.Network(id: chainID, name: Chain.all.first { $0.id == chainID }?.name ?? chainID, text: text, done: done)
         }
         return RenewAllProgress(phase: phase, networks: networks, coins: coins, counts: counts, canClose: phase == .confirming,
-                                cowPending: cowPending, notifies: notifies)
+                                cowPending: cowPending, notifies: notifies, line: headline)
     }
 
     func noteCancel(_ progress: RenewCancelProgress) {
@@ -2119,11 +2298,18 @@ final class RenewAllRunner {
         case .done: text = String(localized: "Cancelamentos enviados")
         }
         progressTexts[progress.chainID] = (text, progress.stage == .done)
+        if progress.stage == .done, cancelRows[progress.chainID] != nil {
+            cancelDone.insert(progress.chainID)
+            headline = Self.counter(String(localized: "Cancelando"), cancelDone.reduce(0) { $0 + (cancelRows[$1] ?? 0) },
+                                    of: cancelRows.values.reduce(0, +))
+        }
         if phase == .cancelling { publish() }
     }
 
     func noteCreate(_ chainID: String, done: Int, total: Int) {
         progressTexts[chainID] = (String(localized: "Criando: \(done) de \(total)"), done >= total)
+        createDone[chainID] = (done, total)
+        headline = Self.counter(String(localized: "Criando"), createDone.values.reduce(0) { $0 + $1.0 }, of: createDone.values.reduce(0) { $0 + $1.1 })
         if phase == .creating { publish() }
     }
 
@@ -2160,6 +2346,15 @@ final class RenewAllRunner {
 
     static func label(_ create: RenewCreate) -> String {
         String(localized: "Vender \(Fmt.crypto(create.amountIn, decimals: create.sell.decimals, symbol: create.sell.symbol)) por \(create.buy.symbol)")
+    }
+
+    /// FIX 9a: o motivo de quem a leitura do contrato tirou (os textos do cartao da revisao de uma ordem so).
+    static func reason(_ block: RenewContractScans.Block) -> String {
+        switch block {
+        case .refused: String(localized: "No teste da carteira, a venda deste token foi barrada. A troca não compra token que não se consegue vender.")
+        case .notAccepted: String(localized: "Risco alto na leitura do contrato. Marque o aceite na leitura, acima, para incluir estas ordens.")
+        case .unreadable: String(localized: "Não deu para ler o contrato agora. Toque em Ler de novo na leitura, acima. A ordem não foi cancelada.")
+        }
     }
 
     static func reason(_ reason: RenewSkipReason) -> String {

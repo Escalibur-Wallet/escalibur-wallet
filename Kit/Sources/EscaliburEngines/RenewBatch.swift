@@ -177,7 +177,8 @@ public enum RenewBatchPlanner {
     /// gravacao do lote recusa a troca em curso de QUALQUER carteira, `busyIDs`, e o lote inteiro parava toda vez).
     public static func plan(rows: [OpenOrderRow], books: LimitOrderVenue, walletID: UUID, cold: Bool,
                             accounts: [String: DerivedAccount], pairSupport: [String: LimitOrderPairSupport],
-                            renewing: Set<String> = [], pending: [LimitRenewal] = [], now: Date = .now) -> RenewBatchPlan {
+                            renewing: Set<String> = [], pending: [LimitRenewal] = [], now: Date = .now,
+                            assets: ((String, Chain) -> Asset?)? = nil) -> RenewBatchPlan {
         var skipped: [RenewSkip] = []
         // Pentest de 15/12/2026, I3: a hora de onde contam os prazos de todas as ordens novas desta rodada, no segundo cheio.
         let base = Date(timeIntervalSince1970: now.timeIntervalSince1970.rounded(.down))
@@ -215,7 +216,10 @@ public enum RenewBatchPlanner {
                 skip(.pairHalfAlone); continue
             }
             guard let account = accounts[lead.chain.id], account.chainID == lead.chain.id else { skip(.noAccount); continue }
-            guard let sell = lead.sell, let buy = lead.buy else { skip(.unlistedAsset); continue }
+            // FIX 9a (17/12/2026): o token fora da lista entra pelo mesmo caminho da lista de ordens abertas (`assets`, o
+            // `TradedAssets.resolve` do app); o comprado fora da lista leva a leitura do contrato antes (`RenewContractScans`).
+            guard let sell = lead.sell ?? assets?(lead.sellAssetID, lead.chain), let buy = lead.buy ?? assets?(lead.buyAssetID, lead.chain),
+                  sell.chainID == lead.chain.id, buy.chainID == lead.chain.id else { skip(.unlistedAsset); continue }
             guard !lead.remainingSell.isZero, !lead.minimumBuy.isZero else { skip(.nothingLeft); continue }
             guard sell.kind != .native else { skip(.sellsNative); continue }
             let cowOld = row.orders.first { $0.venue == .cow }
