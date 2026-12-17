@@ -1259,6 +1259,10 @@ public protocol TradeEngine: Sendable {
     /// Senao, erro com o texto para a tela (executou antes, ou sem prova). O bloco ainda nao definitivo: `waitingFinality`.
     @discardableResult
     func requireCoWCancelled(account: DerivedAccount, cancel: CoWCancelReference?, shownSold: BigUInt) async throws -> CoWCancelCheck
+    /// O mesmo; `strictFinality` (a Escalibur Cold, pentest de 16/12/2026, F6): a prova do `invalidateOrder` espera o bloco
+    /// definitivo pela politica de antes (`OneInchFinality.finalPolicy`).
+    @discardableResult
+    func requireCoWCancelled(account: DerivedAccount, cancel: CoWCancelReference?, shownSold: BigUInt, strictFinality: Bool) async throws -> CoWCancelCheck
     /// A hora da rede: o menor tempo do ultimo bloco de duas fontes. nil sem resposta, ou na rede sem essa leitura.
     func chainTime() async -> Date?
     /// A hora da rede para o aceite de um cancelamento fora da cadeia: o MAIOR tempo do ultimo bloco de duas fontes que
@@ -1410,6 +1414,12 @@ extension TradeEngine {
     @discardableResult
     public func requireCoWCancelled(account: DerivedAccount, cancel: CoWCancelReference?, shownSold: BigUInt) async throws -> CoWCancelCheck {
         throw SendEngineError.unavailable(kitText("O andamento da ordem não está disponível nesta rede."))
+    }
+
+    @discardableResult
+    public func requireCoWCancelled(account: DerivedAccount, cancel: CoWCancelReference?, shownSold: BigUInt,
+                                    strictFinality: Bool) async throws -> CoWCancelCheck {
+        try await requireCoWCancelled(account: account, cancel: cancel, shownSold: shownSold)
     }
 
     public func chainTime() async -> Date? { nil }

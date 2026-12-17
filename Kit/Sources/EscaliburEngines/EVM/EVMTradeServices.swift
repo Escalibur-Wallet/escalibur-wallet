@@ -35,6 +35,9 @@ protocol EVMTradeChainReading: Sendable {
     func cowFilledAmountStrict(chain: Chain, uid: [UInt8]) async throws -> BigUInt
     func cowCancelBase(chain: Chain, uid: [UInt8]) async throws -> CoWCancelBase
     func cowCancelOutcome(chain: Chain, owner: EVMAddress, uid: [UInt8], transaction: String, base: CoWCancelBase) async throws -> OneInchCancelOutcome
+    /// A mesma prova com o bloco definitivo pela politica de antes (`final`): a marca `proved`, o vigia das gemeas e a Cold.
+    func cowCancelOutcome(chain: Chain, owner: EVMAddress, uid: [UInt8], transaction: String, base: CoWCancelBase,
+                          final: Bool) async throws -> OneInchCancelOutcome
     func latestBlockNumber(chain: Chain) async throws -> UInt64
     /// A prova do cancelamento fora da cadeia da CoW (14/12/2026): o `filledAmount(uid)` num bloco definitivo nas duas fontes,
     /// com tempo de pelo menos `notBefore`; nil, o bloco definitivo ainda e anterior (`TradeStateReader.cowFilledAmountFinal`).
@@ -123,6 +126,12 @@ extension EVMTradeChainReading {
     /// Sem a prova, erro: quem chama nunca trata o maximo como "cancelada sem executar".
     func cowCancelOutcome(chain: Chain, owner: EVMAddress, uid: [UInt8], transaction: String, base: CoWCancelBase) async throws -> OneInchCancelOutcome {
         throw TradeStateError.badResponse("cancelamento da CoW")
+    }
+
+    /// O padrao dos leitores de teste: a mesma resposta da prova de sempre (o leitor de verdade le com a politica pedida).
+    func cowCancelOutcome(chain: Chain, owner: EVMAddress, uid: [UInt8], transaction: String, base: CoWCancelBase,
+                          final: Bool) async throws -> OneInchCancelOutcome {
+        try await cowCancelOutcome(chain: chain, owner: owner, uid: uid, transaction: transaction, base: base)
     }
 
     /// O padrao dos leitores de teste: o tempo de sempre (uma fonte so, nos testes).
@@ -255,6 +264,9 @@ protocol EVMOneInchChainReading: Sendable {
     /// (as duas fontes concordando; senao, erro).
     func oneInchCancelOutcome(chain: Chain, owner: EVMAddress, orderHash: [UInt8], transaction: String,
                               base: OneInchCancelBase) async throws -> OneInchCancelOutcome
+    /// A mesma prova com o bloco definitivo pela politica de antes (`final`): a marca `proved` e o vigia das gemeas (F3).
+    func oneInchCancelOutcome(chain: Chain, owner: EVMAddress, orderHash: [UInt8], transaction: String,
+                              base: OneInchCancelBase, final: Bool) async throws -> OneInchCancelOutcome
     /// A base do cancelamento: o bloco, fixado pelo hash, em que as duas fontes leram a faixa de cada ordem aberta.
     func oneInchCancelBase(chain: Chain, owner: EVMAddress, slots: [UInt64]) async throws -> OneInchCancelBase
     /// A faixa estrita (as duas fontes iguais; senao, erro) e a busca do `OrderFilled` de uma ordem numa faixa de blocos.
@@ -303,6 +315,12 @@ extension EVMOneInchChainReading {
     func oneInchCancelOutcome(chain: Chain, owner: EVMAddress, orderHash: [UInt8], transaction: String,
                               base: OneInchCancelBase) async throws -> OneInchCancelOutcome {
         throw TradeStateError.badResponse("cancelamento da 1inch")
+    }
+
+    /// O padrao dos leitores de teste: a mesma resposta da prova de sempre.
+    func oneInchCancelOutcome(chain: Chain, owner: EVMAddress, orderHash: [UInt8], transaction: String,
+                              base: OneInchCancelBase, final: Bool) async throws -> OneInchCancelOutcome {
+        try await oneInchCancelOutcome(chain: chain, owner: owner, orderHash: orderHash, transaction: transaction, base: base)
     }
 
     /// Sem a base, o cancelamento sai sem ela (`planOneInchCancel`), e renovar fica indisponivel para a ordem.

@@ -305,6 +305,19 @@ actor FakeTradeChain: EVMTradeChainReading {
         return outcome
     }
 
+    /// F3/F6 (16/12/2026): a prova pela politica de antes (o bloco definitivo). Sem uma propria, a mesma da prova de sempre.
+    private var cowFinalOutcomes: [String: OneInchCancelOutcome] = [:]
+    private(set) var cowFinalReads = 0
+    func setCoWFinalOutcome(_ transaction: String, _ outcome: OneInchCancelOutcome?) { cowFinalOutcomes[transaction] = outcome }
+
+    func cowCancelOutcome(chain: Chain, owner: EVMAddress, uid: [UInt8], transaction: String, base: CoWCancelBase,
+                          final: Bool) async throws -> OneInchCancelOutcome {
+        guard final else { return try await cowCancelOutcome(chain: chain, owner: owner, uid: uid, transaction: transaction, base: base) }
+        cowFinalReads += 1
+        if let outcome = cowFinalOutcomes[transaction] { return outcome }
+        return try await cowCancelOutcome(chain: chain, owner: owner, uid: uid, transaction: transaction, base: base)
+    }
+
     /// A prova do cancelamento fora da cadeia (14/12/2026): o `filledAmount` no bloco definitivo, com o tempo dele. nil: a
     /// leitura falha (fontes discordando, sem resposta). O tempo abaixo de `notBefore` devolve nil (o bloco ainda e anterior).
     var finalFill: CoWFinalFill? = CoWFinalFill(filled: 0, block: 900, timestamp: UInt64.max / 2)

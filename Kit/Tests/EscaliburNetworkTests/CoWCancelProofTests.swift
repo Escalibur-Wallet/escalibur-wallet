@@ -41,6 +41,16 @@ struct CoWCancelProofTests {
         var removed = false
         var ranges: [(UInt64, UInt64)] = []
 
+        func hash(_ number: UInt64) -> String {
+            if number == receipts.first?.number { return receipts.first?.blockHash ?? "" }
+            return "0x" + String(repeating: "0", count: 48) + String(format: "%016llx", number)
+        }
+
+        func blockLinks(_ number: UInt64) async throws -> [OneInchBlockLink] {
+            let link = OneInchBlockLink(hash: hash(number), parent: hash(number - 1))
+            return [link, link]
+        }
+
         func receipts(_ transaction: String, owner: EVMAddress) async throws -> [OneInchCancelReceipt] { receipts }
         func finalHeights(_ policy: OneInchFinality.Policy) async throws -> [UInt64] { heights }
         func blockHashes(_ number: UInt64) async throws -> [String] { hashes[number] ?? [] }
@@ -52,8 +62,15 @@ struct CoWCancelProofTests {
         }
 
         func orderFilledLogs(blockHash: String) async throws -> [[JSONValue]] {
-            let found = cancelBlockLogs.map { CoWCancelProofTests.trade(uid: $0) }
-            return [found, found]
+            if blockHash == receipts.first?.blockHash {
+                let found = cancelBlockLogs.map { CoWCancelProofTests.trade(uid: $0) }
+                return [found, found]
+            }
+            guard let number = UInt64(blockHash.dropFirst(2), radix: 16), hash(number) == blockHash else {
+                throw TradeStateError.badResponse("bloco desconhecido")
+            }
+            let found = (logs[number] ?? []).map { CoWCancelProofTests.trade(uid: $0, removed: removed) }
+            return [found, disagree ? [] : found]
         }
     }
 
@@ -75,8 +92,8 @@ struct CoWCancelProofTests {
         // Execucoes de outras ordens do mesmo dono no meio nao contam.
         fake.logs = [1_005: [Self.otherUID]]
         #expect(try await Self.outcome(fake) == .cancelledFirst)
-        // A faixa lida e B0 + 1 ate N - 1 (o bloco N vai pelo hash).
-        #expect(fake.ranges.first?.0 == 1_001 && fake.ranges.last?.1 == 1_009)
+        // F2: B0 + 1 ate N, perto do cancelamento, vao todos pelo hash; nenhuma faixa numerada.
+        #expect(fake.ranges.isEmpty)
     }
 
     @Test("Um Trade do UID depois da base, ou no bloco do cancelamento: executou antes, e a etapa 2 recusa")

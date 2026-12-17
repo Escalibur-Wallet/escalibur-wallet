@@ -107,11 +107,19 @@ extension TradeStateReader {
     /// A prova do cancelamento da CoW pelos RPCs de leitura da rede.
     public func cowCancelOutcome(chain: Chain, owner: EVMAddress, uid: [UInt8], transaction: String,
                                  base: CoWCancelBase) async throws -> OneInchCancelOutcome {
+        try await cowCancelOutcome(chain: chain, owner: owner, uid: uid, transaction: transaction, base: base, final: false)
+    }
+
+    /// A mesma prova; `final`: com o bloco do `invalidateOrder` definitivo pela politica de antes (`OneInchFinality.finalPolicy`):
+    /// a marca `proved`, o vigia das gemeas e a Escalibur Cold (pentest de 16/12/2026, F3 e F6).
+    public func cowCancelOutcome(chain: Chain, owner: EVMAddress, uid: [UInt8], transaction: String,
+                                 base: CoWCancelBase, final: Bool) async throws -> OneInchCancelOutcome {
         var proof = LiveOneInchProof(reader: self, chain: chain)
         proof.contract = CoWProtocol.settlement
         proof.topics = [.string(Self.cowTradeTopic), .string(Self.topic(owner))]
         proof.receiptCheck = { receipt in CoWCancelProver.invalidates(receipt, owner: owner, uid: uid) }
-        return try await CoWCancelProver.outcome(proof, chain: chain, owner: owner, uid: uid, transaction: transaction, base: base)
+        return try await CoWCancelProver.outcome(proof, chain: chain, owner: owner, uid: uid, transaction: transaction, base: base,
+                                                 policy: final ? OneInchFinality.finalPolicy(chain) : nil)
     }
 
     /// Algum `OrderFilled` desta ordem da 1inch de `from` ate `to` (inclusive), as duas fontes concordando em cada faixa
@@ -149,12 +157,12 @@ public struct CoWFinalFill: Sendable, Equatable {
 /// A prova do cancelamento da CoW, sem rede (os testes a leem com fontes sinteticas).
 enum CoWCancelProver {
     static func outcome(_ reading: some OneInchProofReading, chain: Chain, owner: EVMAddress, uid: [UInt8], transaction: String,
-                        base: CoWCancelBase) async throws -> OneInchCancelOutcome {
+                        base: CoWCancelBase, policy: OneInchFinality.Policy? = nil) async throws -> OneInchCancelOutcome {
         guard CoWProtocol.supports(chain), uid.count == CoWProtocol.uidLength, CoWProtocol.owner(ofUID: uid) == owner else {
             throw TradeStateError.badResponse("cancelamento da CoW")
         }
         return try await OneInchCancelProver.outcome(reading, chain: chain, owner: owner, transaction: transaction,
-                                                     baseNumber: base.number, baseHash: base.hash) {
+                                                     baseNumber: base.number, baseHash: base.hash, policy: policy) {
             trades($0, owner: owner, uid: uid)
         }
     }

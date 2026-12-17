@@ -209,6 +209,12 @@ struct DualLimitTwinTests {
         await p.chain.setOutcome(tx, .cancelledFirst)
         _ = try await p.engine.planLimitOrder(renew())
         #expect(try await p.engine.requireOneInchClosed(account: account, slot: p.twin.oneInchSlot, cancel: reference()) == .closed(provedNow: true))
+        // Pentest de 16/12/2026, F3: provada pela regra nova (o recibo minerado), mas o bloco ainda nao definitivo pela
+        // politica de antes: segue, mas a prova NAO e marcada como lida para sempre (`provedNow` falso), e a proxima le de novo.
+        await p.chain.setFinalOutcome(tx, .pendingFinality)
+        #expect(try await p.engine.requireOneInchClosed(account: account, slot: p.twin.oneInchSlot, cancel: reference()) == .closed(provedNow: false))
+        await p.chain.setFinalOutcome(tx, nil)
+        #expect(try await p.engine.requireOneInchClosed(account: account, slot: p.twin.oneInchSlot, cancel: reference()) == .closed(provedNow: true))
         // A prova gravada (M3): com a faixa fechada, nada e lido de novo, mesmo com a rede sem resposta.
         await p.chain.setOutcome(tx, nil)
         let reads = await p.chain.outcomeReads

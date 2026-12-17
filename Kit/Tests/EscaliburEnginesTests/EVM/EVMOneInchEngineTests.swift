@@ -729,6 +729,19 @@ actor FakeOneInchChain: EVMOneInchChainReading {
         return outcome
     }
 
+    /// F3 (16/12/2026): a prova pela politica de antes (o bloco definitivo). Sem uma propria, a mesma da prova de sempre.
+    private var finalOutcomes: [String: OneInchCancelOutcome] = [:]
+    private(set) var finalOutcomeReads = 0
+    func setFinalOutcome(_ transaction: String, _ outcome: OneInchCancelOutcome?) { finalOutcomes[transaction] = outcome }
+
+    func oneInchCancelOutcome(chain: Chain, owner: EVMAddress, orderHash: [UInt8], transaction: String,
+                              base: OneInchCancelBase, final: Bool) async throws -> OneInchCancelOutcome {
+        guard final else { return try await oneInchCancelOutcome(chain: chain, owner: owner, orderHash: orderHash, transaction: transaction, base: base) }
+        finalOutcomeReads += 1
+        if let outcome = finalOutcomes[transaction] { return outcome }
+        return try await oneInchCancelOutcome(chain: chain, owner: owner, orderHash: orderHash, transaction: transaction, base: base)
+    }
+
     /// A base que o plano do cancelamento grava (nil: a leitura falha; `ended`: a faixa ja acabou).
     private(set) var baseReads: [[UInt64]] = []
     var base: OneInchCancelBase? = OneInchCancelBase(number: 100, hash: "0x" + String(repeating: "ab", count: 32))

@@ -217,7 +217,7 @@ struct LimitPairSupportTests {
 
     @Test("A espera do Editar e do Renovar todas (regra de 16/12/2026): um bloco em qualquer rede, ate uns 2 minutos; fora da EVM, nada")
     func waitNotice() {
-        let head = "A ordem antiga é cancelada e a nova só é criada depois de a rede confirmar o cancelamento de vez. "
+        let head = "A ordem antiga é cancelada e a nova só é criada depois de a rede confirmar o cancelamento. "
         let tail = " Nesse tempo não há ordem no mercado. Deixe o app aberto."
         #expect(CancellationWait.notice(chains: [.ethereum]) == head + "Na Ethereum leva até uns 2 minutos." + tail)
         #expect(CancellationWait.notice(chains: [.arbitrum, .arbitrum]) == head + "Na \(Chain.arbitrum.name) leva até uns 2 minutos." + tail)
@@ -225,10 +225,31 @@ struct LimitPairSupportTests {
         #expect(CancellationWait.notice(chains: []) == nil)
         #expect(CancellationWait.notice(chains: [.xrpl]) == nil)
         #expect(CancellationWait.waitingText(chain: .ethereum)
-                == "Esperando o cancelamento da ordem antiga ficar definitivo na rede. Leva até uns 2 minutos. Deixe o app aberto.")
+                == "Esperando a rede confirmar o cancelamento da ordem antiga. Leva até uns 2 minutos. Deixe o app aberto.")
         for chain in [Chain.ethereum, .arbitrum, .base, .polygon, .bnb, .linea] {
             #expect(OneInchFinality.waitMinutes(chain).low == nil && OneInchFinality.waitMinutes(chain).high == 2)
         }
+        // F6: nenhum texto da quente promete mais o cancelamento "definitivo" / "de vez".
+        for text in [CancellationWait.cowNotFinal, CancellationWait.cowWaitingFinal, CancellationWait.oneInchNotFinal,
+                     CancellationWait.oneInchWaitingFinal, CancellationWait.waitingText(chain: .base),
+                     CancellationWait.notice(chains: [.base, .ethereum]) ?? ""] {
+            #expect(!text.contains("definitivo") && !text.contains("de vez"))
+        }
+    }
+
+    @Test("F6: a Escalibur Cold continua com a espera do bloco definitivo (a politica de antes), no texto e na prova")
+    func coldKeepsFinality() {
+        let strictHead = "A ordem antiga é cancelada e a nova só é criada depois de a rede confirmar o cancelamento de vez. "
+        let tail = " Nesse tempo não há ordem no mercado. Deixe o app aberto."
+        #expect(CancellationWait.notice(chains: [.ethereum], strict: true) == strictHead + "Na Ethereum leva de 6 a 13 minutos." + tail)
+        #expect(CancellationWait.notice(chains: [.base], strict: true) == strictHead + "Na Base leva até uns 20 minutos." + tail)
+        #expect(CancellationWait.waitingText(chain: .ethereum, strict: true)
+                == "Esperando o cancelamento da ordem antiga ficar definitivo na rede. Leva de 6 a 13 minutos. Deixe o app aberto.")
+        #expect(OneInchFinality.finalPolicy(.ethereum).tag == "safe" && OneInchFinality.finalPolicy(.ethereum).confirmations == 64)
+        #expect(OneInchFinality.finalPolicy(.base).tag == "safe" && OneInchFinality.finalPolicy(.base).confirmations == 600)
+        #expect(OneInchFinality.finalPolicy(.polygon).tag == "finalized" && OneInchFinality.finalPolicy(.polygon).confirmations == 256)
+        #expect(OneInchFinality.finalPolicy(.linea).tag == nil && OneInchFinality.finalPolicy(.linea).confirmations == 300)
+        #expect(CancellationWait.cowNotFinalStrict.contains("definitivo"))
     }
 
     // MARK: S2, o registro que a rede nunca responde

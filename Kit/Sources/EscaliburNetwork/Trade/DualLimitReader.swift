@@ -92,6 +92,41 @@ public enum OneInchFinality {
         Policy(tag: nil, confirmations: 0)
     }
 
+    /// A politica de antes (revisao de 07/12/2026): o `safe`/`finalized` de cada rede. Desde 16/12/2026 so serve para o que
+    /// fica gravado como certo para sempre: a marca `proved` da prova (o atalho que pula a leitura de novo), as marcas
+    /// permanentes do vigia das gemeas (cancelada contra executada), e a prova do `invalidateOrder` da Escalibur Cold. A
+    /// troca em si (a ordem nova) segue `policy`: ate o bloco ficar definitivo, a prova e simplesmente lida de novo a cada vez.
+    public static func finalPolicy(_ chain: Chain) -> Policy {
+        switch chain.evmChainID {
+        // Ethereum: o `safe` (o checkpoint justificado, uns 6 a 13 minutos); sem ele, 64 blocos (dois epochs).
+        case 1: return Policy(tag: "safe", confirmations: 64)
+        // Arbitrum: o `safe` (o lote no L1 seguro); sem ele, 4.800 blocos (uns 20 minutos de blocos de 0,25 s).
+        case 42161: return Policy(tag: "safe", confirmations: 4_800)
+        // Base: o `safe` (o lote no L1); sem ele, 600 blocos (20 minutos).
+        case 8453: return Policy(tag: "safe", confirmations: 600)
+        // Polygon: o `finalized` dos marcos do Heimdall; sem ele, 256 blocos (uns 9 minutos).
+        case 137: return Policy(tag: "finalized", confirmations: 256)
+        // BNB Chain: o `finalized` da finalidade rapida; sem ele, 60 blocos (uns 45 segundos).
+        case 56: return Policy(tag: "finalized", confirmations: 60)
+        // Avalanche: finalidade imediata (o `finalized` e o ultimo aceito); sem ele, 12 blocos.
+        case 43114: return Policy(tag: "finalized", confirmations: 12)
+        // Linea: o `finalized` dela e o do L1 e leva horas; 300 blocos (uns 10 minutos) do sequenciador unico.
+        case 59144: return Policy(tag: nil, confirmations: 300)
+        default: return Policy(tag: "finalized", confirmations: 600)
+        }
+    }
+
+    /// Os minutos da politica de antes (`finalPolicy`): o que a Escalibur Cold diz antes de editar uma ordem da CoW.
+    public static func finalWaitMinutes(_ chain: Chain) -> (low: Int?, high: Int) {
+        switch chain.evmChainID {
+        case 1: return (6, 13)
+        case 42161, 8453: return (nil, 20)
+        case 137, 59144: return (nil, 10)
+        case 56, 43114: return (nil, 2)
+        default: return (nil, 20)
+        }
+    }
+
     /// Quanto a rede leva, em minutos, para o cancelamento entrar num bloco e as duas fontes o verem: o que a tela diz ANTES
     /// de o dono editar ou renovar. Um bloco em qualquer rede, mais a leitura de 5 em 5 segundos: ate uns 2 minutos.
     public static func waitMinutes(_ chain: Chain) -> (low: Int?, high: Int) {
@@ -102,6 +137,34 @@ public enum OneInchFinality {
     public static func height(tagged: UInt64?, latest: UInt64, policy: Policy) -> UInt64 {
         if let tagged { return tagged }
         return latest > policy.confirmations ? latest - policy.confirmations : 0
+    }
+}
+
+/// Um bloco numa fonte: o hash e o do pai (minusculos). A prova liga os blocos recentes ao do cancelamento por eles.
+struct OneInchBlockLink: Sendable, Hashable {
+    let hash: String
+    let parent: String
+}
+
+/// O que a prova ja leu e nao muda mais (pentest de 16/12/2026, F2): os `OrderFilled` de um bloco pelo hash dele, e os hashes
+/// dos blocos antes de um bloco (pelo hash dele: o hash do bloco fixa toda a cadeia abaixo). As ordens canceladas numa mesma
+/// transacao dividem o bloco e a base, e a prova de cada uma le o mesmo; sem isto, 56 ordens liam os mesmos 64 blocos 56
+/// vezes. Nada aqui depende de numero de bloco nem de "o ultimo".
+actor OneInchProofCache {
+    static let shared = OneInchProofCache()
+    private var logs: [String: [[JSONValue]]] = [:]
+    private var ancestors: [String: [String]] = [:]
+    private static let limit = 4_096
+
+    func logs(_ key: String) -> [[JSONValue]]? { logs[key] }
+    func keep(logs answer: [[JSONValue]], for key: String) {
+        if logs.count >= Self.limit { logs.removeAll() }
+        logs[key] = answer
+    }
+    func ancestors(_ key: String) -> [String]? { ancestors[key] }
+    func keep(ancestors list: [String], for key: String) {
+        if ancestors.count >= Self.limit { ancestors.removeAll() }
+        ancestors[key] = list
     }
 }
 
@@ -116,14 +179,24 @@ struct OneInchCancelReceipt: Sendable, Hashable {
 protocol OneInchProofReading: Sendable {
     /// O recibo do cancelamento em cada fonte (conferido: sucesso, de `owner` para o contrato da 1inch).
     func receipts(_ transaction: String, owner: EVMAddress) async throws -> [OneInchCancelReceipt]
-    /// Ate onde cada fonte da a rede como definitiva (`OneInchFinality`).
+    /// Ate onde cada fonte vai pela politica pedida (`OneInchFinality.policy`: o ultimo bloco; `finalPolicy`: o definitivo).
     func finalHeights(_ policy: OneInchFinality.Policy) async throws -> [UInt64]
     /// O hash do bloco `number` em cada fonte (minusculo).
     func blockHashes(_ number: UInt64) async throws -> [String]
+    /// O hash e o do pai do bloco `number` em cada fonte (minusculos).
+    func blockLinks(_ number: UInt64) async throws -> [OneInchBlockLink]
+    /// O guardado do que nao muda (`OneInchProofCache`) e o prefixo das chaves (a rede, o contrato, os topicos). nil: sem.
+    var proofCache: OneInchProofCache? { get }
+    var proofCacheKey: String { get }
     /// Os `OrderFilled` do contrato da 1inch entre `from` e `to` (inclusive), em cada fonte.
     func orderFilledLogs(from: UInt64, to: UInt64) async throws -> [[JSONValue]]
     /// Os `OrderFilled` do contrato da 1inch no bloco com este hash (EIP-234), em cada fonte.
     func orderFilledLogs(blockHash: String) async throws -> [[JSONValue]]
+}
+
+extension OneInchProofReading {
+    var proofCache: OneInchProofCache? { nil }
+    var proofCacheKey: String { "" }
 }
 
 /// A prova do cancelamento da 1inch, sem estado historico (revisao de 07/12/2026). O cancelamento (`cancelOrders`, os bits 0
@@ -134,9 +207,11 @@ protocol OneInchProofReading: Sendable {
 ///    `pendingFinality`, e nada e decidido;
 /// 3. o hash de N e o da base B0 (gravada ao montar o cancelamento, com o bit 0 desligado nas duas fontes) iguais nas duas
 ///    fontes ao que foi lido: B0 e N na cadeia que vale;
-/// 4. nenhum `OrderFilled` desta ordem de B0 + 1 ate N (os blocos ate N - 1 por faixa numerada, ja definitiva; N pelo
-///    hash). Um preenchimento depois do cancelamento, no mesmo bloco, reverte (`BitInvalidatedOrder`): qualquer
-///    `OrderFilled` desta ordem em N veio antes dele.
+/// 4. nenhum `OrderFilled` desta ordem de B0 + 1 ate N. Os ultimos `recentBlocks` antes de N (pentest de 16/12/2026, F2) e
+///    o proprio N, pelo hash de cada bloco (EIP-234), com os hashes ligados a N pelo hash do pai nas duas fontes: uma fonte
+///    cujo indice de logs esta atras recusa o hash que nao conhece, em vez de devolver a lista vazia de uma faixa cortada. So
+///    os blocos mais antigos que isso vao por faixa numerada. Um preenchimento depois do cancelamento, no mesmo bloco,
+///    reverte (`BitInvalidatedOrder`): qualquer `OrderFilled` desta ordem em N veio antes dele.
 /// Duas fontes concordando em cada passo; senao, erro, e quem chama nao trata a ordem como cancelada.
 enum OneInchCancelProver {
     /// Quantos blocos por `eth_getLogs`: os RPCs publicos limitam a faixa. Uma faixa recusada e dividida ao meio, ate 3
@@ -145,11 +220,14 @@ enum OneInchCancelProver {
     /// O maximo de blocos entre a base e o cancelamento que a prova le (100 faixas). Acima disso (o cancelamento ficou horas
     /// entre montar e transmitir), sem prova.
     static let maxSpan: UInt64 = 100_000
+    /// Pentest de 16/12/2026, F2: quantos blocos antes do do cancelamento sao lidos pelo hash (e nao por faixa numerada).
+    static let recentBlocks: UInt64 = 64
 
     static func outcome(_ reading: some OneInchProofReading, chain: Chain, owner: EVMAddress, orderHash: [UInt8],
-                        transaction: String, base: OneInchCancelBase) async throws -> OneInchCancelOutcome {
+                        transaction: String, base: OneInchCancelBase, policy: OneInchFinality.Policy? = nil) async throws -> OneInchCancelOutcome {
         guard OneInchProtocol.deployed(chain), orderHash.count == 32 else { throw TradeStateError.badResponse("cancelamento da 1inch") }
-        return try await outcome(reading, chain: chain, owner: owner, transaction: transaction, baseNumber: base.number, baseHash: base.hash) {
+        return try await outcome(reading, chain: chain, owner: owner, transaction: transaction, baseNumber: base.number, baseHash: base.hash,
+                                 policy: policy) {
             matches($0, orderHash: orderHash)
         }
     }
@@ -157,14 +235,15 @@ enum OneInchCancelProver {
     /// A mesma prova para qualquer contrato (a 1inch e, desde o pentest final de 07/12/2026, o `invalidateOrder` da CoW):
     /// `matches` diz se um log e a execucao da ordem. O recibo, a finalidade, os hashes e as faixas sao os mesmos.
     static func outcome(_ reading: some OneInchProofReading, chain: Chain, owner: EVMAddress, transaction: String,
-                        baseNumber: UInt64, baseHash: String, matches: @Sendable (JSONValue) -> Bool) async throws -> OneInchCancelOutcome {
+                        baseNumber: UInt64, baseHash: String, policy: OneInchFinality.Policy? = nil,
+                        matches: @Sendable (JSONValue) -> Bool) async throws -> OneInchCancelOutcome {
         guard transaction.hasPrefix("0x"), Hex.decode(String(transaction.dropFirst(2)))?.count == 32, baseHash.hasPrefix("0x"),
               Hex.decode(String(baseHash.dropFirst(2)))?.count == 32
         else { throw TradeStateError.badResponse("cancelamento") }
         let receipts = try await reading.receipts(transaction, owner: owner)
         guard receipts.count >= 2, Set(receipts).count == 1, let receipt = receipts.first, receipt.number > baseNumber
         else { throw TradeStateError.badResponse("recibo do cancelamento") }
-        let heights = try await reading.finalHeights(OneInchFinality.policy(chain))
+        let heights = try await reading.finalHeights(policy ?? OneInchFinality.policy(chain))
         guard heights.count >= 2 else { throw TradeStateError.badResponse("bloco definitivo") }
         guard heights.allSatisfy({ $0 >= receipt.number }) else { return .pendingFinality }
         let atN = try await reading.blockHashes(receipt.number)
@@ -172,15 +251,53 @@ enum OneInchCancelProver {
         let atBase = try await reading.blockHashes(baseNumber)
         guard atBase.count >= 2, atBase.allSatisfy({ $0 == baseHash.lowercased() }) else { throw TradeStateError.badResponse("bloco da base") }
         guard receipt.number - baseNumber <= maxSpan else { throw TradeStateError.badResponse("faixa longa demais") }
-        if receipt.number - 1 > baseNumber {
+        // F2: os blocos recentes (de `recent` ate N - 1) e N pelo hash; os mais antigos (de B0 + 1 ate `recent` - 1) por faixa.
+        let recent = max(baseNumber + 1, receipt.number > recentBlocks ? receipt.number - recentBlocks : 0)
+        if recent > baseNumber + 1 {
             var from = baseNumber + 1
-            while from <= receipt.number - 1 {
-                let to = min(from + logChunk - 1, receipt.number - 1)
+            while from <= recent - 1 {
+                let to = min(from + logChunk - 1, recent - 1)
                 if try await filled(reading, from: from, to: to, splits: 3, matches: matches) { return .filledFirst }
                 from = to + 1
             }
         }
-        return try agreed(try await reading.orderFilledLogs(blockHash: receipt.blockHash), matches: matches) ? .filledFirst : .cancelledFirst
+        let hashes = try await ancestors(reading, of: receipt, from: recent)
+        for hash in hashes + [receipt.blockHash] {
+            if try agreed(try await logs(reading, blockHash: hash), matches: matches) { return .filledFirst }
+        }
+        return .cancelledFirst
+    }
+
+    /// Os hashes dos blocos de `from` ate N - 1, ligados ao do cancelamento pelo hash do pai, iguais nas duas fontes (pentest
+    /// de 16/12/2026, F2). Uma fonte sem o bloco, ou com outro, e erro: a prova espera e le de novo.
+    static func ancestors(_ reading: some OneInchProofReading, of receipt: OneInchCancelReceipt, from: UInt64) async throws -> [String] {
+        guard from < receipt.number else { return [] }
+        let key = "\(reading.proofCacheKey)|\(receipt.blockHash)|\(from)"
+        if let kept = await reading.proofCache?.ancestors(key) { return kept }
+        var expected = receipt.blockHash.lowercased()
+        var hashes: [String] = []
+        var number = receipt.number
+        while number > from {
+            let links = try await reading.blockLinks(number)
+            guard links.count >= 2, links.allSatisfy({ $0.hash == expected }), Set(links.map(\.parent)).count == 1,
+                  let parent = links.first?.parent, parent.hasPrefix("0x"), Hex.decode(String(parent.dropFirst(2)))?.count == 32
+            else { throw TradeStateError.badResponse("blocos do cancelamento") }
+            hashes.append(parent)
+            expected = parent
+            number -= 1
+        }
+        let ordered = Array(hashes.reversed())
+        await reading.proofCache?.keep(ancestors: ordered, for: key)
+        return ordered
+    }
+
+    /// Os logs do bloco com este hash nas duas fontes (o guardado, se ja lidos: o hash fixa o bloco).
+    static func logs(_ reading: some OneInchProofReading, blockHash: String) async throws -> [[JSONValue]] {
+        let key = "\(reading.proofCacheKey)|\(blockHash.lowercased())"
+        if let kept = await reading.proofCache?.logs(key) { return kept }
+        let answer = try await reading.orderFilledLogs(blockHash: blockHash)
+        await reading.proofCache?.keep(logs: answer, for: key)
+        return answer
     }
 
     /// Algum `OrderFilled` desta ordem na faixa, com as duas fontes concordando. A faixa recusada (limite do RPC) e dividida.
@@ -235,8 +352,16 @@ extension TradeStateReader {
     /// A prova do cancelamento da 1inch (`OneInchCancelProver`) pelos RPCs de leitura da rede.
     public func oneInchCancelOutcome(chain: Chain, owner: EVMAddress, orderHash: [UInt8], transaction: String,
                                      base: OneInchCancelBase) async throws -> OneInchCancelOutcome {
+        try await oneInchCancelOutcome(chain: chain, owner: owner, orderHash: orderHash, transaction: transaction, base: base, final: false)
+    }
+
+    /// A mesma prova; `final`: com o bloco do cancelamento ja definitivo pela politica de antes (`OneInchFinality.finalPolicy`),
+    /// para o que fica gravado como certo (pentest de 16/12/2026, F3).
+    public func oneInchCancelOutcome(chain: Chain, owner: EVMAddress, orderHash: [UInt8], transaction: String,
+                                     base: OneInchCancelBase, final: Bool) async throws -> OneInchCancelOutcome {
         try await OneInchCancelProver.outcome(LiveOneInchProof(reader: self, chain: chain), chain: chain, owner: owner,
-                                              orderHash: orderHash, transaction: transaction, base: base)
+                                              orderHash: orderHash, transaction: transaction, base: base,
+                                              policy: final ? OneInchFinality.finalPolicy(chain) : nil)
     }
 
     /// A base do cancelamento (`OneInchCancelBase`): um bloco um pouco atras do ultimo das duas fontes, com o mesmo hash
@@ -290,6 +415,8 @@ struct LiveOneInchProof: OneInchProofReading {
     var contract: EVMAddress = OneInchProtocol.router
     var topics: [JSONValue] = [.string(TradeStateReader.orderFilledTopic)]
     var receiptCheck: (@Sendable (JSONValue) -> Bool)?
+    var proofCache: OneInchProofCache? { OneInchProofCache.shared }
+    var proofCacheKey: String { "\(chain.id)|\(Hex.encode(contract.bytes))|\(topics.compactMap(\.stringValue).joined(separator: ","))" }
 
     func receipts(_ transaction: String, owner: EVMAddress) async throws -> [OneInchCancelReceipt] {
         let chain = self.chain, reader = self.reader, contract = self.contract, receiptCheck = self.receiptCheck
@@ -331,6 +458,19 @@ struct LiveOneInchProof: OneInchProofReading {
                 throw TradeStateError.badResponse("hash do bloco")
             }
             return block.hash.lowercased()
+        }.map(\.1)
+    }
+
+    func blockLinks(_ number: UInt64) async throws -> [OneInchBlockLink] {
+        struct Block: Decodable, Sendable { let hash: String; let parentHash: String }
+        let chain = self.chain, reader = self.reader
+        let tag = "0x" + String(number, radix: 16)
+        return try await reader.collect(reader.readProviders(chain), count: 2, what: "eth_getBlockByNumber") { provider in
+            let block = try await reader.rpc(provider, chain: chain, "eth_getBlockByNumber", [.string(tag), .bool(false)], as: Block.self)
+            guard block.hash.hasPrefix("0x"), Hex.decode(String(block.hash.dropFirst(2)))?.count == 32 else {
+                throw TradeStateError.badResponse("hash do bloco")
+            }
+            return OneInchBlockLink(hash: block.hash.lowercased(), parent: block.parentHash.lowercased())
         }.map(\.1)
     }
 
@@ -423,7 +563,10 @@ extension DualLimitTwinWatch {
                 },
                 cancelOutcome: { chain, owner, twin in
                     await proof(twin, chain: chain, owner: owner) { hash, tx, base in
-                        try await reader.oneInchCancelOutcome(chain: chain, owner: owner, orderHash: hash, transaction: tx, base: base)
+                        // Pentest de 16/12/2026, F3: a marca permanente (cancelada contra executada) so com o bloco definitivo
+                        // pela politica de antes.
+                        try await reader.oneInchCancelOutcome(chain: chain, owner: owner, orderHash: hash, transaction: tx, base: base,
+                                                              final: true)
                     }
                 }
             )

@@ -65,6 +65,27 @@ struct OneInchCancelProofTests {
         var rangeLimit: UInt64 = .max
         var ranges: [(UInt64, UInt64)] = []
         var cancelBlockLogs: [[UInt8]] = []
+        /// F2: os blocos cujo hash uma das fontes ainda nao conhece (o indice atras): a leitura pelo hash falha.
+        var unknownToOne: Set<UInt64> = []
+        /// F2: a segunda fonte da outro pai a estes blocos.
+        var forkedLinks: Set<UInt64> = []
+        var linksRead: [UInt64] = []
+        var hashReads: [String] = []
+        var proofCache: OneInchProofCache?
+        var proofCacheKey: String { "teste" }
+
+        /// O hash sintetico do bloco `number` (o do cancelamento e `cancelHash`).
+        func hash(_ number: UInt64) -> String {
+            if number == receipts.first?.number { return receipts.first?.blockHash ?? "" }
+            return "0x" + String(repeating: "0", count: 48) + String(format: "%016llx", number)
+        }
+
+        func blockLinks(_ number: UInt64) async throws -> [OneInchBlockLink] {
+            linksRead.append(number)
+            let link = OneInchBlockLink(hash: hash(number), parent: hash(number - 1))
+            let other = forkedLinks.contains(number) ? OneInchBlockLink(hash: hash(number), parent: "0x" + String(repeating: "f0", count: 32)) : link
+            return [link, other]
+        }
 
         func receipts(_ transaction: String, owner: EVMAddress) async throws -> [OneInchCancelReceipt] { receipts }
         func finalHeights(_ policy: OneInchFinality.Policy) async throws -> [UInt64] { heights }
@@ -85,8 +106,17 @@ struct OneInchCancelProofTests {
         }
 
         func orderFilledLogs(blockHash: String) async throws -> [[JSONValue]] {
-            let found = cancelBlockLogs.map(log)
-            return [found, found]
+            hashReads.append(blockHash)
+            if blockHash == receipts.first?.blockHash {
+                let found = cancelBlockLogs.map(log)
+                return [found, found]
+            }
+            guard let number = UInt64(blockHash.dropFirst(2), radix: 16), hash(number) == blockHash else {
+                throw TradeStateError.badResponse("bloco desconhecido")
+            }
+            if unknownToOne.contains(number) { throw TradeStateError.badResponse("bloco desconhecido") }
+            let found = (logs[number] ?? []).map(log)
+            return [found, disagree ? [] : found]
         }
     }
 
@@ -100,8 +130,52 @@ struct OneInchCancelProofTests {
         // Execucoes de outras ordens no meio nao contam.
         fake.logs = [1_005: [[UInt8](repeating: 0x11, count: 32)]]
         #expect(try await Self.outcome(fake) == .cancelledFirst)
-        // A faixa lida e B0 + 1 ate N - 1.
-        #expect(fake.ranges.first?.0 == 1_001 && fake.ranges.last?.1 == 1_009)
+        // F2: perto do cancelamento, nada por faixa numerada; B0 + 1 ate N - 1 pelo hash, ligados a N pelo pai.
+        #expect(fake.ranges.isEmpty)
+        #expect(Set(fake.linksRead) == Set(1_002...1_010))
+        #expect(Set(fake.hashReads) == Set((1_001...1_009).map(fake.hash) + [Self.cancelHash]))
+    }
+
+    @Test("F2: os ultimos blocos antes do cancelamento pelo hash; a fonte com o indice atras e erro, nunca lista vazia")
+    func headBlocksByHash() async throws {
+        func far() -> Fake {
+            let fake = Fake()
+            fake.receipts = [OneInchCancelReceipt(number: 3_500, blockHash: Self.cancelHash), OneInchCancelReceipt(number: 3_500, blockHash: Self.cancelHash)]
+            fake.hashes[3_500] = [Self.cancelHash, Self.cancelHash]
+            fake.heights = [3_500, 3_500]
+            return fake
+        }
+        // A execucao num dos 64 blocos antes de N: achada pelo hash, e nenhuma faixa numerada chega perto de N.
+        let filled = far()
+        filled.logs = [3_480: [Self.hash]]
+        #expect(try await Self.outcome(filled) == .filledFirst)
+        #expect(filled.ranges.allSatisfy { $0.1 <= 3_500 - OneInchCancelProver.recentBlocks - 1 })
+        #expect(filled.ranges.last?.1 == 3_435)
+        // Uma fonte que ainda nao tem o bloco no indice: erro (a espera le de novo), nunca "cancelada antes".
+        let lagging = far()
+        lagging.logs = [3_480: [Self.hash]]
+        lagging.unknownToOne = [3_480]
+        await #expect(throws: (any Error).self) { _ = try await Self.outcome(lagging) }
+        let laggingEmpty = far()
+        laggingEmpty.unknownToOne = [3_499]
+        await #expect(throws: (any Error).self) { _ = try await Self.outcome(laggingEmpty) }
+        // As fontes com pais diferentes num bloco recente (cadeias diferentes): erro.
+        let forked = far()
+        forked.forkedLinks = [3_470]
+        await #expect(throws: (any Error).self) { _ = try await Self.outcome(forked) }
+        // Tudo limpo: cancelada antes.
+        #expect(try await Self.outcome(far()) == .cancelledFirst)
+    }
+
+    @Test("F2: o que nao muda (logs pelo hash, a cadeia abaixo de N) e lido uma vez para as ordens do mesmo cancelamento")
+    func proofCache() async throws {
+        let fake = Fake()
+        fake.proofCache = OneInchProofCache()
+        #expect(try await Self.outcome(fake) == .cancelledFirst)
+        let links = fake.linksRead.count, reads = fake.hashReads.count
+        #expect(links == 9 && reads == 10)
+        #expect(try await Self.outcome(fake) == .cancelledFirst)
+        #expect(fake.linksRead.count == links && fake.hashReads.count == reads)
     }
 
     @Test("A execucao da ordem entre a base e o cancelamento, ou no bloco dele: executou antes")
