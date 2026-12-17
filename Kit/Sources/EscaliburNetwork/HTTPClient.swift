@@ -720,6 +720,20 @@ extension HTTPClient {
                     return nil
                 }
                 if let refused { return continuation.resume(throwing: refused) }
+                // O prazo total do lado do Swift (17/12/2026, Play 1016: a ordem nas duas parada em "4 de 4"): o transporte so
+                // conferia o prazo total na leitura do corpo, e o DNS, a conexao, o TLS e a espera dos cabecalhos ficavam sem
+                // teto (cada leitura tem o dela, mas uma resposta que pinga devagar, ou um DNS preso, nao). Passado o prazo
+                // total do iOS (`resourceTimeout`, o mesmo que o transporte recebe) e uma folga para o transporte responder
+                // primeiro, quem espera recebe o prazo esgotado e a conexao do Java fecha. Quem tirar a entrada primeiro (a
+                // resposta, o cancelamento, o silencio ou este prazo) e o unico que responde.
+                let teto = max(outgoing.deadline, outgoing.timeout) + 2
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + teto) { [weak self] in
+                    guard let self, let call = self.lock.withLock({ self.androidCalls.removeValue(forKey: id) }) else { return }
+                    call.continuation.resume(throwing: Self.failure(for: URLError(.timedOut)))
+                    guard call.sent else { return }
+                    let transport = call.transport
+                    Self.launchOnOwnThread { transport.cancel(id) }
+                }
                 (injectedLaunch ?? Self.launchOnOwnThread) {
                     // Tirado enquanto esperava a vez (cancelado, ou uma tela de segredo abriu): nao sai do aparelho.
                     // Daqui em diante o cancelamento e o silencio fecham a conexao do Java pelo `id`.

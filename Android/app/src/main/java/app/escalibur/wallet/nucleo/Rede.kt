@@ -42,6 +42,18 @@ object Rede {
 
     private val abertas = ConcurrentHashMap<Long, HttpsURLConnection>()
     private val canceladas = ConcurrentHashMap.newKeySet<Long>()
+    /** As que passaram do prazo total (`vigiar`): a conexao fechou por isso, e a resposta e o prazo esgotado, nao o cancelado. */
+    private val vencidas = ConcurrentHashMap.newKeySet<Long>()
+
+    /**
+     * O prazo total da requisicao inteira (17/12/2026, Play 1016: a ordem nas duas parada em "4 de 4"). Antes ele so valia na
+     * leitura do corpo: a conexao, o TLS, o envio do corpo e a espera dos cabecalhos tinham so o prazo de cada leitura, e uma
+     * resposta que nunca terminava de chegar segurava a thread. Passado o prazo total, a conexao fecha daqui (o `disconnect`
+     * solta a thread presa nela) e a resposta e o prazo esgotado. O nucleo tem o proprio prazo por cima deste.
+     */
+    private val relogio = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { tarefa ->
+        Thread(tarefa, "escalibur-rede-prazo").apply { isDaemon = true }
+    }
     private val fabrica: SSLSocketFactory by lazy { SoTlsModerno(HttpsURLConnection.getDefaultSSLSocketFactory()) }
 
     /**
@@ -82,6 +94,12 @@ object Rede {
             return falha(codigo(e))
         }
         abertas[id] = conexao
+        val prazo = relogio.schedule({
+            if (abertas[id] === conexao) {
+                vencidas.add(id)
+                conexao.disconnect()
+            }
+        }, prazoTotalMs.toLong().coerceAtLeast(1), java.util.concurrent.TimeUnit.MILLISECONDS)
         // Conexao lida ate o fim volta ao pool do sistema e a proxima requisicao ao mesmo host nao
         // repete o handshake. Qualquer outro desfecho fecha o socket.
         var reaproveitar = false
@@ -135,11 +153,17 @@ object Rede {
             return ByteBuffer.allocate(8 + lista.size() + conteudo.size)
                 .putInt(status).putInt(lista.size()).put(lista.toByteArray()).put(conteudo).array()
         } catch (e: IOException) {
-            return falha(if (canceladas.contains(id)) CANCELADO else codigo(e))
+            return falha(when {
+                canceladas.contains(id) -> CANCELADO
+                vencidas.contains(id) -> PRAZO
+                else -> codigo(e)
+            })
         } finally {
+            prazo.cancel(false)
             if (BuildConfig.DEBUG) android.util.Log.d("EscaliburRede", "${url.host} ${(System.nanoTime() - inicio) / 1_000_000} ms")
             abertas.remove(id)
-            if (canceladas.remove(id) || !reaproveitar) conexao.disconnect()
+            val venceu = vencidas.remove(id)
+            if (canceladas.remove(id) || venceu || !reaproveitar) conexao.disconnect()
         }
     }
 
