@@ -86,6 +86,10 @@ enum Renovacoes {
             guard let carteira else {
                 vencidas = []
                 depois = []
+                // Re-auditoria R6: travado, nada das trocas prontas, adiadas ou da ultima conferencia fica na memoria.
+                trocasProntas = []
+                trocasAdiadas = []
+                ultimaConferencia = nil
                 geracao += 1
                 return
             }

@@ -72,6 +72,8 @@ final class Sessao: @unchecked Sendable {
     /// A ida para o segundo plano no relogio monotono (conta o tempo dormindo, nao anda com o
     /// relogio de parede).
     private var segundoPlanoDesde: TimeInterval?
+    /// O app esta no fundo agora (desde `foiParaSegundoPlano`, ate a volta).
+    var noFundo: Bool { trava.withLock { segundoPlanoDesde != nil } }
     /// As palavras de uma carteira recem-criada, enquanto o dono anota e confere.
     private var rascunho: Rascunho?
 
@@ -504,6 +506,8 @@ final class Sessao: @unchecked Sendable {
     /// O app foi para o segundo plano (a tela ja fica coberta pelo FLAG_SECURE).
     func foiParaSegundoPlano() {
         trava.withLock { segundoPlanoDesde = PINPolicy.uptime }
+        // Re-auditoria R1: o "Renovar todas" aberto arma o aviso persistente antes de qualquer trava.
+        RenovacaoEmLote.armarAvisoNoFundo()
         // A biometria confirmada e ainda sem PIN nao fica para a volta, nem a copia da passphrase da folga
         // (pedido do dono, 05/11/2026).
         descartarRosto()
@@ -530,7 +534,7 @@ final class Sessao: @unchecked Sendable {
             guard faseAtual == .unlocked, let desde = segundoPlanoDesde else { return false }
             return AutoLockRule.locksOnReturn(away: PINPolicy.uptime - desde, seconds: metadados.settings.autoLockSeconds, calculator: calculadora)
         }
-        if deveTravar { travar() }
+        if deveTravar { travar() } else if fase == .unlocked { RenovacaoEmLote.desarmarAvisoNaVolta() }
         return deveTravar
     }
 
