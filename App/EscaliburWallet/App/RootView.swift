@@ -258,6 +258,10 @@ struct MainTabs: View {
                 .tag(Router.Tab.settings)
         }
         .tint(Palette.accent)
+        // O toque na aba Trocar recusado antes de a barra trocar de aba: pelo `tabSelection` so, o conteudo piscava preto
+        // por um quadro antes de voltar (pedido do dono, 17/12/2026).
+        .background(TradeTabGuard(locked: router.tradeLocked) { toasts.show(Router.tradeLockedReason, kind: .info) }
+            .allowsHitTesting(false))
         .onChange(of: session.allWalletsMode, initial: true) { _, on in router.tradeLocked = on }
         .modifier(LimitRenewalPrompts())
         .fullScreenCover(item: Bindable(router).flow, onDismiss: askForReview) { flow in
@@ -281,6 +285,91 @@ struct MainTabs: View {
             try? await Task.sleep(for: .seconds(0.6))
             guard session.phase == .unlocked, UIApplication.shared.applicationState == .active else { return }
             requestReview()
+        }
+    }
+}
+
+/// A aba Trocar recusada em "Todas as carteiras" antes de a barra mudar de aba (17/12/2026). O `TabView` so avisa a escolha
+/// depois de mostrar a aba, e a volta piscava o conteudo; o `UITabBarController` pergunta antes ao delegado dele. Um delegado
+/// intermediario responde so essa pergunta, para a aba Trocar com o modo ligado, e repassa todo o resto ao do SwiftUI, como
+/// estava (alcance pequeno no UIKit, como o `ContentSwipeBackDisabled`). Com o modo desligado, nada muda.
+private struct TradeTabGuard: UIViewRepresentable {
+    let locked: Bool
+    let refuse: () -> Void
+    /// A posicao da aba Trocar no `MainTabs` (Carteira, Mercado, Trocar, Atividade, Ajustes).
+    static let tradeIndex = 2
+
+    func makeCoordinator() -> Proxy { Proxy() }
+
+    func makeUIView(context: Context) -> Probe {
+        let view = Probe()
+        view.proxy = context.coordinator
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: Probe, context: Context) {
+        context.coordinator.locked = locked
+        context.coordinator.refuse = refuse
+        view.install()
+        DispatchQueue.main.async { [weak view] in view?.install() }
+    }
+
+    final class Probe: UIView {
+        weak var proxy: Proxy?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            install()
+        }
+
+        /// Poe o intermediario na frente do delegado do SwiftUI, uma vez (e de novo se o SwiftUI trocar o dele).
+        func install() {
+            guard let proxy, let root = window?.rootViewController, let bar = Self.tabBarController(in: root),
+                  bar.delegate !== proxy else { return }
+            proxy.original = bar.delegate
+            bar.delegate = proxy
+        }
+
+        private static func tabBarController(in controller: UIViewController) -> UITabBarController? {
+            if let bar = controller as? UITabBarController { return bar }
+            for child in controller.children {
+                if let bar = tabBarController(in: child) { return bar }
+            }
+            return nil
+        }
+    }
+
+    @MainActor
+    final class Proxy: NSObject, UITabBarControllerDelegate {
+        weak var original: UITabBarControllerDelegate?
+        var locked = false
+        var refuse: () -> Void = {}
+
+        func tabBarController(_ controller: UITabBarController, shouldSelect viewController: UIViewController) -> Bool {
+            if locked, controller.viewControllers?.firstIndex(of: viewController) == TradeTabGuard.tradeIndex {
+                refuse()
+                return false
+            }
+            return original?.tabBarController?(controller, shouldSelect: viewController) ?? true
+        }
+
+        @available(iOS 18.0, *)
+        func tabBarController(_ controller: UITabBarController, shouldSelectTab tab: UITab) -> Bool {
+            let index = controller.tabs.firstIndex(of: tab) ?? tab.viewController.flatMap { controller.viewControllers?.firstIndex(of: $0) }
+            if locked, index == TradeTabGuard.tradeIndex {
+                refuse()
+                return false
+            }
+            return original?.tabBarController?(controller, shouldSelectTab: tab) ?? true
+        }
+
+        override func responds(to selector: Selector!) -> Bool {
+            super.responds(to: selector) || (original?.responds(to: selector) ?? false)
+        }
+
+        override func forwardingTarget(for selector: Selector!) -> Any? {
+            original?.responds(to: selector) == true ? original : super.forwardingTarget(for: selector)
         }
     }
 }

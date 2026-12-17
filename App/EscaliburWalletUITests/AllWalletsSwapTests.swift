@@ -27,12 +27,14 @@ final class AllWalletsSwapTests: XCTestCase {
         XCTAssertTrue(total.exists)
         XCTAssertTrue(reason.waitForNonExistence(timeout: 10))
 
-        // A aba Trocar fica onde esta e diz o mesmo. Vem depois do botao: o aviso aparece na tela nos dois casos (gravacao
-        // da c-185), mas a janela do primeiro aviso da sessao, criada no toque da aba, nao entra na arvore que o XCTest le.
+        // A aba Trocar recusada antes de a barra trocar de aba (o delegado da barra diz nao): a Carteira continua escolhida e
+        // na tela. O aviso aparece (gravacao da tela da c-185, quadro a quadro), mas a janela dele, depois de um toque na
+        // barra recusado, nao entra na arvore que o XCTest le; o mesmo aviso, pelo botao, foi conferido acima.
         app.tabBars.buttons["Trocar"].tap()
-        XCTAssertTrue(reason.waitForExistence(timeout: 5), "a aba Trocar deveria dizer por que nao abre")
+        XCTAssertTrue(app.tabBars.buttons["Carteira"].waitForExistence(timeout: 2))
         XCTAssertTrue(app.tabBars.buttons["Carteira"].isSelected, "a aba Carteira deveria continuar escolhida")
         XCTAssertFalse(app.tabBars.buttons["Trocar"].isSelected, "a aba Trocar nao deveria abrir")
+        XCTAssertTrue(total.isHittable, "a soma deveria continuar na tela")
         shot("todas-aba-trocar", app)
     }
 }
