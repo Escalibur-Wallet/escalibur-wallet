@@ -1332,9 +1332,11 @@ final class RenewAllRunner {
         progressTexts = [:]
         for chainID in ids.keys { progressTexts[chainID] = (RenewAllTexts.confirming(ids[chainID]?.count ?? 0), false) }
         publish()
+        stopsForCoW = true
         let report = await driver.awaitProofs(ids) { [weak self] report in
             await MainActor.run { self?.passed(report) ?? false }
         }
+        stopsForCoW = false
         absorb(report)
         guard !closing else { return .summary(summary()) }
         // Auditoria de 16/12/2026: a CoW que nao recebeu o cancelamento (nao enviado ou sem resposta) e ainda o mostra aberto:
@@ -1349,6 +1351,8 @@ final class RenewAllRunner {
     /// As UIDs da CoW ja reenviadas nesta rodada: a espera nao para de novo por elas (a regra do marcador decide).
     private var resentCoW: Set<String> = []
     private var stoppedForCoW = false
+    /// So a espera depois dos cancelamentos para pela CoW pendente; a do toque em "Criar" segue (o botao da revisao oferece).
+    private var stopsForCoW = false
 
     private var cowPendingCount: Int {
         cowStillOpen.values.flatMap { $0 }.filter { !resentCoW.contains($0.lowercased()) }.count
@@ -1373,7 +1377,7 @@ final class RenewAllRunner {
         publish()
         // A CoW pendente que ainda nao foi pedida de novo: a espera para, e o andamento pede a confirmacao.
         let fresh = report.cowStillOpen.values.flatMap { $0 }.filter { !resentCoW.contains($0.lowercased()) }
-        if !fresh.isEmpty {
+        if stopsForCoW, !fresh.isEmpty {
             cowStillOpen = report.cowStillOpen
             stoppedForCoW = true
             return false
