@@ -58,6 +58,9 @@ struct LimitReplacementTests {
                                                         transactionStatus: { _ in .pending }) == .waiting)
         #expect(await CancellationWait.replacementState(sent, engine: engine, account: account, chain: .base, now: afterThreeHours,
                                                         transactionStatus: { _ in nil }) == .waiting)
+        // Bug hunt H3: o veredito passadas as 24 h continua veredito (o estado e lido antes da idade).
+        #expect(await CancellationWait.replacementState(sent, engine: engine, account: account, chain: .base, now: afterLifetime,
+                                                        transactionStatus: { _ in .failed(reason: "x") }) == .gone(CancellationWait.replacementCancelFailed))
         #expect(await CancellationWait.replacementState(sent, engine: engine, account: account, chain: .base, now: afterThreeHours,
                                                         transactionStatus: { _ in .failed(reason: "revert") })
                 == .gone(CancellationWait.replacementCancelFailed))

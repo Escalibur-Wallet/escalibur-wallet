@@ -45,7 +45,9 @@ extension CancellationWait {
     /// As 24 h de vida do registro: a unica idade que tira uma troca sem veredito (build 27, 17/12/2026: a desistencia de 3 h
     /// tirava trocas com o cancelamento minerado e a prova so atrasada; saiu).
     public static let replacementReadyLifetime: TimeInterval = 24 * 3_600
-    public static let replacementExpired = kitText("Passaram 24 horas desde o cancelamento e a ordem nova não foi criada. Crie de novo pela troca, com o preço de agora.")
+    /// Bug hunt H3 (17/12/2026): so o registro que ainda esperava a prova sai nas 24 h (a pronta fica pronta; o passo do preco
+    /// ja a confere). O texto nao afirma que o cancelamento aconteceu.
+    public static let replacementExpired = kitText("Passaram 24 horas e o cancelamento não foi confirmado. A ordem nova não foi criada; confira em Ordens abertas se a antiga continua aberta.")
     public static let replacementCancelFailed = kitText("O cancelamento da ordem anterior falhou na rede. Ela continua aberta, e a ordem nova não foi criada.")
     public static let replacementUnproven = kitText("Não deu para provar que a ordem anterior não executou antes do cancelamento. A ordem nova não foi criada. Confira o saldo e crie de novo, se quiser.")
 
@@ -99,12 +101,22 @@ extension CancellationWait {
                                         transactionStatus: (@Sendable (String) async -> TransferStatus?)? = nil,
                                         strictFinality: Bool = false) async -> LimitReplacementState {
         guard let replacement = record.replacement else { return .gone(replacementUnproven) }
+        // M3 (revisao final de 08/12/2026) e bug hunt H3 (17/12/2026): o estado e lido primeiro. So o que ainda espera sai
+        // passadas 24 h; a pronta fica pronta (o preco de agora e conferido no passo do preco), e o veredito sai como veredito.
+        let state = await readReplacementState(record, replacement: replacement, engine: engine, account: account, chain: chain,
+                                               oneInchRecords: oneInchRecords, twins: twins, transactionStatus: transactionStatus,
+                                               strictFinality: strictFinality)
+        if state == .waiting, now.timeIntervalSince(replacement.savedAt) > replacementReadyLifetime { return .gone(replacementExpired) }
+        return state
+    }
+
+    private static func readReplacementState(_ record: LimitRenewal, replacement: LimitRenewal.Replacement, engine: any TradeEngine,
+                                             account: DerivedAccount, chain: Chain, oneInchRecords: [OneInchOrderRecord],
+                                             twins: [DualLimitTwin], transactionStatus: (@Sendable (String) async -> TransferStatus?)?,
+                                             strictFinality: Bool) async -> LimitReplacementState {
         // Re-auditoria de 16/12/2026: a retomada nunca grava a marca `proved` (le uma vez, N5), e a da Escalibur Cold espera o
         // bloco definitivo (N2).
         let options = CancelProofOptions(strictFinality: strictFinality, stampProved: false)
-        // M3 (revisao final de 08/12/2026): a troca nao fica pronta para sempre. Passadas 24 h, sai com aviso; o preco de entao
-        // ja nao e o de agora.
-        if now.timeIntervalSince(replacement.savedAt) > replacementReadyLifetime { return .gone(replacementExpired) }
         let send = SendEngines.engine(for: chain)
         let status: @Sendable (String) async -> TransferStatus? = transactionStatus ?? { await send?.status($0, chain: chain) }
         let oneInchCancel = resolvedOneInchCancel(replacement, records: oneInchRecords, twins: twins)

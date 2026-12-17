@@ -862,9 +862,10 @@ final class RBMWorld: @unchecked Sendable {
         locked {
             settle()
             guard let r = record.replacement else { return .gone(CancellationWait.replacementUnproven) }
-            if device.timeIntervalSince(r.savedAt) > CancellationWait.replacementReadyLifetime { return .gone(CancellationWait.replacementExpired) }
-            let wait: LimitReplacementState = .waiting
-            if dead { return .waiting }
+            // Bug hunt H3: so o que ainda espera sai nas 24 h (a pronta fica pronta).
+            let expired = device.timeIntervalSince(r.savedAt) > CancellationWait.replacementReadyLifetime
+            let wait: LimitReplacementState = expired ? .gone(CancellationWait.replacementExpired) : .waiting
+            if dead { return wait }
             if let hash = (r.oldVenue == .oneInch ? r.oldOrderID : r.oneInchHash)?.lowercased() {
                 guard let txID = r.oneInchCancelTx else { return wait }
                 guard let tx = txs[txID] else { return wait }

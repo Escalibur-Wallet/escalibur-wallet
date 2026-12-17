@@ -256170,6 +256170,82 @@
         }
       }
     },
+    "Passaram 24 horas e o cancelamento não foi confirmado. A ordem nova não foi criada; confira em Ordens abertas se a antiga continua aberta." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "مرّت 24 ساعة ولم يُؤكَّد الإلغاء. لم يُنشأ الأمر الجديد؛ راجع الأوامر المفتوحة لترى إن كان القديم لا يزال مفتوحًا."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "24 Stunden sind vergangen, und die Stornierung wurde nicht bestätigt. Die neue Order wurde nicht erstellt; prüfe unter Offene Orders, ob die alte noch offen ist."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "24 hours passed and the cancellation was not confirmed. The new order was not created; check Open orders to see if the old one is still open."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pasaron 24 horas y la cancelación no se confirmó. La orden nueva no se creó; revisa en Órdenes abiertas si la antigua sigue abierta."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "24 heures sont passées et l'annulation n'a pas été confirmée. Le nouvel ordre n'a pas été créé ; vérifiez dans Ordres ouverts si l'ancien est encore ouvert."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "24 घंटे बीत गए और रद्द होने की पुष्टि नहीं हुई। नया ऑर्डर नहीं बना; खुले ऑर्डर में देखें कि पुराना अभी खुला है या नहीं।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sudah 24 jam dan pembatalan belum terkonfirmasi. Order baru tidak dibuat; periksa di Order terbuka apakah order lama masih terbuka."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "24時間が経過しましたが、キャンセルは確認されませんでした。新しい注文は作成されていません。古い注文がまだ有効かどうか、未約定の注文で確認してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "24시간이 지났지만 취소가 확인되지 않았습니다. 새 주문은 생성되지 않았습니다. 이전 주문이 아직 열려 있는지 미체결 주문에서 확인하세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "24 saat geçti ve iptal onaylanmadı. Yeni emir oluşturulmadı; eski emrin hâlâ açık olup olmadığını Açık emirler'de kontrol edin."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã qua 24 giờ và việc hủy chưa được xác nhận. Lệnh mới chưa được tạo; hãy xem trong Lệnh đang mở xem lệnh cũ có còn mở không."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已过去 24 小时，取消仍未确认。新订单未创建；请在未完成订单中查看旧订单是否仍然有效。"
+          }
+        }
+      }
+    },
     "Passaram mais de 3 minutos sem um toque. No aparelho, abra Conectar um celular de novo e recomece." : {
       "localizations" : {
         "ar" : {
