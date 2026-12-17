@@ -274399,6 +274399,158 @@
         }
       }
     },
+    "Renovar todas espera a lista inteira das ordens. A lista da 1inch não veio inteira agora. A lista tenta de novo sozinha." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ينتظر تجديد الكل القائمة الكاملة للأوامر. لم تصل قائمة 1inch كاملة الآن. ستعيد القائمة المحاولة تلقائيًا."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle erneuern wartet auf die vollständige Liste der Orders. Die 1inch Liste kam gerade nicht vollständig. Die Liste versucht es von selbst erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Renew all waits for the full list of orders. The 1inch list did not come back complete right now. The list will try again on its own."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Renovar todas espera la lista completa de órdenes. La lista de 1inch no llegó completa ahora. La lista lo vuelve a intentar sola."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tout renouveler attend la liste complète des ordres. La liste de 1inch n’est pas arrivée complète pour le moment. La liste réessaie toute seule."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "सभी का नवीनीकरण ऑर्डर की पूरी सूची का इंतज़ार करता है. 1inch की सूची अभी पूरी नहीं आई. सूची अपने आप फिर से कोशिश करेगी."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Perbarui semua menunggu daftar order yang lengkap. Daftar 1inch belum datang lengkap saat ini. Daftar akan mencoba lagi sendiri."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すべて更新は注文の完全なリストを待ちます。1inch のリストが今は完全に届きませんでした。リストは自動で再試行します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "모두 갱신은 전체 주문 목록을 기다립니다. 지금 1inch 목록이 전부 오지 않았습니다. 목록이 자동으로 다시 시도합니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tümünü yenile, emirlerin tam listesini bekler. 1inch listesi şu anda tam gelmedi. Liste kendiliğinden yeniden dener."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gia hạn tất cả chờ danh sách lệnh đầy đủ. Danh sách 1inch lúc này chưa về đầy đủ. Danh sách sẽ tự thử lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部续期需要完整的订单列表。1inch 的列表暂时没有完整返回。列表会自动重试。"
+          }
+        }
+      }
+    },
+    "Renovar todas espera a lista inteira das ordens. Sem resposta agora: %@. A lista tenta de novo sozinha." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ينتظر تجديد الكل القائمة الكاملة للأوامر. لا استجابة الآن: %@. ستعيد القائمة المحاولة تلقائيًا."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Alle erneuern wartet auf die vollständige Liste der Orders. Gerade keine Antwort: %@. Die Liste versucht es von selbst erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Renew all waits for the full list of orders. No response right now: %@. The list will try again on its own."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Renovar todas espera la lista completa de órdenes. Sin respuesta ahora: %@. La lista lo vuelve a intentar sola."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tout renouveler attend la liste complète des ordres. Pas de réponse pour le moment : %@. La liste réessaie toute seule."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "सभी का नवीनीकरण ऑर्डर की पूरी सूची का इंतज़ार करता है. अभी कोई जवाब नहीं: %@. सूची अपने आप फिर से कोशिश करेगी."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Perbarui semua menunggu daftar order yang lengkap. Tidak ada respons saat ini: %@. Daftar akan mencoba lagi sendiri."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すべて更新は注文の完全なリストを待ちます。現在応答がありません：%@。リストは自動で再試行します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "모두 갱신은 전체 주문 목록을 기다립니다. 지금 응답 없음: %@. 목록이 자동으로 다시 시도합니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tümünü yenile, emirlerin tam listesini bekler. Şu an yanıt yok: %@. Liste kendiliğinden yeniden dener."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gia hạn tất cả chờ danh sách lệnh đầy đủ. Hiện chưa có phản hồi: %@. Danh sách sẽ tự thử lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部续期需要完整的订单列表。暂时没有响应：%@。列表会自动重试。"
+          }
+        }
+      }
+    },
     "Repita a passphrase" : {
       "localizations" : {
         "ar" : {
