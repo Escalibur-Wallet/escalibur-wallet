@@ -64,7 +64,7 @@ struct DroppedReplacement: Codable, Equatable, Identifiable, Sendable {
         for record in before where !left.contains(record.orderID) {
             guard let old = record.replacement?.oldOrderID.lowercased(), let reason = lowered[old] else { continue }
             out.removeAll { $0.id == old }
-            out.append(DroppedReplacement(record: record, reason: reason, at: at, oldState: RenewOldOrderState.of(verdict: reason).rawValue))
+            out.append(DroppedReplacement(record: record, reason: reason, at: at, oldState: RenewOldOrderState.of(verdict: reason, record: record).rawValue))
         }
         return Array(out.suffix(limit))
     }
@@ -99,10 +99,10 @@ final class LimitRenewalCenter {
             due = []
             postponed = []
             generation += 1
-            // Auditoria do iOS de 17/12/2026: nenhuma antiga (id ou registro) fica na memoria com o app travado. A pergunta volta
-            // sozinha ao destravar (a leitura seguinte), sem lembrar quais o lote soltou.
+            // Auditoria do iOS de 17/12/2026: nenhum registro pronto fica na memoria com o app travado; a leitura seguinte, ao
+            // destravar, o traz de volta. O "Agora nao" (`postponedReplacements`) vale enquanto o app estiver aberto, como
+            // antes (re-auditoria: o cartao ja mostra as pendentes; a pergunta nao volta a cada destravar).
             readyReplacements = []
-            postponedReplacements = []
             return
         }
         due.removeAll { $0.record.walletID == wallet }
@@ -261,8 +261,10 @@ final class LimitRenewalCenter {
         batchHandled.subtract(own)
     }
 
-    /// Só a demonstracao (`DemoOpenOrders.marksRenewal`): a marca, sem dono.
+    #if DEBUG
+    /// Só a demonstracao (`DemoOpenOrders.marksRenewal`): a marca, sem dono. Fora do build de teste, nem existe.
     func markBatchForDemo(_ id: String) { batchHandled.insert(id.lowercased()) }
+    #endif
 
     /// Pentest de 15/12/2026, N4: o lote tirou estas trocas, e a gravacao da retirada nao foi aceita (travado, disco). A
     /// conferencia das trocas decide de novo (pela prova, e pela marca de nunca transmitido), agora ou no proximo destravar.
@@ -354,8 +356,14 @@ final class LimitRenewalCenter {
     func offerAgain(oldOrderIDs: Set<String>, session: AppSession) {
         let ids = Set(oldOrderIDs.map { $0.lowercased() })
         guard !ids.isEmpty else { return }
-        // Travado: o travar ja esvaziou as prontas e as adiadas (`forget(nil)`): ao destravar, a pergunta volta para todas.
-        guard session.phase == .unlocked else { return }
+        // Travado: a lista de registros nao esta na memoria; as adiadas saem pelo id do registro da troca (o prefixo e a
+        // antiga), e as prontas ja sairam ao travar (`forget(nil)`).
+        guard session.phase == .unlocked else {
+            postponedReplacements = postponedReplacements.filter { orderID in
+                !ids.contains(String(orderID.dropFirst(LimitRenewal.replacementPrefix.count)).lowercased())
+            }
+            return
+        }
         let records = (session.metadata.limitRenewals ?? []).filter { ids.contains($0.replacement?.oldOrderID.lowercased() ?? "") }
         postponedReplacements.subtract(records.map(\.orderID))
         // A pergunta volta na leitura seguinte (`watchReplacements`, ate 20 s), e nao no instante em que a tela do lote fecha.
@@ -594,6 +602,16 @@ final class LimitRenewalCenter {
         case .state(.waiting):
             return false
         case .state(.ready):
+            // Re-auditoria do iOS: a prova lida pronta fica marcada no registro (uma vez), para o veredito de quando ele vencer.
+            if replacement.provenReadyAt == nil, let list = session.metadata.limitRenewals {
+                session.metadata.limitRenewals = list.map { item in
+                    guard item.orderID == record.orderID, item.replacement?.provenReadyAt == nil else { return item }
+                    var next = item
+                    next.replacement?.provenReadyAt = Date()
+                    return next
+                }
+                do { try session.persist() } catch { session.metadata.limitRenewals = list }
+            }
             return true
         case .state(.gone(let notice)):
             forgetReplacement(oldOrderID: old, notice: notice, session: session)

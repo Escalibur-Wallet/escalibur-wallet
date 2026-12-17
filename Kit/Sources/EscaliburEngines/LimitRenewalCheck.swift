@@ -106,6 +106,10 @@ public struct LimitRenewal: Codable, Equatable, Hashable, Identifiable, Sendable
         /// Pentest de 15/12/2026, N4: a hora em que o lote gravou o registro (a folga do "nunca transmitido" conta daqui; o
         /// `savedAt` e a hora do plano, que pode ser minutos antes). Opcional: o registro de antes le nil.
         public var cancelSavedAt: Date?
+        /// Re-auditoria do iOS de 17/12/2026: a primeira vez que a prova desta troca foi lida pronta (a antiga provada cancelada,
+        /// sem executar alem do que a tela mostrava). A troca que vence as 24 h depois disso tinha a antiga cancelada de verdade
+        /// (`RenewOldOrderState.of(verdict:record:)`). Opcional: o registro de antes le nil (desconhecido).
+        public var provenReadyAt: Date?
 
         public init(oldOrderID: String, oldVenue: LimitOrderVenue, cowCancelTx: String? = nil, cowCancelBase: CoWCancelBase? = nil,
                     oneInchHash: String? = nil, oneInchSlot: UInt64? = nil, oneInchCancelTx: String? = nil,

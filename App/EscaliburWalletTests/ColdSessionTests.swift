@@ -585,3 +585,120 @@ struct ReceiveUncheckedTests {
         #expect(session.copyableAddress(marked.id, chains: [.xrpl], waited: true) == nil)
     }
 }
+
+/// Re-auditoria do iOS de 17/12/2026 (N5 e M1): a fila das rodadas do "Renovar todas" e a conta do resumo, como o
+/// `RenewAllRunner` as usa (a montagem de um bloco de ate 20 por rede, o toque, o resultado de cada rede).
+@Suite("Renovar todas: a fila das rodadas e o resumo")
+struct RenewAllRoundTests {
+    enum Outcome { case sent, expired, notSaved }
+
+    static func line(_ id: String) -> RenewAllOrder {
+        RenewAllOrder(id: id, chain: .base, sell: nil, buy: nil, amount: 1, minimum: 1)
+    }
+
+    /// As rodadas de uma rede: monta o bloco (ate 20, o resto fica na fila), aplica o resultado, segue ate nao sobrar nada.
+    static func run(_ olds: [String], outcomes: [Outcome], chainID: String = "base")
+        -> (created: [RenewAllOrder], notCreated: [RenewAllOrder], rounds: Int, round: RenewAllRound) {
+        var round = RenewAllRound()
+        var next: [String: [String]] = [chainID: olds]
+        var created: [RenewAllOrder] = [], notCreated: [RenewAllOrder] = []
+        var rounds = 0
+        while let ready = Optional(round.next(next)), !ready.isEmpty, rounds < 20 {
+            let all = ready[chainID] ?? []
+            let block = Array(all.prefix(20))
+            round.reset()
+            round.carry(Array(all.dropFirst(20)), chainID: chainID)
+            let outcome = rounds < outcomes.count ? outcomes[rounds] : .sent
+            rounds += 1
+            switch outcome {
+            case .sent:
+                created += block.map(line)
+                next = [:]
+            case .expired:
+                next = [chainID: block]
+            case .notSaved:
+                notCreated += block.map(line)
+                next = [:]
+            }
+        }
+        return (created, notCreated, rounds, round)
+    }
+
+    static let fifty = (0..<50).map { "0x\(String($0, radix: 16))" }
+
+    @Test("50 ordens numa rede: tres blocos (20, 20, 10), todas criadas, e o resumo diz 50 de 50")
+    func fiftyOneNetwork() {
+        let result = Self.run(Self.fifty, outcomes: [])
+        #expect(result.rounds == 3 && result.created.count == 50 && !result.round.hasMoreOlds)
+        let (notCreated, leftover) = RenewAllRound.tally(created: result.created, notCreated: [], waiting: [], elsewhere: [],
+                                                         olds: Self.fifty, line: Self.line)
+        #expect(notCreated.isEmpty && leftover.isEmpty)
+        let summary = RenewAllSummary(created: result.created, notCreated: notCreated + leftover, waiting: [], skipped: [],
+                                      counts: RenewAllCounts(total: 50, cancelled: 50, recreated: result.created.count, left: 0), canRetry: false)
+        #expect(summary.counts.recreated == 50 && summary.planned == 50)
+    }
+
+    @Test("A rodada vencida nao perde nenhuma: o bloco volta, com o resto da rede atras")
+    func expiredRoundLosesNothing() {
+        let result = Self.run(Self.fifty, outcomes: [.expired, .sent, .expired])
+        #expect(result.rounds == 5 && Set(result.created.map(\.id)) == Set(Self.fifty) && result.created.count == 50)
+    }
+
+    @Test("Uma rede com `.notSaved`: o bloco fica de fora com o motivo, o resto da rede segue; criadas + nao criadas = o lote")
+    func notSavedKeepsTheRest() {
+        let result = Self.run(Self.fifty, outcomes: [.sent, .notSaved])
+        #expect(result.created.count == 30 && result.notCreated.count == 20)
+        let (notCreated, leftover) = RenewAllRound.tally(created: result.created, notCreated: result.notCreated, waiting: [],
+                                                         elsewhere: [], olds: Self.fifty, line: Self.line)
+        #expect(result.created.count + notCreated.count + leftover.count == Self.fifty.count)
+    }
+
+    @Test("O par nas duas e uma linha, como na lista de ordens abertas; a mesma linha recusada duas vezes conta uma")
+    func bothBooksRowsAndDedupe() {
+        var pair = Self.line("0xpar")
+        pair.orders = 2
+        let created = [pair, Self.line("0x1")]
+        // A recusada na remontagem e de novo num toque seguinte: uma linha so, com o primeiro motivo.
+        var refused = Self.line("0x2")
+        refused.notes = ["primeiro"]
+        var again = refused
+        again.notes = ["segundo"]
+        // A que foi criada depois de uma recusa nao conta como nao criada.
+        let (notCreated, leftover) = RenewAllRound.tally(created: created, notCreated: [refused, again, Self.line("0x1")], waiting: [],
+                                                         elsewhere: [], olds: ["0xpar", "0x1", "0x2", "0x3"], line: Self.line)
+        #expect(notCreated.map(\.id) == ["0x2"] && notCreated.first?.notes == ["primeiro"])
+        #expect(leftover.map(\.id) == ["0x3"])
+        let summary = RenewAllSummary(created: created, notCreated: notCreated + leftover, waiting: [], skipped: [],
+                                      counts: RenewAllCounts(total: 4, cancelled: 4, recreated: created.count, left: 0), canRetry: true)
+        // 4 linhas no lote (o par conta uma): 2 criadas + 2 nao criadas.
+        #expect(summary.planned == 4 && summary.counts.recreated == 2)
+    }
+
+    @Test("M4 (re-auditoria): a troca vencida com a prova ja lida pronta teve a antiga cancelada: so ela oferece Criar de novo")
+    func expiredAfterProofRecreates() {
+        var record = LimitRenewal(orderID: LimitRenewal.replacementPrefix + "0xaa", walletID: UUID(), chainID: Chain.base.id,
+                                  sellAssetID: Asset.native(.base).id, buyAssetID: Asset.native(.base).id, amountIn: 5, minimumOut: 7,
+                                  validFor: 7 * 86_400, expiresAt: .now, venue: .cow)
+        record.replacement = LimitRenewal.Replacement(oldOrderID: "0xaa", oldVenue: .cow, shownSold: 0)
+        var proven = record
+        proven.replacement?.provenReadyAt = .now
+        let unproven = DroppedReplacement.noting(removedFrom: [record], to: [], notes: ["0xaa": CancellationWait.replacementExpired],
+                                                 at: .now, in: nil) ?? []
+        let ready = DroppedReplacement.noting(removedFrom: [proven], to: [], notes: ["0xaa": CancellationWait.replacementExpired],
+                                              at: .now, in: nil) ?? []
+        #expect(unproven.first?.canRecreate == false && ready.first?.canRecreate == true)
+    }
+
+    @Test("A fila: cada antiga uma vez, a rede que nao montou sai com o que tinha, e o pedido seguinte poe as de agora primeiro")
+    func queueBasics() {
+        var round = RenewAllRound()
+        round.carry(["0xA", "0xb"], chainID: "base")
+        round.carry(["0xa", "0xc"], chainID: "base")
+        round.carry(["0xd"], chainID: "arbitrum")
+        #expect(round.count == 4)
+        #expect(round.next(["base": ["0xz"]])["base"] == ["0xz", "0xA", "0xb", "0xc"])
+        #expect(round.drop("arbitrum") == ["0xd"] && round.next([:])["arbitrum"] == nil)
+        round.reset()
+        #expect(!round.hasMoreOlds && round.next([:]).isEmpty)
+    }
+}

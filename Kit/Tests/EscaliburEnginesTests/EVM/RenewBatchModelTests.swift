@@ -2137,24 +2137,55 @@ struct RenewBatchModelTests {
     }
 
     @Test("Auditoria do iOS, M4: o estado da antiga sai do veredito do Kit que tirou a troca; so a provada cancelada recria")
-    func oldOrderStateFromVerdict() {
+    func oldOrderStateFromVerdict() throws {
         #expect(RenewOldOrderState.of(verdict: CancellationWait.neverBroadcastNotice) == .open)
-        #expect(RenewOldOrderState.of(verdict: CancellationWait.pairNeverBroadcastNotice) == .open)
-        #expect(RenewOldOrderState.of(verdict: RenewBatchDriver.cowRefused) == .open)
-        #expect(RenewOldOrderState.of(verdict: CancellationWait.replacementCancelFailed) == .open)
+        #expect(RenewOldOrderState.of(verdict: RenewBatchDriver.cancelRefused) == .open)
+        #expect(RenewOldOrderState.of(verdict: RenewBatchDriver.pairLockedNotSent) == .open)
+        #expect(RenewOldOrderState.of(verdict: RenewBatchDriver.cowStillOpenNotice) == .open)
         #expect(RenewOldOrderState.of(verdict: RenewBatchDriver.oldEnded) == .ended)
-        #expect(RenewOldOrderState.of(verdict: RenewBatchDriver.pairCoWEnded) == .ended)
-        #expect(RenewOldOrderState.of(verdict: EVMTradeEngine.cowExecutedBeforeCancel) == .ended)
         #expect(RenewOldOrderState.of(verdict: EVMTradeEngine.oneInchFilledBeforeCancel) == .ended)
         #expect(RenewOldOrderState.of(verdict: RenewBatchDriver.markerUnproven) == .unknown)
         #expect(RenewOldOrderState.of(verdict: CancellationWait.replacementUnproven) == .unknown)
-        #expect(RenewOldOrderState.of(verdict: CancellationWait.replacementExpired) == .unknown)
         #expect(RenewOldOrderState.of(verdict: "qualquer outro texto") == .unknown)
-        // Nenhum veredito de retirada diz "cancelada": nenhuma retirada de hoje oferece "Criar de novo".
-        let verdicts = [CancellationWait.neverBroadcastNotice, CancellationWait.pairNeverBroadcastNotice, RenewBatchDriver.cowRefused,
-                        CancellationWait.replacementCancelFailed, RenewBatchDriver.oldEnded, RenewBatchDriver.pairCoWEnded,
-                        EVMTradeEngine.cowExecutedBeforeCancel, EVMTradeEngine.oneInchFilledBeforeCancel, RenewBatchDriver.markerUnproven,
-                        CancellationWait.replacementUnproven, CancellationWait.replacementExpired, EVMTradeEngine.oneInchEndedNotByApp]
-        #expect(!verdicts.map(RenewOldOrderState.of(verdict:)).contains(.cancelled))
+        // A vencida: cancelada so se a prova ja tinha sido lida pronta.
+        var record = LimitRenewal(orderID: LimitRenewal.replacementPrefix + "0xaa", walletID: UUID(), chainID: Chain.base.id,
+                                  sellAssetID: "a", buyAssetID: "b", amountIn: 1, minimumOut: 1, validFor: 86_400,
+                                  expiresAt: .now, venue: .cow)
+        record.replacement = LimitRenewal.Replacement(oldOrderID: "0xaa", oldVenue: .cow, shownSold: 0)
+        #expect(RenewOldOrderState.of(verdict: CancellationWait.replacementExpired) == .unknown)
+        #expect(RenewOldOrderState.of(verdict: CancellationWait.replacementExpired, record: record) == .unknown)
+        record.replacement?.provenReadyAt = .now
+        #expect(RenewOldOrderState.of(verdict: CancellationWait.replacementExpired, record: record) == .cancelled)
+        // Os textos da tabela sao todos diferentes (a igualdade decide).
+        #expect(Set(RenewOldOrderState.verdicts.map(\.text)).count == RenewOldOrderState.verdicts.count)
+    }
+
+    @Test("Re-auditoria do iOS: todo veredito de retirada do Kit (`.gone`, `.drop`, retirada do lote) esta na tabela do estado da antiga")
+    func everyDropVerdictIsMapped() throws {
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Sources/EscaliburEngines")
+        let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)?.allObjects as? [URL])
+            .filter { $0.pathExtension == "swift" }
+        #expect(files.count > 10)
+        let all = try files.map { try String(contentsOf: $0, encoding: .utf8) }.joined(separator: "\n")
+        // As constantes de texto do Kit (`static let x = kitText(`).
+        let constants = Set(try NSRegularExpression(pattern: #"static let (\w+) = kitText\("#)
+            .matches(in: all, range: NSRange(all.startIndex..., in: all)).compactMap { Range($0.range(at: 1), in: all).map { String(all[$0]) } })
+        // Cada linha que tira uma troca com aviso (e a anterior, onde a lista de textos pode estar).
+        let lines = all.components(separatedBy: "\n")
+        let trigger = try NSRegularExpression(pattern: #"\.(drop|gone)\(|dropped\[|NeverBroadcastNotice|neverBroadcastNotice"#)
+        let name = try NSRegularExpression(pattern: #"(?:\b(?:Self|RenewBatchDriver|CancellationWait|EVMTradeEngine)\.|\.(?:gone|drop)\()(\w+)"#)
+        var used: Set<String> = []
+        for (index, line) in lines.enumerated() where !line.trimmingCharacters(in: .whitespaces).hasPrefix("//") {
+            guard trigger.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil else { continue }
+            let window = (index > 0 ? lines[index - 1] : "") + " " + line
+            for match in name.matches(in: window, range: NSRange(window.startIndex..., in: window)) {
+                if let range = Range(match.range(at: 1), in: window), constants.contains(String(window[range])) { used.insert(String(window[range])) }
+            }
+        }
+        #expect(used.count >= 15)
+        let mapped = Set(RenewOldOrderState.verdicts.map(\.name))
+        // Um veredito novo sem estado na tabela: este teste falha com o nome dele.
+        #expect(used.subtracting(mapped).isEmpty, "sem estado: \(used.subtracting(mapped).sorted())")
     }
 }

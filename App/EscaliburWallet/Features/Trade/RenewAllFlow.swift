@@ -142,7 +142,7 @@ struct RenewAllCreateReview: Equatable {
     /// O texto da marca "as duas podem executar" (a linha que vai aos dois livros); nil sem nenhuma.
     var doubleText: String?
     var more: Int
-    /// Quantas ordens novas a confirmacao cria (a nas duas conta duas).
+    /// Quantas ordens novas a confirmacao cria, em linhas (a nas duas conta uma, como na lista de ordens abertas).
     var newOrders: Int
     var counts: RenewAllCounts
     var cowStillOpen: Int = 0
@@ -157,7 +157,62 @@ struct RenewAllSummary: Equatable {
     var canRetry: Bool
 
     /// As ordens que esta rodada tentou recriar (as criadas, as que nao sairam e as que ainda esperam).
-    var planned: Int { counts.recreated + (notCreated + waiting).reduce(0) { $0 + $1.orders } }
+    /// Em linhas, como a lista de ordens abertas (o par nas duas e uma).
+    var planned: Int { counts.recreated + notCreated.count + waiting.count }
+}
+
+/// Re-auditoria do iOS de 17/12/2026: a fila das rodadas da criacao e a conta do resumo, sem rede e sem sessao (testada
+/// sozinha, `RenewAllRoundTests`). A unidade e a da lista de ordens abertas: uma linha (o par nas duas e uma linha so), no
+/// cabecalho, nos contadores e nas listas.
+struct RenewAllRound: Equatable {
+    /// Por rede, as antigas alem do bloco mostrado (o `remaining` da montagem). O toque remonta so o bloco; estas entram no
+    /// bloco seguinte, e nunca se perdem (M1).
+    private(set) var blockRemaining: [String: [String]] = [:]
+
+    var hasMoreOlds: Bool { blockRemaining.values.contains { !$0.isEmpty } }
+    var count: Int { blockRemaining.values.reduce(0) { $0 + $1.count } }
+
+    /// Uma revisao nova: a fila volta a ser so o que esta montagem deixou para depois.
+    mutating func reset() { blockRemaining = [:] }
+
+    /// Mais antigas para depois nesta rede (cada uma uma vez).
+    mutating func carry(_ ids: [String], chainID: String) {
+        for id in ids where !(blockRemaining[chainID] ?? []).contains(where: { $0.lowercased() == id.lowercased() }) {
+            blockRemaining[chainID, default: []].append(id)
+        }
+    }
+
+    /// A rede sai da fila (nao montou): devolve o que ela tinha para depois.
+    mutating func drop(_ chainID: String) -> [String] {
+        defer { blockRemaining[chainID] = nil }
+        return blockRemaining[chainID] ?? []
+    }
+
+    /// O pedido do bloco seguinte: as de agora (`next`, primeiro) e o resto de cada rede, cada antiga uma vez.
+    func next(_ next: [String: [String]]) -> [String: [String]] {
+        var ready = next
+        for (chainID, ids) in blockRemaining {
+            for id in ids where !(ready[chainID] ?? []).contains(where: { $0.lowercased() == id.lowercased() }) {
+                ready[chainID, default: []].append(id)
+            }
+        }
+        return ready.filter { !$0.value.isEmpty }
+    }
+
+    /// O resumo: as nao criadas uma vez por linha (a primeira com o motivo dela), nunca a que foi criada ou ainda espera; e a
+    /// antiga da rodada que nenhuma lista mostra (`line`, com o aviso), que conta como nao criada, nunca como sucesso.
+    static func tally(created: [RenewAllOrder], notCreated: [RenewAllOrder], waiting: [RenewAllOrder], elsewhere: [RenewAllOrder],
+                      olds: [String], line: (String) -> RenewAllOrder?) -> (notCreated: [RenewAllOrder], leftover: [RenewAllOrder]) {
+        var seen = Set((created + waiting).map { $0.id.lowercased() })
+        var once: [RenewAllOrder] = []
+        for item in notCreated where seen.insert(item.id.lowercased()).inserted { once.append(item) }
+        seen.formUnion(elsewhere.map { $0.id.lowercased() })
+        var leftover: [RenewAllOrder] = []
+        for old in olds where seen.insert(old.lowercased()).inserted {
+            if let item = line(old) { leftover.append(item) }
+        }
+        return (once, leftover)
+    }
 }
 
 struct RenewAllFlow: View {
@@ -684,7 +739,8 @@ struct RenewOrderGroup: View {
     let id: String
     var limit: Int? = 5
 
-    private var count: Int { orders.reduce(0) { $0 + $1.orders } }
+    /// Em linhas, como a lista de ordens abertas (o par nas duas e uma).
+    private var count: Int { orders.count }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
@@ -990,17 +1046,29 @@ final class RenewAllRunner {
     }
 
     /// M3: o app foi para o fundo com a tela aberta: sobrou troca desta rodada sem a nova, o aviso fica agendado ja.
+    /// Re-auditoria (N1): tambem com um passo desta rodada rodando (o fundo entre o Face ID e a gravacao do registro: o passo
+    /// segue enviando).
     func wentToBackground() {
         guard !closing else { return }
         noteForLock()
-        if leftBeforeLock, notifies { LimitRenewalCenter.scheduleEditReminder(afterMinutes: 3) }
+        guard notifies, leftBeforeLock || running > 0 else { return }
+        LimitRenewalCenter.scheduleEditReminder(afterMinutes: 3)
+        armedReminder = true
     }
 
-    /// M3: de volta com a tela aberta: o aviso sai (a tela segue cuidando).
+    /// M3: de volta com a tela aberta: sai so o aviso que esta rodada armou, e so se nenhuma outra troca em curso (fora desta
+    /// rodada) precisa dele (re-auditoria, N4).
     func cameBack() {
+        guard armedReminder else { return }
+        armedReminder = false
         guard !closing, session.phase == .unlocked else { return }
-        LimitRenewalCenter.cancelEditReminder()
+        let others = LimitReplacements.pendingAny(session.metadata.limitRenewals ?? [])
+            .filter { !mine.contains($0.replacement?.oldOrderID.lowercased() ?? "") }
+        if others.isEmpty { LimitRenewalCenter.cancelEditReminder() }
     }
+
+    /// N4: o aviso que esta rodada armou ao ir para o fundo.
+    private var armedReminder = false
 
     /// Solta as trocas e, se alguma ficou sem a nova, oferece de novo (pedido do dono, 16/12/2026: aceitar a pergunta e fechar
     /// sem criar escondia as ordens ate o app reabrir): tira as desta rodada das adiadas, confere ja, segue conferindo enquanto
@@ -1040,7 +1108,7 @@ final class RenewAllRunner {
         cancelPrep = nil
         createPreps = []
         shownPreps = []
-        blockRemaining = [:]
+        round = RenewAllRound()
         waitingOlds = [:]
         reviewExcluded = []
         consentRows = []
@@ -1181,8 +1249,9 @@ final class RenewAllRunner {
                 RenewAllGroup(id: "\(group.reason)", title: Self.reason(group.reason),
                               orders: group.rowIDs.compactMap { rowsByID[$0].map(self.order) })
             }
-            counts.total = rows.reduce(0) { $0 + $1.orders.count }
-            counts.left = skippedGroups.flatMap(\.orders).reduce(0) { $0 + $1.orders }
+            // Re-auditoria do iOS: a unidade e a linha da lista de ordens abertas (o par nas duas e uma), em todos os contadores.
+            counts.total = rows.count
+            counts.left = skippedGroups.flatMap(\.orders).count
         case .resume(let ids):
             // Auditoria de 16/12/2026: a troca que outra rodada do lote ainda segura (a tela fechada com o passo terminando) fica
             // com ela: duas rodadas nunca conduzem o mesmo registro.
@@ -1200,8 +1269,7 @@ final class RenewAllRunner {
                 oldOrders[old.lowercased()] = line
             }
         }
-        let adoptedOrders = records.filter { adopted.contains($0.replacement?.oldOrderID.lowercased() ?? "") }
-            .reduce(0) { $0 + RenewBatchDriver.oldOrders($1) }
+        let adoptedOrders = records.filter { adopted.contains($0.replacement?.oldOrderID.lowercased() ?? "") }.count
         if case .resume = start { counts.total = adoptedOrders } else { counts.total += adoptedOrders }
         counts.cancelled = adoptedOrders
         chains = order
@@ -1237,7 +1305,7 @@ final class RenewAllRunner {
             var lines = (rows?.records ?? []).compactMap { record in record.replacement.flatMap { oldOrder($0.oldOrderID) } }
             lines += (extras[chainID] ?? []).map { order($0) }
             failedOrders[chainID] = lines
-            counts.left += lines.reduce(0) { $0 + $1.orders }
+            counts.left += lines.count
             olds[chainID] = (olds[chainID] ?? []).filter { adopted.contains($0.lowercased()) }
             extras[chainID] = []
         }
@@ -1281,6 +1349,9 @@ final class RenewAllRunner {
             lastNote = RenewAllTexts.changed
             return fresh.preps.isEmpty ? await confirmProofs() : .cancelReview(cancelReview())
         }
+        // Re-auditoria: a permissao do aviso pedida no toque, antes do primeiro envio: existe para qualquer saida depois (o
+        // fundo, o travar, o fechar).
+        if notifies { _ = await PriceAlertCenter.requestPermission() }
         // M2: a tela ainda aberta, o app destravado e sem ter travado desde o toque.
         guard mayExecute else { return .summary(summary()) }
         phase = .cancelling
@@ -1350,7 +1421,7 @@ final class RenewAllRunner {
         for id in ready.values.flatMap({ $0 }) {
             let key = id.lowercased()
             guard !adopted.contains(key), proven.insert(key).inserted else { continue }
-            counts.cancelled += oldOrders[key]?.orders ?? 1
+            counts.cancelled += 1
         }
     }
 
@@ -1411,8 +1482,10 @@ final class RenewAllRunner {
                 case .sent(let report)?:
                     absorbCancel(report, prep: prep)
                     // L2: so as UIDs desta rede que sairam de novo (as recusadas do par ficam de fora).
-                    let refused = Set(prep.refused.keys.map { $0.lowercased() })
-                    resentCoW.formUnion((cowStillOpen[chainID] ?? []).map { $0.lowercased() }.filter { !refused.contains($0) })
+                    // Re-auditoria: as que o relatorio diz nao enviadas ou sem resposta (e as tiradas ou convertidas) nao contam.
+                    let skipped = Set((Array(prep.refused.keys) + report.cowNotSent + report.cowUncertain + Array(report.dropped.keys)
+                                       + Array(report.converted.keys)).map { $0.lowercased() })
+                    resentCoW.formUnion((cowStillOpen[chainID] ?? []).map { $0.lowercased() }.filter { !skipped.contains($0) })
                 case .notSaved(let text)?: addNote(text)
                 case .notSigned(let text)?: if let text { addNote(text) }
                 case .expired?, nil: break
@@ -1427,7 +1500,7 @@ final class RenewAllRunner {
 
     /// A espera curta das provas de todas as redes (a regra nova: segundos), com o andamento na tela. Da para fechar: a espera
     /// para na passada seguinte e o app avisa depois.
-    private func confirmProofs() async -> RenewAllScreen {
+    private func confirmProofs(ceiling: TimeInterval = RenewBatchDriver.proofCeiling) async -> RenewAllScreen {
         guard let driver, !closing else { return .summary(summary()) }
         let ids = olds.filter { !$0.value.isEmpty }
         guard !ids.isEmpty else { return await prepareCreateReview(ready: [:], waiting: [:]) }
@@ -1436,7 +1509,7 @@ final class RenewAllRunner {
         for chainID in ids.keys { progressTexts[chainID] = (RenewAllTexts.confirming(ids[chainID]?.count ?? 0), false) }
         publish()
         stopsForCoW = true
-        let report = await driver.awaitProofs(ids) { [weak self] report in
+        let report = await driver.awaitProofs(ids, ceiling: ceiling) { [weak self] report in
             await MainActor.run { self?.passed(report) ?? false }
         }
         stopsForCoW = false
@@ -1479,7 +1552,8 @@ final class RenewAllRunner {
     func createReadyNow() async -> RenewAllScreen {
         guard !closing else { return .summary(summary()) }
         cowStopUsed = true
-        return await confirmProofs()
+        // Re-auditoria (N2): uma passada so; a CoW pendente segue esperando a prova (ou o cartao da lista).
+        return await confirmProofs(ceiling: 0)
     }
 
     /// Uma passada da espera: o andamento de cada rede. Falso: a tela fechou, a espera para.
@@ -1528,13 +1602,13 @@ final class RenewAllRunner {
         let (allowed, allowedExtras) = priceChecked(ready: ready, extras: extras)
         let results = await driver.prepareCreatesAll(ready: allowed, extras: allowedExtras)
         createPreps = []
-        blockRemaining = [:]
+        round.reset()
         for chainID in chains {
             switch results[chainID] {
             case .success(let prep)?:
                 extras[chainID] = prep.remainingExtras
                 // M1: as antigas alem do bloco ficam guardadas por rede (o toque remonta so o bloco).
-                if !prep.remaining.isEmpty { blockRemaining[chainID] = prep.remaining }
+                round.carry(prep.remaining, chainID: chainID)
                 for refusal in prep.excluded + prep.plans.refused {
                     reviewExcluded.append(order(refusal.create, notes: [refusal.reason]))
                 }
@@ -1552,7 +1626,7 @@ final class RenewAllRunner {
         waitingOlds = waiting.filter { !$0.value.isEmpty }
         // M1: o bloco desta passada nao tinha nada para assinar (todas recusadas), mas sobrou mais: o bloco seguinte, ja.
         if createPreps.isEmpty, waitingOlds.isEmpty, hasMore {
-            return await prepareCreateReview(ready: blockRemaining, waiting: [:])
+            return await prepareCreateReview(ready: round.next([:]), waiting: [:])
         }
         guard !createPreps.isEmpty || !waitingOlds.isEmpty else {
             notCreated += reviewExcluded
@@ -1648,21 +1722,18 @@ final class RenewAllRunner {
             networks: networks, generation: reviewGeneration, waiting: waiting, excluded: reviewExcluded,
             consentText: consentLabels.isEmpty ? nil : String(localized: "Criar mesmo abaixo do preço de agora: \(consentLabels.joined(separator: "; "))."),
             doubleText: acknowledgements.isEmpty ? nil : acknowledgements.joined(separator: "\n"),
-            more: blockRemaining.values.reduce(0) { $0 + $1.count } + extras.values.reduce(0) { $0 + $1.count },
-            newOrders: planned.reduce(0) { $0 + RenewBatchDriver.newOrders($1.create) },
+            more: round.count + extras.values.reduce(0) { $0 + $1.count },
+            newOrders: planned.count,
             counts: counts, cowStillOpen: cowPendingCount)
     }
 
     private var reviewGeneration = 0
 
-    /// Auditoria do iOS de 17/12/2026, M1: por rede, as antigas alem do bloco mostrado (o `remaining` da montagem). O toque
-    /// remonta so o bloco; estas entram no bloco seguinte, e nunca se perdem (antes, 50 provadas davam 20 criadas e "20 de 20").
-    private var blockRemaining: [String: [String]] = [:]
+    /// Auditoria do iOS de 17/12/2026, M1: a fila das rodadas (as antigas alem do bloco mostrado, por rede; `RenewAllRound`).
+    private var round = RenewAllRound()
 
     /// Sobrou algo para um bloco seguinte (antigas alem do bloco, ou ordens novas sem antiga).
-    private var hasMore: Bool {
-        blockRemaining.values.contains { !$0.isEmpty } || extras.values.contains { !$0.isEmpty }
-    }
+    private var hasMore: Bool { round.hasMoreOlds || extras.values.contains { !$0.isEmpty } }
 
     /// As antigas que o bloco de uma rede substitui.
     private static func plannedOlds(_ prep: RenewCreatePrep) -> [String] {
@@ -1680,10 +1751,7 @@ final class RenewAllRunner {
 
     /// O bloco seguinte de cada rede (as antigas `next`, as alem do bloco e as sem antiga), ou o resumo sem mais nada.
     private func nextRound(_ next: [String: [String]]) async -> RenewAllScreen {
-        var ready = next
-        for (chainID, ids) in blockRemaining {
-            for id in ids where !(ready[chainID] ?? []).contains(where: { $0.lowercased() == id.lowercased() }) { ready[chainID, default: []].append(id) }
-        }
+        let ready = round.next(next)
         guard ready.values.contains(where: { !$0.isEmpty }) || extras.values.contains(where: { !$0.isEmpty }) || !waitingOlds.isEmpty else {
             return .summary(summary())
         }
@@ -1736,18 +1804,17 @@ final class RenewAllRunner {
             case .success(let prep)?:
                 for refusal in prep.excluded + prep.plans.refused { notCreated.append(order(refusal.create, notes: [refusal.reason])) }
                 // M1: o que a remontagem deixou para depois (as recem-provadas alem de 20) vai junto com o resto da rede.
-                if !prep.remaining.isEmpty { blockRemaining[chainID, default: []] += prep.remaining }
+                round.carry(prep.remaining, chainID: chainID)
                 if !prep.remainingExtras.isEmpty { restoreExtras(prep.remainingExtras, chainID: chainID) }
                 guard prep.combined != nil else { continue }
                 if prep.changedSinceShown { differs = true }
                 fresh.append(prep)
             case .failure(let text)?:
                 // O saldo das taxas desta rede: nada dela sai nesta rodada, nem o resto da rede (M1), cada linha com o motivo.
-                for old in (ready[chainID] ?? []) + (blockRemaining[chainID] ?? []) {
+                for old in (ready[chainID] ?? []) + round.drop(chainID) {
                     if let line = oldOrder(old, notes: [text.text]) { notCreated.append(line) }
                 }
                 for create in (shownExtras[chainID] ?? []) + (extras[chainID] ?? []) { notCreated.append(order(create, notes: [text.text])) }
-                blockRemaining[chainID] = nil
                 extras[chainID] = []
             case nil:
                 break
@@ -1766,7 +1833,7 @@ final class RenewAllRunner {
             progressTexts[prep.chainID] = (String(localized: "Esperando a sua confirmação"), false)
         }
         publish()
-        signingOrders = fresh.flatMap(\.plans.planned).reduce(0) { $0 + RenewBatchDriver.newOrders($1.create) }
+        signingOrders = fresh.flatMap(\.plans.planned).count
         switch await driver.executeCreatesAll(fresh) {
         case .expired:
             // M1: nada saiu: o bloco inteiro (as antigas e as sem antiga) volta na revisao seguinte, com o resto de cada rede.
@@ -1818,7 +1885,7 @@ final class RenewAllRunner {
                 .joined(separator: " · "), notes: item.partialNote.map { [$0] } ?? [])
             line.orders = item.reached == .both ? 2 : 1
             created.append(line)
-            counts.recreated += line.orders
+            counts.recreated += 1
         }
         for item in report.refused { notCreated.append(order(item.create, notes: [item.reason])) }
         // A1: as que outra tela levou (ou cujo registro saiu) no meio: nada saiu daqui; a linha diz isso, e o "Tentar de novo"
@@ -1907,18 +1974,15 @@ final class RenewAllRunner {
                 return line
             }
         }
-        // M1: a antiga desta rodada que nenhuma lista mostra (a nova nao saiu) conta como nao criada, nunca como sucesso.
-        let listed = Set((created + notCreated + reviewExcluded + goneLines + waiting + failed).map { $0.id.lowercased() })
-        var leftover: [RenewAllOrder] = []
-        for old in chains.flatMap({ olds[$0] ?? [] }) where !listed.contains(old.lowercased())
-            && !leftover.contains(where: { $0.id.lowercased() == old.lowercased() }) {
-            if let line = oldOrder(old, notes: [RenewAllTexts.notSent]) { leftover.append(line) }
-        }
-        let notCreatedAll = notCreated + reviewExcluded + goneLines + leftover
+        // M1 e N5: as nao criadas uma vez por linha; a antiga desta rodada que nenhuma lista mostra conta como nao criada.
+        let (once, leftover) = RenewAllRound.tally(created: created, notCreated: notCreated + reviewExcluded + goneLines, waiting: waiting,
+                                                   elsewhere: failed, olds: chains.flatMap { olds[$0] ?? [] },
+                                                   line: { self.oldOrder($0, notes: [RenewAllTexts.notSent]) })
+        let notCreatedAll = once + leftover
         return RenewAllSummary(created: created, notCreated: notCreatedAll, waiting: waiting,
                                skipped: skippedGroups + (failed.isEmpty ? [] : [RenewAllGroup(id: "redes", title: String(localized: "Redes que não montaram"), orders: failed)]),
                                counts: counts,
-                               canRetry: !(notCreated + reviewExcluded + leftover).isEmpty && !mine.isEmpty)
+                               canRetry: !notCreatedAll.isEmpty && !mine.isEmpty)
     }
 
     // MARK: Textos
@@ -1986,7 +2050,7 @@ final class RenewAllRunner {
             // M2: a assinatura so abre com o passo ainda valendo (a tela aberta, destravado, sem ter travado desde o toque).
             sign: { [weak self] plan in
                 guard await MainActor.run(body: { self?.mayExecute ?? false }) else { return .cancelled }
-                return await Self.sign(plan, session: session, auth: auth)
+                return await Self.sign(plan, session: session, auth: auth, stillValid: { self?.mayExecute ?? false })
             },
             recordNonces: { plan, signed in
                 try await MainActor.run {
@@ -2037,7 +2101,7 @@ final class RenewAllRunner {
                 guard let self, self.mayExecute else { return nil }
                 return .some(self.batchReason(plans))
             }) else { return .cancelled }
-            return await Self.signAll(plans, session: session, auth: auth, reason: reason)
+            return await Self.signAll(plans, session: session, auth: auth, reason: reason, stillValid: { self?.mayExecute ?? false })
         }
         deps.cancelProgress = { [weak self] progress in await MainActor.run { self?.noteCancel(progress) } }
         deps.createProgress = { [weak self] chainID, done, total in await MainActor.run { self?.noteCreate(chainID, done: done, total: total) } }
@@ -2173,8 +2237,11 @@ final class RenewAllRunner {
     }
 
     /// A confirmacao do dono (PIN, biometria, e a passphrase quando a carteira tem): uma por plano junto.
-    private static func sign(_ plan: SigningPlan, session: AppSession, auth: AuthCoordinator) async -> RenewSignResult {
+    private static func sign(_ plan: SigningPlan, session: AppSession, auth: AuthCoordinator,
+                             stillValid: @MainActor () -> Bool) async -> RenewSignResult {
         if let reason = await blocked(plan, session: session) { return .failed(reason) }
+        // M2 (re-auditoria): de novo logo antes de a porta abrir (o auto-teste do assinador leva tempo).
+        guard stillValid() else { return .cancelled }
         switch await PassphraseGate.shared.sign(plan, session: session, auth: auth, reason: plan.review.title, prompt: prompt(plan.review.kind)) {
         case .signed(let signed): return .signed(signed)
         case .cancelled: return .cancelled
@@ -2185,11 +2252,14 @@ final class RenewAllRunner {
 
     /// Os planos de todas as redes numa confirmacao so (`PassphraseGate.signAll`). Uma trava de qualquer rede para tudo, com o
     /// motivo: nada e assinado.
-    private static func signAll(_ plans: [SigningPlan], session: AppSession, auth: AuthCoordinator, reason: String? = nil) async -> RenewSignAllResult {
+    private static func signAll(_ plans: [SigningPlan], session: AppSession, auth: AuthCoordinator, reason: String? = nil,
+                                stillValid: @MainActor () -> Bool) async -> RenewSignAllResult {
         guard let first = plans.first else { return .signed([:]) }
         // L1: uma confirmacao so assina planos do mesmo tipo (todos cancelamentos, ou todos ordens novas).
         guard plans.allSatisfy({ $0.review.kind == first.review.kind }) else { return .failed(RenewAllTexts.changed) }
         for plan in plans { if let reason = await blocked(plan, session: session) { return .failed(reason) } }
+        // M2 (re-auditoria): de novo logo antes de a porta abrir (o auto-teste do assinador leva tempo).
+        guard stillValid() else { return .cancelled }
         switch await PassphraseGate.shared.signAll(plans, session: session, auth: auth, reason: reason ?? first.review.title,
                                                    prompt: prompt(first.review.kind)) {
         case .signed(let map): return .signed(map)

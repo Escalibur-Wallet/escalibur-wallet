@@ -1517,7 +1517,8 @@ struct ReplacementsCard: View {
     let onNoticeSeen: () -> Void
     @State private var allDropped = false
 
-    private var waitingOrders: Int { waiting.reduce(0) { $0 + $1.orders } }
+    /// Em linhas, como a lista de ordens abertas (o par nas duas e uma).
+    private var waitingOrders: Int { waiting.count }
 
     var body: some View {
         Card {
@@ -1538,7 +1539,7 @@ struct ReplacementsCard: View {
                     }
                 }
                 if !dropped.isEmpty {
-                    let count = dropped.reduce(0) { $0 + $1.order.orders }
+                    let count = dropped.count
                     // M4: nem toda tirada teve a antiga cancelada (ainda aberta, executada, sem prova): o titulo nao diz "canceladas".
                     Text(count == 1 ? String(localized: "1 ordem não foi renovada")
                          : String(localized: "\(count) ordens não foram renovadas"))
