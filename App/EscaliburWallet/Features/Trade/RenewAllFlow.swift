@@ -1206,9 +1206,13 @@ final class RenewAllRunner {
                       minimum: create.minimumOut, detail: detail ?? describe(create), notes: notes, orders: RenewBatchDriver.newOrders(create))
     }
 
+    /// Build 27 (17/12/2026): as moedas pelo mesmo caminho da lista de ordens abertas (`TradedAssets.resolve`: a lista, os
+    /// tokens adicionados, o que a carteira tem, os ja negociados). Antes vinham so da lista (`OpenOrder.sell`), e a linha de um
+    /// token fora dela ("ficam como estao") saia com "?" no lugar da logo e sem o simbolo nem o valor.
     private func order(_ row: OpenOrderRow) -> RenewAllOrder {
         let lead = row.lead
-        return RenewAllOrder(id: row.id, chain: lead.chain, sell: lead.sell, buy: lead.buy, amount: lead.remainingSell, minimum: lead.minimumBuy,
+        return RenewAllOrder(id: row.id, chain: lead.chain, sell: lead.sell ?? asset(lead.sellAssetID, chain: lead.chain),
+                             buy: lead.buy ?? asset(lead.buyAssetID, chain: lead.chain), amount: lead.remainingSell, minimum: lead.minimumBuy,
                              orders: row.orders.count)
     }
 
