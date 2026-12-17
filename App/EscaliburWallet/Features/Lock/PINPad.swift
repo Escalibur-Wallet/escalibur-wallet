@@ -255,9 +255,13 @@ struct PINPad: View {
     }
 }
 
+/// O numero da tecla nao anima: um PIN errado sorteia as teclas de novo no instante em que a
+/// ultima e solta, e o numero trocaria cruzando com o antigo. So o fundo e o tamanho animam.
 private struct PINKeyStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .contentTransition(.identity)
+            .transaction { $0.animation = nil }
             .background(Circle().fill(configuration.isPressed ? Palette.edge : Palette.rail))
             .scaleEffect(configuration.isPressed ? 0.94 : 1)
             .animation(Motion.press, value: configuration.isPressed)

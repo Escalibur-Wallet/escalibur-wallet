@@ -150,7 +150,8 @@ struct WordKeyboardView: View {
 }
 
 /// A tecla apertada so muda de tom: nada de balao com a letra em cima, que uma gravacao
-/// ou quem olha por cima do ombro leria.
+/// ou quem olha por cima do ombro leria. So o fundo anima: as letras que acendem e apagam
+/// a cada toque trocam seco, sem cruzar com a tecla solta (como no Safe Keyboard de texto).
 private struct KeyStyle: ButtonStyle {
     let fill: Color
     let pressedFill: Color
@@ -158,9 +159,11 @@ private struct KeyStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .contentTransition(.identity)
+            .transaction { $0.animation = nil }
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(configuration.isPressed || forced ? pressedFill : fill))
-            .animation(.easeOut(duration: 0.08), value: configuration.isPressed || forced)
+                .fill(configuration.isPressed || forced ? pressedFill : fill)
+                .animation(.easeOut(duration: 0.08), value: configuration.isPressed || forced))
     }
 }
 

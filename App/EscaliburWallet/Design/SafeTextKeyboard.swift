@@ -470,16 +470,21 @@ struct SafeTextKeyboardView: View {
     }
 }
 
-/// A tecla apertada so muda de tom, sem o balao com a letra em cima.
+/// A tecla apertada so muda de tom, sem o balao com a letra em cima. So o fundo anima: a
+/// maiuscula se desliga e a pagina troca no mesmo instante em que a tecla e solta, e com a
+/// animacao na tecla inteira as letras ("D" para "d") cruzavam uma sobre a outra, meio
+/// "#D", como se o texto deslizasse (pedido do dono, 17/12/2026). O rotulo troca seco.
 private struct SafeKeyStyle: ButtonStyle {
     let fill: Color
     let pressedFill: Color
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .contentTransition(.identity)
+            .transaction { $0.animation = nil }
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(configuration.isPressed ? pressedFill : fill))
-            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+                .fill(configuration.isPressed ? pressedFill : fill)
+                .animation(.easeOut(duration: 0.08), value: configuration.isPressed))
     }
 }
 
