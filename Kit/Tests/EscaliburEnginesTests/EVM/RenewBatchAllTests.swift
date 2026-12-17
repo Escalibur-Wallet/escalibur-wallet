@@ -752,4 +752,40 @@ struct RenewBatchAllTests {
         let again = RenewBatchDriver.carryingShown(from: [prep], into: await r.driver.prepareCreatesAll(ready: [Chain.base.id: D.olds(plan.networks[0])], extras: [:]))
         #expect(try again[Chain.base.id]?.get().shown == prep.shown)
     }
+
+    @Test("Auditoria final: quem recebe e o prazo de cada ordem assinada sao fatos da revisao; a linha pendente so entra com o dono e o prazo dela")
+    func orderFactsReceiverAndDeadline() async throws {
+        let r = try Self.rig()
+        let plan = try Self.plan(.cow)
+        guard case .done = await r.driver.executeCancelAll(await r.driver.prepareCancelAll(plan)) else { Issue.record("nao saiu"); return }
+        await r.base.setProved(D.olds(plan.networks[0]))
+        let prep = try #require(try await r.driver.prepareCreatesAll(ready: [Chain.base.id: D.olds(plan.networks[0])], extras: [:])[Chain.base.id]?.get())
+        let item = try #require(prep.plans.planned.first)
+        let evm = try EVMEngineSupport.account(item.create.account, chain: .base)
+        let now = Date()
+        func signed(receiver: EVMAddress, days: Int) throws -> SigningPlan {
+            let order = CoWOrder(chain: .base, sellToken: try EVMAddress("0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"),
+                                 buyToken: CoWProtocol.buyNativeToken, receiver: receiver, sellAmount: 1, buyAmount: 1,
+                                 validTo: UInt32(now.timeIntervalSince1970) + UInt32(days * 86_400),
+                                 appData: CoWAppData.limitOrder.hash, partiallyFillable: true)
+            let message = try EIP712ValidatedMessage(order.typedData(), chain: .base, account: evm,
+                                                     allowlist: [EIP712Rule(chain: .base, verifyingContract: CoWProtocol.settlement, primaryType: "Order",
+                                                                            encodedType: CoWProtocol.orderEncodedType, domainName: CoWProtocol.domainName,
+                                                                            domainVersion: CoWProtocol.domainVersion, checkMessage: { _, _ in })])
+            return SigningPlan(walletID: B.wallet, chain: .base, review: item.plan.review, transactions: [message], createdAt: now)
+        }
+        let owner = "0x" + Hex.encode(evm.address.bytes)
+        let mine = try signed(receiver: evm.address, days: 30)
+        #expect(RenewBatchDriver.orderFacts(mine) == ["order:\(owner)|30d"])
+        let stranger = try EVMAddress("0x00000000000000000000000000000000000000bb")
+        let elsewhere = try signed(receiver: stranger, days: 30)
+        #expect(RenewBatchDriver.orderFacts(elsewhere) != RenewBatchDriver.orderFacts(mine))
+        #expect(RenewBatchDriver.orderFacts(try signed(receiver: evm.address, days: 7)) == ["order:\(owner)|7d"])
+        // A linha pendente: so o dono (ou o FeeTaker da 1inch) e o prazo da linha.
+        let fact = try #require(RenewBatchDriver.orderFacts(mine).first)
+        let days = item.create.validFor.map { Int(($0 / 86_400).rounded()) }
+        #expect(RenewBatchDriver.pendingOrderFactAllowed(fact, create: item.create) == (days == nil || days == 30))
+        #expect(!RenewBatchDriver.pendingOrderFactAllowed(try #require(RenewBatchDriver.orderFacts(elsewhere).first), create: item.create))
+        #expect(RenewBatchDriver.pendingOrderFactAllowed("order:0x\(Hex.encode(OneInchProtocol.feeTaker.bytes))|\(days ?? 30)d", create: item.create))
+    }
 }

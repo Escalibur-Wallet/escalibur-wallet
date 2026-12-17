@@ -60,7 +60,9 @@ public struct RenewBatchDependencies: Sendable {
     /// Le a lista INTEIRA dos registros (`limitRenewals` da carteira aberta), como esta gravada agora.
     public var load: @Sendable () async -> [LimitRenewal]
     /// Grava numa gravacao so: le a lista atual, aplica `transform` e grava o resultado inteiro, atomico. Lanca quando nao
-    /// gravou (aparelho travado, disco), e entao NADA mudou, nem na memoria.
+    /// gravou (aparelho travado, disco), e entao NADA mudou, nem na memoria. Os registros que o `transform` tira com motivo
+    /// estao em `RenewDropNotes.current`, lido nesta mesma tarefa (sem `Task.detached` nem fila de despacho antes da leitura);
+    /// o app grava o aviso persistente de cada antiga de fato tirada no MESMO `persist`.
     public var update: @Sendable (_ transform: @Sendable ([LimitRenewal]) -> [LimitRenewal]) async throws -> Void
     /// Pede a confirmacao do dono e assina o plano inteiro (no iOS, `PassphraseGate.sign`). Um plano, uma confirmacao.
     public var sign: @Sendable (SigningPlan) async -> RenewSignResult
@@ -374,7 +376,7 @@ public struct RenewCreatePrep: Sendable {
     /// Re-auditoria de 16/12/2026, N4: o que a revisao MOSTROU deste bloco (`markShown`), guardado no proprio bloco e levado
     /// pelas remontagens (`refreshCreatesAll`, `carryingShown`). A comparacao (`changedSinceShown`) e sempre contra ele, e ele
     /// so muda quando a revisao e mostrada de novo: o teto de 25% do custo nunca sobe a cada toque.
-    public var shown: RenewReviewShown?
+    public internal(set) var shown: RenewReviewShown?
 
     /// A revisao mostrou este bloco agora. `pending`: as linhas que ela mostrava esperando a prova (sem plano ainda).
     public mutating func markShown(pending: [RenewCreate] = []) {
@@ -458,7 +460,12 @@ public actor RenewReadyMemo {
 
 /// As razoes das trocas que o condutor tira sem criar a ordem nova (pela antiga minuscula), visiveis a gravacao do app DENTRO
 /// da mesma gravacao que tira o registro (`deps.update`): o app grava o aviso persistente junto, no mesmo `persist`, e nada se
-/// perde se o app fechar logo depois (pedido de 16/12/2026). Vazio: retirada sem aviso (nada foi cancelado).
+/// perde se o app fechar logo depois (pedido de 16/12/2026). Tambem a retirada do cancelamento nunca transmitido. Vazio:
+/// gravacao sem retirada com aviso (a ordem nova criada, o registro novo).
+///
+/// O app le `current` NA tarefa que chamou `update` (o valor e local da tarefa: um `Task.detached`, uma fila de despacho ou
+/// um `Task {}` de outro ator antes da leitura perdem o valor), e usa so as antigas que a gravacao de fato tirou (presentes
+/// na lista antes do `transform`, ausentes depois): a nota de uma antiga que ficou na lista e ignorada.
 public enum RenewDropNotes {
     @TaskLocal public static var current: [String: String] = [:]
 }
@@ -1154,11 +1161,15 @@ public struct RenewBatchDriver: Sendable {
             let removed = RenewIDsBox()
             let wallet = walletID
             let wanted = Array(neverSent.keys)
+            // Auditoria final de 16/12/2026: o motivo tambem vai a gravacao (`RenewDropNotes`), como nas outras retiradas.
+            let notes = Dictionary(neverSent.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { first, _ in first })
             do {
-                try await deps.update { list in
+                try await RenewDropNotes.$current.withValue(notes) {
+                  try await deps.update { list in
                     let (next, gone) = LimitReplacements.droppingNeverBroadcast(oldOrderIDs: wanted, wallet: wallet, in: list)
                     removed.set(gone)
                     return next
+                  }
                 }
                 for (old, notice) in neverSent {
                     if removed.value.contains(old.lowercased()) { drop[old] = notice } else { status.waiting.append(old) }

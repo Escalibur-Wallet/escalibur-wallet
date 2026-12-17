@@ -337,6 +337,8 @@ extension RenewBatchDriver {
             if prep.unpaired.contains(row) { list.append("unpaired") }
             // Re-auditoria: o que a linha mostra (valor, minimo, moedas, livros) tambem e fato da revisao.
             list.append(identityFact(item.create))
+            // Auditoria final de 16/12/2026: de cada ordem assinada, quem recebe e o prazo (em dias, como a revisao mostra).
+            list += orderFacts(item.plan)
             list.append("tx:\(item.plan.transactions.count)")
             for approval in approvals(item.plan) {
                 list.append("approve:\(Hex.encode(approval.token.bytes)):\(Hex.encode(approval.spender.bytes)):\(approval.amount)")
@@ -351,6 +353,40 @@ extension RenewBatchDriver {
     /// O que a linha mostra na revisao: o valor vendido, o minimo, as moedas e os livros.
     public static func identityFact(_ create: RenewCreate) -> String {
         "row:\(create.amountIn)|\(create.minimumOut)|\(create.sell.id)|\(create.buy.id)|\(create.venue.rawValue)"
+    }
+
+    /// Das ordens que o plano assina (as mensagens EIP-712): quem recebe a compra e o prazo, em dias inteiros a partir da
+    /// montagem (a CoW: `validTo`; a 1inch: a expiracao de `makerTraits`). "order:<receiver>|<dias>d".
+    public static func orderFacts(_ plan: SigningPlan) -> [String] {
+        plan.transactions.compactMap { $0 as? EIP712ValidatedMessage }.compactMap { message -> String? in
+            let m = message.typedData.message
+            func text(_ key: String) -> String? {
+                switch m[key] { case .string(let v)?, .number(let v)?: return v; default: return nil }
+            }
+            guard let receiver = text("receiver")?.lowercased() else { return nil }
+            let deadline: UInt64
+            if let validTo = text("validTo").flatMap({ UInt64($0) }) {
+                deadline = validTo
+            } else if let traits = text("makerTraits").flatMap({ BigUInt(decimal: $0) }) {
+                deadline = OneInchProtocol.expiration(ofTraits: traits)
+            } else {
+                return "order:\(receiver)|?"
+            }
+            let days = Int(((Double(deadline) - plan.createdAt.timeIntervalSince1970) / 86_400).rounded())
+            return "order:\(receiver)|\(days)d"
+        }.sorted()
+    }
+
+    /// A ordem de uma linha que a revisao mostrava pendente pode entrar sem revisao nova: quem recebe e o dono (a CoW) ou o
+    /// FeeTaker da 1inch (que repassa ao dono), e o prazo e o da linha (`validFor`, em dias; a gemea, o da que fica).
+    static func pendingOrderFactAllowed(_ fact: String, create: RenewCreate) -> Bool {
+        let body = fact.dropFirst("order:".count).split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        guard body.count == 2 else { return false }
+        let owner = (try? EVMEngineSupport.account(create.account, chain: create.chain))?.address
+        let allowed = [owner.map { "0x" + Hex.encode($0.bytes) }, "0x" + Hex.encode(OneInchProtocol.feeTaker.bytes)].compactMap { $0 }
+        guard allowed.contains(body[0]) else { return false }
+        guard let validFor = create.validFor else { return body[1] != "?" }
+        return body[1] == "\(Int((validFor / 86_400).rounded()))d"
     }
 
     /// Uma autorizacao (`approve`) que o plano assina: o token, o contrato autorizado e o valor exato.
@@ -375,7 +411,7 @@ extension RenewBatchDriver {
     /// `pendingShown`: as linhas que a revisao mostrava esperando a prova (sem plano ainda): entram so sem aviso nenhum, com
     /// uma transacao so e sem autorizacao. F4: uma linha que a revisao mostrava montada e sumiu, ou o custo maximo do bloco
     /// acima do teto mostrado (`shownFee` do custo da revisao), tambem e revisao nova.
-    public static func reviewDiffers(_ fresh: RenewCreatePrep, shown: [String: [String]], pendingShown: Set<String>) -> Bool {
+    static func reviewDiffers(_ fresh: RenewCreatePrep, shown: [String: [String]], pendingShown: Set<String>) -> Bool {
         reviewDiffers(fresh, shown: shown, pendingShown: Dictionary(pendingShown.map { ($0.lowercased(), "") }, uniquingKeysWith: { a, _ in a }))
     }
 
@@ -383,7 +419,7 @@ extension RenewBatchDriver {
     /// revisao nova so com o que ela mostrava, o numero de transacoes das ordens dela (uma; duas nas duas) e, nas duas, a
     /// marca de "as duas podem executar" (que a revisao pede para toda linha nas duas). Qualquer outro fato (aviso,
     /// autorizacao, outro valor) traz a revisao de volta.
-    public static func reviewDiffers(_ fresh: RenewCreatePrep, shown: [String: [String]], pendingShown: [String: String]) -> Bool {
+    static func reviewDiffers(_ fresh: RenewCreatePrep, shown: [String: [String]], pendingShown: [String: String]) -> Bool {
         var facts = reviewFacts(fresh)
         let cost = facts.removeValue(forKey: reviewCostKey)?.first.flatMap { BigUInt(decimal: $0) } ?? BigUInt()
         if let shownCost = shown[reviewCostKey]?.first.flatMap({ BigUInt(decimal: $0) }) {
@@ -399,6 +435,8 @@ extension RenewBatchDriver {
                 var expected = [identityFact(create), "tx:\(newOrders(create))"]
                 if !identity.isEmpty, identity != identityFact(create) { return true }
                 var rest = list
+                guard rest.filter({ $0.hasPrefix("order:") }).allSatisfy({ pendingOrderFactAllowed($0, create: create) }) else { return true }
+                rest.removeAll { $0.hasPrefix("order:") }
                 if create.venue == .both {
                     guard rest.contains(where: { $0.hasPrefix("ack:") }) else { return true }
                     rest.removeAll { $0.hasPrefix("ack:") }

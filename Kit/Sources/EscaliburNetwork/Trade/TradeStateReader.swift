@@ -96,6 +96,40 @@ public actor TradeStateReader {
         return try await JSONRPC.call(provider.baseURL, method: method, params: params, as: type, client: client)
     }
 
+    /// Varias chamadas num POST so a este provedor (`JSONRPC.batch`), com a rede conferida como em `rpc`. Lembra quem
+    /// recusou o lote ou aceitou (`batchSupport`), por provedor, nesta abertura do app.
+    func rpcBatch(_ provider: ProviderPool.Provider, chain: Chain, _ calls: [(method: String, params: [JSONValue])]) async throws -> JSONRPC.BatchReply {
+        let key = chain.id + "|" + provider.baseURL.absoluteString
+        if !verified.contains(key) {
+            let id = try await JSONRPC.call(provider.baseURL, method: "eth_chainId", params: [], as: String.self, client: client)
+            guard let value = BigUInt(hex: id), value == BigUInt(chain.evmChainID ?? 0) else { throw TradeStateError.wrongChainID(provider.name) }
+            verified.insert(key)
+        }
+        let reply = try await JSONRPC.batch(provider.baseURL, calls: calls, client: client)
+        batchSupport[key] = reply != .unsupported
+        return reply
+    }
+
+    /// Quem aceitou (true) ou recusou (false) o lote JSON-RPC, por rede e provedor. Sem entrada: nao perguntado ainda.
+    private var batchSupport: [String: Bool] = [:]
+
+    /// Todos os provedores de leitura desta rede ja aceitaram o lote (e nenhum recusou). Os que nunca foram perguntados sao
+    /// perguntados agora, com um lote de duas alturas (um POST cada, uma vez por abertura do app).
+    func batchesSupported(_ chain: Chain) async -> Bool {
+        let providers = readProviders(chain)
+        guard !providers.isEmpty else { return false }
+        for provider in providers {
+            let key = chain.id + "|" + provider.baseURL.absoluteString
+            if let known = batchSupport[key] {
+                if !known { return false }
+                continue
+            }
+            let probe = try? await rpcBatch(provider, chain: chain, [("eth_blockNumber", []), ("eth_blockNumber", [])])
+            guard case .answers? = probe else { return false }
+        }
+        return true
+    }
+
     /// Os disjuntores das leituras desta instancia, um por conjunto de provedores: o 429 de uma leitura vale para as
     /// seguintes (o leitor compartilhado do app junta a cotacao e o plano).
     private var pools: [String: ProviderPool] = [:]

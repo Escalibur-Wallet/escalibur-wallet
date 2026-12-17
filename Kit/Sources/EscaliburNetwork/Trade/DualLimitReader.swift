@@ -159,6 +159,21 @@ actor OneInchProofCache {
     private var walks: [String: Task<[String], any Error>] = [:]
     private var reads: [String: Task<[[JSONValue]], any Error>] = [:]
     private static let limit = 4_096
+    /// Auditoria final de 16/12/2026: os elos (hash e pai) de cada bloco ja lidos e iguais nas duas fontes, pelo numero. A
+    /// caminhada que falhou no meio (uma fonte atras, o limite do RPC) recomeca de onde parou na proxima tentativa. O elo
+    /// guardado nunca prova nada sozinho: a caminhada confere a ligacao de N para tras, e a que nao liga apaga os elos dela.
+    private var links: [String: OneInchBlockLink] = [:]
+
+    func link(_ key: String) -> OneInchBlockLink? { links[key] }
+
+    func keep(_ key: String, _ link: OneInchBlockLink) {
+        if links.count >= Self.limit * 4 { links.removeAll() }
+        links[key] = link
+    }
+
+    func forget(_ keys: [String]) {
+        for key in keys { links[key] = nil }
+    }
 
     /// A cadeia abaixo de um bloco: a guardada, a que ja esta sendo lida, ou `walk` (guardada so se deu certo).
     func ancestors(_ key: String, walk: @escaping @Sendable () async throws -> [String]) async throws -> [String] {
@@ -211,6 +226,9 @@ protocol OneInchProofReading: Sendable {
     /// O guardado do que nao muda (`OneInchProofCache`) e o prefixo das chaves (a rede, o contrato, os topicos). nil: sem.
     var proofCache: OneInchProofCache? { get }
     var proofCacheKey: String { get }
+    /// Quantos blocos antes do do cancelamento sao lidos pelo hash (auditoria final de 16/12/2026): `batchWindow` quando todo
+    /// provedor de leitura da rede aceita o lote JSON-RPC (a altura e a faixa na mesma resposta), senao `recentWindow`.
+    func recentWindow(_ chain: Chain) async -> UInt64
     /// Os `OrderFilled` do contrato da 1inch entre `from` e `to` (inclusive), em cada fonte.
     func orderFilledLogs(from: UInt64, to: UInt64) async throws -> [[JSONValue]]
     /// Os `OrderFilled` do contrato da 1inch no bloco com este hash (EIP-234), em cada fonte.
@@ -220,6 +238,7 @@ protocol OneInchProofReading: Sendable {
 extension OneInchProofReading {
     var proofCache: OneInchProofCache? { nil }
     var proofCacheKey: String { "" }
+    func recentWindow(_ chain: Chain) async -> UInt64 { OneInchCancelProver.recentWindow(chain) }
 }
 
 /// A prova do cancelamento da 1inch, sem estado historico (revisao de 07/12/2026). O cancelamento (`cancelOrders`, os bits 0
@@ -253,6 +272,10 @@ enum OneInchCancelProver {
         default: return 150
         }
     }
+    /// Auditoria final de 16/12/2026: a janela pelo hash quando a faixa numerada vem no lote JSON-RPC com as duas alturas
+    /// (`eth_blockNumber`, `eth_getLogs`, `eth_blockNumber` num POST so). Na Arbitrum, a janela de 256 com as duas fontes e os
+    /// logs de cada bloco custava perto de mil chamadas na primeira prova, e o limite dos RPCs publicos a deixava esperando.
+    static let batchWindow: UInt64 = 64
     /// Quantas leituras de bloco (ou de logs de um bloco) ao mesmo tempo.
     static let readWidth = 6
 
@@ -285,7 +308,7 @@ enum OneInchCancelProver {
         guard atBase.count >= 2, atBase.allSatisfy({ $0 == baseHash.lowercased() }) else { throw TradeStateError.badResponse("bloco da base") }
         guard receipt.number - baseNumber <= maxSpan else { throw TradeStateError.badResponse("faixa longa demais") }
         // F2: os blocos recentes (de `recent` ate N - 1) e N pelo hash; os mais antigos (de B0 + 1 ate `recent` - 1) por faixa.
-        let window = recentWindow(chain)
+        let window = await reading.recentWindow(chain)
         let recent = max(baseNumber + 1, receipt.number > window ? receipt.number - window : 0)
         if recent > baseNumber + 1 {
             var from = baseNumber + 1
@@ -345,25 +368,37 @@ enum OneInchCancelProver {
                           baseHash: String? = nil) async throws -> [String] {
         guard from < receipt.number else { return [] }
         let key = "\(reading.proofCacheKey)|\(receipt.blockHash)|\(from)|\(baseHash ?? "")"
+        let cache = reading.proofCache
+        let prefix = reading.proofCacheKey
         let walk: @Sendable () async throws -> [String] = {
             let numbers = Array(from...receipt.number)
-            let links = try await concurrently(numbers) { number -> OneInchBlockLink in
+            let linkKeys = numbers.map { "\(prefix)|link|\($0)" }
+            // O elo de cada bloco: o guardado de uma tentativa anterior, ou lido agora (e guardado com as fontes iguais).
+            let links = try await concurrently(Array(zip(numbers, linkKeys))) { number, linkKey -> OneInchBlockLink in
+                if let kept = await cache?.link(linkKey) { return kept }
                 let answers = try await reading.blockLinks(number)
                 guard answers.count >= 2, Set(answers).count == 1, let link = answers.first,
                       link.parent.hasPrefix("0x"), Hex.decode(String(link.parent.dropFirst(2)))?.count == 32
                 else { throw TradeStateError.badResponse("blocos do cancelamento") }
+                await cache?.keep(linkKey, link)
                 return link
             }
             guard links.count == numbers.count else { throw TradeStateError.badResponse("blocos do cancelamento") }
             var expected = receipt.blockHash.lowercased()
             for link in links.reversed() {
-                guard link.hash == expected else { throw TradeStateError.badResponse("blocos do cancelamento") }
+                guard link.hash == expected else {
+                    await cache?.forget(linkKeys)
+                    throw TradeStateError.badResponse("blocos do cancelamento")
+                }
                 expected = link.parent
             }
-            if let baseHash, links.first?.parent != baseHash { throw TradeStateError.badResponse("bloco da base") }
+            if let baseHash, links.first?.parent != baseHash {
+                await cache?.forget(linkKeys)
+                throw TradeStateError.badResponse("bloco da base")
+            }
             return links.dropLast().map(\.hash)
         }
-        guard let cache = reading.proofCache else { return try await walk() }
+        guard let cache else { return try await walk() }
         return try await cache.ancestors(key, walk: walk)
     }
 
@@ -548,8 +583,15 @@ struct LiveOneInchProof: OneInchProofReading {
         }.map(\.1)
     }
 
-    /// Re-auditoria de 16/12/2026 (F2): a faixa numerada so vale da fonte que ja esta em `to`: a altura dela lida logo antes e
-    /// logo depois dos logs, no mesmo provedor, e as duas pelo menos `to` (`rangeCovered`). Atras, erro, e a prova espera.
+    func recentWindow(_ chain: Chain) async -> UInt64 {
+        await reader.batchesSupported(chain) ? OneInchCancelProver.batchWindow : OneInchCancelProver.recentWindow(chain)
+    }
+
+    /// Re-auditoria de 16/12/2026 (F2) e auditoria final: a faixa numerada so vale da fonte que ja esta em `to`. Primeiro o
+    /// lote JSON-RPC (`eth_blockNumber`, `eth_getLogs`, `eth_blockNumber` num POST so, as tres respostas com os ids deste
+    /// lote), as duas alturas pelo menos `to`. O provedor que responde que nao aceita lote (um erro, nao um prazo) le as tres
+    /// em separado, e ai a altura tem de passar de `to` pela janela inteira da rede (`fallbackCovered`). Atras, erro, e a
+    /// prova espera.
     func orderFilledLogs(from: UInt64, to: UInt64) async throws -> [[JSONValue]] {
         let chain = self.chain, reader = self.reader
         var filter: [String: JSONValue] = ["fromBlock": .string("0x" + String(from, radix: 16)), "toBlock": .string("0x" + String(to, radix: 16))]
@@ -557,17 +599,40 @@ struct LiveOneInchProof: OneInchProofReading {
         filter["topics"] = .array(topics)
         let query = filter
         return try await reader.collect(reader.readProviders(chain), count: 2, what: "eth_getLogs") { provider in
+            let reply = try await reader.rpcBatch(provider, chain: chain, [("eth_blockNumber", []), ("eth_getLogs", [.object(query)]),
+                                                                          ("eth_blockNumber", [])])
+            if case .answers(let answers) = reply {
+                return try Self.batchedLogs(answers, to: to)
+            }
             let before = try TradeStateReader.hex(try await reader.rpc(provider, chain: chain, "eth_blockNumber", [], as: String.self)).uint64 ?? 0
             let found = try await reader.rpc(provider, chain: chain, "eth_getLogs", [.object(query)], as: [JSONValue].self)
             let after = try TradeStateReader.hex(try await reader.rpc(provider, chain: chain, "eth_blockNumber", [], as: String.self)).uint64 ?? 0
-            guard Self.rangeCovered(heights: [before, after], to: to) else { throw TradeStateError.badResponse("fonte atras da faixa") }
+            guard Self.fallbackCovered(heights: [before, after], to: to, chain: chain) else {
+                throw TradeStateError.badResponse("fonte atras da faixa")
+            }
             return found
         }.map(\.1)
+    }
+
+    /// As tres respostas do lote: a altura antes, os logs, a altura depois; as duas alturas pelo menos `to`.
+    static func batchedLogs(_ answers: [JSONValue], to: UInt64) throws -> [JSONValue] {
+        guard answers.count == 3, let before = answers[0].stringValue.flatMap({ BigUInt(hex: $0)?.uint64 }),
+              let found = answers[1].arrayValue, let after = answers[2].stringValue.flatMap({ BigUInt(hex: $0)?.uint64 })
+        else { throw TradeStateError.badResponse("eth_getLogs") }
+        guard rangeCovered(heights: [before, after], to: to) else { throw TradeStateError.badResponse("fonte atras da faixa") }
+        return found
     }
 
     /// A fonte estava em `to` (ou depois) antes e depois da leitura da faixa.
     static func rangeCovered(heights: [UInt64], to: UInt64) -> Bool {
         !heights.isEmpty && heights.allSatisfy { $0 >= to }
+    }
+
+    /// Sem lote, as alturas em pedidos separados: a fonte tem de estar a janela inteira da rede depois de `to`
+    /// (`OneInchCancelProver.recentWindow`), a mesma margem que a prova lia pelo hash antes do lote.
+    static func fallbackCovered(heights: [UInt64], to: UInt64, chain: Chain) -> Bool {
+        let (margin, overflow) = to.addingReportingOverflow(OneInchCancelProver.recentWindow(chain))
+        return !overflow && rangeCovered(heights: heights, to: margin)
     }
 
     func orderFilledLogs(blockHash: String) async throws -> [[JSONValue]] {

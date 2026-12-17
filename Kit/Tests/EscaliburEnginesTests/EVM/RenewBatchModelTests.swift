@@ -555,6 +555,9 @@ final class RBMWorld: @unchecked Sendable {
 
     // MARK: Gravacao (a lista cifrada do app)
 
+    /// As antigas tiradas sem a nova, com o motivo que a gravacao recebeu.
+    var droppedNotes: [String: String] = [:]
+
     func write(_ transform: ([LimitRenewal]) -> [LimitRenewal]) throws {
         try locked {
             writes += 1
@@ -572,6 +575,8 @@ final class RBMWorld: @unchecked Sendable {
                 let old = String(removed.dropFirst(LimitRenewal.replacementPrefix.count)).lowercased()
                 let created = orders.values.contains { !$0.isOld && $0.rowID == rowOfOld[old] && $0.postedAt != nil }
                 if !created { removedWithoutCreate.append(old) }
+                // Auditoria final: o motivo da retirada chega a gravacao (`RenewDropNotes`), na mesma tarefa.
+                if !created, let note = RenewDropNotes.current[old] { droppedNotes[old] = note }
             }
             effect("gravacao \(writes): \(before.count) -> \(list.count) registros \(summary(list))")
         }
@@ -2047,6 +2052,8 @@ struct RenewBatchModelTests {
             Self.expectClean(run, "morte depois da gravacao, \(kind)")
             let wanted = kind == .pair ? CancellationWait.pairNeverBroadcastNotice : CancellationWait.neverBroadcastNotice
             #expect(run.notices.contains { $0.1 == wanted }, Comment(rawValue: Self.report(run, "aviso \(kind)")))
+            // A retirada do nunca transmitido leva o motivo na propria gravacao (o aviso persistente do app).
+            #expect(run.world.droppedNotes.values.contains(wanted), Comment(rawValue: Self.report(run, "nota \(kind)")))
         }
     }
 

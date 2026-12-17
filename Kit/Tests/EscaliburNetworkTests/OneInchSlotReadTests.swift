@@ -73,6 +73,13 @@ struct OneInchCancelProofTests {
         var hashReads: [String] = []
         var proofCache: OneInchProofCache?
         var proofCacheKey: String { "teste" }
+        /// A janela pelo hash que a fonte pede (nil: a da rede). Auditoria final: com o lote JSON-RPC, `batchWindow`.
+        var window: UInt64?
+        func recentWindow(_ chain: Chain) async -> UInt64 { window ?? OneInchCancelProver.recentWindow(chain) }
+        /// Blocos cujo elo falha uma vez (a caminhada que para no meio).
+        var failLinksOnce: Set<UInt64> = []
+        /// Blocos que as duas fontes dao com outro hash (outra cadeia, iguais entre si).
+        var otherChain: Set<UInt64> = []
 
         /// O hash sintetico do bloco `number` (o do cancelamento e `cancelHash`).
         /// A base com outro pai (o bloco B0 + 1 nao liga a ela).
@@ -89,8 +96,14 @@ struct OneInchCancelProofTests {
         let lock = NSLock()
 
         func blockLinks(_ number: UInt64) async throws -> [OneInchBlockLink] {
-            lock.withLock { linksRead.append(number) }
-            let link = OneInchBlockLink(hash: hash(number), parent: hash(number - 1))
+            let fail = lock.withLock { () -> Bool in
+                linksRead.append(number)
+                return failLinksOnce.remove(number) != nil
+            }
+            if fail { throw TradeStateError.badResponse("limite") }
+            let link = lock.withLock { otherChain.contains(number) }
+                ? OneInchBlockLink(hash: "0x" + String(repeating: "ab", count: 32), parent: hash(number - 1))
+                : OneInchBlockLink(hash: hash(number), parent: hash(number - 1))
             let other = forkedLinks.contains(number) ? OneInchBlockLink(hash: hash(number), parent: "0x" + String(repeating: "f0", count: 32)) : link
             return [link, other]
         }
@@ -202,6 +215,73 @@ struct OneInchCancelProofTests {
         fake.disagreeOnce = true
         await #expect(throws: (any Error).self) { _ = try await Self.outcome(fake) }
         #expect(try await Self.outcome(fake) == .filledFirst)
+    }
+
+    @Test("Auditoria final: com o lote JSON-RPC a janela pelo hash e curta (64), e a caminhada que parou recomeca de onde parou")
+    func batchWindowAndPartialWalk() async throws {
+        func far() -> Fake {
+            let fake = Fake()
+            fake.receipts = [OneInchCancelReceipt(number: 3_500, blockHash: Self.cancelHash), OneInchCancelReceipt(number: 3_500, blockHash: Self.cancelHash)]
+            fake.hashes[3_500] = [Self.cancelHash, Self.cancelHash]
+            fake.heights = [3_500, 3_500]
+            return fake
+        }
+        // Arbitrum sem lote: a janela larga (256 blocos pelo hash, com as duas fontes).
+        let wide = far()
+        #expect(try await Self.outcome(wide, chain: .arbitrum) == .cancelledFirst)
+        #expect(wide.linksRead.count == 257)
+        // Com o lote: 64, e a faixa numerada vai ate N - 65.
+        let narrow = far()
+        narrow.window = OneInchCancelProver.batchWindow
+        #expect(try await Self.outcome(narrow, chain: .arbitrum) == .cancelledFirst)
+        #expect(narrow.linksRead.count == 65)
+        #expect(narrow.ranges.last?.1 == 3_500 - 65)
+        // A caminhada que falha num bloco: a segunda tentativa le so o que faltou (os elos lidos ficaram guardados).
+        let partial = far()
+        partial.window = OneInchCancelProver.batchWindow
+        partial.proofCache = OneInchProofCache()
+        partial.failLinksOnce = [3_460]
+        await #expect(throws: (any Error).self) { _ = try await Self.outcome(partial, chain: .arbitrum) }
+        let first = partial.linksRead.count
+        #expect(try await Self.outcome(partial, chain: .arbitrum) == .cancelledFirst)
+        #expect(partial.linksRead.count - first < 65)
+        // Elos guardados que nao ligam (outra cadeia): apagados, e a proxima tentativa le tudo de novo.
+        let forked = far()
+        forked.window = OneInchCancelProver.batchWindow
+        forked.proofCache = OneInchProofCache()
+        forked.otherChain = [3_470]
+        await #expect(throws: (any Error).self) { _ = try await Self.outcome(forked, chain: .arbitrum) }
+        forked.otherChain = []
+        let before = forked.linksRead.count
+        #expect(try await Self.outcome(forked, chain: .arbitrum) == .cancelledFirst)
+        #expect(forked.linksRead.count - before == 65)
+    }
+
+    @Test("Auditoria final: o lote JSON-RPC so vale com os ids dele; a recusa do lote volta como nao aceito; as alturas cobrem a faixa")
+    func jsonRPCBatch() throws {
+        func data(_ text: String) -> Data { Data(text.utf8) }
+        let ids = [7, 8, 9]
+        // Fora de ordem, cada id uma vez: na ordem das chamadas.
+        let ok = try JSONRPC.batchAnswers(data(#"[{"id":9,"result":"0x20"},{"id":7,"result":"0x1f"},{"id":8,"result":[]}]"#), ids: ids)
+        #expect(ok == .answers([.string("0x1f"), .array([]), .string("0x20")]))
+        // Id de fora, repetido, faltando: erro (nunca respostas de outro pedido).
+        #expect(throws: (any Error).self) { try JSONRPC.batchAnswers(data(#"[{"id":7,"result":"0x1"},{"id":8,"result":[]},{"id":10,"result":"0x1"}]"#), ids: ids) }
+        #expect(throws: (any Error).self) { try JSONRPC.batchAnswers(data(#"[{"id":7,"result":"0x1"},{"id":7,"result":"0x1"},{"id":9,"result":"0x1"}]"#), ids: ids) }
+        #expect(throws: (any Error).self) { try JSONRPC.batchAnswers(data(#"[{"id":7,"result":"0x1"},{"id":8,"result":[]}]"#), ids: ids) }
+        // A recusa do lote: um erro no lugar da lista, ou so erros.
+        #expect(try JSONRPC.batchAnswers(data(#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"batch not supported"}}"#), ids: ids) == .unsupported)
+        #expect(try JSONRPC.batchAnswers(data(#"[{"id":7,"error":{"code":-32600,"message":"no"}},{"id":8,"error":{"code":-32600,"message":"no"}}]"#), ids: ids) == .unsupported)
+        // Uma chamada com erro e as outras respondidas: o erro dela.
+        #expect(throws: JSONRPC.RPCError.self) { try JSONRPC.batchAnswers(data(#"[{"id":7,"result":"0x1"},{"id":8,"error":{"code":-32005,"message":"range"}},{"id":9,"result":"0x1"}]"#), ids: ids) }
+        // As alturas do lote: as duas pelo menos `to`.
+        #expect(try LiveOneInchProof.batchedLogs([.string("0x64"), .array([]), .string("0x65")], to: 100) == [])
+        #expect(throws: (any Error).self) { try LiveOneInchProof.batchedLogs([.string("0x63"), .array([]), .string("0x65")], to: 100) }
+        #expect(throws: (any Error).self) { try LiveOneInchProof.batchedLogs([.string("0x64"), .string("x"), .string("0x65")], to: 100) }
+        // Sem lote: a fonte tem de estar a janela inteira da rede depois de `to`.
+        let margin = OneInchCancelProver.recentWindow(.arbitrum)
+        #expect(!LiveOneInchProof.fallbackCovered(heights: [100 + margin - 1, 100 + margin], to: 100, chain: .arbitrum))
+        #expect(LiveOneInchProof.fallbackCovered(heights: [100 + margin, 100 + margin], to: 100, chain: .arbitrum))
+        #expect(!LiveOneInchProof.fallbackCovered(heights: [.max, .max], to: .max - 1, chain: .arbitrum))
     }
 
     @Test("F2: o que nao muda (logs pelo hash, a cadeia abaixo de N) e lido uma vez para as ordens do mesmo cancelamento")
