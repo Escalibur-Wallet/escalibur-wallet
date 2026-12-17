@@ -256,8 +256,7 @@ class RetratoDaTroca(json: JSONObject) {
     }
 
     class Resultado(val id: String?, val explorador: String, val url: String?, val situacao: String, val detalhe: String?, val ordem: Boolean,
-                    val parcial: Boolean = false, val primeiraLeituraMs: Long = 2_000, val leituraMs: Long = 4_000,
-                    val autorizacaoQueFicou: LinhaDaAutorizacao? = null)
+                    val parcial: Boolean = false, val primeiraLeituraMs: Long = 2_000, val leituraMs: Long = 4_000)
     class Andamento(val estado: String, val fracao: Double, val recebido: String, val garantido: String)
 
     val frases: Frases? = e.optJSONObject("frases")?.let(::Frases)
@@ -269,8 +268,7 @@ class RetratoDaTroca(json: JSONObject) {
     val revisao: Revisao? = e.optJSONObject("revisao")?.let(::Revisao)
     val resultado: Resultado? = e.optJSONObject("resultado")?.let {
         Resultado(it.opcional("id"), it.getString("explorador"), it.opcional("url"), it.getString("situacao"), it.opcional("detalhe"), it.getBoolean("ordem"),
-                  it.optBoolean("parcial"), it.optLong("primeiraLeituraMs", 2_000), it.optLong("leituraMs", 4_000),
-                  it.optJSONObject("autorizacaoQueFicou")?.let(::LinhaDaAutorizacao))
+                  it.optBoolean("parcial"), it.optLong("primeiraLeituraMs", 2_000), it.optLong("leituraMs", 4_000))
     }
     val andamento: Andamento? = e.optJSONObject("andamento")?.let {
         Andamento(it.getString("estado"), it.getDouble("fracao"), it.getString("recebido"), it.getString("garantido"))
@@ -346,7 +344,7 @@ class ControleDaTroca(val alvo: String) {
     private val fila = Mutex()
 
     /** As que vao a rede: fora da fila, para nao segurar a digitacao. */
-    private val longas = setOf("troca.cotar", "troca.revisar", "troca.remontar", "troca.cancelar", "troca.retirar", "troca.retransmitir", "troca.acompanhar", "troca.lerSaldo")
+    private val longas = setOf("troca.cotar", "troca.revisar", "troca.remontar", "troca.cancelar", "troca.retransmitir", "troca.acompanhar", "troca.lerSaldo")
 
     suspend fun chamar(metodo: String, corpo: JSONObject = JSONObject()): Boolean = try {
         corpo.put("alvo", alvo)
@@ -466,8 +464,6 @@ class LinhaDaOrdem(j: JSONObject) {
     /** A etiqueta e a frase da guardada: recusada de vez pela CoW, ou sem confirmacao. */
     val etiquetaDaGuardada: String? = j.opcional("etiquetaDaGuardada")
     val notaDaGuardada: String? = j.opcional("notaDaGuardada")
-    /** A recusada pela CoW: a autorizacao que ela usa, para o "Retirar autorização" ao lado do cancelar na cadeia (como no iOS). */
-    val retirarAutorizacao: LinhaDaAutorizacao? = j.optJSONObject("retirarAutorizacao")?.let(::LinhaDaAutorizacao)
     /** A ordem dupla: com quem divide a venda, ou que a irma executou primeiro. */
     val notaDoLivro: String? = j.opcional("notaDoLivro")
     val perdeuParaIrma: Boolean = j.optBoolean("perdeuParaIrma")
@@ -553,15 +549,3 @@ object ControleDasOrdens {
     fun reler() { pedido++ }
 }
 
-/** Uma autorizacao que esta valendo (cartao da troca que falhou, da ordem que saiu e da ordem recusada), como o `TradeAllowance` do iOS. */
-class LinhaDaAutorizacao(j: JSONObject) {
-    val id: String = j.getString("id")
-    val valor: String = j.getString("valor")
-    val contrato: String = j.getString("contrato")
-    /** Item 4: a reducao ao que as ordens abertas usam (o valor que fica); nulo na retirada a zero. */
-    val manter: String? = j.opcional("manter")
-    /** "Retirar", "Reduzir", "Autorizar" ou nulo (nada a fazer). */
-    val acao: String? = j.opcional("acao")
-    /** C3: a volta das ordens abertas que ficaram sem autorizacao (a reducao do USDT em que so o approve(0) entrou). */
-    val restaura: Boolean = j.optBoolean("restaura", false)
-}

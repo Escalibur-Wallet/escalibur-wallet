@@ -492,9 +492,6 @@ private fun ColumnScope.Enviada(controle: ControleDaTroca, r: RetratoDaTroca, fr
             if (!trocaImediata) {
                 Text(frases.mensagemDoFeito, style = estilo(Tipo.corpo), color = Paleta.tintaSuave, textAlign = TextAlign.Center,
                      modifier = Modifier.padding(top = Espaco.xs))
-                // C3: a reducao em duas transacoes deixou as ordens abertas sem autorizacao; o cartao leva a volta ao valor exato
-                // delas. A oferta de retirar ou reduzir a que sobra saiu do app (decisao do dono, 17/12/2026).
-                resultado?.autorizacaoQueFicou?.takeIf { it.restaura }?.let { ficou -> CartaoDaAutorizacaoQueFicou(ficou) }
                 // A dupla que ficou so na CoW: a 1inch recusou a parte dela, ou nao respondeu com certeza (como no iOS).
                 r.notaDaEnviada?.let {
                     Text(it, style = estilo(Tipo.nota), color = Paleta.cautela, textAlign = TextAlign.Center, modifier = Modifier.padding(top = Espaco.sm))

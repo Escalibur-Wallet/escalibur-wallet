@@ -48,6 +48,10 @@ final class Ordens: @unchecked Sendable {
     private var umInchSemRespostaAgora = false
     /// Build 28 (FIX 4 do Kit, como no iOS): as redes cuja lista da 1inch falhou na ultima leitura.
     private var umInchFalhouAgora = Set<String>()
+    /// Auditoria de 17/12/2026, M3 (como no iOS): as redes que responderam na ultima leitura (a desligada nao e lida), e as
+    /// trocas soltas com parte na 1inch cuja faixa foi lida fechada nas duas fontes (`oneInchSlotStateStrict`).
+    private var redesLidasAgora = Set<String>()
+    private var faixasFechadas = Set<String>()
     /// As ordens assinadas que a CoW disse ter recusado: a lista dela nao as mostra, e o cancelamento
     /// na cadeia precisa delas (auditoria de 03/11/2026).
     private var assinadas: [String: OpenOrder] = [:]
@@ -558,6 +562,7 @@ final class Ordens: @unchecked Sendable {
             semResposta = falharam.sorted { (posicao[$0.id] ?? .max) < (posicao[$1.id] ?? .max) }
             umInchSemRespostaAgora = umInchSemResposta
             umInchFalhouAgora = Set(leituras.filter { $0.1.oneInchListFailed }.map(\.0.id))
+            redesLidasAgora = Set(leituras.map(\.0.id)).subtracting(falharam.map(\.id))
             // M3 e L7 (como no iOS): as redes que nao responderam, e a rede em que a carteira usa a 1inch e a lista dela nunca
             // respondeu nesta sessao, contam como nao lidas.
             let usaUmInch = carteira.oneInchChains ?? []
@@ -571,6 +576,7 @@ final class Ordens: @unchecked Sendable {
             return antesDoFim
         }
         if let antesDoFim { avisarSeMudou(antesDoFim) }
+        await lerFaixasDasSoltas(carteira)
         // A oferta de reduzir ou remover a autorizacao que ficou acima das ordens abertas saiu do app (decisao do dono,
         // 17/12/2026): nenhuma leitura da autorizacao aqui.
         // M4: abrir a lista de ordens tambem confere as trocas em curso (a pergunta vem pela mesma da abertura). Bug hunt 2: sem
@@ -625,9 +631,6 @@ final class Ordens: @unchecked Sendable {
         /// A etiqueta e a frase da guardada (`SignedOrders.keptLabel`, `keptNote`): recusada de vez, ou sem confirmacao.
         var etiquetaDaGuardada: String? = nil
         var notaDaGuardada: String? = nil
-        /// A recusada pela CoW: a autorizacao que ela usa (o token vendido ao VaultRelayer), para o "Retirar autorização" ao
-        /// lado do cancelar na cadeia (M4, 08/12/2026, como no iOS). nil nas outras e na carteira que so acompanha.
-        var retirarAutorizacao: Autorizacoes.Linha? = nil
         /// A ordem dupla: com quem ela divide a venda, ou que a irma executou primeiro (so com prova na rede).
         let notaDoLivro: String?
         let perdeuParaIrma: Bool
@@ -736,30 +739,60 @@ final class Ordens: @unchecked Sendable {
             let moedas = moedasDaSolta(solta)
             // FIX 4 do Kit: "Criar de novo" so com a antiga sabidamente fechada; senao, a nota de conferir, e so "Dispensar".
             let fechada = antigaFechada(solta)
-            return Solta(id: antiga, titulo: moedas.map { RenovacaoEmLote.tituloDaTroca(solta.record, venda: $0.1, compra: $0.2) }
-                             ?? RenovacaoEmLote.tituloDaTroca(solta.record),
+            // L4 e L2 do Kit (como no iOS): a da ordem que venceu (sem troca), a encerrada e a ainda aberta (`replacementStillOpen`)
+            // ja dizem o que houve no motivo: sem a nota de conferir.
+            let jaDiz = solta.record.replacement == nil || solta.oldState == RenewOldOrderState.ended.rawValue
+                || solta.oldState == RenewOldOrderState.open.rawValue
+            return Solta(id: antiga, titulo: moedas.map { RenovacaoEmLote.tituloDaTroca(solta.record, venda: $0.1, compra: $0.2) } ?? RenovacaoEmLote.tituloDaTroca(solta.record),
                          motivo: solta.motivo, vende: moedas.map { Troca.dto($0.1) }, compra: moedas.map { Troca.dto($0.2) },
                          criarDeNovo: moedas != nil && fechada,
-                         confira: fechada ? nil : Textos.t("Confira em Ordens abertas: a ordem antiga pode continuar aberta."))
+                         confira: fechada || jaDiz ? nil : Textos.t("Confira em Ordens abertas: a ordem antiga pode continuar aberta."))
         }
     }
 
     /// Build 28 (FIX 4 do Kit, como no iOS): a antiga de uma troca solta esta sabidamente fechada: o estado gravado diz
     /// cancelada ou encerrada, ou a leitura de agora desta carteira, com a rede lida (e a lista da 1inch, na antiga da 1inch ou
     /// do par), nao mostra nem a antiga nem a irma dela. Senao, "Criar de novo" nao aparece (a antiga pode continuar aberta).
+    ///
+    /// Auditoria de 17/12/2026, M3 (como no iOS): `.ended` e executada ou vencida: criar de novo venderia uma segunda vez, e o
+    /// botao nunca aparece. L2: a antiga lida aberta nas duas fontes (`replacementStillOpen`, `.open`) tambem nao. So `.cancelled`
+    /// dispensa a lista. A rede tem de ter respondido nesta leitura; a gemea que fica (`twinOf`) conta como a antiga; e a parte
+    /// da 1inch so conta como fora com a faixa dela fechada nas duas fontes, nunca pela lista da 1inch sozinha.
     static func antigaFechada(_ solta: TrocaSolta) -> Bool {
-        if let estado = solta.oldState, estado == RenewOldOrderState.cancelled.rawValue || estado == RenewOldOrderState.ended.rawValue { return true }
+        if solta.oldState == RenewOldOrderState.cancelled.rawValue { return true }
+        if solta.oldState == RenewOldOrderState.ended.rawValue || solta.oldState == RenewOldOrderState.open.rawValue { return false }
         let registro = solta.record
         guard let troca = registro.replacement else { return false }
-        let ids = Set([troca.oldOrderID, troca.oneInchHash].compactMap { $0?.lowercased() })
-        let comUmInch = troca.oldVenue != .cow || troca.oneInchHash != nil
+        let ids = Set([troca.oldOrderID, troca.oneInchHash, troca.twinOf].compactMap { $0?.lowercased() })
+        let comUmInch = Self.temParteNaUmInch(troca)
         return shared.trava.withLock {
             guard shared.carteiraID == registro.walletID, shared.lidaUmaVez, let lidas = shared.ordens,
-                  shared.naoLidasDesde[registro.chainID] == nil, !(comUmInch && shared.umInchFalhouAgora.contains(registro.chainID)) else { return false }
+                  shared.redesLidasAgora.contains(registro.chainID), shared.naoLidasDesde[registro.chainID] == nil,
+                  !(comUmInch && (shared.umInchFalhouAgora.contains(registro.chainID) || !shared.faixasFechadas.contains(solta.antiga)))
+            else { return false }
             return !lidas.contains { ordem in
                 ordem.chain.id == registro.chainID && (ids.contains(ordem.id.lowercased()) || ids.contains(ordem.siblingID?.lowercased() ?? "\u{0}"))
             }
         }
+    }
+
+    private static func temParteNaUmInch(_ troca: LimitRenewal.Replacement) -> Bool {
+        troca.oldVenue != .cow || troca.oneInchHash != nil
+    }
+
+    /// M3: a faixa da 1inch de cada troca solta com parte na 1inch, lida nas duas fontes (estrita). Aberta, sem resposta, ou sem
+    /// a faixa gravada: fica de fora (sem "Criar de novo"). A fechada nao reabre: so as ainda nao vistas fechadas sao lidas.
+    private func lerFaixasDasSoltas(_ carteira: WalletMeta) async {
+        let soltas = (Sessao.shared.metadata.trocasSoltas ?? []).filter { $0.record.walletID == carteira.id }
+        var fechadas = trava.withLock { faixasFechadas }.intersection(soltas.map(\.antiga))
+        for solta in soltas where !fechadas.contains(solta.antiga) {
+            guard let troca = solta.record.replacement, Self.temParteNaUmInch(troca), solta.oldState != RenewOldOrderState.ended.rawValue,
+                  solta.oldState != RenewOldOrderState.open.rawValue, let faixa = troca.oneInchSlot,
+                  let rede = Chain.all.first(where: { $0.id == solta.record.chainID }), let motor = TradeEngines.engine(for: rede),
+                  let conta = carteira.account(rede) else { continue }
+            if let estado = try? await motor.oneInchSlotStateStrict(account: conta, slot: faixa), estado != .open { fechadas.insert(solta.antiga) }
+        }
+        trava.withLock { if carteiraID == carteira.id { faixasFechadas = fechadas } }
     }
 
     /// Build 28, A2: "Dispensar todas": as linhas que a tela mostrava, da carteira escolhida.
@@ -1057,8 +1090,6 @@ final class Ordens: @unchecked Sendable {
             semConfirmacao: ordem.sources == 0,
             etiquetaDaGuardada: ordem.sources == 0 ? SignedOrders.keptLabel(ordem) : nil,
             notaDaGuardada: ordem.sources == 0 ? SignedOrders.keptNote(ordem) : nil,
-            retirarAutorizacao: ordem.refusedByBook && ordem.sources == 0 && podeAssinar
-                ? SignedOrders.allowance(of: ordem, sell: vende).flatMap { Autorizacoes.guardar($0, rede: ordem.chain, ordens: ordens ?? []) } : nil,
             notaDoLivro: Self.notaDoLivro(ordem), perdeuParaIrma: Self.pedeCancelar(ordem) || ordem.unfunded,
             cancelarAgora: Self.pedeCancelar(ordem), gemea: nil, compra: compra.map(Troca.dto)
         )
@@ -1097,7 +1128,7 @@ extension Ordens.Linha {
             detalhe: detalhe, porNoMinimo: porNoMinimo, preco: preco, precoCurto: precoCurto, vence: vence, fracao: fracao,
             recebido: recebido, falta: falta, criada: criada, onde: onde, podeCancelar: podeCancelar, podeEditar: podeEditar || soRefazer,
             explicacao: explicacao, refazer: refazer, semConfirmacao: semConfirmacao,
-            etiquetaDaGuardada: etiquetaDaGuardada, notaDaGuardada: notaDaGuardada, retirarAutorizacao: retirarAutorizacao, notaDoLivro: notaDoLivro,
+            etiquetaDaGuardada: etiquetaDaGuardada, notaDaGuardada: notaDaGuardada, notaDoLivro: notaDoLivro,
             perdeuParaIrma: perdeuParaIrma, cancelarAgora: cancelarAgora, gemea: gemea,
             notaDoEditar: soRefazer ? LimitRenewOnlyEdit.onlyRenewNote : notaDoEditar, notaDoPar: notaDoPar, compra: compra
         )

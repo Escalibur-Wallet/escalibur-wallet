@@ -23,22 +23,19 @@ final class Troca: @unchecked Sendable {
         case troca(TradeRequest, TradeQuote)
         case limite(LimitOrderRequest)
         case cancelar(OpenOrder, OpenOrder.Cancellation)
-        /// Retirar uma autorizacao de token: `approve(spender, 0)` (tela Autorizacoes e cartao depois da troca que falha, 08/12/2026).
-        case retirar(TradeAllowance, Chain)
 
         var rede: Chain {
             switch self {
             case .troca(let pedido, _): return pedido.chain
             case .limite(let pedido): return pedido.chain
             case .cancelar(let ordem, _): return ordem.chain
-            case .retirar(_, let rede): return rede
             }
         }
 
-        /// Cancelar uma ordem ou retirar uma autorizacao: nada e vendido nem recebido, e nao ha formulario.
+        /// Cancelar uma ordem: nada e vendido nem recebido, e nao ha formulario.
         var cancela: Bool {
             switch self {
-            case .cancelar, .retirar: return true
+            case .cancelar: return true
             case .troca, .limite: return false
             }
         }
@@ -51,7 +48,7 @@ final class Troca: @unchecked Sendable {
             switch self {
             case .troca(let pedido, _): return pedido.sell
             case .limite(let pedido): return pedido.sell
-            case .cancelar, .retirar: return nil
+            case .cancelar: return nil
             }
         }
     }
@@ -1209,7 +1206,6 @@ final class Troca: @unchecked Sendable {
             acompanharCarteira()
             guard etapa == .formulario, carteira?.isWatchOnly == false, let via = Ordens.maisSeguro(ordem.cancellations) else { return nil }
             operacao = .cancelar(ordem, via)
-            voltaDaAutorizacao = nil
             cancelarAntes = nil
             ativosDaRevisao = (Ordens.resolver(ordem.sellAssetID, listado: ordem.sell, rede: ordem.chain),
                                Ordens.resolver(ordem.buyAssetID, listado: ordem.buy, rede: ordem.chain))
@@ -1301,22 +1297,6 @@ final class Troca: @unchecked Sendable {
             substitui = nil
             ativosDaRevisao = (pedido.sell, pedido.buy)
             valorEmMoeda = Saldos.shared.preco(pedido.sell).map { Saldos.decimal(pedido.amountIn, casas: pedido.sell.decimals) * $0 }
-            return comecarRevisao()
-        }
-        guard let numero else { return }
-        avisar()
-        await montar(numero)
-    }
-
-    func retirar(_ autorizacao: TradeAllowance, rede: Chain) async {
-        let numero = trava.withLock { () -> Int? in
-            acompanharCarteira()
-            guard etapa == .formulario, let carteira, !carteira.isWatchOnly, carteira.account(rede) != nil else { return nil }
-            operacao = .retirar(autorizacao, rede)
-            voltaDaAutorizacao = nil
-            cancelarAntes = nil
-            ativosDaRevisao = (autorizacao.asset, nil)
-            valorEmMoeda = nil
             return comecarRevisao()
         }
         guard let numero else { return }
@@ -1548,8 +1528,6 @@ final class Troca: @unchecked Sendable {
                 if trava.withLock({ cancelarAntes != nil }), ordem.venue == .oneInch, !(await motor.oneInchCancelBaseKnown(plan: novo)) {
                     throw SendEngineError.message(Textos.t("Não deu para ler a rede para a conferência do cancelamento. Nada foi cancelado. Tente de novo."))
                 }
-            case .retirar(let autorizacao, _):
-                novo = try await motor.planRevoke(autorizacao, walletID: carteira.id, account: conta, nonceQueue: await filaAgora())
             }
             let naoVista = FilaDeNonces.motivoDoBloqueio(carteira: carteira.id, rede: rede, endereco: conta.address, ativo: nil,
                                                          usaNonce: novo.transactions.contains { $0 is EVMTransaction })
@@ -1677,7 +1655,6 @@ final class Troca: @unchecked Sendable {
         abaixoDoMercadoCaiu = false
         etapa = .formulario
         operacao = nil
-        voltaDaAutorizacao = nil
         cancelarAntes = nil
         plano = nil
     }
@@ -1711,9 +1688,6 @@ final class Troca: @unchecked Sendable {
                                           owner: r.account.address, chain: r.chain)
             case .cancelar:
                 guard plano.review.kind == .cancelOrder, plano.review.outgoing == nil || plano.review.outgoing?.amount.isZero == true else { return diferente }
-            case .retirar(let autorizacao, _):
-                // Retirar ou reduzir: so `approve` ao contrato do token pedido, sem valor (`TradeAllowance.matches`, como no iOS).
-                guard autorizacao.matches(plano) else { return diferente }
             }
             return nil
         } catch {
@@ -2197,8 +2171,6 @@ final class Troca: @unchecked Sendable {
                 // A ordem sai da lista ate a rede responder; os avisos so saem com o cancelamento confirmado, e
                 // o que falha devolve a ordem (terceira passada da auditoria de 03/11/2026).
                 Ordens.shared.marcarCancelando(ordem.id, transacao: via == .onchain ? novos.last : nil, rede: ordem.chain)
-            case .retirar(let autorizacao, _):
-                conferirVoltaDaReducao(autorizacao, transacoes: novos, rede: plano.chain)
             }
             // Edicao: o cancelamento saiu; a etapa 2 monta a ordem nova na mesma revisao, depois de ele
             // confirmar na rede (o pedido a CoW fora da cadeia nao tem transacao para esperar).
@@ -2440,30 +2412,6 @@ final class Troca: @unchecked Sendable {
     static func lembrar(_ ativos: [Asset], carteira: UUID) {
         // Depois do envio: vale mesmo que o app tenha travado durante ele. A lista e o mapa da carteira (`lembrarTrocados`).
         Sessao.shared.alterarOuDepois { metadata in metadata.lembrarTrocados(ativos, carteira: carteira) }
-    }
-
-    /// C3: a volta das ordens abertas que ficaram sem autorizacao depois de uma reducao em duas transacoes (o cartao "As
-    /// ordens abertas ficaram sem autorizacao."). A oferta de reduzir ou remover a autorizacao que sobra depois de cancelar ou
-    /// de uma troca que falhou saiu do app (decisao do dono, 17/12/2026); a volta ao valor exato das ordens abertas fica.
-    nonisolated(unsafe) private var voltaDaAutorizacao: (TradeAllowance, Chain)?
-
-    /// C3 (B3, como no iOS): a reducao do token que exige zerar antes (USDT, duas transacoes) confirmou, ou o prazo da espera
-    /// passou: a autorizacao relida em duas fontes. Abaixo do que as ordens abertas usam agora, o cartao "As ordens abertas
-    /// ficaram sem autorizacao." com a volta EXATA ao valor delas (nunca mais que a soma).
-    private func conferirVoltaDaReducao(_ autorizacao: TradeAllowance, transacoes: [String], rede: Chain) {
-        guard !autorizacao.keep.isZero, !autorizacao.restore, case .token(let contrato) = autorizacao.asset.kind,
-              let endereco = try? EVMAddress(contrato), let casas = UInt8(exactly: autorizacao.asset.decimals),
-              EVMPlanner.requiresZeroFirstApproval(EVMToken(chain: rede, contract: endereco, symbol: autorizacao.asset.symbol, decimals: casas)),
-              let motor = TradeEngines.engine(for: rede), let carteira = Sessao.shared.metadata.selectedWallet, !carteira.isWatchOnly,
-              let conta = carteira.account(rede) else { return }
-        Task {
-            for transacao in transacoes { _ = await CancellationWait.untilConfirmed(transacao, chain: rede) }
-            let aberto = min(SignedOrders.openTotal(autorizacao, orders: Ordens.shared.abertas()), autorizacao.keep)
-            guard let volta = await motor.limitAllowanceShort(account: conta, sell: autorizacao.asset, spender: autorizacao.spender,
-                                                              spenderName: autorizacao.spenderName, openTotal: aberto, ceiling: autorizacao.keep) else { return }
-            trava.withLock { voltaDaAutorizacao = (volta, rede) }
-            self.avisar()
-        }
     }
 
     func retransmitir() async {
@@ -2900,12 +2848,6 @@ final class Troca: @unchecked Sendable {
         return troca
     }
 
-    static func paraRetirar() -> Troca {
-        let troca = Troca(alvo: "retirada")
-        travaDasOutras.withLock { outras["retirada"] = troca }
-        return troca
-    }
-
     static func paraCancelar() -> Troca {
         let troca = Troca(alvo: "cancelamento")
         travaDasOutras.withLock { outras["cancelamento"] = troca }
@@ -3328,8 +3270,6 @@ final class Troca: @unchecked Sendable {
             /// C9: a primeira leitura do resultado, em ms (12 s na Ethereum, 2 s nas outras), e as seguintes.
             var primeiraLeituraMs = 2_000
             var leituraMs = 4_000
-            /// C3: as ordens abertas ficaram sem autorizacao depois de uma reducao; o cartao oferece a volta ao valor delas.
-            var autorizacaoQueFicou: Autorizacoes.Linha? = nil
         }
         struct Andamento: Encodable { let estado: String; let fracao: Double; let recebido: String; let garantido: String }
 
@@ -3661,19 +3601,12 @@ final class Troca: @unchecked Sendable {
         return Renovacoes.suporta(chain)
     }
 
-    /// Na revisao da retirada: ha ordem aberta que usa a autorizacao (`Autorizacoes.avisoDaRetirada`).
-    private var avisoDaRetirada: [String] {
-        guard case .retirar(let autorizacao, _)? = operacao else { return [] }
-        return [Autorizacoes.avisoDaRetirada(autorizacao)].compactMap { $0 }
-    }
-
     private func frases(_ operacao: Operacao) -> Estado.Frases {
-        func por(_ troca: String, _ limite: String, _ cancelar: String, _ retirar: String? = nil) -> String {
+        func por(_ troca: String, _ limite: String, _ cancelar: String) -> String {
             switch operacao {
             case .troca: return troca
             case .limite: return limite
             case .cancelar: return cancelar
-            case .retirar: return retirar ?? cancelar
             }
         }
         let mensagem: String
@@ -3682,33 +3615,20 @@ final class Troca: @unchecked Sendable {
         case .limite: mensagem = Textos.t("A ordem fica aberta até executar, vencer ou você cancelar.")
         case .cancelar(_, .offchain): mensagem = Textos.t("A CoW recebeu o pedido. Se um solver já estava executando a ordem, ela ainda pode sair.")
         case .cancelar(_, .onchain): mensagem = Textos.t("A ordem deixa de valer quando a rede confirmar a transação.")
-        case .retirar(let autorizacao, _):
-            mensagem = autorizacao.keep.isZero ? Textos.t("A autorização deixa de valer quando a rede confirmar a transação.")
-                : Textos.t("A autorização fica no valor das ordens abertas quando a rede confirmar.")
         }
         var offchain = false
         if case .cancelar(_, .offchain) = operacao { offchain = true }
-        var reduz = false
-        var volta = false
-        if case .retirar(let autorizacao, _) = operacao {
-            reduz = !autorizacao.keep.isZero
-            volta = autorizacao.restore
-        }
         return Estado.Frases(
-            tipo: por("troca", "limite", "cancelar", "retirar"),
+            tipo: por("troca", "limite", "cancelar"),
             // Com os minutos da rede, e o pedido de deixar o app aberto (revisao de 08/12/2026, como no iOS).
             montando: conferindoFila ? FilaDeNonces.conferindo
                 : (esperandoDefinitivo || esperandoDefinitivoCoW) && chain != nil ? CancellationWait.waitingText(chain: chain ?? .ethereum)
                 : por(Textos.t("Recotando e simulando a troca antes de mostrar."), Textos.t("Montando a ordem e conferindo os dados da rede."),
-                      Textos.t("Montando o cancelamento e conferindo a ordem na rede."), Textos.t("Conferindo a autorização na rede.")),
-            naoMontou: por(Textos.t("A troca não foi montada"), Textos.t("A ordem não foi montada"), Textos.t("O cancelamento não foi montado"),
-                           Textos.t("A retirada não foi montada")),
-            confirmar: por(Textos.t("Confirmar troca"), Textos.t("Criar ordem limite"), Textos.t("Cancelar a ordem"),
-                           volta ? Textos.t("Autorizar") : reduz ? Textos.t("Reduzir autorização") : Textos.t("Retirar autorização")),
-            enviando: por(Textos.t("Enviando a troca"), Textos.t("Enviando a ordem"), Textos.t("Enviando o cancelamento"),
-                          volta ? Textos.t("Autorizando") : reduz ? Textos.t("Reduzindo a autorização") : Textos.t("Retirando a autorização")),
-            feito: por(Textos.t("Troca enviada"), Textos.t("Ordem limite criada"), Textos.t("Ordem cancelada"),
-                       volta ? Textos.t("Autorização refeita") : reduz ? Textos.t("Autorização reduzida") : Textos.t("Autorização retirada")),
+                      Textos.t("Montando o cancelamento e conferindo a ordem na rede.")),
+            naoMontou: por(Textos.t("A troca não foi montada"), Textos.t("A ordem não foi montada"), Textos.t("O cancelamento não foi montado")),
+            confirmar: por(Textos.t("Confirmar troca"), Textos.t("Criar ordem limite"), Textos.t("Cancelar a ordem")),
+            enviando: por(Textos.t("Enviando a troca"), Textos.t("Enviando a ordem"), Textos.t("Enviando o cancelamento")),
+            feito: por(Textos.t("Troca enviada"), Textos.t("Ordem limite criada"), Textos.t("Ordem cancelada")),
             mensagemDoFeito: faseAConcluida
                 ? Textos.t("Cancelamento enviado. As ordens novas vêm depois que todos os cancelamentos confirmarem: a carteira pergunta uma por uma.")
                 : mensagem,
@@ -3920,9 +3840,7 @@ final class Troca: @unchecked Sendable {
                 // O de abaixo do preco de mercado e o do impacto a partir de 15% vao a parte (`abaixoDoMercado`, `impactoSevero`):
                 // a perda sai na moeda do dono, pelo Kotlin.
                 + review.warnings.filter(\.shownInReview).filter { if case .belowMarket = $0 { return false } else { return !Self.impactoVermelho($0) } }
-                    .map { Envio.textoDoAviso($0, chain: plano.chain, tipo: .tag) }
-                // Retirar a autorizacao que uma ordem aberta usa: a ordem deixa de executar, e nenhum livro avisa (como no iOS).
-                + avisoDaRetirada,
+                    .map { Envio.textoDoAviso($0, chain: plano.chain, tipo: .tag) },
             // Na ordem limite, o aviso das duas assinaturas sai.
             transacoes: atual?.limite == true ? 1 : review.transactionCount, nota: nota, erro: erroDaRevisao,
             fechada: Troca.contaFechada(Sessao.shared.metadata.wallets.first { $0.id == plano.walletID }, plano),
@@ -3956,15 +3874,11 @@ final class Troca: @unchecked Sendable {
         }
         let ultimo = ids.last
         let mostraExplorador = atual.map(frases)?.explorador == true && !ordemDaCoW
-        // So a volta das ordens abertas sem autorizacao (C3); a oferta de retirar a que ficou depois de uma troca que falhou
-        // saiu do app (decisao do dono, 17/12/2026).
-        let ficou = trava.withLock({ voltaDaAutorizacao }).flatMap { Autorizacoes.guardar($0.0, rede: $0.1) }
         func ms(_ duracao: Duration) -> Int { Int(duracao.components.seconds * 1_000) }
         return Estado.Resultado(id: ultimo, explorador: rede.explorerName,
                                 url: mostraExplorador ? ultimo.flatMap { rede.explorerURL(tx: $0)?.absoluteString } : nil,
                                 situacao: nome, detalhe: detalhe, ordem: ordemDaCoW, parcial: parcial,
-                                primeiraLeituraMs: ms(TradeOutcome.firstRead(rede)), leituraMs: ms(TradeOutcome.readEvery),
-                                autorizacaoQueFicou: ficou)
+                                primeiraLeituraMs: ms(TradeOutcome.firstRead(rede)), leituraMs: ms(TradeOutcome.readEvery))
     }
 
     private func andamentoDTO() -> Estado.Andamento? {
@@ -4055,13 +3969,6 @@ extension Troca {
                 encerrar("gemea", instancia: troca.instancia)
                 throw Nucleo.Falha(erro: "troca.semOrdem")
             }
-            return try retrato(troca)
-        case "troca.retirar":
-            // So uma autorizacao que um cartao (da troca que falhou, da ordem que saiu ou da recusada) mostrou, da carteira em uso.
-            guard let (autorizacao, rede, dona) = Autorizacoes.guardada(pedido["id"]?.stringValue ?? ""),
-                  dona == Sessao.shared.metadata.selectedWalletID else { throw Nucleo.Falha(erro: "troca.semAutorizacao") }
-            let troca = paraRetirar()
-            Nucleo.esperarSemErro { await troca.retirar(autorizacao, rede: rede) }
             return try retrato(troca)
         case "troca.cancelar":
             guard let ordem = Ordens.shared.ordem(pedido["ordem"]?.stringValue ?? ""),
@@ -4209,7 +4116,7 @@ extension Troca {
             switch atual {
             case .troca(let request, _): pedido = (request.sell, request.buy, request.amountIn, request.chain)
             case .limite(let request): pedido = (request.sell, request.buy, request.amountIn, request.chain)
-            case .cancelar, .retirar: return nil
+            case .cancelar: return nil
             }
             guard ContractReading.readsOnTrade(pedido.buy) else { return nil }
             let compra = ContractReading.nativeEquivalent(amount: pedido.amount, sell: pedido.sell, chain: pedido.chain,

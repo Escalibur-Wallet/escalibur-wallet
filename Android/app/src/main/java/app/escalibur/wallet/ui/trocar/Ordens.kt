@@ -188,12 +188,6 @@ fun OrdensAbertas(soComOrdens: Boolean, modifier: Modifier = Modifier) {
                 Column {
                     for (ordem in o.ordens.take(visiveis)) {
                         LinhaDaOrdemAberta(ordem) { detalhe = ordem }
-                        // A recusada pela CoW: a outra saida, ao lado do cancelar na cadeia (que fica na folha), como no iOS.
-                        ordem.retirarAutorizacao?.let { autorizacao ->
-                            BotaoSecundario(t("Retirar autorização"), Modifier.padding(bottom = Espaco.xs)) {
-                                Navegacao.cobrir { RevisaoDaRetirada(autorizacao.id) { ControleDasOrdens.reler() } }
-                            }
-                        }
                     }
                     for (terminada in o.terminadas) LinhaDaTerminada(terminada)
                 }
@@ -412,12 +406,6 @@ private fun FolhaDaOrdem(ordem: LinhaDaOrdem, podeAssinar: Boolean, aoFechar: ()
             // A da 1inch e as gemeas: o Editar muda so o "Refazer quando vencer", e a folha diz isso (como no iOS).
             if (podeAssinar && !ordem.semConfirmacao && ordem.podeEditar) {
                 ordem.notaDoEditar?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.padding(top = Espaco.sm)) }
-            }
-            // A recusada pela CoW: retirar a autorizacao, ao lado do cancelar na cadeia (como no iOS).
-            ordem.retirarAutorizacao?.let { autorizacao ->
-                BotaoSecundario(t("Retirar autorização"), Modifier.padding(top = Espaco.md)) {
-                    fechar { Navegacao.cobrir { RevisaoDaRetirada(autorizacao.id) { ControleDasOrdens.reler() } } }
-                }
             }
             // A gemea no outro livro (14/12/2026): a revisao de sempre da ordem limite, com a mesma venda, minimo e prazo.
             val gemea = ordem.criarGemea?.takeIf { podeAssinar }
