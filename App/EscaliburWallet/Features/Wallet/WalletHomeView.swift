@@ -16,6 +16,8 @@ struct WalletHomeView: View {
     @State private var backingUp = false
     /// Os ajustes da carteira fria, abertos pelo cartao "Conectada a este iPhone".
     @State private var coldSettings: UUID?
+    /// O esqueleto dos ativos apareceu: as linhas que chegam depois dele entram num esmaecer.
+    @State private var sawSkeleton = false
     #if DEBUG
     /// Os ganchos de demonstracao da fria (`-tela fria-...`), no simulador sem NFC.
     @State private var coldDemo: ColdDemoRoute?
@@ -380,6 +382,7 @@ struct WalletHomeView: View {
         if portfolio.rows.isEmpty {
             if portfolio.loading && portfolio.lastUpdated == nil {
                 skeleton.padding(.top, Space.xs)
+                    .onAppear { sawSkeleton = true }
             } else if portfolio.lastUpdated == nil, portfolio.offline || !portfolio.failedChains.isEmpty {
                 unreadState.padding(.top, Space.md)
             } else {
@@ -403,6 +406,8 @@ struct WalletHomeView: View {
                 }
             }
             .padding(.top, Space.xs)
+            // Depois do esqueleto, as linhas chegam num esmaecer, sem pular (pedido do dono, 17/12/2026).
+            .fadesIn(sawSkeleton)
         }
         if !portfolio.others.isEmpty || !portfolio.suspicious.isEmpty {
             OtherTokensSection().padding(.top, portfolio.rows.isEmpty ? Space.md : Space.lg)
@@ -425,7 +430,7 @@ struct WalletHomeView: View {
         VStack(spacing: 0) {
             ForEach(0..<4, id: \.self) { _ in
                 HStack(spacing: Space.sm) {
-                    Circle().fill(Palette.body).frame(width: 40, height: 40)
+                    SkeletonCircle(size: 40)
                     VStack(alignment: .leading, spacing: 8) { SkeletonBar(width: 56); SkeletonBar(width: 88) }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 8) { SkeletonBar(width: 72); SkeletonBar(width: 48) }

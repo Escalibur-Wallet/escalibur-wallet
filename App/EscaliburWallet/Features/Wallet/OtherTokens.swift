@@ -423,12 +423,18 @@ struct ContractReadingCardView<Footer: View>: View {
     /// A coluna da marca (20) mais o vao (`Space.xs`): o texto abaixo do veredito comeca aqui.
     static var textInset: CGFloat { LevelMark.width + Space.xs }
 
+    /// O nivel informativo lido ("Para saber", e o neutro sem sinal): sem o "i" na frente, o texto alinhado com o rotulo, sem
+    /// o vao da coluna da marca (pedido do dono, 16/12/2026; nesta tela so a previa do adicionar moeda tinha mudado, 17/12/2026).
+    /// Atencao, risco alto, o verde, o erro e o lendo seguem com a marca.
+    private var bare: Bool { LevelMark.hidden(card) }
+    private var inset: CGFloat { bare ? 0 : Self.textInset }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: Space.xxs) {
                 Text(card.heading).typeStyle(.note).foregroundStyle(Palette.inkSoft)
                 HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
-                    LevelMark(card: card)
+                    if !bare { LevelMark(card: card) }
                     Text(card.title).typeStyle(.heading).foregroundStyle(card.tone == .high ? Palette.down : Palette.ink)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
@@ -442,32 +448,32 @@ struct ContractReadingCardView<Footer: View>: View {
 
             if let message = card.message {
                 Text(message).typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, Self.textInset).padding(.top, Space.xs)
+                    .padding(.leading, inset).padding(.top, Space.xs)
             }
             if let note = card.note {
                 Text(note).typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
-                    .padding(.leading, Self.textInset).padding(.top, card.message == nil ? Space.xs : Space.xxs)
+                    .padding(.leading, inset).padding(.top, card.message == nil ? Space.xs : Space.xxs)
             }
             if card.showsSkeleton {
                 VStack(alignment: .leading, spacing: Space.sm) {
-                    SkeletonBar(width: 200, height: 10, fill: Palette.control)
-                    SkeletonBar(width: 140, height: 10, fill: Palette.control)
+                    SkeletonBar(width: 200, height: 10)
+                    SkeletonBar(width: 140, height: 10)
                 }
-                .padding(.leading, Self.textInset).padding(.top, Space.md)
+                .padding(.leading, inset).padding(.top, Space.md)
                 .accessibilityHidden(true)
             }
             if !card.lines.isEmpty {
                 VStack(alignment: .leading, spacing: Space.sm) {
-                    ForEach(Array(card.lines.enumerated()), id: \.offset) { _, line in FindingRow(line: line) }
+                    ForEach(Array(card.lines.enumerated()), id: \.offset) { _, line in FindingRow(line: line, column: !bare) }
                 }
                 .padding(.top, Space.md)
             }
             if let test = card.saleTest {
-                SaleTestPanel(test: test).padding(.leading, Self.textInset).padding(.top, Space.lg)
+                SaleTestPanel(test: test).padding(.leading, inset).padding(.top, Space.lg)
             }
             if let retry = card.retryTitle, let onRetry {
                 ReadAgainButton(title: retry, reading: retrying, action: onRetry)
-                    .padding(.leading, Self.textInset).padding(.top, Space.sm)
+                    .padding(.leading, inset).padding(.top, Space.sm)
             }
             footer
         }
@@ -521,12 +527,15 @@ private struct ReadAgainStyle: ButtonStyle {
     }
 }
 
-/// A marca do nivel, na frente do veredito e na linha dele: risco alto, octogono; atencao, triangulo; neutro, um "i"
-/// solto; nenhum sinal de risco com a venda testada (`clear`, pedido do dono, 14/12/2026), o check verde; erro, "?"; lendo,
+/// A marca do nivel, na frente do veredito e na linha dele: risco alto, octogono; atencao, triangulo; neutro lido, nenhuma
+/// (`hidden`, pedido do dono, 16/12/2026: o "i" saiu); nenhum sinal de risco com a venda testada (`clear`, pedido do dono, 14/12/2026), o check verde; erro, "?"; lendo,
 /// o indicador girando. O glifo solto, sem fundo, na cor do nivel; a coluna de 20 pt e a mesma do traco de cada achado.
 struct LevelMark: View {
     let card: ContractReadingCard
     static let width: CGFloat = 20
+
+    /// O cartao neutro ja lido vai sem marca: so o texto, alinhado com o rotulo.
+    static func hidden(_ card: ContractReadingCard) -> Bool { card.phase == .done && card.tone == .neutral }
 
     var body: some View {
         Group {
@@ -547,7 +556,8 @@ struct LevelMark: View {
         switch card.tone {
         case .high: return "exclamationmark.octagon.fill"
         case .caution: return "exclamationmark.triangle.fill"
-        case .neutral: return "info"
+        // Neutro so aparece lendo (o indicador) ou no erro ("?"): o lido vai sem marca (`hidden`).
+        case .neutral: return "circle.dotted"
         case .clear: return "checkmark.circle.fill"
         }
     }
@@ -567,12 +577,16 @@ struct LevelMark: View {
 /// cinza). Sem icone. O traco e desenhado, fora do que o leitor de tela diz.
 struct FindingRow: View {
     let line: ContractReadingCard.Line
+    /// O traco na coluna da marca. No cartao neutro, sem marca, o achado fica alinhado com o rotulo, sem a coluna.
+    var column = true
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
-            Capsule().fill(dash).frame(width: 6, height: 1.5)
-                .frame(width: LevelMark.width)
-                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
+            if column {
+                Capsule().fill(dash).frame(width: 6, height: 1.5)
+                    .frame(width: LevelMark.width)
+                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
+            }
             Text(line.text).typeStyle(.body)
                 .fontWeight(line.tone == .high ? .semibold : .regular)
                 .foregroundStyle(line.tone == .neutral || line.tone == .clear ? Palette.inkSoft : Palette.ink)

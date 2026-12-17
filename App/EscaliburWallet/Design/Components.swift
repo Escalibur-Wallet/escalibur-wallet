@@ -470,24 +470,73 @@ struct Card<Content: View>: View {
 
 // MARK: Esqueleto
 
+/// A cor do esqueleto. Era `body`, quase o preto da pagina (`void`): a secao parecia vazia, sem nada carregando, e o
+/// conteudo pulava (pedido do dono, 17/12/2026). `edgeStrong` aparece no fundo da pagina e no do cartao.
+enum Skeleton {
+    static let fill = Palette.edgeStrong
+}
+
+/// O pulso do esqueleto, de 100% a 50% e de volta em 1,2 s. A animacao fica presa a opacidade: nada de `withAnimation`
+/// para sempre, que arrastaria a posicao junto quando a tela entra. Com Reduzir movimento, parado em 70%.
+struct SkeletonPulse: ViewModifier {
+    @State private var dim = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(reduceMotion ? 0.7 : (dim ? 0.5 : 1))
+            .animation(reduceMotion ? nil : .easeInOut(duration: 1.2).repeatForever(autoreverses: true), value: dim)
+            .onAppear { if !reduceMotion { dim = true } }
+            .accessibilityHidden(true)
+    }
+}
+
+extension View {
+    func skeletonPulse() -> some View { modifier(SkeletonPulse()) }
+}
+
 struct SkeletonBar: View {
     var width: CGFloat
     var height: CGFloat = 12
-    /// Dentro de um cartao (`body`), a barra vai em `control`, para nao sumir no fundo.
-    var fill: Color = Palette.body
-    @State private var dim = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var fill: Color = Skeleton.fill
 
     var body: some View {
         RoundedRectangle(cornerRadius: Radius.badge, style: .continuous)
             .fill(fill)
             .frame(width: width, height: height)
-            .opacity(reduceMotion ? 0.7 : (dim ? 0.55 : 1))
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true)) { dim = true }
-            }
+            .skeletonPulse()
     }
+}
+
+/// O lugar da logo numa linha que ainda carrega: pulsa junto com as barras.
+struct SkeletonCircle: View {
+    var size: CGFloat = 40
+    var fill: Color = Skeleton.fill
+
+    var body: some View {
+        Circle().fill(fill).frame(width: size, height: size).skeletonPulse()
+    }
+}
+
+/// O conteudo que chega no lugar do esqueleto aparece num esmaecer, sem pular. So a opacidade anima: o tamanho chega na
+/// hora, entao nada em volta escorrega. `animated` falso (nao houve esqueleto antes): aparece direto.
+struct FadeInOnAppear: ViewModifier {
+    @State private var shown: Bool
+
+    init(animated: Bool = true) {
+        _shown = State(initialValue: !animated)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(shown ? 1 : 0)
+            .animation(.easeOut(duration: 0.22), value: shown)
+            .onAppear { shown = true }
+    }
+}
+
+extension View {
+    func fadesIn(_ animated: Bool = true) -> some View { modifier(FadeInOnAppear(animated: animated)) }
 }
 
 // MARK: Aviso que abre

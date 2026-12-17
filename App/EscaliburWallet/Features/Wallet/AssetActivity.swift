@@ -91,18 +91,22 @@ struct AssetActivitySection: View {
             if loader.entries.isEmpty {
                 placeholder
             } else {
-                ForEach(loader.entries.prefix(Self.shown)) { entry in
-                    NavigationLink {
-                        ActivityDetailView(entry: entry)
-                    } label: {
-                        ActivityRow(entry: entry, currency: session.currency, hidden: session.metadata.settings.hideBalances)
+                // As linhas chegam num esmaecer, no lugar do esqueleto da mesma altura (pedido do dono, 17/12/2026).
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(loader.entries.prefix(Self.shown)) { entry in
+                        NavigationLink {
+                            ActivityDetailView(entry: entry)
+                        } label: {
+                            ActivityRow(entry: entry, currency: session.currency, hidden: session.metadata.settings.hideBalances)
+                        }
+                        .buttonStyle(RowStyle())
                     }
-                    .buttonStyle(RowStyle())
+                    if loader.entries.count > Self.shown {
+                        TertiaryButton(title: String(localized: "Ver tudo na Atividade")) { router.tab = .activity }
+                            .padding(.horizontal, Space.gutter).padding(.top, Space.xs)
+                    }
                 }
-                if loader.entries.count > Self.shown {
-                    TertiaryButton(title: String(localized: "Ver tudo na Atividade")) { router.tab = .activity }
-                        .padding(.horizontal, Space.gutter).padding(.top, Space.xs)
-                }
+                .fadesIn()
             }
         }
         .task(id: session.selectedWallet?.id) {
@@ -113,10 +117,12 @@ struct AssetActivitySection: View {
     @ViewBuilder
     private var placeholder: some View {
         if !loader.loadedOnce || loader.loading {
+            // Tres linhas no desenho e na altura da linha lida (a logo de 40, as duas linhas de texto, o valor), todas pulsando,
+            // em cinza que aparece no fundo da pagina: antes a secao ficava preta e as linhas pulavam (pedido do dono, 17/12/2026).
             VStack(spacing: 0) {
                 ForEach(0..<3, id: \.self) { _ in
                     HStack(spacing: Space.sm) {
-                        Circle().fill(Palette.body).frame(width: 40, height: 40)
+                        SkeletonCircle(size: 40)
                         VStack(alignment: .leading, spacing: 8) { SkeletonBar(width: 120); SkeletonBar(width: 80) }
                         Spacer()
                         SkeletonBar(width: 72, height: 16)
@@ -124,6 +130,7 @@ struct AssetActivitySection: View {
                     .padding(.horizontal, Space.gutter).frame(minHeight: Height.row)
                 }
             }
+            .accessibilityElement(children: .ignore)
             .accessibilityLabel("Lendo os movimentos")
         } else if let reason = loader.unavailable {
             note(reason)
