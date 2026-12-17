@@ -156,8 +156,14 @@ struct WalletHomeView: View {
         }
         #endif
         .task(id: wallet?.id) {
+            // A carteira desta tarefa, fixada: `wallet` le a escolhida de agora, e depois do `await` ja seria outra.
+            let wallet = self.wallet
             portfolio.show(wallet, session: session)
             await portfolio.refresh(wallet, session: session, force: false)
+            // Outra carteira escolhida (ou o app travado) durante a leitura do saldo (re-auditoria de 17/12/2026, M-B): o
+            // historico da anterior nao comeca a ler junto com a escolhida. So a carteira, e nao o cancelamento da tarefa: trocar
+            // de aba tambem cancela, e o historico da mesma carteira segue lendo.
+            guard session.phase == .unlocked, session.selectedWallet?.id == wallet?.id else { return }
             // O historico comeca a ler logo depois do saldo, longe da rajada da abertura:
             // ao abrir a Atividade, ele ja esta na tela.
             let disabled = session.metadata.settings.disabledChainIDs
@@ -752,6 +758,7 @@ struct WalletSwitcherSheet: View {
     @Environment(AppSession.self) private var session
     @Environment(AuthCoordinator.self) private var auth
     @Environment(ToastCenter.self) private var toasts
+    @Environment(Portfolio.self) private var portfolio
     @Environment(\.dismiss) private var dismiss
     /// A linha com o apagar a mostra, e a carteira no popup de apagar.
     @State private var swiped: UUID?
@@ -1135,22 +1142,37 @@ struct WalletSwitcherSheet: View {
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(Int((reduceMotion ? 0.15 : Self.settle) * 1_000)))
             guard ticket == commits else { return }
-            // No quadro da troca, so a marca na memoria (`setAllWallets` sem gravar); a gravacao cifrada vem depois do esmaecer
-            // da Carteira, e se falhar a marca volta (o modo nunca fica ligado sem estar gravado).
+            // Travado no meio (o lock troca os metadados por vazios) ou abaixo de duas carteiras: nada vai para a sessao, e o
+            // botao volta ao que ela diz (re-auditoria de 17/12/2026, I-1).
+            guard session.phase == .unlocked, !on || session.metadata.wallets.count >= 2 else {
+                requested = nil
+                return
+            }
+            // No quadro da troca, so a marca na memoria, pela regra do `setAllWallets` (duas carteiras ou mais; desligar sai
+            // pelo `leaveAllWallets`), sem gravar; a gravacao cifrada vem depois do esmaecer da Carteira, e se falhar a marca
+            // volta (o modo nunca fica ligado sem estar gravado).
             let before = session.metadata.settings.allWallets
             withAnimation(Motion.crossfade) {
-                if on { session.metadata.settings.allWallets = true } else { session.leaveAllWallets() }
+                Self.applyAllWallets(on, session: session)
                 requested = nil
             }
             try? await Task.sleep(for: .milliseconds(260))
+            // Outro toque, uma carteira escolhida ou o app travado durante o esmaecer: quem veio depois grava o dele, e esta
+            // nem grava nem desfaz por cima.
+            guard ticket == commits, session.phase == .unlocked else { return }
             do {
                 try session.persist()
             } catch {
-                withAnimation(Motion.crossfade) {
-                    if before == true { session.metadata.settings.allWallets = true } else { session.leaveAllWallets() }
-                }
+                guard ticket == commits, session.phase == .unlocked else { return }
+                withAnimation(Motion.crossfade) { Self.applyAllWallets(before == true, session: session) }
             }
         }
+    }
+
+    /// A regra do `AppSession.setAllWallets`, sem gravar (quem chama grava depois do esmaecer): ligar so com duas carteiras ou
+    /// mais; desligar, ou ligar com menos, sai pelo `leaveAllWallets`, que tambem para a leitura do puxar.
+    static func applyAllWallets(_ on: Bool, session: AppSession) {
+        if on, session.metadata.wallets.count >= 2 { session.metadata.settings.allWallets = true } else { session.leaveAllWallets() }
     }
 
     /// O cartao "Todas as carteiras": abre a pilha sem sair do modo, ou empilha de novo.
@@ -1162,6 +1184,13 @@ struct WalletSwitcherSheet: View {
     /// Escolher uma carteira e "esta carteira": sai de "Todas as carteiras" (`AppSession.select`) e fecha. A lista fica parada
     /// como estava enquanto a folha desce.
     private func choose(_ wallet: WalletMeta) {
+        // Uma silenciosa (com passphrase ou fria) nao abre enquanto uma leitura corre (a do puxar, a do saldo ou a do historico
+        // da carteira de agora): os pedidos ja saidos nao voltam, e ela sairia do mesmo IP logo atras deles (re-auditoria de
+        // 17/12/2026, M-B). A mesma regra e o mesmo texto da escolha do Enviar e do Receber; antes de tudo, e a pilha nao se mexe.
+        if AllWalletsLoader.shared.mustWait(before: wallet, session: session, portfolio: portfolio) {
+            toasts.show(String(localized: "Aguarde a leitura terminar"), kind: .info)
+            return
+        }
         frozen = layout
         commits += 1
         requested = nil

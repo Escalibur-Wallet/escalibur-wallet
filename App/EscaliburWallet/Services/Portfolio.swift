@@ -164,6 +164,10 @@ final class Portfolio {
     #endif
     private(set) var lastUpdated: Date?
     private(set) var offline = false
+    /// A ultima leitura do saldo da carteira da tela nao trouxe rede nenhuma (as tres tentativas incluidas). Com todas as redes
+    /// vazias conhecidas, a Carteira nao avisa (`failedChains` fica vazia); a soma de "Todas as carteiras" diz que ela falta
+    /// (re-auditoria de 17/12/2026, L-C). Zera ao trocar de carteira.
+    private(set) var balancesReadNothing = false
 
     /// A ultima cotacao de verdade de cada ativo, com a hora dela (pedido do dono, 15/12/2026): a resposta que falhou ou
     /// veio sem alguns ids (o CoinGecko em pausa e a reserva sem os tokens menores) nunca tira o preco que a carteira ja
@@ -437,6 +441,7 @@ final class Portfolio {
         quotesFailed = false
         lastUpdated = nil
         offline = false
+        balancesReadNothing = false
         balances = [:]
         quotes = [:]
         refreshedIDs = []
@@ -480,6 +485,7 @@ final class Portfolio {
         if walletID != wallet.id {
             walletID = wallet.id
             balancesSettled = false
+            balancesReadNothing = false
             converted = [:]
             balances = session.metadata.balanceCache[wallet.id] ?? [:]
             // O cache com a hora de cada cotacao; a gravada antes de 15/12/2026 leva a hora da ultima leitura. A que passou de
@@ -774,6 +780,7 @@ final class Portfolio {
         offline = fresh.isEmpty && newQuotes == nil && !targets.isEmpty
         if !fresh.isEmpty { refreshedIDs.insert(wallet.id) }
         guard walletID == wallet.id else { return }
+        balancesReadNothing = fresh.isEmpty && !targets.isEmpty
         for (id, balance) in fresh { balances[id] = balance }
         // A moeda mudou durante a leitura (Dolar e de volta para Real): os precos daqui sao
         // da moeda antiga e nao entram, senao o dolar aparecia com R$. A leitura que a troca

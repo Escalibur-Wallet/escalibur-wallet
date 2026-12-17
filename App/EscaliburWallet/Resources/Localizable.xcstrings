@@ -283806,6 +283806,82 @@
         }
       }
     },
+    "Segundo o indexador. Abra a carteira para conferir na rede." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "وفقًا للمفهرس. افتح المحفظة للتحقق على الشبكة."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Laut Indexer. Öffne die Wallet, um im Netzwerk zu prüfen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "According to the indexer. Open the wallet to check on the network."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Según el indexador. Abre la billetera para comprobarlo en la red."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Selon l’indexeur. Ouvrez le portefeuille pour vérifier sur le réseau."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इंडेक्सर के अनुसार. नेटवर्क पर जांचने के लिए वॉलेट खोलें."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Menurut pengindeks. Buka dompet untuk memeriksanya di jaringan."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "インデクサーの情報です。ネットワークで確認するにはウォレットを開いてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "인덱서 기준. 네트워크에서 확인하려면 지갑을 여세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İndeksleyiciye göre. Ağda kontrol etmek için cüzdanı aç."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Theo trình lập chỉ mục. Mở ví để kiểm tra trên mạng."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "据索引服务显示。打开钱包即可在网络上核对。"
+          }
+        }
+      }
+    },
     "Segundo o indexador. Chegou por transação interna, que o recibo não mostra" : {
       "localizations" : {
         "ar" : {

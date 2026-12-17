@@ -159,9 +159,12 @@ enum WalletsAggregate {
         result.total = counted.reduce(0) { $0 + $1.composition.total }
         result.change24hFiat = counted.reduce(0) { $0 + $1.composition.change24hFiat }
         var gaps = Gaps()
-        gaps.missing = counted.filter { !$0.state.hasBalance }.map(\.id)
+        // A leitura falhou e nao deixou rede nenhuma para dizer (todas as redes dela eram vazias conhecidas): o saldo guardado e
+        // so zeros de antes, e a carteira falta na soma como a que nunca foi lida (re-auditoria de 17/12/2026, L-C).
+        let blind = Set(inputs.filter { $0.failed && !$0.loading && $0.unreadChains.isEmpty }.map(\.wallet.id))
+        gaps.missing = counted.filter { !$0.state.hasBalance || blind.contains($0.id) }.map(\.id)
         let unreadChains = Dictionary(inputs.map { ($0.wallet.id, $0.unreadChains) }, uniquingKeysWith: { first, _ in first })
-        for subtotal in counted where subtotal.state.hasBalance {
+        for subtotal in counted where subtotal.state.hasBalance && !blind.contains(subtotal.id) {
             // O ativo que conta no total da carteira e esta sem preco fica fora da soma: a soma diz qual (L5).
             if pricesSettled {
                 let rows = subtotal.composition.rows.filter { $0.price == nil && !$0.outsideTotal }.map(\.symbol)
@@ -263,9 +266,11 @@ extension WalletsAggregate {
         let inputs = session.metadata.wallets.map { wallet -> Input in
             let traded = session.metadata.tradedIDs(for: wallet.id)
             if wallet.id == shown {
+                // As redes nao lidas agora: as que falharam e as com um token da lista mostrado com o ultimo saldo (`carried`),
+                // como o aviso da Carteira (re-auditoria de 17/12/2026, L-C).
                 return Input(wallet: wallet, balances: portfolio.balances, traded: traded, loading: portfolio.readingBalances,
-                             failed: portfolio.offline || !portfolio.failedChains.isEmpty,
-                             unreadChains: portfolio.readingBalances ? [] : portfolio.failedChains.map(\.id))
+                             failed: portfolio.balancesReadNothing || !portfolio.failedChains.isEmpty,
+                             unreadChains: portfolio.readingBalances ? [] : portfolio.unreadChains.map(\.id))
             }
             let cached = session.metadata.balanceCache[wallet.id] ?? [:]
             return Input(wallet: wallet, balances: cached, traded: traded, loading: loader.reading == wallet.id,
@@ -297,19 +302,18 @@ extension WalletsAggregate {
     /// ordem nova nao foi criada. So do que o app ja tem, sem rede: dos registros cifrados de cada carteira (as trocas em curso,
     /// as de "refazer quando vencer" com o prazo vencido pelo relogio e fora de uma troca, e as trocas tiradas sem a nova,
     /// `droppedReplacements`) e, na de baixo do modo, do que a ultima leitura achou (`center`: as trocas prontas e as vencidas
-    /// lidas, ids) e dos avisos dela (`notices`). Na ordem das carteiras; so as com alguma coisa.
+    /// lidas, ids, cada uma com a carteira dela). Na ordem das carteiras; so as com alguma coisa.
+    /// Os avisos do `LimitRenewalCenter` (`replacementNotices`) ficam fora (re-auditoria de 17/12/2026, I-4): nao levam a
+    /// carteira, ficam na memoria depois de trocar de carteira, e contados na de baixo seriam de outra.
     static func ordersWaiting(wallets: [WalletMeta], underlying: UUID?, records: [LimitRenewal], dropped: [DroppedReplacement],
-                              center: Set<String> = [], notices: Int = 0, now: Date) -> [OrdersWaiting] {
+                              center: Set<String> = [], now: Date) -> [OrdersWaiting] {
         wallets.compactMap { wallet in
             var ids = Set(records.filter { record in
                 record.walletID == wallet.id
                     && (record.isReplacement || record.expiresAt <= now && !LimitReplacements.inReplacement(record.orderID, list: records))
             }.map { $0.orderID.lowercased() })
             var count = dropped.filter { $0.record.walletID == wallet.id }.count
-            if wallet.id == underlying {
-                ids.formUnion(center.map { $0.lowercased() })
-                count += notices
-            }
+            if wallet.id == underlying { ids.formUnion(center.map { $0.lowercased() }) }
             count += ids.count
             return count > 0 ? OrdersWaiting(wallet: wallet.id, count: count) : nil
         }
@@ -322,6 +326,6 @@ extension WalletsAggregate {
         let underlying = session.selectedWallet?.id
         let ids = Set(center.askableReplacements.filter { $0.walletID == underlying }.map(\.orderID) + center.pending(for: underlying).map(\.id))
         return ordersWaiting(wallets: session.metadata.wallets, underlying: underlying, records: session.metadata.limitRenewals ?? [],
-                             dropped: session.metadata.droppedReplacements ?? [], center: ids, notices: center.replacementNotices.count, now: now)
+                             dropped: session.metadata.droppedReplacements ?? [], center: ids, now: now)
     }
 }

@@ -97,6 +97,18 @@ final class ActivityFeed {
         remaining = 0
     }
 
+    /// Outra carteira foi escolhida (`AppSession.onWalletChange`, re-auditoria de 17/12/2026, M-B): a leitura em curso para na
+    /// hora, e nada mais sai com os enderecos da anterior (as redes que faltam, as novas tentativas). O que ja tinha saido nao
+    /// volta; o que a leitura parada achou nao entra na tela nem no disco. A tela fica como estava ate a leitura da nova.
+    func cancelRead() {
+        current?.cancel()
+        current = nil
+        currentWalletID = nil
+        generation += 1
+        loading = false
+        remaining = 0
+    }
+
     private var current: Task<Void, Never>?
     private var currentWalletID: UUID?
     /// A leitura valida: uma de carteira trocada no meio termina sem mexer na tela.
@@ -159,14 +171,16 @@ final class ActivityFeed {
             await withTaskGroup(of: (Chain, Outcome).self) { group in
                 var queue = pending[...]
                 func next() {
-                    guard let (chain, account, source, usage) = queue.popFirst() else { return }
+                    // Parada (`cancelRead`, `forget`): nenhuma rede nova sai com os enderecos desta carteira.
+                    guard !Task.isCancelled, let (chain, account, source, usage) = queue.popFirst() else { return }
                     group.addTask { (chain, await Self.read(source, chain: chain, account: account, usage: usage)) }
                 }
                 for _ in 0..<Self.parallelReads { next() }
                 for await (chain, outcome) in group {
+                    // Leitura trocada ou parada: as redes que faltam nao saem, e nada desta muda a tela.
+                    guard generation == mine else { continue }
                     remaining -= 1
                     next()
-                    guard generation == mine else { continue }
                     switch outcome {
                     case .items(let items):
                         byChain[chain.id] = items
@@ -414,6 +428,14 @@ enum ActivityMerge {
         wallets.filter { wallet in
             wallet.id != underlying && cached?[wallet.id] == nil && (fetched?[wallet.id]?.isEmpty ?? true)
         }
+    }
+
+    /// A linha e de uma carteira que nao e a aberta (`selectedWallet`, a de baixo do modo): nada dela e consultado na rede, nem a
+    /// conferencia do recebimento nem a logo pelo contrato (re-auditoria de 17/12/2026, M-A e L-A). Sem carteira (fora do modo):
+    /// a da tela, a aberta.
+    nonisolated static func notOpen(_ wallet: UUID?, selected: UUID?) -> Bool {
+        guard let wallet else { return false }
+        return wallet != selected
     }
 
     /// A lista de agora, do que o app ja tem.
@@ -668,7 +690,8 @@ struct ActivityView: View {
             ForEach(items) { item in
                 NavigationLink(value: item) {
                     ActivityRow(entry: item.entry, currency: session.currency, hidden: session.metadata.settings.hideBalances,
-                                wallet: item.wallet.flatMap { id in session.metadata.wallets.first { $0.id == id } })
+                                wallet: item.wallet.flatMap { id in session.metadata.wallets.first { $0.id == id } },
+                                storedLogoOnly: ActivityMerge.notOpen(item.wallet, selected: session.selectedWallet?.id))
                 }
                 .buttonStyle(RowStyle())
             }
@@ -706,6 +729,8 @@ struct ActivityRow: View {
     var hidden = false
     /// Em "Todas as carteiras", a carteira da movimentacao: o icone pequeno e o nome, embaixo.
     var wallet: WalletMeta? = nil
+    /// A linha de uma carteira que nao e a aberta: so a logo embarcada ou guardada (`CoinLogo.storedOnly`, L-A).
+    var storedLogoOnly = false
 
     private var title: String {
         let symbol = entry.asset?.symbol ?? entry.chain?.nativeSymbol ?? ""
@@ -743,7 +768,8 @@ struct ActivityRow: View {
             CoinLogo(coingeckoID: entry.suspicious ? nil : (entry.asset == nil ? entry.chain?.coingeckoID : entry.asset?.coingeckoID),
                      symbol: entry.asset?.symbol ?? entry.chain?.nativeSymbol ?? "", size: 40, network: entry.chain,
                      unverified: entry.asset?.origin != nil || entry.suspicious,
-                     logoAsset: entry.asset?.origin != nil && !entry.suspicious ? entry.asset : nil, suspicious: entry.suspicious)
+                     logoAsset: entry.asset?.origin != nil && !entry.suspicious ? entry.asset : nil, suspicious: entry.suspicious,
+                     storedOnly: storedLogoOnly)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(1).minimumScaleFactor(0.7)
                 Text(subtitle).typeStyle(.note).foregroundStyle(isFailed ? Palette.down : Palette.inkSoft).lineLimit(1)
@@ -858,6 +884,7 @@ struct ActivityDetailView: View {
     @State private var check: Check?
     /// "Anular" o envio da Escalibur Cold na Solana que ainda pode entrar.
     @State private var voiding = false
+    private var loader: AllWalletsLoader { .shared }
 
     /// A carteira da movimentacao: a da linha tocada, nunca a escolhida no lugar dela (pedido do dono, 17/12/2026). Removida,
     /// nenhuma: nada se confere nem se assina por ela.
@@ -865,6 +892,10 @@ struct ActivityDetailView: View {
         guard let walletID else { return session.selectedWallet }
         return session.metadata.wallets.first { $0.id == walletID }
     }
+
+    /// A linha e de outra carteira que nao a aberta (a Atividade de "Todas as carteiras"): o detalhe nao consulta a rede por ela
+    /// (re-auditoria de 17/12/2026, M-A e L-A). So a carteira aberta e consultada (docs/seguranca.md, 5.7).
+    private var notOpen: Bool { ActivityMerge.notOpen(walletID, selected: session.selectedWallet?.id) }
 
     /// O envio sem resposta da fria na Solana, com o nonce ainda valido (`SendLookup.stillValid`): a carteira fria dona dele.
     private var voidable: (wallet: WalletMeta, account: DerivedAccount)? {
@@ -879,7 +910,8 @@ struct ActivityDetailView: View {
         return (wallet, account)
     }
 
-    enum Check: Equatable { case checking, confirmed(UInt64), notFound, mismatch, unverifiable, failed }
+    /// `notOpen`: a linha e de uma carteira que nao e a aberta, e nada e conferido (M-A).
+    enum Check: Equatable { case checking, confirmed(UInt64), notFound, mismatch, unverifiable, failed, notOpen }
 
     /// O "Para" de um envio pode ser copiado so quando este app mesmo enviou para ele (`sentTo`, gravado no envio que passou
     /// pelas conferencias do destino), confirmado e sem marca de suspeito (pedido do dono, 08/11/2026). Um envio falso do
@@ -939,7 +971,7 @@ struct ActivityDetailView: View {
                     VStack(alignment: .leading, spacing: Space.sm) {
                         Text("Este envio foi assinado na Escalibur Cold e ainda pode entrar na rede. Para anular, faça outro envio desta conta: o app monta um envio mínimo para a própria conta.")
                             .typeStyle(.note).foregroundStyle(Palette.inkSoft)
-                        SecondaryButton(title: String(localized: "Anular este envio")) { voiding = true }
+                        SecondaryButton(title: String(localized: "Anular este envio")) { startVoid() }
                             .accessibilityIdentifier("fria-anular-solana")
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -1096,7 +1128,7 @@ struct ActivityDetailView: View {
         let unverified = asset?.origin != nil || entry.suspicious
         CoinLogo(coingeckoID: entry.suspicious ? nil : (asset == nil ? entry.chain?.coingeckoID : asset?.coingeckoID), symbol: asset?.symbol ?? entry.chain?.nativeSymbol ?? "",
                  size: size, network: badge ? entry.chain : nil, ringColor: Palette.body, unverified: unverified,
-                 logoAsset: unverified && !entry.suspicious ? asset : nil)
+                 logoAsset: unverified && !entry.suspicious ? asset : nil, storedOnly: notOpen)
             .overlay(alignment: .bottomTrailing) {
                 if badge, let chain = entry.chain, isETHAwayFromHome(asset) {
                     NetworkBadge(chain: chain, size: size * 0.4, ring: Palette.body)
@@ -1153,6 +1185,8 @@ struct ActivityDetailView: View {
                 StatusBadge(kind: .pending, text: String(localized: "Segundo o indexador. Chegou por transação interna, que o recibo não mostra"))
             case .failed:
                 StatusBadge(kind: .pending, text: String(localized: "Segundo o indexador. Não deu para conferir na rede agora"))
+            case .notOpen:
+                StatusBadge(kind: .pending, text: String(localized: "Segundo o indexador. Abra a carteira para conferir na rede."))
             case .checking, nil:
                 StatusBadge(kind: .pending, text: String(localized: "Segundo o indexador. Conferindo na rede"))
             }
@@ -1170,21 +1204,55 @@ struct ActivityDetailView: View {
     }
 
     private func verify() async {
-        guard verifiable, check == nil, let chain = entry.chain,
-              let text = wallet?.account(chain)?.address, let owner = try? EVMAddress(text) else { return }
-        check = .checking
+        guard verifiable, check == nil else { return }
+        let entry = entry
+        let result = await Self.verification(entry: entry, wallet: wallet, walletID: walletID, selected: session.selectedWallet?.id,
+                                             started: { check = .checking }) { chain, owner, contract in
+            await Task {
+                try? await EVMReader.shared.verifyIncoming(chain: chain, hash: entry.hash, owner: owner, contract: contract, amount: entry.amount)
+            }.value
+        }
+        if let result { check = result }
+    }
+
+    /// "Anular este envio" (re-auditoria de 17/12/2026, L-D): o anular le a rede e assina pela fria dona do envio. Quando ela
+    /// nao e a aberta (a Atividade de "Todas as carteiras"), passa a ser antes, com as guardas da linha das ordens da soma
+    /// (travado, removida, a silenciosa que espera a leitura em curso), e o modo sai; so entao a tela do anular abre.
+    private func startVoid() {
+        guard let target = voidable else { return }
+        if target.wallet.id != session.selectedWallet?.id {
+            guard session.phase == .unlocked, session.metadata.wallets.contains(where: { $0.id == target.wallet.id }) else { return }
+            if loader.mustWait(before: target.wallet, session: session, portfolio: portfolio) {
+                toasts.show(String(localized: "Aguarde a leitura terminar"), kind: .info)
+                return
+            }
+            if target.wallet.silentWallet { loader.cancel() }
+            session.select(target.wallet)
+            guard session.selectedWallet?.id == target.wallet.id, !session.allWalletsMode else { return }
+            portfolio.show(session.selectedWallet, session: session)
+        }
+        voiding = true
+    }
+
+    /// A conferencia do recebimento EVM na rede (auditoria 3, M2), so para a carteira aberta (re-auditoria de 17/12/2026, M-A): a
+    /// linha de outra carteira da Atividade de "Todas as carteiras" nao manda o hash dela a RPC nenhum, e diz `notOpen`. `read`
+    /// e a consulta (`EVMReader.verifyIncoming`); nil: nada a conferir (sem conta EVM nesta carteira).
+    static func verification(
+        entry: ActivityEntry, wallet: WalletMeta?, walletID: UUID?, selected: UUID?, started: () -> Void = {},
+        read: (Chain, EVMAddress, EVMAddress?) async -> EVMReader.IncomingCheck?
+    ) async -> Check? {
+        if ActivityMerge.notOpen(walletID, selected: selected) { return .notOpen }
+        guard let chain = entry.chain, let text = wallet?.account(chain)?.address, let owner = try? EVMAddress(text) else { return nil }
+        started()
         var contract: EVMAddress?
         if case .token(let address) = entry.asset?.kind { contract = try? EVMAddress(address.lowercased()) }
-        if entry.asset?.kind != .native, contract == nil { check = .unverifiable; return }
-        let result = await Task {
-            try? await EVMReader.shared.verifyIncoming(chain: chain, hash: entry.hash, owner: owner, contract: contract, amount: entry.amount)
-        }.value
-        switch result {
-        case .confirmed(let confirmations): check = .confirmed(confirmations)
-        case .notFound: check = .notFound
-        case .mismatch: check = .mismatch
-        case .unverifiable: check = .unverifiable
-        case nil: check = .failed
+        if entry.asset?.kind != .native, contract == nil { return .unverifiable }
+        switch await read(chain, owner, contract) {
+        case .confirmed(let confirmations): return .confirmed(confirmations)
+        case .notFound: return .notFound
+        case .mismatch: return .mismatch
+        case .unverifiable: return .unverifiable
+        case nil: return .failed
         }
     }
 

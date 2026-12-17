@@ -132,6 +132,26 @@ struct WalletsAggregateTests {
         #expect(unread.headline == .partial(.init(unread: [.init(wallet: a.id, item: "Bitcoin")])))
     }
 
+    /// Re-auditoria de 17/12/2026, L-C: a rede com um token mostrado pelo ultimo saldo (`carried`) e nao lida agora, e a carteira
+    /// so com redes vazias conhecidas cuja leitura falhou falta na soma: nunca "Saldo total".
+    @Test func headlineIsPartialWithACarriedChainOrABlindFailure() {
+        let a = Self.wallet("A"), b = Self.wallet("B")
+        // A rede da Ethereum respondeu, mas com um token levado do ultimo saldo: o loader e a Carteira a dizem nao lida.
+        let carried = ChainBalance(chainID: "ethereum", holdings: [], accountExists: true, unknownTokenCount: 0, fetchedAt: Self.now,
+                                   carried: [Holding(asset: .native(.ethereum), amount: BigUInt.power(of: 10, 18))])
+        let unread = AllWalletsLoader.unread(targets: ["ethereum"], fresh: ["ethereum": carried], known: [:]) ?? []
+        let partial = Self.build([.init(wallet: a, balances: ["ethereum": carried], unreadChains: unread)])
+        #expect(partial.headline == .partial(.init(unread: [.init(wallet: a.id, item: "Ethereum")])))
+        // So redes vazias conhecidas, e a leitura falhou: a carteira falta, como a nunca lida.
+        let empty = ChainBalance(chainID: "litecoin", holdings: [], accountExists: false, unknownTokenCount: 0,
+                                 fetchedAt: Self.now.addingTimeInterval(-3_600), unlisted: [])
+        let blind = Self.build([.init(wallet: a, balances: ["ethereum": Self.eth(1)]), .init(wallet: b, balances: ["litecoin": empty], failed: true)])
+        #expect(blind.headline == .partial(.init(missing: [b.id])))
+        // Lendo ainda, nao falta; e sem falha, a vazia conhecida nao muda o alto.
+        #expect(Self.build([.init(wallet: b, balances: ["litecoin": empty], loading: true, failed: true)]).headline == .complete)
+        #expect(Self.build([.init(wallet: b, balances: ["litecoin": empty])]).headline == .complete)
+    }
+
     /// Info da auditoria de 17/12/2026: a parte que so chegou numa carteira continua fora do total na linha junta, mesmo com
     /// outra carteira contando o mesmo token.
     @Test func mergedRowCountsEachWalletLikeItsOwnHome() {
@@ -188,10 +208,14 @@ struct WalletsAggregateTests {
         let records = [swap, old, due, open]
         let rows = WalletsAggregate.ordersWaiting(wallets: [a, b, c, d], underlying: a.id, records: records, dropped: [dropped], now: Self.now)
         #expect(rows == [.init(wallet: b.id, count: 1), .init(wallet: c.id, count: 1), .init(wallet: d.id, count: 1)])
-        // Na de baixo, o que a ultima leitura achou e os avisos dela; o mesmo id nao conta duas vezes.
+        // Na de baixo, o que a ultima leitura achou (ids, cada um com a carteira dele); o mesmo id nao conta duas vezes.
         let underlying = WalletsAggregate.ordersWaiting(wallets: [a, b, c, d], underlying: c.id, records: records, dropped: [dropped],
-                                                        center: ["0xVENCIDA", "0xoutra"], notices: 1, now: Self.now)
-        #expect(underlying.first { $0.wallet == c.id }?.count == 3)
+                                                        center: ["0xVENCIDA", "0xoutra"], now: Self.now)
+        #expect(underlying.first { $0.wallet == c.id }?.count == 2)
+        // Re-auditoria, I-4: os avisos do centro nao levam a carteira e nao entram na conta de carteira nenhuma; a de baixo sem
+        // registro nem leitura fica sem linha.
+        let quiet = WalletsAggregate.ordersWaiting(wallets: [a, b, c, d], underlying: a.id, records: records, dropped: [dropped], now: Self.now)
+        #expect(quiet.first { $0.wallet == a.id } == nil)
         // Nada gravado: nenhuma linha.
         #expect(WalletsAggregate.ordersWaiting(wallets: [a, b], underlying: a.id, records: [], dropped: [], now: Self.now).isEmpty)
     }

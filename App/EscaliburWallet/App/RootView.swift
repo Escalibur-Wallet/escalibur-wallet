@@ -120,7 +120,11 @@ struct RootView: View {
             PlatformGuards.beforeUncover = { [session] in session.lockIfDueOnReturn() }
             PlatformGuards.walletOpen = { [session] in session.phase == .unlocked }
             session.onForget = { [portfolio] wallet in portfolio.forget(wallet) }
-            session.onWalletChange = { [portfolio] in portfolio.cancelRead() }
+            // A troca de carteira para as leituras da anterior: o saldo e o historico (re-auditoria de 17/12/2026, M-B).
+            session.onWalletChange = { [portfolio] in
+                portfolio.cancelRead()
+                ActivityFeed.shared.cancelRead()
+            }
             SafeKeyboardInstaller.shared.start()
         }
         #if DEBUG

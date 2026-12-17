@@ -143,6 +143,131 @@ struct AllWalletsModeTests {
     }
 }
 
+/// Re-auditoria de 17/12/2026: so a carteira aberta e consultada, tambem pelo detalhe de uma linha da Atividade de todas, e a
+/// troca de carteira para o historico da anterior como para o saldo.
+@MainActor
+@Suite(.serialized)
+struct AllWalletsReauditTests {
+    static func ethAccount() -> DerivedAccount {
+        DerivedAccount(chainID: "ethereum", path: DerivationPath(components: []), address: "0x000000000000000000000000000000000000dEaD",
+                       publicKey: [], accountXPub: nil)
+    }
+
+    static func received() -> ActivityEntry {
+        ActivityEntry(id: "received-ethereum-0x01", chainID: "ethereum", direction: .received, asset: .native(.ethereum), amount: BigUInt(1),
+                      counterparty: nil, date: .now, status: .confirmed, fee: nil,
+                      hash: "0x" + String(repeating: "01", count: 32), suspicious: false)
+    }
+
+    @Test("O detalhe de uma linha de outra carteira nao confere o recebimento na rede (M-A)")
+    func verifyRunsOnlyForTheOpenWallet() async {
+        var other = AllWalletsModeTests.wallet("Outra")
+        other.accounts = [Self.ethAccount()]
+        let open = UUID()
+        var reads = 0
+        let skipped = await ActivityDetailView.verification(entry: Self.received(), wallet: other, walletID: other.id, selected: open) { _, _, _ in
+            reads += 1
+            return .confirmed(confirmations: 3)
+        }
+        #expect(skipped == .notOpen)
+        #expect(reads == 0)
+        // A linha da carteira aberta (a de baixo do modo, ou fora do modo sem carteira) confere.
+        let checked = await ActivityDetailView.verification(entry: Self.received(), wallet: other, walletID: other.id, selected: other.id) { _, _, _ in
+            reads += 1
+            return .confirmed(confirmations: 3)
+        }
+        #expect(checked == .confirmed(3) && reads == 1)
+        let screen = await ActivityDetailView.verification(entry: Self.received(), wallet: other, walletID: nil, selected: other.id) { _, _, _ in
+            reads += 1
+            return .notFound
+        }
+        #expect(screen == .notFound && reads == 2)
+        // A logo pelo contrato segue a mesma regra.
+        #expect(ActivityMerge.notOpen(other.id, selected: open))
+        #expect(!ActivityMerge.notOpen(other.id, selected: other.id))
+        #expect(!ActivityMerge.notOpen(nil, selected: open))
+    }
+
+    @Test("Trocar de carteira para a leitura do historico da anterior, e a silenciosa espera por ela (M-B)")
+    func walletChangeStopsTheHistoryRead() async {
+        var a = AllWalletsModeTests.wallet("A")
+        a.accounts = [Self.ethAccount()]
+        let b = AllWalletsModeTests.wallet("B"), hidden = AllWalletsModeTests.wallet("Com passphrase", passphrase: true)
+        let session = AllWalletsModeTests.session([a, b, hidden])
+        let feed = ActivityFeed()
+        // O que a RootView liga em `onWalletChange`.
+        session.onWalletChange = { feed.cancelRead() }
+        let loader = AllWalletsLoader.shared
+        loader.cancel()
+        // Sem rede: cada leitura falha na hora e espera 2 s pela nova tentativa, com o historico ainda lendo.
+        HTTPClient.shared.beginQuiet()
+        defer { HTTPClient.shared.endQuiet() }
+        let job = Task { await feed.load(a, disabled: [], session: session) }
+        var waited = 0
+        while !feed.loading, waited < 400 {
+            try? await Task.sleep(for: .milliseconds(5))
+            waited += 1
+        }
+        #expect(feed.loading)
+        // Com o historico lendo, a silenciosa espera; a que assina sem passphrase, nao.
+        #expect(loader.mustWait(before: hidden, session: session, portfolio: Portfolio(), feed: feed))
+        #expect(!loader.mustWait(before: b, session: session, portfolio: Portfolio(), feed: feed))
+        session.select(b)
+        #expect(!feed.loading && feed.remaining == 0)
+        #expect(!loader.mustWait(before: hidden, session: session, portfolio: Portfolio(), feed: feed))
+        await job.value
+        #expect(!feed.loading)
+        // A leitura parada nao gravou nada da anterior.
+        #expect(session.metadata.activityFetched?[a.id] == nil)
+        session.lock()
+    }
+
+    @Test("Com uma de so observar por baixo do modo, ou com o saldo dela lendo, o puxar nao le carteira nenhuma (L-B)")
+    func sweepRefusedWithWatchOnlyUnderlying() async {
+        let watched = AllWalletsModeTests.wallet("Observada", kind: .watch(chainID: "ethereum")), plain = AllWalletsModeTests.wallet("Frase")
+        #expect(AllWalletsLoader.refusesSweep(underlying: watched))
+        #expect(!AllWalletsLoader.refusesSweep(underlying: plain))
+        #expect(!AllWalletsLoader.refusesSweep(underlying: nil))
+        let session = AllWalletsModeTests.session([watched, plain])
+        session.setAllWallets(true)
+        #expect(session.allWalletsMode && session.selectedWallet?.id == watched.id)
+        let loader = AllWalletsLoader.shared
+        loader.cancel()
+        #expect(loader.sweep(session: session, portfolio: Portfolio()) == .silentUnderlying)
+        #expect(loader.sweep(session: session, portfolio: Portfolio(), activity: true) == .silentUnderlying)
+        #expect(!loader.running && loader.reading == nil)
+        session.lock()
+
+        // A de baixo assina, mas a leitura do saldo dela ainda corre: o puxar nao comeca.
+        let other = AllWalletsModeTests.wallet("Outra")
+        let reading = AllWalletsModeTests.session([plain, other])
+        reading.setAllWallets(true)
+        let portfolio = Portfolio()
+        let job = Task { await portfolio.refresh(plain, session: reading) }
+        await Task.yield()
+        #expect(portfolio.loading)
+        #expect(loader.sweep(session: reading, portfolio: portfolio) == .refused)
+        #expect(!loader.running)
+        portfolio.cancelRead()
+        await job.value
+        reading.lock()
+    }
+
+    @Test("A rede com um token mostrado pelo ultimo saldo conta como nao lida agora (L-C)")
+    func carriedChainIsUnread() {
+        let now = Date(timeIntervalSince1970: 1_900_000_000)
+        let held = Holding(asset: .native(.ethereum), amount: BigUInt(1))
+        let carried = ChainBalance(chainID: "ethereum", holdings: [], accountExists: true, unknownTokenCount: 0, fetchedAt: now, carried: [held])
+        let read = ChainBalance(chainID: "base", holdings: [held], accountExists: true, unknownTokenCount: 0, fetchedAt: now)
+        let empty = ChainBalance(chainID: "litecoin", holdings: [], accountExists: false, unknownTokenCount: 0, fetchedAt: now, unlisted: [])
+        let held2 = ChainBalance(chainID: "bitcoin", holdings: [held], accountExists: true, unknownTokenCount: 0, fetchedAt: now)
+        // Lida com um token levado: nao lida agora. Lida inteira: lida. Sem resposta: nao lida, fora a vazia conhecida.
+        #expect(AllWalletsLoader.unread(targets: ["ethereum", "base", "litecoin", "bitcoin"], fresh: ["ethereum": carried, "base": read],
+                                        known: ["litecoin": empty, "bitcoin": held2]) == ["ethereum", "bitcoin"])
+        #expect(AllWalletsLoader.unread(targets: ["base"], fresh: ["base": read], known: [:]) == nil)
+    }
+}
+
 /// A leitura do puxar para atualizar de "Todas as carteiras" so consulta juntas as carteiras que assinam e nao sao silenciosas:
 /// nunca a com passphrase (quente ou fria), a fria ou a de so observar.
 struct AllWalletsSweepSetTests {
