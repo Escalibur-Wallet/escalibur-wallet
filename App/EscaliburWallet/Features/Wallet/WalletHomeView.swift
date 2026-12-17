@@ -18,6 +18,9 @@ struct WalletHomeView: View {
     @State private var coldSettings: UUID?
     /// O esqueleto dos ativos apareceu: as linhas que chegam depois dele entram num esmaecer.
     @State private var sawSkeleton = false
+    /// Com o seletor de carteiras aberto, a outra Carteira (a de todas ou a de uma) ja fica montada, escondida: trocar de modo
+    /// so muda a opacidade, sem montar a tela no quadro da troca (o salto de ~100 ms antes do esmaecer, 17/12/2026).
+    @State private var warm = false
     #if DEBUG
     /// Os ganchos de demonstracao da fria (`-tela fria-...`), no simulador sem NFC.
     @State private var coldDemo: ColdDemoRoute?
@@ -34,10 +37,15 @@ struct WalletHomeView: View {
             // detalhe de um ativo, o Receber e o Enviar seguem por ela.
             // Entrar e sair do modo: as duas telas trocam num esmaecer so, sem deslizar nem montar de novo a pilha (pedido do
             // dono, 17/12/2026).
-            if session.allWalletsMode {
+            let all = session.allWalletsMode
+            if all || warm {
                 AllWalletsHomeView(switching: $switching, receiving: $receiving)
+                    .opacity(all ? 1 : 0)
+                    .allowsHitTesting(all)
+                    .accessibilityHidden(!all)
                     .transition(.opacity)
-            } else {
+            }
+            if !all || warm {
             ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -103,10 +111,19 @@ struct WalletHomeView: View {
             .toolbar(.hidden, for: .navigationBar)
             .statusBarBackdrop()
             }
+            .opacity(all ? 0 : 1)
+            .allowsHitTesting(!all)
+            .accessibilityHidden(all)
             .transition(.opacity)
             }
             }
             .animation(Motion.crossfade, value: session.allWalletsMode)
+            // Montada depois de a folha abrir (nada pesa na subida dela) e desmontada depois de ela fechar e o esmaecer acabar.
+            .task(id: switching) {
+                try? await Task.sleep(for: .milliseconds(switching ? 600 : 900))
+                guard !Task.isCancelled else { return }
+                warm = switching && session.metadata.wallets.count >= 2
+            }
             .navigationDestination(for: PortfolioRow.self) { row in
                 AssetDetailView(row: row)
             }
@@ -747,40 +764,46 @@ struct WalletSwitcherSheet: View {
     /// dono, 17/10/2026). Antes no alto da Carteira; agora aqui, em cada carteira (pedido do
     /// dono, 18/10/2026).
     @State private var copying: WalletMeta?
-    /// "Todas as carteiras" (pedido do dono, 17/12/2026): no modo, as carteiras juntas numa linha so (true) ou abertas embaixo
-    /// dela (false). nil: juntas, como a folha abre no modo.
+    /// "Todas as carteiras" (pedido do dono, 17/12/2026): no modo, as carteiras empilhadas num cartao so (true) ou abertas
+    /// (false). nil: empilhadas, como a folha abre no modo.
     @State private var collapsedChoice: Bool?
     /// Uma carteira escolhida: a folha fecha com a lista parada como estava (nada se mexe enquanto ela desce).
     @State private var frozen: Layout?
-    /// O modo pedido pelo botao, antes de ir para a sessao: a lista se junta na hora, e a Carteira por baixo troca depois de a
-    /// mola assentar (trocar as duas no mesmo quadro travava o comeco do juntar). `commits` descarta o pedido que ficou velho.
+    /// O modo pedido pelo botao, antes de ir para a sessao: os cartoes se empilham na hora, e a Carteira por baixo troca
+    /// depois de a mola assentar. `commits` descarta o pedido que ficou velho.
     @State private var requested: Bool?
     @State private var commits = 0
-    /// A altura visivel da lista: as linhas abaixo dela nao voam no juntar, so esmaecem.
-    @State private var viewport: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// Quantas carteiras aparecem na pilha da linha "Todas as carteiras", e quanto uma fica ao lado da outra.
-    private static let stacked = 3
-    private static let pileStep: CGFloat = 10
-    /// O juntar e o abrir (pedido do dono, 17/12/2026: rapido e liso): uma mola so, de uns 0,32 s, para as linhas, os icones,
-    /// os fundos e a altura da lista; cada linha 12 ms depois da de cima, no maximo 36 ms; os textos so esmaecem, no primeiro
-    /// terco quando saem e no ultimo quando entram.
-    private static let spring = Animation.spring(response: 0.32, dampingFraction: 0.86)
-    private static let stagger = 0.012
-    private static let staggerCap = 0.036
-    private static let textOut = Animation.easeOut(duration: 0.1)
-    private static let textIn = Animation.easeIn(duration: 0.11).delay(0.2)
-    /// A nota embaixo da lista so volta com a lista ja aberta, parada: antes, ela passava por cima das linhas crescendo.
-    private static let noteIn = Animation.easeOut(duration: 0.14).delay(0.38)
+    /// A pilha (pedido do dono, 17/12/2026: "bem suave, moderno"), como as notificacoes empilhadas do iOS: cada carteira e um
+    /// cartao; no juntar, os de baixo sobem e entram por baixo do de cima, cada nivel 4% menor, 6 pt mais baixo e um pouco
+    /// mais escuro, e o de cima troca o conteudo no lugar para "Todas as carteiras". Uma mola so para lugar e escala, um
+    /// esmaecer curto para os textos, e cada cartao 18 ms depois do de baixo (no juntar) ou do de cima (no abrir).
+    private static let spring = Animation.spring(duration: 0.42, bounce: 0.12)
+    private static let fade = Animation.smooth(duration: 0.22)
+    /// O cartao de cima troca de conteudo no meio do caminho, nos dois sentidos: o que sai apaga cedo e o que entra aparece
+    /// depois, e os dois mal se cruzam.
+    private static let early = Animation.smooth(duration: 0.1).delay(0.04)
+    private static let late = Animation.smooth(duration: 0.16).delay(0.15)
+    /// O conteudo da carteira de cima (`wallet`) ou o de "Todas as carteiras": o que sai neste sentido vai cedo.
+    private func headSwap(wallet: Bool) -> Animation? {
+        if reduceMotion { return nil }
+        return (collapsed == wallet) ? Self.early : Self.late
+    }
+    private static let ripple = 0.018
+    /// Quantos cartoes aparecem na pilha (o de cima e duas bordas), e o resto escondido atras da ultima borda.
+    private static let levels = 2
+    private static let peek: CGFloat = 6
+    private static let shrink: CGFloat = 0.04
+    private static let darken = 0.08
     /// Quando o modo vai para a sessao: a mola ja assentou.
-    private static let settle = 0.36
+    private static let settle = 0.46
     private static let top = "lista-topo"
 
     private struct Layout: Equatable {
-        /// A linha "Todas as carteiras" no alto: no modo.
+        /// No modo (o botao redondo aceso, nenhuma carteira marcada).
         let pinned: Bool
-        /// As carteiras juntas nela (so no modo).
+        /// As carteiras empilhadas (so no modo).
         let collapsed: Bool
     }
     private var layout: Layout {
@@ -803,42 +826,37 @@ struct WalletSwitcherSheet: View {
             ScrollView {
                 let wallets = session.metadata.wallets
                 VStack(alignment: .leading, spacing: 0) {
-                    // As linhas em camadas, cada uma no seu lugar calculado: os fundos por baixo, as linhas por cima (a primeira
-                    // carteira na frente da pilha), e a linha "Todas as carteiras" em cima de tudo. Nada entra nem sai da tela
-                    // no juntar: as mesmas linhas sobem, sem transicao de entrada ou saida, sem pulo nem piscar.
+                    // Os cartoes em camadas, cada um no seu lugar calculado, o de cima na frente. Nada entra nem sai da tela:
+                    // os mesmos cartoes sobem e descem, e a mola retoma de onde estao se o toque vem no meio.
                     ZStack(alignment: .top) {
-                        Palette.rail.frame(height: Height.row)
-                            .opacity(pinned ? 1 : 0)
-                            .animation(reduceMotion ? Motion.fade : Self.spring, value: layout)
                         ForEach(Array(wallets.enumerated()), id: \.element.id) { index, wallet in
-                            rowTile(wallet, index: index, count: wallets.count)
+                            card(wallet, index: index, count: wallets.count)
                         }
-                        ForEach(Array(wallets.enumerated()), id: \.element.id) { index, wallet in
-                            walletRow(wallet, index: index, count: wallets.count)
-                        }
-                        allWalletsRow(wallets).zIndex(500)
                     }
-                    // A altura da lista: no juntar, encolhe na mesma mola das linhas (a rolagem desce junto, sem pulo); no abrir,
-                    // cresce na hora, por baixo das linhas que descem, e a nota embaixo ja nasce no lugar dela, sem passar por cima
-                    // das linhas.
-                    .animation(collapsed && !reduceMotion ? Self.spring : nil) { content in
+                    .frame(maxWidth: .infinity, alignment: .top)
+                    // A altura acompanha a borda de baixo do ultimo cartao, na mesma mola.
+                    .animation(reduceMotion ? nil : Self.spring) { content in
                         content.frame(height: listHeight(wallets.count), alignment: .top)
                     }
+                    // Com Reduzir movimento, nada anda: a lista e a pilha trocam num esmaecer.
+                    .id(reduceMotion ? AnyHashable(collapsed) : AnyHashable(0))
+                    .transition(.opacity)
                     if wallets.count > 1 {
-                        // Some na hora ao juntar (a lista encolhe por cima dela) e volta no fim do abrir.
+                        // So esmaece: some na hora ao empilhar e volta com os cartoes ja parados.
                         Text("Segure uma carteira e arraste para mudar a ordem.").typeStyle(.note).foregroundStyle(Palette.inkMuted)
                             .opacity(collapsed ? 0 : 1)
-                            .animation(collapsed ? nil : (reduceMotion ? Motion.fade : Self.noteIn), value: layout)
+                            .animation(collapsed ? .smooth(duration: 0.1) : Self.fade.delay(reduceMotion ? 0 : 0.42), value: layout)
                             .accessibilityHidden(collapsed)
                             .padding(.horizontal, Space.gutter).padding(.top, Space.sm)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            // Por baixo dos cartoes: enquanto some, a lista sobe por cima dela, e nunca o contrario.
+                            .zIndex(-1)
                     }
                 }
                 .padding(.top, Space.md)
                 .id(Self.top)
             }
             .scrollDisabled(reorder.dragging != nil)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewport = $0 }
             PrimaryButton(title: String(localized: "Adicionar carteira"), action: onAdd)
                 .padding(.horizontal, Space.gutter).padding(.bottom, Space.xs)
         }
@@ -857,6 +875,7 @@ struct WalletSwitcherSheet: View {
         .presentationBackground(Palette.void)
         .presentationCornerRadius(Radius.sheet)
         .sensoryFeedback(.selection, trigger: session.selectedWallet?.id)
+        .sensoryFeedback(.impact(weight: .light), trigger: layout)
         .sheet(item: $copying) { wallet in CopyAddressSheet(wallet: wallet) }
         .whiteAlert("Nome da carteira", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Nome", text: $newName)
@@ -868,8 +887,8 @@ struct WalletSwitcherSheet: View {
     }
 
     #if DEBUG
-    /// `-tela carteiras-agrupar`: o botao e a linha tocados sozinhos, para ver juntar, abrir no modo, juntar, sair, entrar, e o
-    /// toque no meio do juntar voltando de onde esta. `-tela carteiras-sair`: no modo, abre a lista e escolhe a segunda carteira.
+    /// `-tela carteiras-agrupar`: o botao e o cartao tocados sozinhos, para ver empilhar, sair, entrar, abrir no modo, empilhar,
+    /// e o toque no meio do empilhar voltando de onde esta. `-tela carteiras-sair`: no modo, abre a pilha e escolhe a segunda.
     private func demo(_ proxy: ScrollViewProxy) async {
         func wait(_ seconds: Double) async { try? await Task.sleep(for: .milliseconds(Int(seconds * 1_000))) }
         switch DebugDemo.screen {
@@ -881,7 +900,7 @@ struct WalletSwitcherSheet: View {
             await wait(1.5); rowTapped()
             await wait(1.5); toggleAllWallets(proxy)
             await wait(1.5); toggleAllWallets(proxy)
-            await wait(0.15); toggleAllWallets(proxy)
+            await wait(0.18); toggleAllWallets(proxy)
             await wait(1.5); toggleAllWallets(proxy)
         case "carteiras-sair":
             await wait(2); rowTapped()
@@ -892,13 +911,34 @@ struct WalletSwitcherSheet: View {
     }
     #endif
 
-    // MARK: Linhas
+    // MARK: Cartoes
 
-    /// Uma carteira da lista. No juntar, a linha inteira sobe ate a de "Todas as carteiras", o icone vai para o lugar dele na
-    /// pilha e o texto esmaece; abaixo da parte visivel, so esmaece. Com Reduzir movimento, nada se move: so o esmaecer.
-    private func walletRow(_ wallet: WalletMeta, index: Int, count: Int) -> some View {
-        let flies = moves(index)
-        let text = reduceMotion ? Motion.fade : (collapsed ? Self.textOut : Self.textIn)
+    /// O nivel de um cartao na pilha: 0 no alto (e em toda a lista aberta), 1 e 2 as bordas.
+    private func level(_ index: Int) -> Int { collapsed ? min(index, Self.levels) : 0 }
+
+    /// Onde fica o alto de cada cartao: aberta, um embaixo do outro; empilhada, todos no alto, cada nivel 6 pt mais baixo.
+    private func cardY(_ index: Int) -> CGFloat {
+        collapsed ? CGFloat(level(index)) * Self.peek : CGFloat(index) * Height.row
+    }
+
+    private func listHeight(_ count: Int) -> CGFloat {
+        collapsed ? Height.row + CGFloat(min(count - 1, Self.levels)) * Self.peek : CGFloat(count) * Height.row
+    }
+
+    /// A ondulacao: no empilhar, os de baixo saem primeiro; no abrir, os de cima. 18 ms entre um e outro, ate quatro.
+    private func motion(_ index: Int, count: Int) -> Animation? {
+        if reduceMotion { return nil }
+        let visible = min(count, Self.levels + 2)
+        let step = collapsed ? max(0, visible - 1 - index) : min(index, visible - 1)
+        return Self.spring.delay(Double(step) * Self.ripple)
+    }
+
+    /// Uma carteira, como cartao: o fundo dela, o conteudo, e no alto da pilha o "Todas as carteiras" no mesmo lugar. Os
+    /// cartoes de baixo levam o texto ate a metade do caminho e so entao o apagam, ja passando por baixo do de cima.
+    private func card(_ wallet: WalletMeta, index: Int, count: Int) -> some View {
+        let head = index == 0
+        let level = level(index)
+        let textFade: Animation? = reduceMotion ? nil : (collapsed ? .smooth(duration: 0.16).delay(0.12) : Self.fade.delay(0.1))
         return Button {
             guard !reorder.justDropped, !SwipeToDelete.recentlySwiped else { return }
             // Com uma linha aberta no apagar, tocar noutra so fecha, como no iOS.
@@ -909,48 +949,21 @@ struct WalletSwitcherSheet: View {
             choose(wallet)
         } label: {
             HStack(spacing: Space.sm) {
-                WalletGlyph(id: wallet.id, size: 36, selected: isChosen(wallet) || collapsed, passphrase: wallet.hasPassphrase, cold: wallet.isCold)
-                    // Na pilha, um aro da cor da folha separa um icone do outro.
-                    .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(Palette.void, lineWidth: 2)
-                        .opacity(collapsed ? 1 : 0))
-                    .opacity(collapsed && (!flies || index >= Self.stacked) ? 0 : 1)
-                    .animation(text, value: layout)
-                    .offset(x: collapsed && flies ? CGFloat(min(index, Self.stacked - 1)) * Self.pileStep : 0)
-                HStack(spacing: Space.sm) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: wallet.name).typeStyle(.row).foregroundStyle(Palette.ink)
-                        Text(subtitle(wallet)).typeStyle(.note)
-                            .foregroundStyle(!wallet.hasBackup && !wallet.isWatchOnly ? Palette.caution : Palette.inkSoft)
-                    }
-                    Spacer()
-                    if isChosen(wallet) {
-                        Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.ink)
-                    }
-                    // O lugar do copiar, que vai por cima da linha (abaixo).
-                    if Self.canCopy(wallet) { Color.clear.frame(width: 36, height: 1) }
-                    Button {
-                        newName = wallet.name
-                        renaming = wallet
-                    } label: {
-                        Image(systemName: "pencil")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(Palette.inkSoft)
-                            .frame(width: Height.touch, height: Height.touch)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Editar o nome de \(wallet.name)")
+                glyph(wallet, head: head)
+                ZStack(alignment: .leading) {
+                    walletContent(wallet, index: index)
+                        .opacity(collapsed ? 0 : 1)
+                        // O de cima troca no meio do caminho, os dois textos se cruzando; os de baixo apagam ao entrar por baixo.
+                        .animation(head ? headSwap(wallet: true) : textFade, value: layout)
+                    if head { allWalletsContent(count) }
                 }
-                .opacity(collapsed ? 0 : 1)
-                .animation(text, value: layout)
             }
             .padding(.horizontal, Space.gutter)
             .frame(height: Height.row)
-            // O fundo de cada linha fica na camada de baixo (`rowTile`); aqui, so o da linha arrastada, que sai do lugar.
-            .background(reorder.dragging == wallet.id ? Palette.rail : Color.clear)
+            .contentShape(Rectangle())
         }
         .buttonStyle(RowStyle(surface: .void))
-        // Por cima da linha, e nao dentro dela: com o toque e o nome proprios, sem
-        // escolher a carteira.
+        // Por cima da linha, e nao dentro dela: com o toque e o nome proprios, sem escolher a carteira.
         .overlay(alignment: .trailing) {
             if Self.canCopy(wallet) {
                 Button { copying = wallet } label: {
@@ -965,63 +978,138 @@ struct WalletSwitcherSheet: View {
                 .accessibilityIdentifier(wallet.id == session.selectedWallet?.id ? "copiar-endereco-carteira" : "copiar-endereco-\(index)")
                 .padding(.trailing, Space.gutter + Height.touch)
                 .opacity(collapsed ? 0 : 1)
-                .animation(text, value: layout)
+                .animation(head ? headSwap(wallet: true) : textFade, value: layout)
             }
         }
         .swipeToDelete(id: wallet.id, open: $swiped, surface: .clear) { deleting = wallet }
-        .walletReorder(reorder, id: wallet.id, index: index, count: count, rowHeight: Height.row, session: session)
-        .allowsHitTesting(!collapsed)
         .accessibilityHidden(collapsed)
-        // A linha anda inteira, como uma peca so (os filhos nao animam cada um por si).
+        .background { cardFace(wallet, head: head, level: level) }
+        // Empilhada, o cartao de cima e um botao so, por cima de tudo: abre a pilha. Nem o apagar nem o arrastar chegam a ele.
+        .overlay {
+            if head && collapsed {
+                Button { rowTapped() } label: { Color.clear.contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                    .accessibilityElement()
+                    .accessibilityLabel(String(localized: "Todas as carteiras"))
+                    .accessibilityValue(count == 1 ? String(localized: "1 carteira") : String(localized: "\(count) carteiras"))
+                    .accessibilityHint(String(localized: "Toque de novo para ver as carteiras"))
+                    .accessibilityIdentifier("linha-todas-as-carteiras")
+                    .accessibilityAddTraits(.isSelected)
+            }
+        }
+        .walletReorder(reorder, id: wallet.id, index: index, count: count, rowHeight: Height.row, session: session, layered: false)
+        .allowsHitTesting(head || !collapsed)
+        // O cartao anda inteiro, como uma peca so; menor a cada nivel, preso pela borda de baixo, que e o que aparece.
         .geometryGroup()
-        .offset(y: rowY(index))
+        .scaleEffect(1 - Self.shrink * CGFloat(level), anchor: .bottom)
+        .offset(y: cardY(index))
+        .animation(motion(index, count: count), value: layout)
+        // Os que passam da segunda borda ficam atras dela e so somem quando ja estao cobertos; no abrir, voltam na hora, ainda
+        // atras dela.
+        .opacity(collapsed && index > Self.levels ? 0 : 1)
+        .animation(collapsed && !reduceMotion ? .smooth(duration: 0.1).delay(0.34) : nil, value: layout)
         .zIndex(reorder.dragging == wallet.id ? 1_000 : Double(count - index))
-        .animation(rowAnimation(index), value: layout)
         .transition(.identity)
     }
 
-    /// O fundo de uma linha, na camada de baixo: no juntar, sobe com a linha e vira o fundo da linha de cima.
-    private func rowTile(_ wallet: WalletMeta, index: Int, count: Int) -> some View {
-        let shift = reorder.shift(index: index, count: count, rowHeight: Height.row)
-        return Rectangle()
-            .fill(collapsed || isChosen(wallet) ? Palette.rail : Palette.body)
-            .frame(height: Height.row)
-            .opacity(reorder.dragging == wallet.id || collapsed && !moves(index) ? 0 : 1)
-            // O mesmo abrir espaco das linhas no arrastar (`walletReorder`).
-            .offset(y: shift)
-            .animation(.spring(response: 0.3, dampingFraction: 0.85), value: shift)
-            .offset(y: rowY(index))
-            .animation(rowAnimation(index), value: layout)
-            .transition(.identity)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
+    /// O fundo de um cartao: o da linha de hoje, com um fio entre um e outro; na pilha, arredondado, mais escuro a cada nivel,
+    /// e o de cima com uma sombra leve so enquanto ha cartoes por baixo dele.
+    private func cardFace(_ wallet: WalletMeta, head: Bool, level: Int) -> some View {
+        let shape = RoundedRectangle(cornerRadius: collapsed ? Radius.card : 0, style: .continuous)
+        // Na pilha, todos com o fundo do escolhido, para as bordas aparecerem sobre a folha.
+        let fill = collapsed || isChosen(wallet) ? Palette.rail : Palette.body
+        return shape.fill(fill)
+            .overlay(shape.fill(Color.black.opacity(Self.darken * Double(level))))
+            .shadow(color: .black.opacity(head && collapsed ? 0.25 : 0), radius: 10, y: 4)
+            .padding(.bottom, collapsed ? 0 : 1)
+            .opacity(reorder.dragging == wallet.id ? 0 : 1)
+            .overlay {
+                // O arrastado leva o fundo de escolhido, como antes.
+                if reorder.dragging == wallet.id { Rectangle().fill(Palette.rail) }
+            }
+    }
+
+    /// O icone: no cartao de cima, a carteira vira a pilha, o simbolo trocando no mesmo lugar.
+    @ViewBuilder
+    private func glyph(_ wallet: WalletMeta, head: Bool) -> some View {
+        if head {
+            RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                .fill(Palette.rail)
+                .frame(width: 36, height: 36)
+                .overlay {
+                    Image(systemName: collapsed ? "rectangle.stack.fill" : "wallet.bifold.fill")
+                        .font(.system(size: 36 * 0.42, weight: .semibold))
+                        .foregroundStyle(collapsed || isChosen(wallet) ? Palette.ink : Palette.inkMuted)
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if wallet.hasPassphrase || wallet.isCold {
+                        Image(systemName: wallet.isCold ? "candybarphone" : "lock.fill")
+                            .font(.system(size: 36 * 0.22, weight: .bold))
+                            .foregroundStyle(Palette.ink)
+                            .frame(width: 36 * 0.44, height: 36 * 0.44)
+                            .background(Circle().fill(Palette.control).overlay(Circle().stroke(Palette.void, lineWidth: 2)))
+                            .offset(x: 36 * 0.12, y: 36 * 0.12)
+                            .opacity(collapsed ? 0 : 1)
+                    }
+                }
+                .animation(reduceMotion ? nil : Self.fade.delay(0.06), value: layout)
+                .accessibilityHidden(true)
+        } else {
+            WalletGlyph(id: wallet.id, size: 36, selected: isChosen(wallet), passphrase: wallet.hasPassphrase, cold: wallet.isCold)
+        }
+    }
+
+    /// O nome, o resumo e os botoes de uma carteira.
+    private func walletContent(_ wallet: WalletMeta, index: Int) -> some View {
+        HStack(spacing: Space.sm) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: wallet.name).typeStyle(.row).foregroundStyle(Palette.ink)
+                Text(subtitle(wallet)).typeStyle(.note)
+                    .foregroundStyle(!wallet.hasBackup && !wallet.isWatchOnly ? Palette.caution : Palette.inkSoft)
+            }
+            Spacer()
+            if isChosen(wallet) {
+                Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.ink)
+            }
+            // O lugar do copiar, que vai por cima da linha.
+            if Self.canCopy(wallet) { Color.clear.frame(width: 36, height: 1) }
+            Button {
+                newName = wallet.name
+                renaming = wallet
+            } label: {
+                Image(systemName: "pencil")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Palette.inkSoft)
+                    .frame(width: Height.touch, height: Height.touch)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Editar o nome de \(wallet.name)")
+        }
+    }
+
+    /// "Todas as carteiras" e quantas sao, com o visto, no lugar do nome da primeira carteira: mesma letra e mesma linha de
+    /// base, so cruzando com ela.
+    private func allWalletsContent(_ count: Int) -> some View {
+        HStack(spacing: Space.sm) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Todas as carteiras").typeStyle(.row).foregroundStyle(Palette.ink)
+                Text(count == 1 ? String(localized: "1 carteira") : String(localized: "\(count) carteiras"))
+                    .typeStyle(.note).foregroundStyle(Palette.inkSoft)
+            }
+            Spacer()
+            Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.ink)
+        }
+        .opacity(collapsed ? 1 : 0)
+        .animation(headSwap(wallet: false), value: layout)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     // MARK: Todas as carteiras
 
-    /// Os icones voam no juntar so nas linhas que se veem; as de baixo so esmaecem. Com Reduzir movimento, nenhuma voa.
-    private func moves(_ index: Int) -> Bool {
-        !reduceMotion && (viewport <= 0 || CGFloat(index + 1) * Height.row < viewport)
-    }
-
-    /// O lugar de cada linha: juntas, todas no lugar da linha de cima; abertas, uma embaixo da outra.
-    private func rowY(_ index: Int) -> CGFloat {
-        if collapsed && moves(index) { return 0 }
-        return CGFloat(index + (pinned ? 1 : 0)) * Height.row
-    }
-
-    private func listHeight(_ count: Int) -> CGFloat {
-        collapsed ? Height.row : CGFloat(count + (pinned ? 1 : 0)) * Height.row
-    }
-
-    /// De cima para baixo, cada linha um pouco depois da de cima, com teto: a ultima nunca fica para tras. Com Reduzir
-    /// movimento, o esmaecer.
-    private func rowAnimation(_ index: Int) -> Animation {
-        reduceMotion ? Motion.fade : Self.spring.delay(min(Double(index) * Self.stagger, Self.staggerCap))
-    }
-
-    /// O botao redondo ao lado do titulo, so com duas carteiras ou mais. Liga o modo e junta as carteiras numa linha so; ligado,
-    /// sai do modo e as abre de novo. A folha fica aberta: quem fecha e o dono (pedido do dono, 17/12/2026).
+    /// O botao redondo ao lado do titulo, so com duas carteiras ou mais. Liga o modo e empilha as carteiras; ligado, sai do
+    /// modo e as abre de novo. A folha fica aberta: quem fecha e o dono (pedido do dono, 17/12/2026).
     private func allWalletsToggle(_ proxy: ScrollViewProxy) -> SheetHeader.RoundToggle? {
         guard session.metadata.wallets.count >= 2 else { return nil }
         return SheetHeader.RoundToggle(icon: MainTabs.walletSymbol, label: String(localized: "Todas as carteiras"),
@@ -1030,34 +1118,45 @@ struct WalletSwitcherSheet: View {
         }
     }
 
-    /// O modo muda na hora, por baixo da folha; as linhas se juntam (ou se abrem) por cima. Tocar de novo no meio volta de
-    /// onde as linhas estao: as molas seguem do ponto em que estao.
+    /// Os cartoes se empilham (ou se abrem) na hora; o modo vai para a sessao, e a Carteira por baixo troca num esmaecer,
+    /// depois de a mola assentar. Tocar de novo no meio volta de onde os cartoes estao: as molas seguem com a velocidade que
+    /// tinham.
     private func toggleAllWallets(_ proxy: ScrollViewProxy) {
         guard frozen == nil, reorder.dragging == nil else { return }
         if swiped != nil { swiped = nil }
-        collapsedChoice = nil
         let on = !pinned
-        if on { withAnimation(reduceMotion ? Motion.fade : Self.spring) { proxy.scrollTo(Self.top, anchor: .top) } }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        // A lista, pelas molas dela, agora; a Carteira por baixo, num esmaecer (`WalletHomeView`), depois de a mola assentar.
-        requested = on
+        if on { withAnimation(reduceMotion ? nil : Self.spring) { proxy.scrollTo(Self.top, anchor: .top) } }
+        withAnimation(reduceMotion ? .smooth(duration: 0.15) : nil) {
+            collapsedChoice = nil
+            requested = on
+        }
         commits += 1
         let ticket = commits
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(Int((reduceMotion ? 0.15 : Self.settle) * 1_000)))
             guard ticket == commits else { return }
+            // No quadro da troca, so a marca na memoria (`setAllWallets` sem gravar); a gravacao cifrada vem depois do esmaecer
+            // da Carteira, e se falhar a marca volta (o modo nunca fica ligado sem estar gravado).
+            let before = session.metadata.settings.allWallets
             withAnimation(Motion.crossfade) {
-                session.setAllWallets(on)
+                if on { session.metadata.settings.allWallets = true } else { session.leaveAllWallets() }
                 requested = nil
+            }
+            try? await Task.sleep(for: .milliseconds(260))
+            do {
+                try session.persist()
+            } catch {
+                withAnimation(Motion.crossfade) {
+                    if before == true { session.metadata.settings.allWallets = true } else { session.leaveAllWallets() }
+                }
             }
         }
     }
 
-    /// A linha "Todas as carteiras": abre a lista embaixo dela sem sair do modo, ou junta de novo.
+    /// O cartao "Todas as carteiras": abre a pilha sem sair do modo, ou empilha de novo.
     private func rowTapped() {
         guard frozen == nil, pinned else { return }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        collapsedChoice = !collapsed
+        withAnimation(reduceMotion ? .smooth(duration: 0.15) : nil) { collapsedChoice = !collapsed }
     }
 
     /// Escolher uma carteira e "esta carteira": sai de "Todas as carteiras" (`AppSession.select`) e fecha. A lista fica parada
@@ -1068,44 +1167,6 @@ struct WalletSwitcherSheet: View {
         requested = nil
         session.select(wallet)
         dismiss()
-    }
-
-    /// A linha "Todas as carteiras": a pilha das primeiras carteiras, o nome e quantas sao, e o "escolhida". Juntas, os icones
-    /// das linhas chegam por baixo da pilha dela. O texto so esmaece: entra no ultimo terco do juntar, sai no primeiro.
-    private func allWalletsRow(_ wallets: [WalletMeta]) -> some View {
-        let stack = Array(wallets.prefix(Self.stacked))
-        return Button { rowTapped() } label: {
-            HStack(spacing: Space.sm) {
-                ZStack(alignment: .leading) {
-                    ForEach(Array(stack.enumerated().reversed()), id: \.element.id) { index, wallet in
-                        WalletGlyph(id: wallet.id, size: 36, selected: true, passphrase: wallet.hasPassphrase, cold: wallet.isCold)
-                            .overlay(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).stroke(Palette.void, lineWidth: 2))
-                            .offset(x: CGFloat(index) * Self.pileStep)
-                    }
-                }
-                .frame(width: 36 + CGFloat(Self.stacked - 1) * Self.pileStep, height: 36, alignment: .leading)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Todas as carteiras").typeStyle(.row).foregroundStyle(Palette.ink)
-                    Text(wallets.count == 1 ? String(localized: "1 carteira") : String(localized: "\(wallets.count) carteiras"))
-                        .typeStyle(.note).foregroundStyle(Palette.inkSoft)
-                }
-                Spacer()
-                Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.ink)
-            }
-            .padding(.horizontal, Space.gutter)
-            .frame(height: Height.row)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .opacity(pinned ? 1 : 0)
-        .animation(reduceMotion ? Motion.fade : (pinned ? Self.textIn : Self.textOut), value: layout)
-        .allowsHitTesting(pinned)
-        .transition(.identity)
-        .accessibilityHidden(!pinned)
-        .accessibilityElement(children: .combine)
-        .accessibilityHint(collapsed ? String(localized: "Toque de novo para ver as carteiras") : "")
-        .accessibilityIdentifier("linha-todas-as-carteiras")
-        .accessibilityAddTraits(.isSelected)
     }
 
     /// O nome passa pelo mesmo saneamento dos nomes vindos de envelope: sem controle,
@@ -1210,16 +1271,22 @@ final class WalletReorder {
 
 extension View {
     /// Uma linha da lista de carteiras que da para arrastar.
-    func walletReorder(_ reorder: WalletReorder, id: UUID, index: Int, count: Int, rowHeight: CGFloat, session: AppSession) -> some View {
+    func walletReorder(_ reorder: WalletReorder, id: UUID, index: Int, count: Int, rowHeight: CGFloat, session: AppSession,
+                       layered: Bool = true) -> some View {
         let dragging = reorder.dragging == id
-        return self
-            .offset(y: dragging ? reorder.offset : reorder.shift(index: index, count: count, rowHeight: rowHeight))
+        let shift = reorder.shift(index: index, count: count, rowHeight: rowHeight)
+        let moved = self
+            .offset(y: dragging ? reorder.offset : shift)
             .scaleEffect(dragging ? 1.03 : 1)
             .shadow(color: .black.opacity(dragging ? 0.35 : 0), radius: 16, y: 6)
-            .zIndex(dragging ? 1 : 0)
-            .animation(dragging ? nil : .spring(response: 0.3, dampingFraction: 0.85), value: reorder.shift(index: index, count: count, rowHeight: rowHeight))
-            .simultaneousGesture(reorder.gesture(id: id, index: index, count: count, rowHeight: rowHeight, session: session))
-            .accessibilityHint("Segure e arraste para mudar a ordem")
+        // `layered: false`: a ordem das camadas fica com quem usa (o seletor poe a arrastada na frente). Um `zIndex` aqui dentro,
+        // mesmo zero, vencia o de fora e virava a pilha de cartoes de cabeca para baixo.
+        return Group {
+            if layered { moved.zIndex(dragging ? 1 : 0) } else { moved }
+        }
+        .animation(dragging ? nil : .spring(response: 0.3, dampingFraction: 0.85), value: shift)
+        .simultaneousGesture(reorder.gesture(id: id, index: index, count: count, rowHeight: rowHeight, session: session))
+        .accessibilityHint("Segure e arraste para mudar a ordem")
     }
 }
 

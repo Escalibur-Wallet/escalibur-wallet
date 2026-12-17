@@ -678,7 +678,8 @@ struct SheetHeader: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .animation(Motion.select, value: beside.on)
+                // O aro na mesma mola da pilha de carteiras (pedido do dono, 17/12/2026).
+                .animation(.spring(duration: 0.42, bounce: 0.12), value: beside.on)
                 .accessibilityLabel(beside.label)
                 .accessibilityIdentifier(beside.identifier)
                 .accessibilityAddTraits(beside.on ? .isSelected : [])
