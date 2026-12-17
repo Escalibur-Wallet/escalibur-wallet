@@ -558,7 +558,7 @@ final class Portfolio {
     }
 
     /// A ultima leitura boa da rede nao tinha saldo nem token nenhum.
-    static func knownEmpty(_ balance: ChainBalance?) -> Bool {
+    nonisolated static func knownEmpty(_ balance: ChainBalance?) -> Bool {
         guard let balance else { return false }
         // Com um token nao lido (`carried`) a rede nao e "vazia conhecida": le de novo e avisa (pentest de 15/12/2026, D12).
         return balance.holdings.allSatisfy { $0.amount.isZero } && (balance.unlisted ?? []).isEmpty && (balance.carried ?? []).isEmpty
