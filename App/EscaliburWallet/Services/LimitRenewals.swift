@@ -557,8 +557,12 @@ final class LimitRenewalCenter {
                 return await source.engine.orderPresence(ids: ids, account: source.account, oneInchRecords: source.records)
             }, openOrders: { chainID in
                 guard let source = reading[chainID], source.engine.supportsLimitOrders else { return nil }
-                return try? await source.engine.openOrders(account: source.account, includeOneInch: source.oneInch, twins: source.twins,
-                                                           oneInchRecords: source.records).orders
+                // Auditoria 3 de 17/12/2026 (M-B): a lista da 1inch que falhou ou nao veio inteira (`OneInchOwnerListIncomplete`)
+                // nao vale como "a ordem nao esta la": sem resposta (a leitura seguinte pergunta de novo).
+                guard let read = try? await source.engine.openOrders(account: source.account, includeOneInch: source.oneInch,
+                                                                     twins: source.twins, oneInchRecords: source.records),
+                      !read.oneInchListFailed else { return nil }
+                return read.orders
             })
             let seen = Date()
             // M1: a hora vai pela chave da tentativa (`absentKeys`); a anotacao de outra tentativa, ou de antes do prazo dela

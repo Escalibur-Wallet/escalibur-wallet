@@ -269,24 +269,37 @@ final class OpenOrdersBook {
     /// desta tela nao era separada por carteira ate 14/12/2026. `unread`: os ids das redes cuja leitura falhou; nelas, so as
     /// guardadas.
     private func readChecked(wallet: WalletMeta, chains: [Chain], session: AppSession) async -> (orders: [OpenOrder], unread: Set<String>) {
-        let results = await withTaskGroup(of: (Chain, [OpenOrder]?).self) { group in
+        let results = await withTaskGroup(of: (Chain, OpenOrdersRead?).self) { group in
             for chain in chains {
                 guard let engine = TradeEngines.engine(for: chain), engine.supportsLimitOrders, let account = wallet.account(chain) else { continue }
                 let oneInch = wallet.usesOneInch(on: chain)
                 let twins = DualLimitTwinStore.twins(wallet: wallet.id, chain: chain, session: session)
                 let records = DualLimitTwinStore.oneInchRecords(wallet: wallet.id, chain: chain, session: session)
                 group.addTask {
-                    (chain, try? await engine.openOrders(account: account, includeOneInch: oneInch, twins: twins, oneInchRecords: records).orders)
+                    (chain, try? await engine.openOrders(account: account, includeOneInch: oneInch, twins: twins, oneInchRecords: records))
                 }
             }
-            var out: [(Chain, [OpenOrder]?)] = []
+            var out: [(Chain, OpenOrdersRead?)] = []
             for await result in group { out.append(result) }
             return out
         }
         var found = [OpenOrder]()
         var unread = Set<String>()
+        let kept = orders(for: wallet.id)
         for (chain, read) in results {
-            if let read { found += read } else { unread.insert(chain.id) }
+            guard let read else { unread.insert(chain.id); continue }
+            found += read.orders
+            // Auditoria 3 de 17/12/2026 (M-B): a lista da 1inch que nao veio inteira (`OneInchOwnerListIncomplete`) ou nao veio
+            // nunca vale como a lista toda: as da 1inch que a lista desta carteira tinha e nao vieram agora ficam, menos as que a
+            // rede deu por encerradas (o mesmo da tela de ordens).
+            if read.oneInchListFailed {
+                let present = Set(read.orders.map { $0.id.lowercased() })
+                let closed = Set(read.oneInchClosed.map { $0.lowercased() })
+                found += kept.filter { order in
+                    order.chain.id == chain.id && order.venue == .oneInch && !present.contains(order.id.lowercased())
+                        && !closed.contains(order.id.lowercased())
+                }
+            }
         }
         return (SignedOrders.merged(found, records: session.metadata.signedOrders, wallet: wallet.id), unread)
     }
@@ -418,7 +431,11 @@ struct OpenOrdersSection: View {
                         .typeStyle(.heading).foregroundStyle(Palette.ink)
                     Spacer(minLength: Space.sm)
                     if canSign, !renewable.isEmpty {
-                        Button { askingRenewAll = true } label: {
+                        Button {
+                            // Auditoria 3 de 17/12/2026 (M-B): nunca da lista pela metade. A rede sem resposta (a lista da CoW que
+                            // nao veio inteira, `CoWOwnerListIncomplete`) ou a lista da 1inch incompleta: o motivo, e nada comeca.
+                            if let partial = renewPartialReason { toasts.show(partial, kind: .failure) } else { askingRenewAll = true }
+                        } label: {
                             Text("Renovar todas").typeStyle(.action).foregroundStyle(Palette.ink)
                         }
                         .accessibilityIdentifier("ordens-renovar-todas")
@@ -662,6 +679,19 @@ struct OpenOrdersSection: View {
     static func renewableOrder(_ order: OpenOrder) -> Bool {
         order.chain.family == .evm && (order.twin == nil || order.twin == .bothOpen) && order.sources > 0
             && order.cancellations.contains(.onchain)
+    }
+
+    /// Auditoria 3 de 17/12/2026 (M-B): a lista desta leitura nao veio inteira (uma rede sem resposta, ou a da 1inch que falhou
+    /// ou passou do teto de paginas). O "Renovar todas" nao comeca dela: o motivo. nil: a lista veio inteira.
+    private var renewPartialReason: String? {
+        if !unread.isEmpty {
+            let names = unread.map(\.name).joined(separator: ", ")
+            return String(localized: "Renovar todas espera a lista inteira das ordens. Sem resposta agora: \(names). A lista tenta de novo sozinha.")
+        }
+        if oneInchUnread {
+            return String(localized: "Renovar todas espera a lista inteira das ordens. A lista da 1inch não veio inteira agora. A lista tenta de novo sozinha.")
+        }
+        return nil
     }
 
     /// A escolha do livro: nas redes da 1inch (a Cold assina a da 1inch pelo lote).

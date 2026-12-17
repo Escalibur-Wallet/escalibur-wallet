@@ -17,9 +17,7 @@ struct TradeReviewFlow: View {
         case limit(LimitOrderRequest)
         /// Cancelar uma ordem aberta, pelo jeito escolhido.
         case cancel(OpenOrder, OpenOrder.Cancellation)
-        /// Retirar uma autorizacao de token: `approve(spender, 0)`. Decisao do dono (17/12/2026): nenhuma tela oferece mais
-        /// reduzir nem retirar uma autorizacao (a ultima oferta, a da ordem recusada pela CoW, saiu das ordens abertas).
-        case revoke(TradeAllowance)
+        // Decisao do dono (17/12/2026): nenhuma tela reduz nem retira uma autorizacao; a revisao da retirada saiu (auditoria 3).
     }
 
     struct Item: Identifiable {
@@ -46,8 +44,6 @@ struct TradeReviewFlow: View {
         var renewPhaseA = false
         /// "Renovar todas" com a 1inch escolhida e esta ordem fora dela: a revisao diz que vai so para a CoW.
         var venueNote: String? = nil
-        /// Retirada: ha ordem aberta que usa esta autorizacao (`SignedOrders.usedByOpenOrder`); a revisao avisa.
-        var allowanceInUse = false
         /// Pentest de 15/12/2026, F3: a retomada de um registro de antes da A3 (a ordem nova sai na CoW separada da 1inch que fica
         /// aberta, `RenewBatchDriver.unpairs`): o aviso antes de assinar e a marca de "as duas podem executar", obrigatoria.
         var pairNote: String? = nil
@@ -207,29 +203,27 @@ struct TradeReviewFlow: View {
         switch kind {
         case .swap(let request, _): sold = (request.sell, request.amountIn)
         case .limit(let request): sold = (request.sell, request.amountIn)
-        case .cancel, .revoke: sold = nil
+        case .cancel: sold = nil
         }
         guard let sold else { return nil }
         return ContractReading.nativeEquivalent(amount: sold.amount, sell: sold.asset, chain: item.chain,
                                                 sellPrice: portfolio.firmPrice(of: sold.asset), nativePrice: portfolio.firmPrice(of: .native(item.chain)))
     }
     private var isLimit: Bool { if case .limit = kind { return true }; return false }
-    /// Cancelar uma ordem ou retirar uma autorizacao: nada e vendido nem recebido.
+    /// Cancelar uma ordem: nada e vendido nem recebido.
     private var isCancel: Bool {
         switch kind {
-        case .cancel, .revoke: return true
+        case .cancel: return true
         case .swap, .limit: return false
         }
     }
-    private var isRevoke: Bool { if case .revoke = kind { return true }; return false }
 
-    /// Os textos de cada etapa, por tipo: troca, ordem limite, cancelamento ou retirada de autorizacao.
-    private func text(swap: String, limit: String, cancel: String, revoke: String? = nil) -> String {
+    /// Os textos de cada etapa, por tipo: troca, ordem limite ou cancelamento.
+    private func text(swap: String, limit: String, cancel: String) -> String {
         switch kind {
         case .swap: return swap
         case .limit: return limit
         case .cancel: return cancel
-        case .revoke: return revoke ?? cancel
         }
     }
 
@@ -276,7 +270,6 @@ struct TradeReviewFlow: View {
             // A ordem pode ser de token fora da lista: o que a carteira conhece dele.
             return (TradedAssets.resolve(order.sellAssetID, listed: order.sell, chain: order.chain, session: session, portfolio: portfolio),
                     TradedAssets.resolve(order.buyAssetID, listed: order.buy, chain: order.chain, session: session, portfolio: portfolio))
-        case .revoke(let allowance): return (allowance.asset, nil)
         }
     }
 
@@ -411,8 +404,7 @@ struct TradeReviewFlow: View {
     private var planning: some View {
         VStack(alignment: .leading, spacing: Space.md) {
             if let error {
-                Text(text(swap: String(localized: "A troca não foi montada"), limit: String(localized: "A ordem não foi montada"), cancel: String(localized: "O cancelamento não foi montado"),
-                          revoke: String(localized: "A retirada não foi montada")))
+                Text(text(swap: String(localized: "A troca não foi montada"), limit: String(localized: "A ordem não foi montada"), cancel: String(localized: "O cancelamento não foi montado")))
                     .typeStyle(.title).foregroundStyle(Palette.ink)
                 Banner(kind: .failure, title: error)
                 Spacer()
@@ -425,8 +417,7 @@ struct TradeReviewFlow: View {
                 Text(checkingQueue ? String(localized: "Conferindo se a transação anterior já confirmou.")
                      : waitingFinal || waitingCoWFinal ? CancellationWait.waitingText(chain: item.chain, strict: signsOnCold)
                      : text(swap: String(localized: "Recotando e simulando a troca antes de mostrar."), limit: String(localized: "Montando a ordem e conferindo os dados da rede."),
-                            cancel: String(localized: "Montando o cancelamento e conferindo a ordem na rede."),
-                            revoke: String(localized: "Conferindo a autorização na rede.")))
+                            cancel: String(localized: "Montando o cancelamento e conferindo a ordem na rede.")))
                     .typeStyle(.body).foregroundStyle(Palette.inkSoft)
                     .frame(maxWidth: .infinity).multilineTextAlignment(.center)
                     .padding(.top, Space.lg)
@@ -508,11 +499,6 @@ struct TradeReviewFlow: View {
                     ForEach(Array(plan.review.warnings.filter(\.shownInReview).enumerated()), id: \.offset) { _, warning in
                         Banner(kind: Self.isSevereGap(warning) ? .failure : .caution, title: warningText(warning, plan: plan)).padding(.top, Space.sm)
                     }
-                    // Retirar a autorizacao que uma ordem aberta usa: a ordem deixa de executar, e nenhum livro avisa.
-                    if isRevoke, item.allowanceInUse {
-                        Banner(kind: .caution, title: SignedOrders.allowanceInUseNote).padding(.top, Space.sm)
-                            .accessibilityIdentifier("retirada-ordem-aberta")
-                    }
                 }
                 if signsOnCold { ColdSignerCard(trade: true).padding(.top, Space.lg) }
                 if let error { Banner(kind: .failure, title: error).padding(.top, Space.md) }
@@ -521,8 +507,7 @@ struct TradeReviewFlow: View {
         }
         .safeAreaInset(edge: .bottom) {
             PrimaryButton(title: signsOnCold ? String(localized: "Continuar na Escalibur Cold")
-                            : text(swap: String(localized: "Confirmar troca"), limit: String(localized: "Criar ordem limite"), cancel: String(localized: "Cancelar a ordem"),
-                                   revoke: String(localized: "Retirar autorização")),
+                            : text(swap: String(localized: "Confirmar troca"), limit: String(localized: "Criar ordem limite"), cancel: String(localized: "Cancelar a ordem")),
                           enabled: (plan.map { closedReason($0) == nil } ?? true) && !contractBlocks && !acknowledgementBlocks,
                           loading: readsContract && TradeContractReading.waits(contractCard),
                           // Risco alto aceito: laca branca, nunca lima (tela com risco alto nao tem lima).
@@ -551,8 +536,7 @@ struct TradeReviewFlow: View {
             }
             SwapProcessingIndicator(sell: assets.sell, buy: assets.buy, cancelling: isCancel).frame(maxWidth: .infinity)
             Text(isLimit ? sendProgress?.title ?? String(localized: "Enviando a ordem")
-                 : text(swap: String(localized: "Enviando a troca"), limit: String(localized: "Enviando a ordem"), cancel: String(localized: "Enviando o cancelamento"),
-                      revoke: String(localized: "Retirando a autorização"))).typeStyle(.title).foregroundStyle(Palette.ink)
+                 : text(swap: String(localized: "Enviando a troca"), limit: String(localized: "Enviando a ordem"), cancel: String(localized: "Enviando o cancelamento"))).typeStyle(.title).foregroundStyle(Palette.ink)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity).padding(.top, Space.lg)
                 .accessibilityIdentifier("envio-passo")
@@ -644,8 +628,7 @@ struct TradeReviewFlow: View {
             VStack(spacing: 0) {
                 // A moeda da ordem e o checkmark, girando como uma moeda jogada.
                 CoinFlipBadge(asset: assets.sell)
-                Text(text(swap: String(localized: "Troca enviada"), limit: String(localized: "Ordem limite criada"), cancel: String(localized: "Ordem cancelada"),
-                          revoke: String(localized: "Autorização retirada")))
+                Text(text(swap: String(localized: "Troca enviada"), limit: String(localized: "Ordem limite criada"), cancel: String(localized: "Ordem cancelada")))
                     .typeStyle(.title).foregroundStyle(Palette.ink).padding(.top, Space.lg)
                     .multilineTextAlignment(.center)
                 Text(doneMessage)
@@ -778,7 +761,6 @@ struct TradeReviewFlow: View {
         case .limit: return String(localized: "A ordem fica aberta até executar, vencer ou você cancelar.")
         case .cancel(_, .offchain): return String(localized: "A CoW recebeu o pedido. Se um solver já estava executando a ordem, ela ainda pode sair.")
         case .cancel(_, .onchain): return String(localized: "A ordem deixa de valer quando a rede confirmar a transação.")
-        case .revoke: return String(localized: "A autorização deixa de valer quando a rede confirmar a transação.")
         }
     }
 
@@ -789,7 +771,7 @@ struct TradeReviewFlow: View {
         switch kind {
         case .swap(let request, _): return request.sell
         case .limit(let request): return request.sell
-        case .cancel, .revoke: return nil
+        case .cancel: return nil
         }
     }
 
@@ -993,8 +975,6 @@ struct TradeReviewFlow: View {
                     planFailed(String(localized: "Não deu para ler a rede para a conferência do cancelamento. Nada foi cancelado. Tente de novo."))
                     return
                 }
-            case .revoke(let allowance):
-                built = try await engine.planRevoke(allowance, walletID: wallet.id, account: account, nonceQueue: await queueNow())
             }
             if let mismatch = planMismatch(built) {
                 planFailed(mismatch)
@@ -1095,9 +1075,6 @@ struct TradeReviewFlow: View {
             case .cancel:
                 // Cancelar nao move valor: o plano tem de ser so um cancelamento.
                 guard plan.review.kind == .cancelOrder, plan.review.outgoing == nil || plan.review.outgoing?.amount == 0 else { return mismatch }
-            case .revoke(let allowance):
-                // Retirar ou reduzir: so `approve` ao contrato do token pedido, sem valor (`TradeAllowance.matches`, igual no Android).
-                guard allowance.matches(plan) else { return mismatch }
             }
             return nil
         } catch {
@@ -1191,9 +1168,7 @@ struct TradeReviewFlow: View {
         // Carteira com passphrase: a passphrase antes do Face ID ou do PIN, conferida dentro do assinador. Ela nunca fica
         // salva e sai zerada logo depois de assinar (pedido do dono, 05/11/2026; ver `PassphraseGate.sign`). Cancelar uma
         // ordem tambem assina, e sem a passphrase o cofre nao tem como.
-        let cancelPrompt: ((WalletMeta) -> String)? = isRevoke
-            ? { String(localized: "Para retirar a autorização de \($0.name), digite a passphrase. Depois vem o \(KeyServices.biometryName) ou o PIN, como sempre.") }
-            : isCancel
+        let cancelPrompt: ((WalletMeta) -> String)? = isCancel
             ? { String(localized: "Para cancelar a ordem de \($0.name), digite a passphrase. Depois vem o \(KeyServices.biometryName) ou o PIN, como sempre.") }
             : nil
         let signed: [SignedTransaction]
@@ -1209,8 +1184,7 @@ struct TradeReviewFlow: View {
             self.error = (error as? Signer.Failure) == .passphraseMismatch ? PassphraseGate.mismatchMessage
                 : AuthCoordinator.refusalMessage(error) ?? (error as? LocalizedError)?.errorDescription
                 ?? text(swap: String(localized: "A troca não saiu. Nada foi debitado."), limit: String(localized: "A ordem não saiu. Nada foi debitado."),
-                        cancel: String(localized: "O cancelamento não saiu. A ordem continua aberta."),
-                        revoke: String(localized: "A retirada não saiu. A autorização continua valendo."))
+                        cancel: String(localized: "O cancelamento não saiu. A ordem continua aberta."))
             stage = .review
             return
         }
@@ -1538,7 +1512,6 @@ struct TradeReviewFlow: View {
             // que some da lista); falhou, a ordem volta.
             case .cancel(let order, let via):
                 OpenOrdersBook.shared.markCancelling(order.id, transaction: via == .onchain ? ids.last : nil, chain: order.chain)
-            case .revoke: break
             }
             // A ordem nova saiu: o registro da troca em curso sai junto.
             // M3: os ids da nova vao junto, para ela nunca passar por nova de outra troca (o "Renovar todas" com ordens iguais).
@@ -1622,10 +1595,20 @@ struct TradeReviewFlow: View {
             // tinha travado depois do toque: nada saiu do aparelho. O mesmo fim do travar antes do envio (acima): a revisao volta
             // com o aviso, e o dono envia de novo destravado. Nunca a tela de recusa (nao e recusa de vez). Os ids tentados ficam
             // no registro da troca: a retomada confere a presenca antes de enviar de novo.
+            //
+            // Auditoria 3 de 17/12/2026 (L-B): o motor confere a sessao antes de CADA transmissao (tambem antes da autorizacao) e
+            // de todo envio ao livro. As assinadas que nunca sairam (`unbroadcast`) saem da fila de nonces; o que ja tinha saido
+            // (a autorizacao, o embrulho) vem nas notas do motor e e dito junto: nada foi enviado so quando nao ha nota.
+            releaseUnbroadcast(refusal.unbroadcast, plan: plan)
             _ = await dropUnsentOneInch(signing, plan: plan, engine: engine)
-            error = WalletError.locked.errorDescription
+            error = ([refusal.notes.isEmpty
+                      ? String(localized: "O app travou antes do envio. Nada foi enviado; destrave e tente de novo.")
+                      : String(localized: "O app travou no meio do envio. O que não tinha saído não foi enviado; destrave e tente de novo.")]
+                     + refusal.notes).joined(separator: " ")
             stage = unsureSigned == nil ? .review : .unsure
         } catch let refusal as TradeRefusedForSure {
+            // Auditoria 3 (L-B): as assinadas que o motor nunca transmitiu saem da fila de nonces.
+            releaseUnbroadcast(refusal.unbroadcast, plan: plan)
             // O cancelamento da etapa 1 recusado: a ordem antiga continua, e o registro da troca sai.
             if item.cancelFirst != nil, !cancelled, case .cancel(let old, _) = kind {
                 LimitRenewalCenter.shared.forgetReplacement(oldOrderID: old.id, session: session)
@@ -1671,6 +1654,17 @@ struct TradeReviewFlow: View {
             unsureSigned = signed
             unsureDetail = (error as? LocalizedError)?.errorDescription
             stage = .unsure
+        }
+    }
+
+    /// Auditoria 3 de 17/12/2026 (L-B): as transacoes assinadas que o motor nunca transmitiu (`TradeRefusedForSure.unbroadcast`)
+    /// saem da fila de nonces, ja ou no proximo destravar (o mesmo do lote, `RenewBatchDependencies.releaseNonces`).
+    private func releaseUnbroadcast(_ ids: [String], plan: SigningPlan) {
+        guard !ids.isEmpty else { return }
+        let walletID = plan.walletID, chain = item.chain
+        session.whenUnlocked { session in
+            guard let wallet = session.metadata.wallets.first(where: { $0.id == walletID }), let account = wallet.account(chain) else { return }
+            for id in ids { NonceQueue.forget(session, wallet: walletID, chain: chain, address: account.address, hash: id) }
         }
     }
 
@@ -1833,8 +1827,7 @@ struct TradeReviewFlow: View {
             Spacer()
             Image(systemName: "questionmark.circle").font(.system(size: 44)).foregroundStyle(Palette.caution)
             Text(text(swap: String(localized: "Não deu para confirmar a troca"), limit: String(localized: "Não deu para confirmar a ordem"),
-                      cancel: String(localized: "Não deu para confirmar o cancelamento"),
-                      revoke: String(localized: "Não deu para confirmar a retirada")))
+                      cancel: String(localized: "Não deu para confirmar o cancelamento")))
                 .typeStyle(.title).foregroundStyle(Palette.ink).padding(.top, Space.md)
             Text("A resposta não veio com certeza, e o que foi assinado pode já estar a caminho. Não monte de novo: enviar de novo usa os mesmos dados e não paga duas vezes. Confira na Atividade antes de qualquer outra operação.")
                 .typeStyle(.body).foregroundStyle(Palette.inkSoft).padding(.top, Space.xs)
