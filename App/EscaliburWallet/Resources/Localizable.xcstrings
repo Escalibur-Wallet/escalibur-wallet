@@ -337597,6 +337597,82 @@
           }
         }
       }
+    },
+    "As ordens abertas não foram lidas: o que está reservado em ordens de venda não foi lido, e o disponível pode ser menor que o mostrado." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعذّرت قراءة الأوامر المفتوحة: لم يُقرأ المبلغ المحجوز في أوامر البيع، وقد يكون المتاح أقل مما يظهر."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offene Orders konnten nicht gelesen werden: Der in Verkaufsorders reservierte Betrag wurde nicht gelesen, und das Verfügbare kann geringer sein als angezeigt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open orders could not be read: the amount reserved in sell orders was not read, and the available balance may be lower than shown."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudieron leer las órdenes abiertas: no se leyó lo reservado en órdenes de venta, y lo disponible puede ser menor que lo mostrado."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Les ordres ouverts n’ont pas pu être lus : le montant réservé dans les ordres de vente n’a pas été lu, et le disponible peut être inférieur à celui affiché."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "खुले ऑर्डर पढ़े नहीं जा सके: बिक्री ऑर्डर में रिज़र्व राशि नहीं पढ़ी गई, और उपलब्ध राशि दिखाई गई राशि से कम हो सकती है।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Order terbuka tidak bisa dibaca: jumlah yang dicadangkan di order jual tidak terbaca, dan saldo tersedia bisa lebih kecil dari yang ditampilkan."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未約定の注文を読み取れませんでした：売り注文で確保されている数量は読み取られておらず、利用可能な残高は表示より少ない可能性があります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "미체결 주문을 읽지 못했습니다: 매도 주문에 예약된 수량을 읽지 못했으며, 사용 가능한 잔액이 표시된 것보다 적을 수 있습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Açık emirler okunamadı: satış emirlerinde ayrılan miktar okunmadı ve kullanılabilir bakiye gösterilenden az olabilir."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không đọc được lệnh đang mở: phần đang giữ trong lệnh bán chưa được đọc, và số dư khả dụng có thể ít hơn số hiển thị."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取未完成订单：卖单中预留的数量未读取，可用余额可能低于显示的数值。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

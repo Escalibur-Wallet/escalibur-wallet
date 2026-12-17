@@ -1352,8 +1352,9 @@ struct TradeReviewFlow: View {
             do {
                 try LimitRenewalCenter.shared.noteAttempt(oldOrderID: old.id, ids: attemptedIDs, session: session)
             } catch {
-                self.error = [String(localized: "Não foi possível registrar a tentativa neste iPhone. Libere espaço e tente de novo."),
-                              String(localized: "Nada foi enviado.")].joined(separator: " ")
+                // No "Enviar de novo" a primeira tentativa pode ter saido: ai nao se diz que nada foi enviado.
+                self.error = ([String(localized: "Não foi possível registrar a tentativa neste iPhone. Libere espaço e tente de novo.")]
+                              + (resending || unsureSigned != nil ? [] : [String(localized: "Nada foi enviado.")])).joined(separator: " ")
                 stage = unsureSigned == nil ? .review : .unsure
                 return
             }
@@ -1617,7 +1618,14 @@ struct TradeReviewFlow: View {
             // com o texto do Kit para a troca (`EVMTradeEngine.lockedSwap`): o mesmo fim (a revisao volta), com o texto dela.
             releaseUnbroadcast(refusal.unbroadcast, plan: plan)
             _ = await dropUnsentOneInch(signing, plan: plan, engine: engine)
-            if case .swap = kind {
+            //
+            // Auditoria 4 de 17/12/2026: no "Enviar de novo" (ou com a tela ja no incerto), a primeira tentativa pode ter sido
+            // aceita: o aviso nunca diz que nada foi enviado (nem o da troca, que diz que ela nao foi), so o do meio do envio.
+            let mayHaveLeftBefore = resending || unsureSigned != nil
+            if mayHaveLeftBefore {
+                error = ([String(localized: "O app travou no meio do envio. O que não tinha saído não foi enviado; destrave e tente de novo.")]
+                         + refusal.notes).joined(separator: " ")
+            } else if case .swap = kind {
                 error = ([refusal.reason] + refusal.notes).joined(separator: " ")
             } else {
                 error = ([refusal.notes.isEmpty

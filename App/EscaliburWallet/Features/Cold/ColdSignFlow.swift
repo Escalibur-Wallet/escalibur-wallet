@@ -850,6 +850,13 @@ final class ColdToSignRun {
             return stage = .failed(String(localized: "As assinaturas não conferem com as ordens revisadas. Nada foi enviado."))
         }
         guard session.phase == .unlocked else { return stage = .failed(WalletError.locked.errorDescription ?? "") }
+        // Auditoria 4 de 17/12/2026: a epoca do travar deste envio. O motor confere a sessao antes de cada transmissao e de
+        // cada envio a um livro (`stillSameSession`), e o laco confere antes de cada linha: travou (ou travou e destravou)
+        // depois daqui, nada mais sai.
+        let sendEpoch = session.lockEpoch
+        let sameSession: @Sendable () async -> Bool = {
+            await MainActor.run { session.phase == .unlocked && session.lockEpoch == sendEpoch }
+        }
         lockedNote = nil
         // A conta fechada de novo depois dos toques, como na revisao de uma so: a marca de outra chave pode ter chegado no meio.
         if let closed = session.tradeClosedReason(walletID: wallet.id, chain: chain) { return stage = .failed(closed) }
@@ -859,9 +866,16 @@ final class ColdToSignRun {
         let notices = !wallet.silentWallet
         var report = ColdBatchSendReport(count: items.count)
         var offset = 0
+        // Alguma linha ja foi entregue ao motor (pode ter saido algo): o aviso da trava nunca diz que nada foi enviado.
+        var handed = false
         for (index, (plan, item)) in zip(plans, items).enumerated() {
-            // Travou no meio: nada mais sai, e as que nao foram ficam na lista.
-            guard session.phase == .unlocked else { break }
+            // Travou no meio (ou travou e destravou): nada mais sai, e as que nao foram ficam na lista, com o aviso.
+            guard session.phase == .unlocked, session.lockEpoch == sendEpoch else {
+                lockedNote = handed
+                    ? String(localized: "O app travou no meio do envio. O que não tinha saído não foi enviado; destrave e tente de novo.")
+                    : String(localized: "O app travou antes do envio. Nada foi enviado; destrave e tente de novo.")
+                break
+            }
             let slice = Array(signed[offset..<(offset + plan.transactions.count)])
             offset += plan.transactions.count
             // A gravacao da fila recusada: esta e as seguintes nao saem, e ficam na lista (B3, revisao final de 08/12/2026).
@@ -869,7 +883,11 @@ final class ColdToSignRun {
                                     sells: item.sell.id) else { break }
             let outcome: ColdBatchSendReport.Outcome
             do {
-                let ids = try await engine.submit(slice, plan: plan)
+                // Auditoria 4 de 17/12/2026: a chamada completa, com `stillSameSession` (a curta passava nil, e a ordem saia
+                // depois da trava: a espera da autorizacao pode levar minutos). A trava da 1inch e o resto como na curta.
+                handed = true
+                let ids = try await engine.submit(slice, plan: plan, oneInchGate: { true }, stillSameSession: sameSession,
+                                                  progress: { _ in }, stop: nil).ids
                 outcome = .sent
                 TradedAssets.remember([item.sell, item.buy], session: session, wallet: wallet.id)
                 if let id = ids.first { afterSent(id, item: item, wallet: wallet, chain: chain, account: account, notices: notices, epoch: epoch, session: session) }
@@ -878,7 +896,8 @@ final class ColdToSignRun {
                 // e as seguintes ficam na lista (nao foram), as assinadas que nunca sairam saem da fila de nonces, e a tela diz
                 // o mesmo da revisao de uma ordem.
                 releaseUnbroadcast(refusal.unbroadcast, walletID: wallet.id, chain: chain, session: session)
-                lockedNote = ([refusal.notes.isEmpty
+                // Nada foi enviado so sem nota do motor e sem linha anterior entregue a ele.
+                lockedNote = ([refusal.notes.isEmpty && index == 0
                                ? String(localized: "O app travou antes do envio. Nada foi enviado; destrave e tente de novo.")
                                : String(localized: "O app travou no meio do envio. O que não tinha saído não foi enviado; destrave e tente de novo.")]
                               + refusal.notes).joined(separator: " ")

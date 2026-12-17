@@ -160,6 +160,11 @@ final class SendModel {
     /// A lista da 1inch desta conta nao respondeu e nenhuma lista dela foi lida nesta sessao: o reservado em ordens de venda
     /// pode ser maior que o mostrado, e o livre nao e dito como certo.
     var reservedUnread = false
+    /// Auditoria 4 de 17/12/2026: a leitura das ordens abertas inteira falhou e nenhuma leitura certa desta carteira, rede e
+    /// ativo esta guardada: o reservado nao foi lido, e o disponivel pode ser menor que o mostrado.
+    var ordersUnread = false
+    /// A carteira, a rede e o ativo da ultima leitura certa das ordens abertas (`sellingOrders` e dela). Outra chave: nada vale.
+    var sellingOrdersKey: String?
 
     /// O que as ordens abertas ainda vao vender deste ativo. As gemeas de uma ordem nas duas vendem o mesmo saldo e contam
     /// uma vez (`SignedOrders.locked`, o mesmo do "livre" da troca; pedido do dono, 14/12/2026): antes o envio reservava o dobro.
@@ -1660,7 +1665,12 @@ struct SendStages: View {
                 .padding(.top, Space.sm)
                 .accessibilityIdentifier("envio-ordens-abertas")
             }
-            if model.reservedUnread {
+            if model.ordersUnread {
+                Text("As ordens abertas não foram lidas: o que está reservado em ordens de venda não foi lido, e o disponível pode ser menor que o mostrado.")
+                    .typeStyle(.note).foregroundStyle(Palette.caution).padding(.top, Space.xs)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("envio-reservado-nao-lido")
+            } else if model.reservedUnread {
                 Text("A 1inch não respondeu: o que está reservado em ordens de venda não foi lido, e o disponível pode ser menor que o mostrado.")
                     .typeStyle(.note).foregroundStyle(Palette.caution).padding(.top, Space.xs)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1761,7 +1771,8 @@ struct SendStages: View {
             if ["envio-revisao", "envio-revisao-near"].contains(DebugDemo.screen) { await review() }
             #endif
         }
-        .task(id: model.chain?.id) { await loadSellingOrders() }
+        // Auditoria 4 de 17/12/2026: lidas de novo tambem quando o ativo muda (antes, so com a rede).
+        .task(id: SellingKey(chain: model.chain?.id, asset: model.holding?.asset.id)) { await loadSellingOrders() }
         // O aviso da transacao anterior na tela: a conferencia segue sozinha e o aviso some quando a conta solta, sem o dono
         // sair e voltar (08/12/2026).
         .task(id: model.queueBlocked) { await watchQueue() }
@@ -1783,6 +1794,14 @@ struct SendStages: View {
         #if DEBUG
         if DebugDemo.screen == "envio-preso" { return }
         #endif
+        // Auditoria 4 de 17/12/2026: outra rede, outro ativo ou outra carteira: o que foi lido antes nao vale para esta.
+        let key = model.chain.flatMap { chain in model.holding.map { "\(session.selectedWallet?.id.uuidString ?? "")|\(chain.id)|\($0.asset.id.lowercased())" } }
+        if model.sellingOrdersKey != key {
+            model.sellingOrders = []
+            model.reservedUnread = false
+            model.ordersUnread = false
+            model.sellingOrdersKey = nil
+        }
         guard let chain = model.chain, let account = model.account, let holding = model.holding, let wallet = session.selectedWallet,
               let engine = TradeEngines.engine(for: chain), engine.supportsLimitOrders else { return }
         // Com os registros locais da 1inch e os das gemeas, como a lista de ordens (pentest final de 07/12/2026, o mesmo do
@@ -1791,7 +1810,13 @@ struct SendStages: View {
         let records = DualLimitTwinStore.oneInchRecords(wallet: wallet.id, chain: chain, session: session)
         // A 1inch so na conta que ja a usou nesta rede (pentest de 29/11/2026), como a lista da troca.
         guard let read = try? await engine.openOrders(account: account, includeOneInch: wallet.usesOneInch(on: chain), twins: twins,
-                                                      oneInchRecords: records) else { return }
+                                                      oneInchRecords: records) else {
+            // Auditoria 4 de 17/12/2026: a leitura inteira falhou. Com uma leitura certa desta carteira, rede e ativo guardada,
+            // ela fica; sem nenhuma, a tela diz que o reservado nao foi lido (antes ficava zero, calado).
+            guard model.chain?.id == chain.id, model.holding?.asset.id == holding.asset.id, model.sellingOrdersKey != key else { return }
+            model.ordersUnread = true
+            return
+        }
         var orders = read.orders
         var unread = false
         // A lista da 1inch nao veio (ou nao veio inteira): as ordens dela assinadas fora deste aparelho faltam. Ficam as da 1inch
@@ -1808,6 +1833,8 @@ struct SendStages: View {
         }
         guard model.chain?.id == chain.id, model.holding?.asset.id == holding.asset.id else { return }
         model.reservedUnread = unread
+        model.ordersUnread = false
+        model.sellingOrdersKey = key
         let id = holding.asset.id.lowercased()
         // So as que ainda podem vender. A gemea ja executada sem resto, ou a linha sintetica da execucao, nao reserva nada; a da
         // CoW executada so em parte e ainda no livro reserva o resto (`SignedOrders.finishedTwin`, pentest de 15/12/2026, D2).
@@ -1862,6 +1889,12 @@ struct SendStages: View {
     }
 
     /// A espera da moeda da taxa: com a falta na tela e o app na frente.
+    /// A rede e o ativo da leitura das ordens de venda abertas (`loadSellingOrders`).
+    private struct SellingKey: Equatable {
+        let chain: String?
+        let asset: String?
+    }
+
     private struct FeeWait: Equatable {
         let waiting: Bool
         let active: Bool
