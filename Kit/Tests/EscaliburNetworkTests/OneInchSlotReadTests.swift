@@ -126,11 +126,15 @@ struct OneInchCancelProofTests {
         #expect(try await Self.outcome(fake) == .pendingFinality)
         fake.heights = [1_010, 1_010]
         #expect(try await Self.outcome(fake) == .cancelledFirst)
-        // A altura definitiva: a etiqueta da rede, ou o ultimo menos as confirmacoes.
-        let ethereum = OneInchFinality.policy(.ethereum)
-        #expect(ethereum.tag == "safe" && OneInchFinality.height(tagged: nil, latest: 1_000, policy: ethereum) == 936)
-        #expect(OneInchFinality.height(tagged: 900, latest: 1_000, policy: ethereum) == 900)
-        #expect(OneInchFinality.policy(.base).confirmations >= 600)
+        // Regra de 16/12/2026: o recibo minerado basta. A altura de cada fonte e o ultimo bloco dela, em toda rede.
+        for chain in [Chain.ethereum, .base, .arbitrum, .polygon, .bnb, .avalanche, .linea] {
+            let policy = OneInchFinality.policy(chain)
+            #expect(policy.tag == nil && policy.confirmations == 0)
+            #expect(OneInchFinality.height(tagged: nil, latest: 1_000, policy: policy) == 1_000)
+        }
+        // O bloco do recibo ja nas duas fontes: decide na hora (sem esperar o `safe`).
+        fake.heights = [1_010, 1_010]
+        #expect(try await Self.outcome(fake) == .cancelledFirst)
     }
 
     @Test("B1: recibos, blocos e logs das fontes tem de concordar; a base e o cancelamento na cadeia que vale")

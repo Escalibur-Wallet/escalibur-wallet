@@ -69,51 +69,33 @@ public enum OneInchCancelOutcome: Sendable, Equatable {
     /// A ordem ja tinha executado (entre a base e o cancelamento, ou antes dele no mesmo bloco): o cancelamento so ligou o
     /// bit 1.
     case filledFirst
-    /// O cancelamento esta num bloco que a rede ainda nao da como definitivo (`OneInchFinality`): uma reorganizacao ainda
-    /// pode mudar a ordem das coisas. Nada e decidido; a prova e lida de novo depois.
+    /// Uma das fontes ainda nao tem o bloco do cancelamento (`OneInchFinality`, o ultimo bloco de cada fonte). Nada e
+    /// decidido; a prova e lida de novo depois.
     case pendingFinality
 }
 
-/// Quando o bloco do cancelamento conta como definitivo, por rede (revisao de 07/12/2026). Onde a rede tem a etiqueta, o
-/// bloco tem de estar ate o `safe` ou o `finalized` dela, nas duas fontes; a fonte que nao responde a etiqueta conta o
-/// ultimo bloco menos `confirmations`. Folgas largas de proposito: a renovacao espera alguns minutos, e uma reorganizacao
-/// depois da prova nao a desfaz.
+/// Quando o bloco do cancelamento conta para a prova (regra do dono de 16/12/2026, "o tempo de confirmar e o tempo de fazer a
+/// ordem nova"): o recibo minerado com sucesso basta, uma confirmacao, nas duas fontes. Antes (revisao de 07/12/2026) a prova
+/// esperava o `safe`/`finalized` de cada rede (6 a 20 minutos), e o dono ficava sem ordem no mercado esse tempo todo; as
+/// ordens limite sao de precos distantes, e uma reorganizacao que desfizesse o cancelamento depois da ordem nova e um risco
+/// que o dono aceitou. O resto da prova fica igual: o recibo igual nas duas fontes (bloco e hash), as duas fontes ja com o
+/// bloco dele, o hash do bloco e o da base conferidos, e nenhuma execucao da ordem da base ate o bloco do cancelamento.
 public enum OneInchFinality {
     public struct Policy: Sendable, Equatable {
         public let tag: String?
         public let confirmations: UInt64
     }
 
+    /// Toda rede: o ultimo bloco de cada fonte (sem etiqueta, zero confirmacoes a mais). O bloco do recibo so conta quando as
+    /// duas fontes ja o tem.
     public static func policy(_ chain: Chain) -> Policy {
-        switch chain.evmChainID {
-        // Ethereum: o `safe` (o checkpoint justificado, uns 6 a 13 minutos); sem ele, 64 blocos (dois epochs).
-        case 1: return Policy(tag: "safe", confirmations: 64)
-        // Arbitrum: o `safe` (o lote no L1 seguro); sem ele, 4.800 blocos (uns 20 minutos de blocos de 0,25 s).
-        case 42161: return Policy(tag: "safe", confirmations: 4_800)
-        // Base: o `safe` (o lote no L1); sem ele, 600 blocos (20 minutos).
-        case 8453: return Policy(tag: "safe", confirmations: 600)
-        // Polygon: o `finalized` dos marcos do Heimdall; sem ele, 256 blocos (uns 9 minutos).
-        case 137: return Policy(tag: "finalized", confirmations: 256)
-        // BNB Chain: o `finalized` da finalidade rapida; sem ele, 60 blocos (uns 45 segundos).
-        case 56: return Policy(tag: "finalized", confirmations: 60)
-        // Avalanche: finalidade imediata (o `finalized` e o ultimo aceito); sem ele, 12 blocos.
-        case 43114: return Policy(tag: "finalized", confirmations: 12)
-        // Linea: o `finalized` dela e o do L1 e leva horas; 300 blocos (uns 10 minutos) do sequenciador unico.
-        case 59144: return Policy(tag: nil, confirmations: 300)
-        default: return Policy(tag: "finalized", confirmations: 600)
-        }
+        Policy(tag: nil, confirmations: 0)
     }
 
-    /// Quanto a rede leva, em minutos, para dar o bloco do cancelamento como definitivo, pela politica acima: o que a tela
-    /// diz ANTES de o dono editar ou renovar (a ordem nova so e criada depois disso). `low`: so onde ha um minimo conhecido.
+    /// Quanto a rede leva, em minutos, para o cancelamento entrar num bloco e as duas fontes o verem: o que a tela diz ANTES
+    /// de o dono editar ou renovar. Um bloco em qualquer rede, mais a leitura de 5 em 5 segundos: ate uns 2 minutos.
     public static func waitMinutes(_ chain: Chain) -> (low: Int?, high: Int) {
-        switch chain.evmChainID {
-        case 1: return (6, 13)
-        case 42161, 8453: return (nil, 20)
-        case 137, 59144: return (nil, 10)
-        case 56, 43114: return (nil, 2)
-        default: return (nil, 20)
-        }
+        (nil, 2)
     }
 
     /// Ate onde uma fonte da o bloco como definitivo: o da etiqueta, ou o ultimo menos as confirmacoes.
@@ -148,7 +130,8 @@ protocol OneInchProofReading: Sendable {
 /// e 1 da faixa) nao prova sozinho que a ordem nao executou: o preenchimento liga o bit 0, e o cancelamento liga os dois por
 /// cima (`massInvalidate` nao reverte), entao a palavra 3 vale para os dois casos. A prova:
 /// 1. o recibo do cancelamento nas duas fontes, com o mesmo bloco N e o mesmo hash, sucesso, do dono para o contrato;
-/// 2. N definitivo nas duas fontes (`OneInchFinality`); senao, `pendingFinality`, e nada e decidido;
+/// 2. N ja visto nas duas fontes (`OneInchFinality`: o ultimo bloco de cada uma, regra de 16/12/2026); senao,
+///    `pendingFinality`, e nada e decidido;
 /// 3. o hash de N e o da base B0 (gravada ao montar o cancelamento, com o bit 0 desligado nas duas fontes) iguais nas duas
 ///    fontes ao que foi lido: B0 e N na cadeia que vale;
 /// 4. nenhum `OrderFilled` desta ordem de B0 + 1 ate N (os blocos ate N - 1 por faixa numerada, ja definitiva; N pelo

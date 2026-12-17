@@ -42,8 +42,8 @@ public enum LimitReplacementState: Sendable, Equatable {
 }
 
 extension CancellationWait {
-    /// Quanto depois do envio do cancelamento a falta de prova vira desistencia com aviso: a espera mais longa e de uns 40
-    /// minutos (a Arbitrum); passado isto, o que nao provou nao prova mais.
+    /// Quanto depois do envio do cancelamento a transacao ainda sem recibo (ou a prova recusada sem veredito) vira desistencia
+    /// com aviso. A leitura que falha nao conta (`replacementState`): so as 24 h de vida do registro a tiram.
     public static let replacementGiveUp: TimeInterval = 3 * 3_600
 
     public static let replacementReadyLifetime: TimeInterval = 24 * 3_600
@@ -120,7 +120,12 @@ extension CancellationWait {
             case .pending?, nil: return expired ? .gone(replacementUnproven) : .waiting
             }
         }
+        // Regra de 16/12/2026 (pedido do coordenador do lote): a leitura que falha (`CancelProofReadFailure`: a API ou um
+        // operador sem resposta, as fontes discordando, a API da CoW ainda sem o cancelamento) e a espera de uma fonte ainda sem
+        // o bloco nunca tiram o registro: so um veredito (executou antes, encerrada por fora) ou as 24 h de vida dele. Antes,
+        // uma leitura passageira depois de 3 h tirava a troca com o cancelamento provavel e a ordem nova nunca criada.
         func classify(_ error: Error) -> LimitReplacementState {
+            if error is CancelProofReadFailure { return .waiting }
             let text = (error as? LocalizedError)?.errorDescription ?? ""
             if [EVMTradeEngine.cowExecutedBeforeCancel, EVMTradeEngine.oneInchFilledBeforeCancel, EVMTradeEngine.oneInchEndedNotByApp]
                 .contains(text) { return .gone(text) }
@@ -129,7 +134,7 @@ extension CancellationWait {
         if let slot = replacement.oneInchSlot {
             do {
                 if case .waitingFinality = try await engine.requireOneInchClosed(account: account, slot: slot, cancel: oneInchCancel) {
-                    return expired ? .gone(replacementUnproven) : .waiting
+                    return .waiting
                 }
             } catch { return classify(error) }
         }
@@ -139,7 +144,7 @@ extension CancellationWait {
                 // (a prova do lote, `requireCoWCancelledOffchain`). O motor escolhe pela referencia; nunca uma pela outra.
                 if case .waitingFinality = try await engine.requireCoWCancelled(account: account, cancel: replacement.cowCancel,
                                                                                 shownSold: replacement.shownSold) {
-                    return expired ? .gone(replacementUnproven) : .waiting
+                    return .waiting
                 }
             } catch { return classify(error) }
         }
@@ -174,8 +179,8 @@ extension CancellationWait {
 
 extension CancellationWait {
     /// Renovando as gemeas ou uma ordem so da 1inch: a da 1inch antiga tem de estar encerrada na rede com a prova
-    /// (`TradeEngine.requireOneInchClosed`), e a prova so vale com o bloco do cancelamento definitivo (`safe`/`finalized`,
-    /// ou as confirmacoes da rede). Espera ate isso, de 15 em 15 segundos, ate 40 minutos (a Arbitrum leva uns 20). O veredito
+    /// (`TradeEngine.requireOneInchClosed`), com o bloco do cancelamento ja visto nas duas fontes (regra de 16/12/2026: o
+    /// recibo minerado basta). Espera ate isso, de 5 em 5 segundos, ate 40 minutos (o teto de sempre). O veredito
     /// da conferencia (executou antes, ainda aberta, encerrada por fora): volta como veio, na hora. A leitura que falha
     /// (`CancelProofReadFailure`: operador sem resposta, um bloco atras) conta como "ainda esperando" ate o prazo (A4, caca de
     /// bugs de 09/12/2026); antes, o primeiro erro passageiro encerrava a espera. Sem ficar definitivo no prazo: erro com o
@@ -183,7 +188,7 @@ extension CancellationWait {
     /// Devolve se a prova foi lida agora (o app a grava no registro, `oneInchCancelProved`). `waiting`: chamado uma vez,
     /// quando a espera comeca, para a tela dizer o que espera.
     public static func untilOneInchClosed(_ engine: any TradeEngine, account: DerivedAccount, slot: UInt64, cancel: OneInchCancelReference?,
-                                          attempts: Int = 160, interval: Duration = .seconds(15),
+                                          attempts: Int = 480, interval: Duration = .seconds(5),
                                           waiting: @Sendable () async -> Void = {}) async throws -> Bool {
         var told = false
         var lastFailure: CancelProofReadFailure?
@@ -221,7 +226,7 @@ extension CancellationWait {
     /// do que a tela mostrava (`TradeEngine.requireCoWCancelled`), e a prova so vale com o bloco do `invalidateOrder`
     /// definitivo. A mesma espera da 1inch, com a mesma regra para a leitura que falha (A4). Devolve se a prova foi lida agora.
     public static func untilCoWCancelled(_ engine: any TradeEngine, account: DerivedAccount, cancel: CoWCancelReference?, shownSold: BigUInt,
-                                         attempts: Int = 160, interval: Duration = .seconds(15),
+                                         attempts: Int = 480, interval: Duration = .seconds(5),
                                          waiting: @Sendable () async -> Void = {}) async throws -> Bool {
         var told = false
         var lastFailure: CancelProofReadFailure?

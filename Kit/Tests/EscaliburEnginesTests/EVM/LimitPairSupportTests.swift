@@ -215,24 +215,20 @@ struct LimitPairSupportTests {
 
     // MARK: M4, a espera dita antes
 
-    @Test("A espera do Editar e do Renovar todas, com os minutos da rede: Ethereum de 6 a 13; as outras, o teto delas; fora da EVM, nada")
+    @Test("A espera do Editar e do Renovar todas (regra de 16/12/2026): um bloco em qualquer rede, ate uns 2 minutos; fora da EVM, nada")
     func waitNotice() {
         let head = "A ordem antiga é cancelada e a nova só é criada depois de a rede confirmar o cancelamento de vez. "
         let tail = " Nesse tempo não há ordem no mercado. Deixe o app aberto."
-        #expect(CancellationWait.notice(chains: [.ethereum]) == head + "Na Ethereum leva de 6 a 13 minutos." + tail)
-        #expect(CancellationWait.notice(chains: [.arbitrum, .arbitrum]) == head + "Na \(Chain.arbitrum.name) leva até uns 20 minutos." + tail)
-        #expect(CancellationWait.notice(chains: [.bnb]) == head + "Na \(Chain.bnb.name) leva até uns 2 minutos." + tail)
-        #expect(CancellationWait.notice(chains: [.ethereum, .base, .polygon]) == head + "Na Ethereum leva de 6 a 13 minutos; em outras redes, até uns 20." + tail)
-        #expect(CancellationWait.notice(chains: [.polygon, .bnb]) == head + "Leva até uns 10 minutos." + tail)
+        #expect(CancellationWait.notice(chains: [.ethereum]) == head + "Na Ethereum leva até uns 2 minutos." + tail)
+        #expect(CancellationWait.notice(chains: [.arbitrum, .arbitrum]) == head + "Na \(Chain.arbitrum.name) leva até uns 2 minutos." + tail)
+        #expect(CancellationWait.notice(chains: [.ethereum, .base, .polygon]) == head + "Leva até uns 2 minutos." + tail)
         #expect(CancellationWait.notice(chains: []) == nil)
         #expect(CancellationWait.notice(chains: [.xrpl]) == nil)
         #expect(CancellationWait.waitingText(chain: .ethereum)
-                == "Esperando o cancelamento da ordem antiga ficar definitivo na rede. Leva de 6 a 13 minutos. Deixe o app aberto.")
-        #expect(CancellationWait.waitingText(chain: .base)
-                == "Esperando o cancelamento da ordem antiga ficar definitivo na rede. Leva até uns 20 minutos. Deixe o app aberto.")
-        // Os minutos acompanham a politica de finalidade de cada rede.
-        #expect(OneInchFinality.waitMinutes(.ethereum).high == 13 && OneInchFinality.waitMinutes(.ethereum).low == 6)
-        for chain in [Chain.arbitrum, .base, .polygon, .bnb, .linea] { #expect(OneInchFinality.waitMinutes(chain).low == nil) }
+                == "Esperando o cancelamento da ordem antiga ficar definitivo na rede. Leva até uns 2 minutos. Deixe o app aberto.")
+        for chain in [Chain.ethereum, .arbitrum, .base, .polygon, .bnb, .linea] {
+            #expect(OneInchFinality.waitMinutes(chain).low == nil && OneInchFinality.waitMinutes(chain).high == 2)
+        }
     }
 
     // MARK: S2, o registro que a rede nunca responde

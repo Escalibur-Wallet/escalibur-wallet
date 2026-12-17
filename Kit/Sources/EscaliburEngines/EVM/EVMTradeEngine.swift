@@ -1485,25 +1485,19 @@ struct EVMTightMinimumFailure: Error {
         }
     }
 
-    /// A folga do cancelamento fora da cadeia (14/12/2026): a prova so le a rede num bloco definitivo com tempo de pelo menos
-    /// o aceite da CoW mais isto. A CoW tira a ordem cancelada dos leiloes seguintes, mas um leilao ja resolvido com ela pode
-    /// ainda liquidar: o prazo de envio de cada solucao e de alguns blocos (dezenas de segundos), e um leilao novo sai a cada
-    /// bloco ou poucos segundos. Cinco minutos sao varios leiloes e varios prazos de envio de folga em qualquer rede da CoW,
-    /// e ficam abaixo da espera da finalidade que a prova ja exige (6 a 20 minutos), entao nao alongam o lote. O que passa
-    /// disto (um solver que guardou a ordem e liquida depois, fora do leilao) e o risco que sobra, coberto pela autorizacao
-    /// exata ao VaultRelayer (`RenewBatchPlanner`: a antiga so e trocada por uma nova da CoW do mesmo valor, e a soma nunca
-    /// conta as duas).
-    public static let offchainCancelMargin: TimeInterval = 5 * 60
-
-    /// A prova do cancelamento fora da cadeia da ordem antiga da CoW, antes de montar a nova (14/12/2026, pedido do dono).
-    /// O `OrderCancellations` nao muda nada na rede: a assinatura da antiga continua valendo no contrato ate o prazo. Por isso:
-    /// 1. a API da CoW mostra a ordem CANCELADA sem duvida: `status == cancelled` E `invalidated == true` (a forma que a API
-    ///    documenta para o cancelamento; qualquer outra, como "open" ainda nao atualizado, "expired" ou o campo ausente, nao
-    ///    serve e a prova espera), deste dono, e o vendido dela (`executedSellAmount`) nao passa de `shownSold`;
-    /// 2. o `filledAmount(uid)` da rede num bloco DEFINITIVO nas duas fontes, com tempo de pelo menos o aceite mais
-    ///    `offchainCancelMargin`, igual nas duas, nao passa de `shownSold` (nem e o maximo: uma `invalidateOrder` por fora
-    ///    apaga o que houve, e nada se prova). Bloco definitivo ainda antes da folga: `waitingFinality`;
-    /// 3. o `filledAmount(uid)` de agora, estrito, tambem nao passa de `shownSold` (a execucao mais nova que ja aparece).
+    /// A prova do cancelamento fora da cadeia da ordem antiga da CoW, antes de montar a nova (14/12/2026, pedido do dono; regra
+    /// nova de 16/12/2026, "o tempo de confirmar e o tempo de fazer a ordem nova"). O `OrderCancellations` nao muda nada na
+    /// rede: a assinatura da antiga continua valendo no contrato ate o prazo. A prova agora:
+    /// 1. o aceite da CoW anotado no registro (`offchainAcceptedAt`, gravado so com a hora da rede);
+    /// 2. a API da CoW mostra a ordem CANCELADA sem duvida: `status == cancelled` E `invalidated == true` (qualquer outra forma,
+    ///    como "open" ainda nao atualizado, e espera), deste dono, e o vendido dela (`executedSellAmount`) nao passa de
+    ///    `shownSold`;
+    /// 3. o `filledAmount(uid)` de agora, estrito (as duas fontes iguais), nao passa de `shownSold` nem e o maximo (uma
+    ///    `invalidateOrder` por fora apaga o que houve, e nada se prova).
+    /// Sem a folga de 5 minutos e sem o bloco definitivo de antes: um leilao ja resolvido com a antiga que ainda liquide depois
+    /// da nova e o risco que o dono aceitou (ordens limite de precos distantes), coberto pela autorizacao exata ao VaultRelayer
+    /// (a antiga so e trocada por uma nova da CoW do mesmo valor, e a soma nunca conta as duas: o que a antiga vendesse a mais
+    /// faltaria para a nova, nunca sairia dobrado).
     /// A leitura que falha (API ou rede sem resposta, fontes discordando) e `CancelProofReadFailure`: a espera le de novo, e
     /// nunca vira "nao executou". A ordem que executou alem do mostrado: recusa firme.
     func requireCoWCancelledOffchain(cancel: CoWCancelReference, owner: EVMAddress, shownSold: BigUInt) async throws -> CoWCancelCheck {
@@ -1519,16 +1513,6 @@ struct EVMTightMinimumFailure: Error {
         guard status.executedSellAmount <= shownSold else { throw SendEngineError.message(Self.cowExecutedBeforeCancel) }
         // So o estado sem ambiguidade. A API ainda sem o cancelamento (ou com outro estado) e espera, nunca prova.
         guard status.status == .cancelled, status.invalidated else { throw CancelProofReadFailure(Self.cowCancelUnproven) }
-        let notBefore = (accepted.timeIntervalSince1970 + Self.offchainCancelMargin).rounded(.up)
-        let final: CoWFinalFill?
-        do {
-            final = try await services.chainState.cowFilledAmountFinal(chain: chain, uid: cancel.uid, notBefore: UInt64(notBefore))
-        } catch {
-            throw CancelProofReadFailure(Self.cowCancelUnproven)
-        }
-        guard let final else { return .waitingFinality }
-        guard final.filled != BigUInt.uint256Max else { throw SendEngineError.message(Self.cowCancelUnproven) }
-        guard final.filled <= shownSold else { throw SendEngineError.message(Self.cowExecutedBeforeCancel) }
         let latest: BigUInt
         do {
             latest = try await services.chainState.cowFilledAmountStrict(chain: chain, uid: cancel.uid)
