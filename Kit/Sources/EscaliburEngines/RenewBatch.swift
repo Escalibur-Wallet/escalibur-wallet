@@ -1015,6 +1015,9 @@ public enum RenewSendAttempt: Sendable, Equatable {
     case handled(String)
     /// Pentest de 15/12/2026, N3: nada enviado, o app travou depois da assinatura; o envio para.
     case locked
+    /// Auditoria 4 de 17/12/2026, INFO b: o motor viu o envio em lote parado logo antes de transmitir ou de ir ao livro, e
+    /// nada desta ordem saiu dali em diante: fica `notTried` (a retomada confere a presenca).
+    case stopped
 }
 
 public enum RenewBatchSender {
@@ -1070,7 +1073,11 @@ public enum RenewBatchSender {
             // ordem sair depois dela. Agora a ordem so envia com a marca de inicio, dada pelo ator no mesmo passo em que ele confere
             // a parada (`SenderState.begin`), logo antes de CADA envio (o primeiro e o de depois de um 429).
             let outcome = await attempt(index, mustCheck: attempted.contains(index), wait: wait, sleep: sleep, limited: limited,
-                                        now: now, mayPost: { await state.begin(index) }, present: present, submit: submit)
+                                        now: now, mayPost: { await state.begin(index) }, present: present, submit: { index in
+                // Auditoria 4 de 17/12/2026, INFO b: e, dentro do motor, a mesma parada conferida de novo no ultimo instante antes
+                // de cada transmissao e de cada envio a um livro (`RenewSendGate`): a marca de inicio nao segura minutos de espera.
+                await RenewSendGate.$mayPost.withValue({ await state.stillRunning(index) }) { await submit(index) }
+            })
             return await state.record(index, outcome)
         }
         /// L-C: passado o teto do bloco, nenhuma ordem comeca (as que faltam ficam `notTried`, e o envio para).
@@ -1160,6 +1167,7 @@ public enum RenewBatchSender {
             case .uncertain(let detail): return await ended(.uncertain(detail))
             case .handled(let reason): return await ended(.handled(reason))
             case .locked: return await ended(.locked)
+            case .stopped: return await ended(.notTried)
             case .rateLimited:
                 // Nada foi aceito. Passada a paciencia, a ordem fica para a retomada, e o lote para (a tela segue dizendo que a
                 // 1inch limita: `limited(index, true)` sem o `false`).
@@ -1169,6 +1177,16 @@ public enum RenewBatchSender {
             }
         }
     }
+}
+
+/// Auditoria 4 de 17/12/2026, INFO b: a ultima conferencia do envio em lote, no motor. O `RenewBatchSender` poe aqui, para a
+/// tarefa de cada ordem, "o envio ainda corre?" (`SenderState`); o motor confere logo antes de cada transmissao e de cada envio
+/// a um livro (depois da vez da 1inch, das esperas de confirmacao e de presenca). Fora do lote: nil, sempre aberto.
+enum RenewSendGate {
+    @TaskLocal static var mayPost: (@Sendable () async -> Bool)?
+    static func open() async -> Bool { await mayPost?() ?? true }
+    /// O motivo da recusa `senderStopped`: so o lote a le (a ordem fica nao tentada), nunca aparece numa tela.
+    static let stoppedReason = "renew-sender-stopped"
 }
 
 /// Item 3 (17/12/2026): o relatorio e a parada do envio, entre os dois trilhos.
@@ -1201,6 +1219,12 @@ actor SenderState {
     /// saindo; nada recebe a marca depois da parada.
     func begin(_ index: Int) -> Bool {
         RenewBatchSender.trace?("start \(index) -> \(running)")
+        return running
+    }
+
+    /// Auditoria 4, INFO b: a conferencia do motor logo antes de cada transmissao e de cada envio a um livro (`RenewSendGate`).
+    func stillRunning(_ index: Int) -> Bool {
+        RenewBatchSender.trace?("gate \(index) -> \(running)")
         return running
     }
 

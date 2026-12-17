@@ -461,7 +461,10 @@ actor EVMPendingOneInchOrders {
         return entry
     }
 
-    func update(_ id: UUID, now: Date = .now, _ change: (inout Entry) -> Void) {
+    /// Auditoria 4 de 17/12/2026, L-3: `restoring`, a entrada que o envio leu no comeco. A entrada que venceu (10 min sem
+    /// envio) e foi podada por outro plano entre a leitura e a marca volta com ela: a marca de envio nunca se perde.
+    func update(_ id: UUID, now: Date = .now, restoring: Entry? = nil, _ change: (inout Entry) -> Void) {
+        if plans[id] == nil, let restoring { plans[id] = restoring }
         if var entry = plans[id] {
             change(&entry)
             plans[id] = entry
@@ -723,7 +726,10 @@ actor EVMPendingLimitOrders {
         plans[id]?.prerequisitesDone = true
     }
 
-    func markPrerequisitesSent(_ id: UUID, now: Date = .now) {
+    /// Auditoria 4 de 17/12/2026, L-3: `restoring`, a entrada que o envio leu no comeco; a podada no meio volta com ela, e a
+    /// marca de envio e escrita sempre.
+    func markPrerequisitesSent(_ id: UUID, restoring: Entry? = nil, now: Date = .now) {
+        if plans[id] == nil, let restoring { plans[id] = restoring }
         plans[id]?.prerequisitesSent = true
         noteSent(id, now: now)
     }
@@ -732,7 +738,8 @@ actor EVMPendingLimitOrders {
         plans[id]?.appDataDone = true
     }
 
-    func markOrderSent(_ id: UUID, now: Date = .now) {
+    func markOrderSent(_ id: UUID, restoring: Entry? = nil, now: Date = .now) {
+        if plans[id] == nil, let restoring { plans[id] = restoring }
         plans[id]?.orderSent = true
         noteSent(id, now: now)
     }
@@ -787,6 +794,8 @@ struct EVMTradeServices: Sendable {
     var simulatedFees = TransferFeeCache()
     /// O intervalo entre as duas consultas ao livro que dizem que ele nao tem a ordem guardada (`bookRefusesForGood`).
     var absentRecheck: Duration = .seconds(3)
+    /// Auditoria 4 de 17/12/2026, L-1: as transacoes que este motor ja entregou a uma transmissao (`EVMBroadcastLedger`).
+    var broadcastLedger = EVMBroadcastLedger()
     /// A pausa entre as tentativas de enviar a mesma ordem assinada a CoW logo depois de a autorizacao confirmar
     /// (`EVMTradeEngine.lagRetryInterval`). No app, a espera de verdade; os testes dao a deles, sem esperar.
     var pause: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }

@@ -810,8 +810,13 @@ public struct TradeRefusedForSure: LocalizedError, Equatable, Sendable {
     /// Auditoria 3 de 17/12/2026, INFO ii: as transacoes de antes deste plano (as autorizacoes, o embrulho) ja CONFIRMARAM na
     /// rede antes da recusa. O lote deixa seguir as ordens que dependem dessas autorizacoes, e nao abre o buraco de nonce.
     public let prerequisitesConfirmed: Bool
+    /// Auditoria 4 de 17/12/2026, INFO b: o envio em lote parou (outra ordem ficou incerta, travou, o teto passou) e o motor
+    /// conferiu isso logo antes de transmitir ou de ir ao livro (`RenewSendGate`): nada desta ordem saiu dali em diante. So o
+    /// lote le esta marca (a ordem fica `notTried`); o texto (`reason`) nunca aparece.
+    public let senderStopped: Bool
     public init(reason: String, notes: [String] = [], signedOrder: OpenOrder? = nil, stoppedByOwner: Bool = false, rateLimited: Bool = false,
-                sessionChanged: Bool = false, unbroadcast: [String] = [], prerequisitesConfirmed: Bool = false) {
+                sessionChanged: Bool = false, unbroadcast: [String] = [], prerequisitesConfirmed: Bool = false, senderStopped: Bool = false) {
+        self.senderStopped = senderStopped
         self.reason = reason
         self.notes = notes
         self.signedOrder = signedOrder
@@ -1199,13 +1204,8 @@ public protocol TradeEngine: Sendable {
     func planLimitOrder(_ request: LimitOrderRequest) async throws -> SigningPlan
     /// Transmite qualquer plano deste motor: troca, ordem limite, cancelamento e retirada de autorizacao.
     func submit(_ signed: [SignedTransaction], plan: SigningPlan) async throws -> [String]
-    /// Retirar: `approve(spender, 0)`, com a allowance lida de novo em duas fontes.
-    func planRevoke(_ allowance: TradeAllowance, walletID: UUID, account: DerivedAccount, nonceQueue: PendingNonceQueue?) async throws -> SigningPlan
     /// A autorizacao ao livro de ordem limite que sobra acima do que ainda esta aberto (item 4, 08/12/2026).
     func limitAllowanceLeft(account: DerivedAccount, sell: Asset, venue: LimitOrderVenue, openTotal: BigUInt) async -> TradeAllowance?
-    /// C3: a autorizacao ao livro ficou abaixo do que as ordens abertas usam, relida em duas fontes: a volta EXATA a `openTotal`.
-    func limitAllowanceShort(account: DerivedAccount, sell: Asset, spender: EVMAddress, spenderName: String, openTotal: BigUInt,
-                             ceiling: BigUInt) async -> TradeAllowance?
     /// O mesmo, com o que a tela de concluida diz (`TradeSubmission.note`). `beforeOneInch` roda logo antes de a ordem
     /// assinada sair para a 1inch (o envio da 1inch, e nao o das transacoes de antes): o app marca ali que esta carteira usou a
     /// 1inch nesta rede, e a lista passa a perguntar a ela. O registro da ordem (`oneInchSigning`) o app grava antes, com o
@@ -1285,6 +1285,10 @@ public protocol TradeEngine: Sendable {
     /// Auditoria 3 de 17/12/2026, L-A: a transacao e desconhecida de todas as fontes que responderam (nem pendente, nem num
     /// bloco: nunca chegou, ou caiu da fila). So leitura. Na duvida (sem resposta, fontes discordando), false. Padrao: false.
     func transactionUnknown(_ id: String) async -> Bool
+    /// Auditoria 4 de 17/12/2026, L-2: o mesmo, pela regra do proprio app para a transacao perdida: sem recibo, e TODOS os
+    /// operadores da rede respondendo sem ela (`EVMReader.sighting == .unknown`; um provedor publico que nao mostra a fila nao
+    /// basta). `from`: quem assinou. Padrao: a de cima.
+    func transactionUnknown(_ id: String, from: String) async -> Bool
     /// A ordem da 1inch deste plano saiu (ou pode ter saido) do aparelho? false so quando o motor sabe que nao: o envio parou
     /// antes (a autorizacao falhou, a CoW recusou a dela). O app tira o registro gravado antes de enviar. Sem saber, true.
     func oneInchLeftDevice(plan: SigningPlan) async -> Bool
@@ -1422,12 +1426,6 @@ extension TradeEngine {
 
     public func limitAllowanceLeft(account: DerivedAccount, sell: Asset, venue: LimitOrderVenue, openTotal: BigUInt) async -> TradeAllowance? { nil }
 
-    public func limitAllowanceShort(account: DerivedAccount, sell: Asset, spender: EVMAddress, spenderName: String, openTotal: BigUInt,
-                                    ceiling: BigUInt) async -> TradeAllowance? { nil }
-
-    public func planRevoke(_ allowance: TradeAllowance, walletID: UUID, account: DerivedAccount, nonceQueue: PendingNonceQueue?) async throws -> SigningPlan {
-        throw SendEngineError.unavailable(kitText("Esta rede não tem autorizações de token."))
-    }
 
     public func openOrders(account: DerivedAccount) async throws -> [OpenOrder] {
         throw SendEngineError.unavailable(kitText("Ordens limite ainda não estão disponíveis nesta rede."))
@@ -1458,6 +1456,7 @@ extension TradeEngine {
     public func keepPendingPlans(_ ids: [UUID], until: Date) async {}
     public func warmOneInchFees(_ creates: [RenewCreate]) async -> RenewFeeWarmth { RenewFeeWarmth() }
     public func transactionUnknown(_ id: String) async -> Bool { false }
+    public func transactionUnknown(_ id: String, from: String) async -> Bool { await transactionUnknown(id) }
 
     public func oneInchLeftDevice(plan: SigningPlan) async -> Bool { true }
 

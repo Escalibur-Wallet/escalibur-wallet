@@ -212,6 +212,10 @@ extension AuditRound2Tests {
                                     limited: { await book.note($0, $1) },
                                     present: { await book.present($0) },
                                     submit: { index in
+            // Auditoria 4, INFO b: o motor de mentira espera (a presenca, a autorizacao, a vez) e confere a parada no ultimo
+            // instante antes do livro, como o de verdade (`RenewSendGate`).
+            try? await Task.sleep(for: .milliseconds(10))
+            guard await RenewSendGate.open() else { return .stopped }
             posted(index)
             _ = await book.begin(index)
             try? await Task.sleep(for: .milliseconds(30))
@@ -265,9 +269,14 @@ extension AuditRound2Tests {
         // falhava 1 vez em 6. A traca das decisoes mostrou dois casos. (1) Erro do envio: o trilho decidia comecar a 8 antes da
         // parada ser anotada, e a tarefa filha so enviava depois dela ("mayStart cow 8 -> true | record 4 goes=false | begin 8").
         // Corrigido: cada envio pede a marca de inicio ao ator logo antes de sair (`SenderState.begin`). (2) Teste mais estrito
-        // que a garantia: a parada e decidida quando o ator anota a incerta da 4 (`record`), um passo depois do fim do envio dela;
-        // um envio que recebeu a marca entre os dois ja estava saindo. A garantia, conferida aqui na ordem do proprio ator: nenhum
-        // envio sem a marca de inicio, nenhuma marca (nem decisao de comecar) depois da parada, e as sem marca ficam nao tentadas.
+        // que a garantia: a parada e decidida quando o ator anota a incerta da 4 (`record`), um passo depois do fim do envio dela.
+        //
+        // Auditoria 4 (17/12/2026), INFO b: entre a marca de inicio e o envio de verdade o motor ainda espera (a presenca, a
+        // autorizacao e a confirmacao, a vez da 1inch: minutos). Agora o motor confere a parada de novo no ultimo instante antes de
+        // cada transmissao e de cada envio a um livro (`RenewSendGate`, aqui o envio de mentira, depois da sua espera). A
+        // garantia, na ordem do proprio ator: nenhum envio ao livro sem a conferencia "ainda corre" logo antes, nenhuma
+        // conferencia (nem marca, nem decisao de comecar) que diga sim depois da parada, salvo os pedidos ja em curso; e as que
+        // nao enviaram ficam nao tentadas.
         let book = Lanes()
         await book.set(4, [.uncertain("sem resposta")])
         let log = SenderTrace()
@@ -278,23 +287,22 @@ extension AuditRound2Tests {
         let lines = log.lines
         let stop = try #require(lines.firstIndex(of: "record 4 goes=false"))
         #expect(report.outcomes[4] == .uncertain("sem resposta"))
-        // Nada recebe a marca, nem a decisao de comecar, depois da parada.
-        #expect(lines[stop...].allSatisfy { !($0.hasPrefix("start ") || $0.hasPrefix("mayStart ")) || $0.hasSuffix("false") }, "\(lines)")
-        // Cada envio ao livro tem a marca de inicio antes (e, pela linha de cima, antes da parada).
+        // Nenhuma decisao, marca ou conferencia diz sim depois da parada.
+        #expect(lines[stop...].allSatisfy { line in
+            !(line.hasPrefix("start ") || line.hasPrefix("mayStart ") || line.hasPrefix("gate ")) || line.hasSuffix("false")
+        }, "\(lines)")
+        // Cada envio ao livro tem, antes dele, a marca de inicio e a conferencia do ultimo instante (as duas antes da parada).
         for (position, line) in lines.enumerated() where line.hasPrefix("post ") {
             let index = line.dropFirst("post ".count)
-            #expect(lines[..<position].contains("start \(index) -> true"), "\(lines)")
+            #expect(lines[..<position].contains("start \(index) -> true") && lines[..<position].contains("gate \(index) -> true"), "\(lines)")
         }
-        let started = Set(lines[..<stop].compactMap { line -> Int? in
-            guard line.hasPrefix("start "), line.hasSuffix("-> true") else { return nil }
-            return Int(line.split(separator: " ")[1])
-        })
+        let posted = Set(lines.compactMap { line -> Int? in line.hasPrefix("post ") ? Int(line.dropFirst("post ".count)) : nil })
         for index in 0..<12 where index != 4 {
-            #expect(report.outcomes[index] == (started.contains(index) ? .sent(["id\(index)"]) : .notTried), "\(lines)")
+            #expect(report.outcomes[index] == (posted.contains(index) ? .sent(["id\(index)"]) : .notTried), "\(lines)")
         }
         let submitted = await book.submitted
-        // Cada marca, um envio so (nada reenviado). Quantas ficam nao tentadas depende do relogio (nao e a garantia).
-        #expect(submitted.count == started.count && Set(submitted) == started)
+        // Cada envio de verdade, uma vez so (nada reenviado). Quantas ficam nao tentadas depende do relogio (nao e a garantia).
+        #expect(submitted.count == posted.count && Set(submitted) == posted)
     }
 }
 

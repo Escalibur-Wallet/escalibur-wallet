@@ -382,7 +382,11 @@ public struct OneInchClient: Sendable {
         let page: Page
         if let decoded = try? JSONDecoder().decode(Page.self, from: data) {
             page = decoded
+            // Auditoria 4 de 17/12/2026, L-4: "tem mais" sem o cursor para pedir o resto nao e o fim da lista.
+            if decoded.meta?.hasMore == true, (decoded.meta?.nextCursor ?? "").isEmpty { throw OneInchOwnerListIncomplete(pagesRead: 1) }
         } else if let items = try? JSONDecoder().decode([ListedResponse].self, from: data) {
+            // L-4: a resposta sem paginas (a lista pura) so vale como a lista inteira se couber numa pagina.
+            guard items.count < ownerPageSize else { throw OneInchOwnerListIncomplete(pagesRead: 1) }
             page = Page(items: items, meta: nil)
         } else {
             throw OneInchClientError.badResponse("ordens")
@@ -426,6 +430,10 @@ public struct OneInchClient: Sendable {
         var orders = [OneInchListedOrder]()
         var unrecognized = 0
         var cursor: String?
+        // Auditoria 4 de 17/12/2026, L-4: cada ordem conta uma vez (um servidor que repete uma pagina multiplicava a soma das
+        // abertas e a autorizacao "exata"), e o cursor repetido e lista incompleta (nunca a lista dada por inteira).
+        var hashes = Set<[UInt8]>()
+        var cursors = Set<String>()
         for index in 0..<Self.ownerPageCap {
             var components = URLComponents(url: try api(chain, existingOrder: statuses == "1,2,3").appendingPathComponent("address/\(TradeWire.lower(owner))"), resolvingAgainstBaseURL: false)!
             var query = [URLQueryItem(name: "statuses", value: statuses), URLQueryItem(name: "limit", value: "\(Self.ownerPageSize)")]
@@ -436,10 +444,14 @@ public struct OneInchClient: Sendable {
             let data: Data
             // Cada pagina e um pedido, e espera a vez dele.
             do { data = try await paced { try await client.get(url, headers: headers, timeout: 10) } } catch HTTPClient.Failure.status(401) { throw OneInchClientError.relayWithoutKey }
-            let (page, next) = try Self.list(data, chain: chain, owner: owner)
-            orders += page.orders
+            let (page, next): (OneInchOrderList, String?)
+            do { (page, next) = try Self.list(data, chain: chain, owner: owner) } catch is OneInchOwnerListIncomplete {
+                throw OneInchOwnerListIncomplete(pagesRead: index + 1)
+            }
+            for order in page.orders where hashes.insert(order.orderHash).inserted { orders.append(order) }
             unrecognized += page.unrecognized
             guard let next else { return OneInchOrderList(orders: orders, unrecognized: unrecognized) }
+            guard cursors.insert(next).inserted else { throw OneInchOwnerListIncomplete(pagesRead: index + 1) }
             // M-B: o cursor ainda aponta para mais depois da ultima pagina permitida: a lista nao veio inteira.
             guard index + 1 < Self.ownerPageCap else { throw OneInchOwnerListIncomplete(pagesRead: index + 1) }
             cursor = next

@@ -260,15 +260,22 @@ enum EVMEngineSupport {
     /// agora). Falso: nada mais sai, e `EVMBroadcastStopped` diz o que ja saiu e o que nunca saiu.
     static func broadcast(
         _ ordered: [(EVMTransaction, SignedTransaction)], chain: Chain, route: EVMBroadcastRoute, reader: EVMReader,
-        beforeEach: (Int) -> Void = { _ in }, gate: (@Sendable () async -> Bool)? = nil
+        beforeEach: (Int) -> Void = { _ in }, gate: (@Sendable () async -> Bool)? = nil,
+        mayPost: (@Sendable () async -> Bool)? = nil, ledger: EVMBroadcastLedger? = nil
     ) async throws -> [String] {
         var ids = [String]()
         for (index, (_, signed)) in ordered.enumerated() {
             if let gate, !(await gate()) {
                 throw EVMBroadcastStopped(sent: ids, unsent: ordered[index...].map(\.1.id))
             }
+            // Auditoria 4, INFO b: e o envio em lote ainda corre (conferido por ultimo, logo antes da transmissao).
+            if let mayPost, !(await mayPost()) {
+                throw EVMBroadcastStopped(sent: ids, unsent: ordered[index...].map(\.1.id), senderStopped: true)
+            }
             beforeEach(index)
             let local = Hex.encode(Hash.keccak256(signed.raw), prefix: true)
+            // L-1: daqui em diante a transacao pode ter saido, nesta tentativa ou numa seguinte.
+            await ledger?.note(signed.id)
             do {
                 let receipt = try await reader.broadcast(signed, chain: chain, route: route)
                 guard receipt.id.lowercased() == local else { throw ReaderError.broadcastMismatch }
@@ -362,4 +369,15 @@ extension EVMEngineSupport {
 struct EVMBroadcastStopped: Error, Sendable {
     let sent: [String]
     let unsent: [String]
+    /// Auditoria 4, INFO b: quem parou foi o envio em lote (`RenewSendGate`), nao a sessao.
+    var senderStopped = false
+}
+
+/// Auditoria 4 de 17/12/2026, L-1: as transacoes assinadas que este processo ja entregou a uma transmissao, em QUALQUER
+/// tentativa (o reenvio poe de volta na lista as transmitidas e ainda sem recibo). `unbroadcast` so leva as que nunca vieram
+/// para ca: o nonce de uma autorizacao viva nunca sai da fila. So os ids, na memoria.
+actor EVMBroadcastLedger {
+    private var handed = Set<String>()
+    func note(_ id: String) { handed.insert(id.lowercased()) }
+    func neverHanded(_ ids: [String]) -> [String] { ids.filter { !handed.contains($0.lowercased()) } }
 }

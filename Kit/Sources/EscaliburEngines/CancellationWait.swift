@@ -139,7 +139,9 @@ extension CancellationWait {
         // Auditoria 3 de 17/12/2026, L-A: "desconhecida" e a transacao que nenhuma fonte conhece (nunca chegou, ou caiu da
         // fila); a pendente (lenta) NUNCA e veredito: espera ate as 24 h de vida do registro, porque ainda pode entrar num bloco
         // e cancelar a antiga depois de a troca sair do registro.
-        let unknown: @Sendable (String) async -> Bool = transactionUnknown ?? { [engine] in await engine.transactionUnknown($0) }
+        // Auditoria 4 de 17/12/2026, L-2: o padrao e a regra forte (`transactionUnknown(_:from:)`: todos os operadores sem ela).
+        let from = account.address
+        let unknown: @Sendable (String) async -> Bool = transactionUnknown ?? { [engine] in await engine.transactionUnknown($0, from: from) }
         func stillOpen() async -> Bool {
             guard let slot = replacement.oneInchSlot, age > replacementStillOpenAfter else { return false }
             guard (try? await engine.oneInchSlotStateStrict(account: account, slot: slot)) == .open else { return false }
@@ -185,7 +187,9 @@ extension CancellationWait {
             } catch {
                 let state = classify(error)
                 // L2: a prova que nao fecha (sem veredito) com a faixa ainda aberta nas duas fontes depois de meia hora.
-                if state == .waiting, await stillOpen() { return .gone(replacementStillOpen) }
+                // Auditoria 4 de 17/12/2026, L-2: e, como no laco de cima, com o cancelamento da 1inch desconhecido de todas as
+                // fontes; sem o id da transacao (a referencia que nao resolveu), espera.
+                if state == .waiting, let oneInchTx, await stillOpen(), await unknown(oneInchTx) { return .gone(replacementStillOpen) }
                 return state
             }
         }

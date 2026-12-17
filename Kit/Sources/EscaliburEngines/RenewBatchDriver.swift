@@ -1920,7 +1920,7 @@ public struct RenewBatchDriver: Sendable {
             switch attempt {
             case .refused: if !(await box.approvalsLanded(index)) { await box.noteApprovalsNotSent(carried[index]) }
             case .handled: await box.noteApprovalsNotSent(carried[index])
-            case .sent, .rateLimited, .uncertain, .locked: break
+            case .sent, .rateLimited, .uncertain, .locked, .stopped: break
             }
             return attempt
         })
@@ -2017,7 +2017,15 @@ public struct RenewBatchDriver: Sendable {
                 await deps.progress(done, planned.count)
                 await deps.createProgress(prep.chainID, done, planned.count)
                 return .sent(submission.ids)
-            } catch let refused as TradeRefusedForSure where refused.sessionChanged {
+            } catch let refused as TradeRefusedForSure where refused.sessionChanged || refused.senderStopped {
+                // Auditoria 4 de 17/12/2026, INFO b: o envio em lote parado, visto pelo motor no ultimo instante, segue o mesmo
+                // caminho da trava (nada mais saiu), e a ordem fica nao tentada (`.stopped`). A autorizacao ja confirmada na
+                // rede nao abre buraco nem segura as dependentes (INFO ii).
+                if refused.prerequisitesConfirmed {
+                    await box.noteLanded(index)
+                    if hasTransactions { await release(index, refused) }
+                    return refused.senderStopped ? .stopped : .locked
+                }
                 // Auditoria 2 de 17/12/2026, item 3: o motor conferiu a sessao logo antes do livro (so as sem transacao): travou,
                 // nada saiu. Como a trava conferida aqui antes do envio. Auditoria 3, L-B: agora para toda ordem, e antes de cada
                 // transmissao; as transacoes que o motor nunca transmitiu saem da fila de nonces.
@@ -2025,7 +2033,7 @@ public struct RenewBatchDriver: Sendable {
                     await box.openGap()
                     await release(index, refused)
                 }
-                return .locked
+                return refused.senderStopped ? .stopped : .locked
             } catch let refused as TradeRefusedForSure {
                 // A recusa certa de uma ordem com transacao: a transacao pode nao ter saido. Conta como buraco. Auditoria 3: salvo
                 // com as transacoes de antes ja confirmadas na rede (os nonces foram usados; INFO ii), e as que o motor diz que

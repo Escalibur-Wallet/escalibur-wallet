@@ -1356,7 +1356,15 @@ struct EVMTightMinimumFailure: Error {
                    let state = try? await oneInchSlotStateStrict(account: account, slot: slot), state != .open {
                     return .exists
                 }
-                if (try? await services.oneInch.order(hash: bytes, owner: owner, chain: chain)) != nil { return .exists }
+                // Auditoria 4 de 17/12/2026, INFO a: a consulta pelo hash sem resposta certa (429, 5xx, sem rede, 401/403) nao e
+                // deixada para a lista decidir sozinha: fica sem resposta.
+                switch await oneInchLookup(hash: bytes, owner: owner) {
+                case true?: return .exists
+                case nil:
+                    answers.append(.unknown)
+                    continue
+                case false?: break
+                }
                 guard let listed = try? await services.oneInch.orders(owner: owner, chain: chain, statuses: "1,2,3") else {
                     answers.append(.unknown)
                     continue
@@ -1371,13 +1379,14 @@ struct EVMTightMinimumFailure: Error {
     }
 
     /// M-B: a ordem da 1inch pelo hash. true: a 1inch a tem (conferida); false: a 1inch respondeu que nao (nil na resposta, ou
-    /// um 4xx que nao e o 429); nil: sem resposta certa (429, 5xx, sem rede, resposta que nao se le).
+    /// o 404); nil: sem resposta certa (429, 5xx, sem rede, resposta que nao se le). Auditoria 4, INFO a: so o 404 e "nao tem";
+    /// os outros 4xx (401/403 da chave, 400) nao dizem nada da ordem.
     func oneInchLookup(hash: [UInt8], owner: EVMAddress) async -> Bool? {
         do {
             return try await services.oneInch.order(hash: hash, owner: owner, chain: chain) != nil
-        } catch HTTPClient.Failure.status(let status) where (400..<500).contains(status) && status != 429 {
+        } catch HTTPClient.Failure.status(404) {
             return false
-        } catch let refusal as HTTPClient.Refusal where (400..<500).contains(refusal.status) && refusal.status != 429 {
+        } catch let refusal as HTTPClient.Refusal where refusal.status == 404 {
             return false
         } catch {
             return nil
@@ -1879,8 +1888,12 @@ struct EVMTightMinimumFailure: Error {
             switch plan.review.kind {
             case .swap:
                 // A troca pela CoW e uma ordem assinada: vai como a ordem limite.
-                if plan.transactions.last is EIP712ValidatedMessage { return TradeSubmission(ids: [try await submitLimitOrder(signed, plan: plan)]) }
-                return TradeSubmission(ids: try await submitSwap(signed, plan: plan))
+                // Auditoria 4 de 17/12/2026, INFO d: a sessao conferida tambem na troca (antes de cada transmissao e do livro), com
+                // o motivo verdadeiro dela (`lockedSwap`).
+                if plan.transactions.last is EIP712ValidatedMessage {
+                    return TradeSubmission(ids: [try await submitLimitOrder(signed, plan: plan, stillSameSession: stillSameSession, swap: true)])
+                }
+                return TradeSubmission(ids: try await submitSwap(signed, plan: plan, stillSameSession: stillSameSession))
             case .limitOrder:
                 if let entry = await services.pendingOneInch.entry(plan.id) {
                     return try await submitOneInchOrder(signed, plan: plan, entry: entry, oneInchGate: oneInchGate,
@@ -1958,6 +1971,18 @@ struct EVMTightMinimumFailure: Error {
 
     /// Auditoria 3 de 17/12/2026, L-A: `.notFound` do leitor (todas as testemunhas que responderam nao conhecem o hash); a
     /// pendente, a minerada, a sem resposta: false.
+    /// Auditoria 4 de 17/12/2026, L-2: sem recibo (`.notFound`) E todos os operadores respondendo sem a transacao
+    /// (`EVMReader.sighting == .unknown`, a mesma regra da fila de nonces). O nonce do cancelamento nao fica guardado no
+    /// registro da troca: a pergunta leva um nonce que nenhuma transacao tem, e o operador que a conhece (com qualquer nonce)
+    /// responde "nao confere" e fica fora das respostas, o que nunca da `.unknown`. Na Ethereum, o cancelamento vai pela rota
+    /// privada (`cancellationRoute`), invisivel as fontes publicas enquanto pendente, e sem o nonce nao ha como saber se ele caiu
+    /// (a regra da rota privada pede o nonce minerado da conta): false, e a espera segue ate as 24 h.
+    public func transactionUnknown(_ id: String, from: String) async -> Bool {
+        guard Self.cancellationRoute(chain) == .publicMempool else { return false }
+        guard await transactionUnknown(id) else { return false }
+        return (try? await services.reader.sighting(id, chain: chain, from: from, nonce: .max)) == .unknown
+    }
+
     public func transactionUnknown(_ id: String) async -> Bool {
         (try? await services.reader.status(of: id, chain: chain)) == .notFound
     }
@@ -1981,14 +2006,25 @@ struct EVMTightMinimumFailure: Error {
         return !privateOrderflowChainIDs.contains(id)
     }
 
-    func submitSwap(_ signed: [SignedTransaction], plan: SigningPlan) async throws -> [String] {
+    /// Auditoria 4 de 17/12/2026, INFO d: o app que travou depois do toque numa troca. Nada mais saiu; o dono confere e
+    /// envia de novo (nada e perguntado depois).
+    public static let lockedSwap = kitText("O app travou antes do envio desta troca, e ela não foi enviada. Desbloqueie e confira a troca antes de enviar de novo.")
+
+    func submitSwap(_ signed: [SignedTransaction], plan: SigningPlan, stillSameSession: (@Sendable () async -> Bool)? = nil) async throws -> [String] {
         let transactions = plan.transactions.compactMap { $0 as? EVMTransaction }
         guard transactions.count == plan.transactions.count else { throw EVMEngineFailure.batchMismatch }
         let ordered = try EVMEngineSupport.pairs(signed, transactions)
         // Na Ethereum a troca vai direto aos construtores de bloco: no mempool publico um
         // robo veria a ordem e faria sanduiche dentro da tolerancia (docs/seguranca.md 4.3).
         let route: EVMBroadcastRoute = chain.evmChainID == 1 ? .mevProtected : .publicMempool
-        return try await EVMEngineSupport.broadcast(ordered, chain: chain, route: route, reader: services.reader)
+        do {
+            return try await EVMEngineSupport.broadcast(ordered, chain: chain, route: route, reader: services.reader, gate: stillSameSession,
+                                                        ledger: services.broadcastLedger)
+        } catch let stopped as EVMBroadcastStopped {
+            let notes = stopped.sent.isEmpty ? [] : [kitText("A autorização do token entrou na rede antes da recusa e continua valendo.")]
+            throw TradeRefusedForSure(reason: Self.lockedSwap, notes: notes, sessionChanged: true,
+                                      unbroadcast: await services.broadcastLedger.neverHanded(stopped.unsent))
+        }
     }
 
     /// Transmite a autorizacao (e o embrulho do nativo), espera confirmar, registra o
@@ -2002,7 +2038,9 @@ struct EVMTightMinimumFailure: Error {
     func submitLimitOrder(_ signed: [SignedTransaction], plan: SigningPlan, steps: LimitSubmitSteps = .silent,
                           send: (step: LimitSubmitProgress.Step, index: Int) = (.sending, 1), confirmedNow: Bool = false,
                           stop: LimitSubmitStop? = nil, stillSameSession: (@Sendable () async -> Bool)? = nil,
-                          beforeBook: (@Sendable () async -> Void)? = nil) async throws -> String {
+                          beforeBook: (@Sendable () async -> Void)? = nil, swap: Bool = false) async throws -> String {
+        // Auditoria 4, INFO d: o motivo da trava (a troca tem o dela).
+        let lockedReason = swap ? Self.lockedSwap : RenewBatchDriver.lockedCreate
         guard let entry = await services.pendingOrders.entry(plan.id) else {
             // Auditoria de 17/12/2026, H2: o plano que venceu sem nada enviado (a entrada so fica viva sem envio, e com qualquer
             // envio ate o validTo) e a recusa certa: nada saiu do aparelho, e o lote segue para as outras. So a entrada tirada por
@@ -2016,7 +2054,9 @@ struct EVMTightMinimumFailure: Error {
             let sentOneInch = await services.pendingOneInch.wasSent(plan.id)
             if finishedCoW || finishedOneInch || sentCoW || sentOneInch { throw EVMEngineFailure.pendingOrderMissing }
             // Auditoria 3, L-C: nada deste plano saiu; as transacoes assinadas dele (as autorizacoes) nunca foram transmitidas.
-            let unsent = zip(plan.transactions, signed).filter { $0.0 is EVMTransaction }.map(\.1.id)
+            // Auditoria 4, L-1 e L-3: so as que este motor nunca entregou a uma transmissao, em tentativa nenhuma (a marca de envio
+            // que ja caducou nao faz as transmitidas virarem "nunca saiu").
+            let unsent = await services.broadcastLedger.neverHanded(zip(plan.transactions, signed).filter { $0.0 is EVMTransaction }.map(\.1.id))
             throw TradeRefusedForSure(reason: EVMEngineMessages.specific(EVMEngineFailure.pendingOrderMissing, chain: chain)
                                       ?? EVMEngineMessages.fallback(.submit, chain: chain), unbroadcast: unsent)
         }
@@ -2041,7 +2081,9 @@ struct EVMTightMinimumFailure: Error {
                 pending.append(pair)
                 positions.append(offset + 1)
             }
-            await services.pendingOrders.markPrerequisitesSent(plan.id)
+            // Auditoria 4, L-1: o que esta entrada ja dizia antes desta tentativa (uma transmissao anterior).
+            let earlier = entry.prerequisitesSent
+            await services.pendingOrders.markPrerequisitesSent(plan.id, restoring: entry)
             let sending = pending, places = positions
             let ids: [String]
             do {
@@ -2049,10 +2091,11 @@ struct EVMTightMinimumFailure: Error {
                 // condutor do lote, antes da chamada): travou durante a espera da vez, nada mais sai.
                 ids = sending.isEmpty ? [] : try await EVMEngineSupport.broadcast(
                     sending, chain: chain, route: .publicMempool, reader: services.reader,
-                    beforeEach: { steps.emit(prerequisiteStep(sending[$0].0), at: places[$0]) }, gate: stillSameSession
+                    beforeEach: { steps.emit(prerequisiteStep(sending[$0].0), at: places[$0]) }, gate: stillSameSession,
+                    mayPost: RenewSendGate.mayPost, ledger: services.broadcastLedger
                 )
             } catch let stopped as EVMBroadcastStopped {
-                throw sessionStopped(stopped, prerequisites: prerequisites)
+                throw await sessionStopped(stopped, prerequisites: prerequisites, earlier: earlier, reason: lockedReason)
             }
             if !ids.isEmpty {
                 // A espera e o passo dela, depois das transacoes de antes (14/12/2026; antes ficava no numero da ultima).
@@ -2107,12 +2150,20 @@ struct EVMTightMinimumFailure: Error {
         // espera da confirmacao, ate 5 min, ainda mandava a ordem depois), e para a metade da CoW das duas (`beforeBook`
         // anota `cowSent` so depois desta conferencia).
         if let stillSameSession, !(await stillSameSession()) {
-            throw TradeRefusedForSure(reason: RenewBatchDriver.lockedCreate,
+            throw TradeRefusedForSure(reason: lockedReason,
                                       notes: prerequisites.isEmpty ? [] : stoppedBeforeBook(prerequisites).notes,
                                       sessionChanged: true, prerequisitesConfirmed: !prerequisites.isEmpty)
         }
+        // Auditoria 4 de 17/12/2026, INFO b: e o envio em lote ainda corre, conferido por ultimo, logo antes do livro (a ordem
+        // pode ter esperado a confirmacao da autorizacao por minutos depois de comecar). Parou: nada vai ao livro.
+        if !(await RenewSendGate.open()) {
+            throw TradeRefusedForSure(reason: RenewSendGate.stoppedReason,
+                                      notes: prerequisites.isEmpty ? [] : stoppedBeforeBook(prerequisites).notes,
+                                      prerequisitesConfirmed: !prerequisites.isEmpty, senderStopped: true)
+        }
         await beforeBook?()
-        await services.pendingOrders.markOrderSent(plan.id)
+        // Auditoria 4, L-3: a entrada que venceu no meio volta com a marca (a ordem vai sair).
+        await services.pendingOrders.markOrderSent(plan.id, restoring: entry)
         let uid: [UInt8]
         do {
             uid = try await submitRetryingLag(order, signature: signature, retry: justConfirmed)
@@ -2125,6 +2176,21 @@ struct EVMTightMinimumFailure: Error {
             await services.pendingOrders.finish(plan.id)
             return Hex.encode(order.uid, prefix: true)
         } catch CoWClientError.rejected(let type) {
+            // Auditoria 4 de 17/12/2026, M-1: no reenvio ("Enviar de novo"), o primeiro envio pode ter entrado (a resposta se
+            // perdeu), executado e gasto a autorizacao exata; a CoW recusa entao o reenvio com `InsufficientAllowance` ou
+            // `InsufficientBalance`, e isso nao diz que a ordem nao existe. Como no `DuplicatedOrder` e na 1inch
+            // (`oneInchOutcome(resend:)`): a CoW tem o UID, criada; nao tem (404), a recusa certa; sem resposta, incerta.
+            if entry.orderSent {
+                switch await services.cow.orderAbsent(uid: order.uid, chain: chain) {
+                case false?:
+                    await services.pendingOrders.finish(plan.id)
+                    return Hex.encode(order.uid, prefix: true)
+                case true?:
+                    break
+                case nil:
+                    throw TradeSubmissionUncertain(detail: EVMEngineMessages.cowRejection(type), notes: uncertainSigned, signedOrder: signedOrder)
+                }
+            }
             await services.pendingOrders.finish(plan.id)
             throw TradeRefusedForSure(reason: EVMEngineMessages.cowRejection(type), notes: refusedSigned, signedOrder: signedOrder,
                                       prerequisitesConfirmed: !prerequisites.isEmpty)
@@ -2248,9 +2314,19 @@ struct EVMTightMinimumFailure: Error {
     /// Auditoria 3 de 17/12/2026, L-B: a transmissao parou antes de uma transacao porque a sessao mudou. A recusa certa de "o app
     /// travou" (`sessionChanged`), com o que ja saiu numa nota (fica na rede) e os ids que nunca sairam (`unbroadcast`, o lote
     /// os tira da fila de nonces).
-    func sessionStopped(_ stopped: EVMBroadcastStopped, prerequisites: [EVMTransaction]) -> TradeRefusedForSure {
-        let notes = stopped.sent.isEmpty ? [] : stoppedBeforeBook(prerequisites).notes
-        return TradeRefusedForSure(reason: RenewBatchDriver.lockedCreate, notes: notes, sessionChanged: true, unbroadcast: stopped.unsent)
+    ///
+    /// Auditoria 4 de 17/12/2026, L-1: `earlier`, alguma transacao deste plano ja foi transmitida numa tentativa anterior (a
+    /// lista desta tentativa traz de volta as transmitidas ainda sem recibo): `unbroadcast` vazio, e a nota do que ja esta na
+    /// rede sempre. Fora isso, so as que este motor nunca entregou a uma transmissao (`EVMBroadcastLedger`). INFO b: parado pelo
+    /// envio em lote (`senderStopped`), a mesma forma, com a marca dele em vez da sessao.
+    func sessionStopped(_ stopped: EVMBroadcastStopped, prerequisites: [EVMTransaction], earlier: Bool,
+                        reason: String = RenewBatchDriver.lockedCreate) async -> TradeRefusedForSure {
+        let notes = stopped.sent.isEmpty && !earlier ? [] : stoppedBeforeBook(prerequisites).notes
+        let unsent = earlier ? [] : await services.broadcastLedger.neverHanded(stopped.unsent)
+        if stopped.senderStopped {
+            return TradeRefusedForSure(reason: RenewSendGate.stoppedReason, notes: notes, unbroadcast: unsent, senderStopped: true)
+        }
+        return TradeRefusedForSure(reason: reason, notes: notes, sessionChanged: true, unbroadcast: unsent)
     }
 
     /// O "Cancelar" aceito antes do ponto: a recusa certa, com o que ja foi a rede antes (nao e desfeito) numa linha so.
@@ -2820,53 +2896,6 @@ extension EVMTradeEngine {
               let amount = amounts.first, amount > openTotal else { return nil }
         _ = decimals
         return TradeAllowance(asset: sell, spender: spender, spenderName: venue == .oneInch ? "1inch" : "CoW Swap", amount: amount, keep: openTotal)
-    }
-
-    /// C3 (B3): depois da reducao do token que exige zerar antes (USDT, duas transacoes) confirmar, a autorizacao ao livro relida
-    /// em duas fontes concordando. Abaixo de `openTotal` (a soma do que as ordens abertas daquele livro ainda vendem, calculada
-    /// agora por quem chama), a volta a `openTotal` EXATO (`restore`); senao, ou sem leitura, `nil`. Nunca acima da soma.
-    /// `ceiling`: o `keep` da reducao que confirmou; acima dele nao ha volta (baixo 7 do fecho de 08/12/2026).
-    public func limitAllowanceShort(account: DerivedAccount, sell: Asset, spender: EVMAddress, spenderName: String, openTotal: BigUInt,
-                                    ceiling: BigUInt) async -> TradeAllowance? {
-        guard !openTotal.isZero, openTotal <= ceiling, [CoWProtocol.vaultRelayer, OneInchProtocol.router].contains(spender), case .token(let contract) = sell.kind,
-              let address = try? EVMAddress(contract), sell.chainID == chain.id, let decimals = UInt8(exactly: sell.decimals),
-              let owner = try? EVMEngineSupport.account(account, chain: chain).address else { return nil }
-        let token = EVMToken(chain: chain, contract: address, symbol: sell.symbol, decimals: decimals)
-        guard let state = try? await services.reader.tokenState(token: token, owner: owner, spender: spender),
-              let current = state.allowance, current < openTotal else { return nil }
-        var back = TradeAllowance(asset: sell, spender: spender, spenderName: spenderName, amount: current, keep: openTotal, restore: true)
-        back.restoreCeiling = ceiling
-        return back
-    }
-
-    public func planRevoke(_ allowance: TradeAllowance, walletID: UUID, account: DerivedAccount, nonceQueue: PendingNonceQueue?) async throws -> SigningPlan {
-        do {
-            let signer = try EVMEngineSupport.account(account, chain: chain)
-            guard allowance.asset.chainID == chain.id, case .token(let contract) = allowance.asset.kind, let address = try? EVMAddress(contract),
-                  let decimals = UInt8(exactly: allowance.asset.decimals) else { throw EVMEngineFailure.assetNotListed }
-            let token = EVMToken(chain: chain, contract: address, symbol: allowance.asset.symbol, decimals: decimals)
-            // B2: reduzir (manter um valor) so a autorizacao de livro de ordem limite; o teto e conferido na leitura (`readRevoke`).
-            if !allowance.keep.isZero, ![CoWProtocol.vaultRelayer, OneInchProtocol.router].contains(allowance.spender) {
-                throw EVMEngineFailure.assetNotListed
-            }
-            // C3: a volta ao que as ordens abertas usam, so de baixo para cima e so ate `keep` (conferido na leitura e no plano).
-            if allowance.restore {
-                // Baixo 7: o teto tambem no motor. Sem o `keep` da reducao, ou com a volta acima dele, nada e montado.
-                guard !allowance.keep.isZero, let ceiling = allowance.restoreCeiling, allowance.keep <= ceiling else {
-                    throw EVMEngineFailure.assetNotListed
-                }
-                let read = try await services.chainState.readRestore(chain: chain, owner: signer.address, token: address, spender: allowance.spender,
-                                                                     localNextNonce: nonceQueue?.nextNonce, keep: allowance.keep)
-                return try EVMPlanner.planRevoke(walletID: walletID, account: signer, token: token, spender: allowance.spender,
-                                                 state: read.network.applying(nonceQueue), tokenState: read.token, keep: allowance.keep, restore: true)
-            }
-            let read = try await services.chainState.readRevoke(chain: chain, owner: signer.address, token: address, spender: allowance.spender,
-                                                                localNextNonce: nonceQueue?.nextNonce, keep: allowance.keep)
-            return try EVMPlanner.planRevoke(walletID: walletID, account: signer, token: token, spender: allowance.spender,
-                                             state: read.network.applying(nonceQueue), tokenState: read.token, keep: allowance.keep)
-        } catch {
-            throw EVMEngineMessages.userFacing(error, .sendPlan, chain: chain)
-        }
     }
 }
 

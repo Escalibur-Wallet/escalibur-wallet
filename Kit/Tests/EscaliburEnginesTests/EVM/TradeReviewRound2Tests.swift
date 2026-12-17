@@ -208,7 +208,6 @@ struct TradeReviewRound2Tests {
                          coingeckoID: nil, isStablecoin: false)
         let wethAllowance = TradeAllowance(asset: weth, spender: CoWProtocol.vaultRelayer, spenderName: "CoW Swap", amount: 5)
         #expect(SignedOrders.usedByOpenOrder(wethAllowance, orders: [Self.order(venue: .cow, sell: Asset.native(.base).id)]))
-        #expect(SignedOrders.allowanceInUseNote == "Há ordem aberta que usa esta autorização. Retirar impede a ordem de executar.")
     }
 
     @Test("M4: a ordem recusada oferece retirar a autorizacao do token vendido ao VaultRelayer")

@@ -40,6 +40,46 @@ struct OneInchOwnerPagingTests {
         _ = try await Self.client().orders(owner: C.owner, chain: .ethereum, statuses: "1,2,3")
         #expect(OneInchPagingStub.requests == OneInchClient.ownerPageCap)
     }
+
+    // MARK: Auditoria 4 de 17/12/2026, L-4
+
+    @Test("L-4: 'tem mais' sem cursor, e a lista pura do tamanho de uma pagina: incompleta, nunca a lista inteira")
+    func pagingFieldsAreNotTrusted() async throws {
+        let item = try C.item(try C.sibling())
+        OneInchPagingStub.serve([["items": [item], "meta": ["hasMore": true]] as [String: Any]])
+        await #expect(throws: OneInchOwnerListIncomplete(pagesRead: 1)) {
+            _ = try await Self.client().orders(owner: C.owner, chain: .ethereum, statuses: "1,2,3")
+        }
+        OneInchPagingStub.serve([["items": [item], "meta": ["hasMore": true, "nextCursor": ""]] as [String: Any]])
+        await #expect(throws: OneInchOwnerListIncomplete(pagesRead: 1)) {
+            _ = try await Self.client().orders(owner: C.owner, chain: .ethereum, statuses: "1,2,3")
+        }
+        OneInchPagingStub.serve([Array(repeating: item, count: OneInchClient.ownerPageSize)])
+        await #expect(throws: OneInchOwnerListIncomplete(pagesRead: 1)) {
+            _ = try await Self.client().orders(owner: C.owner, chain: .ethereum, statuses: "1,2,3")
+        }
+        // A lista pura menor que uma pagina continua valendo (e cada ordem conta uma vez).
+        OneInchPagingStub.serve([[item, item]])
+        let short = try await Self.client().orders(owner: C.owner, chain: .ethereum, statuses: "1,2,3")
+        #expect(short.orders.count == 1)
+    }
+
+    @Test("L-4: a pagina repetida nao multiplica a soma (cada hash uma vez); o cursor repetido e lista incompleta")
+    func repeatedPagesAndCursors() async throws {
+        let item = try C.item(try C.sibling())
+        OneInchPagingStub.serve([
+            ["items": [item], "meta": ["hasMore": true, "nextCursor": "c1"]] as [String: Any],
+            ["items": [item], "meta": ["hasMore": true, "nextCursor": "c2"]] as [String: Any],
+            ["items": [item], "meta": ["hasMore": false]] as [String: Any],
+        ])
+        let list = try await Self.client().orders(owner: C.owner, chain: .ethereum, statuses: "1,2,3")
+        #expect(list.orders.count == 1 && OneInchPagingStub.requests == 3)
+        OneInchPagingStub.serve([["items": [item], "meta": ["hasMore": true, "nextCursor": "mesmo"]] as [String: Any]])
+        await #expect(throws: OneInchOwnerListIncomplete(pagesRead: 2)) {
+            _ = try await Self.client().orders(owner: C.owner, chain: .ethereum, statuses: "1,2,3")
+        }
+        #expect(OneInchPagingStub.requests == 2)
+    }
 }
 
 /// Um api.1inch.com de mentira: as primeiras `pagesWithMore` paginas vem vazias com `hasMore` e um cursor; a seguinte, sem
@@ -49,11 +89,21 @@ final class OneInchPagingStub: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) private static var seen: [String?] = []
     nonisolated(unsafe) private static var more = 0
     nonisolated(unsafe) private static var last: [String: Any]?
+    /// Auditoria 4: as respostas exatas, em ordem (a ultima se repete); nil, as paginas de sempre.
+    nonisolated(unsafe) private static var scripted: [Any]?
     static var requests: Int { lock.withLock { seen.count } }
     static var cursors: [String?] { lock.withLock { seen } }
 
+    static func serve(_ pages: [Any]) {
+        lock.withLock {
+            seen = []
+            scripted = pages
+        }
+    }
+
     static func reset(pagesWithMore: Int, lastItem: [String: Any]? = nil) {
         lock.withLock {
+            scripted = nil
             seen = []
             more = pagesWithMore
             last = lastItem
@@ -66,14 +116,14 @@ final class OneInchPagingStub: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         guard let url = request.url, let client else { return }
         let cursor = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "cursor" }?.value
-        let (index, hasMore, item): (Int, Bool, [String: Any]?) = Self.lock.withLock {
+        let (index, hasMore, item, script): (Int, Bool, [String: Any]?, Any?) = Self.lock.withLock {
             Self.seen.append(cursor)
             let index = Self.seen.count - 1
-            return (index, index < Self.more, Self.last)
+            return (index, index < Self.more, Self.last, Self.scripted.map { $0[min(index, $0.count - 1)] })
         }
-        let object: [String: Any] = hasMore
+        let object: Any = script ?? (hasMore
             ? ["items": [], "meta": ["hasMore": true, "nextCursor": "c\(index + 1)"]]
-            : ["items": item.map { [$0] } ?? [], "meta": ["hasMore": false]]
+            : ["items": item.map { [$0] } ?? [], "meta": ["hasMore": false]])
         let body = (try? JSONSerialization.data(withJSONObject: object)) ?? Data()
         client.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
                                                              headerFields: ["Content-Length": "\(body.count)"])!,

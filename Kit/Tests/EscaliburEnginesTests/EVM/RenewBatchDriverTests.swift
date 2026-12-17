@@ -28,7 +28,7 @@ struct RenewBatchDriverTests {
     /// `sentBoth`: a nas duas chegou aos dois livros (o UID e o hash). `sent` devolve so o UID (na nas duas, so a CoW).
     /// Auditoria 3 de 17/12/2026: `refusedLanded`, a recusa com as autorizacoes ja confirmadas na rede; `refusedUnsent`, a recusa
     /// com nada transmitido (o plano vencido); `lockedUnsent`, a sessao que mudou antes da transmissao.
-    enum CreateAnswer: Sendable { case sent, sentBoth, refused, rateLimited(times: Int), uncertain, refusedLanded, refusedUnsent, lockedUnsent }
+    enum CreateAnswer: Sendable { case sent, sentBoth, refused, rateLimited(times: Int), uncertain, refusedLanded, refusedUnsent, lockedUnsent, senderStoppedUnsent }
 
     /// O roteiro da rede falsa e tudo o que ela viu, na ordem.
     actor Script {
@@ -184,6 +184,8 @@ struct RenewBatchDriverTests {
             case .uncertain: throw TradeSubmissionUncertain(detail: nil, notes: [], signedOrder: B.cowOrder([UInt8](repeating: 1, count: 56)))
             case .refusedLanded: throw TradeRefusedForSure(reason: "o livro recusou", prerequisitesConfirmed: true)
             case .refusedUnsent: throw TradeRefusedForSure(reason: "venceu", unbroadcast: signed.dropLast().map(\.id))
+            case .senderStoppedUnsent:
+                throw TradeRefusedForSure(reason: RenewSendGate.stoppedReason, unbroadcast: signed.dropLast().map(\.id), senderStopped: true)
             case .lockedUnsent:
                 throw TradeRefusedForSure(reason: RenewBatchDriver.lockedCreate, sessionChanged: true, unbroadcast: signed.dropLast().map(\.id))
             }
@@ -680,8 +682,12 @@ struct RenewBatchDriverTests {
         // depois da incerta (`RenewBatchSender`, teste `cowLaneStops` da auditoria 2).
         let lane = Set(prep.plans.planned.indices.filter { RenewBatchComposer.evmTransactions(prep.plans.planned[$0].plan).isEmpty })
         if lane.contains(2) {
-            #expect(report.created.map(\.create.rowID) == [ids[0], ids[2]])
-            #expect(report.uncertain.map(\.rowID) == [ids[1]] && report.notTried.isEmpty)
+            // Auditoria 4 de 17/12/2026: no trilho da CoW as outras correm junto com a incerta; cada uma sai so se recebeu a marca
+            // de inicio antes de a incerta ser anotada (`SenderState.begin`), e senao fica nao tentada. Qual das duas depende do
+            // relogio (com a maquina carregada, a 2 comecava depois e este teste falhava); a garantia e esta particao.
+            let created = Set(report.created.map(\.create.rowID)), notTried = Set(report.notTried.map(\.rowID))
+            #expect(report.uncertain.map(\.rowID) == [ids[1]])
+            #expect(created.isDisjoint(with: notTried) && created.union(notTried) == [ids[0], ids[2]])
         } else {
             #expect(report.created.map(\.create.rowID) == [ids[0]])
             #expect(report.uncertain.map(\.rowID) == [ids[1]] && report.notTried.map(\.rowID) == [ids[2]])

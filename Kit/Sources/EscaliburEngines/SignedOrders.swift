@@ -280,8 +280,6 @@ public enum SignedOrders {
         }
     }
 
-    /// O aviso da revisao da retirada, quando ha ordem aberta que usa a autorizacao (o mesmo nos dois apps).
-    public static let allowanceInUseNote = kitText("Há ordem aberta que usa esta autorização. Retirar impede a ordem de executar.")
 
     /// O spender de um livro de ordem limite (VaultRelayer da CoW, router da 1inch): a autorizacao a ele pode estar sendo usada
     /// por uma ordem aberta.

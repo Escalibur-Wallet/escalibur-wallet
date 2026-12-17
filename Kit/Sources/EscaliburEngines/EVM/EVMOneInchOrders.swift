@@ -415,17 +415,20 @@ extension EVMTradeEngine {
                 pending.append(pair)
                 positions.append(offset + 1)
             }
-            await services.pendingOneInch.update(plan.id) { $0.prerequisitesSent = true }
+            // Auditoria 4, L-1 e L-3: o que a entrada dizia antes desta tentativa; e a entrada podada no meio volta com a marca.
+            let earlier = entry.prerequisitesSent
+            await services.pendingOneInch.update(plan.id, restoring: entry) { $0.prerequisitesSent = true }
             let sending = pending, places = positions
             let ids: [String]
             do {
                 // Auditoria 3 de 17/12/2026, L-B: a sessao conferida logo antes de cada transmissao.
                 ids = sending.isEmpty ? [] : try await EVMEngineSupport.broadcast(
                     sending, chain: chain, route: .publicMempool, reader: services.reader,
-                    beforeEach: { steps.emit(prerequisiteStep(sending[$0].0), at: places[$0]) }, gate: stillSameSession
+                    beforeEach: { steps.emit(prerequisiteStep(sending[$0].0), at: places[$0]) }, gate: stillSameSession,
+                    mayPost: RenewSendGate.mayPost, ledger: services.broadcastLedger
                 )
             } catch let stopped as EVMBroadcastStopped {
-                throw sessionStopped(stopped, prerequisites: prerequisites)
+                throw await sessionStopped(stopped, prerequisites: prerequisites, earlier: earlier)
             }
             if !ids.isEmpty {
                 // A espera e o passo dela, depois das transacoes de antes (14/12/2026; antes ficava no numero da ultima).
@@ -473,11 +476,13 @@ extension EVMTradeEngine {
                     uid = try await submitLimitOrder(cowSigned, plan: cow.signingPlan, steps: steps,
                                                      send: (.sendingToCoW, steps.total - 1), confirmedNow: justConfirmed,
                                                      stillSameSession: stillSameSession,
-                                                     beforeBook: { await pending.update(dualID) { $0.cowSent = true } })
-                } catch let refused as TradeRefusedForSure where refused.sessionChanged {
-                    // Nada foi a livro nenhum: as transacoes de antes (todas do plano, ja confirmadas) ficam na rede.
+                                                     beforeBook: { [entry] in await pending.update(dualID, restoring: entry) { $0.cowSent = true } })
+                } catch let refused as TradeRefusedForSure where refused.sessionChanged || refused.senderStopped {
+                    // Nada foi a livro nenhum: as transacoes de antes (todas do plano, ja confirmadas) ficam na rede. Auditoria 4,
+                    // INFO b: o mesmo com o envio em lote parado.
                     throw TradeRefusedForSure(reason: refused.reason, notes: stoppedBeforeBook(prerequisites).notes,
-                                              sessionChanged: true, prerequisitesConfirmed: !prerequisites.isEmpty)
+                                              sessionChanged: refused.sessionChanged, prerequisitesConfirmed: !prerequisites.isEmpty,
+                                              senderStopped: refused.senderStopped)
                 }
                 guard uid == Hex.encode(cow.uid, prefix: true) else { throw EVMEngineFailure.batchMismatch }
                 await services.pendingOneInch.update(plan.id) { $0.cowDone = true }
@@ -510,7 +515,7 @@ extension EVMTradeEngine {
                                       sessionChanged: await sessionGone(stillSameSession),
                                       prerequisitesConfirmed: !prerequisites.isEmpty)
         }
-        await services.pendingOneInch.update(plan.id) { $0.oneInchSent = true }
+        await services.pendingOneInch.update(plan.id, restoring: entry) { $0.oneInchSent = true }
         // A assinatura vai sair (14/12/2026): neste processo o registro vale como enviado dali em diante (o reenvio com a
         // gravacao recusada, e a resposta incerta).
         let notedHere = sendState.noteAttempted(oneInchHash)
@@ -518,8 +523,16 @@ extension EVMTradeEngine {
         let outcome: OneInchSubmitOutcome
         do {
             // Pentest de 15/12/2026, F2: a sessao conferida depois da vez da 1inch e antes do POST (`notSent` se mudou).
+            // Auditoria 4 de 17/12/2026, INFO b: e o envio em lote ainda corre, na mesma conferencia (depois da vez, logo antes
+            // do pedido). Parou: `notSent`, e abaixo a marca dele.
+            let senderGate = RenewSendGate.mayPost
+            let lastCheck: (@Sendable () async -> Bool)? = stillSameSession == nil && senderGate == nil ? nil : { @Sendable in
+                if let stillSameSession, !(await stillSameSession()) { return false }
+                if let senderGate, !(await senderGate()) { return false }
+                return true
+            }
             try await services.oneInch.submit(entry.oneInch, signature: signed[count - messages + (dual ? 1 : 0)], owner: owner,
-                                              stillSameSession: stillSameSession)
+                                              stillSameSession: lastCheck)
             outcome = .created
         } catch {
             outcome = await oneInchOutcome(error, resend: resend, plan: entry.oneInch, owner: owner)
@@ -536,10 +549,13 @@ extension EVMTradeEngine {
             if notedHere { sendState.forgetAttempt(oneInchHash) }
             if let cowUID { return TradeSubmission(ids: [cowUID], note: Self.oneInchNotSentCoW) }
             // Auditoria 3 de 17/12/2026, L-B: o `notSent` pela sessao que mudou (`OneInchClient.submit`, F2) volta como "o app
-            // travou" (`sessionChanged`), e o lote anota `.locked`, nao `.refused`.
+            // travou" (`sessionChanged`), e o lote anota `.locked`, nao `.refused`. Auditoria 4, INFO b: pelo envio em lote
+            // parado, `senderStopped` (a ordem fica nao tentada).
+            let locked = await sessionGone(stillSameSession)
+            let senderOpen = await RenewSendGate.open()
             throw TradeRefusedForSure(reason: Self.oneInchNotSent, notes: stoppedBeforeBook(prerequisites).notes,
-                                      sessionChanged: await sessionGone(stillSameSession),
-                                      prerequisitesConfirmed: !prerequisites.isEmpty)
+                                      sessionChanged: locked, prerequisitesConfirmed: !prerequisites.isEmpty,
+                                      senderStopped: !locked && !senderOpen)
         case .created:
             await services.pendingOneInch.finish(plan.id)
             return TradeSubmission(ids: [cowUID, hash].compactMap { $0 }, twin: twin)

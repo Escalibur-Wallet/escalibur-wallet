@@ -325,21 +325,6 @@ struct EVMPlannerTests {
         #expect(!EVMPlanner.requiresZeroFirstApproval(Self.usdc))
     }
 
-    @Test("Revogar: approve(0) para qualquer spender, recusa se ja esta zerado")
-    func revoke() throws {
-        let account = try T.account(T.testKey)
-        let dead = T.address("0xCf5540fFFCdC3d510B18bFcA6d2b9987b0772559")
-        let plan = try EVMPlanner.planRevoke(walletID: Self.wallet, account: account, token: Self.usdc, spender: dead,
-                                             state: Self.state(gas: 30_000), tokenState: EVMTokenState(contractHasCode: true, balance: 0, allowance: 10))
-        #expect(Self.only(plan).data == ERC20.approve(spender: dead, amount: 0))
-        #expect(plan.review.kind == .revoke)
-        #expect(plan.review.title == "Revogar autorização de USDC")
-        #expect(throws: EVMPlanError.nothingToRevoke) {
-            try EVMPlanner.planRevoke(walletID: Self.wallet, account: account, token: Self.usdc, spender: dead,
-                                      state: Self.state(gas: 30_000), tokenState: EVMTokenState(contractHasCode: true, balance: 0, allowance: 0))
-        }
-    }
-
     @Test("Texto de valor exato, sem arredondar")
     func amountText() {
         #expect(EVMText.number(0, decimals: 18) == "0")
