@@ -119,7 +119,7 @@ struct WalletHomeView: View {
             if ["receber", "receber-btc"].contains(DebugDemo.screen) { receiving = true }
             if DebugDemo.screen == "revelar" { backingUp = true }
             if DebugDemo.screen == "adicionar" { addingWallet = true }
-            if DebugDemo.screen == "carteiras" { switching = true }
+            if ["carteiras", "todas-seletor", "carteiras-agrupar"].contains(DebugDemo.screen) { switching = true }
             if DebugDemo.screen == "gerenciar" { router.walletPath.append(ManageAssetsRoute()) }
             if let screen = DebugDemo.screen, screen.hasPrefix("fria-") {
                 if screen == "fria-ajustes" { coldSettings = session.metadata.wallets.first(where: \.isCold)?.id }
@@ -761,6 +761,14 @@ struct WalletSwitcherSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             SheetHeader(title: String(localized: "Carteiras"), close: { dismiss() }, beside: allWalletsToggle)
+            #if DEBUG
+            // `-tela carteiras-agrupar`: o botao tocado sozinho, para ver as carteiras se juntando.
+            .task {
+                guard DebugDemo.screen == "carteiras-agrupar" else { return }
+                try? await Task.sleep(for: .seconds(2))
+                group()
+            }
+            #endif
             ScrollView {
                 VStack(spacing: 0) {
                     let wallets = session.metadata.wallets

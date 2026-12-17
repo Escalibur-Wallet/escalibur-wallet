@@ -258,7 +258,6 @@ struct MainTabs: View {
                 .tag(Router.Tab.settings)
         }
         .tint(Palette.accent)
-        .background(TabTitleDimmer(index: 2, dimmed: router.tradeLocked).allowsHitTesting(false))
         .onChange(of: session.allWalletsMode, initial: true) { _, on in router.tradeLocked = on }
         .modifier(LimitRenewalPrompts())
         .fullScreenCover(item: Bindable(router).flow, onDismiss: askForReview) { flow in
@@ -283,39 +282,6 @@ struct MainTabs: View {
             guard session.phase == .unlocked, UIApplication.shared.applicationState == .active else { return }
             requestReview()
         }
-    }
-}
-
-/// O titulo de um item da barra de abas no tom apagado: a cor dos titulos e a da barra inteira (`UITabBar.appearance`), e o
-/// SwiftUI nao pinta um item so. Acha o `UITabBarController` da janela e muda so os atributos daquele item (como o
-/// `ContentSwipeBackDisabled`, um alcance pequeno no UIKit). Nada e tocado alem da cor do texto.
-private struct TabTitleDimmer: UIViewRepresentable {
-    let index: Int
-    let dimmed: Bool
-
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.isUserInteractionEnabled = false
-        return view
-    }
-
-    func updateUIView(_ view: UIView, context: Context) {
-        let index = index, dimmed = dimmed
-        DispatchQueue.main.async { [weak view] in
-            guard let root = view?.window?.rootViewController, let bar = Self.tabBarController(in: root),
-                  let items = bar.tabBar.items, items.indices.contains(index) else { return }
-            let attributes: [NSAttributedString.Key: Any]? = dimmed ? [.foregroundColor: UIColor(Palette.inkDead)] : nil
-            items[index].setTitleTextAttributes(attributes, for: .normal)
-            items[index].setTitleTextAttributes(attributes, for: .selected)
-        }
-    }
-
-    private static func tabBarController(in controller: UIViewController) -> UITabBarController? {
-        if let bar = controller as? UITabBarController { return bar }
-        for child in controller.children {
-            if let bar = tabBarController(in: child) { return bar }
-        }
-        return controller.presentedViewController.flatMap { tabBarController(in: $0) }
     }
 }
 

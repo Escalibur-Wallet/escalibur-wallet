@@ -60,6 +60,21 @@ struct AllWalletsHomeView: View {
         .background(Palette.void.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .statusBarBackdrop()
+        #if DEBUG
+        // `-tela todas-receber`, `todas-enviar`, `todas-ativo` e `todas-trocar` (17/12/2026).
+        .task {
+            guard let screen = DebugDemo.screen, screen.hasPrefix("todas-") else { return }
+            await DebugDemo.settle()
+            switch screen {
+            case "todas-receber": choose(.receive)
+            case "todas-enviar": choose(.send)
+            case "todas-ativo":
+                breakdown = result.rows.first { (result.walletCount[$0.id] ?? 0) > 1 } ?? result.rows.first
+            case "todas-trocar": toasts.show(Router.tradeLockedReason, kind: .info)
+            default: break
+            }
+        }
+        #endif
         .sheet(item: $picking, onDismiss: handOff) { purpose in
             WalletPickerSheet(purpose: purpose) { wallet in
                 picked = (purpose, wallet)
@@ -193,7 +208,7 @@ struct AllWalletsHomeView: View {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(stale, id: \.self) { id in
                     if let subtotal = result.subtotal(id), case .stale(let date) = subtotal.state {
-                        Text("\(subtotal.wallet.name): \(WalletsAggregate.age(date))")
+                        Text(verbatim: "\(subtotal.wallet.name): \(WalletsAggregate.age(date))")
                             .typeStyle(.note).foregroundStyle(Palette.inkMuted).lineLimit(1)
                     }
                 }

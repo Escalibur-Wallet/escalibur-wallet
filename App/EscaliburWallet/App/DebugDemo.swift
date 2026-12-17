@@ -279,6 +279,11 @@ enum DebugDemo {
                         router.marketPath.append(result)
                     }
                 }
+            // `-tela todas` (e `todas-receber`, `todas-enviar`, `todas-ativo`, `todas-trocar`, `todas-seletor`): "Todas as
+            // carteiras" ligado, com tres carteiras de exemplo sem endereco nenhum (nada a ler na rede) e o ultimo saldo delas
+            // so na memoria (17/12/2026). `-tela carteiras-agrupar`: as mesmas carteiras, o seletor aberto e o botao tocado.
+            case "todas", "todas-receber", "todas-enviar", "todas-ativo", "todas-trocar", "todas-seletor", "carteiras-agrupar":
+                DemoAllWallets.prepare(session, on: screen != "carteiras-agrupar")
             case "mercado": router.tab = .market
             // `-tela moeda`: a pagina do bitcoin, pelo mesmo caminho do toque num alerta.
             case "moeda":
@@ -1548,5 +1553,44 @@ struct DemoScrollToRenew: View {
         .accessibilityHidden(true)
     }
 }
+/// As carteiras de exemplo de "Todas as carteiras": sem endereco (a leitura conjunta nao tem o que pedir), com o ultimo saldo
+/// so na memoria. "Reserva" lida ha 3 h (a soma diz "Soma dos ultimos saldos lidos"), "Viagem" lida agora, "Observada" so
+/// de observar (fora do total).
+enum DemoAllWallets {
+    @MainActor
+    static func prepare(_ session: AppSession, on: Bool) {
+        let now = Date()
+        func wallet(_ name: String, kind: WalletMeta.Kind = .phrase(wordCount: 12)) -> WalletMeta {
+            if let existing = session.metadata.wallets.first(where: { $0.name == name }) { return existing }
+            var wallet = WalletMeta(id: UUID(), name: name, kind: kind, origin: kind == .phrase(wordCount: 12) ? .importedPhrase : .watch,
+                                    createdAt: now, accounts: [], fingerprint: nil, hasPassphrase: false, backupConfirmedAt: now)
+            wallet.foreignControlCheckedAt = now
+            session.metadata.wallets.append(wallet)
+            return wallet
+        }
+        func ten(_ power: Int) -> BigUInt { BigUInt.power(of: 10, power) }
+        func balance(_ chain: Chain, _ holdings: [Holding], at date: Date) -> ChainBalance {
+            ChainBalance(chainID: chain.id, holdings: holdings, accountExists: true, unknownTokenCount: 0, fetchedAt: date)
+        }
+        let usdt = TokenRegistry.tokens.first { $0.chainID == "ethereum" && $0.symbol == "USDT" }
+        let reserve = wallet("Reserva")
+        let threeHours = now.addingTimeInterval(-3 * 3_600)
+        session.metadata.balanceCache[reserve.id] = [
+            "bitcoin": balance(.bitcoin, [Holding(asset: .native(.bitcoin), amount: BigUInt(4_200_000))], at: threeHours),
+            "ethereum": balance(.ethereum, [Holding(asset: .native(.ethereum), amount: BigUInt(12) * ten(17))]
+                                + (usdt.map { [Holding(asset: $0, amount: BigUInt(2_500) * ten(6))] } ?? []), at: threeHours),
+            "solana": balance(.solana, [Holding(asset: .native(.solana), amount: BigUInt(18) * ten(9))], at: threeHours),
+        ]
+        let trip = wallet("Viagem")
+        session.metadata.balanceCache[trip.id] = [
+            "ethereum": balance(.ethereum, [Holding(asset: .native(.ethereum), amount: BigUInt(3) * ten(17))]
+                                + (usdt.map { [Holding(asset: $0, amount: BigUInt(400) * ten(6))] } ?? []), at: now),
+        ]
+        let watched = wallet("Observada", kind: .watch(chainID: "bitcoin"))
+        session.metadata.balanceCache[watched.id] = [
+            "bitcoin": balance(.bitcoin, [Holding(asset: .native(.bitcoin), amount: BigUInt(15_000_000))], at: now),
+        ]
+        session.metadata.settings.allWallets = on ? true : nil
+    }
+}
 #endif
-
