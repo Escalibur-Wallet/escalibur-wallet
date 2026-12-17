@@ -19604,6 +19604,82 @@
         }
       }
     },
+    "A CoW não entregou a lista inteira das suas ordens agora. Nada foi montado. Tente de novo em alguns minutos." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم تُرسل CoW القائمة الكاملة لأوامرك الآن. لم يُجهَّز أي شيء. حاول مرة أخرى بعد بضع دقائق."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoW hat die vollständige Liste deiner Orders gerade nicht geliefert. Es wurde nichts vorbereitet. Versuche es in ein paar Minuten noch einmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoW didn't return the full list of your orders just now. Nothing was prepared. Try again in a few minutes."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoW no entregó la lista completa de tus órdenes ahora. No se preparó nada. Vuelve a intentarlo en unos minutos."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoW n’a pas fourni la liste complète de vos ordres pour le moment. Rien n’a été préparé. Réessayez dans quelques minutes."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoW ने अभी आपके ऑर्डर की पूरी सूची नहीं दी। कुछ भी तैयार नहीं किया गया। कुछ मिनट में फिर कोशिश करें।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoW tidak memberikan daftar lengkap order Anda saat ini. Tidak ada yang disiapkan. Coba lagi dalam beberapa menit."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoW から注文の一覧全体を今は受け取れませんでした。何も準備されていません。数分後にもう一度お試しください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoW가 지금 주문 전체 목록을 주지 않았습니다. 아무것도 준비되지 않았습니다. 몇 분 후에 다시 시도하세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoW şu anda emirlerinizin tam listesini vermedi. Hiçbir şey hazırlanmadı. Birkaç dakika sonra tekrar deneyin."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoW chưa trả về danh sách đầy đủ các lệnh của bạn lúc này. Chưa có gì được chuẩn bị. Hãy thử lại sau vài phút."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoW 刚才没有给出您订单的完整列表。没有准备任何内容。请过几分钟再试。"
+          }
+        }
+      }
+    },
     "A CoW não mostrou o cancelamento desta ordem, e nada foi criado no lugar. Confira na lista de ordens abertas se ela ainda está lá." : {
       "localizations" : {
         "ar" : {
@@ -225712,6 +225788,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此订单的取消从未发送。订单保持原样，也没有创建替代订单。"
+          }
+        }
+      }
+    },
+    "O cancelamento desta ordem não foi confirmado na rede, e ela continua aberta. A ordem nova não foi criada. Confira em Ordens abertas e cancele de novo, se quiser." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يُؤكَّد إلغاء هذا الأمر على الشبكة، وما زال مفتوحًا. لم يُنشأ الأمر الجديد. راجع الأوامر المفتوحة وألغِه مرة أخرى إن أردت."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Stornierung dieser Order wurde im Netzwerk nicht bestätigt, und sie ist weiter offen. Die neue Order wurde nicht erstellt. Prüfe Offene Orders und storniere erneut, wenn du willst."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The cancellation of this order wasn't confirmed on the network, and it's still open. The new order wasn't created. Check Open orders and cancel again if you want."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La cancelación de esta orden no se confirmó en la red, y sigue abierta. La orden nueva no se creó. Revisa Órdenes abiertas y cancela de nuevo, si quieres."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’annulation de cet ordre n’a pas été confirmée sur le réseau, et il reste ouvert. Le nouvel ordre n’a pas été créé. Vérifiez Ordres ouverts et annulez à nouveau, si vous le souhaitez."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस ऑर्डर का रद्दीकरण नेटवर्क पर पक्का नहीं हुआ, और यह अभी भी खुला है। नया ऑर्डर नहीं बनाया गया। खुले ऑर्डर में देखें और चाहें तो फिर से रद्द करें।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pembatalan order ini belum dikonfirmasi di jaringan, dan order masih terbuka. Order baru tidak dibuat. Periksa Order terbuka dan batalkan lagi jika mau."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この注文のキャンセルはネットワークで確認されておらず、注文はまだ有効です。新しい注文は作成されていません。未約定の注文で確認し、必要ならもう一度キャンセルしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 주문의 취소가 네트워크에서 확인되지 않았고, 주문은 아직 열려 있습니다. 새 주문은 생성되지 않았습니다. 미체결 주문에서 확인하고, 원하면 다시 취소하세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu emrin iptali ağda onaylanmadı ve emir hâlâ açık. Yeni emir oluşturulmadı. Açık emirler’e bakın ve isterseniz yeniden iptal edin."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Việc hủy lệnh này chưa được xác nhận trên mạng, và lệnh vẫn đang mở. Lệnh mới chưa được tạo. Hãy kiểm tra Lệnh đang mở và hủy lại nếu muốn."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此订单的取消未在网络上确认，订单仍未完成。新订单没有创建。请查看未完成订单，如有需要可再次取消。"
           }
         }
       }
