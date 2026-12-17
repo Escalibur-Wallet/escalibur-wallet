@@ -519,8 +519,6 @@ class RetratoDasOrdens(j: JSONObject) {
     val renovarComLivro: Boolean = j.optBoolean("renovarComLivro")
     /** A espera do "Renovar todas", dita antes de comecar, com os minutos das redes das ordens. */
     val esperaDeRenovar: String? = j.opcional("esperaDeRenovar")
-    /** Item 4: "A autorizacao ficou valendo", depois de uma ordem sair da lista. */
-    val sobras: List<LinhaDaAutorizacao> = j.optJSONArray("sobras")?.objetos()?.map(::LinhaDaAutorizacao) ?: emptyList()
     /** "Renovar todas" (16/12/2026): a faixa fixa "N ordens canceladas esperando ser recriadas" (ordens e antigas); nula sem nenhuma. */
     val recriar: JSONObject? = j.optJSONObject("recriar")
     /** As trocas tiradas sem criar a ordem nova (id da antiga, titulo, motivo), ate o dono dispensar. */
@@ -566,7 +564,4 @@ class LinhaDaAutorizacao(j: JSONObject) {
     val acao: String? = j.opcional("acao")
     /** C3: a volta das ordens abertas que ficaram sem autorizacao (a reducao do USDT em que so o approve(0) entrou). */
     val restaura: Boolean = j.optBoolean("restaura", false)
-    /** Build 28, A4: o simbolo do token e o nome do livro, para a linha discreta da lista de ordens. */
-    val simbolo: String? = j.opcional("simbolo")
-    val livro: String? = j.opcional("livro")
 }

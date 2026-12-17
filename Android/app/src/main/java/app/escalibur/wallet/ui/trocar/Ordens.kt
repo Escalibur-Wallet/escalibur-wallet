@@ -209,10 +209,6 @@ fun OrdensAbertas(soComOrdens: Boolean, modifier: Modifier = Modifier) {
                 }
             }
         }
-        // Build 28, A4 (item 4 de 08/12/2026): a autorizacao ao livro acima das ordens abertas, numa linha discreta no fim da
-        // secao, "Autorizações acima das suas ordens: SHIB (1inch, CoW)". O toque abre a folha com a reducao ou a remocao de cada.
-        // O nucleo so a manda com nada em curso naquele token e livro.
-        o?.sobras?.takeIf { it.isNotEmpty() }?.let { sobras -> LinhaDasSobras(sobras) }
     }
     // A ordem so da 1inch: a folha pergunta se a CoW negocia o par, e o "Criar também na CoW" aparece quando a resposta chega.
     LaunchedEffect(detalhe?.id) {
@@ -647,30 +643,3 @@ fun PerguntaDasVencidas() {
     }
 }
 
-/**
- * Build 28, A4: a linha discreta das autorizacoes acima das ordens abertas, agrupada por token ("SHIB (1inch, CoW)"), que
- * abre a folha com o cartao de cada uma (reduzir ou remover, a revisao de sempre).
- */
-@Composable
-private fun LinhaDasSobras(sobras: List<LinhaDaAutorizacao>) {
-    var aberta by remember { mutableStateOf(false) }
-    val escopo = rememberCoroutineScope()
-    val porToken = sobras.groupBy { it.simbolo ?: "" }.map { (simbolo, linhas) ->
-        val livros = linhas.mapNotNull { it.livro }.distinct().sorted().joinToString(", ")
-        if (simbolo.isEmpty()) livros else if (livros.isEmpty()) simbolo else "$simbolo ($livros)"
-    }.filter { it.isNotEmpty() }
-    Text(t("Autorizações acima das suas ordens: %@", porToken.joinToString("; ")), style = estilo(Tipo.nota), color = Paleta.tintaSuave,
-         modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { aberta = true }.padding(vertical = Espaco.sm))
-    if (aberta) {
-        Folha(t("Autorizações acima das suas ordens"), aoFechar = { aberta = false }) { _ ->
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Espaco.margem).padding(bottom = Espaco.md)) {
-                for (sobra in sobras) {
-                    CartaoDaAutorizacaoQueFicou(sobra) {
-                        aberta = false
-                        escopo.launch { runCatching { Api.objeto("ordens.esquecerSobra", JSONObject().put("id", sobra.id)) } }
-                    }
-                }
-            }
-        }
-    }
-}

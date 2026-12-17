@@ -6042,34 +6042,6 @@
     "vi": "Bỏ qua tất cả",
     "ar": "تجاهل الكل"
   },
-  "Autorizações acima das suas ordens: %@": {
-    "en": "Approvals above your orders: %@",
-    "es": "Autorizaciones por encima de tus órdenes: %@",
-    "fr": "Autorisations au-delà de vos ordres : %@",
-    "de": "Freigaben über Ihren Orders: %@",
-    "hi": "आपके ऑर्डर से ज़्यादा अनुमतियाँ: %@",
-    "id": "Izin di atas order Anda: %@",
-    "ja": "注文を上回る承認: %@",
-    "ko": "주문보다 큰 승인: %@",
-    "tr": "Emirlerinizi aşan onaylar: %@",
-    "zh-Hans": "超出您订单的授权：%@",
-    "vi": "Ủy quyền vượt quá lệnh của bạn: %@",
-    "ar": "موافقات تتجاوز أوامرك: %@"
-  },
-  "Autorizações acima das suas ordens": {
-    "en": "Approvals above your orders",
-    "es": "Autorizaciones por encima de tus órdenes",
-    "fr": "Autorisations au-delà de vos ordres",
-    "de": "Freigaben über Ihren Orders",
-    "hi": "आपके ऑर्डर से ज़्यादा अनुमतियाँ",
-    "id": "Izin di atas order Anda",
-    "ja": "注文を上回る承認",
-    "ko": "주문보다 큰 승인",
-    "tr": "Emirlerinizi aşan onaylar",
-    "zh-Hans": "超出您订单的授权",
-    "vi": "Ủy quyền vượt quá lệnh của bạn",
-    "ar": "موافقات تتجاوز أوامرك"
-  },
   "Não foi possível abrir as ordens novas agora. As que faltam continuam no cartão da lista de ordens, para criar depois.": {
     "en": "The new orders couldn't be opened right now. The ones left stay on the card in the order list, to create later.",
     "es": "No se pudieron abrir las órdenes nuevas ahora. Las que faltan siguen en la tarjeta de la lista de órdenes, para crearlas después.",

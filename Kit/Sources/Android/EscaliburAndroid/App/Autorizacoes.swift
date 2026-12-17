@@ -4,9 +4,11 @@ import EscaliburEngines
 import EscaliburNetwork
 import Foundation
 
-/// As autorizacoes que o app oferece retirar ou reduzir (08/12/2026, como no iOS): o cartao da troca que falhou, o da ordem
-/// que saiu da lista e o da ordem recusada pelo livro, com Retirar pela revisao da troca (`Troca.retirar`), que le de novo e
-/// simula. As linhas mostradas ficam guardadas por id: "troca.retirar" so aceita uma delas.
+/// As autorizacoes que o app ainda oferece mudar: a da ordem recusada pelo livro (Retirar) e a volta das ordens abertas que
+/// ficaram sem autorizacao (C3, Autorizar ao valor exato delas), pela revisao da troca (`Troca.retirar`), que le de novo e
+/// simula. A oferta de reduzir ou remover a que sobra acima das ordens (depois de cancelar, de uma troca que falhou ou de
+/// uma ordem sair da lista) saiu do app (decisao do dono, 17/12/2026). As linhas mostradas ficam guardadas por id:
+/// "troca.retirar" so aceita uma delas.
 enum Autorizacoes {
     struct Linha: Encodable, Equatable, Sendable {
         let id: String
@@ -18,13 +20,6 @@ enum Autorizacoes {
         var acao: String? = nil
         /// C3: a volta das ordens abertas sem autorizacao (o cartao "As ordens abertas ficaram sem autorizacao.").
         var restaura = false
-        /// Build 28, A4: a linha discreta da lista de ordens ("SHIB (1inch, CoW)"): o simbolo do token e o nome do livro; e a
-        /// rede, o token e o livro, para nunca oferecer a remocao com uma troca em curso nele.
-        var simbolo: String? = nil
-        var livro: String? = nil
-        var rede: String? = nil
-        var ativo: String? = nil
-        var venue: String? = nil
     }
 
     private static let trava = NSLock()

@@ -39,21 +39,21 @@ fun RevisaoDaTrocaRetomada(id: String, aoSair: () -> Unit = {}) {
     }
 }
 
-/** F3b: a troca falhou e a autorizacao exata do plano ficou valendo. Retirar e uma transacao a mais, por escolha. */
+/**
+ * C3 (como no iOS): a reducao do USDT em duas transacoes deixou as ordens abertas sem autorizacao; Autorizar volta ao valor
+ * EXATO delas. E o unico cartao de autorizacao que ficou: a oferta de retirar ou reduzir a que sobra acima das ordens (depois
+ * de cancelar, de uma troca que falhou ou de uma ordem sair da lista) saiu do app (decisao do dono, 17/12/2026).
+ */
 @Composable
-fun CartaoDaAutorizacaoQueFicou(linha: LinhaDaAutorizacao, aoAbrir: () -> Unit = {}) {
+fun CartaoDaAutorizacaoQueFicou(linha: LinhaDaAutorizacao) {
+    if (!linha.restaura) return
     Cartao(Modifier.fillMaxWidth().padding(top = Espaco.lg)) {
-        // C3 (como no iOS): a reducao do USDT em duas transacoes deixou as ordens abertas sem autorizacao.
-        Text(if (linha.restaura) t("As ordens abertas ficaram sem autorização.") else t("A autorização ficou valendo. Retirar?"),
-             style = estilo(Tipo.linha), color = Paleta.tinta)
-        // Com ordem ainda aberta no livro, a reducao ao que ela usa (item 4, como no iOS); sem nenhuma, a retirada.
-        val manter = linha.manter
-        Text(if (linha.restaura && manter != null) t("As ordens abertas usam %@, e %@ só pode gastar %@. Autorizar custa a taxa de uma transação.", manter, linha.contrato, linha.valor)
-             else if (manter == null) t("%@ ainda pode gastar %@. Retirar custa a taxa de uma transação.", linha.contrato, linha.valor)
-             else t("%@ ainda pode gastar %@. As ordens abertas usam %@: a autorização fica nesse valor. Custa a taxa de uma transação.", linha.contrato, linha.valor, manter),
-             style = estilo(Tipo.nota), color = Paleta.tintaSuave, modifier = Modifier.padding(top = Espaco.xs))
-        BotaoSecundario(linha.acao ?: t("Retirar"), Modifier.fillMaxWidth().padding(top = Espaco.sm), sobreCartao = true) {
-            aoAbrir()
+        Text(t("As ordens abertas ficaram sem autorização."), style = estilo(Tipo.linha), color = Paleta.tinta)
+        linha.manter?.let { manter ->
+            Text(t("As ordens abertas usam %@, e %@ só pode gastar %@. Autorizar custa a taxa de uma transação.", manter, linha.contrato, linha.valor),
+                 style = estilo(Tipo.nota), color = Paleta.tintaSuave, modifier = Modifier.padding(top = Espaco.xs))
+        }
+        BotaoSecundario(linha.acao ?: t("Autorizar"), Modifier.fillMaxWidth().padding(top = Espaco.sm), sobreCartao = true) {
             Navegacao.cobrir { RevisaoDaRetirada(linha.id) }
         }
     }

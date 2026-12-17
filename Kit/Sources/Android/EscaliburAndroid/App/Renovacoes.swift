@@ -257,9 +257,6 @@ enum Renovacoes {
     nonisolated(unsafe) private static var carteiraDosAvisos: UUID?
     /// Bug hunt 2: uma leitura das trocas em curso.
     nonisolated(unsafe) private static var lendoTrocas = false
-    /// Build 28, A4: o fim da ultima leitura completa das trocas em curso.
-    nonisolated(unsafe) private static var fimDaLeitura: Date?
-    static var fimDaUltimaLeitura: Date? { trava.withLock { fimDaLeitura } }
 
     /// Bug hunt 5: quantas trocas da carteira escolhida estao prontas.
     static func prontasDaCarteira() -> Int {
@@ -454,7 +451,7 @@ enum Renovacoes {
             lendoTrocas = true
             return true
         }) else { return }
-        defer { trava.withLock { lendoTrocas = false; fimDaLeitura = Date() } }
+        defer { trava.withLock { lendoTrocas = false } }
         trava.withLock { trocarCarteiraDosAvisos(carteira.id) }
         var prontas: [LimitRenewal] = []
         let pendentes = LimitReplacements.pending(Sessao.shared.metadata.limitRenewals ?? [], wallet: carteira.id)

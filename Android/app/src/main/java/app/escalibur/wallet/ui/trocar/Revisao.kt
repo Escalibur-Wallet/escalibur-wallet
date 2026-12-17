@@ -475,8 +475,6 @@ private fun ColumnScope.Enviada(controle: ControleDaTroca, r: RetratoDaTroca, fr
                 Text(if (resultado.parcial) t("Parte da troca saiu antes da falha. Confira o saldo e a Atividade.")
                      else t("Moedas que cobram taxa na compra ou na venda costumam falhar assim. O que você vendia continua na carteira."),
                      style = estilo(Tipo.nota), color = Paleta.tintaApagada, textAlign = TextAlign.Center, modifier = Modifier.padding(top = Espaco.sm))
-                // F3b (08/12/2026, como no iOS): a autorizacao exata do plano ficou valendo. Retirar e uma transacao a mais, por escolha.
-                resultado.autorizacaoQueFicou?.let { ficou -> CartaoDaAutorizacaoQueFicou(ficou) }
             }
         } else if (trocaImediata && resultado?.situacao != "confirmado") {
             IndicadorDaTroca({ LogoDaTroca(r.revisaoVende) }, { LogoDaTroca(r.revisaoCompra) })
@@ -494,8 +492,9 @@ private fun ColumnScope.Enviada(controle: ControleDaTroca, r: RetratoDaTroca, fr
             if (!trocaImediata) {
                 Text(frases.mensagemDoFeito, style = estilo(Tipo.corpo), color = Paleta.tintaSuave, textAlign = TextAlign.Center,
                      modifier = Modifier.padding(top = Espaco.xs))
-                // Item 4 (08/12/2026, como no iOS): o cancelamento confirmou e a autorizacao ao livro ficou acima do que esta aberto.
-                resultado?.autorizacaoQueFicou?.let { ficou -> CartaoDaAutorizacaoQueFicou(ficou) }
+                // C3: a reducao em duas transacoes deixou as ordens abertas sem autorizacao; o cartao leva a volta ao valor exato
+                // delas. A oferta de retirar ou reduzir a que sobra saiu do app (decisao do dono, 17/12/2026).
+                resultado?.autorizacaoQueFicou?.takeIf { it.restaura }?.let { ficou -> CartaoDaAutorizacaoQueFicou(ficou) }
                 // A dupla que ficou so na CoW: a 1inch recusou a parte dela, ou nao respondeu com certeza (como no iOS).
                 r.notaDaEnviada?.let {
                     Text(it, style = estilo(Tipo.nota), color = Paleta.cautela, textAlign = TextAlign.Center, modifier = Modifier.padding(top = Espaco.sm))
