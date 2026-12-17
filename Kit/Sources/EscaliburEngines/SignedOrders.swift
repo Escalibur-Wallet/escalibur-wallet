@@ -214,13 +214,14 @@ public enum SignedOrders {
             return kitText("A CoW disse que recusou esta ordem, ou não respondeu com certeza. A ordem assinada vale até vencer, e só o cancelamento na cadeia garante que ela não executa.")
         }
         // Sem garantia de que ela nao executa (M4, 08/12/2026): quem disse que recusou foi so a CoW, e a assinatura vale
-        // ate o prazo. O texto diz o que se sabe, o que ainda pode acontecer e as duas saidas.
+        // ate o prazo. O texto diz o que se sabe, o que ainda pode acontecer e a saida. Auditoria 3 de 17/12/2026: os apps nao
+        // tem mais tela que reduz ou retira a autorizacao (decisao do dono); a saida e o cancelamento na cadeia.
         guard let expiry = order.expiresAt else { return refusedNote }
-        return kitText("A CoW respondeu que não aceitou esta ordem. A assinatura vale até \(NumberStyle.current.utcStamp(expiry)), e a ordem pode executar pelo preço assinado se a CoW voltar a aceitar. Cancelar na cadeia ou retirar a autorização impede isso.")
+        return kitText("A CoW respondeu que não aceitou esta ordem. A assinatura vale até \(NumberStyle.current.utcStamp(expiry)), e a ordem pode executar pelo preço assinado se a CoW voltar a aceitar. Cancelar na cadeia impede isso. A autorização fica no valor exato e é refeita na próxima ordem deste token.")
     }
 
     /// O mesmo, na tela da recusa, logo depois de a CoW recusar (a data esta na lista de ordens).
-    public static let refusedNote = kitText("A CoW respondeu que não aceitou esta ordem. A assinatura vale até o prazo da ordem, e ela pode executar pelo preço assinado se a CoW voltar a aceitar. Cancelar na cadeia ou retirar a autorização impede isso.")
+    public static let refusedNote = kitText("A CoW respondeu que não aceitou esta ordem. A assinatura vale até o prazo da ordem, e ela pode executar pelo preço assinado se a CoW voltar a aceitar. Cancelar na cadeia impede isso. A autorização fica no valor exato e é refeita na próxima ordem deste token.")
 
     /// A autorizacao que a ordem guardada usa, para o "Retirar autorização" ao lado do cancelar na cadeia (M4): o token
     /// vendido (a embrulhada, quando a ordem vende a moeda nativa) ao VaultRelayer da CoW. O valor e so o da tela ate a

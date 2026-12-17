@@ -206,7 +206,8 @@ struct LimitPairSupportTests {
         // Sem garantia de que nao executa (M4, 08/12/2026): o que a CoW respondeu, ate quando a assinatura vale, e as duas saidas.
         let note = SignedOrders.keptNote(refused)
         #expect(note.hasPrefix("A CoW respondeu que não aceitou esta ordem. A assinatura vale até "))
-        #expect(note.hasSuffix(", e a ordem pode executar pelo preço assinado se a CoW voltar a aceitar. Cancelar na cadeia ou retirar a autorização impede isso."))
+        #expect(note.hasSuffix(", e a ordem pode executar pelo preço assinado se a CoW voltar a aceitar. Cancelar na cadeia impede isso. A autorização fica no valor exato e é refeita na próxima ordem deste token."))
+        #expect(!note.contains("retirar") && !SignedOrders.refusedNote.contains("retirar"))
         for text in [note, SignedOrders.refusedNote] {
             #expect(!text.contains("não vai executar") && !text.contains("—") && !text.contains("–"))
         }
