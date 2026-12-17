@@ -313,6 +313,7 @@ extension AppSession {
                 metadata.wallets[index].coldFirmwareBuild = accounts.firmwareBuild
             }
             metadata.selectedWalletID = metadata.wallets[index].id
+            leaveAllWallets()
             startAccountChecks(metadata.wallets[index].id)
             return metadata.wallets[index]
         }
@@ -331,6 +332,7 @@ extension AppSession {
         noteColdSession(wallet.id)
         metadata.wallets.append(wallet)
         metadata.selectedWalletID = wallet.id
+        leaveAllWallets()
         startAccountChecks(wallet.id)
         return wallet
     }

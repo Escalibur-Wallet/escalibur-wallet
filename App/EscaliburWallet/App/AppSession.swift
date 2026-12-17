@@ -1007,6 +1007,7 @@ final class AppSession {
         let returning = Self.evmOwners(wallet)
         Task { await LimitOrderWatch.shared.remember(owners: returning) }
         if select || metadata.selectedWalletID == nil { metadata.selectedWalletID = id }
+        if metadata.selectedWalletID == id { leaveAllWallets() }
         do { try persist() } catch {
             metadata.wallets.removeAll { $0.id == id }
             try? KeyServices.wallets.delete(id)
@@ -1109,6 +1110,7 @@ final class AppSession {
                 throw WalletError.alreadyImported(existing.name)
             }
             metadata.selectedWalletID = existing.id
+            leaveAllWallets()
             try persist()
             // Reaberta, a mesma conferencia da que nasce agora, como no Android (rodada 1 da auditoria 8).
             _ = checkTronControl(existing.id)
@@ -1130,6 +1132,7 @@ final class AppSession {
         let returning = Self.evmOwners(wallet)
         Task { await LimitOrderWatch.shared.remember(owners: returning) }
         metadata.selectedWalletID = id
+        leaveAllWallets()
         do { try persist() } catch {
             metadata.wallets.removeAll { $0.id == id }
             try? KeyServices.wallets.delete(id)
@@ -1163,17 +1166,41 @@ final class AppSession {
         let returning = Self.evmOwners(wallet)
         Task { await LimitOrderWatch.shared.remember(owners: returning) }
         metadata.selectedWalletID = wallet.id
+        leaveAllWallets()
         try persist()
         return wallet
     }
 
-    func select(_ wallet: WalletMeta) {
+    /// `keepingAllWallets`: so a escolha da carteira no Enviar e no Receber de "Todas as carteiras" (`WalletPickerSheet`). A
+    /// carteira escolhida passa a ser a de baixo do modo, e fechar o envio volta para a soma. Toda outra escolha sai do modo.
+    func select(_ wallet: WalletMeta, keepingAllWallets: Bool = false) {
         // A rodada de outra carteira para: a que passa a ser escolhida nao e consultada junto com ela (rodada 2 da auditoria 8).
         if metadata.selectedWalletID != wallet.id { pauseControlChecks(keeping: wallet.id) }
         metadata.selectedWalletID = wallet.id
+        if !keepingAllWallets { leaveAllWallets() }
         try? persist()
         // A conferencia do dia e so da carteira em uso: a que passa a ser escolhida e conferida agora, se ja for a hora dela.
         scheduleControlChecks()
+    }
+
+    // MARK: Todas as carteiras
+
+    /// "Todas as carteiras" (pedido do dono, 17/12/2026): a Carteira mostra a soma de todas, montada sem consulta nova
+    /// (`WalletsAggregate`). Uma marca nos ajustes cifrados, e nao uma carteira de mentira: a escolhida (`selectedWallet`)
+    /// continua sendo uma carteira de verdade, a de baixo do modo, e e ela que o Receber, o Enviar e a Atividade usam. Com
+    /// menos de duas carteiras, o modo nao vale.
+    var allWalletsMode: Bool { metadata.settings.allWallets == true && metadata.wallets.count >= 2 }
+
+    /// Liga ou desliga o modo, gravado.
+    func setAllWallets(_ on: Bool) {
+        if on { metadata.settings.allWallets = true } else { leaveAllWallets() }
+        try? persist()
+    }
+
+    /// Sai do modo, sem gravar (quem chama grava): uma carteira passou a ser a escolhida por outro caminho que a escolha do
+    /// Enviar e do Receber do modo (trocar de carteira, criar, importar, abrir a com passphrase, conectar a fria).
+    func leaveAllWallets() {
+        if metadata.settings.allWallets != nil { metadata.settings.allWallets = nil }
     }
 
     /// So o nome, sobre a carteira como ela esta agora: gravar a copia da tela apagava a marca da Tron que chegou
@@ -1356,6 +1383,7 @@ final class AppSession {
         PassphraseGate.shared.forget(self, wallet: id)
         let back = previous.flatMap { previous in metadata.wallets.contains { $0.id == previous } ? previous : nil }
         metadata.selectedWalletID = back ?? metadata.wallets.first?.id
+        leaveAllWallets()
         // As da descartada param antes, ja fora da lista (rodada 5 da auditoria 8).
         cancelControlChecks(of: id)
         // O que ainda consultava a carteira descartada para, antes de a de volta ser consultada (rodada 3 da auditoria 8), e a
@@ -1426,6 +1454,7 @@ final class AppSession {
             secret.wipe()
             _ = try await withRootKey(credential) { _ in true }
             metadata.selectedWalletID = existing.id
+            leaveAllWallets()
             try persist()
             _ = checkTronControl(existing.id)
             checkForeignControl(existing.id)

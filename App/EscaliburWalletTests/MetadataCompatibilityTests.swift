@@ -92,6 +92,22 @@ struct MetadataCompatibilityTests {
         #expect(back.wallets == metadata.wallets)
     }
 
+    /// "Todas as carteiras" (17/12/2026): o arquivo de antes abre com o modo desligado, e o ligado vai e volta; o build de antes
+    /// abre o que o de agora grava (o campo a mais e ignorado).
+    @Test("Todas as carteiras: o arquivo de antes abre desligado, e o ligado vai e volta")
+    func allWalletsRoundTrip() throws {
+        var metadata = try JSONDecoder().decode(Metadata.self, from: Data(contentsOf: Self.fixture))
+        #expect(metadata.settings.allWallets == nil)
+        metadata.settings.allWallets = true
+        let saved = try JSONEncoder().encode(metadata)
+        let back = try JSONDecoder().decode(Metadata.self, from: saved)
+        #expect(back.settings.allWallets == true)
+        #expect(back.settings.currency == metadata.settings.currency && back.wallets == metadata.wallets)
+        struct BeforeSettings: Decodable { let currency: String; let hideBalances: Bool }
+        struct BeforeMetadata: Decodable { let settings: BeforeSettings }
+        #expect(try JSONDecoder().decode(BeforeMetadata.self, from: saved).settings.currency == metadata.settings.currency)
+    }
+
     @Test("Moedas custom e outros tokens: o arquivo da 1.0 abre sem eles, e eles vao e voltam")
     func customAssetsRoundTrip() throws {
         var metadata = try JSONDecoder().decode(Metadata.self, from: Data(contentsOf: Self.fixture))

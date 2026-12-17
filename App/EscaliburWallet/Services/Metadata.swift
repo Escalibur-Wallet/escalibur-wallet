@@ -412,6 +412,9 @@ struct Settings: Codable, Equatable {
     var reviewAsked: Bool?
     var voicePhraseHash: String?
     var voicePhraseSalt: String?
+    /// "Todas as carteiras" ligado (`AppSession.allWalletsMode`, 17/12/2026). Nil: desligado; opcional para os metadados
+    /// gravados antes deste campo abrirem.
+    var allWallets: Bool?
 }
 
 struct VoiceSettings: Codable, Equatable {
