@@ -21,6 +21,7 @@ struct AllWalletsHomeView: View {
     @State private var picking: WalletPickPurpose?
     @State private var picked: (purpose: WalletPickPurpose, wallet: WalletMeta)?
     private let loader = AllWalletsLoader.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var hide: Bool { session.metadata.settings.hideBalances }
 
@@ -41,7 +42,6 @@ struct AllWalletsHomeView: View {
                            message: String(localized: "Apps de fora da App Store podem ler o que este app guarda. Para valor alto, prefira uma carteira de hardware."))
                         .padding(.horizontal, Space.gutter).padding(.top, Space.lg)
                 }
-                walletsStrip(result).padding(.top, Space.xl)
                 assets(result).padding(.top, Space.xl)
                 if result.rows.count >= 2 {
                     VStack(alignment: .leading, spacing: Space.md) {
@@ -61,7 +61,7 @@ struct AllWalletsHomeView: View {
         .toolbar(.hidden, for: .navigationBar)
         .statusBarBackdrop()
         #if DEBUG
-        // `-tela todas-receber`, `todas-enviar`, `todas-ativo` e `todas-trocar` (17/12/2026).
+        // `-tela todas-receber`, `todas-enviar`, `todas-ativo`, `todas-trocar` e `todas-carteiras` (17/12/2026).
         .task {
             guard let screen = DebugDemo.screen, screen.hasPrefix("todas-") else { return }
             await DebugDemo.settle()
@@ -71,6 +71,7 @@ struct AllWalletsHomeView: View {
             case "todas-ativo":
                 breakdown = result.rows.first { (result.walletCount[$0.id] ?? 0) > 1 } ?? result.rows.first
             case "todas-trocar": toasts.show(Router.tradeLockedReason, kind: .info)
+            case "todas-carteiras": withAnimation { loader.showsWallets = true }
             default: break
             }
         }
@@ -82,7 +83,9 @@ struct AllWalletsHomeView: View {
             }
         }
         .sheet(item: $breakdown) { row in
-            AllWalletsAssetSheet(row: row, shares: result.shares[row.id] ?? [], currency: session.currency, unit: unit,
+            // A linha de agora (o preco pode ter chegado depois do toque), e nao a guardada no toque.
+            AllWalletsAssetSheet(row: result.rows.first { $0.id == row.id } ?? row, shares: result.shares[row.id] ?? [], states: Dictionary(uniqueKeysWithValues: result.subtotals.map { ($0.id, $0.state) }),
+                                 currency: session.currency, unit: unit,
                                  rate: portfolio.convert(1, to: unit, base: session.currency), hidden: hide) { share in
                 open(share)
             }
@@ -159,8 +162,22 @@ struct AllWalletsHomeView: View {
             }
             .padding(.horizontal, Space.gutter).padding(.top, Space.md)
 
-            BalanceFigure(value: shown(result.total), symbol: unit.symbol, fractionDigits: unit.fractionDigits, hidden: hide)
-                .padding(.horizontal, Space.gutter).padding(.top, Space.xxs)
+            Group {
+                // Antes do primeiro preco, a barra que brilha; com a consulta dos precos caida e nada com preco, o aviso: nunca
+                // um zero que nao e de verdade (pedido do dono, 17/12/2026).
+                if !priced(result) && !portfolio.priceWaitOver {
+                    SkeletonBar(width: 200, height: 34).padding(.vertical, 5)
+                        .accessibilityLabel("Carregando")
+                        .accessibilityIdentifier("todas-total-carregando")
+                } else if !priced(result) && !result.rows.isEmpty && portfolio.quotesFailed {
+                    Text("Não deu para carregar").typeStyle(.title).foregroundStyle(Palette.inkSoft)
+                        .padding(.vertical, 6)
+                        .accessibilityIdentifier("todas-total-sem-preco")
+                } else {
+                    BalanceFigure(value: shown(result.total), symbol: unit.symbol, fractionDigits: unit.fractionDigits, hidden: hide)
+                }
+            }
+            .padding(.horizontal, Space.gutter).padding(.top, Space.xxs)
 
             changeLine(result)
                 .padding(.horizontal, Space.gutter).padding(.top, Space.xxs)
@@ -168,6 +185,9 @@ struct AllWalletsHomeView: View {
                 .padding(.horizontal, Space.gutter).padding(.top, Space.xxs)
         }
     }
+
+    /// Alguma linha ja tem preco: o total e um numero de verdade.
+    private func priced(_ result: WalletsAggregate.Result) -> Bool { result.rows.contains { $0.fiatValue != nil } }
 
     private func headlineTitle(_ headline: WalletsAggregate.Headline) -> String {
         switch headline {
@@ -179,7 +199,7 @@ struct AllWalletsHomeView: View {
 
     @ViewBuilder
     private func changeLine(_ result: WalletsAggregate.Result) -> some View {
-        if hide || result.total == 0 {
+        if hide || result.total == 0 || !priced(result) {
             Text(" ").typeStyle(.row)
         } else {
             let color = result.change24hFiat > 0 ? Palette.up : (result.change24hFiat < 0 ? Palette.down : Palette.inkSoft)
@@ -266,17 +286,35 @@ struct AllWalletsHomeView: View {
 
     // MARK: Carteiras
 
+    /// Os cartoes de cada carteira, abertos pela seta de "Ativos".
     private func walletsStrip(_ result: WalletsAggregate.Result) -> some View {
-        VStack(alignment: .leading, spacing: Space.sm) {
-            Text("Carteiras").typeStyle(.heading).foregroundStyle(Palette.ink)
-                .padding(.horizontal, Space.gutter)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: Space.xs) {
-                    ForEach(result.subtotals) { subtotal in walletCard(subtotal) }
-                }
-                .padding(.horizontal, Space.gutter)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Space.xs) {
+                ForEach(result.subtotals) { subtotal in walletCard(subtotal) }
             }
+            .padding(.horizontal, Space.gutter)
         }
+        .accessibilityIdentifier("todas-carteiras")
+    }
+
+    /// A seta ao lado de "Ativos": abre e fecha os cartoes das carteiras (fechados de inicio; o estado vale ate travar).
+    private var walletsToggle: some View {
+        Button {
+            withAnimation(reduceMotion ? Motion.fade : .spring(response: 0.35, dampingFraction: 0.86)) { loader.showsWallets.toggle() }
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Palette.inkSoft)
+                .rotationEffect(.degrees(loader.showsWallets ? 180 : 0))
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(Palette.control))
+                .frame(width: Height.touch, height: Height.touch, alignment: .trailing)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Ver por carteira")
+        .accessibilityAddTraits(loader.showsWallets ? .isSelected : [])
+        .accessibilityIdentifier("todas-ver-por-carteira")
     }
 
     private func walletCard(_ subtotal: WalletsAggregate.Subtotal) -> some View {
@@ -363,8 +401,17 @@ struct AllWalletsHomeView: View {
     @ViewBuilder
     private func assets(_ result: WalletsAggregate.Result) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Ativos").typeStyle(.heading).foregroundStyle(Palette.ink)
-                .padding(.horizontal, Space.gutter)
+            HStack {
+                Text("Ativos").typeStyle(.heading).foregroundStyle(Palette.ink)
+                Spacer()
+                walletsToggle
+            }
+            .padding(.horizontal, Space.gutter)
+            if loader.showsWallets {
+                walletsStrip(result)
+                    .padding(.top, Space.xs).padding(.bottom, Space.sm)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
+            }
             if result.rows.isEmpty {
                 if result.subtotals.contains(where: { $0.state == .loading }) {
                     VStack(spacing: 0) {
@@ -417,52 +464,97 @@ struct AllWalletsHomeView: View {
     }
 }
 
-/// Um ativo de "Todas as carteiras": quanto ha em cada carteira, e "Abrir nesta carteira" (o detalhe de sempre, na carteira).
+/// Um ativo de "Todas as carteiras": quanto ha em cada carteira, uma linha por carteira, no desenho das listas do app (pedido
+/// do dono, 17/12/2026: sem cartoes nem botoes). A linha inteira abre o detalhe de sempre do ativo, naquela carteira.
 struct AllWalletsAssetSheet: View {
     @Environment(\.dismiss) private var dismiss
     let row: PortfolioRow
     let shares: [WalletsAggregate.Share]
+    let states: [UUID: WalletsAggregate.ReadState]
     let currency: Fmt.Currency
     let unit: Fmt.DisplayUnit
     let rate: Double?
     let hidden: Bool
     let onOpen: (WalletsAggregate.Share) -> Void
+    @State private var sheet: CGFloat = 0
+    @State private var window: CGFloat = 0
+    @State private var inner: CGFloat = 0
+
+    /// Ate cinco linhas sem rolar; mais que isso, rola por dentro.
+    private static let visibleRows: CGFloat = 5
 
     private var shownUnit: Fmt.DisplayUnit { rate != nil ? unit : Fmt.DisplayUnit(currency) }
 
+    private func fiat(_ value: Double?) -> String {
+        guard !hidden else { return Redaction.fiat }
+        return value.map { Fmt.value($0 * (rate ?? 1), unit: shownUnit) } ?? String(localized: "sem preço")
+    }
+
+    private var summary: String {
+        let total = fiat(row.fiatValue)
+        return shares.count == 1 ? String(localized: "Em 1 carteira · \(total)") : String(localized: "Em \(shares.count) carteiras · \(total)")
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SheetHeader(title: row.name) { dismiss() }
-            Text(shares.count == 1 ? String(localized: "Em 1 carteira") : String(localized: "Em \(shares.count) carteiras"))
+            SheetHeader(title: row.name, close: { dismiss() },
+                        icon: AnyView(CoinLogo(coingeckoID: row.logoID, symbol: row.symbol, size: 28, ringColor: Palette.void,
+                                               unverified: row.origin != nil, logoAsset: row.contractLogoAsset)))
+            Text(summary)
                 .typeStyle(.note).foregroundStyle(Palette.inkSoft)
-                .padding(.horizontal, Space.gutter).padding(.top, Space.xxs)
-            VStack(spacing: Space.xs) {
-                ForEach(shares) { share in
-                    VStack(alignment: .leading, spacing: Space.sm) {
-                        HStack(spacing: Space.sm) {
-                            WalletGlyph(id: share.wallet.id, size: 36, selected: true, passphrase: share.wallet.hasPassphrase, cold: share.wallet.isCold)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(verbatim: share.wallet.name).typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(1)
-                                Text(hidden ? Redaction.short : Fmt.crypto(share.row.totalAmount, decimals: share.row.decimals, symbol: share.row.symbol,
-                                                                         style: share.row.isStablecoin ? .stable : .list))
-                                    .typeStyle(.note).foregroundStyle(Palette.inkSoft).lineLimit(1).minimumScaleFactor(0.7)
-                            }
-                            Spacer(minLength: Space.xs)
-                            Text(hidden ? Redaction.fiat : (share.row.fiatValue.map { Fmt.value($0 * (rate ?? 1), unit: shownUnit) } ?? String(localized: "sem preço")))
-                                .typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(1).minimumScaleFactor(0.6)
-                        }
-                        SecondaryButton(title: String(localized: "Abrir nesta carteira")) { onOpen(share) }
-                            .accessibilityIdentifier("abrir-nesta-carteira")
+                .padding(.horizontal, Space.gutter).padding(.top, Space.xxs).padding(.bottom, Space.sm)
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(Array(shares.enumerated()), id: \.element.id) { index, share in
+                        if index > 0 { Divider().overlay(Palette.edge).padding(.leading, Space.gutter + 32 + Space.sm) }
+                        line(share)
                     }
-                    .padding(Space.md)
-                    .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Palette.body))
                 }
+                .padding(.bottom, Space.md)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { inner = $0 }
             }
-            .padding(.horizontal, Space.gutter).padding(.top, Space.md).padding(.bottom, Space.lg)
+            .scrollBounceBehavior(.basedOnSize)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { window = $0 }
         }
-        .fittedSheet()
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { sheet = $0 }
+        .background(Palette.void.ignoresSafeArea())
+        .presentationDetents([detent])
         .presentationBackground(Palette.void)
         .presentationCornerRadius(Radius.sheet)
+    }
+
+    /// A altura do que a folha mostra, com o meio ate cinco linhas (como a `FittedScrollSheet`, com teto).
+    private var detent: PresentationDetent {
+        guard sheet > 0, inner > 0 else { return .medium }
+        let middle = min(inner, Height.row * Self.visibleRows + Space.md)
+        return .height((sheet - window + middle).rounded(.up))
+    }
+
+    private func line(_ share: WalletsAggregate.Share) -> some View {
+        let wallet = share.wallet
+        var soft = hidden ? Redaction.short : Fmt.crypto(share.row.totalAmount, decimals: share.row.decimals, symbol: share.row.symbol,
+                                                         style: share.row.isStablecoin ? .stable : .list)
+        if case .stale(let date) = states[wallet.id] { soft += " · " + WalletsAggregate.age(date) }
+        return Button { onOpen(share) } label: {
+            HStack(spacing: Space.sm) {
+                WalletGlyph(id: wallet.id, size: 32, selected: true, plain: true, passphrase: wallet.hasPassphrase, cold: wallet.isCold)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: wallet.name).typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(1)
+                    Text(verbatim: soft).typeStyle(.note).foregroundStyle(Palette.inkSoft).lineLimit(1).minimumScaleFactor(0.7)
+                }
+                Spacer(minLength: Space.xs)
+                Text(fiat(share.row.fiatValue))
+                    .typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(1).minimumScaleFactor(0.6)
+                Image(systemName: "chevron.forward").font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.inkMuted)
+            }
+            .padding(.horizontal, Space.gutter)
+            .frame(minHeight: Height.row)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowStyle())
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Abre nesta carteira")
+        .accessibilityIdentifier("abrir-nesta-carteira-\(wallet.name)")
     }
 }
 

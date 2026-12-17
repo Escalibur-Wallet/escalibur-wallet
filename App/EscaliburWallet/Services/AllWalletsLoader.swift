@@ -26,6 +26,8 @@ final class AllWalletsLoader {
     private(set) var count = 0
     /// As carteiras cuja ultima leitura daqui nao trouxe rede nenhuma (so nesta abertura do app).
     private(set) var failed: Set<UUID> = []
+    /// As carteiras abertas embaixo de "Ativos" (a seta do cabecalho): lembrado so ate travar, nunca gravado.
+    var showsWallets = false
 
     @ObservationIgnored private var job: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
@@ -62,6 +64,7 @@ final class AllWalletsLoader {
     func forget() {
         cancel()
         failed = []
+        showsWallets = false
     }
 
     /// Comeca a leitura, se ainda nao esta correndo. Volta na hora: o progresso aparece na tela ("Lendo 2 de 4").

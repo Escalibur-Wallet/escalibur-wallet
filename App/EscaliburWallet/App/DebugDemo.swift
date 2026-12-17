@@ -280,10 +280,13 @@ enum DebugDemo {
                     }
                 }
             // `-tela todas` (e `todas-receber`, `todas-enviar`, `todas-ativo`, `todas-trocar`, `todas-seletor`): "Todas as
-            // carteiras" ligado, com tres carteiras de exemplo sem endereco nenhum (nada a ler na rede) e o ultimo saldo delas
+            // carteiras" ligado, com quatro carteiras de exemplo sem endereco nenhum (nada a ler na rede) e o ultimo saldo delas
             // so na memoria (17/12/2026). `-tela carteiras-agrupar`: as mesmas carteiras, o seletor aberto e o botao tocado.
-            case "todas", "todas-receber", "todas-enviar", "todas-ativo", "todas-trocar", "todas-seletor", "carteiras-agrupar":
-                DemoAllWallets.prepare(session, on: screen != "carteiras-agrupar")
+            // `-tela carteiras-livre`: so as carteiras de exemplo, na Carteira de uma carteira, e o app solto para usar.
+            // `-tela todas-carteiras`: o modo ligado, com os cartoes das carteiras abertos embaixo de "Ativos".
+            case "todas", "todas-receber", "todas-enviar", "todas-ativo", "todas-trocar", "todas-seletor", "carteiras-agrupar",
+                 "carteiras-livre", "todas-carteiras":
+                DemoAllWallets.prepare(session, on: !["carteiras-agrupar", "carteiras-livre"].contains(screen))
             case "mercado": router.tab = .market
             // `-tela moeda`: a pagina do bitcoin, pelo mesmo caminho do toque num alerta.
             case "moeda":
@@ -1566,17 +1569,18 @@ struct DemoScrollToRenew: View {
     }
 }
 /// As carteiras de exemplo de "Todas as carteiras": sem endereco (a leitura conjunta nao tem o que pedir), com o ultimo saldo
-/// so na memoria. "Reserva" lida ha 3 h (a soma diz "Soma dos ultimos saldos lidos"), "Viagem" lida agora, "Observada" so
-/// de observar (fora do total).
+/// so na memoria. "Reserva" lida ha 3 h (a soma diz "Soma dos ultimos saldos lidos"), "Viagem" lida agora, "Cofre" com
+/// passphrase (lida ha 26 h), "Observada" so de observar (fora do total).
 enum DemoAllWallets {
     @MainActor
     static func prepare(_ session: AppSession, on: Bool) {
         let now = Date()
-        func wallet(_ name: String, kind: WalletMeta.Kind = .phrase(wordCount: 12)) -> WalletMeta {
+        func wallet(_ name: String, kind: WalletMeta.Kind = .phrase(wordCount: 12), passphrase: Bool = false) -> WalletMeta {
             if let existing = session.metadata.wallets.first(where: { $0.name == name }) { return existing }
             var wallet = WalletMeta(id: UUID(), name: name, kind: kind, origin: kind == .phrase(wordCount: 12) ? .importedPhrase : .watch,
-                                    createdAt: now, accounts: [], fingerprint: nil, hasPassphrase: false, backupConfirmedAt: now)
+                                    createdAt: now, accounts: [], fingerprint: nil, hasPassphrase: passphrase, backupConfirmedAt: now)
             wallet.foreignControlCheckedAt = now
+            if passphrase { wallet.passphraseConfirmedAt = now }
             session.metadata.wallets.append(wallet)
             return wallet
         }
@@ -1597,6 +1601,11 @@ enum DemoAllWallets {
         session.metadata.balanceCache[trip.id] = [
             "ethereum": balance(.ethereum, [Holding(asset: .native(.ethereum), amount: BigUInt(3) * ten(17))]
                                 + (usdt.map { [Holding(asset: $0, amount: BigUInt(400) * ten(6))] } ?? []), at: now),
+        ]
+        // Com passphrase (o cadeado no icone): nunca entra na leitura conjunta, fica com o saldo de ontem.
+        let vault = wallet("Cofre", passphrase: true)
+        session.metadata.balanceCache[vault.id] = [
+            "bitcoin": balance(.bitcoin, [Holding(asset: .native(.bitcoin), amount: BigUInt(8_000_000))], at: now.addingTimeInterval(-26 * 3_600)),
         ]
         let watched = wallet("Observada", kind: .watch(chainID: "bitcoin"))
         session.metadata.balanceCache[watched.id] = [
