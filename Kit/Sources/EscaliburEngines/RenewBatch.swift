@@ -1039,6 +1039,8 @@ public enum RenewBatchSender {
     /// fica; a retomada confere a presenca). Com o teto de uma ordem e a ultima volta dela (presenca, vez, recibo), o envio
     /// inteiro cabe nas 2 h de vida que o condutor da aos planos (`RenewBatchDriver.pacedKeep`).
     public static let blockWallCeiling: TimeInterval = 80 * 60
+    /// So para os testes: a ordem das decisoes do envio (quem pode comecar, o que foi anotado), no ator que as serializa.
+    @TaskLocal static var trace: (@Sendable (String) -> Void)?
 
     /// Envia `count` ordens. `attempted`: as que uma rodada anterior ja tentou (gravadas em
     /// `LimitRenewal.Replacement.attemptedOrderIDs` antes de enviar): cada uma so vai de novo depois de `present` dizer que
@@ -1063,13 +1065,17 @@ public enum RenewBatchSender {
                             submit: @escaping @Sendable (Int) async -> RenewSendAttempt) async -> RenewBatchSendReport {
         let state = SenderState(count: count)
         @Sendable func one(_ index: Int) async -> Bool {
+            // Auditoria 3 (17/12/2026), o envio depois da parada: a decisao do trilho (`mayStart`) e o envio de verdade ficam em
+            // tarefas e esperas diferentes (no trilho da CoW, a tarefa filha comeca depois). Uma parada anotada no meio deixava a
+            // ordem sair depois dela. Agora a ordem so envia com a marca de inicio, dada pelo ator no mesmo passo em que ele confere
+            // a parada (`SenderState.begin`), logo antes de CADA envio (o primeiro e o de depois de um 429).
             let outcome = await attempt(index, mustCheck: attempted.contains(index), wait: wait, sleep: sleep, limited: limited,
-                                        now: now, present: present, submit: submit)
+                                        now: now, mayPost: { await state.begin(index) }, present: present, submit: submit)
             return await state.record(index, outcome)
         }
         /// L-C: passado o teto do bloco, nenhuma ordem comeca (as que faltam ficam `notTried`, e o envio para).
-        @Sendable func mayStart() async -> Bool {
-            await state.mayStart(pastDeadline: blockDeadline.map { now() >= $0 } ?? false)
+        @Sendable func mayStart(_ index: Int, _ lane: String) async -> Bool {
+            await state.mayStart(pastDeadline: blockDeadline.map { now() >= $0 } ?? false, index: index, lane: lane)
         }
         let serial = (0..<count).filter { !parallel.contains($0) }
         let lane = (0..<count).filter { parallel.contains($0) }
@@ -1079,7 +1085,7 @@ public enum RenewBatchSender {
             group.addTask {
                 for (position, index) in serial.enumerated() {
                     if position > 0 { await sleep(spacing) }
-                    guard await mayStart() else { break }
+                    guard await mayStart(index, "serial") else { break }
                     _ = await one(index)
                     await state.finished(index, gate: gate)
                 }
@@ -1097,7 +1103,7 @@ public enum RenewBatchSender {
                             inFlight -= 1
                         }
                         if position > 0 { await sleep(spacing) }
-                        guard await mayStart() else { break }
+                        guard await mayStart(index, "cow") else { break }
                         inFlight += 1
                         cow.addTask { _ = await one(index) }
                     }
@@ -1110,6 +1116,7 @@ public enum RenewBatchSender {
     /// Uma ordem: a conferencia (se ja tentada), o envio, e o 429 com a espera da paciencia.
     static func attempt(_ index: Int, mustCheck first: Bool, wait: Duration, sleep: @Sendable (Duration) async -> Void,
                         limited: @Sendable (Int, Bool) async -> Void, now: @Sendable () -> Date = { Date() },
+                        mayPost: @Sendable () async -> Bool = { true },
                         present: @Sendable (Int) async -> [String]??,
                         submit: @Sendable (Int) async -> RenewSendAttempt) async -> RenewBatchSendReport.Outcome {
         var mustCheck = first
@@ -1144,6 +1151,9 @@ public enum RenewBatchSender {
                     continue
                 }
             }
+            // O envio parou (outra ordem ficou incerta, travou, o teto passou): esta nao sai. Nada dela foi aceito (nunca enviada,
+            // ou so 429), entao fica `notTried`, e a retomada confere a presenca antes de enviar.
+            guard await mayPost() else { return await ended(.notTried) }
             switch await submit(index) {
             case .sent(let ids): return await ended(.sent(ids))
             case .refused(let reason): return await ended(.refused(reason))
@@ -1174,6 +1184,7 @@ actor SenderState {
     func record(_ index: Int, _ outcome: RenewBatchSendReport.Outcome) -> Bool {
         let goes = report.record(index, outcome)
         if !goes { running = false }
+        RenewBatchSender.trace?("record \(index) goes=\(goes)")
         return goes
     }
 
@@ -1186,8 +1197,16 @@ actor SenderState {
 
     /// L-C: a proxima ordem pode comecar? Nao com o envio parado, nem passado o teto do bloco (que para o envio: as que faltam
     /// ficam `notTried`). Uma leitura so do ator, como a de `running` antes.
-    func mayStart(pastDeadline: Bool) -> Bool {
+    /// A marca de inicio de um envio, no mesmo passo do ator que confere a parada: o que `record` parar depois disto ja estava
+    /// saindo; nada recebe a marca depois da parada.
+    func begin(_ index: Int) -> Bool {
+        RenewBatchSender.trace?("start \(index) -> \(running)")
+        return running
+    }
+
+    func mayStart(pastDeadline: Bool, index: Int, lane: String) -> Bool {
         if pastDeadline { running = false }
+        RenewBatchSender.trace?("mayStart \(lane) \(index) -> \(running)")
         return running
     }
 

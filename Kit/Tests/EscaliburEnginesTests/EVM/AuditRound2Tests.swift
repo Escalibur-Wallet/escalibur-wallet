@@ -206,11 +206,13 @@ extension AuditRound2Tests {
         func note(_ index: Int, _ on: Bool) { limited.append((index, on)) }
     }
 
-    static func lanes(_ book: Lanes, count: Int, parallel: Set<Int>, before: Set<Int>) async -> RenewBatchSendReport {
+    static func lanes(_ book: Lanes, count: Int, parallel: Set<Int>, before: Set<Int>,
+                      posted: @escaping @Sendable (Int) -> Void = { _ in }) async -> RenewBatchSendReport {
         await RenewBatchSender.send(count: count, sleep: { _ in await Task.yield() }, parallel: parallel, before: before,
                                     limited: { await book.note($0, $1) },
                                     present: { await book.present($0) },
                                     submit: { index in
+            posted(index)
             _ = await book.begin(index)
             try? await Task.sleep(for: .milliseconds(30))
             return await book.end(index)
@@ -259,23 +261,49 @@ extension AuditRound2Tests {
 
     @Test("Item 3: a incerta no trilho da CoW para os dois trilhos: a que ja saia termina, nenhuma comeca depois")
     func cowLaneStops() async throws {
+        // Auditoria 3 (17/12/2026): este teste comparava o inicio de cada envio com o FIM do envio da 4 no livro de mentira, e
+        // falhava 1 vez em 6. A traca das decisoes mostrou dois casos. (1) Erro do envio: o trilho decidia comecar a 8 antes da
+        // parada ser anotada, e a tarefa filha so enviava depois dela ("mayStart cow 8 -> true | record 4 goes=false | begin 8").
+        // Corrigido: cada envio pede a marca de inicio ao ator logo antes de sair (`SenderState.begin`). (2) Teste mais estrito
+        // que a garantia: a parada e decidida quando o ator anota a incerta da 4 (`record`), um passo depois do fim do envio dela;
+        // um envio que recebeu a marca entre os dois ja estava saindo. A garantia, conferida aqui na ordem do proprio ator: nenhum
+        // envio sem a marca de inicio, nenhuma marca (nem decisao de comecar) depois da parada, e as sem marca ficam nao tentadas.
         let book = Lanes()
         await book.set(4, [.uncertain("sem resposta")])
+        let log = SenderTrace()
         let cow = Set(0..<12)
-        let report = await Self.lanes(book, count: 12, parallel: cow, before: [])
-        let finished = await book.finished, started = await book.started
-        let stop = finished[4]!
-        #expect(report.outcomes[4] == .uncertain("sem resposta"))
-        for index in 0..<12 where index != 4 {
-            if let begun = started[index] {
-                #expect(begun < stop)
-                #expect(report.outcomes[index] == .sent(["id\(index)"]))
-            } else {
-                #expect(report.outcomes[index] == .notTried)
-            }
+        let report = await RenewBatchSender.$trace.withValue({ log.add($0) }) {
+            await Self.lanes(book, count: 12, parallel: cow, before: [], posted: { RenewBatchSender.trace?("post \($0)") })
         }
-        #expect(report.notTried.count >= 4)
+        let lines = log.lines
+        let stop = try #require(lines.firstIndex(of: "record 4 goes=false"))
+        #expect(report.outcomes[4] == .uncertain("sem resposta"))
+        // Nada recebe a marca, nem a decisao de comecar, depois da parada.
+        #expect(lines[stop...].allSatisfy { !($0.hasPrefix("start ") || $0.hasPrefix("mayStart ")) || $0.hasSuffix("false") }, "\(lines)")
+        // Cada envio ao livro tem a marca de inicio antes (e, pela linha de cima, antes da parada).
+        for (position, line) in lines.enumerated() where line.hasPrefix("post ") {
+            let index = line.dropFirst("post ".count)
+            #expect(lines[..<position].contains("start \(index) -> true"), "\(lines)")
+        }
+        let started = Set(lines[..<stop].compactMap { line -> Int? in
+            guard line.hasPrefix("start "), line.hasSuffix("-> true") else { return nil }
+            return Int(line.split(separator: " ")[1])
+        })
+        for index in 0..<12 where index != 4 {
+            #expect(report.outcomes[index] == (started.contains(index) ? .sent(["id\(index)"]) : .notTried), "\(lines)")
+        }
+        let submitted = await book.submitted
+        // Cada marca, um envio so (nada reenviado). Quantas ficam nao tentadas depende do relogio (nao e a garantia).
+        #expect(submitted.count == started.count && Set(submitted) == started)
     }
+}
+
+/// A traca das decisoes do envio (`RenewBatchSender.trace`), na ordem em que o ator as tomou.
+final class SenderTrace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [String] = []
+    func add(_ line: String) { lock.withLock { all.append(line) } }
+    var lines: [String] { lock.withLock { all } }
 }
 
 final class RoundClock: @unchecked Sendable {
