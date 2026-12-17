@@ -423,4 +423,7 @@ struct TrocaSolta: Codable, Equatable {
     /// para "Criar de novo" e para a linha do cartao. Ausentes nas gravadas antes.
     var venda: Asset? = nil
     var compra: Asset? = nil
+
+    /// O id da linha: a antiga da troca, ou (K2, a ordem nas duas que venceu e nao foi refeita) a propria ordem do registro.
+    var antiga: String { (record.replacement?.oldOrderID ?? record.orderID).lowercased() }
 }

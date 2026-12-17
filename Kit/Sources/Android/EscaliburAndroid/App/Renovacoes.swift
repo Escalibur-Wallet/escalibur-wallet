@@ -110,6 +110,25 @@ enum Renovacoes {
         trava.withLock { vencidas.removeAll { $0.registro.orderID == id } }
     }
 
+    /// L4 do iOS: o texto da linha da ordem nas duas que venceu e nao foi refeita.
+    static var nasDuasNaoRenovada: String {
+        Textos.t("O prazo desta ordem nas duas (CoW e 1inch) acabou, e ela não foi refeita: o app não conseguiu provar na rede que nenhuma das duas partes executou. Confira o saldo e, se ainda quiser vender, crie a ordem de novo.")
+    }
+
+    /// L4: tira o registro de refazer e deixa a linha no cartao das que nao foram renovadas, na mesma gravacao. Recusada a
+    /// gravacao, nada muda, e a proxima leitura tenta de novo.
+    private static func esquecerAnotando(_ registro: LimitRenewal, motivo: String) {
+        let feito = (try? Sessao.shared.alterar { metadata -> Bool in
+            guard metadata.wallets.contains(where: { $0.id == registro.walletID }) else { return false }
+            metadata.limitRenewals?.removeAll { $0.orderID == registro.orderID }
+            anotarSolta(registro, motivo: motivo, estado: .unknown, em: &metadata)
+            return true
+        }) ?? false
+        guard feito else { return }
+        VigiaDeOrdens.desmarcarFimDoPrazo(registro.orderID)
+        trava.withLock { vencidas.removeAll { $0.registro.orderID == registro.orderID } }
+    }
+
     /// O minimo pelo que falta vender, no preco da ordem: para cima, nunca abaixo dele.
     static func minimo(_ registro: LimitRenewal, resta: BigUInt) -> BigUInt {
         guard !registro.amountIn.isZero else { return 0 }
@@ -149,8 +168,15 @@ enum Renovacoes {
             switch await motor.renewalLeft(registro, account: conta, now: agora) {
             case .unknown, .open:
                 continue
-            case .done:
-                esquecer(registro.orderID)
+            case .done(let executada):
+                // L4 do iOS (pedido K2, 17/12/2026): a ordem nas duas que venceu sem prova de que nenhuma parte executou nao e
+                // refeita, e nao sai calada: fica a linha no cartao das que nao foram renovadas, com o motivo, ate o dono
+                // dispensar.
+                if registro.book == .both, !executada {
+                    esquecerAnotando(registro, motivo: Self.nasDuasNaoRenovada)
+                } else {
+                    esquecer(registro.orderID)
+                }
             case .redo(let resta, let fracao):
                 achadas.append(Vencida(registro: registro, rede: rede, vende: vende, compra: compra, quantia: resta,
                                        minimo: minimo(registro, resta: resta), fracao: fracao))
@@ -416,9 +442,10 @@ enum Renovacoes {
     /// O aviso persistente de uma troca que saiu sem a ordem nova (`Metadata.trocasSoltas`): dentro da gravacao de quem tira o
     /// registro. O mesmo registro (a antiga) fica uma vez, com o motivo mais novo.
     static func anotarSolta(_ registro: LimitRenewal, motivo: String, estado: RenewOldOrderState? = nil, em metadata: inout Metadata) {
-        guard let antiga = registro.replacement?.oldOrderID.lowercased() else { return }
+        // K2: o registro de refazer quando vencer (sem troca) entra pelo id da propria ordem.
+        let antiga = (registro.replacement?.oldOrderID ?? registro.orderID).lowercased()
         var soltas = metadata.trocasSoltas ?? []
-        soltas.removeAll { $0.record.replacement?.oldOrderID.lowercased() == antiga }
+        soltas.removeAll { $0.antiga == antiga }
         // api-kit 23, M4: o estado da antiga pelo veredito do Kit, gravado cru na hora da retirada (nunca deduzido do texto).
         // Build 28, A2 e A3: as duas moedas como a lista as mostrava, gravadas com a linha.
         // Dentro da gravacao (com a trava da sessao): so a copia que esta sendo gravada, nunca `Sessao.shared.metadata`.
@@ -467,7 +494,10 @@ enum Renovacoes {
         let gemeas = Ordens.gemeas().filter { $0.walletID == carteira.id }
         let registrosUmInch = Ordens.registrosUmInch().filter { $0.walletID == carteira.id }
         let (guardada, ausentes) = trava.withLock { () -> (LimitReplacements.Settled?, [String: Date]) in
-            if let ultima = ultimaConferencia, ultima.carteira == carteira.id, ultima.registros == pendentes, Date().timeIntervalSince(ultima.em) < 60 {
+            // K9 (17/12/2026, `LimitReplacements.settle` novo): a ausente vista pela primeira vez volta em `waiting` e a segunda
+            // leitura e a seguinte passados 15 s; com uma delas, a conferencia guardada vale so 15 s (as outras, 60 s).
+            let validade: TimeInterval = ultimaConferencia.map { $0.resultado.absent.isDisjoint(with: $0.resultado.waiting) } == false ? 15 : 60
+            if let ultima = ultimaConferencia, ultima.carteira == carteira.id, ultima.registros == pendentes, Date().timeIntervalSince(ultima.em) < validade {
                 return (ultima.resultado, tentativasAusentes)
             }
             return (nil, tentativasAusentes)

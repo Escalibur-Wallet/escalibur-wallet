@@ -732,7 +732,7 @@ final class Ordens: @unchecked Sendable {
         let metadata = Sessao.shared.metadata
         guard let carteira = metadata.selectedWalletID else { return [] }
         return (metadata.trocasSoltas ?? []).filter { $0.record.walletID == carteira }.sorted { $0.hora > $1.hora }.compactMap { solta in
-            guard let antiga = solta.record.replacement?.oldOrderID.lowercased() else { return nil }
+            let antiga = solta.antiga
             let moedas = moedasDaSolta(solta)
             // FIX 4 do Kit: "Criar de novo" so com a antiga sabidamente fechada; senao, a nota de conferir, e so "Dispensar".
             let fechada = antigaFechada(solta)
@@ -767,7 +767,7 @@ final class Ordens: @unchecked Sendable {
         let baixos = Set(ids.map { $0.lowercased() })
         guard !baixos.isEmpty, let carteira = Sessao.shared.metadata.selectedWalletID else { return }
         try Sessao.shared.alterar { metadata in
-            metadata.trocasSoltas?.removeAll { $0.record.walletID == carteira && baixos.contains($0.record.replacement?.oldOrderID.lowercased() ?? "") }
+            metadata.trocasSoltas?.removeAll { $0.record.walletID == carteira && baixos.contains($0.antiga) }
             if metadata.trocasSoltas?.isEmpty == true { metadata.trocasSoltas = nil }
         }
     }
@@ -775,7 +775,7 @@ final class Ordens: @unchecked Sendable {
     /// "ordens.dispensarSolta": o dono leu o aviso; sai da lista (gravado).
     static func dispensarSolta(_ id: String) throws {
         try Sessao.shared.alterar { metadata in
-            metadata.trocasSoltas?.removeAll { $0.record.replacement?.oldOrderID.lowercased() == id.lowercased() }
+            metadata.trocasSoltas?.removeAll { $0.antiga == id.lowercased() }
             if metadata.trocasSoltas?.isEmpty == true { metadata.trocasSoltas = nil }
         }
     }
