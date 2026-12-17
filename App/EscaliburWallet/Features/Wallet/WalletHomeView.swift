@@ -368,20 +368,9 @@ struct WalletHomeView: View {
             }
             .flatStyle()
             .padding(.horizontal, Space.gutter).padding(.top, Space.lg)
-        } else if let since = portfolio.priceNoticeSince {
-            // A leitura de precos inteira ficou sem resposta e algum preco do total e o ultimo conhecido, de mais de 20 minutos:
-            // o total usa esse preco e diz de quando ele e (pedido do dono, 15/12/2026). So nesse caso: o preco velho de um ativo
-            // que a resposta nao trouxe fica so na linha, com a hora dele, e o aviso nao fala em "sem conexao" (relato do dono,
-            // 16/12/2026: "nao traz confianca"). Os avisos de cima ganham deste: aqui os saldos foram lidos agora.
-            Banner(kind: .neutral, title: String(localized: "Preços de \(Fmt.stamp(since))."),
-                   message: String(localized: "A fonte de preços não respondeu agora. Os saldos estão atualizados."),
-                   actionTitle: String(localized: "Atualizar")) {
-                Task { await portfolio.refresh(wallet, session: session) }
-            }
-            .flatStyle()
-            .padding(.horizontal, Space.gutter).padding(.top, Space.lg)
-            .accessibilityIdentifier("carteira-precos-desatualizados")
         }
+        // Nenhum aviso sobre precos (decisao do dono, 16/12/2026: "tira isso, sem esse aviso, sem esse relogio e sem esse
+        // grayed out"): o ultimo preco conhecido aparece como um preco de agora, na linha e no total.
     }
 
     /// O aviso das redes nao lidas. Pentest de 15/12/2026, F7: com mais de uma, ate dois nomes e "e mais N", e sem "os outros
@@ -430,8 +419,7 @@ struct WalletHomeView: View {
                         AssetRowView(row: row, currency: session.currency, hidden: hide,
                                      unit: unit, rate: portfolio.convert(1, to: unit, base: session.currency),
                                      awaitingPrice: portfolio.awaitingPrice(row),
-                                     priceFailed: portfolio.quotesFailed && row.coingeckoID != nil,
-                                     staleSince: portfolio.showsStalePrices ? row.staleSince : nil)
+                                     priceFailed: portfolio.quotesFailed && row.coingeckoID != nil)
                             // So o ultimo saldo conhecido, nao lido agora: apagado, com o aviso da rede em cima (pentest de
                             // 15/12/2026, D12).
                             .opacity(row.allNotReadNow ? 0.45 : 1)
@@ -645,9 +633,6 @@ struct AssetRowView: View {
     var awaitingPrice = false
     /// A consulta dos precos da lista nao respondeu: "nao carregou", e nao "sem preco" (puxar a lista tenta de novo).
     var priceFailed = false
-    /// O preco e o ultimo conhecido, desta hora: o valor fica, em tom apagado, e a hora entra no lugar da variacao, com o
-    /// relogio (pedido do dono, 15/12/2026). Nunca "sem preco" para quem ja teve preco ha menos de um dia.
-    var staleSince: Date? = nil
 
     private var shownUnit: Fmt.DisplayUnit { rate != nil ? (unit ?? Fmt.DisplayUnit(currency)) : Fmt.DisplayUnit(currency) }
     private func shown(_ value: Double) -> Double { value * (rate ?? 1) }
@@ -713,14 +698,9 @@ struct AssetRowView: View {
         } else if awaitingPrice {
             ShimmerBar(width: 58, height: 10)
         }
-        if let staleSince, row.price != nil {
-            HStack(spacing: 3) {
-                Image(systemName: "clock").font(.system(size: 10, weight: .semibold)).accessibilityHidden(true)
-                Text(Fmt.relative(staleSince)).typeStyle(.note).lineLimit(1).fixedSize()
-            }
-            .foregroundStyle(Palette.inkMuted)
-            .accessibilityIdentifier("preco-desatualizado")
-        } else if let change = row.change24h {
+        // O ultimo preco conhecido aparece como um preco de agora, com a variacao de 24 h que ele trouxe (decisao do dono,
+        // 16/12/2026: sem relogio e sem tom apagado).
+        if let change = row.change24h {
             Text(Fmt.percent(change)).typeStyle(.note)
                 .foregroundStyle(change > 0.004 ? Palette.up : (change < -0.004 ? Palette.down : Palette.inkSoft))
                 .lineLimit(1).fixedSize()
@@ -734,11 +714,9 @@ struct AssetRowView: View {
         } else {
             // Fora do total (token que chegou sozinho, preco de uma fonte so): o valor com "≈", em tom apagado.
             let estimate = row.outsideTotal && !hidden && row.fiatValue != nil
-            // Pelo ultimo preco conhecido: o valor em tom apagado, como a estimativa (a hora esta sob o simbolo).
-            let dated = staleSince != nil && !hidden && row.fiatValue != nil
             Text(hidden ? Redaction.fiat : (row.fiatValue.map { (estimate ? "≈ " : "") + Fmt.value(shown($0), unit: shownUnit) }
                  ?? (priceFailed ? String(localized: "não carregou") : String(localized: "sem preço"))))
-                .typeStyle(.row).foregroundStyle(estimate || dated ? Palette.inkSoft : Palette.ink)
+                .typeStyle(.row).foregroundStyle(estimate ? Palette.inkSoft : Palette.ink)
                 .lineLimit(1).minimumScaleFactor(0.6)
         }
     }

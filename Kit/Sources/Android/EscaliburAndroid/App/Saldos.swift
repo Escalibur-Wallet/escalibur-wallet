@@ -122,12 +122,6 @@ final class Saldos: @unchecked Sendable {
         /// (o `outsideValue` e o `outsideCount` do iOS).
         var valorForaDoTotal: Double = 0
         var tokensForaDoTotal: Int = 0
-        /// O aviso sob o total, e de quando sao os precos dele (o `priceNoticeSince` do iOS): o preco desatualizado mais velho
-        /// entre os que entram no total, so com a ultima leitura de precos inteira sem resposta (`PriceNotice`). nil durante a
-        /// leitura, com todos os precos recentes e com a fonte respondendo: o preco velho de um ativo que a resposta nao trouxe
-        /// fica so na linha, com a hora dele (relato do dono, 16/12/2026: "Sem conexao com os dados de mercado" com a fonte
-        /// respondendo).
-        var precosDe: Date? = nil
     }
 
     private let trava = NSLock()
@@ -150,13 +144,11 @@ final class Saldos: @unchecked Sendable {
     /// moeda, o preco por contrato ate um dia): quem DECIDE pelo preco le `cotacaoFirme` / `precoFirme` / `variacao`, so a
     /// resposta de verdade de ate `LastKnownQuotes.staleAfter` (o `firmQuote` do iOS, pentest de 15/12/2026, D6).
     private var conhecidas = LastKnownQuotes()
-    /// A ultima leitura dos precos da lista teve resposta de alguma fonte (`PriceNotice.answered`, o `quotesAnswered` do iOS).
-    private var fonteRespondeu = true
     #if DEBUG
     /// So no build de depuracao (`--es tela carteira-precos|carteira-sem-fonte`, o `-tela carteira-desatualizada` do iOS,
     /// 16/12/2026), so na tela: 100 ETH e 1.250 USDC de exemplo; `precos`, a ultima cotacao conhecida do ETH de 2 horas atras
-    /// (a fonte respondeu pelo resto: a hora so na linha); `sem-fonte`, a leitura de precos sem resposta de nenhuma fonte e
-    /// toda cotacao conhecida de 2 horas atras (o aviso sob o total).
+    /// (a fonte respondeu pelo resto); `sem-fonte`, a leitura de precos sem resposta de nenhuma fonte e toda cotacao conhecida
+    /// de 2 horas atras. Desde 16/12/2026 nenhum dos dois mostra aviso, relogio nem tom apagado (decisao do dono).
     nonisolated(unsafe) static var demo: String?
     private static var demoSemFonte: Bool { demo == "sem-fonte" }
 
@@ -307,7 +299,6 @@ final class Saldos: @unchecked Sendable {
             moedaDasCotacoes = nil
             cotacoesPorContrato = [:]
             conhecidas.removeAll()
-            fonteRespondeu = true
             falhas = []
             atualizado = nil
             lidas = []
@@ -481,7 +472,6 @@ final class Saldos: @unchecked Sendable {
                 cotacoes = juntar(novasCotacoes, moeda: moeda)
                 moedaDasCotacoes = moeda
             }
-            if mesmaMoeda { fonteRespondeu = PriceNotice.answered(novasCotacoes) }
             falhas = falharam.filter { !Self.redeVaziaConhecida(saldos[$0.id]) }.sorted { $0.name < $1.name }
             if !novos.isEmpty { atualizado = .now }
             return true
@@ -590,7 +580,6 @@ final class Saldos: @unchecked Sendable {
                 cotacoes = juntar(novas, moeda: moeda)
                 moedaDasCotacoes = moeda
             }
-            fonteRespondeu = PriceNotice.answered(novas)
             return true
         }
         guard segue else { return }
@@ -949,11 +938,6 @@ final class Saldos: @unchecked Sendable {
         // A variacao de 24 h de uma cotacao desatualizada e de outro dia: fica fora da variacao do total (como no iOS).
         let movimentos = linhasDoTotal.map { ($0.valorNoTotal ?? $0.valor, $0.desde == nil ? $0.variacao24h : nil) }
             + outrosDoTotal.map { ($0.valor, $0.desde == nil ? $0.variacao24h : nil) }
-        // O total com algum preco desatualizado diz de quando e o mais velho, so com a leitura de precos inteira sem resposta
-        // (o aviso sob o total, `PriceNotice`, 16/12/2026). Fora da leitura: os saldos dela ja chegaram.
-        let maisVelho = (linhasDoTotal.filter { ($0.valorNoTotal ?? $0.valor) != nil }.compactMap(\.desde)
-            + outrosDoTotal.filter { $0.valor != nil }.compactMap(\.desde)).min()
-        let precosDe = PriceNotice.since(oldestStale: maisVelho, answered: fonteRespondeu, settled: !carregando)
         // O que tem valor e ficou de fora: a Carteira diz quanto e em quantos tokens, sob o total (08/12/2026, como no iOS).
         let outrosDeFora = outros.filter { $0.foraDoTotal && ($0.valor ?? 0) > 0 }
         let valorDeFora = linhas.reduce(0.0) { $0 + $1.valorFora } + outrosDeFora.reduce(0.0) { $0 + ($1.valor ?? 0) }
@@ -968,7 +952,7 @@ final class Saldos: @unchecked Sendable {
             variacao24h: variacao, variacao24hPct: antes > 0 ? variacao / antes * 100 : 0, carregando: carregando,
             lendoSaldos: carregando && !saldosLidos, falhas: (falhas + redesNaoLidas.sorted { $0.name < $1.name }).map(\.name), atualizado: atualizado, semRede: semRede, tokensDesconhecidos: desconhecidos,
             moeda: moedaDasCotacoes ?? metadata.settings.currency, bitcoin: precosDoBitcoin,
-            valorForaDoTotal: valorDeFora, tokensForaDoTotal: tokensDeFora, precosDe: precosDe
+            valorForaDoTotal: valorDeFora, tokensForaDoTotal: tokensDeFora
         )
     }
 

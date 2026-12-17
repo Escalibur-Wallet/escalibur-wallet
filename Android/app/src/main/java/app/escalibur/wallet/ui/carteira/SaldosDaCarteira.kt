@@ -84,8 +84,6 @@ data class Retrato(
     /** Algum saldo desta leitura ainda pode chegar (as novas tentativas incluidas): sem isto, o Enviar ja pode dizer "nada para
      *  enviar", sem esperar as cotacoes (09/12/2026). Antes do primeiro retrato, vale o `carregando`. */
     val lendoSaldos: Boolean = carregando,
-    /** O preco desatualizado mais velho entre os que entram no total: o aviso sob o total diz de quando sao (15/12/2026). */
-    val precosDe: Date? = null,
 ) {
     /** Um valor na moeda do app levado para outra unidade, pela cotacao do bitcoin. */
     fun converter(valor: Double, unidade: String): Double? {
@@ -154,7 +152,6 @@ data class Retrato(
                 todosOsOutros = json.optJSONArray("todosOsOutros")?.objetos()?.map(::outro).orEmpty(),
                 valorForaDoTotal = json.optDouble("valorForaDoTotal", 0.0), tokensForaDoTotal = json.optInt("tokensForaDoTotal"),
                 lendoSaldos = json.optBoolean("lendoSaldos", json.optBoolean("carregando")),
-                precosDe = if (json.has("precosDe")) Date(json.getLong("precosDe")) else null,
             )
         }
     }

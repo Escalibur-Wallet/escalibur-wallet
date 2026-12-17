@@ -311,11 +311,11 @@ enum DebugDemo {
                     portfolio?.debugHoldings["polygon"] = [Holding(asset: usdc, amount: BigUInt(1_000_000_000))]
                 }
             // `-tela carteira-desatualizada -estado precos|precos-sem-fonte|nao-lidas` (15/12/2026), so na tela: `precos`, 100 ETH
-            // e 1.250 USDC de exemplo com a ultima cotacao conhecida do ETH de 2 horas atras (o relogio na linha; a fonte respondeu
-            // pelo resto, e desde 16/12/2026 sem aviso sob o total); `precos-sem-fonte`, os mesmos saldos com a leitura de precos
-            // sem resposta e toda cotacao conhecida de 2 horas atras (o aviso sob o total); `nao-lidas`, 20 wstETH de exemplo na
-            // Arbitrum, na Base e na Polygon como "ultimo saldo conhecido" (nao lido agora): a linha apagada e o aviso com as
-            // redes. `-redes 2`: so Arbitrum e Base.
+            // e 1.250 USDC de exemplo com a ultima cotacao conhecida do ETH de 2 horas atras (a fonte respondeu pelo resto);
+            // `precos-sem-fonte`, os mesmos saldos com a leitura de precos sem resposta e toda cotacao conhecida de 2 horas atras.
+            // Desde 16/12/2026 nenhum dos dois mostra aviso, relogio nem tom apagado (decisao do dono). `nao-lidas`, 20 wstETH
+            // de exemplo na Arbitrum, na Base e na Polygon como "ultimo saldo conhecido" (nao lido agora): a linha apagada e o
+            // aviso com as redes. `-redes 2`: so Arbitrum e Base.
             case "carteira-desatualizada":
                 router.tab = .wallet
                 if DemoContractReading.argument("-estado") == "nao-lidas" {

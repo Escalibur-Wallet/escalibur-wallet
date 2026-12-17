@@ -156,7 +156,6 @@ fun TelaDoMercado() {
     var ordem by remember { mutableStateOf(Ordem.relevancia) }
     var carregando by remember { mutableStateOf(false) }
     var falhou by remember { mutableStateOf(false) }
-    var velho by remember { mutableStateOf<Date?>(null) }
     var rodape by remember { mutableStateOf<String?>(null) }
 
     suspend fun carregar() {
@@ -171,10 +170,6 @@ fun TelaDoMercado() {
         val quando = resposta.data("atualizado")
         // A lista nova: a logo que ainda nao tinha endereco e pedida de novo (`LogoDaMoeda`, 14/12/2026).
         app.escalibur.wallet.ui.comp.Logos.marcaDaLista = resposta.optString("fonte") + "|" + resposta.optString("atualizado")
-        velho = if (resposta.optBoolean("velho")) quando else null
-        // So no build de depuracao (`--es tela mercado-velho`, 16/12/2026): a lista como a ultima boa de 2 horas atras, para ver
-        // o aviso no emulador.
-        if (app.escalibur.wallet.BuildConfig.DEBUG && Navegacao.mercadoVelhoDeDepuracao) velho = quando?.let { Date(it.time - 2 * 3_600_000L) }
         rodape = quando?.let { t("Dados de mercado: %@, às %@", resposta.optString("fonte"), Formato.carimbo(it)) }
     }
     // Lista viva: atualiza a cada 30 s so enquanto a aba esta na tela e o app na frente.
@@ -243,12 +238,8 @@ fun TelaDoMercado() {
                     }
                 }
                 else -> {
-                    velho?.let { quando ->
-                        item {
-                            Faixa(TipoDeFaixa.neutra, t("Preços de %@.", Formato.carimbo(quando)), Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.md),
-                                  mensagem = t("A fonte de preços não respondeu agora."), tituloDaAcao = t("Atualizar")) { escopo.launch { carregar() } }
-                        }
-                    }
+                    // A lista que e a ultima boa (as fontes nao responderam agora) aparece como a de agora, sem aviso (decisao do
+                    // dono, 16/12/2026, como no iOS).
                     item { Spacer(Modifier.height(Espaco.sm)) }
                     if (marcadas.isNotEmpty()) {
                         item { TituloDeSecao(t("Favoritas")) }

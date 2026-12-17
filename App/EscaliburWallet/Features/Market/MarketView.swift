@@ -23,14 +23,6 @@ struct MarketView: View {
     /// De onde e de quando e a lista na tela; `isStale` quando as fontes falharam agora
     /// e a lista e a ultima boa.
     @State private var snapshot: MarketSnapshot?
-    /// A hora da lista quando ela e a ultima boa (as fontes nao responderam agora), ou nil.
-    private var staleSince: Date? {
-        #if DEBUG
-        // `-mercado-velho` (16/12/2026): a lista como a ultima boa de 2 horas atras, para ver o aviso.
-        if DebugDemo.arguments.contains("-mercado-velho"), let snapshot { return snapshot.fetchedAt.addingTimeInterval(-2 * 3_600) }
-        #endif
-        return snapshot.flatMap { $0.isStale ? $0.fetchedAt : nil }
-    }
     /// Achada so pelo CoinPaprika (o CoinGecko em pausa): o id dela nao e do CoinGecko, e a pagina da moeda nao tem de onde
     /// ler. Abre no mesmo destino da busca de Receber.
     @State private var receiving: CoinSearchResult?
@@ -141,15 +133,9 @@ struct MarketView: View {
                     } else if coins.isEmpty && failed {
                         MarketUnavailableView { Task { await load() } }
                             .padding(.horizontal, Space.gutter).padding(.top, 72)
-                    } else if let staleSince {
-                        Banner(
-                            kind: .neutral, title: String(localized: "Preços de \(Fmt.stamp(staleSince))."),
-                            message: String(localized: "A fonte de preços não respondeu agora."), actionTitle: String(localized: "Atualizar")
-                        ) {
-                            Task { await load() }
-                        }
-                        .padding(.horizontal, Space.gutter).padding(.top, Space.md)
                     }
+                    // A lista que e a ultima boa (as fontes nao responderam agora) aparece como a de agora, sem aviso (decisao do
+                    // dono, 16/12/2026).
 
                     LazyVStack(alignment: .leading, spacing: 0) {
                         if ContractSearch.isContract(query) {

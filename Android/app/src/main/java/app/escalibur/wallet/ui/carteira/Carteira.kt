@@ -284,14 +284,7 @@ private fun AvisosDeEstado(retrato: Retrato) {
                                 retrato.falhas.size - 2)
                   }, modificador,
                   tituloDaAcao = t("Tentar de novo"), acao = { escopo.launch { Saldos.atualizar(true) } }, semFundo = true)
-        // A leitura de precos inteira ficou sem resposta e algum preco do total e o ultimo conhecido, de mais de 20 minutos: o
-        // total usa esse preco e diz de quando ele e (pedido do dono, 15/12/2026). O nucleo so manda `precosDe` nesse caso: o
-        // preco velho de um ativo que a resposta nao trouxe fica so na linha, e o aviso nao fala em "sem conexao" (relato do
-        // dono, 16/12/2026, como no iOS). Os avisos de cima ganham deste: aqui os saldos foram lidos agora.
-        retrato.precosDe != null ->
-            Faixa(TipoDeFaixa.neutra, t("Preços de %@.", Formato.carimbo(retrato.precosDe)), modificador,
-                  mensagem = t("A fonte de preços não respondeu agora. Os saldos estão atualizados."), tituloDaAcao = t("Atualizar"),
-                  acao = { escopo.launch { Saldos.atualizar(true) } }, semFundo = true)
+        // Nenhum aviso sobre precos (decisao do dono, 16/12/2026, como no iOS): o ultimo preco conhecido aparece como um de agora.
     }
 }
 
@@ -555,14 +548,9 @@ fun LinhaDeAtivo(linha: Linha, oculto: Boolean, unidade: String, taxa: Double?, 
                 } else if (Saldos.esperandoPreco(linha)) {
                     Esqueleto(58.dp, 10.dp)
                 }
-                val desde = linha.desde
-                if (desde != null && preco != null) {
-                    // O ultimo preco conhecido: a hora dele, com o relogio, no lugar da variacao (15/12/2026).
-                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icone(Icones.relogio, Paleta.tintaApagada, tamanho = 11.dp)
-                        Text(Formato.relativo(desde), style = estilo(Tipo.nota), color = Paleta.tintaApagada, maxLines = 1)
-                    }
-                } else linha.variacao24h?.let { variacao ->
+                // O ultimo preco conhecido aparece como um de agora, com a variacao de 24 h que ele trouxe (decisao do dono,
+                // 16/12/2026: sem relogio e sem tom apagado, como no iOS).
+                linha.variacao24h?.let { variacao ->
                     Text(Formato.percentual(variacao), style = estilo(Tipo.nota), maxLines = 1,
                          color = if (variacao > 0.004) Paleta.alta else if (variacao < -0.004) Paleta.baixa else Paleta.tintaSuave)
                 }
@@ -576,10 +564,8 @@ fun LinhaDeAtivo(linha: Linha, oculto: Boolean, unidade: String, taxa: Double?, 
             } else {
                 // Fora do total (token que chegou sozinho, preco de uma fonte so): o valor com "≈", em tom apagado.
                 val estimativa = linha.foraDoTotal && !oculto && valor != null
-                // Pelo ultimo preco conhecido: o valor em tom apagado, como a estimativa (a hora esta sob o simbolo).
-                val datado = linha.desde != null && !oculto && valor != null
                 Text(if (oculto) "••••" else valor?.let { (if (estimativa) "≈ " else "") + Formato.valor(mostrado(it), unidadeMostrada) } ?: t("sem preço"),
-                     style = estilo(Tipo.linha), color = if (estimativa || datado) Paleta.tintaSuave else Paleta.tinta, maxLines = 1)
+                     style = estilo(Tipo.linha), color = if (estimativa) Paleta.tintaSuave else Paleta.tinta, maxLines = 1)
             }
             Text(
                 if (oculto) "••••" else Formato.cripto(linha.total, linha.casas, linha.simbolo, if (linha.estavel) Formato.EstiloCripto.estavel else Formato.EstiloCripto.lista),
