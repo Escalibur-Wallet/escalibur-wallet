@@ -72,6 +72,9 @@ struct ReceiptWatchView: View {
     @Environment(AppSession.self) private var session
     @State private var file = ReceiptWatchFile()
     @State private var denied = false
+    /// Modo calculadora (pedido do dono, 17/12/2026): desligado e travado na tela, com uma nota. O arquivo gravado nao muda:
+    /// a escolha volta quando o modo sai.
+    private var silenced: Bool { session.calculatorMode }
 
     var body: some View {
         ScrollView {
@@ -90,13 +93,14 @@ struct ReceiptWatchView: View {
                 .padding(.horizontal, Space.gutter).padding(.top, Space.md)
 
                 SettingsGroup {
-                    Toggle(isOn: Binding(get: { file.enabled }, set: { setEnabled($0) })) {
+                    Toggle(isOn: Binding(get: { file.enabled && !silenced }, set: { if !silenced { setEnabled($0) } })) {
                         label("bell", String(localized: "Avisar quando receber moeda"))
                     }
                     .tint(Palette.success)
+                    .disabled(silenced)
                     .padding(.horizontal, Space.md).frame(minHeight: Height.rowCompact)
                     .accessibilityIdentifier("recebimento-ligar")
-                    if file.enabled {
+                    if file.enabled, !silenced {
                         Toggle(isOn: Binding(get: { file.showDetails }, set: { on in
                             file.showDetails = on
                             Task { await ReceiptWatchCenter.shared.setShowDetails(on) }
@@ -109,7 +113,9 @@ struct ReceiptWatchView: View {
                 }
                 .padding(.top, Space.lg)
 
-                if denied {
+                if silenced { CalculatorSilencedNote().padding(.horizontal, Space.gutter).padding(.top, Space.sm) }
+
+                if denied, !silenced {
                     Banner(kind: .caution, title: String(localized: "As notificações da Escalibur estão desligadas no iPhone."),
                            message: String(localized: "Ligue em Ajustes do iPhone, Notificações, Escalibur."),
                            actionTitle: String(localized: "Abrir Ajustes do iPhone")) {

@@ -13,6 +13,9 @@ struct PriceAlertsView: View {
     @State private var market: [MarketCoin] = []
 
     private var coinCount: String { file.coins.count == 1 ? String(localized: "1 moeda") : String(localized: "\(file.coins.count) moedas") }
+    /// Modo calculadora (pedido do dono, 17/12/2026): tudo desligado e travado na tela, com uma nota. O arquivo gravado nao
+    /// muda: as escolhas voltam quando o modo sai. O aviso em si ja nao sai (`CalculatorMode.notificationsAllowed`).
+    private var silenced: Bool { session.calculatorMode }
 
     var body: some View {
         ScrollView {
@@ -20,16 +23,19 @@ struct PriceAlertsView: View {
                 header
 
                 SettingsGroup {
-                    Toggle(isOn: Binding(get: { file.enabled }, set: { setEnabled($0) })) {
+                    Toggle(isOn: Binding(get: { file.enabled && !silenced }, set: { if !silenced { setEnabled($0) } })) {
                         rowLabel("bell", String(localized: "Avisar sobre preços"))
                     }
                     .tint(Palette.success)
+                    .disabled(silenced)
                     .padding(.horizontal, Space.md).frame(minHeight: Height.rowCompact)
                     .accessibilityIdentifier("alertas-ligar")
                 }
                 .padding(.top, Space.lg)
 
-                if denied {
+                if silenced { CalculatorSilencedNote().padding(.horizontal, Space.gutter).padding(.top, Space.sm) }
+
+                if denied, !silenced {
                     Banner(kind: .caution, title: String(localized: "As notificações da Escalibur estão desligadas no iPhone."),
                            message: String(localized: "Ligue em Ajustes do iPhone, Notificações, Escalibur."),
                            actionTitle: String(localized: "Abrir Ajustes do iPhone")) {
@@ -38,7 +44,7 @@ struct PriceAlertsView: View {
                     .padding(.horizontal, Space.gutter).padding(.top, Space.sm)
                 }
 
-                if file.enabled {
+                if file.enabled, !silenced {
                     rules
                     lockScreen
                     coins
@@ -76,6 +82,7 @@ struct PriceAlertsView: View {
                 toggle(coin)
             }
         }
+        .onChange(of: silenced) { if silenced { adding = false } }
     }
 
     private var header: some View {
@@ -396,16 +403,29 @@ struct PriceAlertBell: View {
     @State private var watching = false
     @State private var denied = false
 
+    /// Modo calculadora (pedido do dono, 17/12/2026): o sino apagado e desligado; o toque so diz por que, e a lista gravada
+    /// nao muda.
+    private var silenced: Bool { session.calculatorMode }
+
     var body: some View {
-        Button { Task { await toggle() } } label: {
-            Image(systemName: watching ? "bell.fill" : "bell")
+        let on = watching && !silenced
+        Button {
+            guard !silenced else {
+                toasts.show(String(localized: "Desligado enquanto o modo calculadora está ligado."), kind: .info)
+                return
+            }
+            Task { await toggle() }
+        } label: {
+            Image(systemName: on ? "bell.fill" : "bell")
                 .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(watching ? Palette.ink : Palette.inkSoft)
+                .foregroundStyle(on ? Palette.ink : Palette.inkSoft)
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: Height.touch, height: Height.touch)
+                .opacity(silenced ? 0.4 : 1)
         }
         .sensoryFeedback(.impact(weight: .light), trigger: watching)
-        .accessibilityLabel(watching ? "Desligar alertas desta moeda" : "Avisar sobre o preço desta moeda")
+        .accessibilityLabel(silenced ? String(localized: "Desligado enquanto o modo calculadora está ligado.")
+                            : (watching ? String(localized: "Desligar alertas desta moeda") : String(localized: "Avisar sobre o preço desta moeda")))
         .task {
             let file = await PriceAlertCenter.shared.file()
             watching = file.enabled && file.watches(coin.id)
@@ -472,5 +492,17 @@ enum PriceAlertDefaults {
             if file.coins.isEmpty { file.coins = PriceAlertCenter.defaultCoins }
         }
         await PriceAlertCenter.shared.reschedule()
+    }
+}
+
+/// A nota cinza dos avisos calados pelo modo calculadora, em Alertas de preco e em Aviso de recebimento (pedido do dono,
+/// 17/12/2026).
+struct CalculatorSilencedNote: View {
+    var body: some View {
+        Text("Desligado enquanto o modo calculadora está ligado.")
+            .typeStyle(.note).foregroundStyle(Palette.inkMuted)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("avisos-calculadora")
     }
 }

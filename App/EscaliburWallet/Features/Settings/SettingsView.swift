@@ -12,7 +12,8 @@ struct SettingsView: View {
 
     private var alertsValue: String? {
         guard let alerts else { return nil }
-        guard alerts.enabled, !alerts.coins.isEmpty else { return String(localized: "Desligados") }
+        // Modo calculadora (pedido do dono, 17/12/2026): desligados na tela; o que foi escolhido fica gravado e volta.
+        guard !session.calculatorMode, alerts.enabled, !alerts.coins.isEmpty else { return String(localized: "Desligados") }
         return alerts.coins.count == 1 ? String(localized: "1 moeda") : String(localized: "\(alerts.coins.count) moedas")
     }
 
@@ -49,7 +50,7 @@ struct SettingsView: View {
                         .accessibilityIdentifier("ajustes-alertas")
                         NavigationLink { ReceiptWatchView() } label: {
                             SettingsRow(icon: "arrow.down.circle", title: String(localized: "Aviso de recebimento"),
-                                        value: receipts.map { $0.enabled ? String(localized: "Ligado") : String(localized: "Desligado") })
+                                        value: receipts.map { $0.enabled && !session.calculatorMode ? String(localized: "Ligado") : String(localized: "Desligado") })
                         }
                         .accessibilityIdentifier("ajustes-recebimento")
                     }
