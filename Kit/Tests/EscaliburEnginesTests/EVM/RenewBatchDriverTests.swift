@@ -127,14 +127,19 @@ struct RenewBatchDriverTests {
         let chain: Chain = .base
         let account: DerivedAccount
         let l1PerTransaction: BigUInt = 0
+        /// The test's clock: every plan this network builds is stamped with it (the driver reads the same clock through
+        /// `deps.now`). Without it, a plan stamped with the wall clock is younger than the test thinks on a slow machine, and a
+        /// plan the test aged past its lifetime (or past `refreshAfter`) is still fresh.
+        var clock: Clock? = nil
+        var stamp: Date { clock?.now ?? .now }
 
-        static func plan(_ kind: PlanReview.Kind, _ count: Int = 1, ack: String? = nil) -> SigningPlan {
+        static func plan(_ kind: PlanReview.Kind, _ count: Int = 1, ack: String? = nil, createdAt: Date = .now) -> SigningPlan {
             SigningPlan(walletID: B.wallet, chain: .base, review: PlanReview(kind: kind, title: "", lines: [], acknowledgement: ack),
-                        transactions: (0..<count).map { _ in Dummy() })
+                        transactions: (0..<count).map { _ in Dummy() }, createdAt: createdAt)
         }
 
         func planOneInchCancel(_ orders: [OpenOrder], walletID: UUID, nonceQueue: PendingNonceQueue?) async throws -> SigningPlan {
-            let plan = Self.plan(.cancelOrder)
+            let plan = Self.plan(.cancelOrder, createdAt: stamp)
             await s.noteOneInchPlan(plan.id, orders.map { $0.id.lowercased() })
             return plan
         }
@@ -147,7 +152,7 @@ struct RenewBatchDriverTests {
         }
         func oneInchCancelBaseKnown(_ plan: SigningPlan) async -> Bool { await s.baseKnown() }
         func planCoWCancel(uids: [String], walletID: UUID) async throws -> SigningPlan {
-            let plan = Self.plan(.cancelOrder)
+            let plan = Self.plan(.cancelOrder, createdAt: stamp)
             await s.noteCoWPlan(plan.id, uids)
             return plan
         }
@@ -214,7 +219,7 @@ struct RenewBatchDriverTests {
                 }
                 if await s.planRefused.contains(create.rowID) { refused.append(RenewRefusedCreate(create: create, reason: "montagem recusada")); continue }
                 await s.log("plan:\(create.rowID)")
-                var plan = Self.plan(.limitOrder, ack: create.venue == .both ? "vende o dobro" : nil)
+                var plan = Self.plan(.limitOrder, ack: create.venue == .both ? "vende o dobro" : nil, createdAt: stamp)
                 // F1 e F8: a autorizacao de verdade (`approve(spender, valor)` ao contrato do token vendido) antes da ordem.
                 if let spenders = await s.approvalSpenders[create.rowID.lowercased()], case .token(let contract) = create.sell.kind,
                    let token = try? EVMAddress(contract), let evm = try? EVMAccount(path: EVMTestAccounts.path, publicKey: account.publicKey) {
@@ -226,7 +231,7 @@ struct RenewBatchDriverTests {
                             transactions.append(approve)
                         }
                     }
-                    plan = SigningPlan(walletID: B.wallet, chain: .base, review: plan.review, transactions: transactions + [Dummy()])
+                    plan = SigningPlan(walletID: B.wallet, chain: .base, review: plan.review, transactions: transactions + [Dummy()], createdAt: stamp)
                 }
                 await s.noteCreate(plan.id, create.rowID)
                 planned.append(RenewPlannedCreate(create: create, plan: plan, cowUID: create.venue == .oneInch ? nil : "0xnew-" + create.rowID,
@@ -322,7 +327,7 @@ struct RenewBatchDriverTests {
         )
         deps.releaseNonces = { _, _ in await store.didRelease() }
         if let beforeCreate { deps.beforeCreate = { planned, _ in await beforeCreate(planned) } }
-        return RenewBatchDriver(walletID: B.wallet, deps: deps, networks: [FakeNetwork(s: s, account: account)])
+        return RenewBatchDriver(walletID: B.wallet, deps: deps, networks: [FakeNetwork(s: s, account: account, clock: clock)])
     }
 
     static func rig(onSleep: OnSleep? = nil, beforeCreate: (@Sendable (Store, RenewPlannedCreate) async -> Void)? = nil) throws -> Rig {

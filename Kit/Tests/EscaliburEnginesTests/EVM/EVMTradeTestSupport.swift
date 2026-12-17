@@ -571,6 +571,11 @@ enum EVMTradeHarness {
         }
     }
 
+    /// The recorded sources answer at once: the round deadlines (1,5 s soft, 4 s hard, 10 s requote) only end a round that a
+    /// test leaves hanging. A real 4 s deadline made a loaded machine drop recorded answers as timeouts (17/12/2026, the cold
+    /// and hot rounds choosing different legs).
+    static let recordedDeadline: @Sendable (Duration) async -> Void = { _ in try? await Task.sleep(for: .seconds(120)) }
+
     /// `oracle`: um oraculo de verdade no lugar do `FakeOracle` (o `MarketPriceOracle` sobre
     /// um `MarketService` sem rede, para a idade do preco).
     static func engine(
@@ -587,7 +592,7 @@ enum EVMTradeHarness {
         let reader = EVMReader(transport: transport, rpc: [chain.id: providers], history: [:],
                                privateRelays: testProviders("relay1", "relay2"))
         var services = EVMTradeServices(
-            aggregator: TradeAggregator(sources: sources, clock: clock), chainState: state, reader: reader, cow: cow,
+            aggregator: TradeAggregator(sources: sources, clock: clock, deadlineSleep: Self.recordedDeadline), chainState: state, reader: reader, cow: cow,
             prices: oracle ?? FakeOracle(prices: prices, delay: oracleDelay),
             pendingOrders: EVMPendingLimitOrders(), confirmation: EVMConfirmationPolicy(interval: .milliseconds(1), attempts: 3),
             // As respostas gravadas foram montadas para o dono: a cotacao usa o proprio dono.

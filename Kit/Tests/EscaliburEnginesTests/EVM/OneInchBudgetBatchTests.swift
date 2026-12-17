@@ -112,8 +112,18 @@ struct OneInchBudgetBatchTests {
         await r.oneInch.failOpenOrders(HTTPClient.Failure.status(429))
         let network = RenewBatchNetworkPlan(chain: .base, account: try T.account, cowCancels: [], oneInchCancels: [], creates: try Self.creates(4),
                                             records: [])
-        let plans = await RenewBatchComposer.planCreates(network, engine: r.engine, walletID: T.wallet, cowCancels: [:], oneInchCancels: [:],
+        // The one retry pauses `listRetryPause` on the assembly's sleeper (the driver passes `deps.sleep`), never for real.
+        let clock = RoundClock(Date(timeIntervalSince1970: 1_795_000_000))
+        let start = clock.now
+        let plans = await RenewBatchComposer.$assemblyClock.withValue({ clock.now }) {
+            await RenewBatchComposer.$assemblySleep.withValue({ clock.advance(TimeInterval($0.components.seconds)) }) {
+                await RenewBatchComposer.$assemblyDeadline.withValue(start.addingTimeInterval(RenewBatchComposer.assemblyBudget)) {
+                    await RenewBatchComposer.planCreates(network, engine: r.engine, walletID: T.wallet, cowCancels: [:], oneInchCancels: [:],
                                                          nonceQueue: nil, oneInchRecords: [])
+                }
+            }
+        }
+        #expect(clock.now.timeIntervalSince(start) == OneInchRoundReads.listRetryPause)
         #expect(plans.planned.isEmpty)
         // Auditoria 2 de 17/12/2026, item 2: o 429 (a chave esgotada por outros usuarios) nao recusa: as linhas ficam para a
         // confirmacao seguinte, e a tela diz que a 1inch esta limitando.

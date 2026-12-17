@@ -26,20 +26,31 @@ struct AuditRound2Tests {
         }
     }
 
-    static func assemble(_ rig: T.Rig, _ creates: [RenewCreate], deadline: Date) async throws -> RenewCreatePlans {
+    /// `clock`: the assembly reads the deadline on this clock (`RenewBatchComposer.assemblyClock`, as the driver passes
+    /// `deps.now`); nil, the wall clock.
+    static func assemble(_ rig: T.Rig, _ creates: [RenewCreate], deadline: Date, clock: RoundClock? = nil) async throws -> RenewCreatePlans {
         let network = RenewBatchNetworkPlan(chain: .base, account: try T.account, cowCancels: [], oneInchCancels: [], creates: creates, records: [])
-        return await RenewBatchComposer.$assemblyDeadline.withValue(deadline) {
-            await RenewBatchComposer.planCreates(network, engine: rig.engine, walletID: T.wallet, cowCancels: [:], oneInchCancels: [:],
-                                                 nonceQueue: nil, oneInchRecords: [])
+        let now: @Sendable () -> Date
+        if let clock { now = { clock.now } } else { now = { Date() } }
+        return await RenewBatchComposer.$assemblyClock.withValue(now) {
+            await RenewBatchComposer.$assemblyDeadline.withValue(deadline) {
+                await RenewBatchComposer.planCreates(network, engine: rig.engine, walletID: T.wallet, cowCancels: [:], oneInchCancels: [:],
+                                                     nonceQueue: nil, oneInchRecords: [])
+            }
         }
     }
+
+    /// The test's clock, far from the wall clock: nothing here may depend on how fast the machine runs.
+    static func fakeClock() -> RoundClock { RoundClock(Date(timeIntervalSince1970: 1_795_000_000)) }
 
     // MARK: Item 1
 
     /// Duas redes (dois motores, cada um com a sua 1inch de mentira), 50 linhas da 1inch em cada, 100 perguntas da taxa
-    /// diferentes, cada uma levando 60 ms (a vez real do lote e 1,5 s), e um prazo de montagem curto (o de 25 s, encolhido na
-    /// mesma proporcao). Fria, a montagem nao cabe no prazo e o bloco se divide; aquecida antes (o que a espera das provas faz),
-    /// cada rede monta as 50 num bloco so, sem nenhuma pergunta nova da taxa.
+    /// diferentes, cada uma levando 400 ms no relogio do teste (a vez real do lote e 1,5 s), e um prazo de montagem curto (3 s,
+    /// o de 25 s encolhido). Fria, a montagem nao cabe no prazo e o bloco se divide; aquecida antes (o que a espera das provas
+    /// faz), cada rede monta as 50 num bloco so, sem nenhuma pergunta nova da taxa. 17/12/2026: o tempo e so o do relogio do
+    /// teste (a pergunta da taxa o avanca); antes, o prazo era de relogio, e numa maquina carregada as 50 aquecidas passavam dos
+    /// 3 s so de CPU e se dividiam.
     @Test("Item 1: 100 linhas da 1inch em duas redes, aquecidas, num bloco so; frias, o bloco se divide e o resto fica para a seguinte")
     func warmAssemblesOneBlock() async throws {
         let budget: TimeInterval = 3
@@ -47,25 +58,30 @@ struct AuditRound2Tests {
         var coldDeferred = 0
         for offset in [0, 50] {
             let rig = try await T.rig(balance: F.amount * 200)
+            let clock = Self.fakeClock()
             await rig.chain.setFreshSlots(true)
-            await rig.oneInch.delayFee(.milliseconds(400))
+            await rig.oneInch.tickFee { clock.advance(0.4) }
+            let list = try Self.rows(50, offset: offset)
             let plans = try await OneInchFeeCache.$current.withValue(OneInchFeeCache()) {
-                try await Self.assemble(rig, try Self.rows(50, offset: offset), deadline: Date().addingTimeInterval(budget))
+                try await Self.assemble(rig, list, deadline: clock.now.addingTimeInterval(budget), clock: clock)
             }
             #expect(plans.refused.isEmpty, "\(plans.refused.map(\.reason))")
-            #expect(!plans.deferred.isEmpty)
+            #expect(!plans.deferred.isEmpty && !plans.planned.isEmpty)
             #expect(plans.planned.count + plans.deferred.count == 50)
+            // Slowness only defers: the one approval is the exact sum of the rows that were planned, never of the deferred.
+            let approvals = plans.planned.flatMap { RenewBatchDriver.approvals($0.plan) }
+            #expect(approvals.count == 1 && approvals.first?.amount == plans.planned.reduce(BigUInt()) { $0 + $1.create.amountIn })
             coldDeferred += plans.deferred.count
-            print("item 1, fria: \(plans.planned.count) montadas, \(plans.deferred.count) adiadas")
         }
         #expect(coldDeferred > 0)
 
         // Aquecida: o guardado do lote (`RenewBatchDriver.feeCache`) lido antes do toque, nas duas redes ao mesmo tempo.
         let cache = OneInchFeeCache()
         let rigs = [try await T.rig(balance: F.amount * 200), try await T.rig(balance: F.amount * 200)]
+        let clock = Self.fakeClock()
         for rig in rigs {
             await rig.chain.setFreshSlots(true)
-            await rig.oneInch.delayFee(.milliseconds(400))
+            await rig.oneInch.tickFee { clock.advance(0.4) }
         }
         let rows = [try Self.rows(50, offset: 0), try Self.rows(50, offset: 50)]
         let warmth = await OneInchFeeCache.$current.withValue(cache) {
@@ -78,11 +94,9 @@ struct AuditRound2Tests {
         #expect(warmth.map(\.asked) == [50, 50] && warmth.map(\.kept) == [50, 50] && warmth.allSatisfy { !$0.rateLimited })
         for (rig, list) in zip(rigs, rows) {
             let before = await rig.oneInch.feeCalls
-            let started = Date()
             let plans = try await OneInchFeeCache.$current.withValue(cache) {
-                try await Self.assemble(rig, list, deadline: Date().addingTimeInterval(budget))
+                try await Self.assemble(rig, list, deadline: clock.now.addingTimeInterval(budget), clock: clock)
             }
-            print("item 1, aquecida: \(plans.planned.count) montadas, \(plans.deferred.count) adiadas em \(Date().timeIntervalSince(started)) s")
             #expect(plans.refused.isEmpty == true && plans.deferred.count == 0 && plans.planned.count == 50,
                     "planned \(plans.planned.count) deferred \(plans.deferred.count) refused \(plans.refused.map(\.reason))")
             // Nenhuma pergunta nova da taxa no toque: as 50 vieram do guardado.
@@ -95,6 +109,29 @@ struct AuditRound2Tests {
         let again = await OneInchFeeCache.$current.withValue(cache) { await rigs[0].engine.warmOneInchFees(rows[0]) }
         #expect(again.kept == 50)
         #expect(await rigs[0].oneInch.feeCalls == 50)
+    }
+
+    /// 17/12/2026 (the load runs): a very slow phone or network, on the test's clock. Every `/fee-info` takes 30 s, past the
+    /// whole assembly budget (25 s) and its grace (15 s) at once, with the real constants. Slowness only defers: nothing is
+    /// refused, no row is lost, the one approval is the exact sum of the rows planned, and the deferred go to the next
+    /// confirmation.
+    @Test("Montagem muito lenta (cada taxa da 1inch em 30 s no relogio do teste): so adia; nada recusado, nenhuma linha perdida, a autorizacao e a soma das montadas")
+    func verySlowAssemblyOnlyDefers() async throws {
+        let rig = try await T.rig(balance: F.amount * 20)
+        let clock = Self.fakeClock()
+        await rig.chain.setFreshSlots(true)
+        await rig.oneInch.tickFee { clock.advance(30) }
+        let list = try Self.rows(10, offset: 200)
+        let plans = try await OneInchFeeCache.$current.withValue(OneInchFeeCache()) {
+            try await Self.assemble(rig, list, deadline: clock.now.addingTimeInterval(RenewBatchComposer.assemblyBudget), clock: clock)
+        }
+        #expect(plans.refused.isEmpty, "\(plans.refused.map(\.reason))")
+        #expect(!plans.rateLimited)
+        #expect(!plans.planned.isEmpty && !plans.deferred.isEmpty)
+        let planned = Set(plans.planned.map(\.create.rowID)), deferred = Set(plans.deferred.map(\.rowID))
+        #expect(planned.isDisjoint(with: deferred) && planned.union(deferred) == Set(list.map(\.rowID)))
+        let approvals = plans.planned.flatMap { RenewBatchDriver.approvals($0.plan) }
+        #expect(approvals.count == 1 && approvals.first?.amount == plans.planned.reduce(BigUInt()) { $0 + $1.create.amountIn })
     }
 
     @Test("Item 1: a pergunta em curso nao se repete (o aquecimento e a montagem juntos), e o guardado cobre a rodada (30 min)")

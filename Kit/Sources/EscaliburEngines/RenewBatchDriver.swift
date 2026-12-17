@@ -1592,10 +1592,15 @@ public struct RenewBatchDriver: Sendable {
         let wallet = walletID
         // Auditoria de 17/12/2026, M5: a montagem tem prazo (`RenewBatchComposer.assemblyBudget`); o que passar dele fica para a
         // confirmacao seguinte, como o que passa de `chunkSize` (`remaining` / `remainingExtras`).
-        let deadline = Date().addingTimeInterval(RenewBatchComposer.assemblyBudget)
+        // The deadline and its checks read the injected clock (`deps.now`), and the list retry pauses with `deps.sleep`.
+        let deadline = deps.now().addingTimeInterval(RenewBatchComposer.assemblyBudget)
         let plans = await OneInchFeeCache.$current.withValue(feeCache) {
-            await RenewBatchComposer.$assemblyDeadline.withValue(deadline) {
-                await network.planCreates(plan, walletID: wallet, cowCancels: cowCancels, oneInchCancels: oneInchCancels, nonceQueue: queue)
+            await RenewBatchComposer.$assemblyClock.withValue(deps.now) {
+                await RenewBatchComposer.$assemblySleep.withValue(deps.sleep) {
+                    await RenewBatchComposer.$assemblyDeadline.withValue(deadline) {
+                        await network.planCreates(plan, walletID: wallet, cowCancels: cowCancels, oneInchCancels: oneInchCancels, nonceQueue: queue)
+                    }
+                }
             }
         }
         for later in plans.deferred {

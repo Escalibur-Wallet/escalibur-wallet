@@ -63,9 +63,14 @@ public actor TradeAggregator {
     /// A hora que marca cada cotacao validada (`ValidatedTradeQuote.validatedAt`, de onde sai a validade de 60 s). No app,
     /// o relogio do sistema; os testes dao o deles, o mesmo do motor.
     let clock: @Sendable () -> Date
+    /// The wait behind the round deadlines (soft, hard, and the requote's): in the app, a real pause. Tests give their own, so
+    /// a loaded machine never turns a recorded answer into a timeout.
+    let deadlineSleep: @Sendable (Duration) async -> Void
 
-    public init(sources: [any TradeQuoteSource] = TradeAggregator.defaultSources(), clock: @escaping @Sendable () -> Date = { Date() }) {
+    public init(sources: [any TradeQuoteSource] = TradeAggregator.defaultSources(), clock: @escaping @Sendable () -> Date = { Date() },
+                deadlineSleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
         self.clock = clock
+        self.deadlineSleep = deadlineSleep
         self.sources = sources
         self.pool = ProviderPool(sources.map { Self.poolEntry($0.provider) })
     }
@@ -161,7 +166,8 @@ public actor TradeAggregator {
                 onSnapshot(Self.assemble(intent, results, active: activeProviders, failures: initialFailures, costs: costs, isFinal: false))
             }
         }
-        let outcomes = await Self.fanOut(active, request: request, market: market, soft: soft, hard: hard, waitForAll: true, onProgress: progress, clock: clock)
+        let outcomes = await Self.fanOut(active, request: request, market: market, soft: soft, hard: hard, waitForAll: true, onProgress: progress, clock: clock,
+                                          sleep: deadlineSleep)
         for (provider, result) in outcomes {
             switch result {
             case .success: await pool.reportSuccess(Self.poolEntry(provider))
@@ -214,7 +220,7 @@ public actor TradeAggregator {
         while true {
             let request = TradeQuoteRequest(intent: intent, gasPriceWei: gasPriceWei, pinnedToleranceE8: tolerance)
             do {
-                return try await Self.within(deadline, provider: provider) { [clock] in try await Self.validated(source, request: request, market: market, clock: clock) }
+                return try await Self.within(deadline, provider: provider, sleep: deadlineSleep) { [clock] in try await Self.validated(source, request: request, market: market, clock: clock) }
             } catch let miss as TradeShownMinimumMiss {
                 // A calldata dos routers locais ja saiu com o minimo mostrado: aqui a recotacao nao o alcanca.
                 guard attempt < Self.pinAttempts, !provider.quotedOnChain, let next = Self.pinTolerance(miss, intent: intent, previous: tolerance) else {
@@ -252,10 +258,12 @@ public actor TradeAggregator {
     }
 
     /// `work` ate o prazo; depois dele, `timedOut`.
-    static func within<T: Sendable>(_ deadline: Duration, provider: TradeProvider, _ work: @escaping @Sendable () async throws -> T) async throws -> T {
+    static func within<T: Sendable>(_ deadline: Duration, provider: TradeProvider,
+                                    sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+                                    _ work: @escaping @Sendable () async throws -> T) async throws -> T {
         try await withThrowingTaskGroup(of: T?.self) { group in
             group.addTask { try await work() }
-            group.addTask { try? await Task.sleep(for: deadline); return nil }
+            group.addTask { await sleep(deadline); return nil }
             defer { group.cancelAll() }
             guard let first = try await group.next(), let value = first else { throw TradeProviderError.timedOut(provider) }
             return value
@@ -322,15 +330,16 @@ public actor TradeAggregator {
     static func fanOut(
         _ sources: [any TradeQuoteSource], request: TradeQuoteRequest, market: TradeMarketReference,
         soft: Duration, hard: Duration, waitForAll: Bool,
-        onProgress: Progress?, clock: @escaping @Sendable () -> Date = { Date() }
+        onProgress: Progress?, clock: @escaping @Sendable () -> Date = { Date() },
+        sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     ) async -> [Outcome] {
         guard !sources.isEmpty else { return [] }
         return await withTaskGroup(of: Event.self) { group in
             for source in sources {
                 group.addTask { .result(source.provider, await fetch(source, request: request, market: market, clock: clock)) }
             }
-            group.addTask { try? await Task.sleep(for: soft); return .soft }
-            group.addTask { try? await Task.sleep(for: hard); return .hard }
+            group.addTask { await sleep(soft); return .soft }
+            group.addTask { await sleep(hard); return .hard }
 
             var results = [Outcome]()
             var softPassed = false
@@ -426,9 +435,10 @@ public actor TradeAggregator {
                 for share in shares {
                     guard let partial = try? intent.withAmount(intent.amountIn * BigUInt(share) / BigUInt(10_000)) else { continue }
                     let request = TradeQuoteRequest(intent: partial, gasPriceWei: costs.gasPriceWei)
-                    group.addTask { [clock] in
+                    group.addTask { [clock, deadlineSleep] in
                         let outcome = await Self.fanOut([source], request: request, market: .none, soft: Self.hardDeadline,
-                                                        hard: Self.hardDeadline, waitForAll: true, onProgress: nil, clock: clock)
+                                                        hard: Self.hardDeadline, waitForAll: true, onProgress: nil, clock: clock,
+                                                        sleep: deadlineSleep)
                         return (source.provider, share, try? outcome.first?.1.get())
                     }
                 }

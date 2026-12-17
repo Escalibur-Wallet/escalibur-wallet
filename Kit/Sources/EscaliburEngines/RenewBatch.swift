@@ -448,6 +448,11 @@ public enum RenewBatchComposer {
     public static let replanGrace: TimeInterval = 15
     /// O prazo da montagem em curso (o condutor o poe; nil: sem prazo).
     @TaskLocal static var assemblyDeadline: Date?
+    /// The clock the assembly deadline is read with (the driver sets `RenewBatchDependencies.now`), and the pause of the one
+    /// 1inch list retry (`RenewBatchDependencies.sleep`). Default: the wall clock. Tests drive both with a fake clock, so a
+    /// slow machine never changes what is deferred.
+    @TaskLocal static var assemblyClock: @Sendable () -> Date = { Date() }
+    @TaskLocal static var assemblySleep: @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// Quantas voltas, no maximo: cada recusa muda as somas das outras (a autorizacao exata), e a volta seguinte monta de novo
     /// sem a recusada.
     /// Revisao do lote (14/12/2026): eram 3, e com 50 ordens tres recusas individuais (as primeiras de um token, montadas uma a
@@ -688,11 +693,12 @@ public enum RenewBatchComposer {
         let requests = rest.map { request($0, batch($0, cowCovered: true, oneCovered: true, ahead: ahead, slots: slots)) }
         // M5: passado o prazo da montagem, a que ainda nao comecou nao e montada (fica para a confirmacao seguinte).
         let deadline = assemblyDeadline
+        let now = assemblyClock
         let restIDs = rest.map(\.rowID)
         let results = (try? await OrderedReads.run(count: rest.count, width: width) { index -> Result<SigningPlan, RenewPlanFailure>? in
-            if let deadline, Date() >= deadline, !keep.contains(restIDs[index]) { return nil }
+            if let deadline, now() >= deadline, !keep.contains(restIDs[index]) { return nil }
             // INFO iii: a ja montada (`keep`) tambem para, um pouco depois (as leituras dela estao guardadas).
-            if let deadline, Date() >= deadline.addingTimeInterval(replanGrace) { return nil }
+            if let deadline, now() >= deadline.addingTimeInterval(replanGrace) { return nil }
             guard let request = requests[index] else { return .failure(RenewPlanFailure(message: missingProof)) }
             do { return .success(try await engine.planLimitOrder(request)) } catch {
                 return .failure(RenewPlanFailure(message: error.localizedDescription))
@@ -773,10 +779,12 @@ actor OneInchRoundReads {
         // Auditoria 2 de 17/12/2026, item 2: a lista e a leitura de que todas as ordens da 1inch da volta dependem. Um 429 (a
         // chave esgotada por outros usuarios) tem UMA nova tentativa, `listRetryPause` depois, se o prazo da montagem deixa.
         let deadline = RenewBatchComposer.assemblyDeadline
+        let now = RenewBatchComposer.assemblyClock, sleep = RenewBatchComposer.assemblySleep
         let task = lists[key] ?? Task {
             do { return try await read() } catch where RenewWaitReason.isRateLimit(error) {
-                guard deadline.map({ Date().addingTimeInterval(Self.listRetryPause) < $0 }) ?? true else { throw error }
-                try await Task.sleep(nanoseconds: UInt64(Self.listRetryPause * 1_000_000_000))
+                guard deadline.map({ now().addingTimeInterval(Self.listRetryPause) < $0 }) ?? true else { throw error }
+                await sleep(.milliseconds(Int64(Self.listRetryPause * 1_000)))
+                try Task.checkCancellation()
                 return try await read()
             }
         }

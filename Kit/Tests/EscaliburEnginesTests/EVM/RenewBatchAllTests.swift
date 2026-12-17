@@ -100,8 +100,8 @@ struct RenewBatchAllTests {
                 return .signed(map)
             }
         }
-        let fake = D.FakeNetwork(s: base, account: account)
-        let second = OtherNetwork(inner: D.FakeNetwork(s: other, account: account), chain: .arbitrum, prepareFails: otherFails)
+        let fake = D.FakeNetwork(s: base, account: account, clock: clock)
+        let second = OtherNetwork(inner: D.FakeNetwork(s: other, account: account, clock: clock), chain: .arbitrum, prepareFails: otherFails)
         return Rig(base: base, other: other, store: store, clock: clock, confirmations: confirmations,
                    driver: RenewBatchDriver(walletID: B.wallet, deps: deps, networks: [fake, second]))
     }
@@ -560,7 +560,7 @@ struct RenewBatchAllTests {
             recordNonces: { _, _ in await store.noted() }, nonceQueue: { _ in nil }, afterCancelled: { await store.cancelled($0) },
             afterCreated: { await store.didCreate($0) }, now: { clock.now }, sleep: { clock.advance(TimeInterval($0.components.seconds)) })
         deps.signAll = { _ in .signed([:]) }
-        let expiring = RenewBatchDriver(walletID: B.wallet, deps: deps, networks: [D.FakeNetwork(s: q.s, account: account)])
+        let expiring = RenewBatchDriver(walletID: B.wallet, deps: deps, networks: [D.FakeNetwork(s: q.s, account: account, clock: clock)])
         // O caminho do app (`RenewAllRunner.confirmCreate` e `nextRound`): o bloco mostrado, a remontagem so das linhas dele no
         // toque, e o resto da rede (`remaining` da montagem) carregado para o bloco seguinte.
         let chain = Chain.base.id
@@ -680,8 +680,8 @@ struct RenewBatchAllTests {
             return .signed([first.id: items])
         }
         let driver = RenewBatchDriver(walletID: B.wallet, deps: deps, networks: [
-            D.FakeNetwork(s: base, account: account),
-            OtherNetwork(inner: D.FakeNetwork(s: other, account: account), chain: .arbitrum),
+            D.FakeNetwork(s: base, account: account, clock: clock),
+            OtherNetwork(inner: D.FakeNetwork(s: other, account: account, clock: clock), chain: .arbitrum),
         ])
         let plan = try Self.plan(.cow)
         let prep = await driver.prepareCancelAll(plan)
@@ -705,8 +705,8 @@ struct RenewBatchAllTests {
             return .signed([plans[0].id: first, plans[1].id: second + [extra]])
         }
         let mixed = RenewBatchDriver(walletID: B.wallet, deps: partial, networks: [
-            D.FakeNetwork(s: D.Script(), account: account),
-            OtherNetwork(inner: D.FakeNetwork(s: D.Script(), account: account), chain: .arbitrum),
+            D.FakeNetwork(s: D.Script(), account: account, clock: clock),
+            OtherNetwork(inner: D.FakeNetwork(s: D.Script(), account: account, clock: clock), chain: .arbitrum),
         ])
         let mixedPrep = await mixed.prepareCancelAll(plan)
         let mixedRun = await mixed.executeCancelAll(mixedPrep)
@@ -719,7 +719,7 @@ struct RenewBatchAllTests {
         // Uma assinatura com o numero errado de transacoes nao sai.
         var odd = deps
         odd.signAll = { plans in .signed(Dictionary(uniqueKeysWithValues: plans.map { ($0.id, []) })) }
-        let strict = RenewBatchDriver(walletID: B.wallet, deps: odd, networks: [D.FakeNetwork(s: D.Script(), account: account)])
+        let strict = RenewBatchDriver(walletID: B.wallet, deps: odd, networks: [D.FakeNetwork(s: D.Script(), account: account, clock: clock)])
         let single = RenewBatchPlan(networks: [plan.networks[0]], skipped: [])
         // Auditoria de 16/12/2026: e com o motivo de verdade, nao "venceu" (a tela voltava a revisao sem fim).
         guard case .notSigned(let text) = await strict.executeCancelAll(await strict.prepareCancelAll(single)),
@@ -727,7 +727,7 @@ struct RenewBatchAllTests {
         // Nada assinado (todos vencidos antes da chave): continua `expired`.
         var none = deps
         none.signAll = { _ in .signed([:]) }
-        let empty = RenewBatchDriver(walletID: B.wallet, deps: none, networks: [D.FakeNetwork(s: D.Script(), account: account)])
+        let empty = RenewBatchDriver(walletID: B.wallet, deps: none, networks: [D.FakeNetwork(s: D.Script(), account: account, clock: clock)])
         guard case .expired = await empty.executeCancelAll(await empty.prepareCancelAll(single)) else { Issue.record("vazio sem expired"); return }
     }
 
@@ -763,8 +763,8 @@ struct RenewBatchAllTests {
             return .signed(map)
         }
         let driver = RenewBatchDriver(walletID: B.wallet, deps: deps, networks: [
-            D.FakeNetwork(s: base, account: account),
-            OtherNetwork(inner: D.FakeNetwork(s: other, account: account), chain: .arbitrum),
+            D.FakeNetwork(s: base, account: account, clock: clock),
+            OtherNetwork(inner: D.FakeNetwork(s: other, account: account, clock: clock), chain: .arbitrum),
         ])
         let plan = try Self.plan(.both)
         guard case .done(let results) = await driver.executeCancelAll(await driver.prepareCancelAll(plan)) else { Issue.record("nao saiu"); return }
@@ -817,7 +817,7 @@ struct RenewBatchAllTests {
             },
             sign: { await store.signed($0) }, recordNonces: { _, _ in }, nonceQueue: { _ in nil }, afterCancelled: { _ in },
             afterCreated: { _ in }, now: { clock.now }, sleep: { clock.advance(TimeInterval($0.components.seconds)) })
-        let driver = RenewBatchDriver(walletID: B.wallet, deps: deps, networks: [D.FakeNetwork(s: base, account: account)])
+        let driver = RenewBatchDriver(walletID: B.wallet, deps: deps, networks: [D.FakeNetwork(s: base, account: account, clock: clock)])
         let network = try Self.plan(.cow).networks[0]
         guard case .sent = await driver.executeCancel(try #require(try await driver.prepareCancel(network))) else { Issue.record("nao saiu"); return }
         let old = try #require(D.olds(network).first)

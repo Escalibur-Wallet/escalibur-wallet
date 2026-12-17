@@ -639,6 +639,9 @@ actor FakeOneInch: EVMOneInchService {
     /// Auditoria 2 (17/12/2026): o tempo de cada `/fee-info` (a vez do lote na chave real e 1,5 s).
     private var feeDelay: Duration?
     func delayFee(_ delay: Duration?) { feeDelay = delay }
+    /// The time of each `/fee-info` on the test's clock (in place of a real pause): `tick` runs on every call.
+    private var feeTick: (@Sendable () -> Void)?
+    func tickFee(_ tick: (@Sendable () -> Void)?) { feeTick = tick }
     /// As primeiras `count` chamadas da taxa falham com 429 (a chave esgotada por outros).
     private var feeLimitedLeft = 0
     func limitFee(_ count: Int) { feeLimitedLeft = count }
@@ -647,6 +650,7 @@ actor FakeOneInch: EVMOneInchService {
     func feeTerms(chain: Chain, makerAsset: EVMAddress, takerAsset: EVMAddress, makingAmount: BigUInt, takingAmount: BigUInt) async throws -> OneInchFeeTerms {
         feeCalls += 1
         if let feeDelay { try await Task.sleep(for: feeDelay) }
+        feeTick?()
         if let feeFailure { throw feeFailure }
         if feeLimitedLeft > 0 {
             feeLimitedLeft -= 1
