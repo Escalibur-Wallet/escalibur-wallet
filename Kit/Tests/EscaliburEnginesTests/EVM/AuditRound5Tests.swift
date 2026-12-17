@@ -26,13 +26,15 @@ struct AuditRound5Tests {
         return try EVMEngineSupport.pairs(try EVMTestAccounts.sign(plan), transactions)
     }
 
-    /// The Base reader with the recorded chain id; `refuse` is the raw transaction every operator refuses.
-    static func reader(refusing refuse: SignedTransaction? = nil) throws -> EVMReader {
+    /// The Base reader with the recorded chain id; `refuse` is the raw transaction no operator takes: the connection drops
+    /// (`offline`, the fate unknown), or, with `definitely`, every operator answers that the account lacks the funds.
+    static func reader(refusing refuse: SignedTransaction? = nil, definitely: Bool = false) throws -> EVMReader {
         let transport = try H.baseTransport()
         let refused = refuse.map { Hex.encode($0.raw, prefix: true).lowercased() }
         transport.prepend { call in
             if call.method == "eth_sendRawTransaction", let refused, (call.params.first as? String)?.lowercased() == refused {
-                throw HTTPClient.Failure.offline
+                guard definitely else { throw HTTPClient.Failure.offline }
+                return Data(#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"insufficient funds for gas * price + value"}}"#.utf8)
             }
             return nil
         }
@@ -116,11 +118,49 @@ struct AuditRound5Tests {
         }
     }
 
-    @Test("L-3: o autorizar que nao sai depois do zerar diz que a autorizacao ficou zerada, com texto proprio")
+    @Test("A-I1: o zerar que uma tentativa anterior ja entregou leva o par sem as travas; o que nunca saiu para na trava")
+    func handedResetSkipsTheGates() async throws {
+        let relayer = CoWProtocol.vaultRelayer
+        let ordered = try Self.ordered([try Self.approve(relayer, 0, nonce: 5), try Self.approve(relayer, 7, nonce: 6)])
+        let reader = try Self.reader()
+        let ledger = EVMBroadcastLedger()
+        // Nenhuma tentativa antes: a trava segura o zerar.
+        await #expect(throws: EVMBroadcastStopped.self) {
+            _ = try await EVMEngineSupport.broadcast(ordered, chain: .base, route: .publicMempool, reader: reader,
+                                                     gate: { false }, mayPost: { false }, ledger: ledger)
+        }
+        // A tentativa anterior entregou o zerar: o reenvio do par sai inteiro, mesmo com a trava fechada.
+        await ledger.note(ordered[0].1.id)
+        let ids = try await EVMEngineSupport.broadcast(ordered, chain: .base, route: .publicMempool, reader: reader,
+                                                       gate: { false }, mayPost: { false }, ledger: ledger)
+        #expect(ids.count == 2)
+        // O zerar entregue antes seguido de uma transacao que nao completa o par (outro token): a trava segura as duas.
+        let other = try Self.ordered([try Self.approve(relayer, 0, nonce: 5), try Self.approve(relayer, 7, nonce: 6, token: F.usdcToken.contract)])
+        let otherLedger = EVMBroadcastLedger()
+        await otherLedger.note(other[0].1.id)
+        await #expect(throws: EVMBroadcastStopped.self) {
+            _ = try await EVMEngineSupport.broadcast(other, chain: .base, route: .publicMempool, reader: reader,
+                                                     gate: { false }, ledger: otherLedger)
+        }
+    }
+
+    @Test("L-3 e A-I2: o autorizar recusado depois do zerar diz que a autorizacao ficou zerada; o de destino incerto, que parte saiu")
     func failedSetSaysAllowanceIsZero() async throws {
         let relayer = CoWProtocol.vaultRelayer
         let ordered = try Self.ordered([try Self.approve(relayer, 0, nonce: 5), try Self.approve(relayer, 7, nonce: 6)])
-        let reader = try Self.reader(refusing: ordered[1].1)
+        // A conexao caiu no autorizar: ele pode ter saido, e a autorizacao pode nao estar zerada. Nunca "ficou zerada".
+        let unsure = try Self.reader(refusing: ordered[1].1)
+        await #expect(throws: EVMEngineFailure.partialBroadcast) {
+            _ = try await EVMEngineSupport.broadcast(ordered, chain: .base, route: .publicMempool, reader: unsure)
+        }
+        await #expect(throws: EVMEngineFailure.partialBroadcast) {
+            _ = try await EVMEngineSupport.broadcast([ordered[1]], chain: .base, route: .publicMempool, reader: unsure, landed: ordered[0].0)
+        }
+        #expect(EVMEngineSupport.definitelyRefused(ReaderError.broadcastRejected(.underpriced, code: "-32000")))
+        #expect(EVMEngineSupport.definitelyRefused(HTTPClient.Failure.status(429)))
+        #expect(!EVMEngineSupport.definitelyRefused(HTTPClient.Failure.timeout) && !EVMEngineSupport.definitelyRefused(HTTPClient.Failure.offline))
+        // Todos os operadores recusaram o autorizar: a autorizacao ficou zerada, com certeza.
+        let reader = try Self.reader(refusing: ordered[1].1, definitely: true)
         await #expect(throws: EVMEngineFailure.allowanceResetOnly) {
             _ = try await EVMEngineSupport.broadcast(ordered, chain: .base, route: .publicMempool, reader: reader)
         }

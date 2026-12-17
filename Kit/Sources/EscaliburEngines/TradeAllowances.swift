@@ -12,41 +12,14 @@ public struct TradeAllowance: Sendable, Equatable, Identifiable {
     public let spenderName: String
     public let amount: BigUInt
 
-    public init(asset: Asset, spender: EVMAddress, spenderName: String, amount: BigUInt, keep: BigUInt = 0, restore: Bool = false) {
+    public init(asset: Asset, spender: EVMAddress, spenderName: String, amount: BigUInt) {
         self.asset = asset
         self.spender = spender
         self.spenderName = spenderName
         self.amount = amount
-        self.keep = keep
-        self.restore = restore
     }
-
-    /// C3 (B3, 08/12/2026): the `approve(spender, keep)` back up to what the open orders use, EXACT, only for the CoW
-    /// VaultRelayer and the 1inch router (`matches`).
-    public var restore = false
-
-    /// O que fica autorizado depois: zero na retirada; na reducao (08/12/2026), a soma do que as ordens abertas daquele
-    /// livro ainda vendem. Nunca abaixo disso.
-    public var keep: BigUInt = 0
 
     /// "ilimitada" a partir de 2^255; senao o valor e o simbolo.
-    /// A conferencia da tela (iOS e Android) do plano da retirada ou da reducao: so `approve` ao contrato do token pedido, sem
-    /// valor; `approve(spender, keep)`, e no token que exige zerar antes (USDT) reduzindo, `approve(spender, 0)` antes, nonces
-    /// seguidos (08/12/2026).
-    public func matches(_ plan: SigningPlan) -> Bool {
-        guard plan.review.kind == .revoke, case .token(let contract) = asset.kind, let token = try? EVMAddress(contract) else { return false }
-        let transactions = plan.transactions.compactMap { $0 as? EVMTransaction }
-        guard transactions.count == plan.transactions.count, transactions.allSatisfy({ $0.to == token && $0.value.isZero }) else { return false }
-        if restore, keep.isZero || ![CoWProtocol.vaultRelayer, OneInchProtocol.router].contains(spender) { return false }
-        let zeroFirst = !restore && !keep.isZero && EVMPlanner.requiresZeroFirstApproval(chainID: plan.chain.evmChainID, contract: token)
-        let expected = (zeroFirst ? [ERC20.approve(spender: spender, amount: 0)] : []) + [ERC20.approve(spender: spender, amount: keep)]
-        guard transactions.map(\.data) == expected else { return false }
-        return zip(transactions, transactions.dropFirst()).allSatisfy { $1.nonce == $0.nonce + 1 }
-    }
-
-    /// O que fica autorizado na reducao, como a tela mostra.
-    public var keepText: String { TradeAllowance(asset: asset, spender: spender, spenderName: spenderName, amount: keep).amountText }
-
     public var amountText: String {
         guard case .token(let contract) = asset.kind, let address = try? EVMAddress(contract),
               let chain = Chain.all.first(where: { $0.id == asset.chainID }), let decimals = UInt8(exactly: asset.decimals)

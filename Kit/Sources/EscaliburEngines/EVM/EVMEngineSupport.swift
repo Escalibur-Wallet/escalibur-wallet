@@ -269,14 +269,25 @@ enum EVMEngineSupport {
     /// book stopped filling). `landed`:
     /// the transaction just before `ordered[0]` when it already went out in an earlier attempt (the resend skips what
     /// confirmed). If the set then fails to go out, `EVMEngineFailure.allowanceResetOnly` says the allowance is zero.
+    ///
+    /// Audit of 17/12/2026, A-I1: the reset at `ordered[0]` that `ledger` says an earlier attempt already handed to a
+    /// broadcast may be out (or mined) already: it and its set skip the gates too, as with `landed`, so a lock between the two
+    /// attempts never leaves the allowance at zero. A-I2: `allowanceResetOnly` only when the set was definitely refused
+    /// (`definitelyRefused`); a set whose fate is unknown (timeout, dropped connection) is `partialBroadcast`, which sends the
+    /// owner to the Activity instead of saying the allowance is zero.
     static func broadcast(
         _ ordered: [(EVMTransaction, SignedTransaction)], chain: Chain, route: EVMBroadcastRoute, reader: EVMReader,
         beforeEach: (Int) -> Void = { _ in }, gate: (@Sendable () async -> Bool)? = nil,
         mayPost: (@Sendable () async -> Bool)? = nil, ledger: EVMBroadcastLedger? = nil, landed: EVMTransaction? = nil
     ) async throws -> [String] {
         var ids = [String]()
+        var resetHanded = false
+        if ordered.count > 1, Self.completesReset(ordered[1].0, after: ordered[0].0), let ledger {
+            resetHanded = await ledger.neverHanded([ordered[0].1.id]).isEmpty
+        }
         for (index, (transaction, signed)) in ordered.enumerated() {
             let completesReset = Self.completesReset(transaction, after: index > 0 ? ordered[index - 1].0 : landed)
+                || (index == 0 && resetHanded)
             if !completesReset, let gate, !(await gate()) {
                 throw EVMBroadcastStopped(sent: ids, unsent: ordered[index...].map(\.1.id))
             }
@@ -296,13 +307,25 @@ enum EVMEngineSupport {
                     ids.append(local)
                     continue
                 }
-                if completesReset { throw EVMEngineFailure.allowanceResetOnly }
+                if completesReset, index > 0 || landed != nil {
+                    throw Self.definitelyRefused(error) ? EVMEngineFailure.allowanceResetOnly : EVMEngineFailure.partialBroadcast
+                }
                 if ids.isEmpty { throw error }
                 throw EVMEngineFailure.partialBroadcast
             }
             ids.append(local)
         }
         return ids
+    }
+
+    /// The broadcast was refused for sure: every operator that answered refused it (`ReaderError.broadcastRejected`), or none
+    /// even took the request (429, 403). A timeout, a dropped connection or a 5xx may have passed the bytes on.
+    static func definitelyRefused(_ error: Error) -> Bool {
+        if case ReaderError.broadcastRejected = error { return true }
+        switch error as? HTTPClient.Failure {
+        case .status(429), .status(403): return true
+        default: return false
+        }
     }
 
     /// L-3 (17/12/2026): `transaction` is the `approve(spender, N)`, N above zero, that completes `previous`, the

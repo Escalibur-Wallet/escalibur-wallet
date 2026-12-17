@@ -279,23 +279,6 @@ struct TradeGroupedReadTests {
         #expect(try await near.accountReadings(chain: .arbitrum, owner: Self.owner, token: nil, spender: nil, permit2Spender: nil).count == 2)
     }
 
-    // MARK: B5, a retirada simulada zera a autorizacao
-
-    @Test("B5: a simulacao da retirada le a allowance depois do approve(0) e exige zero")
-    func revokeProbe() async throws {
-        let (reader, hosts) = await Self.reader()
-        let data = ERC20.approve(spender: Self.spender, amount: 0)
-        GroupedStub.set([:])
-        #expect(try await reader.revokeGas(chain: .base, owner: Self.owner, token: Self.token, spender: Self.spender, data: data) == 0x6f54)
-        // O token cujo approve "da certo" sem zerar: a retirada nao e montada.
-        var nodes = [String: GroupedStub.Node]()
-        for host in hosts { nodes[host] = .init(allowanceAfterRevoke: 40) }
-        GroupedStub.set(nodes)
-        await #expect(throws: TradeStateError.badResponse("a retirada nao deixa a autorizacao no valor pedido")) {
-            _ = try await reader.revokeGas(chain: .base, owner: Self.owner, token: Self.token, spender: Self.spender, data: data)
-        }
-    }
-
     // MARK: A espera do `collect`
 
     @Test("Sem fonte que falhou para repetir, a leitura que nao fecha falha na hora, sem as pausas de 0,5, 1,5 e 3 s")

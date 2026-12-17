@@ -428,34 +428,6 @@ public actor TradeStateReader {
         error.code == 3 || error.message.lowercased().contains("revert")
     }
 
-    /// O gas do `approve(spender, 0)` da retirada. Com simulacao na rede, a sonda `allowance(dono, spender)` vai logo
-    /// depois, no mesmo bloco simulado, e tem de devolver zero nas duas fontes: antes a simulacao so media o gas, e o token
-    /// cujo `approve` devolve sucesso sem zerar passava, com a taxa paga por nada (B5, 08/12/2026). Sem simulacao na rede
-    /// (`eth_estimateGas`, chamada a chamada), so o gas, como antes.
-    func revokeGas(chain: Chain, owner: EVMAddress, token: EVMAddress, spender: EVMAddress, data: [UInt8], keep: BigUInt = 0,
-                   restore: Bool = false) async throws -> UInt64 {
-        let approve = TradeSimulationRequest.Call(from: owner, to: token, value: 0, data: data)
-        guard (Endpoints.tradeSimulation[chain.id] ?? []).count >= 2 else { return try await gasUsed(chain: chain, calls: [approve]).first ?? 0 }
-        // O USDT reduzindo para outro valor: zerar antes, na mesma simulacao, e a sonda depois das duas. Na volta (C3), uma so.
-        let zeroFirst = !restore && !keep.isZero && EVMPlanner.requiresZeroFirstApproval(chainID: chain.evmChainID, contract: token)
-        let reset = TradeSimulationRequest.Call(from: owner, to: token, value: 0, data: ERC20.approve(spender: spender, amount: 0))
-        let probe = TradeSimulationRequest.Call(from: owner, to: token, value: 0, data: ERC20.allowance(owner: owner, spender: spender))
-        let calls = zeroFirst ? [reset, approve, probe] : [approve, probe]
-        let simulations = try await simulate(chain: chain, calls: calls)
-        for simulation in simulations {
-            guard simulation.calls.count == calls.count, simulation.calls.allSatisfy(\.success) else { throw TradeStateError.badResponse("simulacao reverteu") }
-            // A autorizacao final: zero na retirada, ou exatamente o que as ordens abertas usam na reducao.
-            guard let left = try? ERC20.decodeUInt256(simulation.calls[calls.count - 1].returnData), left == keep else {
-                throw TradeStateError.badResponse("a retirada nao deixa a autorizacao no valor pedido")
-            }
-        }
-        guard let gas = TradeGasAgreement.agreed(simulations.map { $0.calls.dropLast().map(\.gasUsed).max() ?? 0 },
-                                                 operators: simulations.map(\.operators).max() ?? 3) else {
-            throw TradeStateError.sourcesDisagree("gas da simulacao")
-        }
-        return gas
-    }
-
     /// O nonce pending de duas fontes.
     func pendingNonces(chain: Chain, owner: EVMAddress) async throws -> [UInt64] {
         let ownerValue = Self.address(owner)
