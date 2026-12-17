@@ -794,7 +794,9 @@ extension EVMTradeEngine {
             },
             cancelOutcome: { chain, owner, twin in
                 await DualLimitTwinWatch.proof(twin, chain: chain, owner: owner) { hash, tx, base in
-                    try await services.oneInchChain.oneInchCancelOutcome(chain: chain, owner: owner, orderHash: hash, transaction: tx, base: base)
+                    // F3 (16/12/2026): as marcas permanentes so com o bloco definitivo pela politica de antes.
+                    try await services.oneInchChain.oneInchCancelOutcome(chain: chain, owner: owner, orderHash: hash, transaction: tx, base: base,
+                                                                         final: true)
                 }
             },
             // A faixa so com o bit 0: executada so com o `OrderFilled` desta ordem achado nas duas fontes.
@@ -805,7 +807,8 @@ extension EVMTradeEngine {
             // A da CoW cancelada na rede pelo dono: a prova de que nenhum `Trade` dela veio antes do `invalidateOrder`.
             cowCancelOutcome: { chain, owner, twin in
                 guard let uid = twin.cowUIDBytes, let tx = twin.cowCancelTx, let base = twin.cowCancelBase else { return nil }
-                switch try? await services.chainState.cowCancelOutcome(chain: chain, owner: owner, uid: uid, transaction: tx, base: base) {
+                switch try? await services.chainState.cowCancelOutcome(chain: chain, owner: owner, uid: uid, transaction: tx, base: base,
+                                                                         final: true) {
                 case .cancelledFirst?: return .cancelledFirst
                 case .filledFirst?: return .filledFirst
                 case .pendingFinality?, nil: return nil

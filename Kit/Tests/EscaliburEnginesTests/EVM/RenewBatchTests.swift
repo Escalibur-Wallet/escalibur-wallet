@@ -155,13 +155,13 @@ struct RenewBatchTests {
         return (r, uid, CoWCancelReference(offchainUID: uid, acceptedAt: Date(timeIntervalSince1970: 1_000)))
     }
 
-    @Test("Fora da cadeia: prova com a API cancelada, o bloco definitivo 5 min depois do aceite e nada alem do mostrado")
+    @Test("Fora da cadeia (regra de 16/12/2026): prova com o aceite, a API cancelada e nada alem do mostrado agora; sem folga nem bloco definitivo")
     func offchainProved() async throws {
         let (r, _, cancel) = try await Self.offchainRig(shown: 7)
         let account = try Self.account
         #expect(try await r.engine.requireCoWCancelled(account: account, cancel: cancel, shownSold: 7) == .proved(provedNow: true))
-        // A folga pedida a rede: o aceite mais 5 minutos.
-        #expect(await r.state.finalFillReads == [1_000 + 300])
+        // Nada de bloco definitivo nem de folga: a leitura de antes nao e mais pedida.
+        #expect(await r.state.finalFillReads.isEmpty)
         // Nunca passa pela prova da rede de sempre (`invalidateOrder`).
         let outcomeReads = await r.state.cowOutcomeReads, baseReads = await r.state.cowBaseReads
         #expect(outcomeReads == 0 && baseReads == 0)
@@ -199,38 +199,29 @@ struct RenewBatchTests {
             await r.cow.setStatus(try T.status(uid: uid, status: .cancelled, invalidated: true, executedSell: 1))
             await refuses(r, cancel, EVMTradeEngine.cowExecutedBeforeCancel, "API executou")
         }
-        // O bloco definitivo executou alem do mostrado.
-        do {
-            let (r, _, cancel) = try await Self.offchainRig()
-            await r.state.setFinalFill(CoWFinalFill(filled: 1, block: 500, timestamp: 2_000))
-            await refuses(r, cancel, EVMTradeEngine.cowExecutedBeforeCancel, "bloco definitivo executou")
-        }
-        // O bloco definitivo no maximo (uma `invalidateOrder` por fora apaga o que houve): nada se prova.
-        do {
-            let (r, _, cancel) = try await Self.offchainRig()
-            await r.state.setFinalFill(CoWFinalFill(filled: .uint256Max, block: 500, timestamp: 2_000))
-            await refuses(r, cancel, EVMTradeEngine.cowCancelUnproven, "maximo")
-        }
-        // A leitura de agora executou depois do bloco definitivo.
+        // A leitura de agora executou alem do mostrado.
         do {
             let (r, uid, cancel) = try await Self.offchainRig()
             await r.state.setFilled("0x" + Hex.encode(uid), 1)
             await refuses(r, cancel, EVMTradeEngine.cowExecutedBeforeCancel, "agora executou")
         }
-        // As fontes discordam no bloco definitivo, ou na leitura de agora.
+        // A leitura de agora no maximo (uma `invalidateOrder` por fora apaga o que houve): nada se prova.
         do {
-            let (r, _, cancel) = try await Self.offchainRig()
-            await r.state.setFinalFill(nil)
-            await waits(r, cancel, "fontes discordam (definitivo)")
+            let (r, uid, cancel) = try await Self.offchainRig()
+            await r.state.setFilled("0x" + Hex.encode(uid), .uint256Max)
+            await refuses(r, cancel, EVMTradeEngine.cowCancelUnproven, "maximo")
+        }
+        // As fontes discordam na leitura de agora: espera.
+        do {
             let (q, _, other) = try await Self.offchainRig()
             await q.state.setFilledDisagrees(true)
             await waits(q, other, "fontes discordam (agora)")
         }
-        // O bloco definitivo ainda e anterior a folga (nao definitivo o bastante, ou a folga nao passou): espera.
+        // Regra de 16/12/2026: o bloco definitivo nem e lido; ainda "anterior a folga" (o de antes), a prova sai.
         for timestamp in [UInt64(1_000), 1_299] {
             let (r, _, cancel) = try await Self.offchainRig()
             await r.state.setFinalFill(CoWFinalFill(filled: 0, block: 500, timestamp: timestamp))
-            #expect(try await r.engine.requireCoWCancelled(account: account, cancel: cancel, shownSold: 0) == .waitingFinality)
+            #expect(try await r.engine.requireCoWCancelled(account: account, cancel: cancel, shownSold: 0) == .proved(provedNow: true))
         }
         // A troca: espera enquanto a folga nao passa, e fica pronta depois. Sem transacao: nada de status de transacao.
         do {
@@ -242,10 +233,13 @@ struct RenewBatchTests {
             list = LimitReplacements.updatingCoWOffchainCancel(oldOrderID: old.id, acceptedAt: try #require(cancel.offchainAcceptedAt), in: list)
             #expect(list[0].replacement?.cowCancel == cancel)
             let never: @Sendable (String) async -> TransferStatus? = { _ in Issue.record("sem transacao"); return nil }
+            // Regra de 16/12/2026: pronta logo, sem a folga de 5 minutos.
             await r.state.setFinalFill(CoWFinalFill(filled: 0, block: 500, timestamp: 1_100))
-            #expect(await CancellationWait.replacementState(list[0], engine: r.engine, account: account, chain: .base, transactionStatus: never) == .waiting)
-            await r.state.setFinalFill(CoWFinalFill(filled: 0, block: 600, timestamp: 1_400))
             #expect(await CancellationWait.replacementState(list[0], engine: r.engine, account: account, chain: .base, transactionStatus: never) == .ready)
+            // A API ainda sem o cancelamento: espera (e nunca sai por isso, nem passadas as 3 h).
+            await r.cow.setStatus(try T.status(uid: uid, status: .open, invalidated: false))
+            #expect(await CancellationWait.replacementState(list[0], engine: r.engine, account: account, chain: .base,
+                                                            now: Date().addingTimeInterval(4 * 3_600), transactionStatus: never) == .waiting)
             // A hora gravada nunca volta para antes.
             let earlier = LimitReplacements.updatingCoWOffchainCancel(oldOrderID: old.id, acceptedAt: Date(timeIntervalSince1970: 10), in: list)
             #expect(earlier[0].replacement?.cowCancelOffchainAt == Date(timeIntervalSince1970: 1_000))

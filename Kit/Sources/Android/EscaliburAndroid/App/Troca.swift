@@ -84,6 +84,13 @@ final class Troca: @unchecked Sendable {
     /// Uma so, e so os dados da ordem (nenhuma chave): sai ao retomar, ao editar outra ordem e ao apagar tudo.
     nonisolated(unsafe) private static var edicaoSuspensa: Troca?
 
+    /// Auditoria de 16/12/2026, P1: as antigas que uma troca de uma ordem (editar, renovar, retomar) esta cancelando ou
+    /// trocando agora. O "Renovar todas" nao adota estas.
+    static func antigasEmCurso() -> Set<String> {
+        let telas = [aba] + travaDasOutras.withLock { Array(outras.values) } + [edicaoSuspensa].compactMap { $0 }
+        return Set(telas.compactMap { troca in troca.trava.withLock { troca.cancelarAntes?.ordem.id.lowercased() } })
+    }
+
     /// Alguma troca (a da aba, ou de editar e cancelar ordem) em revisao, enviando ou sem resposta.
     static var algumaCritica: Bool {
         ([aba] + travaDasOutras.withLock { Array(outras.values) }).contains { $0.critica }
@@ -1524,7 +1531,10 @@ final class Troca: @unchecked Sendable {
                     if let transacao = referencia?.transaction, referencia?.proved != true {
                         _ = await CancellationWait.untilConfirmed(transacao, chain: rede)
                     }
-                    _ = try await motor.requireOneInchClosed(account: conta, slot: gemea.oneInchSlot, cancel: referencia)
+                    // So conferencia (re-auditoria de 16/12/2026, N5): nada aqui grava a marca `proved`. O Android nao tem a
+                    // carteira fria: a espera e a da quente (`strictFinality` falso).
+                    _ = try await motor.requireOneInchClosed(account: conta, slot: gemea.oneInchSlot, cancel: referencia,
+                                                             options: CancelProofOptions(strictFinality: false, stampProved: false))
                 }
                 novo = try await motor.planCancel(ordem, walletID: carteira.id, account: conta, via: via,
                                                   nonceQueue: await filaAgora(depoisDeEspera: primeiroPasso))
@@ -3951,6 +3961,9 @@ extension Troca {
         case "ordens.retrato":
             RenovacaoEmLote.fecharSemTela()
             return try Nucleo.json(Ordens.shared.retrato())
+        case "ordens.dispensarSolta":
+            if let id = pedido["id"]?.stringValue { try Ordens.dispensarSolta(id) }
+            return try Nucleo.json(Ordens.shared.retrato())
         case "ordens.esquecerSobra":
             if let id = pedido["id"]?.stringValue { Ordens.shared.esquecerSobra(id) }
             return try Nucleo.json(Ordens.shared.retrato())
@@ -4027,7 +4040,7 @@ extension Troca {
             return try Nucleo.json(Renovacoes.Perguntas(pergunta: Renovacoes.pergunta(), troca: Renovacoes.perguntaDaTroca(),
                                                         avisoDaTroca: Renovacoes.avisoDaTroca()))
         case "ordens.adiarTrocasDoLote":
-            // A pergunta do lote ("Revisar as novas" ou "Agora nao", 14/12/2026): todas saem da pergunta desta abertura.
+            // A pergunta do lote, so o "Agora nao" (16/12/2026): todas saem da pergunta desta abertura.
             Renovacoes.adiarTodas((pedido["antigas"]?.arrayValue ?? []).compactMap(\.stringValue))
             return try Nucleo.json(Renovacoes.Perguntas(pergunta: Renovacoes.pergunta(), troca: Renovacoes.perguntaDaTroca(),
                                                         avisoDaTroca: Renovacoes.avisoDaTroca()))

@@ -36,6 +36,48 @@ struct MetadataCompatibilityTests {
         #expect(metadata.responsibilityVersion == nil)
     }
 
+    /// Auditoria do iOS de 17/12/2026: as trocas tiradas sem a nova (`droppedReplacements`) e o estado da antiga (`oldState`).
+    /// O arquivo de antes (a 1.0, o build 26 com as trocas e sem a lista) abre; o que o build de agora grava abre no de antes
+    /// (o campo novo e ignorado); a entrada gravada sem o estado abre como desconhecida (sem "Criar de novo").
+    @Test("As trocas tiradas sem a nova: o arquivo de antes abre, e o de agora abre no build de antes")
+    func droppedReplacementsBothWays() throws {
+        var record = LimitRenewal(orderID: LimitRenewal.replacementPrefix + "0xaa", walletID: UUID(), chainID: Chain.base.id,
+                                  sellAssetID: Asset.native(.base).id, buyAssetID: Asset.native(.base).id, amountIn: 5, minimumOut: 7,
+                                  validFor: 7 * 86_400, expiresAt: Date(timeIntervalSince1970: 1_900_000_000), venue: .cow)
+        record.replacement = LimitRenewal.Replacement(oldOrderID: "0xaa", oldVenue: .cow, shownSold: 0)
+        // O build 26: a troca em curso gravada, sem a lista das tiradas.
+        var build26 = try JSONDecoder().decode(Metadata.self, from: Data(contentsOf: Self.fixture))
+        build26.limitRenewals = [record]
+        var json = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(build26)) as? [String: Any] ?? [:]
+        json["droppedReplacements"] = nil
+        let opened = try JSONDecoder().decode(Metadata.self, from: try JSONSerialization.data(withJSONObject: json))
+        #expect(opened.limitRenewals?.first?.replacement?.oldOrderID == "0xaa")
+        #expect(opened.droppedReplacements == nil)
+
+        // O build de agora grava o estado; a entrada sem ele (gravada antes) abre como desconhecida.
+        var now = opened
+        now.droppedReplacements = [
+            DroppedReplacement(record: record, reason: "a", at: Date(timeIntervalSince1970: 1_800_000_000), oldState: RenewOldOrderState.cancelled.rawValue),
+            DroppedReplacement(record: record, reason: "b", at: Date(timeIntervalSince1970: 1_800_000_000)),
+        ]
+        let saved = try JSONEncoder().encode(now)
+        let back = try JSONDecoder().decode(Metadata.self, from: saved)
+        #expect(back.droppedReplacements?.map(\.oldOrder) == [.cancelled, .unknown])
+        // Um estado que um build futuro escrever (desconhecido aqui) nao quebra a abertura: vira desconhecido.
+        var future = try JSONSerialization.jsonObject(with: saved) as? [String: Any] ?? [:]
+        var entries = future["droppedReplacements"] as? [[String: Any]] ?? []
+        entries[0]["oldState"] = "algum-estado-novo"
+        future["droppedReplacements"] = entries
+        let later = try JSONDecoder().decode(Metadata.self, from: try JSONSerialization.data(withJSONObject: future))
+        #expect(later.droppedReplacements?.first?.oldOrder == .unknown)
+
+        // O build de antes (a entrada sem `oldState`) le o que o de agora grava: o campo a mais e ignorado.
+        struct BeforeDropped: Decodable { let record: LimitRenewal; let reason: String; let at: Date }
+        struct BeforeMetadata: Decodable { let droppedReplacements: [BeforeDropped]? }
+        let before = try JSONDecoder().decode(BeforeMetadata.self, from: saved)
+        #expect(before.droppedReplacements?.map(\.reason) == ["a", "b"])
+    }
+
     /// No ator principal: `ResponsibilityView.version` e de uma View, isolada nele.
     @MainActor
     @Test("O aceite de responsabilidade grava e volta: data e versao do texto")

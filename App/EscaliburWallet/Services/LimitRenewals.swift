@@ -31,6 +31,43 @@ struct DueRenewal: Identifiable, Equatable {
     }
 }
 
+/// Uma troca de ordem tirada sem a ordem nova (pedido de 16/12/2026): o registro inteiro (o par, o valor, o minimo, os livros,
+/// as antigas), o motivo e a hora. Gravada na MESMA gravacao que tira o registro; a lista de ordens mostra ate o dono
+/// dispensar ("Dispensar"; nesta versao sem "Criar de novo"). Nada de segredo: o que o registro da troca ja guardava.
+struct DroppedReplacement: Codable, Equatable, Identifiable, Sendable {
+    let record: LimitRenewal
+    let reason: String
+    let at: Date
+    /// Auditoria do iOS de 17/12/2026, M4: o que se sabe da antiga (`RenewOldOrderState`, cru), pelo veredito do Kit que tirou
+    /// a troca, gravado na mesma hora; nil (gravado antes deste build): desconhecido. Nunca deduzido do texto gravado depois.
+    var oldState: String? = nil
+
+    /// O estado gravado da antiga (nesta versao o cartao nao oferece "Criar de novo" em nenhum).
+    var oldOrder: RenewOldOrderState { oldState.flatMap(RenewOldOrderState.init(rawValue:)) ?? .unknown }
+
+    /// A antiga (minuscula).
+    var id: String { (record.replacement?.oldOrderID ?? record.orderID).lowercased() }
+
+    /// O teto da lista (as mais novas ficam).
+    static let limit = 60
+
+    /// Os registros de `before` que nao estao em `after` e tem motivo em `notes` (pela antiga minuscula) entram na lista; a
+    /// mesma antiga substitui a entrada anterior. O registro que ficou na lista nunca entra, com ou sem nota.
+    static func noting(removedFrom before: [LimitRenewal], to after: [LimitRenewal], notes: [String: String], at: Date,
+                       in list: [DroppedReplacement]?) -> [DroppedReplacement]? {
+        guard !notes.isEmpty else { return list }
+        let lowered = Dictionary(notes.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { first, _ in first })
+        let left = Set(after.map(\.orderID))
+        var out = list ?? []
+        for record in before where !left.contains(record.orderID) {
+            guard let old = record.replacement?.oldOrderID.lowercased(), let reason = lowered[old] else { continue }
+            out.removeAll { $0.id == old }
+            out.append(DroppedReplacement(record: record, reason: reason, at: at, oldState: RenewOldOrderState.of(verdict: reason).rawValue))
+        }
+        return Array(out.suffix(limit))
+    }
+}
+
 @MainActor
 @Observable
 final class LimitRenewalCenter {
@@ -60,6 +97,10 @@ final class LimitRenewalCenter {
             due = []
             postponed = []
             generation += 1
+            // Auditoria do iOS de 17/12/2026: nenhum registro pronto fica na memoria com o app travado; a leitura seguinte, ao
+            // destravar, o traz de volta. O "Agora nao" (`postponedReplacements`) vale enquanto o app estiver aberto, como
+            // antes (re-auditoria: o cartao ja mostra as pendentes; a pergunta nao volta a cada destravar).
+            readyReplacements = []
             return
         }
         due.removeAll { $0.record.walletID == wallet }
@@ -111,8 +152,13 @@ final class LimitRenewalCenter {
 
     /// As trocas cujo cancelamento a rede ja provou: a pergunta "Criar a ordem nova agora?" (`LimitRenewalPrompts`).
     private(set) var readyReplacements: [LimitRenewal] = []
-    /// O que saiu com aviso (executou antes, cancelamento falhou, prova que nao veio): mostrado uma vez.
+    /// O que saiu com aviso e nao fica gravado (a ordem da CoW que ficou com a gemea na 1inch): o alerta e o cartao da lista
+    /// de ordens. As trocas tiradas sem a nova ficam gravadas (`droppedReplacements`), ate o dono dispensar.
     var replacementNotices: [String] = []
+    /// Pedido de 16/12/2026: as antigas (minusculas) cujo registro esta sendo lido agora ("conferindo N" no cartao).
+    private(set) var checkingReplacements: Set<String> = []
+    @ObservationIgnored private var replacementRead: Task<Void, Never>?
+    @ObservationIgnored private var watch: Task<Void, Never>?
     /// As que o dono adiou nesta abertura: a pergunta volta na proxima.
     var postponedReplacements: Set<String> = []
 
@@ -193,12 +239,37 @@ final class LimitRenewalCenter {
     /// "Renovar todas" em lote (14/12/2026): as antigas (ids minusculos) das trocas que a tela do lote (`RenewAllFlow`) esta
     /// cuidando agora. A conferencia daqui nao pergunta nada sobre elas enquanto a tela esta aberta: a mesma ordem nova nunca
     /// e montada pelos dois caminhos ao mesmo tempo.
-    var batchHandled: Set<String> = []
+    private(set) var batchHandled: Set<String> = []
+    /// Auditoria do iOS de 17/12/2026: quem tomou cada antiga (a rodada do lote). Soltar so solta as proprias.
+    @ObservationIgnored private var batchOwners: [String: UUID] = [:]
+
+    /// A rodada `owner` toma estas antigas (minusculas); a que outra rodada ja tem fica com ela. Devolve as tomadas.
+    @discardableResult
+    func claimBatch(_ ids: Set<String>, owner: UUID) -> Set<String> {
+        let claimed = ids.filter { batchOwners[$0] == nil || batchOwners[$0] == owner }
+        for id in claimed { batchOwners[id] = owner }
+        batchHandled.formUnion(claimed)
+        return claimed
+    }
+
+    /// Solta so as antigas que `owner` tomou.
+    func releaseBatch(_ ids: Set<String>, owner: UUID) {
+        let own = ids.filter { batchOwners[$0] == owner }
+        for id in own { batchOwners[id] = nil }
+        batchHandled.subtract(own)
+    }
+
+    #if DEBUG
+    /// Só a demonstracao (`DemoOpenOrders.marksRenewal`): a marca, sem dono. Fora do build de teste, nem existe.
+    func markBatchForDemo(_ id: String) { batchHandled.insert(id.lowercased()) }
+    #endif
 
     /// Pentest de 15/12/2026, N4: o lote tirou estas trocas, e a gravacao da retirada nao foi aceita (travado, disco). A
     /// conferencia das trocas decide de novo (pela prova, e pela marca de nunca transmitido), agora ou no proximo destravar.
     func retryDrops(_ olds: [String], session: AppSession) {
-        batchHandled.subtract(olds.map { $0.lowercased() })
+        let lowered = olds.map { $0.lowercased() }
+        for id in lowered { batchOwners[id] = nil }
+        batchHandled.subtract(lowered)
         session.whenUnlocked { session in
             Task { @MainActor in await LimitRenewalCenter.shared.refreshReplacements(session: session) }
         }
@@ -215,27 +286,152 @@ final class LimitRenewalCenter {
     /// `newIDs` (M3 do fecho de 08/12/2026): os ids da ordem NOVA que a etapa 2 acabou de enviar. O registro sai e eles ficam
     /// nos outros registros de troca da carteira como ordens que nao sao deles (`LimitReplacements.finishing`); com a gravacao
     /// recusada, ficam no proprio registro (na memoria), e a proxima leitura sabe que a nova ja saiu.
+    ///
+    /// `notice` (pedido de 16/12/2026): tirada SEM a ordem nova, por este motivo. O aviso persistente (`droppedReplacements`)
+    /// vai na mesma gravacao; recusada, nem o registro sai nem o aviso fica.
     @discardableResult
-    func forgetReplacement(oldOrderID: String, newIDs: [String] = [], session: AppSession) -> Bool {
+    func forgetReplacement(oldOrderID: String, newIDs: [String] = [], notice: String? = nil, session: AppSession) -> Bool {
         readyReplacements.removeAll { $0.replacement?.oldOrderID == oldOrderID }
         guard let list = session.metadata.limitRenewals else { return true }
-        session.metadata.limitRenewals = LimitReplacements.finishing(oldOrderID: oldOrderID, newIDs: newIDs, in: list)
+        let next = LimitReplacements.finishing(oldOrderID: oldOrderID, newIDs: newIDs, in: list)
+        let droppedBefore = session.metadata.droppedReplacements
+        session.metadata.limitRenewals = next
+        if let notice {
+            session.metadata.droppedReplacements = DroppedReplacement.noting(removedFrom: list, to: next, notes: [oldOrderID: notice],
+                                                                             at: Date(), in: droppedBefore)
+        }
         do {
             try session.persist()
             // Baixo 5: sem troca em curso, o aviso agendado "Falta criar a ordem nova" nao tem mais o que lembrar.
             if LimitReplacements.pendingAny(session.metadata.limitRenewals ?? []).isEmpty { Self.cancelEditReminder() }
             return true
         } catch {
-            session.metadata.limitRenewals = LimitReplacements.notingNewOrder(oldOrderID: oldOrderID, ids: newIDs, in: list)
+            session.metadata.droppedReplacements = droppedBefore
+            session.metadata.limitRenewals = notice == nil ? LimitReplacements.notingNewOrder(oldOrderID: oldOrderID, ids: newIDs, in: list) : list
             return false
         }
     }
 
+    // MARK: O cartao da lista de ordens (pedido de 16/12/2026)
+
+    /// As trocas tiradas sem a nova, da carteira escolhida, a mais nova primeiro.
+    func droppedReplacements(session: AppSession) -> [DroppedReplacement] {
+        guard let wallet = session.selectedWallet?.id else { return [] }
+        return (session.metadata.droppedReplacements ?? []).filter { $0.record.walletID == wallet }.sorted { $0.at > $1.at }
+    }
+
+    /// "Dispensar" (ou a ordem criada de novo): o aviso sai, gravado. Recusada a gravacao, fica.
+    func dismissDropped(_ id: String, session: AppSession) {
+        guard session.phase == .unlocked, let list = session.metadata.droppedReplacements else { return }
+        session.metadata.droppedReplacements = list.filter { $0.id != id.lowercased() }
+        do { try session.persist() } catch { session.metadata.droppedReplacements = list }
+    }
+
+    /// O lote fechou e soltou estas antigas: a pergunta volta para elas (sem esperar a proxima abertura). Com o app travado,
+    /// fica anotado e vale ao destravar.
+    func offerAgain(oldOrderIDs: Set<String>, session: AppSession) {
+        let ids = Set(oldOrderIDs.map { $0.lowercased() })
+        guard !ids.isEmpty else { return }
+        // Travado: a lista de registros nao esta na memoria; as adiadas saem pelo id do registro da troca (o prefixo e a
+        // antiga), e as prontas ja sairam ao travar (`forget(nil)`).
+        guard session.phase == .unlocked else {
+            postponedReplacements = postponedReplacements.filter { orderID in
+                !ids.contains(String(orderID.dropFirst(LimitRenewal.replacementPrefix.count)).lowercased())
+            }
+            return
+        }
+        let records = (session.metadata.limitRenewals ?? []).filter { ids.contains($0.replacement?.oldOrderID.lowercased() ?? "") }
+        postponedReplacements.subtract(records.map(\.orderID))
+        // A pergunta volta na leitura seguinte (`watchReplacements`, ate 20 s), e nao no instante em que a tela do lote fecha.
+        readyReplacements.removeAll { ids.contains($0.replacement?.oldOrderID.lowercased() ?? "") }
+    }
+
+    /// Confere as trocas em curso a cada 20 s enquanto o app esta destravado e alguma da carteira escolhida espera; para
+    /// sozinho quando nao ha mais nenhuma, ou ao travar.
+    func watchReplacements(session: AppSession) {
+        #if DEBUG
+        if previewing { return }
+        #endif
+        guard watch == nil else { return }
+        watch = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, session.phase == .unlocked, let wallet = session.selectedWallet,
+                      !LimitReplacements.pending(session.metadata.limitRenewals ?? [], wallet: wallet.id).isEmpty else { break }
+                await self.refreshReplacements(session: session)
+                try? await Task.sleep(for: .seconds(20))
+            }
+            self?.watch = nil
+        }
+    }
+
     /// Le a prova de cada troca em curso da carteira escolhida (`CancellationWait.replacementState`): pronta, entra na pergunta;
-    /// saiu com aviso, o registro sai e o aviso fica; esperando, calado. Na abertura destravada e ao abrir a lista de ordens.
+    /// saiu com aviso, o registro sai e o aviso fica gravado (`droppedReplacements`); esperando, calado. Na abertura destravada,
+    /// ao abrir a lista de ordens e a cada 20 s enquanto alguma espera (`watchReplacements`). Uma leitura por vez: quem chama
+    /// durante uma leitura espera a dela.
     func refreshReplacements(session: AppSession) async {
+        #if DEBUG
+        if previewing { return }
+        #endif
+        if let running = replacementRead {
+            await running.value
+            return
+        }
+        let task = Task { await self.readReplacements(session: session) }
+        replacementRead = task
+        await task.value
+        replacementRead = nil
+    }
+
+    /// O que a rede disse de um registro (lido fora do ator principal, ate 4 ao mesmo tempo).
+    private enum ReplacementRead: Sendable {
+        case neverBroadcast(String)
+        case marker(RenewOffchainMarker.Action?)
+        case state(LimitReplacementState)
+    }
+
+    private struct ReplacementJob: Sendable {
+        let record: LimitRenewal
+        let engine: any TradeEngine
+        let account: DerivedAccount
+        let chain: Chain
+        let records: [OneInchOrderRecord]
+        let twins: [DualLimitTwin]
+        let cold: Bool
+    }
+
+    /// Pedido de 16/12/2026: as leituras de 4 em 4, cada resultado aplicado assim que chega (a pergunta e o cartao nao esperam
+    /// a mais lenta).
+    static let replacementReadWidth = 4
+
+    nonisolated private static func read(_ job: ReplacementJob) async -> ReplacementRead {
+        let record = job.record, chain = job.chain, engine = job.engine, account = job.account
+        // Pentest de 15/12/2026, N4: o cancelamento da 1inch do lote que nunca foi transmitido (a marca de transmitido nunca
+        // gravada, passada a folga, e a transacao sem recibo): o registro sai ja, sem esperar as 3 h, e so se ainda estiver
+        // assim na gravacao (`droppingNeverBroadcast`). Antes da marca da CoW: a do par nunca sai sem a 1inch.
+        if let replacement = record.replacement, replacement.cancelBroadcast == false {
+            let send = SendEngines.engine(for: chain)
+            if let notice = await CancellationWait.neverBroadcast(record, now: Date(), status: { await send?.status($0, chain: chain) }) {
+                return .neverBroadcast(notice)
+            }
+        }
+        // A marca do fora da cadeia do lote sem a hora do aceite (`RenewOffchainMarker.step`, a mesma regra do condutor,
+        // correcoes de 14/12/2026).
+        if let replacement = record.replacement, RenewOffchainMarker.isMarker(replacement) {
+            let send = SendEngines.engine(for: chain)
+            return .marker(await RenewOffchainMarker.step(
+                replacement, now: { Date() },
+                state: { try? await engine.orderProgress(id: $0, account: account).state },
+                chainTime: { await engine.acceptanceChainTime() },
+                oneInchStatus: { await send?.status($0, chain: chain) },
+                sleep: { try? await Task.sleep(for: $0) }))
+        }
+        // Re-auditoria de 16/12/2026, N2: o registro da Escalibur Cold so fica pronto com o bloco definitivo.
+        return .state(await CancellationWait.replacementState(record, engine: engine, account: account, chain: chain,
+                                                              oneInchRecords: job.records, twins: job.twins, strictFinality: job.cold))
+    }
+
+    private func readReplacements(session: AppSession) async {
         guard session.phase == .unlocked, let wallet = session.selectedWallet, wallet.signs else { return }
-        var ready: [LimitRenewal] = []
         let pending = LimitReplacements.pending(session.metadata.limitRenewals ?? [], wallet: wallet.id)
         guard !pending.isEmpty else {
             readyReplacements = []
@@ -278,6 +474,7 @@ final class LimitRenewalCenter {
             lastSettle = (seen, wallet.id, pending, settled)
         }
         guard session.phase == .unlocked, session.selectedWallet?.id == wallet.id else { return }
+        var jobs: [ReplacementJob] = []
         for record in pending {
             // "Renovar todas" em lote (14/12/2026): a tela do lote aberta cuida das trocas dela; nada e perguntado por cima. Pentest
             // de 15/12/2026, A8: antes de tudo, tambem antes de tirar o registro como criado (o condutor do lote o tira ele mesmo,
@@ -296,72 +493,101 @@ final class LimitRenewalCenter {
             // G1 do "Renovar todas" (14/12/2026): os registros da 1inch e das gemeas desta rede vao junto, de onde a prova le a
             // faixa e a transacao do cancelamento quando o registro da troca ainda nao as tem.
             let source = reading[record.chainID]
-            // Pentest de 15/12/2026, N4: o cancelamento da 1inch do lote que nunca foi transmitido (a marca de transmitido nunca
-            // gravada, passada a folga, e a transacao sem recibo): o registro sai ja, sem esperar as 3 h, e so se ainda estiver
-            // assim na gravacao (`droppingNeverBroadcast`). Antes da marca da CoW: a do par nunca sai sem a 1inch.
-            if let replacement = record.replacement, replacement.cancelBroadcast == false {
-                let send = SendEngines.engine(for: chain)
-                if let notice = await CancellationWait.neverBroadcast(record, now: Date(), status: { await send?.status($0, chain: chain) }) {
-                    guard session.phase == .unlocked, let list = session.metadata.limitRenewals else { continue }
-                    let (next, gone) = LimitReplacements.droppingNeverBroadcast(oldOrderIDs: [replacement.oldOrderID], wallet: wallet.id, in: list)
-                    guard !gone.isEmpty else { continue }
-                    session.metadata.limitRenewals = next
-                    do {
-                        try session.persist()
-                        replacementNotices.append(notice)
-                        OpenOrdersBook.shared.unmarkCancelling(replacement.oldOrderID)
-                        if let hash = replacement.oneInchHash { OpenOrdersBook.shared.unmarkCancelling(hash) }
-                    } catch { session.metadata.limitRenewals = list }
-                    continue
-                }
+            jobs.append(ReplacementJob(record: record, engine: engine, account: account, chain: chain, records: source?.records ?? [],
+                                       twins: source?.twins ?? [], cold: wallet.isCold))
+        }
+        // As que vao ser lidas: "conferindo N" no cartao; a pronta de antes fica pronta ate a leitura dela dizer outra coisa.
+        checkingReplacements = Set(jobs.compactMap { $0.record.replacement?.oldOrderID.lowercased() })
+        defer { checkingReplacements = [] }
+        let stillPending = Set(pending.map(\.orderID))
+        readyReplacements.removeAll { !stillPending.contains($0.orderID) }
+        var ready: [LimitRenewal] = []
+        await withTaskGroup(of: (LimitRenewal, ReplacementRead).self) { group in
+            var queue = jobs.makeIterator()
+            for _ in 0..<Self.replacementReadWidth {
+                guard let job = queue.next() else { break }
+                group.addTask { (job.record, await Self.read(job)) }
             }
-            // A marca do fora da cadeia do lote sem a hora do aceite (`RenewOffchainMarker.step`, a mesma regra do condutor,
-            // correcoes de 14/12/2026): a do par so anda com a 1inch dele confirmada; so a API mostrando a antiga cancelada,
-            // com a hora da rede, vira hora; aberta passada a folga (duas leituras), a troca sai e a antiga fica, ou o par vira a
-            // gemea na 1inch; sem prova ate a desistencia, sai com o aviso de conferir a lista.
-            if let replacement = record.replacement, RenewOffchainMarker.isMarker(replacement) {
-                let send = SendEngines.engine(for: chain)
-                let action = await RenewOffchainMarker.step(
-                    replacement, now: { Date() },
-                    state: { try? await engine.orderProgress(id: $0, account: account).state },
-                    chainTime: { await engine.acceptanceChainTime() },
-                    oneInchStatus: { await send?.status($0, chain: chain) },
-                    sleep: { try? await Task.sleep(for: $0) })
-                guard session.phase == .unlocked, let list = session.metadata.limitRenewals else { continue }
-                let old = replacement.oldOrderID
-                switch action {
-                case .stamp(let at)?:
-                    session.metadata.limitRenewals = LimitReplacements.updatingCoWOffchainCancel(oldOrderID: old, acceptedAt: at, in: list)
-                    do { try session.persist() } catch { session.metadata.limitRenewals = list }
-                case .noteOpen(let at)?:
-                    session.metadata.limitRenewals = LimitReplacements.notingCoWOpenSeen(oldOrderID: old, at: at, in: list)
-                    do { try session.persist() } catch { session.metadata.limitRenewals = list }
-                case .keepCoW?:
-                    guard let converted = LimitReplacements.convertingToOneInchTwin(cowOrderID: old, in: list) else { continue }
-                    session.metadata.limitRenewals = converted
-                    do {
-                        try session.persist()
-                        replacementNotices.append(RenewBatchDriver.keptCoW)
-                    } catch { session.metadata.limitRenewals = list }
-                case .drop(let notice)?:
-                    forgetReplacement(oldOrderID: old, session: session)
-                    replacementNotices.append(notice)
-                case .stillOpen?, .wait?, nil:
-                    break
+            while let (record, outcome) = await group.next() {
+                if let old = record.replacement?.oldOrderID.lowercased() { checkingReplacements.remove(old) }
+                if session.phase == .unlocked, session.selectedWallet?.id == wallet.id,
+                   apply(outcome, to: record, wallet: wallet.id, session: session) {
+                    ready.append(record)
+                    // Pelo id: o mesmo registro com um campo novo nao entra duas vezes (passada final do iOS).
+                    if let index = readyReplacements.firstIndex(where: { $0.orderID == record.orderID }) {
+                        readyReplacements[index] = record
+                    } else {
+                        readyReplacements.append(record)
+                    }
+                } else {
+                    readyReplacements.removeAll { $0.orderID == record.orderID }
                 }
-                continue
-            }
-            switch await CancellationWait.replacementState(record, engine: engine, account: account, chain: chain,
-                                                           oneInchRecords: source?.records ?? [], twins: source?.twins ?? []) {
-            case .waiting: continue
-            case .ready: ready.append(record)
-            case .gone(let notice):
-                if let old = record.replacement?.oldOrderID { forgetReplacement(oldOrderID: old, session: session) }
-                replacementNotices.append(notice)
+                if let job = queue.next() { group.addTask { (job.record, await Self.read(job)) } }
             }
         }
         guard session.selectedWallet?.id == wallet.id else { return }
         readyReplacements = ready
+    }
+
+    /// Aplica o que a rede disse de um registro (no ator principal, com a lista gravada de agora). true: pronto para a pergunta.
+    private func apply(_ outcome: ReplacementRead, to record: LimitRenewal, wallet: UUID, session: AppSession) -> Bool {
+        guard let replacement = record.replacement else { return false }
+        let old = replacement.oldOrderID
+        // Auditoria do iOS de 17/12/2026, L6: o lote pode ter tomado a antiga durante a leitura em paralelo: nada daqui.
+        guard !batchHandled.contains(old.lowercased()) else { return false }
+        switch outcome {
+        case .neverBroadcast(let notice):
+            guard let list = session.metadata.limitRenewals else { return false }
+            let (next, gone) = LimitReplacements.droppingNeverBroadcast(oldOrderIDs: [old], wallet: wallet, in: list)
+            guard !gone.isEmpty else { return false }
+            let droppedBefore = session.metadata.droppedReplacements
+            session.metadata.limitRenewals = next
+            // O aviso persistente na mesma gravacao (pedido de 16/12/2026).
+            session.metadata.droppedReplacements = DroppedReplacement.noting(
+                removedFrom: list, to: next, notes: Dictionary(gone.map { ($0, notice) }, uniquingKeysWith: { first, _ in first }),
+                at: Date(), in: droppedBefore)
+            do {
+                try session.persist()
+                OpenOrdersBook.shared.unmarkCancelling(old)
+                if let hash = replacement.oneInchHash { OpenOrdersBook.shared.unmarkCancelling(hash) }
+            } catch {
+                session.metadata.limitRenewals = list
+                session.metadata.droppedReplacements = droppedBefore
+            }
+            return false
+        case .marker(let action):
+            // A do par so anda com a 1inch dele confirmada; so a API mostrando a antiga cancelada, com a hora da rede, vira hora;
+            // aberta passada a folga (duas leituras), a troca sai e a antiga fica, ou o par vira a gemea na 1inch; sem prova ate
+            // a desistencia, sai com o aviso de conferir a lista.
+            guard let list = session.metadata.limitRenewals else { return false }
+            switch action {
+            case .stamp(let at)?:
+                session.metadata.limitRenewals = LimitReplacements.updatingCoWOffchainCancel(oldOrderID: old, acceptedAt: at, in: list)
+                do { try session.persist() } catch { session.metadata.limitRenewals = list }
+            case .noteOpen(let at)?:
+                session.metadata.limitRenewals = LimitReplacements.notingCoWOpenSeen(oldOrderID: old, at: at, in: list)
+                do { try session.persist() } catch { session.metadata.limitRenewals = list }
+            case .keepCoW?:
+                guard let converted = LimitReplacements.convertingToOneInchTwin(cowOrderID: old, in: list) else { return false }
+                session.metadata.limitRenewals = converted
+                do {
+                    try session.persist()
+                    replacementNotices.append(RenewBatchDriver.keptCoW)
+                } catch { session.metadata.limitRenewals = list }
+            case .drop(let notice)?:
+                forgetReplacement(oldOrderID: old, notice: notice, session: session)
+            case .stillOpen?, .wait?, nil:
+                break
+            }
+            return false
+        case .state(.waiting):
+            return false
+        case .state(.ready):
+            return true
+        case .state(.gone(let notice)):
+            forgetReplacement(oldOrderID: old, notice: notice, session: session)
+            return false
+        }
     }
 
     /// M3: a ordem nova comparada com o preco de agora (os precos da carteira, na moeda do dono).
@@ -499,6 +725,13 @@ final class LimitRenewalCenter {
     }
 
     private var previewing = false
+
+    /// `-tela ordens-trocas`: o cartao da lista de ordens com trocas de mentira, sem ler a rede (a leitura tiraria os registros
+    /// falsos), e "conferindo" nas que vierem em `checking`.
+    func previewReplacements(checking: Set<String>) {
+        previewing = true
+        checkingReplacements = checking
+    }
     #endif
 
     static func listed(_ id: String, chain: Chain) -> Asset? {

@@ -628,6 +628,19 @@ public struct CancelProofReadFailure: Error, LocalizedError, Sendable, Equatable
     public var errorDescription: String? { message }
 }
 
+/// Como a prova do cancelamento da antiga e lida (re-auditoria de 16/12/2026). `strictFinality`: a Escalibur Cold, que espera o
+/// bloco definitivo pela politica de antes (`OneInchFinality.finalPolicy`). `stampProved`: quem chama grava a marca `proved`
+/// (a espera da tela de uma ordem); so entao a prova e lida uma segunda vez pela politica de antes. A montagem, a espera do
+/// lote e a retomada passam falso: leem uma vez.
+public struct CancelProofOptions: Sendable, Equatable {
+    public var strictFinality: Bool
+    public var stampProved: Bool
+    public init(strictFinality: Bool = false, stampProved: Bool = true) {
+        self.strictFinality = strictFinality
+        self.stampProved = stampProved
+    }
+}
+
 /// A conferencia da ordem antiga da CoW antes de montar a nova (`TradeEngine.requireCoWCancelled`).
 public enum CoWCancelCheck: Sendable, Equatable {
     /// Cancelada na rede, com a prova de que nao executou alem do que a tela mostrava. `provedNow`: a prova foi lida agora.
@@ -1253,12 +1266,25 @@ public protocol TradeEngine: Sendable {
     /// bloco do cancelamento ainda nao definitivo: `waitingFinality`.
     @discardableResult
     func requireOneInchClosed(account: DerivedAccount, slot: UInt64, cancel: OneInchCancelReference?) async throws -> OneInchCancelCheck
+    /// O mesmo com as opcoes (re-auditoria de 16/12/2026, N1 e N5): `strictFinality` (a Escalibur Cold, o bloco definitivo pela
+    /// politica de antes) e `stampProved` (so quem grava a marca `proved` le a prova uma segunda vez pela politica de antes).
+    @discardableResult
+    func requireOneInchClosed(account: DerivedAccount, slot: UInt64, cancel: OneInchCancelReference?,
+                              options: CancelProofOptions) async throws -> OneInchCancelCheck
     /// A ordem antiga da CoW (`cancel.uid`) esta cancelada na rede, com a prova de que nao executou alem de `shownSold` (o
     /// que a lista mostrava como vendido)? A base lida ao montar o cancelamento nao passa de `shownSold`; nenhum `Trade`
     /// dela da base ate o bloco do `invalidateOrder`, definitivo, nas duas fontes; e a API da CoW nao mostra mais que isso.
     /// Senao, erro com o texto para a tela (executou antes, ou sem prova). O bloco ainda nao definitivo: `waitingFinality`.
     @discardableResult
     func requireCoWCancelled(account: DerivedAccount, cancel: CoWCancelReference?, shownSold: BigUInt) async throws -> CoWCancelCheck
+    /// O mesmo; `strictFinality` (a Escalibur Cold, pentest de 16/12/2026, F6): a prova do `invalidateOrder` espera o bloco
+    /// definitivo pela politica de antes (`OneInchFinality.finalPolicy`).
+    @discardableResult
+    func requireCoWCancelled(account: DerivedAccount, cancel: CoWCancelReference?, shownSold: BigUInt, strictFinality: Bool) async throws -> CoWCancelCheck
+    /// O mesmo com as opcoes (`CancelProofOptions`).
+    @discardableResult
+    func requireCoWCancelled(account: DerivedAccount, cancel: CoWCancelReference?, shownSold: BigUInt,
+                             options: CancelProofOptions) async throws -> CoWCancelCheck
     /// A hora da rede: o menor tempo do ultimo bloco de duas fontes. nil sem resposta, ou na rede sem essa leitura.
     func chainTime() async -> Date?
     /// A hora da rede para o aceite de um cancelamento fora da cadeia: o MAIOR tempo do ultimo bloco de duas fontes que
@@ -1410,6 +1436,24 @@ extension TradeEngine {
     @discardableResult
     public func requireCoWCancelled(account: DerivedAccount, cancel: CoWCancelReference?, shownSold: BigUInt) async throws -> CoWCancelCheck {
         throw SendEngineError.unavailable(kitText("O andamento da ordem não está disponível nesta rede."))
+    }
+
+    @discardableResult
+    public func requireCoWCancelled(account: DerivedAccount, cancel: CoWCancelReference?, shownSold: BigUInt,
+                                    strictFinality: Bool) async throws -> CoWCancelCheck {
+        try await requireCoWCancelled(account: account, cancel: cancel, shownSold: shownSold)
+    }
+
+    @discardableResult
+    public func requireCoWCancelled(account: DerivedAccount, cancel: CoWCancelReference?, shownSold: BigUInt,
+                                    options: CancelProofOptions) async throws -> CoWCancelCheck {
+        try await requireCoWCancelled(account: account, cancel: cancel, shownSold: shownSold, strictFinality: options.strictFinality)
+    }
+
+    @discardableResult
+    public func requireOneInchClosed(account: DerivedAccount, slot: UInt64, cancel: OneInchCancelReference?,
+                                     options: CancelProofOptions) async throws -> OneInchCancelCheck {
+        try await requireOneInchClosed(account: account, slot: slot, cancel: cancel)
     }
 
     public func chainTime() async -> Date? { nil }

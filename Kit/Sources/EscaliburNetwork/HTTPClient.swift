@@ -792,6 +792,10 @@ public struct JSONRPC: Sendable {
     public struct RPCError: Error, Sendable, Decodable {
         public let code: Int
         public let message: String
+        public init(code: Int, message: String) {
+            self.code = code
+            self.message = message
+        }
     }
 
     private struct Envelope<T: Decodable>: Decodable {
@@ -809,6 +813,53 @@ public struct JSONRPC: Sendable {
         if let error = envelope.error { throw error }
         guard let result = envelope.result else { throw HTTPClient.Failure.invalidResponse }
         return result
+    }
+
+    /// A resposta de um lote JSON-RPC (`batch`).
+    public enum BatchReply: Sendable, Equatable {
+        /// Os resultados, na ordem das chamadas, cada um da chamada com o id dela.
+        case answers([JSONValue])
+        /// O provedor respondeu que nao aceita lote (um erro no lugar da lista, ou so erros).
+        case unsupported
+    }
+
+    /// Varias chamadas num POST so (JSON-RPC 2.0, um corpo em lista). Os ids sao sorteados para este lote; a resposta so vale
+    /// com exatamente esses ids, cada um uma vez (`batchAnswers`). Falha de rede, prazo e resposta torta sobem como erro; so
+    /// a recusa explicita do lote volta `.unsupported`.
+    public static func batch(_ url: URL, calls: [(method: String, params: [JSONValue])], client: HTTPClient = .shared) async throws -> BatchReply {
+        guard !calls.isEmpty else { return .answers([]) }
+        let first = Int.random(in: 1_000_000...900_000_000)
+        let ids = calls.indices.map { first + $0 }
+        let body: [JSONValue] = zip(ids, calls).map { id, call in
+            .object(["jsonrpc": .string("2.0"), "id": .number(Double(id)), "method": .string(call.method), "params": .array(call.params)])
+        }
+        let data = try await client.post(url, json: try JSONEncoder().encode(body))
+        return try batchAnswers(data, ids: ids)
+    }
+
+    /// A leitura da resposta de um lote: uma lista com cada id pedido exatamente uma vez (e nenhum outro), cada item com
+    /// `result`. Um objeto com `error` no lugar da lista, ou uma lista so de erros: `.unsupported`. Um erro numa chamada so
+    /// (com as outras respondidas) sobe como o erro dela.
+    static func batchAnswers(_ data: Data, ids: [Int]) throws -> BatchReply {
+        guard let value = try? JSONDecoder().decode(JSONValue.self, from: data) else { throw HTTPClient.Failure.decoding("batch") }
+        if case .object = value {
+            if value["error"] != nil { return .unsupported }
+            throw HTTPClient.Failure.invalidResponse
+        }
+        guard let items = value.arrayValue, !items.isEmpty else { throw HTTPClient.Failure.invalidResponse }
+        if items.allSatisfy({ $0["error"] != nil && $0["result"] == nil }) { return .unsupported }
+        var byID = [Int: JSONValue]()
+        for item in items {
+            guard let raw = item["id"]?.doubleValue, raw == raw.rounded(), let id = Int(exactly: raw), ids.contains(id),
+                  byID[id] == nil else { throw HTTPClient.Failure.invalidResponse }
+            if let error = item["error"], error != .null {
+                throw RPCError(code: Int(error["code"]?.doubleValue ?? 0), message: error["message"]?.stringValue ?? "")
+            }
+            guard let result = item["result"] else { throw HTTPClient.Failure.invalidResponse }
+            byID[id] = result
+        }
+        guard byID.count == ids.count else { throw HTTPClient.Failure.invalidResponse }
+        return .answers(ids.compactMap { byID[$0] })
     }
 }
 

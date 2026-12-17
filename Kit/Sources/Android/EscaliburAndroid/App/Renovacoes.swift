@@ -267,7 +267,7 @@ enum Renovacoes {
 
     static func segura(ids: [String], propriaHora: Date? = nil) -> String? {
         let baixos = ids.map { $0.lowercased() }
-        if trava.withLock({ baixos.contains(where: emLote.contains) }) { return LimitReplacements.inProgress }
+        if trava.withLock({ baixos.contains { emLote[$0] != nil } }) { return LimitReplacements.inProgress }
         let lista = Sessao.shared.metadata.limitRenewals ?? []
         return LimitReplacements.blocking(baixos, in: lista, ownSavedAt: propriaHora) == nil ? nil : LimitReplacements.inProgress
     }
@@ -316,13 +316,18 @@ enum Renovacoes {
     /// `novas` (M3 do fecho de 08/12/2026, como no iOS): os ids da ordem NOVA que a etapa 2 acabou de enviar. O registro sai e
     /// eles ficam nos outros registros de troca da carteira como ordens que nao sao deles (`LimitReplacements.finishing`); com
     /// a gravacao recusada, ficam lembrados na memoria (`trocasJaCriadas`), e a pergunta nunca aparece para esta troca.
+    ///
+    /// `motivo` (auditoria de 16/12/2026, F2): a troca tirada SEM criar a ordem nova deixa o aviso persistente (`TrocaSolta`)
+    /// na MESMA gravacao que tira o registro; nil so quando a ordem nova saiu (ou o dono desistiu na tela).
     @discardableResult
-    static func esquecerTroca(antiga: String, novas: [String] = []) -> Bool {
+    static func esquecerTroca(antiga: String, novas: [String] = [], motivo: String? = nil) -> Bool {
         trava.withLock { trocasProntas.removeAll { $0.replacement?.oldOrderID == antiga } }
         do {
             try Sessao.shared.alterar { metadata in
                 guard let lista = metadata.limitRenewals else { return }
+                let registro = lista.first { $0.replacement?.oldOrderID.lowercased() == antiga.lowercased() }
                 metadata.limitRenewals = LimitReplacements.finishing(oldOrderID: antiga, newIDs: novas, in: lista)
+                if let motivo, let registro { anotarSolta(registro, motivo: motivo, em: &metadata) }
             }
         } catch {
             if !novas.isEmpty { trava.withLock { _ = trocasJaCriadas.insert(antiga) } }
@@ -333,6 +338,18 @@ enum Renovacoes {
         VigiaDeOrdens.desmarcarEdicaoPendente(antiga: antiga)
         Eventos.emitir("estado", Data("{}".utf8))
         return true
+    }
+
+    /// O aviso persistente de uma troca que saiu sem a ordem nova (`Metadata.trocasSoltas`): dentro da gravacao de quem tira o
+    /// registro. O mesmo registro (a antiga) fica uma vez, com o motivo mais novo.
+    static func anotarSolta(_ registro: LimitRenewal, motivo: String, em metadata: inout Metadata) {
+        guard let antiga = registro.replacement?.oldOrderID.lowercased() else { return }
+        var soltas = metadata.trocasSoltas ?? []
+        soltas.removeAll { $0.record.replacement?.oldOrderID.lowercased() == antiga }
+        // api-kit 23, M4: o estado da antiga pelo veredito do Kit, gravado cru na hora da retirada (nunca deduzido do texto).
+        soltas.append(TrocaSolta(record: registro, motivo: motivo, hora: Date(), oldState: RenewOldOrderState.of(verdict: motivo).rawValue))
+        if soltas.count > 60 { soltas.removeFirst(soltas.count - 60) }
+        metadata.trocasSoltas = soltas
     }
 
     /// Le a prova de cada troca em curso da carteira escolhida: pronta, entra na pergunta; saiu com aviso, o registro sai e o
@@ -385,7 +402,7 @@ enum Renovacoes {
             // "Renovar todas" em lote (14/12/2026, pedido do dono, como no iOS): a tela do lote aberta cuida das trocas dela;
             // nada e perguntado por cima (a mesma ordem nova nunca e montada pelos dois caminhos ao mesmo tempo). Pentest de
             // 15/12/2026, A8 (como no iOS): antes de tudo, tambem antes de tirar o registro como criado.
-            if let antiga = registro.replacement?.oldOrderID.lowercased(), trava.withLock({ emLote.contains(antiga) }) { continue }
+            if let antiga = registro.replacement?.oldOrderID.lowercased(), trava.withLock({ emLote[antiga] != nil }) { continue }
             // B4 (como no iOS): a ordem nova ja saiu, o registro sai sem perguntar. C4: com a gravacao recusada, fica lembrada
             // como criada (nunca vira pergunta) e a retirada e tentada de novo na proxima leitura.
             if let antiga = registro.replacement?.oldOrderID,
@@ -405,10 +422,17 @@ enum Renovacoes {
                 if let aviso = await CancellationWait.neverBroadcast(registro, now: Date(), status: { await envio?.status($0, chain: rede) }) {
                     guard Sessao.shared.fase == .unlocked else { continue }
                     let saiu = (try? Sessao.shared.alterar { metadata -> Bool in
+                        let antes = metadata.limitRenewals ?? []
                         let (nova, foram) = LimitReplacements.droppingNeverBroadcast(oldOrderIDs: [substituicao.oldOrderID], wallet: carteira.id,
-                                                                                     in: metadata.limitRenewals ?? [])
+                                                                                     in: antes)
                         guard !foram.isEmpty else { return false }
                         metadata.limitRenewals = nova
+                        // F2: o aviso persistente na mesma gravacao.
+                        let ficaram = Set(nova.compactMap { $0.replacement?.oldOrderID.lowercased() })
+                        for registro in antes where registro.walletID == carteira.id {
+                            guard let antiga = registro.replacement?.oldOrderID.lowercased(), !ficaram.contains(antiga) else { continue }
+                            anotarSolta(registro, motivo: aviso, em: &metadata)
+                        }
                         return true
                     }) ?? false
                     if saiu {
@@ -449,11 +473,15 @@ enum Renovacoes {
                         guard let lista = metadata.limitRenewals,
                               let nova = LimitReplacements.convertingToOneInchTwin(cowOrderID: antiga, in: lista) else { return false }
                         metadata.limitRenewals = nova
+                        // F2: a troca pedida nao acontece como pedida (a da CoW fica): o aviso persistente na mesma gravacao.
+                        if let registro = lista.first(where: { $0.replacement?.oldOrderID.lowercased() == antiga.lowercased() }) {
+                            anotarSolta(registro, motivo: RenewBatchDriver.keptCoW, em: &metadata)
+                        }
                         return true
                     }) ?? false
                     if convertida { trava.withLock { avisosDeTroca.append(RenewBatchDriver.keptCoW) } }
                 case .drop(let aviso)?:
-                    esquecerTroca(antiga: antiga)
+                    esquecerTroca(antiga: antiga, motivo: aviso)
                     trava.withLock { avisosDeTroca.append(aviso) }
                 case .stillOpen?, .wait?, nil:
                     break
@@ -468,7 +496,7 @@ enum Renovacoes {
             case .waiting: continue
             case .ready: prontas.append(registro)
             case .gone(let aviso):
-                if let antiga = registro.replacement?.oldOrderID { esquecerTroca(antiga: antiga) }
+                if let antiga = registro.replacement?.oldOrderID { esquecerTroca(antiga: antiga, motivo: aviso) }
                 trava.withLock { avisosDeTroca.append(aviso) }
             }
         }
@@ -502,11 +530,21 @@ enum Renovacoes {
 
     /// As antigas (ids minusculos) das trocas que a tela do lote (`RenovacaoEmLote`) esta cuidando agora. A conferencia e a
     /// pergunta daqui nao tocam nelas enquanto a tela esta aberta: a mesma ordem nova nunca e montada pelos dois caminhos.
-    nonisolated(unsafe) private static var emLote: Set<String> = []
+    /// A antiga e a rodada do lote que a tomou (api-kit 23, Info: so a dona solta).
+    nonisolated(unsafe) private static var emLote: [String: UUID] = [:]
 
-    static func tomarParaOLote(_ antigas: [String]) { trava.withLock { emLote.formUnion(antigas.map { $0.lowercased() }) } }
-    static func soltarDoLote(_ antigas: [String]) { trava.withLock { emLote.subtract(antigas.map { $0.lowercased() }) } }
-    static func noLote(_ antiga: String) -> Bool { trava.withLock { emLote.contains(antiga.lowercased()) } }
+    static func tomarParaOLote(_ antigas: [String], dono: UUID) {
+        trava.withLock { for antiga in antigas where emLote[antiga.lowercased()] == nil { emLote[antiga.lowercased()] = dono } }
+    }
+    /// `dono` nil: a retirada que a gravacao nao aceitou (`repetirRetiradas`), de qualquer rodada.
+    static func soltarDoLote(_ antigas: [String], dono: UUID? = nil) {
+        trava.withLock {
+            for antiga in antigas.map({ $0.lowercased() }) where dono == nil || emLote[antiga] == dono { emLote[antiga] = nil }
+        }
+    }
+    static func noLote(_ antiga: String) -> Bool { trava.withLock { emLote[antiga.lowercased()] != nil } }
+    /// As antigas que outra rodada do lote segura.
+    static func doLote(outroQue dono: UUID) -> Set<String> { trava.withLock { Set(emLote.filter { $0.value != dono }.keys) } }
     /// Pentest de 15/12/2026, N4: o lote tirou estas trocas e a gravacao nao foi aceita: a conferencia decide de novo (agora ou
     /// no proximo destravar), pela prova e pela marca de nunca transmitido.
     static func repetirRetiradas(_ antigas: [String]) {
@@ -526,7 +564,7 @@ enum Renovacoes {
         return trava.withLock {
             trocasProntas.filter { registro in
                 registro.walletID == dona && !trocasAdiadas.contains(registro.orderID)
-                    && !emLote.contains(registro.replacement?.oldOrderID.lowercased() ?? "")
+                    && emLote[registro.replacement?.oldOrderID.lowercased() ?? ""] == nil
             }
         }
     }
@@ -545,8 +583,8 @@ enum Renovacoes {
         )
     }
 
-    /// "Revisar as novas" e "Agora nao" da pergunta do lote: todas saem da pergunta desta abertura (a tela do lote, no
-    /// primeiro caso, cuida delas).
+    /// "Agora nao" da pergunta do lote (16/12/2026): todas saem da pergunta desta abertura. "Revisar as novas" nao passa
+    /// aqui: a tela do lote toma as trocas, e fechar sem criar as devolve a pergunta.
     static func adiarTodas(_ antigas: [String]) {
         let ids = Set(antigas.map { $0.lowercased() })
         trava.withLock {
@@ -564,6 +602,16 @@ enum Renovacoes {
         return PerguntaDaTroca(id: pronta.orderID, titulo: LimitReplacements.readyQuestion,
                                texto: ordem + "\n\n" + Textos.t("A ordem nova abre na revisão, com tudo conferido de novo. Nada é criado sem você."),
                                bloqueia: conferencia.blocks, pedeAceite: conferencia.needsConsent)
+    }
+
+    /// "Fechar e avisar depois" do lote (16/12/2026): quantas destas antigas a ultima conferencia achou prontas (sem olhar as
+    /// deixadas para depois nem a tela do lote: quem pergunta e o aviso).
+    static func prontas(entre antigas: [String]) -> Int {
+        let ids = Set(antigas.map { $0.lowercased() })
+        let dona = Sessao.shared.metadata.selectedWalletID
+        return trava.withLock {
+            trocasProntas.filter { $0.walletID == dona && ids.contains($0.replacement?.oldOrderID.lowercased() ?? "") }.count
+        }
     }
 
     static func trocaPronta(_ id: String) -> LimitRenewal? { trava.withLock { trocasProntas.first { $0.orderID == id } } }

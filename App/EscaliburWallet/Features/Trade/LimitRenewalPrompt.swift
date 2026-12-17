@@ -55,14 +55,15 @@ struct LimitRenewalPrompts: ViewModifier {
         content
             .alert(LimitReplacements.readyQuestion, isPresented: Binding(
                 get: { reviewing == nil && queued == nil && readyReplacement != nil },
-                set: { if !$0, let shown = readyReplacement { center.postponedReplacements.insert(shown.orderID) } }
+                // Pedido de 16/12/2026: adiada SO pelo "Agora não". Fechar a revisao sem criar oferece de novo, e o cartao da
+                // lista de ordens segue mostrando a troca.
+                set: { _ in }
             ), presenting: readyReplacement) { record in
                 // M3: comparada com o preco de agora. Abaixo de metade do mercado, nao cria por aqui; abaixo de 98%, o toque e o
                 // aceite explicito ("Criar mesmo assim").
                 let check = center.resumeCheck(record, session: session, portfolio: portfolio)?.0 ?? .unknown
                 if !check.blocks {
                     Button(check.needsConsent ? String(localized: "Criar mesmo assim") : String(localized: "Criar a ordem nova")) {
-                        center.postponedReplacements.insert(record.orderID)
                         reviewing = center.resumeItem(record, session: session, portfolio: portfolio)
                     }
                 }
@@ -77,12 +78,10 @@ struct LimitRenewalPrompts: ViewModifier {
             }
             .alert(String(localized: "Criar as \(readyBatch.count) ordens novas agora?"), isPresented: Binding(
                 get: { reviewing == nil && queued == nil && batch == nil && readyBatch.count > 1 },
-                set: { if !$0, batch == nil { center.postponedReplacements.formUnion(readyBatch.map(\.orderID)) } }
+                set: { _ in }
             )) {
                 Button(String(localized: "Revisar as novas")) {
-                    let ids = readyBatch.compactMap { $0.replacement?.oldOrderID }
-                    center.postponedReplacements.formUnion(readyBatch.map(\.orderID))
-                    batch = .resume(oldOrderIDs: ids)
+                    batch = .resume(oldOrderIDs: readyBatch.compactMap { $0.replacement?.oldOrderID })
                 }
                 Button(String(localized: "Agora não"), role: .cancel) { center.postponedReplacements.formUnion(readyBatch.map(\.orderID)) }
             } message: {
@@ -92,7 +91,7 @@ struct LimitRenewalPrompts: ViewModifier {
                 RenewAllFlow(start: start) { batch = nil }
             }
             .alert(String(localized: "A ordem nova não foi criada"), isPresented: Binding(
-                get: { !center.replacementNotices.isEmpty && readyReplacement == nil && reviewing == nil },
+                get: { !center.replacementNotices.isEmpty && readyReplacement == nil && readyBatch.count < 2 && reviewing == nil && batch == nil },
                 set: { if !$0, !center.replacementNotices.isEmpty { center.replacementNotices.removeFirst() } }
             )) {
                 Button(String(localized: "Entendi"), role: .cancel) {}

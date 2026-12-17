@@ -63,6 +63,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import app.escalibur.wallet.ui.App
 import app.escalibur.wallet.ui.Formato
 import app.escalibur.wallet.ui.comp.BotaoSecundario
+import app.escalibur.wallet.ui.comp.Cartao
 import app.escalibur.wallet.ui.comp.BotaoTerciario
 import app.escalibur.wallet.ui.comp.Confirmacao
 import app.escalibur.wallet.ui.comp.AlertaDoIos
@@ -120,6 +121,28 @@ fun OrdensAbertas(soComOrdens: Boolean, modifier: Modifier = Modifier) {
             if (o != null && o.podeAssinar && o.renovaveis.isNotEmpty()) {
                 Text(t("Renovar todas"), style = estilo(Tipo.acao), color = Paleta.tinta,
                      modifier = Modifier.clickable(role = Role.Button) { renovando = true }.padding(vertical = Espaco.xs))
+            }
+        }
+        // "Renovar todas" (16/12/2026, nota 4 do Kit): a faixa fixa das ordens canceladas esperando ser recriadas, relida com a
+        // lista (de 6 em 6 s).
+        FaixaDeRecriar(o?.recriar)
+        // Item 10 da API do Kit: a troca que o lote tirou sem criar a nova fica dita aqui, com o motivo, ate o dono dispensar.
+        val escopoDaSolta = rememberCoroutineScope()
+        // api-kit 23, M4: sob "N ordens não foram renovadas"; cada uma com o motivo e "Dispensar" (o "Criar de novo" so viria com
+        // a antiga provada cancelada, e nenhum veredito de retirada de hoje e esse).
+        val quantasSoltas = o?.soltas?.size ?: 0
+        if (quantasSoltas > 0) Text(t("%lld ordens não foram renovadas", quantasSoltas), style = estilo(Tipo.cabecalho), color = Paleta.tinta)
+        o?.soltas?.forEach { solta ->
+            Cartao(Modifier.fillMaxWidth()) {
+                Text(t("A ordem nova não foi criada"), style = estilo(Tipo.linha), color = Paleta.tinta)
+                Text(solta.optString("titulo"), style = estilo(Tipo.nota), color = Paleta.tintaSuave, modifier = Modifier.padding(top = Espaco.xxs))
+                Text(solta.optString("motivo"), style = estilo(Tipo.nota), color = Paleta.cautela, modifier = Modifier.padding(top = Espaco.xxs))
+                BotaoSecundario(t("Dispensar"), Modifier.fillMaxWidth().padding(top = Espaco.sm), sobreCartao = true) {
+                    escopoDaSolta.launch {
+                        runCatching { Api.objeto("ordens.dispensarSolta", JSONObject().put("id", solta.optString("id"))) }
+                        ControleDasOrdens.reler()
+                    }
+                }
             }
         }
         // Item 4 (08/12/2026, como no iOS): a autorizacao ao livro que sobrou depois de uma ordem sair da lista.
@@ -258,7 +281,8 @@ private fun LinhaDaOrdemAberta(ordem: LinhaDaOrdem, acao: () -> Unit) {
         Modifier.fillMaxWidth().heightIn(min = Altura.linha).clickable(onClick = acao).padding(vertical = Espaco.xxs),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.sm),
     ) {
-        LogoDaOrdem(ordem.vende, ordem.rede, ordem.redeCoingecko)
+        // As duas logos (16/12/2026): a mesma linha das listas do "Renovar todas".
+        LogosDoPar(ordem.vende, ordem.compra, ordem.rede, ordem.redeCoingecko)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(ordem.titulo, style = estilo(Tipo.linha), color = Paleta.tinta)
             Text(ordem.detalhe, style = estilo(Tipo.nota), color = Paleta.tintaSuave)
@@ -499,22 +523,20 @@ fun PerguntaDasVencidas() {
     lote?.let { l ->
         val antigas = l.optJSONArray("antigas") ?: JSONArray()
         val ids = (0 until antigas.length()).map { antigas.optString(it) }
-        // "Revisar as novas": a tela do lote, com tudo conferido de novo (a prova, o preco de agora, as taxas). "Agora nao" e
-        // fechar: pergunta de novo na proxima abertura. Nos dois, todas saem da pergunta desta abertura.
-        fun adiarTodas(depois: () -> Unit = {}) {
-            escopo.launch {
-                ler(runCatching { Api.objeto("ordens.adiarTrocasDoLote", JSONObject().put("antigas", antigas)) }.getOrNull())
-                depois()
-            }
+        // "Revisar as novas": a tela do lote, com tudo conferido de novo (a prova, o preco de agora, as taxas). Nota 3 do Kit
+        // (16/12/2026): so o "Agora nao" explicito deixa para a proxima abertura. Aceitar NAO adia: a tela do lote toma as trocas,
+        // e fechar sem criar as solta, e a pergunta volta. Fechar o aviso sem escolher so o tira desta vez.
+        fun adiarTodas() {
+            escopo.launch { ler(runCatching { Api.objeto("ordens.adiarTrocasDoLote", JSONObject().put("antigas", antigas)) }.getOrNull()) }
         }
         AlertaDoIos(
             l.optString("titulo"), l.optString("texto"),
             cancelar = BotaoDeAlerta(t("Agora não")) { lote = null; adiarTodas() },
             acoes = listOf(BotaoDeAlerta(t("Revisar as novas")) {
                 lote = null
-                adiarTodas { RenovarTodas.retomar(ids) }
+                RenovarTodas.retomar(ids)
             }),
-            aoFechar = { lote = null; adiarTodas() },
+            aoFechar = { lote = null },
         )
         return
     }

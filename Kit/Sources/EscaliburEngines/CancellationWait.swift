@@ -42,8 +42,8 @@ public enum LimitReplacementState: Sendable, Equatable {
 }
 
 extension CancellationWait {
-    /// Quanto depois do envio do cancelamento a falta de prova vira desistencia com aviso: a espera mais longa e de uns 40
-    /// minutos (a Arbitrum); passado isto, o que nao provou nao prova mais.
+    /// Quanto depois do envio do cancelamento a transacao ainda sem recibo (ou a prova recusada sem veredito) vira desistencia
+    /// com aviso. A leitura que falha nao conta (`replacementState`): so as 24 h de vida do registro a tiram.
     public static let replacementGiveUp: TimeInterval = 3 * 3_600
 
     public static let replacementReadyLifetime: TimeInterval = 24 * 3_600
@@ -98,8 +98,12 @@ extension CancellationWait {
     public static func replacementState(_ record: LimitRenewal, engine: any TradeEngine, account: DerivedAccount,
                                         chain: Chain, now: Date = .now, oneInchRecords: [OneInchOrderRecord] = [],
                                         twins: [DualLimitTwin] = [],
-                                        transactionStatus: (@Sendable (String) async -> TransferStatus?)? = nil) async -> LimitReplacementState {
+                                        transactionStatus: (@Sendable (String) async -> TransferStatus?)? = nil,
+                                        strictFinality: Bool = false) async -> LimitReplacementState {
         guard let replacement = record.replacement else { return .gone(replacementUnproven) }
+        // Re-auditoria de 16/12/2026: a retomada nunca grava a marca `proved` (le uma vez, N5), e a da Escalibur Cold espera o
+        // bloco definitivo (N2).
+        let options = CancelProofOptions(strictFinality: strictFinality, stampProved: false)
         // M3 (revisao final de 08/12/2026): a troca nao fica pronta para sempre. Passadas 24 h, sai com aviso; o preco de entao
         // ja nao e o de agora.
         if now.timeIntervalSince(replacement.savedAt) > replacementReadyLifetime { return .gone(replacementExpired) }
@@ -120,7 +124,12 @@ extension CancellationWait {
             case .pending?, nil: return expired ? .gone(replacementUnproven) : .waiting
             }
         }
+        // Regra de 16/12/2026 (pedido do coordenador do lote): a leitura que falha (`CancelProofReadFailure`: a API ou um
+        // operador sem resposta, as fontes discordando, a API da CoW ainda sem o cancelamento) e a espera de uma fonte ainda sem
+        // o bloco nunca tiram o registro: so um veredito (executou antes, encerrada por fora) ou as 24 h de vida dele. Antes,
+        // uma leitura passageira depois de 3 h tirava a troca com o cancelamento provavel e a ordem nova nunca criada.
         func classify(_ error: Error) -> LimitReplacementState {
+            if error is CancelProofReadFailure { return .waiting }
             let text = (error as? LocalizedError)?.errorDescription ?? ""
             if [EVMTradeEngine.cowExecutedBeforeCancel, EVMTradeEngine.oneInchFilledBeforeCancel, EVMTradeEngine.oneInchEndedNotByApp]
                 .contains(text) { return .gone(text) }
@@ -128,8 +137,9 @@ extension CancellationWait {
         }
         if let slot = replacement.oneInchSlot {
             do {
-                if case .waitingFinality = try await engine.requireOneInchClosed(account: account, slot: slot, cancel: oneInchCancel) {
-                    return expired ? .gone(replacementUnproven) : .waiting
+                if case .waitingFinality = try await engine.requireOneInchClosed(account: account, slot: slot, cancel: oneInchCancel,
+                                                                                options: options) {
+                    return .waiting
                 }
             } catch { return classify(error) }
         }
@@ -138,8 +148,8 @@ extension CancellationWait {
                 // `cowCancel` diz como a antiga foi cancelada: a `invalidateOrder` (a prova da rede de sempre) ou fora da cadeia
                 // (a prova do lote, `requireCoWCancelledOffchain`). O motor escolhe pela referencia; nunca uma pela outra.
                 if case .waitingFinality = try await engine.requireCoWCancelled(account: account, cancel: replacement.cowCancel,
-                                                                                shownSold: replacement.shownSold) {
-                    return expired ? .gone(replacementUnproven) : .waiting
+                                                                                shownSold: replacement.shownSold, options: options) {
+                    return .waiting
                 }
             } catch { return classify(error) }
         }
@@ -158,12 +168,20 @@ extension CancellationWait {
     public static func resolvedOneInchCancel(_ replacement: LimitRenewal.Replacement, records: [OneInchOrderRecord],
                                              twins: [DualLimitTwin]) -> OneInchCancelReference? {
         let own = replacement.oneInchCancel
-        if let own, own.base != nil { return own }
         guard let hash = (replacement.oldVenue == .oneInch ? replacement.oldOrderID : replacement.oneInchHash)?.lowercased() else { return own }
         let stored = records.filter { $0.orderHash.lowercased() == hash }.compactMap { OneInchCancelReference(record: $0) }
             + twins.filter { $0.oneInchHash.lowercased() == hash }.compactMap { OneInchCancelReference(twin: $0) }
             + [OneInchCancelMemory.reference(hash: hash)].compactMap { $0 }
         let usable = stored.filter { $0.hashText == hash && $0.base != nil }
+        // 16/12/2026 (a retomada do build 26 lia a prova de novo a cada registro): o registro da troca com a base propria ainda
+        // aproveita a marca `proved` gravada noutro registro para a MESMA transacao e a mesma base. A marca so e gravada com o
+        // bloco definitivo (F3), e a faixa continua conferida na rede (`requireOneInchClosed`).
+        if var own, let base = own.base {
+            if !own.proved, usable.contains(where: { $0.proved && $0.transaction.lowercased() == own.transaction.lowercased() && $0.base == base }) {
+                own.proved = true
+            }
+            return own
+        }
         if let own {
             return usable.first { $0.transaction.lowercased() == own.transaction.lowercased() } ?? own
         }
@@ -174,16 +192,18 @@ extension CancellationWait {
 
 extension CancellationWait {
     /// Renovando as gemeas ou uma ordem so da 1inch: a da 1inch antiga tem de estar encerrada na rede com a prova
-    /// (`TradeEngine.requireOneInchClosed`), e a prova so vale com o bloco do cancelamento definitivo (`safe`/`finalized`,
-    /// ou as confirmacoes da rede). Espera ate isso, de 15 em 15 segundos, ate 40 minutos (a Arbitrum leva uns 20). O veredito
+    /// (`TradeEngine.requireOneInchClosed`), com o bloco do cancelamento ja visto nas duas fontes (regra de 16/12/2026: o
+    /// recibo minerado basta). Espera ate isso, de 5 em 5 segundos, ate 40 minutos (o teto de sempre). O veredito
     /// da conferencia (executou antes, ainda aberta, encerrada por fora): volta como veio, na hora. A leitura que falha
     /// (`CancelProofReadFailure`: operador sem resposta, um bloco atras) conta como "ainda esperando" ate o prazo (A4, caca de
-    /// bugs de 09/12/2026); antes, o primeiro erro passageiro encerrava a espera. Sem ficar definitivo no prazo: erro com o
+    /// bugs de 09/12/2026); antes, o primeiro erro passageiro encerrava a espera. Sem a confirmacao no prazo: erro com o
     /// texto para a tela (o da ultima leitura que falhou, se a ultima falhou).
     /// Devolve se a prova foi lida agora (o app a grava no registro, `oneInchCancelProved`). `waiting`: chamado uma vez,
     /// quando a espera comeca, para a tela dizer o que espera.
+    /// `strictFinality`: a Escalibur Cold (re-auditoria de 16/12/2026, N1), que espera o bloco definitivo pela politica de antes.
     public static func untilOneInchClosed(_ engine: any TradeEngine, account: DerivedAccount, slot: UInt64, cancel: OneInchCancelReference?,
-                                          attempts: Int = 160, interval: Duration = .seconds(15),
+                                          strictFinality: Bool = false,
+                                          attempts: Int = 480, interval: Duration = .seconds(5),
                                           waiting: @Sendable () async -> Void = {}) async throws -> Bool {
         var told = false
         var lastFailure: CancelProofReadFailure?
@@ -191,7 +211,8 @@ extension CancellationWait {
             if attempt > 0 { try await Task.sleep(for: interval) }
             let check: OneInchCancelCheck
             do {
-                check = try await engine.requireOneInchClosed(account: account, slot: slot, cancel: cancel)
+                check = try await engine.requireOneInchClosed(account: account, slot: slot, cancel: cancel,
+                                                              options: CancelProofOptions(strictFinality: strictFinality))
                 lastFailure = nil
             } catch let failure as CancelProofReadFailure {
                 lastFailure = failure
@@ -214,14 +235,17 @@ extension CancellationWait {
                 }
             }
         }
-        throw SendEngineError.message(lastFailure?.message ?? oneInchNotFinal)
+        throw SendEngineError.message(lastFailure?.message ?? (strictFinality ? oneInchNotFinalStrict : oneInchNotFinal))
     }
 
     /// Editando ou renovando uma ordem da CoW: a antiga tem de estar cancelada na rede com a prova de que nao executou alem
     /// do que a tela mostrava (`TradeEngine.requireCoWCancelled`), e a prova so vale com o bloco do `invalidateOrder`
-    /// definitivo. A mesma espera da 1inch, com a mesma regra para a leitura que falha (A4). Devolve se a prova foi lida agora.
+    /// minerado e visto nas duas fontes (16/12/2026; na Cold, definitivo). A mesma espera da 1inch, com a mesma regra para
+    /// a leitura que falha (A4). Devolve se a prova foi lida agora.
+    /// `strictFinality`: a Escalibur Cold, que espera o bloco do `invalidateOrder` definitivo pela politica de antes (F6).
     public static func untilCoWCancelled(_ engine: any TradeEngine, account: DerivedAccount, cancel: CoWCancelReference?, shownSold: BigUInt,
-                                         attempts: Int = 160, interval: Duration = .seconds(15),
+                                         strictFinality: Bool = false,
+                                         attempts: Int = 480, interval: Duration = .seconds(5),
                                          waiting: @Sendable () async -> Void = {}) async throws -> Bool {
         var told = false
         var lastFailure: CancelProofReadFailure?
@@ -229,7 +253,8 @@ extension CancellationWait {
             if attempt > 0 { try await Task.sleep(for: interval) }
             let check: CoWCancelCheck
             do {
-                check = try await engine.requireCoWCancelled(account: account, cancel: cancel, shownSold: shownSold)
+                check = try await engine.requireCoWCancelled(account: account, cancel: cancel, shownSold: shownSold,
+                                                             options: CancelProofOptions(strictFinality: strictFinality))
                 lastFailure = nil
             } catch let failure as CancelProofReadFailure {
                 lastFailure = failure
@@ -249,53 +274,64 @@ extension CancellationWait {
                 }
             }
         }
-        throw SendEngineError.message(lastFailure?.message ?? cowNotFinal)
+        throw SendEngineError.message(lastFailure?.message ?? (strictFinality ? cowNotFinalStrict : cowNotFinal))
     }
 
     /// O que a tela diz ANTES de o dono editar uma ordem ou renovar varias, nas redes EVM (pedido da revisao de
-    /// 08/12/2026: a espera de 6 a 20 minutos vinha sem aviso): a ordem antiga sai, a nova so entra com o cancelamento
-    /// definitivo, e nesse meio tempo nao ha ordem no mercado. Os minutos sao os da rede (`OneInchFinality.waitMinutes`).
+    /// 08/12/2026: a espera vinha sem aviso): a ordem antiga sai, a nova so entra com o cancelamento confirmado na rede, e
+    /// nesse meio tempo nao ha ordem no mercado. Os minutos sao os da rede (`OneInchFinality.waitMinutes`). `strict`: a
+    /// Escalibur Cold, que ainda espera o bloco definitivo (`OneInchFinality.finalPolicy`, pentest de 16/12/2026, F6).
     /// `nil` sem rede EVM na lista (no XRP Ledger e na Stellar a espera e a de uma transacao comum).
-    public static func notice(chains: [Chain]) -> String? {
+    public static func notice(chains: [Chain], strict: Bool = false) -> String? {
         let evm = chains.filter { $0.family == .evm }
         guard let first = evm.first else { return nil }
+        let minutes = { (chain: Chain) in strict ? OneInchFinality.finalWaitMinutes(chain) : OneInchFinality.waitMinutes(chain) }
         let unique = Set(evm.map(\.id))
         let time: String
         if unique.count == 1 {
-            let wait = OneInchFinality.waitMinutes(first)
+            let wait = minutes(first)
             if let low = wait.low {
                 time = kitText("Na \(first.name) leva de \(low) a \(wait.high) minutos.")
             } else {
                 time = kitText("Na \(first.name) leva até uns \(wait.high) minutos.")
             }
         } else {
-            let others = evm.filter { $0.evmChainID != 1 }.map { OneInchFinality.waitMinutes($0).high }.max() ?? 20
-            if let ethereum = evm.first(where: { $0.evmChainID == 1 }), let low = OneInchFinality.waitMinutes(ethereum).low {
-                time = kitText("Na \(ethereum.name) leva de \(low) a \(OneInchFinality.waitMinutes(ethereum).high) minutos; em outras redes, até uns \(others).")
+            let others = evm.filter { $0.evmChainID != 1 }.map { minutes($0).high }.max() ?? 20
+            if let ethereum = evm.first(where: { $0.evmChainID == 1 }), let low = minutes(ethereum).low {
+                time = kitText("Na \(ethereum.name) leva de \(low) a \(minutes(ethereum).high) minutos; em outras redes, até uns \(others).")
             } else {
                 time = kitText("Leva até uns \(others) minutos.")
             }
         }
-        return [kitText("A ordem antiga é cancelada e a nova só é criada depois de a rede confirmar o cancelamento de vez."), time,
-                kitText("Nesse tempo não há ordem no mercado. Deixe o app aberto.")].joined(separator: " ")
+        // F6 (16/12/2026): a quente nao espera mais o cancelamento "de vez"; so a Cold.
+        let lead = strict ? kitText("A ordem antiga é cancelada e a nova só é criada depois de a rede confirmar o cancelamento de vez.")
+            : kitText("A ordem antiga é cancelada e a nova só é criada depois de a rede confirmar o cancelamento.")
+        return [lead, time, kitText("Nesse tempo não há ordem no mercado. Deixe o app aberto.")].joined(separator: " ")
     }
 
-    /// O que a tela diz enquanto espera, com os minutos da rede.
-    public static func waitingText(chain: Chain) -> String {
-        let wait = OneInchFinality.waitMinutes(chain)
-        if let low = wait.low {
-            return kitText("Esperando o cancelamento da ordem antiga ficar definitivo na rede. Leva de \(low) a \(wait.high) minutos. Deixe o app aberto.")
+    /// O que a tela diz enquanto espera, com os minutos da rede. `strict`: a Escalibur Cold (o bloco definitivo, F6).
+    public static func waitingText(chain: Chain, strict: Bool = false) -> String {
+        if strict {
+            let wait = OneInchFinality.finalWaitMinutes(chain)
+            if let low = wait.low {
+                return kitText("Esperando o cancelamento da ordem antiga ficar definitivo na rede. Leva de \(low) a \(wait.high) minutos. Deixe o app aberto.")
+            }
+            return kitText("Esperando o cancelamento da ordem antiga ficar definitivo na rede. Leva até uns \(wait.high) minutos. Deixe o app aberto.")
         }
-        return kitText("Esperando o cancelamento da ordem antiga ficar definitivo na rede. Leva até uns \(wait.high) minutos. Deixe o app aberto.")
+        return kitText("Esperando a rede confirmar o cancelamento da ordem antiga. Leva até uns \(OneInchFinality.waitMinutes(chain).high) minutos. Deixe o app aberto.")
     }
 
-    /// A espera da CoW acabou sem o bloco do cancelamento ficar definitivo.
-    public static let cowNotFinal = kitText("O cancelamento da ordem antiga ainda não está definitivo na rede. A ordem nova não foi montada. Tente de novo em alguns minutos.")
+    /// A espera da CoW acabou sem o cancelamento confirmado na rede (F6: sem "definitivo" na quente).
+    public static let cowNotFinal = kitText("O cancelamento da ordem antiga ainda não foi confirmado na rede. A ordem nova não foi montada. Tente de novo em alguns minutos.")
+    /// O mesmo na Escalibur Cold, que espera o bloco definitivo (`OneInchFinality.finalPolicy`).
+    public static let cowNotFinalStrict = kitText("O cancelamento da ordem antiga ainda não está definitivo na rede. A ordem nova não foi montada. Tente de novo em alguns minutos.")
     /// O que a tela diz enquanto espera o cancelamento da CoW.
-    public static let cowWaitingFinal = kitText("Esperando o cancelamento da ordem antiga ficar definitivo na rede. Leva alguns minutos.")
+    public static let cowWaitingFinal = kitText("Esperando a rede confirmar o cancelamento da ordem antiga. Leva alguns minutos.")
 
-    /// A espera acabou sem o bloco do cancelamento ficar definitivo.
-    public static let oneInchNotFinal = kitText("O cancelamento da 1inch ainda não está definitivo na rede. A ordem nova não foi montada. Tente de novo em alguns minutos.")
+    /// A espera acabou sem o cancelamento da 1inch confirmado na rede.
+    public static let oneInchNotFinal = kitText("O cancelamento da 1inch ainda não foi confirmado na rede. A ordem nova não foi montada. Tente de novo em alguns minutos.")
+    /// O mesmo na Escalibur Cold, que espera o bloco definitivo (N1).
+    public static let oneInchNotFinalStrict = kitText("O cancelamento da 1inch ainda não está definitivo na rede. A ordem nova não foi montada. Tente de novo em alguns minutos.")
     /// O que a tela diz enquanto espera.
-    public static let oneInchWaitingFinal = kitText("Esperando o cancelamento da 1inch ficar definitivo na rede. Leva alguns minutos.")
+    public static let oneInchWaitingFinal = kitText("Esperando a rede confirmar o cancelamento da 1inch. Leva alguns minutos.")
 }

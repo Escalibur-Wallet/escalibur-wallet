@@ -388,7 +388,10 @@ struct TradeReviewFlow: View {
             switch phase {
             case .background:
                 if editPending, remindable {
-                    LimitRenewalCenter.scheduleEditReminder(afterMinutes: cancelled || stage == .waitingCancel ? OneInchFinality.waitMinutes(item.chain).high : 1)
+                    // Auditoria do iOS de 17/12/2026, L5: a Escalibur Cold espera o bloco definitivo (`finalWaitMinutes`); o aviso de 2
+                    // minutos diria cedo demais que ja da para criar.
+                    let wait = signsOnCold ? OneInchFinality.finalWaitMinutes(item.chain).high : OneInchFinality.waitMinutes(item.chain).high
+                    LimitRenewalCenter.scheduleEditReminder(afterMinutes: cancelled || stage == .waitingCancel ? wait : 1)
                 }
             case .active: LimitRenewalCenter.cancelEditReminder()
             default: break
@@ -449,7 +452,7 @@ struct TradeReviewFlow: View {
                 SwapProcessingIndicator(sell: assets.sell, buy: assets.buy, cancelling: isCancel).frame(maxWidth: .infinity)
                 // Com os minutos da rede, e o pedido de deixar o app aberto (revisao de 08/12/2026).
                 Text(checkingQueue ? String(localized: "Conferindo se a transação anterior já confirmou.")
-                     : waitingFinal || waitingCoWFinal ? CancellationWait.waitingText(chain: item.chain)
+                     : waitingFinal || waitingCoWFinal ? CancellationWait.waitingText(chain: item.chain, strict: signsOnCold)
                      : text(swap: String(localized: "Recotando e simulando a troca antes de mostrar."), limit: String(localized: "Montando a ordem e conferindo os dados da rede."),
                             cancel: String(localized: "Montando o cancelamento e conferindo a ordem na rede."),
                             revoke: String(localized: "Conferindo a autorização na rede.")))
@@ -481,7 +484,7 @@ struct TradeReviewFlow: View {
                         Text("cerca de \(Fmt.fiat(fiat, session.currency))").typeStyle(.body).foregroundStyle(Palette.inkSoft).padding(.top, 2)
                     }
                     // Editando ou renovando: a espera dita ANTES de o dono assinar o cancelamento (revisao de 08/12/2026).
-                    if item.cancelFirst != nil, !cancelled, let wait = CancellationWait.notice(chains: [item.chain]) {
+                    if item.cancelFirst != nil, !cancelled, let wait = CancellationWait.notice(chains: [item.chain], strict: signsOnCold) {
                         Banner(kind: .caution, title: wait).padding(.top, Space.md)
                             .accessibilityIdentifier("edicao-aviso-espera")
                     }
@@ -1028,7 +1031,9 @@ struct TradeReviewFlow: View {
                     if let transaction = reference?.transaction, reference?.proved != true {
                         _ = await CancellationWait.untilConfirmed(transaction, chain: item.chain)
                     }
-                    _ = try await engine.requireOneInchClosed(account: account, slot: twin.oneInchSlot, cancel: reference)
+                    // Auditoria do iOS de 17/12/2026: so le (a marca `proved` e de quem grava a prova), e a fria pelo bloco definitivo.
+                    _ = try await engine.requireOneInchClosed(account: account, slot: twin.oneInchSlot, cancel: reference,
+                                                              options: CancelProofOptions(strictFinality: wallet.isCold, stampProved: false))
                 }
                 built = try await engine.planCancel(order, walletID: wallet.id, account: account, via: via,
                                                     nonceQueue: await queueNow(afterWait: item.cancelFirst != nil && !cancelled),
@@ -1697,7 +1702,9 @@ struct TradeReviewFlow: View {
     private func checkOneInchClosed(_ engine: any TradeEngine, account: DerivedAccount, slot: UInt64,
                                     cancel: OneInchCancelReference?) async throws -> Bool {
         defer { waitingFinal = false }
-        let provedNow = try await CancellationWait.untilOneInchClosed(engine, account: account, slot: slot, cancel: cancel, waiting: {
+        // Re-auditoria de 16/12/2026, N1 e N2: a Escalibur Cold espera o bloco definitivo (a politica de antes), com o texto dela.
+        let provedNow = try await CancellationWait.untilOneInchClosed(engine, account: account, slot: slot, cancel: cancel,
+                                                                      strictFinality: signsOnCold, waiting: {
             await MainActor.run { waitingFinal = true }
         })
         if provedNow, let cancel {
@@ -1714,7 +1721,8 @@ struct TradeReviewFlow: View {
     private func checkCoWCancelled(_ engine: any TradeEngine, account: DerivedAccount, cancel: CoWCancelReference?,
                                    shownSold: BigUInt) async throws -> Bool {
         defer { waitingCoWFinal = false }
-        let provedNow = try await CancellationWait.untilCoWCancelled(engine, account: account, cancel: cancel, shownSold: shownSold, waiting: {
+        let provedNow = try await CancellationWait.untilCoWCancelled(engine, account: account, cancel: cancel, shownSold: shownSold,
+                                                                     strictFinality: signsOnCold, waiting: {
             await MainActor.run { waitingCoWFinal = true }
         })
         if provedNow, let cancel { DualLimitTwinStore.noteCoWProved(uid: cancel.uidText, session: session) }

@@ -482,6 +482,8 @@ final class Sessao: @unchecked Sendable {
         Saldos.shared.esquecer()
         Atividade.shared.esquecer()
         Renovacoes.esquecer(carteira: nil)
+        // Auditoria de 16/12/2026, P3: o "Renovar todas" aberto fecha, e a credencial e os planos dele saem da memoria.
+        RenovacaoEmLote.fecharAoTravar()
         PortaDaPassphrase.encerrarFolgas()
         Envio.encerrar()
         Silencio.ligar(false)
@@ -978,6 +980,8 @@ final class Sessao: @unchecked Sendable {
             metadata.pendingEVM = metadata.pendingEVM?.filter { !$0.key.hasPrefix(prefixo) }
             metadata.unsureSends?.removeAll { $0.wallet == id }
             metadata.limitRenewals?.removeAll { $0.walletID == id }
+            metadata.trocasSoltas?.removeAll { $0.record.walletID == id }
+            if metadata.trocasSoltas?.isEmpty == true { metadata.trocasSoltas = nil }
             metadata.signedOrders?.removeAll { $0.walletID == id }
             metadata.dualTwins?.removeAll { $0.walletID == id }
             if metadata.dualTwins?.isEmpty == true { metadata.dualTwins = nil }
@@ -1512,6 +1516,8 @@ final class Sessao: @unchecked Sendable {
         Saldos.shared.esquecer()
         Atividade.shared.esquecer()
         Renovacoes.esquecer(carteira: nil)
+        // Auditoria de 16/12/2026, P3: o "Renovar todas" aberto fecha, e a credencial e os planos dele saem da memoria.
+        RenovacaoEmLote.fecharAoTravar()
         PortaDaPassphrase.encerrarFolgas()
         Envio.encerrar()
         Troca.esquecerEdicaoSuspensa()

@@ -1,5 +1,6 @@
 import EscaliburChains
 import EscaliburCore
+import EscaliburKeys
 import EscaliburNetwork
 import Foundation
 import Testing
@@ -198,5 +199,60 @@ struct SendAmountPasteTests {
         var comma = ""
         for key in ["1", ",", "5", ".", "2"] { comma = field(TradeAmountInput.shown(comma) + key, raw: comma) }
         #expect(comma == "1" + style.decimal + "52")
+    }
+}
+
+/// Pentest de 16/12/2026, item b do app: "Renovar todas" assina os planos de todas as redes com a chave raiz aberta uma vez
+/// (`PassphraseGate.signEach`). A chave e cada copia dela terminam zeradas em todo caminho, tambem quando um plano falha no meio.
+struct SignAllKeyWipeTests {
+    final class Seen: @unchecked Sendable { var keys: [SecureBytes] = [] }
+
+    static func rootKey() -> SecureBytes {
+        let rk = SecureBytes(capacity: 32)
+        for byte in 0..<32 { rk.append(UInt8(byte + 1)) }
+        return rk
+    }
+
+    @Test("Todos assinados: cada plano antes do ultimo com uma copia, zerada ao fim; o ultimo com a chave; a chave zerada ao sair")
+    func everyPathWipes() throws {
+        let rk = Self.rootKey()
+        let ids = [UUID(), UUID(), UUID()]
+        let seen = Seen()
+        let out = try PassphraseGate.signEach(ids, id: { $0 }, rootKey: rk) { _, key in
+            #expect(key.count == 32)
+            seen.keys.append(key)
+            return []
+        }
+        #expect(Set(out.keys) == Set(ids))
+        #expect(seen.keys.count == 3 && seen.keys[2] === rk && seen.keys[0] !== rk && seen.keys[1] !== rk)
+        #expect(seen.keys.allSatisfy { $0.count == 0 })
+    }
+
+    @Test("Um plano falha no meio: o erro sobe, nada assinado sai, e a chave e as copias ficam zeradas")
+    func failureMidLoopWipes() {
+        let rk = Self.rootKey()
+        let ids = [UUID(), UUID(), UUID()]
+        let seen = Seen()
+        #expect(throws: Signer.Failure.verificationFailed) {
+            _ = try PassphraseGate.signEach(ids, id: { $0 }, rootKey: rk) { plan, key in
+                seen.keys.append(key)
+                if plan == ids[1] { throw Signer.Failure.verificationFailed }
+                return []
+            }
+        }
+        #expect(rk.count == 0)
+        #expect(seen.keys.count == 2 && seen.keys.allSatisfy { $0.count == 0 })
+    }
+
+    @Test("O plano vencido fica de fora do mapa; os outros seguem, e a chave termina zerada")
+    func expiredIsSkipped() throws {
+        let rk = Self.rootKey()
+        let ids = [UUID(), UUID()]
+        let out = try PassphraseGate.signEach(ids, id: { $0 }, rootKey: rk) { plan, _ in
+            if plan == ids[0] { throw Signer.Failure.expired }
+            return []
+        }
+        #expect(Array(out.keys) == [ids[1]])
+        #expect(rk.count == 0)
     }
 }

@@ -1073,16 +1073,21 @@ struct EVMTightMinimumFailure: Error {
             if let slot = request.replacingOneInchSlot {
                 // A montagem nao espera: o bloco do cancelamento ainda nao definitivo e o mesmo que sem prova. A tela espera
                 // antes (`CancellationWait.untilOneInchClosed`).
-                if try await requireOneInchClosed(slot: slot, account: request.account, cancel: request.replacingOneInchCancel) == .waitingFinality {
-                    throw SendEngineError.message(CancellationWait.oneInchNotFinal)
+                // Re-auditoria de 16/12/2026, N1: a Escalibur Cold (`coldSignsOneInch`) espera o bloco definitivo, como na CoW. N5:
+                // a montagem nunca grava a marca `proved`, e nao le a prova uma segunda vez pela politica de antes.
+                let options = CancelProofOptions(strictFinality: request.signsOnColdDevice, stampProved: false)
+                if try await requireOneInchClosed(slot: slot, account: request.account, cancel: request.replacingOneInchCancel,
+                                                  options: options) == .waitingFinality {
+                    throw SendEngineError.message(request.signsOnColdDevice ? CancellationWait.oneInchNotFinalStrict : CancellationWait.oneInchNotFinal)
                 }
             }
             // Editando ou renovando uma ordem da CoW: a nova so e montada com a prova de que a antiga nao executou alem do que
             // a tela mostrava (pentest final de 07/12/2026). A tela espera antes (`CancellationWait.untilCoWCancelled`).
             if let replacing = request.replacing, replacing.hasPrefix("0x"), let uid = Hex.decode(replacing), uid.count == CoWProtocol.uidLength {
                 let cancel = request.replacingCoWCancel.flatMap { $0.uid == uid ? $0 : nil }
-                if try await requireCoWCancelled(cancel: cancel, account: request.account, shownSold: request.replacingShownSold) == .waitingFinality {
-                    throw SendEngineError.message(CancellationWait.cowNotFinal)
+                if try await requireCoWCancelled(cancel: cancel, account: request.account, shownSold: request.replacingShownSold,
+                                                 options: CancelProofOptions(strictFinality: request.signsOnColdDevice, stampProved: false)) == .waitingFinality {
+                    throw SendEngineError.message(request.signsOnColdDevice ? CancellationWait.cowNotFinalStrict : CancellationWait.cowNotFinal)
                 }
             }
             // A gemea criada depois (`twinOf`): so uma ordem nova, no outro livro, numa rede com os dois, fora da fria.
@@ -1364,7 +1369,8 @@ struct EVMTightMinimumFailure: Error {
     /// Libera so com a prova do cancelamento do dono (`cancel`: a transacao e a base guardadas no registro): nenhum
     /// `OrderFilled` desta ordem da base ate o bloco do cancelamento, com esse bloco definitivo. A prova gravada uma vez
     /// (`cancel.proved`) basta com a faixa fechada. Encerrada por fora sem o cancelamento do dono (sem base): recusa.
-    func requireOneInchClosed(slot: UInt64, account: DerivedAccount, cancel: OneInchCancelReference?) async throws -> OneInchCancelCheck {
+    func requireOneInchClosed(slot: UInt64, account: DerivedAccount, cancel: OneInchCancelReference?,
+                              options: CancelProofOptions = CancelProofOptions()) async throws -> OneInchCancelCheck {
         guard OneInchProtocol.deployed(chain), OneInchNonces.slotRange.contains(slot) else { throw EVMEngineFailure.invalidOrderReference }
         let owner = try EVMEngineSupport.account(account, chain: chain).address
         // A4: a leitura que falha nao e veredito (a espera le de novo ate o prazo).
@@ -1386,12 +1392,21 @@ struct EVMTightMinimumFailure: Error {
             let outcome: OneInchCancelOutcome
             do {
                 outcome = try await services.oneInchChain.oneInchCancelOutcome(chain: chain, owner: owner, orderHash: cancel.orderHash,
-                                                                              transaction: cancel.transaction, base: base)
+                                                                              transaction: cancel.transaction, base: base,
+                                                                              final: options.strictFinality)
             } catch {
                 throw CancelProofReadFailure(Self.oneInchCancelUnproven)
             }
             switch outcome {
-            case .cancelledFirst: return .closed(provedNow: true)
+            case .cancelledFirst:
+                // Pentest de 16/12/2026, F3: provada pela regra nova (o recibo minerado). A marca `proved` (o atalho acima, que
+                // vale pelas 24 h do registro) so vem com o bloco definitivo pela politica de antes; ate la, a prova e lida de
+                // novo a cada vez. N5: a segunda leitura so para quem grava a marca (`stampProved`); a Cold ja leu a definitiva.
+                if options.strictFinality { return .closed(provedNow: true) }
+                guard options.stampProved else { return .closed(provedNow: false) }
+                let final = try? await services.oneInchChain.oneInchCancelOutcome(chain: chain, owner: owner, orderHash: cancel.orderHash,
+                                                                                 transaction: cancel.transaction, base: base, final: true)
+                return .closed(provedNow: final == .cancelledFirst)
             case .pendingFinality: return .waitingFinality
             case .filledFirst: throw SendEngineError.message(Self.oneInchFilledBeforeCancel)
             }
@@ -1411,8 +1426,14 @@ struct EVMTightMinimumFailure: Error {
 
     @discardableResult
     public func requireOneInchClosed(account: DerivedAccount, slot: UInt64, cancel: OneInchCancelReference?) async throws -> OneInchCancelCheck {
+        try await requireOneInchClosed(account: account, slot: slot, cancel: cancel, options: CancelProofOptions())
+    }
+
+    @discardableResult
+    public func requireOneInchClosed(account: DerivedAccount, slot: UInt64, cancel: OneInchCancelReference?,
+                                     options: CancelProofOptions) async throws -> OneInchCancelCheck {
         do {
-            return try await requireOneInchClosed(slot: slot, account: account, cancel: cancel)
+            return try await requireOneInchClosed(slot: slot, account: account, cancel: cancel, options: options)
         } catch let failure as CancelProofReadFailure {
             throw failure
         } catch {
@@ -1430,7 +1451,9 @@ struct EVMTightMinimumFailure: Error {
     /// 4. a API da CoW tambem nao mostra mais que `shownSold` (a conferencia cruzada).
     /// Executou (inteira ou em parte): recusa, e nada propoe valor sozinho. Sem prova (sem a base, fontes mudas ou
     /// discordando): recusa. O cancelamento em si nunca passa por aqui.
-    func requireCoWCancelled(cancel: CoWCancelReference?, account: DerivedAccount, shownSold: BigUInt) async throws -> CoWCancelCheck {
+    func requireCoWCancelled(cancel: CoWCancelReference?, account: DerivedAccount, shownSold: BigUInt,
+                             options: CancelProofOptions = CancelProofOptions()) async throws -> CoWCancelCheck {
+        let strictFinality = options.strictFinality
         guard supportsLimitOrders else { throw EVMEngineFailure.limitOrdersUnavailable }
         let owner = try EVMEngineSupport.account(account, chain: chain).address
         guard let cancel, cancel.uid.count == CoWProtocol.uidLength, CoWProtocol.owner(ofUID: cancel.uid) == owner else {
@@ -1453,8 +1476,10 @@ struct EVMTightMinimumFailure: Error {
         guard base.filled <= shownSold else { throw SendEngineError.message(Self.cowExecutedBeforeCancel) }
         let outcome: OneInchCancelOutcome
         do {
+            // Pentest de 16/12/2026, F6: a Escalibur Cold (`strictFinality`) continua esperando o bloco definitivo pela politica
+            // de antes; a quente, a regra nova.
             outcome = try await services.chainState.cowCancelOutcome(chain: chain, owner: owner, uid: cancel.uid,
-                                                                    transaction: cancel.transaction, base: base)
+                                                                    transaction: cancel.transaction, base: base, final: strictFinality)
         } catch {
             throw CancelProofReadFailure(Self.cowCancelUnproven)
         }
@@ -1471,13 +1496,30 @@ struct EVMTightMinimumFailure: Error {
         }
         guard status.owner == owner else { throw SendEngineError.message(Self.cowCancelUnproven) }
         guard status.executedSellAmount <= shownSold else { throw SendEngineError.message(Self.cowExecutedBeforeCancel) }
-        return .proved(provedNow: true)
+        // F3: a marca `proved` so com o bloco definitivo pela politica de antes. N5: a segunda leitura so para quem a grava.
+        if strictFinality { return .proved(provedNow: true) }
+        guard options.stampProved else { return .proved(provedNow: false) }
+        let final = try? await services.chainState.cowCancelOutcome(chain: chain, owner: owner, uid: cancel.uid,
+                                                                   transaction: cancel.transaction, base: base, final: true)
+        return .proved(provedNow: final == .cancelledFirst)
     }
 
     @discardableResult
     public func requireCoWCancelled(account: DerivedAccount, cancel: CoWCancelReference?, shownSold: BigUInt) async throws -> CoWCancelCheck {
+        try await requireCoWCancelled(account: account, cancel: cancel, shownSold: shownSold, strictFinality: false)
+    }
+
+    @discardableResult
+    public func requireCoWCancelled(account: DerivedAccount, cancel: CoWCancelReference?, shownSold: BigUInt,
+                                    strictFinality: Bool) async throws -> CoWCancelCheck {
+        try await requireCoWCancelled(account: account, cancel: cancel, shownSold: shownSold, options: CancelProofOptions(strictFinality: strictFinality))
+    }
+
+    @discardableResult
+    public func requireCoWCancelled(account: DerivedAccount, cancel: CoWCancelReference?, shownSold: BigUInt,
+                                    options: CancelProofOptions) async throws -> CoWCancelCheck {
         do {
-            return try await requireCoWCancelled(cancel: cancel, account: account, shownSold: shownSold)
+            return try await requireCoWCancelled(cancel: cancel, account: account, shownSold: shownSold, options: options)
         } catch let failure as CancelProofReadFailure {
             throw failure
         } catch {
@@ -1485,25 +1527,19 @@ struct EVMTightMinimumFailure: Error {
         }
     }
 
-    /// A folga do cancelamento fora da cadeia (14/12/2026): a prova so le a rede num bloco definitivo com tempo de pelo menos
-    /// o aceite da CoW mais isto. A CoW tira a ordem cancelada dos leiloes seguintes, mas um leilao ja resolvido com ela pode
-    /// ainda liquidar: o prazo de envio de cada solucao e de alguns blocos (dezenas de segundos), e um leilao novo sai a cada
-    /// bloco ou poucos segundos. Cinco minutos sao varios leiloes e varios prazos de envio de folga em qualquer rede da CoW,
-    /// e ficam abaixo da espera da finalidade que a prova ja exige (6 a 20 minutos), entao nao alongam o lote. O que passa
-    /// disto (um solver que guardou a ordem e liquida depois, fora do leilao) e o risco que sobra, coberto pela autorizacao
-    /// exata ao VaultRelayer (`RenewBatchPlanner`: a antiga so e trocada por uma nova da CoW do mesmo valor, e a soma nunca
-    /// conta as duas).
-    public static let offchainCancelMargin: TimeInterval = 5 * 60
-
-    /// A prova do cancelamento fora da cadeia da ordem antiga da CoW, antes de montar a nova (14/12/2026, pedido do dono).
-    /// O `OrderCancellations` nao muda nada na rede: a assinatura da antiga continua valendo no contrato ate o prazo. Por isso:
-    /// 1. a API da CoW mostra a ordem CANCELADA sem duvida: `status == cancelled` E `invalidated == true` (a forma que a API
-    ///    documenta para o cancelamento; qualquer outra, como "open" ainda nao atualizado, "expired" ou o campo ausente, nao
-    ///    serve e a prova espera), deste dono, e o vendido dela (`executedSellAmount`) nao passa de `shownSold`;
-    /// 2. o `filledAmount(uid)` da rede num bloco DEFINITIVO nas duas fontes, com tempo de pelo menos o aceite mais
-    ///    `offchainCancelMargin`, igual nas duas, nao passa de `shownSold` (nem e o maximo: uma `invalidateOrder` por fora
-    ///    apaga o que houve, e nada se prova). Bloco definitivo ainda antes da folga: `waitingFinality`;
-    /// 3. o `filledAmount(uid)` de agora, estrito, tambem nao passa de `shownSold` (a execucao mais nova que ja aparece).
+    /// A prova do cancelamento fora da cadeia da ordem antiga da CoW, antes de montar a nova (14/12/2026, pedido do dono; regra
+    /// nova de 16/12/2026, "o tempo de confirmar e o tempo de fazer a ordem nova"). O `OrderCancellations` nao muda nada na
+    /// rede: a assinatura da antiga continua valendo no contrato ate o prazo. A prova agora:
+    /// 1. o aceite da CoW anotado no registro (`offchainAcceptedAt`, gravado so com a hora da rede);
+    /// 2. a API da CoW mostra a ordem CANCELADA sem duvida: `status == cancelled` E `invalidated == true` (qualquer outra forma,
+    ///    como "open" ainda nao atualizado, e espera), deste dono, e o vendido dela (`executedSellAmount`) nao passa de
+    ///    `shownSold`;
+    /// 3. o `filledAmount(uid)` de agora, estrito (as duas fontes iguais), nao passa de `shownSold` nem e o maximo (uma
+    ///    `invalidateOrder` por fora apaga o que houve, e nada se prova).
+    /// Sem a folga de 5 minutos e sem o bloco definitivo de antes: um leilao ja resolvido com a antiga que ainda liquide depois
+    /// da nova e o risco que o dono aceitou (ordens limite de precos distantes), coberto pela autorizacao exata ao VaultRelayer
+    /// (a antiga so e trocada por uma nova da CoW do mesmo valor, e a soma nunca conta as duas: o que a antiga vendesse a mais
+    /// faltaria para a nova, nunca sairia dobrado).
     /// A leitura que falha (API ou rede sem resposta, fontes discordando) e `CancelProofReadFailure`: a espera le de novo, e
     /// nunca vira "nao executou". A ordem que executou alem do mostrado: recusa firme.
     func requireCoWCancelledOffchain(cancel: CoWCancelReference, owner: EVMAddress, shownSold: BigUInt) async throws -> CoWCancelCheck {
@@ -1519,16 +1555,6 @@ struct EVMTightMinimumFailure: Error {
         guard status.executedSellAmount <= shownSold else { throw SendEngineError.message(Self.cowExecutedBeforeCancel) }
         // So o estado sem ambiguidade. A API ainda sem o cancelamento (ou com outro estado) e espera, nunca prova.
         guard status.status == .cancelled, status.invalidated else { throw CancelProofReadFailure(Self.cowCancelUnproven) }
-        let notBefore = (accepted.timeIntervalSince1970 + Self.offchainCancelMargin).rounded(.up)
-        let final: CoWFinalFill?
-        do {
-            final = try await services.chainState.cowFilledAmountFinal(chain: chain, uid: cancel.uid, notBefore: UInt64(notBefore))
-        } catch {
-            throw CancelProofReadFailure(Self.cowCancelUnproven)
-        }
-        guard let final else { return .waitingFinality }
-        guard final.filled != BigUInt.uint256Max else { throw SendEngineError.message(Self.cowCancelUnproven) }
-        guard final.filled <= shownSold else { throw SendEngineError.message(Self.cowExecutedBeforeCancel) }
         let latest: BigUInt
         do {
             latest = try await services.chainState.cowFilledAmountStrict(chain: chain, uid: cancel.uid)

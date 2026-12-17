@@ -282,6 +282,118 @@ final class PassphraseGate {
         }
     }
 
+    enum SigningAll {
+        /// As assinaturas de cada plano (pelo `SigningPlan.id`); o plano que venceu antes de a chave abrir fica de fora.
+        case signed([UUID: [SignedTransaction]])
+        case cancelled
+        case waiting(String)
+        case failed(any Error)
+    }
+
+    /// Varios planos da mesma carteira numa confirmacao so ("Renovar todas" de todas as redes, pedido do dono, 16/12/2026): a
+    /// passphrase uma vez (ou a copia da folga, como em `sign`), o rosto ou o PIN uma vez, e a chave aberta UMA vez para todos.
+    /// Nada novo guarda segredo: o assinador consome e zera a RK, entao cada plano antes do ultimo assina com uma copia dela
+    /// feita ali dentro (e zerada pelo assinador, ou no `defer`); tudo morre no fim do fechamento, como em `sign`. O plano
+    /// vencido (`Signer.Failure.expired`, recusado antes de a passphrase ser usada) fica de fora; os outros seguem. A passphrase
+    /// e conferida pelo assinador em cada plano (o fingerprint da raiz); errada, nada sai.
+    func signAll(_ plans: [SigningPlan], session: AppSession, auth: AuthCoordinator, reason: String,
+                 prompt: ((WalletMeta) -> String)? = nil) async -> SigningAll {
+        guard let first = plans.first else { return .signed([:]) }
+        guard plans.allSatisfy({ $0.walletID == first.walletID }) else { return .failed(Signer.Failure.unexpectedKey) }
+        if plans.count == 1 {
+            switch await sign(first, session: session, auth: auth, reason: reason, prompt: prompt) {
+            case .signed(let items): return .signed([first.id: items])
+            case .cancelled: return .cancelled
+            case .waiting(let text): return .waiting(text)
+            case .failed(let error):
+                if (error as? Signer.Failure) == .expired { return .signed([:]) }
+                return .failed(error)
+            }
+        }
+        let wallet = session.metadata.wallets.first { $0.id == first.walletID }
+        if Self.unverified(wallet) { return .waiting(Self.unverifiedMessage) }
+        let epoch = cancelEpoch
+        var typed: SecureBytes?
+        var fresh = false
+        if Self.asks(wallet), let wallet {
+            if let copy = heldCopy(wallet.id) {
+                typed = copy
+            } else {
+                guard let given = await ask(wallet, reason: prompt?(wallet), offersGrace: true) else { return .cancelled }
+                typed = given
+                fresh = true
+            }
+        }
+        let check = typed
+        defer { check?.wipe() }
+        guard epoch == cancelEpoch, UIApplication.shared.applicationState != .background else {
+            pendingGrace = nil
+            return .cancelled
+        }
+        if fresh, let wait = begin(session, wallet: first.walletID) {
+            pendingGrace = nil
+            return .waiting(wait)
+        }
+        let fingerprint = wallet?.fingerprint.flatMap(Hex.decode)
+        do {
+            guard let signed = try await auth.perform(session, reason: reason, { rk -> [UUID: [SignedTransaction]] in
+                try Self.signEach(plans, id: \.id, rootKey: rk) { plan, key in
+                    try Signer.sign(plan, rootKey: key, vault: KeyServices.wallets, passphrase: check, fingerprint: fingerprint)
+                }
+            }) else {
+                if fresh { refund(session, wallet: first.walletID) }
+                pendingGrace = nil
+                return .cancelled
+            }
+            if let check, fresh {
+                // So um plano assinado conferiu a passphrase; todos vencidos, nada foi conferido e a tentativa volta.
+                if signed.isEmpty {
+                    refund(session, wallet: first.walletID)
+                    pendingGrace = nil
+                } else {
+                    passed(session, wallet: first.walletID)
+                    confirmGrace(first.walletID, passphrase: check)
+                }
+            }
+            return .signed(signed)
+        } catch {
+            let mismatch = (error as? Signer.Failure) == .passphraseMismatch
+            if fresh {
+                if mismatch { failed(session, wallet: first.walletID) } else { refund(session, wallet: first.walletID) }
+            } else if mismatch {
+                expire(first.walletID)
+            }
+            pendingGrace = nil
+            return .failed(error)
+        }
+    }
+
+    /// Os planos de `signAll` com a chave raiz aberta uma vez (pentest de 16/12/2026, item b do app). O assinador consome e
+    /// zera a chave que recebe (`Signer.sign`): cada plano antes do ultimo assina com uma copia propria, zerada ao fim da volta
+    /// em qualquer caminho; o ultimo, com a propria. A chave e zerada aqui tambem ao sair, por qualquer caminho (o plano que
+    /// falha no meio sobe o erro, e nada do que ja foi assinado sai), alem do `defer` de quem a abriu (`AppSession.withRootKey`).
+    /// O plano vencido fica de fora do mapa, e os outros seguem.
+    nonisolated static func signEach<P>(_ plans: [P], id: (P) -> UUID, rootKey rk: SecureBytes,
+                                        sign: (P, SecureBytes) throws -> [SignedTransaction]) throws -> [UUID: [SignedTransaction]] {
+        defer { rk.wipe() }
+        var out: [UUID: [SignedTransaction]] = [:]
+        for (index, plan) in plans.enumerated() {
+            var copy: SecureBytes?
+            if index < plans.count - 1 {
+                let made = SecureBytes(capacity: max(rk.count, 1))
+                rk.withUnsafeBytes { made.append(contentsOf: $0.bindMemory(to: UInt8.self)) }
+                copy = made
+            }
+            defer { copy?.wipe() }
+            do {
+                out[id(plan)] = try sign(plan, copy ?? rk)
+            } catch Signer.Failure.expired {
+                continue
+            }
+        }
+        return out
+    }
+
     // MARK: Espera depois de erros
 
     /// Erros livres antes da primeira espera; a espera comeca em 1 minuto e dobra a cada

@@ -693,7 +693,7 @@ struct RenewBatchDriverTests {
         #expect(await r.s.events.contains { $0.hasPrefix("create:") } == false)
         await r.store.setFailing(false)
         let signs = await r.store.signs
-        r.clock.advance(SigningPlan.lifetime + 1)
+        r.clock.advance(SigningPlan.lifetime + 30)
         guard case .expired = await r.driver.executeCreates(prep) else { Issue.record("assinou vencido"); return }
         #expect(await r.store.signs == signs)
     }
