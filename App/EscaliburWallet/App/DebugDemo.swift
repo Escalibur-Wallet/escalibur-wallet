@@ -607,8 +607,11 @@ struct DemoEnvelopes: ViewModifier {
             .fullScreenCover(isPresented: $sendReading) { DemoSendReading() }
             .fullScreenCover(isPresented: $addReading) {
                 NavigationStack {
-                    AddCustomTokenView(preset: AddCustomTokenView.Preset(chain: Chain.find("base"),
-                                                                         kind: .token(contract: "0x532f27101965dd16442e59d40670faf5ebb142e4"))) { addReading = false }
+                    // `-moeda-notas`: o PYUSD na Solana (Token-2022, lido na rede), cuja previa traz as notas neutras do emissor.
+                    AddCustomTokenView(preset: DebugDemo.arguments.contains("-moeda-notas")
+                        ? AddCustomTokenView.Preset(chain: Chain.find("solana"), kind: .token(contract: "2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo"))
+                        : AddCustomTokenView.Preset(chain: Chain.find("base"),
+                                                    kind: .token(contract: "0x532f27101965dd16442e59d40670faf5ebb142e4"))) { addReading = false }
                 }
                 .presentationBackground(Palette.void)
             }

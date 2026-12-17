@@ -418,7 +418,11 @@ struct AddCustomTokenView: View {
             }
             if !facts.notes.isEmpty {
                 VStack(alignment: .leading, spacing: Space.xs) {
-                    ForEach(facts.notes, id: \.self) { note in bullet(note, icon: "info.circle", color: Palette.ink) }
+                    // As notas neutras so com o texto, na mesma margem do resto do cartao, sem icone (pedido do dono, 16/12/2026):
+                    // o icone fica para os sinais de golpe e o que pede atencao.
+                    ForEach(facts.notes, id: \.self) { note in
+                        Text(note).typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(.top, Space.md)
             }

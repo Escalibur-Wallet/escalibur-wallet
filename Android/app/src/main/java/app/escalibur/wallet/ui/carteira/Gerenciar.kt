@@ -424,7 +424,9 @@ private fun PreviaDaMoeda(token: JSONObject, salva: Boolean, aoNaoAdicionar: () 
     val notas = token.optJSONArray("notas").textos()
     if (notas.isNotEmpty()) {
         Column(Modifier.padding(top = Espaco.md), verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
-            for (nota in notas) PontoDoToken(nota, Icones.info, Paleta.tinta)
+            // So o texto, na mesma margem do resto, sem icone (pedido do dono, 16/12/2026, como no iOS): o icone fica para os
+            // sinais de golpe e o que pede atencao.
+            for (nota in notas) Text(nota, style = estilo(Tipo.nota), color = Paleta.tintaSuave)
         }
     }
     token.optString("envioIndisponivel").takeIf { it.isNotEmpty() && it != "null" }?.let {
