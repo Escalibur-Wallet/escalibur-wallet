@@ -18099,6 +18099,82 @@
         }
       }
     },
+    "A 1inch não respondeu: o que está reservado em ordens de venda não foi lido, e o disponível pode ser menor que o mostrado." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يستجب 1inch: تعذّرت قراءة المبلغ المحجوز في أوامر البيع، وقد يكون المتاح أقل مما يظهر."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch hat nicht geantwortet: Der in Verkaufsorders reservierte Betrag konnte nicht gelesen werden, und das Verfügbare kann geringer sein als angezeigt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch did not respond: the amount reserved in sell orders could not be read, and the available balance may be lower than shown."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch no respondió: no se pudo leer lo reservado en órdenes de venta, y lo disponible puede ser menor que lo mostrado."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch n’a pas répondu : le montant réservé dans les ordres de vente n’a pas pu être lu, et le disponible peut être inférieur à celui affiché."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch ने जवाब नहीं दिया: बिक्री ऑर्डर में रिज़र्व राशि पढ़ी नहीं जा सकी, और उपलब्ध राशि दिखाई गई राशि से कम हो सकती है।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch tidak merespons: jumlah yang dicadangkan di order jual tidak bisa dibaca, dan saldo tersedia bisa lebih kecil dari yang ditampilkan."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch が応答しませんでした：売り注文で確保されている数量を読み取れず、利用可能な残高は表示より少ない可能性があります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch가 응답하지 않았습니다: 매도 주문에 예약된 수량을 읽지 못했으며, 사용 가능한 잔액이 표시된 것보다 적을 수 있습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch yanıt vermedi: satış emirlerinde ayrılan miktar okunamadı ve kullanılabilir bakiye gösterilenden az olabilir."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch không phản hồi: không đọc được phần đang giữ trong lệnh bán, và số dư khả dụng có thể ít hơn số hiển thị."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1inch 没有响应：无法读取卖单中预留的数量，可用余额可能低于显示的数值。"
+          }
+        }
+      }
+    },
     "A 1inch não respondeu: ordens da 1inch assinadas fora deste aparelho podem faltar nesta lista." : {
       "localizations" : {
         "ar" : {

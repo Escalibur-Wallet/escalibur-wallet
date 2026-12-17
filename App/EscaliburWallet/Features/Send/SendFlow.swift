@@ -157,6 +157,9 @@ final class SendModel {
     /// vender nao sai num envio sem cancelar antes (pedido do dono, 14/10/2026).
     var sellingOrders: [OpenOrder] = []
     var showingLockedOrders = false
+    /// A lista da 1inch desta conta nao respondeu e nenhuma lista dela foi lida nesta sessao: o reservado em ordens de venda
+    /// pode ser maior que o mostrado, e o livre nao e dito como certo.
+    var reservedUnread = false
 
     /// O que as ordens abertas ainda vao vender deste ativo. As gemeas de uma ordem nas duas vendem o mesmo saldo e contam
     /// uma vez (`SignedOrders.locked`, o mesmo do "livre" da troca; pedido do dono, 14/12/2026): antes o envio reservava o dobro.
@@ -1657,6 +1660,12 @@ struct SendStages: View {
                 .padding(.top, Space.sm)
                 .accessibilityIdentifier("envio-ordens-abertas")
             }
+            if model.reservedUnread {
+                Text("A 1inch não respondeu: o que está reservado em ordens de venda não foi lido, e o disponível pode ser menor que o mostrado.")
+                    .typeStyle(.note).foregroundStyle(Palette.caution).padding(.top, Space.xs)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("envio-reservado-nao-lido")
+            }
             if let note = model.spendable?.reserveNote {
                 Text(note).typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.xs).fixedSize(horizontal: false, vertical: true)
             }
@@ -1781,8 +1790,24 @@ struct SendStages: View {
         let twins = DualLimitTwinStore.twins(wallet: wallet.id, chain: chain, session: session)
         let records = DualLimitTwinStore.oneInchRecords(wallet: wallet.id, chain: chain, session: session)
         // A 1inch so na conta que ja a usou nesta rede (pentest de 29/11/2026), como a lista da troca.
-        guard let orders = try? await engine.openOrders(account: account, includeOneInch: wallet.usesOneInch(on: chain), twins: twins,
-                                                        oneInchRecords: records).orders else { return }
+        guard let read = try? await engine.openOrders(account: account, includeOneInch: wallet.usesOneInch(on: chain), twins: twins,
+                                                      oneInchRecords: records) else { return }
+        var orders = read.orders
+        var unread = false
+        // A lista da 1inch nao veio (ou nao veio inteira): as ordens dela assinadas fora deste aparelho faltam. Ficam as da 1inch
+        // que a lista desta carteira tinha e nao vieram agora, menos as que a rede deu por encerradas, como na tela de ordens;
+        // sem lista nenhuma conhecida, o reservado nao e lido e a tela diz isso (pedido de 17/12/2026).
+        if read.oneInchListFailed {
+            let present = Set(orders.map { $0.id.lowercased() })
+            let closed = Set(read.oneInchClosed.map { $0.lowercased() })
+            orders += OpenOrdersBook.shared.orders(for: wallet.id).filter { kept in
+                kept.chain.id == chain.id && kept.venue == .oneInch && !present.contains(kept.id.lowercased())
+                    && !closed.contains(kept.id.lowercased())
+            }
+            unread = wallet.usesOneInch(on: chain) && OpenOrdersBook.shared.oneInchNeverListed(wallet.id, chainID: chain.id)
+        }
+        guard model.chain?.id == chain.id, model.holding?.asset.id == holding.asset.id else { return }
+        model.reservedUnread = unread
         let id = holding.asset.id.lowercased()
         // So as que ainda podem vender. A gemea ja executada sem resto, ou a linha sintetica da execucao, nao reserva nada; a da
         // CoW executada so em parte e ainda no livro reserva o resto (`SignedOrders.finishedTwin`, pentest de 15/12/2026, D2).
