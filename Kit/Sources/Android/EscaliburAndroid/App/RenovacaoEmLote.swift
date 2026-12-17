@@ -165,6 +165,9 @@ final class RenovacaoEmLote: @unchecked Sendable {
         /// transacao (so mensagens da CoW).
         let transacoes: Int
         let taxa: String?
+        /// M2 da auditoria do Kit (17/12/2026, como no iOS): TODAS as autorizacoes do bloco (`blockApprovals`), na ordem do
+        /// envio, no cartao da rede, fora da lista que recolhe depois de 5 linhas: o token, o valor exato e quem pode gastar.
+        var autorizacoes: [String] = []
     }
 
     struct Criacao: Encodable {
@@ -185,6 +188,9 @@ final class RenovacaoEmLote: @unchecked Sendable {
         let vez: Int
         /// Build 28, A5: as redes cujo cancelamento nao saiu nesta rodada, com o motivo, no alto (ate a tela mudar).
         var falharam: [RedeQueFalhou] = []
+        /// Auditoria de 17/12/2026, L1 (como no iOS): a marca das antigas canceladas ha mais de 24 h, com a idade de cada uma;
+        /// nil sem nenhuma. A confirmacao devolve "antigas" marcada.
+        var aceiteAntigas: String? = nil
     }
 
     struct RedeDoEnvio: Encodable { let id: String; let nome: String; let feitas: Int; let total: Int }
@@ -362,6 +368,13 @@ final class RenovacaoEmLote: @unchecked Sendable {
     private var aProvar = 0
     /// M9: as linhas da marca de preco sem preco de mercado (ids minusculos).
     private var semPrecoPendentes = Set<String>()
+    /// L1 da auditoria (17/12/2026): as linhas cuja antiga foi cancelada ha mais de 24 h, com os dias (a marca propria).
+    private var antigasPendentes: [String: Int] = [:]
+    /// As redes do condutor, para as linhas que a revisao mostra esperando a prova (`markShown(pending:)`).
+    private var redesDoLote: [String: any RenewBatchNetwork] = [:]
+    /// L4 do Kit (auditoria de 17/12/2026, como no iOS): as linhas cujo cancelamento da 1inch nao tem base saem do lote da rede
+    /// (`RenewCancelPrep.refused`) e ficam como estao, com o motivo: nada delas e cancelado nem criado, e a prova nunca as espera.
+    private var semBase: [(rede: String, antiga: String, motivo: String)] = []
 
     /// A5: as antigas (e as irmas da 1inch) com troca em curso desta carteira, ou com cancelamento enviado ainda confirmando.
     private static func cancelamentosEmCurso(_ carteira: UUID) -> Set<String> {
@@ -600,6 +613,7 @@ final class RenovacaoEmLote: @unchecked Sendable {
         if case .novo = inicio, let plano, let driver, !plano.networks.isEmpty {
             let preparo = await driver.prepareCancelAll(plano)
             cancelamento = preparo
+            anotarSemBase(preparo)
             // A rede que nao montou: nada dela e cancelado nem criado nesta rodada (o motivo vai a revisao e ao resumo).
             for (rede, motivo) in preparo.failed {
                 redesQueFalharam[rede] = motivo
@@ -625,11 +639,25 @@ final class RenovacaoEmLote: @unchecked Sendable {
         ficaram = 0
         falhasDoEnvio = [:]
         bloqueadas = [:]
+        semBase = []
         let soltas = travaDoRetrato.withLock { () -> [String] in
             defer { tomadas = []; minhas = [] }
             return Array(tomadas)
         }
         if !soltas.isEmpty { Renovacoes.soltarDoLote(soltas, dono: id) }
+    }
+
+    /// L4: as linhas recusadas de cada rede (`prep.refused`), cada uma uma vez, contadas em "Ficam como estao".
+    private func anotarSemBase(_ preparo: RenewCancelAllPrep?) {
+        for prep in preparo?.preps ?? [] {
+            let rede = prep.network.chain.id
+            for (antiga, motivo) in prep.refused.sorted(by: { $0.key < $1.key }) {
+                let chave = antiga.lowercased()
+                guard !semBase.contains(where: { $0.antiga == chave }) else { continue }
+                semBase.append((rede, chave, motivo))
+                ficaram += 1
+            }
+        }
     }
 
     /// FIX 9a (como no iOS): o aceite do risco alto de um token (a caixa da leitura na revisao do cancelamento), ou o "Ler de
@@ -690,6 +718,7 @@ final class RenovacaoEmLote: @unchecked Sendable {
         }
         // A remontagem no toque (o plano vence em 60 s): mudou o que a revisao mostra, a revisao volta, sem assinar.
         let (fresco, igual) = await driver.refreshCancelAll(mostrada, plan: plano)
+        anotarSemBase(fresco)
         guard igual else {
             soltar()
             cancelamento = fresco
@@ -727,6 +756,7 @@ final class RenovacaoEmLote: @unchecked Sendable {
         case .expired:
             // Nada foi assinado: monta de novo e mostra a revisao nova.
             let (novo, _) = await driver.refreshCancelAll(fresco, plan: plano)
+            anotarSemBase(novo)
             cancelamento = novo
             travaDoRetrato.withLock { nota = Textos.t("Os dados da rede venceram. Confira de novo.") }
             return (.cancelar(revisaoDoCancelamento(novo)), nil)
@@ -752,6 +782,7 @@ final class RenovacaoEmLote: @unchecked Sendable {
                     motivos.append(RedeQueFalhou(id: rede, nome: prep.network.chain.name, motivo: motivo))
                 }
                 let (novo, _) = await driver.refreshCancelAll(fresco, plan: plano)
+                anotarSemBase(novo)
                 cancelamento = novo
                 var revisao = revisaoDoCancelamento(novo)
                 revisao.naoSaiu = motivos
@@ -839,19 +870,7 @@ final class RenovacaoEmLote: @unchecked Sendable {
                 return true
             }
         }
-        // F6: cancelada e so a que a prova liberou (as contas em ordens, lidas enquanto o registro existe).
-        // Re-auditoria R2: o "Tentar de novo" prova as mesmas de novo; cada antiga conta uma vez.
-        for (rede, ids) in relatorio.ready where !ids.isEmpty {
-            provadas[rede, default: []].formUnion(ids.map { $0.lowercased() })
-            canceladas[rede] = provadas[rede]?.subtracting(adotadasDaRodada).count ?? 0
-        }
-        for (antiga, aviso) in relatorio.gone { sairam[antiga.lowercased()] = aviso }
-        for (_, hash) in relatorio.converted { tomar([hash]) }
-        if !relatorio.converted.isEmpty { travaDoRetrato.withLock { nota = RenewBatchDriver.keptCoW } }
-        if !relatorio.dropPending.isEmpty { Renovacoes.repetirRetiradas(relatorio.dropPending) }
-        for (rede, uids) in relatorio.cowStillOpen where !uids.isEmpty {
-            cowPendente[rede, default: []].append(contentsOf: uids.map { $0.lowercased() })
-        }
+        absorver(relatorio)
         // A tela fechou no meio ("Fechar e avisar depois"): nada mais aqui; os registros ficam para a retomada.
         if travaDoRetrato.withLock({ parar }) { return .resumo(resumo()) }
         esperando = relatorio.waiting.filter { !$0.value.isEmpty }
@@ -872,6 +891,23 @@ final class RenovacaoEmLote: @unchecked Sendable {
         // confirmacao so da CoW, antes das novas. Uma vez por rodada; "Agora nao" segue para as novas, e os registros ficam.
         if !reenvioFeito, let tela = await oferecerReenvio(prontas: prontas, gemeas: gemeas) { return tela }
         return await prepararCriacao(prontas: prontas, extras: gemeas)
+    }
+
+    /// O que uma passada da prova disse: as provadas contam como canceladas, as que sairam com o aviso, a CoW ainda aberta.
+    private func absorver(_ relatorio: RenewProofsReport) {
+        // F6: cancelada e so a que a prova liberou (as contas em ordens, lidas enquanto o registro existe).
+        // Re-auditoria R2: o "Tentar de novo" prova as mesmas de novo; cada antiga conta uma vez.
+        for (rede, ids) in relatorio.ready where !ids.isEmpty {
+            provadas[rede, default: []].formUnion(ids.map { $0.lowercased() })
+            canceladas[rede] = provadas[rede]?.subtracting(adotadasDaRodada).count ?? 0
+        }
+        for (antiga, aviso) in relatorio.gone { sairam[antiga.lowercased()] = aviso }
+        for (_, hash) in relatorio.converted { tomar([hash]) }
+        if !relatorio.converted.isEmpty { travaDoRetrato.withLock { nota = RenewBatchDriver.keptCoW } }
+        if !relatorio.dropPending.isEmpty { Renovacoes.repetirRetiradas(relatorio.dropPending) }
+        for (rede, uids) in relatorio.cowStillOpen where !uids.isEmpty {
+            cowPendente[rede, default: []].append(contentsOf: uids.map { $0.lowercased() })
+        }
     }
 
     /// Bug hunt 10: alguma destas UIDs da CoW esta aberta ha pelo menos 20 s do envio do cancelamento dela (ou nunca saiu).
@@ -1033,54 +1069,73 @@ final class RenovacaoEmLote: @unchecked Sendable {
 
     // MARK: Criar
 
-    private func prepararCriacao(prontas: [String: [String]], extras gemeas: [String: [RenewCreate]]) async -> Tela {
-        guard let driver else { return .resumo(resumo()) }
-        // O preco de agora (M3, o mesmo degrau da retomada de uma ordem): abaixo de metade, fica de fora; abaixo de 98%, ou sem
-        // preco para comparar, a marca explicita, pelo id da linha.
+    /// O degrau de preco das que vao ser criadas (M3, o mesmo da retomada de uma ordem): abaixo de metade, fica de fora; abaixo de
+    /// 98%, ou sem preco para comparar, a marca explicita, pelo id da linha. Auditoria de 17/12/2026, L1 (como no iOS): sem a
+    /// conferencia (uma das moedas sem resolver), como sem preco; e a antiga cancelada ha mais de 24 h pede a marca propria.
+    private struct Precos {
         var liberadas: [String: [String]] = [:]
+        var gemeas: [String: [RenewCreate]] = [:]
         var deFora: [LinhaDeOrdem] = []
         var aceites = Set<String>()
         var semPreco = Set<String>()
+        var antigas: [String: Int] = [:]
+    }
+
+    private func conferirPrecos(prontas: [String: [String]], gemeas: [String: [RenewCreate]]) -> Precos {
+        var saida = Precos()
         let registros = (Sessao.shared.metadata.limitRenewals ?? []).filter { $0.walletID == carteiraID }
+        let agora = Date()
         for (rede, antigas) in prontas {
             for antiga in antigas {
                 guard let registro = registros.first(where: { $0.replacement?.oldOrderID.lowercased() == antiga.lowercased() }) else { continue }
                 let conferencia = Renovacoes.conferenciaDaTroca(registro)
                 if let conferencia, conferencia.0.blocks {
-                    deFora.append(linha(registro, nota: conferencia.1, cautela: true))
+                    saida.deFora.append(linha(registro, nota: conferencia.1, cautela: true))
                     continue
                 }
-                // Sem conferencia (o ativo que nao resolveu agora): a marca tambem, como o "Sem preco" da retomada de uma ordem.
-                if conferencia?.0.needsConsent ?? true { aceites.insert(Self.linhaDoRegistro(registro).lowercased()) }
-                // M9 (como no iOS): sem preco de mercado nao e "abaixo do preco": o rotulo e a marca dizem o que e.
-                if conferencia == nil || conferencia?.0 == .unknown { semPreco.insert(Self.linhaDoRegistro(registro).lowercased()) }
-                liberadas[rede, default: []].append(antiga)
+                let linhaID = Self.linhaDoRegistro(registro).lowercased()
+                let estado = conferencia?.0 ?? .unknown
+                if estado.needsConsent { saida.aceites.insert(linhaID) }
+                // M9: sem preco de mercado nao e "abaixo do preco": o rotulo e a marca dizem o que e.
+                if estado == .unknown { saida.semPreco.insert(linhaID) }
+                // L1: a pronta nao vence mais em 24 h: cancelada ha mais que isso, a idade vai na marca propria.
+                if let gravada = registro.replacement?.savedAt, agora.timeIntervalSince(gravada) > 86_400 {
+                    saida.antigas[linhaID] = max(1, Int(agora.timeIntervalSince(gravada) / 86_400))
+                }
+                saida.liberadas[rede, default: []].append(antiga)
             }
         }
         // Pentest de 15/12/2026, A4 (como no iOS): as gemeas sem antiga passam pelo mesmo degrau de preco, pelo id da linha.
-        var gemeasLiberadas: [String: [RenewCreate]] = [:]
         for (rede, lista) in gemeas {
             for nova in lista {
                 let conferencia = Self.conferencia(nova)
                 if conferencia.0.blocks {
-                    deFora.append(linha(nova, nota: conferencia.1, cautela: true))
+                    saida.deFora.append(linha(nova, nota: conferencia.1, cautela: true))
                     continue
                 }
-                if conferencia.0.needsConsent { aceites.insert(nova.rowID.lowercased()) }
-                if conferencia.0 == .unknown { semPreco.insert(nova.rowID.lowercased()) }
-                gemeasLiberadas[rede, default: []].append(nova)
+                if conferencia.0.needsConsent { saida.aceites.insert(nova.rowID.lowercased()) }
+                if conferencia.0 == .unknown { saida.semPreco.insert(nova.rowID.lowercased()) }
+                saida.gemeas[rede, default: []].append(nova)
             }
         }
-        let montadas = await driver.prepareCreatesAll(ready: liberadas, extras: gemeasLiberadas)
-        // M1: o resto de cada rede alem do bloco fica guardado; a remontagem do toque nao o conhece.
+        return saida
+    }
+
+    private func prepararCriacao(prontas: [String: [String]], extras gemeas: [String: [RenewCreate]]) async -> Tela {
+        guard let driver else { return .resumo(resumo()) }
+        let precos = conferirPrecos(prontas: prontas, gemeas: gemeas)
+        let montadas = await driver.prepareCreatesAll(ready: precos.liberadas, extras: precos.gemeas)
+        // M1: o resto de cada rede alem do bloco fica guardado; a remontagem do toque nao o conhece. M5 do Kit: as adiadas pelo
+        // tempo da montagem tambem vem aqui (`remaining`), e nunca contam como criadas nem como falhas.
         resto = [:]
         for (rede, resultado) in montadas {
             guard case .success(let preparo) = resultado, preparo.combined != nil,
                   !preparo.remaining.isEmpty || !preparo.remainingExtras.isEmpty else { continue }
             resto[rede] = (preparo.remaining, preparo.remainingExtras)
         }
-        semPrecoPendentes = semPreco
-        return mostrarCriacao(montadas, deFora: deFora, aceites: aceites)
+        semPrecoPendentes = precos.semPreco
+        antigasPendentes = precos.antigas
+        return mostrarCriacao(montadas, deFora: precos.deFora, aceites: precos.aceites)
     }
 
     /// As montagens de cada rede viram a revisao (as que tem plano) e o resumo (as recusas, as redes que falharam).
@@ -1155,13 +1210,23 @@ final class RenovacaoEmLote: @unchecked Sendable {
         defer { soltarSeFechou() }
         guard case .criar = travaDoRetrato.withLock({ tela }), travaDoRetrato.withLock({ vezDaRevisao }) == vez,
               !criacoes.isEmpty, revisaoDasNovas().plano == mostrado else { return false }
-        for rede in criacoes.keys { criacoes[rede]?.markShown(pending: []) }
+        // Item 8 (como no iOS): o que a revisao mostra fica guardado com as linhas esperando a prova; a recem-provada no toque
+        // entra na mesma confirmacao sem contar como mudanca.
+        let registros = (Sessao.shared.metadata.limitRenewals ?? []).filter { $0.walletID == carteiraID }
+        for rede in criacoes.keys {
+            let pendentes = (esperando[rede] ?? []).compactMap { antiga -> RenewCreate? in
+                guard let registro = registros.first(where: { $0.replacement?.oldOrderID.lowercased() == antiga.lowercased() }),
+                      let rededoLote = redesDoLote[rede], case .success(let nova) = RenewBatchDriver.create(from: registro, network: rededoLote) else { return nil }
+                return nova
+            }
+            criacoes[rede]?.markShown(pending: pendentes)
+        }
         mostradas = Set(criacoes.keys)
         return true
     }
 
     private func confirmarCriacao(_ credencial: Credencial, digitada: SecureBytes?, folga: Int?, mostrado: String,
-                                  aceitos: Set<String>, duas: Bool) async -> (Tela, Error?) {
+                                  aceitos: Set<String>, duas: Bool, antigas: Bool) async -> (Tela, Error?) {
         func soltar() {
             credencial.zerar()
             digitada?.wipe()
@@ -1173,25 +1238,79 @@ final class RenovacaoEmLote: @unchecked Sendable {
         let revisao = revisaoDasNovas()
         // Os planos que a tela mostrava, e as marcas que ela pede: sem elas, nada e assinado.
         let exigidos = Set(criacoes.values.flatMap { $0.plans.planned.map { $0.create.rowID.lowercased() } }).intersection(aceitesPendentes)
-        guard revisao.plano == mostrado, exigidos.isSubset(of: aceitos), revisao.aceiteDuas == nil || duas else {
+        guard revisao.plano == mostrado, exigidos.isSubset(of: aceitos), revisao.aceiteDuas == nil || duas,
+              revisao.aceiteAntigas == nil || antigas else {
             soltar()
             travaDoRetrato.withLock {
-                nota = revisao.plano != mostrado ? Textos.t("Os dados da rede venceram. Confira de novo.") : (revisao.aceitePreco ?? revisao.aceiteDuas)
+                nota = revisao.plano != mostrado ? Textos.t("Os dados da rede venceram. Confira de novo.")
+                    : (revisao.aceitePreco ?? revisao.aceiteDuas ?? revisao.aceiteAntigas)
             }
             return (.criar(revisao), nil)
         }
-        // A remontagem no toque (o que passou de 15 s): o que a revisao mostra mudou, a revisao volta, sem assinar.
-        let de_novo = await driver.refreshCreatesAll(Array(criacoes.values), extras: [:])
+        // Item 8 (como no iOS, FIX 9d): as que a revisao mostrava esperando a prova, uma passada so; as provadas agora entram
+        // nesta mesma confirmacao (a revisao as guardou como pendentes, `markShown(pending:)`).
+        var recemProvadas: [String: [String]] = [:]
+        if !esperando.isEmpty {
+            let passada = await driver.awaitProofs(esperando, ceiling: 0)
+            absorver(passada)
+            recemProvadas = passada.ready.filter { !$0.value.isEmpty }
+            esperando = passada.waiting.filter { !$0.value.isEmpty }
+        }
+        // As linhas que a revisao mostrou, pelo id da antiga (ou a sem antiga), para o degrau de preco de novo.
+        var mostradasAntigas: [String: [String]] = [:]
+        var mostradasGemeas: [String: [RenewCreate]] = [:]
+        for (rede, preparo) in criacoes {
+            for item in preparo.plans.planned {
+                if let antiga = item.create.replacesCoW ?? item.create.replacesOneInch {
+                    mostradasAntigas[rede, default: []].append(antiga)
+                } else {
+                    mostradasGemeas[rede, default: []].append(item.create)
+                }
+            }
+        }
+        // L1 da auditoria (como no iOS): o preco mudou desde a revisao: a que agora fica de fora, ou pede outra marca, faz a
+        // revisao voltar. As recem-provadas passam pelo mesmo degrau.
+        let deAgora = conferirPrecos(prontas: mostradasAntigas, gemeas: mostradasGemeas)
+        let novas = conferirPrecos(prontas: recemProvadas, gemeas: [:])
+        // So as linhas mostradas sao comparadas (as alem do bloco passam pelo degrau na montagem delas).
+        let mostradasIDs = Set(criacoes.values.flatMap { $0.plans.planned.map { $0.create.rowID.lowercased() } })
+        let aceitesAntes = aceitesPendentes, semPrecoAntes = semPrecoPendentes, antigasAntes = antigasPendentes
+        var mudou = deAgora.aceites != aceitesAntes.intersection(mostradasIDs) || deAgora.semPreco != semPrecoAntes.intersection(mostradasIDs)
+            || deAgora.antigas != antigasAntes.filter { mostradasIDs.contains($0.key) } || !deAgora.deFora.isEmpty
+            || !novas.aceites.isEmpty || !novas.antigas.isEmpty
+        aceitesPendentes = aceitesAntes.subtracting(mostradasIDs).union(deAgora.aceites).union(novas.aceites)
+        semPrecoPendentes = semPrecoAntes.subtracting(mostradasIDs).union(deAgora.semPreco).union(novas.semPreco)
+        antigasPendentes = antigasAntes.filter { !mostradasIDs.contains($0.key) }.merging(deAgora.antigas.merging(novas.antigas) { a, _ in a }) { _, b in b }
+        excluidasPendentes += deAgora.deFora + novas.deFora
+        // A remontagem no toque: com recem-provadas ou alguma de fora agora, montada de novo com o que a revisao mostrou passado
+        // adiante (`carryingShown`); senao, a de sempre (o que passou de 15 s). Mudou o que a revisao mostra, ela volta.
+        let montarDeNovo = !recemProvadas.isEmpty || !deAgora.deFora.isEmpty
+        var prontas = deAgora.liberadas
+        for (rede, ids) in novas.liberadas { prontas[rede, default: []] += ids }
+        let de_novo = montarDeNovo
+            ? RenewBatchDriver.carryingShown(from: Array(criacoes.values), into: await driver.prepareCreatesAll(ready: prontas, extras: deAgora.gemeas))
+            : await driver.refreshCreatesAll(Array(criacoes.values), extras: [:])
         // Uma rede que a revisao mostrava e que a remontagem nao devolveu tambem pede a revisao de novo.
-        var mudou = Set(criacoes.keys) != Set(de_novo.keys)
+        if !Set(criacoes.keys).isSubset(of: Set(de_novo.keys)) { mudou = true }
         var frescas: [RenewCreatePrep] = []
+        var todas: [RenewCreatePrep] = []
         for (rede, resultado) in de_novo {
             switch resultado {
             case .success(let preparo):
+                todas.append(preparo)
                 // F5: o bloco que a tela nao avisou ter mostrado conta como mudado. K8: a que a remontagem nao leu provada
                 // volta a espera (e a revisao volta: a linha saiu do bloco).
                 if !preparo.waiting.isEmpty { mudou = true }
+                // M5 do Kit: o que a remontagem deixou para depois (as adiadas pelo tempo, as alem do bloco) vai junto com o resto
+                // da rede, para a confirmacao seguinte; nunca conta como criada nem como falha.
+                if preparo.combined != nil, !preparo.remaining.isEmpty || !preparo.remainingExtras.isEmpty {
+                    let guardado = resto[rede]
+                    let conhecidas = Set((guardado?.antigas ?? []).map { $0.lowercased() })
+                    resto[rede] = ((guardado?.antigas ?? []) + preparo.remaining.filter { !conhecidas.contains($0.lowercased()) },
+                                   (guardado?.extras ?? []) + preparo.remainingExtras.filter { nova in !(guardado?.extras ?? []).contains { $0.rowID == nova.rowID } })
+                }
                 if preparo.combined == nil || !mostradas.contains(rede) || preparo.changedSinceShown { mudou = true }
+                guard preparo.combined != nil else { continue }
                 frescas.append(preparo)
             case .failure(let texto):
                 mudou = true
@@ -1202,7 +1321,7 @@ final class RenovacaoEmLote: @unchecked Sendable {
         }
         guard !mudou else {
             soltar()
-            let tela = mostrarCriacao(Dictionary(uniqueKeysWithValues: frescas.map { ($0.chainID, .success($0)) }),
+            let tela = mostrarCriacao(Dictionary(uniqueKeysWithValues: todas.map { ($0.chainID, .success($0)) }),
                                       deFora: excluidasPendentes, aceites: aceitesPendentes)
             travaDoRetrato.withLock { nota = Textos.t("Algo mudou desde a revisão. Confira de novo antes de confirmar.") }
             return (tela, nil)
@@ -1398,10 +1517,16 @@ final class RenovacaoEmLote: @unchecked Sendable {
             let linhas = ids.map { linhaDaAberta($0, nota: nil) }
             return Grupo(motivo: Self.motivo(bloqueio), ordens: linhas.count, linhas: linhas)
         }
+        // L4: as sem base da prova do cancelamento da 1inch, por rede e motivo (o titulo diz os dois).
+        let doCancelamento = Dictionary(grouping: semBase, by: { $0.rede + "|" + $0.motivo }).sorted { $0.key < $1.key }.map { _, linhas in
+            let nome = Chain.all.first { $0.id == linhas[0].rede }?.name ?? linhas[0].rede
+            let mostradas = linhas.map { linhaDaAberta($0.antiga, nota: nil) }
+            return Grupo(motivo: nome + ": " + linhas[0].motivo, ordens: mostradas.count, linhas: mostradas)
+        }
         return daLeitura + RenewBatchDriver.grouped((plano?.skipped ?? []).filter { !confirmando.contains($0.rowID.lowercased()) }).map { grupo in
             let linhas = grupo.rowIDs.map { linhaDaAberta($0, nota: nil) }
             return Grupo(motivo: Self.motivo(grupo.reason), ordens: linhas.count, linhas: linhas)
-        }
+        } + doCancelamento
     }
 
     private func andamento(_ passada: RenewProofsReport?) -> Andamento {
@@ -1442,6 +1567,7 @@ final class RenovacaoEmLote: @unchecked Sendable {
         var abaixo: [String] = []
         var rotulosAbaixo: [String] = []
         var rotulosSemPreco: [String] = []
+        var rotulosAntigas: [String] = []
         var marcas: [String] = []
         let redesDaRevisao = redes.compactMap { rede -> RedeDaCriacao? in
             guard let preparo = criacoes[rede] else { return nil }
@@ -1455,12 +1581,20 @@ final class RenovacaoEmLote: @unchecked Sendable {
                     abaixo.append(nova.rowID.lowercased())
                     if semPreco { rotulosSemPreco.append(rotulo(nova)) } else { rotulosAbaixo.append(rotulo(nova)) }
                 }
+                // L1: a idade da antiga cancelada ha mais de 24 h, na linha e na marca propria.
+                let dias = antigasPendentes[nova.rowID.lowercased()]
+                if let dias {
+                    rotulosAntigas.append(dias == 1 ? preencher(Textos.t("%@ (cancelada há 1 dia)"), rotulo(nova))
+                                          : preencher(Textos.t("%@ (cancelada há %lld dias)"), rotulo(nova), "\(dias)"))
+                }
                 return OrdemNova(
                     linha: linha(nova, nota: nil, cautela: marcada), abaixo: marcada && !semPreco, semPreco: semPreco,
                     avisos: item.plan.review.warnings.filter(\.shownInReview).map { AvisoDoPlano.textoDoAviso($0, chain: item.plan.chain, tipo: .tag) }
                         // Pentest de 15/12/2026, F3 (como no iOS): a ordem separada da 1inch que fica: o aviso antes de assinar.
-                        + (preparo.unpaired.contains(nova.rowID.lowercased()) ? [RenewBatchDriver.unpairsBeforeSigning] : []),
-                    autorizacoes: RenewBatchDriver.approvals(item.plan).flatMap { Self.textoDaAutorizacao($0, nova: nova, rede: item.plan.chain) })
+                        + (preparo.unpaired.contains(nova.rowID.lowercased()) ? [RenewBatchDriver.unpairsBeforeSigning] : [])
+                        + (dias.map { [$0 == 1 ? Textos.t("Cancelada há 1 dia") : preencher(Textos.t("Cancelada há %lld dias"), "\($0)")] } ?? []),
+                    // M2: as autorizacoes vao no cartao da rede (`RedeDaCriacao.autorizacoes`), todas, fora da lista recolhida.
+                    autorizacoes: [])
             }
             for marca in preparo.acknowledgements where !marcas.contains(marca) { marcas.append(marca) }
             // F3: as transacoes na rede e o teto da taxa: o custo maximo montado com a folga do Kit (`shownFee`, 125%), o mesmo
@@ -1474,7 +1608,12 @@ final class RenovacaoEmLote: @unchecked Sendable {
                                  // Re-auditoria N4: o resto guardado e o `remaining` da mesma montagem: um ou outro.
                                  mais: resto[rede].map { $0.antigas.count + $0.extras.count }
                                      ?? (preparo.remaining.count + preparo.remainingExtras.count),
-                                 transacoes: transacoes.count, taxa: taxa)
+                                 transacoes: transacoes.count, taxa: taxa,
+                                 // Uma por autorizacao (o valor e quem pode gastar, em linhas).
+                                 autorizacoes: RenewBatchDriver.blockApprovals(preparo).compactMap { item -> String? in
+                                     guard let nova = preparo.plans.planned.first(where: { $0.create.rowID == item.rowID })?.create else { return nil }
+                                     return Self.textoDaAutorizacao(item.approval, nova: nova, rede: nova.chain).joined(separator: "\n")
+                                 })
         }
         let frases = (rotulosAbaixo.isEmpty ? [] : [preencher(Textos.t("Criar mesmo abaixo do preço de agora: %@."), rotulosAbaixo.joined(separator: "; "))])
             + (rotulosSemPreco.isEmpty ? [] : [preencher(Textos.t("Criar mesmo sem preço de mercado para comparar: %@."), rotulosSemPreco.joined(separator: "; "))])
@@ -1484,6 +1623,8 @@ final class RenovacaoEmLote: @unchecked Sendable {
                               deFora: excluidasPendentes, esperando: esperando.values.reduce(0) { $0 + Self.ordensDosRegistros($1) },
                               novas: redesDaRevisao.reduce(0) { $0 + $1.novas }, mais: redesDaRevisao.reduce(0) { $0 + $1.mais },
                               plano: Self.token(planos), vez: travaDoRetrato.withLock { vezDaRevisao })
+        criacao.aceiteAntigas = rotulosAntigas.isEmpty ? nil
+            : preencher(Textos.t("Criar mesmo assim as que foram canceladas há mais de 24 horas: %@."), rotulosAntigas.joined(separator: "; "))
         // A5: as redes cujo cancelamento nao saiu nesta rodada, no alto da revisao das novas.
         criacao.falharam = falhasDoEnvio.sorted { $0.key < $1.key }.map { id, motivo in
             RedeQueFalhou(id: id, nome: Chain.all.first { $0.id == id }?.name ?? id, motivo: motivo)
@@ -1495,7 +1636,9 @@ final class RenovacaoEmLote: @unchecked Sendable {
     /// Build 27 (17/12/2026, como no iOS): acima do que a linha vende, o valor e o total do token naquele livro
     /// (`RenewBatchDriver.approvalIsBookTotal`): a linha do total, e o contrato na linha de baixo.
     private static func textoDaAutorizacao(_ autorizacao: RenewBatchDriver.Approval, nova: RenewCreate, rede: Chain) -> [String] {
-        let nome = TradeAllowanceSpenders.known(on: rede).first { $0.address == autorizacao.spender }?.name ?? autorizacao.spender.checksummed
+        // M2: quem pode gastar, pelo nome e pelo endereco inteiro (o desconhecido, so o endereco).
+        let nome = TradeAllowanceSpenders.known(on: rede).first { $0.address == autorizacao.spender }.map { $0.name + " · " + autorizacao.spender.checksummed }
+            ?? autorizacao.spender.checksummed
         let valor = TradeAllowance(asset: nova.sell, spender: autorizacao.spender, spenderName: nome, amount: autorizacao.amount).amountText
         guard RenewBatchDriver.approvalIsBookTotal(autorizacao, row: nova) else { return [Textos.t("Autorizado a gastar") + ": " + valor + " · " + nome] }
         return [RenewBatchDriver.approvalTotalText(amount: valor, symbol: nova.sell.symbol), Textos.t("Autorizado a gastar") + ": " + nome]
@@ -1603,7 +1746,9 @@ final class RenovacaoEmLote: @unchecked Sendable {
 
     /// "Ficam como estao": as que nao entram no plano, lidas da lista (so para mostrar).
     private func linhaDaAberta(_ id: String, nota: String?) -> LinhaDeOrdem {
-        guard let linha = OpenOrderRow.rows(Ordens.shared.abertas()).first(where: { $0.id.lowercased() == id.lowercased() }) else {
+        // L4: o id da antiga recusada pode ser a parte da 1inch do par; a linha e a que tem a ordem.
+        let baixo = id.lowercased()
+        guard let linha = OpenOrderRow.rows(Ordens.shared.abertas()).first(where: { $0.id.lowercased() == baixo || $0.orders.contains { $0.id.lowercased() == baixo } }) else {
             return LinhaDeOrdem(id: id, rede: "", redeNome: "", redeCoingecko: "", vende: nil, compra: nil, titulo: Textos.t("Ordem limite"),
                                 detalhe: "", preco: nil, vence: nil, nota: nota, cautela: false, ordens: 1)
         }
@@ -1948,6 +2093,7 @@ final class RenovacaoEmLote: @unchecked Sendable {
                 }
             )
         }
+        redesDoLote = Dictionary(redesDoCondutor.map { ($0.chain.id, $0) }, uniquingKeysWith: { primeira, _ in primeira })
         return RenewBatchDriver(walletID: carteiraID, deps: deps, networks: redesDoCondutor)
     }
 
@@ -2213,9 +2359,10 @@ final class RenovacaoEmLote: @unchecked Sendable {
         default:
             let aceitos = Set((pedido["aceites"]?.arrayValue ?? []).compactMap(\.stringValue).map { $0.lowercased() })
             let duas = pedido["duas"]?.boolValue ?? false
+            let antigas = pedido["antigas"]?.boolValue ?? false
             return try lote.passoComErro(segredo: segredo) {
                 await $0.confirmarCriacao(segredo.valor.0, digitada: segredo.valor.1, folga: folga, mostrado: mostrado,
-                                          aceitos: aceitos, duas: duas)
+                                          aceitos: aceitos, duas: duas, antigas: antigas)
             }
         }
     }

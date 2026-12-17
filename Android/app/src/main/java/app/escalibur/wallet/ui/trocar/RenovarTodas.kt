@@ -121,6 +121,8 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
     var recusa by remember { mutableStateOf<String?>(null) }
     var aceitePreco by remember { mutableStateOf(false) }
     var aceiteDuas by remember { mutableStateOf(false) }
+    // Auditoria de 17/12/2026, L1 (como no iOS): a marca propria das antigas canceladas ha mais de 24 h.
+    var aceiteAntigas by remember { mutableStateOf(false) }
     var saiu by remember { mutableStateOf(false) }
     // A tela ainda esta na pilha (o fechar que chega depois de ela sair nunca fecha outra tela).
     val viva = remember { java.util.concurrent.atomic.AtomicBoolean(true) }
@@ -142,7 +144,7 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
         // A revisao nova (outro plano) pede as marcas de novo, como no iOS.
         val planoAntes = r?.optJSONObject("criacao")?.optString("plano")
         val planoAgora = novo.optJSONObject("criacao")?.optString("plano")
-        if (planoAgora != planoAntes) { aceitePreco = false; aceiteDuas = false }
+        if (planoAgora != planoAntes) { aceitePreco = false; aceiteDuas = false; aceiteAntigas = false }
         r = novo
     }
 
@@ -371,7 +373,8 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
                     }
                     "andamento" -> atual?.optJSONObject("andamento")?.let { AndamentoDoLote(it, moedas, avisa = atual.optBoolean("avisa") && permitido) }
                     "criar" -> atual?.optJSONObject("criacao")?.let { c ->
-                        RevisaoDasNovas(c, aceitePreco, { aceitePreco = it }, aceiteDuas, { aceiteDuas = it }, habilitado = !ocupado)
+                        RevisaoDasNovas(c, aceitePreco, { aceitePreco = it }, aceiteDuas, { aceiteDuas = it }, aceiteAntigas, { aceiteAntigas = it },
+                                        habilitado = !ocupado)
                     }
                     "enviando" -> atual?.optJSONObject("envio")?.let { EnvioDoLote(it) }
                     "resumo" -> atual?.optJSONObject("resumo")?.let { ResumoDoLote(it) }
@@ -424,15 +427,18 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
                     val novas = c?.optInt("novas") ?: 0
                     val precisaPreco = c?.opcional("aceitePreco") != null
                     val precisaDuas = c?.opcional("aceiteDuas") != null
+                    val precisaAntigas = c?.opcional("aceiteAntigas") != null
                     BotaoPrimario(t("Criar as %lld ordens novas", novas),
-                                  ligado = novas > 0 && (!precisaPreco || aceitePreco) && (!precisaDuas || aceiteDuas), carregando = ocupado) {
+                                  ligado = novas > 0 && (!precisaPreco || aceitePreco) && (!precisaDuas || aceiteDuas) && (!precisaAntigas || aceiteAntigas),
+                                  carregando = ocupado) {
                         val plano = c?.optString("plano") ?: return@BotaoPrimario
                         // As marcas vao pelo id de cada linha abaixo do preco: o nucleo confere que todas estao aqui.
                         val aceites = if (precisaPreco && aceitePreco) c?.optJSONArray("abaixo") ?: JSONArray() else JSONArray()
                         val redesDaCriacao = c?.optJSONArray("redes")?.length() ?: 0
                         val nasDuas = c?.optJSONArray("redes")?.let { a -> (0 until a.length()).sumOf { a.optJSONObject(it)?.optInt("nasDuas") ?: 0 } } ?: 0
                         confirmar("ordens.renovarTodas.criar",
-                                  JSONObject().put("plano", plano).put("aceites", aceites).put("duas", precisaDuas && aceiteDuas),
+                                  JSONObject().put("plano", plano).put("aceites", aceites).put("duas", precisaDuas && aceiteDuas)
+                                      .put("antigas", precisaAntigas && aceiteAntigas),
                                   when {
                                       redesDaCriacao <= 1 -> t("Criar as ordens novas")
                                       nasDuas > 0 -> t("Criar %lld ordens novas (%lld nos dois livros) em %lld redes", novas, nasDuas, redesDaCriacao)
@@ -718,7 +724,8 @@ private fun ColumnScope.AndamentoDoLote(a: JSONObject, moedas: JSONArray?, avisa
 
 @Composable
 private fun ColumnScope.RevisaoDasNovas(c: JSONObject, aceitePreco: Boolean, aoMarcarPreco: (Boolean) -> Unit, aceiteDuas: Boolean,
-                                         aoMarcarDuas: (Boolean) -> Unit, habilitado: Boolean) {
+                                         aoMarcarDuas: (Boolean) -> Unit, aceiteAntigas: Boolean, aoMarcarAntigas: (Boolean) -> Unit,
+                                         habilitado: Boolean) {
     // Build 28, A5: as redes cujo cancelamento nao saiu nesta rodada, no alto, com o motivo: nada delas e criado agora.
     val falharam = c.optJSONArray("falharam") ?: JSONArray()
     if (falharam.length() > 0) {
@@ -741,6 +748,16 @@ private fun ColumnScope.RevisaoDasNovas(c: JSONObject, aceitePreco: Boolean, aoM
             // Auditoria F3: as transacoes na rede e a taxa maxima (so mensagens da CoW: sem transacao e sem taxa).
             Text(rede.opcional("taxa")?.let { t("Na rede: %lld transações, taxa até %@", rede.optInt("transacoes"), it) } ?: t("Sem transação na rede, sem taxa"),
                  style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+            // M2 da auditoria do Kit (17/12/2026, como no iOS): todas as autorizacoes do bloco, fora da lista que recolhe.
+            val autorizacoesDaRede = rede.optJSONArray("autorizacoes") ?: JSONArray()
+            if (autorizacoesDaRede.length() > 0) {
+                Cartao {
+                    for (k in 0 until autorizacoesDaRede.length()) {
+                        Text(autorizacoesDaRede.optString(k), style = estilo(Tipo.nota), color = Paleta.tinta,
+                             modifier = if (k > 0) Modifier.padding(top = Espaco.sm) else Modifier)
+                    }
+                }
+            }
             val lista = rede.optJSONArray("ordens") ?: JSONArray()
             var todas by remember(rede.optString("id")) { mutableStateOf(false) }
             for (j in 0 until if (todas) lista.length() else minOf(lista.length(), 5)) {
@@ -771,6 +788,7 @@ private fun ColumnScope.RevisaoDasNovas(c: JSONObject, aceitePreco: Boolean, aoM
     }
     c.opcional("aceitePreco")?.let { Aceite(aceitePreco, it, habilitado = habilitado, aoMudar = aoMarcarPreco) }
     c.opcional("aceiteDuas")?.let { Aceite(aceiteDuas, it, habilitado = habilitado, aoMudar = aoMarcarDuas) }
+    c.opcional("aceiteAntigas")?.let { Aceite(aceiteAntigas, it, habilitado = habilitado, aoMudar = aoMarcarAntigas) }
     val deFora = c.optJSONArray("deFora")
     if ((deFora?.length() ?: 0) > 0) {
         TituloDaSecao(t("Não entram agora"))
