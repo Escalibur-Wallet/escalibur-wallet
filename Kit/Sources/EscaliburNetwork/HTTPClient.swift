@@ -691,6 +691,9 @@ extension HTTPClient {
         let transport: AndroidTransport.Functions
         /// O pedido ja foi entregue ao transporte: o cancelamento precisa fechar a conexao do Java.
         var sent = false
+        /// O relogio do prazo total: cancelado por quem tira a entrada (a resposta, o cancelamento, o silencio), para nao
+        /// ficar vivo ate o prazo por pedido (auditoria de 17/12/2026, INFO).
+        var watchdog: DispatchSourceTimer?
     }
 
     /// Uma fila serial so para o trabalho: a fila criada pelo app (e nao a global) e "overcommit" no libdispatch, e ganha
@@ -710,29 +713,38 @@ extension HTTPClient {
         let id = outgoing.id
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
+                // O prazo total do lado do Swift (17/12/2026, Play 1016: a ordem nas duas parada em "4 de 4"): o transporte so
+                // conferia o prazo total na leitura do corpo, e o DNS, a conexao, o TLS e a espera dos cabecalhos ficavam sem
+                // teto (cada leitura tem o dela, mas uma resposta que pinga devagar, ou um DNS preso, nao). Passado o prazo
+                // total do iOS (`resourceTimeout`, o mesmo que o transporte recebe) e uma folga para o transporte responder
+                // primeiro, quem espera recebe o prazo esgotado e a conexao do Java fecha. Quem tirar a entrada primeiro (a
+                // resposta, o cancelamento, o silencio ou este prazo) e o unico que responde, e cancela o relogio.
+                let teto = max(outgoing.deadline, outgoing.timeout) + 2
+                let watchdog = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+                watchdog.schedule(deadline: .now() + teto)
+                watchdog.setEventHandler { [weak self] in
+                    // Uma vez so: o relogio some aqui, com ou sem entrada (o cancelamento solta o proprio bloco).
+                    watchdog.cancel()
+                    guard let self, let call = self.lock.withLock({ self.androidCalls.removeValue(forKey: id) }) else { return }
+                    call.continuation.resume(throwing: Self.failure(for: URLError(.timedOut)))
+                    guard call.sent else { return }
+                    let transport = call.transport
+                    Self.launchOnOwnThread { transport.cancel(id) }
+                }
                 // O silencio, o cancelamento e o registro sob a mesma trava: uma tela de segredo que abre agora tira
                 // este pedido (`beginQuiet`), ou ele nem comeca; e a tarefa cancelada antes de chegar aqui (o
                 // `onCancel` ja rodou e nao achou nada) nao sai.
                 let refused = lock.withLock { () -> Failure? in
                     if quietHolds > 0 { return .offline }
                     if Task.isCancelled { return Self.failure(for: URLError(.cancelled)) }
-                    androidCalls[id] = AndroidCall(continuation: continuation, transport: transport)
+                    androidCalls[id] = AndroidCall(continuation: continuation, transport: transport, watchdog: watchdog)
                     return nil
                 }
-                if let refused { return continuation.resume(throwing: refused) }
-                // O prazo total do lado do Swift (17/12/2026, Play 1016: a ordem nas duas parada em "4 de 4"): o transporte so
-                // conferia o prazo total na leitura do corpo, e o DNS, a conexao, o TLS e a espera dos cabecalhos ficavam sem
-                // teto (cada leitura tem o dela, mas uma resposta que pinga devagar, ou um DNS preso, nao). Passado o prazo
-                // total do iOS (`resourceTimeout`, o mesmo que o transporte recebe) e uma folga para o transporte responder
-                // primeiro, quem espera recebe o prazo esgotado e a conexao do Java fecha. Quem tirar a entrada primeiro (a
-                // resposta, o cancelamento, o silencio ou este prazo) e o unico que responde.
-                let teto = max(outgoing.deadline, outgoing.timeout) + 2
-                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + teto) { [weak self] in
-                    guard let self, let call = self.lock.withLock({ self.androidCalls.removeValue(forKey: id) }) else { return }
-                    call.continuation.resume(throwing: Self.failure(for: URLError(.timedOut)))
-                    guard call.sent else { return }
-                    let transport = call.transport
-                    Self.launchOnOwnThread { transport.cancel(id) }
+                // Ligado sempre, e cancelado em todo caminho: quem tira a entrada, o proprio prazo, ou a recusa logo aqui.
+                watchdog.resume()
+                if let refused {
+                    watchdog.cancel()
+                    return continuation.resume(throwing: refused)
                 }
                 (injectedLaunch ?? Self.launchOnOwnThread) {
                     // Tirado enquanto esperava a vez (cancelado, ou uma tela de segredo abriu): nao sai do aparelho.
@@ -755,6 +767,7 @@ extension HTTPClient {
     /// A resposta do transporte. Sem entrada (quem pediu ja foi embora), e largada aqui.
     private func finishAndroidCall(_ id: Int64, url: URL, result: Result<AndroidTransport.Response, Error>, limit: Int, keepsRefusal: Bool) {
         guard let call = lock.withLock({ androidCalls.removeValue(forKey: id) }) else { return }
+        call.watchdog?.cancel()
         let (outcome, failure, error) = Self.androidOutcome(result, url: url, limit: limit, keepsRefusal: keepsRefusal)
         if case .success(let reply) = result, let http = AndroidTransport.response(reply, for: url) { rateLimitHints.note(http) }
         #if DEBUG
@@ -773,6 +786,7 @@ extension HTTPClient {
             return androidCalls.map { ($0.key, $0.value) }
         }
         for (id, call) in calls {
+            call.watchdog?.cancel()
             call.continuation.resume(throwing: Self.failure(for: URLError(.cancelled)))
             guard call.sent else { continue }
             let transport = call.transport

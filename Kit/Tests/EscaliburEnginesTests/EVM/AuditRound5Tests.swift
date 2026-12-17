@@ -176,6 +176,55 @@ struct AuditRound5Tests {
         #expect(text != EVMEngineMessages.specific(EVMEngineFailure.partialBroadcast, chain: .base))
     }
 
+    /// The Base reader where the first operator that gets `refuse` answers that the account lacks the funds and every other
+    /// one drops the connection: one refusal, one silence.
+    static func halfSilentReader(refusing refuse: SignedTransaction) throws -> EVMReader {
+        let transport = try H.baseTransport()
+        let refused = Hex.encode(refuse.raw, prefix: true).lowercased()
+        final class Once: @unchecked Sendable {
+            private let lock = NSLock()
+            private var used = false
+            func take() -> Bool { lock.withLock { defer { used = true }; return !used } }
+        }
+        let once = Once()
+        transport.prepend { call in
+            guard call.method == "eth_sendRawTransaction", (call.params.first as? String)?.lowercased() == refused else { return nil }
+            guard once.take() else { throw HTTPClient.Failure.offline }
+            return Data(#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"insufficient funds for gas * price + value"}}"#.utf8)
+        }
+        return EVMReader(transport: transport, rpc: [Chain.base.id: testProviders("a", "b", "c")], history: [:],
+                         privateRelays: testProviders("relay1", "relay2"))
+    }
+
+    @Test("Auditoria de 17/12/2026, L3: um operador recusou o autorizar e outro ficou em silencio: nunca 'ficou zerada'")
+    func refusedWithSilenceIsNotDefinite() async throws {
+        let relayer = CoWProtocol.vaultRelayer
+        let ordered = try Self.ordered([try Self.approve(relayer, 0, nonce: 5), try Self.approve(relayer, 7, nonce: 6)])
+        // The silent operator may have passed the set on: the fate is unknown, and the owner goes to the Activity.
+        await #expect(throws: EVMEngineFailure.partialBroadcast) {
+            _ = try await EVMEngineSupport.broadcast(ordered, chain: .base, route: .publicMempool,
+                                                     reader: try Self.halfSilentReader(refusing: ordered[1].1))
+        }
+        await #expect(throws: EVMEngineFailure.partialBroadcast) {
+            _ = try await EVMEngineSupport.broadcast([ordered[1]], chain: .base, route: .publicMempool,
+                                                     reader: try Self.halfSilentReader(refusing: ordered[1].1), landed: ordered[0].0)
+        }
+        #expect(!EVMEngineSupport.definitelyRefused(BroadcastUnanswered(reason: .insufficientFunds, code: "-32000")))
+        // Outside the pair, the engines still read the refusal itself, with its reason, as before.
+        let single = try Self.ordered([try Self.approve(relayer, 7, nonce: 5)])
+        await #expect(throws: ReaderError.broadcastRejected(.insufficientFunds, code: "-32000")) {
+            _ = try await EVMEngineSupport.broadcast(single, chain: .base, route: .publicMempool,
+                                                     reader: try Self.halfSilentReader(refusing: single[0].1))
+        }
+        // The plain broadcast keeps the refusal too; the silence-aware one says the other operator was silent.
+        await #expect(throws: ReaderError.broadcastRejected(.insufficientFunds, code: "-32000")) {
+            _ = try await Self.halfSilentReader(refusing: single[0].1).broadcast(single[0].1, chain: .base)
+        }
+        await #expect(throws: BroadcastUnanswered.self) {
+            _ = try await Self.halfSilentReader(refusing: single[0].1).broadcastTellingSilence(single[0].1, chain: .base)
+        }
+    }
+
     // MARK: L-4
 
     @Test("L-4: na rede sem fila publica (Base e as outras de rota privada), nunca 'desconhecida'")

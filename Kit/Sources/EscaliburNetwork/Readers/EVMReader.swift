@@ -762,6 +762,20 @@ public actor EVMReader {
     /// provedor mais lento (relato do dono, 14/10/2026). O segundo envio segue sozinho, com
     /// os mesmos bytes; a resposta dele so conta se o primeiro recusou.
     public func broadcast(_ signed: SignedTransaction, chain: Chain, route: EVMBroadcastRoute = .publicMempool) async throws -> BroadcastReceipt {
+        try await send(signed, chain: chain, route: route, refusalNeedsEveryAnswer: false)
+    }
+
+    /// The same broadcast, but a refusal that came while another operator stayed silent (timeout, dropped connection, 5xx)
+    /// is thrown as `BroadcastUnanswered`, with the refusal's reason inside: the silent one may have passed the bytes on, so
+    /// the refusal proves nothing went out (audit of 17/12/2026, L3). `broadcast` keeps throwing the refusal itself, which the
+    /// EVM engines read for the next step (nonce too low, already known, funds).
+    public func broadcastTellingSilence(_ signed: SignedTransaction, chain: Chain,
+                                        route: EVMBroadcastRoute = .publicMempool) async throws -> BroadcastReceipt {
+        try await send(signed, chain: chain, route: route, refusalNeedsEveryAnswer: true)
+    }
+
+    private func send(_ signed: SignedTransaction, chain: Chain, route: EVMBroadcastRoute,
+                      refusalNeedsEveryAnswer: Bool) async throws -> BroadcastReceipt {
         guard chain.family == .evm, signed.chainID == chain.id else { throw ReaderError.broadcastMismatch }
         // O que sai e exatamente `raw`, e o id e o keccak dele: um `encoded` que nao fosse
         // os mesmos bytes transmitiria outra coisa.
@@ -808,7 +822,7 @@ public actor EVMReader {
             if !tally.accepted.isEmpty || heard == targets.count { break }
         }
         delivery.finish()
-        return try tally.receipt(chainID: chain.id, id: signed.id)
+        return try tally.receipt(chainID: chain.id, id: signed.id, refusalNeedsEveryAnswer: refusalNeedsEveryAnswer)
     }
 
     /// `eth_getTransactionReceipt` com as testemunhas (`witnessed`). Sucesso: o recibo que decide (`Quorum.decided`, com

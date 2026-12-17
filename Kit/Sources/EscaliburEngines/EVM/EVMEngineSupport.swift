@@ -300,15 +300,18 @@ enum EVMEngineSupport {
             // L-1: daqui em diante a transacao pode ter saido, nesta tentativa ou numa seguinte.
             await ledger?.note(signed.id)
             do {
-                let receipt = try await reader.broadcast(signed, chain: chain, route: route)
+                let receipt = try await reader.broadcastTellingSilence(signed, chain: chain, route: route)
                 guard receipt.id.lowercased() == local else { throw ReaderError.broadcastMismatch }
-            } catch {
+            } catch let thrown {
+                // Audit of 17/12/2026, L3: a refusal with another operator silent comes as `BroadcastUnanswered`. Everything
+                // but the allowance verdict reads the refusal itself, as before (`refusal`).
+                let error = Self.refusal(thrown)
                 if await alreadyMined(error, id: local, chain: chain, reader: reader) {
                     ids.append(local)
                     continue
                 }
                 if completesReset, index > 0 || landed != nil {
-                    throw Self.definitelyRefused(error) ? EVMEngineFailure.allowanceResetOnly : EVMEngineFailure.partialBroadcast
+                    throw Self.definitelyRefused(thrown) ? EVMEngineFailure.allowanceResetOnly : EVMEngineFailure.partialBroadcast
                 }
                 if ids.isEmpty { throw error }
                 throw EVMEngineFailure.partialBroadcast
@@ -319,13 +322,22 @@ enum EVMEngineSupport {
     }
 
     /// The broadcast was refused for sure: every operator that answered refused it (`ReaderError.broadcastRejected`), or none
-    /// even took the request (429, 403). A timeout, a dropped connection or a 5xx may have passed the bytes on.
+    /// even took the request (429, 403). A timeout, a dropped connection or a 5xx may have passed the bytes on, and so may
+    /// the operator that stayed silent while another refused (`BroadcastUnanswered`, audit of 17/12/2026, L3): not refused.
     static func definitelyRefused(_ error: Error) -> Bool {
+        if error is BroadcastUnanswered { return false }
         if case ReaderError.broadcastRejected = error { return true }
         switch error as? HTTPClient.Failure {
         case .status(429), .status(403): return true
         default: return false
         }
+    }
+
+    /// The refusal inside `BroadcastUnanswered` as the EVM engines read it (`ReaderError.broadcastRejected`, with the reason);
+    /// any other error as it is.
+    static func refusal(_ error: Error) -> Error {
+        guard let unanswered = error as? BroadcastUnanswered else { return error }
+        return ReaderError.broadcastRejected(unanswered.reason, code: unanswered.code)
     }
 
     /// L-3 (17/12/2026): `transaction` is the `approve(spender, N)`, N above zero, that completes `previous`, the
