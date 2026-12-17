@@ -283,8 +283,9 @@ enum DebugDemo {
             // carteiras" ligado, com quatro carteiras de exemplo sem endereco nenhum (nada a ler na rede) e o ultimo saldo delas
             // so na memoria (17/12/2026). `-tela carteiras-agrupar`: as mesmas carteiras, o seletor aberto e o botao tocado.
             // `-tela carteiras-livre`: so as carteiras de exemplo, na Carteira de uma carteira, e o app solto para usar.
+            // `-tela carteiras-sair`: no modo, o seletor aberto, a lista aberta e a segunda carteira escolhida.
             case "todas", "todas-receber", "todas-enviar", "todas-ativo", "todas-trocar", "todas-seletor", "carteiras-agrupar",
-                 "carteiras-livre":
+                 "carteiras-livre", "carteiras-sair":
                 DemoAllWallets.prepare(session, on: !["carteiras-agrupar", "carteiras-livre"].contains(screen))
             // `-tela todas-atividade`: o modo ligado, na Atividade de todas as carteiras de exemplo.
             case "todas-atividade":
