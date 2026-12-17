@@ -935,9 +935,10 @@ final class Saldos: @unchecked Sendable {
         let outrosDoTotal = outros.filter { !$0.foraDoTotal }
         let precificados = linhasDoTotal.compactMap { $0.valorNoTotal ?? $0.valor } + outrosDoTotal.compactMap(\.valor)
         let total = precificados.reduce(0, +)
-        // A variacao de 24 h de uma cotacao desatualizada e de outro dia: fica fora da variacao do total (como no iOS).
-        let movimentos = linhasDoTotal.map { ($0.valorNoTotal ?? $0.valor, $0.desde == nil ? $0.variacao24h : nil) }
-            + outrosDoTotal.map { ($0.valor, $0.desde == nil ? $0.variacao24h : nil) }
+        // A variacao de 24 h do total e a soma das que as linhas mostram, a do ultimo preco conhecido inclusive (decisao do dono,
+        // 16/12/2026, como no iOS).
+        let movimentos = linhasDoTotal.map { ($0.valorNoTotal ?? $0.valor, $0.variacao24h) }
+            + outrosDoTotal.map { ($0.valor, $0.variacao24h) }
         // O que tem valor e ficou de fora: a Carteira diz quanto e em quantos tokens, sob o total (08/12/2026, como no iOS).
         let outrosDeFora = outros.filter { $0.foraDoTotal && ($0.valor ?? 0) > 0 }
         let valorDeFora = linhas.reduce(0.0) { $0 + $1.valorFora } + outrosDeFora.reduce(0.0) { $0 + ($1.valor ?? 0) }

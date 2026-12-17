@@ -1039,9 +1039,10 @@ final class Portfolio {
         let outside = others.filter { !$0.countsInTotal && ($0.fiatValue ?? 0) > 0 }
         outsideValue = rows.reduce(0) { $0 + $1.uncountedValue } + outside.reduce(0) { $0 + ($1.fiatValue ?? 0) }
         outsideCount = rows.reduce(0) { $0 + ($1.uncountedValue > 0 ? $1.uncountedPositions : 0) } + outside.count
-        // A variacao de 24 h de uma cotacao desatualizada e de outro dia: fica fora da variacao do total.
-        let moves = rows.map { ($0.countedValue, $0.staleSince == nil ? $0.change24h : nil) }
-            + others.map { ($0.countedValue, $0.staleSince == nil ? $0.change24h : nil) }
+        // A variacao de 24 h do total e a soma das que as linhas mostram, a do ultimo preco conhecido inclusive (decisao do dono,
+        // 16/12/2026): antes ela ficava de fora, e com a fonte toda sem resposta o total dizia "R$ 0,00 (0,00%)" sob linhas com
+        // variacao.
+        let moves = rows.map { ($0.countedValue, $0.change24h) } + others.map { ($0.countedValue, $0.change24h) }
         change24hFiat = moves.reduce(0) { sum, item in
             guard let value = item.0, let change = item.1 else { return sum }
             return sum + value - value / (1 + change / 100)
