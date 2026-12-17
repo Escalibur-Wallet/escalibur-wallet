@@ -155,11 +155,20 @@ final class Portfolio {
     /// digitado em moeda) le `firmQuote` / `firmPrice`, so a resposta de verdade de ate `LastKnownQuotes.staleAfter`
     /// (pentest de 15/12/2026, D6); quem so mostra le os mapas ou `shownQuote`.
     private var lastKnown = LastKnownQuotes()
-    /// A cotacao desatualizada mais velha entre as que entram no total: o aviso sob o total diz de quando sao os precos.
+    /// A cotacao desatualizada mais velha entre as que entram no total.
     private(set) var staleQuotesSince: Date?
     /// A marca de desatualizado so aparece depois da espera do preco: na abertura, o cache fica na tela sem a marca ate a
     /// leitura responder ou o prazo passar, como antes.
     var showsStalePrices: Bool { !loading || priceWaitOver }
+    /// A ultima leitura dos precos da lista teve resposta de alguma fonte (`PriceNotice.answered`): com ela, o preco velho de
+    /// um ativo que a resposta nao trouxe fica so na linha, com a hora dele, e nao vira aviso (relato do dono, 16/12/2026).
+    private(set) var quotesAnswered = true
+    /// O aviso sob o total, e de quando sao os precos dele: so com a leitura de precos inteira sem resposta, algum preco do
+    /// total desatualizado e os saldos desta leitura ja lidos (o aviso diz que estao em dia). Antes, um preco velho so
+    /// levantava "Sem conexao com os dados de mercado agora" (relato do dono, 16/12/2026, build 26).
+    var priceNoticeSince: Date? {
+        PriceNotice.since(oldestStale: showsStalePrices ? staleQuotesSince : nil, answered: quotesAnswered, settled: !readingBalances)
+    }
 
     /// A linha ainda espera a cotacao: no lugar do valor, a barra que brilha, em vez de
     /// "sem preco" (pedido do dono, 16/10/2026). Moeda da lista sempre tem preco, entao
@@ -353,10 +362,14 @@ final class Portfolio {
         let base = session.metadata.settings.currency
         let ids = Set(Chain.all.map(\.coingeckoID) + TokenRegistry.tokens.compactMap(\.coingeckoID))
         if !loading { startPriceWait() }
-        let fresh = try? await MarketService.shared.datedQuotes(ids: Array(ids), currency: base)
+        var fresh = try? await MarketService.shared.datedQuotes(ids: Array(ids), currency: base)
+        #if DEBUG
+        if debugPriceSourceSilent { fresh = nil }
+        #endif
         guard walletID == wallet.id, stillIn(base, session) else { return }
         // A consulta terminou: com ou sem o preco de cada moeda, a espera acaba aqui.
         quotesFailed = fresh == nil
+        quotesAnswered = PriceNotice.answered(fresh)
         priceWaitOver = true
         if let fresh, !fresh.isEmpty {
             // O convertido na troca de moeda fica ate o preco novo chegar (`merged`).
@@ -412,6 +425,8 @@ final class Portfolio {
         tokenQuotes = [:]
         lastKnown.removeAll()
         staleQuotesSince = nil
+        quotesFailed = false
+        quotesAnswered = true
         lastUpdated = nil
         offline = false
         balances = [:]
@@ -696,7 +711,10 @@ final class Portfolio {
         // Os saldos desta leitura terminaram, as tres tentativas incluidas: daqui para baixo so precos e reconhecimento.
         if walletID == wallet.id { balancesSettled = true }
 
-        let newQuotes = await quoted
+        var newQuotes = await quoted
+        #if DEBUG
+        if debugPriceSourceSilent { newQuotes = nil }
+        #endif
         var prices = await referencePrices.value
         if let btc = newQuotes?["bitcoin"]?.quote.price { prices[base] = btc }
         // Junta com o que ja havia: uma moeda que falhou agora (o CoinGecko limita) nao tira a
@@ -711,6 +729,13 @@ final class Portfolio {
         // da moeda antiga e nao entram, senao o dolar aparecia com R$. A leitura que a troca
         // comecou traz os da moeda nova.
         if let newQuotes, !newQuotes.isEmpty, stillIn(base, session) { quotes = merged(newQuotes) }
+        // O resultado desta leitura de precos, como no `refreshQuotes`. Antes so o `refreshQuotes` escrevia `quotesFailed`: uma
+        // falha dele (a da abertura, depois da lista embarcada, ou a da troca de moeda) ficava ate o proximo, e a leitura
+        // completa que respondia nao a tirava (a linha sem preco dizia "nao carregou") (16/12/2026).
+        if stillIn(base, session) {
+            quotesFailed = newQuotes == nil
+            quotesAnswered = PriceNotice.answered(newQuotes)
+        }
         // Rede cuja ultima leitura boa nao tinha nada (o Litecoin de quem nunca teve
         // Litecoin): a falha de agora nao muda o que a tela mostra, e o aviso so
         // assustaria. Fica o zero guardado ate a proxima leitura responder.
@@ -1163,9 +1188,15 @@ final class Portfolio {
     var debugShown: [String: [Holding]] = [:]
     var debugCarried: [String: [Holding]] = [:]
     var debugQuoteAges: [String: TimeInterval] = [:]
+    /// `-tela carteira-desatualizada -estado precos-sem-fonte` (16/12/2026): a leitura de precos sem resposta de nenhuma fonte
+    /// (o caso do aviso sob o total), e toda cotacao conhecida com 2 horas. So a demonstracao de depuracao.
+    var debugPriceSourceSilent = false
 
     private func debugApplyDemo() {
         let now = Date()
+        if debugPriceSourceSilent {
+            for key in lastKnown.entries.keys where debugQuoteAges[key] == nil { debugQuoteAges[key] = 2 * 3_600 }
+        }
         for (key, age) in debugQuoteAges {
             guard let quote = lastKnown.entries[key]?.quote ?? quotes[key] else { continue }
             lastKnown.keep { $0 != key }

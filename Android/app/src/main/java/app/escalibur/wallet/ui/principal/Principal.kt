@@ -188,6 +188,8 @@ object Navegacao {
 
     /** So no build de depuracao: a tela pedida pelo adb, aberta depois de destrancar (e de novo a cada pedido). */
     var telaDeDepuracao by mutableStateOf<String?>(null)
+    /** So no build de depuracao (`--es tela mercado-velho`, 16/12/2026): a lista do Mercado como a ultima boa de 2 horas atras. */
+    var mercadoVelhoDeDepuracao = false
 }
 
 /** O app destrancado. Sem carteira: a oferta da biometria (uma vez) e a primeira carteira. */
@@ -269,6 +271,14 @@ fun Principal() {
                 "gerenciar" -> Navegacao.abrir { app.escalibur.wallet.ui.carteira.TelaDeGerenciarAtivos() }
                 "moeda-custom" -> Navegacao.folha { app.escalibur.wallet.ui.carteira.AdicionarMoedaCustom { Navegacao.fechar() } }
                 "mercado" -> Navegacao.aba = Aba.mercado
+                "mercado-velho" -> { Navegacao.mercadoVelhoDeDepuracao = true; Navegacao.aba = Aba.mercado }
+                // Os saldos e as idades de cotacao de exemplo da Carteira (`Saldos.demo` do nucleo, como o `-tela
+                // carteira-desatualizada` do iOS): `precos`, so o ETH de 2 horas atras; `sem-fonte`, a leitura de precos sem resposta.
+                "carteira-precos", "carteira-sem-fonte" -> {
+                    Navegacao.aba = Aba.carteira
+                    runCatching { app.escalibur.wallet.nucleo.Api.objeto("saldos.demo", org.json.JSONObject().put("estado", tela.removePrefix("carteira-"))) }
+                    app.escalibur.wallet.ui.carteira.Saldos.atualizar(true)
+                }
                 "trocar" -> Navegacao.aba = Aba.trocar
                 "atividade" -> Navegacao.aba = Aba.atividade
                 "ajustes" -> Navegacao.aba = Aba.ajustes

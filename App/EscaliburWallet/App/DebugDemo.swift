@@ -310,10 +310,12 @@ enum DebugDemo {
                 if screen == "limite-sem-sonda", let usdc = TokenRegistry.tokens.first(where: { $0.chainID == "polygon" && $0.symbol == "USDC" }) {
                     portfolio?.debugHoldings["polygon"] = [Holding(asset: usdc, amount: BigUInt(1_000_000_000))]
                 }
-            // `-tela carteira-desatualizada -estado precos|nao-lidas` (15/12/2026), so na tela: `precos`, 100 ETH e 1.250 USDC de
-            // exemplo com a ultima cotacao conhecida do ETH de 2 horas atras (o relogio na linha e o aviso sob o total); `nao-lidas`,
-            // 20 wstETH de exemplo na Arbitrum, na Base e na Polygon como "ultimo saldo conhecido" (nao lido agora): a linha
-            // apagada e o aviso com as redes. `-redes 2`: so Arbitrum e Base.
+            // `-tela carteira-desatualizada -estado precos|precos-sem-fonte|nao-lidas` (15/12/2026), so na tela: `precos`, 100 ETH
+            // e 1.250 USDC de exemplo com a ultima cotacao conhecida do ETH de 2 horas atras (o relogio na linha; a fonte respondeu
+            // pelo resto, e desde 16/12/2026 sem aviso sob o total); `precos-sem-fonte`, os mesmos saldos com a leitura de precos
+            // sem resposta e toda cotacao conhecida de 2 horas atras (o aviso sob o total); `nao-lidas`, 20 wstETH de exemplo na
+            // Arbitrum, na Base e na Polygon como "ultimo saldo conhecido" (nao lido agora): a linha apagada e o aviso com as
+            // redes. `-redes 2`: so Arbitrum e Base.
             case "carteira-desatualizada":
                 router.tab = .wallet
                 if DemoContractReading.argument("-estado") == "nao-lidas" {
@@ -329,6 +331,7 @@ enum DebugDemo {
                         portfolio?.debugShown["base"] = [Holding(asset: usdc, amount: BigUInt(1_250_000_000))]
                     }
                     portfolio?.debugQuoteAges["ethereum"] = 2 * 3_600
+                    if DemoContractReading.argument("-estado") == "precos-sem-fonte" { portfolio?.debugPriceSourceSilent = true }
                 }
             case "ordens-em-troca":
                 router.tab = .trade

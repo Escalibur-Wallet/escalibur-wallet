@@ -221,3 +221,69 @@ struct LastKnownQuotesTests {
         #expect(await service.tokenQuotes([frog, tiger], currency: "usd", knownIDs: ids).count == 2)
     }
 }
+
+/// Relato do dono de 16/12/2026 (iOS build 26): logo depois de atualizar, a Carteira dizia "Sem conexao com os dados de mercado
+/// agora. Mostrando os precos de 14:39." as 21:20, com a internet e as fontes respondendo. Um preco desatualizado no total
+/// levantava o aviso; agora so a leitura inteira sem resposta, com algum preco do total desatualizado (`PriceNotice`).
+@Suite("O aviso dos precos sob o total: so com a leitura inteira sem resposta")
+struct PriceNoticeTests {
+    typealias Fake = MarketFallbackTests.Fake
+    typealias Clock = MarketFallbackTests.Clock
+    static let now = Date(timeIntervalSince1970: 1_800_000_000)
+    static let hoursAgo = now.addingTimeInterval(-6 * 3_600)
+
+    @Test("Parcial: a fonte respondeu, um token ficou com o preco de horas atras: sem aviso (so a linha leva a hora)")
+    func partialNoNotice() {
+        let read = ["bitcoin": LastKnownQuotesTests.dated(100_000, Self.now), "volt-inu-2": LastKnownQuotesTests.dated(0.000_000_3, Self.hoursAgo)]
+        let answered = PriceNotice.answered(read, now: Self.now)
+        #expect(answered)
+        #expect(PriceNotice.since(oldestStale: Self.hoursAgo, answered: answered, settled: true) == nil)
+    }
+
+    @Test("Total: nenhuma fonte respondeu e algum preco do total esta desatualizado: o aviso, com a hora do mais velho")
+    func totalFailureWithStale() {
+        #expect(!PriceNotice.answered(nil, now: Self.now))
+        #expect(PriceNotice.since(oldestStale: Self.hoursAgo, answered: false, settled: true) == Self.hoursAgo)
+        // As duas fontes fora: o `datedQuotes` devolve o ultimo preco bom da memoria, todo velho. Conta como sem resposta.
+        let fromMemory = ["bitcoin": LastKnownQuotesTests.dated(100_000, Self.hoursAgo)]
+        #expect(!PriceNotice.answered(fromMemory, now: Self.now))
+        #expect(!PriceNotice.answered([:], now: Self.now))
+    }
+
+    @Test("Total com todos os precos recentes (menos de 20 minutos): sem aviso")
+    func totalFailureAllFresh() {
+        let recent = Self.now.addingTimeInterval(-(LastKnownQuotes.staleAfter - 60))
+        // A memoria de 19 minutos atras ainda e recente: conta como resposta, e nada do total esta desatualizado.
+        #expect(PriceNotice.answered(["bitcoin": LastKnownQuotesTests.dated(100_000, recent)], now: Self.now))
+        #expect(PriceNotice.since(oldestStale: nil, answered: false, settled: true) == nil)
+    }
+
+    @Test("Na espera do preco (sem a marca de desatualizado) e com os saldos ainda chegando: sem aviso")
+    func waitingNoNotice() {
+        // Na espera do preco, quem chama passa `oldestStale` nil (a marca so vem depois da espera).
+        #expect(PriceNotice.since(oldestStale: nil, answered: false, settled: true) == nil)
+        // Os saldos desta leitura ainda chegando: "os saldos estao atualizados" ainda nao e verdade.
+        #expect(PriceNotice.since(oldestStale: Self.hoursAgo, answered: false, settled: false) == nil)
+    }
+
+    @Test("Pelo Mercado de verdade: o CoinGecko responde sem a VOLT e a reserva a tem velha: resposta; as duas fora: sem resposta")
+    func throughMarketService() async throws {
+        let clock = Clock(), fake = Fake()
+        fake.on(LastKnownQuotesTests.gecko + "simple/price") { _ in LastKnownQuotesTests.geckoAll }
+        let service = MarketService(transport: fake, now: { clock.now })
+        _ = try await service.datedQuotes(ids: LastKnownQuotesTests.ids, currency: "usd")
+        // Passada mais de uma hora, as duas fontes fora: o ultimo preco bom da memoria, com a hora dele.
+        clock.advance(3_600)
+        fake.on(LastKnownQuotesTests.gecko + "simple/price", status: 503)
+        fake.on(LastKnownQuotesTests.paprika + "tickers", status: 503)
+        let silent = try await service.datedQuotes(ids: LastKnownQuotesTests.ids, currency: "usd")
+        #expect(!silent.isEmpty)
+        #expect(!PriceNotice.answered(silent, now: clock.now))
+        // O CoinGecko volta, sem a VOLT: resposta (a VOLT fica com a hora dela so na linha).
+        fake.on(LastKnownQuotesTests.gecko + "simple/price") { _ in
+            LastKnownQuotesTests.json(["bitcoin": ["usd": 101_000.0], "ethereum": ["usd": 4_100.0]])
+        }
+        let partial = try await service.datedQuotes(ids: LastKnownQuotesTests.ids, currency: "usd")
+        #expect(PriceNotice.answered(partial, now: clock.now))
+    }
+}

@@ -368,11 +368,14 @@ struct WalletHomeView: View {
             }
             .flatStyle()
             .padding(.horizontal, Space.gutter).padding(.top, Space.lg)
-        } else if portfolio.showsStalePrices, let since = portfolio.staleQuotesSince {
-            // Algum preco do total e o ultimo conhecido, de mais de 20 minutos (a fonte nao respondeu por ele agora): o total
-            // usa esse preco e diz de quando ele e, com o mesmo aviso do Mercado (pedido do dono, 15/12/2026).
-            Banner(kind: .neutral, title: String(localized: "Sem conexão com os dados de mercado agora."),
-                   message: String(localized: "Mostrando os preços de \(Fmt.stamp(since))."), actionTitle: String(localized: "Tentar de novo")) {
+        } else if let since = portfolio.priceNoticeSince {
+            // A leitura de precos inteira ficou sem resposta e algum preco do total e o ultimo conhecido, de mais de 20 minutos:
+            // o total usa esse preco e diz de quando ele e (pedido do dono, 15/12/2026). So nesse caso: o preco velho de um ativo
+            // que a resposta nao trouxe fica so na linha, com a hora dele, e o aviso nao fala em "sem conexao" (relato do dono,
+            // 16/12/2026: "nao traz confianca"). Os avisos de cima ganham deste: aqui os saldos foram lidos agora.
+            Banner(kind: .neutral, title: String(localized: "Preços de \(Fmt.stamp(since))."),
+                   message: String(localized: "A fonte de preços não respondeu agora. Os saldos estão atualizados."),
+                   actionTitle: String(localized: "Atualizar")) {
                 Task { await portfolio.refresh(wallet, session: session) }
             }
             .flatStyle()

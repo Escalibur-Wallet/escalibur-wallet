@@ -579,6 +579,10 @@ enum Nucleo {
             return try json(Estado.agora())
 
         #if DEBUG
+        case "saldos.demo":
+            // So de depuracao: os saldos e as idades de cotacao de exemplo da Carteira (`Saldos.demo`, 16/12/2026).
+            Saldos.demo = pedido["estado"]?.stringValue
+            return try json(Saldos.shared.retratoAtual())
         case "saldo":
             let rede = pedido["rede"]?.stringValue ?? ""
             let enderecos = pedido["enderecos"]?.arrayValue?.compactMap(\.stringValue) ?? []

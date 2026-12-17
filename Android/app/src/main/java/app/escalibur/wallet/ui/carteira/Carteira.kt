@@ -284,11 +284,13 @@ private fun AvisosDeEstado(retrato: Retrato) {
                                 retrato.falhas.size - 2)
                   }, modificador,
                   tituloDaAcao = t("Tentar de novo"), acao = { escopo.launch { Saldos.atualizar(true) } }, semFundo = true)
-        // Algum preco do total e o ultimo conhecido, de mais de 20 minutos: o total usa esse preco e diz de quando ele e, com o
-        // mesmo aviso do Mercado (pedido do dono, 15/12/2026).
+        // A leitura de precos inteira ficou sem resposta e algum preco do total e o ultimo conhecido, de mais de 20 minutos: o
+        // total usa esse preco e diz de quando ele e (pedido do dono, 15/12/2026). O nucleo so manda `precosDe` nesse caso: o
+        // preco velho de um ativo que a resposta nao trouxe fica so na linha, e o aviso nao fala em "sem conexao" (relato do
+        // dono, 16/12/2026, como no iOS). Os avisos de cima ganham deste: aqui os saldos foram lidos agora.
         retrato.precosDe != null ->
-            Faixa(TipoDeFaixa.neutra, t("Sem conexão com os dados de mercado agora."), modificador,
-                  mensagem = t("Mostrando os preços de %@.", Formato.carimbo(retrato.precosDe)), tituloDaAcao = t("Tentar de novo"),
+            Faixa(TipoDeFaixa.neutra, t("Preços de %@.", Formato.carimbo(retrato.precosDe)), modificador,
+                  mensagem = t("A fonte de preços não respondeu agora. Os saldos estão atualizados."), tituloDaAcao = t("Atualizar"),
                   acao = { escopo.launch { Saldos.atualizar(true) } }, semFundo = true)
     }
 }

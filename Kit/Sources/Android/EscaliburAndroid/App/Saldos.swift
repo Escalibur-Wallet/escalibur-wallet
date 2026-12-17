@@ -122,8 +122,11 @@ final class Saldos: @unchecked Sendable {
         /// (o `outsideValue` e o `outsideCount` do iOS).
         var valorForaDoTotal: Double = 0
         var tokensForaDoTotal: Int = 0
-        /// O preco desatualizado mais velho entre os que entram no total: o aviso sob o total diz de quando sao os precos
-        /// (o `staleQuotesSince` do iOS, 15/12/2026). nil durante a leitura e com todos os precos recentes.
+        /// O aviso sob o total, e de quando sao os precos dele (o `priceNoticeSince` do iOS): o preco desatualizado mais velho
+        /// entre os que entram no total, so com a ultima leitura de precos inteira sem resposta (`PriceNotice`). nil durante a
+        /// leitura, com todos os precos recentes e com a fonte respondendo: o preco velho de um ativo que a resposta nao trouxe
+        /// fica so na linha, com a hora dele (relato do dono, 16/12/2026: "Sem conexao com os dados de mercado" com a fonte
+        /// respondendo).
         var precosDe: Date? = nil
     }
 
@@ -147,6 +150,42 @@ final class Saldos: @unchecked Sendable {
     /// moeda, o preco por contrato ate um dia): quem DECIDE pelo preco le `cotacaoFirme` / `precoFirme` / `variacao`, so a
     /// resposta de verdade de ate `LastKnownQuotes.staleAfter` (o `firmQuote` do iOS, pentest de 15/12/2026, D6).
     private var conhecidas = LastKnownQuotes()
+    /// A ultima leitura dos precos da lista teve resposta de alguma fonte (`PriceNotice.answered`, o `quotesAnswered` do iOS).
+    private var fonteRespondeu = true
+    #if DEBUG
+    /// So no build de depuracao (`--es tela carteira-precos|carteira-sem-fonte`, o `-tela carteira-desatualizada` do iOS,
+    /// 16/12/2026), so na tela: 100 ETH e 1.250 USDC de exemplo; `precos`, a ultima cotacao conhecida do ETH de 2 horas atras
+    /// (a fonte respondeu pelo resto: a hora so na linha); `sem-fonte`, a leitura de precos sem resposta de nenhuma fonte e
+    /// toda cotacao conhecida de 2 horas atras (o aviso sob o total).
+    nonisolated(unsafe) static var demo: String?
+    private static var demoSemFonte: Bool { demo == "sem-fonte" }
+
+    /// Os saldos e as idades do `demo`, por cima do que a rede trouxe, a cada retrato. Chamar com a trava.
+    private func aplicarDemo() {
+        guard let demo = Self.demo else { return }
+        let agora = Date()
+        let exemplos: [(String, Holding)] = [
+            ("ethereum", Holding(asset: .native(.ethereum), amount: BigUInt(100) * BigUInt.power(of: 10, 18))),
+        ] + (TokenRegistry.tokens.first { $0.chainID == "base" && $0.symbol == "USDC" }.map { [("base", Holding(asset: $0, amount: BigUInt(1_250_000_000)))] } ?? [])
+        for (rede, exemplo) in exemplos {
+            let lido = saldos[rede]
+            let resto = (lido?.holdings ?? []).filter { $0.asset.id != exemplo.asset.id }
+            saldos[rede] = ChainBalance(chainID: rede, holdings: resto + [exemplo], accountExists: true, unknownTokenCount: lido?.unknownTokenCount ?? 0,
+                                        fetchedAt: lido?.fetchedAt ?? agora, unlisted: lido?.unlisted, reservedNative: lido?.reservedNative,
+                                        carried: lido?.carried, carriedReadAt: lido?.carriedReadAt)
+        }
+        let velha = agora.addingTimeInterval(-2 * 3_600)
+        var chaves = Set(conhecidas.entries.keys.filter { demo == "sem-fonte" || $0 == "ethereum" })
+        if conhecidas.entries["ethereum"] == nil, cotacoes["ethereum"] != nil { chaves.insert("ethereum") }
+        for chave in chaves {
+            guard let cotacao = conhecidas.entries[chave]?.quote ?? cotacoes[chave],
+                  (conhecidas.entries[chave]?.fetchedAt ?? agora) > velha else { continue }
+            conhecidas.remove(chave)
+            conhecidas.record([chave: DatedQuote(quote: cotacao, fetchedAt: velha)], now: agora)
+            if chave == "ethereum", cotacoes[chave] == nil { cotacoes[chave] = cotacao }
+        }
+    }
+    #endif
     private var precosDoBitcoin: [String: Double] = [:]
     /// A moeda em que as cotacoes guardadas estao: logo depois de trocar a moeda do app, os valores
     /// ainda sao da anterior ate a leitura nova chegar, e o retrato diz isso para a tela converter.
@@ -268,6 +307,7 @@ final class Saldos: @unchecked Sendable {
             moedaDasCotacoes = nil
             cotacoesPorContrato = [:]
             conhecidas.removeAll()
+            fonteRespondeu = true
             falhas = []
             atualizado = nil
             lidas = []
@@ -421,7 +461,10 @@ final class Saldos: @unchecked Sendable {
         }
         if mesmaCarteira { emitir() }
 
-        let novasCotacoes = await cotadas
+        var novasCotacoes = await cotadas
+        #if DEBUG
+        if Self.demoSemFonte { novasCotacoes = nil }
+        #endif
         var precos = await referencias
         if let btc = novasCotacoes?["bitcoin"]?.quote.price { precos[moeda] = btc }
         let continua = trava.withLock { () -> Bool in
@@ -438,6 +481,7 @@ final class Saldos: @unchecked Sendable {
                 cotacoes = juntar(novasCotacoes, moeda: moeda)
                 moedaDasCotacoes = moeda
             }
+            if mesmaMoeda { fonteRespondeu = PriceNotice.answered(novasCotacoes) }
             falhas = falharam.filter { !Self.redeVaziaConhecida(saldos[$0.id]) }.sorted { $0.name < $1.name }
             if !novos.isEmpty { atualizado = .now }
             return true
@@ -533,7 +577,10 @@ final class Saldos: @unchecked Sendable {
         let ids = Set(Chain.all.map(\.coingeckoID) + TokenRegistry.tokens.compactMap(\.coingeckoID))
         async let cotadas = try? MarketService.shared.datedQuotes(ids: Array(ids), currency: moeda)
         async let referencias = Self.precosDoBitcoin(exceto: moeda)
-        let novas = await cotadas
+        var novas = await cotadas
+        #if DEBUG
+        if Self.demoSemFonte { novas = nil }
+        #endif
         var precos = await referencias
         if let btc = novas?["bitcoin"]?.quote.price { precos[moeda] = btc }
         let segue = trava.withLock { () -> Bool in
@@ -543,6 +590,7 @@ final class Saldos: @unchecked Sendable {
                 cotacoes = juntar(novas, moeda: moeda)
                 moedaDasCotacoes = moeda
             }
+            fonteRespondeu = PriceNotice.answered(novas)
             return true
         }
         guard segue else { return }
@@ -760,6 +808,9 @@ final class Saldos: @unchecked Sendable {
 
     /// A mesma conta do `Portfolio.recompute` do iOS. Chamar com a trava.
     private func montar(_ wallet: WalletMeta, _ metadata: Metadata) -> Retrato {
+        #if DEBUG
+        aplicarDemo()
+        #endif
         purgarConvertidasVencidas()
         var agrupados: [String: [Holding]] = [:]
         var ordem: [String] = []
@@ -898,9 +949,11 @@ final class Saldos: @unchecked Sendable {
         // A variacao de 24 h de uma cotacao desatualizada e de outro dia: fica fora da variacao do total (como no iOS).
         let movimentos = linhasDoTotal.map { ($0.valorNoTotal ?? $0.valor, $0.desde == nil ? $0.variacao24h : nil) }
             + outrosDoTotal.map { ($0.valor, $0.desde == nil ? $0.variacao24h : nil) }
-        // O total com algum preco desatualizado diz de quando e o mais velho (o aviso sob o total).
-        let precosDe = (linhasDoTotal.filter { ($0.valorNoTotal ?? $0.valor) != nil }.compactMap(\.desde)
+        // O total com algum preco desatualizado diz de quando e o mais velho, so com a leitura de precos inteira sem resposta
+        // (o aviso sob o total, `PriceNotice`, 16/12/2026). Fora da leitura: os saldos dela ja chegaram.
+        let maisVelho = (linhasDoTotal.filter { ($0.valorNoTotal ?? $0.valor) != nil }.compactMap(\.desde)
             + outrosDoTotal.filter { $0.valor != nil }.compactMap(\.desde)).min()
+        let precosDe = PriceNotice.since(oldestStale: maisVelho, answered: fonteRespondeu, settled: !carregando)
         // O que tem valor e ficou de fora: a Carteira diz quanto e em quantos tokens, sob o total (08/12/2026, como no iOS).
         let outrosDeFora = outros.filter { $0.foraDoTotal && ($0.valor ?? 0) > 0 }
         let valorDeFora = linhas.reduce(0.0) { $0 + $1.valorFora } + outrosDeFora.reduce(0.0) { $0 + ($1.valor ?? 0) }

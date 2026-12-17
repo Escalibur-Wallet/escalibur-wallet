@@ -112,3 +112,28 @@ public struct LastKnownQuotes: Sendable, Equatable {
         return entry.fetchedAt
     }
 }
+
+/// O aviso dos precos sob o total da Carteira, a mesma regra no iOS e no Android (relato do dono, 16/12/2026, build 26: "Sem
+/// conexao com os dados de mercado agora" com a internet e as fontes respondendo).
+///
+/// Antes, qualquer preco do total mais velho que `LastKnownQuotes.staleAfter` levantava o aviso: um token so que a fonte nao
+/// devolveu nesta leitura (o CoinGecko em pausa e a reserva sem os tokens menores, o preco por contrato que nao veio) dizia que
+/// nao havia conexao nenhuma, e o aviso ficava ate um dia (`LastKnownQuotes.maxAge`). Agora ele so aparece quando a leitura de
+/// precos inteira ficou sem resposta; no caso parcial, so a linha afetada leva a hora dela. So a tela: quem DECIDE pelo preco
+/// continua lendo a cotacao firme (`LastKnownQuotes.firm`).
+public enum PriceNotice {
+    /// A leitura de precos de agora teve resposta de alguma fonte: alguma cotacao dela e recente (ate
+    /// `LastKnownQuotes.staleAfter`). Com as duas fontes fora, o `MarketService.datedQuotes` devolve o ultimo preco bom da
+    /// memoria, com a hora dele: uma resposta so com cotacoes velhas conta como sem resposta, igual a que falhou (nil).
+    public static func answered(_ read: [String: DatedQuote]?, now: Date = Date()) -> Bool {
+        read?.values.contains { !LastKnownQuotes.isStale($0.fetchedAt, now: now) } ?? false
+    }
+
+    /// De quando sao os precos que o aviso mostra, ou nil (sem aviso). `oldestStale`: a cotacao desatualizada mais velha entre
+    /// as que entram no total (nil na espera do preco e com todas recentes). `answered`: a ultima leitura de precos teve
+    /// resposta (`answered(_:now:)`). `settled`: os saldos da leitura em curso ja chegaram (o aviso diz que estao em dia).
+    public static func since(oldestStale: Date?, answered: Bool, settled: Bool) -> Date? {
+        guard !answered, settled else { return nil }
+        return oldestStale
+    }
+}

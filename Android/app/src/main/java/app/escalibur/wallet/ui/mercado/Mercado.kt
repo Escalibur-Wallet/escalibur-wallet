@@ -172,6 +172,9 @@ fun TelaDoMercado() {
         // A lista nova: a logo que ainda nao tinha endereco e pedida de novo (`LogoDaMoeda`, 14/12/2026).
         app.escalibur.wallet.ui.comp.Logos.marcaDaLista = resposta.optString("fonte") + "|" + resposta.optString("atualizado")
         velho = if (resposta.optBoolean("velho")) quando else null
+        // So no build de depuracao (`--es tela mercado-velho`, 16/12/2026): a lista como a ultima boa de 2 horas atras, para ver
+        // o aviso no emulador.
+        if (app.escalibur.wallet.BuildConfig.DEBUG && Navegacao.mercadoVelhoDeDepuracao) velho = quando?.let { Date(it.time - 2 * 3_600_000L) }
         rodape = quando?.let { t("Dados de mercado: %@, às %@", resposta.optString("fonte"), Formato.carimbo(it)) }
     }
     // Lista viva: atualiza a cada 30 s so enquanto a aba esta na tela e o app na frente.
@@ -242,8 +245,8 @@ fun TelaDoMercado() {
                 else -> {
                     velho?.let { quando ->
                         item {
-                            Faixa(TipoDeFaixa.neutra, t("Sem conexão com os dados de mercado agora."), Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.md),
-                                  mensagem = t("Mostrando os preços de %@.", Formato.carimbo(quando)), tituloDaAcao = t("Tentar de novo")) { escopo.launch { carregar() } }
+                            Faixa(TipoDeFaixa.neutra, t("Preços de %@.", Formato.carimbo(quando)), Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.md),
+                                  mensagem = t("A fonte de preços não respondeu agora."), tituloDaAcao = t("Atualizar")) { escopo.launch { carregar() } }
                         }
                     }
                     item { Spacer(Modifier.height(Espaco.sm)) }
