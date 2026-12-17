@@ -380,20 +380,26 @@ enum Renovacoes {
     }
 
     /// M1 das ordens (revisao final de 08/12/2026, como no iOS): os ids da ordem NOVA, do plano assinado, no registro da troca
-    /// ANTES do envio da etapa 2. A gravacao recusada nao segura o envio: sem o id, a retomada cai na leitura das ordens
-    /// abertas (`LimitReplacements.settle`).
-    static func anotarTentativa(antiga: String, ids: [String]) {
-        guard !ids.isEmpty else { return }
-        try? Sessao.shared.alterar { (metadata: inout Metadata) -> Void in
+    /// ANTES do envio da etapa 2. Auditoria 4 do Kit (17/12/2026), item 4: a gravacao recusada SEGURA o envio (false): sem os
+    /// ids anotados, uma ordem criada com o app morto logo depois nao seria reconhecida, e a retomada criaria outra igual.
+    @discardableResult
+    static func anotarTentativa(antiga: String, ids: [String]) -> Bool {
+        guard !ids.isEmpty else { return true }
+        do {
+            try Sessao.shared.alterar { (metadata: inout Metadata) -> Void in
             guard let lista = metadata.limitRenewals else { return }
             // Auditoria de 17/12/2026, M1 (como no iOS): a hora da tentativa vai junto (`at`), e a ausencia vista de uma tentativa
             // anterior nao conta como a primeira leitura desta (nem o resultado guardado da conferencia).
             metadata.limitRenewals = LimitReplacements.notingAttempt(oldOrderID: antiga, ids: ids, in: lista, at: Date())
+            }
+        } catch {
+            return false
         }
         trava.withLock {
             tentativasAusentes = tentativasAusentes.filter { $0.key != antiga && !$0.key.hasPrefix(antiga + "|") }
             ultimaConferencia = nil
         }
+        return true
     }
 
     /// A recusa firme da ordem nova (`TradeRefusedForSure`): os ids tentados saem do registro.

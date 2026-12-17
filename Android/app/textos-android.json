@@ -6265,5 +6265,19 @@
     "vi": "CoW trả lời rằng đã không nhận lệnh này. Chữ ký có hiệu lực đến hạn của lệnh, và lệnh có thể được thực hiện ở mức giá đã ký nếu CoW nhận lại. Hủy trên chuỗi sẽ ngăn điều đó. Quyền cho phép giữ đúng số tiền và được thiết lập lại ở lệnh tiếp theo của token này.",
     "zh-Hans": "CoW 回复称没有接受这个订单。签名在订单到期前有效，如果 CoW 重新接受，它可能按已签名的价格成交。在链上取消可以阻止这种情况。授权保持精确金额，并在该代币的下一个订单时重新设置。",
     "ar": "ردّت CoW بأنها لم تقبل هذا الأمر. يبقى التوقيع صالحًا حتى انتهاء مهلة الأمر، ويمكن تنفيذه بالسعر الموقّع إذا عادت CoW إلى قبوله. الإلغاء على السلسلة يمنع ذلك. يبقى الإذن بالمبلغ الدقيق ويُعاد إنشاؤه عند الأمر التالي لهذا الرمز."
+  },
+  "O app travou antes do envio desta troca, e ela não foi enviada. Desbloqueie e confira a troca antes de enviar de novo.": {
+    "en": "The app locked before this swap was sent, and it wasn't sent. Unlock and check the swap before sending again.",
+    "es": "La app se bloqueó antes de enviar este intercambio, y no se envió. Desbloquea y revisa el intercambio antes de enviarlo de nuevo.",
+    "fr": "L’app s’est verrouillée avant l’envoi de cet échange, et il n’a pas été envoyé. Déverrouillez et vérifiez l’échange avant de l’envoyer à nouveau.",
+    "de": "Die App wurde vor dem Senden dieses Tauschs gesperrt, und er wurde nicht gesendet. Entsperre die App und prüfe den Tausch, bevor du ihn erneut sendest.",
+    "hi": "यह स्वैप भेजे जाने से पहले ऐप लॉक हो गया, और यह नहीं भेजा गया. अनलॉक करें और दोबारा भेजने से पहले स्वैप जांच लें.",
+    "id": "Aplikasi terkunci sebelum swap ini dikirim, dan swap tidak dikirim. Buka kunci dan periksa swap sebelum mengirim lagi.",
+    "ja": "このスワップの送信前にアプリがロックされたため、送信されていません。ロックを解除し、スワップを確認してから再送信してください。",
+    "ko": "이 스왑을 보내기 전에 앱이 잠겨 스왑이 전송되지 않았습니다. 잠금을 해제하고 다시 보내기 전에 스왑을 확인하세요.",
+    "tr": "Uygulama bu takas gönderilmeden önce kilitlendi ve takas gönderilmedi. Kilidi açın ve yeniden göndermeden önce takası kontrol edin.",
+    "zh-Hans": "在发送这笔兑换之前应用已锁定，兑换没有发送。请解锁并检查兑换后再重新发送。",
+    "vi": "Ứng dụng đã khóa trước khi gửi giao dịch hoán đổi này, và nó chưa được gửi. Mở khóa và kiểm tra giao dịch hoán đổi trước khi gửi lại.",
+    "ar": "قُفل التطبيق قبل إرسال هذه المبادلة، ولم تُرسل. افتح القفل وراجع المبادلة قبل إرسالها مرة أخرى."
   }
 }

@@ -418,6 +418,10 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
                     if (reenvio) BotaoTerciario(t("Criar as prontas agora"), Modifier.fillMaxWidth()) { passo("ordens.renovarTodas.pularReenvio") }
                 }
                 "andamento" -> if (podeFecharNoAndamento) {
+                    // Auditoria 4, item 6: a espera da montagem parada no teto: as linhas ficam guardadas, e este toque monta de novo.
+                    if (atual?.optJSONObject("andamento")?.optString("fase") == "parada") {
+                        BotaoSecundario(t("Conferir de novo"), ligado = !ocupado) { passo("ordens.renovarTodas.conferirDeNovo") }
+                    }
                     // api-kit 23, L7: a carteira sem aviso do sistema (com passphrase) nao promete o aviso.
                     // Bug hunt 13: com a permissao negada, "Fechar" (o aviso nao sairia).
                     BotaoTerciario(if (atual?.optBoolean("avisa") == true && permitido) t("Fechar e avisar depois") else t("Fechar"), Modifier.fillMaxWidth()) { fecharEAvisar() }
@@ -671,7 +675,8 @@ private fun GruposDeFora(grupos: JSONArray?) {
 private fun ColumnScope.AndamentoDoLote(a: JSONObject, moedas: JSONArray?, avisa: Boolean) {
     val provando = a.optString("fase") == "provando"
     // Auditoria 2 do Kit (17/12/2026), A6: a montagem que a 1inch limitou, refeita sozinha.
-    val esperandoA1inch = a.optString("fase") == "esperando"
+    // Auditoria 4 (17/12/2026), item 6: "parada" e a mesma espera depois do teto de 10 minutos ("Conferir de novo", abaixo).
+    val esperandoA1inch = a.optString("fase") == "esperando" || a.optString("fase") == "parada"
     Column(Modifier.fillMaxWidth().padding(vertical = Espaco.md), horizontalAlignment = Alignment.CenterHorizontally,
            verticalArrangement = Arrangement.spacedBy(Espaco.md)) {
         LogosDoLote(moedas, 36.dp)

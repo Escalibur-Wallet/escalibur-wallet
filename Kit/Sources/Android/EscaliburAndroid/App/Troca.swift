@@ -2049,7 +2049,38 @@ final class Troca: @unchecked Sendable {
         let idsTentados = LimitRenewal.plannedOrderIDs(plano)
         var antigaDaTroca: String?
         if case .limite = operacao, cancelouAoComecar { antigaDaTroca = trava.withLock { cancelarAntes?.ordem.id } }
-        if let antigaDaTroca { Renovacoes.anotarTentativa(antiga: antigaDaTroca, ids: idsTentados) }
+        // Auditoria 4 do Kit (17/12/2026), item 4: sem os ids anotados neste aparelho, nada sai. O que esta preparacao anotou
+        // (a fila de nonces, o registro da 1inch como nao enviado) sai tambem: nada foi transmitido. O registro da troca fica, e
+        // a retomada pergunta de novo.
+        if let antigaDaTroca, !Renovacoes.anotarTentativa(antiga: antigaDaTroca, ids: idsTentados) {
+            let motivo = Textos.t("O envio parou antes desta ordem. A retomada confere antes de enviar.")
+            // O reenvio de um incerto: a primeira tentativa pode ja ter saido (as transacoes, a ordem). Nada sai da fila de
+            // nonces, e a tela volta ao incerto.
+            if reenvio {
+                trava.withLock {
+                    guard rodada == numero else { return }
+                    assinadoIncerto = assinado
+                    detalheIncerto = motivo
+                    etapa = .incerta
+                }
+                avisar()
+                return
+            }
+            if let conta = Sessao.shared.metadata.wallets.first(where: { $0.id == plano.walletID })?.account(plano.chain) {
+                FilaDeNonces.esquecer(carteira: plano.walletID, rede: plano.chain, endereco: conta.address, hashes: assinado.map(\.id))
+            }
+            let notas = await Self.descartarUmInchNaoEnviada(registro, plano: plano, motor: motor)
+            trava.withLock {
+                guard rodada == numero else { return }
+                motivoDaRecusa = motivo
+                notasDaRecusa = notas
+                ordemRecusada = nil
+                tituloDaRecusa = Textos.t("A ordem nova não foi criada")
+                etapa = .recusada
+            }
+            avisar()
+            return
+        }
         avisar()
         do {
             // A marca de que esta carteira usou a 1inch nesta rede, logo antes de a ordem sair para ela: dali em diante a lista
@@ -2249,6 +2280,21 @@ final class Troca: @unchecked Sendable {
                     }
                 }
                 await continuarEdicao(numero, de: espera == nil ? [.enviando] : [.esperandoCancelamento])
+            }
+        } catch let recusa as TradeRefusedForSure where reenvio && (recusa.sessionChanged || recusa.stoppedByOwner) {
+            // Auditoria 4 do Kit (17/12/2026), item 5: o "Enviar de novo" de um envio incerto que o app parou (travou) antes de
+            // sair: a primeira tentativa pode ja estar num livro. Nada e tirado do registro (nunca "criar de novo"); a tela volta
+            // ao incerto, com o motivo. So a recusa certa do livro (404 do UID) limpa a tentativa, abaixo.
+            if !recusa.unbroadcast.isEmpty,
+               let conta = Sessao.shared.metadata.wallets.first(where: { $0.id == plano.walletID })?.account(plano.chain) {
+                FilaDeNonces.esquecer(carteira: plano.walletID, rede: plano.chain, endereco: conta.address, hashes: recusa.unbroadcast)
+            }
+            trava.withLock {
+                guard rodada == numero, cancelou == cancelouAoComecar else { return }
+                ids = assinado.map(\.id)
+                assinadoIncerto = assinado
+                detalheIncerto = recusa.reason
+                etapa = .incerta
             }
         } catch let recusa as TradeRefusedForSure {
             // Auditoria 3 do Kit (17/12/2026), L-B/L-C: as transacoes assinadas que o motor com certeza nao transmitiu (o app que
