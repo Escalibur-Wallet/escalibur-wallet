@@ -944,75 +944,85 @@ struct DemoContractReading: View {
 
     static var state: String { argument("-estado") ?? "vermelho" }
 
-    /// Os estados de exemplo do "Renovar todas" em lote (`-tela renovar-lote -estado ...`). Desde 15/12/2026 os nomes, valores e
-    /// livros das ordens saem pelas mesmas chaves e formatos da tela de verdade (no idioma do aparelho), e os avisos e motivos
-    /// sao os textos do app: a linha fora do lote "ja nas duas", o aviso do plano e o da ordem separada antes de assinar com a
-    /// marca, o X preso no envio, e o resumo com a ordem que ficou so na CoW, a que nao saiu do aparelho e a recusada.
+    /// Os estados de exemplo do "Renovar todas" em lote (`-tela renovar-lote -estado ...`), refeitos em 16/12/2026 para a tela
+    /// nova (todas as redes numa confirmacao): `carregando`, `cancelar`, `andamento`, `criar`, `enviando`, `resumo` e
+    /// `resumo-falha`. As moedas sao as da lista do app (as logos de verdade); valores, redes e textos como na tela real.
     static var renewBatchScreen: RenewAllScreen {
-        let line = { (id: String, title: String, detail: String) in RenewAllLine(id: id, title: title, detail: detail) }
-        func usdc(_ units: UInt64) -> BigUInt { BigUInt(units) * BigUInt.power(of: 10, 6) }
-        func amount(_ value: String, _ decimals: Int, _ symbol: String) -> String {
-            Fmt.crypto(BigUInt(decimal: value) ?? 0, decimals: decimals, symbol: symbol)
+        func token(_ chain: Chain, _ symbol: String) -> Asset? { TokenRegistry.assets(on: chain).first { $0.symbol == symbol } }
+        func units(_ value: UInt64, _ decimals: Int) -> BigUInt { BigUInt(value) * BigUInt.power(of: 10, decimals) }
+        func order(_ id: String, _ chain: Chain, _ sell: String, _ sold: BigUInt, _ buy: String, _ minimum: BigUInt,
+                   detail: String? = nil, notes: [String] = [], orders: Int = 1) -> RenewAllOrder {
+            RenewAllOrder(id: id, chain: chain, sell: token(chain, sell), buy: token(chain, buy), amount: sold, minimum: minimum,
+                          detail: detail, notes: notes, orders: orders)
         }
-        func sell(_ units: UInt64, _ buy: String) -> String {
-            String(localized: "Vender \(Fmt.crypto(usdc(units), decimals: 6, symbol: "USDC")) por \(buy)")
-        }
-        func price(_ minimum: String, _ units: UInt64) -> String {
-            String(localized: "\(minimum) por \(Fmt.crypto(usdc(units), decimals: 6, symbol: "USDC"))")
-        }
-        let first = sell(1_000, "WETH"), second = sell(250, "WETH"), third = sell(500, "cbBTC")
-        let wethFirst = amount("400000000000000000", 18, "WETH"), wethSecond = amount("90000000000000000", 18, "WETH")
-        let btcThird = amount("500000", 8, "cbBTC")
+        let thirty = String(localized: "CoW · prazo novo de 30 dias")
+        let both = String(localized: "CoW e 1inch · prazo novo de 30 dias")
+        let baseRows = [
+            order("b1", .base, "USDC", units(1_000, 6), "WETH", BigUInt(400_000_000_000_000_000), detail: thirty),
+            order("b2", .base, "USDC", units(250, 6), "WETH", BigUInt(90_000_000_000_000_000), detail: both, orders: 2),
+            order("b3", .base, "USDC", units(500, 6), "cbBTC", BigUInt(500_000), detail: thirty),
+        ]
+        let arbRows = [
+            order("a1", .arbitrum, "USDC", units(300, 6), "WETH", BigUInt(110_000_000_000_000_000), detail: thirty),
+            order("a2", .arbitrum, "USDC", units(120, 6), "ARB", units(300, 18), detail: thirty),
+        ]
+        let ethRows = [order("e1", .ethereum, "USDC", units(2_000, 6), "WETH", BigUInt(800_000_000_000_000_000), detail: thirty)]
+        let coins = [token(.base, "USDC"), token(.base, "WETH"), token(.base, "cbBTC"), token(.arbitrum, "ARB")].compactMap { $0 }
+        let total = (baseRows + arbRows + ethRows).reduce(0) { $0 + $1.orders }
+        let fee = Fmt.crypto(BigUInt(40_000_000_000_000), decimals: 18, symbol: "ETH")
         switch argument("-estado") ?? "cancelar" {
-        case "aguardando":
-            return .waiting(RenewAllWait(minutes: 25, networks: [RenewAllWait.Network(id: "base", name: "Base", ready: 9, waiting: 3, gone: 0)],
-                                         notices: [], cowStillOpen: 0))
+        case "carregando":
+            return .loading(RenewAllLoading(text: String(localized: "Montando o lote…"), coins: coins))
+        case "andamento":
+            return .progress(RenewAllProgress(phase: .cancelling, networks: [
+                .init(id: "base", name: "Base", text: String(localized: "Cancelamentos enviados"), done: true),
+                .init(id: "arbitrum", name: "Arbitrum", text: String(localized: "Enviando os cancelamentos…"), done: false),
+                .init(id: "ethereum", name: "Ethereum", text: String(localized: "Esperando a sua confirmação"), done: false),
+            ], coins: coins, counts: RenewAllCounts(total: total, cancelled: 4, recreated: 0, left: 3), canClose: false))
         case "criar":
-            // A segunda abaixo do preco de agora (a caixa do consentimento) e com o aviso do plano; a primeira e um registro de
-            // antes da A3 (a ordem nova separada da 1inch que fica): o aviso antes de assinar e a marca das duas, na mesma caixa.
-            let double = String(localized: "As duas ordens podem executar: se executarem, você vende o dobro.")
-            let separate = DualLimitPlanner.dualAcknowledgementText(double: Fmt.crypto(usdc(2_000), decimals: 6, symbol: "USDC"))
+            let double = DualLimitPlanner.dualAcknowledgementText(double: Fmt.crypto(units(500, 6), decimals: 6, symbol: "USDC"))
+            var below = arbRows[1]
+            below.notes = [String(localized: "Abaixo do preço de agora")]
             return .createReview(RenewAllCreateReview(
-                network: "Base",
-                orders: [
-                    .init(id: "1", sell: first, minimum: wethFirst, price: price(wethFirst, 1_000), books: String(localized: "CoW"),
-                          deadline: String(localized: "30 dias"), needsConsent: false, warnings: [RenewBatchDriver.unpairsBeforeSigning]),
-                    .init(id: "2", sell: second, minimum: wethSecond, price: price(wethSecond, 250), books: String(localized: "CoW e 1inch"),
-                          deadline: String(localized: "30 dias"), needsConsent: true,
-                          warnings: [PlanWarningText.text(.publicMempool, chain: .base)]),
-                    .init(id: "3", sell: third, minimum: btcThird, price: price(btcThird, 500), books: String(localized: "1inch"),
-                          deadline: String(localized: "O mesmo da ordem que fica"), needsConsent: false),
-                ],
+                networks: [.init(id: "base", name: "Base", orders: baseRows), .init(id: "arbitrum", name: "Arbitrum", orders: [arbRows[0], below])],
+                waiting: ethRows.map { var row = $0; row.detail = String(localized: "Entra assim que a rede confirmar o cancelamento."); return row },
                 excluded: [],
-                consentText: String(localized: "Criar mesmo abaixo do preço de agora: \(second)."),
-                doubleText: [double, separate].joined(separator: "\n"),
-                more: 0))
+                consentText: String(localized: "Criar mesmo abaixo do preço de agora: \(Fmt.crypto(units(120, 6), decimals: 6, symbol: "USDC"))."),
+                doubleText: double, more: 0, newOrders: 6,
+                counts: RenewAllCounts(total: total, cancelled: total, recreated: 0, left: 0)))
         case "enviando":
-            return .sending(RenewAllSending(done: 2, total: 3, lines: [
-                line("1", first, String(localized: "Respondida")),
-                line("2", second, String(localized: "Respondida")),
-                line("3", third, String(localized: "Enviando…")),
-            ]))
+            return .progress(RenewAllProgress(phase: .confirming, networks: [
+                .init(id: "base", name: "Base", text: String(localized: "Cancelamento confirmado"), done: true),
+                .init(id: "arbitrum", name: "Arbitrum", text: String(localized: "Cancelamento confirmado"), done: true),
+                .init(id: "ethereum", name: "Ethereum", text: RenewAllTexts.confirming(1), done: false),
+            ], coins: coins, counts: RenewAllCounts(total: total, cancelled: total, recreated: 0, left: 0), canClose: true))
         case "resumo":
-            // A nas duas que ficou so na CoW (a parte da 1inch nao saiu do aparelho), a so da 1inch que nao saiu do aparelho, e
-            // a recusada pela CoW. Os textos sao os do motor, pelas mesmas chaves.
-            let cowOnly = String(localized: "A ordem ficou só na CoW: a parte da 1inch não saiu do aparelho (o envio parou antes de começar). A assinatura dessa parte foi descartada, e nada precisa ser cancelado na rede.")
-            let notSent = String(localized: "A ordem não saiu do aparelho: o envio à 1inch parou antes de começar. A assinatura dela foi descartada, e nada precisa ser cancelado na rede. Tente de novo em alguns minutos.")
-            let refused = String(localized: "A CoW recusou: o saldo do token não cobre o valor da venda.")
-            return .summary(RenewAllSummary(
-                created: [line("1", first, [String(localized: "CoW"), cowOnly].joined(separator: " "))],
-                refused: [line("3", third, notSent), line("2", second, refused)],
-                notSent: [], canRetry: true))
+            return .summary(RenewAllSummary(created: baseRows + arbRows + ethRows, notCreated: [], waiting: [], skipped: [],
+                                            counts: RenewAllCounts(total: total, cancelled: total, recreated: total, left: 0), canRetry: false))
+        case "resumo-falha":
+            var failed = arbRows[1]
+            failed.notes = [String(localized: "A CoW recusou: o saldo do token não cobre o valor da venda.")]
+            return .summary(RenewAllSummary(created: baseRows + [arbRows[0]] + ethRows, notCreated: [failed], waiting: [], skipped: [],
+                                            counts: RenewAllCounts(total: total, cancelled: total, recreated: total - 1, left: 0), canRetry: true))
         default:
+            // "Ficam como estao", agrupadas pelo motivo; o grupo com mais de 5 mostra 5 e o "Ver todas".
+            let pair = String(localized: "Esta ordem já está nos dois livros. Para renová-la, escolha Nas duas.")
+            let unsupported = String(localized: "A CoW não negocia este par.")
+            let many = (1...7).map { index in
+                order("p\(index)", .base, "USDC", units(UInt64(50 * index), 6), "WETH", BigUInt(20_000_000_000_000_000) * BigUInt(index))
+            }
             return .cancelReview(RenewAllCancelReview(
-                networks: [RenewAllCancelReview.Network(id: "base", name: "Base", cowCancels: 10, oneInchCancels: 2,
-                                                         oneInchFee: Fmt.crypto(BigUInt(40_000_000_000_000), decimals: 18, symbol: "ETH"),
-                                                         cowCreates: 8, oneInchCreates: 2, bothCreates: 2, twins: 2, thirtyDays: 10, untouched: 2)],
-                skipped: [
-                    line("x", String(localized: "Ordem fora do lote"), String(localized: "Esta ordem já está nos dois livros. Para renová-la, escolha Nas duas.")),
-                    line("y", String(localized: "Ordem fora do lote"), String(localized: "A CoW não negocia este par.")),
+                networks: [
+                    .init(id: "base", name: "Base", cowCancels: 3, oneInchCancels: 1, oneInchFee: fee, cowCreates: 2, oneInchCreates: 0,
+                          bothCreates: 1, twins: 0, thirtyDays: 3, untouched: 0, orders: baseRows),
+                    .init(id: "arbitrum", name: "Arbitrum", cowCancels: 2, oneInchCancels: 0, oneInchFee: nil, cowCreates: 2, oneInchCreates: 0,
+                          bothCreates: 0, twins: 0, thirtyDays: 2, untouched: 0, orders: arbRows),
+                    .init(id: "ethereum", name: "Ethereum", cowCancels: 1, oneInchCancels: 0, oneInchFee: nil, cowCreates: 1, oneInchCreates: 0,
+                          bothCreates: 0, twins: 0, thirtyDays: 1, untouched: 0, orders: ethRows),
                 ],
-                network: "Base"))
+                skipped: [RenewAllGroup(id: "par", title: pair, orders: many),
+                          RenewAllGroup(id: "par-cow", title: unsupported, orders: [order("u1", .base, "USDC", units(80, 6), "cbBTC", BigUInt(90_000))])],
+                counts: RenewAllCounts(total: total + 8, cancelled: 0, recreated: 0, left: 8)))
         }
     }
 
