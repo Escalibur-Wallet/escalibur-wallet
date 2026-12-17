@@ -51,10 +51,15 @@ final class WidgetFeed {
 
     private func load(coinID: String, symbol: String, name: String, reason: WidgetSnapshot.Reason, currency: Fmt.Currency, previous: WidgetSnapshot?) async {
         let id = currency.coingeckoID
-        guard let points = try? await MarketService.shared.chart(id: coinID, currency: id, range: .day), !points.isEmpty else { return }
+        guard let chart = try? await MarketService.shared.chartSnapshot(id: coinID, currency: id, range: .day), !chart.points.isEmpty
+        else { return }
         let quote = await MarketService.shared.alertQuotes(ids: [coinID], currency: id)[coinID]
-        write(coinID: coinID, symbol: symbol, name: name, reason: reason, price: quote?.price ?? points.last?.price ?? 0,
-              change: quote?.change24h, points: points, currency: currency, previous: previous)
+        // Sem o preco confirmado, so o ultimo ponto do grafico do CoinGecko serve: o da pool de DEX ou da OKX nunca vira o
+        // preco do widget (auditoria de 17/12/2026, B-L1).
+        let fallback = chart.source == .coingecko && !chart.isStale ? chart.points.last?.price : nil
+        guard let price = quote?.price ?? fallback else { return }
+        write(coinID: coinID, symbol: symbol, name: name, reason: reason, price: price,
+              change: quote?.change24h, points: chart.points, currency: currency, previous: previous)
     }
 
     private func write(

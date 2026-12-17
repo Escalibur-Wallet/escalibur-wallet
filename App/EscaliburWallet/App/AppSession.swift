@@ -532,6 +532,9 @@ final class AppSession {
         coldTrail = ColdSessionTrail()
         unlockedAt = nil
         forgetMemory()
+        // Quais moedas o dono abriu (precos, graficos, a memoria da pagina) nao ficam legiveis com o app travado (auditoria
+        // de 17/12/2026, B-I1).
+        Task { await MarketService.shared.eraseCaches() }
         // O envio e o envelope de outro app (no `Router`) e a tela do link da Escalibur Cold (na raiz, que nao sai ao travar)
         // nao reabrem depois do PIN. O envio em transmissao segue sozinho: a tarefa dele nao e da tela, e a linha sem resposta
         // ja esta anotada antes de os bytes sairem (`UnsureSendLedger`).
@@ -1942,6 +1945,8 @@ final class AppSession {
     func eraseEverything() -> Bool {
         // As referencias dos cancelamentos da 1inch so moram na memoria do processo (dado publico, mas da carteira).
         OneInchCancelMemory.forgetAll()
+        // Quais moedas o dono abriu nao sobrevivem ao apagar, confirmado ou nao (auditoria de 17/12/2026, B-I1).
+        Task { await MarketService.shared.eraseCaches() }
         guard KeyServices.root.wipeAll() else {
             // O dono pediu para apagar: o que vive fora do cofre e mostra enderecos e saldos (os arquivos do segundo plano,
             // o widget, os avisos na tela) sai mesmo sem a confirmacao, e as consultas com o app fechado param (pentest

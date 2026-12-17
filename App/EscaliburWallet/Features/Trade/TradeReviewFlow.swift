@@ -1348,8 +1348,11 @@ struct TradeReviewFlow: View {
         // nada foi anotado em lugar nenhum e nada sai; a revisao volta e o dono envia de novo. Gravada e a fila recusada logo
         // abaixo, fica o mesmo estado do app fechado antes do envio (a retomada confere a presenca pelos ids antes de perguntar).
         let attemptedIDs = LimitRenewal.plannedOrderIDs(plan)
+        // Auditoria de 17/12/2026, A-I4: um plano de que nao sai nenhum id de ordem nova nao grava trava nenhuma, e a ordem
+        // sairia sem ela: e recusado como a gravacao recusada.
         if case .limit = kind, cancelled, let old = item.cancelFirst?.order {
             do {
+                guard !attemptedIDs.isEmpty else { throw CocoaError(.fileWriteUnknown) }
                 try LimitRenewalCenter.shared.noteAttempt(oldOrderID: old.id, ids: attemptedIDs, session: session)
             } catch {
                 // No "Enviar de novo" a primeira tentativa pode ter saido: ai nao se diz que nada foi enviado.

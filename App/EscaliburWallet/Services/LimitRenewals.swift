@@ -2,6 +2,7 @@ import CryptoKit
 import EscaliburChains
 import EscaliburCore
 import EscaliburEngines
+import EscaliburNetwork
 import Foundation
 import UserNotifications
 
@@ -252,10 +253,14 @@ final class LimitRenewalCenter {
     func describe(_ record: LimitRenewal, session: AppSession, portfolio: Portfolio) -> String {
         if let text = resumeCheck(record, session: session, portfolio: portfolio)?.1 { return text }
         guard let chain = Chain.all.first(where: { $0.id == record.chainID }) else { return "" }
-        let sell = RenewAllOrder.amount(record.amountIn, Self.resolved(record.sellAssetID, chain: chain, session: session, portfolio: portfolio),
-                                        id: record.sellAssetID, chain: chain)
-        let buy = RenewAllOrder.amount(record.minimumOut, Self.resolved(record.buyAssetID, chain: chain, session: session, portfolio: portfolio),
-                                       id: record.buyAssetID, chain: chain)
+        func line(_ value: BigUInt, _ id: String) -> String {
+            let asset = Self.resolved(id, chain: chain, session: session, portfolio: portfolio)
+            let text = RenewAllOrder.amount(value, asset, id: id, chain: chain)
+            guard let asset, let contract = Self.unlistedContract(asset) else { return text }
+            return text + " · " + contract
+        }
+        let sell = line(record.amountIn, record.sellAssetID)
+        let buy = line(record.minimumOut, record.buyAssetID)
         return String(localized: "Vende \(sell) na \(chain.name)") + "\n" + String(localized: "por no mínimo \(buy)")
     }
 
@@ -760,9 +765,21 @@ final class LimitRenewalCenter {
         let price = { (asset: Asset) in asset.coingeckoID.flatMap { portfolio.firmQuote(coingeckoID: $0)?.price } }
         let check = LimitResumeCheck.of(amountIn: record.amountIn, minimumOut: record.minimumOut, sellDecimals: sell.decimals,
                                         buyDecimals: buy.decimals, sellPrice: price(sell), buyPrice: price(buy))
-        let text = check.text(sell: sell.symbol, amount: Fmt.crypto(record.amountIn, decimals: sell.decimals, symbol: "", style: .full),
-                              buy: buy.symbol, minimum: Fmt.crypto(record.minimumOut, decimals: buy.decimals, symbol: "", style: .full))
+        let text = check.text(sell: Self.label(sell), amount: Fmt.crypto(record.amountIn, decimals: sell.decimals, symbol: "", style: .full),
+                              buy: Self.label(buy), minimum: Fmt.crypto(record.minimumOut, decimals: buy.decimals, symbol: "", style: .full))
         return (check, text)
+    }
+
+    /// Auditoria de 17/12/2026, A-I3: o contrato curto de um token fora da lista ("0x4ed4…efed"), para a pergunta da raiz
+    /// nunca dizer so um simbolo que qualquer um pode copiar. nil na lista e na moeda da rede.
+    static func unlistedContract(_ asset: Asset) -> String? {
+        guard !ContractReading.listed(asset), let contract = CustomToken.reference(asset.kind) else { return nil }
+        return Fmt.address(contract, chain: asset.chain)
+    }
+
+    /// O simbolo, com o contrato curto quando o token esta fora da lista: "XYZ · 0x4ed4…efed".
+    static func label(_ asset: Asset) -> String {
+        unlistedContract(asset).map { "\(asset.symbol) · \($0)" } ?? asset.symbol
     }
 
     /// A revisao da ordem nova na etapa 2, a partir do registro. As conferencias de hoje sao refeitas la (suporte do par,

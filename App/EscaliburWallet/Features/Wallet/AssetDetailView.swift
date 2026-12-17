@@ -466,6 +466,10 @@ struct MarketChartSection: View {
     @State private var chartSettled = false
     /// Passou `MarketService.pagePatience` sem grafico ou preco de agora.
     @State private var patienceOver = false
+    /// O preco mostrado veio da pool de DEX (GeckoTerminal), e nao do CoinGecko ou do CoinPaprika.
+    @State private var priceFromPool = false
+    /// O grafico mostrado veio da pool de DEX.
+    @State private var chartFromPool = false
     static let priceWait: Duration = .seconds(MarketService.pagePatience)
 
     /// O que esta na tela nao e de agora e nada novo chegou a tempo: o grafico (ou o preco) da memoria, a linha da lista ou
@@ -572,6 +576,13 @@ struct MarketChartSection: View {
             }
             .padding(.horizontal, Space.gutter)
             .padding(.top, Space.xxs)
+            // A fonte, e nao a idade: o preco ou o grafico na tela vieram de uma pool de DEX (auditoria de 17/12/2026, B-L1).
+            if priceFromPool || chartFromPool {
+                Text("Preço de pool de DEX").typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                    .padding(.horizontal, Space.gutter)
+                    .padding(.top, Space.xxs)
+                    .accessibilityIdentifier("preco-de-pool")
+            }
 
             // Sem nada para mostrar, a linha fantasma pulsa enquanto o app tenta (nunca "sem historico" por uma falha).
             PriceChart(points: displayPoints, loading: loading && points.count < 2, isStable: isStable, selection: $selection, unit: displayUnit)
@@ -761,6 +772,7 @@ struct MarketChartSection: View {
             let chart = try await MarketService.shared.tokenChart(asset, currency: currency, range: range)
             guard !Task.isCancelled else { return .retry }
             tokenSource = chart.pool.map { .dex($0) } ?? .coingecko
+            chartFromPool = chart.pool != nil
             failed = false
             if chart.snapshot.isStale {
                 if !chartFresh { points = chart.snapshot.points }
@@ -792,14 +804,19 @@ struct MarketChartSection: View {
                    let chart = try? await MarketService.shared.dexChart(dexFallback, currency: currency, range: range),
                    chart.snapshot.points.count >= 2 {
                     points = chart.snapshot.points
+                    chartFromPool = true
                     chartFresh = true
                     return .fresh
                 }
                 // O ultimo bom fica na tela, sem a idade, e a pagina tenta de novo.
-                if !chartFresh, snapshot.points.count >= 2 { points = snapshot.points }
+                if !chartFresh, snapshot.points.count >= 2 {
+                    points = snapshot.points
+                    chartFromPool = snapshot.source == .geckoTerminal
+                }
                 return .retry
             }
             points = snapshot.points
+            chartFromPool = snapshot.source == .geckoTerminal
             chartFresh = true
             // "Tudo" de token: o CoinGecko sem chave so da 365 dias, e o "Tudo" saia igual
             // a "1 ano" (visto no BNB Frog, 17/10/2026). A pool de DEX tem a historia mais
@@ -809,9 +826,11 @@ struct MarketChartSection: View {
                let chart = try? await MarketService.shared.dexChart(dexFallback, currency: currency, range: .all),
                let older = chart.snapshot.points.first?.time, older < first, chart.snapshot.points.count >= 2 {
                 points = chart.snapshot.points
+                chartFromPool = true
             }
-            // A ultima moeda aberta vira a dos widgets, com a linha que acabou de chegar.
-            if range == .day, !(walletContext && session.selectedWallet?.isCold == true),
+            // A ultima moeda aberta vira a dos widgets, com a linha que acabou de chegar: so a do CoinGecko (a da pool de DEX
+            // ou da OKX nao vira o preco do widget, auditoria de 17/12/2026, B-L1).
+            if range == .day, snapshot.source == .coingecko, !(walletContext && session.selectedWallet?.isCold == true),
                let fiat = Fmt.Currency(rawValue: currency.uppercased()) {
                 WidgetFeed.shared.viewed(coinID: coingeckoID, symbol: symbol, name: name, points: snapshot.points,
                                          price: livePrice, change: liveChange, currency: fiat)
@@ -821,6 +840,7 @@ struct MarketChartSection: View {
             if let dexFallback, let chart = try? await MarketService.shared.dexChart(dexFallback, currency: currency, range: range),
                chart.snapshot.points.count >= 2 {
                 points = chart.snapshot.points
+                chartFromPool = true
                 chartFresh = true
                 failed = false
                 return .fresh
@@ -874,8 +894,10 @@ struct MarketChartSection: View {
         var failures = 0
         while !Task.isCancelled {
             do {
-                let quote = try await MarketService.shared.pageQuote(id: coingeckoID, currency: session.metadata.settings.currency).quote
+                let page = try await MarketService.shared.pageQuote(id: coingeckoID, currency: session.metadata.settings.currency)
+                let quote = page.quote
                 guard !Task.isCancelled else { return }
+                priceFromPool = page.fromPool
                 if let old = price ?? livePrice, quote.price != old {
                     tick = quote.price > old ? Palette.up : Palette.down
                     Task { @MainActor in
