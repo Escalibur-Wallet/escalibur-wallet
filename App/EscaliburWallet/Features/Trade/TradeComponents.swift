@@ -591,22 +591,83 @@ struct AllowanceLeftCard: View {
 
     var body: some View {
         Card {
-            VStack(alignment: .leading, spacing: Space.xs) {
-                // C3: a volta das ordens abertas sem autorizacao (a reducao do USDT em que so o approve(0) entrou).
-                Text(left.restore ? String(localized: "As ordens abertas ficaram sem autorização.") : String(localized: "A autorização ficou valendo. Retirar?"))
-                    .typeStyle(.row).foregroundStyle(Palette.ink)
-                Text(left.restore
-                     ? String(localized: "As ordens abertas usam \(left.keepText), e \(left.spenderName) só pode gastar \(left.amountText). Autorizar custa a taxa de uma transação.")
-                     : left.keep.isZero
-                     ? String(localized: "\(left.spenderName) ainda pode gastar \(left.amountText). Retirar custa a taxa de uma transação.")
-                     : String(localized: "\(left.spenderName) ainda pode gastar \(left.amountText). As ordens abertas usam \(left.keepText): a autorização fica nesse valor. Custa a taxa de uma transação."))
-                    .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
-                SecondaryButton(title: left.restore ? String(localized: "Autorizar") : left.keep.isZero ? String(localized: "Retirar") : String(localized: "Reduzir"),
-                                surface: .body, action: action)
-                    .padding(.top, Space.xxs)
-            }
-            .multilineTextAlignment(.leading)
+            AllowanceLeftContent(left: left, action: action)
         }
         .padding(.top, Space.lg)
+    }
+}
+
+/// O que o cartao diz e o botao dele, sem o cartao: a folha das autorizacoes acima das ordens (FIX 7, 17/12/2026) lista um por
+/// token e livro, com os mesmos textos e a mesma revisao.
+struct AllowanceLeftContent: View {
+    let left: TradeAllowance
+    let action: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            // C3: a volta das ordens abertas sem autorizacao (a reducao do USDT em que so o approve(0) entrou).
+            Text(left.restore ? String(localized: "As ordens abertas ficaram sem autorização.") : String(localized: "A autorização ficou valendo. Retirar?"))
+                .typeStyle(.row).foregroundStyle(Palette.ink)
+            Text(left.restore
+                 ? String(localized: "As ordens abertas usam \(left.keepText), e \(left.spenderName) só pode gastar \(left.amountText). Autorizar custa a taxa de uma transação.")
+                 : left.keep.isZero
+                 ? String(localized: "\(left.spenderName) ainda pode gastar \(left.amountText). Retirar custa a taxa de uma transação.")
+                 : String(localized: "\(left.spenderName) ainda pode gastar \(left.amountText). As ordens abertas usam \(left.keepText): a autorização fica nesse valor. Custa a taxa de uma transação."))
+                .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
+            SecondaryButton(title: left.restore ? String(localized: "Autorizar") : left.keep.isZero ? String(localized: "Retirar") : String(localized: "Reduzir"),
+                            surface: .body, action: action)
+                .padding(.top, Space.xxs)
+        }
+        .multilineTextAlignment(.leading)
+    }
+}
+
+/// FIX 7 (17/12/2026): a linha discreta no fim de Ordens abertas, no peso das notas cinzas de la. "Autorizacoes acima das suas
+/// ordens: SHIB (1inch, CoW)"; o toque abre a folha com cada token e livro.
+struct LeftoverAllowancesRow: View {
+    let summary: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+                Text(String(localized: "Autorizações acima das suas ordens: \(summary)"))
+                    .typeStyle(.note).foregroundStyle(Palette.inkMuted)
+                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: Space.xs)
+                Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Palette.inkMuted)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("ordens-autorizacoes-acima")
+    }
+}
+
+/// A folha da linha: cada token e livro com os textos de sempre e o Reduzir ou Retirar dele (a revisao de sempre, nada muda).
+struct LeftoverAllowancesSheet: View {
+    let allowances: [TradeAllowance]
+    let onClose: () -> Void
+    let onAction: (TradeAllowance) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SheetHeader(title: String(localized: "Autorizações acima das suas ordens")) { onClose() }
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.lg) {
+                    ForEach(allowances, id: \.id) { left in
+                        AllowanceLeftContent(left: left) { onAction(left) }
+                    }
+                }
+                .padding(.horizontal, Space.gutter)
+                .padding(.top, Space.md)
+                .padding(.bottom, Space.lg)
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationBackground(Palette.body)
+        .presentationCornerRadius(Radius.sheet)
+        .accessibilityIdentifier("ordens-autorizacoes-folha")
     }
 }

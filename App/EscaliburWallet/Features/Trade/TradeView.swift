@@ -447,6 +447,9 @@ struct TradeView: View {
     }
 
     private static let topID = "trocar-topo"
+    private static let ordersID = "trocar-ordens"
+    /// L1: o ultimo pedido de "mostrar a lista de ordens" ja atendido nesta tela.
+    @State private var shownOrdersRequest = 0
 
     private var tradeScreen: some View {
         NavigationStack {
@@ -496,6 +499,15 @@ struct TradeView: View {
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(demoScrollAnchor)
             .onChange(of: scrollToTop) { _, _ in withAnimation(Motion.fade) { proxy.scrollTo(Self.topID, anchor: .top) } }
+            // Bug hunt L1 (17/12/2026): o toque no aviso de ordem rola ate a lista de ordens (o cartao das trocas fica no topo dela).
+            .task(id: LimitRenewalCenter.shared.ordersCardRequest) {
+                let request = LimitRenewalCenter.shared.ordersCardRequest
+                guard request > shownOrdersRequest, fixedEdit == nil else { return }
+                shownOrdersRequest = request
+                try? await Task.sleep(for: .milliseconds(450))
+                guard !Task.isCancelled else { return }
+                withAnimation(Motion.fade) { proxy.scrollTo(Self.ordersID, anchor: .top) }
+            }
             }
             // A base do rodape desce ate o fim da tela, por baixo da barra de abas: o toque
             // que cai no vao entre os botoes da barra para nela, e nao numa ordem aberta
@@ -1376,7 +1388,7 @@ struct TradeView: View {
             if let engine {
                 Text(engine.limitCustodyNote).typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm)
                     .fixedSize(horizontal: false, vertical: true)
-                if fixedEdit == nil { OpenOrdersSection(refresh: ordersRefresh).padding(.top, Space.lg) }
+                if fixedEdit == nil { OpenOrdersSection(refresh: ordersRefresh).padding(.top, Space.lg).id(Self.ordersID) }
             }
         }
     }

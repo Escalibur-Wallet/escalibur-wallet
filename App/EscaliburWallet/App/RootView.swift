@@ -138,6 +138,9 @@ struct RootView: View {
         if request.orderID != nil {
             router.tradeMode = .limit
             router.tab = .trade
+            // Bug hunt L1 (17/12/2026): o toque leva a lista de ordens (o cartao das trocas), e nao ao formulario da ordem limite;
+            // o "Agora nao" das trocas desta carteira deixa de valer (o dono veio por causa delas).
+            LimitRenewalCenter.shared.showOrdersCard(session: session)
             Task { await LimitRenewalCenter.shared.refresh(session: session, portfolio: portfolio) }
             return
         }

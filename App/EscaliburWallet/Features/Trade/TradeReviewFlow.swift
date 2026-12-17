@@ -161,6 +161,28 @@ struct TradeReviewFlow: View {
     /// A carteira deste plano recebe avisos de ordem (a com passphrase fica de fora, como nos outros avisos).
     private var remindable: Bool { session.selectedWallet?.silentWallet == false }
 
+    /// H4: a antiga desta edicao ou retomada (a que a pergunta da raiz nao oferece enquanto esta tela esta aberta).
+    private var heldOldOrderID: String? {
+        guard item.cancelFirst != nil || item.resumeFrom != nil else { return nil }
+        return item.cancelFirst?.order.id ?? item.resumeFrom?.replacement?.oldOrderID
+    }
+
+    /// Bug hunt M8 (17/12/2026): fechar a etapa 2 sem criar. O registro da troca fica (o cartao e a pergunta), `postpone` o adia
+    /// nesta abertura, e o aviso "Falta criar a ordem nova" e marcado para quando o cancelamento estiver definitivo, so na
+    /// carteira que recebe avisos (o modo calculadora e barrado no proprio aviso).
+    private func leaveWithoutNewOrder(postpone: Bool) {
+        if postpone, let old = heldOldOrderID?.lowercased(),
+           let record = LimitReplacements.pending(session.metadata.limitRenewals ?? [], wallet: session.selectedWallet?.id ?? UUID())
+            .first(where: { $0.replacement?.oldOrderID.lowercased() == old }) {
+            LimitRenewalCenter.shared.postponedReplacements.insert(record.orderID)
+        }
+        if cancelSent, remindable {
+            let wait = signsOnCold ? OneInchFinality.finalWaitMinutes(item.chain).high : OneInchFinality.waitMinutes(item.chain).high
+            LimitRenewalCenter.scheduleEditReminder(afterMinutes: cancelled || stage == .waitingCancel ? wait : 1)
+        }
+        cancelSent = false
+    }
+
     /// O que esta tela assina agora: na edicao, primeiro o cancelamento, depois a ordem nova.
     private var kind: Kind {
         if let replacing = item.cancelFirst, !cancelled { return .cancel(replacing.order, replacing.via) }
@@ -339,12 +361,13 @@ struct TradeReviewFlow: View {
             .ignoresSafeArea(.container, edges: waits ? .vertical : [])
             .background(Palette.void.ignoresSafeArea())
             .toolbar {
-                // Transmitindo, ou esperando o cancelamento da edicao confirmar (a ordem antiga ja saiu), nao fecha.
-                if stage != .sending && stage != .waitingCancel {
+                // Transmitindo, nao fecha. Bug hunt L6 (17/12/2026): esperando o cancelamento da edicao confirmar (ate 5 min), fecha
+                // com a mesma pergunta: a troca fica no cartao da lista de ordens e o aviso fica marcado.
+                if stage != .sending {
                     ToolbarItem(placement: .topBarLeading) {
                         Button {
                             // A antiga ja foi cancelada e a nova ainda nao saiu: fechar agora deixa o dono sem ordem no mercado.
-                            if editPending, stage == .planning || stage == .review { askingToLeave = true } else { onClose(stage == .done || cancelled) }
+                            if editPending, stage == .planning || stage == .review || stage == .waitingCancel { askingToLeave = true } else { onClose(stage == .done || cancelled) }
                         } label: {
                             Image(systemName: "xmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.inkSoft)
                         }
@@ -357,12 +380,14 @@ struct TradeReviewFlow: View {
         .whiteAlert("A ordem nova ainda não foi criada", isPresented: $askingToLeave) {
             Button("Continuar esperando", role: .cancel) {}
             Button("Fechar mesmo assim", role: .destructive) {
-                LimitRenewalCenter.cancelEditReminder()
-                cancelSent = false
+                // Bug hunt M8 (17/12/2026): a troca continua gravada (o cartao da lista de ordens) e a pergunta volta na proxima
+                // abertura; o aviso "Falta criar a ordem nova" fica marcado, e nao cancelado, enquanto a nova nao existe. L6: saindo
+                // da espera do cancelamento, a pergunta vem quando ele for provado (sem adiar).
+                leaveWithoutNewOrder(postpone: stage != .waitingCancel)
                 onClose(cancelled)
             }
         } message: {
-            Text("A ordem antiga já foi cancelada. Se fechar agora, a nova não é criada e você fica sem ordem no mercado. Para criar depois, abra a ordem limite e monte de novo.")
+            Text("O cancelamento da ordem antiga já foi enviado. Se fechar agora, a nova não é criada nesta tela: a ordem fica no cartão da lista de ordens, e o app pergunta de novo.")
         }
         // C2: a ordem nova abaixo do mercado de agora, na etapa 2 da mesma sessao: so com o aceite explicito, como na retomada.
         // "Agora nao" fecha sem criar; o registro fica, e a pergunta volta na proxima abertura (com o mesmo aceite).
@@ -375,8 +400,8 @@ struct TradeReviewFlow: View {
             }
             Button(String(localized: "Agora não"), role: .cancel) {
                 belowMarket = nil
-                LimitRenewalCenter.cancelEditReminder()
-                cancelSent = false
+                // M8: o registro fica, adiado nesta abertura, e o aviso fica marcado (a ordem nova ainda falta).
+                leaveWithoutNewOrder(postpone: true)
                 onClose(true)
             }
         } message: {
@@ -385,6 +410,9 @@ struct TradeReviewFlow: View {
         .onChange(of: stage) { _, now in if now == .done { checkReductionShort() } }
         .onChange(of: keepsAwake, initial: true) { _, awake in UIApplication.shared.isIdleTimerDisabled = awake }
         .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        // Auditoria do iOS de 17/12/2026, H4: a etapa 2 desta ordem esta nesta tela; a pergunta da raiz espera ela fechar.
+        .onAppear { if let old = heldOldOrderID { LimitRenewalCenter.shared.holdOnScreen(old) } }
+        .onDisappear { if let old = heldOldOrderID { LimitRenewalCenter.shared.releaseFromScreen(old) } }
         // Saiu do app no meio da edicao: suspenso, o app para de esperar. Um aviso local chama o dono de volta no tempo
         // que a rede leva; voltou, o aviso sai.
         .onChange(of: scenePhase) { _, phase in
@@ -1043,6 +1071,12 @@ struct TradeReviewFlow: View {
                 built = try await engine.planCancel(order, walletID: wallet.id, account: account, via: via,
                                                     nonceQueue: await queueNow(afterWait: item.cancelFirst != nil && !cancelled),
                                                     signsOnColdDevice: wallet.isCold)
+                // Bug hunt L8 (17/12/2026): a troca de uma ordem da 1inch so cancela com a base da prova lida (`oneInchCancelBase`);
+                // sem ela, o registro nunca seria provado e a ordem nova nunca sairia. Recusa aqui, antes de assinar.
+                if item.cancelFirst != nil, order.venue == .oneInch, !(await engine.oneInchCancelBaseKnown(plan: built)) {
+                    planFailed(String(localized: "Não deu para ler a rede para a conferência do cancelamento. Nada foi cancelado. Tente de novo."))
+                    return
+                }
             case .revoke(let allowance):
                 built = try await engine.planRevoke(allowance, walletID: wallet.id, account: account, nonceQueue: await queueNow())
             }

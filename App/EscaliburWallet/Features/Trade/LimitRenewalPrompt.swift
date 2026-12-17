@@ -40,10 +40,13 @@ struct LimitRenewalPrompts: ViewModifier {
 
     /// So as prontas de uma leitura terminada (`askableReplacements`): no meio da leitura a lista cresce uma a uma, e a
     /// pergunta de uma ordem abria e fechava sozinha quando a segunda ficava pronta (build 27, 17/12/2026).
+    /// Auditoria do iOS de 17/12/2026, H4: nem a que esta aberta numa revisao (a etapa 2 da mesma ordem, `screenHeld`).
     private var readyAll: [LimitRenewal] {
-        center.askableReplacements.filter {
-            !center.postponedReplacements.contains($0.orderID) && $0.walletID == session.selectedWallet?.id
-                && !center.batchHandled.contains($0.replacement?.oldOrderID.lowercased() ?? "")
+        let held = center.screenHeld
+        return center.askableReplacements.filter {
+            let old = $0.replacement?.oldOrderID.lowercased() ?? ""
+            return !center.postponedReplacements.contains($0.orderID) && $0.walletID == session.selectedWallet?.id
+                && !center.batchHandled.contains(old) && !held.contains(old)
         }
     }
 
