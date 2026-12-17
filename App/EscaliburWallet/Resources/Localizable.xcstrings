@@ -338737,6 +338737,158 @@
           }
         }
       }
+    },
+    "Volte para a carteira %@ para criar a ordem nova." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ارجع إلى المحفظة %@ لإنشاء الأمر الجديد."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wechsle zurück zum Wallet %@, um die neue Order zu erstellen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Go back to the %@ wallet to create the new order."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vuelve a la billetera %@ para crear la orden nueva."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revenez au portefeuille %@ pour créer le nouvel ordre."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नया ऑर्डर बनाने के लिए वॉलेट %@ पर वापस जाएँ."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kembali ke dompet %@ untuk membuat order baru."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しい注文を作成するには、ウォレット %@ に戻ってください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "새 주문을 만들려면 %@ 지갑으로 돌아가세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yeni emri oluşturmak için %@ cüzdanına dönün."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quay lại ví %@ để tạo lệnh mới."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请回到钱包 %@ 以创建新订单。"
+          }
+        }
+      }
+    },
+    "Volte para a carteira desta ordem para criar a ordem nova." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ارجع إلى محفظة هذا الأمر لإنشاء الأمر الجديد."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wechsle zurück zum Wallet dieser Order, um die neue Order zu erstellen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Go back to this order's wallet to create the new order."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vuelve a la billetera de esta orden para crear la orden nueva."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revenez au portefeuille de cet ordre pour créer le nouvel ordre."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नया ऑर्डर बनाने के लिए इस ऑर्डर के वॉलेट पर वापस जाएँ."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kembali ke dompet order ini untuk membuat order baru."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しい注文を作成するには、この注文のウォレットに戻ってください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "새 주문을 만들려면 이 주문의 지갑으로 돌아가세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yeni emri oluşturmak için bu emrin cüzdanına dönün."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quay lại ví của lệnh này để tạo lệnh mới."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请回到此订单的钱包以创建新订单。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

@@ -1292,8 +1292,12 @@ final class RenewAllRunner {
     func perform(_ step: @MainActor (RenewAllRunner) async -> RenewAllScreen) async -> RenewAllScreen {
         guard !closing else { return .summary(summary()) }
         stepEpoch = session.phase == .unlocked ? session.lockEpoch : nil
+        // Item 4 (auditoria de 17/12/2026): cada passo do lote conta como trafego da carteira dele no intervalo da troca.
+        let walletOfBatch = walletID ?? session.selectedWallet?.id
+        let pass = WalletSwitchGap.shared.sending(session.metadata.wallets.first { $0.id == walletOfBatch })
         running += 1
         defer {
+            WalletSwitchGap.shared.ended(pass)
             running -= 1
             noteForLock()
             if closing, running == 0 { release() }

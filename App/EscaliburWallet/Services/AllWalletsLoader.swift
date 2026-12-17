@@ -308,6 +308,12 @@ final class WalletSwitchGap {
     /// vale. O `forget` de uma carteira nao derruba a licenca das outras (a leitura delas segue contando).
     private var forgotAll = 0
     private var forgot: [UUID: Int] = [:]
+    /// Auditoria de 17/12/2026, item 3: o que o `forget` sabia, sem a carteira. O travar e o apagar tudo esqueciam tudo, e a
+    /// carteira removida, a dela: destravar depressa em outra, ou cair numa silenciosa depois de remover, lia na hora. Agora,
+    /// se uma carteira esquecida tinha leitura no ar ou trafego ha menos de `interval`, fica uma hora sem id (a do `forget`,
+    /// com leitura no ar; senao, a do ultimo trafego) e se alguma delas era silenciosa. Conta em `remaining` como a de uma
+    /// outra carteira: para qualquer silenciosa, e para todas quando a esquecida era silenciosa.
+    private(set) var anonymous: (at: Date, silent: Bool)?
 
     /// Uma leitura terminou ou foi cancelada agora (o par de um `clear` que deixou sair). A de antes de um `forget` nao conta.
     func ended(_ pass: Pass?) {
@@ -329,6 +335,9 @@ final class WalletSwitchGap {
         }
         var gap: TimeInterval = 0
         var busy = false
+        if let anonymous, wallet.silentWallet || anonymous.silent {
+            gap = anonymous.at.addingTimeInterval(Self.interval).timeIntervalSince(current)
+        }
         for other in others {
             if let last = lastTraffic[other] { gap = max(gap, last.addingTimeInterval(Self.interval).timeIntervalSince(current)) }
             if (inFlight[other] ?? 0) > 0 { busy = true }
@@ -351,6 +360,19 @@ final class WalletSwitchGap {
             wait = remaining(before: wallet, since: start)
         }
         guard !Task.isCancelled, stillWanted() else { return nil }
+        return enter(wallet)
+    }
+
+    /// Auditoria de 17/12/2026, item 4: um envio em curso (a troca, a ordem, o cancelamento, o envio, a ponte, a assinatura da
+    /// fria, o revogar) e o lote do "Renovar todas" sao a excecao aceita da troca: nao esperam o intervalo nem param quando o
+    /// dono troca de carteira. Mas contam como trafego da carteira deles, como uma leitura no ar: a silenciosa aberta no meio
+    /// espera o fim (com o teto de sempre) e mais o intervalo. Nil sem carteira (nada a contar); `ended(pass)` em toda saida.
+    func sending(_ wallet: WalletMeta?) -> Pass? {
+        wallet.map(enter)
+    }
+
+    /// A carteira pede agora: mais uma leitura (ou envio) dela no ar, com a hora.
+    private func enter(_ wallet: WalletMeta) -> Pass {
         lastWallet = (wallet.id, wallet.silentWallet)
         silent[wallet.id] = wallet.silentWallet
         lastTraffic[wallet.id] = now()
@@ -367,7 +389,9 @@ final class WalletSwitchGap {
     }
 
     /// Travou ou apagou tudo (nil), ou a carteira saiu: nada dela fica na memoria, e o `ended` das leituras de antes nao vale.
+    /// Fica so a hora sem id (`anonymous`, item 3), quando uma delas ainda contava para o intervalo.
     func forget(_ wallet: UUID? = nil) {
+        keepAnonymous(wallet.map { [$0] } ?? Set(lastTraffic.keys).union(inFlight.keys))
         generation += 1
         guard let wallet else {
             forgotAll = generation
@@ -383,6 +407,27 @@ final class WalletSwitchGap {
         inFlight[wallet] = nil
         silent[wallet] = nil
         if lastWallet?.id == wallet { lastWallet = nil }
+    }
+
+    /// Item 3: a hora sem id das carteiras esquecidas que ainda contam (leitura no ar, ou trafego dentro do intervalo).
+    private func keepAnonymous(_ wallets: Set<UUID>) {
+        let current = now()
+        var at: Date?
+        var silentOne = false
+        for wallet in wallets {
+            let busy = (inFlight[wallet] ?? 0) > 0
+            let last = lastTraffic[wallet].flatMap { current.timeIntervalSince($0) < Self.interval ? $0 : nil }
+            guard let stamp = busy ? current : last else { continue }
+            at = max(at ?? stamp, stamp)
+            if silent[wallet] == true { silentOne = true }
+        }
+        guard let at else { return }
+        // A de antes ainda valendo soma a esta: a hora mais nova, e silenciosa se uma das duas era.
+        if let kept = anonymous, current.timeIntervalSince(kept.at) < Self.interval {
+            anonymous = (max(kept.at, at), kept.silent || silentOne)
+        } else {
+            anonymous = (at, silentOne)
+        }
     }
 }
 

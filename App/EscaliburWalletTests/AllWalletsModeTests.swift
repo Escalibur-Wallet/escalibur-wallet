@@ -267,7 +267,8 @@ struct AllWalletsReauditTests {
         gap.ended(ph2)
         #expect(await gap.clear(for: b, stillWanted: { false }) == nil)
         #expect(gap.lastWallet?.id == hidden.id)
-        // Travou: nada fica, e a proxima nao espera.
+        // Travou passado o intervalo do ultimo pedido: nada fica, e a proxima nao espera (item 3: dentro dele, fica a hora sem id).
+        clock.advance(0.1)
         gap.forget()
         #expect(gap.remaining(before: b) == 0)
     }
@@ -398,7 +399,8 @@ struct AllWalletsReauditTests {
         clock.advance(1)
         gap.ended(before)
         #expect(gap.inFlight.isEmpty)
-        #expect(gap.remaining(before: hidden) == 0)
+        // Item 3: so a hora sem id do travar (A tinha leitura no ar): a silenciosa espera o resto do intervalo dela.
+        #expect(abs(gap.remaining(before: hidden) - 0.5) < 1e-6)
         // Destravou: uma leitura nova de A no ar. O `ended` atrasado da de antes nao tira desta conta.
         let after = try #require(await gap.clear(for: a))
         gap.ended(before)
@@ -415,6 +417,65 @@ struct AllWalletsReauditTests {
         #expect(gap.inFlight[a.id] == 1)
         gap.ended(pa)
         #expect(gap.inFlight[a.id] == nil)
+    }
+
+    @Test("Auditoria de 17/12/2026, item 3: travar ou remover a carteira deixa uma hora sem id, e a proxima espera o intervalo")
+    func forgetKeepsAnAnonymousStamp() async throws {
+        let gap = WalletSwitchGap()
+        let clock = FakeClock()
+        gap.now = { clock.now }
+        gap.sleep = { seconds in
+            clock.slept.append(seconds)
+            clock.advance(seconds)
+        }
+        let a = AllWalletsModeTests.wallet("A"), b = AllWalletsModeTests.wallet("B")
+        let hidden = AllWalletsModeTests.wallet("Com passphrase", passphrase: true)
+        let other = AllWalletsModeTests.wallet("Outra com passphrase", passphrase: true)
+        // A silenciosa leu e terminou; 0,3 s depois o app trava. Antes, destravar depressa em A lia na hora.
+        gap.ended(try #require(await gap.clear(for: hidden)))
+        clock.advance(0.3)
+        gap.forget()
+        #expect(gap.inFlight.isEmpty && gap.lastWallet == nil)
+        #expect(abs(gap.remaining(before: a) - 1.2) < 1e-6)
+        #expect(abs(gap.remaining(before: other) - 1.2) < 1e-6)
+        // A espera e a de sempre, e passa: a hora sem id deixa de contar depois do intervalo.
+        let pa = try #require(await gap.clear(for: a))
+        #expect(abs(clock.slept.reduce(0, +) - 1.2) < 1e-6)
+        // A (comum) com leitura no ar e removida: cair numa silenciosa espera o intervalo inteiro, contado da remocao; outra
+        // comum, nada.
+        clock.advance(0.2)
+        gap.forget(a.id)
+        #expect(gap.inFlight[a.id] == nil)
+        #expect(abs(gap.remaining(before: hidden) - WalletSwitchGap.interval) < 1e-6)
+        #expect(gap.remaining(before: b) == 0)
+        gap.ended(pa)
+        #expect(abs(gap.remaining(before: hidden) - WalletSwitchGap.interval) < 1e-6)
+        // A silenciosa removida 0,5 s depois do ultimo pedido dela: a comum que abre espera o resto (1 s).
+        clock.advance(5)
+        gap.ended(try #require(await gap.clear(for: other)))
+        clock.advance(0.5)
+        gap.forget(other.id)
+        #expect(abs(gap.remaining(before: b) - 1.0) < 1e-6)
+        // Uma carteira sem trafego no intervalo nao deixa hora nenhuma.
+        clock.advance(5)
+        gap.ended(try #require(await gap.clear(for: b)))
+        clock.advance(2)
+        gap.forget(b.id)
+        gap.forget()
+        #expect(gap.remaining(before: hidden) == 0 && gap.remaining(before: a) == 0)
+    }
+
+    @Test("Auditoria de 17/12/2026, item 2: a etapa 2 da edicao so com a carteira da ordem aberta; senao, para onde voltar")
+    func editStepTwoNeedsTheOrdersWallet() {
+        let a = AllWalletsModeTests.wallet("Principal"), b = AllWalletsModeTests.wallet("B")
+        #expect(TradeReviewFlow.editWalletAway(order: a.id, open: a.id, wallets: [a, b]) == nil)
+        let away = TradeReviewFlow.editWalletAway(order: a.id, open: b.id, wallets: [a, b])
+        #expect(away == String(localized: "Volte para a carteira \("Principal") para criar a ordem nova."))
+        // Travado (`open` nil): o mesmo texto, nada sai.
+        #expect(TradeReviewFlow.editWalletAway(order: a.id, open: nil, wallets: [a, b]) == away)
+        // A carteira da ordem saiu: sem nome.
+        #expect(TradeReviewFlow.editWalletAway(order: a.id, open: b.id, wallets: [b])
+                == String(localized: "Volte para a carteira desta ordem para criar a ordem nova."))
     }
 
     @Test("Auditoria de 17/12/2026, M1: a checagem das ordens com o app na frente so roda com uma carteira comum aberta")

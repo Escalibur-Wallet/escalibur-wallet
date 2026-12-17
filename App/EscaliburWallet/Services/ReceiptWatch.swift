@@ -131,6 +131,10 @@ actor ReceiptWatchCenter {
 
     private var current: ReceiptWatchFile?
     private var checking = false
+    /// Auditoria de 17/12/2026, item 5: a primeira leitura pedida (`force`) com outra conferencia no ar espera ela terminar e
+    /// roda depois, uma vez so (antes era pulada pelo `checking`). `forcedQueued`: ja ha uma esperando; `waiting`: quem espera.
+    private var forcedQueued = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
 
     func file() -> ReceiptWatchFile {
         if let current { return current }
@@ -209,11 +213,23 @@ actor ReceiptWatchCenter {
     /// Le o saldo de cada conta, compara com o ultimo visto e avisa o que subiu. Token
     /// fora da lista nao conta: e por onde chega o spam.
     func check(force: Bool = false, now: Date = .now) async {
+        if checking {
+            guard force, !forcedQueued else { return }
+            forcedQueued = true
+            defer { forcedQueued = false }
+            while checking { await withCheckedContinuation { waiting.append($0) } }
+            guard !Task.isCancelled else { return }
+        }
         let before = file()
-        guard before.enabled, !before.accounts.isEmpty, !checking else { return }
+        guard before.enabled, !before.accounts.isEmpty else { return }
         if !force, let last = before.lastCheck, now.timeIntervalSince(last) < Self.foregroundInterval { return }
         checking = true
-        defer { checking = false }
+        defer {
+            checking = false
+            let resumed = waiting
+            waiting = []
+            for waiter in resumed { waiter.resume() }
+        }
 
         let salt = before.salt ?? 0
         // O arquivo de antes de 02/11/2026 pode ter conta de so observar ate o app abrir: fica de fora.
@@ -242,7 +258,8 @@ actor ReceiptWatchCenter {
         }
 
         // Cancelada antes de qualquer resposta: nada a gravar, e a proxima conferencia nao espera o intervalo por ela.
-        if Task.isCancelled, balances.isEmpty { return }
+        let cut = Task.isCancelled
+        if cut, balances.isEmpty { return }
         var value = file()
         guard value.enabled else { return }
         let events = Self.compare(balances, seen: &value.seen)
@@ -251,7 +268,9 @@ actor ReceiptWatchCenter {
         }
         // So o que e das contas que ficaram no arquivo (rodada 17).
         Self.prune(&value)
-        value.lastCheck = now
+        // Item 5: so a rodada inteira marca a hora; a cancelada com parte das respostas grava o que viu, e a proxima nao espera
+        // o intervalo por ela.
+        if !cut { value.lastCheck = now }
         current = value
         try? ReceiptWatchStore.save(value)
         guard !events.isEmpty else { return }

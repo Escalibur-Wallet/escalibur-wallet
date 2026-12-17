@@ -445,6 +445,9 @@ struct BridgeReviewFlow: View {
     }
 
     private func transmit(_ signed: [SignedTransaction], plan: SigningPlan, quote: ValidatedBridgeQuote) async {
+        // Item 4 (auditoria de 17/12/2026): o envio em curso conta como trafego da carteira dele no intervalo da troca.
+        let gapPass = WalletSwitchGap.shared.sending(session.metadata.wallets.first { $0.id == plan.walletID })
+        defer { WalletSwitchGap.shared.ended(gapPass) }
         // Travou entre assinar e enviar: nada sai (ver o envio). Antes, a carteira sumida da sessao
         // travada fazia a ponte parar calada no meio. Destravado, o dono envia de novo.
         // A carteira do plano assinado, e nao a escolhida agora, como no Android (rodada 7 da auditoria 8).

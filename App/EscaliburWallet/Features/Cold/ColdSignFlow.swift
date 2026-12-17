@@ -846,6 +846,9 @@ final class ColdToSignRun {
     private func send(_ signed: [SignedTransaction], context: Context) async {
         let (plans, items, wallet, chain, account, engine, session) =
             (context.plans, context.items, context.wallet, context.chain, context.account, context.engine, context.session)
+        // Item 4 (auditoria de 17/12/2026): o envio em curso conta como trafego da carteira dele no intervalo da troca.
+        let gapPass = WalletSwitchGap.shared.sending(wallet)
+        defer { WalletSwitchGap.shared.ended(gapPass) }
         guard signed.count == plans.reduce(0, { $0 + $1.transactions.count }) else {
             return stage = .failed(String(localized: "As assinaturas não conferem com as ordens revisadas. Nada foi enviado."))
         }
@@ -1233,6 +1236,9 @@ struct ColdSolanaPrepare: View {
     }
 
     private func transmit(_ signed: [SignedTransaction]) async {
+        // Item 4 (auditoria de 17/12/2026): o envio em curso conta como trafego da carteira dele no intervalo da troca.
+        let gapPass = WalletSwitchGap.shared.sending(wallet)
+        defer { WalletSwitchGap.shared.ended(gapPass) }
         guard session.phase == .unlocked, let engine = SendEngines.engine(for: .solana) else {
             stage = .problem(WalletError.locked.errorDescription ?? "")
             return
@@ -1334,6 +1340,9 @@ struct ColdSolanaVoid: View {
     }
 
     private func transmit(_ signed: [SignedTransaction]) async {
+        // Item 4 (auditoria de 17/12/2026): o envio em curso conta como trafego da carteira dele no intervalo da troca.
+        let gapPass = WalletSwitchGap.shared.sending(wallet)
+        defer { WalletSwitchGap.shared.ended(gapPass) }
         guard session.phase == .unlocked, let engine = SendEngines.engine(for: .solana) else {
             stage = .problem(WalletError.locked.errorDescription ?? "")
             return

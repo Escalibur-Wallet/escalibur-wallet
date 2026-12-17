@@ -810,6 +810,8 @@ struct TradeReviewFlow: View {
         riskAccepted = false
         contractCard = nil
         stage = .planning
+        // Item 2 (auditoria de 17/12/2026): a etapa 2 da edicao so com a carteira da ordem aberta (tambem no "Tentar de novo").
+        if cancelled, item.cancelFirst != nil, stopForEditWallet() { return }
         guard let wallet = session.selectedWallet, let account = wallet.account(item.chain) else {
             planFailed(String(localized: "Esta carteira não tem conta nesta rede."))
             return
@@ -1298,6 +1300,9 @@ struct TradeReviewFlow: View {
     /// `sendEpoch`: a epoca do travar lida antes de assinar (o reenvio, que nao assina: a do toque).
     private func transmit(_ signed: [SignedTransaction], plan: SigningPlan, engine: any TradeEngine, sendEpoch: Int,
                           resending: Bool = false) async {
+        // Item 4 (auditoria de 17/12/2026): o envio em curso conta como trafego da carteira dele no intervalo da troca.
+        let gapPass = WalletSwitchGap.shared.sending(session.metadata.wallets.first { $0.id == plan.walletID })
+        defer { WalletSwitchGap.shared.ended(gapPass) }
         // A epoca dos avisos antes de tudo: um apagar tudo durante o envio nao acompanha a ordem (decima primeira
         // passada), e a leitura, que espera o ator, fica antes da trava, e nao entre ela e o envio (decima segunda).
         let noticeEpoch = await LimitOrderWatch.shared.currentEpoch()
@@ -1349,8 +1354,9 @@ struct TradeReviewFlow: View {
         // abaixo, fica o mesmo estado do app fechado antes do envio (a retomada confere a presenca pelos ids antes de perguntar).
         let attemptedIDs = LimitRenewal.plannedOrderIDs(plan)
         // Auditoria de 17/12/2026, A-I4: um plano de que nao sai nenhum id de ordem nova nao grava trava nenhuma, e a ordem
-        // sairia sem ela: e recusado como a gravacao recusada.
-        if case .limit = kind, cancelled, let old = item.cancelFirst?.order {
+        // sairia sem ela: e recusado como a gravacao recusada. So o plano que carrega o id (a ordem EIP-712 da CoW ou da 1inch,
+        // `LimitRenewal.attemptIDsRequired`): no XRP Ledger e na Stellar nao ha id antes do envio, nada e anotado e a etapa 2 sai (item 1).
+        if case .limit = kind, cancelled, let old = item.cancelFirst?.order, LimitRenewal.attemptIDsRequired(plan) {
             do {
                 guard !attemptedIDs.isEmpty else { throw CocoaError(.fileWriteUnknown) }
                 try LimitRenewalCenter.shared.noteAttempt(oldOrderID: old.id, ids: attemptedIDs, session: session)
@@ -1769,6 +1775,10 @@ struct TradeReviewFlow: View {
     }
 
     private func continueEdit(after order: OpenOrder) async {
+        // Auditoria de 17/12/2026, item 2: a etapa 2 continua sozinha depois de o cancelamento confirmar, tambem com a tela ja
+        // fechada (o travar fecha o fluxo; o "Fechar mesmo assim" tambem). Se nesse meio o dono trocou de carteira ou travou, a
+        // nova nao e montada com a carteira aberta: nada sai, e o registro fica para a pergunta na volta a carteira da ordem.
+        if stopForEditWallet() { return }
         // M3 (revisao final de 08/12/2026): a etapa 2 da mesma sessao compara o preco da ordem nova com o de agora. Abaixo de
         // metade do mercado, para aqui (o registro fica para a pergunta, que manda criar de novo pela troca).
         if case .limit(let next) = item.kind {
@@ -1802,6 +1812,33 @@ struct TradeReviewFlow: View {
         unsureSigned = nil
         portfolio.show(session.selectedWallet, session: session, force: true)
         await makePlan()
+    }
+
+    /// Auditoria de 17/12/2026, item 2: a carteira da etapa 2 e a do pedido da ordem nova (a da ordem editada), nunca a que
+    /// esta aberta agora. Outra aberta, ou o app travado: nada e lido nem enviado (nem a conferencia de controle, nem a poda dos
+    /// nonces, nem as provas do cancelamento de outra carteira ao lado dos dados da ordem), a tela diz para onde voltar, e o
+    /// registro da troca fica para a pergunta "Criar a ordem nova?" na carteira da ordem. `true`: parou.
+    private func stopForEditWallet() -> Bool {
+        guard case .limit(let next) = item.kind,
+              let away = Self.editWalletAway(order: next.walletID, open: session.phase == .unlocked ? session.selectedWallet?.id : nil,
+                                             wallets: session.metadata.wallets) else { return false }
+        refusedTitle = String(localized: "A ordem nova não foi criada")
+        refusedReason = away
+        refusedNotes = []
+        refusedOrder = nil
+        cancelled = true
+        plan = nil
+        stage = .refused
+        return true
+    }
+
+    /// O texto do item 2, ou nil com a carteira da ordem aberta (`open`: a selecionada com o app destravado).
+    static func editWalletAway(order wallet: UUID, open: UUID?, wallets: [WalletMeta]) -> String? {
+        guard open != wallet else { return nil }
+        if let name = wallets.first(where: { $0.id == wallet })?.name {
+            return String(localized: "Volte para a carteira \(name) para criar a ordem nova.")
+        }
+        return String(localized: "Volte para a carteira desta ordem para criar a ordem nova.")
     }
 
     /// A recusa da CoW: o titulo diz que e a palavra dela, o texto, o motivo exato, e as notas, o que

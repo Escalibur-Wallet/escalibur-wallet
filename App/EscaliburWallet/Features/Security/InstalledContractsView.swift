@@ -1024,6 +1024,9 @@ struct RemoveDelegationSheet: View {
             return
         }
         stage = .sending
+        // Item 4 (auditoria de 17/12/2026): o envio em curso conta como trafego da carteira dele no intervalo da troca.
+        let gapPass = WalletSwitchGap.shared.sending(session.metadata.wallets.first { $0.id == target.walletID })
+        defer { WalletSwitchGap.shared.ended(gapPass) }
         do {
             let sent = try await engine.broadcast(signed, plan: plan)
             self.sent = sent

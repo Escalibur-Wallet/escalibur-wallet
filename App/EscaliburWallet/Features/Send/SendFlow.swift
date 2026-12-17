@@ -2484,6 +2484,9 @@ struct SendStages: View {
     /// ter recebido e a resposta se perdido. A tela diz isso, acompanha o id que ja se
     /// conhece e so oferece transmitir de novo os mesmos bytes, nunca montar outro envio.
     private func transmit(_ signed: [SignedTransaction], plan: SigningPlan, engine: any SendEngine, chain: Chain) async {
+        // Item 4 (auditoria de 17/12/2026): o envio em curso conta como trafego da carteira dele no intervalo da troca.
+        let gapPass = WalletSwitchGap.shared.sending(session.metadata.wallets.first { $0.id == plan.walletID })
+        defer { WalletSwitchGap.shared.ended(gapPass) }
         // Travou entre assinar e transmitir: nada sai. Travado, o que o envio anota abaixo (nonce,
         // troco, a conta de envios sem a frase de voz) nao gravaria, e o proximo envio repetiria o
         // nonce ou escaparia da conta da voz (caca de bugs de 25/10/2026). Destravado, o dono envia
