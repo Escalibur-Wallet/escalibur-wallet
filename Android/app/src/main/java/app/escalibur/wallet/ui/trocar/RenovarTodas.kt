@@ -670,10 +670,16 @@ private fun GruposDeFora(grupos: JSONArray?) {
 @Composable
 private fun ColumnScope.AndamentoDoLote(a: JSONObject, moedas: JSONArray?, avisa: Boolean) {
     val provando = a.optString("fase") == "provando"
+    // Auditoria 2 do Kit (17/12/2026), A6: a montagem que a 1inch limitou, refeita sozinha.
+    val esperandoA1inch = a.optString("fase") == "esperando"
     Column(Modifier.fillMaxWidth().padding(vertical = Espaco.md), horizontalAlignment = Alignment.CenterHorizontally,
            verticalArrangement = Arrangement.spacedBy(Espaco.md)) {
         LogosDoLote(moedas, 36.dp)
-        Text(if (provando) t("Conferindo os cancelamentos") else t("Cancelando as ordens"),
+        Text(when {
+                 esperandoA1inch -> t("Preparando as ordens novas")
+                 provando -> t("Conferindo os cancelamentos")
+                 else -> t("Cancelando as ordens")
+             },
              style = estilo(Tipo.corpo), color = Paleta.tinta, textAlign = TextAlign.Center)
         // FIX 9c (17/12/2026): uma conta so, de todas as redes ("Cancelando: 37 de 100", "Confirmando: 91 de 100").
         if (!provando) a.opcional("linha")?.let {
@@ -687,12 +693,20 @@ private fun ColumnScope.AndamentoDoLote(a: JSONObject, moedas: JSONArray?, avisa
             Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(Paleta.trilho)) {
                 Box(Modifier.fillMaxWidth(fracao).fillMaxHeight().clip(CircleShape).background(Paleta.acento))
             }
-            if (a.optBoolean("podeFechar")) {
-                // Bug hunt 3: sem o aviso do sistema (passphrase, ou a permissao negada), o que acontece de verdade.
-                Text(if (avisa) t("Pode fechar: o app avisa quando der para criar as novas.")
-                     else t("Pode fechar: as que faltam ficam no cartão da lista de ordens, para criar quando você abrir o app."),
-                     style = estilo(Tipo.nota), color = Paleta.tintaApagada, textAlign = TextAlign.Center)
+            // A1: as provas prontas e os termos da 1inch das novas ainda chegando.
+            if (a.optBoolean("preparando")) {
+                Text(t("Preparando as ordens novas"), style = estilo(Tipo.nota), color = Paleta.tintaSuave, textAlign = TextAlign.Center)
             }
+        }
+        // A2: por que a rodada espera agora (a 1inch limitando); some quando o nucleo manda nil.
+        a.opcional("espera")?.let {
+            Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave, textAlign = TextAlign.Center)
+        }
+        if (a.optBoolean("podeFechar")) {
+            // Bug hunt 3: sem o aviso do sistema (passphrase, ou a permissao negada), o que acontece de verdade.
+            Text(if (avisa) t("Pode fechar: o app avisa quando der para criar as novas.")
+                 else t("Pode fechar: as que faltam ficam no cartão da lista de ordens, para criar quando você abrir o app."),
+                 style = estilo(Tipo.nota), color = Paleta.tintaApagada, textAlign = TextAlign.Center)
         }
     }
     val redes = a.optJSONArray("redes") ?: JSONArray()
@@ -779,6 +793,8 @@ private fun ColumnScope.RevisaoDasNovas(c: JSONObject, aceitePreco: Boolean, aoM
             if (rede.optInt("mais") > 0) {
                 Text(t("Depois destas, mais %lld na confirmação seguinte.", rede.optInt("mais")), style = estilo(Tipo.nota), color = Paleta.tintaSuave)
             }
+            // A2: as que a 1inch limitou seguem sozinhas na confirmacao seguinte (nao e recusa: nada de "Tentar de novo").
+            rede.opcional("espera")?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave) }
         }
     }
     if (c.optInt("esperando") > 0) {
@@ -811,6 +827,8 @@ private fun ColumnScope.EnvioDoLote(e: JSONObject) {
             rede.optString("nome") to "${rede.optInt("feitas")}/${rede.optInt("total")}"
         })
     }
+    // Auditoria 2, A2: a rede esperando a 1inch liberar; as linhas seguem "Enviando…" (nada foi descartado).
+    e.opcional("espera")?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave) }
     LinhasDoLote(e.optJSONArray("linhas"), limite = 8, chave = "envio")
 }
 
@@ -857,6 +875,8 @@ private fun ColumnScope.ResumoDoLote(r: JSONObject) {
             })
         }
     }
+    // Auditoria 2, A2: o envio parou porque a 1inch limitou alem da paciencia; as que faltam ficam para a retomada.
+    r.opcional("espera")?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave) }
     val falhas = r.optJSONArray("falhas")
     if ((falhas?.length() ?: 0) > 0) {
         Column(verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
@@ -875,6 +895,8 @@ private fun ColumnScope.ResumoDoLote(r: JSONObject) {
             LinhasDoLote(criadas, chave = "criadas")
         }
     }
+    // Auditoria 2, item 7: as linhas da 1inch sem base da prova do cancelamento, listadas com o motivo (contadas acima).
+    GruposDeFora(r.optJSONArray("semBase"))
 }
 
 /**

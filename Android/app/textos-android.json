@@ -6209,5 +6209,33 @@
     "zh-Hans": "此订单的取消未在网络上确认，订单仍未完成。新订单没有创建。请查看未完成订单，如有需要可再次取消。",
     "vi": "Việc hủy lệnh này chưa được xác nhận trên mạng, và lệnh vẫn đang mở. Lệnh mới chưa được tạo. Hãy kiểm tra Lệnh đang mở và hủy lại nếu muốn.",
     "ar": "لم يُؤكَّد إلغاء هذا الأمر على الشبكة، وما زال مفتوحًا. لم يُنشأ الأمر الجديد. راجع الأوامر المفتوحة وألغِه مرة أخرى إن أردت."
+  },
+  "A 1inch está limitando as chamadas agora. As ordens esperam aqui e seguem sozinhas quando ela liberar.": {
+    "en": "1inch is limiting requests right now. The orders wait here and continue on their own when it frees up.",
+    "es": "1inch está limitando las solicitudes ahora. Las órdenes esperan aquí y siguen solas cuando se libere.",
+    "fr": "1inch limite les requêtes en ce moment. Les ordres attendent ici et reprennent d’eux-mêmes quand elle se libère.",
+    "de": "1inch begrenzt gerade die Anfragen. Die Orders warten hier und gehen von selbst weiter, sobald es wieder frei ist.",
+    "hi": "1inch अभी अनुरोधों को सीमित कर रहा है। ऑर्डर यहीं इंतज़ार करते हैं और उसके खुलते ही अपने आप आगे बढ़ते हैं।",
+    "id": "1inch sedang membatasi permintaan saat ini. Order menunggu di sini dan lanjut sendiri saat sudah longgar.",
+    "ja": "1inchが現在リクエストを制限しています。注文はここで待機し、解除されると自動で進みます。",
+    "ko": "1inch가 지금 요청을 제한하고 있습니다. 주문은 여기서 기다렸다가 풀리면 자동으로 진행됩니다.",
+    "tr": "1inch şu anda istekleri sınırlıyor. Emirler burada bekler ve sınır kalkınca kendiliğinden devam eder.",
+    "zh-Hans": "1inch 目前正在限制请求。订单会在这里等待，解除后自动继续。",
+    "vi": "1inch đang giới hạn yêu cầu lúc này. Các lệnh chờ ở đây và tự tiếp tục khi được giải phóng.",
+    "ar": "تحدّ 1inch من الطلبات الآن. تنتظر الأوامر هنا وتتابع تلقائيًا عندما يُرفع الحد."
+  },
+  "Preparando as ordens novas": {
+    "en": "Preparing the new orders",
+    "es": "Preparando las órdenes nuevas",
+    "fr": "Préparation des nouveaux ordres",
+    "de": "Neue Orders werden vorbereitet",
+    "hi": "नए ऑर्डर तैयार किए जा रहे हैं",
+    "id": "Menyiapkan order baru",
+    "ja": "新しい注文を準備しています",
+    "ko": "새 주문을 준비하는 중",
+    "tr": "Yeni emirler hazırlanıyor",
+    "zh-Hans": "正在准备新订单",
+    "vi": "Đang chuẩn bị các lệnh mới",
+    "ar": "جارٍ تجهيز الأوامر الجديدة"
   }
 }

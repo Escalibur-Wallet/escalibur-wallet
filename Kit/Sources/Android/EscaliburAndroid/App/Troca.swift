@@ -2285,7 +2285,10 @@ final class Troca: @unchecked Sendable {
                 ordemRecusada = recusa.signedOrder?.id
                 // A recusa da 1inch nao e a da CoW: o titulo diz quem recusou, como no iOS.
                 // O dono cancelou antes de a ordem ir a um livro: o mesmo fim da recusa certa, com o titulo dele (como no iOS).
+                // Auditoria 2 do Kit (17/12/2026), A5: o app travou entre o toque e o livro (`sessionChanged`): nada saiu, e
+                // quem parou foi o app, nunca o livro. O motivo e `RenewBatchDriver.lockedCreate`.
                 tituloDaRecusa = recusa.stoppedByOwner ? Textos.t("Envio cancelado")
+                    : recusa.sessionChanged ? (antigaDaTroca != nil ? Textos.t("A ordem nova não foi criada") : Textos.t("A troca não foi enviada"))
                     : recusa.signedOrder?.venue == .oneInch ? Textos.t("A 1inch recusou a ordem") : nil
                 etapa = .recusada
             }
