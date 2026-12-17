@@ -494,6 +494,8 @@ public enum RenewOldOrderState: String, Codable, Sendable, CaseIterable {
         ("neverBroadcastNotice", CancellationWait.neverBroadcastNotice, .open),
         ("pairNeverBroadcastNotice", CancellationWait.pairNeverBroadcastNotice, .open),
         ("replacementCancelFailed", CancellationWait.replacementCancelFailed, .open),
+        // Auditoria de 17/12/2026, L2: sem recibo do cancelamento e a faixa aberta nas duas fontes depois de meia hora.
+        ("replacementStillOpen", CancellationWait.replacementStillOpen, .open),
         ("cowRefused", RenewBatchDriver.cowRefused, .open),
         ("cancelRefused", RenewBatchDriver.cancelRefused, .open),
         ("pairCancelFailed", RenewBatchDriver.pairCancelFailed, .open),
@@ -698,7 +700,14 @@ public struct RenewBatchDriver: Sendable {
         var parts: [RenewCancelPart] = []
         // Os da 1inch: um por bloco, cada um com o nonce seguinte ao do anterior (a fila local conta os de antes como pendentes).
         var queue = await deps.nonceQueue(plan.chain.id)
+        // Auditoria de 17/12/2026, L4: o bloco sem base (e os blocos da 1inch seguintes, cujos nonces ficariam a frente de um
+        // buraco) sai do lote com o motivo; as linhas da CoW e os blocos anteriores seguem. Antes a rede inteira parava.
+        var baselessHashes = Set<String>()
         for (index, chunk) in plan.oneInchCancels.enumerated() where !chunk.isEmpty {
+            if !baselessHashes.isEmpty {
+                baselessHashes.formUnion(chunk.map { $0.id.lowercased() })
+                continue
+            }
             // A consulta pelo hash da 1inch (a ordem sem o registro local) espera a vez com a paciencia do lote (15/12/2026).
             // Build 27 (17/12/2026): sem a base da prova (a rede nao respondeu a leitura dela), o bloco e montado de novo, ate
             // `baseAttempts` vezes, com `baseRetryPause` entre elas; sem base na ultima, a rede para AQUI, antes da senha, com o
@@ -714,20 +723,57 @@ public struct RenewBatchDriver: Sendable {
                 }
                 if attempt < Self.baseAttempts { await deps.sleep(Self.baseRetryPause) }
             }
-            guard let built else { throw SendEngineError.message(Self.oneInchBaseUnknown) }
+            guard let built else {
+                baselessHashes.formUnion(chunk.map { $0.id.lowercased() })
+                continue
+            }
             parts.append(RenewCancelPart(venue: .oneInch, orders: chunk, plan: built))
             if let last = built.transactions.compactMap({ $0 as? EVMTransaction }).last {
                 queue = PendingNonceQueue(nextNonce: last.nonce + 1,
                                           pendingHashes: (queue?.pendingHashes ?? []) + ["lote-cancelamento-\(index)"])
             }
         }
-        for chunk in plan.cowCancels where !chunk.isEmpty {
+        // L4: as linhas dos blocos sem base (a antiga da 1inch, ou o par cuja 1inch esta neles) saem do plano da rede inteiro:
+        // registro, cancelamento da CoW do par e criacao. Ficam em `refused`, com o motivo.
+        let kept = Self.dropping(baselessHashes, from: plan)
+        for chunk in kept.plan.cowCancels where !chunk.isEmpty {
             let built = try await network.planCoWCancel(uids: chunk.map { $0.id.lowercased() }, walletID: walletID)
             parts.append(RenewCancelPart(venue: .cow, orders: chunk, plan: built))
         }
-        guard !parts.isEmpty else { return nil }
+        guard !parts.isEmpty else {
+            if !kept.dropped.isEmpty { throw SendEngineError.message(Self.oneInchBaseUnknown) }
+            return nil
+        }
         let combined = parts.count == 1 ? parts[0].plan : try SigningPlan.cancellationBatch(parts.map(\.plan))
-        return RenewCancelPrep(network: plan, parts: parts, combined: combined, savesRecords: savesRecords)
+        var prep = RenewCancelPrep(network: kept.plan, parts: parts, combined: combined, savesRecords: savesRecords)
+        for old in kept.dropped { prep.refused[old] = Self.oneInchBaseUnknown }
+        return prep
+    }
+
+    /// L4 (17/12/2026): o plano da rede sem as linhas cujo cancelamento da 1inch (`hashes`) nao sai: os registros delas, a CoW
+    /// do par delas e a criacao delas. `dropped`: as antigas tiradas (o id do registro, minusculo).
+    static func dropping(_ hashes: Set<String>, from plan: RenewBatchNetworkPlan) -> (plan: RenewBatchNetworkPlan, dropped: [String]) {
+        guard !hashes.isEmpty else { return (plan, []) }
+        var droppedRows = Set<String>()
+        var dropped: [String] = []
+        let records = plan.records.filter { record in
+            guard let replacement = record.replacement,
+                  let hash = (replacement.oldVenue == .oneInch ? replacement.oldOrderID : replacement.oneInchHash)?.lowercased(),
+                  hashes.contains(hash) else { return true }
+            let old = replacement.oldOrderID.lowercased()
+            if droppedRows.insert(old).inserted { dropped.append(old) }
+            droppedRows.insert(hash)
+            return false
+        }
+        let cowCancels = plan.cowCancels.map { chunk in chunk.filter { !droppedRows.contains($0.id.lowercased()) } }.filter { !$0.isEmpty }
+        let oneInchCancels = plan.oneInchCancels.map { chunk in chunk.filter { !hashes.contains($0.id.lowercased()) } }.filter { !$0.isEmpty }
+        let creates = plan.creates.filter { create in
+            if let hash = create.replacesOneInch?.lowercased(), hashes.contains(hash) { return false }
+            if let cow = create.replacesCoW?.lowercased(), droppedRows.contains(cow) { return false }
+            return true
+        }
+        return (RenewBatchNetworkPlan(chain: plan.chain, account: plan.account, cowCancels: cowCancels, oneInchCancels: oneInchCancels,
+                                      creates: creates, records: records), dropped)
     }
 
     /// Assina e envia os cancelamentos de uma rede, na ordem documentada no topo do arquivo.

@@ -1246,16 +1246,26 @@ struct RenewBatchDriverTests {
         #expect(await r.store.nonces == 0)
     }
 
-    @Test("A6 e build 27: sem a base da prova da 1inch em nenhuma montagem, a rede para na montagem, antes da senha")
+    @Test("A6, build 27 e L4 (17/12/2026): sem a base da 1inch, so as linhas daquele bloco saem na montagem, com o motivo; a CoW segue; so 1inch: a rede para")
     func unknownBaseRefused() async throws {
         let rows = try B.rows()
-        let network = try #require(try B.plan([rows.oneInch, rows.cow], .both).networks.first)
+        let network = try #require(try B.plan([rows.oneInch, rows.cow, rows.pair], .both).networks.first)
         let r = try Self.rig()
         await r.s.setUnknownBase(true)
-        await #expect(throws: SendEngineError.message(RenewBatchDriver.oneInchBaseUnknown)) {
-            _ = try await r.driver.prepareCancel(network)
-        }
+        let prep = try #require(try await r.driver.prepareCancel(network))
         #expect(await r.s.baseAsks == RenewBatchDriver.baseAttempts)
+        // As linhas da 1inch e o par (cuja 1inch esta no bloco sem base) saem; a so da CoW fica, com o registro e a criacao dela.
+        #expect(prep.oneInchCount == 0 && prep.cowCount == 1)
+        #expect(prep.refused == [rows.oneInch.lead.id.lowercased(): RenewBatchDriver.oneInchBaseUnknown,
+                                 rows.pair.lead.id.lowercased(): RenewBatchDriver.oneInchBaseUnknown])
+        #expect(prep.network.records.compactMap { $0.replacement?.oldOrderID.lowercased() } == [rows.cow.lead.id.lowercased()])
+        #expect(prep.network.creates.count == 1)
+        #expect(prep.network.cowCancels.flatMap { $0 }.map { $0.id.lowercased() } == [rows.cow.lead.id.lowercased()])
+        // So a 1inch na rede: nada a cancelar, a rede para com o motivo, antes da senha.
+        let only = try #require(try B.plan([rows.oneInch], .both).networks.first)
+        await #expect(throws: SendEngineError.message(RenewBatchDriver.oneInchBaseUnknown)) {
+            _ = try await r.driver.prepareCancel(only)
+        }
         let writes = await r.store.writes
         #expect(await r.store.list.isEmpty)
         #expect(writes == 0)

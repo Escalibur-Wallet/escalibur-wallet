@@ -61,6 +61,19 @@ public struct CoWOrderStatus: Sendable, Equatable {
     }
 }
 
+/// Auditoria de 17/12/2026, H1: a lista das ordens do dono na CoW nao veio inteira (uma pagina depois da primeira falhou, ou
+/// passou do teto de paginas). Nao e veredito: quem soma ou prova le de novo depois; nada e montado com a lista pela metade.
+public struct CoWOwnerListIncomplete: Error, Equatable, Sendable {
+    public enum Reason: Sendable, Equatable { case pageFailed, pageCap }
+    public let reason: Reason
+    /// Quantas paginas inteiras vieram antes de parar.
+    public let pagesRead: Int
+    public init(reason: Reason, pagesRead: Int) {
+        self.reason = reason
+        self.pagesRead = pagesRead
+    }
+}
+
 /// O que a CoW disse de um par (`CoWClient.pairSupport`).
 public enum CoWPairSupport: Sendable, Equatable {
     case supported
@@ -384,21 +397,70 @@ public struct CoWClient: Sendable {
     /// As ordens abertas do dono (`GET /account/{dono}/orders`): so as do proprio dono,
     /// abertas pela API (que marca a vencida), nao invalidadas na cadeia e com o que vender, cada uma com o UID
     /// conferido (dono e validTo gravados nele). A CoW e a unica fonte do livro de ordens.
+    ///
+    /// Auditoria de 17/12/2026, H1: a API devolve TODAS as ordens do dono (de qualquer estado), da mais nova para a mais velha,
+    /// em paginas de ate 1000 (openapi.yml do cowprotocol/services, `getUserOrdersPaginated`: "start with offset 0 and keep
+    /// increasing the offset by the total number of returned results. When a response contains less than limit the last page
+    /// has been reached"). Uma pagina so perdia as abertas mais velhas depois de ~1000 ordens no historico: a soma aberta ficava
+    /// menor (autorizacao abaixo da soma real) e a prova "fora da lista" passava sem ler. Agora le pagina a pagina ate a que vem
+    /// menor que o limite; a pagina que falha (depois da primeira) ou o teto de paginas: `CoWOwnerListIncomplete`, nunca a lista
+    /// pela metade.
     public func openOrders(owner: EVMAddress, chain: Chain) async throws -> [CoWOrderStatus] {
-        let url = try TradeWire.url(try api(chain), "account/\(TradeWire.lower(owner))/orders", [("limit", "1000")])
-        let data = try await client.get(url, timeout: 10)
-        return try Self.openOrders(data, owner: owner, chain: chain)
+        let api = try api(chain)
+        let path = "account/\(TradeWire.lower(owner))/orders"
+        let client = self.client
+        return try await Self.pagedOpenOrders(owner: owner, chain: chain) { offset, limit in
+            let url = try TradeWire.url(api, path, [("offset", "\(offset)"), ("limit", "\(limit)")])
+            return try await client.get(url, timeout: 10)
+        }
+    }
+
+    /// O tamanho da pagina (o maximo documentado) e o teto de paginas da lista do dono: 20 paginas sao 20.000 ordens no
+    /// historico; acima disso a lista e dada como incompleta (`CoWOwnerListIncomplete`).
+    public static let ownerPageLimit = 1000
+    public static let ownerPageCap = 20
+
+    /// A lista do dono lida pagina a pagina (`page(offset, limit)` traz o corpo de uma pagina). Para na primeira pagina com
+    /// menos linhas que `limit` (contadas todas, de qualquer estado). Uma ordem nova criada entre duas paginas empurra as
+    /// outras uma posicao para tras: a ultima de uma pagina reaparece na seguinte e conta uma vez so (pelo UID). A primeira
+    /// pagina que falha devolve o erro dela (a mesma leitura de antes); uma pagina seguinte que falha, ou o teto, devolve
+    /// `CoWOwnerListIncomplete`. Uma pagina que nao confere (UID, digesto) recusa a lista inteira, como antes.
+    static func pagedOpenOrders(owner: EVMAddress, chain: Chain, limit: Int = ownerPageLimit, cap: Int = ownerPageCap,
+                                page: @Sendable (_ offset: Int, _ limit: Int) async throws -> Data) async throws -> [CoWOrderStatus] {
+        var open: [CoWOrderStatus] = []
+        var seen = Set<[UInt8]>()
+        var offset = 0
+        for index in 0..<max(cap, 1) {
+            let data: Data
+            do {
+                data = try await page(offset, limit)
+            } catch {
+                if index == 0 || error is CancellationError { throw error }
+                throw CoWOwnerListIncomplete(reason: .pageFailed, pagesRead: index)
+            }
+            let listed = try Self.listedPage(data, owner: owner, chain: chain)
+            for order in listed.open where seen.insert(order.uid).inserted { open.append(order) }
+            if listed.count < limit { return open }
+            offset += listed.count
+        }
+        throw CoWOwnerListIncomplete(reason: .pageCap, pagesRead: max(cap, 1))
     }
 
     /// So as do dono, abertas, nao invalidadas e com o que vender. O relogio do aparelho nao tira nenhuma: a
     /// API marca a vencida, e o adiantado escondia uma ordem viva de Ordens abertas e da soma presa (quarta
     /// passada da auditoria de 03/11/2026).
     static func openOrders(_ data: Data, owner: EVMAddress, chain: Chain) throws -> [CoWOrderStatus] {
+        try listedPage(data, owner: owner, chain: chain).open
+    }
+
+    /// Uma pagina da lista: quantas linhas ela trouxe (de qualquer estado, para saber se e a ultima) e as abertas do dono.
+    static func listedPage(_ data: Data, owner: EVMAddress, chain: Chain) throws -> (count: Int, open: [CoWOrderStatus]) {
         let responses: [OrderResponse]
         do { responses = try JSONDecoder().decode([OrderResponse].self, from: data) } catch { throw CoWClientError.badResponse("ordens") }
-        return try responses.map { try Self.status($0, chain: chain) }.filter {
+        let open = try responses.map { try Self.status($0, chain: chain) }.filter {
             $0.owner == owner && $0.status == .open && !$0.invalidated && !$0.remainingSellAmount.isZero
         }
+        return (responses.count, open)
     }
 
     // MARK: Cancelamento fora da cadeia

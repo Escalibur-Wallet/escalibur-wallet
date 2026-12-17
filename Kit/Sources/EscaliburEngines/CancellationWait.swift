@@ -49,6 +49,11 @@ extension CancellationWait {
     /// ja a confere). O texto nao afirma que o cancelamento aconteceu.
     public static let replacementExpired = kitText("Passaram 24 horas e o cancelamento não foi confirmado. A ordem nova não foi criada; confira em Ordens abertas se a antiga continua aberta.")
     public static let replacementCancelFailed = kitText("O cancelamento da ordem anterior falhou na rede. Ela continua aberta, e a ordem nova não foi criada.")
+    /// Auditoria de 17/12/2026, L2: o cancelamento da 1inch sem recibo (pendente ou desconhecido da rede), ou sem prova, e a
+    /// faixa da antiga ainda ABERTA nas duas fontes depois de `replacementStillOpenAfter`: a antiga continua valendo, e a linha
+    /// sai com isto (antes ficava presa as 24 h). Nada e criado; o dono pode cancelar de novo.
+    public static let replacementStillOpenAfter: TimeInterval = 30 * 60
+    public static let replacementStillOpen = kitText("O cancelamento desta ordem não foi confirmado na rede, e ela continua aberta. A ordem nova não foi criada. Confira em Ordens abertas e cancele de novo, se quiser.")
     public static let replacementUnproven = kitText("Não deu para provar que a ordem anterior não executou antes do cancelamento. A ordem nova não foi criada. Confira o saldo e crie de novo, se quiser.")
 
     /// Pentest de 15/12/2026, N4: a folga do registro do lote marcado "nunca transmitido" (`Replacement.cancelBroadcast`),
@@ -104,29 +109,40 @@ extension CancellationWait {
         // M3 (revisao final de 08/12/2026) e bug hunt H3 (17/12/2026): o estado e lido primeiro. So o que ainda espera sai
         // passadas 24 h; a pronta fica pronta (o preco de agora e conferido no passo do preco), e o veredito sai como veredito.
         let state = await readReplacementState(record, replacement: replacement, engine: engine, account: account, chain: chain,
-                                               oneInchRecords: oneInchRecords, twins: twins, transactionStatus: transactionStatus,
-                                               strictFinality: strictFinality)
+                                               now: now, oneInchRecords: oneInchRecords, twins: twins,
+                                               transactionStatus: transactionStatus, strictFinality: strictFinality)
         if state == .waiting, now.timeIntervalSince(replacement.savedAt) > replacementReadyLifetime { return .gone(replacementExpired) }
         return state
     }
 
     private static func readReplacementState(_ record: LimitRenewal, replacement: LimitRenewal.Replacement, engine: any TradeEngine,
-                                             account: DerivedAccount, chain: Chain, oneInchRecords: [OneInchOrderRecord],
+                                             account: DerivedAccount, chain: Chain, now: Date, oneInchRecords: [OneInchOrderRecord],
                                              twins: [DualLimitTwin], transactionStatus: (@Sendable (String) async -> TransferStatus?)?,
                                              strictFinality: Bool) async -> LimitReplacementState {
+        // Auditoria de 17/12/2026, L3: a antiga so da 1inch sem a faixa gravada nunca tem prova (nada a ler na rede): antes
+        // passava direto para `ready`, sem prova nenhuma.
+        if replacement.oldVenue == .oneInch, replacement.oneInchSlot == nil { return .gone(replacementUnproven) }
         // Re-auditoria de 16/12/2026: a retomada nunca grava a marca `proved` (le uma vez, N5), e a da Escalibur Cold espera o
         // bloco definitivo (N2).
         let options = CancelProofOptions(strictFinality: strictFinality, stampProved: false)
         let send = SendEngines.engine(for: chain)
         let status: @Sendable (String) async -> TransferStatus? = transactionStatus ?? { await send?.status($0, chain: chain) }
         let oneInchCancel = resolvedOneInchCancel(replacement, records: oneInchRecords, twins: twins)
+        // L2 (17/12/2026): passada meia hora da gravacao, a faixa da antiga ABERTA nas duas fontes (a leitura estrita; fontes
+        // discordando ou sem resposta: nao e veredito) diz que ela continua valendo. So tira o registro; nada e criado.
+        let age = now.timeIntervalSince(replacement.cancelSavedAt ?? replacement.savedAt)
+        func stillOpen() async -> Bool {
+            guard let slot = replacement.oneInchSlot, age > replacementStillOpenAfter else { return false }
+            return (try? await engine.oneInchSlotStateStrict(account: account, slot: slot)) == .open
+        }
         // O fora da cadeia da CoW nao tem transacao: so a da 1inch e a `invalidateOrder` entram aqui.
         for transaction in [oneInchCancel?.transaction, replacement.cowCancelTx].compactMap({ $0 }) {
             switch await status(transaction) {
             case .failed?: return .gone(replacementCancelFailed)
             case .confirmed?: continue
-            // Sem recibo ou sem resposta: nao e veredito. Espera, ate as 24 h de vida do registro.
-            case .pending?, nil: return .waiting
+            // Sem recibo ou sem resposta: nao e veredito. Espera, ate as 24 h de vida do registro, salvo a faixa ainda aberta
+            // nas duas fontes depois de meia hora (L2).
+            case .pending?, nil: return await stillOpen() ? .gone(replacementStillOpen) : .waiting
             }
         }
         // Regra de 16/12/2026 (pedido do coordenador do lote): a leitura que falha (`CancelProofReadFailure`: a API ou um
@@ -147,7 +163,12 @@ extension CancellationWait {
                                                                                 options: options) {
                     return .waiting
                 }
-            } catch { return classify(error) }
+            } catch {
+                let state = classify(error)
+                // L2: a prova que nao fecha (sem veredito) com a faixa ainda aberta nas duas fontes depois de meia hora.
+                if state == .waiting, await stillOpen() { return .gone(replacementStillOpen) }
+                return state
+            }
         }
         if replacement.oldVenue != .oneInch {
             do {

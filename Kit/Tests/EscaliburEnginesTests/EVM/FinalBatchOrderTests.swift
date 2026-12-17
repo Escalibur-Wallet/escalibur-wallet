@@ -143,6 +143,40 @@ struct FinalBatchOrderTests {
         #expect(result.settled.created == [Self.old] && result.asked == 0)
     }
 
+    @Test("Auditoria de 17/12/2026, M1: a ausencia da tentativa 1 nunca conta como segunda leitura da tentativa 2; nada antes do prazo")
+    func absenceIsPerAttempt() async {
+        let now = Date()
+        // Tentativa 1 em T1 = agora - 10 min; ausente vista em T1 + 2 min (passado o prazo de 60 s).
+        var record = Self.record(attempted: ["0xaa"])
+        record.replacement?.attemptedAt = now.addingTimeInterval(-600)
+        let firstKey = LimitReplacements.absenceKey(record.replacement!)
+        var result = await Self.run([record], [.absent])
+        #expect(result.settled.absentKeys[Self.old] == firstKey && result.settled.waiting == [Self.old])
+        let seenT1 = now.addingTimeInterval(-480)
+        // A segunda leitura da tentativa 1: conta (nem criada nem em espera).
+        result = await Self.run([record], [.absent], absentSince: [firstKey: seenT1])
+        #expect(result.settled.waiting.isEmpty && result.settled.created.isEmpty)
+        // Tentativa 2 agora (outra ordem, a API atrasada): a anotacao da 1 nao conta, nem pela chave nova nem pelo id da antiga.
+        let second = LimitReplacements.notingAttempt(oldOrderID: Self.old, ids: ["0xbb"], in: [record], at: now.addingTimeInterval(-5))[0]
+        #expect(LimitReplacements.absenceKey(second.replacement!) != firstKey)
+        for memory in [[firstKey: seenT1], [Self.old: seenT1]] {
+            result = await Self.run([second], [.absent], absentSince: memory)
+            // Antes de `attemptedAt + presenceAfterAttempt`: espera, fora de `absent` (nada anotado).
+            #expect(result.settled.waiting == [Self.old] && result.settled.absent.isEmpty)
+        }
+        // Passado o prazo da tentativa 2, a anotacao velha (de antes do prazo) ainda nao conta: espera, fora de `absent`.
+        var late = second
+        late.replacement?.attemptedAt = now.addingTimeInterval(-120)
+        result = await Self.run([late], [.absent], absentSince: [Self.old: seenT1])
+        #expect(result.settled.waiting == [Self.old] && result.settled.absent.isEmpty)
+        // Sem anotacao: a primeira ausencia da tentativa 2, com a chave dela; a seguinte (pela chave) e a segunda leitura.
+        result = await Self.run([late], [.absent])
+        let lateKey = LimitReplacements.absenceKey(late.replacement!)
+        #expect(result.settled.absentKeys[Self.old] == lateKey && result.settled.waiting == [Self.old])
+        result = await Self.run([late], [.absent], absentSince: [lateKey: now.addingTimeInterval(-30)])
+        #expect(result.settled.waiting.isEmpty && result.settled.absent == [Self.old])
+    }
+
     actor Peak {
         var running = 0, peak = 0, asked = 0
         func begin() { asked += 1; running += 1; peak = max(peak, running) }

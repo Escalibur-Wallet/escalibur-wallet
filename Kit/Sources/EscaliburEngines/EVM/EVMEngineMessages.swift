@@ -22,6 +22,7 @@ enum EVMEngineMessages {
     static func userFacing(_ error: Error, _ operation: EVMEngineOperation, chain: Chain) -> SendEngineError {
         if let ready = error as? SendEngineError { return ready }
         if let read = error as? CancelProofReadFailure { return .message(read.message) }
+        if error is CoWOwnerListIncomplete { return .message(EVMTradeEngine.cowListIncomplete) }
         return .message(specific(error, chain: chain) ?? fallback(operation, chain: chain))
     }
 

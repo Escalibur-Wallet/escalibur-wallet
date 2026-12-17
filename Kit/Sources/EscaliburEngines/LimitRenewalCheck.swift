@@ -949,6 +949,19 @@ extension LimitReplacements {
         /// Com id tentado e a rede dizendo que a ordem nao existe, nesta leitura: quem chama guarda a hora
         /// (`absentSince`), e a leitura seguinte nao precisa esperar de novo para a segunda consulta.
         public var absent = Set<String>()
+        /// Auditoria de 17/12/2026, M1: a chave com que quem chama guarda a hora da ausencia de cada antiga de `absent`
+        /// (`absentSince[absentKeys[old]] = agora`): o id da antiga MAIS os ids tentados (`absenceKey`). Uma tentativa nova muda
+        /// a chave, e a contagem recomeca.
+        public var absentKeys = [String: String]()
+    }
+
+    /// M1 (17/12/2026): a chave da memoria de ausencia de uma troca: o id da antiga, os ids tentados (ordenados, minusculos) e
+    /// a hora da ultima tentativa gravada (`attemptedAt`, em segundos; "-" sem ela). A ausencia vista numa tentativa nunca conta
+    /// como a segunda leitura de outra tentativa, feita depois (outros ids, ou os mesmos reenviados mais tarde).
+    public static func absenceKey(_ replacement: LimitRenewal.Replacement) -> String {
+        let ids = (replacement.attemptedOrderIDs ?? []).map { $0.lowercased() }.sorted()
+        let at = replacement.attemptedAt.map { String(Int64($0.timeIntervalSince1970.rounded(.down))) } ?? "-"
+        return [replacement.oldOrderID, ids.joined(separator: ","), at].joined(separator: "|")
     }
 
     /// A retomada (revisao final de 08/12/2026, M1 das ordens), igual no iOS e no Android. Para cada troca em curso:
@@ -959,9 +972,14 @@ extension LimitReplacements {
     ///   leitura de AGORA das ordens da rede do registro (`openOrders`, nil sem resposta): sem a leitura, espera. Antes a
     ///   lista vinha da memoria da tela, vazia na abertura do app, e "nenhuma ordem igual" era so falta de leitura.
     ///
-    /// `absentSince`: quando uma leitura ANTERIOR ja viu a ordem tentada ausente (pelo id da antiga). Com pelo menos
-    /// `recheck` desde entao, a consulta desta leitura e a segunda, e nao ha espera (a lista de ordens rele a cada poucos
-    /// segundos, e cada leitura ficaria parada na espera).
+    /// `absentSince`: quando uma leitura ANTERIOR ja viu a ordem tentada ausente (pela chave `Settled.absentKeys`, o id da
+    /// antiga com os ids tentados). Com pelo menos `recheck` desde entao, a consulta desta leitura e a segunda, e nao ha
+    /// espera (a lista de ordens rele a cada poucos segundos, e cada leitura ficaria parada na espera).
+    ///
+    /// Auditoria de 17/12/2026, M1: com `attemptedAt` gravado (`notingAttempt(..., at:)`), nenhuma ausencia conta antes de
+    /// `attemptedAt + RenewBatchDriver.presenceAfterAttempt` (a API da ordem recem-enviada ainda atrasada), nem a lida antes
+    /// disso (a troca fica em `waiting`, fora de `absent`, e quem chama limpa a anotacao velha). Quem chama guarda a hora pela
+    /// chave `Settled.absentKeys` (a do id da antiga so ainda e lida, com a mesma regra do prazo).
     public static func settle(_ pending: [LimitRenewal], recheck: Duration = .seconds(15), absentSince: [String: Date] = [:],
                               now: Date = .now,
                               presence: @Sendable (LimitRenewal) async -> OrderPresence,
@@ -996,8 +1014,23 @@ extension LimitReplacements {
             case .exists: settled.created.insert(replacement.oldOrderID)
             case .unknown: settled.waiting.insert(replacement.oldOrderID)
             case .absent:
+                // M1: a ausencia so conta passado o prazo da ultima tentativa gravada; antes dele, espera (e nada e anotado).
+                let earliest = replacement.attemptedAt?.addingTimeInterval(RenewBatchDriver.presenceAfterAttempt)
+                if let earliest, now < earliest {
+                    settled.waiting.insert(replacement.oldOrderID)
+                    continue
+                }
+                let key = absenceKey(replacement)
+                let since = absentSince[key] ?? absentSince[replacement.oldOrderID]
+                // Uma ausencia anotada antes do prazo desta tentativa (de uma tentativa anterior): nao conta, e nesta leitura a
+                // troca fica fora de `absent` (quem chama limpa a anotacao velha; a leitura seguinte anota de novo).
+                if let since, let earliest, since < earliest {
+                    settled.waiting.insert(replacement.oldOrderID)
+                    continue
+                }
                 settled.absent.insert(replacement.oldOrderID)
-                let seenBefore = absentSince[replacement.oldOrderID].map { Duration.seconds(now.timeIntervalSince($0)) >= recheck } ?? false
+                settled.absentKeys[replacement.oldOrderID] = key
+                let seenBefore = since.map { Duration.seconds(now.timeIntervalSince($0)) >= recheck } ?? false
                 if !seenBefore {
                     settled.waiting.insert(replacement.oldOrderID)
                 } else if replacement.batch != true {

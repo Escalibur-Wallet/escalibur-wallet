@@ -976,21 +976,33 @@ extension EVMTradeEngine {
             let slots = traits.map { OneInchNonces.slot(ofNonce: OneInchProtocol.nonce(ofTraits: $0)) }
             // So as duas fontes com o bit ligado dizem "ja encerrada". A leitura que nao veio nao segura o cancelamento de uma
             // ordem que ja existe (pentest final de 07/12/2026).
-            for slot in slots {
-                guard let word = try? await services.oneInchChain.oneInchSlotWord(chain: chain, owner: owner.address, slot: slot) else { continue }
-                if !(word % 2).isZero { throw SendEngineError.message(Self.oneInchAlreadyEnded) }
+            // Auditoria de 17/12/2026, M5: as faixas lidas ate 8 ao mesmo tempo (eram uma atras da outra, ate 62 por bloco).
+            let chainState = services.oneInchChain, ownerAddress = owner.address, slotChain = self.chain
+            let uniqueSlots = Array(Set(slots)).sorted()
+            let words = try await OrderedReads.run(count: uniqueSlots.count, width: 8) { index in
+                try? await chainState.oneInchSlotWord(chain: slotChain, owner: ownerAddress, slot: uniqueSlots[index])
+            }
+            if words.contains(where: { word in word.map { !($0 % 2).isZero } ?? false }) {
+                throw SendEngineError.message(Self.oneInchAlreadyEnded)
             }
             // A base da prova (revisao de 07/12/2026): o bloco, fixado pelo hash, em que as duas fontes leram cada faixa com o
             // bit 0 desligado. A prova depois le so os `OrderFilled` dali ate o bloco do cancelamento, sem estado historico.
             // A base e opcional: se nao der para ler (a rede sem resposta, fontes discordando), o cancelamento sai sem ela,
             // com a nota na revisao, e so o Renovar e o Editar ficam sem a prova. Cancelar nunca fica preso a prova.
+            // M5 (17/12/2026): no lote (o contexto paciente da 1inch), so a leitura da base e repetida, ate 3 vezes com 2 s entre
+            // elas, em vez de o condutor montar o bloco inteiro de novo (as consultas a 1inch pelo hash e as faixas).
             var base: OneInchCancelBase?
-            do {
-                base = try await services.oneInchChain.oneInchCancelBase(chain: chain, owner: owner.address, slots: slots)
-            } catch is OneInchSlotEnded {
-                throw SendEngineError.message(Self.oneInchAlreadyEnded)
-            } catch {
-                base = nil
+            let baseReads = OneInchRateLimiter.patience == .patient ? Self.batchBaseReads : 1
+            for attempt in 1...baseReads {
+                do {
+                    base = try await services.oneInchChain.oneInchCancelBase(chain: chain, owner: owner.address, slots: slots)
+                } catch is OneInchSlotEnded {
+                    throw SendEngineError.message(Self.oneInchAlreadyEnded)
+                } catch {
+                    base = nil
+                }
+                if base != nil || attempt == baseReads { break }
+                try await Task.sleep(for: Self.batchBaseReadPause)
             }
             let call = try OneInchNonces.cancelCall(orders: entries.map { (traits: $0.order.makerTraits, hash: $0.hash) } + fromTwins)
             let state = try await services.oneInchChain.readOneInchCancellation(chain: chain, owner: owner.address, call: call,
@@ -1009,6 +1021,10 @@ extension EVMTradeEngine {
                                         nonceQueue: PendingNonceQueue?) async throws -> SigningPlan {
         try await planOneInchCancel(orders, walletID: walletID, account: account, nonceQueue: nonceQueue)
     }
+
+    /// M5 (17/12/2026): as leituras da base da prova no lote, e a pausa entre elas.
+    static let batchBaseReads = 3
+    static let batchBaseReadPause: Duration = .seconds(2)
 
     static let oneInchAlreadyEnded = kitText("A ordem da 1inch já executou ou já foi encerrada na rede: não há o que cancelar. Nada foi montado. A lista se atualiza na próxima leitura.")
 

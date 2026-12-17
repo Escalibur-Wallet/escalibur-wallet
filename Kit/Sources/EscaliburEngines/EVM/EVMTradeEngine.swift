@@ -1609,13 +1609,22 @@ struct EVMTightMinimumFailure: Error {
     /// exata ao VaultRelayer) contaria a antiga E a nova. A lista e a prova discordando, ou a lista sem resposta: o plano para,
     /// e a tela tenta de novo (`CancelProofReadFailure`, a mesma espera da prova).
     /// A soma aberta do token na CoW (`EVMCoWService.openSellTotal`); no lote, uma vez por volta (FIX 9b).
+    /// Auditoria de 17/12/2026, H1: a lista do dono que nao veio inteira (`CoWOwnerListIncomplete`) e leitura que falhou, nao
+    /// soma: `CancelProofReadFailure` (a espera le de novo), nunca a soma de uma lista pela metade.
     static func openSellTotal(cow: any EVMCoWService, owner: EVMAddress, token: EVMAddress, chain: Chain,
                               shared: OneInchRoundReads?) async throws -> BigUInt {
-        guard let shared else { return try await cow.openSellTotal(owner: owner, sellToken: token, chain: chain) }
-        return try await shared.cowOpenSellTotal(owner: owner, token: token, chain: chain) {
-            try await cow.openSellTotal(owner: owner, sellToken: token, chain: chain)
+        do {
+            guard let shared else { return try await cow.openSellTotal(owner: owner, sellToken: token, chain: chain) }
+            return try await shared.cowOpenSellTotal(owner: owner, token: token, chain: chain) {
+                try await cow.openSellTotal(owner: owner, sellToken: token, chain: chain)
+            }
+        } catch is CoWOwnerListIncomplete {
+            throw CancelProofReadFailure(cowListIncomplete)
         }
     }
+
+    /// H1 (17/12/2026): a lista das ordens do dono na CoW nao veio inteira.
+    static let cowListIncomplete = kitText("A CoW não entregou a lista inteira das suas ordens agora. Nada foi montado. Tente de novo em alguns minutos.")
 
     static func requireOffchainUnlisted(_ uids: [[UInt8]], cow: any EVMCoWService, owner: EVMAddress, chain: Chain,
                                         shared: OneInchRoundReads? = nil) async throws {
