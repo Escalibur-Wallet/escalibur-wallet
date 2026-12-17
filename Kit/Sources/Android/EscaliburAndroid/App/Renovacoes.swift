@@ -81,15 +81,21 @@ enum Renovacoes {
 
     /// Ao travar e ao apagar tudo (`carteira` nil): nada da leitura de antes fica para a pergunta, e a leitura em curso nao
     /// grava. Ao remover uma carteira, so as vencidas dela saem (a leitura em curso ja confere se a carteira existe).
-    static func esquecer(carteira: UUID?) {
+    ///
+    /// `travando` (bug hunt 20): o travar guarda as adiadas ("Agora nao") desta carteira; o apagar tudo as tira.
+    static func esquecer(carteira: UUID?, travando: Bool = false) {
         trava.withLock {
             guard let carteira else {
                 vencidas = []
-                depois = []
-                // Re-auditoria R6: travado, nada das trocas prontas, adiadas ou da ultima conferencia fica na memoria.
+                // Re-auditoria R6: travado, nada das trocas prontas nem da ultima conferencia fica na memoria.
                 trocasProntas = []
-                trocasAdiadas = []
                 ultimaConferencia = nil
+                avisosDeTroca = []
+                if !travando {
+                    depois = []
+                    trocasAdiadas = []
+                    carteiraDosAvisos = nil
+                }
                 geracao += 1
                 return
             }
@@ -171,7 +177,11 @@ enum Renovacoes {
     }
 
     static func adiar(_ id: String) {
-        trava.withLock { _ = depois.insert(id) }
+        let carteira = Sessao.shared.metadata.selectedWalletID
+        trava.withLock {
+            trocarCarteiraDosAvisos(carteira)
+            _ = depois.insert(id)
+        }
     }
 
     // MARK: A pergunta
@@ -238,8 +248,70 @@ enum Renovacoes {
     // MARK: Troca de ordem em curso (M4 partes 2 e 3, 08/12/2026, como no iOS)
 
     nonisolated(unsafe) private static var trocasProntas: [LimitRenewal] = []
+    /// Bug hunt 20: o "Agora nao" vale enquanto o processo vive, para a carteira em que foi dado (o travar nao o desfaz; a
+    /// faixa e os cartoes da lista seguem como a volta). Outra carteira escolhida: as adiadas desta saem.
     nonisolated(unsafe) private static var trocasAdiadas: Set<String> = []
-    nonisolated(unsafe) private static var avisosDeTroca: [String] = []
+    /// Bug hunt 7: um aviso por antiga (a mesma troca lida de novo nao conta duas vezes).
+    nonisolated(unsafe) private static var avisosDeTroca: [(antiga: String, texto: String)] = []
+    /// A carteira das adiadas (`depois`, `trocasAdiadas`) e dos avisos de troca.
+    nonisolated(unsafe) private static var carteiraDosAvisos: UUID?
+    /// Bug hunt 2: uma leitura das trocas em curso.
+    nonisolated(unsafe) private static var lendoTrocas = false
+    /// Build 28, A4: o fim da ultima leitura completa das trocas em curso.
+    nonisolated(unsafe) private static var fimDaLeitura: Date?
+    static var fimDaUltimaLeitura: Date? { trava.withLock { fimDaLeitura } }
+
+    /// Bug hunt 5: quantas trocas da carteira escolhida estao prontas.
+    static func prontasDaCarteira() -> Int {
+        let dona = Sessao.shared.metadata.selectedWalletID
+        return trava.withLock { trocasProntas.filter { $0.walletID == dona }.count }
+    }
+
+    /// Uma leitura das trocas em curso agora (a oferta de remover a autorizacao espera ela terminar).
+    static var lendo: Bool { trava.withLock { lendoTrocas } }
+
+    /// Outra carteira escolhida: as adiadas e os avisos da de antes saem. Chamar com a trava.
+    private static func trocarCarteiraDosAvisos(_ carteira: UUID?) {
+        guard carteira != carteiraDosAvisos else { return }
+        carteiraDosAvisos = carteira
+        depois = []
+        trocasAdiadas = []
+        avisosDeTroca = []
+    }
+
+    /// Bug hunt 7: o aviso de troca que saiu entra uma vez (o mesmo texto de varias trocas vira um aviso so). Chamar com a trava.
+    private static func anotarAviso(_ aviso: String, antiga: String?) {
+        let chave = antiga?.lowercased() ?? aviso
+        avisosDeTroca.removeAll { $0.antiga == chave }
+        avisosDeTroca.append((chave, aviso))
+    }
+
+    /// Bug hunt 2: `ler` para cada item, ate `largura` ao mesmo tempo, na ordem dos itens.
+    static func lerEmParalelo<T: Sendable, R: Sendable>(_ itens: [T], largura: Int, _ ler: @escaping @Sendable (T) async -> R) async -> [R] {
+        await withTaskGroup(of: (Int, R).self) { grupo in
+            var saida = [R?](repeating: nil, count: itens.count)
+            var proximo = 0
+            for _ in 0..<min(max(1, largura), itens.count) {
+                let i = proximo
+                proximo += 1
+                grupo.addTask { (i, await ler(itens[i])) }
+            }
+            while let (i, valor) = await grupo.next() {
+                saida[i] = valor
+                if proximo < itens.count {
+                    let j = proximo
+                    proximo += 1
+                    grupo.addTask { (j, await ler(itens[j])) }
+                }
+            }
+            return saida.compactMap { $0 }
+        }
+    }
+
+    /// Bug hunt 9: a troca desta antiga esta pronta (a prova lida), e nao so em curso.
+    static func estaPronta(antiga: String) -> Bool {
+        trava.withLock { trocasProntas.contains { $0.replacement?.oldOrderID.lowercased() == antiga.lowercased() } }
+    }
 
     /// Grava o registro antes de o cancelamento sair. Recusada (travado, gravacao que falhou), o erro sobe e nada e enviado. A
     /// carteira com passphrase grava como os registros de refazer de sempre, sem aviso do sistema.
@@ -324,14 +396,14 @@ enum Renovacoes {
     /// `motivo` (auditoria de 16/12/2026, F2): a troca tirada SEM criar a ordem nova deixa o aviso persistente (`TrocaSolta`)
     /// na MESMA gravacao que tira o registro; nil so quando a ordem nova saiu (ou o dono desistiu na tela).
     @discardableResult
-    static func esquecerTroca(antiga: String, novas: [String] = [], motivo: String? = nil) -> Bool {
+    static func esquecerTroca(antiga: String, novas: [String] = [], motivo: String? = nil, estado: RenewOldOrderState? = nil) -> Bool {
         trava.withLock { trocasProntas.removeAll { $0.replacement?.oldOrderID == antiga } }
         do {
             try Sessao.shared.alterar { metadata in
                 guard let lista = metadata.limitRenewals else { return }
                 let registro = lista.first { $0.replacement?.oldOrderID.lowercased() == antiga.lowercased() }
                 metadata.limitRenewals = LimitReplacements.finishing(oldOrderID: antiga, newIDs: novas, in: lista)
-                if let motivo, let registro { anotarSolta(registro, motivo: motivo, em: &metadata) }
+                if let motivo, let registro { anotarSolta(registro, motivo: motivo, estado: estado, em: &metadata) }
             }
         } catch {
             if !novas.isEmpty { trava.withLock { _ = trocasJaCriadas.insert(antiga) } }
@@ -346,26 +418,51 @@ enum Renovacoes {
 
     /// O aviso persistente de uma troca que saiu sem a ordem nova (`Metadata.trocasSoltas`): dentro da gravacao de quem tira o
     /// registro. O mesmo registro (a antiga) fica uma vez, com o motivo mais novo.
-    static func anotarSolta(_ registro: LimitRenewal, motivo: String, em metadata: inout Metadata) {
+    static func anotarSolta(_ registro: LimitRenewal, motivo: String, estado: RenewOldOrderState? = nil, em metadata: inout Metadata) {
         guard let antiga = registro.replacement?.oldOrderID.lowercased() else { return }
         var soltas = metadata.trocasSoltas ?? []
         soltas.removeAll { $0.record.replacement?.oldOrderID.lowercased() == antiga }
         // api-kit 23, M4: o estado da antiga pelo veredito do Kit, gravado cru na hora da retirada (nunca deduzido do texto).
-        soltas.append(TrocaSolta(record: registro, motivo: motivo, hora: Date(), oldState: RenewOldOrderState.of(verdict: motivo).rawValue))
-        if soltas.count > 60 { soltas.removeFirst(soltas.count - 60) }
+        // Build 28, A2 e A3: as duas moedas como a lista as mostrava, gravadas com a linha.
+        // Dentro da gravacao (com a trava da sessao): so a copia que esta sendo gravada, nunca `Sessao.shared.metadata`.
+        let rede = Chain.all.first { $0.id == registro.chainID }
+        let lida = metadata
+        soltas.append(TrocaSolta(record: registro, motivo: motivo, hora: Date(), oldState: (estado ?? RenewOldOrderState.of(verdict: motivo)).rawValue,
+                                 venda: rede.flatMap { moedaDaGravacao(registro.sellAssetID, rede: $0, em: lida) },
+                                 compra: rede.flatMap { moedaDaGravacao(registro.buyAssetID, rede: $0, em: lida) }))
+        // Bug hunt 18: ate 200 (antes 60, que tirava a mais velha calada).
+        if soltas.count > 200 { soltas.removeFirst(soltas.count - 200) }
         metadata.trocasSoltas = soltas
+    }
+
+    /// Build 28, A2 e A3: a moeda de um registro, dentro de uma gravacao: a nativa, a da lista, a do dono, a ja trocada, e a que a
+    /// lista de ordens mostrou (o token fora da lista).
+    private static func moedaDaGravacao(_ id: String, rede: Chain, em metadata: Metadata) -> Asset? {
+        if Asset.native(rede).id == id { return .native(rede) }
+        if let listado = TokenRegistry.tokens.first(where: { $0.id == id }) { return listado }
+        if let custom = metadata.customTokens.first(where: { $0.id == id }) { return custom }
+        return metadata.tradedAssets?.first { $0.id == id } ?? Ordens.moedaVista(id, rede: rede)
     }
 
     /// Le a prova de cada troca em curso da carteira escolhida: pronta, entra na pergunta; saiu com aviso, o registro sai e o
     /// aviso fica; esperando, calado. Na abertura destravada (`atualizar`) e ao abrir a lista de ordens.
     static func atualizarTrocas() async {
         guard Sessao.shared.fase == .unlocked, let carteira = Sessao.shared.metadata.selectedWallet, !carteira.isWatchOnly else { return }
+        // Bug hunt 2: uma leitura das trocas por vez; a chamada que chega com outra em curso volta ja (a lista nao espera).
+        guard trava.withLock({ () -> Bool in
+            guard !lendoTrocas else { return false }
+            lendoTrocas = true
+            return true
+        }) else { return }
+        defer { trava.withLock { lendoTrocas = false; fimDaLeitura = Date() } }
+        trava.withLock { trocarCarteiraDosAvisos(carteira.id) }
         var prontas: [LimitRenewal] = []
         let pendentes = LimitReplacements.pending(Sessao.shared.metadata.limitRenewals ?? [], wallet: carteira.id)
         guard !pendentes.isEmpty else {
             trava.withLock { trocasProntas = [] }
             return
         }
+
         // M3 e M1 das ordens (revisao final de 08/12/2026, como no iOS): a prova e o id da ordem nova. Com o id tentado
         // anotado antes do envio, quem responde e a rede (`orderPresence`); sem ele, a ordem aberta igual, contra as ordens
         // da rede do registro LIDAS AGORA (antes vinha a ultima leitura da tela de ordens, vazia na abertura do app). Sem
@@ -402,29 +499,31 @@ enum Renovacoes {
           }
         }
         guard Sessao.shared.fase == .unlocked, Sessao.shared.metadata.selectedWalletID == carteira.id else { return }
-        for registro in pendentes {
+        // Bug hunt 2: cada registro numa leitura propria, 4 ao mesmo tempo (a marca da CoW passada a folga dorme 15 s na
+        // leitura dela, sem segurar as outras).
+        @Sendable func lerUma(_ registro: LimitRenewal) async -> LimitRenewal? {
             // "Renovar todas" em lote (14/12/2026, pedido do dono, como no iOS): a tela do lote aberta cuida das trocas dela;
             // nada e perguntado por cima (a mesma ordem nova nunca e montada pelos dois caminhos ao mesmo tempo). Pentest de
             // 15/12/2026, A8 (como no iOS): antes de tudo, tambem antes de tirar o registro como criado.
-            if let antiga = registro.replacement?.oldOrderID.lowercased(), trava.withLock({ emLote[antiga] != nil }) { continue }
+            if let antiga = registro.replacement?.oldOrderID.lowercased(), trava.withLock({ emLote[antiga] != nil }) { return nil }
             // B4 (como no iOS): a ordem nova ja saiu, o registro sai sem perguntar. C4: com a gravacao recusada, fica lembrada
             // como criada (nunca vira pergunta) e a retirada e tentada de novo na proxima leitura.
             if let antiga = registro.replacement?.oldOrderID,
                trava.withLock({ trocasJaCriadas.contains(antiga) }) || resolvidas.created.contains(antiga) {
                 let saiu = esquecerTroca(antiga: antiga)
                 trava.withLock { if saiu { trocasJaCriadas.remove(antiga) } else { trocasJaCriadas.insert(antiga) } }
-                continue
+                return nil
             }
             // Sem resposta da rede sobre a ordem nova: nada e perguntado nesta leitura.
-            if let antiga = registro.replacement?.oldOrderID, resolvidas.waiting.contains(antiga) { continue }
+            if let antiga = registro.replacement?.oldOrderID, resolvidas.waiting.contains(antiga) { return nil }
             guard let rede = Chain.all.first(where: { $0.id == registro.chainID }), let motor = TradeEngines.engine(for: rede),
-                  let conta = carteira.account(rede) else { continue }
+                  let conta = carteira.account(rede) else { return nil }
             // Pentest de 15/12/2026, N4 (como no iOS): o cancelamento da 1inch do lote que nunca foi transmitido sai ja, sem
             // esperar as 24 h, e so se ainda estiver assim na gravacao (`droppingNeverBroadcast`).
             if let substituicao = registro.replacement, substituicao.cancelBroadcast == false {
                 let envio = SendEngines.engine(for: rede)
                 if let aviso = await CancellationWait.neverBroadcast(registro, now: Date(), status: { await envio?.status($0, chain: rede) }) {
-                    guard Sessao.shared.fase == .unlocked else { continue }
+                    guard Sessao.shared.fase == .unlocked else { return nil }
                     let saiu = (try? Sessao.shared.alterar { metadata -> Bool in
                         let antes = metadata.limitRenewals ?? []
                         let (nova, foram) = LimitReplacements.droppingNeverBroadcast(oldOrderIDs: [substituicao.oldOrderID], wallet: carteira.id,
@@ -440,11 +539,11 @@ enum Renovacoes {
                         return true
                     }) ?? false
                     if saiu {
-                        trava.withLock { avisosDeTroca.append(aviso) }
+                        trava.withLock { anotarAviso(aviso, antiga: substituicao.oldOrderID) }
                         for id in [substituicao.oldOrderID, substituicao.oneInchHash].compactMap({ $0 }) { Ordens.shared.desmarcarCancelando(id) }
                         Eventos.emitir("estado", Data("{}".utf8))
                     }
-                    continue
+                    return nil
                 }
             }
             // A marca do fora da cadeia do lote sem a hora do aceite (`RenewOffchainMarker.step`, a mesma regra do condutor e do
@@ -459,7 +558,7 @@ enum Renovacoes {
                     chainTime: { await motor.acceptanceChainTime() },
                     oneInchStatus: { await envio?.status($0, chain: rede) },
                     sleep: { try? await Task.sleep(for: $0) })
-                guard Sessao.shared.fase == .unlocked else { continue }
+                guard Sessao.shared.fase == .unlocked else { return nil }
                 let antiga = substituicao.oldOrderID
                 switch acao {
                 case .stamp(let hora)?:
@@ -483,27 +582,29 @@ enum Renovacoes {
                         }
                         return true
                     }) ?? false
-                    if convertida { trava.withLock { avisosDeTroca.append(RenewBatchDriver.keptCoW) } }
+                    if convertida { trava.withLock { anotarAviso(RenewBatchDriver.keptCoW, antiga: antiga) } }
                 case .drop(let aviso)?:
                     esquecerTroca(antiga: antiga, motivo: aviso)
-                    trava.withLock { avisosDeTroca.append(aviso) }
+                    trava.withLock { anotarAviso(aviso, antiga: antiga) }
                 case .stillOpen?, .wait?, nil:
                     break
                 }
-                continue
+                return nil
             }
             // G1 do "Renovar todas" (14/12/2026, como no iOS): os registros da 1inch e das gemeas desta rede vao junto, de onde a
             // prova le a faixa e a transacao do cancelamento quando o registro da troca ainda nao as tem.
             switch await CancellationWait.replacementState(registro, engine: motor, account: conta, chain: rede,
                                                            oneInchRecords: registrosUmInch.filter { $0.chainID == rede.id },
                                                            twins: gemeas.filter { $0.chainID == rede.id }) {
-            case .waiting: continue
-            case .ready: prontas.append(registro)
+            case .waiting: return nil
+            case .ready: return registro
             case .gone(let aviso):
                 if let antiga = registro.replacement?.oldOrderID { esquecerTroca(antiga: antiga, motivo: aviso) }
-                trava.withLock { avisosDeTroca.append(aviso) }
+                trava.withLock { anotarAviso(aviso, antiga: registro.replacement?.oldOrderID) }
             }
+            return nil
         }
+        prontas = await lerEmParalelo(pendentes, largura: 4, lerUma).compactMap { $0 }
         guard Sessao.shared.metadata.selectedWalletID == carteira.id else { return }
         trava.withLock { trocasProntas = prontas }
     }
@@ -591,7 +692,9 @@ enum Renovacoes {
     /// aqui: a tela do lote toma as trocas, e fechar sem criar as devolve a pergunta.
     static func adiarTodas(_ antigas: [String]) {
         let ids = Set(antigas.map { $0.lowercased() })
+        let carteira = Sessao.shared.metadata.selectedWalletID
         trava.withLock {
+            trocarCarteiraDosAvisos(carteira)
             for registro in trocasProntas where ids.contains(registro.replacement?.oldOrderID.lowercased() ?? "") {
                 trocasAdiadas.insert(registro.orderID)
             }
@@ -610,11 +713,27 @@ enum Renovacoes {
 
     static func trocaPronta(_ id: String) -> LimitRenewal? { trava.withLock { trocasProntas.first { $0.orderID == id } } }
     /// "Agora nao": pergunta de novo na proxima abertura.
-    static func adiarTroca(_ id: String) { trava.withLock { _ = trocasAdiadas.insert(id) } }
+    static func adiarTroca(_ id: String) {
+        let carteira = Sessao.shared.metadata.selectedWalletID
+        trava.withLock {
+            trocarCarteiraDosAvisos(carteira)
+            _ = trocasAdiadas.insert(id)
+        }
+    }
     static func desistirTroca(_ id: String) {
         guard let antiga = trocaPronta(id)?.replacement?.oldOrderID else { return }
-        esquecerTroca(antiga: antiga)
+        // Bug hunt 18: a desistencia deixa a linha no cartao das que nao foram renovadas (com "Criar de novo"), nunca some calada.
+        // A pergunta so vem com o cancelamento provado na rede: a antiga esta cancelada.
+        esquecerTroca(antiga: antiga, motivo: Textos.t("Você desistiu de criar a ordem nova. A antiga já foi cancelada."), estado: .cancelled)
     }
-    static func avisoDaTroca() -> String? { trava.withLock { avisosDeTroca.first } }
-    static func avisoDaTrocaVisto() { trava.withLock { if !avisosDeTroca.isEmpty { avisosDeTroca.removeFirst() } } }
+    /// Bug hunt 7: um aviso so. Com mais de uma troca que saiu, o resumo, e os cartoes da lista dizem cada uma.
+    static func avisoDaTroca() -> String? {
+        trava.withLock {
+            guard carteiraDosAvisos == Sessao.shared.metadata.selectedWalletID else { return nil }
+            if avisosDeTroca.count > 1 { return preencher(Textos.t("%lld ordens novas não foram criadas. Veja os cartões na lista."), "\(avisosDeTroca.count)") }
+            return avisosDeTroca.first?.texto
+        }
+    }
+    /// "Entendi": todos saem.
+    static func avisoDaTrocaVisto() { trava.withLock { avisosDeTroca = [] } }
 }

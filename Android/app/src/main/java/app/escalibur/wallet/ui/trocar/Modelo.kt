@@ -525,6 +525,8 @@ class RetratoDasOrdens(j: JSONObject) {
     val recriar: JSONObject? = j.optJSONObject("recriar")
     /** As trocas tiradas sem criar a ordem nova (id da antiga, titulo, motivo), ate o dono dispensar. */
     val soltas: List<JSONObject> = j.optJSONArray("soltas")?.objetos() ?: emptyList()
+    /** Bug hunt 5: quantas trocas em curso estao prontas (a prova lida). */
+    val prontas: Int = j.optInt("prontas", 0)
 }
 
 /** O livro das ordens abertas, lido pelo nucleo; uma ordem criada ou cancelada pede leitura nova. */
@@ -536,7 +538,13 @@ object ControleDasOrdens {
         private set
 
     suspend fun ler(inicial: Boolean) {
-        runCatching { retrato = RetratoDasOrdens(Api.objeto("ordens.lista", JSONObject().put("inicial", inicial))) }
+        runCatching {
+            val novo = RetratoDasOrdens(Api.objeto("ordens.lista", JSONObject().put("inicial", inicial)))
+            // Bug hunt 5: a conta das trocas prontas mudou (a leitura delas terminou): a pergunta da abertura le de novo.
+            val antes = retrato?.prontas
+            retrato = novo
+            if (antes != null && antes != novo.prontas) FilaDeRenovacao.trocasConferidas += 1
+        }
     }
 
     /** Sem ir a rede: so o que o livro ja tem (a ordem com cancelamento enviado sai na hora). */
@@ -558,4 +566,7 @@ class LinhaDaAutorizacao(j: JSONObject) {
     val acao: String? = j.opcional("acao")
     /** C3: a volta das ordens abertas que ficaram sem autorizacao (a reducao do USDT em que so o approve(0) entrou). */
     val restaura: Boolean = j.optBoolean("restaura", false)
+    /** Build 28, A4: o simbolo do token e o nome do livro, para a linha discreta da lista de ordens. */
+    val simbolo: String? = j.opcional("simbolo")
+    val livro: String? = j.opcional("livro")
 }

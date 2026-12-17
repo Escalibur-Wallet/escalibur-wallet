@@ -27,7 +27,16 @@ fun RevisaoDaRetirada(id: String, aoSair: () -> Unit = {}) {
 @Composable
 fun RevisaoDaTrocaRetomada(id: String, aoSair: () -> Unit = {}) {
     val controle = remember { ControleDaTroca("retomada") }
-    RevisaoDaTroca(controle, encerra = true, aoSair = aoSair) { it.trabalhar("troca.retomar", JSONObject().put("id", id)) }
+    RevisaoDaTroca(controle, encerra = true, aoSair = aoSair) {
+        // Bug hunt 15: a troca que nao esta mais pronta (outra tela a levou, o lote abriu): diz e rele a pergunta, em vez de
+        // fechar calada.
+        if (!it.trabalhar("troca.retomar", JSONObject().put("id", id))) {
+            app.escalibur.wallet.ui.comp.Avisos.mostrar(t("Esta ordem nova não está mais pronta para criar aqui. A lista de ordens foi lida de novo."),
+                                                        app.escalibur.wallet.ui.comp.Avisos.Tipo.falha)
+            FilaDeRenovacao.trocasConferidas += 1
+            ControleDasOrdens.reler()
+        }
+    }
 }
 
 /** F3b: a troca falhou e a autorizacao exata do plano ficou valendo. Retirar e uma transacao a mais, por escolha. */

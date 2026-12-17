@@ -483,7 +483,8 @@ final class Sessao: @unchecked Sendable {
         }
         Saldos.shared.esquecer()
         Atividade.shared.esquecer()
-        Renovacoes.esquecer(carteira: nil)
+        // Bug hunt 20: o travar guarda o "Agora nao" desta carteira (so os ids das ordens adiadas).
+        Renovacoes.esquecer(carteira: nil, travando: true)
         // Auditoria de 16/12/2026, P3: o "Renovar todas" aberto fecha, e a credencial e os planos dele saem da memoria.
         RenovacaoEmLote.fecharAoTravar()
         PortaDaPassphrase.encerrarFolgas()

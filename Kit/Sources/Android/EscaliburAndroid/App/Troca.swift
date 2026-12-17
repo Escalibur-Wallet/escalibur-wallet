@@ -2856,6 +2856,8 @@ final class Troca: @unchecked Sendable {
               let solta = (metadata.trocasSoltas ?? []).first(where: {
                   $0.record.walletID == carteira && $0.record.replacement?.oldOrderID.lowercased() == id.lowercased()
               }),
+              // FIX 4 do Kit: so com a antiga sabidamente fechada (a lista tambem so mostra o botao assim).
+              Ordens.antigaFechada(solta),
               let moedas = Ordens.moedasDaSolta(solta) else { return nil }
         let (rede, vende, compra) = moedas
         let registro = solta.record
@@ -4016,6 +4018,10 @@ extension Troca {
         case "ordens.dispensarSolta":
             if let id = pedido["id"]?.stringValue { try Ordens.dispensarSolta(id) }
             return try Nucleo.json(Ordens.shared.retrato())
+        case "ordens.dispensarSoltas":
+            // Build 28, A2: "Dispensar todas": as linhas desta carteira que a tela mostrava (os ids), numa gravacao so.
+            try Ordens.dispensarSoltas((pedido["ids"]?.arrayValue ?? []).compactMap(\.stringValue))
+            return try Nucleo.json(Ordens.shared.retrato())
         case "ordens.esquecerSobra":
             if let id = pedido["id"]?.stringValue { Ordens.shared.esquecerSobra(id) }
             return try Nucleo.json(Ordens.shared.retrato())
@@ -4094,37 +4100,6 @@ extension Troca {
         case "ordens.adiarTrocasDoLote":
             // A pergunta do lote, so o "Agora nao" (16/12/2026): todas saem da pergunta desta abertura.
             Renovacoes.adiarTodas((pedido["antigas"]?.arrayValue ?? []).compactMap(\.stringValue))
-            return try Nucleo.json(Renovacoes.Perguntas(pergunta: Renovacoes.pergunta(), troca: Renovacoes.perguntaDaTroca(),
-                                                        avisoDaTroca: Renovacoes.avisoDaTroca()))
-        case "ordens.pararEsperaDasTrocas":
-            // A lista de ordens saiu da tela: a espera do "Renovar todas" para. A abertura seguinte retoma pela pergunta.
-            travaDaEspera.withLock { esperaDasTrocas += 1 }
-            return try Nucleo.json(["ok": true])
-        case "ordens.esperarTrocas":
-            // "Renovar todas" (M4, como no iOS): UMA espera para todos os cancelamentos da fase A, a maior da rede, conferindo
-            // a cada 15 s; depois a pergunta, uma por ordem (fase B). Se o app morrer aqui, a abertura seguinte retoma.
-            // B4 (revisao final de 08/12/2026): cada espera tem um numero; "ordens.pararEsperaDasTrocas" (a lista de ordens saiu
-            // da tela) ou uma espera nova encerram a de antes, que ficava conferindo a rede por ate 40 minutos sem tela.
-            let minha = travaDaEspera.withLock { () -> Int in
-                esperaDasTrocas += 1
-                return esperaDasTrocas
-            }
-            Nucleo.esperarSemErro {
-                let pendentesAntes = Sessao.shared.metadata.selectedWalletID.map {
-                    LimitReplacements.pending(Sessao.shared.metadata.limitRenewals ?? [], wallet: $0)
-                } ?? []
-                let minutos = pendentesAntes.compactMap { registro in Chain.all.first { $0.id == registro.chainID } }
-                    .map { OneInchFinality.waitMinutes($0).high }.max() ?? 0
-                let prazo = Date().addingTimeInterval(TimeInterval(minutos * 60 + 120))
-                while Date() < prazo, travaDaEspera.withLock({ esperaDasTrocas == minha }) {
-                    await Renovacoes.atualizarTrocas()
-                    guard let carteira = Sessao.shared.metadata.selectedWalletID else { return }
-                    let pendentes = LimitReplacements.pending(Sessao.shared.metadata.limitRenewals ?? [], wallet: carteira)
-                    if pendentes.allSatisfy({ Renovacoes.trocaPronta($0.orderID) != nil }) { return }
-                    // De 1 em 1 segundo, para parar logo quando a lista sai da tela; a rede continua a cada 15 s.
-                    for _ in 0..<15 where travaDaEspera.withLock({ esperaDasTrocas == minha }) { try? await Task.sleep(for: .seconds(1)) }
-                }
-            }
             return try Nucleo.json(Renovacoes.Perguntas(pergunta: Renovacoes.pergunta(), troca: Renovacoes.perguntaDaTroca(),
                                                         avisoDaTroca: Renovacoes.avisoDaTroca()))
         case "troca.retomar":
@@ -4213,9 +4188,6 @@ extension Troca {
 
     private static let contagem = NSLock()
     nonisolated(unsafe) private static var ultimoNumero = 0
-    /// A espera do "Renovar todas" em curso (B4): o numero dela; outro numero, e ela para.
-    private static let travaDaEspera = NSLock()
-    nonisolated(unsafe) private static var esperaDasTrocas = 0
 
     /// A etapa mudou no meio de uma chamada longa (montando, transmitindo): a interface fica
     /// sabendo sem esperar a resposta.

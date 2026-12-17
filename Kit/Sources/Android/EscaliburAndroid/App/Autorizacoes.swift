@@ -18,6 +18,13 @@ enum Autorizacoes {
         var acao: String? = nil
         /// C3: a volta das ordens abertas sem autorizacao (o cartao "As ordens abertas ficaram sem autorizacao.").
         var restaura = false
+        /// Build 28, A4: a linha discreta da lista de ordens ("SHIB (1inch, CoW)"): o simbolo do token e o nome do livro; e a
+        /// rede, o token e o livro, para nunca oferecer a remocao com uma troca em curso nele.
+        var simbolo: String? = nil
+        var livro: String? = nil
+        var rede: String? = nil
+        var ativo: String? = nil
+        var venue: String? = nil
     }
 
     private static let trava = NSLock()

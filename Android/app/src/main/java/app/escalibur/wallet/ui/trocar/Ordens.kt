@@ -91,8 +91,6 @@ import java.util.Date
  */
 @Composable
 fun OrdensAbertas(soComOrdens: Boolean, modifier: Modifier = Modifier) {
-    // A lista saiu da tela: a espera do "Renovar todas" para (revisao final de 08/12/2026, como no iOS).
-    DisposableEffect(Unit) { onDispose { FilaDeRenovacao.pararEspera() } }
     val dono = LocalLifecycleOwner.current
     val carteira = App.estado.carteira?.id
     var visiveis by remember(carteira) { mutableIntStateOf(10) }
@@ -137,8 +135,16 @@ fun OrdensAbertas(soComOrdens: Boolean, modifier: Modifier = Modifier) {
         o?.soltas?.forEach { solta ->
             Cartao(Modifier.fillMaxWidth()) {
                 Text(t("A ordem nova não foi criada"), style = estilo(Tipo.linha), color = Paleta.tinta)
-                Text(solta.optString("titulo"), style = estilo(Tipo.nota), color = Paleta.tintaSuave, modifier = Modifier.padding(top = Espaco.xxs))
+                // Build 28, A3: as logos e o simbolo das moedas, como a linha da lista de ordens abertas (o token fora da lista tambem).
+                Row(Modifier.padding(top = Espaco.xxs), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
+                    val vende = solta.optJSONObject("vende")?.let(::AtivoDaTroca)
+                    val compra = solta.optJSONObject("compra")?.let(::AtivoDaTroca)
+                    if (vende != null) LogosDoPar(vende, compra, vende.rede, vende.redeCoingecko)
+                    Text(solta.optString("titulo"), style = estilo(Tipo.nota), color = Paleta.tintaSuave, modifier = Modifier.weight(1f))
+                }
                 Text(solta.optString("motivo"), style = estilo(Tipo.nota), color = Paleta.cautela, modifier = Modifier.padding(top = Espaco.xxs))
+                // FIX 4 do Kit (como no iOS): sem a antiga sabidamente fechada, a nota de conferir, e so "Dispensar".
+                solta.opcional("confira")?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave, modifier = Modifier.padding(top = Espaco.xxs)) }
                 if (o?.podeAssinar == true && solta.optBoolean("criarDeNovo")) {
                     BotaoSecundario(t("Criar de novo"), Modifier.fillMaxWidth().padding(top = Espaco.sm), sobreCartao = true) {
                         val id = solta.optString("id")
@@ -153,10 +159,15 @@ fun OrdensAbertas(soComOrdens: Boolean, modifier: Modifier = Modifier) {
                 }
             }
         }
-        // Item 4 (08/12/2026, como no iOS): a autorizacao ao livro que sobrou depois de uma ordem sair da lista.
-        val escopoDaSobra = rememberCoroutineScope()
-        o?.sobras?.forEach { sobra ->
-            CartaoDaAutorizacaoQueFicou(sobra) { escopoDaSobra.launch { runCatching { Api.objeto("ordens.esquecerSobra", JSONObject().put("id", sobra.id)) } } }
+        // Build 28, A2: com mais de uma, dispensar todas de uma vez (as que a tela mostra).
+        if (quantasSoltas > 1) {
+            BotaoTerciario(t("Dispensar todas"), Modifier.fillMaxWidth()) {
+                val ids = JSONArray((o?.soltas ?: emptyList()).map { it.optString("id") })
+                escopoDaSolta.launch {
+                    runCatching { Api.objeto("ordens.dispensarSoltas", JSONObject().put("ids", ids)) }
+                    ControleDasOrdens.reler()
+                }
+            }
         }
         when {
             o == null || o.carregando -> Row(Modifier.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically,
@@ -198,6 +209,10 @@ fun OrdensAbertas(soComOrdens: Boolean, modifier: Modifier = Modifier) {
                 }
             }
         }
+        // Build 28, A4 (item 4 de 08/12/2026): a autorizacao ao livro acima das ordens abertas, numa linha discreta no fim da
+        // secao, "Autorizações acima das suas ordens: SHIB (1inch, CoW)". O toque abre a folha com a reducao ou a remocao de cada.
+        // O nucleo so a manda com nada em curso naquele token e livro.
+        o?.sobras?.takeIf { it.isNotEmpty() }?.let { sobras -> LinhaDasSobras(sobras) }
     }
     // A ordem so da 1inch: a folha pergunta se a CoW negocia o par, e o "Criar também na CoW" aparece quando a resposta chega.
     LaunchedEffect(detalhe?.id) {
@@ -521,7 +536,9 @@ fun PerguntaDasVencidas() {
     LaunchedEffect(App.estado.carteira?.id, Ciclo.vinda, FilaDeRenovacao.trocasConferidas) {
         // Depois da carteira aparecer: a folha por cima da tela que ainda carrega assustava.
         delay(900)
-        ler(runCatching { Api.objeto("ordens.vencidas") }.getOrNull())
+        val nova = runCatching { Api.objeto("ordens.vencidas") }.getOrNull()
+        // Bug hunt 15: a releitura nunca troca a pergunta ou o aviso que o dono tem aberto; so as respostas dele (`trocar`).
+        if (pergunta == null && troca == null && avisoDaTroca == null && lote == null) ler(nova)
     }
     fun trocar(metodo: String, id: String = "") {
         escopo.launch { ler(runCatching { Api.objeto(metodo, JSONObject().put("id", id)) }.getOrNull()) }
@@ -625,6 +642,34 @@ fun PerguntaDasVencidas() {
             }
             p.opcional("mais")?.let {
                 Text(it, style = estilo(Tipo.nota), color = Paleta.tintaApagada, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+/**
+ * Build 28, A4: a linha discreta das autorizacoes acima das ordens abertas, agrupada por token ("SHIB (1inch, CoW)"), que
+ * abre a folha com o cartao de cada uma (reduzir ou remover, a revisao de sempre).
+ */
+@Composable
+private fun LinhaDasSobras(sobras: List<LinhaDaAutorizacao>) {
+    var aberta by remember { mutableStateOf(false) }
+    val escopo = rememberCoroutineScope()
+    val porToken = sobras.groupBy { it.simbolo ?: "" }.map { (simbolo, linhas) ->
+        val livros = linhas.mapNotNull { it.livro }.distinct().sorted().joinToString(", ")
+        if (simbolo.isEmpty()) livros else if (livros.isEmpty()) simbolo else "$simbolo ($livros)"
+    }.filter { it.isNotEmpty() }
+    Text(t("Autorizações acima das suas ordens: %@", porToken.joinToString("; ")), style = estilo(Tipo.nota), color = Paleta.tintaSuave,
+         modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { aberta = true }.padding(vertical = Espaco.sm))
+    if (aberta) {
+        Folha(t("Autorizações acima das suas ordens"), aoFechar = { aberta = false }) { _ ->
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Espaco.margem).padding(bottom = Espaco.md)) {
+                for (sobra in sobras) {
+                    CartaoDaAutorizacaoQueFicou(sobra) {
+                        aberta = false
+                        escopo.launch { runCatching { Api.objeto("ordens.esquecerSobra", JSONObject().put("id", sobra.id)) } }
+                    }
+                }
             }
         }
     }

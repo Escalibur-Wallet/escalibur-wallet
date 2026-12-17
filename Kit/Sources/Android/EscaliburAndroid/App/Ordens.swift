@@ -46,6 +46,8 @@ final class Ordens: @unchecked Sendable {
     private var semResposta: [Chain] = []
     /// A lista da 1inch nao respondeu na ultima leitura: as ordens dela assinadas fora deste aparelho podem faltar.
     private var umInchSemRespostaAgora = false
+    /// Build 28 (FIX 4 do Kit, como no iOS): as redes cuja lista da 1inch falhou na ultima leitura.
+    private var umInchFalhouAgora = Set<String>()
     /// As ordens assinadas que a CoW disse ter recusado: a lista dela nao as mostra, e o cancelamento
     /// na cadeia precisa delas (auditoria de 03/11/2026).
     private var assinadas: [String: OpenOrder] = [:]
@@ -174,11 +176,17 @@ final class Ordens: @unchecked Sendable {
         }
     }
 
+    /// Build 28, A5: o cancelamento desta ordem saiu ha menos de 10 minutos e ainda confirma.
+    func estaCancelando(_ id: String) -> Bool { trava.withLock { cancelandoAgora(id) || cancelandoAgora(id.lowercased()) } }
+
     /// O cancelamento falhou na rede: a ordem continua viva e volta a aparecer.
     func desmarcarCancelando(_ id: String) {
         trava.withLock {
-            cancelando[id] = nil
-            transacoesDeCancelamento[id] = nil
+            // Build 28: a UID que o Kit devolve pode vir em outra caixa que a marca (bug hunt 9): qualquer caixa sai.
+            for chave in Set(cancelando.keys).union(transacoesDeCancelamento.keys) where chave.lowercased() == id.lowercased() {
+                cancelando[chave] = nil
+                transacoesDeCancelamento[chave] = nil
+            }
         }
     }
 
@@ -537,11 +545,19 @@ final class Ordens: @unchecked Sendable {
             guard carteiraID == carteira.id else { return nil }
             let antesDoFim = presos()
             ordens = lidas
+            // A3: as moedas que esta leitura mostrou.
+            travaDasMoedas.withLock {
+                for ordem in lidas {
+                    if let venda = ordem.sell { moedasVistas[Self.chaveDaMoeda(ordem.sellAssetID, rede: ordem.chain.id)] = venda }
+                    if let compra = ordem.buy { moedasVistas[Self.chaveDaMoeda(ordem.buyAssetID, rede: ordem.chain.id)] = compra }
+                }
+            }
             lidaUmaVez = true
             falha = nil
             terminadas += novasTerminadas
             semResposta = falharam.sorted { (posicao[$0.id] ?? .max) < (posicao[$1.id] ?? .max) }
             umInchSemRespostaAgora = umInchSemResposta
+            umInchFalhouAgora = Set(leituras.filter { $0.1.oneInchListFailed }.map(\.0.id))
             // M3 e L7 (como no iOS): as redes que nao responderam, e a rede em que a carteira usa a 1inch e a lista dela nunca
             // respondeu nesta sessao, contam como nao lidas.
             let usaUmInch = carteira.oneInchChains ?? []
@@ -566,21 +582,80 @@ final class Ordens: @unchecked Sendable {
             let livro = saiu.venue == .oneInch ? OneInchProtocol.router : CoWProtocol.vaultRelayer
             let aberto = SignedOrders.openTotal(TradeAllowance(asset: venda, spender: livro, spenderName: "", amount: 0), orders: lidas)
             if let sobra = await motor.limitAllowanceLeft(account: conta, sell: venda, venue: saiu.venue, openTotal: aberto),
-               let linha = Autorizacoes.guardar(sobra, rede: saiu.chain, ordens: lidas) { achadas.append(linha) }
+               var linha = Autorizacoes.guardar(sobra, rede: saiu.chain, ordens: lidas) {
+                linha.simbolo = venda.symbol
+                linha.livro = saiu.venue == .oneInch ? Textos.t("1inch") : Textos.t("CoW")
+                linha.rede = saiu.chain.id
+                linha.ativo = venda.id
+                linha.venue = (saiu.venue == .oneInch ? LimitOrderVenue.oneInch : .cow).rawValue
+                achadas.append(linha)
+            }
         }
         trava.withLock {
             guard carteiraID == carteira.id else { return }
-            sobras += achadas.filter { nova in !sobras.contains { $0.id == nova.id } }
+            let agora = Date()
+            for nova in achadas where !sobras.contains(where: { $0.id == nova.id }) {
+                sobras.append(nova)
+                sobraAchadaEm[nova.id] = agora
+            }
         }
-        // M4: abrir a lista de ordens tambem confere as trocas em curso (a pergunta vem pela mesma da abertura).
-        await Renovacoes.atualizarTrocas()
+        // M4: abrir a lista de ordens tambem confere as trocas em curso (a pergunta vem pela mesma da abertura). Bug hunt 2: sem
+        // esperar (a prova de cada troca pode levar segundos); a leitura seguinte da lista ve o que ela achou.
+        if Sessao.shared.fase == .unlocked { Task { await Renovacoes.atualizarTrocas() } }
     }
 
     /// Item 4: as autorizacoes que sobraram depois de uma ordem sair da lista (o cartao da tela de ordens).
     private var sobras: [Autorizacoes.Linha] = []
+    /// Build 28, A4: quando cada sobra foi achada; so aparece depois de uma leitura das trocas em curso terminada depois disto.
+    private var sobraAchadaEm: [String: Date] = [:]
+    /// Build 28, A3: as moedas que a lista de ordens mostrou (o token fora da lista tambem), por rede e id. A linha do lote, do
+    /// resumo e do cartao das que nao foram renovadas mostra a mesma moeda depois que a ordem sai da lista.
+    /// Numa trava propria, que nunca chama outra: a gravacao (`Sessao.alterar`, com a trava da sessao) le daqui sem inverter
+    /// a ordem das travas (a da lista le a sessao por dentro).
+    private var moedasVistas: [String: Asset] = [:]
+    private let travaDasMoedas = NSLock()
+
+    private static func chaveDaMoeda(_ id: String, rede: String) -> String { rede + "|" + id.lowercased() }
+
+    /// A moeda que a lista de ordens mostrou com este id nesta rede, nesta abertura do app.
+    static func moedaVista(_ id: String, rede: Chain) -> Asset? {
+        shared.travaDasMoedas.withLock { shared.moedasVistas[chaveDaMoeda(id, rede: rede.id)] }
+    }
+
+    /// Build 28, A4: a oferta de reduzir ou remover so com nada em curso naquele token e livro: nem troca pendente (a ordem nova
+    /// que ainda vai sair usa a autorizacao), nem linha no cartao das que nao foram renovadas, nem o lote aberto, e so depois de
+    /// uma leitura das trocas terminada depois de a sobra ser achada.
+    private static func sobrasLivres(_ todas: [Autorizacoes.Linha], achadas: [String: Date]) -> [Autorizacoes.Linha] {
+        guard !todas.isEmpty, !RenovacaoEmLote.aberto else { return [] }
+        let metadata = Sessao.shared.metadata
+        guard let carteira = metadata.selectedWalletID else { return [] }
+        let leitura = Renovacoes.fimDaUltimaLeitura
+        let pendentes = LimitReplacements.pending(metadata.limitRenewals ?? [], wallet: carteira)
+        let soltas = (metadata.trocasSoltas ?? []).filter { $0.record.walletID == carteira }.map(\.record)
+        func livros(_ registro: LimitRenewal) -> Set<String> {
+            var saida = Set<String>()
+            for livro in [registro.venue ?? .cow, registro.replacement?.oldVenue ?? .cow] {
+                if livro == .both { saida.formUnion(["cow", "oneInch"]) } else { saida.insert(livro.rawValue) }
+            }
+            return saida
+        }
+        return todas.filter { sobra in
+            guard let achada = achadas[sobra.id], let leitura, leitura > achada else { return false }
+            guard let rede = sobra.rede, let ativo = sobra.ativo?.lowercased(), let venue = sobra.venue else { return true }
+            let emUso = (pendentes + soltas).contains { registro in
+                registro.chainID == rede && registro.sellAssetID.lowercased() == ativo && livros(registro).contains(venue)
+            }
+            return !emUso
+        }
+    }
 
     /// O dono abriu a reducao de uma delas: o cartao sai.
-    func esquecerSobra(_ id: String) { trava.withLock { sobras.removeAll { $0.id == id } } }
+    func esquecerSobra(_ id: String) {
+        trava.withLock {
+            sobras.removeAll { $0.id == id }
+            sobraAchadaEm[id] = nil
+        }
+    }
 
     // MARK: O retrato
 
@@ -684,15 +759,22 @@ final class Ordens: @unchecked Sendable {
         var recriar: RenovacaoEmLote.Recriar? = nil
         /// Item 10 da API do Kit: as trocas tiradas sem criar a ordem nova, com o motivo, ate o dono dispensar.
         var soltas: [Solta] = []
+        /// Bug hunt 5: quantas trocas em curso desta carteira estao prontas (a prova lida).
+        var prontas = 0
     }
 
     struct Solta: Encodable {
         let id: String
         let titulo: String
         let motivo: String
+        /// A3: as duas moedas da linha (logo e simbolo), como a lista de ordens as mostrava.
+        var vende: Troca.Estado.Ativo? = nil
+        var compra: Troca.Estado.Ativo? = nil
         /// "Criar de novo" (build 27, 17/12/2026, como no iOS): o registro guarda o par, o valor, o minimo, o prazo e os livros,
         /// e as duas moedas sao conhecidas (`Troca.criarDeNovo`).
         var criarDeNovo = false
+        /// FIX 4 do Kit: a antiga pode continuar aberta: a nota, e so "Dispensar".
+        var confira: String? = nil
     }
 
     /// A rede e as duas moedas de uma troca solta, como a lista de ordens as resolve. nil: alguma desconhecida, ou nada a vender.
@@ -700,10 +782,16 @@ final class Ordens: @unchecked Sendable {
         let registro = solta.record
         guard !registro.amountIn.isZero, !registro.minimumOut.isZero,
               let rede = Chain.all.first(where: { $0.id == registro.chainID }),
-              let vende = resolver(registro.sellAssetID, listado: TokenRegistry.tokens.first { $0.id == registro.sellAssetID }, rede: rede),
-              let compra = resolver(registro.buyAssetID, listado: TokenRegistry.tokens.first { $0.id == registro.buyAssetID }, rede: rede)
+              let vende = moedaDaSolta(registro.sellAssetID, gravada: solta.venda, rede: rede),
+              let compra = moedaDaSolta(registro.buyAssetID, gravada: solta.compra, rede: rede)
         else { return nil }
         return (rede, vende, compra)
+    }
+
+    /// A moeda de uma troca solta: a gravada com ela (build 28; so com o mesmo id e a mesma rede), senao a que a lista resolve.
+    private static func moedaDaSolta(_ id: String, gravada: Asset?, rede: Chain) -> Asset? {
+        if let gravada, gravada.id.lowercased() == id.lowercased(), gravada.chain?.id == rede.id { return gravada }
+        return RenovacaoEmLote.ativoDoRegistro(id, rede: rede)
     }
 
     /// As trocas soltas da carteira escolhida (`Metadata.trocasSoltas`), da mais nova para a mais antiga.
@@ -712,8 +800,42 @@ final class Ordens: @unchecked Sendable {
         guard let carteira = metadata.selectedWalletID else { return [] }
         return (metadata.trocasSoltas ?? []).filter { $0.record.walletID == carteira }.sorted { $0.hora > $1.hora }.compactMap { solta in
             guard let antiga = solta.record.replacement?.oldOrderID.lowercased() else { return nil }
-            return Solta(id: antiga, titulo: RenovacaoEmLote.tituloDaTroca(solta.record), motivo: solta.motivo,
-                         criarDeNovo: moedasDaSolta(solta) != nil)
+            let moedas = moedasDaSolta(solta)
+            // FIX 4 do Kit: "Criar de novo" so com a antiga sabidamente fechada; senao, a nota de conferir, e so "Dispensar".
+            let fechada = antigaFechada(solta)
+            return Solta(id: antiga, titulo: moedas.map { RenovacaoEmLote.tituloDaTroca(solta.record, venda: $0.1, compra: $0.2) }
+                             ?? RenovacaoEmLote.tituloDaTroca(solta.record),
+                         motivo: solta.motivo, vende: moedas.map { Troca.dto($0.1) }, compra: moedas.map { Troca.dto($0.2) },
+                         criarDeNovo: moedas != nil && fechada,
+                         confira: fechada ? nil : Textos.t("Confira em Ordens abertas: a ordem antiga pode continuar aberta."))
+        }
+    }
+
+    /// Build 28 (FIX 4 do Kit, como no iOS): a antiga de uma troca solta esta sabidamente fechada: o estado gravado diz
+    /// cancelada ou encerrada, ou a leitura de agora desta carteira, com a rede lida (e a lista da 1inch, na antiga da 1inch ou
+    /// do par), nao mostra nem a antiga nem a irma dela. Senao, "Criar de novo" nao aparece (a antiga pode continuar aberta).
+    static func antigaFechada(_ solta: TrocaSolta) -> Bool {
+        if let estado = solta.oldState, estado == RenewOldOrderState.cancelled.rawValue || estado == RenewOldOrderState.ended.rawValue { return true }
+        let registro = solta.record
+        guard let troca = registro.replacement else { return false }
+        let ids = Set([troca.oldOrderID, troca.oneInchHash].compactMap { $0?.lowercased() })
+        let comUmInch = troca.oldVenue != .cow || troca.oneInchHash != nil
+        return shared.trava.withLock {
+            guard shared.carteiraID == registro.walletID, shared.lidaUmaVez, let lidas = shared.ordens,
+                  shared.naoLidasDesde[registro.chainID] == nil, !(comUmInch && shared.umInchFalhouAgora.contains(registro.chainID)) else { return false }
+            return !lidas.contains { ordem in
+                ordem.chain.id == registro.chainID && (ids.contains(ordem.id.lowercased()) || ids.contains(ordem.siblingID?.lowercased() ?? "\u{0}"))
+            }
+        }
+    }
+
+    /// Build 28, A2: "Dispensar todas": as linhas que a tela mostrava, da carteira escolhida.
+    static func dispensarSoltas(_ ids: [String]) throws {
+        let baixos = Set(ids.map { $0.lowercased() })
+        guard !baixos.isEmpty, let carteira = Sessao.shared.metadata.selectedWalletID else { return }
+        try Sessao.shared.alterar { metadata in
+            metadata.trocasSoltas?.removeAll { $0.record.walletID == carteira && baixos.contains($0.record.replacement?.oldOrderID.lowercased() ?? "") }
+            if metadata.trocasSoltas?.isEmpty == true { metadata.trocasSoltas = nil }
         }
     }
 
@@ -749,6 +871,9 @@ final class Ordens: @unchecked Sendable {
         // Fora da trava da lista: a faixa le os registros da sessao e a tela do lote.
         retrato.recriar = retrato.podeAssinar ? RenovacaoEmLote.faixa() : nil
         retrato.soltas = Self.soltas()
+        retrato.sobras = Self.sobrasLivres(retrato.sobras, achadas: trava.withLock { sobraAchadaEm })
+        // Bug hunt 5: as trocas prontas (a prova lida): a tela pergunta de novo quando a conta muda.
+        retrato.prontas = Renovacoes.prontasDaCarteira()
         return retrato
     }
 

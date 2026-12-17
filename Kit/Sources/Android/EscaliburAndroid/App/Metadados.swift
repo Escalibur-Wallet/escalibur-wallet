@@ -419,4 +419,8 @@ struct TrocaSolta: Codable, Equatable {
     let hora: Date
     /// api-kit 23, M4: `RenewOldOrderState` cru (cancelled/open/ended/unknown); ausente nas gravadas antes (unknown).
     var oldState: String? = nil
+    /// Build 28, A2 e A3: as duas moedas como a lista de ordens as mostrava na hora da retirada (o token fora da lista tambem),
+    /// para "Criar de novo" e para a linha do cartao. Ausentes nas gravadas antes.
+    var venda: Asset? = nil
+    var compra: Asset? = nil
 }

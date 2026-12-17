@@ -277,22 +277,8 @@ object FilaDeRenovacao {
     private class Passo(val ordem: String, val renovar: Boolean)
     private val fila = ArrayDeque<Passo>()
     private var livro = "cow"
-    /** M4 (como no iOS): o "Renovar todas" em curso; terminada a fase A, UMA espera e as perguntas da fase B. */
-    private var renovando = false
-    /** Muda quando a espera da fase B termina: a pergunta da abertura le de novo. */
+    /** Muda quando as trocas prontas mudam (a leitura da lista, o lote fechado): a pergunta da abertura le de novo. */
     var trocasConferidas by mutableIntStateOf(0)
-
-    /** Nas gemeas, a da 1inch e cancelada antes numa revisao propria; a da CoW sai na revisao da renovacao, como no iOS. */
-    fun comecar(ordens: List<Renovavel>, livroEscolhido: String) {
-        fila.clear()
-        for (r in ordens) {
-            r.cancelarAntes?.let { fila.addLast(Passo(it, renovar = false)) }
-            fila.addLast(Passo(r.ordem, renovar = true))
-        }
-        livro = livroEscolhido
-        renovando = true
-        proxima(atraso = false)
-    }
 
     /** Cancelar uma ordem, ou as gemeas uma depois da outra (a da 1inch primeiro): uma revisao para cada. */
     fun cancelar(ordens: List<String>) {
@@ -301,16 +287,7 @@ object FilaDeRenovacao {
     }
 
     fun proxima(atraso: Boolean = true) {
-        val passo = fila.removeFirstOrNull() ?: run {
-            if (renovando) {
-                renovando = false
-                CoroutineScope(Dispatchers.IO).launch {
-                    runCatching { Api.objeto("ordens.esperarTrocas") }
-                    trocasConferidas += 1
-                }
-            }
-            return
-        }
+        val passo = fila.removeFirstOrNull() ?: return
         val escolhido = livro
         CoroutineScope(Dispatchers.Main).launch {
             // Uma tela por cima da outra que sai derruba a segunda, como no iOS.
@@ -320,15 +297,7 @@ object FilaDeRenovacao {
         }
     }
 
-    fun parar() { fila.clear(); renovando = false }
-
-    /**
-     * A lista de ordens saiu da tela (revisao final de 08/12/2026, como no iOS): a espera do "Renovar todas" para no nucleo. Ela
-     * ficava conferindo a rede por ate 40 minutos sem tela nenhuma. A abertura seguinte retoma pela pergunta.
-     */
-    fun pararEspera() {
-        CoroutineScope(Dispatchers.IO).launch { runCatching { Api.objeto("ordens.pararEsperaDasTrocas") } }
-    }
+    fun parar() { fila.clear() }
 }
 
 @Composable

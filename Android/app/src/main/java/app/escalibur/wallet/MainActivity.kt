@@ -178,6 +178,10 @@ class MainActivity : ComponentActivity() {
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
         Ciclo.foiParaSegundoPlano()
+        // Bug hunt 14: o lote aberto armou o aviso "Falta criar a ordem nova" agora (no nucleo, ao ir para o fundo): a
+        // checagem do segundo plano entra na agenda, senao o aviso so sairia quando outro ajuste a ligasse.
+        val contexto = applicationContext
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { runCatching { Vigia.atualizarAgenda(contexto) } }
         super.onStop()
     }
 

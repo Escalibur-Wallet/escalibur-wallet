@@ -351,7 +351,8 @@ object Vigia {
             "ordens" to "gemea1inchEncerrada" -> t("A ordem da 1inch foi encerrada na rede") to t("Ela executou, ou foi cancelada fora deste app. A outra ordem do par, na CoW, ainda vale. Abra a Escalibur para conferir.")
             "ordens" to "prazo" -> t("O prazo de uma ordem limite acabou") to t("Abra a Escalibur: se ainda faltar vender, o app pergunta se refaz com o mesmo preço.")
             // A edicao ou renovacao interrompida (o `scheduleEditReminder` do iPhone): sem ativo nem valor.
-            "ordens" to "edicaoPendente" -> t("Falta criar a ordem nova") to t("A ordem antiga já foi cancelada e a nova ainda não existe. Abra a Escalibur para criar.")
+            // Bug hunt 14: neutro (o aviso e armado antes de a rede provar o cancelamento).
+            "ordens" to "edicaoPendente" -> t("Falta criar a ordem nova") to t("Uma ordem que você estava renovando ou mudando ainda não tem a nova. Abra a Escalibur para conferir e criar.")
             "ordens" to "vence24h" -> t("Sua ordem limite vence em 24 horas") to t("Se ela ainda não executou, abra a Escalibur para ver ou mudar o preço.")
             "pontes" to "chegou" -> t("Sua ponte chegou") to t("Conferido na %@. Abra a Escalibur para ver.", aviso.optString("rede"))
             else -> t("Escalibur Wallet") to t("Abra a Escalibur para ver.")

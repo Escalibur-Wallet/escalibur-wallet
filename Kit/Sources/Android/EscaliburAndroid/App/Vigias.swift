@@ -934,8 +934,9 @@ enum VigiaDeOrdens {
                 tiradas = antes - (arquivo.notices?.count ?? 0) - edicoes
             }
             // A etiqueta sorteada e a do fim do prazo (o formato fechado do canal); o texto e o da edicao pendente.
-            for _ in 0..<edicoes {
-                if let base = avisoDeOrdem("prazo") { saida.append(Aviso(id: base.id, canal: base.canal, tipo: "edicaoPendente", ordem: "1")) }
+            // Bug hunt 14: uma notificacao por conferencia, por mais trocas que venceram juntas (o lote arma uma por antiga).
+            if edicoes > 0, let base = avisoDeOrdem("prazo") {
+                saida.append(Aviso(id: base.id, canal: base.canal, tipo: "edicaoPendente", ordem: "1"))
             }
             saida += (0..<max(tiradas, 0)).compactMap { _ in avisoDeOrdem("prazo") }
         }
