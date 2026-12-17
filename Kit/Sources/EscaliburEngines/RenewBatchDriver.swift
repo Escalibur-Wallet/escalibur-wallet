@@ -426,7 +426,29 @@ public struct RenewCreateReport: Sendable {
 
 // MARK: O condutor
 
+/// As provas ja lidas como prontas nesta rodada (a passada da espera), pela antiga minuscula: a montagem logo depois nao le de
+/// novo o que acabou de ler (a retomada de 7 registros levava mais de 30 s lendo cada prova duas vezes, 16/12/2026). O motor
+/// continua lendo a prova ao montar cada ordem nova (`replacingCoWCancel` / `replacingOneInchCancel`).
+public actor RenewReadyMemo {
+    private var seen: [String: Date] = [:]
+    public init() {}
+    func note(_ olds: [String], at: Date) { for old in olds { seen[old.lowercased()] = at } }
+    func fresh(_ old: String, now: Date, within: TimeInterval) -> Bool {
+        guard let at = seen[old.lowercased()] else { return false }
+        return now.timeIntervalSince(at) <= within && now >= at
+    }
+}
+
+/// As razoes das trocas que o condutor tira sem criar a ordem nova (pela antiga minuscula), visiveis a gravacao do app DENTRO
+/// da mesma gravacao que tira o registro (`deps.update`): o app grava o aviso persistente junto, no mesmo `persist`, e nada se
+/// perde se o app fechar logo depois (pedido de 16/12/2026). Vazio: retirada sem aviso (nada foi cancelado).
+public enum RenewDropNotes {
+    @TaskLocal public static var current: [String: String] = [:]
+}
+
 public struct RenewBatchDriver: Sendable {
+    /// Quanto vale a prova pronta da passada para a montagem seguinte (`RenewReadyMemo`).
+    public static let readyReuse: TimeInterval = 20
     /// Ordens novas por confirmacao. O `SigningPlan` vence em 60 s, e a chave nunca fica aberta enquanto o lote seguinte e
     /// montado na rede (docs/seguranca.md 2.9): uma confirmacao por bloco de ate 20.
     public static let chunkSize = 20
@@ -504,6 +526,8 @@ public struct RenewBatchDriver: Sendable {
     public let networks: [String: any RenewBatchNetwork]
     /// 16/12/2026: os termos da taxa da 1inch guardados entre as montagens deste lote (`OneInchFeeCache`).
     public let feeCache = OneInchFeeCache()
+
+    let readyMemo = RenewReadyMemo()
 
     public init(walletID: UUID, deps: RenewBatchDependencies, networks: [any RenewBatchNetwork]) {
         self.walletID = walletID
@@ -957,7 +981,7 @@ public struct RenewBatchDriver: Sendable {
         if !dropped.isEmpty {
             // Pentest de 15/12/2026, N4: a retirada que nao gravou vai ao relatorio (a tela pede a conferencia de novo); a marca
             // de "cancelando" da lista so sai das que sairam de verdade e cuja linha nao teve nada enviado.
-            report.dropPending = await dropRecords(Array(dropped.keys))
+            report.dropPending = await dropRecords(Array(dropped.keys), notices: dropped)
             let released = Set(dropped.keys).subtracting(report.dropPending).filter { !Set(sent.orderIDs).contains($0) }
             if prep.savesRecords, !released.isEmpty {
                 await deps.afterSaved(prep.network.chain.id, [], Self.withSiblings(released, prep.network.records))
@@ -1034,17 +1058,20 @@ public struct RenewBatchDriver: Sendable {
     /// Pentest de 15/12/2026, N4: a gravacao recusada nao e mais engolida: devolve as antigas (minusculas) cuja retirada nao foi
     /// gravada e cujo registro ainda esta na lista.
     @discardableResult
-    func dropRecords(_ oldIDs: [String]) async -> [String] {
+    func dropRecords(_ oldIDs: [String], notices: [String: String] = [:]) async -> [String] {
         let ids = Set(oldIDs.map { $0.lowercased() })
         guard !ids.isEmpty else { return [] }
         let wallet = walletID
+        let notes = Dictionary(notices.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { first, _ in first })
         do {
-            try await deps.update { list in
+            try await RenewDropNotes.$current.withValue(notes) {
+              try await deps.update { list in
                 list.filter { record in
                     guard record.walletID == wallet, let old = record.replacement?.oldOrderID.lowercased(),
                           record.orderID.lowercased() == (LimitRenewal.replacementPrefix + old).lowercased() else { return true }
                     return !ids.contains(old)
                 }
+              }
             }
             return []
         } catch {
@@ -1104,6 +1131,7 @@ public struct RenewBatchDriver: Sendable {
             case .ready: status.ready.append(old)
             }
         }
+        await readyMemo.note(status.ready, at: deps.now())
         if !neverSent.isEmpty {
             // So sai o registro que AINDA esta como nunca transmitido, na mesma gravacao (o lote pode ter acabado de marca-lo).
             let removed = RenewIDsBox()
@@ -1125,7 +1153,7 @@ public struct RenewBatchDriver: Sendable {
         }
         let regular = drop.filter { neverSent[$0.key] == nil }
         if !regular.isEmpty {
-            let pending = await dropRecords(Array(regular.keys))
+            let pending = await dropRecords(Array(regular.keys), notices: regular)
             status.dropPending += pending
             // A retirada que nao gravou: o registro fica, e a passada seguinte (ou a conferencia do app) decide de novo.
             for old in regular.keys where pending.contains(old.lowercased()) {
@@ -1300,8 +1328,11 @@ public struct RenewBatchDriver: Sendable {
         // e o de sempre: so entra o registro pronto AGORA.
         let considered = Array(stored.prefix(Self.chunkSize))
         let now = deps.now()
-        let states = (try? await OrderedReads.run(count: considered.count, width: Self.pollWidth) { index in
-            await network.replacementState(considered[index], now: now)
+        let memo = readyMemo
+        let states: [LimitReplacementState] = (try? await OrderedReads.run(count: considered.count, width: Self.pollWidth) { index -> LimitReplacementState in
+            // A prova que a passada da espera acabou de ler pronta nao e lida de novo aqui; o motor le de novo ao montar.
+            if let old = considered[index].replacement?.oldOrderID, await memo.fresh(old, now: now, within: Self.readyReuse) { return .ready }
+            return await network.replacementState(considered[index], now: now)
         }) ?? considered.map { _ in .waiting }
         for (position, record) in stored.enumerated() {
             guard let replacement = record.replacement else { continue }

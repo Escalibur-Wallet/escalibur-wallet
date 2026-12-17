@@ -628,4 +628,77 @@ struct RenewBatchAllTests {
         }
         #expect(Set(saved.map(\.chainID)) == [Chain.base.id, Chain.arbitrum.id])
     }
+
+    // MARK: O que o aparelho do dono mostrou no build 26 (16/12/2026)
+
+    @Test("A prova pronta da passada nao e lida de novo na montagem logo depois; passado o prazo curto, e lida de novo")
+    func readyProofReusedOnce() async throws {
+        let r = try Self.rig()
+        let plan = try Self.plan(.cow)
+        guard case .done = await r.driver.executeCancelAll(await r.driver.prepareCancelAll(plan)) else { Issue.record("nao saiu"); return }
+        await r.base.setProved(D.olds(plan.networks[0]))
+        let base = [Chain.base.id: D.olds(plan.networks[0])]
+        let proofs = await r.driver.awaitProofs(base)
+        #expect(proofs.readyCount == D.olds(plan.networks[0]).count)
+        // A rede passa a dizer outra coisa: a montagem logo depois usa a leitura da passada (o motor le de novo ao montar).
+        let first = try #require(D.olds(plan.networks[0]).first)
+        await r.base.setGone(first, "executou antes")
+        let soon = try #require(try await r.driver.prepareCreatesAll(ready: proofs.ready, extras: [:])[Chain.base.id]?.get())
+        #expect(soon.plans.planned.contains { $0.create.rowID.lowercased() == first.lowercased() })
+        // Passado o prazo, a montagem le a prova de novo.
+        r.clock.advance(RenewBatchDriver.readyReuse + 1)
+        let later = try #require(try await r.driver.prepareCreatesAll(ready: proofs.ready, extras: [:])[Chain.base.id]?.get())
+        #expect(!later.plans.planned.contains { $0.create.rowID.lowercased() == first.lowercased() })
+        #expect(later.excluded.contains { $0.create.rowID.lowercased() == first.lowercased() })
+    }
+
+    @Test("A troca tirada sem criar a nova: o motivo chega a gravacao do app DENTRO da mesma gravacao que tira o registro")
+    func dropNoticeInsideTheSameWrite() async throws {
+        actor Seen { var notes: [[String: String]] = []; func add(_ value: [String: String]) { notes.append(value) } }
+        let seen = Seen()
+        let base = D.Script()
+        let store = D.Store(base)
+        let clock = D.Clock(Date())
+        let account = try B.account
+        let deps = RenewBatchDependencies(
+            load: { await store.list },
+            update: { transform in
+                await seen.add(RenewDropNotes.current)
+                try await store.update(transform)
+            },
+            sign: { await store.signed($0) }, recordNonces: { _, _ in }, nonceQueue: { _ in nil }, afterCancelled: { _ in },
+            afterCreated: { _ in }, now: { clock.now }, sleep: { clock.advance(TimeInterval($0.components.seconds)) })
+        let driver = RenewBatchDriver(walletID: B.wallet, deps: deps, networks: [D.FakeNetwork(s: base, account: account)])
+        let network = try Self.plan(.cow).networks[0]
+        guard case .sent = await driver.executeCancel(try #require(try await driver.prepareCancel(network))) else { Issue.record("nao saiu"); return }
+        let old = try #require(D.olds(network).first)
+        await base.setGone(old, "A ordem antiga executou antes do cancelamento.")
+        let status = await driver.poll(chainID: Chain.base.id)
+        #expect(status.gone.keys.map { $0.lowercased() } == [old.lowercased()])
+        let notes = await seen.notes
+        #expect(notes.contains { $0[old.lowercased()] == "A ordem antiga executou antes do cancelamento." })
+        // As outras gravacoes nao levam aviso nenhum.
+        #expect(notes.filter { !$0.isEmpty }.count == 1)
+    }
+
+    @Test("O registro com a base propria aproveita a marca de prova gravada para a mesma transacao e a mesma base")
+    func ownBaseUsesStoredProvedMark() throws {
+        let tx = "0x" + String(repeating: "a7", count: 32)
+        let base = OneInchCancelBase(number: 4_242, hash: "0x" + String(repeating: "4b", count: 32))
+        let hash = B.hash(0x6d)
+        let expires = B.whole(5 * 86_400)
+        var record = LimitReplacements.record(walletID: B.wallet, chainID: Chain.base.id, sellAssetID: Self.F.usdc.id,
+                                              buyAssetID: EVMOneInchEngineTests.weth.id, amountIn: Self.F.amount,
+                                              minimumOut: EVMOneInchEngineTests.minimumOut, validFor: nil, venue: .oneInch,
+                                              old: try B.oneInchOrder(hash, slot: 61, expires: expires), cancelTransaction: tx, oneInchSlot: 61)
+        record.replacement?.oneInchCancelBase = base
+        let replacement = try #require(record.replacement)
+        #expect(CancellationWait.resolvedOneInchCancel(replacement, records: [], twins: [])?.proved == false)
+        OneInchCancelMemory.remember(OneInchCancelReference(orderHash: try #require(Hex.decode(hash)), transaction: tx, base: base, proved: true))
+        #expect(CancellationWait.resolvedOneInchCancel(replacement, records: [], twins: [])?.proved == true)
+        // Outra base (ou outra transacao): a marca nao vale para este registro.
+        var other = replacement
+        other.oneInchCancelBase = OneInchCancelBase(number: 4_243, hash: "0x" + String(repeating: "4c", count: 32))
+        #expect(CancellationWait.resolvedOneInchCancel(other, records: [], twins: [])?.proved == false)
+    }
 }

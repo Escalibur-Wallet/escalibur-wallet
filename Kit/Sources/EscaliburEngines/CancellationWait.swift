@@ -163,12 +163,20 @@ extension CancellationWait {
     public static func resolvedOneInchCancel(_ replacement: LimitRenewal.Replacement, records: [OneInchOrderRecord],
                                              twins: [DualLimitTwin]) -> OneInchCancelReference? {
         let own = replacement.oneInchCancel
-        if let own, own.base != nil { return own }
         guard let hash = (replacement.oldVenue == .oneInch ? replacement.oldOrderID : replacement.oneInchHash)?.lowercased() else { return own }
         let stored = records.filter { $0.orderHash.lowercased() == hash }.compactMap { OneInchCancelReference(record: $0) }
             + twins.filter { $0.oneInchHash.lowercased() == hash }.compactMap { OneInchCancelReference(twin: $0) }
             + [OneInchCancelMemory.reference(hash: hash)].compactMap { $0 }
         let usable = stored.filter { $0.hashText == hash && $0.base != nil }
+        // 16/12/2026 (a retomada do build 26 lia a prova de novo a cada registro): o registro da troca com a base propria ainda
+        // aproveita a marca `proved` gravada noutro registro para a MESMA transacao e a mesma base. A marca so e gravada com o
+        // bloco definitivo (F3), e a faixa continua conferida na rede (`requireOneInchClosed`).
+        if var own, let base = own.base {
+            if !own.proved, usable.contains(where: { $0.proved && $0.transaction.lowercased() == own.transaction.lowercased() && $0.base == base }) {
+                own.proved = true
+            }
+            return own
+        }
         if let own {
             return usable.first { $0.transaction.lowercased() == own.transaction.lowercased() } ?? own
         }
