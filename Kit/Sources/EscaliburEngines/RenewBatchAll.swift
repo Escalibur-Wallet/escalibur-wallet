@@ -67,6 +67,19 @@ public struct RenewCancelAllPrep: Sendable {
     /// cada toque sem a revisao aparecer de novo. So volta a ser calculado quando a revisao e mostrada de novo.
     public var shownFees: [String: BigUInt] = [:]
 
+    init(preps: [RenewCancelPrep], failed: [String: String], nothingToCancel: [String], preparedAt: Date) {
+        self.preps = preps
+        self.failed = failed
+        self.nothingToCancel = nothingToCancel
+        self.preparedAt = preparedAt
+    }
+
+    /// O reenvio de cancelamentos ja mostrados (o "Cancelar na CoW de novo": as mensagens da CoW, sem taxa), de varias redes
+    /// numa confirmacao. Sem redes recusadas nem redes sem nada.
+    public init(resending preps: [RenewCancelPrep], preparedAt: Date) {
+        self.init(preps: preps, failed: [:], nothingToCancel: [], preparedAt: preparedAt)
+    }
+
     /// A taxa que a revisao mostra para a rede ("ate X"): a maxima montada com folga de 25%, para a remontagem no toque
     /// (`refreshCancelAll`) caber nela sem mostrar a revisao de novo. O que se assina nunca passa do mostrado.
     public func shownFee(_ chainID: String) -> BigUInt {
