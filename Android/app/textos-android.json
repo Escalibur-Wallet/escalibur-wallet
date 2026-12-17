@@ -6195,5 +6195,19 @@
     "zh-Hans": "%lld 笔新订单未创建。请查看列表中的卡片。",
     "vi": "%lld lệnh mới chưa được tạo. Xem các thẻ trong danh sách.",
     "ar": "لم يُنشأ %lld من الأوامر الجديدة. راجع البطاقات في القائمة."
+  },
+  "Desligado enquanto o modo calculadora está ligado.": {
+    "en": "Off while calculator mode is on.",
+    "es": "Desactivado mientras el modo calculadora está activado.",
+    "fr": "Désactivé tant que le mode calculatrice est activé.",
+    "de": "Aus, solange der Rechnermodus aktiv ist.",
+    "hi": "कैलकुलेटर मोड चालू रहने तक बंद।",
+    "id": "Mati selama mode kalkulator aktif.",
+    "ja": "電卓モードがオンの間はオフです。",
+    "ko": "계산기 모드가 켜져 있는 동안 꺼져 있습니다.",
+    "tr": "Hesap makinesi modu açıkken kapalı.",
+    "zh-Hans": "计算器模式开启期间关闭。",
+    "vi": "Tắt khi chế độ máy tính đang bật.",
+    "ar": "متوقف ما دام وضع الآلة الحاسبة مفعّلًا."
   }
 }

@@ -57,6 +57,7 @@ import app.escalibur.wallet.ui.ajustes.GrupoDeAjustes
 import app.escalibur.wallet.ui.ajustes.LinhaComInterruptor
 import app.escalibur.wallet.ui.ajustes.LinhaDeAjuste
 import app.escalibur.wallet.ui.ajustes.NotaDeAjuste
+import app.escalibur.wallet.ui.calculadora.ModoCalculadora
 import app.escalibur.wallet.ui.ajustes.SecaoDeAjustes
 import app.escalibur.wallet.ui.ajustes.Subtela
 import app.escalibur.wallet.ui.comp.Avisos as Toques
@@ -194,6 +195,8 @@ private class EstadoDosAlertas(j: JSONObject) {
 suspend fun resumoDosAlertas(): String? = runCatching {
     val estado = EstadoDosAlertas(Api.objeto("alertas.estado"))
     when {
+        // Modo calculadora (pedido do dono, 17/12/2026): desligados na tela; o que foi escolhido fica gravado e volta.
+        ModoCalculadora.ligado -> t("Desligados")
         !estado.ligado || estado.moedas.isEmpty() -> t("Desligados")
         estado.moedas.size == 1 -> t("1 moeda")
         else -> t("%lld moedas", estado.moedas.size)
@@ -201,7 +204,7 @@ suspend fun resumoDosAlertas(): String? = runCatching {
 }.getOrNull()
 
 suspend fun resumoDoRecebimento(): String? = runCatching {
-    if (Api.objeto("recebimentos.estado").optBoolean("ligado")) t("Ligado") else t("Desligado")
+    if (!ModoCalculadora.ligado && Api.objeto("recebimentos.estado").optBoolean("ligado")) t("Ligado") else t("Desligado")
 }.getOrNull()
 
 /**
@@ -271,15 +274,19 @@ fun TelaDosAlertas() {
                  style = estilo(Tipo.corpo), color = Paleta.tintaSuave, textAlign = TextAlign.Center, modifier = Modifier.padding(top = Espaco.xs))
         }
         val e = estado ?: return@Subtela
+        // Modo calculadora (pedido do dono, 17/12/2026): tudo desligado e travado na tela, com uma nota; a escolha gravada nao
+        // muda, e volta quando o modo sai.
+        val calado = ModoCalculadora.ligado
         GrupoDeAjustes(Modifier.padding(top = Espaco.lg)) {
-            LinhaComInterruptor(Icones.sino, t("Avisar sobre preços"), e.ligado) { ligar(it) }
+            LinhaComInterruptor(Icones.sino, t("Avisar sobre preços"), e.ligado && !calado, habilitado = !calado) { ligar(it) }
         }
-        if (negado) {
+        if (calado) NotaDeAjuste(t("Desligado enquanto o modo calculadora está ligado."))
+        if (negado && !calado) {
             Faixa(TipoDeFaixa.cautela, t("As notificações da Escalibur estão desligadas no celular."),
                   Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.sm), mensagem = t("Ligue nos ajustes do Android, em Notificações."),
                   tituloDaAcao = t("Abrir ajustes do Android")) { Vigia.abrirAjustesDoSistema(contexto) }
         }
-        if (e.ligado) {
+        if (e.ligado && !calado) {
             SecaoDeAjustes(t("Quando avisar")) {
                 LinhaComInterruptor(Icones.bitcoin, t("Números redondos"), e.redondos, detalhe = t("Ex.: Bitcoin passou de %@", exemplo(mercado, App.estado.moeda))) {
                     mudar(JSONObject().put("redondos", it))
@@ -456,7 +463,13 @@ fun SinoDoAlerta(id: String, simbolo: String, nome: String, modifier: Modifier =
     LaunchedEffect(id) {
         vigiando = runCatching { EstadoDosAlertas(Api.objeto("alertas.estado")) }.getOrNull()?.let { e -> e.ligado && e.moedas.any { it.optString("id") == id } } ?: false
     }
-    Box(modifier.size(width = 42.dp, height = Altura.toque).clip(CircleShape).clickable {
+    // Modo calculadora (pedido do dono, 17/12/2026): o sino apagado e desligado; o toque so diz por que.
+    val calado = ModoCalculadora.ligado
+    Box(modifier.size(width = 42.dp, height = Altura.toque).clip(CircleShape).alpha(if (calado) 0.4f else 1f).clickable {
+        if (calado) {
+            Toques.mostrar(t("Desligado enquanto o modo calculadora está ligado."))
+            return@clickable
+        }
         escopo.launch {
             if (vigiando) {
                 runCatching { Api.objeto("alertas.mudar", JSONObject().put("tirar", id)) }
@@ -481,7 +494,7 @@ fun SinoDoAlerta(id: String, simbolo: String, nome: String, modifier: Modifier =
             Vigia.conferir(contexto, forcar = true)
         }
     }, contentAlignment = Alignment.Center) {
-        Icone(if (vigiando) Icones.sinoCheio else Icones.sino, if (vigiando) Paleta.tinta else Paleta.tintaSuave, tamanho = 21.dp,
+        Icone(if (vigiando && !calado) Icones.sinoCheio else Icones.sino, if (vigiando && !calado) Paleta.tinta else Paleta.tintaSuave, tamanho = 21.dp,
               descricao = if (vigiando) t("Desligar alertas desta moeda") else t("Avisar sobre o preço desta moeda"))
     }
 }
@@ -521,8 +534,10 @@ fun TelaDoRecebimento() {
                  style = estilo(Tipo.corpo), color = Paleta.tintaSuave, textAlign = TextAlign.Center, modifier = Modifier.padding(top = Espaco.xs))
         }
         val atual = ligado ?: return@Subtela
+        // Modo calculadora (pedido do dono, 17/12/2026): desligado e travado na tela; a escolha gravada volta quando o modo sai.
+        val calado = ModoCalculadora.ligado
         GrupoDeAjustes(Modifier.padding(top = Espaco.lg)) {
-            LinhaComInterruptor(Icones.sino, t("Avisar quando receber moeda"), atual) { novo ->
+            LinhaComInterruptor(Icones.sino, t("Avisar quando receber moeda"), atual && !calado, habilitado = !calado) { novo ->
                 escopo.launch {
                     if (!novo) {
                         negado = false
@@ -540,7 +555,7 @@ fun TelaDoRecebimento() {
                     Vigia.conferir(contexto, forcar = true)
                 }
             }
-            if (atual) {
+            if (atual && !calado) {
                 LinhaComInterruptor(Icones.balaoTexto, t("Valor e moeda no aviso"), detalhes,
                                     detalhe = if (detalhes) t("Ex.: Recebeu 100 USDT, na Tron") else t("A tela bloqueada só diz que entrou moeda")) { novo ->
                     detalhes = novo
@@ -548,7 +563,8 @@ fun TelaDoRecebimento() {
                 }
             }
         }
-        if (negado) {
+        if (calado) NotaDeAjuste(t("Desligado enquanto o modo calculadora está ligado."))
+        if (negado && !calado) {
             Faixa(TipoDeFaixa.cautela, t("As notificações da Escalibur estão desligadas no celular."),
                   Modifier.padding(horizontal = Espaco.margem).padding(top = Espaco.sm), mensagem = t("Ligue nos ajustes do Android, em Notificações."),
                   tituloDaAcao = t("Abrir ajustes do Android")) { Vigia.abrirAjustesDoSistema(contexto) }
