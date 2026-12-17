@@ -1615,8 +1615,9 @@ final class RenewAllRunner {
                     olds[prep.chainID] = (olds[prep.chainID] ?? []).filter { !handled.contains($0.lowercased()) }
                     if !prep.remaining.isEmpty { next[prep.chainID] = prep.remaining }
                 case .expired?, .notSigned?, nil:
-                    // O plano desta rede venceu enquanto o dono confirmava: nada dela saiu. Volta na revisao seguinte.
-                    lastNote = RenewAllTexts.expired
+                    // O plano desta rede venceu enquanto o dono confirmava (ou a assinatura dela nao conferiu, com o motivo): nada
+                    // dela saiu. Volta na revisao seguinte.
+                    if case .notSigned(let text?)? = results[prep.chainID] { addNote(text) } else { lastNote = lastNote ?? RenewAllTexts.expired }
                     next[prep.chainID] = prep.plans.planned.compactMap { $0.create.replacesCoW ?? $0.create.replacesOneInch } + prep.remaining
                     extras[prep.chainID] = RenewBatchDriver.extrasToRetry(prep, after: .expired)
                 case .notSaved(let text)?:
