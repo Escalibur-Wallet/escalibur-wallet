@@ -417,4 +417,6 @@ struct TrocaSolta: Codable, Equatable {
     let record: LimitRenewal
     let motivo: String
     let hora: Date
+    /// api-kit 23, M4: `RenewOldOrderState` cru (cancelled/open/ended/unknown); ausente nas gravadas antes (unknown).
+    var oldState: String? = nil
 }

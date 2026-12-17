@@ -482,6 +482,8 @@ final class Sessao: @unchecked Sendable {
         Saldos.shared.esquecer()
         Atividade.shared.esquecer()
         Renovacoes.esquecer(carteira: nil)
+        // Auditoria de 16/12/2026, P3: o "Renovar todas" aberto fecha, e a credencial e os planos dele saem da memoria.
+        RenovacaoEmLote.fecharAoTravar()
         PortaDaPassphrase.encerrarFolgas()
         Envio.encerrar()
         Silencio.ligar(false)
@@ -1514,6 +1516,8 @@ final class Sessao: @unchecked Sendable {
         Saldos.shared.esquecer()
         Atividade.shared.esquecer()
         Renovacoes.esquecer(carteira: nil)
+        // Auditoria de 16/12/2026, P3: o "Renovar todas" aberto fecha, e a credencial e os planos dele saem da memoria.
+        RenovacaoEmLote.fecharAoTravar()
         PortaDaPassphrase.encerrarFolgas()
         Envio.encerrar()
         Troca.esquecerEdicaoSuspensa()
