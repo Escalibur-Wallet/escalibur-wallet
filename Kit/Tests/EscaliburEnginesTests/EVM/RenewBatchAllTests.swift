@@ -347,9 +347,26 @@ struct RenewBatchAllTests {
         let facts = RenewBatchDriver.reviewFacts(prep)
         #expect(!RenewBatchDriver.reviewDiffers(prep, shown: facts, pendingShown: []))
         #expect(RenewBatchDriver.reviewDiffers(prep, shown: [:], pendingShown: []))
-        // A linha nas duas pede a marca ("vende o dobro"): vinda de "esperando a prova", a revisao volta.
-        let pairRow = try #require(prep.plans.planned.first { $0.create.venue == .both }?.create.rowID.lowercased())
-        #expect(RenewBatchDriver.reviewDiffers(prep, shown: facts.filter { $0.key != pairRow }, pendingShown: [pairRow]))
+        // Re-auditoria: a linha nas duas vinda de "esperando a prova" (a revisao ja pedia a marca de toda linha nas duas), com
+        // o mesmo valor, minimo e moedas e so as transacoes das duas ordens: nao traz a revisao de volta. Com outro valor, traz.
+        let pair = try #require(prep.plans.planned.first { $0.create.venue == .both }?.create)
+        let pairRow = pair.rowID.lowercased()
+        let pairFacts = facts[pairRow] ?? []
+        let pendingOK = pairFacts.contains("tx:\(RenewBatchDriver.newOrders(pair))")
+            && !pairFacts.contains { $0.hasPrefix("approve:") || (!$0.hasPrefix("ack:") && !$0.hasPrefix("row:") && !$0.hasPrefix("tx:")) }
+        #expect(RenewBatchDriver.reviewDiffers(prep, shown: facts.filter { $0.key != pairRow },
+                                               pendingShown: [pairRow: RenewBatchDriver.identityFact(pair)]) == !pendingOK)
+        // A nas duas de verdade assina as duas ordens (duas transacoes): pendente, com a marca e nada mais, nao muda a revisao.
+        let both = try #require(prep.plans.planned.first { $0.create.venue == .both })
+        let twoOrders = SigningPlan(walletID: B.wallet, chain: .base, review: both.plan.review, transactions: [D.Dummy(), D.Dummy()])
+        let real = RenewCreatePrep(chainID: Chain.base.id,
+                                   plans: RenewCreatePlans(planned: [RenewPlannedCreate(create: pair, plan: twoOrders, cowUID: nil, oneInchHash: nil,
+                                                                                        oneInchSlot: nil)], refused: []),
+                                   combined: twoOrders, remaining: [], remainingExtras: [], excluded: [])
+        let realCost = RenewBatchDriver.reviewFacts(real)[RenewBatchDriver.reviewCostKey] ?? ["0"]
+        #expect(!RenewBatchDriver.reviewDiffers(real, shown: [RenewBatchDriver.reviewCostKey: realCost],
+                                                pendingShown: [pairRow: RenewBatchDriver.identityFact(pair)]))
+        #expect(RenewBatchDriver.reviewDiffers(prep, shown: facts.filter { $0.key != pairRow }, pendingShown: [pairRow: "row:outro"]))
     }
 
     // MARK: O registro do build 26
@@ -453,6 +470,8 @@ struct RenewBatchAllTests {
         let doubled = try await r.driver.prepareCreates(chainID: Chain.base.id, oldOrderIDs: D.olds(base), extras: D.extras(base) + D.extras(base))
         let doubledRows = doubled.plans.planned.map { $0.create.rowID.lowercased() }
         #expect(Set(doubledRows).count == doubledRows.count && Set(doubledRows) == Set(rows))
+        // A repetida nao some calada: fica de fora com o motivo.
+        #expect(doubled.excluded.filter { $0.reason == RenewBatchComposer.duplicateUID }.count == D.extras(base).count)
 
         // As que esperavam a prova (de fora) e as do bloco seguinte voltam na remontagem.
         let validTo = UInt32(B.whole(5 * 86_400).timeIntervalSince1970)
@@ -700,5 +719,37 @@ struct RenewBatchAllTests {
         var other = replacement
         other.oneInchCancelBase = OneInchCancelBase(number: 4_243, hash: "0x" + String(repeating: "4c", count: 32))
         #expect(CancellationWait.resolvedOneInchCancel(other, records: [], twins: [])?.proved == false)
+    }
+
+    // MARK: Re-auditoria de 16/12/2026 (N4)
+
+    @Test("N4: o que a revisao das novas mostrou fica no bloco; remontar varias vezes compara sempre com ele, e o teto nao sobe")
+    func createShownCarried() async throws {
+        let r = try Self.rig()
+        let plan = try Self.plan(.both)
+        guard case .done = await r.driver.executeCancelAll(await r.driver.prepareCancelAll(plan)) else { Issue.record("nao saiu"); return }
+        await r.base.setProved(D.olds(plan.networks[0]))
+        var prep = try #require(try await r.driver.prepareCreatesAll(ready: [Chain.base.id: D.olds(plan.networks[0])], extras: [:])[Chain.base.id]?.get())
+        #expect(prep.changedSinceShown)
+        prep.markShown()
+        #expect(!prep.changedSinceShown)
+        r.clock.advance(RenewBatchDriver.refreshAfter + 20)
+        let once = try #require(try await r.driver.refreshCreatesAll([prep], extras: [:])[Chain.base.id]?.get())
+        #expect(once.shown == prep.shown && !once.changedSinceShown)
+        r.clock.advance(RenewBatchDriver.refreshAfter + 20)
+        let twice = try #require(try await r.driver.refreshCreatesAll([once], extras: [:])[Chain.base.id]?.get())
+        #expect(twice.shown == prep.shown)
+        // O custo da revisao era menor que o de agora (aqui, zerado no que foi mostrado): a revisao volta.
+        var cheap = prep
+        if let shown = prep.shown {
+            var facts = shown.facts
+            facts[RenewBatchDriver.reviewCostKey] = ["0"]
+            cheap.shown = RenewReviewShown(facts: facts, pending: shown.pending)
+        }
+        let cost = prep.shown?.facts[RenewBatchDriver.reviewCostKey]?.first.flatMap { BigUInt(decimal: $0) } ?? 0
+        #expect(cheap.changedSinceShown == (cost > 0))
+        // A remontagem pela montagem de novo (o runner) tambem leva o que foi mostrado.
+        let again = RenewBatchDriver.carryingShown(from: [prep], into: await r.driver.prepareCreatesAll(ready: [Chain.base.id: D.olds(plan.networks[0])], extras: [:]))
+        #expect(try again[Chain.base.id]?.get().shown == prep.shown)
     }
 }

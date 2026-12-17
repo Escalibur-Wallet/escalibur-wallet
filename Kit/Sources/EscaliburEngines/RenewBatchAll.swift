@@ -109,6 +109,13 @@ public enum RenewCreateAllResult: Sendable {
     case done([String: RenewCreateResult])
 }
 
+/// O que a revisao das ordens novas mostrou de um bloco (`RenewCreatePrep.markShown`): os fatos de cada linha montada
+/// (`RenewBatchDriver.reviewFacts`, com o custo) e, das linhas que esperavam a prova, o que a linha mostrava (`identityFact`).
+public struct RenewReviewShown: Sendable, Equatable {
+    public let facts: [String: [String]]
+    public let pending: [String: String]
+}
+
 /// Um grupo de "Ficam como estao": o motivo, uma vez, e as linhas dele (pedido do dono, 16/12/2026: antes, N linhas iguais).
 public struct RenewSkipGroup: Sendable, Equatable {
     public let reason: RenewSkipReason
@@ -328,6 +335,8 @@ extension RenewBatchDriver {
             var list = item.plan.review.warnings.filter(\.shownInReview).map { "\($0)" }
             if let ack = item.plan.review.acknowledgement { list.append("ack:" + ack) }
             if prep.unpaired.contains(row) { list.append("unpaired") }
+            // Re-auditoria: o que a linha mostra (valor, minimo, moedas, livros) tambem e fato da revisao.
+            list.append(identityFact(item.create))
             list.append("tx:\(item.plan.transactions.count)")
             for approval in approvals(item.plan) {
                 list.append("approve:\(Hex.encode(approval.token.bytes)):\(Hex.encode(approval.spender.bytes)):\(approval.amount)")
@@ -337,6 +346,11 @@ extension RenewBatchDriver {
         }
         facts[reviewCostKey] = ["\(cost)"]
         return facts
+    }
+
+    /// O que a linha mostra na revisao: o valor vendido, o minimo, as moedas e os livros.
+    public static func identityFact(_ create: RenewCreate) -> String {
+        "row:\(create.amountIn)|\(create.minimumOut)|\(create.sell.id)|\(create.buy.id)|\(create.venue.rawValue)"
     }
 
     /// Uma autorizacao (`approve`) que o plano assina: o token, o contrato autorizado e o valor exato.
@@ -362,6 +376,14 @@ extension RenewBatchDriver {
     /// uma transacao so e sem autorizacao. F4: uma linha que a revisao mostrava montada e sumiu, ou o custo maximo do bloco
     /// acima do teto mostrado (`shownFee` do custo da revisao), tambem e revisao nova.
     public static func reviewDiffers(_ fresh: RenewCreatePrep, shown: [String: [String]], pendingShown: Set<String>) -> Bool {
+        reviewDiffers(fresh, shown: shown, pendingShown: Dictionary(pendingShown.map { ($0.lowercased(), "") }, uniquingKeysWith: { a, _ in a }))
+    }
+
+    /// O mesmo, com o que cada linha pendente mostrava (`identityFact`; vazio: nao conferido). A linha pendente entra sem
+    /// revisao nova so com o que ela mostrava, o numero de transacoes das ordens dela (uma; duas nas duas) e, nas duas, a
+    /// marca de "as duas podem executar" (que a revisao pede para toda linha nas duas). Qualquer outro fato (aviso,
+    /// autorizacao, outro valor) traz a revisao de volta.
+    public static func reviewDiffers(_ fresh: RenewCreatePrep, shown: [String: [String]], pendingShown: [String: String]) -> Bool {
         var facts = reviewFacts(fresh)
         let cost = facts.removeValue(forKey: reviewCostKey)?.first.flatMap { BigUInt(decimal: $0) } ?? BigUInt()
         if let shownCost = shown[reviewCostKey]?.first.flatMap({ BigUInt(decimal: $0) }) {
@@ -372,8 +394,17 @@ extension RenewBatchDriver {
         for (row, list) in facts {
             if let before = shown[row] {
                 if before != list { return true }
-            } else if pendingShown.contains(row) {
-                if list != ["tx:1"] { return true }
+            } else if let identity = pendingShown[row] {
+                guard let create = fresh.plans.planned.first(where: { $0.create.rowID.lowercased() == row })?.create else { return true }
+                var expected = [identityFact(create), "tx:\(newOrders(create))"]
+                if !identity.isEmpty, identity != identityFact(create) { return true }
+                var rest = list
+                if create.venue == .both {
+                    guard rest.contains(where: { $0.hasPrefix("ack:") }) else { return true }
+                    rest.removeAll { $0.hasPrefix("ack:") }
+                }
+                expected.sort()
+                if rest.sorted() != expected { return true }
             } else {
                 return true
             }
@@ -416,9 +447,19 @@ extension RenewBatchDriver {
             againExtras[prep.chainID] = keptExtras
         }
         guard !again.isEmpty else { return out }
-        let fresh = await prepareCreatesAll(ready: again, extras: againExtras)
+        let fresh = Self.carryingShown(from: preps, into: await prepareCreatesAll(ready: again, extras: againExtras))
         out.merge(fresh) { _, new in new }
         return out
+    }
+
+    /// N4: o que a revisao mostrou de cada rede (`RenewCreatePrep.shown`) passa para o bloco remontado da mesma rede.
+    public static func carryingShown(from shownPreps: [RenewCreatePrep],
+                                     into fresh: [String: Result<RenewCreatePrep, RenewRefusalText>]) -> [String: Result<RenewCreatePrep, RenewRefusalText>] {
+        fresh.mapValues { result in
+            guard case .success(var prep) = result, let old = shownPreps.first(where: { $0.chainID == prep.chainID }) else { return result }
+            prep.shown = old.shown
+            return .success(prep)
+        }
     }
 
     /// Assina as ordens novas de todas as redes numa confirmacao so e envia, rede a rede ao mesmo tempo.

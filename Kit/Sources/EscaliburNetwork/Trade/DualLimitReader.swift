@@ -154,17 +154,40 @@ actor OneInchProofCache {
     static let shared = OneInchProofCache()
     private var logs: [String: [[JSONValue]]] = [:]
     private var ancestors: [String: [String]] = [:]
+    /// Re-auditoria de 16/12/2026, N5: a mesma caminhada (ou a mesma leitura de logs) pedida por varias provas ao mesmo tempo
+    /// (as ordens canceladas na mesma transacao) e feita uma vez so; as outras esperam a resposta dela.
+    private var walks: [String: Task<[String], any Error>] = [:]
+    private var reads: [String: Task<[[JSONValue]], any Error>] = [:]
     private static let limit = 4_096
 
-    func logs(_ key: String) -> [[JSONValue]]? { logs[key] }
-    func keep(logs answer: [[JSONValue]], for key: String) {
-        if logs.count >= Self.limit { logs.removeAll() }
-        logs[key] = answer
-    }
-    func ancestors(_ key: String) -> [String]? { ancestors[key] }
-    func keep(ancestors list: [String], for key: String) {
+    /// A cadeia abaixo de um bloco: a guardada, a que ja esta sendo lida, ou `walk` (guardada so se deu certo).
+    func ancestors(_ key: String, walk: @escaping @Sendable () async throws -> [String]) async throws -> [String] {
+        if let kept = ancestors[key] { return kept }
+        if let running = walks[key] { return try await running.value }
+        let task = Task { try await walk() }
+        walks[key] = task
+        defer { walks[key] = nil }
+        let value = try await task.value
         if ancestors.count >= Self.limit { ancestors.removeAll() }
-        ancestors[key] = list
+        ancestors[key] = value
+        return value
+    }
+
+    /// Os logs de um bloco pelo hash: os guardados, os que ja estao sendo lidos, ou `read`. N3: guardados so quando as duas
+    /// fontes deram a mesma resposta (`OneInchCancelProver.sameAnswers`); a discordancia nunca fica guardada, e a proxima prova
+    /// le de novo.
+    func logs(_ key: String, read: @escaping @Sendable () async throws -> [[JSONValue]]) async throws -> [[JSONValue]] {
+        if let kept = logs[key] { return kept }
+        if let running = reads[key] { return try await running.value }
+        let task = Task { try await read() }
+        reads[key] = task
+        defer { reads[key] = nil }
+        let value = try await task.value
+        if OneInchCancelProver.sameAnswers(value) {
+            if logs.count >= Self.limit { logs.removeAll() }
+            logs[key] = value
+        }
+        return value
     }
 }
 
@@ -207,7 +230,7 @@ extension OneInchProofReading {
 ///    `pendingFinality`, e nada e decidido;
 /// 3. o hash de N e o da base B0 (gravada ao montar o cancelamento, com o bit 0 desligado nas duas fontes) iguais nas duas
 ///    fontes ao que foi lido: B0 e N na cadeia que vale;
-/// 4. nenhum `OrderFilled` desta ordem de B0 + 1 ate N. Os ultimos `recentBlocks` antes de N (pentest de 16/12/2026, F2) e
+/// 4. nenhum `OrderFilled` desta ordem de B0 + 1 ate N. Os ultimos `recentWindow` blocos antes de N (pentest de 16/12/2026, F2) e
 ///    o proprio N, pelo hash de cada bloco (EIP-234), com os hashes ligados a N pelo hash do pai nas duas fontes: uma fonte
 ///    cujo indice de logs esta atras recusa o hash que nao conhece, em vez de devolver a lista vazia de uma faixa cortada. So
 ///    os blocos mais antigos que isso vao por faixa numerada. Um preenchimento depois do cancelamento, no mesmo bloco,
@@ -220,8 +243,18 @@ enum OneInchCancelProver {
     /// O maximo de blocos entre a base e o cancelamento que a prova le (100 faixas). Acima disso (o cancelamento ficou horas
     /// entre montar e transmitir), sem prova.
     static let maxSpan: UInt64 = 100_000
-    /// Pentest de 16/12/2026, F2: quantos blocos antes do do cancelamento sao lidos pelo hash (e nao por faixa numerada).
-    static let recentBlocks: UInt64 = 64
+    /// Pentest de 16/12/2026, F2 (e a re-auditoria): quantos blocos antes do do cancelamento sao lidos pelo hash (e nao por
+    /// faixa numerada), por rede: uns 5 minutos de blocos, com teto de 256 nas redes de bloco curto (Arbitrum, BNB), onde a
+    /// faixa numerada mais antiga ainda confere a altura da fonte (`LiveOneInchProof.orderFilledLogs(from:to:)`).
+    static func recentWindow(_ chain: Chain) -> UInt64 {
+        switch chain.evmChainID {
+        case 1: return 64
+        case 42161, 56: return 256
+        default: return 150
+        }
+    }
+    /// Quantas leituras de bloco (ou de logs de um bloco) ao mesmo tempo.
+    static let readWidth = 6
 
     static func outcome(_ reading: some OneInchProofReading, chain: Chain, owner: EVMAddress, orderHash: [UInt8],
                         transaction: String, base: OneInchCancelBase, policy: OneInchFinality.Policy? = nil) async throws -> OneInchCancelOutcome {
@@ -252,7 +285,8 @@ enum OneInchCancelProver {
         guard atBase.count >= 2, atBase.allSatisfy({ $0 == baseHash.lowercased() }) else { throw TradeStateError.badResponse("bloco da base") }
         guard receipt.number - baseNumber <= maxSpan else { throw TradeStateError.badResponse("faixa longa demais") }
         // F2: os blocos recentes (de `recent` ate N - 1) e N pelo hash; os mais antigos (de B0 + 1 ate `recent` - 1) por faixa.
-        let recent = max(baseNumber + 1, receipt.number > recentBlocks ? receipt.number - recentBlocks : 0)
+        let window = recentWindow(chain)
+        let recent = max(baseNumber + 1, receipt.number > window ? receipt.number - window : 0)
         if recent > baseNumber + 1 {
             var from = baseNumber + 1
             while from <= recent - 1 {
@@ -261,43 +295,83 @@ enum OneInchCancelProver {
                 from = to + 1
             }
         }
-        let hashes = try await ancestors(reading, of: receipt, from: recent)
-        for hash in hashes + [receipt.blockHash] {
-            if try agreed(try await logs(reading, blockHash: hash), matches: matches) { return .filledFirst }
-        }
+        // A janela chegou a base: o pai do primeiro bloco dela tem de ser a base (a mesma cadeia, sem buraco).
+        let hashes = try await ancestors(reading, of: receipt, from: recent, baseHash: recent == baseNumber + 1 ? baseHash.lowercased() : nil)
+        let answers = try await concurrently(hashes + [receipt.blockHash]) { hash in try await logs(reading, blockHash: hash) }
+        for answer in answers where try agreed(answer, matches: matches) { return .filledFirst }
         return .cancelledFirst
     }
 
-    /// Os hashes dos blocos de `from` ate N - 1, ligados ao do cancelamento pelo hash do pai, iguais nas duas fontes (pentest
-    /// de 16/12/2026, F2). Uma fonte sem o bloco, ou com outro, e erro: a prova espera e le de novo.
-    static func ancestors(_ reading: some OneInchProofReading, of receipt: OneInchCancelReceipt, from: UInt64) async throws -> [String] {
-        guard from < receipt.number else { return [] }
-        let key = "\(reading.proofCacheKey)|\(receipt.blockHash)|\(from)"
-        if let kept = await reading.proofCache?.ancestors(key) { return kept }
-        var expected = receipt.blockHash.lowercased()
-        var hashes: [String] = []
-        var number = receipt.number
-        while number > from {
-            let links = try await reading.blockLinks(number)
-            guard links.count >= 2, links.allSatisfy({ $0.hash == expected }), Set(links.map(\.parent)).count == 1,
-                  let parent = links.first?.parent, parent.hasPrefix("0x"), Hex.decode(String(parent.dropFirst(2)))?.count == 32
-            else { throw TradeStateError.badResponse("blocos do cancelamento") }
-            hashes.append(parent)
-            expected = parent
-            number -= 1
+    /// `body` em cada item, ate `readWidth` ao mesmo tempo, as respostas na ordem dos itens. O primeiro erro sobe.
+    static func concurrently<T: Sendable, R: Sendable>(_ items: [T], _ body: @escaping @Sendable (T) async throws -> R) async throws -> [R] {
+        try await withThrowingTaskGroup(of: (Int, R).self) { group in
+            var results = [R?](repeating: nil, count: items.count)
+            var next = 0
+            while next < min(readWidth, items.count) {
+                let index = next, item = items[index]
+                group.addTask { (index, try await body(item)) }
+                next += 1
+            }
+            while let (index, value) = try await group.next() {
+                results[index] = value
+                if next < items.count {
+                    let at = next, item = items[at]
+                    group.addTask { (at, try await body(item)) }
+                    next += 1
+                }
+            }
+            return results.compactMap { $0 }
         }
-        let ordered = Array(hashes.reversed())
-        await reading.proofCache?.keep(ancestors: ordered, for: key)
-        return ordered
     }
 
-    /// Os logs do bloco com este hash nas duas fontes (o guardado, se ja lidos: o hash fixa o bloco).
+    /// As duas fontes deram a mesma resposta (os mesmos logs, pelo contrato, topicos, dados e "removido"), para guardar.
+    static func sameAnswers(_ answers: [[JSONValue]]) -> Bool {
+        guard answers.count >= 2 else { return false }
+        let normalized = answers.map { logs in
+            logs.map { log in
+                [log["address"]?.stringValue?.lowercased() ?? "",
+                 (log["topics"]?.arrayValue ?? []).compactMap { $0.stringValue?.lowercased() }.joined(separator: ","),
+                 log["data"]?.stringValue?.lowercased() ?? "", log["removed"]?.boolValue == true ? "1" : "0"].joined(separator: "|")
+            }.sorted()
+        }
+        return Set(normalized).count == 1
+    }
+
+    /// Os hashes dos blocos de `from` ate N - 1, ligados ao do cancelamento pelo hash do pai, iguais nas duas fontes (pentest
+    /// de 16/12/2026, F2). Os blocos sao lidos ao mesmo tempo (`readWidth`) e a ligacao conferida depois, de N para tras.
+    /// `baseHash`: a janela chegou a base, e o pai do bloco `from` tem de ser ela. Uma fonte sem o bloco, ou com outro, e
+    /// erro: a prova espera e le de novo. N5: a mesma caminhada pedida por varias provas ao mesmo tempo e feita uma vez.
+    static func ancestors(_ reading: some OneInchProofReading, of receipt: OneInchCancelReceipt, from: UInt64,
+                          baseHash: String? = nil) async throws -> [String] {
+        guard from < receipt.number else { return [] }
+        let key = "\(reading.proofCacheKey)|\(receipt.blockHash)|\(from)|\(baseHash ?? "")"
+        let walk: @Sendable () async throws -> [String] = {
+            let numbers = Array(from...receipt.number)
+            let links = try await concurrently(numbers) { number -> OneInchBlockLink in
+                let answers = try await reading.blockLinks(number)
+                guard answers.count >= 2, Set(answers).count == 1, let link = answers.first,
+                      link.parent.hasPrefix("0x"), Hex.decode(String(link.parent.dropFirst(2)))?.count == 32
+                else { throw TradeStateError.badResponse("blocos do cancelamento") }
+                return link
+            }
+            guard links.count == numbers.count else { throw TradeStateError.badResponse("blocos do cancelamento") }
+            var expected = receipt.blockHash.lowercased()
+            for link in links.reversed() {
+                guard link.hash == expected else { throw TradeStateError.badResponse("blocos do cancelamento") }
+                expected = link.parent
+            }
+            if let baseHash, links.first?.parent != baseHash { throw TradeStateError.badResponse("bloco da base") }
+            return links.dropLast().map(\.hash)
+        }
+        guard let cache = reading.proofCache else { return try await walk() }
+        return try await cache.ancestors(key, walk: walk)
+    }
+
+    /// Os logs do bloco com este hash nas duas fontes (o guardado, se ja lidos e iguais: o hash fixa o bloco).
     static func logs(_ reading: some OneInchProofReading, blockHash: String) async throws -> [[JSONValue]] {
+        guard let cache = reading.proofCache else { return try await reading.orderFilledLogs(blockHash: blockHash) }
         let key = "\(reading.proofCacheKey)|\(blockHash.lowercased())"
-        if let kept = await reading.proofCache?.logs(key) { return kept }
-        let answer = try await reading.orderFilledLogs(blockHash: blockHash)
-        await reading.proofCache?.keep(logs: answer, for: key)
-        return answer
+        return try await cache.logs(key) { try await reading.orderFilledLogs(blockHash: blockHash) }
     }
 
     /// Algum `OrderFilled` desta ordem na faixa, com as duas fontes concordando. A faixa recusada (limite do RPC) e dividida.
@@ -474,8 +548,26 @@ struct LiveOneInchProof: OneInchProofReading {
         }.map(\.1)
     }
 
+    /// Re-auditoria de 16/12/2026 (F2): a faixa numerada so vale da fonte que ja esta em `to`: a altura dela lida logo antes e
+    /// logo depois dos logs, no mesmo provedor, e as duas pelo menos `to` (`rangeCovered`). Atras, erro, e a prova espera.
     func orderFilledLogs(from: UInt64, to: UInt64) async throws -> [[JSONValue]] {
-        try await logs(["fromBlock": .string("0x" + String(from, radix: 16)), "toBlock": .string("0x" + String(to, radix: 16))])
+        let chain = self.chain, reader = self.reader
+        var filter: [String: JSONValue] = ["fromBlock": .string("0x" + String(from, radix: 16)), "toBlock": .string("0x" + String(to, radix: 16))]
+        filter["address"] = TradeStateReader.address(contract)
+        filter["topics"] = .array(topics)
+        let query = filter
+        return try await reader.collect(reader.readProviders(chain), count: 2, what: "eth_getLogs") { provider in
+            let before = try TradeStateReader.hex(try await reader.rpc(provider, chain: chain, "eth_blockNumber", [], as: String.self)).uint64 ?? 0
+            let found = try await reader.rpc(provider, chain: chain, "eth_getLogs", [.object(query)], as: [JSONValue].self)
+            let after = try TradeStateReader.hex(try await reader.rpc(provider, chain: chain, "eth_blockNumber", [], as: String.self)).uint64 ?? 0
+            guard Self.rangeCovered(heights: [before, after], to: to) else { throw TradeStateError.badResponse("fonte atras da faixa") }
+            return found
+        }.map(\.1)
+    }
+
+    /// A fonte estava em `to` (ou depois) antes e depois da leitura da faixa.
+    static func rangeCovered(heights: [UInt64], to: UInt64) -> Bool {
+        !heights.isEmpty && heights.allSatisfy { $0 >= to }
     }
 
     func orderFilledLogs(blockHash: String) async throws -> [[JSONValue]] {

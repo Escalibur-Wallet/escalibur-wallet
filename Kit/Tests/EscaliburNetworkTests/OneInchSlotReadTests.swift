@@ -75,13 +75,21 @@ struct OneInchCancelProofTests {
         var proofCacheKey: String { "teste" }
 
         /// O hash sintetico do bloco `number` (o do cancelamento e `cancelHash`).
+        /// A base com outro pai (o bloco B0 + 1 nao liga a ela).
+        var baseOrphaned = false
+
         func hash(_ number: UInt64) -> String {
             if number == receipts.first?.number { return receipts.first?.blockHash ?? "" }
+            if number == OneInchCancelProofTests.base.number, !baseOrphaned { return OneInchCancelProofTests.baseHash }
             return "0x" + String(repeating: "0", count: 48) + String(format: "%016llx", number)
         }
 
+        /// Uma vez discordando nos logs pelo hash (N3: a discordancia nunca fica guardada).
+        var disagreeOnce = false
+        let lock = NSLock()
+
         func blockLinks(_ number: UInt64) async throws -> [OneInchBlockLink] {
-            linksRead.append(number)
+            lock.withLock { linksRead.append(number) }
             let link = OneInchBlockLink(hash: hash(number), parent: hash(number - 1))
             let other = forkedLinks.contains(number) ? OneInchBlockLink(hash: hash(number), parent: "0x" + String(repeating: "f0", count: 32)) : link
             return [link, other]
@@ -106,7 +114,7 @@ struct OneInchCancelProofTests {
         }
 
         func orderFilledLogs(blockHash: String) async throws -> [[JSONValue]] {
-            hashReads.append(blockHash)
+            lock.withLock { hashReads.append(blockHash) }
             if blockHash == receipts.first?.blockHash {
                 let found = cancelBlockLogs.map(log)
                 return [found, found]
@@ -116,6 +124,12 @@ struct OneInchCancelProofTests {
             }
             if unknownToOne.contains(number) { throw TradeStateError.badResponse("bloco desconhecido") }
             let found = (logs[number] ?? []).map(log)
+            let once = lock.withLock { () -> Bool in
+                guard disagreeOnce, !found.isEmpty else { return false }
+                disagreeOnce = false
+                return true
+            }
+            if once { return [found, []] }
             return [found, disagree ? [] : found]
         }
     }
@@ -132,7 +146,7 @@ struct OneInchCancelProofTests {
         #expect(try await Self.outcome(fake) == .cancelledFirst)
         // F2: perto do cancelamento, nada por faixa numerada; B0 + 1 ate N - 1 pelo hash, ligados a N pelo pai.
         #expect(fake.ranges.isEmpty)
-        #expect(Set(fake.linksRead) == Set(1_002...1_010))
+        #expect(Set(fake.linksRead) == Set(1_001...1_010))
         #expect(Set(fake.hashReads) == Set((1_001...1_009).map(fake.hash) + [Self.cancelHash]))
     }
 
@@ -149,8 +163,10 @@ struct OneInchCancelProofTests {
         let filled = far()
         filled.logs = [3_480: [Self.hash]]
         #expect(try await Self.outcome(filled) == .filledFirst)
-        #expect(filled.ranges.allSatisfy { $0.1 <= 3_500 - OneInchCancelProver.recentBlocks - 1 })
-        #expect(filled.ranges.last?.1 == 3_435)
+        let window = OneInchCancelProver.recentWindow(.base)
+        #expect(window >= 150)
+        #expect(filled.ranges.allSatisfy { $0.1 <= 3_500 - window - 1 })
+        #expect(filled.ranges.last?.1 == 3_500 - window - 1)
         // Uma fonte que ainda nao tem o bloco no indice: erro (a espera le de novo), nunca "cancelada antes".
         let lagging = far()
         lagging.logs = [3_480: [Self.hash]]
@@ -165,6 +181,27 @@ struct OneInchCancelProofTests {
         await #expect(throws: (any Error).self) { _ = try await Self.outcome(forked) }
         // Tudo limpo: cancelada antes.
         #expect(try await Self.outcome(far()) == .cancelledFirst)
+        // A janela chega a base: o pai de B0 + 1 tem de ser a base.
+        let orphan = Fake()
+        orphan.baseOrphaned = true
+        orphan.hashes[1_000] = [Self.baseHash, Self.baseHash]
+        await #expect(throws: (any Error).self) { _ = try await Self.outcome(orphan) }
+        // A janela por rede: uns 5 minutos de blocos, com teto nas de bloco curto.
+        #expect(OneInchCancelProver.recentWindow(.ethereum) == 64 && OneInchCancelProver.recentWindow(.arbitrum) == 256)
+        // A faixa numerada so vale da fonte que ja estava no fim dela, antes e depois da leitura.
+        #expect(LiveOneInchProof.rangeCovered(heights: [3_400, 3_401], to: 3_400))
+        #expect(!LiveOneInchProof.rangeCovered(heights: [3_399, 3_401], to: 3_400))
+        #expect(!LiveOneInchProof.rangeCovered(heights: [3_401, 3_399], to: 3_400))
+    }
+
+    @Test("N3: a discordancia das fontes nunca fica guardada; a leitura seguinte decide")
+    func disagreementNotCached() async throws {
+        let fake = Fake()
+        fake.proofCache = OneInchProofCache()
+        fake.logs = [1_004: [Self.hash]]
+        fake.disagreeOnce = true
+        await #expect(throws: (any Error).self) { _ = try await Self.outcome(fake) }
+        #expect(try await Self.outcome(fake) == .filledFirst)
     }
 
     @Test("F2: o que nao muda (logs pelo hash, a cadeia abaixo de N) e lido uma vez para as ordens do mesmo cancelamento")
@@ -173,7 +210,14 @@ struct OneInchCancelProofTests {
         fake.proofCache = OneInchProofCache()
         #expect(try await Self.outcome(fake) == .cancelledFirst)
         let links = fake.linksRead.count, reads = fake.hashReads.count
-        #expect(links == 9 && reads == 10)
+        #expect(links == 10 && reads == 10)
+        // N5: provas ao mesmo tempo da mesma transacao fazem uma caminhada so.
+        let shared = Fake()
+        shared.proofCache = OneInchProofCache()
+        async let one = Self.outcome(shared)
+        async let two = Self.outcome(shared)
+        _ = try await (one, two)
+        #expect(shared.linksRead.count == 10)
         #expect(try await Self.outcome(fake) == .cancelledFirst)
         #expect(fake.linksRead.count == links && fake.hashReads.count == reads)
     }

@@ -213,7 +213,21 @@ struct DualLimitTwinTests {
         // politica de antes: segue, mas a prova NAO e marcada como lida para sempre (`provedNow` falso), e a proxima le de novo.
         await p.chain.setFinalOutcome(tx, .pendingFinality)
         #expect(try await p.engine.requireOneInchClosed(account: account, slot: p.twin.oneInchSlot, cancel: reference()) == .closed(provedNow: false))
+        // Re-auditoria N1: a Escalibur Cold espera o bloco definitivo tambem na 1inch.
+        #expect(try await p.engine.requireOneInchClosed(account: account, slot: p.twin.oneInchSlot, cancel: reference(),
+                                                        options: CancelProofOptions(strictFinality: true)) == .waitingFinality)
+        await #expect(throws: (any Error).self) {
+            _ = try await CancellationWait.untilOneInchClosed(p.engine, account: account, slot: p.twin.oneInchSlot, cancel: reference(),
+                                                              strictFinality: true, attempts: 1, interval: .milliseconds(1))
+        }
+        // N5: quem nao grava a marca le a prova uma vez so (nenhuma leitura pela politica de antes).
+        let finals = await p.chain.finalOutcomeReads
+        #expect(try await p.engine.requireOneInchClosed(account: account, slot: p.twin.oneInchSlot, cancel: reference(),
+                                                        options: CancelProofOptions(stampProved: false)) == .closed(provedNow: false))
+        #expect(await p.chain.finalOutcomeReads == finals)
         await p.chain.setFinalOutcome(tx, nil)
+        #expect(try await p.engine.requireOneInchClosed(account: account, slot: p.twin.oneInchSlot, cancel: reference(),
+                                                        options: CancelProofOptions(strictFinality: true)) == .closed(provedNow: true))
         #expect(try await p.engine.requireOneInchClosed(account: account, slot: p.twin.oneInchSlot, cancel: reference()) == .closed(provedNow: true))
         // A prova gravada (M3): com a faixa fechada, nada e lido de novo, mesmo com a rede sem resposta.
         await p.chain.setOutcome(tx, nil)

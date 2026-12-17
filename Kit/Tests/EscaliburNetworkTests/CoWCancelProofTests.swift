@@ -43,6 +43,7 @@ struct CoWCancelProofTests {
 
         func hash(_ number: UInt64) -> String {
             if number == receipts.first?.number { return receipts.first?.blockHash ?? "" }
+            if number == CoWCancelProofTests.base.number { return CoWCancelProofTests.baseHash }
             return "0x" + String(repeating: "0", count: 48) + String(format: "%016llx", number)
         }
 

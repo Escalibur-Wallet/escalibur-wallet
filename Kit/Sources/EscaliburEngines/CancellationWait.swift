@@ -98,8 +98,12 @@ extension CancellationWait {
     public static func replacementState(_ record: LimitRenewal, engine: any TradeEngine, account: DerivedAccount,
                                         chain: Chain, now: Date = .now, oneInchRecords: [OneInchOrderRecord] = [],
                                         twins: [DualLimitTwin] = [],
-                                        transactionStatus: (@Sendable (String) async -> TransferStatus?)? = nil) async -> LimitReplacementState {
+                                        transactionStatus: (@Sendable (String) async -> TransferStatus?)? = nil,
+                                        strictFinality: Bool = false) async -> LimitReplacementState {
         guard let replacement = record.replacement else { return .gone(replacementUnproven) }
+        // Re-auditoria de 16/12/2026: a retomada nunca grava a marca `proved` (le uma vez, N5), e a da Escalibur Cold espera o
+        // bloco definitivo (N2).
+        let options = CancelProofOptions(strictFinality: strictFinality, stampProved: false)
         // M3 (revisao final de 08/12/2026): a troca nao fica pronta para sempre. Passadas 24 h, sai com aviso; o preco de entao
         // ja nao e o de agora.
         if now.timeIntervalSince(replacement.savedAt) > replacementReadyLifetime { return .gone(replacementExpired) }
@@ -133,7 +137,8 @@ extension CancellationWait {
         }
         if let slot = replacement.oneInchSlot {
             do {
-                if case .waitingFinality = try await engine.requireOneInchClosed(account: account, slot: slot, cancel: oneInchCancel) {
+                if case .waitingFinality = try await engine.requireOneInchClosed(account: account, slot: slot, cancel: oneInchCancel,
+                                                                                options: options) {
                     return .waiting
                 }
             } catch { return classify(error) }
@@ -143,7 +148,7 @@ extension CancellationWait {
                 // `cowCancel` diz como a antiga foi cancelada: a `invalidateOrder` (a prova da rede de sempre) ou fora da cadeia
                 // (a prova do lote, `requireCoWCancelledOffchain`). O motor escolhe pela referencia; nunca uma pela outra.
                 if case .waitingFinality = try await engine.requireCoWCancelled(account: account, cancel: replacement.cowCancel,
-                                                                                shownSold: replacement.shownSold) {
+                                                                                shownSold: replacement.shownSold, options: options) {
                     return .waiting
                 }
             } catch { return classify(error) }
@@ -195,7 +200,9 @@ extension CancellationWait {
     /// texto para a tela (o da ultima leitura que falhou, se a ultima falhou).
     /// Devolve se a prova foi lida agora (o app a grava no registro, `oneInchCancelProved`). `waiting`: chamado uma vez,
     /// quando a espera comeca, para a tela dizer o que espera.
+    /// `strictFinality`: a Escalibur Cold (re-auditoria de 16/12/2026, N1), que espera o bloco definitivo pela politica de antes.
     public static func untilOneInchClosed(_ engine: any TradeEngine, account: DerivedAccount, slot: UInt64, cancel: OneInchCancelReference?,
+                                          strictFinality: Bool = false,
                                           attempts: Int = 480, interval: Duration = .seconds(5),
                                           waiting: @Sendable () async -> Void = {}) async throws -> Bool {
         var told = false
@@ -204,7 +211,8 @@ extension CancellationWait {
             if attempt > 0 { try await Task.sleep(for: interval) }
             let check: OneInchCancelCheck
             do {
-                check = try await engine.requireOneInchClosed(account: account, slot: slot, cancel: cancel)
+                check = try await engine.requireOneInchClosed(account: account, slot: slot, cancel: cancel,
+                                                              options: CancelProofOptions(strictFinality: strictFinality))
                 lastFailure = nil
             } catch let failure as CancelProofReadFailure {
                 lastFailure = failure
@@ -227,7 +235,7 @@ extension CancellationWait {
                 }
             }
         }
-        throw SendEngineError.message(lastFailure?.message ?? oneInchNotFinal)
+        throw SendEngineError.message(lastFailure?.message ?? (strictFinality ? oneInchNotFinalStrict : oneInchNotFinal))
     }
 
     /// Editando ou renovando uma ordem da CoW: a antiga tem de estar cancelada na rede com a prova de que nao executou alem
@@ -246,7 +254,7 @@ extension CancellationWait {
             let check: CoWCancelCheck
             do {
                 check = try await engine.requireCoWCancelled(account: account, cancel: cancel, shownSold: shownSold,
-                                                             strictFinality: strictFinality)
+                                                             options: CancelProofOptions(strictFinality: strictFinality))
                 lastFailure = nil
             } catch let failure as CancelProofReadFailure {
                 lastFailure = failure
@@ -322,6 +330,8 @@ extension CancellationWait {
 
     /// A espera acabou sem o cancelamento da 1inch confirmado na rede.
     public static let oneInchNotFinal = kitText("O cancelamento da 1inch ainda não foi confirmado na rede. A ordem nova não foi montada. Tente de novo em alguns minutos.")
+    /// O mesmo na Escalibur Cold, que espera o bloco definitivo (N1).
+    public static let oneInchNotFinalStrict = kitText("O cancelamento da 1inch ainda não está definitivo na rede. A ordem nova não foi montada. Tente de novo em alguns minutos.")
     /// O que a tela diz enquanto espera.
     public static let oneInchWaitingFinal = kitText("Esperando a rede confirmar o cancelamento da 1inch. Leva alguns minutos.")
 }

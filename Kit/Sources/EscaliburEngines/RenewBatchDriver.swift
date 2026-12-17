@@ -371,6 +371,23 @@ public struct RenewCreatePrep: Sendable {
     /// da 1inch que fica aberta (`RenewBatchDriver.unpairs`): a revisao mostra `unpairsBeforeSigning` nelas e pede a marca de
     /// "as duas podem executar" antes de assinar.
     public var unpaired: Set<String> = []
+    /// Re-auditoria de 16/12/2026, N4: o que a revisao MOSTROU deste bloco (`markShown`), guardado no proprio bloco e levado
+    /// pelas remontagens (`refreshCreatesAll`, `carryingShown`). A comparacao (`changedSinceShown`) e sempre contra ele, e ele
+    /// so muda quando a revisao e mostrada de novo: o teto de 25% do custo nunca sobe a cada toque.
+    public var shown: RenewReviewShown?
+
+    /// A revisao mostrou este bloco agora. `pending`: as linhas que ela mostrava esperando a prova (sem plano ainda).
+    public mutating func markShown(pending: [RenewCreate] = []) {
+        shown = RenewReviewShown(facts: RenewBatchDriver.reviewFacts(self),
+                                 pending: Dictionary(pending.map { ($0.rowID.lowercased(), RenewBatchDriver.identityFact($0)) },
+                                                     uniquingKeysWith: { first, _ in first }))
+    }
+
+    /// O bloco remontado difere do que a revisao mostrou (ou ela nunca o mostrou): a tela mostra a revisao de novo.
+    public var changedSinceShown: Bool {
+        guard let shown else { return true }
+        return RenewBatchDriver.reviewDiffers(self, shown: shown.facts, pendingShown: shown.pending)
+    }
     /// O que o dono marca antes de assinar (a ordem nas duas: as duas podem executar; F3: e a ordem nova separada da 1inch que
     /// fica). A tela pede a marca.
     public var acknowledgements: [String] {
@@ -1344,7 +1361,11 @@ public struct RenewBatchDriver: Sendable {
                 excluded.append(RenewRefusedCreate(create: Self.placeholder(record, network: network), reason: text.text))
                 continue
             }
-            guard seen.insert(create.rowID.lowercased()).inserted else { continue }
+            // Re-auditoria: a linha repetida nao some calada; vai para as de fora, com o motivo.
+            guard seen.insert(create.rowID.lowercased()).inserted else {
+                excluded.append(RenewRefusedCreate(create: create, reason: RenewBatchComposer.duplicateUID))
+                continue
+            }
             // A prova, agora: nenhuma ordem nova sai de um registro que nao esta pronto.
             guard states[position] == .ready else {
                 excluded.append(RenewRefusedCreate(create: create, reason: Self.noProofYet))
@@ -1358,7 +1379,10 @@ public struct RenewBatchDriver: Sendable {
         }
         var remainingExtras: [RenewCreate] = []
         for extra in extras {
-            guard seen.insert(extra.rowID.lowercased()).inserted else { continue }
+            guard seen.insert(extra.rowID.lowercased()).inserted else {
+                excluded.append(RenewRefusedCreate(create: extra, reason: RenewBatchComposer.duplicateUID))
+                continue
+            }
             guard extra.replacesCoW == nil, extra.replacesOneInch == nil else {
                 excluded.append(RenewRefusedCreate(create: extra, reason: Self.noProofYet))
                 continue
