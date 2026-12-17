@@ -42,7 +42,8 @@ struct DroppedReplacement: Codable, Equatable, Identifiable, Sendable {
     /// a troca, gravado na mesma hora; nil (gravado antes deste build): desconhecido. Nunca deduzido do texto gravado depois.
     var oldState: String? = nil
 
-    /// O estado gravado da antiga (nesta versao o cartao nao oferece "Criar de novo" em nenhum).
+    /// O estado gravado da antiga. O "Criar de novo" do cartao (build 27, 17/12/2026) nao depende dele: abre a ordem limite
+    /// preenchida, e a conferencia de sempre do motor (o saldo, a soma das ordens abertas, a antiga ainda aberta) decide.
     var oldOrder: RenewOldOrderState { oldState.flatMap(RenewOldOrderState.init(rawValue:)) ?? .unknown }
 
     /// A antiga (minuscula).
@@ -101,6 +102,7 @@ final class LimitRenewalCenter {
             // destravar, o traz de volta. O "Agora nao" (`postponedReplacements`) vale enquanto o app estiver aberto, como
             // antes (re-auditoria: o cartao ja mostra as pendentes; a pergunta nao volta a cada destravar).
             readyReplacements = []
+            askableIDs = []
             return
         }
         due.removeAll { $0.record.walletID == wallet }
@@ -152,11 +154,20 @@ final class LimitRenewalCenter {
 
     /// As trocas cujo cancelamento a rede ja provou: a pergunta "Criar a ordem nova agora?" (`LimitRenewalPrompts`).
     private(set) var readyReplacements: [LimitRenewal] = []
+    /// As prontas da pergunta "Criar a ordem nova agora?" e "Criar as N ordens novas agora?": so as que a ultima leitura
+    /// terminada achou prontas e que seguem prontas (`askableIDs`).
+    var askableReplacements: [LimitRenewal] { readyReplacements.filter { askableIDs.contains($0.orderID) } }
     /// O que saiu com aviso e nao fica gravado (a ordem da CoW que ficou com a gemea na 1inch): o alerta e o cartao da lista
     /// de ordens. As trocas tiradas sem a nova ficam gravadas (`droppedReplacements`), ate o dono dispensar.
     var replacementNotices: [String] = []
     /// Pedido de 16/12/2026: as antigas (minusculas) cujo registro esta sendo lido agora ("conferindo N" no cartao).
     private(set) var checkingReplacements: Set<String> = []
+    /// As prontas que a pergunta pode mostrar (build 27, 17/12/2026): fixadas no FIM de cada leitura. Durante a leitura,
+    /// `readyReplacements` cresce uma a uma (o cartao mostra cada pronta na hora), e a pergunta lida dali abria a de uma
+    /// ordem (0 -> 1) e a fechava sozinha em seguida (1 -> 2, a do lote). A que deixa de estar pronta sai na hora.
+    private var askableIDs: Set<String> = []
+    /// O aviso que a leitura levantou, mostrado no fim dela, junto com as prontas: no meio, abria e era trocado pela pergunta.
+    @ObservationIgnored private var heldNotices: [String] = []
     @ObservationIgnored private var replacementRead: Task<Void, Never>?
     @ObservationIgnored private var watch: Task<Void, Never>?
     /// As que o dono adiou nesta abertura: a pergunta volta na proxima.
@@ -435,6 +446,7 @@ final class LimitRenewalCenter {
         let pending = LimitReplacements.pending(session.metadata.limitRenewals ?? [], wallet: wallet.id)
         guard !pending.isEmpty else {
             readyReplacements = []
+            askableIDs = []
             return
         }
         // M3 e M1 das ordens (revisao final de 08/12/2026): a prova e o id da ordem nova. Com o id tentado anotado antes do
@@ -498,9 +510,16 @@ final class LimitRenewalCenter {
         }
         // As que vao ser lidas: "conferindo N" no cartao; a pronta de antes fica pronta ate a leitura dela dizer outra coisa.
         checkingReplacements = Set(jobs.compactMap { $0.record.replacement?.oldOrderID.lowercased() })
-        defer { checkingReplacements = [] }
+        defer {
+            checkingReplacements = []
+            replacementNotices += heldNotices
+            heldNotices = []
+        }
         let stillPending = Set(pending.map(\.orderID))
         readyReplacements.removeAll { !stillPending.contains($0.orderID) }
+        // A pergunta aberta fica como esta durante a leitura; a que saiu da lista entre uma leitura e outra (o lote, criada) so
+        // volta a ser perguntada no fim desta, e nao no instante em que for lida.
+        askableIDs.formIntersection(readyReplacements.map(\.orderID))
         var ready: [LimitRenewal] = []
         await withTaskGroup(of: (LimitRenewal, ReplacementRead).self) { group in
             var queue = jobs.makeIterator()
@@ -527,6 +546,7 @@ final class LimitRenewalCenter {
         }
         guard session.selectedWallet?.id == wallet.id else { return }
         readyReplacements = ready
+        askableIDs = Set(ready.map(\.orderID))
     }
 
     /// Aplica o que a rede disse de um registro (no ator principal, com a lista gravada de agora). true: pronto para a pergunta.
@@ -572,7 +592,7 @@ final class LimitRenewalCenter {
                 session.metadata.limitRenewals = converted
                 do {
                     try session.persist()
-                    replacementNotices.append(RenewBatchDriver.keptCoW)
+                    heldNotices.append(RenewBatchDriver.keptCoW)
                 } catch { session.metadata.limitRenewals = list }
             case .drop(let notice)?:
                 forgetReplacement(oldOrderID: old, notice: notice, session: session)

@@ -38,8 +38,10 @@ struct LimitRenewalPrompts: ViewModifier {
         return readyAll.first
     }
 
+    /// So as prontas de uma leitura terminada (`askableReplacements`): no meio da leitura a lista cresce uma a uma, e a
+    /// pergunta de uma ordem abria e fechava sozinha quando a segunda ficava pronta (build 27, 17/12/2026).
     private var readyAll: [LimitRenewal] {
-        center.readyReplacements.filter {
+        center.askableReplacements.filter {
             !center.postponedReplacements.contains($0.orderID) && $0.walletID == session.selectedWallet?.id
                 && !center.batchHandled.contains($0.replacement?.oldOrderID.lowercased() ?? "")
         }
