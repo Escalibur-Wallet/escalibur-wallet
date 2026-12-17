@@ -15,8 +15,8 @@ import Observation
 /// de base e a com passphrase dela. Com uma silenciosa ou uma de so observar por baixo do modo, o puxar nao le carteira
 /// nenhuma, so os precos (auditoria de 17/12/2026, M1; re-auditoria, L-B): o trafego dela (historico, fila de nonces,
 /// conferencia do dia, ordens) sai do mesmo IP. Com a leitura do saldo da carteira de baixo correndo, o puxar nao comeca. A
-/// leitura para ao travar, ao sair do modo, a qualquer troca de carteira e antes de a escolha do Enviar e do Receber abrir
-/// uma carteira com passphrase. O puxar da Atividade de todas passa por aqui, pelas mesmas regras (`sweep(activity:)`).
+/// leitura para na hora ao travar, ao sair do modo, a qualquer troca de carteira e antes de a escolha do Enviar e do Receber
+/// abrir uma carteira com passphrase; abrir uma silenciosa nunca espera por ela (`WalletSwitchGap`, abaixo). O puxar da Atividade de todas passa por aqui, pelas mesmas regras (`sweep(activity:)`).
 @MainActor
 @Observable
 final class AllWalletsLoader {
@@ -69,6 +69,9 @@ final class AllWalletsLoader {
 
     /// Para a leitura em curso: nada mais e lido nem gravado por ela.
     func cancel() {
+        // O cancelamento chega ao HTTP na hora (`HTTPClient`: a tarefa cancelada cancela o pedido no ar e nao comeca outro): o
+        // ultimo pedido da carteira sendo lida e agora, e o intervalo de `WalletSwitchGap` conta daqui.
+        if running { WalletSwitchGap.shared.ended(reading) }
         generation &+= 1
         job?.cancel()
         job = nil
@@ -83,13 +86,6 @@ final class AllWalletsLoader {
         cancel()
         failed = []
         unreadChains = [:]
-    }
-
-    /// Uma carteira silenciosa (com passphrase ou fria) nao abre enquanto alguma leitura corre (esta, a do saldo da Carteira ou
-    /// a do historico da Atividade): os pedidos que ja sairam nao voltam, e ela sairia do mesmo IP logo atras deles (auditoria
-    /// de 17/12/2026, M2; o historico na re-auditoria, M-B). A que ja e a de baixo do modo nao espera.
-    func mustWait(before wallet: WalletMeta, session: AppSession, portfolio: Portfolio, feed: ActivityFeed = .shared) -> Bool {
-        wallet.silentWallet && wallet.id != session.selectedWallet?.id && (running || portfolio.loading || feed.loading)
     }
 
     /// O puxar nao le carteira nenhuma quando a de baixo do modo nao entra na leitura conjunta (`sweepSet`): a silenciosa
@@ -168,12 +164,18 @@ final class AllWalletsLoader {
                     } else {
                         await portfolio.refresh(wallet, session: session, force: false)
                     }
-                } else if activity {
-                    _ = await ActivityFeed.readStored(wallet, session: session) { self.stillCurrent(generation, session) }
-                } else if await self.read(wallet, session: session, generation: generation) {
-                    self.failed.remove(wallet.id)
-                } else if self.stillCurrent(generation, session) {
-                    self.failed.insert(wallet.id)
+                } else {
+                    // Logo depois de uma silenciosa, o intervalo de `WalletSwitchGap` antes do primeiro pedido desta.
+                    guard await WalletSwitchGap.shared.clear(for: wallet, stillWanted: { self.stillCurrent(generation, session) })
+                    else { return }
+                    if activity {
+                        _ = await ActivityFeed.readStored(wallet, session: session) { self.stillCurrent(generation, session) }
+                    } else if await self.read(wallet, session: session, generation: generation) {
+                        self.failed.remove(wallet.id)
+                    } else if self.stillCurrent(generation, session) {
+                        self.failed.insert(wallet.id)
+                    }
+                    WalletSwitchGap.shared.ended(wallet.id)
                 }
             }
             if !activity, !readUnderlying, self.stillCurrent(generation, session) {
@@ -247,5 +249,82 @@ final class AllWalletsLoader {
         session.metadata.balanceCache[wallet.id] = merged
         try? session.persist()
         return true
+    }
+}
+
+/// O intervalo na troca de carteira (pedido do dono, 17/12/2026, depois da re-auditoria): abrir uma carteira silenciosa (com
+/// passphrase ou fria) nunca espera a leitura da anterior terminar. A troca cancela as leituras da anterior (o saldo, o
+/// historico e o puxar: `onWalletChange`, `AllWalletsLoader.cancel`), e o cancelamento chega ao HTTP na hora. Para o trafego
+/// das duas nao sair colado do mesmo IP, o primeiro pedido da carteira nova espera `interval` (1,5 s, a pausa do puxar entre
+/// uma carteira e outra) contados do ultimo pedido da anterior, terminado ou cancelado. Vale na troca para uma silenciosa e na
+/// troca a partir de uma; entre duas que nao sao silenciosas, nenhuma espera. Os pedidos ja entregues nao voltam.
+///
+/// Cada leitura da carteira aberta passa por `clear` antes do primeiro pedido (o saldo, os precos por contrato, o historico,
+/// a conferencia do recebimento, a leitura de cada carteira do puxar, a logo baixada), e diz `ended` quando termina ou para.
+/// Durante a espera, a tela mostra o saldo guardado com o carregando de sempre.
+@MainActor
+final class WalletSwitchGap {
+    static let shared = WalletSwitchGap()
+
+    /// A distancia entre o ultimo pedido de uma carteira e o primeiro da seguinte, quando uma delas e silenciosa.
+    nonisolated static let interval: TimeInterval = 1.5
+
+    /// O relogio e a espera: trocados no teste, sem dormir de verdade.
+    var now: @MainActor () -> Date = { Date() }
+    var sleep: @MainActor (TimeInterval) async -> Void = { seconds in
+        try? await Task.sleep(for: .milliseconds(Int((seconds * 1_000).rounded(.up))))
+    }
+    /// A carteira aberta (a RootView liga): o `settle` de quem nao sabe a carteira (a logo baixada) espera por ela.
+    var selected: @MainActor () -> WalletMeta? = { nil }
+
+    /// A ultima carteira que pediu algo a rede, e se e silenciosa.
+    private(set) var lastWallet: (id: UUID, silent: Bool)?
+    /// O ultimo pedido de cada carteira: comecando (`clear`), terminado ou cancelado (`ended`).
+    private var lastTraffic: [UUID: Date] = [:]
+
+    /// A leitura desta carteira terminou ou foi cancelada agora.
+    func ended(_ wallet: UUID?) {
+        guard let wallet else { return }
+        lastTraffic[wallet] = now()
+    }
+
+    /// Quanto falta para `wallet` poder pedir: zero na mesma carteira, entre duas nao silenciosas, ou passado o intervalo.
+    func remaining(before wallet: WalletMeta) -> TimeInterval {
+        guard let last = lastWallet, last.id != wallet.id, last.silent || wallet.silentWallet,
+              let end = lastTraffic[last.id] else { return 0 }
+        return max(0, end.addingTimeInterval(Self.interval).timeIntervalSince(now()))
+    }
+
+    /// Espera o intervalo, se houver, e marca `wallet` como a que pede agora. Falso: a tarefa foi cancelada ou a leitura nao
+    /// vale mais (`stillWanted`) durante a espera, e nada deve sair.
+    func clear(for wallet: WalletMeta, stillWanted: @MainActor () -> Bool = { true }) async -> Bool {
+        var wait = remaining(before: wallet)
+        while wait > 0 {
+            await sleep(wait)
+            guard !Task.isCancelled, stillWanted() else { return false }
+            // Um cancelamento da anterior no meio da espera move o fim dela: conta de novo.
+            wait = remaining(before: wallet)
+        }
+        guard !Task.isCancelled, stillWanted() else { return false }
+        lastWallet = (wallet.id, wallet.silentWallet)
+        lastTraffic[wallet.id] = now()
+        return true
+    }
+
+    /// Para o pedido que nao sabe de qual carteira e (a logo baixada): conta como da carteira aberta.
+    func settle() async -> Bool {
+        guard let wallet = selected() else { return !Task.isCancelled }
+        return await clear(for: wallet)
+    }
+
+    /// Travou ou apagou tudo (nil), ou a carteira saiu: nada dela fica na memoria.
+    func forget(_ wallet: UUID? = nil) {
+        guard let wallet else {
+            lastTraffic = [:]
+            lastWallet = nil
+            return
+        }
+        lastTraffic[wallet] = nil
+        if lastWallet?.id == wallet { lastWallet = nil }
     }
 }

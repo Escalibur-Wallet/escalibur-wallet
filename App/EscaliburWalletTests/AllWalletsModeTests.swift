@@ -137,8 +137,6 @@ struct AllWalletsModeTests {
         #expect(!loader.running && loader.reading == nil)
         #expect(AllWalletsLoader.refusesSweep(underlying: hidden))
         #expect(!AllWalletsLoader.refusesSweep(underlying: plain))
-        // A silenciosa por baixo nao espera por ela mesma; sem leitura nenhuma, nenhuma espera.
-        #expect(!loader.mustWait(before: hidden, session: session, portfolio: Portfolio()))
         session.lock()
     }
 }
@@ -188,17 +186,17 @@ struct AllWalletsReauditTests {
         #expect(!ActivityMerge.notOpen(nil, selected: open))
     }
 
-    @Test("Trocar de carteira para a leitura do historico da anterior, e a silenciosa espera por ela (M-B)")
+    @Test("Trocar de carteira para a leitura do historico da anterior na hora, sem nova tentativa depois (M-B)")
     func walletChangeStopsTheHistoryRead() async {
         var a = AllWalletsModeTests.wallet("A")
         a.accounts = [Self.ethAccount()]
-        let b = AllWalletsModeTests.wallet("B"), hidden = AllWalletsModeTests.wallet("Com passphrase", passphrase: true)
-        let session = AllWalletsModeTests.session([a, b, hidden])
+        let hidden = AllWalletsModeTests.wallet("Com passphrase", passphrase: true)
+        let session = AllWalletsModeTests.session([a, hidden])
         let feed = ActivityFeed()
         // O que a RootView liga em `onWalletChange`.
         session.onWalletChange = { feed.cancelRead() }
-        let loader = AllWalletsLoader.shared
-        loader.cancel()
+        AllWalletsLoader.shared.cancel()
+        WalletSwitchGap.shared.forget()
         // Sem rede: cada leitura falha na hora e espera 2 s pela nova tentativa, com o historico ainda lendo.
         HTTPClient.shared.beginQuiet()
         defer { HTTPClient.shared.endQuiet() }
@@ -209,17 +207,68 @@ struct AllWalletsReauditTests {
             waited += 1
         }
         #expect(feed.loading)
-        // Com o historico lendo, a silenciosa espera; a que assina sem passphrase, nao.
-        #expect(loader.mustWait(before: hidden, session: session, portfolio: Portfolio(), feed: feed))
-        #expect(!loader.mustWait(before: b, session: session, portfolio: Portfolio(), feed: feed))
-        session.select(b)
+        // Abrir a silenciosa nao espera: a troca para a leitura da anterior na hora.
+        session.select(hidden)
+        #expect(session.selectedWallet?.id == hidden.id)
         #expect(!feed.loading && feed.remaining == 0)
-        #expect(!loader.mustWait(before: hidden, session: session, portfolio: Portfolio(), feed: feed))
         await job.value
         #expect(!feed.loading)
-        // A leitura parada nao gravou nada da anterior.
+        // A nova tentativa de 2 s nao saiu depois, e a leitura parada nao gravou nada da anterior.
         #expect(session.metadata.activityFetched?[a.id] == nil)
         session.lock()
+    }
+
+    @MainActor
+    final class FakeClock {
+        var now = Date(timeIntervalSince1970: 1_900_000_000)
+        var slept: [TimeInterval] = []
+        func advance(_ seconds: TimeInterval) { now = now.addingTimeInterval(seconds) }
+    }
+
+    @Test("De ou para uma silenciosa, o primeiro pedido da nova espera 1,5 s do ultimo da anterior; entre comuns, nada")
+    func switchGapWaitsOnlyAroundSilentWallets() async {
+        let gap = WalletSwitchGap()
+        let clock = FakeClock()
+        gap.now = { clock.now }
+        // Sem dormir de verdade: a espera so anda o relogio de mentira.
+        gap.sleep = { seconds in
+            clock.slept.append(seconds)
+            clock.advance(seconds)
+        }
+        let a = AllWalletsModeTests.wallet("A"), b = AllWalletsModeTests.wallet("B")
+        let hidden = AllWalletsModeTests.wallet("Com passphrase", passphrase: true)
+        // A primeira leitura do app: nada antes, nenhuma espera.
+        #expect(await gap.clear(for: a))
+        gap.ended(a.id)
+        // Entre duas que nao sao silenciosas: nenhuma espera, como hoje.
+        clock.advance(0.2)
+        #expect(await gap.clear(for: b))
+        #expect(clock.slept.isEmpty)
+        // A leitura de B cancelada na troca; a silenciosa abre 0,1 s depois e espera o resto de 1,5 s.
+        gap.ended(b.id)
+        clock.advance(0.1)
+        #expect(abs(gap.remaining(before: hidden) - 1.4) < 1e-9)
+        #expect(await gap.clear(for: hidden))
+        #expect(clock.slept.count == 1 && abs(clock.slept[0] - 1.4) < 1e-9)
+        // A mesma carteira de novo (o historico depois do saldo): nenhuma espera.
+        #expect(await gap.clear(for: hidden))
+        #expect(clock.slept.count == 1)
+        // Da silenciosa para uma comum: a comum espera 1,5 s do ultimo pedido da silenciosa.
+        gap.ended(hidden.id)
+        #expect(await gap.clear(for: a))
+        #expect(clock.slept.count == 2 && abs(clock.slept[1] - 1.5) < 1e-9)
+        // A anterior parou de pedir ha mais de 1,5 s: nenhuma espera.
+        gap.ended(a.id)
+        clock.advance(10)
+        #expect(await gap.clear(for: hidden))
+        #expect(clock.slept.count == 2)
+        // A leitura que deixou de valer durante a espera (outra troca, o travar) nao sai, e nao conta como a ultima.
+        gap.ended(hidden.id)
+        #expect(!(await gap.clear(for: b, stillWanted: { false })))
+        #expect(gap.lastWallet?.id == hidden.id)
+        // Travou: nada fica, e a proxima nao espera.
+        gap.forget()
+        #expect(gap.remaining(before: b) == 0)
     }
 
     @Test("Com uma de so observar por baixo do modo, ou com o saldo dela lendo, o puxar nao le carteira nenhuma (L-B)")

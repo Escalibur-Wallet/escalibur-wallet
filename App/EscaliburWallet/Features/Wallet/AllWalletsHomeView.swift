@@ -86,8 +86,7 @@ struct AllWalletsHomeView: View {
             // A linha de agora (o preco pode ter chegado depois do toque), e nao a guardada no toque.
             AllWalletsAssetSheet(row: result.rows.first { $0.id == row.id } ?? row, shares: result.shares[row.id] ?? [], states: Dictionary(uniqueKeysWithValues: result.subtotals.map { ($0.id, $0.state) }),
                                  currency: session.currency, unit: unit,
-                                 rate: portfolio.convert(1, to: unit, base: session.currency), hidden: hide,
-                                 waiting: { loader.mustWait(before: $0, session: session, portfolio: portfolio) }) { share in
+                                 rate: portfolio.convert(1, to: unit, base: session.currency), hidden: hide) { share in
                 open(share)
             }
         }
@@ -315,10 +314,7 @@ struct AllWalletsHomeView: View {
     /// Trocar abre na lista de ordens, como o toque no aviso de uma ordem.
     private func openOrders(_ wallet: WalletMeta) {
         guard session.phase == .unlocked, session.metadata.wallets.contains(where: { $0.id == wallet.id }) else { return }
-        if loader.mustWait(before: wallet, session: session, portfolio: portfolio) {
-            toasts.show(String(localized: "Aguarde a leitura terminar"), kind: .info)
-            return
-        }
+        // A troca para as leituras em curso, e o primeiro pedido da nova espera o intervalo (`WalletSwitchGap`).
         if wallet.silentWallet { loader.cancel() }
         session.select(wallet)
         guard session.selectedWallet?.id == wallet.id, !session.allWalletsMode else { return }
@@ -351,11 +347,6 @@ struct AllWalletsHomeView: View {
         // Auditoria de 17/12/2026, L4: o app travou no fechar da folha, ou a carteira saiu: nada abre (o Enviar abriria na
         // carteira de antes depois do PIN).
         guard session.phase == .unlocked, session.metadata.wallets.contains(where: { $0.id == wallet.id }) else { return }
-        // M2: a silenciosa nao abre com uma leitura correndo (a escolha mostra o motivo; aqui, quando ela era a unica).
-        if loader.mustWait(before: wallet, session: session, portfolio: portfolio) {
-            toasts.show(String(localized: "Aguarde a leitura terminar"), kind: .info)
-            return
-        }
         // Antes de abrir uma carteira silenciosa (com passphrase ou fria), a leitura das outras para: ela e lida sozinha.
         if wallet.silentWallet { loader.cancel() }
         session.select(wallet, keepingAllWallets: true)
@@ -420,7 +411,6 @@ struct AllWalletsHomeView: View {
 
     /// "Abrir nesta carteira": a carteira passa a ser a da tela (sai do modo), e o detalhe de sempre do ativo abre nela.
     private func open(_ share: WalletsAggregate.Share) {
-        guard !loader.mustWait(before: share.wallet, session: session, portfolio: portfolio) else { return }
         breakdown = nil
         session.select(share.wallet)
         guard session.selectedWallet?.id == share.wallet.id else { return }
@@ -445,8 +435,6 @@ struct AllWalletsAssetSheet: View {
     let unit: Fmt.DisplayUnit
     let rate: Double?
     let hidden: Bool
-    /// A carteira silenciosa espera a leitura em curso (`AllWalletsLoader.mustWait`).
-    var waiting: (WalletMeta) -> Bool = { _ in false }
     let onOpen: (WalletsAggregate.Share) -> Void
     @State private var sheet: CGFloat = 0
     @State private var window: CGFloat = 0
@@ -507,8 +495,6 @@ struct AllWalletsAssetSheet: View {
         var soft = hidden ? Redaction.short : Fmt.crypto(share.row.totalAmount, decimals: share.row.decimals, symbol: share.row.symbol,
                                                          style: share.row.isStablecoin ? .stable : .list)
         if case .stale(let date) = states[wallet.id] { soft += " · " + WalletsAggregate.age(date) }
-        let held = waiting(wallet)
-        if held { soft = String(localized: "Aguarde a leitura terminar") }
         return Button { onOpen(share) } label: {
             HStack(spacing: Space.sm) {
                 WalletGlyph(id: wallet.id, size: 32, selected: true, plain: true, passphrase: wallet.hasPassphrase, cold: wallet.isCold)
@@ -526,7 +512,6 @@ struct AllWalletsAssetSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(RowStyle())
-        .disabled(held)
         .accessibilityElement(children: .combine)
         .accessibilityHint("Abre nesta carteira")
         .accessibilityIdentifier("abrir-nesta-carteira-\(wallet.name)")

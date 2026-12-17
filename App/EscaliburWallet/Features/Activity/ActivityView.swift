@@ -101,6 +101,8 @@ final class ActivityFeed {
     /// hora, e nada mais sai com os enderecos da anterior (as redes que faltam, as novas tentativas). O que ja tinha saido nao
     /// volta; o que a leitura parada achou nao entra na tela nem no disco. A tela fica como estava ate a leitura da nova.
     func cancelRead() {
+        // O cancelamento chega ao HTTP na hora: o ultimo pedido da carteira lida e agora (`WalletSwitchGap` conta daqui).
+        if loading { WalletSwitchGap.shared.ended(currentWalletID ?? shownWalletID) }
         current?.cancel()
         current = nil
         currentWalletID = nil
@@ -140,6 +142,10 @@ final class ActivityFeed {
     ) async {
         loading = true
         defer { if generation == mine { loading = false; remaining = 0 } }
+        // Logo depois de trocar de ou para uma carteira silenciosa, o primeiro pedido espera o intervalo (`WalletSwitchGap`, ate
+        // 1,5 s), com a lista guardada e o carregando de sempre na tela. Parada no meio (`cancelRead`): nada sai.
+        guard await WalletSwitchGap.shared.clear(for: wallet, stillWanted: { self.generation == mine }) else { return }
+        defer { WalletSwitchGap.shared.ended(wallet.id) }
         // Os envios sem resposta desta carteira perguntam a rede a cada leitura: o que confirmou ou falhou sai de
         // "Pendentes" e libera a conta sem o dono ter de abrir outro envio.
         if session.metadata.unsureSends?.contains(where: { $0.wallet == wallet.id }) == true {
@@ -1208,7 +1214,10 @@ struct ActivityDetailView: View {
         let entry = entry
         let result = await Self.verification(entry: entry, wallet: wallet, walletID: walletID, selected: session.selectedWallet?.id,
                                              started: { check = .checking }) { chain, owner, contract in
-            await Task {
+            // Logo depois de uma troca de ou para uma silenciosa, so depois do intervalo (`WalletSwitchGap`).
+            guard let open = wallet, await WalletSwitchGap.shared.clear(for: open) else { return nil }
+            defer { WalletSwitchGap.shared.ended(open.id) }
+            return await Task {
                 try? await EVMReader.shared.verifyIncoming(chain: chain, hash: entry.hash, owner: owner, contract: contract, amount: entry.amount)
             }.value
         }
@@ -1217,15 +1226,12 @@ struct ActivityDetailView: View {
 
     /// "Anular este envio" (re-auditoria de 17/12/2026, L-D): o anular le a rede e assina pela fria dona do envio. Quando ela
     /// nao e a aberta (a Atividade de "Todas as carteiras"), passa a ser antes, com as guardas da linha das ordens da soma
-    /// (travado, removida, a silenciosa que espera a leitura em curso), e o modo sai; so entao a tela do anular abre.
+    /// (travado, removida), e o modo sai; so entao a tela do anular abre. A troca para as leituras em curso, e a primeira da
+    /// fria espera o intervalo (`WalletSwitchGap`): nada a esperar aqui.
     private func startVoid() {
         guard let target = voidable else { return }
         if target.wallet.id != session.selectedWallet?.id {
             guard session.phase == .unlocked, session.metadata.wallets.contains(where: { $0.id == target.wallet.id }) else { return }
-            if loader.mustWait(before: target.wallet, session: session, portfolio: portfolio) {
-                toasts.show(String(localized: "Aguarde a leitura terminar"), kind: .info)
-                return
-            }
             if target.wallet.silentWallet { loader.cancel() }
             session.select(target.wallet)
             guard session.selectedWallet?.id == target.wallet.id, !session.allWalletsMode else { return }

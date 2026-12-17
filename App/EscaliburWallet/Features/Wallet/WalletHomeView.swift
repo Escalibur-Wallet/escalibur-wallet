@@ -758,7 +758,6 @@ struct WalletSwitcherSheet: View {
     @Environment(AppSession.self) private var session
     @Environment(AuthCoordinator.self) private var auth
     @Environment(ToastCenter.self) private var toasts
-    @Environment(Portfolio.self) private var portfolio
     @Environment(\.dismiss) private var dismiss
     /// A linha com o apagar a mostra, e a carteira no popup de apagar.
     @State private var swiped: UUID?
@@ -1182,15 +1181,9 @@ struct WalletSwitcherSheet: View {
     }
 
     /// Escolher uma carteira e "esta carteira": sai de "Todas as carteiras" (`AppSession.select`) e fecha. A lista fica parada
-    /// como estava enquanto a folha desce.
+    /// como estava enquanto a folha desce. Nunca espera: a troca para as leituras da anterior (o saldo, o historico, o puxar), e
+    /// de ou para uma silenciosa o primeiro pedido da nova espera o intervalo (`WalletSwitchGap`, ate 1,5 s).
     private func choose(_ wallet: WalletMeta) {
-        // Uma silenciosa (com passphrase ou fria) nao abre enquanto uma leitura corre (a do puxar, a do saldo ou a do historico
-        // da carteira de agora): os pedidos ja saidos nao voltam, e ela sairia do mesmo IP logo atras deles (re-auditoria de
-        // 17/12/2026, M-B). A mesma regra e o mesmo texto da escolha do Enviar e do Receber; antes de tudo, e a pilha nao se mexe.
-        if AllWalletsLoader.shared.mustWait(before: wallet, session: session, portfolio: portfolio) {
-            toasts.show(String(localized: "Aguarde a leitura terminar"), kind: .info)
-            return
-        }
         frozen = layout
         commits += 1
         requested = nil

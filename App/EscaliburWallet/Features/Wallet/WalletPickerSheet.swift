@@ -53,20 +53,19 @@ struct WalletPickerSheet: View {
 
     private func card(_ subtotal: WalletsAggregate.Subtotal) -> some View {
         let wallet = subtotal.wallet
-        // Auditoria de 17/12/2026, M2: a silenciosa espera a leitura em curso terminar, com o motivo na linha.
-        let waiting = purpose.allows(wallet) && loader.mustWait(before: wallet, session: session, portfolio: portfolio)
-        let allowed = purpose.allows(wallet) && !waiting
+        // A silenciosa abre na hora (pedido do dono, 17/12/2026): a escolha para as leituras em curso, e o primeiro pedido dela
+        // espera o intervalo (`WalletSwitchGap`).
+        let allowed = purpose.allows(wallet)
         return Button {
             guard allowed else { return }
             onPick(wallet)
         } label: {
             VStack(alignment: .leading, spacing: Space.sm) {
                 HStack(spacing: Space.sm) {
-                    WalletGlyph(id: wallet.id, size: 36, selected: allowed || waiting, passphrase: wallet.hasPassphrase, cold: wallet.isCold)
+                    WalletGlyph(id: wallet.id, size: 36, selected: allowed, passphrase: wallet.hasPassphrase, cold: wallet.isCold)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(verbatim: wallet.name).typeStyle(.row).foregroundStyle(Palette.ink).lineLimit(1)
-                        Text(waiting ? String(localized: "Aguarde a leitura terminar")
-                             : allowed ? wallet.summaryLine : String(localized: "Só observar"))
+                        Text(allowed ? wallet.summaryLine : String(localized: "Só observar"))
                             .typeStyle(.note)
                             .foregroundStyle(allowed && !wallet.hasBackup && !wallet.isWatchOnly ? Palette.caution : Palette.inkSoft)
                             .lineLimit(1)
@@ -90,8 +89,7 @@ struct WalletPickerSheet: View {
         .buttonStyle(.plain)
         .disabled(!allowed)
         .accessibilityElement(children: .combine)
-        .accessibilityHint(allowed ? "" : waiting ? String(localized: "Aguarde a leitura terminar")
-                           : String(localized: "Só observar: sem a chave, esta carteira não envia nem recebe pelo app."))
+        .accessibilityHint(allowed ? "" : String(localized: "Só observar: sem a chave, esta carteira não envia nem recebe pelo app."))
         .accessibilityIdentifier("escolher-carteira-\(wallet.name)")
     }
 

@@ -372,6 +372,10 @@ final class Portfolio {
     /// So os precos, na moeda de agora, para os saldos que ja estao na tela.
     func refreshQuotes(_ wallet: WalletMeta?, session: AppSession) async {
         guard let wallet else { return }
+        // Os precos por contrato levam os tokens desta carteira: logo depois de uma troca de ou para uma silenciosa, so depois do
+        // intervalo (`WalletSwitchGap`).
+        guard await WalletSwitchGap.shared.clear(for: wallet, stillWanted: { self.walletID == wallet.id }) else { return }
+        defer { WalletSwitchGap.shared.ended(wallet.id) }
         let base = session.metadata.settings.currency
         let ids = Set(Chain.all.map(\.coingeckoID) + TokenRegistry.tokens.compactMap(\.coingeckoID))
         if !loading { startPriceWait() }
@@ -549,22 +553,29 @@ final class Portfolio {
         let job = Task {
             // As logos achadas desde a ultima leitura ficam guardadas para a proxima abertura.
             await saveLogos(session: session)
-            await read(wallet, session: session, force: force)
-            while pendingRefresh, walletID == wallet.id, !Task.isCancelled {
-                pendingRefresh = false
-                await read(wallet, session: session, force: true)
+            // Logo depois de trocar de ou para uma carteira silenciosa, o primeiro pedido espera o intervalo (`WalletSwitchGap`,
+            // ate 1,5 s); a tela fica com o saldo guardado e o carregando de sempre. Parada no meio (`cancelRead`): nada sai.
+            if await WalletSwitchGap.shared.clear(for: wallet, stillWanted: { self.walletID == wallet.id && generation == self.readGeneration }) {
+                await read(wallet, session: session, force: force)
+                while pendingRefresh, walletID == wallet.id, !Task.isCancelled {
+                    pendingRefresh = false
+                    await read(wallet, session: session, force: true)
+                }
             }
             // Parada por `cancelRead` (outra carteira escolhida): quem parou ja soltou o `loading`, e nada desta carteira sai mais.
             guard !Task.isCancelled, generation == readGeneration else { return }
             let wanted = pendingRefresh
             pendingRefresh = false
             loading = false
-            readJob = nil
             await saveLogos(session: session)
             // A fila de nonces desta carteira: a transacao que confirmou com o app em segundo plano ou em outra tela deixa de
             // segurar a conta na volta, sem o dono abrir um envio (08/12/2026). So com ela ainda na tela: a consulta da fila sai
-            // com os enderecos dela, e nunca junto com a carteira que passou a ser a da tela (auditoria de 17/12/2026, M2).
-            if session.phase == .unlocked, walletID == wallet.id { await NonceQueue.pruneAll(session, wallet: wallet.id) }
+            // com os enderecos dela, e nunca junto com a carteira que passou a ser a da tela (auditoria de 17/12/2026, M2). A
+            // tarefa fica em `readJob` ate aqui: trocar de carteira no meio da fila a cancela tambem.
+            if session.phase == .unlocked, walletID == wallet.id, !Task.isCancelled { await NonceQueue.pruneAll(session, wallet: wallet.id) }
+            WalletSwitchGap.shared.ended(wallet.id)
+            guard !Task.isCancelled, generation == readGeneration else { return }
+            readJob = nil
             // Auditoria de 17/12/2026, L1: a leitura pedida no meio desta, para a carteira que passou a ser a da tela, nao se perde.
             if let next = Self.followUp(pending: wanted, read: wallet.id, shown: walletID), session.phase == .unlocked,
                let shown = session.metadata.wallets.first(where: { $0.id == next }) {
@@ -587,6 +598,8 @@ final class Portfolio {
     /// tinha saido nao volta; o que a leitura parada achou nao e gravado.
     func cancelRead() {
         guard loading || readJob != nil else { return }
+        // O cancelamento chega ao HTTP na hora: o ultimo pedido desta carteira e agora (`WalletSwitchGap` conta daqui).
+        WalletSwitchGap.shared.ended(walletID)
         readJob?.cancel()
         readJob = nil
         readGeneration &+= 1

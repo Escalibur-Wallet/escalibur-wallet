@@ -119,12 +119,17 @@ struct RootView: View {
             // da tela de bloqueio ou da calculadora.
             PlatformGuards.beforeUncover = { [session] in session.lockIfDueOnReturn() }
             PlatformGuards.walletOpen = { [session] in session.phase == .unlocked }
-            session.onForget = { [portfolio] wallet in portfolio.forget(wallet) }
-            // A troca de carteira para as leituras da anterior: o saldo e o historico (re-auditoria de 17/12/2026, M-B).
+            session.onForget = { [portfolio] wallet in
+                portfolio.forget(wallet)
+                WalletSwitchGap.shared.forget(wallet)
+            }
+            // A troca de carteira para as leituras da anterior, na hora: o saldo e o historico (re-auditoria de 17/12/2026, M-B).
+            // De ou para uma silenciosa, o primeiro pedido da nova espera o intervalo (`WalletSwitchGap`), contado daqui.
             session.onWalletChange = { [portfolio] in
                 portfolio.cancelRead()
                 ActivityFeed.shared.cancelRead()
             }
+            WalletSwitchGap.shared.selected = { [session] in session.phase == .unlocked ? session.selectedWallet : nil }
             SafeKeyboardInstaller.shared.start()
         }
         #if DEBUG
