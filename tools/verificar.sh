@@ -1659,7 +1659,10 @@ achados=$( { procurar '\.phrase[[:space:]]*\(' "$APP" | grep -vE '\bentry\.phras
              # passado adiante so onde ja e, contado por arquivo.
              procurar 'extension[[:space:]]+KeyServices\b|KeyServices[[:space:]]*\.[[:space:]]*(Type|self|store)\b|\\KeyServices|\bWalletVault[[:space:]]*\(|\bKeychainStore[[:space:]]*\(' "$APP" "$WID" "$SHARED" | grep -v "^$APP/Services/KeyServices.swift:"
              [ "$(codigo_vivo_ios "$APP/Features/Settings/ConfirmPassphraseView.swift" | grep -oE 'vault:[[:space:]]*KeyServices[[:space:]]*\.[[:space:]]*wallets' | wc -l | tr -d ' ')" = 1 ] || echo "ConfirmPassphraseView: o cofre passado adiante fora da conta"
-             [ "$(codigo_vivo_ios "$APP/Services/PassphraseGate.swift" | grep -oE 'vault:[[:space:]]*KeyServices[[:space:]]*\.[[:space:]]*wallets' | wc -l | tr -d ' ')" = 2 ] || echo "PassphraseGate: o cofre passado adiante fora da conta"
+             # PassphraseGate: 3 (16/12/2026, revisado): o `Signer.sign` do `sign`, o `PassphraseProof.missingAccounts` dele, e o
+             # `Signer.sign` do `signAll` ("Renovar todas"), dentro do `signEach`, com a copia da chave raiz de cada plano zerada
+             # ao fim da volta e a chave zerada ao sair (SignAllKeyWipeTests).
+             [ "$(codigo_vivo_ios "$APP/Services/PassphraseGate.swift" | grep -oE 'vault:[[:space:]]*KeyServices[[:space:]]*\.[[:space:]]*wallets' | wc -l | tr -d ' ')" = 3 ] || echo "PassphraseGate: o cofre passado adiante fora da conta"
              for f in $(swift_em "$APP" | grep -vE "^$APP/(App/AppSession|Features/Settings/HardenedModeView|Features/Settings/ConfirmPassphraseView|Services/PassphraseGate)\.swift$"); do
                  codigo_vivo_ios "$f" | gq -E 'vault:[[:space:]]*KeyServices' && echo "$f: o cofre passado adiante"
              done
