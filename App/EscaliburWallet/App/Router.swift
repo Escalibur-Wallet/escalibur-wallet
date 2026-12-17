@@ -19,8 +19,15 @@ final class Router {
         }
     }
 
-    var tab: Tab = .wallet
+    var tab: Tab = .wallet {
+        // A Trocar recusada em "Todas as carteiras" vale em todo caminho que muda a aba, nao so no toque na barra (o
+        // `MainTabs` diz o motivo; aqui so nao muda).
+        didSet { if tab == .trade, tradeLocked, oldValue != .trade { tab = oldValue } }
+    }
     var tradeMode: TradeMode = .now
+    /// "Todas as carteiras" ligado (`AppSession.allWalletsMode`, que `MainTabs` acompanha): a aba Trocar e os atalhos para ela
+    /// recusam, com o motivo (`tradeLockedReason`). A troca le e assina uma carteira so.
+    var tradeLocked = false
     var walletPath = NavigationPath()
     var marketPath = NavigationPath()
     var flow: Flow?
@@ -48,22 +55,29 @@ final class Router {
     /// abrir o swap"). O modo muda aqui, na hora, e nao depende de a aba ler a escolha: deixada no Limite ou na Ponte, ela podia
     /// abrir no modo de antes. A escolha e aplicada pela aba (`TradeView.applyPreset`), com as regras de sempre. A pagina da moeda
     /// sai da pilha, como no Android (`Navegacao.fecharTudo`).
-    func openTrade(_ asset: Asset, sell: Bool) {
+    /// Devolve falso, sem mudar nada, com o Trocar recusado em "Todas as carteiras": quem chama diz o motivo.
+    @discardableResult
+    func openTrade(_ asset: Asset, sell: Bool) -> Bool {
+        guard !tradeLocked else { return false }
         tradeMode = .now
         tradePreset = (asset, sell)
         tab = .trade
         walletPath = NavigationPath()
         marketPath = NavigationPath()
+        return true
     }
 
     /// "Criar de novo" do cartao das trocas que nao foram renovadas: a aba Trocar, no modo Limite, com a ordem preenchida.
     /// Nada e criado aqui: a revisao, a conferencia do motor e a assinatura sao as de sempre.
-    func openLimit(_ prefill: LimitPrefill) {
+    @discardableResult
+    func openLimit(_ prefill: LimitPrefill) -> Bool {
+        guard !tradeLocked else { return false }
         limitPrefill = prefill
         tradeMode = .limit
         tab = .trade
         walletPath = NavigationPath()
         marketPath = NavigationPath()
+        return true
     }
 
     /// Travou: o que sobe por cima da carteira e mora aqui (o envio, o envelope aberto de outro app) nao volta depois do

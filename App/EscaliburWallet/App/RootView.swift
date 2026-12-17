@@ -136,6 +136,12 @@ struct RootView: View {
             return
         }
         if request.orderID != nil {
+            // Em "Todas as carteiras", a aba Trocar fica fechada: o aviso de uma ordem sai do modo e diz isso.
+            if session.allWalletsMode {
+                session.setAllWallets(false)
+                router.tradeLocked = false
+                toasts.show(String(localized: "Saiu de Todas as carteiras para mostrar suas ordens."), kind: .info)
+            }
             router.tradeMode = .limit
             router.tab = .trade
             // Bug hunt L1 (17/12/2026): o toque leva a lista de ordens (o cartao das trocas), e nao ao formulario da ordem limite;
@@ -203,7 +209,29 @@ struct RootView: View {
 struct MainTabs: View {
     @Environment(Router.self) private var router
     @Environment(AppSession.self) private var session
+    @Environment(ToastCenter.self) private var toasts
     @Environment(\.requestReview) private var requestReview
+
+    /// A aba escolhida, com a Trocar recusada em "Todas as carteiras": a aba fica onde esta e o aviso diz por que. Um item
+    /// desligado de verdade (`UITabBarItem.isEnabled`) nao recebe o toque, e o motivo nao apareceria.
+    private var tabSelection: Binding<Router.Tab> {
+        Binding(get: { router.tab }, set: { tab in
+            if tab == .trade, router.tradeLocked {
+                toasts.show(Router.tradeLockedReason, kind: .info)
+                return
+            }
+            router.tab = tab
+        })
+    }
+
+    /// O icone da aba Trocar: apagado em "Todas as carteiras" (ja pintado, para a cor da barra nao valer por cima).
+    private var tradeTabIcon: Image {
+        let size = UIImage.SymbolConfiguration(textStyle: .body, scale: .large)
+        guard router.tradeLocked, let symbol = UIImage(systemName: "arrow.left.arrow.right", withConfiguration: size) else {
+            return Image(systemName: "arrow.left.arrow.right")
+        }
+        return Image(uiImage: symbol.withTintColor(UIColor(Palette.inkDead), renderingMode: .alwaysOriginal))
+    }
 
     /// `wallet.bifold` existe a partir do iOS 18; antes, a prancheta do `wallet.pass`.
     static var walletSymbol: String {
@@ -212,7 +240,7 @@ struct MainTabs: View {
     }
 
     var body: some View {
-        TabView(selection: Bindable(router).tab) {
+        TabView(selection: tabSelection) {
             WalletHomeView()
                 .tabItem { Label("Carteira", systemImage: Self.walletSymbol) }
                 .tag(Router.Tab.wallet)
@@ -220,7 +248,7 @@ struct MainTabs: View {
                 .tabItem { Label("Mercado", systemImage: "chart.line.uptrend.xyaxis") }
                 .tag(Router.Tab.market)
             TradeView()
-                .tabItem { Label("Trocar", systemImage: "arrow.left.arrow.right") }
+                .tabItem { Label { Text("Trocar") } icon: { tradeTabIcon } }
                 .tag(Router.Tab.trade)
             ActivityView()
                 .tabItem { Label("Atividade", systemImage: "clock.arrow.circlepath") }
@@ -230,6 +258,8 @@ struct MainTabs: View {
                 .tag(Router.Tab.settings)
         }
         .tint(Palette.accent)
+        .background(TabTitleDimmer(index: 2, dimmed: router.tradeLocked).allowsHitTesting(false))
+        .onChange(of: session.allWalletsMode, initial: true) { _, on in router.tradeLocked = on }
         .modifier(LimitRenewalPrompts())
         .fullScreenCover(item: Bindable(router).flow, onDismiss: askForReview) { flow in
             switch flow {
@@ -253,6 +283,39 @@ struct MainTabs: View {
             guard session.phase == .unlocked, UIApplication.shared.applicationState == .active else { return }
             requestReview()
         }
+    }
+}
+
+/// O titulo de um item da barra de abas no tom apagado: a cor dos titulos e a da barra inteira (`UITabBar.appearance`), e o
+/// SwiftUI nao pinta um item so. Acha o `UITabBarController` da janela e muda so os atributos daquele item (como o
+/// `ContentSwipeBackDisabled`, um alcance pequeno no UIKit). Nada e tocado alem da cor do texto.
+private struct TabTitleDimmer: UIViewRepresentable {
+    let index: Int
+    let dimmed: Bool
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        let index = index, dimmed = dimmed
+        DispatchQueue.main.async { [weak view] in
+            guard let root = view?.window?.rootViewController, let bar = Self.tabBarController(in: root),
+                  let items = bar.tabBar.items, items.indices.contains(index) else { return }
+            let attributes: [NSAttributedString.Key: Any]? = dimmed ? [.foregroundColor: UIColor(Palette.inkDead)] : nil
+            items[index].setTitleTextAttributes(attributes, for: .normal)
+            items[index].setTitleTextAttributes(attributes, for: .selected)
+        }
+    }
+
+    private static func tabBarController(in controller: UIViewController) -> UITabBarController? {
+        if let bar = controller as? UITabBarController { return bar }
+        for child in controller.children {
+            if let bar = tabBarController(in: child) { return bar }
+        }
+        return controller.presentedViewController.flatMap { tabBarController(in: $0) }
     }
 }
 

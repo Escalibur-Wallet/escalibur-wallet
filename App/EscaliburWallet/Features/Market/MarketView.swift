@@ -398,6 +398,7 @@ struct MarketCoinDetail: View {
     @Environment(AppSession.self) private var session
     @Environment(Router.self) private var router
     @Environment(Portfolio.self) private var portfolio
+    @Environment(ToastCenter.self) private var toasts
     let coin: MarketCoin
     /// Achada na pesquisa geral, fora da lista das maiores: sem preco nem linha de 7 dias na mao (a pagina le tudo pelo id do
     /// CoinGecko), sem coracao e sem sino (o Mercado e os alertas so mostram as da lista).
@@ -421,6 +422,11 @@ struct MarketCoinDetail: View {
             .filter { $0.asset.coingeckoID == coin.id && !$0.amount.isZero }
             .max { Fmt.double($0.amount, decimals: $0.asset.decimals) < Fmt.double($1.amount, decimals: $1.asset.decimals) }?
             .asset
+    }
+
+    /// Comprar e Vender abrem a aba Trocar; em "Todas as carteiras" ela recusa, e o toque diz por que.
+    private func openTrade(_ asset: Asset, sell: Bool) {
+        if !router.openTrade(asset, sell: sell) { toasts.show(Router.tradeLockedReason, kind: .info) }
     }
 
     var body: some View {
@@ -467,10 +473,10 @@ struct MarketCoinDetail: View {
                 ActionFooter {
                     HStack(spacing: Space.sm) {
                         if let held {
-                            SecondaryButton(title: String(localized: "Vender"), height: Height.primary) { router.openTrade(held, sell: true) }
+                            SecondaryButton(title: String(localized: "Vender"), height: Height.primary) { openTrade(held, sell: true) }
                         }
                         if let tradable {
-                            PrimaryButton(title: String(localized: "Comprar \(coin.symbol.uppercased())")) { router.openTrade(tradable, sell: false) }
+                            PrimaryButton(title: String(localized: "Comprar \(coin.symbol.uppercased())")) { openTrade(tradable, sell: false) }
                         } else if held == nil, let receivable {
                             SecondaryButton(title: String(localized: "Receber \(coin.symbol.uppercased())"), height: Height.primary) {
                                 receiving = receivable

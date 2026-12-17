@@ -356,6 +356,12 @@ struct ActivityView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     TabTitle(String(localized: "Atividade"))
+                    // Em "Todas as carteiras", a Atividade e a da carteira de baixo do modo: o nome dela, para nao parecer de todas.
+                    if session.allWalletsMode, let wallet = session.selectedWallet {
+                        Text("Atividade de \(wallet.name)").typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                            .padding(.horizontal, Space.gutter)
+                            .accessibilityIdentifier("atividade-de-carteira")
+                    }
 
                     if !feed.failed.isEmpty {
                         RefreshNotice(chains: Self.names(feed.failed), retry: { Task { await reload(force: true) } })
