@@ -226,7 +226,7 @@ protocol OneInchProofReading: Sendable {
     /// O guardado do que nao muda (`OneInchProofCache`) e o prefixo das chaves (a rede, o contrato, os topicos). nil: sem.
     var proofCache: OneInchProofCache? { get }
     var proofCacheKey: String { get }
-    /// Quantos blocos antes do do cancelamento sao lidos pelo hash (auditoria final de 16/12/2026): `batchWindow` quando todo
+    /// Quantos blocos antes do do cancelamento sao lidos pelo hash (auditoria final de 16/12/2026): `batchWindow(chain)` quando todo
     /// provedor de leitura da rede aceita o lote JSON-RPC (a altura e a faixa na mesma resposta), senao `recentWindow`.
     func recentWindow(_ chain: Chain) async -> UInt64
     /// Os `OrderFilled` do contrato da 1inch entre `from` e `to` (inclusive), em cada fonte.
@@ -275,7 +275,17 @@ enum OneInchCancelProver {
     /// Auditoria final de 16/12/2026: a janela pelo hash quando a faixa numerada vem no lote JSON-RPC com as duas alturas
     /// (`eth_blockNumber`, `eth_getLogs`, `eth_blockNumber` num POST so). Na Arbitrum, a janela de 256 com as duas fontes e os
     /// logs de cada bloco custava perto de mil chamadas na primeira prova, e o limite dos RPCs publicos a deixava esperando.
-    static let batchWindow: UInt64 = 64
+    ///
+    /// Auditoria do delta (16/12/2026): 64 so onde 64 blocos sao pelo menos uns 2 minutos de cadeia (a Ethereum e as redes de
+    /// 2 s). Na Arbitrum (~0,25 s) e na BNB (~0,75 s), 64 blocos seriam 16 s e 48 s: um gateway que divide o lote entre
+    /// servidores poderia esconder um preenchimento pouco mais antigo. La fica a janela da rede (`recentWindow`), e o lote ja
+    /// tirou quase todo o custo da faixa numerada.
+    static func batchWindow(_ chain: Chain) -> UInt64 {
+        switch chain.evmChainID {
+        case 42161, 56: return recentWindow(chain)
+        default: return min(64, recentWindow(chain))
+        }
+    }
     /// Quantas leituras de bloco (ou de logs de um bloco) ao mesmo tempo.
     static let readWidth = 6
 
@@ -584,7 +594,7 @@ struct LiveOneInchProof: OneInchProofReading {
     }
 
     func recentWindow(_ chain: Chain) async -> UInt64 {
-        await reader.batchesSupported(chain) ? OneInchCancelProver.batchWindow : OneInchCancelProver.recentWindow(chain)
+        await reader.batchesSupported(chain) ? OneInchCancelProver.batchWindow(chain) : OneInchCancelProver.recentWindow(chain)
     }
 
     /// Re-auditoria de 16/12/2026 (F2) e auditoria final: a faixa numerada so vale da fonte que ja esta em `to`. Primeiro o

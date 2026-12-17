@@ -217,7 +217,8 @@ extension RenewBatchDriver {
         for prep in preps { await deps.cancelProgress(RenewCancelProgress(chainID: prep.network.chain.id, stage: .signing)) }
         let signed: [UUID: [SignedTransaction]]
         var results: [String: RenewCancelResult] = [:]
-        switch await signMany(preps.map(\.combined)) {
+        let (outcome, mismatched) = await signManyChecked(preps.map(\.combined))
+        switch outcome {
         case .signed(let map): signed = map
         case .cancelled: return .notSigned(nil)
         case .failed(let text): return .notSigned(text)
@@ -232,34 +233,44 @@ extension RenewBatchDriver {
             for await (chain, result) in group { out[chain] = result }
             return out
         }
-        for prep in preps { results[prep.network.chain.id] = sent[prep.network.chain.id] ?? .expired }
+        for prep in preps {
+            results[prep.network.chain.id] = sent[prep.network.chain.id]
+                ?? (mismatched.contains(prep.combined.id) ? .notSigned(Self.signaturesMismatch) : .expired)
+        }
         return .done(results)
     }
 
     /// A confirmacao de varios planos: `signAll` do app (uma confirmacao), ou, sem ele, uma por plano (o dono que desiste da
     /// primeira para tudo; da seguinte em diante, as ja assinadas seguem).
     func signMany(_ plans: [SigningPlan]) async -> RenewSignAllResult {
+        await signManyChecked(plans).result
+    }
+
+    /// `signMany`, e os planos assinados cujas assinaturas nao conferem (o numero de transacoes): a rede deles diz o motivo
+    /// de verdade (`signaturesMismatch`), e nao "venceu" (auditoria do delta, 16/12/2026).
+    func signManyChecked(_ plans: [SigningPlan]) async -> (result: RenewSignAllResult, mismatched: Set<UUID>) {
         if let signAll = deps.signAll {
             let result = await signAll(plans)
             if case .signed(let map) = result {
                 // Cada plano com o numero certo de assinaturas; o que nao confere nao sai.
                 let kept = map.filter { id, items in plans.first { $0.id == id }?.transactions.count == items.count }
+                let mismatched = Set(map.keys).subtracting(kept.keys)
                 // Auditoria de 16/12/2026: assinado e nada conferiu: o motivo de verdade, e nao "venceu" (a tela voltaria a
                 // revisao sem fim). O mapa vazio de verdade (todos vencidos antes de assinar) continua `expired`.
-                if kept.isEmpty, !map.isEmpty { return .failed(Self.signaturesMismatch) }
-                return .signed(kept)
+                if kept.isEmpty, !map.isEmpty { return (.failed(Self.signaturesMismatch), mismatched) }
+                return (.signed(kept), mismatched)
             }
-            return result
+            return (result, [])
         }
         var map: [UUID: [SignedTransaction]] = [:]
         for plan in plans {
             switch await deps.sign(plan) {
             case .signed(let items): map[plan.id] = items
-            case .cancelled: return map.isEmpty ? .cancelled : .signed(map)
-            case .failed(let text): return map.isEmpty ? .failed(text) : .signed(map)
+            case .cancelled: return (map.isEmpty ? .cancelled : .signed(map), [])
+            case .failed(let text): return (map.isEmpty ? .failed(text) : .signed(map), [])
             }
         }
-        return .signed(map)
+        return (.signed(map), [])
     }
 
     // MARK: Provas de todas
@@ -527,7 +538,8 @@ extension RenewBatchDriver {
         guard !ready.contains(where: { $0.combined!.isExpired(now: deps.now()) }) else { return .expired }
         let epoch = await deps.sessionEpoch()
         let signed: [UUID: [SignedTransaction]]
-        switch await signMany(ready.compactMap(\.combined)) {
+        let (outcome, mismatched) = await signManyChecked(ready.compactMap(\.combined))
+        switch outcome {
         case .signed(let map): signed = map
         case .cancelled: return .notSigned(nil)
         case .failed(let text): return .notSigned(text)
@@ -548,7 +560,10 @@ extension RenewBatchDriver {
             return out
         }
         var results: [String: RenewCreateResult] = [:]
-        for prep in ready { results[prep.chainID] = sent[prep.chainID] ?? .expired }
+        for prep in ready {
+            results[prep.chainID] = sent[prep.chainID]
+                ?? (prep.combined.map { mismatched.contains($0.id) } == true ? .notSigned(Self.signaturesMismatch) : .expired)
+        }
         return .done(results)
     }
 

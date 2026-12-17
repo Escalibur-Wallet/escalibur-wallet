@@ -593,6 +593,29 @@ struct RenewBatchAllTests {
         #expect(await store.list.allSatisfy { $0.chainID == signedChain })
         let events = await (otherChain == Chain.arbitrum.id ? other : base).events
         #expect(events.isEmpty)
+        // Auditoria do delta: a rede cuja assinatura voltou com o numero errado diz o motivo (nao "venceu"); a outra sai.
+        let fresh = D.Store(D.Script())
+        var partial = RenewBatchDependencies(
+            load: { await fresh.list }, update: { try await fresh.update($0) }, sign: { await fresh.signed($0) },
+            recordNonces: { _, _ in await fresh.noted() }, nonceQueue: { _ in nil }, afterCancelled: { await fresh.cancelled($0) },
+            afterCreated: { await fresh.didCreate($0) }, now: { clock.now }, sleep: { clock.advance(TimeInterval($0.components.seconds)) })
+        partial.signAll = { plans in
+            guard plans.count == 2, case .signed(let first) = await fresh.signed(plans[0]), case .signed(let second) = await fresh.signed(plans[1]),
+                  let extra = first.first else { return .cancelled }
+            return .signed([plans[0].id: first, plans[1].id: second + [extra]])
+        }
+        let mixed = RenewBatchDriver(walletID: B.wallet, deps: partial, networks: [
+            D.FakeNetwork(s: D.Script(), account: account),
+            OtherNetwork(inner: D.FakeNetwork(s: D.Script(), account: account), chain: .arbitrum),
+        ])
+        let mixedPrep = await mixed.prepareCancelAll(plan)
+        let mixedRun = await mixed.executeCancelAll(mixedPrep)
+        guard case .done(let mixedResults) = mixedRun,
+              let goodChain = mixedPrep.preps.first?.network.chain.id, let badChain = mixedPrep.preps.last?.network.chain.id,
+              case .sent? = mixedResults[goodChain], case .notSigned(let reason)? = mixedResults[badChain] else {
+            Issue.record("parcial sem o motivo: \(mixedRun)"); return
+        }
+        #expect(reason == RenewBatchDriver.signaturesMismatch)
         // Uma assinatura com o numero errado de transacoes nao sai.
         var odd = deps
         odd.signAll = { plans in .signed(Dictionary(uniqueKeysWithValues: plans.map { ($0.id, []) })) }

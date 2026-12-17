@@ -232,13 +232,13 @@ struct OneInchCancelProofTests {
         #expect(wide.linksRead.count == 257)
         // Com o lote: 64, e a faixa numerada vai ate N - 65.
         let narrow = far()
-        narrow.window = OneInchCancelProver.batchWindow
+        narrow.window = OneInchCancelProver.batchWindow(.ethereum)
         #expect(try await Self.outcome(narrow, chain: .arbitrum) == .cancelledFirst)
         #expect(narrow.linksRead.count == 65)
         #expect(narrow.ranges.last?.1 == 3_500 - 65)
         // A caminhada que falha num bloco: a segunda tentativa le so o que faltou (os elos lidos ficaram guardados).
         let partial = far()
-        partial.window = OneInchCancelProver.batchWindow
+        partial.window = OneInchCancelProver.batchWindow(.ethereum)
         partial.proofCache = OneInchProofCache()
         partial.failLinksOnce = [3_460]
         await #expect(throws: (any Error).self) { _ = try await Self.outcome(partial, chain: .arbitrum) }
@@ -247,7 +247,7 @@ struct OneInchCancelProofTests {
         #expect(partial.linksRead.count - first < 65)
         // Elos guardados que nao ligam (outra cadeia): apagados, e a proxima tentativa le tudo de novo.
         let forked = far()
-        forked.window = OneInchCancelProver.batchWindow
+        forked.window = OneInchCancelProver.batchWindow(.ethereum)
         forked.proofCache = OneInchProofCache()
         forked.otherChain = [3_470]
         await #expect(throws: (any Error).self) { _ = try await Self.outcome(forked, chain: .arbitrum) }
@@ -255,6 +255,16 @@ struct OneInchCancelProofTests {
         let before = forked.linksRead.count
         #expect(try await Self.outcome(forked, chain: .arbitrum) == .cancelledFirst)
         #expect(forked.linksRead.count - before == 65)
+    }
+
+    @Test("Auditoria do delta: com o lote, 64 so onde 64 blocos sao uns 2 minutos; Arbitrum e BNB ficam com a janela da rede")
+    func batchWindowPerChain() throws {
+        let bnb = try #require(Chain.all.first { $0.evmChainID == 56 })
+        #expect(OneInchCancelProver.batchWindow(.arbitrum) == OneInchCancelProver.recentWindow(.arbitrum))
+        #expect(OneInchCancelProver.batchWindow(.arbitrum) == 256)
+        #expect(OneInchCancelProver.batchWindow(bnb) == 256)
+        #expect(OneInchCancelProver.batchWindow(.ethereum) == 64)
+        #expect(OneInchCancelProver.batchWindow(.base) == 64)
     }
 
     @Test("Auditoria final: o lote JSON-RPC so vale com os ids dele; a recusa do lote volta como nao aceito; as alturas cobrem a faixa")
