@@ -93,6 +93,14 @@ final class Troca: @unchecked Sendable {
         ([aba] + travaDasOutras.withLock { Array(outras.values) }).contains { $0.critica }
     }
 
+    /// L-7 (17/12/2026): alguma troca transmitindo, esperando o cancelamento ou incerta (com o reenvio): o travar guarda as
+    /// assinadas e os cancelamentos marcados da lista de ordens, que esse envio ainda le ou desmarca.
+    static var algumEnvioEmVoo: Bool {
+        ([aba] + travaDasOutras.withLock { Array(outras.values) }).contains { troca in
+            troca.trava.withLock { [.enviando, .esperandoCancelamento, .incerta].contains(troca.etapa) }
+        }
+    }
+
     /// Na edicao, a espera do cancelamento e a montagem da ordem nova tambem: fechada a tela ali (um toque numa
     /// notificacao ou um envelope de outro app), a ordem antiga saia cancelada e a nova nunca era criada (decima
     /// passada da auditoria de 03/11/2026).
@@ -303,9 +311,13 @@ final class Troca: @unchecked Sendable {
 
     /// A carteira escolhida mudou: a cotacao era da outra. Sem rede ainda, a primeira com troca.
     /// Chamar com a trava.
+    /// Revisao de 17/12/2026, L-1: travado (sem carteira) ou com um envio em curso (ou incerto, com o reenvio dos mesmos
+    /// bytes), nada muda: o travar ou a troca de carteira no meio do envio zeravam `substitui`, `solta` e `refazer`, e a ordem
+    /// criada nao tirava o registro vencido nem a linha do cartao (e o refazer voltava a ligar). O envio usa a foto de quando
+    /// comecou; a mudanca vale no proximo retrato.
     private func acompanharCarteira() {
         let id = carteira?.id
-        if id != carteiraID {
+        if id != nil, id != carteiraID, ![.enviando, .esperandoCancelamento, .incerta].contains(etapa) {
             carteiraID = id
             cotacao = nil
             chaveDaCotacao = nil
@@ -1884,7 +1896,9 @@ final class Troca: @unchecked Sendable {
 
     /// `mostrado`: o plano que a tela mostrava no toque ("plano" da revisao). Um plano renovado em silencio com a mesma revisao
     /// vale; com a revisao diferente, nada e assinado e a tela mostra a nova (o dono nunca assina o que nao viu).
-    func assinar(_ credencial: Credencial, passphrase: SecureBytes?, folga: Int?, mostrado: String? = nil) async throws {
+    /// `criarIgual` (L-3 de 17/12/2026): a marca "Criar outra ordem igual mesmo assim" veio com o pedido. Com uma ordem igual
+    /// aberta achada na revisao, sem ela nada e assinado: o aceite vale no nucleo, e nao so na tela, como os outros.
+    func assinar(_ credencial: Credencial, passphrase: SecureBytes?, folga: Int?, mostrado: String? = nil, criarIgual: Bool = false) async throws {
         defer { passphrase?.wipe() }
         trava.withLock { assinando = true }
         defer { trava.withLock { assinando = false } }
@@ -1903,6 +1917,11 @@ final class Troca: @unchecked Sendable {
             // caixa da revisao, como no iOS. Sem a marca, nada e assinado.
             if aceiteExigido(plano) != nil, !aceitouRevisao {
                 erroDaRevisao = Textos.t("Marque que entendeu que as duas ordens podem executar para continuar.")
+                return nil
+            }
+            if case .limite = atual, let igual = igualAbertaEm, !criarIgual {
+                erroDaRevisao = preencher(Textos.t("Você já tem uma ordem igual aberta, criada há %lld min."),
+                                               "\(Swift.max(1, Int(Date().timeIntervalSince(igual) / 60)))")
                 return nil
             }
             if plano.isExpired() {
@@ -1970,7 +1989,9 @@ final class Troca: @unchecked Sendable {
         // "enviando", e a tela nao fecha.
         // O `cancelou` de quando o envio comecou: se a etapa 2 da edicao comecou enquanto ele estava em voo, o resultado
         // dele nao grava nada nela (nona passada da auditoria de 03/11/2026).
-        let comeco = trava.withLock { () -> (Operacao, Bool)? in
+        // L-1 (17/12/2026): o refazer, a vencida substituida e a linha do cartao, fotografados aqui, com a trava: o que vale no
+        // fim do envio e o que a revisao assinou, mesmo que um travar ou outra carteira escolhida no meio mude o formulario.
+        let comeco = trava.withLock { () -> (Operacao, Bool, (renova: Bool, velha: String?, daSolta: String?))? in
             guard rodada == numero, let atual else { return nil }
             etapa = .enviando
             progresso = nil
@@ -1978,9 +1999,12 @@ final class Troca: @unchecked Sendable {
             // cancelada, e parar ali deixaria o dono sem a antiga e sem a nova), como no iOS.
             if case .limite = atual, !reenvio, cancelarAntes == nil, !cancelou { paradaDoEnvio = LimitSubmitStop() } else { paradaDoEnvio = nil }
             paradaAceita = false
-            return (atual, cancelou)
+            return (atual, cancelou, (refazer && podeRefazer, substitui, solta))
         }
-        guard let (operacao, cancelouAoComecar) = comeco else { return }
+        guard let (operacao, cancelouAoComecar, fotoDoFim) = comeco else { return }
+        // L-3 (17/12/2026): a conferencia da ordem igual da proxima revisao so vale com uma lista lida depois deste envio.
+        Ordens.shared.anotarEnvio(carteira: plano.walletID)
+        defer { Ordens.shared.anotarEnvio(carteira: plano.walletID) }
         // 17/12/2026 (Play 1016, a ordem nas duas parada em "4 de 4"): toda saida daqui leva o retrato final a tela por evento.
         // Antes o fim (enviada, recusada, incerta) so voltava como resposta de "troca.assinar", e a tela do Android que pediu a
         // assinatura ja tinha saido da composicao no primeiro "enviando": a resposta caia, e a tela ficava no ultimo passo.
@@ -2100,8 +2124,13 @@ final class Troca: @unchecked Sendable {
         // Auditoria 4 do Kit (17/12/2026), item 4: sem os ids anotados neste aparelho, nada sai. O que esta preparacao anotou
         // (a fila de nonces, o registro da 1inch como nao enviado) sai tambem: nada foi transmitido. O registro da troca fica, e
         // a retomada pergunta de novo.
-        if let antigaDaTroca, !Renovacoes.anotarTentativa(antiga: antigaDaTroca, ids: idsTentados) {
-            let motivo = Textos.t("O envio parou antes desta ordem. A retomada confere antes de enviar.")
+        // L-4 (17/12/2026): sem ids, ou sem o registro da troca, nada foi anotado: o texto diz isso, e nada sai.
+        let anotacao = antigaDaTroca.map { Renovacoes.anotarTentativa(antiga: $0, ids: idsTentados) } ?? .anotada
+        if anotacao != .anotada {
+            // No reenvio a primeira tentativa pode ja ter saido: "Nada foi enviado" nao vale, e fica o texto de sempre.
+            let motivo = anotacao == .semRegistro && !reenvio
+                ? Textos.t("Não foi possível identificar a ordem para registrar a tentativa. Nada foi enviado; monte a ordem de novo.")
+                : Textos.t("O envio parou antes desta ordem. A retomada confere antes de enviar.")
             // O reenvio de um incerto: a primeira tentativa pode ja ter saido (as transacoes, a ordem). Nada sai da fila de
             // nonces, e a tela volta ao incerto.
             if reenvio {
@@ -2238,7 +2267,8 @@ final class Troca: @unchecked Sendable {
             case .limite(let r):
                 Self.lembrar([r.sell, r.buy], carteira: plano.walletID)
                 // A gemea criada depois nunca liga o refazer: a ordem que ja existia pode ter o dela.
-                let (renova, velha, daSolta) = trava.withLock { (refazer && podeRefazer && r.twinOf == nil, substitui, solta) }
+                // L-1: a foto do comeco do envio, e nao o formulario de agora.
+                let (renova, velha, daSolta) = (fotoDoFim.renova && r.twinOf == nil, fotoDoFim.velha, fotoDoFim.daSolta)
                 // "Criar de novo": a linha do cartao sai com a ordem enviada (gravado; recusada a gravacao, fica).
                 if let daSolta { try? Ordens.dispensarSolta(daSolta) }
                 if let antiga = trava.withLock({ cancelou ? cancelarAntes?.ordem : nil }) { Renovacoes.esquecerTroca(antiga: antiga.id, novas: novos) }
@@ -2252,7 +2282,7 @@ final class Troca: @unchecked Sendable {
             case .cancelar(let ordem, let via):
                 // A ordem sai da lista ate a rede responder; os avisos so saem com o cancelamento confirmado, e
                 // o que falha devolve a ordem (terceira passada da auditoria de 03/11/2026).
-                Ordens.shared.marcarCancelando(ordem.id, transacao: via == .onchain ? novos.last : nil, rede: ordem.chain)
+                Ordens.shared.marcarCancelando(ordem.id, transacao: via == .onchain ? novos.last : nil, rede: ordem.chain, carteira: plano.walletID)
             }
             // Edicao: o cancelamento saiu; a etapa 2 monta a ordem nova na mesma revisao, depois de ele
             // confirmar na rede (o pedido a CoW fora da cadeia nao tem transacao para esperar).
@@ -3405,6 +3435,9 @@ final class Troca: @unchecked Sendable {
         let alvo: String
         let instancia: String
         let carteira: String?
+        /// L-2 (17/12/2026): a carteira do plano montado (a que assina e a do resultado), que pode nao ser mais a escolhida: a
+        /// tela so reabre a revisao no fim do envio com ela escolhida.
+        var carteiraDoPlano: String? = nil
         let observa: Bool
         let modo: Modo
         let temLimite: Bool
@@ -3577,7 +3610,7 @@ final class Troca: @unchecked Sendable {
             return preencher(Textos.t("A liquidez de agora não chega a %@ %@. O garantido fica em %@."), textoDoRecebido, buy.symbol,
                              Fmt.cripto(minimo, casas: buy.decimals, simbolo: buy.symbol, cheio: true))
         }()
-        return Estado(
+        var estado = Estado(
             alvo: alvo, instancia: instancia, carteira: carteira?.id.uuidString, observa: carteira?.isWatchOnly == true, modo: modo,
             temLimite: motor?.supportsLimitOrders == true,
             redes: TradeEngines.chains.map { Estado.Rede($0) }, rede: rede,
@@ -3608,6 +3641,8 @@ final class Troca: @unchecked Sendable {
                                  livro: [.sending, .sendingToCoW, .sendingToOneInch].contains($0.step), umInch: $0.step == .sendingToOneInch)
             } : nil
         )
+        estado.carteiraDoPlano = plano?.walletID.uuidString
+        return estado
     }
 
     private func limiteDTO() -> Estado.Limite {
@@ -4048,6 +4083,9 @@ extension Troca {
             // "Renovar todas" em lote na carteira quente (14/12/2026): a tela do lote (`RenovacaoEmLote`).
             return try RenovacaoEmLote.chamar(lote, pedido)
         case "ordens.lista":
+            // Revisao de 17/12/2026, g: travado, nada e lido (a resposta de travado de sempre), sem depender de o laco do Kotlin
+            // ter parado.
+            guard Sessao.shared.fase == .unlocked else { throw Sessao.Falha.travada }
             RenovacaoEmLote.fecharSemTela()
             let inicial = pedido["inicial"]?.boolValue ?? false
             Nucleo.esperarSemErro { await Ordens.shared.ler(inicial: inicial) }
@@ -4158,6 +4196,8 @@ extension Troca {
         default:
             break
         }
+        // g: o retrato da troca nao sai com o app travado (o vigia do fim do envio pergunta de 5 em 5 s).
+        if metodo == "troca.estado", Sessao.shared.fase != .unlocked { throw Sessao.Falha.travada }
         let troca = try instancia(pedido["alvo"]?.stringValue)
         switch metodo {
         case "troca.estado": break
@@ -4192,7 +4232,8 @@ extension Troca {
     }
 
     /// "troca.assinar": a credencial e, na carteira com passphrase, a passphrase depois dela.
-    static func assinar(_ credencial: Credencial, passphrase: SecureBytes?, folga: Int?, alvo: String?, mostrado: String? = nil) throws -> Data {
+    static func assinar(_ credencial: Credencial, passphrase: SecureBytes?, folga: Int?, alvo: String?, mostrado: String? = nil,
+                        criarIgual: Bool = false) throws -> Data {
         let troca: Troca
         do { troca = try instancia(alvo) } catch {
             credencial.zerar()
@@ -4200,7 +4241,7 @@ extension Troca {
             throw error
         }
         let pedido = Embrulho((credencial, passphrase))
-        try esperar { try await troca.assinar(pedido.valor.0, passphrase: pedido.valor.1, folga: folga, mostrado: mostrado) }
+        try esperar { try await troca.assinar(pedido.valor.0, passphrase: pedido.valor.1, folga: folga, mostrado: mostrado, criarIgual: criarIgual) }
         return try retrato(troca)
     }
 
@@ -4210,10 +4251,14 @@ extension Troca {
             return ultimoNumero
         }
         let metadata = Sessao.shared.metadata
-        let carteira = metadata.selectedWallet
-        return try Nucleo.json(Retrato(numero: numero, troca: troca.estado(), moeda: metadata.settings.currency,
+        let estado = troca.estado()
+        // L-2 (17/12/2026): com um plano montado, o nome, a passphrase e a conferencia sao os da carteira do plano (a que assina e
+        // a do resultado), e nao os da escolhida agora.
+        let doPlano = estado.carteiraDoPlano.flatMap(UUID.init(uuidString:)).flatMap { id in metadata.wallets.first { $0.id == id } }
+        let carteira = doPlano ?? metadata.selectedWallet
+        return try Nucleo.json(Retrato(numero: numero, troca: estado, moeda: metadata.settings.currency,
                                        pedePassphrase: PortaDaPassphrase.precisa(carteira), nomeDaCarteira: carteira?.name ?? "",
-                                       semConferencia: PortaDaPassphrase.semConferencia(carteira)))
+                                       semConferencia: PortaDaPassphrase.semConferencia(carteira), epocaDoTravar: Sessao.shared.epocaAtual))
     }
 
     private static let contagem = NSLock()
@@ -4235,6 +4280,8 @@ extension Troca {
         let nomeDaCarteira: String
         /// A carteira com passphrase que esta versao nao confere: a tela recusa antes de pedir a passphrase e o PIN.
         let semConferencia: Bool
+        /// L-2: sobe a cada travar. A tela que espera o fim de um envio so reabre a revisao sem nenhum travar no meio.
+        let epocaDoTravar: Int
     }
 }
 

@@ -134,12 +134,24 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
     var permitido by remember { mutableStateOf(app.escalibur.wallet.vigias.Vigia.permitido(contexto)) }
     // Pentest de 15/12/2026, M2: o numero desta tela, dado ao abrir.
     val numero = remember { java.util.UUID.randomUUID().toString() }
+    // h (17/12/2026): o id do lote desta tela, da primeira resposta da chamada dela.
+    val loteDaTela = remember { java.util.concurrent.atomic.AtomicReference<String?>(null) }
 
     /** Auditoria F7: todo pedido leva o id deste lote; o nucleo recusa o de outra tela. */
     fun doLote(corpo: JSONObject = JSONObject()): JSONObject = corpo.also { j -> r?.optString("id")?.ifEmpty { null }?.let { j.put("id", it) } }
 
-    fun mostrar(novo: JSONObject?) {
+    /**
+     * Revisao de 17/12/2026, h: o id do lote vem da primeira resposta da chamada DESTA tela (`primeira`); antes dela nenhum retrato
+     * vale (o evento de outro lote chegava com `r` ainda vazio e tomava a tela), e depois so o deste id.
+     */
+    fun mostrar(novo: JSONObject?, primeira: Boolean = false) {
         if (novo == null) return
+        val id = novo.optString("id")
+        val meu = loteDaTela.get()
+        if (meu == null) {
+            if (!primeira) return
+            if (id.isNotEmpty()) loteDaTela.set(id)
+        } else if (id != meu) return
         // Auditoria P4: um retrato mais velho (o evento que chegou depois da resposta do passo) nunca cobre o mais novo.
         val antes = r
         if (antes != null && antes.optString("id") == novo.optString("id") && novo.optInt("versao") < antes.optInt("versao")) return
@@ -210,7 +222,7 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
     LaunchedEffect(Unit) {
         trabalhando = true
         try {
-            mostrar(Api.objeto(metodo, JSONObject(corpo.toString()).put("tela", numero)))
+            mostrar(Api.objeto(metodo, JSONObject(corpo.toString()).put("tela", numero)), primeira = true)
         } catch (_: FalhaDoNucleo) {
             // Bug hunt 19: na retomada as antigas ja sairam: nunca "as ordens continuam como estavam".
             Avisos.mostrar(if (metodo == "ordens.renovarTodas.retomar")
@@ -226,9 +238,8 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
         // Pentest de 15/12/2026, I4: so o retrato DESTE lote.
         Eventos.eventos.filter { it.nome == "renovarTodas" }.collect { evento ->
             runCatching {
-                val novo = JSONObject(evento.json)
-                val meu = r?.optString("id")
-                if (meu == null || novo.optString("id") == meu) mostrar(novo)
+                // h: so depois da primeira resposta desta tela, e so com o id dela (a conferencia fica no `mostrar`).
+                mostrar(JSONObject(evento.json))
             }
         }
     }

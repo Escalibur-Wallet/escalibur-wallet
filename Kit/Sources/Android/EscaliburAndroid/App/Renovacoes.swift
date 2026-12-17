@@ -24,8 +24,17 @@ enum Renovacoes {
 
     private static let trava = NSLock()
     nonisolated(unsafe) private static var vencidas: [Vencida] = []
-    /// Deixadas para depois nesta abertura do app.
+    /// Deixadas para depois nesta abertura do app. L-7 (17/12/2026): guardadas so pela `marca` do id, e nao pelo id (o UID da
+    /// CoW traz o endereco do dono, e o travar guarda estas listas de proposito).
     nonisolated(unsafe) private static var depois: Set<String> = []
+    /// O sal das marcas, sorteado uma vez por processo.
+    private static let salDasMarcas: [UInt8] = (try? SecureRandom.bytes(32)) ?? Array(repeating: 0, count: 32)
+
+    /// L-7: o resumo com sal do id de uma ordem (ou de um registro de troca) adiada: a lista guardada com o app travado nao
+    /// tem endereco.
+    private static func marca(_ id: String) -> String {
+        Hex.encode(Array(Hash.hmacSHA256(key: salDasMarcas, data: Array(id.utf8)).prefix(16)))
+    }
     /// Cada leitura sobe a geracao, e so a ultima grava: uma leitura da carteira de antes, ou de antes de travar, nao
     /// poe as vencidas dela na pergunta de outra (revisao da decima terceira passada).
     nonisolated(unsafe) private static var geracao = 0
@@ -206,7 +215,7 @@ enum Renovacoes {
         let carteira = Sessao.shared.metadata.selectedWalletID
         trava.withLock {
             trocarCarteiraDosAvisos(carteira)
-            _ = depois.insert(id)
+            _ = depois.insert(marca(id))
         }
     }
 
@@ -230,7 +239,7 @@ enum Renovacoes {
 
     /// A primeira vencida que o dono nao deixou para depois.
     static func pergunta() -> Pergunta? {
-        let pendentes = daEscolhida(trava.withLock { vencidas.filter { !depois.contains($0.registro.orderID) } })
+        let pendentes = daEscolhida(trava.withLock { vencidas.filter { !depois.contains(marca($0.registro.orderID)) } })
         guard let v = pendentes.first else { return nil }
         let quantia = Saldos.decimal(v.quantia, casas: v.vende.decimals)
         let alvo = quantia > 0 ? Saldos.decimal(v.minimo, casas: v.compra.decimals) / quantia : 0
@@ -384,24 +393,35 @@ enum Renovacoes {
     /// M1 das ordens (revisao final de 08/12/2026, como no iOS): os ids da ordem NOVA, do plano assinado, no registro da troca
     /// ANTES do envio da etapa 2. Auditoria 4 do Kit (17/12/2026), item 4: a gravacao recusada SEGURA o envio (false): sem os
     /// ids anotados, uma ordem criada com o app morto logo depois nao seria reconhecida, e a retomada criaria outra igual.
-    @discardableResult
-    static func anotarTentativa(antiga: String, ids: [String]) -> Bool {
-        guard !ids.isEmpty else { return true }
+    ///
+    /// Revisao de 17/12/2026, L-4: o "anotado" so com algo anotado de verdade. Sem ids (o plano nao diz qual ordem cria), ou sem
+    /// o registro da troca desta antiga na lista, `.semRegistro`: quem chama para antes de enviar, com o texto proprio.
+    enum Anotacao { case anotada, gravacaoRecusada, semRegistro }
+
+    private struct SemRegistro: Error {}
+
+    static func anotarTentativa(antiga: String, ids: [String]) -> Anotacao {
+        guard !ids.isEmpty else { return .semRegistro }
         do {
             try Sessao.shared.alterar { (metadata: inout Metadata) -> Void in
-            guard let lista = metadata.limitRenewals else { return }
-            // Auditoria de 17/12/2026, M1 (como no iOS): a hora da tentativa vai junto (`at`), e a ausencia vista de uma tentativa
-            // anterior nao conta como a primeira leitura desta (nem o resultado guardado da conferencia).
-            metadata.limitRenewals = LimitReplacements.notingAttempt(oldOrderID: antiga, ids: ids, in: lista, at: Date())
+                let chave = LimitRenewal.replacementPrefix + antiga
+                guard let lista = metadata.limitRenewals, lista.contains(where: { $0.orderID == chave && $0.replacement != nil }) else {
+                    throw SemRegistro()
+                }
+                // Auditoria de 17/12/2026, M1 (como no iOS): a hora da tentativa vai junto (`at`), e a ausencia vista de uma
+                // tentativa anterior nao conta como a primeira leitura desta (nem o resultado guardado da conferencia).
+                metadata.limitRenewals = LimitReplacements.notingAttempt(oldOrderID: antiga, ids: ids, in: lista, at: Date())
             }
+        } catch is SemRegistro {
+            return .semRegistro
         } catch {
-            return false
+            return .gravacaoRecusada
         }
         trava.withLock {
             tentativasAusentes = tentativasAusentes.filter { $0.key != antiga && !$0.key.hasPrefix(antiga + "|") }
             ultimaConferencia = nil
         }
-        return true
+        return .anotada
     }
 
     /// A recusa firme da ordem nova (`TradeRefusedForSure`): os ids tentados saem do registro.
@@ -712,7 +732,7 @@ enum Renovacoes {
         let dona = Sessao.shared.metadata.selectedWalletID
         return trava.withLock {
             trocasProntas.filter { registro in
-                registro.walletID == dona && !trocasAdiadas.contains(registro.orderID)
+                registro.walletID == dona && !trocasAdiadas.contains(marca(registro.orderID))
                     && emLote[registro.replacement?.oldOrderID.lowercased() ?? ""] == nil
             }
         }
@@ -740,7 +760,7 @@ enum Renovacoes {
         trava.withLock {
             trocarCarteiraDosAvisos(carteira)
             for registro in trocasProntas where ids.contains(registro.replacement?.oldOrderID.lowercased() ?? "") {
-                trocasAdiadas.insert(registro.orderID)
+                trocasAdiadas.insert(marca(registro.orderID))
             }
         }
     }
@@ -772,7 +792,7 @@ enum Renovacoes {
         let carteira = Sessao.shared.metadata.selectedWalletID
         trava.withLock {
             trocarCarteiraDosAvisos(carteira)
-            _ = trocasAdiadas.insert(id)
+            _ = trocasAdiadas.insert(marca(id))
         }
     }
     static func desistirTroca(_ id: String) {

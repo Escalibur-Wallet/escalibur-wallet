@@ -442,7 +442,7 @@ private fun ColumnScope.Revisao(controle: ControleDaTroca, r: RetratoDaTroca, fr
         if (esperaLeitura || barraPeloRisco || barraPeloAceite || barraPelaIgual) return@BotaoPrimario
         escopo.launch {
             erro = null
-            erro = assinar(controle, r, frases, revisao.titulo)
+            erro = assinar(controle, r, frases, revisao.titulo, criarIgual = igualAberta != null && seguirComIgual)
         }
     }
 }
@@ -484,7 +484,9 @@ internal fun Enderecos(linhas: List<Pair<String, String>>, modifier: Modifier = 
  * cancelamento, que assina e, sem a passphrase no cofre (05/11/2026), nao tem como sem ela; o nucleo
  * confere dentro do assinador. Devolve o texto do erro, ou nil.
  */
-private suspend fun assinar(controle: ControleDaTroca, r: RetratoDaTroca, frases: RetratoDaTroca.Frases, motivo: String): String? {
+/** `criarIgual`: a marca "Criar outra ordem igual mesmo assim", que vai no pedido: sem ela o nucleo nao assina a ordem igual a uma aberta (L-3). */
+private suspend fun assinar(controle: ControleDaTroca, r: RetratoDaTroca, frases: RetratoDaTroca.Frases, motivo: String,
+                            criarIgual: Boolean = false): String? {
     if (r.semConferencia) return t("Esta versão do app não consegue conferir a passphrase desta carteira, e ela não assina aqui. As palavras com a passphrase continuam abrindo a carteira em qualquer carteira BIP-39.")
     var passphrase: PedidoDePassphrase.Resposta? = null
     if (r.pedePassphrase) {
@@ -510,6 +512,7 @@ private suspend fun assinar(controle: ControleDaTroca, r: RetratoDaTroca, frases
         Autorizacao.tentando(motivo) { credencial ->
             // O plano que a tela mostra: renovado em silencio com outra revisao, o nucleo nao assina (item 5, como no iOS).
             val corpo = JSONObject().put("credencial", credencial.json()).put("alvo", controle.alvo).put("plano", r.revisao?.plano ?: "")
+                .put("criarIgual", criarIgual)
             passphrase?.folga?.let { corpo.put("folga", it) }
             // Play 1016 (17/12/2026), a ordem nas duas parada em "4 de 4": o primeiro "enviando" tira a revisao (e o escopo que
             // lancou esta chamada) da composicao, e a resposta, o unico caminho do fim ate ali, caia com o cancelamento. Agora a

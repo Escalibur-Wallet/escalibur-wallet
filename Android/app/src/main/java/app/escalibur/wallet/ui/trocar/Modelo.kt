@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.escalibur.wallet.nucleo.Api
 import app.escalibur.wallet.nucleo.FalhaDoNucleo
+import app.escalibur.wallet.ui.App
 import app.escalibur.wallet.ui.objetos
 import app.escalibur.wallet.ui.receber.opcional
 import app.escalibur.wallet.ui.textos
@@ -47,6 +48,8 @@ class RetratoDaTroca(json: JSONObject) {
     /** A carteira com passphrase que esta versao nao confere: recusa antes da passphrase e do PIN. */
     val semConferencia = json.optBoolean("semConferencia")
     val nomeDaCarteira: String = json.getString("nomeDaCarteira")
+    /** L-2 (17/12/2026): sobe a cada travar no nucleo. */
+    val epocaDoTravar: Int = json.optInt("epocaDoTravar", -1)
     private val e = json.getJSONObject("troca")
 
     /** `aceitaFora`: a troca aceita token fora da lista nesta rede (EVM e Solana). */
@@ -60,6 +63,8 @@ class RetratoDaTroca(json: JSONObject) {
     /** Qual troca do nucleo este retrato mostra: a tela que sai encerra so a dela. */
     val instancia: String = e.optString("instancia")
     val carteira: String? = e.opcional("carteira")
+    /** L-2: a carteira do plano montado (a do resultado), que pode nao ser a escolhida agora. */
+    val carteiraDoPlano: String? = e.opcional("carteiraDoPlano")
     val observa: Boolean = e.getBoolean("observa")
     /** "agora" ou "limite". */
     val modo: String = e.getString("modo")
@@ -394,6 +399,11 @@ class ControleDaTroca(val alvo: String) {
      */
     fun fecharAoTerminar() {
         val minha = retrato?.instancia.orEmpty()
+        // L-2 (17/12/2026): a carteira do plano e o travar de quando a tela fechou. A revisao so volta sozinha com o app destravado,
+        // sem nenhum travar desde agora e com a mesma carteira escolhida; senao o resultado fica na lista de ordens (e no cartao
+        // das trocas), e nada aparece por cima da carteira errada nem logo depois do PIN.
+        val carteiraDoPlano = retrato?.carteiraDoPlano
+        val epocaNoComeco = retrato?.epocaDoTravar ?: -1
         mantida = true
         escopo.launch {
             try {
@@ -419,9 +429,15 @@ class ControleDaTroca(val alvo: String) {
                         }
                     }
                     mantida = false
-                    if (telasNaFrente == 0) reabrir()
+                    val podeReabrir = App.estado.fase == "unlocked" && epocaNoComeco >= 0 && retrato?.epocaDoTravar == epocaNoComeco &&
+                        carteiraDoPlano != null && App.estado.selecionada == carteiraDoPlano
+                    if (telasNaFrente == 0 && podeReabrir) reabrir()
                     return@launch
                 }
+                // L-2: dez minutos ainda enviando: a espera para aqui, e a troca nao fica presa na memoria do nucleo para sempre (a
+                // de editar no meio fica suspensa no nucleo e volta pela lista; o resultado aparece na lista de ordens).
+                mantida = false
+                if (telasNaFrente == 0) encerrar()
             } finally {
                 ControleDasOrdens.reler()
             }

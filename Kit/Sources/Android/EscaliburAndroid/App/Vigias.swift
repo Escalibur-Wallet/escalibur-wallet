@@ -93,12 +93,15 @@ enum Vigias {
 
     /// A conferencia: os tres vigias e o que ficou na fila. `forcar` ignora o intervalo minimo
     /// (a checagem do segundo plano e a moeda nova na lista).
-    /// `semOrdens`: a checagem das ordens fica para depois (a carteira com passphrase aberta, com o app na frente; ver
-    /// "vigias.conferir").
-    static func conferir(forcar: Bool, semOrdens: Bool = false) async -> [Aviso] {
+    /// `semRedeDasOutras`: lido na hora em que cada parte que vai a rede comeca (e nao uma vez antes da rodada). Verdadeiro, o
+    /// que diz respeito as outras carteiras (o saldo de cada conta do aviso de recebimento, os UIDs a CoW e o vigia das gemeas)
+    /// fica para a proxima checagem: com a carteira com passphrase aberta, nada das outras sai na mesma janela (revisao de
+    /// 17/12/2026, M-1). O que nao vai a rede (o fim do prazo e o aviso de 24 horas) roda sempre; os precos so levam os ids
+    /// das moedas.
+    static func conferir(forcar: Bool, semRedeDasOutras: @escaping @Sendable () -> Bool = { false }) async -> [Aviso] {
         async let precos = AlertasDePreco.conferir(forcar: forcar)
-        async let recebidos = AvisoDeRecebimento.conferir(forcar: forcar)
-        async let ordens: [Aviso] = semOrdens ? [] : VigiaDeOrdens.conferir()
+        async let recebidos = AvisoDeRecebimento.conferir(forcar: forcar, parar: semRedeDasOutras)
+        async let ordens = VigiaDeOrdens.conferir(semRede: semRedeDasOutras)
         let novos = await precos + recebidos + ordens
         let pendentes = trava.withLock { () -> [Aviso] in
             let saida = fila
@@ -454,10 +457,13 @@ enum AvisoDeRecebimento {
 
     /// Le o saldo de cada conta, compara com o ultimo visto e diz o que subiu. Token fora da lista
     /// nao conta: e por onde chega o spam.
-    static func conferir(forcar: Bool, agora: Date = .now) async -> [Aviso] {
+    /// `parar`: lido antes de a rodada comecar e de novo antes da consulta de cada conta (M-1 de 17/12/2026): com a carteira com
+    /// passphrase aberta, nenhum endereco das outras sai. A conta que ficou de fora nao muda o visto, e a hora da rodada nao anda.
+    static func conferir(forcar: Bool, agora: Date = .now, parar: @escaping @Sendable () -> Bool = { false }) async -> [Aviso] {
         let antes = arquivo()
         guard antes.enabled, !antes.accounts.isEmpty else { return [] }
         if !forcar, let ultima = antes.lastCheck, agora.timeIntervalSince(ultima) < intervaloAberto { return [] }
+        guard !parar() else { return [] }
         guard Vigias.trava.withLock({ () -> Bool in
             guard !conferindo else { return false }
             conferindo = true
@@ -468,7 +474,7 @@ enum AvisoDeRecebimento {
         let sal = antes.salt ?? 0
         // O arquivo de antes de 02/11/2026 pode ter conta de so observar ate o app abrir: fica de fora.
         let contas = antes.admitted(antes.accounts)
-        let saldos = await withTaskGroup(of: (ReceiptWatchFile.Account, ChainBalance?).self) { grupo in
+        let (saldos, parou) = await withTaskGroup(of: (ReceiptWatchFile.Account, ChainBalance?, Bool).self) { grupo in
             // Em ordem sorteada e cada rede com um atraso proprio: as consultas de todas as redes
             // nao saem juntas, no mesmo segundo, a cada rodada.
             for conta in (try? SecureRandom.mixed(contas)) ?? contas {
@@ -478,14 +484,20 @@ enum AvisoDeRecebimento {
                 // o saldo ja esta na carteira.
                 grupo.addTask {
                     try? await Task.sleep(nanoseconds: UInt64((try? SecureRandom.index(below: atrasoMaximo + 1)) ?? 0) * 1_000_000)
+                    // A carteira com passphrase abriu durante o atraso: esta conta nao vai a rede nesta rodada.
+                    guard !parar() else { return (conta, nil, true) }
                     return (conta, try? await BalanceService.shared.receiptBalance(
                         chain: rede, addresses: conta.addresses, salt: sal, seen: visto, seenAddresses: vistoPorEndereco
-                    ))
+                    ), false)
                 }
             }
             var saida: [(ReceiptWatchFile.Account, ChainBalance)] = []
-            for await (conta, saldo) in grupo { if let saldo { saida.append((conta, saldo)) } }
-            return saida
+            var parou = false
+            for await (conta, saldo, pulada) in grupo {
+                if pulada { parou = true }
+                if let saldo { saida.append((conta, saldo)) }
+            }
+            return (saida, parou)
         }
 
         var eventos: [ReceiptEvent] = []
@@ -499,7 +511,8 @@ enum AvisoDeRecebimento {
             // So o que e das contas que ficaram no arquivo: a carteira removida durante a leitura da rede voltava com o visto e os
             // enderecos UTXO dela (rodada 17 da auditoria 8), como no iOS.
             podar(&valor)
-            valor.lastCheck = agora
+            // A rodada que deixou contas de fora (M-1) nao conta como feita: a proxima, com a passphrase fechada, sai sem esperar.
+            if !parou { valor.lastCheck = agora }
             Vigias.gravar(valor, nome)
             return valor
         }
@@ -656,8 +669,12 @@ enum VigiaDeOrdens {
     /// no fim do envio (`acompanharGemeas`), e o app fechado a forca no ultimo passo da ordem nas duas deixava as duas ordens
     /// criadas sem o aviso de que uma executou e a outra ainda vale. So a que pode ter saido do aparelho (`oneInchAttempted`
     /// nao falso) e nao resolvida; a que ja esta no arquivo fica como esta.
+    /// A gemea cuja copia ja nasceria avisada (`fillNotified`) fica de fora (revisao de 17/12/2026, i): o `atualizarGemeas` a
+    /// tira por isso mesmo, e voltar com ela a cada leitura da lista gravava o arquivo duas vezes por leitura.
     static func acompanharGemeasQueFaltam(_ lidas: [DualLimitTwin], agora: Date = .now, epoca: Int) {
-        let candidatas = lidas.filter { $0.oneInchAttempted != false && !$0.retired(now: agora, chainTime: nil) }
+        let candidatas = lidas.filter {
+            $0.oneInchAttempted != false && !$0.retired(now: agora, chainTime: nil) && DualLimitTwinWatchEntry($0).fillNotified != true
+        }
         guard !candidatas.isEmpty else { return }
         let ja = Set((arquivo().twinWatch ?? []).map(\.id))
         let faltam = candidatas.filter { !ja.contains($0.id) }
@@ -915,10 +932,18 @@ enum VigiaDeOrdens {
 
     /// O aviso de 24 horas das que estao perto do fim, e a pergunta a CoW pelo andamento de cada
     /// uma. Sem resposta, fica para a proxima vez. Os avisos nao dizem ativo nem valor.
-    static func conferir(agora: Date = .now) async -> [Aviso] {
+    /// `semRede` (M-1 de 17/12/2026): lido na hora em que cada parte que vai a rede comeca. Verdadeiro, o vigia das gemeas e as
+    /// perguntas a CoW ficam para a proxima checagem (e, uma vez pulada uma parte, as seguintes desta rodada tambem: o rotulo
+    /// da executada depende do vigia das gemeas); o fim do prazo, o aviso de 24 horas e a vencida que sai do arquivo, nao.
+    static func conferir(agora: Date = .now, semRede: @escaping @Sendable () -> Bool = { false }) async -> [Aviso] {
         // A epoca antes do arquivo: aqui roda em threads, e um apagar tudo entre a leitura do arquivo e a da epoca
         // mandava a CoW o UID das ordens lidas antes dele (decima segunda passada da auditoria de 03/11/2026).
         let epoca = Vigias.epocaAgora
+        var semRedeNestaRodada = false
+        func podeIrARede() -> Bool {
+            if !semRedeNestaRodada, semRede() { semRedeNestaRodada = true }
+            return !semRedeNestaRodada
+        }
         let lido = arquivo()
         let ordens = lido.orders
         guard !ordens.isEmpty || !(lido.notices?.isEmpty ?? true) || !(lido.twinWatch?.isEmpty ?? true), Vigias.trava.withLock({ () -> Bool in
@@ -932,7 +957,7 @@ enum VigiaDeOrdens {
         // 1inch executada com a da CoW aberta vira aviso, uma vez (so as carteiras sem passphrase estao aqui).
         var comDono: [(dono: String, aviso: Aviso)] = []
         var umInchAberta = Set<String>()
-        if let gemeas = lido.twinWatch, !gemeas.isEmpty {
+        if let gemeas = lido.twinWatch, !gemeas.isEmpty, podeIrARede() {
             let relatorio = await DualLimitTwinWatch.live(gemeas.map(\.twin), now: agora)
             // A gemea na 1inch nao provadamente encerrada (revisao de 07/12/2026, como no iOS).
             umInchAberta = relatorio.oneInchMayLive
@@ -993,6 +1018,8 @@ enum VigiaDeOrdens {
                 esquecer(ordem.id)
                 continue
             }
+            // M-1: a carteira com passphrase abriu: nenhum UID vai a CoW nesta rodada (o resto do laco so tira as vencidas).
+            guard podeIrARede() else { continue }
             guard let andamento = try? await cliente.order(uid: uid, chain: rede) else { continue }
             guard Vigias.trava.withLock({ Vigias.epocaDoApagar }) == epoca else { return [] }
             switch andamento.status {
@@ -1088,9 +1115,14 @@ extension Vigias {
             // ordens no arquivo. Com o app na frente e a carteira com passphrase aberta, esses pedidos e a leitura dela sairiam
             // juntos do mesmo IP: a parte das ordens fica para a proxima checagem sem ela aberta. A checagem do segundo plano
             // (app fora da tela, sem leitura de carteira ao mesmo tempo) segue como estava. O Android nao tem carteira fria.
-            let naFrente = pedido["naFrente"]?.boolValue ?? false
-            let semOrdens = naFrente && Sessao.shared.fase == .unlocked && Sessao.shared.metadata.selectedWallet?.hasPassphrase == true
-            let avisos = try esperar { await conferir(forcar: forcar, semOrdens: semOrdens) }
+            // Revisao de 17/12/2026, M-1: o aviso de recebimento tambem (os enderecos de todas as carteiras sem passphrase aos
+            // provedores de saldo de cada rede), e a marca e lida na hora em que cada parte vai a rede, e nao uma vez antes da
+            // rodada: a carteira com passphrase escolhida no meio para o que ainda nao saiu. Sem olhar se o app esta na frente:
+            // destravado com ela escolhida, a checagem do fundo tambem cairia na mesma janela das leituras dela.
+            let semRedeDasOutras: @Sendable () -> Bool = {
+                Sessao.shared.fase == .unlocked && Sessao.shared.metadata.selectedWallet?.hasPassphrase == true
+            }
+            let avisos = try esperar { await conferir(forcar: forcar, semRedeDasOutras: semRedeDasOutras) }
             // A marca que chegou durante a conferencia (o dono ligou o modo com ela no meio) tambem cala.
             if Calculadora.calaAvisos { return try Nucleo.json(Estado(agendar: false, avisos: [])) }
             return try Nucleo.json(Estado(agendar: precisaDeAgenda, avisos: avisos))

@@ -37,6 +37,14 @@ final class Ordens: @unchecked Sendable {
     /// Leituras em curso (a da lista, ou a do `lerSeFaltar`), e se a do `lerSeFaltar` ja esta esperando.
     private var lendoAgora = 0
     private var lendoSozinha = false
+    /// L-3 (17/12/2026): cada leitura ganha um numero na hora em que COMECA; `numeroDaLista` e o da leitura que gravou a lista
+    /// de agora, e `inicioDaLista` quando ela comecou. A conferencia da ordem igual so vale com uma lista de uma leitura que
+    /// comecou depois de ela ser pedida (ou depois do ultimo envio desta carteira).
+    private var proximaLeitura = 0
+    private var numeroDaLista = -1
+    private var inicioDaLista: Date?
+    /// L-3: o ultimo envio de cada carteira (comeco e fim de `transmitir`).
+    private var ultimoEnvio: [UUID: Date] = [:]
     private var falha: String?
     /// Cancelamento enviado e ainda listado pela rede: id da ordem e quando foi enviado.
     private var cancelando: [String: Date] = [:]
@@ -189,12 +197,15 @@ final class Ordens: @unchecked Sendable {
 
     /// A transacao do cancelamento na cadeia de cada ordem marcada, e a rede dela (o `cancelTransactions`
     /// do iOS, terceira passada da auditoria de 03/11/2026).
-    private var transacoesDeCancelamento: [String: (transacao: String, rede: Chain)] = [:]
+    /// A carteira vai junto (sweep da M-1, 17/12/2026): a leitura da lista de outra carteira (a com passphrase) nao pergunta a
+    /// rede pelas transacoes desta.
+    private var transacoesDeCancelamento: [String: (transacao: String, rede: Chain, carteira: UUID?)] = [:]
 
-    func marcarCancelando(_ id: String, transacao: String? = nil, rede: Chain? = nil) {
+    func marcarCancelando(_ id: String, transacao: String? = nil, rede: Chain? = nil, carteira: UUID? = nil) {
+        let dona = carteira ?? Sessao.shared.metadata.selectedWalletID
         trava.withLock {
             cancelando[id] = Date()
-            if let transacao, let rede { transacoesDeCancelamento[id] = (transacao, rede) }
+            if let transacao, let rede { transacoesDeCancelamento[id] = (transacao, rede, dona) }
         }
     }
 
@@ -214,8 +225,10 @@ final class Ordens: @unchecked Sendable {
 
     /// O resultado dos cancelamentos na cadeia ainda marcados: o que falhou desmarca (a ordem volta, com os
     /// avisos, que so saem com o cancelamento confirmado); o confirmado tira os avisos.
-    private func conferirCancelamentos() async {
-        for (id, enviado) in trava.withLock({ transacoesDeCancelamento }) {
+    private func conferirCancelamentos(carteira: UUID) async {
+        for (id, enviado) in trava.withLock({ transacoesDeCancelamento }) where enviado.carteira == carteira {
+            // A carteira mudou no meio: nada mais desta vai a rede.
+            guard Sessao.shared.metadata.selectedWalletID == carteira else { return }
             guard let motor = SendEngines.engine(for: enviado.rede) else { continue }
             switch await motor.status(enviado.transacao, chain: enviado.rede) {
             case .confirmed:
@@ -265,15 +278,69 @@ final class Ordens: @unchecked Sendable {
     /// L4: sem a lista desta rede (o app reaberto que chega a revisao antes da primeira leitura, a rede que nao respondeu), uma
     /// leitura agora (ou a que ja esta em curso), esperada ate `teto`. Devolve se a lista desta rede respondeu. A leitura que
     /// passar do teto continua sozinha, e o fim dela refaz o retrato da troca.
+    ///
+    /// Revisao de 17/12/2026, L-3: com uma leitura em curso (que pode ter comecado antes da tentativa parada), ou com a lista
+    /// de antes do ultimo envio desta carteira, a lista que esta na memoria nao vale: so uma leitura que COMECOU depois desta
+    /// chamada, e que leu esta rede, responde. Sem ela ate o teto, falso (a revisao diz que nao deu para conferir).
     func esperarLista(rede: String, teto: TimeInterval) async -> Bool {
-        if lidaNaRede(rede) { return true }
-        if trava.withLock({ lendoAgora == 0 }) { Task { await self.ler(inicial: false) } }
+        let carteira = Sessao.shared.metadata.selectedWalletID
+        let (marco, velha) = trava.withLock { () -> (Int, Bool) in
+            let envio = carteira.flatMap { ultimoEnvio[$0] } ?? .distantPast
+            let antesDoEnvio = (inicioDaLista ?? .distantPast) <= envio
+            return (proximaLeitura, lendoAgora > 0 || antesDoEnvio)
+        }
+        if !velha, lidaNaRede(rede) { return true }
+        Task { await self.ler(inicial: false) }
         let fim = Date().addingTimeInterval(teto)
         while Date() < fim {
             try? await Task.sleep(nanoseconds: 200_000_000)
-            if lidaNaRede(rede) { return true }
+            if lidaDepois(marco, rede: rede) { return true }
         }
-        return lidaNaRede(rede)
+        return lidaDepois(marco, rede: rede)
+    }
+
+    /// L-3: a lista de agora e de uma leitura numerada a partir de `marco` (comecou depois dele) e leu esta rede.
+    private func lidaDepois(_ marco: Int, rede: String) -> Bool {
+        trava.withLock { numeroDaLista >= marco }
+            && lidaNaRede(rede)
+    }
+
+    /// L-3: um envio desta carteira comecou ou terminou agora: a lista lida antes dele nao conta para a ordem igual.
+    func anotarEnvio(carteira: UUID) {
+        trava.withLock { ultimoEnvio[carteira] = Date() }
+    }
+
+    /// L-7 (17/12/2026, como o iOS): travou ou apagou tudo: nada da lista da ultima carteira fica na memoria (os UIDs trazem o
+    /// endereco do dono, tambem o da carteira com passphrase). So fica o de um envio em voo: as assinadas que a CoW recusou e
+    /// os cancelamentos marcados, que o envio ainda vai ler ou desmarcar.
+    func esquecer(manterEnvioEmVoo: Bool) {
+        trava.withLock {
+            carteiraID = nil
+            ordens = nil
+            lidaUmaVez = false
+            lidaEm = nil
+            naoLidasDesde = [:]
+            umInchListadas = []
+            falha = nil
+            terminadas = []
+            semResposta = []
+            umInchSemRespostaAgora = false
+            umInchFalhouAgora = []
+            redesLidasAgora = []
+            faixasFechadas = []
+            doEnvio = nil
+            envioNaoLido = nil
+            numeroDaLista = -1
+            inicioDaLista = nil
+            ultimoEnvio = [:]
+            assinadasConferidasEm = nil
+            if !manterEnvioEmVoo {
+                assinadas = [:]
+                cancelando = [:]
+                transacoesDeCancelamento = [:]
+            }
+        }
+        travaDasMoedas.withLock { moedasVistas = [:] }
     }
 
     /// As ordens abertas da carteira em uso, pela ultima leitura (vazio sem leitura).
@@ -511,11 +578,20 @@ final class Ordens: @unchecked Sendable {
                   let conta = carteira.account(rede) else { return nil }
             return (rede, motor, conta)
         }
-        trava.withLock { lendoAgora += 1 }
+        let inicioDaLeitura = Date()
+        let numeroDaLeitura = trava.withLock { () -> Int in
+            lendoAgora += 1
+            proximaLeitura += 1
+            return proximaLeitura - 1
+        }
         defer { trava.withLock { lendoAgora -= 1 } }
+        // Sweep da M-1 (17/12/2026): a carteira mudou no meio da leitura: nada mais desta vai a rede (os UIDs trazem o dono).
+        let aindaEla = { Sessao.shared.fase == .unlocked && Sessao.shared.metadata.selectedWalletID == carteira.id }
         let antes = trava.withLock { () -> [OpenOrder] in
             if carteiraID != carteira.id {
                 carteiraID = carteira.id
+                numeroDaLista = -1
+                inicioDaLista = nil
                 ordens = nil
                 lidaUmaVez = false
                 lidaEm = nil
@@ -530,7 +606,7 @@ final class Ordens: @unchecked Sendable {
             }
             return ordens ?? []
         }
-        await conferirCancelamentos()
+        await conferirCancelamentos(carteira: carteira.id)
         // Os registros que a gravacao recusou no envio: mais uma tentativa, e a leitura usa os da memoria ate dar certo.
         Self.gravarNaoGravados()
         // Todas as redes ao mesmo tempo; a que nao responde nao segura as outras. A 1inch so na conta que ja mandou uma ordem a
@@ -608,7 +684,9 @@ final class Ordens: @unchecked Sendable {
         }
         // As ordens assinadas que a CoW disse ter recusado, ou sem resposta certa: ate vencer ou a cadeia
         // dizer que terminaram, entram como abertas e contam no que esta preso, como no iOS.
+        guard aindaEla() else { return }
         await conferirAssinadas(carteira.id, desligadas: desligadas)
+        guard aindaEla() else { return }
         lidas = SignedOrders.merged(lidas, records: Sessao.shared.metadata.signedOrders, wallet: carteira.id)
         // A guardada que a CoW recusou de vez (nao negocia o token, e nao tem a ordem): fica na lista, sem prender o saldo.
         lidas = await SignedOrders.markingRefused(lidas)
@@ -620,6 +698,7 @@ final class Ordens: @unchecked Sendable {
         let jaTerminadas = trava.withLock { Set(terminadas.map(\.ordem.id)) }
         var novasTerminadas: [(OpenOrder, OrderProgress)] = []
         for saiu in antes where redesQueResponderam.contains(saiu.chain.id) && !atuais.contains(saiu.id) && !jaTerminadas.contains(saiu.id) {
+            guard aindaEla() else { return }
             guard let motor = TradeEngines.engine(for: saiu.chain), let conta = carteira.account(saiu.chain) else { continue }
             // A ordem da 1inch que saiu da lista: "Executada" so com o `OrderFilled` dela achado na rede (a faixa fechada
             // sozinha nao diz que executou). Antes ela sumia sem linha: o andamento so aceitava o UID da CoW (pentest final de
@@ -659,6 +738,8 @@ final class Ordens: @unchecked Sendable {
             }
             lidaUmaVez = true
             falha = nil
+            numeroDaLista = numeroDaLeitura
+            inicioDaLista = inicioDaLeitura
             terminadas += novasTerminadas
             semResposta = falharam.sorted { (posicao[$0.id] ?? .max) < (posicao[$1.id] ?? .max) }
             umInchSemRespostaAgora = umInchSemResposta
@@ -677,6 +758,7 @@ final class Ordens: @unchecked Sendable {
             return antesDoFim
         }
         if let antesDoFim { avisarSeMudou(antesDoFim) }
+        guard antesDoFim != nil, aindaEla() else { return }
         await lerFaixasDasSoltas(carteira)
         // A oferta de reduzir ou remover a autorizacao que ficou acima das ordens abertas saiu do app (decisao do dono,
         // 17/12/2026): nenhuma leitura da autorizacao aqui.

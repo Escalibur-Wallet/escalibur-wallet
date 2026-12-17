@@ -466,6 +466,8 @@ final class Sessao: @unchecked Sendable {
     func travar() {
         // A biometria confirmada e ainda sem PIN nao vale depois de travar.
         descartarRosto()
+        // L-7 (17/12/2026): lido antes de o lote fechar abaixo.
+        let envioEmVoo = Troca.algumEnvioEmVoo || RenovacaoEmLote.critico
         trava.withLock {
             epocaDeTravar &+= 1
             Importacao.esquecerPreviasEVM()
@@ -483,6 +485,9 @@ final class Sessao: @unchecked Sendable {
         }
         Saldos.shared.esquecer()
         Atividade.shared.esquecer()
+        // L-7 (17/12/2026, como o iOS): a lista de ordens da ultima carteira (os UIDs trazem o endereco do dono, tambem o da
+        // carteira com passphrase) sai da memoria; so fica o que um envio em voo ainda usa.
+        Ordens.shared.esquecer(manterEnvioEmVoo: envioEmVoo)
         // Quais moedas o dono abriu (precos, graficos, a memoria da pagina) nao ficam legiveis com o app travado (auditoria de
         // 17/12/2026, B-I1, como no iOS).
         Task { await MarketService.shared.eraseCaches() }
@@ -1525,6 +1530,7 @@ final class Sessao: @unchecked Sendable {
         }
         Saldos.shared.esquecer()
         Atividade.shared.esquecer()
+        Ordens.shared.esquecer(manterEnvioEmVoo: false)
         Renovacoes.esquecer(carteira: nil)
         // Auditoria de 16/12/2026, P3: o "Renovar todas" aberto fecha, e a credencial e os planos dele saem da memoria.
         RenovacaoEmLote.fecharAoTravar()

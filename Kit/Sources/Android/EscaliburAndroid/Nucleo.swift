@@ -448,6 +448,11 @@ enum Nucleo {
         case "reforco.estado", "reforco.esquecer":
             return try Reforco.chamar(metodo, pedido, segredo: { throw Falha(erro: "segredo incompleto") }, segundo: { nil })
 
+        case let mercado where mercado.hasPrefix("mercado.") && Sessao.shared.fase == .locked:
+            // Revisao de 17/12/2026, g: com a carteira travada, nada do Mercado vai a rede nem sai da memoria (a resposta de
+            // travado de sempre). So a fase travada: a criacao da primeira carteira (onboarding) mostra logos.
+            _ = mercado
+            throw Sessao.Falha.travada
         case "mercado.lista":
             let moeda = pedido["moeda"]?.stringValue ?? Sessao.shared.metadata.settings.currency
             return try json(esperar { try await Mercado.lista(moeda: moeda) })
@@ -829,8 +834,9 @@ enum Nucleo {
             let cred = try credencial()
             let passphrase = try passphraseOpcional(cred)
             // O plano que a tela mostrava no toque: renovado em silencio com outra revisao, nada e assinado (item 5, 09/12/2026).
+            // L-3 (17/12/2026): a marca "Criar outra ordem igual mesmo assim" vem no pedido; sem ela, o nucleo nao assina a igual.
             return try Troca.assinar(cred, passphrase: passphrase, folga: pedido["folga"]?.doubleValue.map { Int($0) }, alvo: pedido["alvo"]?.stringValue,
-                                     mostrado: pedido["plano"]?.stringValue)
+                                     mostrado: pedido["plano"]?.stringValue, criarIgual: pedido["criarIgual"]?.boolValue == true)
         case "ordens.renovarTodas.cancelar", "ordens.renovarTodas.criar":
             // "Renovar todas" em lote (14/12/2026, pedido do dono): a confirmacao de UM plano, o que a tela do lote mostrava.
             let cred = try credencial()
