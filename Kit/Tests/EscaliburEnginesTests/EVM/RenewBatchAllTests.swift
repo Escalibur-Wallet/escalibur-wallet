@@ -502,11 +502,6 @@ struct RenewBatchAllTests {
         let olds = D.olds(network)
         #expect(olds.count == 50)
         await q.s.setProved(olds)
-        // Re-auditoria do iOS: a passada que le a prova pronta marca o registro (`provenReadyAt`), uma vez.
-        let status = await q.driver.poll(chainID: Chain.base.id, oldOrderIDs: olds)
-        #expect(status.ready.count == 50)
-        let marked = await q.store.list.filter(\.isReplacement)
-        #expect(marked.count == 50 && marked.allSatisfy { $0.replacement?.provenReadyAt != nil })
         // Uma confirmacao que volta sem nada assinado (o plano venceu no meio): `.expired` do lote inteiro.
         let account = try B.account
         let store = q.store, clock = q.clock

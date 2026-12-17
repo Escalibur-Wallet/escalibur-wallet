@@ -2147,15 +2147,9 @@ struct RenewBatchModelTests {
         #expect(RenewOldOrderState.of(verdict: RenewBatchDriver.markerUnproven) == .unknown)
         #expect(RenewOldOrderState.of(verdict: CancellationWait.replacementUnproven) == .unknown)
         #expect(RenewOldOrderState.of(verdict: "qualquer outro texto") == .unknown)
-        // A vencida: cancelada so se a prova ja tinha sido lida pronta.
-        var record = LimitRenewal(orderID: LimitRenewal.replacementPrefix + "0xaa", walletID: UUID(), chainID: Chain.base.id,
-                                  sellAssetID: "a", buyAssetID: "b", amountIn: 1, minimumOut: 1, validFor: 86_400,
-                                  expiresAt: .now, venue: .cow)
-        record.replacement = LimitRenewal.Replacement(oldOrderID: "0xaa", oldVenue: .cow, shownSold: 0)
+        // Passada final: nenhuma retirada e `cancelled` nesta versao (sem "Criar de novo"); a vencida e desconhecida.
         #expect(RenewOldOrderState.of(verdict: CancellationWait.replacementExpired) == .unknown)
-        #expect(RenewOldOrderState.of(verdict: CancellationWait.replacementExpired, record: record) == .unknown)
-        record.replacement?.provenReadyAt = .now
-        #expect(RenewOldOrderState.of(verdict: CancellationWait.replacementExpired, record: record) == .cancelled)
+        #expect(!RenewOldOrderState.verdicts.contains { $0.state == .cancelled })
         // Os textos da tabela sao todos diferentes (a igualdade decide).
         #expect(Set(RenewOldOrderState.verdicts.map(\.text)).count == RenewOldOrderState.verdicts.count)
     }

@@ -477,7 +477,8 @@ public enum RenewOldOrderState: String, Codable, Sendable, CaseIterable {
     case cancelled, open, ended, unknown
 
     /// Cada veredito de retirada do Kit, pelo nome da constante (o teste confere que todo `.gone`/`.drop`/retirada do Kit
-    /// esta aqui) e o estado da antiga. `replacementExpired` depende do registro (`of(verdict:record:)`).
+    /// esta aqui) e o estado da antiga. Passada final do iOS (17/12/2026): nenhum veredito e `cancelled` nesta versao (nao ha
+    /// "Criar de novo"); a vencida de 24 h e desconhecida.
     public static let verdicts: [(name: String, text: String, state: RenewOldOrderState)] = [
         ("neverBroadcastNotice", CancellationWait.neverBroadcastNotice, .open),
         ("pairNeverBroadcastNotice", CancellationWait.pairNeverBroadcastNotice, .open),
@@ -502,13 +503,9 @@ public enum RenewOldOrderState: String, Codable, Sendable, CaseIterable {
     ]
 
     /// O estado de cada veredito de retirada do Kit (os avisos sao as constantes do proprio Kit, comparadas por igualdade no
-    /// mesmo processo, na hora da retirada). Aviso que nao e um veredito do Kit: `unknown`. A troca vencida (24 h) cuja prova
-    /// ja tinha sido lida pronta (`provenReadyAt`) teve a antiga cancelada: `cancelled`; sem isso, `unknown`.
-    public static func of(verdict notice: String, record: LimitRenewal? = nil) -> RenewOldOrderState {
-        if notice == CancellationWait.replacementExpired {
-            return record?.replacement?.provenReadyAt != nil ? .cancelled : .unknown
-        }
-        return verdicts.first { $0.text == notice }?.state ?? .unknown
+    /// mesmo processo, na hora da retirada). Aviso que nao e um veredito do Kit: `unknown`.
+    public static func of(verdict notice: String) -> RenewOldOrderState {
+        verdicts.first { $0.text == notice }?.state ?? .unknown
     }
 }
 
@@ -1198,23 +1195,6 @@ public struct RenewBatchDriver: Sendable {
             }
         }
         await readyMemo.note(status.ready, at: deps.now())
-        // Re-auditoria do iOS: a prova lida pronta fica marcada no registro (uma vez), para o veredito de quando ele vencer.
-        let unmarked = Set(zip(pending, outcomes).compactMap { record, outcome -> String? in
-            guard case .ready = outcome, record.replacement?.provenReadyAt == nil else { return nil }
-            return record.replacement?.oldOrderID.lowercased()
-        })
-        if !unmarked.isEmpty {
-            let at = deps.now(), wallet = walletID
-            try? await deps.update { list in
-                list.map { record in
-                    guard record.walletID == wallet, let old = record.replacement?.oldOrderID.lowercased(), unmarked.contains(old),
-                          record.replacement?.provenReadyAt == nil else { return record }
-                    var next = record
-                    next.replacement?.provenReadyAt = at
-                    return next
-                }
-            }
-        }
         if !neverSent.isEmpty {
             // So sai o registro que AINDA esta como nunca transmitido, na mesma gravacao (o lote pode ter acabado de marca-lo).
             let removed = RenewIDsBox()

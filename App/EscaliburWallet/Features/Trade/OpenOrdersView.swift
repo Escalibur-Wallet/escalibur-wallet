@@ -353,7 +353,6 @@ struct OpenOrdersSection: View {
     /// Item 4 (08/12/2026): autorizacoes ao livro que sobraram depois de uma ordem vencer, executar ou sair da lista.
     @State private var leftovers: [TradeAllowance] = []
     /// "Criar de novo" de uma troca tirada sem a nova (pedido de 16/12/2026): o aviso sai quando a ordem e criada.
-    @State private var recreating: String?
 
     /// As redes com ordem limite em que a carteira tem conta, ligadas em Ajustes.
     private var chains: [Chain] { OpenOrdersBook.limitChains(session.selectedWallet, session: session) }
@@ -467,10 +466,6 @@ struct OpenOrdersSection: View {
                 if completed, case .cancel(let order, _) = item.kind {
                     OpenOrdersBook.shared.markCancelling(order.id)
                 }
-                if let id = recreating {
-                    if completed { LimitRenewalCenter.shared.dismissDropped(id, session: session) }
-                    recreating = nil
-                }
                 reviewing = nil
                 if completed { Task { await reload() } }
                 // Renovar todas: a proxima revisao depois que esta folha sai (uma por cima da outra que sai
@@ -540,18 +535,10 @@ struct OpenOrdersSection: View {
                     guard var row = renewRow(item.record) else { return nil }
                     row.id = item.id
                     row.notes = [item.reason]
-                    let check = center.resumeCheck(item.record, session: session, portfolio: portfolio)
-                    return ReplacementsCard.Dropped(order: row, blocked: check.flatMap { $0.0.blocks ? $0.1 : nil },
-                                                    consent: check?.0.needsConsent == true, canRecreate: item.canRecreate)
+                    return ReplacementsCard.Dropped(order: row)
                 },
                 notices: center.replacementNotices, canSign: canSign,
                 onCreateNow: { createNow(records) },
-                onRecreate: { id in
-                    guard let item = dropped.first(where: { $0.id == id }),
-                          let next = center.recreateItem(item, session: session, portfolio: portfolio) else { return }
-                    recreating = id
-                    reviewing = next
-                },
                 onDismiss: { center.dismissDropped($0, session: session) },
                 onNoticeSeen: { if !center.replacementNotices.isEmpty { center.replacementNotices.removeFirst() } }
             )
@@ -1493,16 +1480,12 @@ struct OrderExpiryText: View {
 }
 
 /// O cartao da lista de ordens (pedido de 16/12/2026): as ordens canceladas esperando ser recriadas (sempre todas, em
-/// ordens), as que ainda estao sendo conferidas, as que nao foram renovadas (cada uma com o motivo, "Criar de novo" so com a antiga provada cancelada, e
+/// ordens), as que ainda estao sendo conferidas, as que nao foram renovadas (cada uma com o motivo, nesta versao so com
 /// "Dispensar") e os avisos de agora. Fica ate cada uma ser criada ou dispensada.
 struct ReplacementsCard: View {
     struct Dropped: Identifiable {
+        /// Passada final do iOS (17/12/2026): nesta versao, a linha e o motivo, e so "Dispensar" (sem "Criar de novo").
         var order: RenewAllOrder
-        /// O degrau de preco de agora: abaixo de metade do mercado, nao cria por aqui (o texto diz por que).
-        var blocked: String?
-        var consent: Bool
-        /// Auditoria do iOS de 17/12/2026, M4: so a antiga provada cancelada e nao executada (o veredito gravado) recria.
-        var canRecreate: Bool
         var id: String { order.id }
     }
 
@@ -1512,7 +1495,6 @@ struct ReplacementsCard: View {
     let notices: [String]
     let canSign: Bool
     let onCreateNow: () -> Void
-    let onRecreate: (String) -> Void
     let onDismiss: (String) -> Void
     let onNoticeSeen: () -> Void
     @State private var allDropped = false
@@ -1550,15 +1532,7 @@ struct ReplacementsCard: View {
                     ForEach(shown) { item in
                         VStack(alignment: .leading, spacing: Space.xs) {
                             RenewOrderRow(order: item.order)
-                            if item.canRecreate, let blocked = item.blocked {
-                                Text(blocked).typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
-                            }
                             HStack(spacing: Space.sm) {
-                                if canSign, item.canRecreate, item.blocked == nil {
-                                    SecondaryButton(title: item.consent ? String(localized: "Criar mesmo assim") : String(localized: "Criar de novo"),
-                                                    surface: .body) { onRecreate(item.id) }
-                                        .accessibilityIdentifier("ordens-trocas-criar-de-novo")
-                                }
                                 SecondaryButton(title: String(localized: "Dispensar"), surface: .body) { onDismiss(item.id) }
                                     .accessibilityIdentifier("ordens-trocas-dispensar")
                             }

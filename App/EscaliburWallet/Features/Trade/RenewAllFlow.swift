@@ -1019,6 +1019,15 @@ final class RenewAllRunner {
         guard !closing else { return }
         closing = true
         remindNow()
+        // Passada final (L-A): o aviso que esta rodada armou ao ir para o fundo, sem nada dela pendente agora: sai (destravado,
+        // so se nenhuma outra troca em curso precisa dele).
+        if armedReminder, !leftBeforeLock {
+            armedReminder = false
+            let others = session.phase == .unlocked
+                ? LimitReplacements.pendingAny(session.metadata.limitRenewals ?? []).filter { !mine.contains($0.replacement?.oldOrderID.lowercased() ?? "") }
+                : []
+            if others.isEmpty { LimitRenewalCenter.cancelEditReminder() }
+        }
         cancelPrep = nil
         createPreps = []
         shownPreps = []
@@ -1051,7 +1060,8 @@ final class RenewAllRunner {
     func wentToBackground() {
         guard !closing else { return }
         noteForLock()
-        guard notifies, leftBeforeLock || running > 0 else { return }
+        // Passada final (L-A): so com um envio desta rodada em curso, ou com uma troca dela pendente (e nao na montagem).
+        guard notifies, leftBeforeLock || executing else { return }
         LimitRenewalCenter.scheduleEditReminder(afterMinutes: 3)
         armedReminder = true
     }
@@ -1059,9 +1069,9 @@ final class RenewAllRunner {
     /// M3: de volta com a tela aberta: sai so o aviso que esta rodada armou, e so se nenhuma outra troca em curso (fora desta
     /// rodada) precisa dele (re-auditoria, N4).
     func cameBack() {
-        guard armedReminder else { return }
+        // De volta travado: a marca fica (o fechar decide); so destravado e com a tela aberta o aviso sai.
+        guard armedReminder, !closing, session.phase == .unlocked else { return }
         armedReminder = false
-        guard !closing, session.phase == .unlocked else { return }
         let others = LimitReplacements.pendingAny(session.metadata.limitRenewals ?? [])
             .filter { !mine.contains($0.replacement?.oldOrderID.lowercased() ?? "") }
         if others.isEmpty { LimitRenewalCenter.cancelEditReminder() }
@@ -1358,8 +1368,13 @@ final class RenewAllRunner {
         progressTexts = [:]
         for prep in fresh.preps { progressTexts[prep.network.chain.id] = (String(localized: "Esperando a sua confirmação"), false) }
         publish()
-        signingOrders = fresh.preps.reduce(0) { $0 + $1.cowCount + $1.oneInchCount }
-        switch await driver.executeCancelAll(fresh) {
+        // Em linhas, como o resto da tela; quantas delas estao nos dois livros vai junto no motivo (passada final do iOS).
+        signingOrders = fresh.preps.reduce(0) { $0 + ($1.network.records.isEmpty ? $1.cowCount + $1.oneInchCount : $1.network.records.count) }
+        signingBoth = fresh.preps.reduce(0) { $0 + $1.network.records.filter { RenewBatchDriver.oldOrders($0) == 2 }.count }
+        executing = true
+        let cancelOutcome = await driver.executeCancelAll(fresh)
+        executing = false
+        switch cancelOutcome {
         case .expired:
             lastNote = RenewAllTexts.expired
             cancelPrep = await driver.prepareCancelAll(plan, only: Set(fresh.preps.map(\.network.chain.id)))
@@ -1467,7 +1482,11 @@ final class RenewAllRunner {
         publish()
         let all = RenewCancelAllPrep(resending: preps, preparedAt: Date())
         signingOrders = preps.reduce(0) { $0 + $1.cowCount }
-        switch await driver.executeCancelAll(all) {
+        signingBoth = 0
+        executing = true
+        let resendOutcome = await driver.executeCancelAll(all)
+        executing = false
+        switch resendOutcome {
         case .notSigned(let text):
             // Nada foi assinado: o pedido continua no andamento.
             lastNote = text
@@ -1531,6 +1550,10 @@ final class RenewAllRunner {
     private var cowStopUsed = false
     /// L1: quantas ordens a confirmacao em curso assina (o motivo do Face ID ou PIN de varias redes).
     private var signingOrders = 0
+    /// Passada final do iOS: quantas dessas linhas estao nos dois livros (duas ordens cada), dito no motivo.
+    private var signingBoth = 0
+    /// Passada final do iOS (L-A): um envio desta rodada em curso (do toque confirmado ate o envio voltar).
+    private var executing = false
     /// So a espera depois dos cancelamentos para pela CoW pendente; a do toque em "Criar" segue (o botao da revisao oferece).
     private var stopsForCoW = false
 
@@ -1834,7 +1857,11 @@ final class RenewAllRunner {
         }
         publish()
         signingOrders = fresh.flatMap(\.plans.planned).count
-        switch await driver.executeCreatesAll(fresh) {
+        signingBoth = fresh.flatMap(\.plans.planned).filter { $0.create.venue == .both }.count
+        executing = true
+        let createOutcome = await driver.executeCreatesAll(fresh)
+        executing = false
+        switch createOutcome {
         case .expired:
             // M1: nada saiu: o bloco inteiro (as antigas e as sem antiga) volta na revisao seguinte, com o resto de cada rede.
             lastNote = RenewAllTexts.expired
@@ -1963,6 +1990,13 @@ final class RenewAllRunner {
         if phase == .creating { publish() }
     }
 
+    /// Passada final (item 4): "Tentar de novo" so com um registro desta rodada ainda pendente (as tiradas nao voltam).
+    private var hasPendingOfRound: Bool {
+        guard session.phase == .unlocked, let walletID else { return false }
+        return LimitReplacements.pending(session.metadata.limitRenewals ?? [], wallet: walletID)
+            .contains { mine.contains($0.replacement?.oldOrderID.lowercased() ?? "") }
+    }
+
     private func summary() -> RenewAllSummary {
         let goneLines = gone.compactMap { old, reason in oldOrder(old, notes: [reason]) }
         let waiting = chains.flatMap { waitingOlds[$0] ?? [] }.compactMap { oldOrder($0, notes: [RenewAllTexts.stillWaiting]) }
@@ -1982,7 +2016,7 @@ final class RenewAllRunner {
         return RenewAllSummary(created: created, notCreated: notCreatedAll, waiting: waiting,
                                skipped: skippedGroups + (failed.isEmpty ? [] : [RenewAllGroup(id: "redes", title: String(localized: "Redes que não montaram"), orders: failed)]),
                                counts: counts,
-                               canRetry: !notCreatedAll.isEmpty && !mine.isEmpty)
+                               canRetry: !notCreatedAll.isEmpty && hasPendingOfRound)
     }
 
     // MARK: Textos
@@ -2231,6 +2265,12 @@ final class RenewAllRunner {
     private func batchReason(_ plans: [SigningPlan]) -> String? {
         guard plans.count > 1, let first = plans.first else { return nil }
         let orders = max(signingOrders, plans.count)
+        // Em linhas, como o resto da tela, sem esconder as que vao aos dois livros (duas ordens cada).
+        if signingBoth > 0 {
+            return first.review.kind == .cancelOrder
+                ? String(localized: "Cancelar \(orders) ordens (\(signingBoth) nos dois livros) em \(plans.count) redes")
+                : String(localized: "Criar \(orders) ordens novas (\(signingBoth) nos dois livros) em \(plans.count) redes")
+        }
         return first.review.kind == .cancelOrder
             ? String(localized: "Cancelar \(orders) ordens em \(plans.count) redes")
             : String(localized: "Criar \(orders) ordens novas em \(plans.count) redes")

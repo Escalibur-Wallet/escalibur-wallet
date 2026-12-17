@@ -33,7 +33,7 @@ struct DueRenewal: Identifiable, Equatable {
 
 /// Uma troca de ordem tirada sem a ordem nova (pedido de 16/12/2026): o registro inteiro (o par, o valor, o minimo, os livros,
 /// as antigas), o motivo e a hora. Gravada na MESMA gravacao que tira o registro; a lista de ordens mostra ate o dono
-/// dispensar ("Dispensar") ou criar de novo ("Criar de novo"). Nada de segredo: o que o registro da troca ja guardava.
+/// dispensar ("Dispensar"; nesta versao sem "Criar de novo"). Nada de segredo: o que o registro da troca ja guardava.
 struct DroppedReplacement: Codable, Equatable, Identifiable, Sendable {
     let record: LimitRenewal
     let reason: String
@@ -42,8 +42,8 @@ struct DroppedReplacement: Codable, Equatable, Identifiable, Sendable {
     /// a troca, gravado na mesma hora; nil (gravado antes deste build): desconhecido. Nunca deduzido do texto gravado depois.
     var oldState: String? = nil
 
-    /// A antiga provada cancelada e nao executada: so entao "Criar de novo" (senao, uma ordem duplicada ao lado da antiga
-    /// ainda aberta, ou de novo o que ja executou).
+    /// A antiga provada cancelada e nao executada (passada final do iOS: nesta versao nenhuma retirada e assim, e o cartao nao
+    /// oferece "Criar de novo").
     var oldOrder: RenewOldOrderState { oldState.flatMap(RenewOldOrderState.init(rawValue:)) ?? .unknown }
     var canRecreate: Bool { oldOrder == .cancelled }
 
@@ -64,7 +64,7 @@ struct DroppedReplacement: Codable, Equatable, Identifiable, Sendable {
         for record in before where !left.contains(record.orderID) {
             guard let old = record.replacement?.oldOrderID.lowercased(), let reason = lowered[old] else { continue }
             out.removeAll { $0.id == old }
-            out.append(DroppedReplacement(record: record, reason: reason, at: at, oldState: RenewOldOrderState.of(verdict: reason, record: record).rawValue))
+            out.append(DroppedReplacement(record: record, reason: reason, at: at, oldState: RenewOldOrderState.of(verdict: reason).rawValue))
         }
         return Array(out.suffix(limit))
     }
@@ -329,28 +329,6 @@ final class LimitRenewalCenter {
         do { try session.persist() } catch { session.metadata.droppedReplacements = list }
     }
 
-    /// "Criar de novo": a revisao normal de uma ordem limite com o par, o valor e o minimo da troca tirada, no livro dela,
-    /// com o prazo do registro. Nada e cancelado: a antiga ja nao vale. O degrau de preco de agora vale como na retomada.
-    /// Auditoria do iOS de 17/12/2026, M4: so com a antiga provada cancelada (`canRecreate`).
-    func recreateItem(_ dropped: DroppedReplacement, session: AppSession, portfolio: Portfolio) -> TradeReviewFlow.Item? {
-        let record = dropped.record
-        guard dropped.canRecreate, let wallet = session.selectedWallet, wallet.id == record.walletID, let chain = Chain.all.first(where: { $0.id == record.chainID }),
-              let account = wallet.account(chain),
-              let sell = TradedAssets.resolve(record.sellAssetID, listed: Self.listed(record.sellAssetID, chain: chain), chain: chain,
-                                              session: session, portfolio: portfolio),
-              let buy = TradedAssets.resolve(record.buyAssetID, listed: Self.listed(record.buyAssetID, chain: chain), chain: chain,
-                                             session: session, portfolio: portfolio)
-        else { return nil }
-        // A fria nao assina a da 1inch por aqui; a quente, no livro da troca.
-        let venue: LimitOrderVenue = wallet.isCold && record.book != .cow ? .cow : record.book
-        // O prazo do registro (como a retomada, `validFor` cru), e nao 30 dias fixos.
-        let request = LimitOrderRequest(walletID: wallet.id, chain: chain, account: account, sell: sell, buy: buy, amountIn: record.amountIn,
-                                        minimumOut: record.minimumOut,
-                                        validFor: record.validFor == CoWProtocol.untilCancelledValidity ? nil : record.validFor,
-                                        signsOnColdDevice: wallet.isCold, venue: venue)
-        return TradeReviewFlow.Item(kind: .limit(request), chain: chain, fiat: nil)
-    }
-
     /// O lote fechou e soltou estas antigas: a pergunta volta para elas (sem esperar a proxima abertura). Com o app travado,
     /// fica anotado e vale ao destravar.
     func offerAgain(oldOrderIDs: Set<String>, session: AppSession) {
@@ -537,7 +515,12 @@ final class LimitRenewalCenter {
                 if session.phase == .unlocked, session.selectedWallet?.id == wallet.id,
                    apply(outcome, to: record, wallet: wallet.id, session: session) {
                     ready.append(record)
-                    if !readyReplacements.contains(record) { readyReplacements.append(record) }
+                    // Pelo id: o mesmo registro com um campo novo nao entra duas vezes (passada final do iOS).
+                    if let index = readyReplacements.firstIndex(where: { $0.orderID == record.orderID }) {
+                        readyReplacements[index] = record
+                    } else {
+                        readyReplacements.append(record)
+                    }
                 } else {
                     readyReplacements.removeAll { $0.orderID == record.orderID }
                 }
@@ -602,16 +585,6 @@ final class LimitRenewalCenter {
         case .state(.waiting):
             return false
         case .state(.ready):
-            // Re-auditoria do iOS: a prova lida pronta fica marcada no registro (uma vez), para o veredito de quando ele vencer.
-            if replacement.provenReadyAt == nil, let list = session.metadata.limitRenewals {
-                session.metadata.limitRenewals = list.map { item in
-                    guard item.orderID == record.orderID, item.replacement?.provenReadyAt == nil else { return item }
-                    var next = item
-                    next.replacement?.provenReadyAt = Date()
-                    return next
-                }
-                do { try session.persist() } catch { session.metadata.limitRenewals = list }
-            }
             return true
         case .state(.gone(let notice)):
             forgetReplacement(oldOrderID: old, notice: notice, session: session)

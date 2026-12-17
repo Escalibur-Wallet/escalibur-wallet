@@ -674,19 +674,15 @@ struct RenewAllRoundTests {
         #expect(summary.planned == 4 && summary.counts.recreated == 2)
     }
 
-    @Test("M4 (re-auditoria): a troca vencida com a prova ja lida pronta teve a antiga cancelada: so ela oferece Criar de novo")
-    func expiredAfterProofRecreates() {
+    @Test("Passada final: nesta versao nenhuma troca tirada oferece Criar de novo (a vencida de 24 h e desconhecida)")
+    func noRecreateThisRelease() {
         var record = LimitRenewal(orderID: LimitRenewal.replacementPrefix + "0xaa", walletID: UUID(), chainID: Chain.base.id,
                                   sellAssetID: Asset.native(.base).id, buyAssetID: Asset.native(.base).id, amountIn: 5, minimumOut: 7,
                                   validFor: 7 * 86_400, expiresAt: .now, venue: .cow)
         record.replacement = LimitRenewal.Replacement(oldOrderID: "0xaa", oldVenue: .cow, shownSold: 0)
-        var proven = record
-        proven.replacement?.provenReadyAt = .now
-        let unproven = DroppedReplacement.noting(removedFrom: [record], to: [], notes: ["0xaa": CancellationWait.replacementExpired],
-                                                 at: .now, in: nil) ?? []
-        let ready = DroppedReplacement.noting(removedFrom: [proven], to: [], notes: ["0xaa": CancellationWait.replacementExpired],
-                                              at: .now, in: nil) ?? []
-        #expect(unproven.first?.canRecreate == false && ready.first?.canRecreate == true)
+        let dropped = DroppedReplacement.noting(removedFrom: [record], to: [], notes: ["0xaa": CancellationWait.replacementExpired],
+                                                at: .now, in: nil) ?? []
+        #expect(dropped.first?.oldOrder == .unknown && dropped.first?.canRecreate == false)
     }
 
     @Test("A fila: cada antiga uma vez, a rede que nao montou sai com o que tinha, e o pedido seguinte poe as de agora primeiro")

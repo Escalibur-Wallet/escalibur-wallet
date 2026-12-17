@@ -334587,6 +334587,158 @@
           }
         }
       }
+    },
+    "Cancelar %lld ordens (%lld nos dois livros) em %lld redes" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إلغاء %1$lld من الأوامر (%2$lld في الدفترين) على %3$lld من الشبكات"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld Orders (%2$lld in beiden Büchern) in %3$lld Netzwerken stornieren"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancel %1$lld orders (%2$lld in both books) on %3$lld networks"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cancelar %1$lld órdenes (%2$lld en los dos libros) en %3$lld redes"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annuler %1$lld ordres (%2$lld dans les deux carnets) sur %3$lld réseaux"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%3$lld नेटवर्क पर %1$lld ऑर्डर रद्द करें (%2$lld दोनों बुक में)"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Batalkan %1$lld order (%2$lld di kedua buku) di %3$lld jaringan"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%3$lld つのネットワークで %1$lld 件の注文をキャンセル（%2$lld 件は両方のブック）"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%3$lld개 네트워크에서 주문 %1$lld개 취소 (%2$lld개는 두 북 모두)"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%3$lld ağda %1$lld emri iptal et (%2$lld tanesi iki defterde)"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hủy %1$lld lệnh (%2$lld ở cả hai sổ) trên %3$lld mạng"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 %3$lld 个网络上取消 %1$lld 个订单（%2$lld 个在两个订单簿中）"
+          }
+        }
+      }
+    },
+    "Criar %lld ordens novas (%lld nos dois livros) em %lld redes" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إنشاء %1$lld من الأوامر الجديدة (%2$lld في الدفترين) على %3$lld من الشبكات"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$lld neue Orders (%2$lld in beiden Büchern) in %3$lld Netzwerken erstellen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create %1$lld new orders (%2$lld in both books) on %3$lld networks"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Crear %1$lld órdenes nuevas (%2$lld en los dos libros) en %3$lld redes"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Créer %1$lld nouveaux ordres (%2$lld dans les deux carnets) sur %3$lld réseaux"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%3$lld नेटवर्क पर %1$lld नए ऑर्डर बनाएँ (%2$lld दोनों बुक में)"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buat %1$lld order baru (%2$lld di kedua buku) di %3$lld jaringan"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%3$lld つのネットワークで新しい注文を %1$lld 件作成（%2$lld 件は両方のブック）"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%3$lld개 네트워크에서 새 주문 %1$lld개 만들기 (%2$lld개는 두 북 모두)"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%3$lld ağda %1$lld yeni emir oluştur (%2$lld tanesi iki defterde)"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tạo %1$lld lệnh mới (%2$lld ở cả hai sổ) trên %3$lld mạng"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在 %3$lld 个网络上创建 %1$lld 个新订单（%2$lld 个在两个订单簿中）"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"
