@@ -313,6 +313,94 @@ enum PortaDaPassphrase {
         return resultado.0
     }
 
+    /// "Renovar todas" de todas as redes (pedido do dono, 16/12/2026, como o `PassphraseGate.signAll` do iOS): varios planos da
+    /// mesma carteira numa confirmacao so. A passphrase uma vez (a digitada, a entregue ou a copia da folga, como em `assinar`),
+    /// a credencial uma vez, e a chave aberta UMA vez (`Sessao.comChaveRaiz`) para todos. Nada novo guarda segredo: o assinador
+    /// consome e zera a RK, entao cada plano antes do ultimo assina com uma copia feita ali dentro (zerada pelo assinador, ou no
+    /// `defer`), e tudo morre no fim do fechamento. O plano vencido (`Signer.Failure.expired`, recusado antes de a passphrase
+    /// ser usada) fica fora do mapa; os outros seguem. A passphrase e conferida pelo assinador em cada plano (o fingerprint da
+    /// raiz): errada, o erro sobe e nada sai. As redes que faltam na carteira nao nascem aqui (so no `assinar` de um plano).
+    static func assinarTodos(_ planos: [SigningPlan], carteira: WalletMeta?, digitada: SecureBytes?, folga: Int?,
+                             credencial: Credencial) throws -> [UUID: [SignedTransaction]] {
+        defer { digitada?.wipe() }
+        guard let primeiro = planos.first else {
+            credencial.zerar()
+            return [:]
+        }
+        guard planos.allSatisfy({ $0.walletID == primeiro.walletID }) else {
+            credencial.zerar()
+            throw Signer.Failure.unexpectedKey
+        }
+        let antes = trava.withLock { geracao }
+        if semConferencia(carteira) {
+            credencial.zerar()
+            throw SemConferencia()
+        }
+        var conferir: SecureBytes?
+        var nova = false
+        if pede(carteira), let carteira {
+            if let digitada {
+                conferir = digitada
+                nova = true
+            } else if let copia = copiaEntregue() {
+                conferir = copia
+                nova = true
+            } else if let copia = copiaDaFolga(carteira.id) {
+                conferir = copia
+            } else {
+                credencial.zerar()
+                throw Nucleo.Falha(erro: "envio.pedePassphrase")
+            }
+        }
+        defer { conferir?.wipe() }
+        if nova {
+            do { try comecar(primeiro.walletID) } catch { credencial.zerar(); throw error }
+        }
+        let digital = carteira?.fingerprint.flatMap(Hex.decode)
+        let assinados: [UUID: [SignedTransaction]]
+        do {
+            assinados = try Sessao.shared.comChaveRaiz(credencial) { rk in
+                var saida: [UUID: [SignedTransaction]] = [:]
+                for (indice, plano) in planos.enumerated() {
+                    var copia: SecureBytes?
+                    if indice < planos.count - 1 {
+                        let feita = SecureBytes(capacity: max(rk.count, 1))
+                        rk.withUnsafeBytes { feita.append(contentsOf: $0.bindMemory(to: UInt8.self)) }
+                        copia = feita
+                    }
+                    defer { copia?.wipe() }
+                    do {
+                        saida[plano.id] = try Signer.sign(plano, rootKey: copia ?? rk, vault: Chaves.wallets, passphrase: conferir,
+                                                          fingerprint: digital)
+                    } catch Signer.Failure.expired {
+                        continue
+                    }
+                }
+                return saida
+            }
+        } catch {
+            let errada = (error as? Signer.Failure) == .passphraseMismatch
+            if errada { descartarEntregue() }
+            if nova {
+                if errada { errou(primeiro.walletID) } else { devolver(primeiro.walletID) }
+            } else if errada {
+                encerrarFolga(primeiro.walletID)
+            }
+            throw error
+        }
+        descartarEntregue()
+        if let conferir, nova {
+            // So um plano assinado conferiu a passphrase; todos vencidos, nada foi conferido e a tentativa volta.
+            if assinados.isEmpty {
+                devolver(primeiro.walletID)
+            } else {
+                passou(primeiro.walletID)
+                comecarFolga(primeiro.walletID, minutos: folga, passphrase: conferir, antes: antes)
+            }
+        }
+        return assinados
+    }
+
     struct Espera: Error { let ate: Date }
 
     /// A conta e de cada carteira (revisao de seguranca de 24/10/2026): com uma conta so, acertar a

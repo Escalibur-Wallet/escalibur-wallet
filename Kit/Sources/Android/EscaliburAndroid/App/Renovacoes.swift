@@ -566,6 +566,16 @@ enum Renovacoes {
                                bloqueia: conferencia.blocks, pedeAceite: conferencia.needsConsent)
     }
 
+    /// "Fechar e avisar depois" do lote (16/12/2026): quantas destas antigas a ultima conferencia achou prontas (sem olhar as
+    /// deixadas para depois nem a tela do lote: quem pergunta e o aviso).
+    static func prontas(entre antigas: [String]) -> Int {
+        let ids = Set(antigas.map { $0.lowercased() })
+        let dona = Sessao.shared.metadata.selectedWalletID
+        return trava.withLock {
+            trocasProntas.filter { $0.walletID == dona && ids.contains($0.replacement?.oldOrderID.lowercased() ?? "") }.count
+        }
+    }
+
     static func trocaPronta(_ id: String) -> LimitRenewal? { trava.withLock { trocasProntas.first { $0.orderID == id } } }
     /// "Agora nao": pergunta de novo na proxima abertura.
     static func adiarTroca(_ id: String) { trava.withLock { _ = trocasAdiadas.insert(id) } }

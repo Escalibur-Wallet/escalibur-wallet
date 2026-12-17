@@ -640,6 +640,8 @@ final class Ordens: @unchecked Sendable {
         /// Pentest de 15/12/2026, N1 (como o iOS): a ordem (ou a irma) numa troca em curso, de qualquer tela, ou nas maos do lote:
         /// sem Editar, Renovar, Cancelar e gemea, e a folha diz por que. nil nas outras.
         var notaDaTroca: String? = nil
+        /// O ativo comprado: a segunda logo da linha (16/12/2026, a mesma linha do "Renovar todas").
+        var compra: Troca.Estado.Ativo? = nil
     }
 
     struct Livro: Encodable {
@@ -677,6 +679,9 @@ final class Ordens: @unchecked Sendable {
         var esperaDeRenovar: String? = nil
         /// Item 4: "A autorizacao ficou valendo", depois de uma ordem sair da lista.
         var sobras: [Autorizacoes.Linha] = []
+        /// "Renovar todas" (16/12/2026, nota 4 do Kit): a faixa fixa no alto da lista, "N ordens canceladas esperando ser
+        /// recriadas" com "Criar agora". Relida a cada leitura da lista (de 6 em 6 s com ela na tela).
+        var recriar: RenovacaoEmLote.Recriar? = nil
     }
 
     /// As da EVM que tem cancelamento na rede, sem as que executaram ou cuja gemea executou, como no iOS.
@@ -699,6 +704,13 @@ final class Ordens: @unchecked Sendable {
     }
 
     func retrato() -> Retrato {
+        var retrato = retratoSemFaixa()
+        // Fora da trava da lista: a faixa le os registros da sessao e a tela do lote.
+        retrato.recriar = retrato.podeAssinar ? RenovacaoEmLote.faixa() : nil
+        return retrato
+    }
+
+    private func retratoSemFaixa() -> Retrato {
         let carteira = Sessao.shared.metadata.selectedWallet
         let podeAssinar = carteira?.isWatchOnly == false
         return trava.withLock {
@@ -917,7 +929,7 @@ final class Ordens: @unchecked Sendable {
             semConfirmacao: base.semConfirmacao, notaDoLivro: Self.notaDaLinha(linhaDaLista), perdeuParaIrma: false,
             cancelarAgora: false, gemea: umInch.id,
             notaDoEditar: soRefazer && base.podeCancelar && Self.maisSeguro(umInch.cancellations) != nil ? LimitRenewOnlyEdit.onlyRenewNote : nil,
-            notaDoPar: DualLimitTexts.pairNote
+            notaDoPar: DualLimitTexts.pairNote, compra: base.compra
         )
     }
 
@@ -950,7 +962,7 @@ final class Ordens: @unchecked Sendable {
             retirarAutorizacao: ordem.refusedByBook && ordem.sources == 0 && podeAssinar
                 ? SignedOrders.allowance(of: ordem, sell: vende).flatMap { Autorizacoes.guardar($0, rede: ordem.chain, ordens: ordens ?? []) } : nil,
             notaDoLivro: Self.notaDoLivro(ordem), perdeuParaIrma: Self.pedeCancelar(ordem) || ordem.unfunded,
-            cancelarAgora: Self.pedeCancelar(ordem), gemea: nil
+            cancelarAgora: Self.pedeCancelar(ordem), gemea: nil, compra: compra.map(Troca.dto)
         )
     }
 
@@ -989,7 +1001,7 @@ extension Ordens.Linha {
             explicacao: explicacao, refazer: refazer, semConfirmacao: semConfirmacao,
             etiquetaDaGuardada: etiquetaDaGuardada, notaDaGuardada: notaDaGuardada, retirarAutorizacao: retirarAutorizacao, notaDoLivro: notaDoLivro,
             perdeuParaIrma: perdeuParaIrma, cancelarAgora: cancelarAgora, gemea: gemea,
-            notaDoEditar: soRefazer ? LimitRenewOnlyEdit.onlyRenewNote : notaDoEditar, notaDoPar: notaDoPar
+            notaDoEditar: soRefazer ? LimitRenewOnlyEdit.onlyRenewNote : notaDoEditar, notaDoPar: notaDoPar, compra: compra
         )
     }
 }
