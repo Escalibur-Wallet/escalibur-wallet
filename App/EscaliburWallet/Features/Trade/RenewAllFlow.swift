@@ -805,7 +805,16 @@ struct RenewOrderList: View {
     let orders: [RenewAllOrder]
     let id: String
     var limit: Int? = 5
-    @State private var expanded = false
+    @State private var expanded = Self.demoExpanded
+
+    /// So a demonstracao (`-tela renovar-lote ... -ver-todas`): as listas abrem com todas as linhas, para a captura.
+    private static var demoExpanded: Bool {
+        #if DEBUG
+        return DebugDemo.enabled && DebugDemo.arguments.contains("-ver-todas")
+        #else
+        return false
+        #endif
+    }
 
     var body: some View {
         let shown = expanded || limit == nil ? orders : Array(orders.prefix(limit ?? orders.count))

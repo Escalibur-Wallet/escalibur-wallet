@@ -988,7 +988,8 @@ struct DemoContractReading: View {
 
     /// Os estados de exemplo do "Renovar todas" em lote (`-tela renovar-lote -estado ...`), refeitos em 16/12/2026 para a tela
     /// nova (todas as redes numa confirmacao): `carregando`, `cancelar`, `andamento`, `criar`, `enviando`, `resumo` e
-    /// `resumo-falha`. As moedas sao as da lista do app (as logos de verdade); valores, redes e textos como na tela real.
+    /// `resumo-falha`; do build 27, `cancelar-contrato`, `nada-cancelado`, `andamento-conta`, `confirmando-conta`,
+    /// `criar-todas` (com `-ver-todas`) e `criar-falhou`. As moedas sao as da lista do app (as logos de verdade); valores, redes e textos como na tela real.
     static var renewBatchScreen: RenewAllScreen {
         func token(_ chain: Chain, _ symbol: String) -> Asset? { TokenRegistry.assets(on: chain).first { $0.symbol == symbol } }
         func units(_ value: UInt64, _ decimals: Int) -> BigUInt { BigUInt(value) * BigUInt.power(of: 10, decimals) }
@@ -1062,6 +1063,70 @@ struct DemoContractReading: View {
             failed.notes = [String(localized: "A CoW recusou: o saldo do token não cobre o valor da venda.")]
             return .summary(RenewAllSummary(created: baseRows + [arbRows[0]] + ethRows, notCreated: [failed], waiting: [], skipped: [],
                                             counts: RenewAllCounts(total: total, cancelled: total, recreated: total - 1, left: 8), canRetry: true))
+        // Build 27 (17/12/2026), para as capturas: o token fora da lista com a leitura do contrato e a caixa do aceite (FIX 9a).
+        case "cancelar-contrato":
+            let risk = ContractRisk(findings: [.ownerPower(.burnOthers, signatures: []), .ownerPower(.mint, signatures: []), .owner(someone)],
+                                    subject: .token(listed: false), sale: .unavailable(.noKnownPool))
+            let rows = RenewAllTexts.rowsAndOrders(rows: 2, orders: 2)
+            return .cancelReview(RenewAllCancelReview(
+                networks: [.init(id: "base", name: "Base", cowCancels: 2, oneInchCancels: 1, oneInchFee: fee, cowCreates: 2, oneInchCreates: 0,
+                                 bothCreates: 1, twins: 0, deadlines: [RenewAllDeadline(days: 7, count: 1), RenewAllDeadline(days: 30, count: 2)],
+                                 orders: baseRows)],
+                counts: RenewAllCounts(total: 4, cancelled: 0, recreated: 0, left: 8),
+                contracts: [RenewAllContract(id: "base|demo", title: "DEMO · Base · \(rows)",
+                                             card: ContractReading.card(risk, chain: .base, listed: false), accepted: false, unreadable: false)]))
+        // Nenhuma rede enviou: o motivo no alto e o "Tentar de novo" (build 27).
+        case "nada-cancelado":
+            var review = RenewAllCancelReview(
+                networks: [.init(id: "base", name: "Base", cowCancels: 3, oneInchCancels: 1, oneInchFee: fee, cowCreates: 2, oneInchCreates: 0,
+                                 bothCreates: 1, twins: 0, deadlines: [RenewAllDeadline(days: 7, count: 1), RenewAllDeadline(days: 30, count: 2)],
+                                 orders: baseRows),
+                           .init(id: "arbitrum", name: "Arbitrum", cowCancels: 2, oneInchCancels: 0, oneInchFee: nil, cowCreates: 2, oneInchCreates: 0,
+                                 bothCreates: 0, twins: 0, deadlines: [RenewAllDeadline(days: 30, count: 2)], orders: arbRows)],
+                counts: RenewAllCounts(total: 6, cancelled: 0, recreated: 0, left: 8))
+            review.retry = true
+            review.topNote = [String(localized: "Nada foi cancelado. As ordens continuam como estavam."),
+                              "Base: " + RenewAllTexts.expired, "Arbitrum: " + LimitReplacements.notSaved].joined(separator: "\n")
+            return .cancelReview(review)
+        // O andamento com a conta de todas as redes juntas (FIX 9c): cancelando e confirmando.
+        case "andamento-conta":
+            var progress = RenewAllProgress(phase: .cancelling, networks: [
+                .init(id: "base", name: "Base", text: String(localized: "Cancelamentos enviados"), done: true),
+                .init(id: "arbitrum", name: "Arbitrum", text: String(localized: "Esperando o bloco da rede"), done: false),
+                .init(id: "ethereum", name: "Ethereum", text: String(localized: "Esperando a sua confirmação"), done: false),
+            ], coins: coins, counts: RenewAllCounts(total: total, cancelled: 4, recreated: 0, left: 8), canClose: false)
+            progress.line = RenewAllRunner.counter(String(localized: "Cancelando"), 4, of: total)
+            return .progress(progress)
+        case "confirmando-conta":
+            var progress = RenewAllProgress(phase: .confirming, networks: [
+                .init(id: "base", name: "Base", text: String(localized: "Cancelamentos confirmados"), done: true),
+                .init(id: "arbitrum", name: "Arbitrum", text: String(localized: "Confirmando: \(1) de \(2)"), done: false),
+                .init(id: "ethereum", name: "Ethereum", text: String(localized: "Confirmando: \(0) de \(1)"), done: false),
+            ], coins: coins, counts: RenewAllCounts(total: total, cancelled: total, recreated: 0, left: 8), canClose: true)
+            progress.line = RenewAllRunner.counter(String(localized: "Confirmando"), 5, of: total)
+            return .progress(progress)
+        // A criacao com uma rede de 8 linhas (com `-ver-todas`, todas abertas) e a linha do total da autorizacao (FIX 9b).
+        case "criar-todas":
+            var approving = baseRows[0]
+            approving.lines = [RenewBatchDriver.approvalTotalText(amount: Fmt.crypto(units(2_150, 6), decimals: 6, symbol: "USDC", style: .full),
+                                                                  symbol: "USDC"),
+                               String(localized: "Autorizado a gastar") + ": " + String(localized: "CoW") + " · " + CoWProtocol.vaultRelayer.checksummed]
+            let more = (1...5).map { index in
+                order("m\(index)", .base, "USDC", units(UInt64(40 * index), 6), "WETH", BigUInt(16_000_000_000_000_000) * BigUInt(index), detail: thirty)
+            }
+            let rows = [approving] + Array(baseRows.dropFirst()) + more
+            return .createReview(RenewAllCreateReview(
+                networks: [.init(id: "base", name: "Base", orders: rows, transactions: 1, fee: fee)],
+                more: 0, newOrders: rows.count,
+                counts: RenewAllCounts(total: rows.reduce(0) { $0 + $1.orders }, cancelled: rows.reduce(0) { $0 + $1.orders }, recreated: 0, left: 8)))
+        // A criacao com a rede que nao cancelou no alto (build 27): o motivo no titulo, nada dela foi cancelado.
+        case "criar-falhou":
+            let title = String(localized: "\("Ethereum"): não foi possível montar. \(LimitReplacements.notSaved) Nada desta rede é cancelado.")
+            return .createReview(RenewAllCreateReview(
+                networks: [.init(id: "base", name: "Base", orders: baseRows), .init(id: "arbitrum", name: "Arbitrum", orders: arbRows)],
+                failed: [RenewAllGroup(id: "ethereum", title: title, orders: ethRows)],
+                more: 0, newOrders: 5,
+                counts: RenewAllCounts(total: total, cancelled: total - 1, recreated: 0, left: 8)))
         default:
             // "Ficam como estao", agrupadas pelo motivo; o grupo com mais de 5 mostra 5 e o "Ver todas".
             let pair = String(localized: "Esta ordem já está nos dois livros. Para renová-la, escolha Nas duas.")
