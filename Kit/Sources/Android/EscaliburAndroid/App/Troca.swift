@@ -1542,6 +1542,12 @@ final class Troca: @unchecked Sendable {
                 }
                 novo = try await motor.planCancel(ordem, walletID: carteira.id, account: conta, via: via,
                                                   nonceQueue: await filaAgora(depoisDeEspera: primeiroPasso))
+                // Bug hunt L8 do iOS (pedido K3, 17/12/2026): a troca de uma ordem da 1inch (editar ou renovar) so cancela com
+                // a base da prova lida; sem ela, o registro nunca seria provado e a ordem nova nunca sairia. Recusa aqui, antes
+                // de assinar, e a revisao oferece tentar de novo.
+                if trava.withLock({ cancelarAntes != nil }), ordem.venue == .oneInch, !(await motor.oneInchCancelBaseKnown(plan: novo)) {
+                    throw SendEngineError.message(Textos.t("Não deu para ler a rede para a conferência do cancelamento. Nada foi cancelado. Tente de novo."))
+                }
             case .retirar(let autorizacao, _):
                 novo = try await motor.planRevoke(autorizacao, walletID: carteira.id, account: conta, nonceQueue: await filaAgora())
             }
@@ -2075,6 +2081,10 @@ final class Troca: @unchecked Sendable {
             // A marca de que esta carteira usou a 1inch nesta rede, logo antes de a ordem sair para ela: dali em diante a lista
             // de ordens pergunta a 1inch por esta conta (pentest de 29/11/2026), como no iOS.
             let carteiraDoPlano = plano.walletID, redeDoPlano = plano.chain
+            // Bug hunt L8 do iOS (K7): a base guardada com o cancelamento da 1inch, lida ANTES do envio (o envio a consome). A
+            // referencia de reserva abaixo grava esta base, e nao nil: a troca de uma ordem da 1inch so segue com a base da prova.
+            var baseGuardada: OneInchCancelBase?
+            if case .cancelar(let ordem, _) = operacao, ordem.venue == .oneInch { baseGuardada = await motor.oneInchCancelBase(plan: plano) }
             let envio = try await motor.submit(assinado, plan: plano, oneInchGate: { () -> Bool in
                 Sessao.shared.alterarOuDepois { metadata in
                     guard let indice = metadata.wallets.firstIndex(where: { $0.id == carteiraDoPlano }) else { return }
@@ -2149,7 +2159,7 @@ final class Troca: @unchecked Sendable {
             if case .cancelar(let ordem, _) = operacao, ordem.venue == .oneInch {
                 var enviados = envio.oneInchCancels
                 if enviados.isEmpty, let transacao = novos.last, let hash = Hex.decode(ordem.id), hash.count == 32 {
-                    enviados = [OneInchCancelReference(orderHash: hash, transaction: transacao, base: nil)]
+                    enviados = [OneInchCancelReference(orderHash: hash, transaction: transacao, base: baseGuardada)]
                 }
                 trava.withLock { cancelamentosEnviados = enviados }
                 for referencia in enviados {
