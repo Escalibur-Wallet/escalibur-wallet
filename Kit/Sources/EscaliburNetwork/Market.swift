@@ -1,6 +1,9 @@
 import EscaliburChains
 import EscaliburCore
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// Uma moeda na lista de mercado.
 public struct MarketCoin: Codable, Sendable, Identifiable, Hashable {
