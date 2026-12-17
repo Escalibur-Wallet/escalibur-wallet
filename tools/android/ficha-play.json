@@ -30,8 +30,8 @@
     }
   },
   "notasDaVersao": {
-    "en-US": "Renew all limit orders at once: cancel and recreate them in CoW, 1inch or both, with one signature per book. Faster sending to both books. Paste a token contract in any search to find the coin. Free balance now counts open orders correctly. Prices stay visible when a source is slow, and more bridged coins show their logo.",
-    "pt-BR": "Renovar todas as ordens limite de uma vez: cancela e recria na CoW, na 1inch ou nas duas, com uma assinatura por livro. Envio mais rápido para os dois livros. Cole o contrato de um token em qualquer busca para achar a moeda. O saldo livre agora conta as ordens abertas certo. Os preços continuam visíveis quando uma fonte demora, e mais moedas de ponte mostram a logo."
+    "en-US": "Renew all limit orders at once, on every network: cancel and recreate them in CoW, 1inch or both, in one go. Faster sending to both books. Paste a token contract in any search to find the coin. Free balance now counts open orders correctly. Prices stay visible when a source is slow, and more bridged coins show their logo.",
+    "pt-BR": "Renovar todas as ordens limite de uma vez, em todas as redes: cancela e recria na CoW, na 1inch ou nas duas, de uma só vez. Envio mais rápido para os dois livros. Cole o contrato de um token em qualquer busca para achar a moeda. O saldo livre agora conta as ordens abertas certo. Os preços continuam visíveis quando uma fonte demora, e mais moedas de ponte mostram a logo."
   },
   "icone": "build/loja-android/grafico/icone-512-lima.png"
 }
