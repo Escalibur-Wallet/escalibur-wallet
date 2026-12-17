@@ -165139,6 +165139,82 @@
         }
       }
     },
+    "Fora destas contas: %lld já canceladas antes, só falta criar (%lld criadas)." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "خارج هذه الأعداد: %1$lld أُلغيت من قبل، يبقى إنشاؤها فقط (أُنشئ %2$lld)."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nicht in diesen Zahlen: %1$lld schon früher storniert, nur noch zu erstellen (%2$lld erstellt)."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not in these counts: %1$lld already cancelled before, only to be created (%2$lld created)."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fuera de estas cuentas: %1$lld ya canceladas antes, solo falta crearlas (%2$lld creadas)."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hors de ces comptes : %1$lld déjà annulés avant, à créer seulement (%2$lld créés)."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इन गिनतियों से बाहर: %1$lld पहले ही रद्द, सिर्फ़ बनाना बाकी (%2$lld बने)।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Di luar hitungan ini: %1$lld sudah dibatalkan sebelumnya, tinggal dibuat (%2$lld dibuat)."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この集計外：以前にキャンセル済みで作成のみ残る %1$lld 件（%2$lld 件作成済み）。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 집계 제외: 이미 이전에 취소되어 생성만 남은 %1$lld건 (%2$lld건 생성됨)."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu sayımların dışında: daha önce iptal edilmiş, yalnızca oluşturulacak %1$lld (%2$lld oluşturuldu)."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ngoài các số này: %1$lld lệnh đã hủy trước đó, chỉ còn tạo (%2$lld đã tạo)."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不计入以上数字：之前已取消、只待创建的 %1$lld 个（已创建 %2$lld 个）。"
+          }
+        }
+      }
+    },
     "Fora do backup do iPhone" : {
       "localizations" : {
         "ar" : {
@@ -192305,6 +192381,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nothing was signed. The app finds out."
+          }
+        }
+      }
+    },
+    "Nada foi cancelado. As ordens continuam como estavam." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يُلغَ أي شيء. الأوامر كما كانت."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nichts wurde storniert. Die Orders sind unverändert."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nothing was cancelled. The orders are still as they were."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se canceló nada. Las órdenes siguen como estaban."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rien n'a été annulé. Les ordres restent tels qu'ils étaient."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कुछ भी रद्द नहीं हुआ। ऑर्डर पहले जैसे ही हैं।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tidak ada yang dibatalkan. Order tetap seperti semula."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "何もキャンセルされていません。注文はそのままです。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "아무것도 취소되지 않았습니다. 주문은 그대로입니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hiçbir şey iptal edilmedi. Emirler olduğu gibi duruyor."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chưa hủy gì cả. Các lệnh vẫn như cũ."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有取消任何订单。订单保持原样。"
           }
         }
       }
@@ -270389,6 +270541,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "已核对的网络"
+          }
+        }
+      }
+    },
+    "Redes que não cancelaram" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الشبكات التي لم تُلغِ"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Netzwerke, die nicht storniert haben"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Networks that did not cancel"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Redes que no cancelaron"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Réseaux qui n'ont pas annulé"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "वे नेटवर्क जिन्होंने रद्द नहीं किया"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jaringan yang tidak membatalkan"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キャンセルできなかったネットワーク"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "취소하지 못한 네트워크"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İptal etmeyen ağlar"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Các mạng chưa hủy"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未取消的网络"
           }
         }
       }

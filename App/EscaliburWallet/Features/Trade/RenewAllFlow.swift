@@ -62,6 +62,10 @@ struct RenewAllCounts: Equatable {
     var cancelled = 0
     var recreated = 0
     var left = 0
+    /// Build 27 (17/12/2026): as ja canceladas numa rodada anterior que esta rodada adotou (so criar). Ficam fora de "No lote",
+    /// "Canceladas" e "Recriadas", com a linha propria; `adoptedRecreated`, quantas delas esta rodada criou.
+    var adopted = 0
+    var adoptedRecreated = 0
 }
 
 /// Um grupo de linhas com um titulo so (o motivo de ficarem como estao, a rede que nao montou).
@@ -89,6 +93,9 @@ struct RenewAllCancelReview: Equatable {
         var orders: [RenewAllOrder]
     }
     var networks: [Network]
+    /// Build 27 (17/12/2026): nada foi cancelado (nenhuma rede enviou): o motivo no alto, e o botao e "Tentar de novo".
+    var topNote: String?
+    var retry = false
     /// As ja canceladas numa rodada anterior (o build 26): entram direto na criacao.
     var adopted: [RenewAllOrder] = []
     /// As redes que nao montaram (o motivo no titulo): nada delas e cancelado.
@@ -131,6 +138,8 @@ struct RenewAllCreateReview: Equatable {
         var fee: String? = nil
     }
     var networks: [Network]
+    /// Build 27: as redes que nao cancelaram nesta rodada (o motivo no titulo), no alto da revisao.
+    var failed: [RenewAllGroup] = []
     /// Cada revisao montada tem o seu numero: a tela marca o que mostrou (`markReviewShown`) a cada revisao que aparece, mesmo
     /// igual a anterior.
     var generation: Int = 0
@@ -158,7 +167,7 @@ struct RenewAllSummary: Equatable {
 
     /// As ordens que esta rodada tentou recriar (as criadas, as que nao sairam e as que ainda esperam).
     /// Em linhas, como a lista de ordens abertas (o par nas duas e uma).
-    var planned: Int { counts.recreated + notCreated.count + waiting.count }
+    var planned: Int { counts.recreated + counts.adoptedRecreated + notCreated.count + waiting.count }
 }
 
 /// Re-auditoria do iOS de 17/12/2026: a fila das rodadas da criacao e a conta do resumo, sem rede e sem sessao (testada
@@ -391,9 +400,16 @@ struct RenewAllFlow: View {
     private var footer: some View {
         ActionFooter {
             switch screen {
-            case .cancelReview:
-                PrimaryButton(title: String(localized: "Cancelar as ordens"), loading: busy) { act { await $0.confirmCancel() } }
-                    .accessibilityIdentifier("renovar-lote-cancelar")
+            case .cancelReview(let review):
+                if review.networks.isEmpty {
+                    // Build 27: nenhuma rede montou: monta de novo as que falharam.
+                    PrimaryButton(title: String(localized: "Tentar de novo"), loading: busy) { act { await $0.retryCancel() } }
+                        .accessibilityIdentifier("renovar-lote-tentar-cancelar")
+                } else {
+                    PrimaryButton(title: review.retry ? String(localized: "Tentar de novo") : String(localized: "Cancelar as ordens"),
+                                  loading: busy) { act { await $0.confirmCancel() } }
+                        .accessibilityIdentifier("renovar-lote-cancelar")
+                }
             case .progress(let progress):
                 if progress.cowPending > 0 {
                     PrimaryButton(title: String(localized: "Confirmar o cancelamento na CoW"), loading: busy) { act { await $0.resendCoW() } }
@@ -439,7 +455,7 @@ struct RenewAllFlow: View {
     private func act(_ step: @escaping @MainActor (RenewAllRunner) async -> RenewAllScreen) {
         guard let runner, !busy else { return }
         busy = true
-        note = nil
+        // Build 27: a nota fica na tela enquanto o passo roda (antes sumia no toque, e o motivo do "Tentar de novo" com ela).
         Task {
             let next = await runner.perform(step)
             busy = false
@@ -496,6 +512,10 @@ struct RenewAllFlow: View {
 
     @ViewBuilder
     private func cancelReview(_ review: RenewAllCancelReview) -> some View {
+        if let top = review.topNote {
+            Text(top).typeStyle(.body).foregroundStyle(Palette.caution).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("renovar-lote-nada-cancelado")
+        }
         RenewCountsView(counts: review.counts)
         Text("As ordens antigas de todas as redes são canceladas numa confirmação só: as da CoW por assinatura, sem taxa; as da 1inch numa transação por rede, com a taxa da rede. Assim que a rede confirmar cada cancelamento, as novas aparecem para você conferir e criar.")
             .typeStyle(.body).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
@@ -581,6 +601,13 @@ struct RenewAllFlow: View {
 
     @ViewBuilder
     private func createReview(_ review: RenewAllCreateReview) -> some View {
+        if !review.failed.isEmpty {
+            VStack(alignment: .leading, spacing: Space.base) {
+                Text("Redes que não cancelaram").typeStyle(.heading).foregroundStyle(Palette.caution)
+                ForEach(review.failed) { group in RenewOrderGroup(title: group.title, orders: group.orders, id: "renovar-lote-criar-falhou-\(group.id)") }
+            }
+            .accessibilityIdentifier("renovar-lote-redes-nao-cancelaram")
+        }
         RenewCountsView(counts: review.counts)
         Text("Os cancelamentos foram confirmados na rede. Confira as ordens novas: cada uma vende o que restava, pelo mesmo mínimo.")
             .typeStyle(.body).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
@@ -618,7 +645,7 @@ struct RenewAllFlow: View {
 
     @ViewBuilder
     private func summaryView(_ summary: RenewAllSummary) -> some View {
-        RenewResultHeader(recreated: summary.counts.recreated, planned: summary.planned)
+        RenewResultHeader(recreated: summary.counts.recreated + summary.counts.adoptedRecreated, planned: summary.planned)
         RenewCountsView(counts: summary.counts)
         // O que falhou vem antes das criadas: e o que pede atencao (e o "Tentar de novo"), e numa lista longa de criadas ficava
         // abaixo da dobra (16/12/2026).
@@ -761,17 +788,25 @@ struct RenewCountsView: View {
     let counts: RenewAllCounts
 
     var body: some View {
-        HStack(spacing: 0) {
-            cell(counts.total, String(localized: "No lote"))
-            cell(counts.cancelled, String(localized: "Canceladas"))
-            cell(counts.recreated, String(localized: "Recriadas"))
-            cell(counts.left, String(localized: "Ficam"))
+        VStack(alignment: .leading, spacing: Space.xs) {
+            HStack(spacing: 0) {
+                cell(counts.total, String(localized: "No lote"))
+                cell(counts.cancelled, String(localized: "Canceladas"))
+                cell(counts.recreated, String(localized: "Recriadas"))
+                cell(counts.left, String(localized: "Ficam"))
+            }
+            .padding(.vertical, Space.sm)
+            .frame(maxWidth: .infinity)
+            .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Palette.body))
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("renovar-lote-contas")
+            // Build 27: as adotadas (ja canceladas antes) com a linha propria, fora das contas acima.
+            if counts.adopted > 0 {
+                Text("Fora destas contas: \(counts.adopted) já canceladas antes, só falta criar (\(counts.adoptedRecreated) criadas).")
+                    .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("renovar-lote-contas-adotadas")
+            }
         }
-        .padding(.vertical, Space.sm)
-        .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Palette.body))
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("renovar-lote-contas")
     }
 
     private func cell(_ value: Int, _ label: String) -> some View {
@@ -1120,6 +1155,7 @@ final class RenewAllRunner {
         oldOrders = [:]
         skippedGroups = []
         cancelPrep = nil
+        cancelSentAny = false
         createPreps = []
         shownPreps = []
         round = RenewAllRound()
@@ -1284,8 +1320,14 @@ final class RenewAllRunner {
             }
         }
         let adoptedOrders = records.filter { adopted.contains($0.replacement?.oldOrderID.lowercased() ?? "") }.count
-        if case .resume = start { counts.total = adoptedOrders } else { counts.total += adoptedOrders }
-        counts.cancelled = adoptedOrders
+        // Build 27 (17/12/2026): na rodada nova, as adotadas ficam fora de "No lote" e de "Canceladas" (nada delas e cancelado
+        // agora), com a linha propria (`adopted`). Na retomada, elas sao a rodada inteira.
+        if case .resume = start {
+            counts.total = adoptedOrders
+            counts.cancelled = adoptedOrders
+        } else {
+            counts.adopted = adoptedOrders
+        }
         chains = order
         coins = Array(Set((plan?.networks.flatMap(\.creates).flatMap { [$0.sell, $0.buy] } ?? [])
                           + oldOrders.values.flatMap { [$0.sell, $0.buy].compactMap { $0 } }))
@@ -1303,6 +1345,9 @@ final class RenewAllRunner {
             note(failed: prep.failed)
             cancelPrep = prep
             if !prep.preps.isEmpty { return .cancelReview(cancelReview()) }
+            // Build 27: nenhuma rede montou o cancelamento: a revisao do cancelamento com o motivo e o "Tentar de novo", nunca
+            // a criacao so das adotadas.
+            if !prep.failed.isEmpty { return nothingCancelled([:]) }
         }
         guard olds.values.contains(where: { !$0.isEmpty }) || extras.values.contains(where: { !$0.isEmpty }) else {
             return failedChains.isEmpty ? .failed(String(localized: "Nenhuma ordem pôde entrar no lote. As ordens continuam como estavam."))
@@ -1343,13 +1388,71 @@ final class RenewAllRunner {
                 orders: creates.map { order($0) })
         }
         let adoptedLines = olds.values.flatMap { $0 }.filter { adopted.contains($0.lowercased()) }.compactMap { oldOrder($0) }
-        let failed = chains.compactMap { chainID -> RenewAllGroup? in
+        return RenewAllCancelReview(networks: networks, adopted: adoptedLines, failed: failedGroups(), skipped: skippedGroups, counts: counts)
+    }
+
+    /// As redes que nao montaram ou nao gravaram (o motivo no titulo): nada delas foi cancelado.
+    private func failedGroups() -> [RenewAllGroup] {
+        chains.compactMap { chainID -> RenewAllGroup? in
             guard let reason = failedChains[chainID] else { return nil }
             let name = Chain.all.first { $0.id == chainID }?.name ?? chainID
             return RenewAllGroup(id: chainID, title: String(localized: "\(name): não foi possível montar. \(reason) Nada desta rede é cancelado."),
                                  orders: failedOrders[chainID] ?? [])
         }
-        return RenewAllCancelReview(networks: networks, adopted: adoptedLines, failed: failed, skipped: skippedGroups, counts: counts)
+    }
+
+    /// Alguma rede desta rodada enviou cancelamento (alguma antiga nova, nao adotada, seguiu no lote).
+    private var cancelSentAny = false
+
+    /// Build 27 (17/12/2026): nada foi cancelado. A revisao do cancelamento volta com o motivo no alto e o "Tentar de novo"
+    /// (as redes montadas de novo, ou as que falharam); sem nada a tentar, o resumo. Nunca a criacao so das adotadas.
+    private func nothingCancelled(_ reasons: [String: String]) -> RenewAllScreen {
+        let retryable = retryableChains
+        guard !(cancelPrep?.preps.isEmpty ?? true) || !retryable.isEmpty else { return .summary(summary()) }
+        var review = cancelReview()
+        review.retry = true
+        let lines = chains.compactMap { chainID in
+            reasons[chainID].map { "\(Chain.all.first { $0.id == chainID }?.name ?? chainID): \($0)" }
+        }
+        review.topNote = ([String(localized: "Nada foi cancelado. As ordens continuam como estavam.")] + lines + [lastNote].compactMap { $0 })
+            .joined(separator: "\n")
+        lastNote = nil
+        return .cancelReview(review)
+    }
+
+    /// As redes do plano que falharam antes de qualquer envio (a montagem, a gravacao): o "Tentar de novo" monta de novo.
+    private var retryableChains: Set<String> {
+        guard !cancelSentAny, let plan else { return [] }
+        return Set(plan.networks.map(\.chain.id).filter { failedChains[$0] != nil })
+    }
+
+    /// A rede que falhou volta ao lote (as antigas e as sem antiga dela, do plano), para montar de novo.
+    private func unfail(_ chainIDs: Set<String>) {
+        for chainID in chainIDs {
+            guard failedChains[chainID] != nil, let network = plan?.networks.first(where: { $0.chain.id == chainID }) else { continue }
+            counts.left -= failedOrders[chainID]?.count ?? 0
+            failedChains[chainID] = nil
+            failedOrders[chainID] = nil
+            var list = olds[chainID] ?? []
+            for old in network.records.compactMap(\.replacement?.oldOrderID) where !list.contains(where: { $0.lowercased() == old.lowercased() }) {
+                list.append(old)
+            }
+            olds[chainID] = list
+            extras[chainID] = network.creates.filter { $0.replacesCoW == nil && $0.replacesOneInch == nil }
+        }
+    }
+
+    /// "Tentar de novo" sem nenhuma rede montada: monta de novo as que falharam (nada e assinado aqui).
+    func retryCancel() async -> RenewAllScreen {
+        guard let plan, let driver, !closing else { return .summary(summary()) }
+        let chainIDs = retryableChains
+        guard !chainIDs.isEmpty else { return .summary(summary()) }
+        unfail(chainIDs)
+        lastNote = nil
+        let prep = await driver.prepareCancelAll(plan, only: chainIDs)
+        note(failed: prep.failed)
+        cancelPrep = prep
+        return nothingCancelled([:])
     }
 
     func confirmCancel() async -> RenewAllScreen {
@@ -1361,7 +1464,10 @@ final class RenewAllRunner {
         // Nunca assinar o que a revisao nao mostrou: mudou, a revisao volta com o novo.
         guard unchanged else {
             lastNote = RenewAllTexts.changed
-            return fresh.preps.isEmpty ? await confirmProofs() : .cancelReview(cancelReview())
+            // Build 27: nenhuma rede montou de novo: com algo ja enviado nesta rodada, segue para a prova; sem nada, a revisao
+            // do cancelamento com o motivo (nunca a criacao so das adotadas).
+            if fresh.preps.isEmpty { return cancelSentAny ? await confirmProofs() : nothingCancelled([:]) }
+            return .cancelReview(cancelReview())
         }
         // Re-auditoria: a permissao do aviso pedida no toque, antes do primeiro envio: existe para qualquer saida depois (o
         // fundo, o travar, o fechar).
@@ -1388,28 +1494,41 @@ final class RenewAllRunner {
             return .cancelReview(cancelReview())
         case .done(let results):
             var expired: Set<String> = []
+            var notSaved: [String: String] = [:]
             for prep in fresh.preps {
                 let chainID = prep.network.chain.id
                 switch results[chainID] {
                 case .sent(let report)?:
                     absorbCancel(report, prep: prep)
+                    // Build 27: enviou de verdade so se alguma antiga desta rodada seguiu no lote (nao a que saiu com o motivo).
+                    if (olds[chainID] ?? []).contains(where: { !adopted.contains($0.lowercased()) }) { cancelSentAny = true }
                 case .expired?, nil:
                     expired.insert(chainID)
                 case .notSigned(let text)?:
                     expired.insert(chainID)
                     if let text { lastNote = text }
                 case .notSaved(let text)?:
-                    // L4: o motivo na nota e em cada linha da rede (o resumo).
-                    note(failed: [chainID: text])
-                    addNote(text)
+                    notSaved[chainID] = text
                 }
             }
-            if !expired.isEmpty {
-                // O plano desta rede venceu enquanto o dono confirmava: nada dela saiu nem foi gravado. A revisao volta so com ela.
-                lastNote = lastNote ?? RenewAllTexts.expired
-                cancelPrep = await driver.prepareCancelAll(plan, only: expired)
+            // L4: o motivo na nota e em cada linha da rede (o resumo). Build 27: com alguma rede enviada, a que nao gravou fica no
+            // grupo "Redes que nao cancelaram" da criacao; sem nenhuma, ela e montada de novo para o "Tentar de novo".
+            if cancelSentAny {
+                note(failed: notSaved)
+                for text in Set(notSaved.values).sorted() { addNote(text) }
+            }
+            let again = cancelSentAny ? expired : expired.union(notSaved.keys)
+            if !again.isEmpty {
+                // O plano desta rede venceu enquanto o dono confirmava (ou nao gravou): nada dela saiu. A revisao volta so com ela.
+                if !expired.isEmpty { lastNote = lastNote ?? RenewAllTexts.expired }
+                cancelPrep = await driver.prepareCancelAll(plan, only: again)
                 note(failed: cancelPrep?.failed ?? [:])
+                if !cancelSentAny { return nothingCancelled(notSaved) }
                 if !(cancelPrep?.preps.isEmpty ?? true) { return .cancelReview(cancelReview()) }
+            }
+            if !cancelSentAny {
+                cancelPrep = nil
+                return nothingCancelled(notSaved)
             }
             cancelPrep = nil
             return await confirmProofs()
@@ -1746,7 +1865,7 @@ final class RenewAllRunner {
                 return line
             }
         return RenewAllCreateReview(
-            networks: networks, generation: reviewGeneration, waiting: waiting, excluded: reviewExcluded,
+            networks: networks, failed: failedGroups(), generation: reviewGeneration, waiting: waiting, excluded: reviewExcluded,
             consentText: consentLabels.isEmpty ? nil : String(localized: "Criar mesmo abaixo do preço de agora: \(consentLabels.joined(separator: "; "))."),
             doubleText: acknowledgements.isEmpty ? nil : acknowledgements.joined(separator: "\n"),
             more: round.count + extras.values.reduce(0) { $0 + $1.count },
@@ -1916,7 +2035,11 @@ final class RenewAllRunner {
                 .joined(separator: " · "), notes: item.partialNote.map { [$0] } ?? [])
             line.orders = item.reached == .both ? 2 : 1
             created.append(line)
-            counts.recreated += 1
+            if case .fresh = start, let old = item.create.replacesCoW ?? item.create.replacesOneInch, adopted.contains(old.lowercased()) {
+                counts.adoptedRecreated += 1
+            } else {
+                counts.recreated += 1
+            }
         }
         for item in report.refused { notCreated.append(order(item.create, notes: [item.reason])) }
         // A1: as que outra tela levou (ou cujo registro saiu) no meio: nada saiu daqui; a linha diz isso, e o "Tentar de novo"
