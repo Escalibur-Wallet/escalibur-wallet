@@ -21390,154 +21390,154 @@
         }
       }
     },
-    "A CoW respondeu que não aceitou esta ordem. A assinatura vale até %@, e a ordem pode executar pelo preço assinado se a CoW voltar a aceitar. Cancelar na cadeia ou retirar a autorização impede isso." : {
+    "A CoW respondeu que não aceitou esta ordem. A assinatura vale até %@, e a ordem pode executar pelo preço assinado se a CoW voltar a aceitar. Cancelar na cadeia impede isso. A autorização fica no valor exato e é refeita na próxima ordem deste token." : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ردّت CoW بأنها لم تقبل هذا الأمر. يبقى التوقيع صالحًا حتى %@، ويمكن تنفيذ الأمر بالسعر الموقّع إذا عادت CoW إلى قبوله. الإلغاء على السلسلة أو إلغاء الإذن يمنع ذلك."
+            "value" : "ردّت CoW بأنها لم تقبل هذا الأمر. يبقى التوقيع صالحًا حتى %@، ويمكن تنفيذ الأمر بالسعر الموقّع إذا عادت CoW إلى قبوله. الإلغاء على السلسلة يمنع ذلك. يبقى الإذن بالقيمة الدقيقة ويُعاد ضبطه في الأمر التالي لهذا الرمز."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die CoW hat geantwortet, dass sie diese Order nicht angenommen hat. Die Signatur gilt bis %@, und die Order kann zum signierten Preis ausgeführt werden, wenn die CoW sie wieder annimmt. On-chain stornieren oder die Freigabe widerrufen verhindert das."
+            "value" : "Die CoW hat geantwortet, dass sie diese Order nicht angenommen hat. Die Signatur gilt bis %@, und die Order kann zum signierten Preis ausgeführt werden, wenn die CoW sie wieder annimmt. On-chain stornieren verhindert das. Die Freigabe bleibt beim exakten Betrag und wird bei der nächsten Order dieses Tokens neu gesetzt."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "CoW answered that it did not accept this order. The signature stays valid until %@, and the order can execute at the signed price if CoW accepts it again. Canceling on chain or removing the approval prevents that."
+            "value" : "CoW answered that it did not accept this order. The signature stays valid until %@, and the order can execute at the signed price if CoW accepts it again. Canceling on chain prevents that. The approval stays at the exact amount and is set again on the next order for this token."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La CoW respondió que no aceptó esta orden. La firma vale hasta %@, y la orden puede ejecutarse al precio firmado si la CoW vuelve a aceptarla. Cancelar en la cadena o retirar la autorización lo impide."
+            "value" : "La CoW respondió que no aceptó esta orden. La firma vale hasta %@, y la orden puede ejecutarse al precio firmado si la CoW vuelve a aceptarla. Cancelar en la cadena lo impide. La autorización queda en el valor exacto y se rehace en la próxima orden de este token."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La CoW a répondu qu’elle n’a pas accepté cet ordre. La signature reste valable jusqu’au %@, et l’ordre peut s’exécuter au prix signé si la CoW l’accepte de nouveau. Annuler sur la chaîne ou retirer l’autorisation l’empêche."
+            "value" : "La CoW a répondu qu’elle n’a pas accepté cet ordre. La signature reste valable jusqu’au %@, et l’ordre peut s’exécuter au prix signé si la CoW l’accepte de nouveau. Annuler sur la chaîne l’empêche. L’autorisation reste au montant exact et est refaite au prochain ordre de ce jeton."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "CoW ने जवाब दिया कि उसने यह ऑर्डर स्वीकार नहीं किया. हस्ताक्षर %@ तक मान्य है, और अगर CoW इसे फिर से स्वीकार करे तो ऑर्डर साइन की गई कीमत पर पूरा हो सकता है. चेन पर रद्द करना या अनुमति हटाना इसे रोकता है."
+            "value" : "CoW ने जवाब दिया कि उसने यह ऑर्डर स्वीकार नहीं किया. हस्ताक्षर %@ तक मान्य है, और अगर CoW इसे फिर से स्वीकार करे तो ऑर्डर साइन की गई कीमत पर पूरा हो सकता है. चेन पर रद्द करना इसे रोकता है. अनुमति सटीक राशि पर रहती है और इस टोकन के अगले ऑर्डर पर फिर से दी जाती है."
           }
         },
         "id" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "CoW menjawab bahwa order ini tidak diterima. Tanda tangan berlaku sampai %@, dan order bisa tereksekusi pada harga yang ditandatangani jika CoW menerimanya lagi. Membatalkan di chain atau mencabut izin mencegah hal itu."
+            "value" : "CoW menjawab bahwa order ini tidak diterima. Tanda tangan berlaku sampai %@, dan order bisa tereksekusi pada harga yang ditandatangani jika CoW menerimanya lagi. Membatalkan di chain mencegah hal itu. Izin tetap pada jumlah yang tepat dan dibuat ulang pada order berikutnya untuk token ini."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "CoW はこの注文を受け付けなかったと応答しました。署名は %@ まで有効で、CoW が再び受け付けた場合、注文は署名した価格で実行される可能性があります。オンチェーンでキャンセルするか、承認を取り消すと防げます。"
+            "value" : "CoW はこの注文を受け付けなかったと応答しました。署名は %@ まで有効で、CoW が再び受け付けた場合、注文は署名した価格で実行される可能性があります。オンチェーンでキャンセルすると防げます。承認は正確な金額のままで、このトークンの次の注文で設定し直されます。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "CoW가 이 주문을 받지 않았다고 응답했습니다. 서명은 %@까지 유효하며, CoW가 다시 받으면 주문이 서명한 가격으로 체결될 수 있습니다. 온체인에서 취소하거나 승인을 철회하면 막을 수 있습니다."
+            "value" : "CoW가 이 주문을 받지 않았다고 응답했습니다. 서명은 %@까지 유효하며, CoW가 다시 받으면 주문이 서명한 가격으로 체결될 수 있습니다. 온체인에서 취소하면 막을 수 있습니다. 승인은 정확한 금액으로 유지되며 이 토큰의 다음 주문에서 다시 설정됩니다."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "CoW bu emri kabul etmediğini yanıtladı. İmza %@ tarihine kadar geçerli ve CoW yeniden kabul ederse emir imzalanan fiyattan gerçekleşebilir. Zincir üzerinde iptal etmek veya onayı kaldırmak bunu engeller."
+            "value" : "CoW bu emri kabul etmediğini yanıtladı. İmza %@ tarihine kadar geçerli ve CoW yeniden kabul ederse emir imzalanan fiyattan gerçekleşebilir. Zincir üzerinde iptal etmek bunu engeller. Onay tam tutarda kalır ve bu tokenin bir sonraki emrinde yeniden verilir."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "CoW trả lời rằng đã không nhận lệnh này. Chữ ký có hiệu lực đến %@, và lệnh có thể được thực hiện ở mức giá đã ký nếu CoW nhận lại. Hủy trên chuỗi hoặc thu hồi quyền cho phép sẽ ngăn điều đó."
+            "value" : "CoW trả lời rằng đã không nhận lệnh này. Chữ ký có hiệu lực đến %@, và lệnh có thể được thực hiện ở mức giá đã ký nếu CoW nhận lại. Hủy trên chuỗi sẽ ngăn điều đó. Quyền cho phép giữ đúng số lượng và được cấp lại ở lệnh tiếp theo của token này."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "CoW 回复称没有接受这个订单。签名在 %@ 之前有效，如果 CoW 重新接受，订单可能按已签名的价格成交。在链上取消或撤销授权可以阻止这种情况。"
+            "value" : "CoW 回复称没有接受这个订单。签名在 %@ 之前有效，如果 CoW 重新接受，订单可能按已签名的价格成交。在链上取消可以阻止这种情况。授权保持在确切金额，并会在这个代币的下一个订单时重新设置。"
           }
         }
       }
     },
-    "A CoW respondeu que não aceitou esta ordem. A assinatura vale até o prazo da ordem, e ela pode executar pelo preço assinado se a CoW voltar a aceitar. Cancelar na cadeia ou retirar a autorização impede isso." : {
+    "A CoW respondeu que não aceitou esta ordem. A assinatura vale até o prazo da ordem, e ela pode executar pelo preço assinado se a CoW voltar a aceitar. Cancelar na cadeia impede isso. A autorização fica no valor exato e é refeita na próxima ordem deste token." : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ردّت CoW بأنها لم تقبل هذا الأمر. يبقى التوقيع صالحًا حتى انتهاء مهلة الأمر، ويمكن تنفيذه بالسعر الموقّع إذا عادت CoW إلى قبوله. الإلغاء على السلسلة أو إلغاء الإذن يمنع ذلك."
+            "value" : "ردّت CoW بأنها لم تقبل هذا الأمر. يبقى التوقيع صالحًا حتى انتهاء مهلة الأمر، ويمكن تنفيذه بالسعر الموقّع إذا عادت CoW إلى قبوله. الإلغاء على السلسلة يمنع ذلك. يبقى الإذن بالقيمة الدقيقة ويُعاد ضبطه في الأمر التالي لهذا الرمز."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Die CoW hat geantwortet, dass sie diese Order nicht angenommen hat. Die Signatur gilt bis zum Ablauf der Order, und sie kann zum signierten Preis ausgeführt werden, wenn die CoW sie wieder annimmt. On-chain stornieren oder die Freigabe widerrufen verhindert das."
+            "value" : "Die CoW hat geantwortet, dass sie diese Order nicht angenommen hat. Die Signatur gilt bis zum Ablauf der Order, und sie kann zum signierten Preis ausgeführt werden, wenn die CoW sie wieder annimmt. On-chain stornieren verhindert das. Die Freigabe bleibt beim exakten Betrag und wird bei der nächsten Order dieses Tokens neu gesetzt."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "CoW answered that it did not accept this order. The signature stays valid until the order's deadline, and it can execute at the signed price if CoW accepts it again. Canceling on chain or removing the approval prevents that."
+            "value" : "CoW answered that it did not accept this order. The signature stays valid until the order's deadline, and it can execute at the signed price if CoW accepts it again. Canceling on chain prevents that. The approval stays at the exact amount and is set again on the next order for this token."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La CoW respondió que no aceptó esta orden. La firma vale hasta el plazo de la orden, y puede ejecutarse al precio firmado si la CoW vuelve a aceptarla. Cancelar en la cadena o retirar la autorización lo impide."
+            "value" : "La CoW respondió que no aceptó esta orden. La firma vale hasta el plazo de la orden, y puede ejecutarse al precio firmado si la CoW vuelve a aceptarla. Cancelar en la cadena lo impide. La autorización queda en el valor exacto y se rehace en la próxima orden de este token."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La CoW a répondu qu’elle n’a pas accepté cet ordre. La signature reste valable jusqu’à l’échéance de l’ordre, et il peut s’exécuter au prix signé si la CoW l’accepte de nouveau. Annuler sur la chaîne ou retirer l’autorisation l’empêche."
+            "value" : "La CoW a répondu qu’elle n’a pas accepté cet ordre. La signature reste valable jusqu’à l’échéance de l’ordre, et il peut s’exécuter au prix signé si la CoW l’accepte de nouveau. Annuler sur la chaîne l’empêche. L’autorisation reste au montant exact et est refaite au prochain ordre de ce jeton."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "CoW ने जवाब दिया कि उसने यह ऑर्डर स्वीकार नहीं किया. हस्ताक्षर ऑर्डर की समय सीमा तक मान्य है, और अगर CoW इसे फिर से स्वीकार करे तो यह साइन की गई कीमत पर पूरा हो सकता है. चेन पर रद्द करना या अनुमति हटाना इसे रोकता है."
+            "value" : "CoW ने जवाब दिया कि उसने यह ऑर्डर स्वीकार नहीं किया. हस्ताक्षर ऑर्डर की समय सीमा तक मान्य है, और अगर CoW इसे फिर से स्वीकार करे तो यह साइन की गई कीमत पर पूरा हो सकता है. चेन पर रद्द करना इसे रोकता है. अनुमति सटीक राशि पर रहती है और इस टोकन के अगले ऑर्डर पर फिर से दी जाती है."
           }
         },
         "id" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "CoW menjawab bahwa order ini tidak diterima. Tanda tangan berlaku sampai batas waktu order, dan order bisa tereksekusi pada harga yang ditandatangani jika CoW menerimanya lagi. Membatalkan di chain atau mencabut izin mencegah hal itu."
+            "value" : "CoW menjawab bahwa order ini tidak diterima. Tanda tangan berlaku sampai batas waktu order, dan order bisa tereksekusi pada harga yang ditandatangani jika CoW menerimanya lagi. Membatalkan di chain mencegah hal itu. Izin tetap pada jumlah yang tepat dan dibuat ulang pada order berikutnya untuk token ini."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "CoW はこの注文を受け付けなかったと応答しました。署名は注文の期限まで有効で、CoW が再び受け付けた場合、署名した価格で実行される可能性があります。オンチェーンでキャンセルするか、承認を取り消すと防げます。"
+            "value" : "CoW はこの注文を受け付けなかったと応答しました。署名は注文の期限まで有効で、CoW が再び受け付けた場合、署名した価格で実行される可能性があります。オンチェーンでキャンセルすると防げます。承認は正確な金額のままで、このトークンの次の注文で設定し直されます。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "CoW가 이 주문을 받지 않았다고 응답했습니다. 서명은 주문 기한까지 유효하며, CoW가 다시 받으면 서명한 가격으로 체결될 수 있습니다. 온체인에서 취소하거나 승인을 철회하면 막을 수 있습니다."
+            "value" : "CoW가 이 주문을 받지 않았다고 응답했습니다. 서명은 주문 기한까지 유효하며, CoW가 다시 받으면 서명한 가격으로 체결될 수 있습니다. 온체인에서 취소하면 막을 수 있습니다. 승인은 정확한 금액으로 유지되며 이 토큰의 다음 주문에서 다시 설정됩니다."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "CoW bu emri kabul etmediğini yanıtladı. İmza emrin süresi dolana kadar geçerli ve CoW yeniden kabul ederse emir imzalanan fiyattan gerçekleşebilir. Zincir üzerinde iptal etmek veya onayı kaldırmak bunu engeller."
+            "value" : "CoW bu emri kabul etmediğini yanıtladı. İmza emrin süresi dolana kadar geçerli ve CoW yeniden kabul ederse emir imzalanan fiyattan gerçekleşebilir. Zincir üzerinde iptal etmek bunu engeller. Onay tam tutarda kalır ve bu tokenin bir sonraki emrinde yeniden verilir."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "CoW trả lời rằng đã không nhận lệnh này. Chữ ký có hiệu lực đến hạn của lệnh, và lệnh có thể được thực hiện ở mức giá đã ký nếu CoW nhận lại. Hủy trên chuỗi hoặc thu hồi quyền cho phép sẽ ngăn điều đó."
+            "value" : "CoW trả lời rằng đã không nhận lệnh này. Chữ ký có hiệu lực đến hạn của lệnh, và lệnh có thể được thực hiện ở mức giá đã ký nếu CoW nhận lại. Hủy trên chuỗi sẽ ngăn điều đó. Quyền cho phép giữ đúng số lượng và được cấp lại ở lệnh tiếp theo của token này."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "CoW 回复称没有接受这个订单。签名在订单到期前有效，如果 CoW 重新接受，它可能按已签名的价格成交。在链上取消或撤销授权可以阻止这种情况。"
+            "value" : "CoW 回复称没有接受这个订单。签名在订单到期前有效，如果 CoW 重新接受，它可能按已签名的价格成交。在链上取消可以阻止这种情况。授权保持在确切金额，并会在这个代币的下一个订单时重新设置。"
           }
         }
       }
@@ -25488,82 +25488,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "订单的授权在网络上失败。订单未发送。"
-          }
-        }
-      }
-    },
-    "A autorização deixa de valer quando a rede confirmar a transação." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ينتهي الإذن عندما تؤكد الشبكة المعاملة."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Die Freigabe endet, sobald das Netzwerk die Transaktion bestätigt."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The approval ends when the network confirms the transaction."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La autorización deja de valer cuando la red confirme la transacción."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L'autorisation prend fin quand le réseau confirme la transaction."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "नेटवर्क द्वारा लेनदेन की पुष्टि होते ही अनुमति समाप्त हो जाती है।"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Izin berakhir saat jaringan mengonfirmasi transaksi."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ネットワークが取引を確認すると承認は無効になります。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "네트워크가 거래를 확인하면 승인이 끝납니다."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ağ işlemi onayladığında onay sona erer."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Quyền cho phép hết hiệu lực khi mạng xác nhận giao dịch."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "网络确认交易后授权即失效。"
           }
         }
       }
@@ -47863,158 +47787,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "响应不明确，已签署的内容可能已在途中。请勿重新创建：再次发送使用相同的数据，不会重复付款。进行其他操作前，请先查看“活动”。"
-          }
-        }
-      }
-    },
-    "A retirada não foi montada" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "لم يتم تجهيز الإلغاء"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Der Widerruf wurde nicht erstellt"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The removal was not built"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No se preparó la retirada"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le retrait n'a pas été préparé"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "हटाना तैयार नहीं हुआ"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pencabutan tidak disiapkan"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "取り消しを作成できませんでした"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "철회를 준비하지 못했습니다"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kaldırma hazırlanamadı"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Chưa tạo được lệnh thu hồi"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "未能生成撤销"
-          }
-        }
-      }
-    },
-    "A retirada não saiu. A autorização continua valendo." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "لم يُرسل الإلغاء. لا يزال الإذن ساريًا."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Der Widerruf ging nicht raus. Die Freigabe gilt weiter."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The removal did not go through. The approval is still active."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "La retirada no se envió. La autorización sigue activa."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le retrait n'est pas parti. L'autorisation reste active."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "हटाना नहीं हुआ। अनुमति अब भी सक्रिय है।"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pencabutan tidak terkirim. Izin masih berlaku."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "取り消しは送信されませんでした。承認は有効なままです。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "철회가 전송되지 않았습니다. 승인은 계속 유효합니다."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kaldırma gönderilmedi. Onay hâlâ geçerli."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lệnh thu hồi chưa được gửi. Quyền cho phép vẫn còn hiệu lực."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "撤销未发出。授权仍然有效。"
           }
         }
       }
@@ -76719,82 +76491,6 @@
         }
       }
     },
-    "Autorizar as ordens abertas de %@" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "منح الإذن للأوامر المفتوحة لـ %@"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Offene Orders für %@ freigeben"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Approve the open orders for %@"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Autorizar las órdenes abiertas de %@"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Autoriser les ordres ouverts en %@"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ के खुले ऑर्डर के लिए अनुमति दें"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Izinkan order terbuka %@"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ の未約定注文を承認"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ 미체결 주문 승인"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ açık emirleri için onay ver"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cấp quyền cho các lệnh đang mở của %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "为 %@ 的未成交订单授权"
-          }
-        }
-      }
-    },
     "Autorização" : {
       "localizations" : {
         "ar" : {
@@ -77171,82 +76867,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "授权已减少"
-          }
-        }
-      }
-    },
-    "Autorização retirada" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تم إلغاء الإذن"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Freigabe widerrufen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Approval removed"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Autorización retirada"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Autorisation retirée"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "अनुमति हटाई गई"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Izin dicabut"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "承認を取り消しました"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "승인 철회됨"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Onay kaldırıldı"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Đã thu hồi quyền cho phép"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "授权已撤销"
           }
         }
       }
@@ -94353,82 +93973,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在检查"
-          }
-        }
-      }
-    },
-    "Conferindo a autorização na rede." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "جارٍ التحقق من الإذن على الشبكة."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Freigabe im Netzwerk wird geprüft."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Checking the approval on the network."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Comprobando la autorización en la red."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Vérification de l'autorisation sur le réseau."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "नेटवर्क पर अनुमति जाँची जा रही है।"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Memeriksa izin di jaringan."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ネットワークで承認を確認しています。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "네트워크에서 승인을 확인하는 중입니다."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Onay ağda kontrol ediliyor."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Đang kiểm tra quyền cho phép trên mạng."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在网络上核对授权。"
           }
         }
       }
@@ -170800,82 +170344,6 @@
         }
       }
     },
-    "Há ordem aberta que usa esta autorização. Retirar impede a ordem de executar." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يوجد أمر مفتوح يستخدم هذا الإذن. إلغاء الإذن يمنع تنفيذ الأمر."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Eine offene Order nutzt diese Freigabe. Der Widerruf verhindert, dass die Order ausgeführt wird."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "An open order uses this approval. Removing it stops the order from executing."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Hay una orden abierta que usa esta autorización. Retirarla impide que la orden se ejecute."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Un ordre ouvert utilise cette autorisation. La retirer empêche l’ordre de s’exécuter."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "एक खुला ऑर्डर इस अनुमति का इस्तेमाल करता है. इसे हटाने से ऑर्डर पूरा नहीं होगा."
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ada order terbuka yang memakai izin ini. Mencabutnya membuat order itu tidak tereksekusi."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この承認を使っている未約定の注文があります。取り消すと、その注文は実行されなくなります。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이 승인을 사용하는 미체결 주문이 있습니다. 철회하면 그 주문은 체결되지 않습니다."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bu onayı kullanan açık bir emir var. Onayı kaldırırsan emir gerçekleşmez."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Có lệnh đang mở dùng quyền cho phép này. Thu hồi sẽ khiến lệnh đó không được thực hiện."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "有未完成的订单在使用这项授权。撤销后该订单将无法成交。"
-          }
-        }
-      }
-    },
     "Há texto copiado" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -207068,82 +206536,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法确认订单"
-          }
-        }
-      }
-    },
-    "Não deu para confirmar a retirada" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تعذّر تأكيد الإلغاء"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Widerruf konnte nicht bestätigt werden"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Could not confirm the removal"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No se pudo confirmar la retirada"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Impossible de confirmer le retrait"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "हटाने की पुष्टि नहीं हो सकी"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tidak bisa mengonfirmasi pencabutan"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "取り消しを確認できませんでした"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "철회를 확인하지 못했습니다"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kaldırma doğrulanamadı"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Không xác nhận được lệnh thu hồi"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法确认撤销"
           }
         }
       }
@@ -256426,88 +255818,6 @@
         }
       }
     },
-    "Para retirar a autorização de %@, digite a passphrase. Depois vem o %@ ou o PIN, como sempre." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "لإلغاء إذن %@، اكتب عبارة المرور. بعدها يأتي %@ أو رمز PIN كالمعتاد."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Um die Freigabe von %@ zu widerrufen, gib die Passphrase ein. Danach kommt wie immer %@ oder die PIN."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "To remove the approval from %@, type the passphrase. Then comes %@ or the PIN, as usual."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Para retirar la autorización de %@, escribe la passphrase. Después viene %@ o el PIN, como siempre."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Pour retirer l'autorisation de %@, saisissez la passphrase. Ensuite viennent %@ ou le PIN, comme d'habitude."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ से अनुमति हटाने के लिए पासफ़्रेज़ लिखें। फिर हमेशा की तरह %@ या PIN आएगा।"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Untuk mencabut izin dari %@, ketik passphrase. Lalu %@ atau PIN, seperti biasa."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ の承認を取り消すには、パスフレーズを入力してください。その後、いつもどおり %@ か PIN です。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@의 승인을 철회하려면 패스프레이즈를 입력하세요. 그다음 평소처럼 %@ 또는 PIN입니다."
-          }
-        },
-        "pt-BR" : {
-          "stringUnit" : {
-            "state" : "new",
-            "value" : "Para retirar a autorização de %1$@, digite a passphrase. Depois vem o %2$@ ou o PIN, como sempre."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ cüzdanındaki onayı kaldırmak için passphrase'i yazın. Ardından her zamanki gibi %@ veya PIN gelir."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Để thu hồi quyền cho phép của %@, hãy nhập passphrase. Sau đó là %@ hoặc PIN như thường lệ."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "要撤销 %@ 的授权，请输入密码短语。随后照常使用 %@ 或 PIN。"
-          }
-        }
-      }
-    },
     "Para saber" : {
       "localizations" : {
         "ar" : {
@@ -273339,158 +272649,6 @@
         }
       }
     },
-    "Reduzir autorização" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تقليل الإذن"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Freigabe reduzieren"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Reduce approval"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Reducir autorización"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Réduire l'autorisation"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "अनुमति घटाएँ"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kurangi izin"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "承認を減らす"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "승인 줄이기"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Onayı azalt"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Giảm quyền cho phép"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "减少授权"
-          }
-        }
-      }
-    },
-    "Reduzir autorização de %@" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تقليل إذن %@"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@-Freigabe reduzieren"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Reduce %@ approval"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Reducir autorización de %@"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Réduire l'autorisation de %@"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ की अनुमति घटाएँ"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Kurangi izin %@"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ の承認を減らす"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ 승인 줄이기"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ onayını azalt"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Giảm quyền cho phép %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "减少 %@ 授权"
-          }
-        }
-      }
-    },
     "Refazer a ordem" : {
       "localizations" : {
         "ar" : {
@@ -276305,82 +275463,6 @@
         }
       }
     },
-    "Retirando a autorização" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "جارٍ إلغاء الإذن"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Freigabe wird widerrufen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Removing the approval"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Retirando la autorización"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Retrait de l'autorisation"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "अनुमति हटाई जा रही है"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mencabut izin"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "承認を取り消しています"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "승인 철회 중"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Onay kaldırılıyor"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Đang thu hồi quyền cho phép"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在撤销授权"
-          }
-        }
-      }
-    },
     "Retirar" : {
       "localizations" : {
         "ar" : {
@@ -276453,82 +275535,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "撤销"
-          }
-        }
-      }
-    },
-    "Retirar autorização" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "إلغاء الإذن"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Freigabe widerrufen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Remove approval"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Retirar autorización"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Retirer l'autorisation"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "अनुमति हटाएँ"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cabut izin"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "承認を取り消す"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "승인 철회"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Onayı kaldır"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Thu hồi quyền cho phép"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "撤销授权"
           }
         }
       }
@@ -277126,82 +276132,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "检查"
-          }
-        }
-      }
-    },
-    "Revogar autorização de %@" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "إلغاء موافقة %@"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@-Genehmigung widerrufen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Revoke %@ approval"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Revocar autorización de %@"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Révoquer l’autorisation de %@"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ की अनुमति वापस लें"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Cabut persetujuan %@"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ の承認を取り消す"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ 승인 취소"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ onayını iptal et"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Thu hồi phê duyệt %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "撤销 %@ 授权"
           }
         }
       }
