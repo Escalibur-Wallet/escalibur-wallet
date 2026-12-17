@@ -992,6 +992,17 @@ Limites:
 
 Palavras, entropia, chaves privadas, xpub, PIN, senhas, AP, RK, DEK, endereços, valores, saldos, hashes de transação, calldata, assinaturas, IP, nomes de arquivos de envelope e respostas de API.
 
+### 5.7 Todas as carteiras: a soma sem ligar carteiras na rede (17/12/2026)
+
+O botão redondo ao lado do título do seletor de carteiras (pedido do dono) mostra a Carteira com a soma de todas. A regra de sempre continua: o app só consulta a rede pela carteira que está aberta, e ver a soma não liga carteiras nos provedores.
+
+- **Entrar não consulta nada.** A soma (`WalletsAggregate`) sai da carteira de baixo do modo, com os saldos que já estão na memória (`Portfolio.balances`), e das outras pelo último saldo lido de cada uma (`metadata.balanceCache`). Nenhum endereço é pedido ao ligar o modo, ao abrir a escolha do Enviar ou do Receber, nem ao tocar num ativo.
+- **Só o puxar lê, uma carteira de cada vez** (`AllWalletsLoader`): só as carteiras que assinam e não são silenciosas (`sweepSet`: fora a com passphrase, a fria e a de só observar, que nunca entram na leitura conjunta), uma depois da outra, com 1,5 s entre elas, pulando a lida há menos de 60 s e, dentro de cada uma, a rede vazia lida há menos de 5 min. Os provedores veem as mesmas leituras que o dono faria abrindo cada carteira em seguida; o intervalo não esconde que é o mesmo aparelho (o IP é o mesmo), e é por isso que as silenciosas ficam fora. A leitura grava só o `balanceCache` daquela carteira, com as mesmas travas da leitura normal (a carteira ainda existe, não virou a da tela, a resposta é da mesma rodada), e nunca abre chave: nada de `withRootKey`, nenhum arquivo novo.
+- **Para na hora** ao travar (`forgetMemory`), ao sair do modo, a cada carteira escolhida e antes de abrir uma carteira silenciosa pela escolha do Enviar ou do Receber.
+- **O número não mente.** "Saldo total" só com todas as carteiras lidas agora (10 min); com alguma pelo último saldo, "Soma dos últimos saldos lidos" e a hora de cada uma; com alguma nunca lida ou que falhou, "Total parcial" e "sem" o nome delas. A de só observar aparece fora do total.
+- **O que fica gravado:** um `Bool` opcional nos Ajustes cifrados (`Settings.allWallets`). Nada no bloqueio, no widget nem nos avisos. O "Ocultar valores" vale em todas as telas do modo.
+- **Trocar fica fechado no modo** (a troca lê e assina uma carteira só): a aba e o botão apagados dizem por quê; o aviso de uma ordem sai do modo antes de abrir a aba.
+
 ---
 
 ## 6. Envelope `.esclbr`
