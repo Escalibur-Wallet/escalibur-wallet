@@ -189,6 +189,12 @@ final class OpenOrdersBook {
         reading.insert(wallet.id)
         defer { reading.remove(wallet.id) }
         let chains = Self.limitChains(wallet, session: session)
+        // De ou para uma silenciosa, o primeiro pedido espera o intervalo da troca (`WalletSwitchGap`); outra carteira escolhida
+        // no meio, nada sai.
+        guard await WalletSwitchGap.shared.clear(for: wallet, stillWanted: {
+            session.phase == .unlocked && session.selectedWallet?.id == wallet.id && epoch == self.epoch
+        }) else { return }
+        defer { WalletSwitchGap.shared.ended(wallet.id) }
         let checked = await readChecked(wallet: wallet, chains: chains, session: session)
         guard !Task.isCancelled, epoch == self.epoch, session.phase == .unlocked else { return }
         // A secao (ou outra leitura) terminou depois que esta comecou: a dela fica.
@@ -1264,6 +1270,10 @@ struct OpenOrdersSection: View {
             load = .loading
             finished = []
         }
+        // De ou para uma silenciosa, o primeiro pedido da carteira aberta espera o intervalo da troca (`WalletSwitchGap`), com o
+        // "Lendo as ordens na rede" na tela; outra troca no meio cancela a leitura (a tarefa da secao e pela carteira).
+        guard await WalletSwitchGap.shared.clear(for: wallet, stillWanted: { stillCurrent() }) else { return }
+        defer { WalletSwitchGap.shared.ended(wallet.id) }
         // A epoca dos avisos antes de qualquer leitura: um apagar tudo durante elas nao recria o arquivo das ordens.
         let epocaDosAvisos = await LimitOrderWatch.shared.currentEpoch()
         await OpenOrdersBook.shared.settleCancellations()

@@ -1147,12 +1147,12 @@ struct WalletSwitcherSheet: View {
                 requested = nil
                 return
             }
-            // No quadro da troca, so a marca na memoria, pela regra do `setAllWallets` (duas carteiras ou mais; desligar sai
-            // pelo `leaveAllWallets`), sem gravar; a gravacao cifrada vem depois do esmaecer da Carteira, e se falhar a marca
-            // volta (o modo nunca fica ligado sem estar gravado).
+            // No quadro da troca, so a marca na memoria (`setAllWallets` sem gravar: duas carteiras ou mais; desligar sai pelo
+            // `leaveAllWallets`); a gravacao cifrada vem depois do esmaecer da Carteira, e se falhar a marca volta (o modo nunca
+            // fica ligado sem estar gravado).
             let before = session.metadata.settings.allWallets
             withAnimation(Motion.crossfade) {
-                Self.applyAllWallets(on, session: session)
+                session.setAllWallets(on, persist: false)
                 requested = nil
             }
             try? await Task.sleep(for: .milliseconds(260))
@@ -1163,15 +1163,9 @@ struct WalletSwitcherSheet: View {
                 try session.persist()
             } catch {
                 guard ticket == commits, session.phase == .unlocked else { return }
-                withAnimation(Motion.crossfade) { Self.applyAllWallets(before == true, session: session) }
+                withAnimation(Motion.crossfade) { session.setAllWallets(before == true, persist: false) }
             }
         }
-    }
-
-    /// A regra do `AppSession.setAllWallets`, sem gravar (quem chama grava depois do esmaecer): ligar so com duas carteiras ou
-    /// mais; desligar, ou ligar com menos, sai pelo `leaveAllWallets`, que tambem para a leitura do puxar.
-    static func applyAllWallets(_ on: Bool, session: AppSession) {
-        if on, session.metadata.wallets.count >= 2 { session.metadata.settings.allWallets = true } else { session.leaveAllWallets() }
     }
 
     /// O cartao "Todas as carteiras": abre a pilha sem sair do modo, ou empilha de novo.

@@ -271,6 +271,71 @@ struct AllWalletsReauditTests {
         #expect(gap.remaining(before: b) == 0)
     }
 
+    @Test("As leituras das ordens da carteira aberta (vencidas e trocas) esperam o intervalo; a troca no meio da espera nao deixa nada sair")
+    func renewalReadsWaitTheSwitchGap() async {
+        let base = DerivedAccount(chainID: Chain.base.id, path: DerivationPath(components: []),
+                                  address: "0x000000000000000000000000000000000000dEaD", publicKey: [], accountXPub: nil)
+        var a = AllWalletsModeTests.wallet("A")
+        a.accounts = [base]
+        var hidden = AllWalletsModeTests.wallet("Com passphrase", passphrase: true)
+        hidden.accounts = [base]
+        let session = AllWalletsModeTests.session([a, hidden])
+        let usdc = TokenRegistry.assets(on: .base).first { $0.symbol == "USDC" }!
+        // Uma "refazer quando vencer" vencida e uma troca em curso, as duas da silenciosa.
+        let expired = LimitRenewal(orderID: "0x" + String(repeating: "ab", count: 56), walletID: hidden.id, chainID: Chain.base.id,
+                                   sellAssetID: Asset.native(.base).id, buyAssetID: usdc.id, amountIn: 5, minimumOut: 7,
+                                   validFor: 3600, expiresAt: .now.addingTimeInterval(-60), venue: .cow)
+        let old = "0x" + String(repeating: "cd", count: 56)
+        var swap = LimitRenewal(orderID: LimitRenewal.replacementPrefix + old, walletID: hidden.id, chainID: Chain.base.id,
+                                sellAssetID: Asset.native(.base).id, buyAssetID: usdc.id, amountIn: 5, minimumOut: 7,
+                                validFor: 3600, expiresAt: .now.addingTimeInterval(3600), venue: .cow)
+        swap.replacement = LimitRenewal.Replacement(oldOrderID: old, oldVenue: .cow, shownSold: 0)
+        session.metadata.limitRenewals = [expired, swap]
+        let center = LimitRenewalCenter.shared
+        // O que a RootView liga em `onWalletChange`.
+        session.onWalletChange = { center.cancelReads() }
+        // Sem rede: o pedido que passar do intervalo falha na hora.
+        HTTPClient.shared.beginQuiet()
+        let gap = WalletSwitchGap.shared
+        let (savedNow, savedSleep) = (gap.now, gap.sleep)
+        defer {
+            gap.now = savedNow
+            gap.sleep = savedSleep
+            gap.forget()
+            HTTPClient.shared.endQuiet()
+            session.lock()
+        }
+        let clock = FakeClock()
+        gap.forget()
+        gap.now = { clock.now }
+
+        // A leitura de A acabou agora; a silenciosa abre, e no meio da espera o dono volta para A.
+        #expect(await gap.clear(for: a))
+        gap.ended(a.id)
+        session.select(hidden)
+        gap.sleep = { seconds in
+            clock.slept.append(seconds)
+            clock.advance(seconds)
+            session.select(a)
+        }
+        await center.refresh(session: session)
+        #expect(clock.slept.count == 1 && abs(clock.slept[0] - 1.5) < 1e-9)
+        // Nada da silenciosa saiu (nenhum pedido marcado por ela), e nenhuma vencida virou pergunta.
+        #expect(gap.lastWallet?.id == a.id)
+        #expect(center.pending(for: hidden.id).isEmpty)
+
+        // De novo, sem voltar: a troca em curso da silenciosa so e lida depois de 1,5 s do ultimo pedido de A.
+        gap.ended(a.id)
+        session.select(hidden)
+        gap.sleep = { seconds in
+            clock.slept.append(seconds)
+            clock.advance(seconds)
+        }
+        await center.refreshReplacements(session: session)
+        #expect(clock.slept.count == 2 && abs(clock.slept[1] - 1.5) < 1e-9)
+        #expect(gap.lastWallet?.id == hidden.id)
+    }
+
     @Test("Com uma de so observar por baixo do modo, ou com o saldo dela lendo, o puxar nao le carteira nenhuma (L-B)")
     func sweepRefusedWithWatchOnlyUnderlying() async {
         let watched = AllWalletsModeTests.wallet("Observada", kind: .watch(chainID: "ethereum")), plain = AllWalletsModeTests.wallet("Frase")

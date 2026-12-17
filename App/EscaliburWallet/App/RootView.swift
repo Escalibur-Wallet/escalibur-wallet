@@ -128,6 +128,8 @@ struct RootView: View {
             session.onWalletChange = { [portfolio] in
                 portfolio.cancelRead()
                 ActivityFeed.shared.cancelRead()
+                // As vencidas, as trocas em curso e o vigia de 20 s da anterior tambem param (`LimitRenewalCenter.cancelReads`).
+                LimitRenewalCenter.shared.cancelReads()
             }
             WalletSwitchGap.shared.selected = { [session] in session.phase == .unlocked ? session.selectedWallet : nil }
             SafeKeyboardInstaller.shared.start()

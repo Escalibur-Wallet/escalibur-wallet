@@ -1207,12 +1207,13 @@ final class AppSession {
     /// menos de duas carteiras, o modo nao vale.
     var allWalletsMode: Bool { metadata.settings.allWallets == true && metadata.wallets.count >= 2 }
 
-    /// Liga ou desliga o modo, gravado.
-    func setAllWallets(_ on: Bool) {
+    /// Liga ou desliga o modo, gravado. `persist: false`: so a marca na memoria, e quem chama grava depois (o seletor, depois
+    /// do esmaecer).
+    func setAllWallets(_ on: Bool, persist: Bool = true) {
         // Com menos de duas carteiras o modo nao vale, e a marca nao fica guardada: ela ligaria o modo sozinha com a proxima
         // carteira (auditoria de 17/12/2026, L3).
         if on, metadata.wallets.count >= 2 { metadata.settings.allWallets = true } else { leaveAllWallets() }
-        try? persist()
+        if persist { try? self.persist() }
     }
 
     /// Sai do modo, sem gravar (quem chama grava): uma carteira passou a ser a escolhida por outro caminho que a escolha do
@@ -1917,6 +1918,12 @@ final class AppSession {
             let current = { !Task.isCancelled && self.phase == .unlocked && self.metadata.selectedWalletID == id && !HTTPClient.shared.isQuiet }
             let due = { self.metadata.wallets.first { $0.id == id }?.foreignControlCheckedAt.map { Date.now.timeIntervalSince($0) > ForeignControlCheck.interval } ?? true }
             guard current(), due(), !self.previewOpen, !self.othersChecking(id) else { return }
+            // De ou para uma silenciosa, o primeiro pedido da rodada espera o intervalo da troca (`WalletSwitchGap`); a troca
+            // no meio da espera cancela a rodada (`pauseControlChecks`), e nada sai.
+            guard let wallet = self.metadata.wallets.first(where: { $0.id == id }),
+                  await WalletSwitchGap.shared.clear(for: wallet, stillWanted: { current() && !self.previewOpen && !self.othersChecking(id) })
+            else { return }
+            defer { WalletSwitchGap.shared.ended(id) }
             _ = await self.checkTronControl(id).value
             guard current() else { return }
             _ = await self.checkForeignControl(id).value

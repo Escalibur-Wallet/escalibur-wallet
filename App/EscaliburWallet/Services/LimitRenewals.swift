@@ -175,6 +175,24 @@ final class LimitRenewalCenter {
     @ObservationIgnored private var heldNotices: [String] = []
     @ObservationIgnored private var replacementRead: Task<Void, Never>?
     @ObservationIgnored private var watch: Task<Void, Never>?
+    /// Sobe a cada troca de carteira (`cancelReads`): o vigia cancelado nao apaga o que veio depois dele.
+    @ObservationIgnored private var watchEpoch = 0
+    /// As leituras das vencidas no ar (`refresh`), pela geracao de cada uma.
+    @ObservationIgnored private var expiryReads: [Int: Task<[Int: LimitRenewalLeft], Never>] = [:]
+
+    /// Outra carteira foi escolhida (`AppSession.onWalletChange`, 17/12/2026): as leituras da anterior param na hora (as
+    /// vencidas, as trocas em curso e o vigia de 20 s), e nada delas grava depois. A leitura da nova sai pelo intervalo da troca
+    /// (`WalletSwitchGap`), pelo `refresh` que a escolha dispara (`LimitRenewalPrompts`).
+    func cancelReads() {
+        generation += 1
+        expiryReads.values.forEach { $0.cancel() }
+        expiryReads = [:]
+        replacementRead?.cancel()
+        replacementRead = nil
+        watch?.cancel()
+        watch = nil
+        watchEpoch &+= 1
+    }
     /// As que o dono adiou nesta abertura: a pergunta volta na proxima.
     var postponedReplacements: Set<String> = []
 
@@ -439,6 +457,7 @@ final class LimitRenewalCenter {
         if previewing { return }
         #endif
         guard watch == nil else { return }
+        let epoch = watchEpoch
         watch = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, session.phase == .unlocked, let wallet = session.selectedWallet,
@@ -450,7 +469,8 @@ final class LimitRenewalCenter {
                 let ready = Set(self.readyReplacements.map(\.orderID))
                 try? await Task.sleep(for: .seconds(pending.allSatisfy { ready.contains($0.orderID) } ? 60 : 20))
             }
-            self?.watch = nil
+            // O vigia cancelado na troca de carteira nao apaga o da nova (`cancelReads`).
+            if let self, self.watchEpoch == epoch { self.watch = nil }
         }
     }
 
@@ -479,7 +499,8 @@ final class LimitRenewalCenter {
         let task = Task { await self.readReplacements(session: session) }
         replacementRead = task
         await task.value
-        replacementRead = nil
+        // A leitura cancelada na troca de carteira (`cancelReads`) nao apaga a da nova.
+        if replacementRead == task { replacementRead = nil }
         lastPassEnded = Date()
     }
 
@@ -565,6 +586,12 @@ final class LimitRenewalCenter {
             askableIDs = []
             return
         }
+        // De ou para uma silenciosa, o primeiro pedido espera o intervalo da troca (`WalletSwitchGap`); outra carteira escolhida
+        // no meio (ou o travar) cancela a leitura (`cancelReads`), e nada sai.
+        guard await WalletSwitchGap.shared.clear(for: wallet, stillWanted: {
+            session.phase == .unlocked && session.selectedWallet?.id == wallet.id
+        }) else { return }
+        defer { WalletSwitchGap.shared.ended(wallet.id) }
         // M3 e M1 das ordens (revisao final de 08/12/2026): a prova e o id da ordem nova. Com o id tentado anotado antes do
         // envio, quem responde e a rede (`orderPresence`); sem ele, a ordem aberta igual, contra as ordens da rede do registro
         // LIDAS AGORA (antes vinha a lista em memoria da tela de ordens, vazia na abertura do app). Sem resposta, espera.
@@ -878,18 +905,32 @@ final class LimitRenewalCenter {
         // `expiresAt <= now` acima) e so o filtro de quais registros vale a pena ler: quem diz que a ordem venceu e a hora
         // da rede, dentro do `renewalLeft` (pentest final de 07/12/2026).
         // Bug hunt M5 (17/12/2026): ate 4 leituras ao mesmo tempo (antes uma por vez, e dez vencidas levavam minutos).
-        let results = await withTaskGroup(of: (Int, LimitRenewalLeft).self) { group in
-            var queue = jobs.makeIterator()
-            for _ in 0..<Self.replacementReadWidth {
-                guard let job = queue.next() else { break }
-                group.addTask { (job.index, await job.engine.renewalLeft(job.record, account: job.account, now: now)) }
+        // De ou para uma silenciosa, o primeiro pedido espera o intervalo da troca (`WalletSwitchGap`); outra carteira escolhida
+        // (`cancelReads`) para a leitura na hora, e a resposta que ainda chegar nao vira pergunta (a geracao mudou).
+        var results: [Int: LimitRenewalLeft] = [:]
+        if !jobs.isEmpty {
+            guard await WalletSwitchGap.shared.clear(for: wallet, stillWanted: {
+                self.generation == mine && session.phase == .unlocked && session.selectedWallet?.id == wallet.id
+            }) else { return }
+            let reading = Task {
+                await withTaskGroup(of: (Int, LimitRenewalLeft).self) { group in
+                    var queue = jobs.makeIterator()
+                    for _ in 0..<Self.replacementReadWidth {
+                        guard let job = queue.next() else { break }
+                        group.addTask { (job.index, await job.engine.renewalLeft(job.record, account: job.account, now: now)) }
+                    }
+                    var out: [Int: LimitRenewalLeft] = [:]
+                    while let (index, left) = await group.next() {
+                        out[index] = left
+                        if let job = queue.next() { group.addTask { (job.index, await job.engine.renewalLeft(job.record, account: job.account, now: now)) } }
+                    }
+                    return out
+                }
             }
-            var out: [Int: LimitRenewalLeft] = [:]
-            while let (index, left) = await group.next() {
-                out[index] = left
-                if let job = queue.next() { group.addTask { (job.index, await job.engine.renewalLeft(job.record, account: job.account, now: now)) } }
-            }
-            return out
+            expiryReads[mine] = reading
+            results = await withTaskCancellationHandler { await reading.value } onCancel: { reading.cancel() }
+            expiryReads[mine] = nil
+            WalletSwitchGap.shared.ended(wallet.id)
         }
         var found: [DueRenewal] = []
         for job in jobs {
@@ -919,7 +960,9 @@ final class LimitRenewalCenter {
            session.metadata.wallets.contains(where: { $0.id == wallet.id }) {
             due = found
         }
-        // As trocas de ordem que morreram na espera (M4): a pergunta, ou o aviso de que sairam.
+        // As trocas de ordem que morreram na espera (M4): a pergunta, ou o aviso de que sairam. A leitura parada pela troca de
+        // carteira (`cancelReads`) nao le as da nova: o `refresh` da escolha le.
+        guard generation == mine else { return }
         await refreshReplacements(session: session)
         // Bug hunt M2 (17/12/2026): o vigia de 20 s volta a cada leitura (o destravar, a troca de carteira), e nao so ao abrir a
         // lista de ordens: antes, depois de travar, a troca pronta so virava pergunta na proxima abertura da lista.
