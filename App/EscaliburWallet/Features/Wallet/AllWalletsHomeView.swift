@@ -290,7 +290,9 @@ struct AllWalletsHomeView: View {
     private func walletsStrip(_ result: WalletsAggregate.Result) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Space.xs) {
-                ForEach(result.subtotals) { subtotal in walletCard(subtotal) }
+                // Antes do primeiro preco, nenhum cartao mostra um R$ 0,00 que nao e de verdade (como o total).
+                let waiting = !priced(result) && !portfolio.priceWaitOver
+                ForEach(result.subtotals) { subtotal in walletCard(subtotal, waiting: waiting) }
             }
             .padding(.horizontal, Space.gutter)
         }
@@ -317,7 +319,7 @@ struct AllWalletsHomeView: View {
         .accessibilityIdentifier("todas-ver-por-carteira")
     }
 
-    private func walletCard(_ subtotal: WalletsAggregate.Subtotal) -> some View {
+    private func walletCard(_ subtotal: WalletsAggregate.Subtotal, waiting: Bool) -> some View {
         let wallet = subtotal.wallet
         return Button { open(wallet) } label: {
             VStack(alignment: .leading, spacing: Space.xs) {
@@ -325,7 +327,7 @@ struct AllWalletsHomeView: View {
                     WalletGlyph(id: wallet.id, size: 28, selected: true, passphrase: wallet.hasPassphrase, cold: wallet.isCold)
                     Text(verbatim: wallet.name).typeStyle(.body).foregroundStyle(Palette.ink).lineLimit(1)
                 }
-                subtotalText(subtotal)
+                subtotalText(subtotal, waiting: waiting)
                 stateLine(subtotal)
             }
             .padding(Space.sm)
@@ -340,8 +342,9 @@ struct AllWalletsHomeView: View {
     }
 
     @ViewBuilder
-    private func subtotalText(_ subtotal: WalletsAggregate.Subtotal) -> some View {
-        if subtotal.state == .loading || loader.reading == subtotal.id && !subtotal.state.hasBalance {
+    private func subtotalText(_ subtotal: WalletsAggregate.Subtotal, waiting: Bool) -> some View {
+        if subtotal.state == .loading || loader.reading == subtotal.id && !subtotal.state.hasBalance
+            || waiting && subtotal.state.hasBalance {
             SkeletonBar(width: 88, height: 14).padding(.vertical, 3)
         } else if subtotal.state.hasBalance {
             Text(hide ? Redaction.fiat : Fmt.value(shown(subtotal.total), unit: unit))
