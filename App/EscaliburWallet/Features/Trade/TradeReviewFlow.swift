@@ -396,7 +396,9 @@ struct TradeReviewFlow: View {
                     let wait = signsOnCold ? OneInchFinality.finalWaitMinutes(item.chain).high : OneInchFinality.waitMinutes(item.chain).high
                     LimitRenewalCenter.scheduleEditReminder(afterMinutes: cancelled || stage == .waitingCancel ? wait : 1)
                 }
-            case .active: LimitRenewalCenter.cancelEditReminder()
+            // Bug hunt M11 (17/12/2026): de volta ao app, o aviso so sai sem nenhuma troca pendente (de qualquer revisao ou do lote).
+            case .active:
+                if LimitReplacements.pendingAny(session.metadata.limitRenewals ?? []).isEmpty { LimitRenewalCenter.cancelEditReminder() }
             default: break
             }
         }

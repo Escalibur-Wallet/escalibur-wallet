@@ -93,10 +93,12 @@ final class LimitRenewalCenter {
 
     /// Ao travar e ao apagar tudo (`wallet` nil): nada da leitura de antes fica para a pergunta, e a leitura em curso nao
     /// grava. Ao remover uma carteira, so as vencidas dela saem (a leitura em curso ja confere se a carteira existe).
-    func forget(_ wallet: UUID? = nil) {
+    /// Bug hunt M3 (17/12/2026): o "Agora nao" da folha do fim do prazo (`postponed`, so os ids das vencidas) vale ate apagar
+    /// tudo (`erasing`) ou remover a carteira; antes, travar o esquecia, e a folha voltava a cada destravar.
+    func forget(_ wallet: UUID? = nil, erasing: Bool = false) {
         guard let wallet else {
             due = []
-            postponed = []
+            if erasing { postponed = [] }
             generation += 1
             // Auditoria do iOS de 17/12/2026: nenhum registro pronto fica na memoria com o app travado; a leitura seguinte, ao
             // destravar, o traz de volta. O "Agora nao" (`postponedReplacements`) vale enquanto o app estiver aberto, como
@@ -105,7 +107,9 @@ final class LimitRenewalCenter {
             askableIDs = []
             return
         }
+        let leaving = Set(due.filter { $0.record.walletID == wallet }.map(\.id))
         due.removeAll { $0.record.walletID == wallet }
+        postponed.subtract(leaving)
     }
 
     /// A ordem da lista com refazer ligado: a da CoW e a so da 1inch pelo id, a irma da 1inch de uma dupla pelo hash dela.

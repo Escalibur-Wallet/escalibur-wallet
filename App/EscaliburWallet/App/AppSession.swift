@@ -455,10 +455,10 @@ final class AppSession {
     /// mais nada (revisao da decima terceira passada; o Android ja esquecia ao travar).
     var onForget: ((UUID?) -> Void)?
 
-    private func forgetMemory(_ wallet: UUID? = nil) {
+    private func forgetMemory(_ wallet: UUID? = nil, erasing: Bool = false) {
         onForget?(wallet)
         ActivityFeed.shared.forget(wallet)
-        LimitRenewalCenter.shared.forget(wallet)
+        LimitRenewalCenter.shared.forget(wallet, erasing: erasing)
         // As ordens abertas lidas (pentest de 15/12/2026, D4): nada da fria ou da de passphrase fica na memoria depois de
         // travar, e a leitura em curso nao grava mais.
         if let wallet { OpenOrdersBook.shared.forget(wallet: wallet) } else { OpenOrdersBook.shared.forgetAll() }
@@ -1953,7 +1953,7 @@ final class AppSession {
         metadata = Metadata()
         coldTrail = ColdSessionTrail()
         persistedSelection = nil
-        forgetMemory()
+        forgetMemory(erasing: true)
         // O comeco espera atras de um fundo vazio ate as telas de cima da carteira sairem (`OnboardingGate`): a confirmacao
         // de remover fechando, a folha das carteiras, a folha do Face ID com o app inativo. Antes, a raiz trocava para o
         // comeco com tudo isso na tela, e ele aparecia montado em parte da tela por alguns segundos (iPhone do dono,

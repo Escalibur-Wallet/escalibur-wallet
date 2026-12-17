@@ -53,6 +53,11 @@ struct LimitRenewalPrompts: ViewModifier {
         session.selectedWallet?.isCold == true ? [] : readyAll
     }
 
+    /// Uma pergunta das trocas (a de uma, a do lote, o aviso) ou a tela do lote na frente.
+    private var replacementAsking: Bool {
+        readyReplacement != nil || readyBatch.count > 1 || batch != nil || !center.replacementNotices.isEmpty
+    }
+
     func body(content: Content) -> some View {
         content
             .alert(LimitReplacements.readyQuestion, isPresented: Binding(
@@ -66,7 +71,14 @@ struct LimitRenewalPrompts: ViewModifier {
                 let check = center.resumeCheck(record, session: session, portfolio: portfolio)?.0 ?? .unknown
                 if !check.blocks {
                     Button(check.needsConsent ? String(localized: "Criar mesmo assim") : String(localized: "Criar a ordem nova")) {
-                        reviewing = center.resumeItem(record, session: session, portfolio: portfolio)
+                        // Bug hunt M10 (17/12/2026): a revisao que nao abre (a moeda ou a conta que a carteira nao resolve agora)
+                        // nao deixa o toque sem efeito: a pergunta sai, com o motivo, e a troca fica no cartao da lista.
+                        if let item = center.resumeItem(record, session: session, portfolio: portfolio) {
+                            reviewing = item
+                        } else {
+                            center.postponedReplacements.insert(record.orderID)
+                            center.replacementNotices.append(String(localized: "Não deu para abrir a revisão desta ordem agora. Ela continua no cartão da lista de ordens."))
+                        }
                     }
                 }
                 Button(String(localized: "Desistir"), role: .destructive) {
@@ -92,7 +104,9 @@ struct LimitRenewalPrompts: ViewModifier {
             .fullScreenCover(item: $batch) { start in
                 RenewAllFlow(start: start) { batch = nil }
             }
-            .alert(String(localized: "A ordem nova não foi criada"), isPresented: Binding(
+            // Bug hunt L2 (17/12/2026): o aviso da CoW que fica (a 1inch refeita como gemea dela) nao diz "nao foi criada".
+            .alert(center.replacementNotices.first == RenewBatchDriver.keptCoW ? String(localized: "A ordem da CoW continua aberta")
+                   : String(localized: "A ordem nova não foi criada"), isPresented: Binding(
                 get: { !center.replacementNotices.isEmpty && readyReplacement == nil && readyBatch.count < 2 && reviewing == nil && batch == nil },
                 set: { if !$0, !center.replacementNotices.isEmpty { center.replacementNotices.removeFirst() } }
             )) {
@@ -101,10 +115,12 @@ struct LimitRenewalPrompts: ViewModifier {
                 Text(center.replacementNotices.first ?? "")
             }
             .sheet(isPresented: Binding(
-                get: { queued == nil && reviewing == nil && !pending.isEmpty },
+                // Bug hunt M4 (17/12/2026): a folha do fim do prazo espera as perguntas das trocas prontas (as duas nunca disputam a
+                // tela).
+                get: { queued == nil && reviewing == nil && !pending.isEmpty && !replacementAsking },
                 set: { shown in
                     // Arrastar para baixo: pergunta de novo so na proxima abertura.
-                    if !shown, queued == nil, reviewing == nil { center.postponed.formUnion(pending.map(\.id)) }
+                    if !shown, queued == nil, reviewing == nil, !replacementAsking { center.postponed.formUnion(pending.map(\.id)) }
                 }
             ), onDismiss: {
                 if let queued {

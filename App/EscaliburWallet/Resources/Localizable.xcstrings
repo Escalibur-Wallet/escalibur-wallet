@@ -37052,6 +37052,82 @@
         }
       }
     },
+    "A ordem da CoW continua aberta" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يبقى أمر CoW مفتوحًا"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die CoW-Order bleibt offen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The CoW order stays open"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La orden de CoW sigue abierta"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L'ordre CoW reste ouvert"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoW ऑर्डर खुला रहता है"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Order CoW tetap terbuka"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoWの注文は有効なままです"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoW 주문은 열린 상태로 유지됩니다"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoW emri açık kalıyor"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lệnh CoW vẫn mở"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CoW 订单保持有效"
+          }
+        }
+      }
+    },
     "A ordem da CoW desta linha só é cancelada depois de o cancelamento da 1inch confirmar na rede. Tente de novo em instantes." : {
       "localizations" : {
         "ar" : {
@@ -204197,6 +204273,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "没有成功。请在应用中查看。"
+          }
+        }
+      }
+    },
+    "Não deu para abrir a revisão desta ordem agora. Ela continua no cartão da lista de ordens." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعذّر فتح مراجعة هذا الأمر الآن. يبقى في بطاقة قائمة الأوامر."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Prüfung dieser Order lässt sich gerade nicht öffnen. Sie bleibt auf der Karte in der Orderliste."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not open the review for this order right now. It stays on the card in the orders list."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo abrir la revisión de esta orden ahora. Sigue en la tarjeta de la lista de órdenes."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d'ouvrir la vérification de cet ordre pour le moment. Il reste sur la carte de la liste des ordres."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस ऑर्डर की समीक्षा अभी नहीं खुल सकी। यह ऑर्डर सूची के कार्ड पर बना रहेगा।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tinjauan order ini tidak bisa dibuka sekarang. Order tetap ada di kartu daftar order."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この注文の確認画面を今は開けませんでした。注文一覧のカードに残ります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "지금은 이 주문의 검토를 열 수 없습니다. 주문 목록의 카드에 남아 있습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu emrin incelemesi şu anda açılamadı. Emir listesindeki kartta kalıyor."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hiện chưa mở được phần xem lại của lệnh này. Lệnh vẫn nằm trên thẻ trong danh sách lệnh."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂时无法打开此订单的确认页面。它仍保留在订单列表的卡片中。"
           }
         }
       }
