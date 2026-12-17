@@ -1485,6 +1485,13 @@ struct TradeReviewFlow: View {
             let sameSession: @Sendable () async -> Bool = {
                 await MainActor.run { session.phase == .unlocked && session.lockEpoch == sendEpoch }
             }
+            // Bug hunt L8 (17/12/2026): a base guardada com o cancelamento da 1inch, lida ANTES do envio (o envio a consome).
+            // A referencia de reserva abaixo (a resposta sem `oneInchCancels`) grava esta base, e nao nil: a troca de uma ordem
+            // da 1inch so segue com a base da prova.
+            var storedCancelBase: OneInchCancelBase?
+            if case .cancel(let order, _) = kind, order.venue == .oneInch {
+                storedCancelBase = await engine.oneInchCancelBase(plan: plan)
+            }
             let submission = try await engine.submit(signed, plan: plan, oneInchGate: {
                 await MainActor.run { () -> Bool in
                     session.whenUnlocked { $0.noteOneInchUsed(wallet: walletID, chain: chain) }
@@ -1535,7 +1542,7 @@ struct TradeReviewFlow: View {
             if case .cancel(let order, _) = kind, order.venue == .oneInch {
                 var sent = submission.oneInchCancels
                 if sent.isEmpty, let transaction = ids.last, let hash = Hex.decode(order.id), hash.count == 32 {
-                    sent = [OneInchCancelReference(orderHash: hash, transaction: transaction, base: nil)]
+                    sent = [OneInchCancelReference(orderHash: hash, transaction: transaction, base: storedCancelBase)]
                 }
                 oneInchCancelSent = sent
                 for reference in sent {
