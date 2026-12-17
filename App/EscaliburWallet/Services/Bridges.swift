@@ -45,11 +45,21 @@ final class BridgeCenter {
     }
 
     /// Le o andamento das pontes em curso. Chegada e reembolso conferidos ficam gravados.
+    ///
+    /// So as da carteira aberta, e como as outras leituras dela (auditoria de 17/12/2026, M-1, varredura): logo depois de uma
+    /// troca de ou para uma silenciosa, o primeiro pedido espera o intervalo (`WalletSwitchGap`); outra carteira escolhida ou o
+    /// travar no meio, nada mais sai (antes a leitura da anterior seguia ate a ultima ponte dela).
     func refresh(session: AppSession) async {
-        guard !checking, session.phase == .unlocked else { return }
+        guard !checking, session.phase == .unlocked, let wallet = session.selectedWallet else { return }
+        let pending = records(session).filter { $0.state == .pending }
+        guard !pending.isEmpty else { return }
         checking = true
         defer { checking = false }
-        for record in records(session) where record.state == .pending {
+        let stillWanted: @MainActor () -> Bool = { session.phase == .unlocked && session.selectedWallet?.id == wallet.id }
+        guard let pass = await WalletSwitchGap.shared.clear(for: wallet, stillWanted: stillWanted) else { return }
+        defer { WalletSwitchGap.shared.ended(pass) }
+        for record in pending {
+            guard !Task.isCancelled, stillWanted() else { return }
             guard let read = try? await BridgeEngine.shared.progress(record) else { continue }
             progress[record.id] = read
             switch read {

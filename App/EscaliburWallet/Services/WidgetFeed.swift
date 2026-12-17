@@ -55,11 +55,13 @@ final class WidgetFeed {
         else { return }
         let quote = await MarketService.shared.alertQuotes(ids: [coinID], currency: id)[coinID]
         // Sem o preco confirmado, so o ultimo ponto do grafico do CoinGecko serve: o da pool de DEX ou da OKX nunca vira o
-        // preco do widget (auditoria de 17/12/2026, B-L1).
-        let fallback = chart.source == .coingecko && !chart.isStale ? chart.points.last?.price : nil
+        // preco do widget (auditoria de 17/12/2026, B-L1). A linha segue a mesma regra (info a): so a do CoinGecko e de agora;
+        // a da pool, da OKX ou a antiga nao vai ao widget, que fica sem linha.
+        let trusted = chart.source == .coingecko && !chart.isStale
+        let fallback = trusted ? chart.points.last?.price : nil
         guard let price = quote?.price ?? fallback else { return }
         write(coinID: coinID, symbol: symbol, name: name, reason: reason, price: price,
-              change: quote?.change24h, points: chart.points, currency: currency, previous: previous)
+              change: quote?.change24h, points: trusted ? chart.points : [], currency: currency, previous: previous)
     }
 
     private func write(

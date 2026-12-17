@@ -1839,9 +1839,11 @@ final class AppSession {
     /// A carteira com passphrase vai abrir: a rodada do dia para, para as duas nao serem consultadas juntas, do mesmo IP (rodada 1
     /// da auditoria 8).
     /// `hidden`: quem abre e uma carteira com passphrase (ou a previa de uma), e entao nada e poupado. Sem dizer, vale a de
-    /// `keeping`; sem `keeping`, nada e poupado (rodada 5 da auditoria 8).
+    /// `keeping`; sem `keeping`, nada e poupado (rodada 5 da auditoria 8). Auditoria de 17/12/2026, M-1 (varredura): "silenciosa"
+    /// e a regra inteira (`silentWallet`: com passphrase, quente ou fria, e toda fria), e nao so a passphrase da quente; antes, a
+    /// primeira conferencia de uma recem-importada seguia com a fria aberta, e a de uma fria seguia com uma comum aberta.
     func pauseControlChecks(keeping: UUID? = nil, hidden: Bool? = nil) {
-        let hiding = hidden ?? keeping.flatMap { id in metadata.wallets.first { $0.id == id }?.hasPassphrase } ?? true
+        let hiding = hidden ?? keeping.flatMap { id in metadata.wallets.first { $0.id == id }?.silentWallet } ?? true
         controlSweep?.cancel()
         controlSweep = nil
         sweptWallet = nil
@@ -1852,7 +1854,7 @@ final class AppSession {
         for id in running where id != keeping {
             // A primeira conferencia da recem-importada (a disparada ao gravar) segue, salvo quando quem abre tem passphrase:
             // a de base nao sai junto com ela (rodadas 4 e 5 da auditoria 8).
-            if !hiding, firstChecks.contains(id), metadata.wallets.first(where: { $0.id == id })?.hasPassphrase == false { continue }
+            if !hiding, firstChecks.contains(id), metadata.wallets.first(where: { $0.id == id })?.silentWallet == false { continue }
             cancelControlChecks(of: id)
         }
     }
@@ -1931,9 +1933,9 @@ final class AppSession {
             // De ou para uma silenciosa, o primeiro pedido da rodada espera o intervalo da troca (`WalletSwitchGap`); a troca
             // no meio da espera cancela a rodada (`pauseControlChecks`), e nada sai.
             guard let wallet = self.metadata.wallets.first(where: { $0.id == id }),
-                  await WalletSwitchGap.shared.clear(for: wallet, stillWanted: { current() && !self.previewOpen && !self.othersChecking(id) })
+                  let pass = await WalletSwitchGap.shared.clear(for: wallet, stillWanted: { current() && !self.previewOpen && !self.othersChecking(id) })
             else { return }
-            defer { WalletSwitchGap.shared.ended(id) }
+            defer { WalletSwitchGap.shared.ended(pass) }
             _ = await self.checkTronControl(id).value
             guard current() else { return }
             _ = await self.checkForeignControl(id).value

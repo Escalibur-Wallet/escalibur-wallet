@@ -588,10 +588,10 @@ final class LimitRenewalCenter {
         }
         // De ou para uma silenciosa, o primeiro pedido espera o intervalo da troca (`WalletSwitchGap`); outra carteira escolhida
         // no meio (ou o travar) cancela a leitura (`cancelReads`), e nada sai.
-        guard await WalletSwitchGap.shared.clear(for: wallet, stillWanted: {
+        guard let pass = await WalletSwitchGap.shared.clear(for: wallet, stillWanted: {
             session.phase == .unlocked && session.selectedWallet?.id == wallet.id
         }) else { return }
-        defer { WalletSwitchGap.shared.ended(wallet.id) }
+        defer { WalletSwitchGap.shared.ended(pass) }
         // M3 e M1 das ordens (revisao final de 08/12/2026): a prova e o id da ordem nova. Com o id tentado anotado antes do
         // envio, quem responde e a rede (`orderPresence`); sem ele, a ordem aberta igual, contra as ordens da rede do registro
         // LIDAS AGORA (antes vinha a lista em memoria da tela de ordens, vazia na abertura do app). Sem resposta, espera.
@@ -909,11 +909,11 @@ final class LimitRenewalCenter {
         // (`cancelReads`) para a leitura na hora, e a resposta que ainda chegar nao vira pergunta (a geracao mudou).
         var results: [Int: LimitRenewalLeft] = [:]
         if !jobs.isEmpty {
-            guard await WalletSwitchGap.shared.clear(for: wallet, stillWanted: {
+            guard let pass = await WalletSwitchGap.shared.clear(for: wallet, stillWanted: {
                 self.generation == mine && session.phase == .unlocked && session.selectedWallet?.id == wallet.id
             }) else { return }
             // Em toda saida deste bloco (auditoria de 17/12/2026, L1).
-            defer { WalletSwitchGap.shared.ended(wallet.id) }
+            defer { WalletSwitchGap.shared.ended(pass) }
             let reading = Task {
                 await withTaskGroup(of: (Int, LimitRenewalLeft).self) { group in
                     var queue = jobs.makeIterator()

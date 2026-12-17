@@ -374,8 +374,8 @@ final class Portfolio {
         guard let wallet else { return }
         // Os precos por contrato levam os tokens desta carteira: logo depois de uma troca de ou para uma silenciosa, so depois do
         // intervalo (`WalletSwitchGap`).
-        guard await WalletSwitchGap.shared.clear(for: wallet, stillWanted: { self.walletID == wallet.id }) else { return }
-        defer { WalletSwitchGap.shared.ended(wallet.id) }
+        guard let pass = await WalletSwitchGap.shared.clear(for: wallet, stillWanted: { self.walletID == wallet.id }) else { return }
+        defer { WalletSwitchGap.shared.ended(pass) }
         let base = session.metadata.settings.currency
         let ids = Set(Chain.all.map(\.coingeckoID) + TokenRegistry.tokens.compactMap(\.coingeckoID))
         if !loading { startPriceWait() }
@@ -555,13 +555,13 @@ final class Portfolio {
             await saveLogos(session: session)
             // Logo depois de trocar de ou para uma carteira silenciosa, o primeiro pedido espera o intervalo (`WalletSwitchGap`,
             // ate 1,5 s); a tela fica com o saldo guardado e o carregando de sempre. Parada no meio (`cancelRead`): nada sai.
-            let cleared = await WalletSwitchGap.shared.clear(for: wallet, stillWanted: {
+            let pass = await WalletSwitchGap.shared.clear(for: wallet, stillWanted: {
                 self.walletID == wallet.id && generation == self.readGeneration
             })
             // Auditoria de 17/12/2026, L1: a leitura que saiu diz `ended` em toda saida, a parada no meio tambem, com a fila de
             // nonces la dentro; o intervalo da troca conta do fim dela.
-            defer { if cleared { WalletSwitchGap.shared.ended(wallet.id) } }
-            if cleared {
+            defer { WalletSwitchGap.shared.ended(pass) }
+            if pass != nil {
                 await read(wallet, session: session, force: force)
                 while pendingRefresh, walletID == wallet.id, !Task.isCancelled {
                     pendingRefresh = false

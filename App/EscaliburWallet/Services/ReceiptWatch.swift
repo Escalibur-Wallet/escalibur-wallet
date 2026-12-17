@@ -151,6 +151,11 @@ actor ReceiptWatchCenter {
 
     /// Liga com as contas de agora. A primeira leitura so marca o saldo de partida: ligar
     /// nao avisa do que ja estava na carteira.
+    ///
+    /// A primeira leitura, a que marca o saldo de partida, segue por baixo e e de quem liga (auditoria de 17/12/2026, M-1): ela
+    /// manda os enderecos de todas as carteiras do aviso, e com uma carteira silenciosa aberta fica para a proxima vez (a
+    /// primeira leitura que vier so marca a partida, do mesmo jeito). Esperando por ela, o "Ligar o aviso" ficava carregando o
+    /// tempo de ler todas as redes (visto pelo dono, 16/10/2026).
     func enable(accounts: [ReceiptWatchFile.Account]) async {
         update { file in
             file.enabled = true
@@ -159,10 +164,6 @@ actor ReceiptWatchCenter {
             file.seen = [:]
             file.addressSeen = [:]
         }
-        // A primeira leitura, a que marca o saldo de partida, segue por baixo: esperando por
-        // ela, o "Ligar o aviso" ficava carregando o tempo de ler todas as redes (visto pelo
-        // dono, 16/10/2026).
-        Task { await check(force: true) }
     }
 
     /// Desliga e apaga: os enderecos nao ficam no aparelho sem uso.
@@ -227,6 +228,9 @@ actor ReceiptWatchCenter {
                 // que o saldo ja esta na carteira (pentest de 14/10/2026, M1; revisoes de 23/10/2026).
                 group.addTask {
                     try? await Task.sleep(for: .milliseconds((try? SecureRandom.index(below: Self.maxJitterMilliseconds + 1)) ?? 0))
+                    // A conferencia com o app na frente cancelada no meio (outra carteira escolhida, o travar; auditoria de
+                    // 17/12/2026, M-1): a rede que ainda esperava a vez nao pede nada.
+                    guard !Task.isCancelled else { return (account, nil) }
                     return (account, try? await BalanceService.shared.receiptBalance(
                         chain: chain, addresses: account.addresses, salt: salt, seen: seen, seenAddresses: seenAddresses
                     ))
@@ -237,6 +241,8 @@ actor ReceiptWatchCenter {
             return out
         }
 
+        // Cancelada antes de qualquer resposta: nada a gravar, e a proxima conferencia nao espera o intervalo por ela.
+        if Task.isCancelled, balances.isEmpty { return }
         var value = file()
         guard value.enabled else { return }
         let events = Self.compare(balances, seen: &value.seen)

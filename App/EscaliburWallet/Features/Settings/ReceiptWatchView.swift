@@ -164,6 +164,9 @@ struct ReceiptWatchView: View {
             // O valor e a moeda comecam desligados: a tela bloqueada so diz que entrou moeda, e o
             // dono liga se quiser (pedido do dono, 02/11/2026).
             await ReceiptWatchCenter.shared.enable(accounts: accounts)
+            // A primeira leitura (a que marca o saldo de partida) segue por baixo, so com uma carteira comum aberta e pelo
+            // intervalo da troca (auditoria de 17/12/2026, M-1).
+            ReceiptForegroundCheck.run(session: session, force: true)
             file = await ReceiptWatchCenter.shared.file()
         }
     }

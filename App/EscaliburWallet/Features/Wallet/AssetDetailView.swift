@@ -825,8 +825,8 @@ struct MarketChartSection: View {
                 chartFromPool = true
             }
             // A ultima moeda aberta vira a dos widgets, com a linha que acabou de chegar: so a do CoinGecko (a da pool de DEX
-            // ou da OKX nao vira o preco do widget, auditoria de 17/12/2026, B-L1).
-            if range == .day, snapshot.source == .coingecko, !(walletContext && session.selectedWallet?.isCold == true),
+            // ou da OKX nao vira o preco do widget, auditoria de 17/12/2026, B-L1), e de agora (a antiga tambem nao, info a).
+            if range == .day, snapshot.source == .coingecko, !snapshot.isStale, !(walletContext && session.selectedWallet?.isCold == true),
                let fiat = Fmt.Currency(rawValue: currency.uppercased()) {
                 WidgetFeed.shared.viewed(coinID: coingeckoID, symbol: symbol, name: name, points: snapshot.points,
                                          price: livePrice, change: liveChange, currency: fiat)

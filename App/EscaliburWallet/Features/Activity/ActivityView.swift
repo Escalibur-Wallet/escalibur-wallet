@@ -144,8 +144,8 @@ final class ActivityFeed {
         defer { if generation == mine { loading = false; remaining = 0 } }
         // Logo depois de trocar de ou para uma carteira silenciosa, o primeiro pedido espera o intervalo (`WalletSwitchGap`, ate
         // 1,5 s), com a lista guardada e o carregando de sempre na tela. Parada no meio (`cancelRead`): nada sai.
-        guard await WalletSwitchGap.shared.clear(for: wallet, stillWanted: { self.generation == mine }) else { return }
-        defer { WalletSwitchGap.shared.ended(wallet.id) }
+        guard let pass = await WalletSwitchGap.shared.clear(for: wallet, stillWanted: { self.generation == mine }) else { return }
+        defer { WalletSwitchGap.shared.ended(pass) }
         // Os envios sem resposta desta carteira perguntam a rede a cada leitura: o que confirmou ou falhou sai de
         // "Pendentes" e libera a conta sem o dono ter de abrir outro envio.
         if session.metadata.unsureSends?.contains(where: { $0.wallet == wallet.id }) == true {
@@ -1215,8 +1215,8 @@ struct ActivityDetailView: View {
         let result = await Self.verification(entry: entry, wallet: wallet, walletID: walletID, selected: session.selectedWallet?.id,
                                              started: { check = .checking }) { chain, owner, contract in
             // Logo depois de uma troca de ou para uma silenciosa, so depois do intervalo (`WalletSwitchGap`).
-            guard let open = wallet, await WalletSwitchGap.shared.clear(for: open) else { return nil }
-            defer { WalletSwitchGap.shared.ended(open.id) }
+            guard let open = wallet, let pass = await WalletSwitchGap.shared.clear(for: open) else { return nil }
+            defer { WalletSwitchGap.shared.ended(pass) }
             return await Task {
                 try? await EVMReader.shared.verifyIncoming(chain: chain, hash: entry.hash, owner: owner, contract: contract, amount: entry.amount)
             }.value
