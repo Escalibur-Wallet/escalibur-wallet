@@ -1872,7 +1872,8 @@ struct EVMTightMinimumFailure: Error {
                 let steps = LimitSubmitSteps(total: LimitSubmitSteps.total(prerequisites: prerequisites, books: 1), report: progress)
                 // A gemea criada depois de uma ordem que ja esta so na 1inch: lido antes do envio, que tira a ordem do registro.
                 let twinOfOneInch = await services.pendingOrders.entry(plan.id)?.twinOfOneInch
-                let uid = try await submitLimitOrder(signed, plan: plan, steps: steps, send: (.sending, steps.total), stop: stop)
+                let uid = try await submitLimitOrder(signed, plan: plan, steps: steps, send: (.sending, steps.total), stop: stop,
+                                                     stillSameSession: stillSameSession)
                 // A CoW aceitou: o registro das gemeas liga a ordem nova a da 1inch (o app o grava, `TradeSubmission.twin`).
                 let twin = twinOfOneInch.flatMap { record in
                     record.order.map { Self.twin(cowUID: uid, oneInch: $0, oneInchHash: record.orderHash, walletID: plan.walletID, chain: chain) }
@@ -1974,7 +1975,7 @@ struct EVMTightMinimumFailure: Error {
     /// `submitOneInchOrder`, antes da CoW). A ordem que ja foi (ou pode ter ido) a CoW nunca para por ele.
     func submitLimitOrder(_ signed: [SignedTransaction], plan: SigningPlan, steps: LimitSubmitSteps = .silent,
                           send: (step: LimitSubmitProgress.Step, index: Int) = (.sending, 1), confirmedNow: Bool = false,
-                          stop: LimitSubmitStop? = nil) async throws -> String {
+                          stop: LimitSubmitStop? = nil, stillSameSession: (@Sendable () async -> Bool)? = nil) async throws -> String {
         guard let entry = await services.pendingOrders.entry(plan.id) else {
             // Auditoria de 17/12/2026, H2: o plano que venceu sem nada enviado (a entrada so fica viva sem envio, e com qualquer
             // envio ate o validTo) e a recusa certa: nada saiu do aparelho, e o lote segue para as outras. So a entrada tirada por
@@ -2056,6 +2057,12 @@ struct EVMTightMinimumFailure: Error {
                 throw TradeSubmissionUncertain(detail: EVMEngineMessages.cowRejection(type), notes: uncertainSigned, signedOrder: signedOrder)
             }
             await services.pendingOrders.markAppDataDone(plan.id)
+        }
+        // Auditoria 2 de 17/12/2026, item 3: a ordem so da CoW (sem transacao antes) do lote sai ao mesmo tempo que outras; a
+        // sessao que assinou e conferida aqui, logo antes do envio ao livro (como o F2 da 1inch), e nao so antes da chamada:
+        // o app que travou enquanto as outras saiam nao envia esta. Nada saiu do aparelho; a entrada fica (o reenvio confere).
+        if prerequisites.isEmpty, let stillSameSession, !(await stillSameSession()) {
+            throw TradeRefusedForSure(reason: RenewBatchDriver.lockedCreate, sessionChanged: true)
         }
         await services.pendingOrders.markOrderSent(plan.id)
         let uid: [UInt8]

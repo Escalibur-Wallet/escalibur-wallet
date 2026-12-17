@@ -118,4 +118,8 @@ public actor OneInchRateLimiter {
 
     /// So para os testes: o ritmo esta pela metade agora?
     func isSlow() -> Bool { slowUntil.map { clock() < $0 } ?? false }
+
+    /// Auditoria 2 de 17/12/2026, item 2: a 1inch respondeu 429 ha menos de `backoffTime` (a chave e uma so para todos os
+    /// usuarios do app, e outros podem esgota-la): a tela do lote diz "A 1inch está limitando as chamadas agora".
+    public func limitedNow() -> Bool { isSlow() }
 }

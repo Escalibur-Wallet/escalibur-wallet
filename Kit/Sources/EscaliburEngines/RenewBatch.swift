@@ -425,6 +425,9 @@ public struct RenewCreatePlans: Sendable {
     /// Auditoria de 17/12/2026, M5: as que nao couberam no tempo da montagem (`RenewBatchComposer.assemblyBudget`): ficam para a
     /// confirmacao seguinte, sem recusa (o condutor as devolve em `RenewCreatePrep.remaining` / `remainingExtras`).
     public var deferred: [RenewCreate] = []
+    /// Auditoria 2 de 17/12/2026, item 2: linhas da 1inch ficaram em `deferred` porque a 1inch respondeu 429 (a chave esgotada
+    /// por outros usuarios): a tela diz `RenewWaitReason.oneInchRateLimited`.
+    public var rateLimited = false
     public init(planned: [RenewPlannedCreate], refused: [RenewRefusedCreate], deferred: [RenewCreate] = []) {
         self.planned = planned
         self.refused = refused
@@ -495,20 +498,49 @@ public enum RenewBatchComposer {
         let replacedAll = active.compactMap(\.replacesCoW)
         let storedSlots = knownSlots.union(oneInchRecords.filter { $0.chainID == network.chain.id }.map(\.slot))
         var deferred: [RenewCreate] = []
+        var rateLimited = false
+        var montadas = Set<String>()
         var failedRounds = 0
         while failedRounds < maxRounds {
-            let round = await planRound(active, network: network, engine: engine, walletID: walletID, cowCancels: cowCancels,
+            let reads = OneInchRoundReads()
+            var round = await planRound(active, network: network, engine: engine, walletID: walletID, cowCancels: cowCancels,
                                         oneInchCancels: oneInchCancels, nonceQueue: nonceQueue, oneInchRecords: oneInchRecords,
-                                        backgroundWatch: backgroundWatch, replacedAll: replacedAll, storedSlots: storedSlots)
+                                        backgroundWatch: backgroundWatch, replacedAll: replacedAll, storedSlots: storedSlots, reads: reads,
+                                        keep: montadas)
+            // Auditoria 2 de 17/12/2026, item 2: a 1inch respondeu 429 nesta volta (a chave e uma so para todos os usuarios, e
+            // outros podem esgota-la no meio da rodada). As linhas da 1inch que falharam nesta volta nao sao recusadas: ficam
+            // para a confirmacao seguinte (`deferred`, que o condutor devolve em `remaining`), e a tela diz por que
+            // (`RenewCreatePrep.waitReason`). Nada delas foi assinado nem enviado. Conservador: a linha da 1inch que falhou por
+            // outro motivo na mesma volta tambem espera (a volta seguinte a recusa, se o motivo continuar).
+            if await reads.rateLimited {
+                // Todas as da 1inch que esta volta nao montou (as que falharam e as que nem comecaram porque uma primeira falhou):
+                // uma volta nova por linha so gastaria mais da chave esgotada.
+                let planned = Set(round.planned.map(\.create.rowID))
+                let already = Set(round.deferred.map(\.rowID))
+                let limited = active.filter { $0.venue != .cow && !planned.contains($0.rowID) && !already.contains($0.rowID) }
+                if !limited.isEmpty {
+                    let ids = Set(limited.map(\.rowID))
+                    round.failed.removeAll { ids.contains($0.0.rowID) }
+                    round.deferred += limited
+                    rateLimited = true
+                }
+            }
             var failed = round.failed
             // M5: as que passaram do prazo ficam para a confirmacao seguinte; a volta e montada de novo sem elas (as somas das
             // autorizacoes das primeiras contavam com elas). Nao conta como volta recusada: cada uma tira pelo menos uma ordem.
-            if failed.isEmpty, !round.deferred.isEmpty {
+            // Item 2 (17/12/2026): as que ficam saem da volta mesmo com recusas nela (antes, so sem recusa).
+            if !round.deferred.isEmpty {
+                // Item 1 (17/12/2026): as que esta volta ja montou entram na volta seguinte mesmo passado o prazo (as leituras
+                // delas estao guardadas: a taxa no guardado do lote); antes, a volta seguinte adiava tambem todas elas, e so as
+                // primeiras de cada token ficavam no bloco.
+                montadas = Set(round.planned.map(\.create.rowID))
                 let later = Set(round.deferred.map(\.rowID))
                 deferred += round.deferred
                 active.removeAll { later.contains($0.rowID) }
-                if active.isEmpty { break }
-                continue
+                if failed.isEmpty {
+                    if active.isEmpty { break }
+                    continue
+                }
             }
             failedRounds += 1
             if failed.isEmpty {
@@ -518,7 +550,11 @@ public enum RenewBatchComposer {
                     if let uid = planned.cowUID, !uids.insert(uid).inserted { failed.append((planned.create, duplicateUID)) }
                     if let slot = planned.oneInchSlot, !slots.insert(slot).inserted { failed.append((planned.create, duplicateUID)) }
                 }
-                if failed.isEmpty { return RenewCreatePlans(planned: round.planned, refused: refused, deferred: deferred) }
+                if failed.isEmpty {
+                    var plans = RenewCreatePlans(planned: round.planned, refused: refused, deferred: deferred)
+                    plans.rateLimited = rateLimited
+                    return plans
+                }
             }
             let gone = Set(failed.map(\.0.rowID))
             refused += failed.map { RenewRefusedCreate(create: $0.0, reason: $0.1) }
@@ -527,7 +563,9 @@ public enum RenewBatchComposer {
         }
         // As voltas acabaram com recusas: nada desta rede e montado (as somas da ultima volta nao fecham). Cada uma diz por que.
         refused += active.map { RenewRefusedCreate(create: $0, reason: tooManyRounds) }
-        return RenewCreatePlans(planned: [], refused: refused, deferred: deferred)
+        var plans = RenewCreatePlans(planned: [], refused: refused, deferred: deferred)
+        plans.rateLimited = rateLimited
+        return plans
     }
 
     private struct Round {
@@ -539,7 +577,8 @@ public enum RenewBatchComposer {
     private static func planRound(_ creates: [RenewCreate], network: RenewBatchNetworkPlan, engine: any TradeEngine, walletID: UUID,
                                   cowCancels: [String: CoWCancelReference], oneInchCancels: [String: OneInchCancelReference],
                                   nonceQueue: PendingNonceQueue?, oneInchRecords: [OneInchOrderRecord], backgroundWatch: Bool,
-                                  replacedAll: [String], storedSlots: Set<UInt64>) async -> Round {
+                                  replacedAll: [String], storedSlots: Set<UInt64>, reads: OneInchRoundReads,
+                                  keep: Set<String> = []) async -> Round {
         func usesCoW(_ create: RenewCreate) -> Bool { create.venue != .oneInch }
         func usesOneInch(_ create: RenewCreate) -> Bool { create.venue != .cow }
         // As somas das OUTRAS ordens novas por token e spender.
@@ -549,8 +588,7 @@ public enum RenewBatchComposer {
             if usesOneInch(create) { oneTotal[create.sell.id] = (oneTotal[create.sell.id] ?? 0) + create.amountIn }
         }
         // As leituras da 1inch desta volta, uma vez para todas as ordens dela (15/12/2026): a lista das abertas do dono (antes,
-        // uma por ordem) e a taxa de cada pergunta igual. Volta nova, leituras novas.
-        let reads = OneInchRoundReads()
+        // uma por ordem) e a taxa de cada pergunta igual. Volta nova, leituras novas (`reads`, uma por volta, de quem chama).
         var cowCovered = Set<String>(), oneCovered = Set<String>()
         var firsts: [(RenewCreate, cowCovered: Bool, oneCovered: Bool)] = []
         var rest: [RenewCreate] = []
@@ -646,8 +684,9 @@ public enum RenewBatchComposer {
         let requests = rest.map { request($0, batch($0, cowCovered: true, oneCovered: true, ahead: ahead, slots: slots)) }
         // M5: passado o prazo da montagem, a que ainda nao comecou nao e montada (fica para a confirmacao seguinte).
         let deadline = assemblyDeadline
+        let restIDs = rest.map(\.rowID)
         let results = (try? await OrderedReads.run(count: rest.count, width: width) { index -> Result<SigningPlan, RenewPlanFailure>? in
-            if let deadline, Date() >= deadline { return nil }
+            if let deadline, Date() >= deadline, !keep.contains(restIDs[index]) { return nil }
             guard let request = requests[index] else { return .failure(RenewPlanFailure(message: missingProof)) }
             do { return .success(try await engine.planLimitOrder(request)) } catch {
                 return .failure(RenewPlanFailure(message: error.localizedDescription))
@@ -725,13 +764,25 @@ actor OneInchRoundReads {
 
     func openOrders(owner: EVMAddress, chain: Chain, read: @escaping @Sendable () async throws -> OneInchOrderList) async throws -> OneInchOrderList {
         let key = "\(chain.id)|\(Hex.encode(owner.bytes))"
-        let task = lists[key] ?? Task { try await read() }
+        // Auditoria 2 de 17/12/2026, item 2: a lista e a leitura de que todas as ordens da 1inch da volta dependem. Um 429 (a
+        // chave esgotada por outros usuarios) tem UMA nova tentativa, `listRetryPause` depois, se o prazo da montagem deixa.
+        let deadline = RenewBatchComposer.assemblyDeadline
+        let task = lists[key] ?? Task {
+            do { return try await read() } catch where RenewWaitReason.isRateLimit(error) {
+                guard deadline.map({ Date().addingTimeInterval(Self.listRetryPause) < $0 }) ?? true else { throw error }
+                try await Task.sleep(nanoseconds: UInt64(Self.listRetryPause * 1_000_000_000))
+                return try await read()
+            }
+        }
         lists[key] = task
         do { return try await task.value } catch {
             if lists[key] == task { lists[key] = nil }
+            if RenewWaitReason.isRateLimit(error) { rateLimited = true }
             throw error
         }
     }
+
+    static let listRetryPause: TimeInterval = 3
 
     /// FIX 9b (17/12/2026): a lista da CoW do dono (`openOrders`) e a soma aberta por token (`openSellTotal`), uma vez por volta,
     /// pela mesma razao da lista da 1inch acima: nada da volta foi enviado, e as outras ordens novas entram pelas somas do lote.
@@ -778,17 +829,74 @@ actor OneInchRoundReads {
                   read: @escaping @Sendable () async throws -> OneInchFeeTerms) async throws -> OneInchFeeTerms {
         let key = [chain.id, Hex.encode(makerAsset.bytes), Hex.encode(takerAsset.bytes), making.decimalString, taking.decimalString]
             .joined(separator: "|")
-        if let cache, let kept = await cache.terms(key) { return kept }
-        let task = fees[key] ?? Task { try await read() }
-        fees[key] = task
+        // Auditoria 2 de 17/12/2026, item 1: com o guardado do lote, a pergunta passa por ele (a resposta guardada, ou o pedido
+        // ja em curso para a mesma pergunta, o do aquecimento inclusive: nunca dois pedidos iguais).
         do {
-            let terms = try await task.value
-            await cache?.keep(terms, for: key)
-            return terms
+            if let cache { return try await cache.value(key, read: read) }
+            let task = fees[key] ?? Task { try await read() }
+            fees[key] = task
+            do {
+                return try await task.value
+            } catch {
+                if fees[key] == task { fees[key] = nil }
+                throw error
+            }
         } catch {
-            if fees[key] == task { fees[key] = nil }
+            if RenewWaitReason.isRateLimit(error) { rateLimited = true }
             throw error
         }
+    }
+
+    /// Auditoria 2 de 17/12/2026, item 2: a 1inch respondeu 429 a uma leitura desta volta (a chave e uma so para todos os
+    /// usuarios: outros podem esgota-la no meio da rodada). As ordens da 1inch que falharam nesta volta ficam para a
+    /// confirmacao seguinte, sem recusa (`RenewBatchComposer.planRound`).
+    private(set) var rateLimited = false
+    func noteRateLimited() { rateLimited = true }
+}
+
+/// Auditoria 2 de 17/12/2026, item 2: o motivo de uma espera que a tela mostra. A chave da 1inch e uma so para todos os
+/// usuarios do app (60 pedidos por minuto no plano publicado): quando OUTROS a esgotam no meio da rodada, a 1inch responde 429
+/// e as linhas esperam (nunca saem do lote, nunca vao duas vezes: a presenca e lida antes de qualquer reenvio).
+public enum RenewWaitReason: String, Sendable, Equatable {
+    case oneInchRateLimited
+
+    /// O texto da tela (pt-BR, chave do catalogo).
+    public var text: String {
+        switch self {
+        case .oneInchRateLimited: return RenewWaitReason.oneInchRateLimitedText
+        }
+    }
+
+    public static let oneInchRateLimitedText = kitText("A 1inch está limitando as chamadas agora. As ordens esperam aqui e seguem sozinhas quando ela liberar.")
+
+    /// A falha e o 429 (o da 1inch, ou o do orcamento deste aparelho, `OneInchRateLimiter`)?
+    public static func isRateLimit(_ error: any Error) -> Bool {
+        switch error {
+        case HTTPClient.Failure.status(429): return true
+        case let refusal as HTTPClient.Refusal: return refusal.status == 429
+        case OneInchClientError.rejected(429, _): return true
+        case let refused as TradeRefusedForSure: return refused.rateLimited
+        default: return false
+        }
+    }
+}
+
+/// Auditoria 2 de 17/12/2026, item 1: o aquecimento dos termos da taxa da 1inch de uma rodada (`RenewBatchDriver.warmCreates`).
+public struct RenewFeeWarmth: Sendable, Equatable {
+    /// As perguntas diferentes (rede, par, valores) das linhas da 1inch.
+    public var asked = 0
+    /// As que ja estao guardadas para a rodada (respondidas agora ou antes).
+    public var kept = 0
+    /// Alguma respondeu 429 (a chave esgotada por outros): a tela diz `RenewWaitReason.oneInchRateLimited`.
+    public var rateLimited = false
+    public init(asked: Int = 0, kept: Int = 0, rateLimited: Bool = false) {
+        self.asked = asked
+        self.kept = kept
+        self.rateLimited = rateLimited
+    }
+    public var left: Int { max(0, asked - kept) }
+    static func + (a: RenewFeeWarmth, b: RenewFeeWarmth) -> RenewFeeWarmth {
+        RenewFeeWarmth(asked: a.asked + b.asked, kept: a.kept + b.kept, rateLimited: a.rateLimited || b.rateLimited)
     }
 }
 
@@ -796,11 +904,21 @@ actor OneInchRoundReads {
 /// as montagens do mesmo lote. Os termos ainda sao conferidos contra as constantes compiladas a cada montagem
 /// (`OneInchClient.feeTerms` so devolve os conferidos); se a 1inch os mudar nesse meio, ela recusa a ordem no envio, com
 /// certeza, e a linha fica para a retomada.
+///
+/// Auditoria 2 de 17/12/2026, item 1 (pedido do dono: "100 ordens, um toque"): os termos sao lidos ANTES do toque, durante a
+/// revisao do cancelamento e a espera das provas (`RenewBatchDriver.warmCreates`), e guardados pela rodada inteira
+/// (`lifetime`, 30 min: a vida do condutor, como `readyReuse`). A chave continua a pergunta exata (rede, par E valores): a API
+/// recebe os valores (`makerAmount`, `takerAmount`, como o SDK da 1inch, `getFeeParams`), e nada publicado diz que os termos
+/// nao dependem deles. O risco de guardar: a 1inch mudar os termos dentro da rodada. A ordem sai com os termos guardados (os
+/// que foram assinados), a 1inch a recusa no envio com certeza (4xx), e a linha fica para a retomada; os termos entram nos fatos
+/// da revisao (`RenewBatchDriver.reviewFacts`, "ext:"), e uma remontagem com termos novos e revisao nova (`changedSinceShown`).
 public actor OneInchFeeCache {
-    public static let lifetime: TimeInterval = 10 * 60
+    public static let lifetime: TimeInterval = 30 * 60
     @TaskLocal public static var current: OneInchFeeCache?
 
     private var entries: [String: (OneInchFeeTerms, Date)] = [:]
+    /// A pergunta em curso (o aquecimento e a montagem juntos fazem um pedido so).
+    private var running: [String: Task<OneInchFeeTerms, any Error>] = [:]
     private let now: @Sendable () -> Date
 
     public init(now: @escaping @Sendable () -> Date = { Date() }) { self.now = now }
@@ -815,6 +933,23 @@ public actor OneInchFeeCache {
     }
 
     func keep(_ terms: OneInchFeeTerms, for key: String) { entries[key] = (terms, now()) }
+
+    /// A resposta guardada, a do pedido em curso para a mesma pergunta, ou um pedido novo (guardado se der certo). A falha nao
+    /// fica: quem pergunta depois pergunta de novo.
+    func value(_ key: String, read: @escaping @Sendable () async throws -> OneInchFeeTerms) async throws -> OneInchFeeTerms {
+        if let kept = terms(key) { return kept }
+        let task = running[key] ?? Task { try await read() }
+        running[key] = task
+        do {
+            let terms = try await task.value
+            if running[key] == task { running[key] = nil }
+            keep(terms, for: key)
+            return terms
+        } catch {
+            if running[key] == task { running[key] = nil }
+            throw error
+        }
+    }
 }
 
 extension OneInchRoundReads: Equatable {
@@ -877,50 +1012,162 @@ public enum RenewSendAttempt: Sendable, Equatable {
 }
 
 public enum RenewBatchSender {
+    /// As esperas curtas do 429 antes da regra da paciencia (`rateLimitPatience`): a primeira de `rateLimitWait`, dobrando.
+    /// Auditoria 2 de 17/12/2026, item 2: eram o teto (3 esperas, ~14 s), e o lote parava quando OUTROS usuarios esgotavam a
+    /// chave da 1inch por um minuto. Agora o teto e o tempo (`rateLimitPatience`); este numero fica para quem o le.
     public static let rateLimitRetries = 3
     public static let rateLimitWait: Duration = .seconds(2)
-    /// O intervalo entre dois envios ao mesmo livro (a 1inch corta rajadas).
+    /// Item 2: quanto o lote espera a 1inch liberar a chave (o 429 seguido), com esperas que dobram ate `rateLimitMaxWait`.
+    /// Passado isso, a ordem e as seguintes ficam para a retomada (`notTried`), sem envio novo.
+    public static let rateLimitPatience: Duration = .seconds(600)
+    public static let rateLimitMaxWait: Duration = .seconds(60)
+    /// O intervalo entre dois envios ao mesmo livro (a 1inch corta rajadas), em cada trilho.
     public static let spacing: Duration = .milliseconds(400)
+    /// Auditoria 2 de 17/12/2026, item 3: quantas ordens so da CoW (sem transacao) saem ao mesmo tempo. A CoW nao tem o limite
+    /// da chave dividida; a 1inch continua uma de cada vez no trilho dela.
+    public static let cowWidth = 4
 
-    /// Envia `count` ordens, na ordem. `attempted`: as que uma rodada anterior ja tentou (gravadas em
+    /// Envia `count` ordens. `attempted`: as que uma rodada anterior ja tentou (gravadas em
     /// `LimitRenewal.Replacement.attemptedOrderIDs` antes de enviar): cada uma so vai de novo depois de `present` dizer que
     /// ela nao esta no livro (`.some(nil)`). Esta (`.some(ids)`): conta como enviada, sem enviar. Sem resposta (`nil`):
-    /// incerta, e o envio para. O mesmo antes de cada
-    /// nova tentativa depois de um 429, com no maximo `rateLimitRetries` esperas que dobram. Retomar e idempotente: a ordem que
-    /// ja esta no livro nunca e enviada de novo.
+    /// incerta, e o envio para. O mesmo antes de cada nova tentativa depois de um 429. Retomar e idempotente: a ordem que ja
+    /// esta no livro nunca e enviada de novo.
+    ///
+    /// Item 2 (17/12/2026): o 429 espera e tenta de novo, conferindo a presenca antes, ate `rateLimitPatience`; a conferencia
+    /// sem resposta DEPOIS de um 429 (a chave esgotada tambem para as leituras) espera tambem, e nunca reenvia sem "nao esta".
+    /// `limited(index, true)` quando a ordem comeca a esperar a 1inch, `(index, false)` quando volta a andar (so para a tela).
+    ///
+    /// Item 3 (17/12/2026): as ordens em `parallel` (so da CoW, sem transacao) vao num trilho proprio, ate `width` ao mesmo
+    /// tempo, depois de TODAS as de `before` terminarem (as que levam as autorizacoes de que elas dependem); as outras vao uma a
+    /// uma, na ordem, no trilho delas, ao mesmo tempo que o da CoW. Qualquer parada (incerta, travada, 429 alem da paciencia)
+    /// para os dois trilhos: nenhuma comeca depois dela, as que ja estavam saindo terminam, e o resto fica `notTried`.
     public static func send(count: Int, attempted: Set<Int> = [], spacing: Duration = spacing, wait: Duration = rateLimitWait,
                             sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
-                            present: @Sendable (Int) async -> [String]??, submit: @Sendable (Int) async -> RenewSendAttempt) async -> RenewBatchSendReport {
-        var report = RenewBatchSendReport(count: count)
-        for index in 0..<count {
-            if index > 0 { await sleep(spacing) }
-            var mustCheck = attempted.contains(index)
-            var delay = wait
-            var outcome: RenewBatchSendReport.Outcome = .uncertain(nil)
-            attempts: for attempt in 0...rateLimitRetries {
-                if mustCheck {
-                    switch await present(index) {
-                    case .some(.some(let ids)): outcome = .sent(ids); break attempts
-                    case .some(.none): break
-                    case .none: outcome = .uncertain(nil); break attempts
+                            parallel: Set<Int> = [], before: Set<Int> = [], width: Int = cowWidth,
+                            limited: @escaping @Sendable (_ index: Int, _ waiting: Bool) async -> Void = { _, _ in },
+                            present: @escaping @Sendable (Int) async -> [String]??,
+                            submit: @escaping @Sendable (Int) async -> RenewSendAttempt) async -> RenewBatchSendReport {
+        let state = SenderState(count: count)
+        @Sendable func one(_ index: Int) async -> Bool {
+            let outcome = await attempt(index, mustCheck: attempted.contains(index), wait: wait, sleep: sleep, limited: limited,
+                                        present: present, submit: submit)
+            return await state.record(index, outcome)
+        }
+        let serial = (0..<count).filter { !parallel.contains($0) }
+        let lane = (0..<count).filter { parallel.contains($0) }
+        let gate = before.intersection(serial)
+        await withTaskGroup(of: Void.self) { group in
+            // O trilho de uma em uma (as com transacao primeiro, na ordem do bloco; a 1inch; as nas duas).
+            group.addTask {
+                for (position, index) in serial.enumerated() {
+                    if position > 0 { await sleep(spacing) }
+                    guard await state.running else { break }
+                    _ = await one(index)
+                    await state.finished(index, gate: gate)
+                }
+                await state.openGate()
+            }
+            // O trilho da CoW: espera as autorizacoes (`before`), depois ate `width` ao mesmo tempo.
+            group.addTask {
+                guard !lane.isEmpty else { return }
+                await state.waitGate(gate)
+                await withTaskGroup(of: Void.self) { cow in
+                    var inFlight = 0
+                    for (position, index) in lane.enumerated() {
+                        if inFlight >= max(1, width) {
+                            await cow.next()
+                            inFlight -= 1
+                        }
+                        if position > 0 { await sleep(spacing) }
+                        guard await state.running else { break }
+                        inFlight += 1
+                        cow.addTask { _ = await one(index) }
                     }
                 }
-                switch await submit(index) {
-                case .sent(let ids): outcome = .sent(ids); break attempts
-                case .refused(let reason): outcome = .refused(reason); break attempts
-                case .uncertain(let detail): outcome = .uncertain(detail); break attempts
-                case .handled(let reason): outcome = .handled(reason); break attempts
-                case .locked: outcome = .locked; break attempts
-                case .rateLimited:
-                    // Varias recusas por pressa: nada foi aceito, e o lote para (a retomada tenta de novo, conferindo antes).
-                    guard attempt < rateLimitRetries else { outcome = .notTried; break attempts }
-                    await sleep(delay)
-                    delay = delay * 2
-                    mustCheck = true
+            }
+        }
+        return await state.report
+    }
+
+    /// Uma ordem: a conferencia (se ja tentada), o envio, e o 429 com a espera da paciencia.
+    static func attempt(_ index: Int, mustCheck first: Bool, wait: Duration, sleep: @Sendable (Duration) async -> Void,
+                        limited: @Sendable (Int, Bool) async -> Void, present: @Sendable (Int) async -> [String]??,
+                        submit: @Sendable (Int) async -> RenewSendAttempt) async -> RenewBatchSendReport.Outcome {
+        var mustCheck = first
+        var delay = wait
+        var waited: Duration = .zero
+        var throttled = false
+        func pause() async {
+            if !throttled { await limited(index, true) }
+            throttled = true
+            await sleep(delay)
+            waited += delay
+            delay = min(delay * 2, rateLimitMaxWait)
+        }
+        func ended(_ outcome: RenewBatchSendReport.Outcome) async -> RenewBatchSendReport.Outcome {
+            if throttled { await limited(index, false) }
+            return outcome
+        }
+        while true {
+            if mustCheck {
+                switch await present(index) {
+                case .some(.some(let ids)): return await ended(.sent(ids))
+                case .some(.none): break
+                case .none:
+                    // Item 2: depois de um 429, a conferencia sem resposta (a chave esgotada tambem para as leituras) espera; nunca
+                    // reenvia sem "nao esta". Fora disso, ou passada a paciencia, incerta (o envio para, como sempre).
+                    guard throttled, waited < rateLimitPatience else { return await ended(.uncertain(nil)) }
+                    await pause()
+                    continue
                 }
             }
-            guard report.record(index, outcome) else { break }
+            switch await submit(index) {
+            case .sent(let ids): return await ended(.sent(ids))
+            case .refused(let reason): return await ended(.refused(reason))
+            case .uncertain(let detail): return await ended(.uncertain(detail))
+            case .handled(let reason): return await ended(.handled(reason))
+            case .locked: return await ended(.locked)
+            case .rateLimited:
+                // Nada foi aceito. Passada a paciencia, a ordem fica para a retomada, e o lote para (a tela segue dizendo que a
+                // 1inch limita: `limited(index, true)` sem o `false`).
+                guard waited < rateLimitPatience else { return .notTried }
+                await pause()
+                mustCheck = true
+            }
         }
-        return report
+    }
+}
+
+/// Item 3 (17/12/2026): o relatorio e a parada do envio, entre os dois trilhos.
+actor SenderState {
+    private(set) var report: RenewBatchSendReport
+    private(set) var running = true
+    private var done = Set<Int>()
+    private var gateOpen = false
+
+    init(count: Int) { report = RenewBatchSendReport(count: count) }
+
+    /// Anota a ordem; uma parada (incerta, travada, nao tentada) para os dois trilhos.
+    func record(_ index: Int, _ outcome: RenewBatchSendReport.Outcome) -> Bool {
+        let goes = report.record(index, outcome)
+        if !goes { running = false }
+        return goes
+    }
+
+    func finished(_ index: Int, gate: Set<Int>) {
+        done.insert(index)
+        if gate.isSubset(of: done) { gateOpen = true }
+    }
+
+    func openGate() { gateOpen = true }
+
+    func gateReady(_ gate: Set<Int>) -> Bool { gateOpen || !running || gate.isSubset(of: done) }
+
+    /// O trilho da CoW espera as autorizacoes do bloco (ou a parada: com ela, nada da CoW sai).
+    nonisolated func waitGate(_ gate: Set<Int>) async {
+        while true {
+            if await gateReady(gate) { return }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
     }
 }

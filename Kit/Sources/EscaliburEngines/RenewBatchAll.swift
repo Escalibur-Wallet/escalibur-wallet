@@ -110,6 +110,13 @@ public struct RenewProofsReport: Sendable, Equatable {
     public var cowStillOpen: [String: [String]] = [:]
     /// As retiradas que nao gravaram (a conferencia das trocas tenta de novo).
     public var dropPending: [String] = []
+    /// Auditoria 2 de 17/12/2026, item 1: os termos da taxa da 1inch das ordens novas ainda estao sendo lidos (`warmCreates`):
+    /// a tela diz "Preparando as ordens novas". A espera segue ate eles chegarem, dentro do teto (`ceiling`), para a revisao
+    /// das novas ser uma confirmacao so.
+    public var preparingCreates = false
+    /// Item 2: a 1inch respondeu 429 ha pouco (a chave esgotada por outros usuarios): "A 1inch está limitando as chamadas
+    /// agora..." (`RenewWaitReason.text`).
+    public var waitReason: RenewWaitReason? = nil
     public init() {}
 
     public var waitingCount: Int { waiting.values.reduce(0) { $0 + $1.count } }
@@ -295,6 +302,23 @@ extension RenewBatchDriver {
         var report = RenewProofsReport()
         // F7: as prontas ficam prontas (a montagem le a prova de novo antes de criar); a passada seguinte so le as que esperam.
         var readySoFar: [String: [String]] = [:]
+        // Auditoria 2 de 17/12/2026, item 1: enquanto a rede confirma os cancelamentos (tempo parado para o dono), os termos da
+        // taxa da 1inch das ordens novas destes registros sao lidos e guardados para a rodada (`warmCreates`). Sem isso, a
+        // montagem no toque lia ~16 deles nos 25 s do prazo, e 100 linhas da 1inch pediam 6 ou 7 confirmacoes. So leitura; com
+        // teto zero (a passada do toque), nada. Sai daqui (fim, teto, tela fechada): o que faltava fica para a montagem.
+        let flag = RenewWarmFlag()
+        var warmTask: Task<Void, Never>?
+        if ceiling > 0 {
+            let creates = await createsOf(current)
+            if creates.values.contains(where: { $0.contains { $0.venue != .cow } }) {
+                warmTask = Task { await flag.finish(await warm(creates)) }
+            } else {
+                await flag.finish(RenewFeeWarmth())
+            }
+        } else {
+            await flag.finish(RenewFeeWarmth())
+        }
+        defer { warmTask?.cancel() }
         while true {
             // F7: a tela fechou (a tarefa cancelada): para, e os registros ficam para a retomada.
             if Task.isCancelled { return report }
@@ -320,11 +344,80 @@ extension RenewBatchDriver {
                 if current[chain]?.isEmpty == true { current[chain] = nil }
             }
             report.ready = readySoFar.filter { !$0.value.isEmpty }
+            report.preparingCreates = !(await flag.done)
+            report.waitReason = await Self.warmWaitReason(preparing: report.preparingCreates)
             guard await onPass(report) else { return report }
-            if report.waitingCount == 0 || current.isEmpty || deps.now().timeIntervalSince(start) >= ceiling { return report }
+            if deps.now().timeIntervalSince(start) >= ceiling { return report }
+            if report.waitingCount == 0 || current.isEmpty {
+                // Item 1: as provas acabaram; a espera segue so pelos termos da taxa, ate o teto, com uma passada para a tela a
+                // cada `proofInterval` (de relogio: a tela fechada cancela a tarefa, e o `onPass` falso para).
+                while !(await flag.done), deps.now().timeIntervalSince(start) < ceiling, !Task.isCancelled {
+                    await flag.wait(upTo: Self.proofInterval)
+                    report.preparingCreates = !(await flag.done)
+                    report.waitReason = await Self.warmWaitReason(preparing: report.preparingCreates)
+                    guard await onPass(report) else { return report }
+                }
+                report.preparingCreates = false
+                report.waitReason = nil
+                return report
+            }
             await deps.sleep(Self.proofInterval)
             if Task.isCancelled { return report }
         }
+    }
+
+    // MARK: A taxa da 1inch antes do toque
+
+    /// Item 2: com os termos ainda sendo lidos e a 1inch respondendo 429 ha pouco, a tela diz que ela esta limitando.
+    static func warmWaitReason(preparing: Bool) async -> RenewWaitReason? {
+        guard preparing else { return nil }
+        return await OneInchRateLimiter.shared.limitedNow() ? .oneInchRateLimited : nil
+    }
+
+    /// Auditoria 2 de 17/12/2026, item 1: le e guarda (no `feeCache` deste condutor, por `OneInchFeeCache.lifetime`) os termos
+    /// da taxa da 1inch de todas as linhas da 1inch do plano, na vez do lote (`OneInchRateLimiter`, 40 por minuto). Chamar
+    /// quando a revisao do cancelamento aparece: o dono le, e as leituras andam nesse tempo. So leitura, nada assina nem envia;
+    /// o que ja esta guardado nao e lido de novo, e uma pergunta em curso nao e repetida. Cancelar a tarefa (a tela fechou)
+    /// para as leituras. A espera das provas (`awaitProofs`) aquece sozinha as linhas dos registros dela.
+    public func warmCreates(_ plan: RenewBatchPlan) async -> RenewFeeWarmth {
+        var byChain: [String: [RenewCreate]] = [:]
+        for network in plan.networks { byChain[network.chain.id, default: []] += network.creates }
+        return await warm(byChain)
+    }
+
+    /// O mesmo, pelas antigas de cada rede (os registros gravados: a forma de `awaitProofs` e `prepareCreatesAll`).
+    public func warmCreates(olds: [String: [String]]) async -> RenewFeeWarmth {
+        await warm(await createsOf(olds))
+    }
+
+    func warm(_ creates: [String: [RenewCreate]]) async -> RenewFeeWarmth {
+        let networks = self.networks
+        return await OneInchFeeCache.$current.withValue(feeCache) {
+            await OneInchRateLimiter.$patience.withValue(.patient) {
+                await withTaskGroup(of: RenewFeeWarmth.self) { group in
+                    for (chain, list) in creates where !list.isEmpty {
+                        guard let network = networks[chain] else { continue }
+                        group.addTask { await network.warmOneInchFees(list) }
+                    }
+                    var total = RenewFeeWarmth()
+                    for await part in group { total = total + part }
+                    return total
+                }
+            }
+        }
+    }
+
+    /// As ordens novas dos registros destas antigas (as mesmas que `prepareCreates` monta), por rede.
+    func createsOf(_ olds: [String: [String]]) async -> [String: [RenewCreate]] {
+        var out: [String: [RenewCreate]] = [:]
+        for (chain, ids) in olds where !ids.isEmpty {
+            guard let network = networks[chain] else { continue }
+            out[chain] = await records(chainID: chain, oldOrderIDs: ids).compactMap { record in
+                if case .success(let create) = Self.create(from: record, network: network) { return create }
+                return nil
+            }
+        }
+        return out
     }
 
     // MARK: Criar todas
@@ -370,6 +463,9 @@ extension RenewBatchDriver {
             list.append(identityFact(item.create))
             // Auditoria final de 16/12/2026: de cada ordem assinada, quem recebe e o prazo (em dias, como a revisao mostra).
             list += orderFacts(item.plan)
+            // Auditoria 2 de 17/12/2026, item 1: a extensao assinada de cada ordem da 1inch (os termos da taxa, guardados pela
+            // rodada): uma remontagem com termos novos e revisao nova (`changedSinceShown`).
+            list += extensionFacts(item.plan)
             list.append("tx:\(item.plan.transactions.count)")
             for approval in approvals(item.plan) {
                 list.append("approve:\(Hex.encode(approval.token.bytes)):\(Hex.encode(approval.spender.bytes)):\(approval.amount)")
@@ -405,6 +501,21 @@ extension RenewBatchDriver {
             }
             let days = Int(((Double(deadline) - plan.createdAt.timeIntervalSince1970) / 86_400).rounded())
             return "order:\(receiver)|\(days)d"
+        }.sorted()
+    }
+
+    /// Auditoria 2 de 17/12/2026, item 1: de cada ordem da 1inch que o plano assina, os 160 bits de baixo do `salt`, que sao
+    /// keccak(extensao) (`OneInchProtocol.salt`): a FeeTaker, os termos da taxa do `/fee-info` e o dono como recebedor final. A
+    /// extensao muda se e so se os termos (ou o dono) mudam; a semente de cima do `salt` muda com a faixa e nao entra.
+    /// "ext:<hex de 40>".
+    public static func extensionFacts(_ plan: SigningPlan) -> [String] {
+        plan.transactions.compactMap { $0 as? EIP712ValidatedMessage }.compactMap { message -> String? in
+            let m = message.typedData.message
+            guard m["makerTraits"] != nil else { return nil }
+            let text: String
+            switch m["salt"] { case .string(let v)?, .number(let v)?: text = v; default: return nil }
+            guard let salt = BigUInt(decimal: text), let bytes = salt.bigEndianBytes(padTo: 32) else { return nil }
+            return "ext:" + Hex.encode(Array(bytes.suffix(20)))
         }.sorted()
     }
 
@@ -496,6 +607,9 @@ extension RenewBatchDriver {
                 var rest = list
                 guard rest.filter({ $0.hasPrefix("order:") }).allSatisfy({ pendingOrderFactAllowed($0, create: create) }) else { return true }
                 rest.removeAll { $0.hasPrefix("order:") }
+                // Item 1 (17/12/2026): a linha pendente nao mostrava extensao nenhuma (nao tinha plano); a dela e a dos termos
+                // da rodada, conferidos contra as constantes compiladas ao ler.
+                rest.removeAll { $0.hasPrefix("ext:") }
                 if create.venue == .both {
                     guard rest.contains(where: { $0.hasPrefix("ack:") }) else { return true }
                     rest.removeAll { $0.hasPrefix("ack:") }
@@ -626,5 +740,25 @@ extension RenewBatchDriver {
             rows[skip.reason, default: []].append(skip.rowID)
         }
         return order.map { RenewSkipGroup(reason: $0, rowIDs: rows[$0] ?? []) }
+    }
+}
+
+/// Auditoria 2 de 17/12/2026, item 1: o aquecimento da taxa da 1inch em curso na espera das provas.
+actor RenewWarmFlag {
+    private(set) var done = false
+    private(set) var result = RenewFeeWarmth()
+
+    func finish(_ warmth: RenewFeeWarmth) {
+        result = warmth
+        done = true
+    }
+
+    /// Volta quando o aquecimento acaba ou depois de `duration` (de relogio), o que vier antes. Le a marca de 100 em 100 ms.
+    nonisolated func wait(upTo duration: Duration) async {
+        let clock = ContinuousClock()
+        let end = clock.now.advanced(by: duration)
+        while clock.now < end, !Task.isCancelled, !(await done) {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
     }
 }

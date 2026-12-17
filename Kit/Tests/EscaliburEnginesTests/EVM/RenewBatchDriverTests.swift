@@ -669,21 +669,27 @@ struct RenewBatchDriverTests {
         await r.s.setAnswer(ids[1], .uncertain)
         let prep = try await r.driver.prepareCreates(chainID: Chain.base.id, oldOrderIDs: Self.olds(network))
         guard case .sent(let report) = await r.driver.executeCreates(prep) else { Issue.record("nao saiu"); return }
-        #expect(report.created.map(\.create.rowID) == [ids[0]])
-        #expect(report.uncertain.map(\.rowID) == [ids[1]] && report.notTried.map(\.rowID) == [ids[2]])
-        // As tentativas das tres ficaram gravadas ANTES do primeiro envio. Auditoria de 17/12/2026, H2: depois do envio, a que
-        // nunca chegou ao envio (a terceira) perde os ids desta rodada; a incerta (enviada) fica com os dela.
+        // Auditoria 2 de 17/12/2026, item 3: as tres sao so da CoW, sem transacao (a autorizacao, se houver, e da primeira):
+        // saem no trilho da CoW, ate 4 ao mesmo tempo. A que ja estava saindo quando a incerta respondeu termina; nenhuma COMECA
+        // depois da incerta (`RenewBatchSender`, teste `cowLaneStops` da auditoria 2).
+        let lane = Set(prep.plans.planned.indices.filter { RenewBatchComposer.evmTransactions(prep.plans.planned[$0].plan).isEmpty })
+        if lane.contains(2) {
+            #expect(report.created.map(\.create.rowID) == [ids[0], ids[2]])
+            #expect(report.uncertain.map(\.rowID) == [ids[1]] && report.notTried.isEmpty)
+        } else {
+            #expect(report.created.map(\.create.rowID) == [ids[0]])
+            #expect(report.uncertain.map(\.rowID) == [ids[1]] && report.notTried.map(\.rowID) == [ids[2]])
+        }
+        // As tentativas das tres ficaram gravadas ANTES do primeiro envio; a incerta (enviada) fica com os ids dela.
         let list = await r.store.list
-        #expect(list.count == 2)
         #expect(list.first { $0.replacement?.oldOrderID.lowercased() == ids[1] }?.replacement?.attemptedOrderIDs?.isEmpty == false)
-        #expect(list.first { $0.replacement?.oldOrderID.lowercased() == ids[2] }?.replacement?.attemptedOrderIDs == nil)
 
-        // A retomada (o app morreu): a incerta esta no livro, nao vai de novo; a outra nao esta, vai.
+        // A retomada (o app morreu): a incerta esta no livro, nao vai de novo; a outra (se ficou) nao esta, vai.
         await r.s.setExisting(["0xnew-" + ids[1]])
         await r.s.setAnswer(ids[1], .sent)
         let again = try await r.driver.prepareCreates(chainID: Chain.base.id, oldOrderIDs: list.compactMap(\.replacement?.oldOrderID))
         guard case .sent(let second) = await r.driver.executeCreates(again) else { Issue.record("nao saiu"); return }
-        #expect(Set(second.created.map(\.create.rowID)) == Set([ids[1], ids[2]]))
+        #expect(Set(second.created.map(\.create.rowID)) == Set(list.compactMap { $0.replacement?.oldOrderID.lowercased() }))
         #expect(await r.s.events.filter { $0 == "create:\(ids[1])" }.count == 1)
         #expect(await r.store.list.isEmpty)
 

@@ -928,7 +928,7 @@ final class RBMWorld: @unchecked Sendable {
     }
 
     /// O envio de uma ordem nova (`TradeEngine.submit`): as invariantes 2, 3, 4 e 5 na hora do envio.
-    func submitCreate(planID: UUID, signed: [SignedTransaction], plan: SigningPlan) throws -> TradeSubmission {
+    func submitCreate(planID: UUID, signed: [SignedTransaction], plan: SigningPlan, sessionChecked: Bool = false) throws -> TradeSubmission {
         try locked {
             if dead { throw TradeRefusedForSure(reason: "morto") }
             guard case .create(let chainID, let create, let cowUID, let oneHash, let approvals)? = plans[planID] else {
@@ -936,6 +936,10 @@ final class RBMWorld: @unchecked Sendable {
             }
             let newIDs = [cowUID, oneHash].compactMap { $0 }
             let rowID = rowOfOld[create.rowID.lowercased()] ?? create.rowID.lowercased()
+            if sessionChecked, sessionLocked || signed.contains(where: { signedEpoch[$0.id].map { $0 != epoch } ?? false }) {
+                effect("ordem nova da linha \(Self.short(rowID)): o motor viu a trava antes do livro, nada saiu")
+                throw TradeRefusedForSure(reason: "travou", sessionChanged: true)
+            }
             checkEpoch(signed.map(\.id), "ordem nova da linha \(Self.short(rowID))")
             if singleHolds(create.rowID) { violate("N1", "N1:dois-donos", "o lote criou a ordem nova da linha \(Self.short(rowID)), que uma troca de uma ordem so segura") }
             let olds = [create.replacesCoW, create.replacesOneInch].compactMap { $0?.lowercased() }
@@ -1229,7 +1233,10 @@ struct RBMNetwork: RenewBatchNetwork {
         case .oneCancel(let chainID, let hashes, let nonce)?:
             return try world.submitOneInchCancel(chainID: chainID, hashes: hashes, nonce: nonce, txID: signed.first?.id ?? "")
         case .create?:
-            return try world.submitCreate(planID: plan.id, signed: signed, plan: plan)
+            // Auditoria 2 de 17/12/2026, item 3: o motor confere a sessao logo antes do livro nas ordens so da CoW sem transacao
+            // (`EVMTradeEngine.submitLimitOrder`); aqui, dentro da trava do mundo, junto do envio.
+            return try world.submitCreate(planID: plan.id, signed: signed, plan: plan,
+                                          sessionChecked: RenewBatchComposer.evmTransactions(plan).isEmpty)
         default:
             throw TradeRefusedForSure(reason: "plano desconhecido")
         }

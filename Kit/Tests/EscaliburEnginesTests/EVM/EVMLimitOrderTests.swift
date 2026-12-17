@@ -86,6 +86,26 @@ struct EVMLimitOrderTests {
         #expect(plan.review.lines.contains { $0.label == "Autorização" && $0.value == "Já existe e é exatamente o valor da ordem" })
     }
 
+    @Test("Auditoria 2 de 17/12/2026, item 3: sem transacao antes, a sessao e conferida logo antes do livro; travado, nada sai")
+    func sessionCheckedBeforeBook() async throws {
+        let cow = FakeCoW()
+        let engine = H.engine(state: FakeTradeChain(allowance: F.amount), cow: cow, sources: [], transport: try H.baseTransport())
+        let plan = try await engine.planLimitOrder(Self.request())
+        #expect(plan.transactions.count == 1)
+        let signed = try EVMTestAccounts.sign(plan)
+        do {
+            _ = try await engine.submit(signed, plan: plan, oneInchGate: { true }, stillSameSession: { false }, progress: { _ in }, stop: nil)
+            Issue.record("saiu travado")
+        } catch let refused as TradeRefusedForSure {
+            #expect(refused.sessionChanged && !refused.rateLimited)
+        }
+        #expect(await cow.submitted.isEmpty)
+        // Destravado na mesma sessao: o mesmo plano sai (a entrada ficou).
+        let result = try await engine.submit(signed, plan: plan, oneInchGate: { true }, stillSameSession: { true }, progress: { _ in }, stop: nil)
+        let posted = await cow.submitted.count
+        #expect(result.ids.count == 1 && posted == 1)
+    }
+
     @Test("Autorizacao revertida na cadeia: a ordem nao vai para a CoW")
     func prerequisiteFailed() async throws {
         let cow = FakeCoW()

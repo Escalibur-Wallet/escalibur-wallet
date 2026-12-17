@@ -800,12 +800,17 @@ public struct TradeRefusedForSure: LocalizedError, Equatable, Sendable {
     /// aceito. Para os fluxos de uma ordem nada muda: e a mesma recusa, com o mesmo texto e o mesmo caminho. So o envio em lote
     /// (`RenewBatchSender`) le esta marca: espera, confere que a ordem nao esta no livro e envia de novo.
     public let rateLimited: Bool
-    public init(reason: String, notes: [String] = [], signedOrder: OpenOrder? = nil, stoppedByOwner: Bool = false, rateLimited: Bool = false) {
+    /// Auditoria 2 de 17/12/2026, item 3: a sessao que assinou nao e mais a de agora (o app travou), conferida pelo motor logo
+    /// antes de a ordem so da CoW (sem transacao antes) ir ao livro. Nada saiu do aparelho. O lote le como "o app travou".
+    public let sessionChanged: Bool
+    public init(reason: String, notes: [String] = [], signedOrder: OpenOrder? = nil, stoppedByOwner: Bool = false, rateLimited: Bool = false,
+                sessionChanged: Bool = false) {
         self.reason = reason
         self.notes = notes
         self.signedOrder = signedOrder
         self.stoppedByOwner = stoppedByOwner
         self.rateLimited = rateLimited
+        self.sessionChanged = sessionChanged
     }
     public var errorDescription: String? { reason }
 }
@@ -1265,6 +1270,9 @@ public protocol TradeEngine: Sendable {
     /// Auditoria de 17/12/2026, H2: o envio do lote estende a vida dos planos de ordem limite ainda nao enviados (so dado
     /// publico) ate `until`. Padrao: nada (os motores sem planos guardados).
     func keepPendingPlans(_ ids: [UUID], until: Date) async
+    /// Auditoria 2 de 17/12/2026, item 1: le e guarda (no `OneInchFeeCache.current` da tarefa) os termos da taxa da 1inch das
+    /// linhas da 1inch destas ordens novas, antes do toque (so leitura: nada assina nem envia). Padrao: nada.
+    func warmOneInchFees(_ creates: [RenewCreate]) async -> RenewFeeWarmth
     /// A ordem da 1inch deste plano saiu (ou pode ter saido) do aparelho? false so quando o motor sabe que nao: o envio parou
     /// antes (a autorizacao falhou, a CoW recusou a dela). O app tira o registro gravado antes de enviar. Sem saber, true.
     func oneInchLeftDevice(plan: SigningPlan) async -> Bool
@@ -1436,6 +1444,7 @@ extension TradeEngine {
 
     public func oneInchCancelBase(plan: SigningPlan) async -> OneInchCancelBase? { nil }
     public func keepPendingPlans(_ ids: [UUID], until: Date) async {}
+    public func warmOneInchFees(_ creates: [RenewCreate]) async -> RenewFeeWarmth { RenewFeeWarmth() }
 
     public func oneInchLeftDevice(plan: SigningPlan) async -> Bool { true }
 

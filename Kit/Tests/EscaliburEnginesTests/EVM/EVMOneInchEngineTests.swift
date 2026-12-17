@@ -636,11 +636,22 @@ actor FakeOneInch: EVMOneInchService {
     private(set) var feeCalls = 0
     private var feeFailure: (any Error)?
     func failFee(_ error: (any Error)?) { feeFailure = error }
+    /// Auditoria 2 (17/12/2026): o tempo de cada `/fee-info` (a vez do lote na chave real e 1,5 s).
+    private var feeDelay: Duration?
+    func delayFee(_ delay: Duration?) { feeDelay = delay }
+    /// As primeiras `count` chamadas da taxa falham com 429 (a chave esgotada por outros).
+    private var feeLimitedLeft = 0
+    func limitFee(_ count: Int) { feeLimitedLeft = count }
 
     /// O /fee-info da Base de 29/11/2026, pela mesma leitura do cliente (a conferencia contra as constantes compiladas).
     func feeTerms(chain: Chain, makerAsset: EVMAddress, takerAsset: EVMAddress, makingAmount: BigUInt, takingAmount: BigUInt) async throws -> OneInchFeeTerms {
         feeCalls += 1
+        if let feeDelay { try await Task.sleep(for: feeDelay) }
         if let feeFailure { throw feeFailure }
+        if feeLimitedLeft > 0 {
+            feeLimitedLeft -= 1
+            throw HTTPClient.Failure.status(429)
+        }
         return try OneInchClient.feeTerms(Data(#"{"whitelist":{"0x7246999fd1bab15b4ac7d1a23c3abeed63c51b86":"0x9c4dffb4f7e8217a8ac0555d67e125f8769284ba"},"feeBps":30,"whitelistDiscountPercent":0,"protocolFeeReceiver":"0x90cbe4bdd538d6e9b379bff5fe72c3d67a521de5","extensionAddress":"0xc0dfdb9e7a392c3dbbe7c6fbe8fbc1789c9fe05e","source":"74f8c15e"}"#.utf8), chain: chain)
     }
 

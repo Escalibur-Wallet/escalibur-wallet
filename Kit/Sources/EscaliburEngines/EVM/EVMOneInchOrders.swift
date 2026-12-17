@@ -302,6 +302,44 @@ extension EVMTradeEngine {
     /// Quantas faixas da 1inch sao lidas de cada vez ao montar (o limite dos RPCs publicos).
     static let slotReadWidth = 4
 
+    /// Auditoria 2 de 17/12/2026, item 1: o aquecimento dos termos da taxa da 1inch antes do toque ("Renovar todas"). A mesma
+    /// pergunta que `makeOneInchOrder` faz (`feeTermsResult`: a rede, o token vendido, o comprado, o valor vendido e o minimo, que
+    /// e o `takingAmount`), pelas leituras da volta (`OneInchRoundReads`) e portanto pelo guardado do lote
+    /// (`OneInchFeeCache.current`). Sem guardado, nada e lido (nao serviria a montagem). So as linhas da 1inch (so 1inch e nas
+    /// duas) desta rede, que vendem um token (o nativo nao entra no lote) e compram um com contrato. Cada pergunta uma vez,
+    /// ate `slotReadWidth` ao mesmo tempo, na vez da 1inch de quem chama (o lote: `OneInchRateLimiter.patience`).
+    public func warmOneInchFees(_ creates: [RenewCreate]) async -> RenewFeeWarmth {
+        guard OneInchFeeCache.current != nil, OneInchProtocol.supports(chain) else { return RenewFeeWarmth() }
+        var questions: [(sell: EVMAddress, buy: EVMAddress, making: BigUInt, taking: BigUInt)] = []
+        var seen = Set<String>()
+        for create in creates where create.venue != .cow && create.chain.id == chain.id && !create.amountIn.isZero && !create.minimumOut.isZero {
+            guard let sell = try? EVMEngineSupport.resolve(create.sell, on: chain, allowUnlisted: true).tradeAsset(on: chain),
+                  let buy = try? EVMEngineSupport.resolve(create.buy, on: chain, allowUnlisted: true).tradeAsset(on: chain),
+                  case .token(let sellToken) = sell, case .token(let buyToken) = buy else { continue }
+            let key = [Hex.encode(sellToken.contract.bytes), Hex.encode(buyToken.contract.bytes), create.amountIn.decimalString,
+                       create.minimumOut.decimalString].joined(separator: "|")
+            guard seen.insert(key).inserted else { continue }
+            questions.append((sellToken.contract, buyToken.contract, create.amountIn, create.minimumOut))
+        }
+        guard !questions.isEmpty else { return RenewFeeWarmth() }
+        let reads = OneInchRoundReads()
+        let service = services.oneInch, chain = self.chain
+        let asked = questions
+        let results = (try? await OrderedReads.run(count: asked.count, width: Self.slotReadWidth) { index -> Bool? in
+            // A tela fechou: o resto fica para a montagem (nada aqui assina nem envia).
+            if Task.isCancelled { return nil }
+            let question = asked[index]
+            switch await Self.feeTermsResult(service, chain: chain, sellToken: question.sell, buyToken: question.buy,
+                                             making: question.making, taking: question.taking, shared: reads) {
+            case .success(.some): return true
+            case .success(nil): return nil
+            case .failure(let error): return RenewWaitReason.isRateLimit(error) ? false : nil
+            }
+        }) ?? []
+        return RenewFeeWarmth(asked: asked.count, kept: results.filter { $0 == true }.count,
+                              rateLimited: results.contains { $0 == false })
+    }
+
     /// A lista da 1inch, sem lancar: quem espera decide o erro, no lugar de antes. `shared`: as leituras da volta do lote.
     static func oneInchListingResult(_ service: any EVMOneInchService, owner: EVMAddress, chain: Chain,
                                      shared: OneInchRoundReads? = nil) async -> Result<OneInchOrderList, any Error> {

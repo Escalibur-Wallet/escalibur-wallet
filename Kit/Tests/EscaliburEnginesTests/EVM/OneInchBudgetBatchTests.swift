@@ -105,7 +105,7 @@ struct OneInchBudgetBatchTests {
         #expect(await short.oneInch.openCalls == min(rounds, RenewBatchComposer.maxRounds))
     }
 
-    @Test("A lista que falhou na volta nao fica: as ordens que esperavam aquela leitura recebem a falha, e nada e montado com lista velha")
+    @Test("A lista que falhou na volta nao fica: com 429, as ordens ficam para a seguinte (sem recusa), e nada e montado com lista velha")
     func failedListNotKept() async throws {
         let r = try await T.rig(balance: F.amount * 5)
         await r.chain.setFreshSlots(true)
@@ -115,10 +115,16 @@ struct OneInchBudgetBatchTests {
         let plans = await RenewBatchComposer.planCreates(network, engine: r.engine, walletID: T.wallet, cowCancels: [:], oneInchCancels: [:],
                                                          nonceQueue: nil, oneInchRecords: [])
         #expect(plans.planned.isEmpty)
-        // A recusa e a do limite de consultas, com o texto de sempre.
-        #expect(plans.refused.contains { $0.reason.contains("limitando as consultas") }, "\(plans.refused.map(\.reason))")
-        // Cada volta perguntou de novo (nenhuma falha guardada).
-        #expect(await r.oneInch.openCalls >= 2)
+        // Auditoria 2 de 17/12/2026, item 2: o 429 (a chave esgotada por outros usuarios) nao recusa: as linhas ficam para a
+        // confirmacao seguinte, e a tela diz que a 1inch esta limitando.
+        #expect(plans.refused.isEmpty, "\(plans.refused.map(\.reason))")
+        #expect(plans.deferred.count == 4 && plans.rateLimited)
+        // A lista com 429 foi pedida de novo uma vez (`listRetryPause`), e nenhuma falha ficou guardada.
+        #expect(await r.oneInch.openCalls == 2)
+        await r.oneInch.failOpenOrders(nil)
+        let again = await RenewBatchComposer.planCreates(network, engine: r.engine, walletID: T.wallet, cowCancels: [:], oneInchCancels: [:],
+                                                         nonceQueue: nil, oneInchRecords: [])
+        #expect(again.planned.count == 4 && !again.rateLimited)
     }
 
     @Test("O tempo que o orcamento acrescenta ao lote de 50 (pior caso: os pedidos um atras do outro, sem pausa do dono)")

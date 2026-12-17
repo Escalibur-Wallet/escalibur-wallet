@@ -108,6 +108,10 @@ public struct RenewBatchDependencies: Sendable {
     public var cancelProgress: @Sendable (RenewCancelProgress) async -> Void = { _ in }
     /// 16/12/2026: o mesmo `progress` das ordens novas, com a rede (o envio de varias redes corre ao mesmo tempo).
     public var createProgress: @Sendable (_ chainID: String, _ done: Int, _ total: Int) async -> Void = { _, _, _ in }
+    /// Auditoria 2 de 17/12/2026, item 2: a rede esta esperando (`.oneInchRateLimited`: a 1inch respondeu 429, a chave esgotada
+    /// por outros usuarios; as linhas ficam "enviando", nada sai de novo sem a presenca lida) ou voltou a andar (nil). So para a
+    /// tela: "A 1inch está limitando as chamadas agora..." (`RenewWaitReason.text`).
+    public var waiting: @Sendable (_ chainID: String, _ reason: RenewWaitReason?) async -> Void = { _, _ in }
 
     public init(load: @escaping @Sendable () async -> [LimitRenewal],
                 update: @escaping @Sendable (@Sendable ([LimitRenewal]) -> [LimitRenewal]) async throws -> Void,
@@ -172,10 +176,14 @@ public protocol RenewBatchNetwork: Sendable {
     /// Auditoria de 17/12/2026, H2: estende a vida dos planos montados do bloco ate `until` (o envio em ritmo pode passar dos
     /// 10 minutos da montagem). Padrao: nada.
     func keepPending(_ plans: [SigningPlan], until: Date) async
+    /// Auditoria 2 de 17/12/2026, item 1: le e guarda antes do toque os termos da taxa da 1inch destas linhas (no guardado da
+    /// tarefa, `OneInchFeeCache.current`). So leitura. Padrao: nada.
+    func warmOneInchFees(_ creates: [RenewCreate]) async -> RenewFeeWarmth
 }
 
 extension RenewBatchNetwork {
     public func keepPending(_ plans: [SigningPlan], until: Date) async {}
+    public func warmOneInchFees(_ creates: [RenewCreate]) async -> RenewFeeWarmth { RenewFeeWarmth() }
 }
 
 /// A rede de verdade: o motor de troca dela. Os registros da 1inch e das gemeas, o recibo e o saldo vem do app.
@@ -276,6 +284,9 @@ public struct EngineRenewBatchNetwork: RenewBatchNetwork {
     }
     public func keepPending(_ plans: [SigningPlan], until: Date) async {
         await engine.keepPendingPlans(plans.map(\.id), until: until)
+    }
+    public func warmOneInchFees(_ creates: [RenewCreate]) async -> RenewFeeWarmth {
+        await engine.warmOneInchFees(creates)
     }
     public func asset(id: String) -> Asset? { assets(id) }
 }
@@ -394,6 +405,9 @@ public struct RenewCreatePrep: Sendable {
     /// nao respondeu, ou o cancelamento ainda nao e definitivo). Nao sao recusa: voltam para a espera das provas e entram assim
     /// que a rede confirmar (antes iam para `excluded` com `noProofYet`, e a ordem ja provada saia do lote por uma leitura).
     public var waiting: [String] = []
+    /// Auditoria 2 de 17/12/2026, item 2: por que linhas desta rede ficaram para a confirmacao seguinte (`remaining` /
+    /// `remainingExtras`) sem recusa. `.oneInchRateLimited`: "A 1inch está limitando as chamadas agora..." (`text`). nil: nada.
+    public var waitReason: RenewWaitReason? { plans.rateLimited ? .oneInchRateLimited : nil }
     /// Re-auditoria de 16/12/2026, N4: o que a revisao MOSTROU deste bloco (`markShown`), guardado no proprio bloco e levado
     /// pelas remontagens (`refreshCreatesAll`, `carryingShown`). A comparacao (`changedSinceShown`) e sempre contra ele, e ele
     /// so muda quando a revisao e mostrada de novo: o teto de 25% do custo nunca sobe a cada toque.
@@ -462,6 +476,10 @@ public struct RenewCreateReport: Sendable {
     /// Pentest de 15/12/2026, N3: o app travou depois da assinatura; estas nao foram enviadas (a que estava na vez e as
     /// seguintes), e os ids tentados por esta rodada sairam do registro. O aviso e `RenewBatchDriver.lockedCreate`.
     public var locked: [RenewCreate] = []
+    /// Auditoria 2 de 17/12/2026, item 2: o envio parou numa ordem por 429 da 1inch alem da paciencia
+    /// (`RenewBatchSender.rateLimitPatience`): ela e as seguintes estao em `notTried` (o registro fica, a retomada confere a
+    /// presenca antes de reenviar). A tela diz `RenewWaitReason.oneInchRateLimited`.
+    public var waitReason: RenewWaitReason? = nil
 }
 
 // MARK: O condutor
@@ -1766,7 +1784,11 @@ public struct RenewBatchDriver: Sendable {
             var absent = 0
             for read in 0..<2 {
                 if read > 0 { await deps.sleep(Self.presenceRecheck) }
-                switch await network.presence(ids: ids) {
+                // Auditoria 2 de 17/12/2026, item 2: cada leitura com UMA lista da 1inch do dono (`OrderPresenceRound`, a faixa na
+                // rede antes), e nao a consulta pelo hash mais a lista por id: depois de um 429, a conferencia gastava 4 chamadas
+                // da chave que outros ja esgotavam.
+                let read = await OrderPresenceRound.$current.withValue(OrderPresenceRound()) { await network.presence(ids: ids) }
+                switch read {
                 case .exists: return await confirmedIDs(ids)
                 case .unknown: return nil
                 case .absent: absent += 1
@@ -1851,7 +1873,21 @@ public struct RenewBatchDriver: Sendable {
             }
             return LimitReplacements.blocking(ids, in: await deps.load()) == nil ? nil : Self.extraHeld
         }
-        let report = await RenewBatchSender.send(count: planned.count, attempted: attempted, sleep: deps.sleep, present: { index in
+        // Auditoria 2 de 17/12/2026, item 3: as ordens so da CoW sem transacao saem num trilho proprio, ate 4 ao mesmo tempo,
+        // depois de TODAS as com transacao (as autorizacoes, de que elas dependem) terminarem; a 1inch e as nas duas seguem uma
+        // a uma, na ordem, no trilho delas (a regra do par, a CoW antes da 1inch, e dentro do envio de cada uma). Toda a
+        // contabilidade de cada linha (os ids tentados anotados antes, a presenca antes de reenviar, a incerta, o buraco das
+        // autorizacoes) e por linha, em atores (`SubmissionBox`, `PresenceMemo`); a parada de uma para os dois trilhos.
+        let withTransactions = Set(planned.indices.filter { !RenewBatchComposer.evmTransactions(planned[$0].plan).isEmpty })
+        let cowLane = Set(planned.indices.filter { planned[$0].create.venue == .cow && !withTransactions.contains($0) })
+        let marks = LimitedMarks()
+        let chainID = prep.chainID
+        let report = await RenewBatchSender.send(count: planned.count, attempted: attempted, sleep: deps.sleep,
+                                                 parallel: cowLane, before: withTransactions,
+                                                 limited: { index, waiting in
+            // Item 2: a tela diz que a 1inch esta limitando; a linha fica "enviando", nada sai de novo sem a presenca.
+            if await marks.set(index, waiting) { await deps.waiting(chainID, waiting ? .oneInchRateLimited : nil) }
+        }, present: { index in
             let found = await firstPresence(index)
             // Pentest de 15/12/2026 (segunda passada, semente 2328 de novo): a ordem tentada antes que ja esta no livro conta
             // como enviada SEM passar pelo envio, e a transacao desta montagem (a autorizacao, com o nonce novo) nunca sai. Com
@@ -1954,15 +1990,23 @@ public struct RenewBatchDriver: Sendable {
                 // Pentest de 15/12/2026, F2: a sessao conferida de novo depois da vez da 1inch, logo antes do POST.
                 let submission = try await network.submit(parts[index], plan: item.plan, stillSameSession: { await sameSession(epoch) })
                 await box.set(index, submission)
-                await deps.progress(index + 1, planned.count)
-                await deps.createProgress(prep.chainID, index + 1, planned.count)
+                // Item 3: com dois trilhos, o andamento conta as respondidas (e nao a posicao da ordem).
+                let done = await box.answered()
+                await deps.progress(done, planned.count)
+                await deps.createProgress(prep.chainID, done, planned.count)
                 return .sent(submission.ids)
+            } catch let refused as TradeRefusedForSure where refused.sessionChanged {
+                // Auditoria 2 de 17/12/2026, item 3: o motor conferiu a sessao logo antes do livro (so as sem transacao): travou,
+                // nada saiu. Como a trava conferida aqui antes do envio.
+                if hasTransactions { await box.openGap() }
+                return .locked
             } catch let refused as TradeRefusedForSure {
                 // A recusa certa de uma ordem com transacao: a transacao pode nao ter saido. Conta como buraco.
                 if hasTransactions, !refused.rateLimited { await box.openGap() }
                 if !refused.rateLimited {
-                    await deps.progress(index + 1, planned.count)
-                    await deps.createProgress(prep.chainID, index + 1, planned.count)
+                    let done = await box.answered()
+                    await deps.progress(done, planned.count)
+                    await deps.createProgress(prep.chainID, done, planned.count)
                 }
                 return refused.rateLimited ? .rateLimited : .refused(refused.reason)
             } catch let uncertain as TradeSubmissionUncertain {
@@ -2057,6 +2101,8 @@ public struct RenewBatchDriver: Sendable {
         }
         for created in result.created { await deps.afterCreated(created) }
         result.refused = prep.plans.refused + result.refused
+        // Item 2: o envio parou por 429 alem da paciencia: as que ficaram (`notTried`) esperam a 1inch, e a tela diz isso.
+        if await marks.stoppedOn(report) { result.waitReason = .oneInchRateLimited }
         return .sent(result)
     }
 }
@@ -2218,6 +2264,28 @@ actor SubmissionBox {
     func noteSubmit(_ index: Int, _ at: Date) { submits[index] = at }
     func lastSubmit(_ index: Int) -> Date? { submits[index] }
     func get(_ index: Int) -> TradeSubmission? { items[index] }
+    /// Item 3 (17/12/2026): quantas ordens ja tiveram resposta (o andamento, com dois trilhos).
+    private var answers = 0
+    func answered() -> Int {
+        answers += 1
+        return answers
+    }
+}
+
+/// Auditoria 2 de 17/12/2026, item 2: as ordens esperando a 1inch (429) agora. `set` devolve se a rede mudou de estado (a
+/// primeira que espera, ou a ultima que voltou), para a tela ser avisada uma vez.
+actor LimitedMarks {
+    private var waiting = Set<Int>()
+    private var stopped = Set<Int>()
+    func set(_ index: Int, _ on: Bool) -> Bool {
+        let before = waiting.isEmpty
+        if on { waiting.insert(index); stopped.insert(index) } else { waiting.remove(index); stopped.remove(index) }
+        return before != waiting.isEmpty
+    }
+    /// A ordem que esperava a 1inch e terminou sem envio (`notTried`): o envio parou por ela.
+    func stoppedOn(_ report: RenewBatchSendReport) -> Bool {
+        stopped.contains { report.outcomes.indices.contains($0) && report.outcomes[$0] == .notTried }
+    }
 }
 
 /// H6 (17/12/2026): a presenca das ja tentadas lida antes do envio, uma vez por ordem (`take` tira).

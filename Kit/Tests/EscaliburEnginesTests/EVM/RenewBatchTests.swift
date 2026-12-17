@@ -757,12 +757,16 @@ struct RenewBatchTests {
         #expect(await calm.submitted == [0, 0, 0, 1])
         let waits = await calm.waits
         #expect(waits.contains(.seconds(2)) && waits.contains(.seconds(4)))
-        // O 429 sem fim: para, sem contar como enviada nem como incerta. A conferencia sem resposta: incerta, para.
+        // O 429 sem fim: espera (auditoria 2 de 17/12/2026, item 2: ate `rateLimitPatience`, esperas que dobram ate 60 s,
+        // conferindo a presenca antes de cada reenvio), e so entao para, sem contar como enviada nem como incerta.
         let forever = Book()
-        await forever.set(0, Array(repeating: .rateLimited, count: 10))
+        await forever.set(0, Array(repeating: .rateLimited, count: 100))
         report = await Self.send(forever, count: 2)
         let tries = await forever.submitted.count
-        #expect(report.outcomes == [.notTried, .notTried] && tries == RenewBatchSender.rateLimitRetries + 1)
+        let waited = await forever.waits.filter { $0 != RenewBatchSender.spacing }.reduce(Duration.zero, +)
+        #expect(report.outcomes == [.notTried, .notTried] && tries == 15)
+        #expect(waited >= RenewBatchSender.rateLimitPatience && waited < RenewBatchSender.rateLimitPatience + RenewBatchSender.rateLimitMaxWait)
+        #expect(await forever.waits.max() == RenewBatchSender.rateLimitMaxWait)
         let silent = Book()
         await silent.set(0, [.rateLimited])
         await silent.setPresent(0, .none)
