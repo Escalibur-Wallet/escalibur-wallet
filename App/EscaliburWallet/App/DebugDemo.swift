@@ -286,6 +286,10 @@ enum DebugDemo {
             case "todas", "todas-receber", "todas-enviar", "todas-ativo", "todas-trocar", "todas-seletor", "carteiras-agrupar",
                  "carteiras-livre":
                 DemoAllWallets.prepare(session, on: !["carteiras-agrupar", "carteiras-livre"].contains(screen))
+            // `-tela todas-atividade`: o modo ligado, na Atividade de todas as carteiras de exemplo.
+            case "todas-atividade":
+                DemoAllWallets.prepare(session, on: true)
+                router.tab = .activity
             case "mercado": router.tab = .market
             // `-tela moeda`: a pagina do bitcoin, pelo mesmo caminho do toque num alerta.
             case "moeda":
