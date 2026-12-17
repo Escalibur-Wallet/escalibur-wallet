@@ -521,7 +521,7 @@ extension RenewBatchDriver {
             for row in prep.plans.planned.map(\.create).filter({ !isExtra($0) }).map(\.rowID)
                 + prep.plans.refused.map(\.create).filter({ !isExtra($0) }).map(\.rowID)
                 + prep.excluded.map(\.create.rowID).filter({ !extraRows.contains($0.lowercased()) })
-                + prep.remaining where !rows.contains(where: { $0.lowercased() == row.lowercased() }) {
+                + prep.waiting + prep.remaining where !rows.contains(where: { $0.lowercased() == row.lowercased() }) {
                 rows.append(row)
             }
             var keptExtras: [RenewCreate] = []

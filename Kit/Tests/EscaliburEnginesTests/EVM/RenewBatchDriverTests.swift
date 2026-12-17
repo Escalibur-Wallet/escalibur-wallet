@@ -536,9 +536,9 @@ struct RenewBatchDriverTests {
         await r.s.setProved([extra.lead.id])
         let status = await r.driver.poll(chainID: Chain.base.id)
         #expect(status.ready == [extra.lead.id] && status.waiting == [stuck])
-        // Pedindo as duas: a sem prova fica de fora, com o motivo, e nunca e montada.
+        // Pedindo as duas: a sem prova espera (H7: nunca sai do lote por uma leitura) e nunca e montada.
         let prep = try await r.driver.prepareCreates(chainID: Chain.base.id, oldOrderIDs: [stuck, extra.lead.id])
-        #expect(prep.excluded.map(\.create.rowID) == [stuck.lowercased()] && prep.excluded.first?.reason == RenewBatchDriver.noProofYet)
+        #expect(prep.waiting == [stuck] && prep.excluded.isEmpty)
         #expect(prep.plans.planned.map(\.create.rowID) == [extra.lead.id.lowercased()])
         #expect(await r.s.events.contains("plan:\(stuck.lowercased())") == false)
         guard case .sent(let report) = await r.driver.executeCreates(prep) else { Issue.record("nao saiu"); return }
@@ -967,6 +967,36 @@ struct RenewBatchDriverTests {
         #expect(report.cowUncertain.isEmpty && report.dropped.isEmpty)
         let kept = try #require(await n.store.list.first?.replacement)
         #expect(kept.cowCancelOffchainAt == nil && kept.cowCancelSentAt != nil)
+    }
+
+    @Test("H6: tres ja tentadas: uma espera de 60 s e uma de 15 s para todas, as presencas lidas antes do envio; a que existe nao vai")
+    func presenceBatched() async throws {
+        let validTo = UInt32(B.whole(5 * 86_400).timeIntervalSince1970)
+        let rows = try [0xD1, 0xD2, 0xD3].map { OpenOrderRow.single(B.cowOrder(try T.uid(validTo: validTo, fill: UInt8($0)), remaining: F.amount + BigUInt($0))) }
+        let network = try #require(try B.plan(rows, .cow).networks.first)
+        let r = try Self.rig()
+        var list = network.records
+        for (index, row) in rows.enumerated() {
+            list = LimitReplacements.updatingCoWOffchainCancel(oldOrderID: row.lead.id, acceptedAt: Date(timeIntervalSince1970: 5_000), in: list)
+            list = LimitReplacements.notingAttempt(oldOrderID: row.lead.id, ids: ["0xvelha\(index)"], in: list, at: r.clock.now)
+        }
+        await r.store.replace(list)
+        await r.s.setProved(Self.olds(network))
+        // A do meio ja esta no livro; as outras duas, ausentes nas duas leituras.
+        await r.s.setExisting(["0xvelha1"])
+        let start = r.clock.now
+        let prep = try await r.driver.prepareCreates(chainID: Chain.base.id, oldOrderIDs: Self.olds(network))
+        guard case .sent(let report) = await r.driver.executeCreates(prep) else { Issue.record("nao saiu"); return }
+        #expect(report.created.count == 3 && report.uncertain.isEmpty)
+        let ids = rows.map { $0.lead.id.lowercased() }
+        let creates = await r.s.events.filter { $0.hasPrefix("create:") }
+        #expect(creates.count == 2 && !creates.contains("create:\(ids[1])"))
+        // Uma espera de 60 s e uma de 15 s para as tres (antes: 75 s cada, uma atras da outra), mais o espacamento do envio.
+        let took = r.clock.now.timeIntervalSince(start)
+        #expect(took >= RenewBatchDriver.presenceAfterAttempt + 15 && took < 2 * (RenewBatchDriver.presenceAfterAttempt + 15))
+        // Primeira leitura das tres, segunda so das duas ausentes, e a confirmacao um a um dos dois ids da que existe (a tentada
+        // antes e o UID desta montagem).
+        #expect(await r.s.presenceAsked.count == 3 + 2 + 2)
     }
 
     @Test("Correcao G: o reenvio de uma ja tentada espera 60 s e le a presenca duas vezes; existe em qualquer uma, conta como enviada")

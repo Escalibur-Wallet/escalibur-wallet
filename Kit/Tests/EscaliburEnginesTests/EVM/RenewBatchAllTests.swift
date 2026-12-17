@@ -334,7 +334,7 @@ struct RenewBatchAllTests {
         #expect(once.waitingCount == other.count)
     }
 
-    @Test("A criacao sem prova nao monta: o registro ainda esperando fica de fora com o motivo, e nada e assinado para ele")
+    @Test("H7: a criacao sem prova nao monta: o registro ainda esperando volta para a espera, e nada e assinado para ele")
     func createBlockedWithoutProof() async throws {
         let r = try Self.rig()
         let plan = try Self.plan(.cow)
@@ -342,8 +342,8 @@ struct RenewBatchAllTests {
         await r.base.setProved(D.olds(plan.networks[0]))
         let results = await r.driver.prepareCreatesAll(ready: Self.olds(plan), extras: [:])
         let arbitrum = try #require(try results[Chain.arbitrum.id]?.get())
-        #expect(arbitrum.combined == nil && arbitrum.excluded.count == D.olds(plan.networks[1]).count)
-        #expect(arbitrum.excluded.allSatisfy { $0.reason == RenewBatchDriver.noProofYet })
+        #expect(arbitrum.combined == nil && arbitrum.excluded.isEmpty)
+        #expect(Set(arbitrum.waiting.map { $0.lowercased() }) == Set(D.olds(plan.networks[1]).map { $0.lowercased() }))
     }
 
     // MARK: Nada duas vezes
@@ -530,10 +530,10 @@ struct RenewBatchAllTests {
         let q = try D.rig()
         guard case .sent = await q.driver.executeCancel(try #require(try await q.driver.prepareCancel(network))) else { Issue.record("nao saiu"); return }
         let olds = D.olds(network)
-        // So as 10 primeiras provadas: 10 montadas, 15 de fora (sem prova). FIX 9b: todas no mesmo bloco (antes, 20 e 5).
+        // So as 10 primeiras provadas: 10 montadas, 15 esperando a prova (H7). FIX 9b: todas no mesmo bloco (antes, 20 e 5).
         await q.s.setProved(Array(olds.prefix(10)))
         let chunk = try await q.driver.prepareCreates(chainID: Chain.base.id, oldOrderIDs: olds)
-        #expect(chunk.plans.planned.count == 10 && chunk.excluded.count == 15 && chunk.remaining.isEmpty)
+        #expect(chunk.plans.planned.count == 10 && chunk.waiting.count == 15 && chunk.excluded.isEmpty && chunk.remaining.isEmpty)
         await q.s.setProved(olds)
         q.clock.advance(RenewBatchDriver.refreshAfter + 20)
         let redone = try #require(try await q.driver.refreshCreatesAll([chunk], extras: [:])[Chain.base.id]?.get())
@@ -780,7 +780,7 @@ struct RenewBatchAllTests {
 
     // MARK: O que o aparelho do dono mostrou no build 26 (16/12/2026)
 
-    @Test("A prova pronta da passada nao e lida de novo na montagem logo depois; passado o prazo curto, e lida de novo")
+    @Test("H7: a prova pronta da passada vale a rodada inteira na montagem; passado o prazo, e lida de novo e o veredito tira")
     func readyProofReusedOnce() async throws {
         let r = try Self.rig()
         let plan = try Self.plan(.cow)

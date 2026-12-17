@@ -1038,6 +1038,12 @@ extension EVMTradeEngine {
         return stored.base != nil
     }
 
+    /// Bug hunt L8 (17/12/2026): a base guardada com este cancelamento, lida antes do envio (o envio a consome).
+    public func oneInchCancelBase(plan: SigningPlan) async -> OneInchCancelBase? {
+        guard plan.chain.id == chain.id else { return nil }
+        return await services.pendingOneInch.cancel(plan.id)?.base
+    }
+
     /// Transmite o cancelamento e devolve a transacao com a base de cada ordem dele (`oneInchCancels`), que o app grava no
     /// registro e guarda na memoria (`OneInchCancelMemory`) para a prova.
     func submitOneInchCancellation(_ signed: [SignedTransaction], plan: SigningPlan) async throws -> TradeSubmission {

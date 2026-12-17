@@ -100,10 +100,10 @@ struct FinalBatchOrderTests {
     }
 
     /// A retomada com estas respostas da rede; devolve o resultado, quantas vezes a rede foi perguntada e a lista lida.
-    static func run(_ records: [LimitRenewal], _ presence: [OrderPresence], orders: [OpenOrder]? = []) async
-        -> (settled: LimitReplacements.Settled, asked: Int, listed: Int) {
+    static func run(_ records: [LimitRenewal], _ presence: [OrderPresence], orders: [OpenOrder]? = [],
+                    absentSince: [String: Date] = [:]) async -> (settled: LimitReplacements.Settled, asked: Int, listed: Int) {
         let answers = Answers(presence)
-        let settled = await LimitReplacements.settle(records, recheck: .zero, presence: { _ in await answers.next() },
+        let settled = await LimitReplacements.settle(records, recheck: .zero, absentSince: absentSince, presence: { _ in await answers.next() },
                                                      openOrders: { _ in await answers.noteListed(); return orders })
         return (settled, await answers.asked, await answers.listed)
     }
@@ -114,13 +114,18 @@ struct FinalBatchOrderTests {
         // Existe: criada, e a lista de ordens nem e lida.
         var result = await Self.run([record], [.exists])
         #expect(result.settled.created == [Self.old] && result.settled.waiting.isEmpty && result.asked == 1 && result.listed == 0)
-        // Ausente uma vez e presente na segunda (a API atrasada): criada.
-        result = await Self.run([record], [.absent, .exists])
-        #expect(result.settled.created == [Self.old] && result.asked == 2)
-        // Ausente nas duas: nem criada nem em espera (segue para a prova do cancelamento e a pergunta).
+        // H6 (17/12/2026): ausente na primeira leitura: em espera, sem parar ali (a ausencia anotada para a leitura seguinte).
         result = await Self.run([record], [.absent])
+        #expect(result.settled.waiting == [Self.old] && result.settled.absent == [Self.old] && result.settled.created.isEmpty)
+        #expect(result.asked == 1 && result.listed == 0)
+        let before = [Self.old: Date().addingTimeInterval(-60)]
+        // Ausente uma vez e presente na segunda (a API atrasada): criada.
+        result = await Self.run([record], [.exists], absentSince: before)
+        #expect(result.settled.created == [Self.old] && result.asked == 1)
+        // Ausente nas duas: nem criada nem em espera (segue para a prova do cancelamento e a pergunta).
+        result = await Self.run([record], [.absent], absentSince: before)
         #expect(result.settled.created.isEmpty && result.settled.waiting.isEmpty && result.settled.absent == [Self.old])
-        #expect(result.asked == 2 && result.listed == 1)
+        #expect(result.asked == 1 && result.listed == 1)
         // Ja vista ausente numa leitura anterior, ha mais que a espera: a consulta desta leitura e a segunda (uma so).
         let answers = Answers([.absent])
         let later = await LimitReplacements.settle([record], recheck: .seconds(15), absentSince: [Self.old: Date().addingTimeInterval(-60)],
@@ -136,6 +141,29 @@ struct FinalBatchOrderTests {
         // O id anotado depois do envio continua valendo sem pergunta nenhuma.
         result = await Self.run([Self.record(new: ["0xnova"])], [.unknown], orders: nil)
         #expect(result.settled.created == [Self.old] && result.asked == 0)
+    }
+
+    actor Peak {
+        var running = 0, peak = 0, asked = 0
+        func begin() { asked += 1; running += 1; peak = max(peak, running) }
+        func end() { running -= 1 }
+    }
+
+    @Test("H6: as presencas de varias trocas tentadas lidas ate 4 ao mesmo tempo, sem espera dentro da leitura")
+    func settleParallel() async {
+        let records = (0..<8).map { Self.record(old: "0xvelha\($0)", attempted: ["0xa\($0)"]) }
+        let peak = Peak()
+        let settled = await LimitReplacements.settle(records, recheck: .seconds(15), presence: { _ in
+            await peak.begin()
+            try? await Task.sleep(for: .milliseconds(30))
+            await peak.end()
+            return .absent
+        }, openOrders: { _ in [] })
+        #expect(await peak.asked == 8)
+        let most = await peak.peak
+        #expect(most > 1 && most <= 4)
+        // Ausentes pela primeira vez: em espera, anotadas, sem a segunda leitura (8 perguntas, nao 16) nem os 15 s.
+        #expect(settled.waiting.count == 8 && settled.absent.count == 8 && settled.created.isEmpty)
     }
 
     @Test("Retomada sem id tentado: a ordem igual so prova contra uma leitura de agora; sem a leitura, espera (nunca a lista vazia)")

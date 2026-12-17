@@ -968,6 +968,7 @@ extension LimitReplacements {
                               openOrders: @Sendable (_ chainID: String) async -> [OpenOrder]?) async -> Settled {
         var settled = Settled()
         var rest = [LimitRenewal]()
+        var asking = [LimitRenewal]()
         for record in pending {
             guard let replacement = record.replacement else { continue }
             if let ids = replacement.newOrderIDs, !ids.isEmpty {
@@ -980,18 +981,28 @@ extension LimitReplacements {
                 if replacement.batch != true { rest.append(record) }
                 continue
             }
-            var read = await presence(record)
-            let seenBefore = absentSince[replacement.oldOrderID].map { Duration.seconds(now.timeIntervalSince($0)) >= recheck } ?? false
-            if read == .absent, !seenBefore {
-                try? await Task.sleep(for: recheck)
-                read = await presence(record)
-            }
+            asking.append(record)
+        }
+        // Bug hunt H6 (17/12/2026): as presencas de todas as trocas tentadas, ate 4 ao mesmo tempo (antes uma atras da outra, e
+        // cada ausente parava 15 s ali dentro). A ausente vista pela primeira vez nao espera aqui: fica em espera nesta leitura
+        // (`absent` para quem chama anotar a hora) e a leitura seguinte, passado `recheck`, e a segunda consulta.
+        let asked = asking
+        let presences = await withoutActuallyEscaping(presence) { presence in
+            (try? await OrderedReads.run(count: asked.count, width: 4) { index in await presence(asked[index]) }) ?? asked.map { _ in .unknown }
+        }
+        for (record, read) in zip(asked, presences) {
+            guard let replacement = record.replacement else { continue }
             switch read {
             case .exists: settled.created.insert(replacement.oldOrderID)
             case .unknown: settled.waiting.insert(replacement.oldOrderID)
             case .absent:
                 settled.absent.insert(replacement.oldOrderID)
-                if replacement.batch != true { rest.append(record) }
+                let seenBefore = absentSince[replacement.oldOrderID].map { Duration.seconds(now.timeIntervalSince($0)) >= recheck } ?? false
+                if !seenBefore {
+                    settled.waiting.insert(replacement.oldOrderID)
+                } else if replacement.batch != true {
+                    rest.append(record)
+                }
             }
         }
         var reads = [String: [OpenOrder]]()

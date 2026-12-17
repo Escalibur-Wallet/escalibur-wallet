@@ -380,6 +380,10 @@ public struct RenewCreatePrep: Sendable {
     /// da 1inch que fica aberta (`RenewBatchDriver.unpairs`): a revisao mostra `unpairsBeforeSigning` nelas e pede a marca de
     /// "as duas podem executar" antes de assinar.
     public var unpaired: Set<String> = []
+    /// Bug hunt H7 (17/12/2026): os registros (pelo id da antiga) cuja prova a montagem nao leu pronta AGORA (a rede atrasou,
+    /// nao respondeu, ou o cancelamento ainda nao e definitivo). Nao sao recusa: voltam para a espera das provas e entram assim
+    /// que a rede confirmar (antes iam para `excluded` com `noProofYet`, e a ordem ja provada saia do lote por uma leitura).
+    public var waiting: [String] = []
     /// Re-auditoria de 16/12/2026, N4: o que a revisao MOSTROU deste bloco (`markShown`), guardado no proprio bloco e levado
     /// pelas remontagens (`refreshCreatesAll`, `carryingShown`). A comparacao (`changedSinceShown`) e sempre contra ele, e ele
     /// so muda quando a revisao e mostrada de novo: o teto de 25% do custo nunca sobe a cada toque.
@@ -519,8 +523,11 @@ public enum RenewOldOrderState: String, Codable, Sendable, CaseIterable {
 }
 
 public struct RenewBatchDriver: Sendable {
-    /// Quanto vale a prova pronta da passada para a montagem seguinte (`RenewReadyMemo`).
-    public static let readyReuse: TimeInterval = 20
+    /// Quanto vale a prova pronta da passada para a montagem seguinte (`RenewReadyMemo`). Bug hunt H7 (17/12/2026): a rodada
+    /// inteira (o condutor e de uma rodada so; eram 20 s, e uma leitura atrasada na montagem tirava a ordem ja provada). O
+    /// motor le a prova de novo ao montar cada ordem (`requireCoWCancelled`, `requireOneInchClosed`): isto so poupa a leitura
+    /// do condutor, nunca a do motor.
+    public static let readyReuse: TimeInterval = 30 * 60
     /// Ordens novas por confirmacao. O `SigningPlan` vence em 60 s, e a chave nunca fica aberta enquanto o lote seguinte e
     /// montado na rede (docs/seguranca.md 2.9). FIX 9b (17/12/2026, pedido do dono: "100 ordens, uma confirmacao"): eram 20 por
     /// rede, e 100 ordens pediam 5 passphrases. O que segurava o bloco era o tempo da montagem no toque (60 s do plano), e nao a
@@ -544,6 +551,8 @@ public struct RenewBatchDriver: Sendable {
     /// presenca duas vezes, `presenceRecheck` uma da outra (a listagem do livro atrasa).
     public static let presenceAfterAttempt: TimeInterval = 60
     public static let presenceRecheck: Duration = .seconds(15)
+    /// H6: a ausencia lida antes do envio vale ate isto; mais velha, uma leitura nova antes de mandar de novo.
+    public static let presenceReuse: TimeInterval = 20
 
     // Os avisos (correcao I): "continua como estava" so quando nada da linha foi cancelado.
     static let cancelRefused = kitText("O cancelamento desta ordem falhou na rede. Ela continua como estava, e nada foi criado no lugar.")
@@ -1439,6 +1448,7 @@ public struct RenewBatchDriver: Sendable {
         let stored = await records(chainID: chainID, oldOrderIDs: oldOrderIDs)
         var remaining: [String] = []
         var unpaired = Set<String>()
+        var waiting: [String] = []
         // Pentest de 16/12/2026, F1: uma linha (`rowID`) entra uma vez so por montagem, venha do registro ou de `extras`.
         var seen = Set<String>()
         // 16/12/2026: a prova de cada registro do bloco lida ate 4 ao mesmo tempo, antes (antes, uma por uma). O resto da regra
@@ -1466,9 +1476,16 @@ public struct RenewBatchDriver: Sendable {
                 excluded.append(RenewRefusedCreate(create: create, reason: RenewBatchComposer.duplicateUID))
                 continue
             }
-            // A prova, agora: nenhuma ordem nova sai de um registro que nao esta pronto.
-            guard states[position] == .ready else {
-                excluded.append(RenewRefusedCreate(create: create, reason: Self.noProofYet))
+            // A prova, agora: nenhuma ordem nova sai de um registro que nao esta pronto. H7: sem a prova agora, a espera (so o
+            // veredito tira, e quem tira e a espera das provas, com o aviso dela).
+            switch states[position] {
+            case .ready: break
+            case .waiting:
+                waiting.append(replacement.oldOrderID)
+                continue
+            case .gone(let notice):
+                // O veredito (a antiga executou, o cancelamento falhou): fica de fora, com o aviso dele.
+                excluded.append(RenewRefusedCreate(create: create, reason: notice.isEmpty ? Self.noProofYet : notice))
                 continue
             }
             if let cow = replacement.cowCancel { cowCancels[cow.uidText] = cow }
@@ -1490,8 +1507,10 @@ public struct RenewBatchDriver: Sendable {
             if creates.count >= Self.chunkSize { remainingExtras.append(extra) } else { creates.append(extra) }
         }
         guard !creates.isEmpty else {
-            return RenewCreatePrep(chainID: chainID, plans: RenewCreatePlans(planned: [], refused: []), combined: nil,
-                                   remaining: remaining, remainingExtras: remainingExtras, excluded: excluded)
+            var empty = RenewCreatePrep(chainID: chainID, plans: RenewCreatePlans(planned: [], refused: []), combined: nil,
+                                        remaining: remaining, remainingExtras: remainingExtras, excluded: excluded)
+            empty.waiting = waiting
+            return empty
         }
         let plan = RenewBatchNetworkPlan(chain: network.chain, account: network.account, cowCancels: [], oneInchCancels: [],
                                          creates: creates, records: [])
@@ -1506,8 +1525,10 @@ public struct RenewBatchDriver: Sendable {
             try RenewBatchComposer.requireFees(built, nativeBalance: balance, l1PerTransaction: network.l1PerTransaction)
         }
         let combined = built.isEmpty ? nil : built.count == 1 ? built[0] : try SigningPlan.limitOrderBatch(built)
-        return RenewCreatePrep(chainID: chainID, plans: plans, combined: combined, remaining: remaining,
-                               remainingExtras: remainingExtras, excluded: excluded, unpaired: unpaired)
+        var prep = RenewCreatePrep(chainID: chainID, plans: plans, combined: combined, remaining: remaining,
+                                   remainingExtras: remainingExtras, excluded: excluded, unpaired: unpaired)
+        prep.waiting = waiting
+        return prep
     }
 
     /// Correcao H: as gemeas sem antiga (`extras`) que voltam para a montagem seguinte. So as de que nada saiu: o plano venceu
@@ -1641,30 +1662,86 @@ public struct RenewBatchDriver: Sendable {
         // enviada. "Sem resposta" em qualquer uma: incerta, o envio para. So "nao existe" nas duas manda de novo.
         // Pentest de 15/12/2026, A13: o registro e o desta carteira, e "enviada" devolve so os ids que existem (lidos um a um);
         // nenhum confirmado sozinho, incerta.
-        @Sendable func presence(_ index: Int) async -> [String]?? {
+        /// Os ids tentados desta ordem (sem os de outra troca) e desde quando contar a espera.
+        @Sendable func attemptedIDs(_ index: Int) async -> (ids: [String], since: Date) {
             let item = planned[index]
             let current = await deps.load()
             let stored = current.first { $0.walletID == wallet && $0.replacement?.oldOrderID.lowercased() == item.create.rowID }?.replacement
                 ?? after.first { $0.walletID == wallet && $0.replacement?.oldOrderID.lowercased() == item.create.rowID }?.replacement
             let ids = Array(Set(((stored?.attemptedOrderIDs ?? []) + newIDs[index]).map { $0.lowercased() }).subtracting(others[index])).sorted()
+            let since = [stored?.attemptedAt ?? notedAt, notedAt, await box.lastSubmit(index)].compactMap { $0 }.max() ?? notedAt
+            return (ids, since)
+        }
+        /// "Existe": so os ids que existem, lidos um a um; nenhum confirmado sozinho, incerta.
+        @Sendable func confirmedIDs(_ ids: [String]) async -> [String]?? {
+            var confirmed: [String] = []
+            for id in ids where await network.presence(ids: [id]) == .exists { confirmed.append(id) }
+            return confirmed.isEmpty ? nil : .some(confirmed)
+        }
+        @Sendable func presence(_ index: Int) async -> [String]?? {
+            let (ids, since) = await attemptedIDs(index)
             // Todos os ids desta sao de outra troca: nada a conferir que seja desta (o envio abaixo recusa a ordem igual).
             guard !ids.isEmpty else { return .some(nil) }
-            let since = [stored?.attemptedAt ?? notedAt, notedAt, await box.lastSubmit(index)].compactMap { $0 }.max() ?? notedAt
             let wait = since.addingTimeInterval(Self.presenceAfterAttempt).timeIntervalSince(deps.now())
             if wait > 0 { await deps.sleep(.milliseconds(Int64((wait * 1000).rounded(.up)))) }
             var absent = 0
             for read in 0..<2 {
                 if read > 0 { await deps.sleep(Self.presenceRecheck) }
                 switch await network.presence(ids: ids) {
-                case .exists:
-                    var confirmed: [String] = []
-                    for id in ids where await network.presence(ids: [id]) == .exists { confirmed.append(id) }
-                    return confirmed.isEmpty ? nil : .some(confirmed)
+                case .exists: return await confirmedIDs(ids)
                 case .unknown: return nil
                 case .absent: absent += 1
                 }
             }
             return absent == 2 ? .some(nil) : nil
+        }
+        // Bug hunt H6 (17/12/2026): as ja tentadas do bloco tem a presenca lida ANTES do envio, todas, ate 4 ao mesmo tempo, com
+        // UMA espera para todas (a maior das `presenceAfterAttempt`) e UMA `presenceRecheck` para a segunda leitura, so das
+        // ausentes. Antes, cada uma esperava as dela no meio do envio (100 tentadas: mais de 25 minutos). A regra e a mesma:
+        // existe em qualquer leitura, enviada; sem resposta, incerta; so ausente nas duas manda de novo. A resposta vale para a
+        // primeira conferencia de cada ordem; a ausente lida ha mais de `presenceReuse` e lida de novo uma vez antes do envio
+        // (so "existe" ou "sem resposta" mudam a decisao). Depois de um 429, a conferencia e a de sempre (`presence`).
+        let early = PresenceMemo()
+        if !attempted.isEmpty {
+            var targets: [(index: Int, ids: [String])] = []
+            var latest = deps.now()
+            for index in attempted.sorted() {
+                let (ids, since) = await attemptedIDs(index)
+                guard !ids.isEmpty else { await early.put(index, .some(nil), at: deps.now()); continue }
+                targets.append((index, ids))
+                latest = max(latest, since.addingTimeInterval(Self.presenceAfterAttempt))
+            }
+            let wait = latest.timeIntervalSince(deps.now())
+            if !targets.isEmpty, wait > 0 { await deps.sleep(.milliseconds(Int64((wait * 1000).rounded(.up)))) }
+            var absent: [(index: Int, ids: [String])] = []
+            for round in 0..<2 where !(round == 0 ? targets : absent).isEmpty {
+                let asking = round == 0 ? targets : absent
+                if round > 0 { await deps.sleep(Self.presenceRecheck) }
+                let reads = (try? await OrderedReads.run(count: asking.count, width: Self.pollWidth) { await network.presence(ids: asking[$0].ids) })
+                    ?? asking.map { _ in .unknown }
+                var stillAbsent: [(index: Int, ids: [String])] = []
+                for (target, read) in zip(asking, reads) {
+                    switch read {
+                    case .exists: await early.put(target.index, await confirmedIDs(target.ids), at: deps.now())
+                    case .unknown: await early.put(target.index, nil, at: deps.now())
+                    case .absent:
+                        if round == 0 { stillAbsent.append(target) } else { await early.put(target.index, .some(nil), at: deps.now()) }
+                    }
+                }
+                if round == 0 { absent = stillAbsent }
+            }
+        }
+        @Sendable func firstPresence(_ index: Int) async -> [String]?? {
+            guard let (at, answer) = await early.take(index) else { return await presence(index) }
+            // Enviada ou incerta: a resposta vale. Ausente nas duas: ainda ausente agora?
+            guard case .some(.none) = answer, deps.now().timeIntervalSince(at) > Self.presenceReuse else { return answer }
+            let (ids, _) = await attemptedIDs(index)
+            guard !ids.isEmpty else { return .some(nil) }
+            switch await network.presence(ids: ids) {
+            case .exists: return await confirmedIDs(ids)
+            case .unknown: return nil
+            case .absent: return .some(nil)
+            }
         }
         /// Pentest de 15/12/2026, A1: o registro desta ordem, lido AGORA, ainda e desta rodada? `nil`: sim, pode enviar. Um texto:
         /// nao sai (o registro saiu, ou outra tela anotou a tentativa dela depois desta). `check`: o registro ganhou ids tentados
@@ -1693,7 +1770,7 @@ public struct RenewBatchDriver: Sendable {
             return LimitReplacements.blocking(ids, in: await deps.load()) == nil ? nil : Self.extraHeld
         }
         let report = await RenewBatchSender.send(count: planned.count, attempted: attempted, sleep: deps.sleep, present: { index in
-            let found = await presence(index)
+            let found = await firstPresence(index)
             // Pentest de 15/12/2026 (segunda passada, semente 2328 de novo): a ordem tentada antes que ja esta no livro conta
             // como enviada SEM passar pelo envio, e a transacao desta montagem (a autorizacao, com o nonce novo) nunca sai. Com
             // transacao, abre o buraco, como no envio: a seguinte com transacao nao transmite com o nonce a frente deste.
@@ -2049,4 +2126,11 @@ actor SubmissionBox {
     func noteSubmit(_ index: Int, _ at: Date) { submits[index] = at }
     func lastSubmit(_ index: Int) -> Date? { submits[index] }
     func get(_ index: Int) -> TradeSubmission? { items[index] }
+}
+
+/// H6 (17/12/2026): a presenca das ja tentadas lida antes do envio, uma vez por ordem (`take` tira).
+actor PresenceMemo {
+    private var answers: [Int: (Date, [String]??)] = [:]
+    func put(_ index: Int, _ answer: [String]??, at: Date) { answers[index] = (at, answer) }
+    func take(_ index: Int) -> (Date, [String]??)? { answers.removeValue(forKey: index) }
 }

@@ -3,6 +3,7 @@ import EscaliburCore
 import EscaliburEngines
 import EscaliburKeys
 import EscaliburNetwork
+import os
 import SwiftUI
 
 // "Renovar todas" em lote na carteira quente (pedido do dono, 14/12/2026; refeito em 16/12/2026 depois do teste do build 26).
@@ -117,9 +118,14 @@ struct RenewAllContract: Equatable, Identifiable {
 
 /// FIX 9e (17/12/2026): o tempo de cada fase do lote, so no Debug, sem endereco nem valor.
 enum RenewAllTiming {
-    static func note(_ phase: String, since start: Date) {
+    #if DEBUG
+    private static let log = Logger(subsystem: "app.escalibur.wallet", category: "renovar-lote")
+    #endif
+
+    static func note(_ phase: StaticString, since start: Date) {
         #if DEBUG
-        print("[renovar-lote] \(phase): \(String(format: "%.1f", Date().timeIntervalSince(start))) s")
+        let seconds = Date().timeIntervalSince(start)
+        log.debug("\(String(describing: phase), privacy: .public): \(seconds, format: .fixed(precision: 1), privacy: .public) s")
         #endif
     }
 }
@@ -574,14 +580,22 @@ struct RenewAllFlow: View {
             VStack(alignment: .leading, spacing: Space.sm) {
                 card {
                     Text(network.name).typeStyle(.heading).foregroundStyle(Palette.ink)
-                    if network.cowCancels > 0 { row(String(localized: "Cancelar na CoW"), String(localized: "\(network.cowCancels) · sem taxa")) }
-                    if network.oneInchCancels > 0 {
-                        row(String(localized: "Cancelar na 1inch"), String(localized: "\(network.oneInchCancels) · até \(network.oneInchFee ?? "")"))
+                    // L5 (17/12/2026): uma unidade por linha da tabela; a do lote diz as duas quando o par conta duas ordens.
+                    row(String(localized: "No lote"), RenewAllTexts.rowsAndOrders(rows: network.orders.count,
+                                                                                  orders: network.cowCancels + network.oneInchCancels))
+                    if network.cowCancels > 0 {
+                        row(String(localized: "Cancelar na CoW"), RenewAllTexts.orders(network.cowCancels) + " · " + String(localized: "sem taxa"))
                     }
-                    if network.cowCreates > 0 { row(String(localized: "Criar na CoW"), "\(network.cowCreates)") }
-                    if network.oneInchCreates > 0 { row(String(localized: "Criar na 1inch"), "\(network.oneInchCreates)") }
-                    if network.bothCreates > 0 { row(String(localized: "Criar nas duas"), "\(network.bothCreates)") }
-                    if network.twins > 0 { row(String(localized: "Com o prazo da que fica"), "\(network.twins)") }
+                    if network.oneInchCancels > 0 {
+                        row(String(localized: "Cancelar na 1inch"), RenewAllTexts.orders(network.oneInchCancels) + " · "
+                            + String(localized: "até \(network.oneInchFee ?? "")"))
+                    }
+                    if network.cowCreates > 0 { row(String(localized: "Criar na CoW"), RenewAllTexts.orders(network.cowCreates)) }
+                    if network.oneInchCreates > 0 { row(String(localized: "Criar na 1inch"), RenewAllTexts.orders(network.oneInchCreates)) }
+                    if network.bothCreates > 0 {
+                        row(String(localized: "Criar nas duas"), RenewAllTexts.rowsAndOrders(rows: network.bothCreates, orders: network.bothCreates * 2))
+                    }
+                    if network.twins > 0 { row(String(localized: "Com o prazo da que fica"), RenewAllTexts.orders(network.twins)) }
                     ForEach(network.deadlines) { deadline in row(deadline.label, "\(deadline.count)") }
                 }
                 RenewOrderList(orders: network.orders, id: "renovar-lote-rede-\(network.id)-ordens")
@@ -949,6 +963,12 @@ enum RenewAllTexts {
         count == 1 ? String(localized: "1 ordem") : String(localized: "\(count) ordens")
     }
 
+    /// L5: "12 linhas (14 ordens)", ou so as linhas quando cada uma e uma ordem.
+    static func rowsAndOrders(rows: Int, orders: Int) -> String {
+        let lines = rows == 1 ? String(localized: "1 linha") : String(localized: "\(rows) linhas")
+        return orders == rows || orders == 0 ? lines : lines + " (" + Self.orders(orders) + ")"
+    }
+
     static func confirming(_ count: Int) -> String {
         count == 1 ? String(localized: "Confirmando o cancelamento de 1 ordem") : String(localized: "Confirmando o cancelamento de \(count) ordens")
     }
@@ -1044,6 +1064,8 @@ final class RenewAllRunner {
     private var reviewExcluded: [RenewAllOrder] = []
     /// As linhas (minusculas) que pedem a marca de "abaixo do preco".
     private var consentRows: Set<String> = []
+    /// M9: as linhas de `consentRows` sem preco de mercado (nao "abaixo do preco").
+    private var unpricedRows: Set<String> = []
     /// FIX 9a e M6 (17/12/2026): o que a rodada ja perguntou (o par a CoW, a leitura do contrato de cada token), guardado ate
     /// ela acabar; o aceite do risco alto de cada token (a chave de `RenewContractScans.key`).
     private var pairAnswers: [RenewPairProbes.Pair: LimitOrderPairSupport] = [:]
@@ -1223,6 +1245,7 @@ final class RenewAllRunner {
         waitingOlds = [:]
         reviewExcluded = []
         consentRows = []
+        unpricedRows = []
         cowStillOpen = [:]
         resentCoW = []
         created = []
@@ -1238,6 +1261,12 @@ final class RenewAllRunner {
 
     /// A carteira do lote avisa pelo sistema (sem passphrase), lido com o app destravado.
     private var notifies = false
+    /// M13: a permissao do aviso do sistema, lida no pedido (nil: ainda nao pedida nesta rodada).
+    private var notificationsAllowed: Bool?
+    /// M12: quando os cancelamentos desta rodada voltaram do envio (a CoW aberta so conta como "nao recebeu" depois de
+    /// `cowOpenGrace` disso).
+    private var cancelSentAt: Date?
+    static let cowOpenGrace: TimeInterval = 20
     /// Alguma troca desta rodada ainda sem a nova, pela ultima leitura com o app destravado.
     private var leftBeforeLock = false
 
@@ -1627,7 +1656,8 @@ final class RenewAllRunner {
         }
         // Re-auditoria: a permissao do aviso pedida no toque, antes do primeiro envio: existe para qualquer saida depois (o
         // fundo, o travar, o fechar).
-        if notifies { _ = await PriceAlertCenter.requestPermission() }
+        // M13 (17/12/2026): o "Fechar e avisar depois" so com o aviso permitido de fato (lido de novo depois do pedido).
+        if notifies { notificationsAllowed = await PriceAlertCenter.requestPermission() }
         // M2: a tela ainda aberta, o app destravado e sem ter travado desde o toque.
         guard mayExecute else { return .summary(summary()) }
         phase = .cancelling
@@ -1646,6 +1676,7 @@ final class RenewAllRunner {
         publish()
         let sending = Date()
         let cancelOutcome = await driver.executeCancelAll(fresh)
+        cancelSentAt = Date()
         RenewAllTiming.note("assinatura e envio dos cancelamentos", since: sending)
         headline = nil
         executing = false
@@ -1850,6 +1881,16 @@ final class RenewAllRunner {
     private var cancelDone: Set<String> = []
     private var createDone: [String: (Int, Int)] = [:]
 
+    /// M9: a marca da revisao das novas, separada: abaixo do preco de agora, e sem preco de mercado para comparar.
+    static func consentText(below: [String], unpriced: [String]) -> String? {
+        var parts: [String] = []
+        if !below.isEmpty { parts.append(String(localized: "Criar mesmo abaixo do preço de agora: \(below.joined(separator: "; ")).")) }
+        if !unpriced.isEmpty {
+            parts.append(String(localized: "Criar mesmo sem preço de mercado para comparar: \(unpriced.joined(separator: "; "))."))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
     /// "Cancelando: 37 de 100".
     static func counter(_ verb: String, _ done: Int, of total: Int) -> String {
         String(localized: "\(verb): \(done) de \(total)")
@@ -1894,8 +1935,10 @@ final class RenewAllRunner {
         publish()
         // A CoW pendente que ainda nao foi pedida de novo: a espera para, e o andamento pede a confirmacao.
         let fresh = report.cowStillOpen.values.flatMap { $0 }.filter { !resentCoW.contains($0.lowercased()) }
-        // L3: para uma vez por rodada; depois, a CoW pendente espera a prova sem segurar as prontas.
-        if stopsForCoW, !cowStopUsed, !fresh.isEmpty {
+        // L3: para uma vez por rodada; depois, a CoW pendente espera a prova sem segurar as prontas. M12 (17/12/2026): so com a
+        // ordem ainda aberta na CoW `cowOpenGrace` depois do envio (a lista da CoW atrasa); antes disso, a espera segue.
+        let late = Date().timeIntervalSince(cancelSentAt ?? .distantPast) >= Self.cowOpenGrace
+        if stopsForCoW, !cowStopUsed, !fresh.isEmpty, late {
             cowStillOpen = report.cowStillOpen
             stoppedForCoW = true
             cowStopUsed = true
@@ -1932,9 +1975,12 @@ final class RenewAllRunner {
         RenewAllTiming.note("montagem das novas", since: preparing)
         createPreps = []
         round.reset()
+        var heldBack: [String: [String]] = [:]
         for chainID in chains {
             switch results[chainID] {
             case .success(let prep)?:
+                // H7: sem a prova lida agora, a linha espera (nunca sai do lote por uma leitura).
+                if !prep.waiting.isEmpty { heldBack[chainID] = prep.waiting }
                 extras[chainID] = prep.remainingExtras
                 // M1: as antigas alem do bloco ficam guardadas por rede (o toque remonta so o bloco).
                 round.carry(prep.remaining, chainID: chainID)
@@ -1953,6 +1999,10 @@ final class RenewAllRunner {
             }
         }
         waitingOlds = waiting.filter { !$0.value.isEmpty }
+        for (chainID, ids) in heldBack {
+            let known = Set((waitingOlds[chainID] ?? []).map { $0.lowercased() })
+            waitingOlds[chainID, default: []] += ids.filter { !known.contains($0.lowercased()) }
+        }
         // M1: o bloco desta passada nao tinha nada para assinar (todas recusadas), mas sobrou mais: o bloco seguinte, ja.
         if createPreps.isEmpty, waitingOlds.isEmpty, hasMore {
             return await prepareCreateReview(ready: round.next([:]), waiting: [:])
@@ -1998,6 +2048,7 @@ final class RenewAllRunner {
                 }
                 // Pelo id da antiga (o `rowID` da ordem nova que a substitui), e nao pelo texto: duas ordens podem ter o mesmo.
                 if check?.0.needsConsent == true { consentRows.insert(old.lowercased()) }
+                if check?.0 == .unknown { unpricedRows.insert(old.lowercased()) }
                 allowed[chainID, default: []].append(old)
             }
         }
@@ -2010,6 +2061,7 @@ final class RenewAllRunner {
                     continue
                 }
                 if check.0.needsConsent { consentRows.insert(create.rowID.lowercased()) }
+                if check.0 == .unknown { unpricedRows.insert(create.rowID.lowercased()) }
                 allowedExtras[chainID, default: []].append(create)
             }
         }
@@ -2024,7 +2076,12 @@ final class RenewAllRunner {
                 var notes = item.plan.review.warnings.filter(\.shownInReview).map { PlanWarningText.text($0, chain: item.plan.chain) }
                 // Pentest de 15/12/2026, F3: a ordem separada da 1inch que fica: o aviso antes de assinar (a marca vai abaixo).
                 if prep.unpaired.contains(create.rowID.lowercased()) { notes.append(RenewBatchDriver.unpairsBeforeSigning) }
-                if consentRows.contains(create.rowID.lowercased()) { notes.insert(String(localized: "Abaixo do preço de agora"), at: 0) }
+                // M9 (17/12/2026): sem preco de mercado nao e "abaixo do preco": o rotulo diz o que e.
+                if unpricedRows.contains(create.rowID.lowercased()) {
+                    notes.insert(String(localized: "Sem preço de mercado para comparar"), at: 0)
+                } else if consentRows.contains(create.rowID.lowercased()) {
+                    notes.insert(String(localized: "Abaixo do preço de agora"), at: 0)
+                }
                 var line = order(create, notes: notes)
                 line.lines = RenewAllTexts.approvalLines(item.plan, create: create)
                 return line
@@ -2039,7 +2096,9 @@ final class RenewAllRunner {
         }
         reviewGeneration += 1
         let planned = createPreps.flatMap(\.plans.planned)
-        let consentLabels = planned.filter { consentRows.contains($0.create.rowID.lowercased()) }.map { Self.label($0.create) }
+        let consentLabels = planned.filter { consentRows.contains($0.create.rowID.lowercased()) && !unpricedRows.contains($0.create.rowID.lowercased()) }
+            .map { Self.label($0.create) }
+        let unpricedLabels = planned.filter { unpricedRows.contains($0.create.rowID.lowercased()) }.map { Self.label($0.create) }
         let acknowledgements = createPreps.flatMap(\.acknowledgements).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         let waiting = chains.flatMap { waitingOlds[$0] ?? [] }.compactMap { oldOrder($0, notes: []) }
             .map { line -> RenewAllOrder in
@@ -2049,7 +2108,7 @@ final class RenewAllRunner {
             }
         return RenewAllCreateReview(
             networks: networks, failed: failedGroups(), generation: reviewGeneration, waiting: waiting, excluded: reviewExcluded,
-            consentText: consentLabels.isEmpty ? nil : String(localized: "Criar mesmo abaixo do preço de agora: \(consentLabels.joined(separator: "; "))."),
+            consentText: Self.consentText(below: consentLabels, unpriced: unpricedLabels),
             doubleText: acknowledgements.isEmpty ? nil : acknowledgements.joined(separator: "\n"),
             more: round.count + extras.values.reduce(0) { $0 + $1.count },
             newOrders: planned.count,
@@ -2084,20 +2143,37 @@ final class RenewAllRunner {
         guard ready.values.contains(where: { !$0.isEmpty }) || extras.values.contains(where: { !$0.isEmpty }) || !waitingOlds.isEmpty else {
             return .summary(summary())
         }
+        // FIX 9d: so falta o que espera a prova: a espera segue sozinha, no andamento, e a revisao das novas volta assim que a
+        // rede confirmar (ou no teto, com as que ainda confirmam).
+        if !ready.values.contains(where: { !$0.isEmpty }), !extras.values.contains(where: { !$0.isEmpty }), let driver, !closing {
+            phase = .confirming
+            progressTexts = [:]
+            for (chainID, ids) in waitingOlds { progressTexts[chainID] = (RenewAllTexts.confirming(ids.count), false) }
+            headline = Self.counter(String(localized: "Confirmando"), 0, of: waitingOlds.values.reduce(0) { $0 + $1.count })
+            publish()
+            let report = await driver.awaitProofs(waitingOlds) { [weak self] report in
+                await MainActor.run { self?.passed(report) ?? false }
+            }
+            headline = nil
+            absorb(report)
+            guard !closing else { return .summary(summary()) }
+            return await prepareCreateReview(ready: report.ready, waiting: report.waiting)
+        }
         return await prepareCreateReview(ready: ready, waiting: waitingOlds)
     }
 
     func confirmCreate() async -> RenewAllScreen {
         guard let driver else { return .summary(summary()) }
         lastNote = nil
-        // As que a revisao mostrava esperando a prova: a espera curta, dentro do andamento (ate uns 3 minutos).
+        // As que a revisao mostrava esperando a prova: uma passada so (FIX 9d: o "Criar" cria as provadas na hora; as outras
+        // entram quando a rede confirmar, depois deste envio, `nextRound`). Antes, o toque esperava ate 3 minutos por elas.
         var newlyReady: [String: [String]] = [:]
         if !waitingOlds.isEmpty {
             phase = .confirming
             progressTexts = [:]
             for (chainID, ids) in waitingOlds { progressTexts[chainID] = (RenewAllTexts.confirming(ids.count), false) }
             publish()
-            let report = await driver.awaitProofs(waitingOlds) { [weak self] report in
+            let report = await driver.awaitProofs(waitingOlds, ceiling: createPreps.isEmpty ? RenewBatchDriver.proofCeiling : 0) { [weak self] report in
                 await MainActor.run { self?.passed(report) ?? false }
             }
             absorb(report)
@@ -2134,6 +2210,10 @@ final class RenewAllRunner {
             switch results[chainID] {
             case .success(let prep)?:
                 for refusal in prep.excluded + prep.plans.refused { notCreated.append(order(refusal.create, notes: [refusal.reason])) }
+                // H7: a que a remontagem do toque nao leu pronta espera a prova (a revisao volta: a linha saiu do bloco).
+                for old in prep.waiting where !(waitingOlds[chainID] ?? []).contains(where: { $0.lowercased() == old.lowercased() }) {
+                    waitingOlds[chainID, default: []].append(old)
+                }
                 // M1: o que a remontagem deixou para depois (as recem-provadas alem de 20) vai junto com o resto da rede.
                 round.carry(prep.remaining, chainID: chainID)
                 if !prep.remainingExtras.isEmpty { restoreExtras(prep.remainingExtras, chainID: chainID) }
@@ -2282,7 +2362,7 @@ final class RenewAllRunner {
             return RenewAllProgress.Network(id: chainID, name: Chain.all.first { $0.id == chainID }?.name ?? chainID, text: text, done: done)
         }
         return RenewAllProgress(phase: phase, networks: networks, coins: coins, counts: counts, canClose: phase == .confirming,
-                                cowPending: cowPending, notifies: notifies, line: headline)
+                                cowPending: cowPending, notifies: notifies && notificationsAllowed != false, line: headline)
     }
 
     func noteCancel(_ progress: RenewCancelProgress) {
