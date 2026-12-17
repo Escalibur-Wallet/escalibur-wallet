@@ -457,6 +457,8 @@ final class AppSession {
 
     private func forgetMemory(_ wallet: UUID? = nil, erasing: Bool = false) {
         onForget?(wallet)
+        // A leitura de "Todas as carteiras" para: nada mais e lido nem gravado por ela depois de travar ou de remover.
+        if wallet == nil { AllWalletsLoader.shared.forget() } else { AllWalletsLoader.shared.cancel() }
         ActivityFeed.shared.forget(wallet)
         LimitRenewalCenter.shared.forget(wallet, erasing: erasing)
         // As ordens abertas lidas (pentest de 15/12/2026, D4): nada da fria ou da de passphrase fica na memoria depois de
@@ -1176,6 +1178,8 @@ final class AppSession {
     func select(_ wallet: WalletMeta, keepingAllWallets: Bool = false) {
         // A rodada de outra carteira para: a que passa a ser escolhida nao e consultada junto com ela (rodada 2 da auditoria 8).
         if metadata.selectedWalletID != wallet.id { pauseControlChecks(keeping: wallet.id) }
+        // A leitura de "Todas as carteiras" para a qualquer escolha: a escolhida e lida pela Carteira, sozinha.
+        AllWalletsLoader.shared.cancel()
         metadata.selectedWalletID = wallet.id
         if !keepingAllWallets { leaveAllWallets() }
         try? persist()
@@ -1200,6 +1204,7 @@ final class AppSession {
     /// Sai do modo, sem gravar (quem chama grava): uma carteira passou a ser a escolhida por outro caminho que a escolha do
     /// Enviar e do Receber do modo (trocar de carteira, criar, importar, abrir a com passphrase, conectar a fria).
     func leaveAllWallets() {
+        AllWalletsLoader.shared.cancel()
         if metadata.settings.allWallets != nil { metadata.settings.allWallets = nil }
     }
 

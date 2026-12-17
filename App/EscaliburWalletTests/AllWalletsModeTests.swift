@@ -1,6 +1,7 @@
 import CryptoKit
 import EscaliburChains
 import EscaliburCore
+import EscaliburNetwork
 import Foundation
 import Testing
 @testable import EscaliburWallet
@@ -72,5 +73,39 @@ struct AllWalletsModeTests {
         session.select(watched)
         #expect(!session.allWalletsMode)
         session.lock()
+    }
+}
+
+/// A leitura do puxar para atualizar de "Todas as carteiras" so consulta juntas as carteiras que o aviso de recebimento ja le
+/// juntas: nunca a com passphrase (quente ou fria), a fria ou a de so observar.
+struct AllWalletsSweepSetTests {
+    @Test func sweepSetLeavesOutSilentAndObserveOnlyWallets() {
+        func wallet(_ name: String, _ kind: WalletMeta.Kind, passphrase: Bool = false, coldPassphrase: Bool? = nil) -> WalletMeta {
+            var wallet = WalletMeta(id: UUID(), name: name, kind: kind, origin: .importedPhrase, createdAt: .now, accounts: [],
+                                    fingerprint: nil, hasPassphrase: passphrase, backupConfirmedAt: .now)
+            wallet.coldPassphrase = coldPassphrase
+            return wallet
+        }
+        let plain = wallet("Frase", .phrase(wordCount: 12))
+        let other = wallet("Outra", .phrase(wordCount: 24))
+        let hidden = wallet("Com passphrase", .phrase(wordCount: 12), passphrase: true)
+        let watched = wallet("Observada", .watch(chainID: "ethereum"))
+        let device = String(repeating: "ab", count: 32)
+        let cold = wallet("Fria", .cold(device: device))
+        let coldHidden = wallet("Fria com passphrase", .cold(device: device), coldPassphrase: true)
+        let set = AllWalletsLoader.sweepSet([plain, hidden, watched, cold, other, coldHidden])
+        #expect(set.map(\.name) == ["Frase", "Outra"])
+        // O mesmo conjunto que o aviso de recebimento ja le junto (sem a exigencia da copia conferida, que so decide receber).
+        #expect(set.allSatisfy { $0.signs && !$0.silentWallet })
+    }
+
+    @Test func recentReadIsSkipped() {
+        let now = Date(timeIntervalSince1970: 1_900_000_000)
+        func cache(_ age: TimeInterval) -> [String: ChainBalance] {
+            ["ethereum": ChainBalance(chainID: "ethereum", holdings: [], accountExists: true, unknownTokenCount: 0, fetchedAt: now.addingTimeInterval(-age))]
+        }
+        #expect(AllWalletsLoader.readRecently(cache(30), now: now))
+        #expect(!AllWalletsLoader.readRecently(cache(90), now: now))
+        #expect(!AllWalletsLoader.readRecently(nil, now: now))
     }
 }

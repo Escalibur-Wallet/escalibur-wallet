@@ -156,6 +156,7 @@
 		4AF4546B8F90BF887CA04469 /* PriceAlerts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44AE65BCC609869DC729178D /* PriceAlerts.swift */; };
 		4BC3994052C7382630A93711 /* Portfolio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4027F05D922AF46864DCED58 /* Portfolio.swift */; };
 		E89D3714511D76D407DE1F08 /* WalletsAggregate.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2FC6947CAA8E48C7C2AB27D /* WalletsAggregate.swift */; };
+		D194A1A225012DC6D67DA767 /* AllWalletsLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46015B5CB13774CDFAE9976C /* AllWalletsLoader.swift */; };
 		4C14ECA3049CAF0F8D5F3ED4 /* SendLookalikeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98D671E1EA2D07318686F61E /* SendLookalikeTests.swift */; };
 		4C320C6CC2284B69F3C1EBE1 /* WordKeyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94D1ADAB0DBA0A6C76F203FA /* WordKeyboard.swift */; };
 		4CB0857BBF68C05C1411779F /* EscaliburKeys in Frameworks */ = {isa = PBXBuildFile; productRef = 9649ACC687787A799415B5D4 /* EscaliburKeys */; };
@@ -302,6 +303,7 @@
 		8A4D788B701ABC64E0D83320 /* AppReadiness.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8242DC0522780BC8F355C1DF /* AppReadiness.swift */; };
 		8A59E6C44004518DE2260FC6 /* Portfolio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4027F05D922AF46864DCED58 /* Portfolio.swift */; };
 		B5CBF9ACDB1A0FC1D61382BA /* WalletsAggregate.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2FC6947CAA8E48C7C2AB27D /* WalletsAggregate.swift */; };
+		F5F0CCFEBFB88BD6C6595639 /* AllWalletsLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46015B5CB13774CDFAE9976C /* AllWalletsLoader.swift */; };
 		8AD9BAAFA95723925CCB3A6D /* Router.swift in Sources */ = {isa = PBXBuildFile; fileRef = C10914896D99BB58942178E3 /* Router.swift */; };
 		8B643EA27B16DC9CCB37A9B4 /* OpenOrdersView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A61DBAE7E399CA79C1BFD46 /* OpenOrdersView.swift */; };
 		8B6E11742B8EAEE4CA77CEB3 /* ColdOpenLinkHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85D31CD18615360B8773810C /* ColdOpenLinkHandler.swift */; };
@@ -343,6 +345,7 @@
 		9A6E00455D3065CF50A8AA54 /* abertura-espada.mp4 in Resources */ = {isa = PBXBuildFile; fileRef = 765A48D3F3F874FF31B1B93D /* abertura-espada.mp4 */; };
 		9A8477455F2ABEB9D91113AF /* Portfolio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4027F05D922AF46864DCED58 /* Portfolio.swift */; };
 		BE9537495FB7D0F017F45CEF /* WalletsAggregate.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2FC6947CAA8E48C7C2AB27D /* WalletsAggregate.swift */; };
+		479F91F65DFE2B381AA781F9 /* AllWalletsLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46015B5CB13774CDFAE9976C /* AllWalletsLoader.swift */; };
 		9A8D647364DD0375EEF40F31 /* WidgetSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DA4214155F3E6DD1C21C252 /* WidgetSnapshot.swift */; };
 		9AB7DE7C84D7D312F06286ED /* NFCTapReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0F28325FCE976D439E1B5B7 /* NFCTapReader.swift */; };
 		9C9D8AE45D8725A461478848 /* SendFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09754506E0869351661279D1 /* SendFlow.swift */; };
@@ -663,6 +666,7 @@
 		3FD7ECCFEABE053AB8919C2F /* ActivityCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActivityCache.swift; sourceTree = "<group>"; };
 		4027F05D922AF46864DCED58 /* Portfolio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Portfolio.swift; sourceTree = "<group>"; };
 		C2FC6947CAA8E48C7C2AB27D /* WalletsAggregate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalletsAggregate.swift; sourceTree = "<group>"; };
+		46015B5CB13774CDFAE9976C /* AllWalletsLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AllWalletsLoader.swift; sourceTree = "<group>"; };
 		40FC23D6A843128C62D62231 /* WalletCurrencyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WalletCurrencyTests.swift; sourceTree = "<group>"; };
 		419449E665C1C817CCA7F3A6 /* ColdSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColdSessionTests.swift; sourceTree = "<group>"; };
 		4409BFB320568047D719B61C /* DesignPassLookTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesignPassLookTests.swift; sourceTree = "<group>"; };
@@ -1012,6 +1016,7 @@
 				09712057581F9378B87996C5 /* PasswordCost.swift */,
 				4027F05D922AF46864DCED58 /* Portfolio.swift */,
 				C2FC6947CAA8E48C7C2AB27D /* WalletsAggregate.swift */,
+				46015B5CB13774CDFAE9976C /* AllWalletsLoader.swift */,
 				44AE65BCC609869DC729178D /* PriceAlerts.swift */,
 				8DDFFAB74FD774B9359BD3FE /* ReceiptWatch.swift */,
 				72D48E55B3503C8D279F7CB6 /* StoreSync.swift */,
@@ -1843,6 +1848,7 @@
 				8DE5CA425D9BEF80E34221F6 /* PlatformGuards.swift in Sources */,
 				8A59E6C44004518DE2260FC6 /* Portfolio.swift in Sources */,
 				B5CBF9ACDB1A0FC1D61382BA /* WalletsAggregate.swift in Sources */,
+				F5F0CCFEBFB88BD6C6595639 /* AllWalletsLoader.swift in Sources */,
 				7ACCB136631FC1CD7380FB85 /* Preferences.swift in Sources */,
 				4AF4546B8F90BF887CA04469 /* PriceAlerts.swift in Sources */,
 				D9545279B13DC8997F977DF3 /* PriceAlertsView.swift in Sources */,
@@ -2016,6 +2022,7 @@
 				B2788FDFE760695B2E526BFA /* PlatformGuards.swift in Sources */,
 				4BC3994052C7382630A93711 /* Portfolio.swift in Sources */,
 				E89D3714511D76D407DE1F08 /* WalletsAggregate.swift in Sources */,
+				D194A1A225012DC6D67DA767 /* AllWalletsLoader.swift in Sources */,
 				8132716CD015D76543FC61EF /* Preferences.swift in Sources */,
 				672D90A28E281AFD2EA14CBA /* PriceAlerts.swift in Sources */,
 				DB5662E1A77E5968C383F20D /* PriceAlertsView.swift in Sources */,
@@ -2159,6 +2166,7 @@
 				90598C8C8DF76C86015A5AF8 /* PlatformGuards.swift in Sources */,
 				9A8477455F2ABEB9D91113AF /* Portfolio.swift in Sources */,
 				BE9537495FB7D0F017F45CEF /* WalletsAggregate.swift in Sources */,
+				479F91F65DFE2B381AA781F9 /* AllWalletsLoader.swift in Sources */,
 				ECDF3B3B1D37C45AF88FD2A8 /* Preferences.swift in Sources */,
 				CD011942A3167E144FDF902C /* PriceAlerts.swift in Sources */,
 				F53604CFC0EA8291A040E3F1 /* PriceAlertsView.swift in Sources */,
