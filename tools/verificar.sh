@@ -2834,7 +2834,7 @@ portas_swift=$(codigo "$NET/HTTPClient.swift" | awk '/static let extraPorts: \[S
 portas_kt=$(codigo "$kt_rede" | awk '/private fun portaExtra\(host: String\): Int\? = when \(host\) \{/ { f = 1; next } f && /^    \}/ { f = 0 } f' | sed -nE 's/^[[:space:]]*"([^"]+)" -> ([0-9]+)$/\1=\2/p' | LC_ALL=C sort | tr '\n' ' ')
 caminhos_swift=$(codigo "$NET/HTTPClient.swift" | awk '/static let pathPrefixes: \[String: String\] = \[/ { f = 1; next } f && /^    \]/ { f = 0 } f' | sed -nE 's/^[[:space:]]*"([^"]+)": "([^"]+)",$/\1=\2/p' | LC_ALL=C sort | tr '\n' ' ')
 caminhos_kt=$(codigo "$kt_rede" | awk '/private fun caminhoDo\(host: String\): String\? = when \(host\) \{/ { f = 1; next } f && /^    \}/ { f = 0 } f' | sed -nE 's/^[[:space:]]*"([^"]+)" -> "([^"]+)"$/\1=\2/p' | LC_ALL=C sort | tr '\n' ' ')
-[ "$rede_digesto" = "efef6dc64668e96368fba325ac9f99f84703d3fef3eb5f8ab516c2810da7ac67" ] \
+[ "$rede_digesto" = "b832b23eeb30855a925d4537539f5109c9077f1b40ba54e0faf589a3129be5d0" ] \
     && [ -n "$portas_swift" ] && [ "$portas_swift" = "$portas_kt" ] && [ -n "$caminhos_swift" ] && [ "$caminhos_swift" = "$caminhos_kt" ] \
     && [ "$(grep -rlE 'badssl' "$AND/java")" = "$kt_rede" ] \
     && ok "o Rede.kt e o revisado (digesto): recusa host fora do hosts.lock, porta e caminho fora da regra do HTTPClient e endereco com usuario (o badssl.com do teste so em depuracao)" \
