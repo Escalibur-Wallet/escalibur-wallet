@@ -77041,6 +77041,158 @@
         }
       }
     },
+    "Autorizações acima das suas ordens" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "أذونات تتجاوز أوامرك"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Freigaben über deinen Orders"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Approvals above your orders"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autorizaciones por encima de tus órdenes"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autorisations au-delà de vos ordres"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आपके ऑर्डर से ज़्यादा अनुमतियाँ"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Izin melebihi order Anda"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "注文を上回る承認"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "주문보다 큰 승인"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Emirlerinizin üzerindeki onaylar"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quyền cho phép vượt quá lệnh của bạn"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "超出订单所需的授权"
+          }
+        }
+      }
+    },
+    "Autorizações acima das suas ordens: %@" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "أذونات تتجاوز أوامرك: %@"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Freigaben über deinen Orders: %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Approvals above your orders: %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autorizaciones por encima de tus órdenes: %@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autorisations au-delà de vos ordres : %@"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आपके ऑर्डर से ज़्यादा अनुमतियाँ: %@"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Izin melebihi order Anda: %@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "注文を上回る承認: %@"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "주문보다 큰 승인: %@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Emirlerinizin üzerindeki onaylar: %@"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quyền cho phép vượt quá lệnh của bạn: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "超出订单所需的授权：%@"
+          }
+        }
+      }
+    },
     "Avisado pelo app" : {
       "localizations" : {
         "ar" : {
@@ -224664,6 +224816,82 @@
         }
       }
     },
+    "O cancelamento da ordem antiga já foi enviado. Se fechar agora, a nova não é criada nesta tela: a ordem fica no cartão da lista de ordens, e o app pergunta de novo." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تم إرسال إلغاء الأمر القديم بالفعل. إذا أغلقت الآن، فلن يُنشأ الأمر الجديد في هذه الشاشة: يبقى الأمر في بطاقة قائمة الأوامر، وسيسألك التطبيق مرة أخرى."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Stornierung der alten Order wurde bereits gesendet. Wenn du jetzt schließt, wird die neue auf diesem Bildschirm nicht erstellt: Die Order bleibt auf der Karte in der Orderliste, und die App fragt erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The cancellation of the old order has already been sent. If you close now, the new one is not created on this screen: the order stays on the card in the orders list, and the app will ask again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La cancelación de la orden anterior ya se envió. Si cierras ahora, la nueva no se crea en esta pantalla: la orden queda en la tarjeta de la lista de órdenes y la app vuelve a preguntar."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L'annulation de l'ancien ordre a déjà été envoyée. Si vous fermez maintenant, le nouveau n'est pas créé sur cet écran : l'ordre reste sur la carte de la liste des ordres, et l'app vous redemandera."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "पुराने ऑर्डर का रद्दीकरण पहले ही भेजा जा चुका है। अभी बंद करने पर नया ऑर्डर इस स्क्रीन पर नहीं बनेगा: ऑर्डर, ऑर्डर सूची के कार्ड पर बना रहेगा, और ऐप फिर से पूछेगा।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pembatalan order lama sudah dikirim. Jika ditutup sekarang, order baru tidak dibuat di layar ini: order tetap ada di kartu daftar order, dan aplikasi akan bertanya lagi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "古い注文のキャンセルはすでに送信されています。今閉じると、この画面では新しい注文は作成されません。注文は注文一覧のカードに残り、アプリがもう一度確認します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이전 주문의 취소는 이미 전송되었습니다. 지금 닫으면 이 화면에서 새 주문은 만들어지지 않습니다. 주문은 주문 목록의 카드에 남고, 앱이 다시 묻습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eski emrin iptali zaten gönderildi. Şimdi kapatırsanız yeni emir bu ekranda oluşturulmaz: emir, emir listesindeki kartta kalır ve uygulama yeniden sorar."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lệnh hủy của lệnh cũ đã được gửi. Nếu đóng bây giờ, lệnh mới sẽ không được tạo trên màn hình này: lệnh vẫn nằm trên thẻ trong danh sách lệnh, và ứng dụng sẽ hỏi lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "旧订单的取消已经发出。现在关闭的话，新订单不会在此页面创建：该订单保留在订单列表的卡片中，应用会再次询问。"
+          }
+        }
+      }
+    },
     "O cancelamento desta ordem ainda não tem a prova da rede. Ela fica para depois." : {
       "localizations" : {
         "ar" : {
@@ -237609,6 +237837,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "一个限价单已到期"
+          }
+        }
+      }
+    },
+    "O prazo desta ordem nas duas (CoW e 1inch) acabou, e ela não foi refeita: o app não conseguiu provar na rede que nenhuma das duas partes executou. Confira o saldo e, se ainda quiser vender, crie a ordem de novo." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "انتهت مدة هذا الأمر في كلا السجلين (CoW و1inch) ولم تتم إعادة إنشائه: لم يتمكن التطبيق من إثبات على الشبكة أن أيًا من الجزأين لم يُنفَّذ. تحقق من الرصيد، وإذا كنت لا تزال تريد البيع، فأنشئ الأمر من جديد."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Laufzeit dieser Order in beiden Büchern (CoW und 1inch) ist abgelaufen, und sie wurde nicht neu erstellt: Die App konnte im Netzwerk nicht beweisen, dass keiner der beiden Teile ausgeführt wurde. Prüfe dein Guthaben und erstelle die Order neu, wenn du weiter verkaufen möchtest."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This order in both books (CoW and 1inch) expired and was not renewed: the app could not prove on the network that neither part was executed. Check your balance and, if you still want to sell, create the order again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El plazo de esta orden en los dos libros (CoW y 1inch) terminó y no se rehízo: la app no pudo probar en la red que ninguna de las dos partes se ejecutó. Revisa el saldo y, si aún quieres vender, crea la orden de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le délai de cet ordre dans les deux carnets (CoW et 1inch) est écoulé, et il n'a pas été recréé : l'app n'a pas pu prouver sur le réseau qu'aucune des deux parties n'a été exécutée. Vérifiez votre solde et, si vous voulez toujours vendre, créez l'ordre à nouveau."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "दोनों बुक (CoW और 1inch) में इस ऑर्डर की अवधि खत्म हो गई और इसे दोबारा नहीं बनाया गया: ऐप नेटवर्क पर यह साबित नहीं कर सका कि दोनों में से कोई भी हिस्सा निष्पादित नहीं हुआ। अपना बैलेंस जाँचें और अगर अब भी बेचना चाहते हैं, तो ऑर्डर फिर से बनाएँ।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Masa berlaku order ini di kedua buku (CoW dan 1inch) sudah habis, dan order tidak dibuat ulang: aplikasi tidak bisa membuktikan di jaringan bahwa tidak ada bagian yang tereksekusi. Periksa saldo Anda dan, jika masih ingin menjual, buat order lagi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "両方のブック(CoWと1inch)に出していたこの注文は期限切れになり、再作成されませんでした。どちらの部分も約定していないことをアプリがネットワーク上で証明できなかったためです。残高を確認し、まだ売りたい場合は注文をもう一度作成してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "두 곳(CoW와 1inch)에 걸린 이 주문의 기한이 끝났고 다시 만들어지지 않았습니다. 두 부분 모두 체결되지 않았음을 앱이 네트워크에서 증명하지 못했습니다. 잔액을 확인하고, 여전히 팔고 싶다면 주문을 다시 만드세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Her iki defterdeki (CoW ve 1inch) bu emrin süresi doldu ve yeniden oluşturulmadı: uygulama, iki parçadan hiçbirinin gerçekleşmediğini ağda kanıtlayamadı. Bakiyenizi kontrol edin ve hâlâ satmak istiyorsanız emri yeniden oluşturun."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lệnh này trên cả hai sổ (CoW và 1inch) đã hết hạn và không được tạo lại: ứng dụng không thể chứng minh trên mạng rằng không phần nào đã khớp. Hãy kiểm tra số dư và, nếu vẫn muốn bán, hãy tạo lại lệnh."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此订单在两个订单簿(CoW 和 1inch)的期限已到，且未重新创建：应用无法在链上证明两部分都未成交。请查看余额，如仍想卖出，请重新创建订单。"
           }
         }
       }
