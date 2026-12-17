@@ -358,7 +358,7 @@ enum DebugDemo {
                     session.metadata.droppedReplacements = [
                         DroppedReplacement(record: record(4, buy: weth, sold: 300, minimum: BigUInt(110_000_000_000_000_000), venue: .cow),
                                            reason: CancellationWait.replacementExpired, at: Date(),
-                                           oldState: RenewOldOrderState.cancelled.rawValue),
+                                           oldState: RenewOldOrderState.of(verdict: CancellationWait.replacementExpired).rawValue),
                         DroppedReplacement(record: record(5, buy: cbbtc, sold: 120, minimum: BigUInt(120_000), venue: .cow),
                                            reason: CancellationWait.replacementUnproven, at: Date().addingTimeInterval(-60)),
                     ]

@@ -516,14 +516,13 @@ struct ColdSessionTests {
         #expect(again.count == DroppedReplacement.limit && again.filter { $0.id == "0x69" }.map(\.reason) == ["outro"])
         #expect(DroppedReplacement.noting(removedFrom: records, to: records, notes: notes, at: .now, in: nil)?.isEmpty == true)
         #expect(DroppedReplacement.noting(removedFrom: records, to: [], notes: [:], at: .now, in: nil) == nil)
-        // Auditoria do iOS de 17/12/2026, M4: o estado da antiga vem do veredito do Kit, gravado junto; so a provada cancelada
-        // recria (nenhum veredito de retirada de hoje e "cancelada").
+        // Auditoria do iOS de 17/12/2026, M4: o estado da antiga vem do veredito do Kit, gravado junto (nenhum veredito de
+        // retirada de hoje e "cancelada").
         let verdicts = DroppedReplacement.noting(removedFrom: Array(records.prefix(3)), to: [],
                                                  notes: [records[0].replacement!.oldOrderID: CancellationWait.neverBroadcastNotice,
                                                          records[1].replacement!.oldOrderID: CancellationWait.replacementUnproven,
                                                          records[2].replacement!.oldOrderID: "outro"], at: .now, in: nil) ?? []
         #expect(verdicts.map(\.oldOrder) == [.open, .unknown, .unknown])
-        #expect(verdicts.allSatisfy { !$0.canRecreate })
     }
 }
 
@@ -682,7 +681,7 @@ struct RenewAllRoundTests {
         record.replacement = LimitRenewal.Replacement(oldOrderID: "0xaa", oldVenue: .cow, shownSold: 0)
         let dropped = DroppedReplacement.noting(removedFrom: [record], to: [], notes: ["0xaa": CancellationWait.replacementExpired],
                                                 at: .now, in: nil) ?? []
-        #expect(dropped.first?.oldOrder == .unknown && dropped.first?.canRecreate == false)
+        #expect(dropped.first?.oldOrder == .unknown)
     }
 
     @Test("A fila: cada antiga uma vez, a rede que nao montou sai com o que tinha, e o pedido seguinte poe as de agora primeiro")

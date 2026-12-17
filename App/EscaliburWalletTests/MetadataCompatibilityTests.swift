@@ -62,15 +62,14 @@ struct MetadataCompatibilityTests {
         ]
         let saved = try JSONEncoder().encode(now)
         let back = try JSONDecoder().decode(Metadata.self, from: saved)
-        #expect(back.droppedReplacements?.map(\.canRecreate) == [true, false])
-        #expect(back.droppedReplacements?.last?.oldOrder == .unknown)
+        #expect(back.droppedReplacements?.map(\.oldOrder) == [.cancelled, .unknown])
         // Um estado que um build futuro escrever (desconhecido aqui) nao quebra a abertura: vira desconhecido.
         var future = try JSONSerialization.jsonObject(with: saved) as? [String: Any] ?? [:]
         var entries = future["droppedReplacements"] as? [[String: Any]] ?? []
         entries[0]["oldState"] = "algum-estado-novo"
         future["droppedReplacements"] = entries
         let later = try JSONDecoder().decode(Metadata.self, from: try JSONSerialization.data(withJSONObject: future))
-        #expect(later.droppedReplacements?.first?.oldOrder == .unknown && later.droppedReplacements?.first?.canRecreate == false)
+        #expect(later.droppedReplacements?.first?.oldOrder == .unknown)
 
         // O build de antes (a entrada sem `oldState`) le o que o de agora grava: o campo a mais e ignorado.
         struct BeforeDropped: Decodable { let record: LimitRenewal; let reason: String; let at: Date }

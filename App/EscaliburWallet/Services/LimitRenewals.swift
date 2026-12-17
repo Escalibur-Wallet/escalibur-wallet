@@ -42,10 +42,8 @@ struct DroppedReplacement: Codable, Equatable, Identifiable, Sendable {
     /// a troca, gravado na mesma hora; nil (gravado antes deste build): desconhecido. Nunca deduzido do texto gravado depois.
     var oldState: String? = nil
 
-    /// A antiga provada cancelada e nao executada (passada final do iOS: nesta versao nenhuma retirada e assim, e o cartao nao
-    /// oferece "Criar de novo").
+    /// O estado gravado da antiga (nesta versao o cartao nao oferece "Criar de novo" em nenhum).
     var oldOrder: RenewOldOrderState { oldState.flatMap(RenewOldOrderState.init(rawValue:)) ?? .unknown }
-    var canRecreate: Bool { oldOrder == .cancelled }
 
     /// A antiga (minuscula).
     var id: String { (record.replacement?.oldOrderID ?? record.orderID).lowercased() }

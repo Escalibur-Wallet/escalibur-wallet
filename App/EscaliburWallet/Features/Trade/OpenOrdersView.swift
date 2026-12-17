@@ -352,7 +352,6 @@ struct OpenOrdersSection: View {
     @State private var renewalWait: Task<Void, Never>?
     /// Item 4 (08/12/2026): autorizacoes ao livro que sobraram depois de uma ordem vencer, executar ou sair da lista.
     @State private var leftovers: [TradeAllowance] = []
-    /// "Criar de novo" de uma troca tirada sem a nova (pedido de 16/12/2026): o aviso sai quando a ordem e criada.
 
     /// As redes com ordem limite em que a carteira tem conta, ligadas em Ajustes.
     private var chains: [Chain] { OpenOrdersBook.limitChains(session.selectedWallet, session: session) }
