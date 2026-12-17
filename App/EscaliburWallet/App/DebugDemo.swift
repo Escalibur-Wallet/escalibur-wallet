@@ -433,7 +433,8 @@ enum DebugDemo {
                 }
             // `-tela contratos-espera` e `-tela contratos-aba`: Contratos instalados na carteira empilhada na aba Ajustes, com a
             // barra de abas (`DemoSettingsPush`); a primeira parada antes de conferir, a segunda conferindo (14/12/2026).
-            case "contratos-espera", "contratos-aba": router.tab = .settings
+            // `-tela contratos-conferindo`: a mesma, parada no meio da conferencia (16/12/2026).
+            case "contratos-espera", "contratos-aba", "contratos-conferindo": router.tab = .settings
             // `-tela limite-livre` e `-tela limite-livre-lendo`: o Limite vendendo os 1.250 USDC de exemplo na Base, so na tela.
             // Com as ordens abertas de exemplo (`DemoOpenOrders`), o livre desconta as tres (860 USDC, "o resto em ordens"); no
             // `-lendo`, a leitura das ordens nunca termina (`DemoOpenOrders.holdsReading`): a nota "lendo ordens abertas" e o
@@ -731,7 +732,7 @@ struct DemoSettingsPush: ViewModifier {
         content
             .navigationDestination(isPresented: $contracts) { InstalledContractsView() }
             .task {
-                guard DebugDemo.enabled, ["contratos-espera", "contratos-aba"].contains(DebugDemo.screen), !contracts else { return }
+                guard DebugDemo.enabled, ["contratos-espera", "contratos-aba", "contratos-conferindo"].contains(DebugDemo.screen), !contracts else { return }
                 await DebugDemo.settle()
                 contracts = true
             }
@@ -752,6 +753,10 @@ enum DemoContracts {
     static func read(_ chain: Chain) async -> EVMDelegationRevokeEngine.Reading? {
         guard active else { return nil }
         let index = Chain.all.firstIndex { $0.id == chain.id } ?? 0
+        // `-tela contratos-conferindo`: as tres primeiras redes respondem, as outras nunca (a tela fica no andamento).
+        if DebugDemo.screen == "contratos-conferindo", (Chain.all.filter { $0.family == .evm }.firstIndex { $0.id == chain.id } ?? 0) >= 3 {
+            try? await Task.sleep(for: .seconds(3600))
+        }
         try? await Task.sleep(for: .milliseconds(650 + 230 * (index % 4)))
         if DebugDemo.screen == "contratos-vazio" { return .clean }
         switch chain.id {

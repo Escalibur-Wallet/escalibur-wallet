@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -20,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,6 +28,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -125,18 +129,21 @@ fun TelaDeContratosInstalados() {
         else -> null
     }
     TelaComBarra(aoVoltar = { Navegacao.fechar() }, rodape = rodape) { espaco ->
-        // Conferindo, a cena e o andamento ficam no meio da tela (pedido do dono, 10/12/2026). Antes de conferir tambem
-        // (pedido do dono, 14/12/2026). So o resultado, que e uma lista, comeca no alto. No meio, o respiro de cima e o de
-        // baixo sao iguais (o mesmo do iOS).
-        val noMeio = fase != "resultado"
+        // A cena comeca sempre na mesma altura da TELA, antes de conferir, conferindo e no resultado (pedido do dono,
+        // 16/12/2026: "tem que subir o conteudo dela um pouco", e o "conferindo" junto; o mesmo do iOS). Antes, o "antes de
+        // conferir" e o "conferindo" ficavam centrados no meio da tela (14/12/2026): baixos demais, e cada um numa altura; o
+        // resultado comecava no alto. Agora o que se ve da cena (sem o vao de cima, o caminho do bloco na remocao) comeca a 28%
+        // da altura da tela: o bloco de antes de conferir fica com o meio a uns 40%, e trocar de estado nao faz a cena pular.
+        val densidade = LocalDensity.current
+        val alturaDaTela = LocalView.current.rootView.height.toFloat()
+        var topoDaArea by remember { mutableFloatStateOf(0f) }
+        val folgaDaCena = 156.dp - 6.dp * 17
+        val topo = with(densidade) { (alturaDaTela * 0.28f - topoDaArea).toDp() } - espaco.calculateTopPadding() - folgaDaCena
         Column(
             Modifier.fillMaxSize()
-                // O meio e o da tela, nao o da area entre a barra de cima e o rodape (14/12/2026): sobe metade da diferenca
-                // entre o que a barra tira em cima e o que o rodape tira embaixo (o mesmo do iOS).
-                .offset(y = if (noMeio) (espaco.calculateBottomPadding() - espaco.calculateTopPadding()) / 2 else 0.dp)
+                .onGloballyPositioned { topoDaArea = it.positionInWindow().y }
                 .verticalScroll(rememberScrollState()).padding(espaco)
-                .padding(top = Espaco.xs, bottom = if (noMeio) Espaco.xs else Espaco.xl),
-            verticalArrangement = if (noMeio) Arrangement.Center else Arrangement.Top,
+                .padding(top = maxOf(Espaco.xs, topo), bottom = if (fase == "resultado") Espaco.xl else Espaco.xs),
         ) {
             Column(Modifier.padding(horizontal = Espaco.margem)) {
                 when (fase) {
