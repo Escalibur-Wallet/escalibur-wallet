@@ -459,15 +459,22 @@ actor FakeCoW: EVMCoWService {
     private(set) var orderQuestions = 0
     /// Auditoria 5 (17/12/2026): the next answers of `GET /orders/{uid}`, one per read (the last repeats): nil, the stored
     /// status (`statuses`); an error, thrown (404 is `HTTPClient.Failure.status(404)`). Empty: the stored status.
+    /// With answers set, the read also checks like the real client (the UID, and the signed terms with `expected`); the older
+    /// tests keep the plain stored status.
     private var lookupAnswers: [(any Error)?] = []
-    func setLookups(_ answers: [(any Error)?]) { lookupAnswers = answers }
+    private var checksLikeClient = false
+    func setLookups(_ answers: [(any Error)?]) {
+        lookupAnswers = answers
+        checksLikeClient = true
+    }
     func order(uid: [UInt8], chain: Chain, expected: CoWOrder?) async throws -> CoWOrderStatus {
         orderQuestions += 1
         if !lookupAnswers.isEmpty, let failure = lookupAnswers.count > 1 ? lookupAnswers.removeFirst() : lookupAnswers[0] { throw failure }
         guard let status = statuses[uid] else { throw CoWClientError.badResponse("ordem") }
-        // As the real client: the UID and, with `expected`, the signed terms.
-        guard status.uid == uid else { throw CoWClientError.uidMismatch }
-        if let expected, !status.matches(expected) { throw CoWClientError.orderMismatch }
+        if checksLikeClient {
+            guard status.uid == uid else { throw CoWClientError.uidMismatch }
+            if let expected, !status.matches(expected) { throw CoWClientError.orderMismatch }
+        }
         return status
     }
 
