@@ -81,8 +81,8 @@ import kotlin.math.sin
 /**
  * "Renovar todas" em lote na carteira quente (pedido do dono, 14/12/2026; todas as redes de uma vez desde 16/12/2026), o
  * `RenewAllFlow` do iOS: uma revisao do cancelamento de todas as redes e UMA confirmacao; o andamento de cada rede, que passa
- * sozinho a revisao das novas quando a rede prova os cancelamentos; uma confirmacao por bloco de ate 20 ordens novas por rede;
- * e o resumo, em ordens. Quem decide tudo e o nucleo (`RenovacaoEmLote`, com o condutor do Kit): a tela so mostra o retrato dele e
+ * sozinho a revisao das novas quando a rede prova os cancelamentos; UMA confirmacao para todas as novas (FIX 9b, 17/12/2026:
+ * so acima de 200 numa rede a confirmacao seguinte abre sozinha, na mesma tela); e o resumo, em ordens. Quem decide tudo e o nucleo (`RenovacaoEmLote`, com o condutor do Kit): a tela so mostra o retrato dele e
  * devolve o toque do dono, com a credencial.
  */
 object RenovarTodas {
@@ -306,14 +306,14 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
         }
     }
 
-    fun passo(metodoDoPasso: String) {
+    fun passo(metodoDoPasso: String, corpoDoPasso: JSONObject = JSONObject()) {
         if (trabalhando) return
         val antes = r
         escopo.launch {
             recusa = null
             trabalhando = true
             try {
-                mostrar(Api.objeto(metodoDoPasso, doLote()))
+                mostrar(Api.objeto(metodoDoPasso, doLote(corpoDoPasso)))
             } catch (falha: FalhaDoNucleo) {
                 // Bug hunt 19: so o lote que fechou sem esta tela reabre; outra falha diz o que foi e a tela fica.
                 if (falha.codigo == "troca.semOrdem") reabrir(antes)
@@ -363,7 +363,12 @@ private fun TelaDoLote(metodo: String, corpo: JSONObject) {
             ) {
                 when (etapa) {
                     "falhou" -> Text(atual?.opcional("texto") ?: "", style = estilo(Tipo.corpo), color = Paleta.tinta)
-                    "cancelar" -> atual?.optJSONObject("cancelamento")?.let { RevisaoDoCancelamentoEmLote(it) }
+                    "cancelar" -> atual?.optJSONObject("cancelamento")?.let {
+                        // FIX 9a: o aceite do risco alto e o "Ler de novo" de cada token montam a rodada de novo no nucleo.
+                        RevisaoDoCancelamentoEmLote(it, ocupado,
+                                                    aoAceitar = { chave, marcou -> passo("ordens.renovarTodas.aceitarLeitura", JSONObject().put("chave", chave).put("marcado", marcou)) },
+                                                    aoLerDeNovo = { chave -> passo("ordens.renovarTodas.lerDeNovo", JSONObject().put("chave", chave)) })
+                    }
                     "andamento" -> atual?.optJSONObject("andamento")?.let { AndamentoDoLote(it, moedas, avisa = atual.optBoolean("avisa") && permitido) }
                     "criar" -> atual?.optJSONObject("criacao")?.let { c ->
                         RevisaoDasNovas(c, aceitePreco, { aceitePreco = it }, aceiteDuas, { aceiteDuas = it }, habilitado = !ocupado)
@@ -540,12 +545,19 @@ private fun TituloDaSecao(titulo: String, conta: String? = null) {
     }
 }
 
-private fun ordens(n: Int) = t("%lld ordens", n)
+private fun ordens(n: Int) = if (n == 1) t("1 ordem") else t("%lld ordens", n)
+
+/** L5 (17/12/2026, como no iOS): "12 linhas (14 ordens)", ou so as linhas quando cada uma e uma ordem. */
+private fun linhasEOrdens(linhas: Int, ordens: Int): String {
+    val texto = if (linhas == 1) t("1 linha") else t("%lld linhas", linhas)
+    return if (ordens == linhas || ordens == 0) texto else texto + " (" + ordens(ordens) + ")"
+}
 
 // MARK: As etapas
 
 @Composable
-private fun ColumnScope.RevisaoDoCancelamentoEmLote(c: JSONObject) {
+private fun ColumnScope.RevisaoDoCancelamentoEmLote(c: JSONObject, ocupado: Boolean, aoAceitar: (String, Boolean) -> Unit,
+                                                    aoLerDeNovo: (String) -> Unit) {
     if (c.optBoolean("reenvio")) {
         // Auditoria F6: a CoW nao recebeu (ou nao confirmou) o cancelamento destas: termina aqui, numa assinatura sem taxa.
         Text(t("Falta confirmar o cancelamento na CoW de %lld ordens", c.optInt("cancelar")), style = estilo(Tipo.cabecalho), color = Paleta.tinta)
@@ -583,20 +595,44 @@ private fun ColumnScope.RevisaoDoCancelamentoEmLote(c: JSONObject) {
         if (c.optInt("adotadas") > 0) linhas += t("Já canceladas, só falta criar") to ordens(c.optInt("adotadas"))
         LinhasDeRotuloEValor(linhas)
     }
+    // FIX 9a (17/12/2026, como no iOS): a leitura do contrato de cada token comprado fora da lista, com o mesmo cartao da
+    // revisao de uma ordem so; o aceite do risco alto e o "Ler de novo" montam a rodada de novo antes de qualquer envio.
+    val contratos = c.optJSONArray("contratos") ?: JSONArray()
+    for (i in 0 until contratos.length()) {
+        val contrato = contratos.optJSONObject(i) ?: continue
+        val chave = contrato.optString("id")
+        val cartao = contrato.optJSONObject("cartao") ?: continue
+        Column(verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
+            Text(contrato.optString("titulo"), style = estilo(Tipo.rotulo), color = Paleta.tintaSuave)
+            app.escalibur.wallet.ui.carteira.CartaoDaLeitura(
+                cartao, tentando = ocupado,
+                aoTentarDeNovo = if (contrato.optBoolean("ilegivel")) ({ aoLerDeNovo(chave) }) else null,
+            ) {
+                cartao.optString("refusesTrade").takeIf { cartao.has("refusesTrade") && it.isNotEmpty() }?.let {
+                    Text(it, style = estilo(Tipo.nota), color = Paleta.baixa, modifier = Modifier.padding(top = Espaco.base))
+                }
+                cartao.optString("riskConsent").takeIf { cartao.has("riskConsent") && it.isNotEmpty() }?.let {
+                    Aceite(contrato.optBoolean("aceito"), it, Modifier.padding(top = Espaco.base), habilitado = !ocupado,
+                           fundo = androidx.compose.ui.graphics.Color.Transparent, respiro = 0.dp) { marcou -> aoAceitar(chave, marcou) }
+                }
+            }
+        }
+    }
     val redes = c.optJSONArray("redes") ?: JSONArray()
     for (i in 0 until redes.length()) {
         val rede = redes.optJSONObject(i) ?: continue
         Column(verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
-            // Bug hunt 17: uma unidade so. O titulo em ordens da lista (o par nos dois livros e uma); com par, a conta por livro diz
-            // as duas ordens dele: "N linhas (M ordens)".
-            val linhasDaRede = rede.optInt("cancelar")
-            val ordensNosLivros = rede.optInt("cancelarCoW") + rede.optInt("cancelarUmInch")
-            TituloDaSecao(rede.optString("nome"), if (ordensNosLivros > linhasDaRede) t("%lld linhas (%lld ordens)", linhasDaRede, ordensNosLivros) else ordens(linhasDaRede))
-            val partes = mutableListOf<String>()
-            if (rede.optInt("cancelarCoW") > 0) partes += "CoW: " + rede.optInt("cancelarCoW") + " · " + t("sem taxa")
-            if (rede.optInt("cancelarUmInch") > 0) partes += "1inch: " + rede.optInt("cancelarUmInch") +
-                (rede.opcional("taxaUmInch")?.let { " · " + t("até %@", it) } ?: "")
-            if (partes.isNotEmpty()) Text(partes.joinToString(" · "), style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+            // L5 (17/12/2026, como no iOS): uma unidade por linha da tabela; a do lote diz as duas quando o par conta duas ordens.
+            TituloDaSecao(rede.optString("nome"))
+            val tabela = mutableListOf(t("No lote") to linhasEOrdens(rede.optInt("cancelar"), rede.optInt("cancelarCoW") + rede.optInt("cancelarUmInch")))
+            if (rede.optInt("cancelarCoW") > 0) tabela += t("Cancelar na CoW") to (ordens(rede.optInt("cancelarCoW")) + " · " + t("sem taxa"))
+            if (rede.optInt("cancelarUmInch") > 0) tabela += t("Cancelar na 1inch") to (ordens(rede.optInt("cancelarUmInch")) +
+                (rede.opcional("taxaUmInch")?.let { " · " + t("até %@", it) } ?: ""))
+            if (rede.optInt("criarCoW") > 0) tabela += t("Criar na CoW") to ordens(rede.optInt("criarCoW"))
+            if (rede.optInt("criarUmInch") > 0) tabela += t("Criar na 1inch") to ordens(rede.optInt("criarUmInch"))
+            if (rede.optInt("criarDuas") > 0) tabela += t("Criar nas duas") to linhasEOrdens(rede.optInt("criarDuas"), rede.optInt("criarDuas") * 2)
+            if (rede.optInt("naoMudam") > 0) tabela += t("Com o prazo da que fica") to ordens(rede.optInt("naoMudam"))
+            Cartao { LinhasDeRotuloEValor(tabela) }
             LinhasDoLote(rede.optJSONArray("linhas"), chave = rede.optString("id") + "|cancelar")
         }
     }
@@ -633,8 +669,12 @@ private fun ColumnScope.AndamentoDoLote(a: JSONObject, moedas: JSONArray?, avisa
         LogosDoLote(moedas, 36.dp)
         Text(if (provando) t("Conferindo os cancelamentos") else t("Cancelando as ordens"),
              style = estilo(Tipo.corpo), color = Paleta.tinta, textAlign = TextAlign.Center)
+        // FIX 9c (17/12/2026): uma conta so, de todas as redes ("Cancelando: 37 de 100", "Confirmando: 91 de 100").
+        if (!provando) a.opcional("linha")?.let {
+            Text(it, style = estilo(Tipo.nota), color = Paleta.tintaSuave, textAlign = TextAlign.Center)
+        }
         if (provando) {
-            Text(t("Confirmando: %@ de %@", "${a.optInt("provadas")}", "${a.optInt("provadas") + a.optInt("esperando")}"),
+            Text(a.opcional("linha") ?: t("Confirmando: %@ de %@", "${a.optInt("provadas")}", "${a.optInt("provadas") + a.optInt("esperando")}"),
                  style = estilo(Tipo.nota), color = Paleta.tintaSuave, textAlign = TextAlign.Center)
             // A barra da espera: ate o teto de 3 minutos, depois as prontas seguem e o resto fica para depois.
             val fracao = (a.optInt("segundos").toFloat() / maxOf(a.optInt("teto"), 1)).coerceIn(0f, 1f)
@@ -708,7 +748,9 @@ private fun ColumnScope.RevisaoDasNovas(c: JSONObject, aceitePreco: Boolean, aoM
                 ordem.optJSONObject("linha")?.let { LinhaDoLote(it) }
                 val autorizacoes = ordem.optJSONArray("autorizacoes") ?: JSONArray()
                 for (k in 0 until autorizacoes.length()) Text(autorizacoes.optString(k), style = estilo(Tipo.nota), color = Paleta.tinta)
-                if (ordem.optBoolean("abaixo")) Text(t("Abaixo do preço de agora"), style = estilo(Tipo.rotulo), color = Paleta.cautela)
+                // M9 (17/12/2026, como no iOS): sem preco de mercado nao e "abaixo do preco": o rotulo diz o que e.
+                if (ordem.optBoolean("semPreco")) Text(t("Sem preço de mercado para comparar"), style = estilo(Tipo.rotulo), color = Paleta.cautela)
+                else if (ordem.optBoolean("abaixo")) Text(t("Abaixo do preço de agora"), style = estilo(Tipo.rotulo), color = Paleta.cautela)
                 // Pentest de 15/12/2026, A4: os avisos do plano desta ordem, ja traduzidos pelo nucleo.
                 val avisos = ordem.optJSONArray("avisos") ?: JSONArray()
                 for (k in 0 until avisos.length()) Text(avisos.optString(k), style = estilo(Tipo.nota), color = Paleta.cautela)
