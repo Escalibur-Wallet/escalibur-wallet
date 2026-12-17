@@ -619,6 +619,8 @@ final class ColdToSignRun {
 
     var stage: Stage = .list
     var sign: ColdSignModel?
+    /// O app travou entre os toques e o envio (`TradeRefusedForSure.sessionChanged`): o que a tela final diz, junto do resto.
+    var lockedNote: String?
 
     func signAll(_ items: [ColdToSignStore.Item], wallet: WalletMeta, session: AppSession) async {
         guard let first = items.first, let chain = Chain.all.first(where: { $0.id == first.entry.chainID }),
@@ -848,6 +850,7 @@ final class ColdToSignRun {
             return stage = .failed(String(localized: "As assinaturas não conferem com as ordens revisadas. Nada foi enviado."))
         }
         guard session.phase == .unlocked else { return stage = .failed(WalletError.locked.errorDescription ?? "") }
+        lockedNote = nil
         // A conta fechada de novo depois dos toques, como na revisao de uma so: a marca de outra chave pode ter chegado no meio.
         if let closed = session.tradeClosedReason(walletID: wallet.id, chain: chain) { return stage = .failed(closed) }
         stage = .sending
@@ -870,8 +873,19 @@ final class ColdToSignRun {
                 outcome = .sent
                 TradedAssets.remember([item.sell, item.buy], session: session, wallet: wallet.id)
                 if let id = ids.first { afterSent(id, item: item, wallet: wallet, chain: chain, account: account, notices: notices, epoch: epoch, session: session) }
+            } catch let refusal as TradeRefusedForSure where refusal.sessionChanged {
+                // Pedido de 17/12/2026: o motor conferiu a sessao antes de enviar e o app tinha travado. Nao e recusa de vez: esta
+                // e as seguintes ficam na lista (nao foram), as assinadas que nunca sairam saem da fila de nonces, e a tela diz
+                // o mesmo da revisao de uma ordem.
+                releaseUnbroadcast(refusal.unbroadcast, walletID: wallet.id, chain: chain, session: session)
+                lockedNote = ([refusal.notes.isEmpty
+                               ? String(localized: "O app travou antes do envio. Nada foi enviado; destrave e tente de novo.")
+                               : String(localized: "O app travou no meio do envio. O que não tinha saído não foi enviado; destrave e tente de novo.")]
+                              + refusal.notes).joined(separator: " ")
+                outcome = .notTried
             } catch let refusal as TradeRefusedForSure {
-                // A CoW recusou esta e disse por que: as outras seguem.
+                // A CoW recusou esta e disse por que: as outras seguem. As assinadas que o motor nunca transmitiu saem da fila.
+                releaseUnbroadcast(refusal.unbroadcast, walletID: wallet.id, chain: chain, session: session)
                 outcome = .refused(refusal.reason)
             } catch let uncertain as TradeSubmissionUncertain {
                 outcome = .uncertain(uncertain.detail)
@@ -884,6 +898,16 @@ final class ColdToSignRun {
         let kept = Set(report.keptInList.map { items[$0].id })
         ColdToSignStore.shared.remove(Set(items.map(\.id)).subtracting(kept))
         stage = .done(report)
+    }
+
+    /// As transacoes assinadas que o motor nunca transmitiu saem da fila de nonces, ja ou no proximo destravar (o mesmo da revisao
+    /// de uma ordem, `TradeReviewFlow.releaseUnbroadcast`).
+    private func releaseUnbroadcast(_ ids: [String], walletID: UUID, chain: Chain, session: AppSession) {
+        guard !ids.isEmpty else { return }
+        session.whenUnlocked { session in
+            guard let wallet = session.metadata.wallets.first(where: { $0.id == walletID }), let account = wallet.account(chain) else { return }
+            for id in ids { NonceQueue.forget(session, wallet: walletID, chain: chain, address: account.address, hash: id) }
+        }
     }
 
     /// Depois de uma ordem da lista ir para a CoW: o aviso do fim do prazo, e a renovacao quando o dono pediu (a mesma da
@@ -929,7 +953,7 @@ struct ColdToSignView: View {
             case .done(let report):
                 ColdNoticeScreen(icon: report.allSent ? "checkmark" : (report.sent > 0 ? "checkmark" : "exclamationmark"),
                                  title: ColdToSignTexts.title(report), body: ColdToSignTexts.body(report, ledger: ledger(items)),
-                                 note: ColdToSignTexts.note(report, ledger: ledger(items)),
+                                 note: ColdToSignTexts.note(report, ledger: ledger(items), locked: run.lockedNote),
                                  action: String(localized: "Concluir"), loading: false) { onClose() }
             case .failed(let message):
                 ColdNoticeScreen(icon: "exclamationmark", title: String(localized: "Não deu certo"), body: message,
@@ -1043,11 +1067,16 @@ enum ColdToSignTexts {
         return parts.joined(separator: " ")
     }
 
-    static func note(_ report: ColdBatchSendReport, ledger: Bool = false) -> String? {
+    /// `locked`: o aviso de que o app travou antes do envio (`ColdToSignRun.lockedNote`), depois dos motivos.
+    static func note(_ report: ColdBatchSendReport, ledger: Bool = false, locked: String? = nil) -> String? {
         let reasons = report.reasons
-        guard !reasons.isEmpty else { return nil }
-        return ledger ? String(localized: "Motivo da rede: \(reasons.joined(separator: "; "))")
-            : String(localized: "Motivo da CoW: \(reasons.joined(separator: "; "))")
+        var parts: [String] = []
+        if !reasons.isEmpty {
+            parts.append(ledger ? String(localized: "Motivo da rede: \(reasons.joined(separator: "; "))")
+                : String(localized: "Motivo da CoW: \(reasons.joined(separator: "; "))"))
+        }
+        if let locked { parts.append(locked) }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 }
 
