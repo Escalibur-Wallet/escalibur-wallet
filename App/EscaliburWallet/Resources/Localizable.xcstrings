@@ -7755,82 +7755,6 @@
         }
       }
     },
-    "%@, o que as ordens abertas usam" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@، ما تستخدمه الأوامر المفتوحة"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@, was die offenen Orders nutzen"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@, what the open orders use"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@, lo que usan las órdenes abiertas"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@, ce qu'utilisent les ordres ouverts"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@, जितना खुले ऑर्डर इस्तेमाल करते हैं"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@, yang dipakai order terbuka"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@（未約定の注文が使う額）"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@, 열린 주문이 쓰는 금액"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@, açık emirlerin kullandığı"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@, mức các lệnh đang mở dùng"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@，即未成交订单所用额度"
-          }
-        }
-      }
-    },
     "%@, o que não for usado não é cobrado" : {
       "localizations" : {
         "ar" : {
@@ -130438,82 +130362,6 @@
         }
       }
     },
-    "Entre as duas transações as ordens abertas ficam sem autorização por instantes" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "بين المعاملتين تبقى الأوامر المفتوحة دون إذن للحظات"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Zwischen den beiden Transaktionen haben die offenen Orders kurz keine Freigabe"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Between the two transactions the open orders have no approval for a moment"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Entre las dos transacciones las órdenes abiertas quedan sin autorización por un instante"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Entre les deux transactions, les ordres ouverts restent sans autorisation un instant"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "दोनों लेनदेन के बीच खुले ऑर्डर कुछ पल बिना अनुमति के रहते हैं"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Di antara dua transaksi, order terbuka sesaat tanpa izin"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "2つの取引の間、未約定の注文は一瞬承認がない状態になります"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "두 거래 사이에 열린 주문은 잠시 승인이 없는 상태가 됩니다"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "İki işlem arasında açık emirler bir an onaysız kalır"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Giữa hai giao dịch, các lệnh đang mở tạm thời không có quyền cho phép"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "两笔交易之间，未成交订单会短暂没有授权"
-          }
-        }
-      }
-    },
     "Entre compra e venda" : {
       "localizations" : {
         "ar" : {
@@ -148698,82 +148546,6 @@
         }
       }
     },
-    "Esta rede não tem autorizações de token." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "لا توجد أذونات رموز على هذه الشبكة."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dieses Netzwerk hat keine Token-Freigaben."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This network has no token approvals."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Esta red no tiene autorizaciones de token."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ce réseau n'a pas d'autorisations de jeton."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "इस नेटवर्क में टोकन अनुमतियाँ नहीं हैं।"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Jaringan ini tidak memiliki izin token."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このネットワークにはトークン承認がありません。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이 네트워크에는 토큰 승인이 없습니다."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bu ağda token onayı yok."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mạng này không có quyền cho phép token."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "此网络没有代币授权。"
-          }
-        }
-      }
-    },
     "Esta rede não tem moeda custom." : {
       "localizations" : {
         "ar" : {
@@ -165175,82 +164947,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "为你的单词安全而设计：由应用自己绘制，而不是 iPhone 键盘。"
-          }
-        }
-      }
-    },
-    "Fica autorizado" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يبقى مأذونًا"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bleibt freigegeben"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Stays approved"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Queda autorizado"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Reste autorisé"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "अनुमति रहेगी"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Tetap diizinkan"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "承認として残る額"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "승인 유지"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Onaylı kalan"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Giữ quyền cho phép"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "保留授权"
           }
         }
       }
@@ -338278,6 +337974,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在 %3$lld 个网络上创建 %1$lld 个新订单（%2$lld 个在两个订单簿中）"
+          }
+        }
+      }
+    },
+    "O app travou antes do envio desta troca, e ela não foi enviada. Desbloqueie e confira a troca antes de enviar de novo." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "قُفل التطبيق قبل إرسال هذه المبادلة، ولم تُرسَل. افتح القفل وراجع المبادلة قبل إرسالها مرة أخرى."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die App wurde gesperrt, bevor dieser Tausch gesendet wurde, und er wurde nicht gesendet. Entsperre die App und prüfe den Tausch, bevor du ihn erneut sendest."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The app locked before this swap was sent, and it was not sent. Unlock and check the swap before sending it again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La app se bloqueó antes de enviar este intercambio, y no se envió. Desbloquéala y revisa el intercambio antes de enviarlo de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’app s’est verrouillée avant l’envoi de cet échange, et il n’a pas été envoyé. Déverrouillez et vérifiez l’échange avant de l’envoyer à nouveau."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस स्वैप के भेजे जाने से पहले ऐप लॉक हो गया, और यह नहीं भेजा गया। अनलॉक करें और फिर से भेजने से पहले स्वैप जांच लें।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplikasi terkunci sebelum penukaran ini dikirim, dan penukaran tidak terkirim. Buka kunci dan periksa penukaran sebelum mengirimnya lagi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このスワップを送信する前にアプリがロックされたため、スワップは送信されていません。ロックを解除し、もう一度送信する前にスワップを確認してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 스왑을 전송하기 전에 앱이 잠겨 스왑이 전송되지 않았습니다. 잠금을 해제하고 다시 보내기 전에 스왑을 확인하세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uygulama bu takas gönderilmeden önce kilitlendi ve takas gönderilmedi. Kilidi aç ve tekrar göndermeden önce takası kontrol et."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng đã khóa trước khi gửi giao dịch hoán đổi này, và giao dịch chưa được gửi. Hãy mở khóa và kiểm tra giao dịch hoán đổi trước khi gửi lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用在发送此兑换前锁定了，兑换未发送。请解锁，并在再次发送前检查这笔兑换。"
           }
         }
       }

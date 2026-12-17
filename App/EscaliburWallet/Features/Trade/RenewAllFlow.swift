@@ -537,7 +537,8 @@ struct RenewAllFlow: View {
                               : String(localized: "Criar as \(review.newOrders) ordens novas"),
                               enabled: (review.consentText == nil || consent) && (review.doubleText == nil || doubleAck)
                                   && (review.staleText == nil || staleAck)
-                                  && (review.newOrders > 0 || !review.waiting.isEmpty || review.waitNote != nil),
+                                  // Auditoria 4 de 17/12/2026: no teto da montagem sem motivo, as linhas da fila (`more`) tambem.
+                                  && (review.newOrders > 0 || !review.waiting.isEmpty || review.waitNote != nil || review.more > 0),
                               loading: busy) {
                     act { await $0.confirmCreate() }
                 }
@@ -2199,28 +2200,39 @@ final class RenewAllRunner {
     /// a prova aparecem junto e entram no envio assim que a rede confirmar.
     ///
     /// Auditoria 2 de 17/12/2026, item 6 (re-auditoria): um laco, e nao a chamada dela mesma. O bloco sem nada para assinar
-    /// com mais na fila monta o seguinte ja; se foi a 1inch que adiou tudo, antes espera `oneInchPause`, ate `oneInchCeiling`
+    /// com mais na fila monta o seguinte ja; se foi a 1inch que adiou tudo, antes espera `oneInchPause`, ate `assemblyCeiling`
     /// de relogio. Passado o teto, a revisao fica na espera calma, com as linhas esperando e o "Conferir de novo".
+    ///
+    /// Auditoria 4 de 17/12/2026: o teto contava so as passadas seguidas da 1inch limitando; a passada que adiava tudo sem
+    /// motivo voltava ja, sem pausa e sem teto. Agora toda passada sem tela espera (`passPause`, ou `oneInchPause` com a 1inch
+    /// limitando), e um teto so de relogio (`assemblyCeiling`, desde a primeira passada) vale para todas: passado, a revisao
+    /// fica na espera calma com o "Conferir de novo", e as linhas continuam esperando na fila.
     private func prepareCreateReview(ready: [String: [String]], waiting: [String: [String]]) async -> RenewAllScreen {
         var ready = ready, waiting = waiting
-        var limitedSince: Date?
+        let started = Date()
         while true {
             let (screen, limitedChains) = await assembleCreateReview(ready: ready, waiting: waiting)
             if let screen { return screen }
-            // M1: o bloco desta passada nao tinha nada para assinar (todas recusadas), mas sobrou mais: o bloco seguinte, ja.
+            if Date().timeIntervalSince(started) >= Self.assemblyCeiling { return .createReview(createReview()) }
             if limitedChains.isEmpty {
-                limitedSince = nil
+                // M1: o bloco desta passada nao tinha nada para assinar (todas recusadas, ou adiadas sem motivo), mas sobrou
+                // mais: o bloco seguinte, depois da pausa curta.
+                guard await pauseBetweenPasses() else { return .summary(summary()) }
             } else {
                 // Item 6: a 1inch adiou tudo o que esta passada montaria: espera aqui, com o motivo, e monta de novo sozinha
                 // (nada foi assinado; da para fechar). Sem a pausa, a montagem seguinte gastaria de novo a chave que ela limita.
-                let since = limitedSince ?? Date()
-                limitedSince = since
-                if Date().timeIntervalSince(since) >= Self.oneInchCeiling { return .createReview(createReview()) }
                 guard await waitOutOneInch(limitedChains) else { return .summary(summary()) }
             }
             ready = round.next([:])
             waiting = [:]
         }
+    }
+
+    /// Auditoria 4 de 17/12/2026: a pausa de toda passada da montagem que nao deu tela (`passPause`). Falso: a tela fechou.
+    private func pauseBetweenPasses() async -> Bool {
+        let end = Date().addingTimeInterval(Self.passPause)
+        while Date() < end, !closing { try? await Task.sleep(for: .seconds(1)) }
+        return !closing
     }
 
     /// Uma passada de `prepareCreateReview`: a tela, ou nil quando o bloco nao tinha nada para assinar e sobrou mais na fila
@@ -2434,9 +2446,13 @@ final class RenewAllRunner {
     /// Quanto a montagem espera a 1inch antes de tentar de novo, quando ela adiou tudo (o `OneInchRateLimiter` desacelera por
     /// 3 minutos depois de um 429; a montagem seguinte ja anda no ritmo dele).
     static let oneInchPause: TimeInterval = 20
-    /// Re-auditoria: quanto, de relogio, a montagem segue tentando sozinha enquanto a 1inch adia tudo (o mesmo teto da paciencia
-    /// do envio, `RenewBatchSender.rateLimitPatience`). Passado isso, a revisao fica na espera calma com o "Conferir de novo".
-    static let oneInchCeiling: TimeInterval = 10 * 60
+    /// Re-auditoria: quanto, de relogio, a montagem segue tentando sozinha sem dar tela (o mesmo teto da paciencia do envio,
+    /// `RenewBatchSender.rateLimitPatience`). Auditoria 4 de 17/12/2026: desde a primeira passada, com a 1inch limitando ou nao.
+    /// Passado isso, a revisao fica na espera calma com o "Conferir de novo".
+    static let assemblyCeiling: TimeInterval = 10 * 60
+    /// Auditoria 4 de 17/12/2026: a pausa entre as passadas sem tela que a 1inch nao adiou (todas recusadas, ou adiadas sem
+    /// motivo). Antes, nenhuma: a passada que adiava tudo sem motivo voltava ja, sem fim.
+    static let passPause: TimeInterval = 3
 
     /// O bloco seguinte de cada rede (as antigas `next`, as alem do bloco e as sem antiga), ou o resumo sem mais nada.
     private func nextRound(_ next: [String: [String]]) async -> RenewAllScreen {

@@ -256,16 +256,22 @@ final class LimitRenewalCenter {
 
     /// M1 das ordens (revisao final de 08/12/2026): os ids da ordem NOVA (`LimitRenewal.plannedOrderIDs`, do plano assinado)
     /// vao para o registro da troca ANTES do envio da etapa 2. O app que fecha entre o envio e a resposta deixa o id gravado, e
-    /// a retomada pergunta a rede por ele em vez de perguntar ao dono (a ordem saia em dobro). A gravacao recusada nao segura
-    /// o envio: o id fica no registro em memoria, e a retomada sem ele cai na leitura das ordens abertas (`settle`).
-    func noteAttempt(oldOrderID: String, ids: [String], session: AppSession) {
+    /// a retomada pergunta a rede por ele em vez de perguntar ao dono (a ordem saia em dobro).
+    ///
+    /// Auditoria 4 de 17/12/2026: os ids gravados sao a trava contra a ordem em dobro depois de o app reabrir. A gravacao
+    /// recusada (disco, travado) segura o envio: o registro volta ao de antes e o erro sobe; quem chama nao envia nada.
+    func noteAttempt(oldOrderID: String, ids: [String], session: AppSession) throws {
         guard !ids.isEmpty, let list = session.metadata.limitRenewals else { return }
+        guard session.phase == .unlocked else { throw WalletError.locked }
         // Auditoria de 17/12/2026, M1: a hora da tentativa vai junto (`at`), e a ausencia vista de uma tentativa anterior nao
         // conta como a primeira leitura desta (nem o resultado guardado da conferencia).
         session.metadata.limitRenewals = LimitReplacements.notingAttempt(oldOrderID: oldOrderID, ids: ids, in: list, at: Date())
+        do { try session.persist() } catch {
+            session.metadata.limitRenewals = list
+            throw error
+        }
         absentAttempts = absentAttempts.filter { $0.key != oldOrderID && !$0.key.hasPrefix(oldOrderID + "|") }
         lastSettle = nil
-        try? session.persist()
     }
 
     /// A recusa firme da ordem nova (`TradeRefusedForSure`): os ids tentados saem do registro.

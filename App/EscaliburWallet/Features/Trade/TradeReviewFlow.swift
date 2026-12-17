@@ -1339,8 +1339,28 @@ struct TradeReviewFlow: View {
                 return
             }
         }
+        // M1 das ordens (revisao final de 08/12/2026): na etapa 2 de uma edicao ou renovacao, os ids da ordem NOVA (do plano
+        // assinado) vao para o registro da troca ANTES do envio. Antes, so depois da resposta: o app fechado no meio (ou a
+        // resposta incerta) deixava o registro sem id, e a retomada perguntava "Criar a ordem nova?" com a primeira ja criada.
+        //
+        // Auditoria 4 de 17/12/2026: esses ids sao a trava contra a ordem em dobro depois de o app reabrir, entao a gravacao
+        // recusada segura o envio (antes era engolida e a ordem saia sem a trava gravada). Fica antes da fila de nonces: recusada,
+        // nada foi anotado em lugar nenhum e nada sai; a revisao volta e o dono envia de novo. Gravada e a fila recusada logo
+        // abaixo, fica o mesmo estado do app fechado antes do envio (a retomada confere a presenca pelos ids antes de perguntar).
+        let attemptedIDs = LimitRenewal.plannedOrderIDs(plan)
+        if case .limit = kind, cancelled, let old = item.cancelFirst?.order {
+            do {
+                try LimitRenewalCenter.shared.noteAttempt(oldOrderID: old.id, ids: attemptedIDs, session: session)
+            } catch {
+                self.error = [String(localized: "Não foi possível registrar a tentativa neste iPhone. Libere espaço e tente de novo."),
+                              String(localized: "Nada foi enviado.")].joined(separator: " ")
+                stage = unsureSigned == nil ? .review : .unsure
+                return
+            }
+        }
         // A fila de nonces ANTES de qualquer outra anotacao e de qualquer envio (B3, revisao final de 08/12/2026): a gravacao
         // recusada nao e mais engolida. Sem ela nada sai, e nada mais e gravado (o registro da 1inch, o da troca de ordem).
+        // (A unica anotacao antes dela e a da tentativa da etapa 2, acima.)
         if let wallet = session.selectedWallet, let account = wallet.account(item.chain) {
             // A troca imediata na Ethereum sai pela rota privada (protecao de MEV), e a poda espera mais por ela. A
             // "em partes" e da CoW: a autorizacao e o embrulho dela saem pela publica.
@@ -1390,13 +1410,6 @@ struct TradeReviewFlow: View {
                 stage = .refused
                 return
             }
-        }
-        // M1 das ordens (revisao final de 08/12/2026): na etapa 2 de uma edicao ou renovacao, os ids da ordem NOVA (do plano
-        // assinado) vao para o registro da troca ANTES do envio. Antes, so depois da resposta: o app fechado no meio (ou a
-        // resposta incerta) deixava o registro sem id, e a retomada perguntava "Criar a ordem nova?" com a primeira ja criada.
-        let attemptedIDs = LimitRenewal.plannedOrderIDs(plan)
-        if case .limit = kind, cancelled, let old = item.cancelFirst?.order {
-            LimitRenewalCenter.shared.noteAttempt(oldOrderID: old.id, ids: attemptedIDs, session: session)
         }
         // O passo do envio da ordem limite (`LimitSubmitProgress`): o motor avisa, na ordem, e a tela de envio mostra.
         sendProgress = nil
@@ -1599,12 +1612,19 @@ struct TradeReviewFlow: View {
             // Auditoria 3 de 17/12/2026 (L-B): o motor confere a sessao antes de CADA transmissao (tambem antes da autorizacao) e
             // de todo envio ao livro. As assinadas que nunca sairam (`unbroadcast`) saem da fila de nonces; o que ja tinha saido
             // (a autorizacao, o embrulho) vem nas notas do motor e e dito junto: nada foi enviado so quando nao ha nota.
+            //
+            // Auditoria 4 de 17/12/2026, INFO d: a troca (agregador e CoW) tambem recebe a conferencia da sessao, e a trava vem
+            // com o texto do Kit para a troca (`EVMTradeEngine.lockedSwap`): o mesmo fim (a revisao volta), com o texto dela.
             releaseUnbroadcast(refusal.unbroadcast, plan: plan)
             _ = await dropUnsentOneInch(signing, plan: plan, engine: engine)
-            error = ([refusal.notes.isEmpty
-                      ? String(localized: "O app travou antes do envio. Nada foi enviado; destrave e tente de novo.")
-                      : String(localized: "O app travou no meio do envio. O que não tinha saído não foi enviado; destrave e tente de novo.")]
-                     + refusal.notes).joined(separator: " ")
+            if case .swap = kind {
+                error = ([refusal.reason] + refusal.notes).joined(separator: " ")
+            } else {
+                error = ([refusal.notes.isEmpty
+                          ? String(localized: "O app travou antes do envio. Nada foi enviado; destrave e tente de novo.")
+                          : String(localized: "O app travou no meio do envio. O que não tinha saído não foi enviado; destrave e tente de novo.")]
+                         + refusal.notes).joined(separator: " ")
+            }
             stage = unsureSigned == nil ? .review : .unsure
         } catch let refusal as TradeRefusedForSure {
             // Auditoria 3 (L-B): as assinadas que o motor nunca transmitiu saem da fila de nonces.
