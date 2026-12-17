@@ -333,6 +333,36 @@ enum DebugDemo {
             case "ordens-em-troca":
                 router.tab = .trade
                 router.tradeMode = .limit
+            // `-tela ordens-trocas`: o cartao das trocas na lista de ordens (16/12/2026): tres ordens canceladas esperando ser
+            // recriadas (uma conferindo) e duas que nao foram recriadas, com o motivo. So na memoria, sem rede.
+            case "ordens-trocas":
+                router.tab = .trade
+                router.tradeMode = .limit
+                if let wallet = session.selectedWallet,
+                   let usdc = TokenRegistry.tokens.first(where: { $0.chainID == "base" && $0.symbol == "USDC" }),
+                   let weth = TokenRegistry.tokens.first(where: { $0.chainID == "base" && $0.symbol == "WETH" }),
+                   let cbbtc = TokenRegistry.tokens.first(where: { $0.chainID == "base" && $0.symbol == "cbBTC" }) {
+                    func record(_ index: Int, buy: Asset, sold: UInt64, minimum: BigUInt, venue: LimitOrderVenue) -> LimitRenewal {
+                        let old = "0x" + String(repeating: String(format: "%02x", 0xa0 + index), count: 56)
+                        var item = LimitRenewal(orderID: LimitRenewal.replacementPrefix + old, walletID: wallet.id, chainID: Chain.base.id,
+                                                sellAssetID: usdc.id, buyAssetID: buy.id, amountIn: BigUInt(sold) * BigUInt(1_000_000),
+                                                minimumOut: minimum, validFor: 30 * 86_400, expiresAt: Date().addingTimeInterval(30 * 86_400),
+                                                venue: venue)
+                        item.replacement = LimitRenewal.Replacement(oldOrderID: old, oldVenue: .cow, shownSold: 0)
+                        return item
+                    }
+                    let waiting = [record(1, buy: weth, sold: 1_000, minimum: BigUInt(400_000_000_000_000_000), venue: .cow),
+                                   record(2, buy: weth, sold: 250, minimum: BigUInt(100_000_000_000_000_000), venue: .both),
+                                   record(3, buy: cbbtc, sold: 500, minimum: BigUInt(500_000), venue: .cow)]
+                    session.metadata.limitRenewals = (session.metadata.limitRenewals ?? []) + waiting
+                    session.metadata.droppedReplacements = [
+                        DroppedReplacement(record: record(4, buy: weth, sold: 300, minimum: BigUInt(110_000_000_000_000_000), venue: .cow),
+                                           reason: CancellationWait.replacementExpired, at: Date()),
+                        DroppedReplacement(record: record(5, buy: cbbtc, sold: 120, minimum: BigUInt(120_000), venue: .cow),
+                                           reason: CancellationWait.replacementUnproven, at: Date().addingTimeInterval(-60)),
+                    ]
+                    LimitRenewalCenter.shared.previewReplacements(checking: [waiting[2].replacement?.oldOrderID.lowercased() ?? ""])
+                }
             case "limite", "limite-xrp", "limite-recebe", "limite-compra", "limite-venda", "limite-bnb", "limite-compra-bnb", "ordens-gemea":
                 router.tab = .trade
                 router.tradeMode = .limit
@@ -959,11 +989,11 @@ struct DemoContractReading: View {
         let both = [String(localized: "CoW e 1inch"), String(localized: "30 dias")].joined(separator: " · ")
         let baseRows = [
             order("b1", .base, "USDC", units(1_000, 6), "WETH", BigUInt(400_000_000_000_000_000), detail: thirty),
-            order("b2", .base, "USDC", units(250, 6), "WETH", BigUInt(90_000_000_000_000_000), detail: both, orders: 2),
+            order("b2", .base, "USDC", units(250, 6), "WETH", BigUInt(100_000_000_000_000_000), detail: both, orders: 2),
             order("b3", .base, "USDC", units(500, 6), "cbBTC", BigUInt(500_000), detail: thirty),
         ]
         let arbRows = [
-            order("a1", .arbitrum, "USDC", units(300, 6), "WETH", BigUInt(110_000_000_000_000_000), detail: thirty),
+            order("a1", .arbitrum, "USDC", units(300, 6), "WETH", BigUInt(120_000_000_000_000_000), detail: thirty),
             order("a2", .arbitrum, "USDC", units(120, 6), "ARB", units(300, 18), detail: thirty),
         ]
         let ethRows = [order("e1", .ethereum, "USDC", units(2_000, 6), "WETH", BigUInt(800_000_000_000_000_000), detail: thirty)]
@@ -978,7 +1008,7 @@ struct DemoContractReading: View {
                 .init(id: "base", name: "Base", text: String(localized: "Cancelamentos enviados"), done: true),
                 .init(id: "arbitrum", name: "Arbitrum", text: String(localized: "Esperando o bloco da rede"), done: false),
                 .init(id: "ethereum", name: "Ethereum", text: String(localized: "Esperando a sua confirmação"), done: false),
-            ], coins: coins, counts: RenewAllCounts(total: total, cancelled: 4, recreated: 0, left: 3), canClose: false))
+            ], coins: coins, counts: RenewAllCounts(total: total, cancelled: 4, recreated: 0, left: 8), canClose: false))
         case "criar":
             let double = DualLimitPlanner.dualAcknowledgementText(double: Fmt.crypto(units(500, 6), decimals: 6, symbol: "USDC"))
             var below = arbRows[1]
@@ -989,21 +1019,21 @@ struct DemoContractReading: View {
                 excluded: [],
                 consentText: String(localized: "Criar mesmo abaixo do preço de agora: \(Fmt.crypto(units(120, 6), decimals: 6, symbol: "USDC"))."),
                 doubleText: double, more: 0, newOrders: 6,
-                counts: RenewAllCounts(total: total, cancelled: total, recreated: 0, left: 0)))
+                counts: RenewAllCounts(total: total, cancelled: total, recreated: 0, left: 8)))
         case "enviando":
             return .progress(RenewAllProgress(phase: .confirming, networks: [
                 .init(id: "base", name: "Base", text: String(localized: "Cancelamentos confirmados"), done: true),
                 .init(id: "arbitrum", name: "Arbitrum", text: String(localized: "Cancelamentos confirmados"), done: true),
                 .init(id: "ethereum", name: "Ethereum", text: RenewAllTexts.confirming(1), done: false),
-            ], coins: coins, counts: RenewAllCounts(total: total, cancelled: total, recreated: 0, left: 0), canClose: true))
+            ], coins: coins, counts: RenewAllCounts(total: total, cancelled: total, recreated: 0, left: 8), canClose: true))
         case "resumo":
             return .summary(RenewAllSummary(created: baseRows + arbRows + ethRows, notCreated: [], waiting: [], skipped: [],
-                                            counts: RenewAllCounts(total: total, cancelled: total, recreated: total, left: 0), canRetry: false))
+                                            counts: RenewAllCounts(total: total, cancelled: total, recreated: total, left: 8), canRetry: false))
         case "resumo-falha":
             var failed = arbRows[1]
             failed.notes = [String(localized: "A CoW recusou: o saldo do token não cobre o valor da venda.")]
             return .summary(RenewAllSummary(created: baseRows + [arbRows[0]] + ethRows, notCreated: [failed], waiting: [], skipped: [],
-                                            counts: RenewAllCounts(total: total, cancelled: total, recreated: total - 1, left: 0), canRetry: true))
+                                            counts: RenewAllCounts(total: total, cancelled: total, recreated: total - 1, left: 8), canRetry: true))
         default:
             // "Ficam como estao", agrupadas pelo motivo; o grupo com mais de 5 mostra 5 e o "Ver todas".
             let pair = String(localized: "Esta ordem já está nos dois livros. Para renová-la, escolha Nas duas.")
@@ -1022,7 +1052,7 @@ struct DemoContractReading: View {
                 ],
                 skipped: [RenewAllGroup(id: "par", title: pair, orders: many),
                           RenewAllGroup(id: "par-cow", title: unsupported, orders: [order("u1", .base, "USDC", units(80, 6), "cbBTC", BigUInt(90_000))])],
-                counts: RenewAllCounts(total: total + 8, cancelled: 0, recreated: 0, left: 8)))
+                counts: RenewAllCounts(total: total, cancelled: 0, recreated: 0, left: 8)))
         }
     }
 

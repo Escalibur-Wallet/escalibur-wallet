@@ -492,9 +492,8 @@ struct RenewAllFlow: View {
     private func summaryView(_ summary: RenewAllSummary) -> some View {
         RenewResultHeader(recreated: summary.counts.recreated, planned: summary.planned)
         RenewCountsView(counts: summary.counts)
-        if !summary.created.isEmpty {
-            RenewOrderGroup(title: String(localized: "Criadas"), orders: summary.created, id: "renovar-lote-criadas")
-        }
+        // O que falhou vem antes das criadas: e o que pede atencao (e o "Tentar de novo"), e numa lista longa de criadas ficava
+        // abaixo da dobra (16/12/2026).
         if !summary.notCreated.isEmpty {
             RenewOrderGroup(title: String(localized: "Não criadas"), orders: summary.notCreated, id: "renovar-lote-nao-criadas")
         }
@@ -506,6 +505,9 @@ struct RenewAllFlow: View {
             // antiga); cada uma diz o que aconteceu.
             Text("Cada linha diz o que aconteceu com a ordem antiga. Onde ela já foi cancelada, o app pergunta de novo se quer criar a nova; nada é criado sem você.")
                 .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
+        }
+        if !summary.created.isEmpty {
+            RenewOrderGroup(title: String(localized: "Criadas"), orders: summary.created, id: "renovar-lote-criadas")
         }
         if !summary.skipped.isEmpty {
             VStack(alignment: .leading, spacing: Space.base) {

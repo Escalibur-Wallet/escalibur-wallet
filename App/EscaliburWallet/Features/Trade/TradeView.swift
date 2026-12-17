@@ -435,6 +435,8 @@ struct TradeView: View {
         if DebugDemo.screen == "trocar-sem-comparacao" { return .bottom }
         // `-rolar-fim`: a tela abre rolada ate o fim, para conferir que o fim do formulario sobe todo acima do botao (14/12/2026).
         if DebugDemo.arguments.contains("-rolar-fim") { return .bottom }
+        // `-tela ordens-trocas`: rolada ate o cartao das trocas, no alto da lista de ordens (16/12/2026).
+        if DebugDemo.screen == "ordens-trocas" { return UnitPoint(x: 0.5, y: 0.6) }
         #endif
         return nil
     }

@@ -331,6 +331,9 @@ final class LimitRenewalCenter {
     /// Confere as trocas em curso a cada 20 s enquanto o app esta destravado e alguma da carteira escolhida espera; para
     /// sozinho quando nao ha mais nenhuma, ou ao travar.
     func watchReplacements(session: AppSession) {
+        #if DEBUG
+        if previewing { return }
+        #endif
         guard watch == nil else { return }
         watch = Task { [weak self] in
             while !Task.isCancelled {
@@ -348,6 +351,9 @@ final class LimitRenewalCenter {
     /// ao abrir a lista de ordens e a cada 20 s enquanto alguma espera (`watchReplacements`). Uma leitura por vez: quem chama
     /// durante uma leitura espera a dela.
     func refreshReplacements(session: AppSession) async {
+        #if DEBUG
+        if previewing { return }
+        #endif
         if let running = replacementRead {
             await running.value
             return
@@ -700,6 +706,13 @@ final class LimitRenewalCenter {
     }
 
     private var previewing = false
+
+    /// `-tela ordens-trocas`: o cartao da lista de ordens com trocas de mentira, sem ler a rede (a leitura tiraria os registros
+    /// falsos), e "conferindo" nas que vierem em `checking`.
+    func previewReplacements(checking: Set<String>) {
+        previewing = true
+        checkingReplacements = checking
+    }
     #endif
 
     static func listed(_ id: String, chain: Chain) -> Asset? {
