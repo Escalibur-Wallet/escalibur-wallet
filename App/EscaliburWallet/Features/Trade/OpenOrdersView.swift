@@ -562,11 +562,16 @@ struct OpenOrdersSection: View {
         let center = LimitRenewalCenter.shared
         let records = session.selectedWallet.map { LimitReplacements.pending(session.metadata.limitRenewals ?? [], wallet: $0.id) } ?? []
         let dropped = center.droppedReplacements(session: session)
+        // Auditoria 6 de 18/12/2026, I5: as trocas sem resposta da rede sobre a tentativa ha mais de um dia ficam numa parte
+        // propria, com "Desistir". Fora do "Criar agora": no lote, a linha sem resposta para a rodada inteira.
+        let stuck = records.filter { center.stuckReplacements.contains($0.orderID) }
+        let active = records.filter { !center.stuckReplacements.contains($0.orderID) }
         if !records.isEmpty || !dropped.isEmpty || !center.replacementNotices.isEmpty {
             ReplacementsCard(
-                waiting: records.compactMap { renewRow($0) },
-                ready: records.filter { record in center.readyReplacements.contains { $0.orderID == record.orderID } }.count,
-                checking: records.filter { center.checkingReplacements.contains($0.replacement?.oldOrderID.lowercased() ?? "") }.count,
+                waiting: active.compactMap { renewRow($0) },
+                ready: active.filter { record in center.readyReplacements.contains { $0.orderID == record.orderID } }.count,
+                checking: active.filter { center.checkingReplacements.contains($0.replacement?.oldOrderID.lowercased() ?? "") }.count,
+                stuck: stuck.compactMap { renewRow($0) },
                 dropped: dropped.compactMap { item -> ReplacementsCard.Dropped? in
                     guard var row = renewRow(item.record) else { return nil }
                     row.id = item.id
@@ -579,7 +584,13 @@ struct OpenOrdersSection: View {
                     return ReplacementsCard.Dropped(order: row, canRecreate: closed && recreation(item, row: row) != nil)
                 },
                 notices: center.replacementNotices, canSign: canSign,
-                onCreateNow: { createNow(records) },
+                onCreateNow: { createNow(active) },
+                onGiveUp: { id in
+                    guard let old = stuck.first(where: { $0.replacement?.oldOrderID.lowercased() == id })?.replacement?.oldOrderID else { return }
+                    if !center.discardStuck(oldOrderID: old, session: session) {
+                        center.replacementNotices.append(String(localized: "Não deu para tirar esta troca agora. Ela continua no cartão da lista de ordens."))
+                    }
+                },
                 onDismiss: { center.dismissDropped($0, session: session) },
                 onRecreate: { id in
                     guard let item = dropped.first(where: { $0.id == id }), oldKnownClosed(item), let row = renewRow(item.record),
@@ -664,9 +675,11 @@ struct OpenOrdersSection: View {
         guard canSign, !records.isEmpty else { return }
         let center = LimitRenewalCenter.shared
         if session.selectedWallet?.isCold == true {
-            // Auditoria de 18/12/2026, F1: so uma PRONTA (o cancelamento provado, e as tentativas anteriores da etapa 2 provadas
-            // ausentes pela conferencia das trocas). Antes, sem nenhuma pronta, abria a primeira do cartao: a etapa 2 que ficou
-            // incerta na fria era montada e assinada de novo, e a ordem nova podia sair em dobro.
+            // Auditoria de 18/12/2026, F1: so uma PRONTA (o cancelamento provado e, com tentativas anteriores da etapa 2, a
+            // ausencia delas lida em duas leituras pela conferencia das trocas, `LimitReplacements.settle`; a tentativa anotada
+            // depois tira a troca das prontas ate a proxima conferencia, L1 da auditoria 6). Antes, sem nenhuma pronta, abria a
+            // primeira do cartao: a etapa 2 que ficou incerta na fria era montada e assinada de novo, e a ordem nova podia sair em
+            // dobro. A revisao aberta confere as tentativas de novo, em duas leituras, antes de assinar (I3).
             guard let first = Self.coldCreateTarget(records, ready: center.readyReplacements) else {
                 center.replacementNotices.append(String(localized: "Não deu para abrir a revisão desta ordem agora. Ela continua no cartão da lista de ordens."))
                 return
@@ -1591,15 +1604,21 @@ struct ReplacementsCard: View {
     /// Bug hunt M7 (17/12/2026): quantas das `waiting` tem o cancelamento provado. So estas sao "canceladas".
     var ready = 0
     let checking: Int
+    /// Auditoria 6 de 18/12/2026, I5: as trocas cuja tentativa anterior a rede nao soube dizer ha mais de um dia, com "Desistir".
+    var stuck: [RenewAllOrder] = []
     let dropped: [Dropped]
     let notices: [String]
     let canSign: Bool
     let onCreateNow: () -> Void
+    /// I5: "Desistir" confirmado: so o registro local sai, nada e enviado.
+    var onGiveUp: (String) -> Void = { _ in }
     let onDismiss: (String) -> Void
     /// "Criar de novo": a ordem limite da aba Trocar preenchida com a da linha. Nada e criado sem a revisao de sempre.
     var onRecreate: (String) -> Void = { _ in }
     let onNoticeSeen: () -> Void
     @State private var allDropped = false
+    /// I5: a troca do "Desistir" tocado, esperando a confirmacao.
+    @State private var givingUp: String?
 
     /// Em linhas, como a lista de ordens abertas (o par nas duas e uma).
     private var waitingOrders: Int { waiting.count }
@@ -1628,6 +1647,22 @@ struct ReplacementsCard: View {
                     if canSign {
                         SecondaryButton(title: String(localized: "Criar agora"), surface: .body, action: onCreateNow)
                             .accessibilityIdentifier("ordens-trocas-criar-agora")
+                    }
+                }
+                if !stuck.isEmpty {
+                    Text(String(localized: "Sem resposta da rede há mais de um dia"))
+                        .typeStyle(.row).foregroundStyle(Palette.ink)
+                        .padding(.top, waiting.isEmpty ? 0 : Space.sm)
+                        .accessibilityIdentifier("ordens-trocas-sem-resposta")
+                    ForEach(stuck) { order in
+                        VStack(alignment: .leading, spacing: Space.xs) {
+                            RenewOrderRow(order: order)
+                            Text(String(localized: "A rede não diz se a tentativa anterior criou a ordem nova."))
+                                .typeStyle(.note).foregroundStyle(Palette.caution).fixedSize(horizontal: false, vertical: true)
+                            SecondaryButton(title: String(localized: "Desistir"), surface: .body) { givingUp = order.id }
+                                .accessibilityIdentifier("ordens-trocas-desistir")
+                        }
+                        .padding(.vertical, Space.xxs)
                     }
                 }
                 if !dropped.isEmpty {
@@ -1679,5 +1714,18 @@ struct ReplacementsCard: View {
         }
         .padding(.bottom, Space.sm)
         .accessibilityIdentifier("ordens-trocas")
+        .alert(String(localized: "Desistir desta troca?"), isPresented: Binding(get: { givingUp != nil }, set: { if !$0 { givingUp = nil } })) {
+            Button(String(localized: "Desistir"), role: .destructive) {
+                if let id = givingUp { onGiveUp(id) }
+                givingUp = nil
+            }
+            Button(String(localized: "Voltar"), role: .cancel) { givingUp = nil }
+        } message: {
+            Text(String(localized: "A ordem antiga está cancelada. Uma tentativa anterior pode ter criado a ordem nova: confira em Ordens abertas e na Atividade antes de criar outra à mão. Só o registro desta troca sai deste iPhone; nada é enviado."))
+        }
+        #if DEBUG
+        // `-tela ordens-trocas -estado desistir-confirmar`: a confirmacao aberta ao abrir.
+        .task { if DemoContractReading.argument("-estado") == "desistir-confirmar", let first = stuck.first { givingUp = first.id } }
+        #endif
     }
 }

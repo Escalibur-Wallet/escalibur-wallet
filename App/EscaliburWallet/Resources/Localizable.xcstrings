@@ -36508,6 +36508,82 @@
         }
       }
     },
+    "A ordem antiga está cancelada. Uma tentativa anterior pode ter criado a ordem nova: confira em Ordens abertas e na Atividade antes de criar outra à mão. Só o registro desta troca sai deste iPhone; nada é enviado." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الأمر القديم ملغى. ربما أنشأت محاولة سابقة الأمر الجديد: تحقّق من الأوامر المفتوحة والنشاط قبل إنشاء أمر آخر يدويًا. يُحذف من هذا الـ iPhone سجل هذا الاستبدال فقط، ولا يُرسَل أي شيء."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die alte Order ist storniert. Ein früherer Versuch hat die neue Order vielleicht schon erstellt: Prüfe Offene Orders und Aktivität, bevor du von Hand eine weitere erstellst. Nur der Eintrag dieses Austauschs wird von diesem iPhone entfernt; nichts wird gesendet."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The old order is cancelled. An earlier attempt may have created the new order: check Open orders and Activity before creating another one by hand. Only this replacement's record is removed from this iPhone; nothing is sent."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La orden antigua está cancelada. Un intento anterior puede haber creado la orden nueva: revisa Órdenes abiertas y Actividad antes de crear otra a mano. Solo se quita de este iPhone el registro de este cambio; no se envía nada."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L'ancien ordre est annulé. Une tentative précédente a peut-être créé le nouvel ordre : vérifiez Ordres ouverts et Activité avant d'en créer un autre à la main. Seul l'enregistrement de ce remplacement est retiré de cet iPhone ; rien n'est envoyé."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "पुराना ऑर्डर रद्द है. हो सकता है पिछली कोशिश ने नया ऑर्डर बना दिया हो: हाथ से दूसरा बनाने से पहले खुले ऑर्डर और गतिविधि में देखें. इस iPhone से सिर्फ़ इस बदलाव का रिकॉर्ड हटता है; कुछ भी नहीं भेजा जाता."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Order lama sudah dibatalkan. Percobaan sebelumnya mungkin sudah membuat order baru: periksa Order terbuka dan Aktivitas sebelum membuat order lain secara manual. Hanya catatan penggantian ini yang dihapus dari iPhone ini; tidak ada yang dikirim."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "古い注文はキャンセル済みです。前回の試行で新しい注文が作成されている可能性があります。手動で別の注文を作る前に、未約定の注文とアクティビティを確認してください。この iPhone からこの置き換えの記録が削除されるだけで、何も送信されません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "기존 주문은 취소되었습니다. 이전 시도에서 새 주문이 만들어졌을 수 있습니다. 직접 다른 주문을 만들기 전에 미체결 주문과 활동을 확인하세요. 이 iPhone에서 이 교체 기록만 지워지며, 아무것도 보내지 않습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eski emir iptal edildi. Önceki bir deneme yeni emri oluşturmuş olabilir: elle başka bir emir oluşturmadan önce Açık emirler ve Etkinlik bölümlerini kontrol et. Bu iPhone'dan yalnızca bu değişikliğin kaydı silinir; hiçbir şey gönderilmez."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lệnh cũ đã bị hủy. Có thể lần thử trước đã tạo lệnh mới: hãy kiểm tra Lệnh đang mở và Hoạt động trước khi tự tạo lệnh khác bằng tay. Chỉ bản ghi của lần thay lệnh này bị xóa khỏi iPhone này; không có gì được gửi."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "旧订单已取消。之前的尝试可能已经创建了新订单：手动再创建之前，请先在“未完成订单”和“活动”中查看。只会从这部 iPhone 删除这次更换的记录，不会发送任何内容。"
+          }
+        }
+      }
+    },
     "A ordem antiga executou antes do cancelamento. Confira o saldo e crie a ordem de novo, se quiser." : {
       "localizations" : {
         "ar" : {
@@ -46722,6 +46798,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "网络未确认收到该交易。重试前请先查看“活动”。"
+          }
+        }
+      }
+    },
+    "A rede não diz se a tentativa anterior criou a ordem nova." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لا تُبيّن الشبكة ما إذا كانت المحاولة السابقة قد أنشأت الأمر الجديد."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Netzwerk sagt nicht, ob der frühere Versuch die neue Order erstellt hat."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The network does not say whether the earlier attempt created the new order."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La red no dice si el intento anterior creó la orden nueva."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le réseau n'indique pas si la tentative précédente a créé le nouvel ordre."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नेटवर्क यह नहीं बताता कि पिछली कोशिश ने नया ऑर्डर बनाया या नहीं."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jaringan tidak memberi tahu apakah percobaan sebelumnya membuat order baru."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前回の試行で新しい注文が作成されたかどうか、ネットワークからはわかりません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이전 시도에서 새 주문이 만들어졌는지 네트워크가 알려 주지 않습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ağ, önceki denemenin yeni emri oluşturup oluşturmadığını söylemiyor."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mạng không cho biết lần thử trước có tạo lệnh mới hay không."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "网络没有说明之前的尝试是否创建了新订单。"
           }
         }
       }
@@ -89459,6 +89611,82 @@
         }
       }
     },
+    "Com a Escalibur Cold, esta troca fica só nesta sessão do app. Se o app travar antes de a ordem nova ser criada, a ordem atual continua cancelada e a nova precisa ser criada de novo à mão. Deixe o app aberto até a ordem nova ser criada." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "مع Escalibur Cold، يبقى هذا الاستبدال في جلسة التطبيق هذه فقط. إذا قُفل التطبيق قبل إنشاء الأمر الجديد، يبقى الأمر الحالي ملغى ويجب إنشاء الأمر الجديد يدويًا من جديد. أبقِ التطبيق مفتوحًا حتى يُنشأ الأمر الجديد."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mit der Escalibur Cold bleibt diese Änderung nur in dieser App-Sitzung. Wird die App gesperrt, bevor die neue Order erstellt ist, bleibt die aktuelle Order storniert, und die neue muss von Hand erneut erstellt werden. Lass die App offen, bis die neue Order erstellt ist."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "With the Escalibur Cold, this change is kept only in this app session. If the app locks before the new order is created, the current order stays cancelled and the new one has to be created again by hand. Keep the app open until the new order is created."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Con la Escalibur Cold, este cambio solo se guarda en esta sesión de la app. Si la app se bloquea antes de crear la orden nueva, la orden actual sigue cancelada y la nueva hay que crearla otra vez a mano. Deja la app abierta hasta que se cree la orden nueva."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Avec l'Escalibur Cold, ce remplacement n'est gardé que pendant cette session de l'app. Si l'app se verrouille avant la création du nouvel ordre, l'ordre actuel reste annulé et le nouveau doit être recréé à la main. Gardez l'app ouverte jusqu'à la création du nouvel ordre."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur Cold के साथ यह बदलाव सिर्फ़ इसी ऐप सत्र में रहता है. नया ऑर्डर बनने से पहले ऐप लॉक हो जाए, तो मौजूदा ऑर्डर रद्द ही रहता है और नया ऑर्डर फिर से हाथ से बनाना होगा. नया ऑर्डर बनने तक ऐप खुला रखें."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dengan Escalibur Cold, penggantian ini hanya disimpan di sesi aplikasi ini. Jika aplikasi terkunci sebelum order baru dibuat, order saat ini tetap dibatalkan dan order baru harus dibuat lagi secara manual. Biarkan aplikasi terbuka sampai order baru dibuat."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur Cold では、この置き換えはこのアプリのセッション中にだけ保持されます。新しい注文が作成される前にアプリがロックされると、現在の注文はキャンセルされたままになり、新しい注文は手動で作り直す必要があります。新しい注文が作成されるまでアプリを開いたままにしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur Cold에서는 이 교체가 이 앱 세션에만 유지됩니다. 새 주문이 만들어지기 전에 앱이 잠기면 현재 주문은 취소된 상태로 남고, 새 주문은 직접 다시 만들어야 합니다. 새 주문이 만들어질 때까지 앱을 열어 두세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur Cold ile bu değişiklik yalnızca bu uygulama oturumunda tutulur. Yeni emir oluşturulmadan uygulama kilitlenirse mevcut emir iptal edilmiş olarak kalır ve yenisinin elle yeniden oluşturulması gerekir. Yeni emir oluşturulana kadar uygulamayı açık tut."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Với Escalibur Cold, lần thay lệnh này chỉ được giữ trong phiên ứng dụng này. Nếu ứng dụng khóa trước khi lệnh mới được tạo, lệnh hiện tại vẫn bị hủy và bạn phải tạo lại lệnh mới bằng tay. Hãy để ứng dụng mở cho đến khi lệnh mới được tạo."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用 Escalibur Cold 时，这次更换只保存在本次应用会话中。如果在新订单创建前应用锁定，当前订单仍会保持已取消，新订单需要重新手动创建。请保持应用打开，直到新订单创建完成。"
+          }
+        }
+      }
+    },
     "Com a passphrase errada, a carteira abre vazia e sem aviso nenhum. Por isso ela é digitada duas vezes. Segure o dedo num campo para conferir as duas." : {
       "localizations" : {
         "ar" : {
@@ -94657,6 +94885,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在链上确认订单已取消且都未成交。"
+          }
+        }
+      }
+    },
+    "Conferindo na rede se uma tentativa anterior já criou a ordem nova." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "جارٍ التحقق على الشبكة مما إذا كانت محاولة سابقة قد أنشأت الأمر الجديد."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Im Netzwerk wird geprüft, ob ein früherer Versuch die neue Order schon erstellt hat."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking on the network whether an earlier attempt already created the new order."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comprobando en la red si un intento anterior ya creó la orden nueva."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vérification sur le réseau : une tentative précédente a-t-elle déjà créé le nouvel ordre ?"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नेटवर्क पर जाँच हो रही है कि पिछली कोशिश ने नया ऑर्डर पहले ही बना दिया है या नहीं."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Memeriksa di jaringan apakah percobaan sebelumnya sudah membuat order baru."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前回の試行で新しい注文がすでに作成されていないか、ネットワークで確認しています。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이전 시도에서 새 주문이 이미 만들어졌는지 네트워크에서 확인하는 중입니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Önceki bir denemenin yeni emri zaten oluşturup oluşturmadığı ağda kontrol ediliyor."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đang kiểm tra trên mạng xem lần thử trước đã tạo lệnh mới chưa."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在网络上确认之前的尝试是否已创建新订单。"
           }
         }
       }
@@ -114149,6 +114453,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Stop editing"
+          }
+        }
+      }
+    },
+    "Desistir desta troca?" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "التراجع عن هذا الاستبدال؟"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diesen Austausch aufgeben?"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Give up on this replacement?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Desistir de este cambio?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Abandonner ce remplacement ?"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह बदलाव छोड़ दें?"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Batalkan penggantian ini?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この置き換えをやめますか？"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 교체를 포기할까요?"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu değişiklikten vazgeçilsin mi?"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bỏ lần thay lệnh này?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放弃这次更换？"
           }
         }
       }
@@ -207908,6 +208288,82 @@
         }
       }
     },
+    "Não deu para tirar esta troca agora. Ela continua no cartão da lista de ordens." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعذّر حذف هذا الاستبدال الآن. سيبقى في البطاقة ضمن قائمة الأوامر."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieser Austausch konnte gerade nicht entfernt werden. Er bleibt auf der Karte in der Orderliste."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not remove this replacement now. It stays on the card in the orders list."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo quitar este cambio ahora. Sigue en la tarjeta de la lista de órdenes."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de retirer ce remplacement pour le moment. Il reste sur la carte de la liste des ordres."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह बदलाव अभी नहीं हटाया जा सका. यह ऑर्डर सूची के कार्ड में बना रहेगा."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Penggantian ini belum bisa dihapus sekarang. Penggantian tetap ada di kartu daftar order."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この置き換えを今は削除できませんでした。注文リストのカードに残ります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "지금은 이 교체를 지울 수 없습니다. 주문 목록 카드에 그대로 남아 있습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu değişiklik şu an kaldırılamadı. Emir listesindeki kartta kalmaya devam ediyor."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chưa thể xóa lần thay lệnh này lúc này. Nó vẫn nằm trong thẻ của danh sách lệnh."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂时无法移除这次更换。它会继续留在订单列表的卡片中。"
+          }
+        }
+      }
+    },
     "Não dá para confirmar a versão %@ da App Store: alguém mexeu na lista assinada. Não instale nem abra a versão nova, e desligue a atualização automática (Ajustes, App Store, Atualizações de Apps)." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -289877,6 +290333,82 @@
         }
       }
     },
+    "Sem resposta da rede há mais de um dia" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لا رد من الشبكة منذ أكثر من يوم"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seit mehr als einem Tag keine Antwort vom Netzwerk"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No answer from the network for more than a day"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sin respuesta de la red desde hace más de un día"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pas de réponse du réseau depuis plus d'un jour"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "एक दिन से ज़्यादा समय से नेटवर्क से कोई जवाब नहीं"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tidak ada jawaban dari jaringan selama lebih dari sehari"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1日以上ネットワークから応答がありません"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "하루 넘게 네트워크 응답 없음"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bir günden uzun süredir ağdan yanıt yok"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mạng không phản hồi đã hơn một ngày"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "网络超过一天没有答复"
+          }
+        }
+      }
+    },
     "Sem saldo" : {
       "localizations" : {
         "ar" : {
@@ -315081,6 +315613,82 @@
         }
       }
     },
+    "Uma tentativa anterior criou a ordem nova. Confira em Ordens abertas e na Atividade." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "أنشأت محاولة سابقة الأمر الجديد. تحقّق من الأوامر المفتوحة والنشاط."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein früherer Versuch hat die neue Order erstellt. Prüfe Offene Orders und Aktivität."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An earlier attempt created the new order. Check Open orders and Activity."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un intento anterior creó la orden nueva. Revisa Órdenes abiertas y Actividad."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une tentative précédente a créé le nouvel ordre. Vérifiez Ordres ouverts et Activité."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "पिछली कोशिश ने नया ऑर्डर बना दिया. खुले ऑर्डर और गतिविधि में देखें."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Percobaan sebelumnya sudah membuat order baru. Periksa Order terbuka dan Aktivitas."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前回の試行で新しい注文が作成されました。未約定の注文とアクティビティで確認してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이전 시도에서 새 주문이 만들어졌습니다. 미체결 주문과 활동에서 확인하세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Önceki bir deneme yeni emri oluşturdu. Açık emirler ve Etkinlik bölümlerini kontrol et."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Một lần thử trước đã tạo lệnh mới. Hãy kiểm tra Lệnh đang mở và Hoạt động."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上一次尝试已创建新订单。请在“未完成订单”和“活动”中查看。"
+          }
+        }
+      }
+    },
     "Uma tentativa anterior já transmitiu transações desta troca, e ela pode ter sido enviada. Confira a Atividade antes de enviar de novo." : {
       "localizations" : {
         "ar" : {
@@ -339113,82 +339721,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "新订单此前已创建"
-          }
-        }
-      }
-    },
-    "Uma tentativa anterior criou a ordem nova. Ela está em Ordens abertas. Nada foi enviado agora." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "أنشأت محاولة سابقة الأمر الجديد. إنه في الأوامر المفتوحة. لم يُرسَل أي شيء الآن."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ein früherer Versuch hat die neue Order erstellt. Sie steht unter Offene Orders. Jetzt wurde nichts gesendet."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "An earlier attempt created the new order. It is in Open orders. Nothing was sent now."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Un intento anterior creó la orden nueva. Está en Órdenes abiertas. No se envió nada ahora."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Une tentative précédente a créé le nouvel ordre. Il est dans Ordres ouverts. Rien n’a été envoyé maintenant."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "पिछली कोशिश ने नया ऑर्डर बना दिया. वह खुले ऑर्डर में है. अभी कुछ भी नहीं भेजा गया."
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Percobaan sebelumnya sudah membuat order baru. Order itu ada di Order terbuka. Tidak ada yang dikirim sekarang."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "前回の試行で新しい注文が作成されました。未約定の注文にあります。今回は何も送信されていません。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이전 시도에서 새 주문이 만들어졌습니다. 미체결 주문에 있습니다. 이번에는 아무것도 보내지 않았습니다."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Önceki bir deneme yeni emri oluşturdu. Açık emirler bölümünde. Şimdi hiçbir şey gönderilmedi."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Một lần thử trước đã tạo lệnh mới. Lệnh nằm trong Lệnh đang mở. Lần này chưa có gì được gửi."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "上一次尝试已创建新订单，它在“未完成订单”中。这次没有发送任何内容。"
           }
         }
       }

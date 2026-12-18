@@ -68,6 +68,14 @@ struct TradeReviewFlow: View {
     #if DEBUG
     /// `-tela carregando` e `-tela enviando`: a tela parada numa etapa, sem rede.
     var debugStage: Stage?
+    /// `-tela edicao-fria` e `-tela etapa2-conferindo` (auditoria 6 de 18/12/2026): a revisao com um plano de exemplo montado pelo
+    /// planejador de verdade, sem rede, na etapa 1 ou 2 da edicao, e com a conferencia das tentativas anteriores rodando.
+    struct DebugReview {
+        var plan: SigningPlan
+        var cancelled = false
+        var checking = false
+    }
+    var debugReview: DebugReview?
     #endif
 
     /// `unsure`: assinado e enviado sem resposta certa (auditoria 2, M3).
@@ -102,6 +110,12 @@ struct TradeReviewFlow: View {
     /// Auditoria de 18/12/2026, F1: esta tela ja anotou uma tentativa da etapa 2 no registro. Dali em diante as tentativas
     /// gravadas incluem a dela, e a defesa da retomada (as tentativas anteriores, `earlierAttempts`) ja foi feita.
     @State private var ownAttemptNoted = false
+    /// Auditoria 6 de 18/12/2026, I3: a conferencia das tentativas anteriores rodando (antes de assinar): "conferindo" na tela e o
+    /// botao parado.
+    @State private var checkingEarlier = false
+    /// I3: a tentativa gravada (`LimitReplacements.absenceKey`, "" sem registro) que a conferencia achou ausente nesta tela. O
+    /// envio so sai com o registro ainda nela (`transmit`): sem a conferencia feita, ou com outra tentativa anotada depois, nada sai.
+    @State private var earlierChecked: String?
     /// A assinatura pela Escalibur Cold em andamento (carteira fria): os toques e a leitura da volta, por cima da revisao.
     @State private var coldSign: ColdSignModel?
     /// A leitura do contrato do token comprado fora da lista, refeita a cada revisao, e o aceite do risco alto.
@@ -382,6 +396,14 @@ struct TradeReviewFlow: View {
         }
         .task {
             #if DEBUG
+            if let debugReview {
+                plan = debugReview.plan
+                cancelled = debugReview.cancelled
+                cancelSent = debugReview.cancelled
+                checkingEarlier = debugReview.checking
+                stage = .review
+                return
+            }
             if let debugStage {
                 stage = debugStage
                 // `-tela enviando-confirmacao`: o passo da espera da confirmacao (2 de 3), com a nota de que pode levar minutos.
@@ -453,6 +475,12 @@ struct TradeReviewFlow: View {
                         Banner(kind: .caution, title: wait).padding(.top, Space.md)
                             .accessibilityIdentifier("edicao-aviso-espera")
                     }
+                    // Auditoria 6 de 18/12/2026, L2: a troca da Escalibur Cold fica so nesta sessao do app (nada dela vai ao disco, por
+                    // decisao do dono). Dito ANTES do cancelamento: travado antes da ordem nova, a antiga fica cancelada sem a nova.
+                    if item.cancelFirst != nil, !cancelled, signsOnCold {
+                        Banner(kind: .caution, title: Self.coldEditLockNote).padding(.top, Space.sm)
+                            .accessibilityIdentifier("edicao-aviso-fria-travar")
+                    }
                     PlanVerbatimPlate(review: plan.review, collapsible: true).padding(.top, Space.lg)
                     PlanDetailLines(review: plan.review, extra: [(String(localized: "De"), session.selectedWallet?.name ?? "")]
                         + (item.renewLimit ? [(String(localized: "Quando vencer"), String(localized: "O app avisa e pergunta se refaz, com o mesmo preço"))] : []))
@@ -509,19 +537,30 @@ struct TradeReviewFlow: View {
             .padding(.bottom, Space.lg)
         }
         .safeAreaInset(edge: .bottom) {
-            PrimaryButton(title: signsOnCold ? String(localized: "Continuar na Escalibur Cold")
-                            : text(swap: String(localized: "Confirmar troca"), limit: String(localized: "Criar ordem limite"), cancel: String(localized: "Cancelar a ordem")),
-                          enabled: (plan.map { closedReason($0) == nil } ?? true) && !contractBlocks && !acknowledgementBlocks,
-                          loading: readsContract && TradeContractReading.waits(contractCard),
-                          // Risco alto aceito: laca branca, nunca lima (tela com risco alto nao tem lima).
-                          light: readsContract && contractCard?.riskConsent != nil) {
-                // A revisao que a tela mostra neste toque: o plano renovado em silencio com outra revisao nao e assinado.
-                let shown = plan?.review
-                Task { await confirm(shown: shown) }
+            VStack(spacing: 0) {
+                // I3 (auditoria 6 de 18/12/2026): a conferencia das tentativas anteriores antes de assinar, com o botao parado.
+                if checkingEarlier {
+                    Text(String(localized: "Conferindo na rede se uma tentativa anterior já criou a ordem nova."))
+                        .typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, Space.sm)
+                        .accessibilityIdentifier("conferindo-tentativa-anterior")
+                }
+                PrimaryButton(title: signsOnCold ? String(localized: "Continuar na Escalibur Cold")
+                                : text(swap: String(localized: "Confirmar troca"), limit: String(localized: "Criar ordem limite"), cancel: String(localized: "Cancelar a ordem")),
+                              enabled: (plan.map { closedReason($0) == nil } ?? true) && !contractBlocks && !acknowledgementBlocks && !checkingEarlier,
+                              loading: (readsContract && TradeContractReading.waits(contractCard)) || checkingEarlier,
+                              // Risco alto aceito: laca branca, nunca lima (tela com risco alto nao tem lima).
+                              light: readsContract && contractCard?.riskConsent != nil) {
+                    // A revisao que a tela mostra neste toque: o plano renovado em silencio com outra revisao nao e assinado.
+                    let shown = plan?.review
+                    Task { await confirm(shown: shown) }
+                }
+                    .padding(.top, Space.sm)
+                    .padding(.bottom, Space.xs)
             }
-                .padding(.top, Space.sm)
-                .padding(.bottom, Space.xs)
-                .background(Palette.void)
+            .background(Palette.void)
         }
         // Item 5: a ordem limite renova o plano pouco antes de ele vencer, com a revisao na tela.
         .task(id: plan?.id) { await refreshBeforeExpiry() }
@@ -1195,6 +1234,18 @@ struct TradeReviewFlow: View {
         // em `transmit`). Pentest de fechamento de 15/12/2026, I1: lida ANTES de assinar (na quente e na fria), e nao depois:
         // travar e destravar durante a assinatura tambem segura a parte da 1inch.
         let sendEpoch = session.lockEpoch
+        // Auditoria 6 de 18/12/2026, I3: as tentativas anteriores da etapa 2 conferidas ANTES de assinar (na fria, antes dos toques;
+        // na quente, antes da voz e do Face ID), com "conferindo" na tela. Antes a leitura vinha depois da assinatura, com a revisao
+        // e o botao vivos. O envio confere de novo, barato, que o registro segue na tentativa conferida (`transmit`).
+        guard await checkEarlierAttempts(plan: plan, engine: engine) else { return }
+        guard session.lockEpoch == sendEpoch, session.phase == .unlocked, self.plan?.id == plan.id, stage == .review else { return }
+        // A conferencia leva pelo menos `presenceRecheck`: o plano pode ter vencido nela. Montado de novo, o dono confere outra vez (a
+        // conferencia feita vale para a mesma tentativa gravada).
+        guard !plan.isExpired() else {
+            await countedInGap { await makePlan() }
+            error = String(localized: "Os dados da rede venceram. Confira de novo.")
+            return
+        }
         // A carteira fria: o mesmo plano, as mesmas conferencias de antes, e quem confirma e o dono no aparelho (PIN, revisao,
         // a passphrase so la, e o deslizar). Sem voz, Face ID nem passphrase no app.
         if signsOnCold {
@@ -1235,6 +1286,132 @@ struct TradeReviewFlow: View {
             return
         }
         await transmit(signed, plan: plan, engine: engine, sendEpoch: sendEpoch)
+    }
+
+    /// L2 (auditoria 6 de 18/12/2026): a etapa 1 de uma edicao com a Escalibur Cold. O registro da troca da fria fica so na
+    /// memoria desta sessao (nada da sessao da fria vai ao disco, por decisao do dono): travado o app antes da ordem nova, ele
+    /// some, e a antiga fica cancelada sem a nova. No mesmo tom de `LimitReplacements.coldNote`.
+    static var coldEditLockNote: String {
+        String(localized: "Com a Escalibur Cold, esta troca fica só nesta sessão do app. Se o app travar antes de a ordem nova ser criada, a ordem atual continua cancelada e a nova precisa ser criada de novo à mão. Deixe o app aberto até a ordem nova ser criada.")
+    }
+
+    /// O registro da troca desta antiga, como esta gravado agora.
+    private func storedReplacement(_ old: OpenOrder) -> LimitRenewal.Replacement? {
+        session.metadata.limitRenewals?.first { $0.orderID == LimitRenewal.replacementPrefix + old.id }?.replacement
+    }
+
+    /// I3: a tentativa gravada de um registro, para conferir que nada foi anotado entre a conferencia e o envio. "" sem registro
+    /// (a anotacao recusa depois: `ReplacementAttemptUnrecorded`).
+    static func attemptKey(_ replacement: LimitRenewal.Replacement?) -> String {
+        replacement.map(LimitReplacements.absenceKey) ?? ""
+    }
+
+    /// Auditoria de 18/12/2026, F1, e auditoria 6, I3 e L1: a etapa 2 de uma troca cujo registro tem tentativas anteriores (que nao
+    /// sao desta tela: a etapa 2 que ficou incerta, o app fechado no meio do envio) so segue com a ausencia delas provada na rede, em
+    /// duas leituras (`LimitRenewalCenter.earlierAttempts`), ANTES de assinar. Existe: a ordem nova ja saiu, o registro sai como
+    /// criado (pelo caminho da ordem enviada, `finishCreated`) e nada e assinado. Sem resposta: nada e assinado, e o dono confere de
+    /// novo. A leitura sai pela carteira do plano e conta no intervalo da troca de carteira (`sending`). Devolve se segue.
+    private func checkEarlierAttempts(plan: SigningPlan, engine: any TradeEngine) async -> Bool {
+        guard case .limit(let request) = kind, cancelled, let old = item.cancelFirst?.order, !ownAttemptNoted else { return true }
+        let stored = storedReplacement(old)
+        let key = Self.attemptKey(stored)
+        // A mesma tentativa ja provada ausente nesta tela (o plano vencido e montado de novo, por exemplo): vale.
+        if earlierChecked == key { return true }
+        let earlier = stored?.attemptedOrderIDs ?? item.resumeFrom?.replacement?.attemptedOrderIDs ?? []
+        guard !earlier.isEmpty else {
+            earlierChecked = key
+            return true
+        }
+        let unsure = String(localized: "Não deu para confirmar na rede se a tentativa anterior criou a ordem nova. Nada foi enviado; confira de novo daqui a pouco.")
+        guard !checkingEarlier, WalletSwitchGap.isOpen(plan.walletID, in: session),
+              let wallet = session.metadata.wallets.first(where: { $0.id == plan.walletID }), let account = wallet.account(item.chain) else {
+            error = unsure
+            return false
+        }
+        error = nil
+        checkingEarlier = true
+        defer { checkingEarlier = false }
+        let pass = WalletSwitchGap.shared.sending(wallet)
+        defer { WalletSwitchGap.shared.ended(pass) }
+        let epoch = session.lockEpoch
+        let stillHere = { WalletSwitchGap.isOpen(plan.walletID, in: session) && session.lockEpoch == epoch && !Task.isCancelled }
+        let records = DualLimitTwinStore.oneInchRecords(wallet: plan.walletID, chain: item.chain, session: session)
+        let check = await LimitRenewalCenter.earlierAttempts(ids: earlier, attemptedAt: stored?.attemptedAt ?? item.resumeFrom?.replacement?.attemptedAt,
+                                                             now: Date(), stillWanted: stillHere) {
+            await engine.orderPresence(ids: earlier, account: account, oneInchRecords: records)
+        }
+        // L1: depois das leituras (e da espera entre elas), a carteira do plano ainda aberta e o app sem travar.
+        guard stillHere() else {
+            error = unsure
+            return false
+        }
+        switch check {
+        case .send:
+            earlierChecked = key
+            return true
+        case .unsure:
+            error = unsure
+            return false
+        case .created:
+            // I2: so os ids que existem, lidos um a um (como o lote): os de outra tentativa ausente nao viram a ordem nova.
+            var confirmed: [String] = []
+            for id in earlier where await engine.orderPresence(ids: [id], account: account, oneInchRecords: records) == .exists { confirmed.append(id) }
+            LimitRenewalCenter.shared.closeAsCreated(oldOrderID: old.id, newIDs: earlier, session: session)
+            if !confirmed.isEmpty {
+                let notices = wallet.silentWallet == false
+                finishCreated(ids: confirmed, request: request, renewal: LimitRenewalCenter.renewalPlan(ids: confirmed, plan: nil, venue: request.venue),
+                              walletID: plan.walletID, orderNotices: notices, noticeEpoch: await LimitOrderWatch.shared.currentEpoch())
+            }
+            refusedTitle = String(localized: "A ordem nova já tinha sido criada")
+            refusedReason = String(localized: "Uma tentativa anterior criou a ordem nova. Confira em Ordens abertas e na Atividade.")
+            refusedNotes = []
+            refusedOrder = nil
+            stage = .refused
+            return false
+        }
+    }
+
+    /// A ordem nova saiu (por este envio ou, I2 da auditoria 6, por uma tentativa anterior que a conferencia achou na rede): o
+    /// registro de refazer da antiga sai, o "Refazer quando vencer" da nova entra (`renewal`: o plano para o registro, `.some(nil)`
+    /// so pelo UID da CoW; nil, sem registro seguro), a linha do "Criar de novo" sai, e os avisos de 24 horas e de executada
+    /// acompanham a nova. O registro da troca, quem chama ja tirou (`forgetReplacement` com os ids da nova).
+    private func finishCreated(ids: [String], request: LimitOrderRequest, renewal: SigningPlan??, walletID: UUID, orderNotices: Bool,
+                               noticeEpoch: Int) {
+        guard let orderID = ids.first else { return }
+        let old = item.replacesRenewal, renew = item.renewLimit, dropped = item.recreatesDropped
+        let sentIDs = ids
+        session.whenUnlocked { session in
+            // Depois de um apagar tudo, o destravar seguinte e o de outra carteira: a renovacao da ordem antiga,
+            // cujo UID traz o endereco antigo, nao entra nela (decima segunda passada da auditoria de 03/11/2026).
+            guard session.metadata.wallets.contains(where: { $0.id == walletID }) else { return }
+            if let old { LimitRenewalCenter.shared.forget(old, session: session) }
+            // "Criar de novo": a linha do cartao sai com a ordem enviada, na mesma gravacao do registro de refazer
+            // quando ha um (`register` grava), senao numa so dela.
+            let droppedBefore = session.metadata.droppedReplacements
+            if let dropped, let list = droppedBefore {
+                session.metadata.droppedReplacements = list.filter { $0.id != dropped.lowercased() }
+            }
+            // O livro e o prazo saem da ordem enviada: so na CoW, so na 1inch ou nas duas (29/11/2026).
+            if renew, case .some(let plan) = renewal {
+                LimitRenewalCenter.shared.register(ids: sentIDs, plan: plan, request: request, session: session, notify: orderNotices)
+            }
+            if dropped != nil, session.metadata.droppedReplacements != droppedBefore {
+                do { try session.persist() } catch { session.metadata.droppedReplacements = droppedBefore }
+            }
+        }
+        // Avisos de 24 horas antes de vencer e de executada: pede a permissao de
+        // notificacao aqui, com a ordem na tela, se ainda nao pediu. A carteira com
+        // passphrase fica de fora: o UID traz o endereco, e o arquivo dos avisos abre
+        // com o iPhone bloqueado (revisao da auditoria 4, C7-03).
+        if orderNotices, CoWProtocol.supports(request.chain),
+           let uid = Hex.decode(orderID), let validTo = CoWProtocol.validTo(ofUID: uid) {
+            let chainID = request.chain.id
+            Task {
+                _ = await PriceAlertCenter.requestPermission()
+                await LimitOrderWatch.shared.track(id: orderID, chainID: chainID, expiresAt: Date(timeIntervalSince1970: TimeInterval(validTo)),
+                                                   epoch: noticeEpoch)
+            }
+        }
     }
 
     /// Um pedido por transacao do plano (a autorizacao, o embrulho, a troca ou a ordem EIP-712, o cancelamento), com a carteira
@@ -1402,42 +1579,17 @@ struct TradeReviewFlow: View {
         let attemptedIDs = LimitRenewal.attemptIDs(plan: plan, signed: signed)
         // Auditoria de 17/12/2026, A-I4: um plano de que nao sai nenhum id de ordem nova nao grava trava nenhuma, e a ordem
         // sairia sem ela: e recusado como a gravacao recusada (na EVM com a ordem EIP-712, e no XRP Ledger e na Stellar).
-        // Auditoria de 18/12/2026, F1 (defesa a mais): a retomada de um registro com tentativas anteriores (a etapa 2 que ficou
-        // incerta, o app fechado no meio do envio) so envia com a ausencia delas provada na rede. Existe: a ordem nova ja saiu, o
-        // registro sai como criado e nada e enviado. Sem resposta: nada sai, e o dono confere de novo. A leitura sai pela carteira
-        // do plano e conta no intervalo da troca de carteira pela licenca deste envio (`gapPass`, acima). So na primeira tentativa
-        // desta tela: depois dela as gravadas incluem a propria, e o "Enviar de novo" manda os mesmos bytes.
-        if case .limit = kind, cancelled, item.resumeFrom != nil, !resending, !ownAttemptNoted, let old = item.cancelFirst?.order {
-            let stored = session.metadata.limitRenewals?.first { $0.orderID == LimitRenewal.replacementPrefix + old.id }?.replacement
-            let earlier = stored?.attemptedOrderIDs ?? item.resumeFrom?.replacement?.attemptedOrderIDs ?? []
-            if !earlier.isEmpty {
-                guard WalletSwitchGap.isOpen(plan.walletID, in: session),
-                      let account = session.metadata.wallets.first(where: { $0.id == plan.walletID })?.account(item.chain) else {
-                    self.error = String(localized: "Não deu para confirmar na rede se a tentativa anterior criou a ordem nova. Nada foi enviado; confira de novo daqui a pouco.")
-                    stage = unsureSigned == nil ? .review : .unsure
-                    return
-                }
-                let records = DualLimitTwinStore.oneInchRecords(wallet: plan.walletID, chain: item.chain, session: session)
-                let check = await LimitRenewalCenter.earlierAttempts(ids: earlier, attemptedAt: stored?.attemptedAt ?? item.resumeFrom?.replacement?.attemptedAt,
-                                                                     now: Date()) {
-                    await engine.orderPresence(ids: earlier, account: account, oneInchRecords: records)
-                }
-                switch check {
-                case .send:
-                    break
-                case .created:
-                    LimitRenewalCenter.shared.closeAsCreated(oldOrderID: old.id, session: session)
-                    refusedTitle = String(localized: "A ordem nova já tinha sido criada")
-                    refusedReason = String(localized: "Uma tentativa anterior criou a ordem nova. Ela está em Ordens abertas. Nada foi enviado agora.")
-                    refusedNotes = []
-                    refusedOrder = nil
-                    stage = .refused
-                    return
-                case .unsure:
-                    self.error = String(localized: "Não deu para confirmar na rede se a tentativa anterior criou a ordem nova. Nada foi enviado; confira de novo daqui a pouco.")
-                    stage = unsureSigned == nil ? .review : .unsure
-                    return
-                }
+        // Auditoria de 18/12/2026, F1, e auditoria 6, I3: as tentativas anteriores do registro foram conferidas ANTES de assinar
+        // (`checkEarlierAttempts`, em `confirm`). Aqui, a conferencia barata: o registro segue na mesma tentativa conferida. Sem a
+        // conferencia feita nesta tela, ou com outra tentativa anotada depois dela (outra tela, o lote), nada sai e o dono confere de
+        // novo. So na primeira tentativa desta tela: depois dela as gravadas incluem a propria, e o "Enviar de novo" manda os mesmos
+        // bytes.
+        if case .limit = kind, cancelled, !resending, !ownAttemptNoted, let old = item.cancelFirst?.order {
+            guard let checked = earlierChecked, checked == Self.attemptKey(storedReplacement(old)) else {
+                earlierChecked = nil
+                self.error = String(localized: "Não deu para confirmar na rede se a tentativa anterior criou a ordem nova. Nada foi enviado; confira de novo daqui a pouco.")
+                stage = unsureSigned == nil ? .review : .unsure
+                return
             }
         }
         if case .limit = kind, cancelled, let old = item.cancelFirst?.order, LimitRenewal.attemptIDsRequired(plan, signed: signed) {
@@ -1637,39 +1789,11 @@ struct TradeReviewFlow: View {
             if case .limit = kind, cancelled, let old = item.cancelFirst?.order {
                 LimitRenewalCenter.shared.forgetReplacement(oldOrderID: old.id, newIDs: ids, session: session)
             }
-            if case .limit(let request) = kind, let orderID = ids.first {
-                let old = item.replacesRenewal, renew = item.renewLimit, dropped = item.recreatesDropped
-                let walletID = plan.walletID, sentIDs = ids
-                session.whenUnlocked { session in
-                    // Depois de um apagar tudo, o destravar seguinte e o de outra carteira: a renovacao da ordem antiga,
-                    // cujo UID traz o endereco antigo, nao entra nela (decima segunda passada da auditoria de 03/11/2026).
-                    guard session.metadata.wallets.contains(where: { $0.id == walletID }) else { return }
-                    if let old { LimitRenewalCenter.shared.forget(old, session: session) }
-                    // "Criar de novo": a linha do cartao sai com a ordem enviada, na mesma gravacao do registro de refazer
-                    // quando ha um (`register` grava), senao numa so dela.
-                    let droppedBefore = session.metadata.droppedReplacements
-                    if let dropped, let list = droppedBefore {
-                        session.metadata.droppedReplacements = list.filter { $0.id != dropped.lowercased() }
-                    }
-                    // O livro e o prazo saem da ordem enviada: so na CoW, so na 1inch ou nas duas (29/11/2026).
-                    if renew { LimitRenewalCenter.shared.register(ids: sentIDs, plan: plan, request: request, session: session, notify: orderNotices) }
-                    if dropped != nil, session.metadata.droppedReplacements != droppedBefore {
-                        do { try session.persist() } catch { session.metadata.droppedReplacements = droppedBefore }
-                    }
-                }
-                // Avisos de 24 horas antes de vencer e de executada: pede a permissao de
-                // notificacao aqui, com a ordem na tela, se ainda nao pediu. A carteira com
-                // passphrase fica de fora: o UID traz o endereco, e o arquivo dos avisos abre
-                // com o iPhone bloqueado (revisao da auditoria 4, C7-03).
-                if orderNotices, CoWProtocol.supports(request.chain),
-                   let uid = Hex.decode(orderID), let validTo = CoWProtocol.validTo(ofUID: uid) {
-                    let chainID = request.chain.id
-                    Task {
-                        _ = await PriceAlertCenter.requestPermission()
-                        await LimitOrderWatch.shared.track(id: orderID, chainID: chainID, expiresAt: Date(timeIntervalSince1970: TimeInterval(validTo)),
-                                                           epoch: noticeEpoch)
-                    }
-                }
+            // O refazer quando vencer, a linha do "Criar de novo" e os avisos: o mesmo caminho da ordem criada por uma tentativa
+            // anterior (I2 da auditoria 6, `checkEarlierAttempts`).
+            if case .limit(let request) = kind {
+                finishCreated(ids: ids, request: request, renewal: plan, walletID: plan.walletID, orderNotices: orderNotices,
+                              noticeEpoch: noticeEpoch)
             }
             // Edicao: o cancelamento saiu; a etapa 2 monta a ordem nova na mesma tela, depois de ele
             // confirmar na rede (o pedido a CoW fora da cadeia nao tem transacao para esperar).

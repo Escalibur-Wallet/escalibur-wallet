@@ -462,6 +462,67 @@ struct AllWalletsReauditTests {
         #expect(gap.anonymousInFlight == 0)
     }
 
+    @Test("Auditoria 6 de 18/12/2026, L3: o relogio voltado para tras nao prende a leitura pelo tamanho do salto")
+    func clockMovedBackIsBounded() async throws {
+        let gap = WalletSwitchGap()
+        let clock = FakeClock()
+        gap.now = { clock.now }
+        let a = AllWalletsModeTests.wallet("A"), b = AllWalletsModeTests.wallet("B")
+        let hidden = AllWalletsModeTests.wallet("Com passphrase", passphrase: true)
+        gap.sleep = { seconds in
+            clock.slept.append(seconds)
+            clock.advance(seconds)
+        }
+        // Uma leitura de A, terminada; o relogio volta uma hora.
+        let pa = try #require(await gap.clear(for: a))
+        gap.ended(pa)
+        clock.advance(-3_600)
+        // A hora de A ficou no futuro: conta como agora (o intervalo inteiro), nunca a hora do salto.
+        #expect(abs(gap.remaining(before: hidden) - WalletSwitchGap.interval) < 1e-9)
+        // E a espera acaba no intervalo (antes seguia de 1,5 s em 1,5 s ate o relogio alcancar a hora velha: uma hora).
+        clock.slept = []
+        let ph = try #require(await gap.clear(for: hidden))
+        #expect(clock.slept.reduce(0, +) <= WalletSwitchGap.interval + 1e-9)
+        gap.ended(ph)
+        // A hora sem id no futuro (o travar com trafego recente): o mesmo.
+        gap.forget()
+        clock.advance(-7_200)
+        #expect(gap.remaining(before: b) <= WalletSwitchGap.interval + 1e-9)
+        #expect(WalletSwitchGap.intervalLeft(since: clock.now.addingTimeInterval(86_400), now: clock.now) == WalletSwitchGap.interval)
+        #expect(WalletSwitchGap.intervalLeft(since: clock.now.addingTimeInterval(-60), now: clock.now) == 0)
+        // Uma leitura no ar e o relogio que volta no meio da espera: a espera ainda acaba perto do teto (o comeco reancorado).
+        let busy = AllWalletsModeTests.wallet("C")
+        _ = try #require(await gap.clear(for: busy))
+        clock.slept = []
+        gap.sleep = { seconds in
+            clock.slept.append(seconds)
+            clock.advance(seconds)
+            if clock.slept.count == 1 { clock.advance(-3_600) }
+        }
+        #expect(await gap.clear(for: hidden) != nil)
+        #expect(clock.slept.reduce(0, +) < 2 * WalletSwitchGap.ceiling + WalletSwitchGap.interval + WalletSwitchGap.poll)
+    }
+
+    @Test("Auditoria 6 de 18/12/2026, I7: o segundo `ended` de uma licenca de antes do travar nao tira a de outra")
+    func anonymousPassEndsOnce() async throws {
+        let gap = WalletSwitchGap()
+        let clock = FakeClock()
+        gap.now = { clock.now }
+        let a = AllWalletsModeTests.wallet("A"), b = AllWalletsModeTests.wallet("B")
+        let sendA = try #require(gap.sending(a))
+        let sendB = try #require(gap.sending(b))
+        gap.forget()
+        #expect(gap.anonymousInFlight == 2)
+        gap.ended(sendA)
+        // Antes o contador ia a zero aqui, e o envio de B, ainda no ar, nao era mais esperado.
+        gap.ended(sendA)
+        #expect(gap.anonymousInFlight == 1)
+        gap.ended(sendB)
+        #expect(gap.anonymousInFlight == 0)
+        gap.ended(sendB)
+        #expect(gap.anonymousInFlight == 0)
+    }
+
     @Test("Auditoria de 17/12/2026, L2: a espera que chegou ao teto nao se repete a cada leitura enquanto a conta segue a mesma")
     func ceilingIsPaidOncePerHold() async throws {
         let gap = WalletSwitchGap()
@@ -1045,14 +1106,130 @@ struct EditStep2AuditTests {
         let early = now.addingTimeInterval(-5)
         var asked = 0
         // Sem tentativa anterior: envia, sem perguntar a rede.
-        #expect(await LimitRenewalCenter.earlierAttempts(ids: [], attemptedAt: nil, now: now) { asked += 1; return .unknown } == .send)
+        let noSleep: (Duration) async -> Void = { _ in }
+        #expect(await LimitRenewalCenter.earlierAttempts(ids: [], attemptedAt: nil, now: now, sleep: noSleep) { asked += 1; return .unknown } == .send)
         #expect(asked == 0)
-        #expect(await LimitRenewalCenter.earlierAttempts(ids: ["0x01"], attemptedAt: late, now: now) { .exists } == .created)
-        #expect(await LimitRenewalCenter.earlierAttempts(ids: ["0x01"], attemptedAt: early, now: now) { .exists } == .created)
-        #expect(await LimitRenewalCenter.earlierAttempts(ids: ["0x01"], attemptedAt: late, now: now) { .unknown } == .unsure)
+        #expect(await LimitRenewalCenter.earlierAttempts(ids: ["0x01"], attemptedAt: late, now: now, sleep: noSleep) { .exists } == .created)
+        #expect(await LimitRenewalCenter.earlierAttempts(ids: ["0x01"], attemptedAt: early, now: now, sleep: noSleep) { .exists } == .created)
+        #expect(await LimitRenewalCenter.earlierAttempts(ids: ["0x01"], attemptedAt: late, now: now, sleep: noSleep) { .unknown } == .unsure)
         // Ausente cedo demais (a API da ordem recem-enviada ainda atrasada): nao vale como prova.
-        #expect(await LimitRenewalCenter.earlierAttempts(ids: ["0x01"], attemptedAt: early, now: now) { .absent } == .unsure)
-        #expect(await LimitRenewalCenter.earlierAttempts(ids: ["0x01"], attemptedAt: late, now: now) { .absent } == .send)
+        #expect(await LimitRenewalCenter.earlierAttempts(ids: ["0x01"], attemptedAt: early, now: now, sleep: noSleep) { .absent } == .unsure)
+        #expect(await LimitRenewalCenter.earlierAttempts(ids: ["0x01"], attemptedAt: late, now: now, sleep: noSleep) { .absent } == .send)
+    }
+
+    /// As respostas de uma rede de mentira, uma por pergunta, e quantas vezes foi perguntada.
+    final class Answers: @unchecked Sendable {
+        var queue: [OrderPresence]
+        var asked = 0
+        init(_ queue: [OrderPresence]) { self.queue = queue }
+        func next() -> OrderPresence {
+            asked += 1
+            return queue.isEmpty ? .unknown : queue.removeFirst()
+        }
+    }
+
+    @Test("Auditoria 6, L1: a ausencia da tentativa anterior so vale em duas leituras, presenceRecheck uma da outra")
+    func earlierAttemptsNeedTwoAbsentReads() async {
+        let now = Date(timeIntervalSince1970: 1_900_000_000)
+        let late = now.addingTimeInterval(-RenewBatchDriver.presenceAfterAttempt - 1)
+        func run(_ reads: [OrderPresence], stillWanted: Bool = true) async -> (LimitRenewalCenter.EarlierAttempts, asked: Int, slept: [Duration]) {
+            let answers = Answers(reads)
+            var slept: [Duration] = []
+            let result = await LimitRenewalCenter.earlierAttempts(ids: ["0x01"], attemptedAt: late, now: now, sleep: { slept.append($0) },
+                                                                  stillWanted: { stillWanted }) { answers.next() }
+            return (result, answers.asked, slept)
+        }
+        // Ausente duas vezes, com a espera entre elas: envia. Antes, uma leitura so bastava.
+        let twice = await run([.absent, .absent])
+        #expect(twice.0 == .send && twice.asked == 2 && twice.slept == [RenewBatchDriver.presenceRecheck])
+        // A segunda acha a ordem (a listagem atrasada): criada, nada sai.
+        #expect(await run([.absent, .exists]).0 == .created)
+        // A segunda sem resposta: incerta.
+        #expect(await run([.absent, .unknown]).0 == .unsure)
+        // A leitura deixou de valer na espera (a carteira trocada, o app travado): incerta, sem a segunda pergunta.
+        let away = await run([.absent, .absent], stillWanted: false)
+        #expect(away.0 == .unsure && away.asked == 1)
+        // Existe ou sem resposta na primeira: sem espera nem segunda leitura.
+        let first = await run([.exists])
+        #expect(first.0 == .created && first.asked == 1 && first.slept.isEmpty)
+        #expect(await run([.unknown]).asked == 1)
+    }
+
+    @Test("Auditoria 6, L1: a tentativa anotada tira a troca das prontas e das perguntaveis; o reenvio da mesma tela segue")
+    func noteAttemptClearsReadiness() throws {
+        let wallet = AllWalletsModeTests.wallet("A")
+        let session = AllWalletsModeTests.session([wallet])
+        defer { session.lock() }
+        let center = LimitRenewalCenter.shared
+        let record = Self.replacement(wallet: wallet.id)
+        session.metadata.limitRenewals = [record]
+        center.markReadyForTesting([record])
+        #expect(center.readyReplacements.count == 1 && center.askableReplacements.count == 1)
+        try center.noteAttempt(oldOrderID: Self.old, ids: ["0x01"], session: session)
+        // Antes ela seguia pronta, e "Criar a ordem nova agora?" voltava com a resposta da tentativa perdida.
+        #expect(center.readyReplacements.isEmpty && center.askableReplacements.isEmpty)
+        // O "Enviar de novo" da tela que anotou manda os mesmos bytes: a anotacao de novo nao e recusada (o registro segue).
+        try center.noteAttempt(oldOrderID: Self.old, ids: ["0x01"], session: session)
+        #expect(session.metadata.limitRenewals?.first?.replacement?.attemptedOrderIDs == ["0x01"])
+    }
+
+    @Test("Auditoria 6, I5: o \"Desistir\" so para a troca sem resposta ha mais de um dia, e so tira o registro local")
+    func stuckReplacementsAndGiveUp() throws {
+        let now = Date(timeIntervalSince1970: 1_900_000_000)
+        let walletID = UUID()
+        func record(_ tag: String, attempted: Bool, at: Date?) -> LimitRenewal {
+            var item = Self.replacement(wallet: walletID, old: "0x" + String(repeating: tag, count: 56))
+            if attempted { item.replacement?.attemptedOrderIDs = ["0x" + String(repeating: "ee", count: 56)] }
+            item.replacement?.attemptedAt = at
+            return item
+        }
+        let old = record("a1", attempted: true, at: now.addingTimeInterval(-LimitRenewalCenter.stuckAfter - 60))
+        let recent = record("b2", attempted: true, at: now.addingTimeInterval(-3_600))
+        let noAttempt = record("c3", attempted: false, at: nil)
+        let answered = record("d4", attempted: true, at: now.addingTimeInterval(-3 * 86_400))
+        let unknown: Set<String> = [old.orderID, recent.orderID, noAttempt.orderID]
+        #expect(LimitRenewalCenter.stuck([old, recent, noAttempt, answered], unknown: unknown, now: now) == [old.orderID])
+
+        let wallet = AllWalletsModeTests.wallet("A")
+        let session = AllWalletsModeTests.session([wallet])
+        defer { session.lock() }
+        let center = LimitRenewalCenter.shared
+        var mine = Self.replacement(wallet: wallet.id)
+        mine.replacement?.attemptedOrderIDs = ["0xfeed"]
+        let other = Self.replacement(wallet: wallet.id, old: "0x" + String(repeating: "cd", count: 56))
+        session.metadata.limitRenewals = [mine, other]
+        // Sem estar entre as sem resposta: nada sai.
+        center.markReadyForTesting([])
+        #expect(!center.discardStuck(oldOrderID: Self.old, session: session))
+        #expect(session.metadata.limitRenewals?.count == 2)
+        // Sem resposta: so o registro sai; o id tentado fica na outra troca como ordem que nao e dela.
+        center.markReadyForTesting([], stuck: [mine.orderID])
+        #expect(center.discardStuck(oldOrderID: Self.old, session: session))
+        #expect(session.metadata.limitRenewals?.map(\.orderID) == [other.orderID])
+        #expect(session.metadata.limitRenewals?.first?.replacement?.foreignOrderIDs == ["0xfeed"])
+        #expect(center.stuckReplacements.isEmpty)
+    }
+
+    @Test("Auditoria 6, I2: a ordem criada por uma tentativa anterior sai pelo caminho da ordem enviada")
+    func closeAsCreatedMatchesTheSentPath() throws {
+        let wallet = AllWalletsModeTests.wallet("A")
+        let session = AllWalletsModeTests.session([wallet])
+        defer { session.lock() }
+        let uid = "0x" + String(repeating: "77", count: 56)
+        var mine = Self.replacement(wallet: wallet.id)
+        mine.replacement?.attemptedOrderIDs = [uid]
+        let other = Self.replacement(wallet: wallet.id, old: "0x" + String(repeating: "cd", count: 56))
+        session.metadata.limitRenewals = [mine, other]
+        LimitRenewalCenter.shared.closeAsCreated(oldOrderID: Self.old, newIDs: [uid], session: session)
+        // O registro sai, e o id da nova fica na outra troca como ordem que nao e dela (antes, so saia).
+        #expect(session.metadata.limitRenewals?.map(\.orderID) == [other.orderID])
+        #expect(session.metadata.limitRenewals?.first?.replacement?.foreignOrderIDs == [uid])
+        // O refazer quando vencer da nova: so da CoW, pelo UID; nas duas ou na 1inch sem o plano dela, sem registro.
+        let some = LimitRenewalCenter.renewalPlan(ids: [uid], plan: nil, venue: .cow)
+        #expect(some != nil && some! == nil)
+        #expect(LimitRenewalCenter.renewalPlan(ids: [uid], plan: nil, venue: .both) == nil)
+        #expect(LimitRenewalCenter.renewalPlan(ids: ["0x" + String(repeating: "11", count: 32)], plan: nil, venue: .cow) == nil)
+        #expect(LimitRenewalCenter.renewalPlan(ids: [], plan: nil, venue: .cow) == nil)
     }
 
     @Test("F4: o cancelamento na cadeia fica com a carteira que o enviou, e a lista de outra nao pergunta por ele")

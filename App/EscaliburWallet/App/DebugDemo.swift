@@ -366,9 +366,16 @@ enum DebugDemo {
                         item.replacement = LimitRenewal.Replacement(oldOrderID: old, oldVenue: .cow, shownSold: 0)
                         return item
                     }
-                    let waiting = [record(1, buy: weth, sold: 1_000, minimum: BigUInt(400_000_000_000_000_000), venue: .cow),
+                    var waiting = [record(1, buy: weth, sold: 1_000, minimum: BigUInt(400_000_000_000_000_000), venue: .cow),
                                    record(2, buy: weth, sold: 250, minimum: BigUInt(100_000_000_000_000_000), venue: .both),
                                    record(3, buy: cbbtc, sold: 500, minimum: BigUInt(500_000), venue: .cow)]
+                    // `-estado desistir` e `desistir-confirmar` (auditoria 6 de 18/12/2026, I5): a primeira com uma tentativa de dois
+                    // dias atras que a rede nao soube dizer, com o "Desistir" (e a confirmacao aberta).
+                    let givingUp = ["desistir", "desistir-confirmar"].contains(DemoContractReading.argument("-estado") ?? "")
+                    if givingUp {
+                        waiting[0].replacement?.attemptedOrderIDs = ["0x" + String(repeating: "b1", count: 56)]
+                        waiting[0].replacement?.attemptedAt = Date().addingTimeInterval(-2 * 86_400)
+                    }
                     session.metadata.limitRenewals = (session.metadata.limitRenewals ?? []) + waiting
                     // Pedido do dono de 17/12/2026: uma das que nao foram renovadas compra um token fora da lista (o DEGEN na Base),
                     // conhecido so pela lista dos ja negociados (na memoria), para a linha mostrar a moeda e o valor dele.
@@ -382,7 +389,8 @@ enum DebugDemo {
                         DroppedReplacement(record: record(5, buy: degen, sold: 120, minimum: BigUInt(40_000) * BigUInt(1_000_000_000_000_000_000), venue: .cow),
                                            reason: CancellationWait.replacementUnproven, at: Date().addingTimeInterval(-60)),
                     ]
-                    LimitRenewalCenter.shared.previewReplacements(checking: [waiting[2].replacement?.oldOrderID.lowercased() ?? ""])
+                    LimitRenewalCenter.shared.previewReplacements(checking: [waiting[2].replacement?.oldOrderID.lowercased() ?? ""],
+                                                                  stuck: givingUp ? [waiting[0].orderID] : [])
                 }
             case "limite", "limite-xrp", "limite-recebe", "limite-compra", "limite-venda", "limite-bnb", "limite-compra-bnb", "ordens-gemea":
                 router.tab = .trade
@@ -594,6 +602,8 @@ struct DemoEnvelopes: ViewModifier {
     /// e a leitura do contrato num estado fixo.
     @State private var addReading = false
     @State private var tradeStage: TradeReviewFlow.Stage?
+    /// `-tela edicao-fria` e `-tela etapa2-conferindo` (auditoria 6 de 18/12/2026): a revisao da edicao com um plano de exemplo.
+    @State private var editReview: DemoEditReview?
     /// `-tela contratos` e `-tela contratos-vazio`: Ajustes, Seguranca, Contratos instalados na carteira, com leituras de mentira.
     @State private var contracts = false
     /// `-tela contratos-remover`: a remocao de um contrato na Base, na revisao, com linhas de exemplo.
@@ -696,6 +706,9 @@ struct DemoEnvelopes: ViewModifier {
                                     debugStage: tradeStage)
                 }
             }
+            .fullScreenCover(item: $editReview) { demo in
+                TradeReviewFlow(item: demo.item, onClose: { _ in editReview = nil }, debugReview: demo.review)
+            }
             .fullScreenCover(item: $sealing) { wallet in SealEnvelopeFlow(wallet: wallet) { sealing = nil } }
             .fullScreenCover(isPresented: $contracts) { NavigationStack { InstalledContractsView() } }
             .fullScreenCover(item: $contractRemoval) { RemoveDelegationSheet(target: $0) { _ in } }
@@ -766,6 +779,9 @@ struct DemoEnvelopes: ViewModifier {
                 if DebugDemo.screen == "carregando" { tradeStage = .planning }
                 if ["enviando", "enviando-ethereum", "enviando-confirmacao"].contains(DebugDemo.screen) { tradeStage = .sending }
                 if DebugDemo.screen == "ordem-criada" { tradeStage = .done }
+                if ["edicao-fria", "etapa2-conferindo"].contains(DebugDemo.screen), let wallet = session.selectedWallet {
+                    editReview = DemoEditReview.make(wallet: wallet, stepTwo: DebugDemo.screen == "etapa2-conferindo")
+                }
                 if ["contratos", "contratos-vazio"].contains(DebugDemo.screen) { contracts = true }
                 if DebugDemo.screen == "contratos-remover", let account = first.account(.base) {
                     contractRemoval = RemoveDelegationTarget(walletID: first.id, chain: .base, account: account)
@@ -958,6 +974,57 @@ enum DemoOpenOrders {
     private static func token(_ asset: Asset, chain: Chain) -> EVMToken? {
         guard case .token(let contract) = asset.kind, let address = try? EVMAddress(contract) else { return nil }
         return EVMToken(chain: chain, contract: address, symbol: asset.symbol, decimals: UInt8(asset.decimals))
+    }
+}
+
+/// Auditoria 6 de 18/12/2026: a revisao da edicao de uma ordem limite de exemplo (250 USDC por WETH na Base, so na CoW), com
+/// o plano montado pelo planejador de verdade e um estado de rede de exemplo, sem rede e sem assinar nada:
+/// - `-tela edicao-fria -fria -fria-escolhida`: a etapa 1 (o cancelamento da antiga) com a Escalibur Cold, e o aviso de que a
+///   troca fica so nesta sessao do app (L2);
+/// - `-tela etapa2-conferindo`: a etapa 2 (a ordem nova) com a conferencia das tentativas anteriores rodando (I3).
+struct DemoEditReview: Identifiable {
+    let id = UUID()
+    let item: TradeReviewFlow.Item
+    let review: TradeReviewFlow.DebugReview
+
+    static func make(wallet: WalletMeta, stepTwo: Bool) -> DemoEditReview? {
+        guard let usdcAsset = DemoOpenOrders.usdc, let wethAsset = DemoOpenOrders.weth, let derived = wallet.account(.base),
+              let account = try? EVMAccount(path: derived.path, publicKey: derived.publicKey),
+              case .token(let usdcContract) = usdcAsset.kind, case .token(let wethContract) = wethAsset.kind,
+              let usdcAddress = try? EVMAddress(usdcContract), let wethAddress = try? EVMAddress(wethContract) else { return nil }
+        let sold = BigUInt(250) * BigUInt.power(of: 10, 6)
+        let minimum = BigUInt(80_000_000_000_000_000)
+        // A antiga: um UID da CoW deste dono.
+        let validTo = UInt32(Date().addingTimeInterval(5 * 86_400).timeIntervalSince1970.rounded(.down))
+        let uid = [UInt8](repeating: 0x5a, count: 32) + account.address.bytes + withUnsafeBytes(of: validTo.bigEndian, Array.init)
+        let oldID = Hex.encode(uid, prefix: true)
+        let old = OpenOrder(id: oldID, chain: .base, sellAssetID: usdcAsset.id, buyAssetID: wethAsset.id, remainingSell: sold,
+                            minimumBuy: minimum, expiresAt: Date(timeIntervalSince1970: TimeInterval(validTo)), sources: 2,
+                            cancellations: [.offchain, .onchain], totalSell: sold, receivedBuy: 0, createdAt: Date().addingTimeInterval(-3_600),
+                            venue: .cow)
+        // A nova: o minimo um pouco acima.
+        let newMinimum = BigUInt(84_000_000_000_000_000)
+        let request = LimitOrderRequest(walletID: wallet.id, chain: .base, account: derived, sell: usdcAsset, buy: wethAsset,
+                                        amountIn: sold, minimumOut: newMinimum, validFor: 7 * 86_400)
+        var item = TradeReviewFlow.Item(kind: .limit(request), chain: .base, fiat: nil)
+        item.cancelFirst = TradeReviewFlow.Replacement(order: old, via: .offchain)
+        let plan: SigningPlan?
+        if stepTwo {
+            let usdc = EVMToken(chain: .base, contract: usdcAddress, symbol: "USDC", decimals: 6)
+            let weth = EVMToken(chain: .base, contract: wethAddress, symbol: "WETH", decimals: 18)
+            let network = EVMNetworkState(chain: .base, pendingNonces: [3, 3], baseFeePerGas: BigUInt(5_000_000),
+                                          priorityFees: EVMPriorityFees(slow: 1_000_000, normal: 1_000_000, fast: 1_000_000),
+                                          gasEstimate: 46_000, l1DataFee: BigUInt(1_000_000_000), nativeBalance: BigUInt.power(of: 10, 17),
+                                          destinationHasCode: true)
+            let state = CoWChainState(network: network, sellToken: EVMTokenState(contractHasCode: true, balance: sold * 4, allowance: sold * 4))
+            plan = (try? CoWLimitOrderIntent(owner: account.address, sell: .token(usdc), buy: .token(weth), sellAmount: sold,
+                                             buyAmount: newMinimum, validFor: 7 * 86_400))
+                .flatMap { try? CoWPlanner.planLimitOrder(walletID: wallet.id, account: account, intent: $0, state: state).signingPlan }
+        } else {
+            plan = try? CoWPlanner.planOffchainCancellation(walletID: wallet.id, account: account, chain: .base, uids: [uid])
+        }
+        guard let plan else { return nil }
+        return DemoEditReview(item: item, review: TradeReviewFlow.DebugReview(plan: plan, cancelled: stepTwo, checking: stepTwo))
     }
 }
 
