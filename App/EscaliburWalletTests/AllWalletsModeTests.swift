@@ -196,7 +196,7 @@ struct AllWalletsReauditTests {
         // O que a RootView liga em `onWalletChange`.
         session.onWalletChange = { feed.cancelRead() }
         AllWalletsLoader.shared.cancel()
-        WalletSwitchGap.shared.forget()
+        WalletSwitchGap.shared.reset()
         // Sem rede: cada leitura falha na hora e espera 2 s pela nova tentativa, com o historico ainda lendo.
         HTTPClient.shared.beginQuiet()
         defer { HTTPClient.shared.endQuiet() }
@@ -247,9 +247,10 @@ struct AllWalletsReauditTests {
         // A leitura de B cancelada na troca; a silenciosa abre 0,1 s depois e espera o resto de 1,5 s.
         gap.ended(pb)
         clock.advance(0.1)
-        #expect(abs(gap.remaining(before: hidden) - 1.4) < 1e-9)
+        // A margem e a da resolucao do relogio de mentira (um `Date` perto de 2030 anda em passos de ~1e-7 s), e nao 1e-9.
+        #expect(abs(gap.remaining(before: hidden) - 1.4) < 1e-6)
         let ph = try #require(await gap.clear(for: hidden))
-        #expect(clock.slept.count == 1 && abs(clock.slept[0] - 1.4) < 1e-9)
+        #expect(clock.slept.count == 1 && abs(clock.slept[0] - 1.4) < 1e-6)
         // A mesma carteira de novo (o historico depois do saldo): nenhuma espera. Cada `clear` que deixou sair tem o seu `ended`.
         let again = try #require(await gap.clear(for: hidden))
         #expect(clock.slept.count == 1)
@@ -521,7 +522,9 @@ struct AllWalletsReauditTests {
         clock.advance(0.2)
         gap.forget(a.id)
         #expect(gap.inFlight[a.id] == nil)
-        #expect(abs(gap.remaining(before: hidden) - WalletSwitchGap.interval) < 1e-6)
+        // L1 (rodada 3): a leitura de A ainda no ar segura a silenciosa (de `poll` em `poll`) ate terminar; depois, o intervalo
+        // inteiro contado do fim dela.
+        #expect(abs(gap.remaining(before: hidden) - WalletSwitchGap.poll) < 1e-6)
         #expect(gap.remaining(before: b) == 0)
         gap.ended(pa)
         #expect(abs(gap.remaining(before: hidden) - WalletSwitchGap.interval) < 1e-6)
@@ -566,12 +569,12 @@ struct AllWalletsReauditTests {
         // Com a silenciosa aberta, nada passa pelo intervalo (nenhum pedido sai); com a comum, a checagem passa por ele, como
         // leitura da aberta, e diz `ended` ao terminar.
         let gap = WalletSwitchGap.shared
-        gap.forget()
+        gap.reset()
         LimitOrderForegroundCheck.cancel()
         let session = AllWalletsModeTests.session([hidden, plain])
         defer {
             LimitOrderForegroundCheck.cancel()
-            gap.forget()
+            gap.reset()
             session.lock()
         }
         LimitOrderForegroundCheck.run(session: session)
@@ -599,7 +602,7 @@ struct AllWalletsReauditTests {
         let hidden = AllWalletsModeTests.wallet("Com passphrase", passphrase: true)
         let cold = AllWalletsModeTests.wallet("Fria", kind: .cold(device: String(repeating: "ab", count: 32)))
         let gap = WalletSwitchGap.shared
-        gap.forget()
+        gap.reset()
         ReceiptForegroundCheck.cancel()
         let session = AllWalletsModeTests.session([hidden, plain, cold])
         // O que a RootView liga em `onWalletChange`.
@@ -609,7 +612,7 @@ struct AllWalletsReauditTests {
             ReceiptForegroundCheck.cancel()
             gap.now = savedNow
             gap.sleep = savedSleep
-            gap.forget()
+            gap.reset()
             session.lock()
         }
         // Com a silenciosa (ou a fria) aberta, nada passa pelo intervalo: nenhum pedido sai, nem o do ligar do aviso (`force`).
@@ -635,7 +638,7 @@ struct AllWalletsReauditTests {
         }
         #expect(gap.inFlight.isEmpty)
         // A troca para a silenciosa no meio da espera do intervalo: a conferencia para, e nada dela sai.
-        gap.forget()
+        gap.reset()
         let clock = FakeClock()
         gap.now = { clock.now }
         let previous = await gap.clear(for: hidden)
@@ -712,12 +715,12 @@ struct AllWalletsReauditTests {
         defer {
             gap.now = savedNow
             gap.sleep = savedSleep
-            gap.forget()
+            gap.reset()
             HTTPClient.shared.endQuiet()
             session.lock()
         }
         let clock = FakeClock()
-        gap.forget()
+        gap.reset()
         gap.now = { clock.now }
 
         // A leitura de A acabou agora; a silenciosa abre, e no meio da espera o dono volta para A.

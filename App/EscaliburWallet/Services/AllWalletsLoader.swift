@@ -369,8 +369,10 @@ final class WalletSwitchGap {
         }
         var gap: TimeInterval = 0
         var busy = Set<UUID>()
+        // Rodada 3 (17/12/2026): `max`, como a das carteiras abaixo. A hora sem id ja passada dava um valor negativo, e
+        // `remaining` devolvia menos que zero em vez de zero.
         if let anonymous, wallet.silentWallet || anonymous.silent {
-            gap = anonymous.at.addingTimeInterval(Self.interval).timeIntervalSince(current)
+            gap = max(gap, anonymous.at.addingTimeInterval(Self.interval).timeIntervalSince(current))
         }
         for other in others {
             if let last = lastTraffic[other] { gap = max(gap, last.addingTimeInterval(Self.interval).timeIntervalSince(current)) }
@@ -482,6 +484,17 @@ final class WalletSwitchGap {
         inFlight[wallet] = nil
         silent[wallet] = nil
         if lastWallet?.id == wallet { lastWallet = nil }
+    }
+
+    /// So para os testes que usam o `shared`: tudo volta ao comeco, tambem a hora e a conta sem id (o `forget` as guarda, L1).
+    /// Sem isso, a conta sem id de um teste anterior, com o relogio de mentira parado, segurava a espera seguinte para sempre.
+    func reset() {
+        forget()
+        anonymous = nil
+        anonymousInFlight = 0
+        anonymousBusySilent = false
+        anonymousWaitedOut = false
+        waitedOut = []
     }
 
     /// Item 3: a hora sem id das carteiras esquecidas que ainda contam (leitura no ar, ou trafego dentro do intervalo).
