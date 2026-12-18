@@ -1964,57 +1964,64 @@ final class IntervaloDaTroca: @unchecked Sendable {
     /// as carteiras sem passphrase. Sem passphrase: contam quando uma com passphrase abre, e esperam o trafego dela.
     static let outrasCarteiras = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1))
 
+    /// Auditoria 5 (18/12/2026), endurecimento: cada trabalho contado tem um numero proprio (`vez`), como o `Pass` do iOS. O
+    /// `terminou` tira so o trabalho dele: o de antes de um `esquecer` nunca mexe num trabalho contado depois, nem da mesma
+    /// carteira.
     struct Licenca: Sendable {
         let carteira: UUID
-        let geracao: Int
-        /// L1 (17/12/2026): se o trabalho e de uma carteira com passphrase, para o `terminou` depois de a carteira sair da memoria.
+        let vez: Int
+    }
+
+    /// Um trabalho no ar. `carteira` nil: a carteira saiu da memoria (travar, apagar tudo, remover) com ele no ar.
+    /// `dispensado` (F2 da auditoria 5): uma espera ja chegou ao `teto` com ELE no ar; as proximas so contam o intervalo dele.
+    private struct NoAr {
+        var carteira: UUID?
         let silenciosa: Bool
+        var dispensado = false
     }
 
     private let trava = NSLock()
     /// O ultimo pedido de cada carteira: comecando (`licenca`) ou terminado (`terminou`).
     private var ultimoTrafego: [UUID: Date] = [:]
-    /// Quantos trabalhos de cada carteira estao no ar.
-    private var noAr: [UUID: Int] = [:]
+    /// Os trabalhos no ar, pelo numero de cada um.
+    private var noAr: [Int: NoAr] = [:]
+    private var proximaVez = 0
     /// Se cada carteira que pediu algo tem passphrase.
     private var silenciosa: [UUID: Bool] = [:]
     /// L8 da auditoria de 17/12/2026: o trafego que o travar ou a remocao da carteira tiraram da memoria, sem o id: so a hora (a de
-    /// agora, se havia pedido no ar) e se era de uma carteira com passphrase. Conta como uma carteira a mais.
+    /// agora, se havia pedido no ar, e a do `terminou` de cada trabalho que estava no ar) e se era de uma carteira com
+    /// passphrase. Conta como uma carteira a mais; os trabalhos dela no ar (`carteira` nil em `noAr`), como ocupada.
     private var semNome: (em: Date, silenciosa: Bool)?
-    /// L1 (17/12/2026): os trabalhos no ar das carteiras que sairam da memoria (travar, apagar tudo, remover), sem o id. Contam como
-    /// uma carteira ocupada a mais ate o `terminou` de cada um, que tambem anota a hora em `semNome`.
-    private var semNomeNoAr = 0
-    /// Algum deles e de uma carteira com passphrase.
-    private var semNomeSilenciosaNoAr = false
-    /// L2 (17/12/2026): as carteiras ocupadas pelas quais uma espera ja chegou ao `teto`. Enquanto o trabalho delas continua no ar
-    /// (um envio, o lote, a espera da etapa 2, por minutos), as proximas esperas so contam o `intervalo` desde o ultimo pedido
-    /// delas, e nao mais `teto` cada uma. Sai quando a conta delas chega a zero.
-    private var tetoVencido: [UUID: Bool] = [:]
-    private var semNomeTetoVencido = false
-    /// Sobe a cada `esquecer`: o `terminou` de um trabalho de antes vai para `semNomeNoAr`.
-    private var geracao = 0
+
+    /// Chamar com a trava.
+    private func temNoAr(_ id: UUID) -> Bool { noAr.values.contains { $0.carteira == id } }
 
     /// Quanto falta para `id` poder pedir. Abrindo uma com passphrase, conta toda outra com trabalho no ar ou com trafego ha
     /// menos de `intervalo`; abrindo uma sem, so as com passphrase. Chamar com a trava.
+    /// F2 da auditoria 5 (18/12/2026): o `teto` vencido dispensa so os trabalhos que estavam no ar naquela hora; um trabalho
+    /// contado depois (a mesma carteira de volta, as leituras dela) e esperado de novo, ate o `teto` desta espera.
     private func falta(_ id: UUID, silenciosa daVez: Bool, desde comeco: Date, agora: Date) -> TimeInterval {
-        // Cada carteira em `noAr` tambem esta em `ultimoTrafego` (a licenca anota as duas).
         func conta(_ outra: UUID) -> Bool { outra != id && (daVez || silenciosa[outra] == true) }
         var intervalo: TimeInterval = 0
         if let semNome, daVez || semNome.silenciosa {
-            intervalo = semNome.em.addingTimeInterval(Self.intervalo).timeIntervalSince(agora)
+            intervalo = max(0, semNome.em.addingTimeInterval(Self.intervalo).timeIntervalSince(agora))
         }
-        var ocupadas: [UUID] = []
         for (outra, ultimo) in ultimoTrafego where conta(outra) {
             intervalo = max(intervalo, ultimo.addingTimeInterval(Self.intervalo).timeIntervalSince(agora))
-            if (noAr[outra] ?? 0) > 0, tetoVencido[outra] == nil { ocupadas.append(outra) }
         }
-        let semNomeOcupada = semNomeNoAr > 0 && !semNomeTetoVencido && (daVez || semNomeSilenciosaNoAr)
-        guard !ocupadas.isEmpty || semNomeOcupada else { return intervalo }
+        var ocupados: [Int] = []
+        for (vez, trabalho) in noAr where !trabalho.dispensado {
+            if let dona = trabalho.carteira {
+                if conta(dona) { ocupados.append(vez) }
+            } else if daVez || trabalho.silenciosa {
+                ocupados.append(vez)
+            }
+        }
+        guard !ocupados.isEmpty else { return intervalo }
         let resta = comeco.addingTimeInterval(Self.teto).timeIntervalSince(agora)
         if resta > 0 { return min(Self.passo, resta) }
-        // L2: o teto venceu por estas. As proximas esperas nao contam mais o trabalho delas no ar, so o intervalo.
-        for outra in ocupadas { tetoVencido[outra] = true }
-        if semNomeOcupada { semNomeTetoVencido = true }
+        // L2 e F2: o teto venceu por estes trabalhos. As proximas esperas nao contam mais ESTES no ar, so o intervalo.
+        for vez in ocupados { noAr[vez]?.dispensado = true }
         return intervalo
     }
 
@@ -2022,8 +2029,9 @@ final class IntervaloDaTroca: @unchecked Sendable {
     private func anotar(_ id: UUID, silenciosa daVez: Bool) -> Licenca {
         silenciosa[id] = daVez
         ultimoTrafego[id] = Date()
-        noAr[id, default: 0] += 1
-        return Licenca(carteira: id, geracao: geracao, silenciosa: daVez)
+        proximaVez &+= 1
+        noAr[proximaVez] = NoAr(carteira: id, silenciosa: daVez)
+        return Licenca(carteira: id, vez: proximaVez)
     }
 
     func licenca(_ carteira: WalletMeta, enquanto: () -> Bool) async -> Licenca? {
@@ -2073,38 +2081,33 @@ final class IntervaloDaTroca: @unchecked Sendable {
         return semNome.silenciosa && agora.timeIntervalSince(semNome.em) < Self.intervalo
     }
 
-    /// Um trabalho terminou ou parou agora. L1: o de antes de um `esquecer`, ou de uma carteira removida, sai de `semNomeNoAr` e
-    /// anota a hora sem o id (a carteira removida nunca volta a memoria).
+    /// Um trabalho terminou ou parou agora: sai so ele (pelo numero). L1: o de uma carteira que saiu da memoria anota a hora sem
+    /// o id (a carteira removida nunca volta a memoria).
     func terminou(_ licenca: Licenca?) {
         guard let licenca else { return }
         trava.withLock {
+            guard let trabalho = noAr.removeValue(forKey: licenca.vez) else { return }
             let agora = Date()
-            guard licenca.geracao == geracao, ultimoTrafego[licenca.carteira] != nil else {
-                semNome = (agora, licenca.silenciosa || semNomeSilenciosaRecente(agora))
-                if semNomeNoAr > 0 { semNomeNoAr -= 1 }
-                if semNomeNoAr == 0 {
-                    semNomeSilenciosaNoAr = false
-                    semNomeTetoVencido = false
-                }
-                return
-            }
-            ultimoTrafego[licenca.carteira] = agora
-            if let conta = noAr[licenca.carteira], conta > 1 {
-                noAr[licenca.carteira] = conta - 1
+            if let dona = trabalho.carteira {
+                ultimoTrafego[dona] = agora
             } else {
-                noAr[licenca.carteira] = nil
-                tetoVencido[licenca.carteira] = nil
+                semNome = (agora, trabalho.silenciosa || semNomeSilenciosaRecente(agora))
             }
         }
     }
 
-    /// Chamar com a trava. Os trabalhos no ar de `id` passam para `semNomeNoAr`.
-    private func passarParaSemNome(_ id: UUID) {
-        guard let conta = noAr[id], conta > 0 else { return }
-        // Ja vencido o teto so continua vencido se todos os que entram tambem tinham vencido.
-        semNomeTetoVencido = (semNomeNoAr == 0 || semNomeTetoVencido) && tetoVencido[id] == true
-        semNomeNoAr += conta
-        if silenciosa[id] == true { semNomeSilenciosaNoAr = true }
+    /// Chamar com a trava. `id` sai da memoria: a hora recente (ou de agora, com trabalho no ar) fica sem o id, e os trabalhos
+    /// no ar dela ficam sem dona. Devolve a hora que conta e se era com passphrase.
+    private func soltar(_ id: UUID, agora: Date) -> (Date, Bool)? {
+        defer {
+            for (vez, trabalho) in noAr where trabalho.carteira == id { noAr[vez]?.carteira = nil }
+            ultimoTrafego[id] = nil
+            silenciosa[id] = nil
+        }
+        guard let hora = ultimoTrafego[id] else { return nil }
+        let quando = temNoAr(id) ? agora : hora
+        guard agora.timeIntervalSince(quando) < Self.intervalo else { return nil }
+        return (quando, silenciosa[id] == true)
     }
 
     /// Travou ou apagou tudo: nada das carteiras fica na memoria. L8 e L1 (17/12/2026): o trafego recente ou no ar de TODA carteira
@@ -2115,40 +2118,25 @@ final class IntervaloDaTroca: @unchecked Sendable {
             let agora = Date()
             var ultimo: Date?
             var algumaSilenciosa = false
-            for (id, hora) in ultimoTrafego {
-                let quando = (noAr[id] ?? 0) > 0 ? agora : hora
-                if agora.timeIntervalSince(quando) < Self.intervalo {
-                    ultimo = max(ultimo ?? quando, quando)
-                    if silenciosa[id] == true { algumaSilenciosa = true }
-                }
-                passarParaSemNome(id)
+            for id in Array(ultimoTrafego.keys) {
+                guard let (quando, era) = soltar(id, agora: agora) else { continue }
+                ultimo = max(ultimo ?? quando, quando)
+                if era { algumaSilenciosa = true }
             }
             if let ultimo { semNome = (max(ultimo, semNome?.em ?? ultimo), algumaSilenciosa || semNomeSilenciosaRecente(agora)) }
-            geracao &+= 1
             ultimoTrafego = [:]
-            noAr = [:]
             silenciosa = [:]
-            tetoVencido = [:]
         }
     }
 
     /// L8: a carteira removida sai da memoria. Com trafego no ar ou recente, a hora fica sem o id, e a carteira em que o app cai
-    /// (com passphrase, ou a removida tinha) espera por ela. L1: o que ela tem no ar passa para `semNomeNoAr`.
+    /// (com passphrase, ou a removida tinha) espera por ela. L1: o que ela tem no ar fica sem dona, ainda ocupado.
     func esquecer(carteira id: UUID) {
         trava.withLock {
             let agora = Date()
-            if let hora = ultimoTrafego[id] {
-                let quando = (noAr[id] ?? 0) > 0 ? agora : hora
-                if agora.timeIntervalSince(quando) < Self.intervalo {
-                    let era = silenciosa[id] == true
-                    semNome = (max(quando, semNome?.em ?? quando), era || semNomeSilenciosaRecente(agora))
-                }
+            if let (quando, era) = soltar(id, agora: agora) {
+                semNome = (max(quando, semNome?.em ?? quando), era || semNomeSilenciosaRecente(agora))
             }
-            passarParaSemNome(id)
-            ultimoTrafego[id] = nil
-            noAr[id] = nil
-            silenciosa[id] = nil
-            tetoVencido[id] = nil
         }
     }
 }

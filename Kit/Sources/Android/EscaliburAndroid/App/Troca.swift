@@ -1547,6 +1547,26 @@ final class Troca: @unchecked Sendable {
         // ficava em "montando" para sempre).
         guard donaAberta(numero) else { return }
         guard let (operacao, carteira) = preparo else { return }
+        // F7 da auditoria 5 (18/12/2026): o plano le a rede com o endereco desta carteira. Toda montagem (revisar, cancelar, o
+        // "Tentar de novo", a retomada, a etapa 2 da edicao, o plano vencido) passa pelo intervalo da troca, fora da trava desta
+        // troca: logo depois de uma carteira com passphrase (ou abrindo uma), espera o intervalo e conta como trafego dela. Entre
+        // duas sem passphrase, nada espera. A licenca vale a montagem inteira.
+        let dona = carteira.id
+        guard let licenca = await IntervaloDaTroca.shared.licenca(carteira, enquanto: { [weak self] in
+            guard let self, Sessao.shared.fase == .unlocked, Sessao.shared.metadata.selectedWalletID == dona else { return false }
+            return self.trava.withLock { self.rodada == numero && self.etapa == .montando && !self.edicaoLonge }
+        }) else {
+            // Parou na espera: a carteira mudou, travou, ou esta montagem saiu. Na edicao, o aviso de voltar para a carteira da
+            // ordem; fora dela, a revisao ainda montando fica com o "Tentar de novo", e nao parada.
+            guard donaAberta(numero) else { return }
+            trava.withLock {
+                guard rodada == numero, etapa == .montando, falhaDaMontagem == nil else { return }
+                falhou(Textos.t("Não foi possível montar agora. Tente de novo."))
+            }
+            avisar()
+            return
+        }
+        defer { IntervaloDaTroca.shared.terminou(licenca) }
         let rede = operacao.rede
         guard let motor = TradeEngines.engine(for: rede), let conta = carteira.account(rede) else {
             trava.withLock { falhou(Textos.t("Esta carteira não tem conta nesta rede.")) }
