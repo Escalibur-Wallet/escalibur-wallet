@@ -4292,7 +4292,7 @@ final class Troca: @unchecked Sendable {
             avisoDoLivroCautela: avisoDoLivro != nil && suporteDosLivros.noticeIsCaution(oneInchOffered: opcoesDeLivro.contains(.oneInch)),
             semPrazo: chain.flatMap { rede in Self.validades(rede).isEmpty ? preencher(Textos.t("Na %@ a oferta não tem prazo: fica até executar ou você cancelar."), rede.name) : nil },
             custodia: motor?.limitCustodyNote, conferencia: conferenciaDTO, editando: editando,
-            podeRefazer: podeRefazer, refazer: refazer && podeRefazer
+            podeRefazer: podeRefazer, refazer: refazerMostrado
         )
     }
 
@@ -4343,6 +4343,13 @@ final class Troca: @unchecked Sendable {
     /// O mesmo, lido do pedido da revisao: vale tambem na retomada de uma troca, que nao passa pelo formulario.
     static func podeRefazer(_ pedido: LimitOrderRequest) -> Bool {
         pedido.validFor != nil && Renovacoes.suporta(pedido.chain)
+    }
+
+    /// O refazer que a tela mostra: na revisao, o mesmo que o fim do envio registra (`transmitir`); no formulario (sem a ordem
+    /// limite da revisao), o do formulario, como sempre. Chamar com a trava.
+    private var refazerMostrado: Bool {
+        if case .limite(let pedido)? = operacao { return refazer && Self.podeRefazer(pedido) && pedido.twinOf == nil }
+        return refazer && podeRefazer
     }
 
     private func frases(_ operacao: Operacao) -> Estado.Frases {
@@ -4575,7 +4582,7 @@ final class Troca: @unchecked Sendable {
             enderecos: review.lines.filter(\.verbatim).map { Estado.Linha(rotulo: $0.label, valor: $0.value) },
             linhas: review.lines.filter { !$0.verbatim }.map { Estado.Linha(rotulo: $0.label, valor: $0.value) }
                 + [Estado.Linha(rotulo: Textos.t("De"), valor: carteira?.name ?? "")]
-                + (atual?.limite == true && refazer && podeRefazer
+                + (atual?.limite == true && refazerMostrado
                     ? [Estado.Linha(rotulo: Textos.t("Quando vencer"), valor: Textos.t("O app avisa e pergunta se refaz, com o mesmo preço"))] : []),
             // Outra chave ou contrato no controle desta conta vem primeiro (auditoria 8, 14/11/2026): a operacao segue, com o aviso.
             // Editando ou renovando: a espera dita ANTES de o dono assinar o cancelamento (revisao de 08/12/2026, como no iOS).
