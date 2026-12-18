@@ -105,6 +105,8 @@ enum Renovacoes {
                 // L9 (17/12/2026): os ids das tentativas vistas ausentes tambem. Sem a hora anotada, a proxima leitura anota de
                 // novo e o veredito "ausente" so vem na seguinte (`LimitReplacements.settle`): apagar so atrasa, nunca causa.
                 tentativasAusentes = [:]
+                // LOW-1: a contagem das leituras sem resposta tambem (recomecar so atrasa o "Desistir").
+                leiturasSemResposta = [:]
                 if !travando {
                     depois = []
                     trocasAdiadas = []
@@ -305,13 +307,30 @@ enum Renovacoes {
     nonisolated(unsafe) private static var trocasPresas: [LimitRenewal] = []
     static let esperaParaDesistir: TimeInterval = 24 * 60 * 60
 
+    /// LOW-1 da auditoria 7 (18/12/2026, como o `stuckPasses` do iOS): em quantas leituras inteiras desta abertura a rede precisa
+    /// nao saber dizer da mesma tentativa para o "Desistir".
+    static let leiturasParaDesistir = 2
+
     /// I5: a troca espera so pela resposta da rede sobre a tentativa (nem ausente vista, nem a lista sem leitura), ha mais de
     /// `esperaParaDesistir` desde a ultima tentativa.
-    static func presa(_ registro: LimitRenewal, _ lida: LimitReplacements.Settled, agora: Date) -> Bool {
+    /// LOW-1: e a rede sem resposta ha mais de `esperaParaDesistir` contados da PRIMEIRA leitura `.unknown` desta tentativa
+    /// (`presenceUnknownSince`, que uma resposta apaga), em pelo menos `leiturasParaDesistir` leituras desta abertura
+    /// (`semResposta`). Antes, uma so leitura sem rede um dia depois da tentativa (o app aberto sem internet) bastava.
+    static func presa(_ registro: LimitRenewal, _ lida: LimitReplacements.Settled, semResposta: Int, agora: Date) -> Bool {
         guard let troca = registro.replacement, troca.newOrderIDs?.isEmpty ?? true, !(troca.attemptedOrderIDs ?? []).isEmpty,
-              lida.waiting.contains(troca.oldOrderID), !lida.absent.contains(troca.oldOrderID), !lida.created.contains(troca.oldOrderID)
+              lida.waiting.contains(troca.oldOrderID), !lida.absent.contains(troca.oldOrderID), !lida.created.contains(troca.oldOrderID),
+              troca.presenceUnknown(longerThan: esperaParaDesistir, now: agora), semResposta >= leiturasParaDesistir
         else { return false }
         return agora.timeIntervalSince(troca.attemptedAt ?? troca.savedAt) > esperaParaDesistir
+    }
+
+    /// LOW-1: o registro gravado e o lido sao o mesmo, fora da hora da primeira leitura sem resposta (`presenceUnknownSince`),
+    /// que a leitura grava e apaga sem mudar a tentativa.
+    static func mesmoRegistro(_ um: LimitRenewal, _ outro: LimitRenewal) -> Bool {
+        var um = um, outro = outro
+        um.replacement?.presenceUnknownSince = nil
+        outro.replacement?.presenceUnknownSince = nil
+        return um == outro
     }
     /// Bug hunt 20: o "Agora nao" vale enquanto o processo vive, para a carteira em que foi dado (o travar nao o desfaz; a
     /// faixa e os cartoes da lista seguem como a volta). Outra carteira escolhida: as adiadas desta saem.
@@ -450,6 +469,7 @@ enum Renovacoes {
         }
         trava.withLock {
             tentativasAusentes = tentativasAusentes.filter { $0.key != antiga && !$0.key.hasPrefix(antiga + "|") }
+            leiturasSemResposta = leiturasSemResposta.filter { !$0.key.hasPrefix(antiga + "|") }
             ultimaConferencia = nil
         }
         return .anotada
@@ -469,6 +489,55 @@ enum Renovacoes {
     nonisolated(unsafe) private static var ultimaConferencia: (em: Date, carteira: UUID, registros: [LimitRenewal], resultado: LimitReplacements.Settled)?
     /// Quando a ordem tentada de cada troca foi vista ausente (`Settled.absent`), pelo id da antiga.
     nonisolated(unsafe) private static var tentativasAusentes: [String: Date] = [:]
+    /// LOW-1 da auditoria 7 (como o `unknownPasses` do iOS): em quantas leituras inteiras DESTA abertura do app a rede nao soube
+    /// dizer da tentativa (`.unknown`), pela chave da tentativa (`LimitReplacements.absenceKey`). Uma resposta zera.
+    nonisolated(unsafe) private static var leiturasSemResposta: [String: Int] = [:]
+
+    /// LOW-1: o que a rede disse da tentativa de um registro numa leitura, com a chave da tentativa lida.
+    struct LidaDaPresenca: Sendable {
+        let chave: String
+        let presenca: OrderPresence
+    }
+    private struct NadaMudou: Error {}
+
+    /// LOW-1 (como o `notePresence` do iOS): conta as leituras sem resposta desta abertura e grava a hora da primeira leitura
+    /// sem resposta da tentativa (`presenceUnknownSince`, uma gravacao por tentativa), apagando-a quando a rede responde (grava
+    /// so se estava marcada). So no registro cuja tentativa gravada ainda e a lida (a mesma chave): uma tentativa anotada no
+    /// meio ja saiu sem a marca (`notingAttempt`). Nao mexe nos ids, em `attemptedAt` nem na chave da tentativa. So de uma
+    /// leitura inteira; sem trava nenhuma dentro da gravacao.
+    private static func anotarPresencas(_ lidas: [String: LidaDaPresenca]) {
+        guard !lidas.isEmpty else { return }
+        let vivas = (Sessao.shared.metadata.limitRenewals ?? []).compactMap { $0.replacement.map(LimitReplacements.absenceKey) }
+        trava.withLock {
+            for lida in lidas.values {
+                if lida.presenca == .unknown { leiturasSemResposta[lida.chave, default: 0] += 1 } else { leiturasSemResposta[lida.chave] = nil }
+            }
+            leiturasSemResposta = leiturasSemResposta.filter { vivas.contains($0.key) }
+        }
+        // Recusada (travado, disco) ou sem nada a mudar: nada e gravado; sem a hora gravada, nenhuma troca fica presa.
+        _ = try? Sessao.shared.alterar { metadata in
+            guard let lista = metadata.limitRenewals else { throw NadaMudou() }
+            let agora = Date()
+            var mudou = false
+            metadata.limitRenewals = lista.map { registro in
+                guard let lida = lidas[registro.orderID], var troca = registro.replacement,
+                      LimitReplacements.absenceKey(troca) == lida.chave else { return registro }
+                switch lida.presenca {
+                case .unknown:
+                    guard troca.presenceUnknownSince == nil else { return registro }
+                    troca.presenceUnknownSince = agora
+                case .exists, .absent:
+                    guard troca.presenceUnknownSince != nil else { return registro }
+                    troca.presenceUnknownSince = nil
+                }
+                mudou = true
+                var novo = registro
+                novo.replacement = troca
+                return novo
+            }
+            if !mudou { throw NadaMudou() }
+        }
+    }
 
     /// C4 (B4, como no iOS): as trocas que `alreadyCreated` achou com a ordem nova ja criada e cuja retirada a gravacao recusou.
     /// A retirada e tentada de novo na proxima leitura, e a pergunta "Criar a ordem nova?" nunca aparece para elas.
@@ -583,20 +652,27 @@ enum Renovacoes {
         let (guardada, ausentes) = trava.withLock { () -> (LimitReplacements.Settled?, [String: Date]) in
             // So o resultado inteiro (nada esperando, nem a ausente vista pela primeira vez, K9) fica guardado por um minuto,
             // como no iOS (H5): a leitura seguinte pergunta de novo.
-            if let ultima = ultimaConferencia, ultima.carteira == carteira.id, ultima.registros == pendentes, Date().timeIntervalSince(ultima.em) < 60 {
+            // LOW-1: a hora da primeira leitura sem resposta (gravada ou apagada pela leitura) nao conta como outro registro.
+            if let ultima = ultimaConferencia, ultima.carteira == carteira.id, ultima.registros.count == pendentes.count,
+               zip(ultima.registros, pendentes).allSatisfy({ mesmoRegistro($0, $1) }), Date().timeIntervalSince(ultima.em) < 60 {
                 return (ultima.resultado, tentativasAusentes)
             }
             return (nil, tentativasAusentes)
         }
         let resolvidas: LimitReplacements.Settled
+        // LOW-1 (como no iOS): o que a rede disse da tentativa de cada registro nesta leitura, com a chave da tentativa lida.
+        let lidas = Guarda([String: LidaDaPresenca]())
         if let guardada {
             resolvidas = guardada
         } else {
           resolvidas = await LimitReplacements.settle(pendentes, absentSince: ausentes, presence: { registro in
             guard segue() else { return .unknown }
             guard let rede = Chain.all.first(where: { $0.id == registro.chainID }), let motor = TradeEngines.engine(for: rede),
-                  let conta = carteira.account(rede), let ids = registro.replacement?.attemptedOrderIDs else { return .unknown }
-            return await motor.orderPresence(ids: ids, account: conta, oneInchRecords: registrosUmInch.filter { $0.chainID == rede.id })
+                  let conta = carteira.account(rede), let troca = registro.replacement, let ids = troca.attemptedOrderIDs else { return .unknown }
+            let presenca = await motor.orderPresence(ids: ids, account: conta, oneInchRecords: registrosUmInch.filter { $0.chainID == rede.id })
+            let anotada = LidaDaPresenca(chave: LimitReplacements.absenceKey(troca), presenca: presenca)
+            lidas.withLock { $0[registro.orderID] = anotada }
+            return presenca
         }, openOrders: { redeID in
             guard segue() else { return nil }
             guard let rede = Chain.all.first(where: { $0.id == redeID }), let motor = TradeEngines.engine(for: rede),
@@ -617,10 +693,21 @@ enum Renovacoes {
               tentativasAusentes = tentativasAusentes.filter { chaves.contains($0.key) }
               ultimaConferencia = lida.waiting.isEmpty ? (agora, carteira.id, pendentes, lida) : nil
           }
+          // LOW-1: so de uma leitura inteira (o `segue` acima): a contagem desta abertura e a hora gravada da primeira sem resposta.
+          anotarPresencas(lidas.withLock { $0 })
         }
         guard segue() else { return }
         // I5: so de uma leitura inteira (a parada nunca e resposta: o `segue` acima). O resultado guardado so existe sem espera.
-        let presas = pendentes.filter { presa($0, resolvidas, agora: Date()) }
+        // LOW-1: com o registro gravado de agora (com a hora da primeira sem resposta), so o lido `.unknown` NESTA leitura com a
+        // mesma tentativa, e a contagem das leituras desta abertura.
+        let lidasAgora = lidas.withLock { $0 }
+        let semResposta = trava.withLock { leiturasSemResposta }
+        let agoraDasPresas = Date()
+        let presas = LimitReplacements.pending(Sessao.shared.metadata.limitRenewals ?? [], wallet: carteira.id).filter { registro in
+            guard let troca = registro.replacement, let lidaAgora = lidasAgora[registro.orderID], lidaAgora.presenca == .unknown,
+                  lidaAgora.chave == LimitReplacements.absenceKey(troca) else { return false }
+            return presa(registro, resolvidas, semResposta: semResposta[lidaAgora.chave] ?? 0, agora: agoraDasPresas)
+        }
         trava.withLock { trocasPresas = presas }
         // Bug hunt 2: cada registro numa leitura propria, 4 ao mesmo tempo (a marca da CoW passada a folga dorme 15 s na
         // leitura dela, sem segurar as outras).
@@ -880,14 +967,20 @@ enum Renovacoes {
     /// I-f da auditoria 7 (como o `discardStuck` do iOS): nunca travado, nunca com a troca nas maos do lote (`emLote`) ou de uma
     /// tela de troca (`Troca.antigasEmCurso`), so da carteira escolhida; o registro gravado igual e conferido DENTRO da gravacao.
     /// I-e: os ids tentados ficam nos outros registros da carteira como de outra troca (`estranhas`).
+    /// LOW-1: as mesmas condicoes da leitura: as leituras sem resposta desta abertura, e no registro gravado (dentro da
+    /// gravacao) a rede sem resposta ha mais de um dia desde a primeira leitura sem resposta.
     private static func desistirDaPresa(_ id: String) {
         guard Sessao.shared.fase == .unlocked,
               let presa = trava.withLock({ trocasPresas.first { $0.orderID == id } }), let troca = presa.replacement,
               presa.walletID == Sessao.shared.metadata.selectedWalletID,
               !noLote(troca.oldOrderID), !Troca.antigasEmCurso().contains(troca.oldOrderID.lowercased()),
+              trava.withLock({ leiturasSemResposta[LimitReplacements.absenceKey(troca)] ?? 0 }) >= leiturasParaDesistir,
               Date().timeIntervalSince(troca.attemptedAt ?? troca.savedAt) > esperaParaDesistir else { return }
         if esquecerTroca(antiga: troca.oldOrderID, motivo: avisoDaPresa, estado: .cancelled, estranhas: troca.attemptedOrderIDs ?? [],
-                         seAinda: { $0 == presa }) {
+                         seAinda: { gravado in
+                             mesmoRegistro(gravado, presa)
+                                 && gravado.replacement?.presenceUnknown(longerThan: esperaParaDesistir, now: Date()) == true
+                         }) {
             trava.withLock { trocasPresas.removeAll { $0.orderID == id } }
         }
     }
@@ -904,8 +997,12 @@ enum Renovacoes {
                     && emLote[registro.replacement?.oldOrderID.lowercased() ?? ""] == nil
             }
         }
-        guard let presa = candidatas.first(where: { registro in gravadas.first { $0.orderID == registro.orderID } == registro })
-        else { return nil }
+        let agora = Date()
+        guard let presa = candidatas.first(where: { registro in
+            gravadas.first { $0.orderID == registro.orderID }.map { gravado in
+                mesmoRegistro(gravado, registro) && gravado.replacement?.presenceUnknown(longerThan: esperaParaDesistir, now: agora) == true
+            } ?? false
+        }) else { return nil }
         return PerguntaDaTroca(id: presa.orderID, titulo: Textos.t("A ordem nova não foi confirmada"),
                                texto: linhaDaTroca(presa) + "\n\n"
                                    + Textos.t("Faz mais de um dia que a rede não responde se a ordem nova foi criada."),
