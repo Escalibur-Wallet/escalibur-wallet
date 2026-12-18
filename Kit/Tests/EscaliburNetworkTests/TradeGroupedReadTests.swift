@@ -146,13 +146,15 @@ struct TradeGroupedReadTests {
     static let token = try! EVMAddress("0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913")
     static let spender = try! EVMAddress("0xC92E8bdf79f0507f65a392b0ab4667716BFE0110")
 
-    static func reader(floor: BigUInt? = nil, chain: Chain = .base) async -> (TradeStateReader, [String]) {
+    /// Auditoria de 17/12/2026, L9: o prazo curto da terceira fonte (`hedge`) so nos testes dele. Com 50 ms em todos, a maquina
+    /// carregada fazia uma fonte do stub "demorar" e a terceira entrava, e a contagem de fontes perguntadas falhava por acaso.
+    static func reader(floor: BigUInt? = nil, chain: Chain = .base, hedge: Duration = .seconds(30)) async -> (TradeStateReader, [String]) {
         let probe = TradeStateReader()
         let hosts = await probe.readProviders(chain).compactMap { $0.baseURL.host }
         let reader = TradeStateReader(client: HTTPClient(protocolClasses: [GroupedStub.self], allowedHosts: Set(hosts)))
         await reader.setInclusionFloor { _, _ in floor }
         await reader.setFloorPause(.milliseconds(1))
-        await reader.setHedgeDelay(.milliseconds(50))
+        await reader.setHedgeDelay(hedge)
         // Nenhum teste espera relogio de verdade: as repeticoes das fontes que falharam vao em milissegundos.
         await reader.setRetryPauses([.milliseconds(1), .milliseconds(1), .milliseconds(1)])
         return (reader, hosts)
@@ -198,7 +200,7 @@ struct TradeGroupedReadTests {
 
     @Test("Fonte lenta: depois do prazo curto entra outra, sem esperar a lenta")
     func slowSourceIsHedged() async throws {
-        let (reader, hosts) = await Self.reader()
+        let (reader, hosts) = await Self.reader(hedge: .milliseconds(50))
         let slow = try #require(hosts.first)
         GroupedStub.set([slow: .init(delay: 3)])
         let start = Date()

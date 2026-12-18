@@ -97,4 +97,32 @@ struct CancellationWaitReadTests {
         }
         #expect(await p.chain.slotReads - reads == 1)
     }
+
+    @Test("Auditoria de 17/12/2026, M1: a carteira da ordem deixou de estar aberta no meio da espera: para com CancellationError, sem ler mais")
+    func stopsWhenNoLongerWanted() async throws {
+        let s = try await P.setup()
+        await s.state.failFilled(times: 100)
+        let wanted = Counter()
+        await #expect(throws: CancellationError.self) {
+            _ = try await CancellationWait.untilCoWCancelled(s.engine, account: s.account, cancel: P.reference(s.uid), shownSold: 0,
+                                                             attempts: 10, interval: .milliseconds(1), stillWanted: {
+                await wanted.bump()
+                return await wanted.value <= 2
+            })
+        }
+        // Duas leituras com a carteira aberta; a terceira nao sai.
+        #expect(await s.state.strictFilledReads == 2)
+
+        let p = try await DualLimitTwinTests.placed()
+        let account = try EVMTestAccounts.testAccount(on: .base)
+        let hash = try #require(Hex.decode(p.twin.oneInchHash))
+        let reference = OneInchCancelReference(orderHash: hash, transaction: "0x" + String(repeating: "e3", count: 32),
+                                               base: OneInchCancelBase(number: 100, hash: "0x" + String(repeating: "ab", count: 32)))
+        let before = await p.chain.slotReads
+        await #expect(throws: CancellationError.self) {
+            _ = try await CancellationWait.untilOneInchClosed(p.engine, account: account, slot: p.twin.oneInchSlot, cancel: reference,
+                                                              attempts: 10, interval: .milliseconds(1), stillWanted: { false })
+        }
+        #expect(await p.chain.slotReads == before)
+    }
 }

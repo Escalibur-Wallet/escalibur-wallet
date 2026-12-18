@@ -16,11 +16,15 @@ public enum CancellationWait {
     }
 
     /// Ate 5 minutos, de 3 em 3 segundos, pelo `status` do motor de envio (que confere em dois provedores).
-    public static func untilConfirmed(_ id: String, chain: Chain, attempts: Int = 100, interval: Duration = .seconds(3)) async -> Outcome {
+    /// `stillWanted` (auditoria de 17/12/2026, M3): conferido antes de cada pergunta a rede. Falso (a carteira da transacao nao
+    /// esta mais aberta, o app travou): para sem perguntar, com `.timedOut`, e quem chamou retoma pelo registro.
+    public static func untilConfirmed(_ id: String, chain: Chain, attempts: Int = 100, interval: Duration = .seconds(3),
+                                      stillWanted: @Sendable () async -> Bool = { true }) async -> Outcome {
         guard let engine = SendEngines.engine(for: chain) else { return .timedOut }
         for attempt in 0..<attempts {
             if attempt > 0 { try? await Task.sleep(for: interval) }
             if Task.isCancelled { return .timedOut }
+            guard await stillWanted() else { return .timedOut }
             switch await engine.status(id, chain: chain) {
             case .confirmed: return .confirmed
             case .failed(let reason): return .failed(reason)
@@ -254,11 +258,14 @@ extension CancellationWait {
     public static func untilOneInchClosed(_ engine: any TradeEngine, account: DerivedAccount, slot: UInt64, cancel: OneInchCancelReference?,
                                           strictFinality: Bool = false,
                                           attempts: Int = 480, interval: Duration = .seconds(5),
-                                          waiting: @Sendable () async -> Void = {}) async throws -> Bool {
+                                          waiting: @Sendable () async -> Void = {},
+                                          stillWanted: @Sendable () async -> Bool = { true }) async throws -> Bool {
         var told = false
         var lastFailure: CancelProofReadFailure?
         for attempt in 0..<attempts {
             if attempt > 0 { try await Task.sleep(for: interval) }
+            // Auditoria de 17/12/2026, M1: conferido antes de cada leitura; falso, para com `CancellationError`.
+            guard await stillWanted() else { throw CancellationError() }
             let check: OneInchCancelCheck
             do {
                 check = try await engine.requireOneInchClosed(account: account, slot: slot, cancel: cancel,
@@ -296,11 +303,14 @@ extension CancellationWait {
     public static func untilCoWCancelled(_ engine: any TradeEngine, account: DerivedAccount, cancel: CoWCancelReference?, shownSold: BigUInt,
                                          strictFinality: Bool = false,
                                          attempts: Int = 480, interval: Duration = .seconds(5),
-                                         waiting: @Sendable () async -> Void = {}) async throws -> Bool {
+                                         waiting: @Sendable () async -> Void = {},
+                                         stillWanted: @Sendable () async -> Bool = { true }) async throws -> Bool {
         var told = false
         var lastFailure: CancelProofReadFailure?
         for attempt in 0..<attempts {
             if attempt > 0 { try await Task.sleep(for: interval) }
+            // Auditoria de 17/12/2026, M1: conferido antes de cada leitura; falso, para com `CancellationError`.
+            guard await stillWanted() else { throw CancellationError() }
             let check: CoWCancelCheck
             do {
                 check = try await engine.requireCoWCancelled(account: account, cancel: cancel, shownSold: shownSold,
