@@ -1323,7 +1323,9 @@ struct TradeReviewFlow: View {
             return true
         }
         let unsure = String(localized: "Não deu para confirmar na rede se a tentativa anterior criou a ordem nova. Nada foi enviado; confira de novo daqui a pouco.")
-        guard !checkingEarlier, WalletSwitchGap.isOpen(plan.walletID, in: session),
+        // Auditoria 7, I-b: o segundo toque com a conferencia ainda no ar nao segue, e nao poe o erro por cima dela.
+        guard !checkingEarlier else { return false }
+        guard WalletSwitchGap.isOpen(plan.walletID, in: session),
               let wallet = session.metadata.wallets.first(where: { $0.id == plan.walletID }), let account = wallet.account(item.chain) else {
             error = unsure
             return false
@@ -1354,14 +1356,25 @@ struct TradeReviewFlow: View {
             return false
         case .created:
             // I2: so os ids que existem, lidos um a um (como o lote): os de outra tentativa ausente nao viram a ordem nova.
+            // Auditoria 7, I-a: a cada leitura, e antes de gravar, a carteira do plano ainda aberta e o app sem travar.
             var confirmed: [String] = []
-            for id in earlier where await engine.orderPresence(ids: [id], account: account, oneInchRecords: records) == .exists { confirmed.append(id) }
-            LimitRenewalCenter.shared.closeAsCreated(oldOrderID: old.id, newIDs: earlier, session: session)
-            if !confirmed.isEmpty {
-                let notices = wallet.silentWallet == false
-                finishCreated(ids: confirmed, request: request, renewal: LimitRenewalCenter.renewalPlan(ids: confirmed, plan: nil, venue: request.venue),
-                              walletID: plan.walletID, orderNotices: notices, noticeEpoch: await LimitOrderWatch.shared.currentEpoch())
+            for id in earlier {
+                guard stillHere() else {
+                    error = unsure
+                    return false
+                }
+                if await engine.orderPresence(ids: [id], account: account, oneInchRecords: records) == .exists { confirmed.append(id) }
             }
+            // I-d: a leitura junta disse que existe, mas nenhum id sozinho confirmou: nada fecha (o registro sairia sem o caminho
+            // da ordem criada). Incerta: o dono confere de novo (a proxima conferencia le tudo outra vez).
+            guard stillHere(), !confirmed.isEmpty else {
+                error = unsure
+                return false
+            }
+            LimitRenewalCenter.shared.closeAsCreated(oldOrderID: old.id, newIDs: earlier, session: session)
+            let notices = wallet.silentWallet == false
+            finishCreated(ids: confirmed, request: request, renewal: LimitRenewalCenter.renewalPlan(ids: confirmed, plan: nil, venue: request.venue),
+                          walletID: plan.walletID, orderNotices: notices, noticeEpoch: await LimitOrderWatch.shared.currentEpoch())
             refusedTitle = String(localized: "A ordem nova já tinha sido criada")
             refusedReason = String(localized: "Uma tentativa anterior criou a ordem nova. Confira em Ordens abertas e na Atividade.")
             refusedNotes = []

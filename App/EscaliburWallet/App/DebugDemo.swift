@@ -375,6 +375,8 @@ enum DebugDemo {
                     if givingUp {
                         waiting[0].replacement?.attemptedOrderIDs = ["0x" + String(repeating: "b1", count: 56)]
                         waiting[0].replacement?.attemptedAt = Date().addingTimeInterval(-2 * 86_400)
+                        // Auditoria 7, LOW-1: a rede sem resposta desde a primeira leitura, ha mais de um dia.
+                        waiting[0].replacement?.presenceUnknownSince = Date().addingTimeInterval(-2 * 86_400 + 600)
                     }
                     session.metadata.limitRenewals = (session.metadata.limitRenewals ?? []) + waiting
                     // Pedido do dono de 17/12/2026: uma das que nao foram renovadas compra um token fora da lista (o DEGEN na Base),
