@@ -33,6 +33,10 @@ enum Nucleo {
 
     static func chamar(_ metodo: String, _ entrada: Data) throws -> Data {
         let pedido = (try? JSONDecoder().decode(JSONValue.self, from: entrada)) ?? .object([:])
+        #if DEBUG
+        // As telas de exemplo do build de depuracao (`Depuracao`); nil segue o caminho de sempre.
+        if let exemplo = try Depuracao.chamar(metodo, pedido) { return exemplo }
+        #endif
         switch metodo {
         case "iniciar":
             // As chaves de API, antes de qualquer leitura da rede (Segredos).
