@@ -987,8 +987,10 @@ struct TradeReviewFlow: View {
                         _ = await CancellationWait.untilConfirmed(transaction, chain: item.chain, stillWanted: {
                             await MainActor.run { editWalletOpen }
                         })
-                        if !editWalletOpen, case .limit(let next) = item.kind {
-                            planFailed(Self.editWalletAway(order: next.walletID, open: nil, wallets: session.metadata.wallets) ?? "")
+                        // Etapa 1: nada foi cancelado ainda, entao o texto e o de mudar a ordem (o mesmo do Android), e nao o da
+                        // etapa 2, que fala em criar a ordem nova.
+                        if !editWalletOpen {
+                            planFailed(String(localized: "Esta ordem é de outra carteira. Volte para ela para mudar a ordem."))
                             return
                         }
                     }
