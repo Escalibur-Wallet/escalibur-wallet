@@ -107,6 +107,38 @@ struct LimitAttemptPresenceTests {
         #expect(await unread.orderPresence(ids: [neverLanded.id], account: account, oneInchRecords: []) == .unknown)
     }
 
+    @Test("Auditoria 6, I8: a prova pelo Sequence so com o ledger_index e o validated dos dois donos; sem eles, nao se sabe")
+    func sequenceProofNeedsLedgerAndValidated() async throws {
+        let account = TestAccounts.xrpl
+        let neverLanded = try #require(LimitAttemptTransaction(chainID: "xrpl", hash: Self.hashA, bound: UInt64(N.ledger - 10), sequence: N.ownerSequence))
+        /// Um dos donos (o clio) responde o `account_info` mexido; o outro, o gravado.
+        func engine(_ edit: @escaping @Sendable (String) -> String) throws -> XRPLTradeEngine {
+            let fake = try Self.pruned()
+            let rippled = try EngineFixture.data("xrpl", "account_info-dono-rippled.json")
+            let clio = edit(String(decoding: try EngineFixture.data("xrpl", "account_info-dono-clio.json"), as: UTF8.self))
+            #expect(clio != String(decoding: try EngineFixture.data("xrpl", "account_info-dono-clio.json"), as: UTF8.self))
+            fake.on("account_info") { host, params in
+                guard params["account"] as? String == N.owner else { return nil }
+                return host.hasPrefix("clio") ? Data(clio.utf8) : rippled
+            }
+            return try X.engine(fake)
+        }
+        // A referencia: com os dois completos, a ausencia se prova.
+        let complete = try X.engine(try Self.pruned())
+        #expect(await complete.orderPresence(ids: [neverLanded.id], account: account, oneInchRecords: []) == .absent)
+        // O clio sem o `ledger_index`: a resposta dele nao conta, e com um dono so nada se conclui. Antes: `.absent`.
+        let noIndex = try engine { $0.replacingOccurrences(of: "\"ledger_index\":\(N.ledger),", with: "") }
+        #expect(await noIndex.orderPresence(ids: [neverLanded.id], account: account, oneInchRecords: []) == .unknown)
+        // As outras leituras da conta seguem como eram: o `ledger_index` ausente e aceito (so o informado tem de ser o pedido).
+        #expect(try await noIndex.reader.accountState(address: account.address).sequenceReadings == [N.ownerSequence, N.ownerSequence])
+        await #expect(throws: (any Error).self) { try await noIndex.reader.accountState(address: account.address, strictLedger: true) }
+        // O clio sem `validated: true` (ausente ou falso): nao conta, nas duas leituras.
+        let notValidated = try engine { $0.replacingOccurrences(of: "\"validated\":true", with: "\"validated\":false") }
+        #expect(await notValidated.orderPresence(ids: [neverLanded.id], account: account, oneInchRecords: []) == .unknown)
+        let noValidated = try engine { $0.replacingOccurrences(of: ",\"validated\":true", with: "") }
+        #expect(await noValidated.orderPresence(ids: [neverLanded.id], account: account, oneInchRecords: []) == .unknown)
+    }
+
     @Test("F5: a prova pelo Sequence so com ledger validado depois do limite, os dois donos iguais e a conta sem ter passado do numero")
     func sequenceProofRules() {
         func state(_ readings: [UInt32], ledger: UInt32?) -> XRPLAccountState {

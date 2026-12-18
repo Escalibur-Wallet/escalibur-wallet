@@ -338,7 +338,8 @@ struct XRPLTradeEngine: TradeEngine {
                     readings.append(.unknown)
                     continue
                 }
-                if accountRead == nil { accountRead = .some(try? await reader.accountState(address: account.address)) }
+                // Auditoria 6 de 18/12/2026, I8: a leitura estrita (`ledger_index` e `validated: true` dos dois donos).
+                if accountRead == nil { accountRead = .some(try? await reader.accountState(address: account.address, strictLedger: true)) }
                 readings.append(Self.sequenceProof(transactionSequence: sequence, lastLedgerSequence: last, account: accountRead ?? nil))
             }
         }

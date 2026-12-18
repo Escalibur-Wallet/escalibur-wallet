@@ -52,10 +52,15 @@ public actor XRPLReader {
 
     /// `account_info` do dono em dois servidores, no mesmo ledger validado. As duas
     /// leituras de Sequence vao para o plano, que exige que sejam iguais.
-    public func accountState(address: String) async throws -> XRPLAccountState {
+    ///
+    /// Auditoria 6 de 18/12/2026, I8: `strictLedger` (a prova pelo `Sequence` da conta, `XRPLTradeEngine.sequenceProof`): cada
+    /// resposta tem de trazer o `ledger_index` (o pedido) e `validated: true`. A que vem sem o `ledger_index` nao conta como
+    /// leitura daquele dono (antes valia, e a prova de ausencia se apoiava num ledger que o dono nao disse). Fora da prova, como
+    /// sempre (o `ledger_index` informado tem de ser o pedido; ausente, aceito).
+    public func accountState(address: String, strictLedger: Bool = false) async throws -> XRPLAccountState {
         guard XRPLAddress.accountID(address) != nil else { throw ReaderError.invalidInput("endereco") }
         let readings = try await pinnedPair { provider, ledger in
-            try await self.accountReading(provider, address: address, ledger: ledger)
+            try await self.accountReading(provider, address: address, ledger: ledger, strictLedger: strictLedger)
         }
         guard case .found(let first) = readings[0].value, case .found(let second) = readings[1].value else {
             if case .notFound = readings[0].value, case .notFound = readings[1].value { throw ReaderError.accountNotFound }
@@ -517,11 +522,11 @@ public actor XRPLReader {
         }
     }
 
-    private func accountReading(_ provider: Provider, address: String, ledger: UInt32) async throws -> AccountReading {
+    private func accountReading(_ provider: Provider, address: String, ledger: UInt32, strictLedger: Bool = false) async throws -> AccountReading {
         let result = try await Self.call(transport, provider.baseURL, "account_info", [
             "account": .string(address), "ledger_index": .int(ledger),
         ])
-        return try Self.parseAccountInfo(result, address: address, ledger: ledger)
+        return try Self.parseAccountInfo(result, address: address, ledger: ledger, strictLedger: strictLedger)
     }
 
     // MARK: JSON-RPC
@@ -573,12 +578,14 @@ public actor XRPLReader {
     }
 
     /// `account_info` num ledger fixo. `actNotFound` e a conta inexistente naquele ledger;
-    /// quando o servidor informa o ledger, tem de ser o pedido.
-    static func parseAccountInfo(_ result: StrictJSON, address: String, ledger: UInt32) throws -> AccountReading {
+    /// quando o servidor informa o ledger, tem de ser o pedido. `strictLedger` (I8): sem o ledger informado, nao vale.
+    static func parseAccountInfo(_ result: StrictJSON, address: String, ledger: UInt32, strictLedger: Bool = false) throws -> AccountReading {
         if let reported = result.optionalField("ledger_index") {
             guard try reported.uint32("account_info.ledger_index") == ledger else {
                 throw ReaderError.responseMismatch(field: "account_info.ledger_index")
             }
+        } else if strictLedger {
+            throw ReaderError.malformed(field: "account_info.ledger_index")
         }
         if let error = result.optionalField("error") {
             let code = (try? error.string("account_info.error")) ?? "error"
