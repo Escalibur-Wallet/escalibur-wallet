@@ -423,6 +423,10 @@ struct TrocaSolta: Codable, Equatable {
     /// para "Criar de novo" e para a linha do cartao. Ausentes nas gravadas antes.
     var venda: Asset? = nil
     var compra: Asset? = nil
+    /// F2 da auditoria 8 (18/12/2026): o dono desistiu de uma troca presa (a rede sem resposta sobre a tentativa). Uma tentativa
+    /// anterior pode ter criado a ordem nova: o cartao fica, com o "Dispensar", e nunca com o "Criar de novo". Ausente nas
+    /// gravadas antes.
+    var desistidaPresa: Bool? = nil
 
     /// O id da linha: a antiga da troca, ou (K2, a ordem nas duas que venceu e nao foi refeita) a propria ordem do registro.
     var antiga: String { (record.replacement?.oldOrderID ?? record.orderID).lowercased() }

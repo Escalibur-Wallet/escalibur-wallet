@@ -973,7 +973,8 @@ final class Ordens: @unchecked Sendable {
                 || solta.oldState == RenewOldOrderState.open.rawValue
             return Solta(id: antiga, titulo: moedas.map { RenovacaoEmLote.tituloDaTroca(solta.record, venda: $0.1, compra: $0.2) } ?? RenovacaoEmLote.tituloDaTroca(solta.record),
                          motivo: solta.motivo, vende: moedas.map { Troca.dto($0.1) }, compra: moedas.map { Troca.dto($0.2) },
-                         criarDeNovo: moedas != nil && fechada,
+                         // F2 da auditoria 8: a troca presa que o dono desistiu nunca tem o "Criar de novo" (`Troca.criarDeNovo`).
+                         criarDeNovo: moedas != nil && fechada && solta.desistidaPresa != true,
                          confira: fechada || jaDiz ? nil : Textos.t("Confira em Ordens abertas: a ordem antiga pode continuar aberta."))
         }
     }

@@ -6489,5 +6489,19 @@
     "zh-Hans": "旧订单已取消。之前的一次尝试可能已经创建了新订单：在创建另一个之前，请先查看未完成订单和活动。",
     "vi": "Lệnh cũ đã bị hủy. Một lần thử trước có thể đã tạo lệnh mới: hãy kiểm tra Lệnh đang mở và Hoạt động trước khi tạo lệnh khác.",
     "ar": "أُلغي الأمر القديم. ربما أنشأت محاولة سابقة الأمر الجديد: راجع الأوامر المفتوحة والنشاط قبل إنشاء أمر آخر."
+  },
+  "Você desistiu desta troca. A ordem antiga foi cancelada. Uma tentativa anterior pode ter criado a ordem nova: confira em Ordens abertas e na Atividade antes de criar outra.": {
+    "en": "You gave up on this change. The old order was cancelled. An earlier attempt may have created the new order: check Open orders and Activity before creating another.",
+    "es": "Desististe de este cambio. La orden antigua se canceló. Un intento anterior puede haber creado la nueva orden: revisa Órdenes abiertas y Actividad antes de crear otra.",
+    "fr": "Vous avez abandonné ce remplacement. L’ancien ordre a été annulé. Une tentative précédente a pu créer le nouvel ordre : vérifiez Ordres ouverts et Activité avant d’en créer un autre.",
+    "de": "Du hast diesen Austausch aufgegeben. Die alte Order wurde storniert. Ein früherer Versuch hat die neue Order vielleicht schon erstellt: Prüfe Offene Orders und Aktivität, bevor du eine weitere erstellst.",
+    "hi": "आपने यह बदलाव छोड़ दिया। पुराना ऑर्डर रद्द हो गया। हो सकता है पिछली कोशिश ने नया ऑर्डर बना दिया हो: दूसरा बनाने से पहले खुले ऑर्डर और गतिविधि देखें।",
+    "id": "Anda membatalkan penggantian ini. Order lama sudah dibatalkan. Percobaan sebelumnya mungkin sudah membuat order baru: periksa Order terbuka dan Aktivitas sebelum membuat yang lain.",
+    "ja": "この置き換えをやめました。古い注文はキャンセルされました。以前の試行で新しい注文が作成されている可能性があります。別の注文を作成する前に、未約定の注文とアクティビティを確認してください。",
+    "ko": "이 교체를 포기했습니다. 이전 주문은 취소되었습니다. 이전 시도에서 새 주문이 이미 만들어졌을 수 있습니다. 다른 주문을 만들기 전에 미체결 주문과 활동을 확인하세요.",
+    "tr": "Bu değişiklikten vazgeçtiniz. Eski emir iptal edildi. Önceki bir deneme yeni emri oluşturmuş olabilir: başka bir tane oluşturmadan önce Açık emirler ve Etkinlik’i kontrol edin.",
+    "zh-Hans": "你已放弃这次替换。旧订单已取消。之前的一次尝试可能已经创建了新订单：在创建另一个之前，请先查看未完成订单和活动。",
+    "vi": "Bạn đã bỏ lần thay thế này. Lệnh cũ đã bị hủy. Một lần thử trước có thể đã tạo lệnh mới: hãy kiểm tra Lệnh đang mở và Hoạt động trước khi tạo lệnh khác.",
+    "ar": "لقد تخليت عن هذا الاستبدال. أُلغي الأمر القديم. ربما أنشأت محاولة سابقة الأمر الجديد: راجع الأوامر المفتوحة والنشاط قبل إنشاء أمر آخر."
   }
 }
