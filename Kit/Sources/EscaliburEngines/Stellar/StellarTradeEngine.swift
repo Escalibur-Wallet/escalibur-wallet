@@ -290,6 +290,33 @@ struct StellarTradeEngine: TradeEngine {
 
     // MARK: Transmissao
 
+    /// Auditoria de 17/12/2026, M2: a folga alem do `maxTime` antes de "nao achada" valer como "nao entra mais": uma Horizon
+    /// atrasada na ingestao ainda pode nao mostrar uma transacao do ledger que a outra ja fechou.
+    static let absentAfterMaxTime: UInt64 = 120
+
+    /// M2: a ordem nova de uma edicao (a tentativa da etapa 2, `LimitAttemptTransaction`: o hash da transacao e o `maxTime`
+    /// dela) entrou na rede? Pelas duas Horizons de sempre (`StellarReader.status`): no ledger com sucesso, `.exists`; no ledger
+    /// com falha (nenhuma oferta), `.absent`; nao achada pelas duas com o ultimo ledger fechado (lido ANTES) passado do
+    /// `maxTime` mais a folga (`absentAfterMaxTime`), `.absent` (a rede nao aceita mais a transacao). O resto: `.unknown`.
+    func orderPresence(ids: [String], account: DerivedAccount, oneInchRecords: [OneInchOrderRecord]) async -> OrderPresence {
+        guard let attempts = LimitAttemptTransaction.all(ids, chainID: Chain.stellar.id) else { return .unknown }
+        // A hora da rede antes das consultas: a transacao que nao estava nas duas depois dela nao entra mais.
+        let closed = try? await reader.ledgerCloseTime()
+        var readings: [OrderPresence] = []
+        for attempt in attempts {
+            switch try? await reader.status(hash: attempt.hash) {
+            case .confirmed?: return .exists
+            case .failed?: readings.append(.absent)
+            case .notFound?:
+                let (limit, overflow) = attempt.bound.addingReportingOverflow(Self.absentAfterMaxTime)
+                let past = !overflow && (closed.map { UInt64(max(0, $0.timeIntervalSince1970)) > limit } ?? false)
+                readings.append(past ? .absent : .unknown)
+            default: readings.append(.unknown)
+            }
+        }
+        return LimitAttemptTransaction.combine(readings)
+    }
+
     /// Antes de transmitir o que a Escalibur Cold assinou: o maxTime gravado na transacao contra o fechamento do ultimo
     /// ledger, a mesma conta do envio (`StellarSendEngine.expiry`).
     func expiry(of signed: [SignedTransaction], plan: SigningPlan) async -> SignedExpiry {

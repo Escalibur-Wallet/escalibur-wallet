@@ -232,6 +232,42 @@ public struct LimitRenewal: Codable, Equatable, Hashable, Identifiable, Sendable
         plan.chain.family == .evm && plan.transactions.contains { $0 is EIP712ValidatedMessage }
     }
 
+    /// Auditoria de 17/12/2026, M2: os ids da tentativa da etapa 2, com as transacoes ja assinadas (antes do envio). Na EVM, os
+    /// da ordem EIP-712 (`plannedOrderIDs`). No XRP Ledger e na Stellar a oferta so ganha id na rede, mas o hash da transacao
+    /// que a cria e sabido antes do envio: o id da tentativa e o dessa transacao, com o limite de tempo dela
+    /// (`LimitAttemptTransaction`: o `LastLedgerSequence` no XRP Ledger, o `maxTime` na Stellar), de onde a retomada prova que
+    /// ela entrou (`.exists`) ou que nao entra mais (`.absent`), pelo `TradeEngine.orderPresence` de cada rede. Vazio: o plano
+    /// nao e de ordem nessas redes, ou as assinadas nao conferem com ele.
+    public static func attemptIDs(plan: SigningPlan, signed: [SignedTransaction]) -> [String] {
+        if plan.transactions.contains(where: { $0 is EIP712ValidatedMessage }) { return plannedOrderIDs(plan) }
+        if plan.chain.id == Chain.xrpl.id {
+            guard signed.count == plan.transactions.count,
+                  let index = plan.transactions.lastIndex(where: { transaction in
+                      guard let xrpl = transaction as? XRPLTransaction, case .offerCreate = xrpl.body else { return false }
+                      return true
+                  }),
+                  let offer = plan.transactions[index] as? XRPLTransaction,
+                  let attempt = LimitAttemptTransaction(chainID: Chain.xrpl.id, hash: signed[index].id, bound: UInt64(offer.lastLedgerSequence))
+            else { return [] }
+            return [attempt.id]
+        }
+        if plan.chain.id == Chain.stellar.id {
+            guard plan.transactions.count == 1, let planned = plan.transactions.first as? StellarTransaction,
+                  let maxTime = planned.tx.timeBounds?.maxTime, maxTime != 0,
+                  signed.count <= 1, signed.allSatisfy({ $0.id.lowercased() == Hex.encode(planned.hash).lowercased() }),
+                  let attempt = LimitAttemptTransaction(chainID: Chain.stellar.id, hash: Hex.encode(planned.hash), bound: maxTime)
+            else { return [] }
+            return [attempt.id]
+        }
+        return []
+    }
+
+    /// M2: se a etapa 2 deste plano de ordem tem de anotar os ids da tentativa antes do envio (`attemptIDs(plan:signed:)`): na
+    /// EVM com a ordem EIP-712, e sempre no XRP Ledger e na Stellar. Exigida e vazia, nada sai (nao ha como provar depois).
+    public static func attemptIDsRequired(_ plan: SigningPlan, signed: [SignedTransaction]) -> Bool {
+        attemptIDsRequired(plan) || plan.chain.id == Chain.xrpl.id || plan.chain.id == Chain.stellar.id
+    }
+
     /// O `validTo` de um UID da CoW (56 bytes, hex com `0x`). Outro tamanho, nil.
     static func cowValidTo(_ id: String) -> UInt32? {
         guard id.hasPrefix("0x"), let uid = Hex.decode(id), uid.count == CoWProtocol.uidLength else { return nil }
@@ -895,6 +931,50 @@ extension LimitReplacements {
             updated.replacement = replacement
             return updated
         }
+    }
+}
+
+/// Auditoria de 17/12/2026, M2: o id de uma tentativa da etapa 2 que e uma transacao (XRP Ledger, Stellar), gravado em
+/// `Replacement.attemptedOrderIDs` como os ids da EVM: `tx:<rede>:<hash em hex minusculo>:<limite>`. O limite e o ultimo
+/// momento em que a transacao ainda pode entrar: o `LastLedgerSequence` no XRP Ledger, o `maxTime` (segundos Unix) na Stellar.
+/// Nunca e confundido com o id de uma ordem aberta (as do XRP Ledger e da Stellar sao numeros; as da EVM, hex com `0x`).
+public struct LimitAttemptTransaction: Sendable, Equatable, Hashable {
+    public let chainID: String
+    /// O hash da transacao, em hex minusculo, sem `0x`.
+    public let hash: String
+    public let bound: UInt64
+
+    static let prefix = "tx:"
+
+    public init?(chainID: String, hash: String, bound: UInt64) {
+        let clean = (hash.hasPrefix("0x") ? String(hash.dropFirst(2)) : hash).lowercased()
+        guard !chainID.isEmpty, !chainID.contains(":"), clean.count == 64, Hex.decode(clean)?.count == 32, bound > 0 else { return nil }
+        self.chainID = chainID
+        self.hash = clean
+        self.bound = bound
+    }
+
+    /// Le o id gravado; nil para qualquer outro id (o da EVM, o de uma ordem aberta).
+    public init?(id: String) {
+        guard id.hasPrefix(Self.prefix) else { return nil }
+        let parts = id.dropFirst(Self.prefix.count).split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 3, let bound = UInt64(parts[2]) else { return nil }
+        self.init(chainID: String(parts[0]), hash: String(parts[1]), bound: bound)
+    }
+
+    public var id: String { "\(Self.prefix)\(chainID):\(hash):\(bound)" }
+
+    /// As tentativas desta rede entre os ids; nil se algum id nao for uma tentativa desta rede (nada a provar por aqui).
+    public static func all(_ ids: [String], chainID: String) -> [LimitAttemptTransaction]? {
+        let attempts = ids.compactMap(LimitAttemptTransaction.init(id:))
+        guard !ids.isEmpty, attempts.count == ids.count, attempts.allSatisfy({ $0.chainID == chainID }) else { return nil }
+        return attempts
+    }
+
+    /// A presenca de varias tentativas: uma que entrou basta para `.exists`; `.absent` so com todas ausentes.
+    public static func combine(_ readings: [OrderPresence]) -> OrderPresence {
+        if readings.contains(.exists) { return .exists }
+        return !readings.isEmpty && readings.allSatisfy { $0 == .absent } ? .absent : .unknown
     }
 }
 

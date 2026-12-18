@@ -312,6 +312,26 @@ struct XRPLTradeEngine: TradeEngine {
         return lastLedgers.allSatisfy { $0 > validated } ? .valid : .expired
     }
 
+    /// Auditoria de 17/12/2026, M2: a oferta nova de uma edicao (a tentativa da etapa 2, `LimitAttemptTransaction`: o hash do
+    /// `OfferCreate` e o `LastLedgerSequence` dele) entrou na rede? Pelo `tx` dos servidores de sempre (`XRPLReader.status`):
+    /// validada com tesSUCCESS (a oferta ficou no livro ou ja cruzou): `.exists`. Validada com falha (nenhuma oferta), ou nao
+    /// achada com a busca completa ate o `LastLedgerSequence` dita por todos os donos (depois dele ela nao entra mais):
+    /// `.absent`. O resto (pendente, nao achada ainda, sem resposta, fontes discordando): `.unknown`, que nunca vira "criar de
+    /// novo".
+    func orderPresence(ids: [String], account: DerivedAccount, oneInchRecords: [OneInchOrderRecord]) async -> OrderPresence {
+        guard let attempts = LimitAttemptTransaction.all(ids, chainID: Chain.xrpl.id) else { return .unknown }
+        var readings: [OrderPresence] = []
+        for attempt in attempts {
+            guard let last = UInt32(exactly: attempt.bound) else { return .unknown }
+            switch try? await reader.status(of: attempt.hash.uppercased(), lastLedgerSequence: last) {
+            case .confirmed?: return .exists
+            case .failed?: readings.append(.absent)
+            default: readings.append(.unknown)
+            }
+        }
+        return LimitAttemptTransaction.combine(readings)
+    }
+
     /// Transmite na ordem do plano. A proxima so sai se a anterior foi aceita pelo
     /// servidor (tesSUCCESS ou na fila): uma linha de confianca que falhou nao deixa a
     /// troca seguir.
