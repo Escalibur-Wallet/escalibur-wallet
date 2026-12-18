@@ -1592,7 +1592,7 @@ final class Troca: @unchecked Sendable {
         }
         if jaConferida { return true }
         // L1 da auditoria 9: o que o fim de uma ordem enviada usa (`transmitir`), lido antes das leituras.
-        let (renova, velha) = trava.withLock { (refazer && podeRefazer && pedido.twinOf == nil, substitui) }
+        let (renova, velha) = trava.withLock { (refazer && Self.podeRefazer(pedido) && pedido.twinOf == nil, substitui) }
         let avisosDeOrdem = Sessao.shared.metadata.wallets.first(where: { $0.id == pedido.walletID })?.hasPassphrase == false
         let epocaDosAvisos = Vigias.epocaAgora
         let incerta = SendEngineError.message(
@@ -2459,7 +2459,9 @@ final class Troca: @unchecked Sendable {
             // cancelada, e parar ali deixaria o dono sem a antiga e sem a nova), como no iOS.
             if case .limite = atual, !reenvio, cancelarAntes == nil, !cancelou { paradaDoEnvio = LimitSubmitStop() } else { paradaDoEnvio = nil }
             paradaAceita = false
-            return (atual, cancelou, (refazer && podeRefazer, substitui, solta))
+            var renova = false
+            if case .limite(let pedido)? = self.operacao { renova = refazer && Self.podeRefazer(pedido) }
+            return (atual, cancelou, (renova, substitui, solta))
         }
         guard let (operacao, cancelouAoComecar, fotoDoFim) = comeco else { return }
         // I1 da auditoria 9: o envio de uma troca de ordem fica marcado ate terminar (`enviosEmCurso`), com a tela fechada ou nao:
@@ -2467,7 +2469,6 @@ final class Troca: @unchecked Sendable {
         let marcaDoEnvio = UUID()
         let antigaDoEnvio = trava.withLock { cancelarAntes?.ordem.id.lowercased() }
         if let antigaDoEnvio { Self.travaDasOutras.withLock { Self.enviosEmCurso[marcaDoEnvio] = (instancia, antigaDoEnvio) } }
-        defer { if antigaDoEnvio != nil { Self.travaDasOutras.withLock { Self.enviosEmCurso[marcaDoEnvio] = nil } } }
         // L-3 (17/12/2026): a conferencia da ordem igual da proxima revisao so vale com uma lista lida depois deste envio.
         Ordens.shared.anotarEnvio(carteira: plano.walletID)
         defer { Ordens.shared.anotarEnvio(carteira: plano.walletID) }
@@ -2475,6 +2476,8 @@ final class Troca: @unchecked Sendable {
         // Antes o fim (enviada, recusada, incerta) so voltava como resposta de "troca.assinar", e a tela do Android que pediu a
         // assinatura ja tinha saido da composicao no primeiro "enviando": a resposta caia, e a tela ficava no ultimo passo.
         defer { avisar() }
+        // Declarado depois do aviso, sai antes dele: a leitura que o ultimo retrato dispara ja ve o envio terminado.
+        defer { if antigaDoEnvio != nil { Self.travaDasOutras.withLock { Self.enviosEmCurso[marcaDoEnvio] = nil } } }
         // Pentest de 15/12/2026, F2 (como no iOS): o POST a 1inch so sai com a epoca do travar igual a `epocaDoEnvio` (conferida
         // depois da vez da 1inch, logo antes do pedido); I1: ela vem lida de antes da assinatura.
         // Pentest de 15/12/2026, N1 (como no iOS): o cancelamento (o Cancelar, ou a etapa 1 do Editar e do Renovar) de uma ordem
@@ -4335,6 +4338,11 @@ final class Troca: @unchecked Sendable {
     private var podeRefazer: Bool {
         guard modo == .limite, validade != nil, let chain else { return false }
         return Renovacoes.suporta(chain)
+    }
+
+    /// O mesmo, lido do pedido da revisao: vale tambem na retomada de uma troca, que nao passa pelo formulario.
+    static func podeRefazer(_ pedido: LimitOrderRequest) -> Bool {
+        pedido.validFor != nil && Renovacoes.suporta(pedido.chain)
     }
 
     private func frases(_ operacao: Operacao) -> Estado.Frases {

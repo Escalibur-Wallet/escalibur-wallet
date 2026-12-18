@@ -704,7 +704,9 @@ private fun ColumnScope.Incerta(controle: ControleDaTroca, r: RetratoDaTroca, fr
     Spacer(Modifier.weight(1f))
     Icone(Icones.pergunta, Paleta.cautela, tamanho = 44.dp)
     Text(frases.incerto, style = estilo(Tipo.titulo), color = Paleta.tinta, modifier = Modifier.padding(top = Espaco.md))
-    Text(t("A resposta não veio com certeza, e o que foi assinado pode já estar a caminho. Não monte de novo: enviar de novo usa os mesmos dados e não paga duas vezes. Confira na Atividade antes de qualquer outra operação."),
+    // Sem o "Enviar de novo" (so na etapa 2 de uma troca de ordem, com a antiga ja cancelada): o texto nao fala dele.
+    Text(if (r.semReenvio) t("A ordem antiga foi cancelada. Uma tentativa anterior pode ter criado a ordem nova: confira as Ordens abertas e a Atividade antes de criar outra.")
+         else t("A resposta não veio com certeza, e o que foi assinado pode já estar a caminho. Não monte de novo: enviar de novo usa os mesmos dados e não paga duas vezes. Confira na Atividade antes de qualquer outra operação."),
          style = estilo(Tipo.corpo), color = Paleta.tintaSuave, modifier = Modifier.padding(top = Espaco.xs))
     r.detalheIncerto?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.padding(top = Espaco.sm)) }
     // A ordem que pode estar com a CoW: o que ja entrou na rede e o cancelamento na cadeia, como no iOS.
