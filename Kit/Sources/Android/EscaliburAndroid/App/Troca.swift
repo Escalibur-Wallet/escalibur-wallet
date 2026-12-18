@@ -80,12 +80,26 @@ final class Troca: @unchecked Sendable {
     /// saido da lista, e fechava calada: a antiga cancelada, a nova nunca criada, e nada avisava (pentest de 17/11/2026).
     /// Uma so, e so os dados da ordem (nenhuma chave): sai ao retomar, ao editar outra ordem e ao apagar tudo.
     nonisolated(unsafe) private static var edicaoSuspensa: Troca?
+    /// I1 da auditoria 9 (18/12/2026): cada envio em voo (`transmitir`) de uma troca de uma ordem (editar, renovar, retomar: a
+    /// antiga em `cancelarAntes`), pela marca do envio: a instancia que envia e a antiga (minuscula). Fica ate o envio terminar,
+    /// mesmo com a tela ja fechada (`encerrar` tira a troca de `outras`, e a tela nova do mesmo alvo poe outra no lugar). Com
+    /// `travaDasOutras`.
+    nonisolated(unsafe) private static var enviosEmCurso: [UUID: (instancia: String, antiga: String)] = [:]
 
     /// Auditoria de 16/12/2026, P1: as antigas que uma troca de uma ordem (editar, renovar, retomar) esta cancelando ou
     /// trocando agora. O "Renovar todas" nao adota estas.
+    /// I9 da auditoria 9: a edicao guardada lida com a trava das telas. I1: e as antigas com um envio em voo (`enviosEmCurso`).
     static func antigasEmCurso() -> Set<String> {
-        let telas = [aba] + travaDasOutras.withLock { Array(outras.values) } + [edicaoSuspensa].compactMap { $0 }
-        return Set(telas.compactMap { troca in troca.trava.withLock { troca.cancelarAntes?.ordem.id.lowercased() } })
+        let (registradas, enviando) = travaDasOutras.withLock {
+            (Array(outras.values) + [edicaoSuspensa].compactMap { $0 }, enviosEmCurso.values.map(\.antiga))
+        }
+        let telas = [aba] + registradas
+        return Set(telas.compactMap { troca in troca.trava.withLock { troca.cancelarAntes?.ordem.id.lowercased() } } + enviando)
+    }
+
+    /// I1 da auditoria 9: as antigas (minusculas) com um envio em voo de uma instancia que nao e `exceto` (nil: de qualquer uma).
+    static func antigasEnviando(exceto instancia: String? = nil) -> [String] {
+        travaDasOutras.withLock { enviosEmCurso.values.filter { $0.instancia != instancia }.map(\.antiga) }
     }
 
     /// Alguma troca (a da aba, ou de editar e cancelar ordem) em revisao, enviando ou sem resposta.
@@ -374,6 +388,9 @@ final class Troca: @unchecked Sendable {
     private var tentativaConferida: String?
     /// Item 3: a conferencia das tentativas anteriores no ar (na montagem da etapa 2): o texto da espera.
     private var conferindoTentativas = false
+    /// I2 da auditoria 9: a rodada cujo "Enviar de novo" nunca mais sai (a tentativa gravada mudou, ou o registro da troca saiu):
+    /// o incerto dela fica sem o botao (`Estado.semReenvio`), so com o "Fechar e acompanhar na Atividade".
+    private var reenvioBarradoNa: Int?
     /// A revisao da fase A do "Renovar todas" terminou no cancelamento (M4).
     private var faseAConcluida = false
     /// A revisao esta conferindo se a transacao anterior da conta ja confirmou (a fila de nonces segurando).
@@ -1557,8 +1574,11 @@ final class Troca: @unchecked Sendable {
     /// oferece conferir de novo. A mesma tentativa ja conferida (ou anotada) por esta revisao nao e lida de novo (o plano vencido
     /// e montado de novo, por exemplo). Dentro da montagem: a licenca do intervalo da troca dela conta as leituras, e a carteira
     /// da ordem aberta e conferida depois de cada espera (`exigirDona`). Devolve se a montagem segue.
-    private func conferirTentativasAnteriores(_ numero: Int, antiga: String, motor: any TradeEngine, conta: DerivedAccount,
-                                              registros: [OneInchOrderRecord]) async throws -> Bool {
+    private func conferirTentativasAnteriores(_ numero: Int, antiga: String, pedido: LimitOrderRequest, motor: any TradeEngine,
+                                              conta: DerivedAccount, registros: [OneInchOrderRecord]) async throws -> Bool {
+        // I1 da auditoria 9: outra instancia com um envio em voo desta antiga (a etapa 2 que anotou a tentativa e espera a
+        // autorizacao confirmar antes do livro, mesmo com a tela dela ja fechada): nada e lido nem montado aqui ate ele terminar.
+        if Self.antigasEnviando(exceto: instancia).contains(antiga.lowercased()) { throw SendEngineError.message(LimitReplacements.inProgress) }
         let id = LimitRenewal.replacementPrefix + antiga
         let gravada = Sessao.shared.metadata.limitRenewals?.first { $0.orderID == id }?.replacement
         let chave = gravada.map(LimitReplacements.absenceKey) ?? ""
@@ -1571,6 +1591,10 @@ final class Troca: @unchecked Sendable {
             return true
         }
         if jaConferida { return true }
+        // L1 da auditoria 9: o que o fim de uma ordem enviada usa (`transmitir`), lido antes das leituras.
+        let (renova, velha) = trava.withLock { (refazer && podeRefazer && pedido.twinOf == nil, substitui) }
+        let avisosDeOrdem = Sessao.shared.metadata.wallets.first(where: { $0.id == pedido.walletID })?.hasPassphrase == false
+        let epocaDosAvisos = Vigias.epocaAgora
         let incerta = SendEngineError.message(
             Textos.t("Não deu para confirmar na rede se a tentativa anterior criou a ordem nova. Nada foi enviado; confira de novo daqui a pouco."))
         guard trava.withLock({ () -> Bool in
@@ -1599,7 +1623,8 @@ final class Troca: @unchecked Sendable {
             if let tentada = gravada?.attemptedAt, antesDaLeitura < tentada.addingTimeInterval(RenewBatchDriver.presenceAfterAttempt) {
                 throw incerta
             }
-            try? await Task.sleep(for: RenewBatchDriver.presenceRecheck)
+            // I5 da auditoria 9: a espera cancelada nao vira duas leituras seguidas; nada e montado.
+            do { try await Task.sleep(for: RenewBatchDriver.presenceRecheck) } catch { throw incerta }
             guard trava.withLock({ rodada == numero && etapa == .montando }) else { return false }
             switch try await ler(anteriores) {
             case .exists: existe = true
@@ -1622,6 +1647,17 @@ final class Troca: @unchecked Sendable {
         }
         guard !confirmados.isEmpty else { throw incerta }
         Renovacoes.fecharComoCriada(antiga: antiga, novas: confirmados)
+        // L1 da auditoria 9 (como o `finishCreated` do iOS): o fim de uma ordem enviada. O registro de refazer da antiga e o aviso
+        // dele saem; o "Refazer quando vencer" da nova entra so com um UID da CoW so (o `renewalPlan` do iOS: sem o plano assinado,
+        // nunca a da 1inch nem a nas duas); os avisos de 24 horas e de executada acompanham a nova.
+        if let velha { Renovacoes.esquecer(velha) }
+        if confirmados.count == 1, let uid = confirmados.first, let bytes = Hex.decode(uid), bytes.count == CoWProtocol.uidLength,
+           let vence = CoWProtocol.validTo(ofUID: bytes) {
+            if renova, pedido.venue == .cow { Renovacoes.registrar([uid], plano: nil, pedido: pedido, avisar: avisosDeOrdem, epoca: epocaDosAvisos) }
+            if avisosDeOrdem {
+                VigiaDeOrdens.acompanhar(id: uid, rede: pedido.chain, venceEm: Date(timeIntervalSince1970: TimeInterval(vence)), epoca: epocaDosAvisos)
+            }
+        }
         trava.withLock {
             guard rodada == numero, etapa == .montando else { return }
             plano = nil
@@ -1813,7 +1849,8 @@ final class Troca: @unchecked Sendable {
                 // Auditoria 8 de 18/12/2026, item 3 (como o `checkEarlierAttempts` do iOS): a etapa 2 cujo registro tem tentativas
                 // anteriores so monta (e so assina) com a ausencia delas provada na rede. Antes da fila: ela e lida depois da espera.
                 if let antiga {
-                    let segue = try await conferirTentativasAnteriores(numero, antiga: antiga.id, motor: motor, conta: conta, registros: registros)
+                    let segue = try await conferirTentativasAnteriores(numero, antiga: antiga.id, pedido: r, motor: motor, conta: conta,
+                                                                       registros: registros)
                     guard segue else { return }
                 }
                 let fila = try await filaAgora(depoisDeEspera: antiga != nil)
@@ -2369,6 +2406,8 @@ final class Troca: @unchecked Sendable {
                 assinadoIncerto = assinado
                 detalheIncerto = Textos.t("O envio parou antes desta ordem. A retomada confere antes de enviar.")
                 etapa = .incerta
+                // I2 da auditoria 9: daqui o reenvio desta revisao nunca mais sai; a tela tira o "Enviar de novo".
+                reenvioBarradoNa = numero
             } else {
                 plano = nil
                 falhaDaMontagem = ([Textos.t("Não deu para confirmar na rede se a tentativa anterior criou a ordem nova. Nada foi enviado; confira de novo daqui a pouco.")]
@@ -2377,6 +2416,20 @@ final class Troca: @unchecked Sendable {
             }
         }
         avisar()
+    }
+
+    /// I3 da auditoria 9: as assinadas que SO este envio pos na fila de nonces, nem pelo hash nem pelo nonce ja la antes da anotacao
+    /// dele (`antes`); so estas saem quando ele para sem transmitir nada. O motor nao diz ao app o que uma tentativa anterior ja
+    /// entregou a uma transmissao (o registro dele e interno; so a recusa traz `unbroadcast`), e a transacao que uma tentativa
+    /// anterior transmitiu (a autorizacao antes de um `sessionChanged`) continua na fila ate a poda: o nonce dela, ja la antes,
+    /// fica. O que a fila nao tinha nenhuma tentativa transmitiu ainda viva (a poda so tira a confirmada, a de nonce minerado e a
+    /// que a rede descartou).
+    private static func soDesteEnvio(_ plano: SigningPlan, _ assinado: [SignedTransaction], antes: [PendingEVMTransaction]) -> [String] {
+        zip(plano.transactions, assinado).compactMap { transacao, assinatura in
+            guard let evm = transacao as? EVMTransaction,
+                  !antes.contains(where: { $0.nonce == evm.nonce || $0.hash.lowercased() == assinatura.id.lowercased() }) else { return nil }
+            return assinatura.id
+        }
     }
 
     /// Envia o que foi assinado. Erro aqui nao quer dizer que nada saiu: a resposta pode ter se
@@ -2409,6 +2462,12 @@ final class Troca: @unchecked Sendable {
             return (atual, cancelou, (refazer && podeRefazer, substitui, solta))
         }
         guard let (operacao, cancelouAoComecar, fotoDoFim) = comeco else { return }
+        // I1 da auditoria 9: o envio de uma troca de ordem fica marcado ate terminar (`enviosEmCurso`), com a tela fechada ou nao:
+        // a pergunta da raiz, a retomada e a conferencia de outra tela nao tocam nesta antiga enquanto isso.
+        let marcaDoEnvio = UUID()
+        let antigaDoEnvio = trava.withLock { cancelarAntes?.ordem.id.lowercased() }
+        if let antigaDoEnvio { Self.travaDasOutras.withLock { Self.enviosEmCurso[marcaDoEnvio] = (instancia, antigaDoEnvio) } }
+        defer { if antigaDoEnvio != nil { Self.travaDasOutras.withLock { Self.enviosEmCurso[marcaDoEnvio] = nil } } }
         // L-3 (17/12/2026): a conferencia da ordem igual da proxima revisao so vale com uma lista lida depois deste envio.
         Ordens.shared.anotarEnvio(carteira: plano.walletID)
         defer { Ordens.shared.anotarEnvio(carteira: plano.walletID) }
@@ -2466,7 +2525,10 @@ final class Troca: @unchecked Sendable {
         defer { trava.withLock { if paradaDoEnvio === parada { paradaDoEnvio = nil } } }
         // A fila de nonces ANTES de qualquer outra anotacao e de qualquer envio (B3, revisao final de 08/12/2026, como no iOS):
         // a gravacao recusada nao e mais engolida. Sem ela nada sai, e nada mais e gravado (o registro da 1inch, o da troca).
+        // I3 da auditoria 9: o que a fila desta conta ja tinha antes desta anotacao (`soDesteEnvio`).
+        var filaAntes: [PendingEVMTransaction] = []
         if let conta = Sessao.shared.metadata.wallets.first(where: { $0.id == plano.walletID })?.account(plano.chain) {
+            filaAntes = Sessao.shared.metadata.pendingEVM?[FilaDeNonces.chave(carteira: plano.walletID, rede: plano.chain, endereco: conta.address)] ?? []
             // A troca imediata na Ethereum sai pela rota privada (protecao de MEV), e a poda espera mais por ela. A
             // "em partes" e da CoW: a autorizacao e o embrulho dela saem pela publica.
             var trocaNaEthereum = false
@@ -2558,8 +2620,10 @@ final class Troca: @unchecked Sendable {
             if resultado == .anotada, let chave { trava.withLock { if rodada == numero { tentativaConferida = chave } } }
         }
         if anotacao == .mudou {
+            // I3 da auditoria 9: so o que este envio pos na fila sai dela (`soDesteEnvio`).
             if !reenvio, let conta = Sessao.shared.metadata.wallets.first(where: { $0.id == plano.walletID })?.account(plano.chain) {
-                FilaDeNonces.esquecer(carteira: plano.walletID, rede: plano.chain, endereco: conta.address, hashes: assinado.map(\.id))
+                FilaDeNonces.esquecer(carteira: plano.walletID, rede: plano.chain, endereco: conta.address,
+                                      hashes: Self.soDesteEnvio(plano, assinado, antes: filaAntes))
             }
             let notas = reenvio ? [] : await Self.descartarUmInchNaoEnviada(registro, plano: plano, motor: motor)
             tentativaMudou(numero, assinado: assinado, reenvio: reenvio, notas: notas)
@@ -2567,8 +2631,12 @@ final class Troca: @unchecked Sendable {
         }
         if anotacao != .anotada {
             // No reenvio a primeira tentativa pode ja ter saido: "Nada foi enviado" nao vale, e fica o texto de sempre.
+            // I4 da auditoria 9: com os ids, o registro da troca que existia na conferencia (ou na anotacao desta revisao) saiu
+            // depois dela (outro caminho pode ter criado a ordem nova): nada de "monte a ordem de novo", e sim o que conferir antes.
+            let registroSaiu = !idsTentados.isEmpty && !(trava.withLock { tentativaConferida } ?? "").isEmpty
             let motivo = anotacao == .semRegistro && !reenvio
-                ? Textos.t("Não foi possível identificar a ordem para registrar a tentativa. Nada foi enviado; monte a ordem de novo.")
+                ? (registroSaiu ? Textos.t("Nada foi enviado.") + " " + Textos.t("Confira em Ordens abertas e na Atividade antes de criar outra.")
+                    : Textos.t("Não foi possível identificar a ordem para registrar a tentativa. Nada foi enviado; monte a ordem de novo."))
                 : Textos.t("O envio parou antes desta ordem. A retomada confere antes de enviar.")
             // O reenvio de um incerto: a primeira tentativa pode ja ter saido (as transacoes, a ordem). Nada sai da fila de
             // nonces, e a tela volta ao incerto.
@@ -2578,12 +2646,16 @@ final class Troca: @unchecked Sendable {
                     assinadoIncerto = assinado
                     detalheIncerto = motivo
                     etapa = .incerta
+                    // I2 da auditoria 9: sem o registro da troca, o reenvio desta revisao nunca mais sai.
+                    if anotacao == .semRegistro { reenvioBarradoNa = numero }
                 }
                 avisar()
                 return
             }
+            // I3 da auditoria 9: so o que este envio pos na fila sai dela (`soDesteEnvio`).
             if let conta = Sessao.shared.metadata.wallets.first(where: { $0.id == plano.walletID })?.account(plano.chain) {
-                FilaDeNonces.esquecer(carteira: plano.walletID, rede: plano.chain, endereco: conta.address, hashes: assinado.map(\.id))
+                FilaDeNonces.esquecer(carteira: plano.walletID, rede: plano.chain, endereco: conta.address,
+                                      hashes: Self.soDesteEnvio(plano, assinado, antes: filaAntes))
             }
             let notas = await Self.descartarUmInchNaoEnviada(registro, plano: plano, motor: motor)
             trava.withLock {
@@ -2601,6 +2673,14 @@ final class Troca: @unchecked Sendable {
         // as ordens criadas sem eles, e a lista mostrava o token fora da lista sem nome nem casas. Lembrar sem a ordem nao muda nada.
         if case .limite(let r) = operacao { Self.lembrar([r.sell, r.buy], carteira: plano.walletID) }
         avisar()
+        // I1 da auditoria 9: na etapa 2 com uma espera de transacao de antes (a autorizacao, o embrulho), a tentativa e anotada de
+        // novo, com os mesmos ids, no primeiro passo do livro (`anotarTentativa`, o `notingAttempt` do Kit): o "60 s depois da
+        // tentativa" das conferencias conta da ida ao livro, e nao da anotacao de antes da espera (que pode levar minutos). Recusada
+        // (outra tentativa anotada no meio, o registro que saiu, a gravacao recusada), a sessao conferida logo antes do livro diz
+        // que nao, e a ordem nao vai a livro nenhum.
+        let antigaDaEspera = exigeIds ? antigaDaTroca : nil
+        let esperouAntes = Guarda(false)
+        let reanotacao = Guarda(Renovacoes.Anotacao.anotada)
         do {
             // A marca de que esta carteira usou a 1inch nesta rede, logo antes de a ordem sair para ela: dali em diante a lista
             // de ordens pergunta a 1inch por esta conta (pentest de 29/11/2026), como no iOS.
@@ -2628,10 +2708,27 @@ final class Troca: @unchecked Sendable {
                 }
             }, stillSameSession: {
                 // F2: travou (ou travou e destravou) enquanto a ordem esperava a vez da 1inch: a parte da 1inch nao sai do aparelho.
-                Sessao.shared.fase == .unlocked && Sessao.shared.epocaAtual == epocaDoEnvio
+                // I1 da auditoria 9: e a nova anotacao da tentativa, depois da espera, recusada.
+                Sessao.shared.fase == .unlocked && Sessao.shared.epocaAtual == epocaDoEnvio && reanotacao.withLock { $0 } == .anotada
             }, progress: { [weak self] passo in
                 // O passo do envio da ordem limite chega a tela pelo retrato de sempre (`avisar`), so desta rodada e enquanto envia.
                 guard let self else { return }
+                // I1 da auditoria 9: a espera das transacoes de antes, e depois dela o primeiro passo do livro (a nova anotacao, uma vez).
+                if let antiga = antigaDaEspera {
+                    if passo.step == .confirming {
+                        esperouAntes.withLock { $0 = true }
+                    } else if [.sending, .sendingToCoW, .sendingToOneInch].contains(passo.step),
+                              esperouAntes.withLock({ (esperou: inout Bool) -> Bool in
+                                  let era = esperou
+                                  esperou = false
+                                  return era
+                              }) {
+                        let (resultado, chave) = Renovacoes.anotarTentativa(antiga: antiga, ids: idsTentados,
+                                                                            esperada: self.trava.withLock { self.tentativaConferida })
+                        if resultado == .anotada, let chave { self.trava.withLock { if self.rodada == numero { self.tentativaConferida = chave } } }
+                        reanotacao.withLock { $0 = resultado }
+                    }
+                }
                 let vale = self.trava.withLock { () -> Bool in
                     guard self.rodada == numero, self.etapa == .enviando else { return false }
                     self.progresso = passo
@@ -2823,9 +2920,15 @@ final class Troca: @unchecked Sendable {
             let notasDoDescarte = await Self.descartarUmInchNaoEnviada(registro, plano: plano, motor: motor)
             let meio = Textos.t("O app travou no meio do envio. O que não tinha saído não foi enviado; destrave e tente de novo.")
             let primeira: String
-            // Auditoria 5 do Kit (17/12/2026), INFO 1: a nota `swapMayHaveGone` diz que uma tentativa anterior ja entregou
-            // transacoes desta troca a rede: o aviso tambem nao diz que ela nao foi enviada.
-            if reenvio || recusa.notes.contains(EVMTradeEngine.swapMayHaveGone) {
+            let reanotada = reanotacao.withLock { $0 }
+            // I1 da auditoria 9: parou pela nova anotacao da tentativa recusada, com o app destravado na mesma sessao: o texto dela
+            // (o registro que saiu, o de I4; o resto, o do meio do envio), e nunca "o app travou".
+            if reanotada != .anotada, Sessao.shared.fase == .unlocked, Sessao.shared.epocaAtual == epocaDoEnvio {
+                primeira = reanotada == .semRegistro ? Textos.t("Confira em Ordens abertas e na Atividade antes de criar outra.")
+                    : Textos.t("O envio parou antes desta ordem. A retomada confere antes de enviar.")
+            } else if reenvio || recusa.notes.contains(EVMTradeEngine.swapMayHaveGone) {
+                // Auditoria 5 do Kit (17/12/2026), INFO 1: a nota `swapMayHaveGone` diz que uma tentativa anterior ja entregou
+                // transacoes desta troca a rede: o aviso tambem nao diz que ela nao foi enviada.
                 primeira = meio
             } else if case .troca = operacao {
                 primeira = recusa.reason
@@ -2840,6 +2943,8 @@ final class Troca: @unchecked Sendable {
                     assinadoIncerto = assinado
                     detalheIncerto = texto
                     etapa = .incerta
+                    // I2 da auditoria 9: outra tentativa anotada no meio, ou o registro que saiu: este reenvio nunca mais sai.
+                    if reanotada == .mudou || reanotada == .semRegistro { reenvioBarradoNa = numero }
                 } else {
                     erroDaRevisao = texto
                     etapa = .revisao
@@ -3896,6 +4001,9 @@ final class Troca: @unchecked Sendable {
         /// M3 (17/12/2026): a carteira do plano nao esta aberta (outra escolhida, ou travado). O andamento nao e lido: a tela mostra
         /// o ultimo estado parado, sem girar.
         var longe = false
+        /// I2 da auditoria 9: o incerto cujo "Enviar de novo" nunca mais sai nesta revisao (a tentativa gravada mudou, ou o registro
+        /// da troca saiu): a tela tira o botao e fica com o "Fechar e acompanhar na Atividade".
+        var semReenvio = false
         let observa: Bool
         let modo: Modo
         let temLimite: Bool
@@ -4100,6 +4208,7 @@ final class Troca: @unchecked Sendable {
             } : nil
         )
         estado.carteiraDoPlano = plano?.walletID.uuidString
+        estado.semReenvio = etapa == .incerta && reenvioBarradoNa == rodada
         estado.longe = plano.map { Sessao.shared.fase != .unlocked || metadata.selectedWalletID != $0.walletID } ?? false
         return estado
     }
@@ -4636,6 +4745,8 @@ extension Troca {
                   registro.walletID == Sessao.shared.metadata.selectedWalletID,
                   // A troca que a tela do lote esta cuidando nao e retomada por fora (14/12/2026).
                   !Renovacoes.noLote(registro.replacement?.oldOrderID ?? ""),
+                  // I1 da auditoria 9: nem a que tem um envio em voo noutra tela (a etapa 2 esperando a autorizacao, a tela ja fechada).
+                  !antigasEnviando().contains((registro.replacement?.oldOrderID ?? "").lowercased()),
                   Renovacoes.conferenciaDaTroca(registro)?.0.blocks != true else { throw Nucleo.Falha(erro: "troca.semOrdem") }
             Renovacoes.adiarTroca(registro.orderID)
             let troca = paraRetomar()

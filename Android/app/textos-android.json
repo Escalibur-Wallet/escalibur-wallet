@@ -6503,5 +6503,19 @@
     "zh-Hans": "你已放弃这次替换。旧订单已取消。之前的一次尝试可能已经创建了新订单：在创建另一个之前，请先查看未完成订单和活动。",
     "vi": "Bạn đã bỏ lần thay thế này. Lệnh cũ đã bị hủy. Một lần thử trước có thể đã tạo lệnh mới: hãy kiểm tra Lệnh đang mở và Hoạt động trước khi tạo lệnh khác.",
     "ar": "لقد تخليت عن هذا الاستبدال. أُلغي الأمر القديم. ربما أنشأت محاولة سابقة الأمر الجديد: راجع الأوامر المفتوحة والنشاط قبل إنشاء أمر آخر."
+  },
+  "Confira em Ordens abertas e na Atividade antes de criar outra.": {
+    "en": "Check Open orders and Activity before creating another one.",
+    "es": "Revisa Órdenes abiertas y Actividad antes de crear otra.",
+    "fr": "Vérifiez Ordres ouverts et Activité avant d’en créer un autre.",
+    "de": "Prüfe Offene Orders und Aktivität, bevor du eine weitere erstellst.",
+    "hi": "दूसरा बनाने से पहले खुले ऑर्डर और गतिविधि देखें।",
+    "id": "Periksa Order terbuka dan Aktivitas sebelum membuat yang lain.",
+    "ja": "別の注文を作成する前に、未約定の注文とアクティビティを確認してください。",
+    "ko": "다른 주문을 만들기 전에 미체결 주문과 활동을 확인하세요.",
+    "tr": "Başka bir tane oluşturmadan önce Açık emirler ve Etkinlik’i kontrol edin.",
+    "zh-Hans": "在创建另一个之前，请先查看未完成订单和活动。",
+    "vi": "Hãy kiểm tra Lệnh đang mở và Hoạt động trước khi tạo lệnh khác.",
+    "ar": "راجع الأوامر المفتوحة والنشاط قبل إنشاء أمر آخر."
   }
 }

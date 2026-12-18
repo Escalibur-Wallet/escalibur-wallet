@@ -56,7 +56,8 @@ enum Renovacoes {
     /// `avisar`: o aviso do fim do prazo. A carteira com passphrase fica sem ele: a hora do aviso e o fim do prazo da ordem,
     /// e liga o aviso a ordem e ao dono; a pergunta aparece ao destravar (setima passada de 03/11/2026).
     /// `epoca`: a do apagar tudo, lida antes do envio: depois de um apagar, a ordem antiga nao entra (decima segunda passada).
-    static func registrar(_ ids: [String], plano: SigningPlan, pedido: LimitOrderRequest, avisar: Bool, epoca: Int) {
+    /// `plano` nil (L1 da auditoria 9): a ordem que uma tentativa anterior criou, so pelo UID da CoW (`LimitRenewal(plan:ids:request:)`).
+    static func registrar(_ ids: [String], plano: SigningPlan?, pedido: LimitOrderRequest, avisar: Bool, epoca: Int) {
         guard Vigias.epocaAgora == epoca, suporta(pedido.chain), let registro = LimitRenewal(plan: plano, ids: ids, request: pedido) else { return }
         let id = registro.orderID
         // Depois do envio da ordem: vale mesmo que o app tenha travado durante ele.
@@ -648,6 +649,22 @@ enum Renovacoes {
         return true
     }
 
+    /// L1 da auditoria 9: a troca que a leitura achou com a ordem nova ja criada, e cujo registro acabou de sair. O que e certo sem
+    /// a revisao que a enviou: o registro de refazer da antiga e o aviso do fim do prazo dela saem (a antiga foi trocada); e a nova
+    /// e acompanhada pelos avisos de 24 horas e de executada (fora a carteira com passphrase) so quando ESTA leitura viu existir a
+    /// tentativa gravada, de um UID da CoW so. O "Refazer quando vencer" da nova nao entra daqui: a leitura nao tem o plano
+    /// assinado nem o pedido que a criou (o prazo da gemea e o da separada sao outros), e um registro errado refaria a ordem
+    /// com outros termos. Sem trava nenhuma.
+    private static func depoisDaCriada(_ registro: LimitRenewal, lida: LidaDaPresenca?, carteira: WalletMeta, epoca: Int) {
+        guard let troca = registro.replacement else { return }
+        esquecer(troca.oldOrderID)
+        guard let lida, lida.presenca == .exists, lida.chave == LimitReplacements.absenceKey(troca), let ids = troca.attemptedOrderIDs,
+              ids.count == 1, let bytes = Hex.decode(ids[0]), bytes.count == CoWProtocol.uidLength,
+              let vence = CoWProtocol.validTo(ofUID: bytes), !carteira.hasPassphrase,
+              let rede = Chain.all.first(where: { $0.id == registro.chainID }) else { return }
+        VigiaDeOrdens.acompanhar(id: ids[0], rede: rede, venceEm: Date(timeIntervalSince1970: TimeInterval(vence)), epoca: epoca)
+    }
+
     /// O aviso persistente de uma troca que saiu sem a ordem nova (`Metadata.trocasSoltas`): dentro da gravacao de quem tira o
     /// registro. O mesmo registro (a antiga) fica uma vez, com o motivo mais novo.
     /// `presa` (F2 da auditoria 8): o dono desistiu de uma troca presa; o cartao fica sem o "Criar de novo".
@@ -688,6 +705,8 @@ enum Renovacoes {
         // A vez da carteira (17/12/2026): outra escolhida ou travado no meio, nenhum pedido mais desta leitura sai, e nada lido
         // pela metade e gravado (as tentativas ausentes, a conferencia guardada, as prontas).
         let segue: @Sendable () -> Bool = { Sessao.shared.aindaNa(vez) }
+        // L1 da auditoria 9: a epoca dos avisos de antes das leituras (`depoisDaCriada`): depois de um apagar tudo, nada volta.
+        let epocaDosAvisos = Vigias.epocaAgora
         // Bug hunt 2: uma leitura das trocas por vez; a chamada que chega com outra em curso volta ja (a lista nao espera).
         guard trava.withLock({ () -> Bool in
             guard !lendoTrocas else { return false }
@@ -789,6 +808,7 @@ enum Renovacoes {
                trava.withLock({ trocasJaCriadas.contains(antiga) }) || resolvidas.created.contains(antiga) {
                 let saiu = esquecerTroca(antiga: antiga)
                 trava.withLock { if saiu { trocasJaCriadas.remove(antiga) } else { trocasJaCriadas.insert(antiga) } }
+                if saiu { depoisDaCriada(registro, lida: lidasAgora[registro.orderID], carteira: carteira, epoca: epocaDosAvisos) }
                 return nil
             }
             // Sem resposta da rede sobre a ordem nova: nada e perguntado nesta leitura.
@@ -959,12 +979,16 @@ enum Renovacoes {
     }
 
     /// As trocas prontas da carteira escolhida que nem foram deixadas para depois nem estao na tela do lote.
+    /// I1 da auditoria 9 (como o `screenHeld` do iOS): nem as que tem um envio em voo noutra tela (`Troca.antigasEnviando`, lidas
+    /// antes e fora desta trava: nunca esta e depois a das telas).
     private static func prontasLivres() -> [LimitRenewal] {
         let dona = Sessao.shared.metadata.selectedWalletID
+        let enviando = Troca.antigasEnviando()
         return trava.withLock {
             trocasProntas.filter { registro in
-                registro.walletID == dona && (marca(registro.orderID).map { !trocasAdiadas.contains($0) } ?? true)
-                    && emLote[registro.replacement?.oldOrderID.lowercased() ?? ""] == nil
+                let antiga = registro.replacement?.oldOrderID.lowercased() ?? ""
+                return registro.walletID == dona && (marca(registro.orderID).map { !trocasAdiadas.contains($0) } ?? true)
+                    && emLote[antiga] == nil && !enviando.contains(antiga)
             }
         }
     }

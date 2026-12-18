@@ -722,8 +722,11 @@ private fun ColumnScope.Incerta(controle: ControleDaTroca, r: RetratoDaTroca, fr
             runCatching { contexto.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
         }
     }
-    BotaoPrimario(t("Enviar de novo"), Modifier.padding(top = Espaco.sm), carregando = controle.trabalhando) {
-        escopo.launch { controle.trabalhar("troca.retransmitir") }
+    // I2 da auditoria 9: o reenvio que o nucleo nunca mais manda (a tentativa gravada mudou, ou o registro da troca saiu) sai da tela.
+    if (!r.semReenvio) {
+        BotaoPrimario(t("Enviar de novo"), Modifier.padding(top = Espaco.sm), carregando = controle.trabalhando) {
+            escopo.launch { controle.trabalhar("troca.retransmitir") }
+        }
     }
     BotaoTerciario(t("Fechar e acompanhar na Atividade"), Modifier.fillMaxWidth(), acao = aoFechar)
 }

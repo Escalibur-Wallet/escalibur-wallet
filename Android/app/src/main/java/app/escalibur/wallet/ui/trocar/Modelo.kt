@@ -287,6 +287,8 @@ class RetratoDaTroca(json: JSONObject) {
     }
     val semAndamento: Boolean = e.getBoolean("semAndamento")
     val detalheIncerto: String? = e.opcional("detalheIncerto")
+    /** I2 da auditoria 9: o incerto cujo "Enviar de novo" nunca mais sai nesta revisao; a tela tira o botao. */
+    val semReenvio: Boolean = e.optBoolean("semReenvio", false)
     /** A CoW recusou com certeza: o motivo exato (etapa "recusada"). */
     val motivoDaRecusa: String? = e.opcional("motivoDaRecusa")
     /** C2: a recusa e o aviso de preco abaixo do mercado na etapa 2 da edicao: a tela mostra o "Criar mesmo assim". */
