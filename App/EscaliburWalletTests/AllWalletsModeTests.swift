@@ -495,6 +495,67 @@ struct AllWalletsReauditTests {
         #expect(abs(gap.remaining(before: hidden) - WalletSwitchGap.poll) < 1e-9)
     }
 
+    @Test("Auditoria de 18/12/2026, F2: a dispensa do teto vale so para o que estava no ar; a leitura de W que sai depois e esperada")
+    func waiverCoversOnlyWorkInFlightAtTheCeiling() async throws {
+        let gap = WalletSwitchGap()
+        let clock = FakeClock()
+        gap.now = { clock.now }
+        gap.sleep = { seconds in
+            clock.slept.append(seconds)
+            clock.advance(seconds)
+        }
+        let w = AllWalletsModeTests.wallet("W")
+        let s = AllWalletsModeTests.wallet("Com passphrase", passphrase: true)
+        // W: um trabalho longo (o envio, a espera da etapa 2) segura a conta.
+        let job = try #require(gap.sending(w))
+        clock.advance(1)
+        var start = clock.now
+        let first = try #require(await gap.clear(for: s))
+        #expect(clock.now.timeIntervalSince(start) >= WalletSwitchGap.ceiling - 1e-9)
+        gap.ended(first)
+        // O mesmo trabalho ainda no ar: os 10 s nao se repetem.
+        clock.advance(3)
+        start = clock.now
+        let again = try #require(await gap.clear(for: s))
+        #expect(clock.now.timeIntervalSince(start) < 1e-9)
+        gap.ended(again)
+        // De volta a W: uma leitura nova de W no ar, que comecou depois da dispensa.
+        clock.advance(3)
+        let read = try #require(await gap.clear(for: w))
+        clock.advance(1)
+        // Abrindo S: espera essa leitura (de `poll` em `poll`, ela termina na terceira) e mais 1,5 s do fim dela.
+        clock.slept = []
+        gap.sleep = { seconds in
+            clock.slept.append(seconds)
+            clock.advance(seconds)
+            if clock.slept.count == 3 { gap.ended(read) }
+        }
+        let second = try #require(await gap.clear(for: s))
+        #expect(clock.slept.count == 4)
+        #expect(clock.slept.prefix(3).allSatisfy { abs($0 - WalletSwitchGap.poll) < 1e-9 })
+        #expect(abs(clock.slept[3] - WalletSwitchGap.interval) < 1e-9)
+        gap.ended(second)
+        // Outra leitura de W que nunca termina: um segurar novo, com o teto de 10 s de novo (uma vez).
+        clock.advance(5)
+        _ = try #require(await gap.clear(for: w))
+        clock.advance(5)
+        gap.sleep = { seconds in
+            clock.slept.append(seconds)
+            clock.advance(seconds)
+        }
+        start = clock.now
+        let third = try #require(await gap.clear(for: s))
+        let waited = clock.now.timeIntervalSince(start)
+        #expect(waited >= WalletSwitchGap.ceiling - 1e-9 && waited < WalletSwitchGap.ceiling + WalletSwitchGap.interval + WalletSwitchGap.poll)
+        gap.ended(third)
+        clock.advance(3)
+        start = clock.now
+        let fourth = try #require(await gap.clear(for: s))
+        #expect(clock.now.timeIntervalSince(start) < 1e-9)
+        gap.ended(fourth)
+        gap.ended(job)
+    }
+
     @Test("Auditoria de 17/12/2026, item 3: travar ou remover a carteira deixa uma hora sem id, e a proxima espera o intervalo")
     func forgetKeepsAnAnonymousStamp() async throws {
         let gap = WalletSwitchGap()
@@ -923,5 +984,92 @@ struct AllWalletsActivityTests {
         #expect(!loader.running && loader.reading == nil)
         silent.lock()
         session.lock()
+    }
+}
+
+/// Auditoria de 18/12/2026: a etapa 2 de uma troca de ordem que ficou incerta (F1) e o acompanhamento dos cancelamentos pela
+/// carteira que os enviou (F4).
+@MainActor
+@Suite(.serialized)
+struct EditStep2AuditTests {
+    static let old = "0x" + String(repeating: "ab", count: 56)
+
+    static func replacement(wallet: UUID, old: String = EditStep2AuditTests.old) -> LimitRenewal {
+        var record = LimitRenewal(orderID: LimitRenewal.replacementPrefix + old, walletID: wallet, chainID: Chain.base.id,
+                                  sellAssetID: "a", buyAssetID: "b", amountIn: BigUInt(10), minimumOut: BigUInt(5),
+                                  validFor: 86_400, expiresAt: .now.addingTimeInterval(86_400), venue: .cow)
+        record.replacement = LimitRenewal.Replacement(oldOrderID: old, oldVenue: .cow, shownSold: BigUInt())
+        return record
+    }
+
+    @Test("F1: sem o registro da troca, ou sem ids, a tentativa nao e anotada e o erro sobe (nada e enviado)")
+    func noteAttemptThrowsWithoutTheRecord() throws {
+        let wallet = AllWalletsModeTests.wallet("A")
+        let session = AllWalletsModeTests.session([wallet])
+        defer { session.lock() }
+        let center = LimitRenewalCenter.shared
+        // Lista vazia (nil): antes voltava calado.
+        #expect(throws: ReplacementAttemptUnrecorded.self) { try center.noteAttempt(oldOrderID: Self.old, ids: ["0x01"], session: session) }
+        // A lista tem outro registro, nao o desta antiga.
+        session.metadata.limitRenewals = [Self.replacement(wallet: wallet.id, old: "0x" + String(repeating: "cd", count: 56))]
+        #expect(throws: ReplacementAttemptUnrecorded.self) { try center.noteAttempt(oldOrderID: Self.old, ids: ["0x01"], session: session) }
+        // Com o registro: sem ids, recusada; com ids, anotada.
+        session.metadata.limitRenewals?.append(Self.replacement(wallet: wallet.id))
+        #expect(throws: ReplacementAttemptUnrecorded.self) { try center.noteAttempt(oldOrderID: Self.old, ids: [], session: session) }
+        try center.noteAttempt(oldOrderID: Self.old, ids: ["0x01"], session: session)
+        let stored = session.metadata.limitRenewals?.first { $0.orderID == LimitRenewal.replacementPrefix + Self.old }
+        #expect(stored?.replacement?.attemptedOrderIDs == ["0x01"])
+        // Travado: a mesma recusa de sempre.
+        session.lock()
+        #expect(throws: WalletError.self) { try center.noteAttempt(oldOrderID: Self.old, ids: ["0x02"], session: session) }
+    }
+
+    @Test("F1: o \"Criar agora\" da fria so abre uma troca pronta; sem nenhuma, nada abre")
+    func coldCreateNowOpensOnlyAReadyRecord() {
+        let wallet = UUID()
+        let a = Self.replacement(wallet: wallet, old: "0x" + String(repeating: "a1", count: 56))
+        let b = Self.replacement(wallet: wallet, old: "0x" + String(repeating: "b2", count: 56))
+        let elsewhere = Self.replacement(wallet: wallet, old: "0x" + String(repeating: "c3", count: 56))
+        // Nenhuma pronta (a etapa 2 incerta, o cancelamento ainda confirmando): antes abria a primeira do cartao.
+        #expect(OpenOrdersSection.coldCreateTarget([a, b], ready: []) == nil)
+        // Uma pronta que nao esta no cartao nao conta.
+        #expect(OpenOrdersSection.coldCreateTarget([a, b], ready: [elsewhere]) == nil)
+        // A pronta do cartao, mesmo que nao seja a primeira dele.
+        #expect(OpenOrdersSection.coldCreateTarget([a, b], ready: [elsewhere, b]) == b)
+    }
+
+    @Test("F1: a retomada com tentativas anteriores so envia com a ausencia provada; existe fecha como criada; sem resposta, nada")
+    func resumeSendsOnlyOnProvenAbsence() async {
+        let now = Date(timeIntervalSince1970: 1_900_000_000)
+        let late = now.addingTimeInterval(-RenewBatchDriver.presenceAfterAttempt - 1)
+        let early = now.addingTimeInterval(-5)
+        var asked = 0
+        // Sem tentativa anterior: envia, sem perguntar a rede.
+        #expect(await LimitRenewalCenter.earlierAttempts(ids: [], attemptedAt: nil, now: now) { asked += 1; return .unknown } == .send)
+        #expect(asked == 0)
+        #expect(await LimitRenewalCenter.earlierAttempts(ids: ["0x01"], attemptedAt: late, now: now) { .exists } == .created)
+        #expect(await LimitRenewalCenter.earlierAttempts(ids: ["0x01"], attemptedAt: early, now: now) { .exists } == .created)
+        #expect(await LimitRenewalCenter.earlierAttempts(ids: ["0x01"], attemptedAt: late, now: now) { .unknown } == .unsure)
+        // Ausente cedo demais (a API da ordem recem-enviada ainda atrasada): nao vale como prova.
+        #expect(await LimitRenewalCenter.earlierAttempts(ids: ["0x01"], attemptedAt: early, now: now) { .absent } == .unsure)
+        #expect(await LimitRenewalCenter.earlierAttempts(ids: ["0x01"], attemptedAt: late, now: now) { .absent } == .send)
+    }
+
+    @Test("F4: o cancelamento na cadeia fica com a carteira que o enviou, e a lista de outra nao pergunta por ele")
+    func cancelTransactionsBelongToTheSendingWallet() async {
+        let book = OpenOrdersBook()
+        let a = UUID(), b = UUID()
+        let tx = "0x" + String(repeating: "ee", count: 32)
+        // Sem a carteira, nada e acompanhado.
+        book.markCancelling("o1", transaction: tx, chain: .base)
+        #expect(book.cancelTransactions["o1"] == nil && book.cancelling["o1"] != nil)
+        book.markCancelling("o2", transaction: tx, chain: .base, wallet: a)
+        #expect(book.cancelTransactions["o2"]?.wallet == a)
+        // A lista de B nao pergunta nada sobre a de A (nem a rede): a entrada fica.
+        await book.settleCancellations(wallet: b)
+        #expect(book.cancelTransactions["o2"]?.transaction == tx)
+        // A de A com a carteira ja trocada no meio (`stillCurrent` falso): para antes de perguntar.
+        await book.settleCancellations(wallet: a, stillCurrent: { false })
+        #expect(book.cancelTransactions["o2"]?.transaction == tx)
     }
 }

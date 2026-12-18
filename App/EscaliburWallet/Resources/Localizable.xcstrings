@@ -338964,6 +338964,234 @@
           }
         }
       }
+    },
+    "Não deu para confirmar na rede se a tentativa anterior criou a ordem nova. Nada foi enviado; confira de novo daqui a pouco." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعذّر التأكد من الشبكة مما إذا كانت المحاولة السابقة قد أنشأت الأمر الجديد. لم يُرسَل أي شيء؛ تحقق مرة أخرى بعد قليل."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Im Netzwerk ließ sich nicht prüfen, ob der vorherige Versuch die neue Order erstellt hat. Es wurde nichts gesendet; prüfe gleich noch einmal."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't confirm on the network whether the earlier attempt created the new order. Nothing was sent; check again in a moment."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo confirmar en la red si el intento anterior creó la orden nueva. No se envió nada; comprueba de nuevo en un momento."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de confirmer sur le réseau si la tentative précédente a créé le nouvel ordre. Rien n’a été envoyé ; vérifiez de nouveau dans un instant."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नेटवर्क पर पुष्टि नहीं हो सकी कि पिछली कोशिश ने नया ऑर्डर बनाया या नहीं. कुछ भी नहीं भेजा गया; थोड़ी देर में फिर जाँचें."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tidak bisa memastikan di jaringan apakah percobaan sebelumnya sudah membuat order baru. Tidak ada yang dikirim; periksa lagi sebentar lagi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前回の試行で新しい注文が作成されたかをネットワークで確認できませんでした。何も送信されていません。少ししてからもう一度確認してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이전 시도에서 새 주문이 만들어졌는지 네트워크에서 확인할 수 없습니다. 아무것도 보내지 않았습니다. 잠시 후 다시 확인하세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Önceki denemenin yeni emri oluşturup oluşturmadığı ağda doğrulanamadı. Hiçbir şey gönderilmedi; birazdan yeniden kontrol edin."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không thể xác nhận trên mạng liệu lần thử trước đã tạo lệnh mới hay chưa. Chưa có gì được gửi; lát nữa hãy kiểm tra lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法在网络上确认上一次尝试是否已创建新订单。没有发送任何内容；请稍后再检查一次。"
+          }
+        }
+      }
+    },
+    "A ordem nova já tinha sido criada" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "كان الأمر الجديد قد أُنشئ من قبل"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die neue Order war bereits erstellt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The new order had already been created"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La orden nueva ya se había creado"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le nouvel ordre avait déjà été créé"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नया ऑर्डर पहले ही बन चुका था"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Order baru sudah dibuat sebelumnya"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新しい注文はすでに作成されていました"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "새 주문은 이미 만들어져 있었습니다"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yeni emir zaten oluşturulmuştu"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lệnh mới đã được tạo từ trước"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新订单此前已创建"
+          }
+        }
+      }
+    },
+    "Uma tentativa anterior criou a ordem nova. Ela está em Ordens abertas. Nada foi enviado agora." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "أنشأت محاولة سابقة الأمر الجديد. إنه في الأوامر المفتوحة. لم يُرسَل أي شيء الآن."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein früherer Versuch hat die neue Order erstellt. Sie steht unter Offene Orders. Jetzt wurde nichts gesendet."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An earlier attempt created the new order. It is in Open orders. Nothing was sent now."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un intento anterior creó la orden nueva. Está en Órdenes abiertas. No se envió nada ahora."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une tentative précédente a créé le nouvel ordre. Il est dans Ordres ouverts. Rien n’a été envoyé maintenant."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "पिछली कोशिश ने नया ऑर्डर बना दिया. वह खुले ऑर्डर में है. अभी कुछ भी नहीं भेजा गया."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Percobaan sebelumnya sudah membuat order baru. Order itu ada di Order terbuka. Tidak ada yang dikirim sekarang."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前回の試行で新しい注文が作成されました。未約定の注文にあります。今回は何も送信されていません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이전 시도에서 새 주문이 만들어졌습니다. 미체결 주문에 있습니다. 이번에는 아무것도 보내지 않았습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Önceki bir deneme yeni emri oluşturdu. Açık emirler bölümünde. Şimdi hiçbir şey gönderilmedi."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Một lần thử trước đã tạo lệnh mới. Lệnh nằm trong Lệnh đang mở. Lần này chưa có gì được gửi."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上一次尝试已创建新订单，它在“未完成订单”中。这次没有发送任何内容。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

@@ -30,9 +30,11 @@ final class OpenOrdersBook {
     /// Cancelamento enviado e ainda listado pela CoW: id da ordem e quando foi enviado.
     private(set) var cancelling: [String: Date] = [:]
 
-    /// A transacao do cancelamento na cadeia de cada ordem marcada, e a rede dela: a lista confere o
-    /// resultado (terceira passada da auditoria de 03/11/2026).
-    private(set) var cancelTransactions: [String: (transaction: String, chain: Chain)] = [:]
+    /// A transacao do cancelamento na cadeia de cada ordem marcada, a rede dela e a carteira que a enviou: a lista confere o
+    /// resultado (terceira passada da auditoria de 03/11/2026). Auditoria de 18/12/2026, F4: so a lista da carteira que enviou
+    /// pergunta por ela (`settleCancellations(wallet:)`), como o Android (`Ordens.conferirCancelamentos`). So na memoria: nada
+    /// daqui vai ao disco, e nao ha entrada sem carteira de um build anterior.
+    private(set) var cancelTransactions: [String: (transaction: String, chain: Chain, wallet: UUID)] = [:]
 
     /// Pentest de 15/12/2026, D4: a hora da ultima leitura de cada carteira (a que terminou, mesmo com rede faltando), as
     /// redes cuja leitura falhou nela e desde quando falham seguidas. `epoch` muda a cada `forget`: a leitura em curso que
@@ -207,10 +209,11 @@ final class OpenOrdersBook {
         update(marked, wallet: wallet.id, unread: checked.unread, epoch: epoch)
     }
 
-    /// Marcar de novo sem a transacao (a tela que abriu a revisao) nao apaga a que ja estava.
-    func markCancelling(_ id: String, transaction: String? = nil, chain: Chain? = nil) {
+    /// Marcar de novo sem a transacao (a tela que abriu a revisao) nao apaga a que ja estava. A transacao so fica com a rede e
+    /// a carteira que a enviou (F4): sem a carteira, nada e acompanhado (nunca perguntado de dentro de outra carteira).
+    func markCancelling(_ id: String, transaction: String? = nil, chain: Chain? = nil, wallet: UUID? = nil) {
         cancelling[id] = .now
-        if let transaction, let chain { cancelTransactions[id] = (transaction, chain) }
+        if let transaction, let chain, let wallet { cancelTransactions[id] = (transaction, chain, wallet) }
     }
 
     /// O cancelamento falhou na rede: a ordem continua viva e volta a aparecer.
@@ -222,8 +225,12 @@ final class OpenOrdersBook {
     /// Le o resultado dos cancelamentos na cadeia ainda marcados: o que falhou desmarca (a ordem volta, com
     /// os avisos de executada e de vencimento, que so saem com o cancelamento confirmado); o confirmado
     /// tira os avisos. Antes, todo cancelamento escondia a ordem e tirava os avisos ja no envio.
-    func settleCancellations() async {
-        for (id, sent) in cancelTransactions {
+    ///
+    /// F4 (18/12/2026): so as transacoes que `wallet` enviou, e so enquanto ela segue a aberta (`stillCurrent`): antes toda
+    /// entrada era perguntada de dentro da carteira aberta, e a de uma carteira com passphrase ou fria saia pela lista de outra.
+    func settleCancellations(wallet: UUID, stillCurrent: () -> Bool = { true }) async {
+        for (id, sent) in cancelTransactions where sent.wallet == wallet {
+            guard stillCurrent() else { return }
             guard let engine = SendEngines.engine(for: sent.chain) else { continue }
             switch await engine.status(sent.transaction, chain: sent.chain) {
             case .confirmed:
@@ -657,7 +664,13 @@ struct OpenOrdersSection: View {
         guard canSign, !records.isEmpty else { return }
         let center = LimitRenewalCenter.shared
         if session.selectedWallet?.isCold == true {
-            let first = center.readyReplacements.first { ready in records.contains { $0.orderID == ready.orderID } } ?? records[0]
+            // Auditoria de 18/12/2026, F1: so uma PRONTA (o cancelamento provado, e as tentativas anteriores da etapa 2 provadas
+            // ausentes pela conferencia das trocas). Antes, sem nenhuma pronta, abria a primeira do cartao: a etapa 2 que ficou
+            // incerta na fria era montada e assinada de novo, e a ordem nova podia sair em dobro.
+            guard let first = Self.coldCreateTarget(records, ready: center.readyReplacements) else {
+                center.replacementNotices.append(String(localized: "Não deu para abrir a revisão desta ordem agora. Ela continua no cartão da lista de ordens."))
+                return
+            }
             // Bug hunt M10 (17/12/2026), a fria: a revisao que nao abre nao deixa o toque sem efeito (o mesmo da pergunta).
             if let item = center.resumeItem(first, session: session, portfolio: portfolio) {
                 reviewing = item
@@ -668,6 +681,12 @@ struct OpenOrdersSection: View {
         } else {
             renewingAll = .resume(oldOrderIDs: records.compactMap { $0.replacement?.oldOrderID })
         }
+    }
+
+    /// F1 (18/12/2026): a troca do cartao que o "Criar agora" da fria abre: a primeira das prontas que esta no cartao; nil sem
+    /// nenhuma pronta (nunca uma que ainda espera o cancelamento ou a conferencia da tentativa anterior).
+    static func coldCreateTarget(_ records: [LimitRenewal], ready: [LimitRenewal]) -> LimitRenewal? {
+        ready.first { ready in records.contains { $0.orderID == ready.orderID } }
     }
 
     // MARK: Renovar todas
@@ -1276,7 +1295,7 @@ struct OpenOrdersSection: View {
         defer { WalletSwitchGap.shared.ended(pass) }
         // A epoca dos avisos antes de qualquer leitura: um apagar tudo durante elas nao recria o arquivo das ordens.
         let epocaDosAvisos = await LimitOrderWatch.shared.currentEpoch()
-        await OpenOrdersBook.shared.settleCancellations()
+        await OpenOrdersBook.shared.settleCancellations(wallet: wallet.id, stillCurrent: stillCurrent)
         // Os registros que a gravacao recusou no envio: mais uma tentativa, e a leitura usa os da memoria ate dar certo.
         DualLimitTwinStore.saveUnsaved(session: session)
         let before: [OpenOrder]

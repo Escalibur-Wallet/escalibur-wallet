@@ -70,6 +70,10 @@ struct DroppedReplacement: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// Auditoria de 18/12/2026, F1: a tentativa da etapa 2 nao foi anotada porque nao ha id da ordem nova ou o registro da troca
+/// desta antiga ja nao esta na lista. Quem chama nao envia nada.
+struct ReplacementAttemptUnrecorded: Error {}
+
 @MainActor
 @Observable
 final class LimitRenewalCenter {
@@ -308,9 +312,15 @@ final class LimitRenewalCenter {
     ///
     /// Auditoria 4 de 17/12/2026: os ids gravados sao a trava contra a ordem em dobro depois de o app reabrir. A gravacao
     /// recusada (disco, travado) segura o envio: o registro volta ao de antes e o erro sobe; quem chama nao envia nada.
+    ///
+    /// Auditoria de 18/12/2026, F1: sem ids, ou sem o registro da troca desta antiga na lista (tirado por outra tela, pelo
+    /// "Desistir", pela conferencia que achou a nova criada), nada foi anotado: `ReplacementAttemptUnrecorded` sobe e quem chama
+    /// nao envia, como o `Renovacoes.anotarTentativa` do Android (`.semRegistro`). Antes voltava calado, e a ordem saia sem trava.
     func noteAttempt(oldOrderID: String, ids: [String], session: AppSession) throws {
-        guard !ids.isEmpty, let list = session.metadata.limitRenewals else { return }
         guard session.phase == .unlocked else { throw WalletError.locked }
+        guard !ids.isEmpty, let list = session.metadata.limitRenewals,
+              list.contains(where: { $0.orderID == LimitRenewal.replacementPrefix + oldOrderID && $0.replacement != nil })
+        else { throw ReplacementAttemptUnrecorded() }
         // Auditoria de 17/12/2026, M1: a hora da tentativa vai junto (`at`), e a ausencia vista de uma tentativa anterior nao
         // conta como a primeira leitura desta (nem o resultado guardado da conferencia).
         session.metadata.limitRenewals = LimitReplacements.notingAttempt(oldOrderID: oldOrderID, ids: ids, in: list, at: Date())
@@ -320,6 +330,43 @@ final class LimitRenewalCenter {
         }
         absentAttempts = absentAttempts.filter { $0.key != oldOrderID && !$0.key.hasPrefix(oldOrderID + "|") }
         lastSettle = nil
+    }
+
+    /// Auditoria de 18/12/2026, F1: o que a retomada de uma troca faz com as tentativas anteriores gravadas no registro, antes de
+    /// enviar a ordem nova.
+    enum EarlierAttempts: Equatable {
+        /// Nenhuma tentativa anterior, ou todas provadas ausentes: pode enviar.
+        case send
+        /// Uma tentativa anterior esta na rede: a ordem nova ja existe, e nada sai.
+        case created
+        /// Sem prova: nada sai, e o dono confere de novo daqui a pouco.
+        case unsure
+    }
+
+    /// A defesa da retomada (F1): com tentativas anteriores gravadas, so envia com a ausencia provada, isto e, o livro (ou a
+    /// rede) respondeu `.absent` para todas, passado `RenewBatchDriver.presenceAfterAttempt` da ultima tentativa gravada (antes
+    /// disso a API da ordem recem-enviada ainda pode nao mostra-la, a mesma regra de `LimitReplacements.settle`). `.exists`:
+    /// criada. Sem resposta, ou cedo demais: incerta.
+    static func earlierAttempts(ids: [String], attemptedAt: Date?, now: Date,
+                                presence: () async -> OrderPresence) async -> EarlierAttempts {
+        guard !ids.isEmpty else { return .send }
+        switch await presence() {
+        case .exists: return .created
+        case .unknown: return .unsure
+        case .absent:
+            if let attemptedAt, now < attemptedAt.addingTimeInterval(RenewBatchDriver.presenceAfterAttempt) { return .unsure }
+            return .send
+        }
+    }
+
+    /// F1: a ordem nova de uma troca ja esta na rede (a retomada achou uma tentativa anterior): o registro sai como criado, como na
+    /// conferencia das trocas. Com a gravacao recusada, fica lembrada como criada (nunca vira pergunta) e a proxima leitura tira.
+    func closeAsCreated(oldOrderID: String, session: AppSession) {
+        if forgetReplacement(oldOrderID: oldOrderID, session: session) {
+            createdReplacements.remove(oldOrderID)
+        } else {
+            createdReplacements.insert(oldOrderID)
+        }
     }
 
     /// A recusa firme da ordem nova (`TradeRefusedForSure`): os ids tentados saem do registro.
