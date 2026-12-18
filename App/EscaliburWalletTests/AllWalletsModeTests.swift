@@ -1199,7 +1199,8 @@ struct EditStep2AuditTests {
         var passes = Dictionary(uniqueKeysWithValues: all.map { (key($0), 2) })
         passes[key(onePass)] = 1
         let unknown = Set(all.filter { $0.orderID != answered.orderID }.map(\.orderID))
-        #expect(LimitRenewalCenter.stuck(all, unknown: unknown, unknownPasses: passes, now: now) == [old.orderID])
+        let spanned = Dictionary(uniqueKeysWithValues: all.map { (key($0), now.addingTimeInterval(-LimitRenewalCenter.stuckSpan)) })
+        #expect(LimitRenewalCenter.stuck(all, unknown: unknown, unknownPasses: passes, firstUnknown: spanned, now: now) == [old.orderID])
 
         let wallet = AllWalletsModeTests.wallet("A")
         let session = AllWalletsModeTests.session([wallet])
@@ -1216,14 +1217,117 @@ struct EditStep2AuditTests {
         #expect(!center.discardStuck(oldOrderID: Self.old, session: session))
         #expect(session.metadata.limitRenewals?.count == 2)
         // LOW-1: marcada sem resposta, mas so uma leitura sem resposta nesta abertura: o "Desistir" confere de novo e recusa.
-        center.markReadyForTesting([], stuck: [mine.orderID], unknownPasses: [key(mine): 1])
+        let spanStart = Date().addingTimeInterval(-LimitRenewalCenter.stuckSpan - 60)
+        center.markReadyForTesting([], stuck: [mine.orderID], unknownPasses: [key(mine): 1], firstUnknown: [key(mine): spanStart])
+        #expect(!center.discardStuck(oldOrderID: Self.old, session: session))
+        #expect(session.metadata.limitRenewals?.count == 2)
+        // Auditoria 8, F1: duas leituras sem resposta, mas segundos uma da outra: recusa.
+        center.markReadyForTesting([], stuck: [mine.orderID], unknownPasses: [key(mine): 2], firstUnknown: [key(mine): Date().addingTimeInterval(-20)])
         #expect(!center.discardStuck(oldOrderID: Self.old, session: session))
         #expect(session.metadata.limitRenewals?.count == 2)
         // Sem resposta: so o registro sai; o id tentado fica na outra troca como ordem que nao e dela.
-        center.markReadyForTesting([], stuck: [mine.orderID], unknownPasses: [key(mine): 2])
+        let droppedBefore = session.metadata.droppedReplacements ?? []
+        center.markReadyForTesting([], stuck: [mine.orderID], unknownPasses: [key(mine): 2], firstUnknown: [key(mine): spanStart])
         #expect(center.discardStuck(oldOrderID: Self.old, session: session))
         #expect(session.metadata.limitRenewals?.map(\.orderID) == [other.orderID])
         #expect(session.metadata.limitRenewals?.first?.replacement?.foreignOrderIDs == ["0xfeed"])
+        #expect(center.stuckReplacements.isEmpty)
+        // Auditoria 8, F2: a troca fica no cartao das que nao foram renovadas, com o motivo do "Desistir", marcada sem "Criar de novo".
+        let dropped = (session.metadata.droppedReplacements ?? []).filter { item in !droppedBefore.contains { $0.id == item.id } }
+        #expect(dropped.count == 1)
+        #expect(dropped.first?.id == Self.old.lowercased())
+        #expect(dropped.first?.reason == LimitRenewalCenter.gaveUpNotice)
+        #expect(dropped.first?.givenUp == true)
+        #expect(dropped.first?.record.replacement?.attemptedOrderIDs == ["0xfeed"])
+        #expect(center.droppedReplacements(session: session).first { $0.id == Self.old.lowercased() }?.givenUp == true)
+    }
+
+    @Test("Auditoria 8, F1: o \"Desistir\" exige leituras sem resposta desta abertura cobrindo 30 minutos; travar e a leitura cancelada nao contam")
+    func stuckNeedsUnknownPassesSpanningThisRun() async throws {
+        let wallet = AllWalletsModeTests.wallet("A")
+        let session = AllWalletsModeTests.session([wallet])
+        defer { session.lock() }
+        let center = LimitRenewalCenter.shared
+        center.markReadyForTesting([])
+        // A tentativa de dois dias atras, e a primeira leitura sem resposta dela de 25 h atras (o app ficou fechado desde entao).
+        let day = Date(timeIntervalSince1970: 1_900_000_000)
+        var mine = Self.replacement(wallet: wallet.id)
+        mine.replacement?.attemptedOrderIDs = ["0x01"]
+        mine.replacement?.attemptedAt = day.addingTimeInterval(-2 * 86_400)
+        mine.replacement?.presenceUnknownSince = day.addingTimeInterval(-25 * 3_600)
+        session.metadata.limitRenewals = [mine]
+        let key = LimitReplacements.absenceKey(mine.replacement!)
+        let unknown: [String: LimitRenewalCenter.PresenceRead] = [mine.orderID: .init(key: key, presence: .unknown)]
+        func stuck(at now: Date) -> Set<String> {
+            LimitRenewalCenter.stuck(session.metadata.limitRenewals ?? [], unknown: [mine.orderID], unknownPasses: center.unknownPassesForTesting,
+                                     firstUnknown: center.firstUnknownForTesting, now: now)
+        }
+        // Aberto sem internet: duas leituras sem resposta, segundos uma da outra. Antes bastava.
+        center.notePresence(unknown, session: session, now: day)
+        center.notePresence(unknown, session: session, now: day.addingTimeInterval(20))
+        #expect(center.unknownPassesForTesting[key] == 2 && center.firstUnknownForTesting[key] == day)
+        #expect(stuck(at: day.addingTimeInterval(20)).isEmpty)
+        // As leituras desta abertura cobrem 30 minutos, sem resposta no meio: "Desistir".
+        center.notePresence(unknown, session: session, now: day.addingTimeInterval(LimitRenewalCenter.stuckSpan))
+        #expect(stuck(at: day.addingTimeInterval(LimitRenewalCenter.stuckSpan)) == [mine.orderID])
+        // A primeira leitura com hora no futuro (o relogio voltou) conta como agora.
+        #expect(LimitRenewalCenter.stuck(session.metadata.limitRenewals ?? [], unknown: [mine.orderID], unknownPasses: [key: 3],
+                                         firstUnknown: [key: day.addingTimeInterval(3_600)], now: day.addingTimeInterval(LimitRenewalCenter.stuckSpan)).isEmpty)
+        // Uma resposta no meio recomeca a conta (e a marca gravada sai).
+        center.notePresence([mine.orderID: .init(key: key, presence: .absent)], session: session, now: day.addingTimeInterval(1_900))
+        #expect(center.firstUnknownForTesting[key] == nil && center.unknownPassesForTesting[key] == nil)
+
+        // Travar (`forget(nil)`) apaga as leituras desta abertura.
+        center.notePresence(unknown, session: session, now: day)
+        center.notePresence(unknown, session: session, now: day.addingTimeInterval(LimitRenewalCenter.stuckSpan))
+        #expect(center.unknownPassesForTesting[key] == 2 && center.firstUnknownForTesting[key] == day)
+        center.forget()
+        #expect(center.unknownPassesForTesting.isEmpty && center.firstUnknownForTesting.isEmpty)
+
+        // A leitura cancelada (`cancelReads`; o pedido cancelado volta `.unknown`) nao conta nem marca.
+        session.metadata.limitRenewals = [mine]
+        let cancelled = Task { @MainActor in center.finishPresence(unknown, wallet: wallet.id, session: session) }
+        cancelled.cancel()
+        #expect(await cancelled.value == false)
+        #expect(center.unknownPassesForTesting.isEmpty && center.firstUnknownForTesting.isEmpty)
+        // A mesma leitura sem cancelar conta.
+        #expect(center.finishPresence(unknown, wallet: wallet.id, session: session))
+        #expect(center.unknownPassesForTesting[key] == 1 && center.firstUnknownForTesting[key] != nil)
+    }
+
+    @Test("Auditoria 8, F3 e F4: a marca da primeira leitura sem resposta nao muda o registro para o resultado guardado; a recusa firme tira o \"Desistir\"")
+    func settleCacheIgnoresTheMarkAndClearAttemptDropsStuck() throws {
+        var a = Self.replacement(wallet: UUID())
+        a.replacement?.attemptedOrderIDs = ["0x01"]
+        a.replacement?.attemptedAt = Date(timeIntervalSince1970: 1_900_000_000)
+        var marked = a
+        marked.replacement?.presenceUnknownSince = Date(timeIntervalSince1970: 1_900_000_100)
+        #expect(LimitRenewalCenter.sameRecords([a], [marked]))
+        // O resto segue comparado: a tentativa (ids, hora), o pedido, a quantidade.
+        var otherIDs = marked
+        otherIDs.replacement?.attemptedOrderIDs = ["0x02"]
+        #expect(!LimitRenewalCenter.sameRecords([a], [otherIDs]))
+        var otherTime = marked
+        otherTime.replacement?.attemptedAt = Date(timeIntervalSince1970: 1_900_000_001)
+        #expect(!LimitRenewalCenter.sameRecords([a], [otherTime]))
+        var otherVenue = marked
+        otherVenue.venue = .both
+        #expect(!LimitRenewalCenter.sameRecords([a], [otherVenue]))
+        var otherOld = Self.replacement(wallet: a.walletID, old: "0x" + String(repeating: "cd", count: 56))
+        otherOld.replacement?.attemptedOrderIDs = a.replacement?.attemptedOrderIDs
+        otherOld.replacement?.attemptedAt = a.replacement?.attemptedAt
+        #expect(!LimitRenewalCenter.sameRecords([a], [otherOld]))
+        #expect(!LimitRenewalCenter.sameRecords([a], [a, a]))
+
+        let wallet = AllWalletsModeTests.wallet("A")
+        let session = AllWalletsModeTests.session([wallet])
+        defer { session.lock() }
+        let center = LimitRenewalCenter.shared
+        var mine = Self.replacement(wallet: wallet.id)
+        mine.replacement?.attemptedOrderIDs = ["0x01"]
+        session.metadata.limitRenewals = [mine]
+        center.markReadyForTesting([], stuck: [mine.orderID])
+        center.clearAttempt(oldOrderID: Self.old, ids: ["0x01"], session: session)
         #expect(center.stuckReplacements.isEmpty)
     }
 

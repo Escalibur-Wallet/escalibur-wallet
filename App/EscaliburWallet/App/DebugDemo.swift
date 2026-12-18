@@ -378,6 +378,18 @@ enum DebugDemo {
                         // Auditoria 7, LOW-1: a rede sem resposta desde a primeira leitura, ha mais de um dia.
                         waiting[0].replacement?.presenceUnknownSince = Date().addingTimeInterval(-2 * 86_400 + 600)
                     }
+                    // `-estado desistido` (auditoria 8 de 18/12/2026, F2): a mesma troca depois do "Desistir": fora das em curso, e na
+                    // lista das que nao foram renovadas, com o motivo e sem "Criar de novo".
+                    let gaveUp = DemoContractReading.argument("-estado") == "desistido"
+                    var gaveUpRow: DroppedReplacement?
+                    if gaveUp {
+                        var given = waiting.removeFirst()
+                        given.replacement?.attemptedOrderIDs = ["0x" + String(repeating: "b1", count: 56)]
+                        given.replacement?.attemptedAt = Date().addingTimeInterval(-2 * 86_400)
+                        // A mais antiga da lista: fica no fim do cartao, a vista com `-rolar-fim`.
+                        gaveUpRow = DroppedReplacement(record: given, reason: LimitRenewalCenter.gaveUpNotice, at: Date().addingTimeInterval(-120),
+                                                       oldState: RenewOldOrderState.of(verdict: LimitRenewalCenter.gaveUpNotice).rawValue, gaveUp: true)
+                    }
                     session.metadata.limitRenewals = (session.metadata.limitRenewals ?? []) + waiting
                     // Pedido do dono de 17/12/2026: uma das que nao foram renovadas compra um token fora da lista (o DEGEN na Base),
                     // conhecido so pela lista dos ja negociados (na memoria), para a linha mostrar a moeda e o valor dele.
@@ -390,8 +402,8 @@ enum DebugDemo {
                                            oldState: RenewOldOrderState.of(verdict: CancellationWait.replacementExpired).rawValue),
                         DroppedReplacement(record: record(5, buy: degen, sold: 120, minimum: BigUInt(40_000) * BigUInt(1_000_000_000_000_000_000), venue: .cow),
                                            reason: CancellationWait.replacementUnproven, at: Date().addingTimeInterval(-60)),
-                    ]
-                    LimitRenewalCenter.shared.previewReplacements(checking: [waiting[2].replacement?.oldOrderID.lowercased() ?? ""],
+                    ] + (gaveUpRow.map { [$0] } ?? [])
+                    LimitRenewalCenter.shared.previewReplacements(checking: [waiting[waiting.count - 1].replacement?.oldOrderID.lowercased() ?? ""],
                                                                   stuck: givingUp ? [waiting[0].orderID] : [])
                 }
             case "limite", "limite-xrp", "limite-recebe", "limite-compra", "limite-venda", "limite-bnb", "limite-compra-bnb", "ordens-gemea":

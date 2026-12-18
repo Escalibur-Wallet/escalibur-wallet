@@ -59,10 +59,13 @@ struct MetadataCompatibilityTests {
         now.droppedReplacements = [
             DroppedReplacement(record: record, reason: "a", at: Date(timeIntervalSince1970: 1_800_000_000), oldState: RenewOldOrderState.cancelled.rawValue),
             DroppedReplacement(record: record, reason: "b", at: Date(timeIntervalSince1970: 1_800_000_000)),
+            // Auditoria 8, F2: a do "Desistir" (`gaveUp`); as gravadas antes leem nil (nao).
+            DroppedReplacement(record: record, reason: "c", at: Date(timeIntervalSince1970: 1_800_000_000), gaveUp: true),
         ]
         let saved = try JSONEncoder().encode(now)
         let back = try JSONDecoder().decode(Metadata.self, from: saved)
-        #expect(back.droppedReplacements?.map(\.oldOrder) == [.cancelled, .unknown])
+        #expect(back.droppedReplacements?.map(\.oldOrder) == [.cancelled, .unknown, .unknown])
+        #expect(back.droppedReplacements?.map(\.givenUp) == [false, false, true])
         // Um estado que um build futuro escrever (desconhecido aqui) nao quebra a abertura: vira desconhecido.
         var future = try JSONSerialization.jsonObject(with: saved) as? [String: Any] ?? [:]
         var entries = future["droppedReplacements"] as? [[String: Any]] ?? []
@@ -75,7 +78,7 @@ struct MetadataCompatibilityTests {
         struct BeforeDropped: Decodable { let record: LimitRenewal; let reason: String; let at: Date }
         struct BeforeMetadata: Decodable { let droppedReplacements: [BeforeDropped]? }
         let before = try JSONDecoder().decode(BeforeMetadata.self, from: saved)
-        #expect(before.droppedReplacements?.map(\.reason) == ["a", "b"])
+        #expect(before.droppedReplacements?.map(\.reason) == ["a", "b", "c"])
     }
 
     /// No ator principal: `ResponsibilityView.version` e de uma View, isolada nele.

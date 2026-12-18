@@ -324011,6 +324011,82 @@
         }
       }
     },
+    "Você desistiu desta troca. A ordem antiga foi cancelada. Uma tentativa anterior pode ter criado a ordem nova: confira em Ordens abertas e na Atividade antes de criar outra." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لقد تراجعت عن هذا الاستبدال. أُلغي الأمر القديم. ربما أنشأت محاولة سابقة الأمر الجديد: راجع الأوامر المفتوحة والنشاط قبل إنشاء أمر آخر."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du hast diesen Austausch aufgegeben. Die alte Order wurde storniert. Ein früherer Versuch hat die neue Order vielleicht erstellt: Prüfe Offene Orders und Aktivität, bevor du eine weitere erstellst."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You gave up on this replacement. The old order was cancelled. An earlier attempt may have created the new order: check Open orders and Activity before creating another one."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desististe de este cambio. La orden antigua se canceló. Un intento anterior pudo haber creado la orden nueva: revisa Órdenes abiertas y Actividad antes de crear otra."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous avez abandonné ce remplacement. L'ancien ordre a été annulé. Une tentative précédente a peut-être créé le nouvel ordre : vérifiez Ordres ouverts et Activité avant d'en créer un autre."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आपने यह बदलाव छोड़ दिया। पुराना ऑर्डर रद्द हो गया था। हो सकता है पिछली कोशिश ने नया ऑर्डर बना दिया हो: दूसरा बनाने से पहले खुले ऑर्डर और गतिविधि देखें।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anda telah membatalkan penggantian ini. Order lama sudah dibatalkan. Percobaan sebelumnya mungkin sudah membuat order baru: periksa Order terbuka dan Aktivitas sebelum membuat yang lain."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この置き換えをやめました。古い注文はキャンセルされています。前回の試行で新しい注文が作成された可能性があります：別の注文を作成する前に、未約定の注文とアクティビティを確認してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 교체를 포기했습니다. 이전 주문은 취소되었습니다. 이전 시도에서 새 주문이 만들어졌을 수 있습니다: 다른 주문을 만들기 전에 미체결 주문과 활동을 확인하세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu değişiklikten vazgeçtiniz. Eski emir iptal edildi. Önceki bir deneme yeni emri oluşturmuş olabilir: başka bir emir oluşturmadan önce Açık emirler'i ve Etkinlik'i kontrol edin."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bạn đã bỏ lần thay lệnh này. Lệnh cũ đã bị hủy. Một lần thử trước có thể đã tạo lệnh mới: hãy xem Lệnh đang mở và Hoạt động trước khi tạo lệnh khác."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你已放弃这次更换。旧订单已取消。之前的尝试可能已创建新订单：请先查看未完成订单和活动，再创建新的订单。"
+          }
+        }
+      }
+    },
     "Você entrega" : {
       "localizations" : {
         "ar" : {

@@ -43,6 +43,12 @@ struct DroppedReplacement: Codable, Equatable, Identifiable, Sendable {
     /// Auditoria do iOS de 17/12/2026, M4: o que se sabe da antiga (`RenewOldOrderState`, cru), pelo veredito do Kit que tirou
     /// a troca, gravado na mesma hora; nil (gravado antes deste build): desconhecido. Nunca deduzido do texto gravado depois.
     var oldState: String? = nil
+    /// Auditoria 8 de 18/12/2026, F2: tirada pelo "Desistir" de uma troca sem resposta (`discardStuck`). Uma tentativa anterior
+    /// pode ter criado a ordem nova: a linha nunca oferece "Criar de novo". nil (gravado antes deste build, ou outro motivo): nao.
+    var gaveUp: Bool? = nil
+
+    /// F2: a linha do "Desistir".
+    var givenUp: Bool { gaveUp == true }
 
     /// O estado gravado da antiga. O "Criar de novo" do cartao (build 27, 17/12/2026) nao depende dele: abre a ordem limite
     /// preenchida, e a conferencia de sempre do motor (o saldo, a soma das ordens abertas, a antiga ainda aberta) decide.
@@ -56,8 +62,9 @@ struct DroppedReplacement: Codable, Equatable, Identifiable, Sendable {
 
     /// Os registros de `before` que nao estao em `after` e tem motivo em `notes` (pela antiga minuscula) entram na lista; a
     /// mesma antiga substitui a entrada anterior. O registro que ficou na lista nunca entra, com ou sem nota.
+    /// `gaveUp` (F2): as entradas desta chamada sao do "Desistir".
     static func noting(removedFrom before: [LimitRenewal], to after: [LimitRenewal], notes: [String: String], at: Date,
-                       in list: [DroppedReplacement]?) -> [DroppedReplacement]? {
+                       in list: [DroppedReplacement]?, gaveUp: Bool = false) -> [DroppedReplacement]? {
         guard !notes.isEmpty else { return list }
         let lowered = Dictionary(notes.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { first, _ in first })
         let left = Set(after.map(\.orderID))
@@ -65,7 +72,8 @@ struct DroppedReplacement: Codable, Equatable, Identifiable, Sendable {
         for record in before where !left.contains(record.orderID) {
             guard let old = record.replacement?.oldOrderID.lowercased(), let reason = lowered[old] else { continue }
             out.removeAll { $0.id == old }
-            out.append(DroppedReplacement(record: record, reason: reason, at: at, oldState: RenewOldOrderState.of(verdict: reason).rawValue))
+            out.append(DroppedReplacement(record: record, reason: reason, at: at, oldState: RenewOldOrderState.of(verdict: reason).rawValue,
+                                          gaveUp: gaveUp ? true : nil))
         }
         return Array(out.suffix(limit))
     }
@@ -112,6 +120,9 @@ final class LimitRenewalCenter {
             readyReplacements = []
             askableIDs = []
             stuckReplacements = []
+            // Auditoria 8 de 18/12/2026, F1: as leituras sem resposta contam so com o app destravado; travar recomeca a conta.
+            unknownPasses = [:]
+            firstUnknownThisRun = [:]
             return
         }
         let leaving = Set(due.filter { $0.record.walletID == wallet }.map(\.id))
@@ -332,6 +343,7 @@ final class LimitRenewalCenter {
         }
         absentAttempts = absentAttempts.filter { $0.key != oldOrderID && !$0.key.hasPrefix(oldOrderID + "|") }
         unknownPasses = unknownPasses.filter { !$0.key.hasPrefix(oldOrderID + "|") }
+        firstUnknownThisRun = firstUnknownThisRun.filter { !$0.key.hasPrefix(oldOrderID + "|") }
         lastSettle = nil
         // Auditoria 6 de 18/12/2026, L1: a troca com uma tentativa nova deixa de estar pronta (e de ser perguntada) ate a
         // conferencia das trocas provar a tentativa ausente em duas leituras (`LimitReplacements.settle`) e ler a prova de novo.
@@ -425,17 +437,28 @@ final class LimitRenewalCenter {
     @ObservationIgnored private var unknownPasses: [String: Int] = [:]
     /// LOW-1: quantas leituras sem resposta, nesta abertura, o "Desistir" exige da mesma tentativa.
     nonisolated static let stuckPasses = 2
+    /// Auditoria 8 de 18/12/2026, F1: a hora da PRIMEIRA leitura sem resposta de cada tentativa nesta abertura destravada do
+    /// app, pela chave da tentativa (so na memoria). Uma resposta, uma tentativa nova e o travar (`forget(nil)`) apagam.
+    @ObservationIgnored private var firstUnknownThisRun: [String: Date] = [:]
+    /// F1: quanto tempo as leituras sem resposta desta abertura tem de cobrir para o "Desistir".
+    nonisolated static let stuckSpan: TimeInterval = 30 * 60
 
     /// LOW-1: alem da tentativa com mais de `stuckAfter`, o "Desistir" exige a rede sem resposta ha mais de `stuckAfter`
     /// contados da PRIMEIRA leitura sem resposta desta tentativa (`presenceUnknownSince`, que uma resposta apaga), e em pelo
     /// menos `stuckPasses` leituras desta abertura (`unknownPasses`). Antes, uma so leitura sem rede um dia depois da tentativa
     /// (o app aberto sem internet) bastava, e o texto dizia "Sem resposta da rede ha mais de um dia".
-    nonisolated static func stuck(_ records: [LimitRenewal], unknown: Set<String>, unknownPasses: [String: Int], now: Date) -> Set<String> {
+    /// F1 (auditoria 8): e as leituras sem resposta desta abertura cobrem pelo menos `stuckSpan` (`firstUnknown`, a primeira
+    /// delas; uma hora no futuro conta como agora). Antes, duas leituras segundos uma da outra, num momento sem internet depois
+    /// de o app ficar um dia fechado, bastavam.
+    nonisolated static func stuck(_ records: [LimitRenewal], unknown: Set<String>, unknownPasses: [String: Int],
+                                  firstUnknown: [String: Date], now: Date) -> Set<String> {
         Set(records.compactMap { record in
             guard unknown.contains(record.orderID), let replacement = record.replacement,
                   replacement.attemptedOrderIDs?.isEmpty == false,
                   replacement.presenceUnknown(longerThan: stuckAfter, now: now),
-                  unknownPasses[LimitReplacements.absenceKey(replacement), default: 0] >= stuckPasses else { return nil }
+                  unknownPasses[LimitReplacements.absenceKey(replacement), default: 0] >= stuckPasses,
+                  let first = firstUnknown[LimitReplacements.absenceKey(replacement)],
+                  now.timeIntervalSince(min(first, now)) >= stuckSpan else { return nil }
             let since = replacement.attemptedAt ?? replacement.savedAt
             return now.timeIntervalSince(since) > stuckAfter ? record.orderID : nil
         })
@@ -453,13 +476,22 @@ final class LimitRenewalCenter {
     /// chave da tentativa (o L1, `attemptUnchanged`, segue igual), nem nas prontas. Conta tambem as leituras sem resposta desta
     /// abertura (`unknownPasses`). Na Escalibur Cold o registro nunca vai ao disco (o `persist` tira a fria): a marca vive so na
     /// memoria da sessao.
+    /// F1 (auditoria 8): e a hora da primeira leitura sem resposta desta abertura (`firstUnknownThisRun`; a hora no futuro, de
+    /// um relogio que voltou, passa a ser agora).
     func notePresence(_ reads: [String: PresenceRead], session: AppSession, now: Date = Date()) {
         for read in reads.values {
-            if read.presence == .unknown { unknownPasses[read.key, default: 0] += 1 } else { unknownPasses[read.key] = nil }
+            if read.presence == .unknown {
+                unknownPasses[read.key, default: 0] += 1
+                firstUnknownThisRun[read.key] = min(firstUnknownThisRun[read.key] ?? now, now)
+            } else {
+                unknownPasses[read.key] = nil
+                firstUnknownThisRun[read.key] = nil
+            }
         }
         guard let list = session.metadata.limitRenewals else { return }
         let live = Set(list.compactMap { $0.replacement.map(LimitReplacements.absenceKey) })
         unknownPasses = unknownPasses.filter { live.contains($0.key) }
+        firstUnknownThisRun = firstUnknownThisRun.filter { live.contains($0.key) }
         var changed = false
         let next = list.map { record -> LimitRenewal in
             guard let read = reads[record.orderID], var replacement = record.replacement,
@@ -486,17 +518,21 @@ final class LimitRenewalCenter {
     /// I5: "Desistir" do cartao, para uma troca sem resposta: so o registro local sai (nada e enviado). Os ids tentados ficam nos
     /// outros registros de troca da carteira como ordens que nao sao deles (a tentativa pode ter criado a ordem nova). Nunca com a
     /// troca nas maos do lote ou numa revisao aberta. Devolve se saiu.
+    /// F2 (auditoria 8 de 18/12/2026): a troca fica no cartao das que nao foram renovadas (`gaveUpNotice`), sem "Criar de novo",
+    /// na mesma gravacao que tira o registro. Antes sumia sem rastro.
     @discardableResult
-    func discardStuck(oldOrderID: String, session: AppSession) -> Bool {
+    func discardStuck(oldOrderID: String, session: AppSession, now: Date = Date()) -> Bool {
         let old = oldOrderID.lowercased()
         guard session.phase == .unlocked, !batchHandled.contains(old), !screenHeld.contains(old),
               let record = session.metadata.limitRenewals?.first(where: { $0.replacement?.oldOrderID.lowercased() == old }),
               stuckReplacements.contains(record.orderID), let replacement = record.replacement,
               // LOW-1: as mesmas condicoes, com o registro gravado de agora (a tentativa pode ter mudado desde a leitura).
-              Self.stuck([record], unknown: [record.orderID], unknownPasses: unknownPasses, now: Date()).contains(record.orderID)
+              Self.stuck([record], unknown: [record.orderID], unknownPasses: unknownPasses, firstUnknown: firstUnknownThisRun,
+                         now: now).contains(record.orderID)
         else { return false }
         let before = session.metadata.limitRenewals
-        guard forgetReplacement(oldOrderID: replacement.oldOrderID, newIDs: replacement.attemptedOrderIDs ?? [], session: session) else {
+        guard forgetReplacement(oldOrderID: replacement.oldOrderID, newIDs: replacement.attemptedOrderIDs ?? [],
+                                notice: Self.gaveUpNotice, gaveUp: true, session: session) else {
             // A gravacao recusada: a lista volta como estava (o `forgetReplacement` deixaria os ids tentados como a ordem nova
             // criada, e a proxima leitura diria "criada" de uma tentativa que ninguem viu). O cartao segue com a troca.
             session.metadata.limitRenewals = before
@@ -507,11 +543,18 @@ final class LimitRenewalCenter {
         return true
     }
 
+    /// F2: o motivo gravado na linha que o "Desistir" deixa no cartao.
+    static var gaveUpNotice: String {
+        String(localized: "Você desistiu desta troca. A ordem antiga foi cancelada. Uma tentativa anterior pode ter criado a ordem nova: confira em Ordens abertas e na Atividade antes de criar outra.")
+    }
+
     /// A recusa firme da ordem nova (`TradeRefusedForSure`): os ids tentados saem do registro.
     func clearAttempt(oldOrderID: String, ids: [String], session: AppSession) {
         guard !ids.isEmpty, let list = session.metadata.limitRenewals else { return }
         session.metadata.limitRenewals = LimitReplacements.clearingAttempt(oldOrderID: oldOrderID, ids: ids, in: list)
         try? session.persist()
+        // Auditoria 8 de 18/12/2026, F4: a tentativa mudou; o "Desistir" da anterior sai, como no `noteAttempt`.
+        stuckReplacements.remove(LimitRenewal.replacementPrefix + oldOrderID)
     }
 
     /// A ultima conferencia das trocas em curso pela rede (`LimitReplacements.settle`): a lista de ordens chama a cada poucos
@@ -554,14 +597,17 @@ final class LimitRenewalCenter {
 
     /// So os testes e a demonstracao: registros prontos e perguntaveis como se uma leitura os tivesse achado prontos, e os sem
     /// resposta (`stuck`, pelo id do registro).
-    func markReadyForTesting(_ records: [LimitRenewal], stuck: Set<String> = [], unknownPasses: [String: Int] = [:]) {
+    func markReadyForTesting(_ records: [LimitRenewal], stuck: Set<String> = [], unknownPasses: [String: Int] = [:],
+                             firstUnknown: [String: Date] = [:]) {
         readyReplacements = records
         askableIDs = Set(records.map(\.orderID))
         stuckReplacements = stuck
         self.unknownPasses = unknownPasses
+        firstUnknownThisRun = firstUnknown
     }
 
     var unknownPassesForTesting: [String: Int] { unknownPasses }
+    var firstUnknownForTesting: [String: Date] { firstUnknownThisRun }
     #endif
 
     /// Pentest de 15/12/2026, N4: o lote tirou estas trocas, e a gravacao da retirada nao foi aceita (travado, disco). A
@@ -588,9 +634,10 @@ final class LimitRenewalCenter {
     /// recusada, ficam no proprio registro (na memoria), e a proxima leitura sabe que a nova ja saiu.
     ///
     /// `notice` (pedido de 16/12/2026): tirada SEM a ordem nova, por este motivo. O aviso persistente (`droppedReplacements`)
-    /// vai na mesma gravacao; recusada, nem o registro sai nem o aviso fica.
+    /// vai na mesma gravacao; recusada, nem o registro sai nem o aviso fica. `gaveUp` (F2): o aviso e do "Desistir".
     @discardableResult
-    func forgetReplacement(oldOrderID: String, newIDs: [String] = [], notice: String? = nil, session: AppSession) -> Bool {
+    func forgetReplacement(oldOrderID: String, newIDs: [String] = [], notice: String? = nil, gaveUp: Bool = false,
+                           session: AppSession) -> Bool {
         readyReplacements.removeAll { $0.replacement?.oldOrderID == oldOrderID }
         guard let list = session.metadata.limitRenewals else { return true }
         let next = LimitReplacements.finishing(oldOrderID: oldOrderID, newIDs: newIDs, in: list)
@@ -598,7 +645,7 @@ final class LimitRenewalCenter {
         session.metadata.limitRenewals = next
         if let notice {
             session.metadata.droppedReplacements = DroppedReplacement.noting(removedFrom: list, to: next, notes: [oldOrderID: notice],
-                                                                             at: Date(), in: droppedBefore)
+                                                                             at: Date(), in: droppedBefore, gaveUp: gaveUp)
         }
         do {
             try session.persist()
@@ -812,7 +859,9 @@ final class LimitRenewalCenter {
         // I5 (auditoria 6 de 18/12/2026): o que a rede disse da tentativa de cada registro nesta leitura; `.unknown`, sem resposta.
         // LOW-1 (auditoria 7): com a chave da tentativa lida, para a marca `presenceUnknownSince` e a contagem das leituras.
         let presenceReads = OSAllocatedUnfairLock(initialState: [String: PresenceRead]())
-        if let last = lastSettle, last.wallet == wallet.id, last.records == pending, Date().timeIntervalSince(last.at) < 60 {
+        // Auditoria 8 de 18/12/2026, F3: a marca `presenceUnknownSince` gravada ou apagada pela leitura nao conta como registro
+        // mudado (o resto, as tentativas e o pedido, sim).
+        if let last = lastSettle, last.wallet == wallet.id, Self.sameRecords(last.records, pending), Date().timeIntervalSince(last.at) < 60 {
             settled = last.result
         } else {
             settled = await LimitReplacements.settle(pending, absentSince: absentAttempts, presence: { record in
@@ -841,15 +890,7 @@ final class LimitRenewalCenter {
             // pergunta de novo); so o resultado inteiro fica guardado.
             lastSettle = settled.waiting.isEmpty ? (seen, wallet.id, pending, settled) : nil
         }
-        guard session.phase == .unlocked, session.selectedWallet?.id == wallet.id else { return }
-        // I5: so com o resultado desta leitura (o guardado nao tem nenhuma sem resposta: so fica guardado sem `waiting`).
-        // LOW-1: a marca da primeira leitura sem resposta e a contagem das leituras vao antes, e a conta usa o registro gravado
-        // de agora (com a marca, e com a tentativa de agora).
-        let reads = presenceReads.withLock { $0 }
-        notePresence(reads, session: session)
-        stuckReplacements = Self.stuck(LimitReplacements.pending(session.metadata.limitRenewals ?? [], wallet: wallet.id),
-                                       unknown: Set(reads.filter { $0.value.presence == .unknown }.keys),
-                                       unknownPasses: unknownPasses, now: Date())
+        guard finishPresence(presenceReads.withLock { $0 }, wallet: wallet.id, session: session) else { return }
         var jobs: [ReplacementJob] = []
         var verdicts: [String: ReplacementVerdict] = [:]
         let wasReady = Set(readyReplacements.map(\.orderID))
@@ -933,6 +974,32 @@ final class LimitRenewalCenter {
         let ready = Self.retainingReady(previous: readyReplacements, pending: stored, batchHeld: batchHandled, verdicts: verdicts)
         readyReplacements = ready
         askableIDs = Set(ready.map(\.orderID))
+    }
+
+    /// O fim da leitura da presenca das tentativas, antes dos vereditos. false: a leitura deixou de valer (travado, outra carteira,
+    /// ou a leitura cancelada por `cancelReads`) e nada mais dela vale.
+    /// Auditoria 8 de 18/12/2026, F1: a leitura cancelada nao conta nem marca (o pedido cancelado volta como `.unknown`).
+    func finishPresence(_ reads: [String: PresenceRead], wallet: UUID, session: AppSession) -> Bool {
+        guard !Task.isCancelled, session.phase == .unlocked, session.selectedWallet?.id == wallet else { return false }
+        // I5: so com o resultado desta leitura (o guardado nao tem nenhuma sem resposta: so fica guardado sem `waiting`).
+        // LOW-1: a marca da primeira leitura sem resposta e a contagem das leituras vao antes, e a conta usa o registro gravado
+        // de agora (com a marca, e com a tentativa de agora).
+        notePresence(reads, session: session)
+        stuckReplacements = Self.stuck(LimitReplacements.pending(session.metadata.limitRenewals ?? [], wallet: wallet),
+                                       unknown: Set(reads.filter { $0.value.presence == .unknown }.keys),
+                                       unknownPasses: unknownPasses, firstUnknown: firstUnknownThisRun, now: Date())
+        return true
+    }
+
+    /// F3: os mesmos registros, fora da marca `presenceUnknownSince` (como o `mesmoRegistro` do Android). As tentativas (ids e
+    /// hora), o pedido e o resto do registro seguem comparados.
+    nonisolated static func sameRecords(_ a: [LimitRenewal], _ b: [LimitRenewal]) -> Bool {
+        func unmarked(_ record: LimitRenewal) -> LimitRenewal {
+            var copy = record
+            copy.replacement?.presenceUnknownSince = nil
+            return copy
+        }
+        return a.count == b.count && zip(a, b).allSatisfy { unmarked($0) == unmarked($1) }
     }
 
     /// L1: o registro gravado agora tem a mesma tentativa (os ids e a hora) que o registro lido.

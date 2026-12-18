@@ -580,8 +580,10 @@ struct OpenOrdersSection: View {
                     let closed = oldKnownClosed(item)
                     // L4: a linha de uma ordem que venceu (sem troca) nao tem antiga aberta a conferir.
                     // Auditoria do Kit (17/12/2026), L2: a antiga ainda aberta (`.open`, `replacementStillOpen`) ja diz isso no motivo.
-                    if !closed, item.oldOrder != .ended, item.oldOrder != .open, item.record.isReplacement { row.notes.append(String(localized: "Confira em Ordens abertas: a ordem antiga pode continuar aberta.")) }
-                    return ReplacementsCard.Dropped(order: row, canRecreate: closed && recreation(item, row: row) != nil)
+                    // Auditoria 8 de 18/12/2026, F2: a do "Desistir" ja diz o que conferir, e nunca tem "Criar de novo" (uma tentativa
+                    // anterior pode ter criado a ordem nova).
+                    if !item.givenUp, !closed, item.oldOrder != .ended, item.oldOrder != .open, item.record.isReplacement { row.notes.append(String(localized: "Confira em Ordens abertas: a ordem antiga pode continuar aberta.")) }
+                    return ReplacementsCard.Dropped(order: row, canRecreate: !item.givenUp && closed && recreation(item, row: row) != nil)
                 },
                 notices: center.replacementNotices, canSign: canSign,
                 onCreateNow: { createNow(active) },
@@ -593,7 +595,7 @@ struct OpenOrdersSection: View {
                 },
                 onDismiss: { center.dismissDropped($0, session: session) },
                 onRecreate: { id in
-                    guard let item = dropped.first(where: { $0.id == id }), oldKnownClosed(item), let row = renewRow(item.record),
+                    guard let item = dropped.first(where: { $0.id == id }), !item.givenUp, oldKnownClosed(item), let row = renewRow(item.record),
                           let prefill = recreation(item, row: row) else { return }
                     router.openLimit(prefill)
                 },
@@ -636,7 +638,7 @@ struct OpenOrdersSection: View {
         // A faixa fechada nao reabre: so as ainda nao vistas fechadas sao lidas de novo.
         var closed = oneInchSlotsClosed.intersection(dropped.map(\.id))
         for item in dropped where !closed.contains(item.id) {
-            guard let replacement = item.record.replacement, Self.hasOneInchPart(replacement), item.oldOrder != .ended,
+            guard !item.givenUp, let replacement = item.record.replacement, Self.hasOneInchPart(replacement), item.oldOrder != .ended,
                   let slot = replacement.oneInchSlot, let chain = Chain.all.first(where: { $0.id == item.record.chainID }),
                   let engine = TradeEngines.engine(for: chain), let account = wallet.account(chain) else { continue }
             if let state = try? await engine.oneInchSlotStateStrict(account: account, slot: slot), state != .open { closed.insert(item.id) }
