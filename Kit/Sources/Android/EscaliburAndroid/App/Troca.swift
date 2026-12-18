@@ -2371,18 +2371,20 @@ final class Troca: @unchecked Sendable {
         // NOVA (do plano assinado) vao para o registro da troca ANTES do envio. Antes, so depois da resposta: o app fechado no
         // meio (ou a resposta incerta) deixava o registro sem id, e a retomada perguntava "Criar a ordem nova?" com a primeira
         // ja criada.
-        let idsTentados = LimitRenewal.plannedOrderIDs(plano)
+        // M2 da auditoria de 17/12/2026 (Kit b2074fbb, como no iOS): os ids da tentativa saem das transacoes ja assinadas, antes de
+        // qualquer envio. Na EVM, os da ordem EIP-712; no XRP Ledger e na Stellar, o hash da transacao que cria a oferta com o limite
+        // de tempo dela, de onde a retomada prova pela rede (`orderPresence`) se ela entrou ou nao entra mais.
+        let idsTentados = LimitRenewal.attemptIDs(plan: plano, signed: assinado)
         var antigaDaTroca: String?
         if case .limite = operacao, cancelouAoComecar { antigaDaTroca = trava.withLock { cancelarAntes?.ordem.id } }
         // Auditoria 4 do Kit (17/12/2026), item 4: sem os ids anotados neste aparelho, nada sai. O que esta preparacao anotou
         // (a fila de nonces, o registro da 1inch como nao enviado) sai tambem: nada foi transmitido. O registro da troca fica, e
         // a retomada pergunta de novo.
         // L-4 (17/12/2026): sem ids, ou sem o registro da troca, nada foi anotado: o texto diz isso, e nada sai.
-        // M2 da auditoria de 17/12/2026: so o plano com a mensagem EIP-712 da ordem (CoW, 1inch) diz qual ordem cria; a oferta da
-        // XRP Ledger e da Stellar nao tem id antes do envio, e a etapa 2 delas segue como antes (sem ids a anotar). Antes, a
-        // exigencia de ids recusava toda edicao nessas redes depois de a antiga ja ter sido cancelada.
-        let planoComId = plano.transactions.contains { $0 is EIP712ValidatedMessage }
-        let anotacao = antigaDaTroca.map { planoComId ? Renovacoes.anotarTentativa(antiga: $0, ids: idsTentados) : .anotada } ?? .anotada
+        // M2: a regra do Kit (`attemptIDsRequired`): na EVM com a ordem EIP-712, e sempre no XRP Ledger e na Stellar. Exigida e
+        // sem ids (as assinadas nao conferem com o plano), nada sai. Ordem: assinar, anotar (gravado), enviar.
+        let exigeIds = LimitRenewal.attemptIDsRequired(plano, signed: assinado)
+        let anotacao = antigaDaTroca.map { exigeIds ? Renovacoes.anotarTentativa(antiga: $0, ids: idsTentados) : .anotada } ?? .anotada
         if anotacao != .anotada {
             // No reenvio a primeira tentativa pode ja ter saido: "Nada foi enviado" nao vale, e fica o texto de sempre.
             let motivo = anotacao == .semRegistro && !reenvio
