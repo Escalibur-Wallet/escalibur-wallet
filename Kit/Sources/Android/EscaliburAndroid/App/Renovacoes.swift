@@ -429,6 +429,7 @@ enum Renovacoes {
     enum Anotacao { case anotada, gravacaoRecusada, semRegistro }
 
     private struct SemRegistro: Error {}
+    private struct MudouAntes: Error {}
 
     static func anotarTentativa(antiga: String, ids: [String]) -> Anotacao {
         guard !ids.isEmpty else { return .semRegistro }
@@ -482,14 +483,27 @@ enum Renovacoes {
     ///
     /// `motivo` (auditoria de 16/12/2026, F2): a troca tirada SEM criar a ordem nova deixa o aviso persistente (`TrocaSolta`)
     /// na MESMA gravacao que tira o registro; nil so quando a ordem nova saiu (ou o dono desistiu na tela).
+    ///
+    /// `estranhas` (I-e da auditoria 7, 18/12/2026, como o `discardStuck` do iOS): ids que talvez tenham virado ordem (as
+    /// tentativas de uma troca presa que o dono desistiu) ficam nos outros registros de troca da carteira como de outra troca
+    /// (`LimitReplacements.notingForeign`), na mesma gravacao, sem virar "criada" desta. `seAinda`: a gravacao so sai com o
+    /// registro gravado ainda passando nela (e a carteira dele a escolhida); senao nada muda. Sem trava nenhuma dentro.
     @discardableResult
-    static func esquecerTroca(antiga: String, novas: [String] = [], motivo: String? = nil, estado: RenewOldOrderState? = nil) -> Bool {
+    static func esquecerTroca(antiga: String, novas: [String] = [], motivo: String? = nil, estado: RenewOldOrderState? = nil,
+                              estranhas: [String] = [], seAinda: ((LimitRenewal) -> Bool)? = nil) -> Bool {
         trava.withLock { trocasProntas.removeAll { $0.replacement?.oldOrderID == antiga } }
         do {
             try Sessao.shared.alterar { metadata in
                 guard let lista = metadata.limitRenewals else { return }
                 let registro = lista.first { $0.replacement?.oldOrderID.lowercased() == antiga.lowercased() }
+                if let seAinda {
+                    guard let registro, registro.walletID == metadata.selectedWalletID, seAinda(registro) else { throw MudouAntes() }
+                }
                 metadata.limitRenewals = LimitReplacements.finishing(oldOrderID: antiga, newIDs: novas, in: lista)
+                if !estranhas.isEmpty, let registro {
+                    metadata.limitRenewals = LimitReplacements.notingForeign(estranhas, wallet: registro.walletID,
+                                                                             in: metadata.limitRenewals ?? [])
+                }
                 if let motivo, let registro { anotarSolta(registro, motivo: motivo, estado: estado, em: &metadata) }
             }
         } catch {
@@ -863,24 +877,35 @@ enum Renovacoes {
 
     /// I5: so a troca presa da ultima leitura, ainda gravada igual (nenhuma tentativa nova depois) e ainda passada de um dia. O
     /// registro local sai, com o cartao que diz o que conferir; nada e enviado.
+    /// I-f da auditoria 7 (como o `discardStuck` do iOS): nunca travado, nunca com a troca nas maos do lote (`emLote`) ou de uma
+    /// tela de troca (`Troca.antigasEmCurso`), so da carteira escolhida; o registro gravado igual e conferido DENTRO da gravacao.
+    /// I-e: os ids tentados ficam nos outros registros da carteira como de outra troca (`estranhas`).
     private static func desistirDaPresa(_ id: String) {
-        guard let presa = trava.withLock({ trocasPresas.first { $0.orderID == id } }), let troca = presa.replacement,
-              (Sessao.shared.metadata.limitRenewals ?? []).first(where: { $0.orderID == id }) == presa,
+        guard Sessao.shared.fase == .unlocked,
+              let presa = trava.withLock({ trocasPresas.first { $0.orderID == id } }), let troca = presa.replacement,
+              presa.walletID == Sessao.shared.metadata.selectedWalletID,
+              !noLote(troca.oldOrderID), !Troca.antigasEmCurso().contains(troca.oldOrderID.lowercased()),
               Date().timeIntervalSince(troca.attemptedAt ?? troca.savedAt) > esperaParaDesistir else { return }
-        if esquecerTroca(antiga: troca.oldOrderID, motivo: avisoDaPresa, estado: .cancelled) {
+        if esquecerTroca(antiga: troca.oldOrderID, motivo: avisoDaPresa, estado: .cancelled, estranhas: troca.attemptedOrderIDs ?? [],
+                         seAinda: { $0 == presa }) {
             trava.withLock { trocasPresas.removeAll { $0.orderID == id } }
         }
     }
 
-    /// I5: a troca presa da carteira escolhida (uma por vez), fora das adiadas e das que a tela do lote cuida.
+    /// I5: a troca presa da carteira escolhida (uma por vez), fora das adiadas e das que a tela do lote cuida. I-f: so a que
+    /// ainda esta gravada igual (uma tentativa nova depois da leitura nunca vira "Desistir").
     static func perguntaDaPresa() -> PerguntaDaTroca? {
-        let dona = Sessao.shared.metadata.selectedWalletID
-        guard let presa = trava.withLock({ () -> LimitRenewal? in
-            trocasPresas.first { registro in
+        let metadata = Sessao.shared.metadata
+        let dona = metadata.selectedWalletID
+        let gravadas = metadata.limitRenewals ?? []
+        let candidatas = trava.withLock {
+            trocasPresas.filter { registro in
                 registro.walletID == dona && (marca(registro.orderID).map { !trocasAdiadas.contains($0) } ?? true)
                     && emLote[registro.replacement?.oldOrderID.lowercased() ?? ""] == nil
             }
-        }) else { return nil }
+        }
+        guard let presa = candidatas.first(where: { registro in gravadas.first { $0.orderID == registro.orderID } == registro })
+        else { return nil }
         return PerguntaDaTroca(id: presa.orderID, titulo: Textos.t("A ordem nova não foi confirmada"),
                                texto: linhaDaTroca(presa) + "\n\n"
                                    + Textos.t("Faz mais de um dia que a rede não responde se a ordem nova foi criada."),

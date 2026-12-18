@@ -2029,7 +2029,8 @@ final class IntervaloDaTroca: @unchecked Sendable {
             }
         }
         guard !ocupados.isEmpty else { return intervalo }
-        let resta = comeco.addingTimeInterval(Self.teto).timeIntervalSince(agora)
+        // I-l da auditoria 7: o que falta do `teto` nunca passa do `teto` (o relogio que volta nao estica a espera).
+        let resta = min(Self.teto, comeco.addingTimeInterval(Self.teto).timeIntervalSince(agora))
         if resta > 0 { return min(Self.passo, resta) }
         // L2 e F2: o teto venceu por estes trabalhos. As proximas esperas nao contam mais ESTES no ar, so o intervalo.
         for vez in ocupados { noAr[vez]?.dispensado = true }
@@ -2054,12 +2055,15 @@ final class IntervaloDaTroca: @unchecked Sendable {
     /// licenca em toda saida.
     /// L1 da auditoria de 17/12/2026: a conta do que falta e a anotacao na mesma trava (duas carteiras nao passam juntas).
     func licenca(id: UUID, silenciosa daVez: Bool, enquanto: () -> Bool) async -> Licenca? {
-        let comeco = Date()
+        var comeco = Date()
         while true {
             // L3 (17/12/2026): a tarefa cancelada sai (o `Task.sleep` cancelado volta na hora, e o laco girava sem parar).
             guard !Task.isCancelled, enquanto() else { return nil }
             let (licenca, espera) = trava.withLock { () -> (Licenca?, TimeInterval) in
-                let espera = falta(id, silenciosa: daVez, desde: comeco, agora: Date())
+                let agora = Date()
+                // I-l da auditoria 7: o relogio voltou para antes do comeco da espera: o `teto` conta de agora (nunca mais curto).
+                if agora < comeco { comeco = agora }
+                let espera = falta(id, silenciosa: daVez, desde: comeco, agora: agora)
                 return espera > 0 ? (nil, espera) : (anotar(id, silenciosa: daVez), 0)
             }
             if let licenca { return licenca }
