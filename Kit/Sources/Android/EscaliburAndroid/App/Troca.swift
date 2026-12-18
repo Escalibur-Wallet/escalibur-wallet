@@ -1485,7 +1485,8 @@ final class Troca: @unchecked Sendable {
     /// com passphrase, por exemplo) ou o app travado, NADA mais da montagem sai (a poda, a conferencia, as provas do cancelamento,
     /// o plano levariam o endereco de uma junto com a ordem da outra): a revisao fica com o aviso e o "Tentar de novo", que monta
     /// na volta para a carteira da ordem. Conferido no comeco e depois de CADA espera da montagem (`donaAberta`), e as esperas
-    /// longas (as provas do cancelamento, de 13 a 40 minutos) correm com uma vigia que as para (`enquantoDona`).
+    /// longas do Kit (as provas do cancelamento, de 13 a 40 minutos, e a confirmacao do cancelamento) conferem antes de cada
+    /// pergunta a rede (`stillWanted`, Kit 3b0c1aa0, com `aindaQuerida`).
     private struct ForaDaDona: Error {}
 
     /// Chamar com a trava.
@@ -1527,23 +1528,13 @@ final class Troca: @unchecked Sendable {
         guard donaAberta(numero) else { throw ForaDaDona() }
     }
 
-    /// A espera longa da edicao com uma vigia: a carteira da ordem deixa de estar aberta, a espera e cancelada (o `Task.sleep`
-    /// dela para entre as leituras) e sai `ForaDaDona`. Fora da edicao, so a espera.
-    private func enquantoDona<T: Sendable>(_ trabalho: @escaping @Sendable () async throws -> T) async throws -> T {
-        guard trava.withLock({ cancelou || cancelarAntes != nil }) else { return try await trabalho() }
-        return try await withThrowingTaskGroup(of: T.self) { grupo in
-            grupo.addTask { try await trabalho() }
-            grupo.addTask { [weak self] in
-                while !Task.isCancelled {
-                    try await Task.sleep(nanoseconds: 1_000_000_000)
-                    guard let self else { break }
-                    if self.trava.withLock({ self.edicaoLonge }) { throw ForaDaDona() }
-                }
-                throw CancellationError()
-            }
-            defer { grupo.cancelAll() }
-            guard let primeiro = try await grupo.next() else { throw ForaDaDona() }
-            return primeiro
+    /// O `stillWanted` das esperas do cancelamento (`CancellationWait`, Kit 3b0c1aa0): falso com a carteira da edicao longe (outra
+    /// escolhida, ou travado), e a espera para antes da proxima pergunta a rede. Le a trava so pelo tempo da leitura (nunca
+    /// atravessa um await, nem e chamado com ela). Fora da edicao, sempre verdadeiro.
+    private var aindaQuerida: @Sendable () async -> Bool {
+        { [weak self] in
+            guard let self else { return false }
+            return self.trava.withLock { !self.edicaoLonge }
         }
     }
 
@@ -1755,7 +1746,7 @@ final class Troca: @unchecked Sendable {
                     // duas provas (a da 1inch e a da CoW) rodam na etapa 2, depois dos dois cancelamentos, antes da ordem nova.
                     let referencia = Self.referenciaDoCancelamento(hash: gemea.oneInchHash, enviados: trava.withLock { cancelamentosEnviados })
                     if let transacao = referencia?.transaction, referencia?.proved != true {
-                        _ = try await enquantoDona { await CancellationWait.untilConfirmed(transacao, chain: rede) }
+                        _ = await CancellationWait.untilConfirmed(transacao, chain: rede, stillWanted: aindaQuerida)
                         try exigirDona(numero)
                     }
                     // So conferencia (re-auditoria de 16/12/2026, N5): nada aqui grava a marca `proved`. O Android nao tem a
@@ -1811,8 +1802,14 @@ final class Troca: @unchecked Sendable {
             }
             agendarRenovacao(numero, plano: novo)
         } catch is ForaDaDona {
-            // A carteira da edicao saiu no meio: o aviso ja entrou (`donaAberta`); nada mais sai.
-            _ = donaAberta(numero)
+            // A carteira da edicao saiu no meio: o aviso ja entrou (`donaAberta`); nada mais sai. Se ela ja voltou (a espera parou
+            // e o dono voltou antes desta conferencia), a revisao fica com o "Tentar de novo", e nao parada em "montando".
+            if donaAberta(numero) {
+                trava.withLock {
+                    guard rodada == numero, etapa == .montando else { return }
+                    falhou(Textos.t("Não foi possível montar agora. Tente de novo."))
+                }
+            }
         } catch {
             // A fila a frente da rede nao e apagada aqui: a poda de antes do plano ja tira, no prazo dela, a transacao que a rede
             // descartou. Apagar tudo numa leitura so (dois nos atrasados logo depois de uma confirmacao) fazia o plano seguinte reusar
@@ -2081,7 +2078,10 @@ final class Troca: @unchecked Sendable {
             trava.withLock { esperandoDefinitivo = false }
             avisar()
         }
-        let provadaAgora = try await enquantoDona { try await CancellationWait.untilOneInchClosed(motor, account: conta, slot: faixa, cancel: cancelamento, waiting: { [weak self] in
+        let provadaAgora: Bool
+        do {
+          provadaAgora = try await CancellationWait.untilOneInchClosed(motor, account: conta, slot: faixa, cancel: cancelamento,
+                                                                       waiting: { [weak self] in
             guard let self else { return }
             let ainda = self.trava.withLock { () -> Bool in
                 guard self.rodada == numero, self.etapa == .montando else { return false }
@@ -2089,7 +2089,11 @@ final class Troca: @unchecked Sendable {
                 return true
             }
             if ainda { self.avisar() }
-        }) }
+          }, stillWanted: aindaQuerida)
+        } catch is CancellationError {
+            // A carteira da edicao saiu (`aindaQuerida` falso): a montagem para com o aviso.
+            throw ForaDaDona()
+        }
         if provadaAgora, let cancelamento {
             do {
                 try Self.anotarProvaUmInch(hash: cancelamento.hashText)
@@ -2109,8 +2113,10 @@ final class Troca: @unchecked Sendable {
             trava.withLock { esperandoDefinitivoCoW = false }
             avisar()
         }
-        let provadaAgora = try await enquantoDona { try await CancellationWait.untilCoWCancelled(motor, account: conta, cancel: cancelamento,
-                                                                                                 shownSold: vendido, waiting: { [weak self] in
+        let provadaAgora: Bool
+        do {
+          provadaAgora = try await CancellationWait.untilCoWCancelled(motor, account: conta, cancel: cancelamento, shownSold: vendido,
+                                                                      waiting: { [weak self] in
             guard let self else { return }
             let ainda = self.trava.withLock { () -> Bool in
                 guard self.rodada == numero, self.etapa == .montando else { return false }
@@ -2118,7 +2124,10 @@ final class Troca: @unchecked Sendable {
                 return true
             }
             if ainda { self.avisar() }
-        }) }
+          }, stillWanted: aindaQuerida)
+        } catch is CancellationError {
+            throw ForaDaDona()
+        }
         if provadaAgora, let cancelamento {
             let uid = cancelamento.uidText
             Sessao.shared.alterarOuDepois { metadata in
@@ -2581,7 +2590,9 @@ final class Troca: @unchecked Sendable {
                 }
                 avisar()
                 if let transacao = espera {
-                    switch await CancellationWait.untilConfirmed(transacao, chain: plano.chain) {
+                    // M3 (Kit 3b0c1aa0): com a carteira da ordem longe, a espera para antes da proxima pergunta (`.timedOut`), a
+                    // tela fica no incerto com os mesmos bytes, e o acompanhar na volta a ela segue a etapa 2.
+                    switch await CancellationWait.untilConfirmed(transacao, chain: plano.chain, stillWanted: aindaQuerida) {
                     case .confirmed: break
                     case .failed(let motivo):
                         // A transacao do cancelamento falhou: a ordem antiga continua aberta, e nada novo e montado.
@@ -2614,11 +2625,11 @@ final class Troca: @unchecked Sendable {
                         let dona = plano.walletID
                         Task {
                             // M3 (17/12/2026): a espera conta como trafego da carteira da ordem e para quando ela deixa de estar
-                            // aberta (`enquantoDona`); a etapa 2 fica para o "Enviar de novo" ou para a retomada pelo registro.
+                            // aberta (`stillWanted`); a etapa 2 fica para o acompanhar na volta, o "Enviar de novo" ou a retomada.
                             let contada = IntervaloDaTroca.shared.contar(carteira: dona)
                             defer { IntervaloDaTroca.shared.terminou(contada) }
                             guard trava.withLock({ !edicaoLonge }),
-                                  case .confirmed? = try? await enquantoDona({ await CancellationWait.untilConfirmed(transacao, chain: rede) }),
+                                  case .confirmed = await CancellationWait.untilConfirmed(transacao, chain: rede, stillWanted: aindaQuerida),
                                   trava.withLock({ rodada == numero && etapa == .incerta && !cancelou && !edicaoLonge }) else { return }
                             await continuarEdicao(numero, de: [.incerta])
                         }
