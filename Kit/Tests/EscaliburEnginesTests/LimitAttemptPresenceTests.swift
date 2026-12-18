@@ -33,6 +33,94 @@ struct LimitAttemptPresenceTests {
         #expect(LimitAttemptTransaction.combine([.absent, .exists]) == .exists)
         #expect(LimitAttemptTransaction.combine([.absent, .unknown]) == .unknown)
         #expect(LimitAttemptTransaction.combine([.absent, .absent]) == .absent)
+        // F5: o formato novo (com o `Sequence`) e o de antes (sem ele) sao lidos; o de antes fica igual.
+        let withSequence = try #require(LimitAttemptTransaction(chainID: "xrpl", hash: Self.hashA, bound: 77, sequence: 568_912))
+        #expect(withSequence.id == "tx:xrpl:\(Self.hashA):77:568912")
+        #expect(LimitAttemptTransaction(id: withSequence.id) == withSequence)
+        #expect(LimitAttemptTransaction(id: "tx:xrpl:\(Self.hashA):77")?.sequence == nil)
+        #expect(LimitAttemptTransaction(id: "tx:xrpl:\(Self.hashA):77:x") == nil)
+        #expect(LimitAttemptTransaction(id: "tx:xrpl:\(Self.hashA):77:0") == nil)
+        #expect(LimitAttemptTransaction(id: "tx:xrpl:\(Self.hashA):77:1:2") == nil)
+    }
+
+    /// F5: a rede de mentira com o dono de historico podado: o `tx` do clio diz "nao achada, busca completa", o do rippled
+    /// (podado) so "nao achada", para sempre. `landed`: o hash que o clio mostra validado. `clioSequence`: o `Sequence` que o
+    /// clio da para a conta (nil: o gravado, igual ao do rippled).
+    static func pruned(landed: String? = nil, clioSequence: UInt32? = nil) throws -> FakeRPC {
+        let fake = try N.fake()
+        let expired = try EngineFixture.data("xrpl", "tx-nao-achado.json")
+        let validated = try EngineFixture.data("xrpl", "tx-validado.json")
+        fake.on("tx") { host, params in
+            if host.hasPrefix("clio") {
+                return params["transaction"] as? String == landed ? validated : expired
+            }
+            return Data(#"{"result":{"error":"txnNotFound","status":"error"}}"#.utf8)
+        }
+        if let clioSequence {
+            let rippled = try EngineFixture.data("xrpl", "account_info-dono-rippled.json")
+            let clio = String(decoding: try EngineFixture.data("xrpl", "account_info-dono-clio.json"), as: UTF8.self)
+                .replacingOccurrences(of: "\"Sequence\":\(N.ownerSequence)", with: "\"Sequence\":\(clioSequence)")
+            fake.on("account_info") { host, params in
+                guard params["account"] as? String == N.owner else { return nil }
+                return host.hasPrefix("clio") ? Data(clio.utf8) : rippled
+            }
+        }
+        return fake
+    }
+
+    @Test("F5: XRP Ledger com um dono de historico podado: a conta num ledger validado depois do LastLedgerSequence prova a ausencia")
+    func xrplAbsenceBySequence() async throws {
+        let account = TestAccounts.xrpl
+        #expect(account.address == N.owner)
+        let before = N.ledger - 10
+        // Nunca entrou, com o dono podado: o `Sequence` da conta (568912) ainda nao passou do da transacao. Nao existe.
+        let neverLanded = try #require(LimitAttemptTransaction(chainID: "xrpl", hash: Self.hashA, bound: UInt64(before), sequence: N.ownerSequence))
+        let engine = try X.engine(try Self.pruned())
+        #expect(await engine.orderPresence(ids: [neverLanded.id], account: account, oneInchRecords: []) == .absent)
+        // O mesmo, com o `Sequence` da transacao acima do da conta (o numero nunca foi usado): nao existe.
+        let ahead = try #require(LimitAttemptTransaction(chainID: "xrpl", hash: Self.hashA, bound: UInt64(before), sequence: N.ownerSequence + 3))
+        #expect(await engine.orderPresence(ids: [ahead.id], account: account, oneInchRecords: []) == .absent)
+        // O id de antes (sem o `Sequence`), na mesma rede: como antes, nao se sabe.
+        let old = try #require(LimitAttemptTransaction(chainID: "xrpl", hash: Self.hashA, bound: UInt64(before)))
+        #expect(await engine.orderPresence(ids: [old.id], account: account, oneInchRecords: []) == .unknown)
+        // Entrou: o dono com historico a mostra validada (o podado nao), e a resposta e "existe", nunca a ausencia.
+        let landed = try #require(LimitAttemptTransaction(chainID: "xrpl", hash: N.validatedTx, bound: UInt64(N.ledger), sequence: N.ownerSequence - 1))
+        let landedEngine = try X.engine(try Self.pruned(landed: N.validatedTx))
+        #expect(await landedEngine.orderPresence(ids: [landed.id], account: account, oneInchRecords: []) != .absent)
+        let fullHistory = try X.engine(try N.fake())
+        #expect(await fullHistory.orderPresence(ids: [landed.id], account: account, oneInchRecords: []) == .exists)
+        // O `Sequence` da transacao ja foi consumido (por esta ou por outra) e nenhum historico responde: nada se conclui.
+        let consumed = try #require(LimitAttemptTransaction(chainID: "xrpl", hash: Self.hashA, bound: UInt64(before), sequence: N.ownerSequence - 1))
+        #expect(await engine.orderPresence(ids: [consumed.id], account: account, oneInchRecords: []) == .unknown)
+        // O ledger validado ainda nao passou do LastLedgerSequence: a transacao ainda pode entrar.
+        let open = try #require(LimitAttemptTransaction(chainID: "xrpl", hash: Self.hashA, bound: UInt64(N.ledger), sequence: N.ownerSequence))
+        #expect(await engine.orderPresence(ids: [open.id], account: account, oneInchRecords: []) == .unknown)
+        let later = try #require(LimitAttemptTransaction(chainID: "xrpl", hash: Self.hashA, bound: UInt64(N.ledger + 5), sequence: N.ownerSequence))
+        #expect(await engine.orderPresence(ids: [later.id], account: account, oneInchRecords: []) == .unknown)
+        // Os dois donos discordam do `Sequence` no mesmo ledger: nada se conclui.
+        let split = try X.engine(try Self.pruned(clioSequence: N.ownerSequence + 1))
+        #expect(await split.orderPresence(ids: [neverLanded.id], account: account, oneInchRecords: []) == .unknown)
+        // A conta sem leitura (nenhum dono responde `account_info`): nada se conclui.
+        let silent = try Self.pruned()
+        silent.on("account_info") { _, _ in nil }
+        let unread = try X.engine(silent)
+        #expect(await unread.orderPresence(ids: [neverLanded.id], account: account, oneInchRecords: []) == .unknown)
+    }
+
+    @Test("F5: a prova pelo Sequence so com ledger validado depois do limite, os dois donos iguais e a conta sem ter passado do numero")
+    func sequenceProofRules() {
+        func state(_ readings: [UInt32], ledger: UInt32?) -> XRPLAccountState {
+            XRPLAccountState(address: N.owner, sequenceReadings: readings, balance: 1, ownerCount: 0, ledgerIndex: ledger)
+        }
+        typealias E = XRPLTradeEngine
+        #expect(E.sequenceProof(transactionSequence: 10, lastLedgerSequence: 100, account: state([10, 10], ledger: 101)) == .absent)
+        #expect(E.sequenceProof(transactionSequence: 10, lastLedgerSequence: 100, account: state([9, 9], ledger: 101)) == .absent)
+        #expect(E.sequenceProof(transactionSequence: 10, lastLedgerSequence: 100, account: state([11, 11], ledger: 101)) == .unknown)
+        #expect(E.sequenceProof(transactionSequence: 10, lastLedgerSequence: 100, account: state([10, 10], ledger: 100)) == .unknown)
+        #expect(E.sequenceProof(transactionSequence: 10, lastLedgerSequence: 100, account: state([10, 10], ledger: nil)) == .unknown)
+        #expect(E.sequenceProof(transactionSequence: 10, lastLedgerSequence: 100, account: state([10], ledger: 101)) == .unknown)
+        #expect(E.sequenceProof(transactionSequence: 10, lastLedgerSequence: 100, account: state([10, 11], ledger: 101)) == .unknown)
+        #expect(E.sequenceProof(transactionSequence: 10, lastLedgerSequence: 100, account: nil) == .unknown)
     }
 
     @Test("XRP Ledger: a tentativa e o hash do OfferCreate assinado (depois da linha de confianca), com o LastLedgerSequence dele")
@@ -45,7 +133,9 @@ struct LimitAttemptPresenceTests {
         #expect(signed.count == 2)
         let ids = LimitRenewal.attemptIDs(plan: plan, signed: signed)
         let offer = try #require(plan.transactions.last as? XRPLTransaction)
-        #expect(ids == ["tx:xrpl:\(signed[1].id.lowercased()):\(offer.lastLedgerSequence)"])
+        // F5 (18/12/2026): o formato novo leva o `Sequence` da conta na transacao.
+        #expect(ids == ["tx:xrpl:\(signed[1].id.lowercased()):\(offer.lastLedgerSequence):\(offer.sequence)"])
+        #expect(LimitAttemptTransaction(id: ids[0])?.sequence == offer.sequence)
         #expect(LimitRenewal.attemptIDsRequired(plan, signed: signed))
         // As assinadas que nao conferem com o plano: nada (e quem chama nao envia).
         #expect(LimitRenewal.attemptIDs(plan: plan, signed: [signed[1]]).isEmpty)

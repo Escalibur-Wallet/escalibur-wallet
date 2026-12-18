@@ -247,7 +247,10 @@ public struct LimitRenewal: Codable, Equatable, Hashable, Identifiable, Sendable
                       return true
                   }),
                   let offer = plan.transactions[index] as? XRPLTransaction,
-                  let attempt = LimitAttemptTransaction(chainID: Chain.xrpl.id, hash: signed[index].id, bound: UInt64(offer.lastLedgerSequence))
+                  // F5 (18/12/2026): com o `Sequence` da conta, para a prova de ausencia sem historico. As transacoes do app nunca
+                  // usam Ticket (`XRPLTransaction` sempre grava `Sequence` maior que zero, e nao tem o campo `TicketSequence`).
+                  let attempt = LimitAttemptTransaction(chainID: Chain.xrpl.id, hash: signed[index].id, bound: UInt64(offer.lastLedgerSequence),
+                                                        sequence: offer.sequence)
             else { return [] }
             return [attempt.id]
         }
@@ -938,31 +941,49 @@ extension LimitReplacements {
 /// `Replacement.attemptedOrderIDs` como os ids da EVM: `tx:<rede>:<hash em hex minusculo>:<limite>`. O limite e o ultimo
 /// momento em que a transacao ainda pode entrar: o `LastLedgerSequence` no XRP Ledger, o `maxTime` (segundos Unix) na Stellar.
 /// Nunca e confundido com o id de uma ordem aberta (as do XRP Ledger e da Stellar sao numeros; as da EVM, hex com `0x`).
+///
+/// Auditoria de 18/12/2026, F5: no XRP Ledger o id leva tambem o `Sequence` da conta na transacao
+/// (`tx:xrpl:<hash>:<LastLedgerSequence>:<Sequence>`), de onde a ausencia se prova sem historico: num ledger validado depois do
+/// `LastLedgerSequence`, a conta ainda com `Sequence` menor ou igual ao da transacao nunca a aplicou, e ela nao entra mais
+/// (`XRPLTradeEngine.orderPresence`). O id de antes (sem o `Sequence`) continua lido, e se comporta como antes.
 public struct LimitAttemptTransaction: Sendable, Equatable, Hashable {
     public let chainID: String
     /// O hash da transacao, em hex minusculo, sem `0x`.
     public let hash: String
     public let bound: UInt64
+    /// F5: o `Sequence` da conta na transacao (so no XRP Ledger); nil no id de antes e na Stellar.
+    public let sequence: UInt32?
 
     static let prefix = "tx:"
 
-    public init?(chainID: String, hash: String, bound: UInt64) {
+    public init?(chainID: String, hash: String, bound: UInt64, sequence: UInt32? = nil) {
         let clean = (hash.hasPrefix("0x") ? String(hash.dropFirst(2)) : hash).lowercased()
-        guard !chainID.isEmpty, !chainID.contains(":"), clean.count == 64, Hex.decode(clean)?.count == 32, bound > 0 else { return nil }
+        guard !chainID.isEmpty, !chainID.contains(":"), clean.count == 64, Hex.decode(clean)?.count == 32, bound > 0,
+              sequence.map({ $0 > 0 }) ?? true else { return nil }
         self.chainID = chainID
         self.hash = clean
         self.bound = bound
+        self.sequence = sequence
     }
 
-    /// Le o id gravado; nil para qualquer outro id (o da EVM, o de uma ordem aberta).
+    /// Le o id gravado; nil para qualquer outro id (o da EVM, o de uma ordem aberta). Tres partes depois de `tx:` (o de antes) ou
+    /// quatro (com o `Sequence`, F5).
     public init?(id: String) {
         guard id.hasPrefix(Self.prefix) else { return nil }
         let parts = id.dropFirst(Self.prefix.count).split(separator: ":", omittingEmptySubsequences: false)
-        guard parts.count == 3, let bound = UInt64(parts[2]) else { return nil }
-        self.init(chainID: String(parts[0]), hash: String(parts[1]), bound: bound)
+        guard parts.count == 3 || parts.count == 4, let bound = UInt64(parts[2]) else { return nil }
+        var sequence: UInt32?
+        if parts.count == 4 {
+            guard let read = UInt32(parts[3]) else { return nil }
+            sequence = read
+        }
+        self.init(chainID: String(parts[0]), hash: String(parts[1]), bound: bound, sequence: sequence)
     }
 
-    public var id: String { "\(Self.prefix)\(chainID):\(hash):\(bound)" }
+    public var id: String {
+        let base = "\(Self.prefix)\(chainID):\(hash):\(bound)"
+        return sequence.map { base + ":\($0)" } ?? base
+    }
 
     /// As tentativas desta rede entre os ids; nil se algum id nao for uma tentativa desta rede (nada a provar por aqui).
     public static func all(_ ids: [String], chainID: String) -> [LimitAttemptTransaction]? {

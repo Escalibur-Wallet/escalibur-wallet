@@ -15,6 +15,8 @@ enum XRPLTestNetwork {
     static let missing = "rrrrrrrrrrrrrrrrrrrrrhoLvTp"
     static let ledger: UInt32 = 107_244_179
     static let validatedTx = "692B5317FE8FB841C8F3F1EBA99E9F525191055F4F107F01876F8C62ECE83D0E"
+    /// O `Sequence` do dono nas gravacoes `account_info-dono-*` (F5, 18/12/2026).
+    static let ownerSequence: UInt32 = 568_912
     static let accounts = [owner: "dono", exchange: "exchange", plain: "comum", missing: "inexistente"]
 
     static let providers = [

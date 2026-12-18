@@ -318,18 +318,44 @@ struct XRPLTradeEngine: TradeEngine {
     /// achada com a busca completa ate o `LastLedgerSequence` dita por todos os donos (depois dele ela nao entra mais):
     /// `.absent`. O resto (pendente, nao achada ainda, sem resposta, fontes discordando): `.unknown`, que nunca vira "criar de
     /// novo".
+    ///
+    /// Auditoria de 18/12/2026, F5: o "nao achada com a busca completa" precisa de todos os donos, e o dono que guarda pouco
+    /// historico (`Endpoints.xrplPrunedHistory`, a Ankr com umas duas semanas) responde so `txnNotFound` para sempre: a tentativa
+    /// ficava "sem resposta" para sempre. Com o `Sequence` no id (o formato novo), a ausencia tambem se prova sem historico pela
+    /// conta (`sequenceProof`). O id de antes, sem o `Sequence`, segue exatamente como era.
     func orderPresence(ids: [String], account: DerivedAccount, oneInchRecords: [OneInchOrderRecord]) async -> OrderPresence {
         guard let attempts = LimitAttemptTransaction.all(ids, chainID: Chain.xrpl.id) else { return .unknown }
         var readings: [OrderPresence] = []
+        // A conta, lida uma vez para todas as tentativas com `Sequence` (e so se alguma precisar).
+        var accountRead: XRPLAccountState??
         for attempt in attempts {
             guard let last = UInt32(exactly: attempt.bound) else { return .unknown }
             switch try? await reader.status(of: attempt.hash.uppercased(), lastLedgerSequence: last) {
             case .confirmed?: return .exists
             case .failed?: readings.append(.absent)
-            default: readings.append(.unknown)
+            default:
+                guard let sequence = attempt.sequence else {
+                    readings.append(.unknown)
+                    continue
+                }
+                if accountRead == nil { accountRead = .some(try? await reader.accountState(address: account.address)) }
+                readings.append(Self.sequenceProof(transactionSequence: sequence, lastLedgerSequence: last, account: accountRead ?? nil))
             }
         }
         return LimitAttemptTransaction.combine(readings)
+    }
+
+    /// F5: a transacao de `Sequence` S e `LastLedgerSequence` L nunca entrou e nao entra mais quando, num ledger VALIDADO depois
+    /// de L, a conta ainda tem `Sequence` menor ou igual a S: toda transacao aplicada (tambem a que falha com tec) consome o
+    /// `Sequence` dela, e depois de L ela nao pode mais ser aplicada. A conta vem do quorum de sempre das leituras de conta
+    /// (`XRPLReader.accountState`: dois donos diferentes no mesmo ledger validado, fixado pelas pontas validadas), e os dois
+    /// `Sequence` lidos tem de ser iguais. `Sequence` da conta maior que S: alguma transacao usou esse numero (pode ter sido esta),
+    /// e nada se conclui daqui. Sem a leitura, com o ledger ainda nao depois de L, ou com os donos discordando: `.unknown`.
+    static func sequenceProof(transactionSequence: UInt32, lastLedgerSequence: UInt32, account: XRPLAccountState?) -> OrderPresence {
+        guard let account, let ledger = account.ledgerIndex, ledger > lastLedgerSequence, account.sequenceReadings.count >= 2,
+              let read = account.sequenceReadings.first, account.sequenceReadings.allSatisfy({ $0 == read })
+        else { return .unknown }
+        return read <= transactionSequence ? .absent : .unknown
     }
 
     /// Transmite na ordem do plano. A proxima so sai se a anterior foi aceita pelo
