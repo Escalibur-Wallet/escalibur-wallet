@@ -1412,7 +1412,7 @@ private fun ColumnScope.EtapaDoStatus(controle: ControleDoEnvio, r: RetratoDoEnv
             Text(r.linhaDoEnvio, style = estilo(Tipo.corpo), color = Paleta.tintaSuave, textAlign = TextAlign.Center, modifier = Modifier.padding(top = Espaco.xs))
             // Confirmado, nada: a linha "confirmado na rede, com X confirmacoes" saiu (pedido do dono,
             // 23/10/2026). Antes de confirmar, quanto costuma levar.
-            if (resultado?.situacao != "confirmado") Row(Modifier.padding(top = Espaco.md), verticalAlignment = Alignment.CenterVertically,
+            if (resultado?.situacao != "confirmado" && !r.longe) Row(Modifier.padding(top = Espaco.md), verticalAlignment = Alignment.CenterVertically,
                                                          horizontalArrangement = Arrangement.spacedBy(Espaco.xs)) {
                 run {
                     Girando(Paleta.tintaSuave, 14.dp)

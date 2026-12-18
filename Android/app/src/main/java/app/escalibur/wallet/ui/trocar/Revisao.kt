@@ -245,7 +245,7 @@ private fun ColumnScope.SemResposta(r: RetratoDaTroca, frases: RetratoDaTroca.Fr
          else t("A resposta não chegou. Confira em Ordens abertas antes de criar outra: criar de novo pode deixar duas ordens iguais."),
          style = estilo(Tipo.corpo), color = Paleta.tintaSuave, modifier = Modifier.padding(top = Espaco.xs))
     Row(Modifier.padding(top = Espaco.md), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Espaco.xs)) {
-        Girando(Paleta.tintaSuave, 14.dp)
+        if (!r.longe) Girando(Paleta.tintaSuave, 14.dp)
         Text(r.progresso?.titulo ?: frases.enviando, style = estilo(Tipo.nota), color = Paleta.tintaSuave)
     }
     Spacer(Modifier.weight(1f))
@@ -583,7 +583,7 @@ private fun ColumnScope.Enviada(controle: ControleDaTroca, r: RetratoDaTroca, fr
                      style = estilo(Tipo.nota), color = Paleta.tintaApagada, textAlign = TextAlign.Center, modifier = Modifier.padding(top = Espaco.sm))
             }
         } else if (trocaImediata && resultado?.situacao != "confirmado") {
-            IndicadorDaTroca({ LogoDaTroca(r.revisaoVende) }, { LogoDaTroca(r.revisaoCompra) })
+            IndicadorDaTroca({ LogoDaTroca(r.revisaoVende) }, { LogoDaTroca(r.revisaoCompra) }, parado = r.longe)
             Text(t("Troca enviada"), style = estilo(Tipo.titulo), color = Paleta.tinta, modifier = Modifier.padding(top = Espaco.lg))
             Text(t("Esperando a rede confirmar. Pode fechar: a Atividade mostra o resultado."), style = estilo(Tipo.corpo), color = Paleta.tintaSuave,
                  textAlign = TextAlign.Center, modifier = Modifier.padding(top = Espaco.xs))

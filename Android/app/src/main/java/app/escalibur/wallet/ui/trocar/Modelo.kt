@@ -65,6 +65,8 @@ class RetratoDaTroca(json: JSONObject) {
     val carteira: String? = e.opcional("carteira")
     /** L-2: a carteira do plano montado (a do resultado), que pode nao ser a escolhida agora. */
     val carteiraDoPlano: String? = e.opcional("carteiraDoPlano")
+    /** M3 (17/12/2026): a carteira do plano nao esta aberta. O nucleo nao le o andamento; a tela fica parada no ultimo estado. */
+    val longe: Boolean = e.optBoolean("longe")
     val observa: Boolean = e.getBoolean("observa")
     /** "agora" ou "limite". */
     val modo: String = e.getString("modo")
@@ -439,11 +441,34 @@ class ControleDaTroca(val alvo: String) {
                     // lista de ordens; a edicao parada depois do cancelamento fica suspensa e volta pela lista). Incerta: fica, com os
                     // bytes do "Enviar de novo", e a revisao volta assim que o app estiver destravado com a carteira do plano
                     // escolhida. Antes ela ficava no nucleo sem tela nenhuma, e a troca critica prendia o toque nas notificacoes.
+                    // L5 (17/12/2026): a cada volta, o que o nucleo tem agora. A espera para (e a troca sai) quando outra troca tomou o
+                    // alvo, quando ela saiu do incerto, depois de apagar tudo, ou quando a carteira do plano foi removida; antes ela
+                    // girava para sempre neste escopo do processo e reabria com o retrato velho.
                     if (retrato?.etapa == "incerta" && carteiraDoPlano != null) {
-                        while (!(App.estado.fase == "unlocked" && App.estado.selecionada == carteiraDoPlano)) delay(2_000)
-                        mantida = false
-                        if (telasNaFrente == 0) reabrir()
-                        return@launch
+                        while (true) {
+                            delay(2_000)
+                            val estado = App.estado
+                            val agora = if (estado.fase == "onboarding") null else try {
+                                Api.objeto("troca.estado", JSONObject().put("alvo", alvo))
+                            } catch (erro: FalhaDoNucleo) {
+                                continue
+                            }
+                            val lido = agora?.let { runCatching { RetratoDaTroca(it) }.getOrNull() }
+                            if (agora != null && lido == null) continue
+                            val acabou = lido == null || (minha.isNotEmpty() && lido.instancia != minha) || lido.etapa != "incerta" ||
+                                (estado.fase == "unlocked" && estado.carteiras.none { it.id == carteiraDoPlano })
+                            if (acabou) {
+                                mantida = false
+                                if (telasNaFrente == 0) encerrar()
+                                return@launch
+                            }
+                            if (estado.fase == "unlocked" && estado.selecionada == carteiraDoPlano) {
+                                if (agora != null) aplicar(agora, minha)
+                                mantida = false
+                                if (telasNaFrente == 0) reabrir()
+                                return@launch
+                            }
+                        }
                     }
                     mantida = false
                     if (telasNaFrente == 0) encerrar()

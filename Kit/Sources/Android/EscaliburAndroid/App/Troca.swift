@@ -1479,35 +1479,83 @@ final class Troca: @unchecked Sendable {
         await montar(numero)
     }
 
-    private func montar(_ numero: Int) async {
-        // M1 da auditoria de 17/12/2026: na edicao (o cancelamento da antiga em curso ou feito), a carteira e a da ordem, e nao a
-        // escolhida. Com outra escolhida (a com passphrase, por exemplo) ou o app travado, NADA sai (a poda, a conferencia, as
-        // provas do cancelamento e o plano levariam o endereco de uma junto com a ordem da outra): a revisao fica com o aviso e o
-        // "Tentar de novo", que monta na volta para a carteira da ordem. Antes, travado na espera do cancelamento, a edicao ficava
-        // em "montando" para sempre (L4).
-        let preparo = trava.withLock { () -> (Operacao, WalletMeta)?? in
-            guard rodada == numero, etapa == .montando, let atual else { return nil }
-            guard cancelou || cancelarAntes != nil else { return carteira.map { (atual, $0) } }
-            let dona: UUID? = {
-                switch atual {
-                case .limite(let pedido): return pedido.walletID
-                case .troca(let pedido, _): return pedido.walletID
-                case .cancelar: return edicao?.carteira ?? carteiraID
+    // MARK: A carteira da edicao (M1 das auditorias de 17/12/2026)
+
+    /// Na edicao (o cancelamento da antiga em curso ou feito), a carteira e a da ordem, e nao a escolhida. Com outra escolhida (a
+    /// com passphrase, por exemplo) ou o app travado, NADA mais da montagem sai (a poda, a conferencia, as provas do cancelamento,
+    /// o plano levariam o endereco de uma junto com a ordem da outra): a revisao fica com o aviso e o "Tentar de novo", que monta
+    /// na volta para a carteira da ordem. Conferido no comeco e depois de CADA espera da montagem (`donaAberta`), e as esperas
+    /// longas (as provas do cancelamento, de 13 a 40 minutos) correm com uma vigia que as para (`enquantoDona`).
+    private struct ForaDaDona: Error {}
+
+    /// Chamar com a trava.
+    private func donaDaEdicao() -> UUID? {
+        switch atual {
+        case .limite(let pedido)?: return pedido.walletID
+        case .troca(let pedido, _)?: return pedido.walletID
+        case .cancelar?: return edicao?.carteira ?? carteiraID
+        case nil: return nil
+        }
+    }
+
+    /// Chamar com a trava. A edicao com a carteira da ordem fora (outra escolhida, ou travado).
+    private var edicaoLonge: Bool {
+        guard cancelou || cancelarAntes != nil else { return false }
+        guard Sessao.shared.fase == .unlocked, let dona = donaDaEdicao(), carteira?.id == dona else { return true }
+        return false
+    }
+
+    /// A montagem `numero` segue (fora da edicao, sempre). Com a carteira da edicao longe: o aviso entra (so nesta montagem,
+    /// ainda montando), a tela recebe, e false.
+    private func donaAberta(_ numero: Int) -> Bool {
+        let longe = trava.withLock { () -> Bool in
+            guard edicaoLonge else { return false }
+            if rodada == numero, etapa == .montando {
+                let nome = donaDaEdicao().flatMap { id in Sessao.shared.metadata.wallets.first { $0.id == id }?.name }
+                falhaDaMontagem = cancelou
+                    ? nome.map { preencher(Textos.t("Volte para a carteira %@ para criar a ordem nova."), $0) }
+                        ?? Textos.t("Volte para a carteira desta ordem para criar a ordem nova.")
+                    : Textos.t("Esta ordem é de outra carteira. Volte para ela para mudar a ordem.")
+            }
+            return true
+        }
+        if longe { avisar() }
+        return !longe
+    }
+
+    private func exigirDona(_ numero: Int) throws {
+        guard donaAberta(numero) else { throw ForaDaDona() }
+    }
+
+    /// A espera longa da edicao com uma vigia: a carteira da ordem deixa de estar aberta, a espera e cancelada (o `Task.sleep`
+    /// dela para entre as leituras) e sai `ForaDaDona`. Fora da edicao, so a espera.
+    private func enquantoDona<T: Sendable>(_ trabalho: @escaping @Sendable () async throws -> T) async throws -> T {
+        guard trava.withLock({ cancelou || cancelarAntes != nil }) else { return try await trabalho() }
+        return try await withThrowingTaskGroup(of: T.self) { grupo in
+            grupo.addTask { try await trabalho() }
+            grupo.addTask { [weak self] in
+                while !Task.isCancelled {
+                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                    guard let self else { break }
+                    if self.trava.withLock({ self.edicaoLonge }) { throw ForaDaDona() }
                 }
-            }()
-            if Sessao.shared.fase == .unlocked, let dona, let escolhida = carteira, escolhida.id == dona { return (atual, escolhida) }
-            let nome = dona.flatMap { id in Sessao.shared.metadata.wallets.first { $0.id == id }?.name }
-            falhaDaMontagem = cancelou
-                ? nome.map { preencher(Textos.t("Volte para a carteira %@ para criar a ordem nova."), $0) }
-                    ?? Textos.t("Volte para a carteira desta ordem para criar a ordem nova.")
-                : Textos.t("Esta ordem é de outra carteira. Volte para ela para mudar a ordem.")
-            return .some(nil)
+                throw CancellationError()
+            }
+            defer { grupo.cancelAll() }
+            guard let primeiro = try await grupo.next() else { throw ForaDaDona() }
+            return primeiro
         }
-        guard let preparo else { return }
-        guard let (operacao, carteira) = preparo else {
-            avisar()
-            return
+    }
+
+    private func montar(_ numero: Int) async {
+        let preparo = trava.withLock { () -> (Operacao, WalletMeta)? in
+            guard rodada == numero, etapa == .montando, let atual, !edicaoLonge else { return nil }
+            return carteira.map { (atual, $0) }
         }
+        // A edicao com a carteira da ordem fora: o aviso e o "Tentar de novo" (antes, travado na espera do cancelamento, a edicao
+        // ficava em "montando" para sempre).
+        guard donaAberta(numero) else { return }
+        guard let (operacao, carteira) = preparo else { return }
         let rede = operacao.rede
         guard let motor = TradeEngines.engine(for: rede), let conta = carteira.account(rede) else {
             trava.withLock { falhou(Textos.t("Esta carteira não tem conta nesta rede.")) }
@@ -1530,12 +1578,17 @@ final class Troca: @unchecked Sendable {
         // A fila de nonces EVM desta conta, sem o que a rede ja confirmou, entra no pedido: o
         // planejador sabe o que este aparelho ja transmitiu.
         await FilaDeNonces.podar(carteira: carteira.id, rede: rede, endereco: conta.address)
+        guard donaAberta(numero) else { return }
         // A fila e lida DEPOIS de cada espera, na hora de montar (revisao final de 08/12/2026, A1, como no iOS): a copia lida
         // antes da espera automatica saia velha quando a poda tirava, no meio da espera, uma transacao descartada, e o
         // planejador devolvia o nonce seguinte com um buraco (a transacao ficava presa e podia executar tarde).
         // `depoisDeEspera`: houve espera longa depois da ultima poda (a prova do cancelamento), e a fila e podada de novo.
-        func filaAgora(depoisDeEspera: Bool = false) async -> PendingNonceQueue? {
-            if depoisDeEspera { await FilaDeNonces.podar(carteira: carteira.id, rede: rede, endereco: conta.address) }
+        func filaAgora(depoisDeEspera: Bool = false) async throws -> PendingNonceQueue? {
+            if depoisDeEspera {
+                try exigirDona(numero)
+                await FilaDeNonces.podar(carteira: carteira.id, rede: rede, endereco: conta.address)
+                try exigirDona(numero)
+            }
             return FilaDeNonces.fila(Sessao.shared.metadata, carteira: carteira.id, rede: rede, endereco: conta.address)
         }
         // Uma transacao anterior desta conta que a rede ainda nao viu, ou que tira o mesmo ativo e ainda nao
@@ -1560,7 +1613,16 @@ final class Troca: @unchecked Sendable {
                 try? await Task.sleep(nanoseconds: Envio.passoDaFila)
                 guard trava.withLock({ rodada == numero && etapa == .montando }) else { break }
                 guard emEdicao || Sessao.shared.aindaNa(vezDaEspera) else { parou = true; break }
+                // Na edicao: so com a carteira da ordem aberta (M1).
+                guard donaAberta(numero) else {
+                    trava.withLock { conferindoFila = false }
+                    return
+                }
                 await FilaDeNonces.podar(carteira: carteira.id, rede: rede, endereco: conta.address, vez: emEdicao ? nil : vezDaEspera)
+                guard donaAberta(numero) else {
+                    trava.withLock { conferindoFila = false }
+                    return
+                }
                 if motivoDaFila() == nil { break }
             }
             trava.withLock { conferindoFila = false }
@@ -1592,7 +1654,7 @@ final class Troca: @unchecked Sendable {
             switch operacao {
             case .troca(let r, let cotada):
                 var pedido = TradeRequest(walletID: r.walletID, chain: r.chain, account: r.account, sell: r.sell, buy: r.buy,
-                                          amountIn: r.amountIn, slippageBasisPoints: r.slippageBasisPoints, nonceQueue: await filaAgora(),
+                                          amountIn: r.amountIn, slippageBasisPoints: r.slippageBasisPoints, nonceQueue: try await filaAgora(),
                                           inParts: r.inParts, acceptsUnanchored: r.acceptsUnanchored)
                 pedido.acceptedTransferFeeBps = r.acceptedTransferFeeBps
                 pedido.acceptedBelowMarketBps = r.acceptedBelowMarketBps
@@ -1617,9 +1679,11 @@ final class Troca: @unchecked Sendable {
                     guard faixaUmInch != nil else { throw SendEngineError.message(DualLimitTexts.oldOneInchUnknown) }
                 }
                 if let faixa = faixaUmInch {
+                    try exigirDona(numero)
                     if try await conferirUmInchEncerrada(motor, conta: conta, faixa: faixa, cancelamento: cancelamentoUmInch, numero: numero) {
                         cancelamentoUmInch?.proved = true
                     }
+                    try exigirDona(numero)
                 }
                 // A ordem antiga da CoW: a nova so e montada com a prova de que ela nao executou alem do que a lista mostrava
                 // quando o dono abriu a edicao (o `invalidateOrder` grava o maximo por cima do que havia). Espera o bloco do
@@ -1632,11 +1696,13 @@ final class Troca: @unchecked Sendable {
                     vendidoMostrado = (antiga.totalSell ?? antiga.remainingSell).subtractingReportingUnderflow(antiga.remainingSell) ?? BigUInt()
                     cancelamentoCoW = trava.withLock { cancelamentosCoWEnviados.first { $0.uid == uid } }
                         ?? Ordens.gemeas().first { $0.cowUID.lowercased() == antiga.id.lowercased() }.flatMap(CoWCancelReference.init(twin:))
+                    try exigirDona(numero)
                     if try await conferirCoWCancelada(motor, conta: conta, cancelamento: cancelamentoCoW, vendido: vendidoMostrado, numero: numero) {
                         cancelamentoCoW?.proved = true
                     }
+                    try exigirDona(numero)
                 }
-                let fila = await filaAgora(depoisDeEspera: antiga != nil)
+                let fila = try await filaAgora(depoisDeEspera: antiga != nil)
                 // Pentest de 15/12/2026, A5 (como no iOS): `replacing` so leva o UID de uma antiga da CoW; a da 1inch vai pela faixa
                 // e pela referencia do cancelamento.
                 let substituiCoW = LimitTwinOffer.replacingID(antiga)
@@ -1652,7 +1718,9 @@ final class Troca: @unchecked Sendable {
                 // A gemea criada depois ("troca.gemea"): o alvo fica fora do init e vai junto, no livro do pedido. Ela nunca tem
                 // `cancelarAntes`, entao `antiga` e nil e nada de substituicao entra; o prazo sai da ordem que ja existe.
                 pedido.twinOf = r.twinOf
+                try exigirDona(numero)
                 novo = try await motor.planLimitOrder(pedido)
+                try exigirDona(numero)
             case .cancelar(let ordem, let via):
                 // Editando ou renovando as gemeas: antes de cancelar a da CoW (o primeiro passo), a da 1inch antiga tem de estar
                 // encerrada na rede, com a conferencia do segundo passo (revisao de seguranca de 07/12/2026, como no iOS).
@@ -1665,6 +1733,7 @@ final class Troca: @unchecked Sendable {
                     guard let suporte = await motor.limitOrderSupportIfAnswered(sell: nova.sell, buy: nova.buy) else {
                         throw SendEngineError.message(LimitOrderPairSupport.unanswered)
                     }
+                    try exigirDona(numero)
                     let oferecidos = LimitOrderVenue.options(chain: nova.chain, sell: nova.sell, buy: nova.buy, cold: false, support: suporte)
                     if suporte != .open, !oferecidos.contains(nova.venue) {
                         throw SendEngineError.message(suporte.notice(oneInchOffered: oferecidos.contains(.oneInch)) ?? Textos.t("Não foi possível montar agora. Tente de novo."))
@@ -1686,25 +1755,30 @@ final class Troca: @unchecked Sendable {
                     // duas provas (a da 1inch e a da CoW) rodam na etapa 2, depois dos dois cancelamentos, antes da ordem nova.
                     let referencia = Self.referenciaDoCancelamento(hash: gemea.oneInchHash, enviados: trava.withLock { cancelamentosEnviados })
                     if let transacao = referencia?.transaction, referencia?.proved != true {
-                        _ = await CancellationWait.untilConfirmed(transacao, chain: rede)
+                        _ = try await enquantoDona { await CancellationWait.untilConfirmed(transacao, chain: rede) }
+                        try exigirDona(numero)
                     }
                     // So conferencia (re-auditoria de 16/12/2026, N5): nada aqui grava a marca `proved`. O Android nao tem a
                     // carteira fria: a espera e a da quente (`strictFinality` falso).
                     _ = try await motor.requireOneInchClosed(account: conta, slot: gemea.oneInchSlot, cancel: referencia,
                                                              options: CancelProofOptions(strictFinality: false, stampProved: false))
+                    try exigirDona(numero)
                 }
                 novo = try await motor.planCancel(ordem, walletID: carteira.id, account: conta, via: via,
-                                                  nonceQueue: await filaAgora(depoisDeEspera: primeiroPasso))
+                                                  nonceQueue: try await filaAgora(depoisDeEspera: primeiroPasso))
+                try exigirDona(numero)
                 // Bug hunt L8 do iOS (pedido K3, 17/12/2026): a troca de uma ordem da 1inch (editar ou renovar) so cancela com
                 // a base da prova lida; sem ela, o registro nunca seria provado e a ordem nova nunca sairia. Recusa aqui, antes
                 // de assinar, e a revisao oferece tentar de novo.
                 if trava.withLock({ cancelarAntes != nil }), ordem.venue == .oneInch, !(await motor.oneInchCancelBaseKnown(plan: novo)) {
                     throw SendEngineError.message(Textos.t("Não deu para ler a rede para a conferência do cancelamento. Nada foi cancelado. Tente de novo."))
                 }
+                try exigirDona(numero)
             }
             let naoVista = FilaDeNonces.motivoDoBloqueio(carteira: carteira.id, rede: rede, endereco: conta.address, ativo: nil,
                                                          usaNonce: novo.transactions.contains { $0 is EVMTransaction })
             await conferencia?.value
+            try exigirDona(numero)
             // Fora da trava desta troca: a lista das ordens tem a dela.
             var igual: Date?
             // Revisao de 17/12/2026, L4: sem a lista desta rede lida (o app reaberto chega a revisao antes da primeira leitura, que
@@ -1736,6 +1810,9 @@ final class Troca: @unchecked Sendable {
                 etapa = .revisao
             }
             agendarRenovacao(numero, plano: novo)
+        } catch is ForaDaDona {
+            // A carteira da edicao saiu no meio: o aviso ja entrou (`donaAberta`); nada mais sai.
+            _ = donaAberta(numero)
         } catch {
             // A fila a frente da rede nao e apagada aqui: a poda de antes do plano ja tira, no prazo dela, a transacao que a rede
             // descartou. Apagar tudo numa leitura so (dois nos atrasados logo depois de uma confirmacao) fazia o plano seguinte reusar
@@ -2004,7 +2081,7 @@ final class Troca: @unchecked Sendable {
             trava.withLock { esperandoDefinitivo = false }
             avisar()
         }
-        let provadaAgora = try await CancellationWait.untilOneInchClosed(motor, account: conta, slot: faixa, cancel: cancelamento, waiting: { [weak self] in
+        let provadaAgora = try await enquantoDona { try await CancellationWait.untilOneInchClosed(motor, account: conta, slot: faixa, cancel: cancelamento, waiting: { [weak self] in
             guard let self else { return }
             let ainda = self.trava.withLock { () -> Bool in
                 guard self.rodada == numero, self.etapa == .montando else { return false }
@@ -2012,7 +2089,7 @@ final class Troca: @unchecked Sendable {
                 return true
             }
             if ainda { self.avisar() }
-        })
+        }) }
         if provadaAgora, let cancelamento {
             do {
                 try Self.anotarProvaUmInch(hash: cancelamento.hashText)
@@ -2032,8 +2109,8 @@ final class Troca: @unchecked Sendable {
             trava.withLock { esperandoDefinitivoCoW = false }
             avisar()
         }
-        let provadaAgora = try await CancellationWait.untilCoWCancelled(motor, account: conta, cancel: cancelamento, shownSold: vendido,
-                                                                        waiting: { [weak self] in
+        let provadaAgora = try await enquantoDona { try await CancellationWait.untilCoWCancelled(motor, account: conta, cancel: cancelamento,
+                                                                                                 shownSold: vendido, waiting: { [weak self] in
             guard let self else { return }
             let ainda = self.trava.withLock { () -> Bool in
                 guard self.rodada == numero, self.etapa == .montando else { return false }
@@ -2041,7 +2118,7 @@ final class Troca: @unchecked Sendable {
                 return true
             }
             if ainda { self.avisar() }
-        })
+        }) }
         if provadaAgora, let cancelamento {
             let uid = cancelamento.uidText
             Sessao.shared.alterarOuDepois { metadata in
@@ -2532,9 +2609,15 @@ final class Troca: @unchecked Sendable {
                         }) else { return }
                         avisar()
                         let rede = plano.chain
+                        let dona = plano.walletID
                         Task {
-                            guard case .confirmed = await CancellationWait.untilConfirmed(transacao, chain: rede),
-                                  trava.withLock({ rodada == numero && etapa == .incerta && !cancelou }) else { return }
+                            // M3 (17/12/2026): a espera conta como trafego da carteira da ordem e para quando ela deixa de estar
+                            // aberta (`enquantoDona`); a etapa 2 fica para o "Enviar de novo" ou para a retomada pelo registro.
+                            let contada = IntervaloDaTroca.shared.contar(carteira: dona)
+                            defer { IntervaloDaTroca.shared.terminou(contada) }
+                            guard trava.withLock({ !edicaoLonge }),
+                                  case .confirmed? = try? await enquantoDona({ await CancellationWait.untilConfirmed(transacao, chain: rede) }),
+                                  trava.withLock({ rodada == numero && etapa == .incerta && !cancelou && !edicaoLonge }) else { return }
                             await continuarEdicao(numero, de: [.incerta])
                         }
                         return
@@ -2788,6 +2871,11 @@ final class Troca: @unchecked Sendable {
         let (plano, ids, cow, numero) = trava.withLock { (plano, ids, ordemDaCoW, rodada) }
         guard let plano, !ids.isEmpty,
               let conta = Sessao.shared.metadata.wallets.first(where: { $0.id == plano.walletID })?.account(plano.chain) else { return }
+        // M3 das auditorias de 17/12/2026: o UID da CoW e os ids das transacoes levam o endereco da carteira do plano. So com ela
+        // escolhida e o app destravado; senao nada sai, e a tela fica com o ultimo retrato. A leitura conta como trafego dela.
+        guard Sessao.shared.fase == .unlocked, Sessao.shared.metadata.selectedWalletID == plano.walletID else { return }
+        let contada = IntervaloDaTroca.shared.contar(carteira: plano.walletID)
+        defer { IntervaloDaTroca.shared.terminou(contada) }
         if cow {
             guard let motor = TradeEngines.engine(for: plano.chain), let uid = ids.first else { return }
             do {
@@ -3618,6 +3706,9 @@ final class Troca: @unchecked Sendable {
         /// L-2 (17/12/2026): a carteira do plano montado (a que assina e a do resultado), que pode nao ser mais a escolhida: a
         /// tela so reabre a revisao no fim do envio com ela escolhida.
         var carteiraDoPlano: String? = nil
+        /// M3 (17/12/2026): a carteira do plano nao esta aberta (outra escolhida, ou travado). O andamento nao e lido: a tela mostra
+        /// o ultimo estado parado, sem girar.
+        var longe = false
         let observa: Bool
         let modo: Modo
         let temLimite: Bool
@@ -3822,6 +3913,7 @@ final class Troca: @unchecked Sendable {
             } : nil
         )
         estado.carteiraDoPlano = plano?.walletID.uuidString
+        estado.longe = plano.map { Sessao.shared.fase != .unlocked || metadata.selectedWalletID != $0.walletID } ?? false
         return estado
     }
 

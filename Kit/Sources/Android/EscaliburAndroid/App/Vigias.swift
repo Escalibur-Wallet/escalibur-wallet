@@ -103,16 +103,23 @@ enum Vigias {
     /// de `IntervaloDaTroca.outrasCarteiras`: a carteira com passphrase escolhida no meio espera elas terminarem (ate 10 s) e
     /// mais 1,5 s, e elas esperam o trafego recente dela. Sem a licenca (a com passphrase abriu durante a espera), nada das
     /// outras sai nesta rodada; o que nao vai a rede roda igual.
+    ///
+    /// L6 (17/12/2026): a licenca so e pedida quando ha o que ler das outras (o aviso de recebimento ligado, ou ordens, gemeas e
+    /// vigias no arquivo), e sai logo depois do recebimento e das ordens: os precos (so os ids das moedas) nao a seguram.
     static func conferir(forcar: Bool, semRedeDasOutras: @escaping @Sendable () -> Bool = { false }) async -> [Aviso] {
-        let licenca = await IntervaloDaTroca.shared.licenca(id: IntervaloDaTroca.outrasCarteiras, silenciosa: false,
-                                                            enquanto: { !semRedeDasOutras() })
-        defer { IntervaloDaTroca.shared.terminou(licenca) }
+        async let precos = AlertasDePreco.conferir(forcar: forcar)
+        let arquivoDasOrdens = VigiaDeOrdens.arquivo()
+        let temOutras = AvisoDeRecebimento.arquivo().enabled || !arquivoDasOrdens.orders.isEmpty
+            || !(arquivoDasOrdens.twins?.isEmpty ?? true) || !(arquivoDasOrdens.twinWatch?.isEmpty ?? true)
+        let licenca = temOutras ? await IntervaloDaTroca.shared.licenca(id: IntervaloDaTroca.outrasCarteiras, silenciosa: false,
+                                                                        enquanto: { !semRedeDasOutras() }) : nil
         let semLicenca = licenca == nil
         let semRede: @Sendable () -> Bool = { semLicenca || semRedeDasOutras() }
-        async let precos = AlertasDePreco.conferir(forcar: forcar)
         async let recebidos = AvisoDeRecebimento.conferir(forcar: forcar, parar: semRede)
         async let ordens = VigiaDeOrdens.conferir(semRede: semRede)
-        let novos = await precos + recebidos + ordens
+        let (r, o) = await (recebidos, ordens)
+        IntervaloDaTroca.shared.terminou(licenca)
+        let novos = await precos + r + o
         let pendentes = trava.withLock { () -> [Aviso] in
             let saida = fila
             fila = []

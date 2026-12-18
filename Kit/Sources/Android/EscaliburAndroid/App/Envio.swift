@@ -200,6 +200,9 @@ final class Envio: @unchecked Sendable {
         let conferindoHistorico: Bool
         var conferindoFila = false
         var filaBloqueada = false
+        /// M3 (17/12/2026): a carteira deste envio nao esta aberta (outra escolhida, ou travado). A confirmacao nao e lida: a tela
+        /// mostra o ultimo estado parado, sem girar.
+        var longe = false
         let rodadaDoDesafio: Int
         let parecido: Parecido?
         let outroID: OutroID?
@@ -338,6 +341,7 @@ final class Envio: @unchecked Sendable {
         )
         estado.conferindoFila = conferindoFila
         estado.filaBloqueada = filaBloqueada
+        estado.longe = Sessao.shared.fase != .unlocked || metadata.selectedWalletID != wallet.id
         return estado
     }
 
@@ -1589,6 +1593,11 @@ final class Envio: @unchecked Sendable {
     func acompanhar() async {
         let (id, motor, chain, etapaAtual) = trava.withLock { (idDoResultado, motor, chain, etapa) }
         guard let id, let motor, let chain else { return }
+        // M3 das auditorias de 17/12/2026: o id da transacao e desta carteira. So com ela escolhida e o app destravado; senao nada
+        // sai, e a tela fica com o ultimo retrato. A leitura conta como trafego dela.
+        guard Sessao.shared.fase == .unlocked, Sessao.shared.metadata.selectedWalletID == wallet.id else { return }
+        let contada = IntervaloDaTroca.shared.contar(carteira: wallet.id)
+        defer { IntervaloDaTroca.shared.terminou(contada) }
         let agora = await motor.status(id, chain: chain)
         if etapaAtual == .incerto {
             if case .confirmed = agora {

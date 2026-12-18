@@ -220,9 +220,11 @@ final class Ordens: @unchecked Sendable {
     func desmarcarCancelando(_ id: String) {
         trava.withLock {
             // Build 28: a UID que o Kit devolve pode vir em outra caixa que a marca (bug hunt 9): qualquer caixa sai.
-            for chave in Set(cancelando.keys).union(transacoesDeCancelamento.keys) where chave.lowercased() == id.lowercased() {
+            for chave in Set(cancelando.keys).union(transacoesDeCancelamento.keys).union(donoDoCancelamento.keys)
+            where chave.lowercased() == id.lowercased() {
                 cancelando[chave] = nil
                 transacoesDeCancelamento[chave] = nil
+                donoDoCancelamento[chave] = nil
             }
         }
     }
@@ -250,7 +252,30 @@ final class Ordens: @unchecked Sendable {
     /// aparecer depois disso: uma ordem viva nunca fica escondida de vez. Chamar com a trava.
     private func cancelandoAgora(_ id: String) -> Bool {
         guard let enviado = cancelando[id] else { return false }
-        return Date().timeIntervalSince(enviado) < 600
+        return Date().timeIntervalSince(enviado) < Self.janelaDoCancelando
+    }
+
+    static let janelaDoCancelando: TimeInterval = 600
+
+    /// L7 (17/12/2026): depois da leitura da lista de `carteira`, sai so o que e DELA e nao esta mais na lista; o das outras fica
+    /// (ida e volta A, B, A: o cancelamento em voo de A segue marcado, e um segundo cancelamento nao sai). Qualquer marca com mais
+    /// de 10 minutos sai (a de uma carteira que nao volta nao fica para sempre). Chamar com a trava.
+    private func podarCancelamentos(carteira: UUID, atuais: Set<String>?) {
+        let agora = Date()
+        func dela(_ chave: String) -> Bool {
+            (donoDoCancelamento[chave] ?? transacoesDeCancelamento[chave]?.carteira) == carteira
+        }
+        func velha(_ chave: String) -> Bool {
+            cancelando[chave].map { agora.timeIntervalSince($0) >= Self.janelaDoCancelando } ?? false
+        }
+        func fica(_ chave: String) -> Bool {
+            !velha(chave) && (atuais.map { !dela(chave) || $0.contains(chave) } ?? true)
+        }
+        let ficamCancelando = cancelando.filter { fica($0.key) }
+        let ficamTransacoes = transacoesDeCancelamento.filter { fica($0.key) }
+        cancelando = ficamCancelando
+        transacoesDeCancelamento = ficamTransacoes
+        donoDoCancelamento = donoDoCancelamento.filter { cancelando[$0.key] != nil || transacoesDeCancelamento[$0.key] != nil }
     }
 
     /// A gemea da 1inch da linha desta ordem da CoW (as duas numa linha so, `OpenOrderRow.rows`), pela ultima leitura. nil fora
@@ -616,8 +641,8 @@ final class Ordens: @unchecked Sendable {
                 terminadas = []
                 // L5 da auditoria de 17/12/2026: o cancelamento em voo desta carteira, guardado no travar, fica: sem ele a ordem
                 // voltava como aberta e um segundo cancelamento podia sair. So os da carteira (pela transacao anotada).
-                cancelando = cancelando.filter { (donoDoCancelamento[$0.key] ?? transacoesDeCancelamento[$0.key]?.carteira) == carteira.id }
-                donoDoCancelamento = donoDoCancelamento.filter { cancelando[$0.key] != nil }
+                // L7: os das outras carteiras tambem ficam (A, B, A), ate a leitura da lista da dona ou os 10 minutos.
+                podarCancelamentos(carteira: carteira.id, atuais: nil)
             }
             if inicial {
                 terminadas = []
@@ -774,8 +799,7 @@ final class Ordens: @unchecked Sendable {
                 lida.oneInchListFailed && usaUmInch.contains(rede.id) && !umInchListadas.contains(rede.id)
             }.map(\.0.id)
             anotarLeitura(naoLidas: Set(falharam.map(\.id)).union(umInchFaltando))
-            cancelando = cancelando.filter { atuais.contains($0.key) }
-            transacoesDeCancelamento = transacoesDeCancelamento.filter { atuais.contains($0.key) }
+            podarCancelamentos(carteira: carteira.id, atuais: atuais)
             return antesDoFim
         }
         if let antesDoFim { avisarSeMudou(antesDoFim) }
