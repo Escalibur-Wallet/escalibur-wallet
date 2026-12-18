@@ -106,10 +106,17 @@ public struct LimitRenewal: Codable, Equatable, Hashable, Identifiable, Sendable
         /// Pentest de 15/12/2026, N4: a hora em que o lote gravou o registro (a folga do "nunca transmitido" conta daqui; o
         /// `savedAt` e a hora do plano, que pode ser minutos antes). Opcional: o registro de antes le nil.
         public var cancelSavedAt: Date?
+        /// Auditoria 7 de 18/12/2026, LOW-1: a hora da PRIMEIRA leitura `.unknown` da presenca da ordem nova (`orderPresence`)
+        /// para a tentativa ATUAL (`attemptedOrderIDs`). Sai (nil) sempre que a tentativa muda (`notingAttempt`,
+        /// `clearingAttempt`) e quando a rede responde (`.exists`, `.absent`). O "Desistir" da troca presa conta o dia de
+        /// silencio daqui, nunca de `attemptedAt`: uma so leitura sem rede um dia depois nao e um dia sem resposta.
+        /// Opcional: o registro de antes le nil.
+        public var presenceUnknownSince: Date?
 
         public init(oldOrderID: String, oldVenue: LimitOrderVenue, cowCancelTx: String? = nil, cowCancelBase: CoWCancelBase? = nil,
                     oneInchHash: String? = nil, oneInchSlot: UInt64? = nil, oneInchCancelTx: String? = nil,
-                    oneInchCancelBase: OneInchCancelBase? = nil, shownSold: BigUInt, savedAt: Date = .now) {
+                    oneInchCancelBase: OneInchCancelBase? = nil, shownSold: BigUInt, savedAt: Date = .now,
+                    presenceUnknownSince: Date? = nil) {
             self.oldOrderID = oldOrderID
             self.oldVenue = oldVenue
             self.cowCancelTx = cowCancelTx
@@ -120,9 +127,17 @@ public struct LimitRenewal: Codable, Equatable, Hashable, Identifiable, Sendable
             self.oneInchCancelBase = oneInchCancelBase
             self.shownSold = shownSold
             self.savedAt = savedAt
+            self.presenceUnknownSince = presenceUnknownSince
         }
 
         public func hash(into hasher: inout Hasher) { hasher.combine(oldOrderID) }
+
+        /// LOW-1: a presenca da ordem nova da tentativa atual esta sem resposta ha mais de `interval`, contado da primeira
+        /// leitura `.unknown` (`presenceUnknownSince`). Uma hora no futuro (relogio que voltou) conta como agora: false.
+        public func presenceUnknown(longerThan interval: TimeInterval, now: Date) -> Bool {
+            guard let since = presenceUnknownSince else { return false }
+            return now.timeIntervalSince(min(since, now)) > interval
+        }
 
         /// A referencia do cancelamento da CoW, para a prova (`requireCoWCancelled`). O fora da cadeia (`cowCancelOffchainAt`)
         /// so sem transacao na rede: os dois juntos sao um registro que nao fecha, e nada se prova (nil).
@@ -1024,6 +1039,8 @@ extension LimitReplacements {
             replacement.attemptedOrderIDs = all
             replacement.attemptedBy = by
             if let at { replacement.attemptedAt = max(replacement.attemptedAt ?? at, at) }
+            // Tentativa nova: o silencio da rede conta de novo (LOW-1).
+            replacement.presenceUnknownSince = nil
             var updated = record
             updated.replacement = replacement
             return updated
@@ -1038,6 +1055,8 @@ extension LimitReplacements {
                   let attempted = replacement.attemptedOrderIDs else { return record }
             let left = attempted.filter { !refused.contains($0.lowercased()) }
             replacement.attemptedOrderIDs = left.isEmpty ? nil : left
+            // A tentativa mudou: o silencio da rede conta de novo (LOW-1).
+            if left.count != attempted.count { replacement.presenceUnknownSince = nil }
             if left.isEmpty {
                 replacement.attemptedAt = nil
                 replacement.attemptedBy = nil

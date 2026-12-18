@@ -127,4 +127,50 @@ struct LimitReplacementTests {
                               sources: 2, cancellations: [.onchain], totalSell: 10, createdAt: Date().addingTimeInterval(-200_000))
         #expect(!LimitReplacements.alreadyCreated(record, open: [older]))
     }
+
+    @Test("LOW-1: presenceUnknownSince decodifica ausente no registro antigo, vai e volta, e sai a cada tentativa nova")
+    func presenceUnknownSince() throws {
+        // O registro gravado antes do campo (o JSON sem ele) decodifica com nil.
+        var replacement = LimitRenewal.Replacement(oldOrderID: Self.uid, oldVenue: .cow, shownSold: 0)
+        replacement.attemptedOrderIDs = ["0x01"]
+        let old = Self.record(replacement)
+        let json = try JSONEncoder().encode(old)
+        #expect(!(String(data: json, encoding: .utf8) ?? "").contains("presenceUnknownSince"))
+        #expect(try JSONDecoder().decode(LimitRenewal.self, from: json).replacement?.presenceUnknownSince == nil)
+        // Com o campo: vai e volta igual, e entra na igualdade.
+        let since = Date(timeIntervalSince1970: 1_800_000_000)
+        var marked = old
+        marked.replacement?.presenceUnknownSince = since
+        #expect(marked != old)
+        #expect(try JSONDecoder().decode(LimitRenewal.self, from: JSONEncoder().encode(marked)) == marked)
+        // Tentativa nova (mesmo com o id ja anotado): sai.
+        let noted = LimitReplacements.notingAttempt(oldOrderID: Self.uid, ids: ["0x02"], in: [marked], at: Date())
+        #expect(noted.first?.replacement?.presenceUnknownSince == nil && noted.first?.replacement?.attemptedOrderIDs == ["0x01", "0x02"])
+        let renoted = LimitReplacements.notingAttempt(oldOrderID: Self.uid, ids: ["0x01"], in: [marked])
+        #expect(renoted.first?.replacement?.presenceUnknownSince == nil)
+        // Sem ids, ou de outra antiga: nada muda.
+        #expect(LimitReplacements.notingAttempt(oldOrderID: Self.uid, ids: [], in: [marked]) == [marked])
+        #expect(LimitReplacements.notingAttempt(oldOrderID: "0xoutra", ids: ["0x02"], in: [marked]) == [marked])
+        // Recusa firme de um id da tentativa: sai; de um id que nao estava: fica.
+        var two = marked
+        two.replacement?.attemptedOrderIDs = ["0x01", "0x02"]
+        #expect(LimitReplacements.clearingAttempt(oldOrderID: Self.uid, ids: ["0x02"], in: [two]).first?.replacement?.presenceUnknownSince == nil)
+        #expect(LimitReplacements.clearingAttempt(oldOrderID: Self.uid, ids: ["0x01", "0x02"], in: [two]).first?.replacement?.presenceUnknownSince == nil)
+        #expect(LimitReplacements.clearingAttempt(oldOrderID: Self.uid, ids: ["0x09"], in: [two]).first?.replacement?.presenceUnknownSince == since)
+    }
+
+    @Test("LOW-1: presenceUnknown(longerThan:now:) conta da primeira leitura sem resposta; hora no futuro conta como agora")
+    func presenceUnknownHelper() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var replacement = LimitRenewal.Replacement(oldOrderID: Self.uid, oldVenue: .cow, shownSold: 0)
+        #expect(!replacement.presenceUnknown(longerThan: 86_400, now: now))
+        replacement.presenceUnknownSince = now.addingTimeInterval(-86_400)
+        #expect(!replacement.presenceUnknown(longerThan: 86_400, now: now))
+        replacement.presenceUnknownSince = now.addingTimeInterval(-86_401)
+        #expect(replacement.presenceUnknown(longerThan: 86_400, now: now))
+        #expect(replacement.presenceUnknown(longerThan: 0, now: now))
+        replacement.presenceUnknownSince = now.addingTimeInterval(10 * 86_400)
+        #expect(!replacement.presenceUnknown(longerThan: 86_400, now: now))
+        #expect(!replacement.presenceUnknown(longerThan: 0, now: now))
+    }
 }
