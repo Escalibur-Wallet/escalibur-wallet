@@ -2573,10 +2573,13 @@ struct SendStages: View {
     /// conhece a transacao, o envio saiu.
     private func watchUnsure() async {
         guard let engine, let chain = model.chain, let plan = model.plan, let id = model.resultID else { return }
+        let walletID = model.wallet.id
         for _ in 0..<40 where model.stage == .unsure {
             try? await Task.sleep(for: .seconds(chain.typicalConfirmationSeconds > 60 ? 15 : 4))
             guard model.stage == .unsure else { return }
-            if case .confirmed = await engine.status(id, chain: chain) {
+            // Auditoria de 17/12/2026, M3: so com a carteira do envio aberta e o app destravado, contada no intervalo da troca de
+            // carteira. Com outra aberta, esta volta nao pergunta (o envio incerto fica no registro, `UnsureSendLedger`).
+            if case .confirmed? = await WalletSwitchGap.shared.polling(walletID, session: session, { await engine.status(id, chain: chain) }) {
                 model.unsureSigned = nil
                 await finish(id: id, plan: plan, engine: engine, chain: chain)
                 return
@@ -2624,12 +2627,15 @@ struct SendStages: View {
     private func track(engine: any SendEngine, id: String, chain: Chain) async {
         let slow = chain.typicalConfirmationSeconds > 60
         var elapsed = 0
+        let walletID = model.wallet.id
         while elapsed < (slow ? 600 : 360), !Task.isCancelled {
-            let status = await engine.status(id, chain: chain)
-            model.status = status
-            if status != .pending {
-                settled(status, id: id, chain: chain)
-                return
+            // M3: a mesma regra (a carteira do envio aberta, contada no intervalo); com outra aberta, esta volta nao pergunta.
+            if let status = await WalletSwitchGap.shared.polling(walletID, session: session, { await engine.status(id, chain: chain) }) {
+                model.status = status
+                if status != .pending {
+                    settled(status, id: id, chain: chain)
+                    return
+                }
             }
             let pause = slow ? 15 : (elapsed < 120 ? 3 : 6)
             try? await Task.sleep(for: .seconds(pause))

@@ -58,6 +58,10 @@ struct OrderProgressPanel: View {
     let buy: Asset?
     /// So na conferencia visual (`-tela andamento`): um andamento fixo, sem rede.
     var preview: OrderProgress?
+    /// Auditoria de 17/12/2026, M3: a carteira que enviou a ordem. O andamento so e perguntado com ela aberta e o app
+    /// destravado, contado no intervalo da troca de carteira (`WalletSwitchGap.polling`); sem ela, nada e perguntado.
+    var walletID: UUID?
+    @Environment(AppSession.self) private var session
     @State private var progress: OrderProgress?
     @State private var unreadable = false
 
@@ -133,14 +137,20 @@ struct OrderProgressPanel: View {
             return
         }
         guard let engine = TradeEngines.engine(for: chain) else { return }
+        let id = orderID, account = account
         while !Task.isCancelled {
-            do {
-                let current = try await engine.orderProgress(id: orderID, account: account)
-                progress = current
-                unreadable = false
-                if current.isFinal { return }
-            } catch {
-                unreadable = true
+            // Com outra carteira aberta, esta volta nao pergunta nada: a tela segue e pergunta quando a da ordem voltar.
+            if let read = await WalletSwitchGap.shared.polling(walletID, session: session, {
+                do { return Result<OrderProgress, Error>.success(try await engine.orderProgress(id: id, account: account)) } catch { return .failure(error) }
+            }) {
+                switch read {
+                case .success(let current):
+                    progress = current
+                    unreadable = false
+                    if current.isFinal { return }
+                case .failure:
+                    unreadable = true
+                }
             }
             try? await Task.sleep(for: .seconds(3))
         }

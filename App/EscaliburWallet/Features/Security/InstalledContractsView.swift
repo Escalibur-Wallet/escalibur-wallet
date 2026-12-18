@@ -1056,7 +1056,10 @@ struct RemoveDelegationSheet: View {
         let deadline = Date().addingTimeInterval(240)
         while Date() < deadline, !Task.isCancelled {
             try? await Task.sleep(for: .seconds(4))
-            switch await engine.status(id) {
+            // Auditoria de 17/12/2026, M3: so com a carteira da remocao aberta e o app destravado, contada no intervalo da troca
+            // de carteira; com outra aberta, esta volta nao pergunta.
+            guard let status = await WalletSwitchGap.shared.polling(target.walletID, session: session, { await engine.status(id) }) else { continue }
+            switch status {
             case .pending: continue
             case .failed, .confirmed:
                 // A remocao vale mesmo com a execucao falhando: o que decide e o codigo da conta, ate sair do contrato

@@ -397,10 +397,12 @@ struct AllWalletsReauditTests {
         gap.forget()
         // O `ended` dela chega depois: nada de A volta a memoria do app travado.
         clock.advance(1)
+        #expect(gap.anonymousInFlight == 1)
         gap.ended(before)
-        #expect(gap.inFlight.isEmpty)
-        // Item 3: so a hora sem id do travar (A tinha leitura no ar): a silenciosa espera o resto do intervalo dela.
-        #expect(abs(gap.remaining(before: hidden) - 0.5) < 1e-6)
+        #expect(gap.inFlight.isEmpty && gap.anonymousInFlight == 0)
+        // Item 3 e L1 (auditoria de 17/12/2026, rodada 3): a hora sem id e a do fim da leitura de antes (ela seguiu no ar depois
+        // do travar): a silenciosa espera o intervalo inteiro dali.
+        #expect(abs(gap.remaining(before: hidden) - WalletSwitchGap.interval) < 1e-6)
         // Destravou: uma leitura nova de A no ar. O `ended` atrasado da de antes nao tira desta conta.
         let after = try #require(await gap.clear(for: a))
         gap.ended(before)
@@ -417,6 +419,79 @@ struct AllWalletsReauditTests {
         #expect(gap.inFlight[a.id] == 1)
         gap.ended(pa)
         #expect(gap.inFlight[a.id] == nil)
+    }
+
+    @Test("Auditoria de 17/12/2026, L1: o envio ainda no ar depois do travar (ou da remocao) segue contando, sem a carteira")
+    func forgetKeepsTheInFlightCount() async throws {
+        let gap = WalletSwitchGap()
+        let clock = FakeClock()
+        gap.now = { clock.now }
+        let a = AllWalletsModeTests.wallet("A"), b = AllWalletsModeTests.wallet("B")
+        let hidden = AllWalletsModeTests.wallet("Com passphrase", passphrase: true)
+        // Um envio de A no ar quando o app trava. Antes, o travar zerava a conta, e a silenciosa aberta logo depois nao o esperava.
+        let send = try #require(gap.sending(a))
+        gap.forget()
+        #expect(gap.inFlight.isEmpty && gap.anonymousInFlight == 1)
+        clock.advance(5)
+        // Passado o intervalo da hora sem id, a silenciosa ainda espera (de `poll` em `poll`): o envio segue no ar.
+        #expect(abs(gap.remaining(before: hidden) - WalletSwitchGap.poll) < 1e-9)
+        // Uma comum nao espera por uma comum.
+        #expect(gap.remaining(before: b) == 0)
+        // O fim do envio tira da conta sem id e grava a hora sem id: o intervalo inteiro, contado do fim.
+        gap.ended(send)
+        #expect(gap.anonymousInFlight == 0)
+        #expect(abs(gap.remaining(before: hidden) - WalletSwitchGap.interval) < 1e-6)
+        #expect(gap.remaining(before: b) == 0)
+        // Uma silenciosa com leitura no ar e removida: ate a comum espera o fim dela; com o mesmo teto de sempre.
+        clock.advance(5)
+        let ph = try #require(await gap.clear(for: hidden))
+        gap.forget(hidden.id)
+        #expect(gap.anonymousInFlight == 1 && abs(gap.remaining(before: b) - WalletSwitchGap.poll) < 1e-9)
+        let start = clock.now
+        gap.sleep = { seconds in
+            clock.slept.append(seconds)
+            clock.advance(seconds)
+        }
+        #expect(await gap.clear(for: b) != nil)
+        let waited = clock.now.timeIntervalSince(start)
+        #expect(waited >= WalletSwitchGap.ceiling - 1e-9 && waited < WalletSwitchGap.ceiling + WalletSwitchGap.interval + WalletSwitchGap.poll)
+        // O `ended` dela tira da conta, uma vez so.
+        gap.ended(ph)
+        gap.ended(ph)
+        #expect(gap.anonymousInFlight == 0)
+    }
+
+    @Test("Auditoria de 17/12/2026, L2: a espera que chegou ao teto nao se repete a cada leitura enquanto a conta segue a mesma")
+    func ceilingIsPaidOncePerHold() async throws {
+        let gap = WalletSwitchGap()
+        let clock = FakeClock()
+        gap.now = { clock.now }
+        gap.sleep = { seconds in
+            clock.slept.append(seconds)
+            clock.advance(seconds)
+        }
+        let a = AllWalletsModeTests.wallet("A")
+        let hidden = AllWalletsModeTests.wallet("Com passphrase", passphrase: true)
+        // Um envio de A (o lote, a espera da etapa 2) segura a conta por minutos.
+        let send = try #require(gap.sending(a))
+        clock.advance(1)
+        var start = clock.now
+        let first = try #require(await gap.clear(for: hidden))
+        #expect(clock.now.timeIntervalSince(start) >= WalletSwitchGap.ceiling - 1e-9)
+        #expect(gap.waitedOut.contains(a.id))
+        gap.ended(first)
+        // A leitura seguinte da silenciosa, com o envio ainda no ar: so o intervalo (o ultimo trafego de A e velho), e nao mais 10 s.
+        clock.advance(3)
+        start = clock.now
+        let second = try #require(await gap.clear(for: hidden))
+        #expect(clock.now.timeIntervalSince(start) < 1e-9)
+        gap.ended(second)
+        // A conta de A chegou a zero: a proxima vez que A segurar, a espera volta a valer.
+        gap.ended(send)
+        #expect(gap.waitedOut.isEmpty)
+        clock.advance(5)
+        _ = try #require(gap.sending(a))
+        #expect(abs(gap.remaining(before: hidden) - WalletSwitchGap.poll) < 1e-9)
     }
 
     @Test("Auditoria de 17/12/2026, item 3: travar ou remover a carteira deixa uma hora sem id, e a proxima espera o intervalo")

@@ -1174,7 +1174,15 @@ struct ColdSolanaPrepare: View {
         if first || sentID == nil { stage = .checking }
         let attempts = sentID == nil ? 1 : 45
         for attempt in 0..<attempts {
+            // Auditoria de 17/12/2026, M3: a conta de nonce da fria so e lida com ela aberta e o app destravado, contada no
+            // intervalo da troca de carteira. Saiu: para aqui, com o "Tentar de novo".
+            guard WalletSwitchGap.isOpen(wallet.id, in: session) else {
+                stage = .problem(String(localized: "Volte para esta carteira para continuar."))
+                return
+            }
             do {
+                let pass = WalletSwitchGap.shared.sending(wallet)
+                defer { WalletSwitchGap.shared.ended(pass) }
                 let status = try await SolanaColdPreparation.status(of: account)
                 if status == .ready { return ready() }
                 hasBalance = status == .neededWithBalance

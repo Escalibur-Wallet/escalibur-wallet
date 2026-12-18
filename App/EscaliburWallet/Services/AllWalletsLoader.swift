@@ -292,6 +292,9 @@ final class WalletSwitchGap {
     struct Pass: Sendable, Equatable {
         let wallet: UUID
         let generation: Int
+        /// Auditoria de 17/12/2026, L1: se a carteira e silenciosa. O `ended` de uma licenca de antes de um `forget` tira da conta
+        /// sem id (`anonymousInFlight`), e a hora sem id que ele grava diz se era de uma silenciosa.
+        var silent = false
     }
 
     /// A ultima carteira que pediu algo a rede, e se e silenciosa.
@@ -314,12 +317,37 @@ final class WalletSwitchGap {
     /// com leitura no ar; senao, a do ultimo trafego) e se alguma delas era silenciosa. Conta em `remaining` como a de uma
     /// outra carteira: para qualquer silenciosa, e para todas quando a esquecida era silenciosa.
     private(set) var anonymous: (at: Date, silent: Bool)?
+    /// Auditoria de 17/12/2026, L1: as leituras e os envios no ar das carteiras esquecidas (o travar, o apagar tudo, a carteira
+    /// removida), sem a carteira. Antes o `forget` apagava a conta, e um envio ainda no ar depois do travar nao era mais
+    /// esperado. O `ended` de uma licenca de antes tira daqui e grava a hora sem id; acima de zero, conta como leitura no ar
+    /// (com o mesmo teto) para qualquer silenciosa, e para todas quando alguma delas era silenciosa (`anonymousBusySilent`).
+    private(set) var anonymousInFlight = 0
+    private var anonymousBusySilent = false
+    /// Auditoria de 17/12/2026, L2: as carteiras (e a conta sem id) por quem uma espera ja chegou ao teto. Um envio, o lote ou a
+    /// espera da etapa 2 seguram a conta por minutos, e cada leitura de uma silenciosa esperava os 10 s inteiros de novo. Ate a
+    /// conta delas chegar a zero, so o intervalo de 1,5 s conta.
+    private(set) var waitedOut: Set<UUID> = []
+    private var anonymousWaitedOut = false
 
     /// Uma leitura terminou ou foi cancelada agora (o par de um `clear` que deixou sair). A de antes de um `forget` nao conta.
     func ended(_ pass: Pass?) {
-        guard let pass, pass.generation >= max(forgotAll, forgot[pass.wallet] ?? 0) else { return }
+        guard let pass else { return }
+        guard pass.generation >= max(forgotAll, forgot[pass.wallet] ?? 0) else {
+            // L1: a licenca de antes de um `forget` foi para a conta sem id: sai dela, e a hora sem id e a de agora.
+            guard anonymousInFlight > 0 else { return }
+            anonymousInFlight -= 1
+            let current = now()
+            let kept = anonymous.map { current.timeIntervalSince($0.at) < Self.interval && $0.silent } ?? false
+            anonymous = (current, kept || pass.silent || (anonymousInFlight > 0 && anonymousBusySilent))
+            if anonymousInFlight == 0 {
+                anonymousBusySilent = false
+                anonymousWaitedOut = false
+            }
+            return
+        }
         lastTraffic[pass.wallet] = now()
         if let count = inFlight[pass.wallet] { inFlight[pass.wallet] = count > 1 ? count - 1 : nil }
+        if inFlight[pass.wallet] == nil { waitedOut.remove(pass.wallet) }
     }
 
     /// Quanto falta para `wallet` poder pedir. Auditoria de 17/12/2026, L-6: antes so a ULTIMA carteira contava, e uma leitura
@@ -329,22 +357,36 @@ final class WalletSwitchGap {
     /// do fim da ultima leitura de cada uma. Com uma leitura que conta ainda no ar, a espera segue (de `poll` em `poll`) ate ela
     /// terminar, mas nunca alem de `ceiling` contado de `since` (o comeco da espera).
     func remaining(before wallet: WalletMeta, since start: Date? = nil) -> TimeInterval {
+        assess(before: wallet, since: start).wait
+    }
+
+    /// `remaining`, e quem segura a espera: as carteiras com leitura no ar (fora as que ja esgotaram o teto, L2), a conta sem
+    /// id (L1), e se a espera chegou ao teto agora.
+    private func assess(before wallet: WalletMeta, since start: Date?) -> (wait: TimeInterval, busy: Set<UUID>, anonymousBusy: Bool, ceilingHit: Bool) {
         let current = now()
         let others = Set(lastTraffic.keys).union(inFlight.keys).filter { other in
             other != wallet.id && (wallet.silentWallet || silent[other] == true)
         }
         var gap: TimeInterval = 0
-        var busy = false
+        var busy = Set<UUID>()
         if let anonymous, wallet.silentWallet || anonymous.silent {
             gap = anonymous.at.addingTimeInterval(Self.interval).timeIntervalSince(current)
         }
         for other in others {
             if let last = lastTraffic[other] { gap = max(gap, last.addingTimeInterval(Self.interval).timeIntervalSince(current)) }
-            if (inFlight[other] ?? 0) > 0 { busy = true }
+            if (inFlight[other] ?? 0) > 0, !waitedOut.contains(other) { busy.insert(other) }
         }
-        guard busy else { return gap }
+        let anonymousBusy = anonymousInFlight > 0 && !anonymousWaitedOut && (wallet.silentWallet || anonymousBusySilent)
+        guard !busy.isEmpty || anonymousBusy else { return (gap, [], false, false) }
         let left = (start ?? current).addingTimeInterval(Self.ceiling).timeIntervalSince(current)
-        return left > 0 ? min(Self.poll, left) : gap
+        return left > 0 ? (min(Self.poll, left), busy, anonymousBusy, false) : (gap, busy, anonymousBusy, true)
+    }
+
+    /// L2: a espera chegou ao teto: quem a segurava passa a contar so pelo intervalo, ate a conta dele chegar a zero.
+    private func noteWaitedOut(_ reading: (wait: TimeInterval, busy: Set<UUID>, anonymousBusy: Bool, ceilingHit: Bool)) {
+        guard reading.ceilingHit else { return }
+        waitedOut.formUnion(reading.busy)
+        if reading.anonymousBusy { anonymousWaitedOut = true }
     }
 
     /// Espera o intervalo, se houver, e marca `wallet` como a que pede agora, com mais uma leitura no ar: quem recebe a licenca
@@ -352,12 +394,14 @@ final class WalletSwitchGap {
     /// espera, nada deve sair, e nao ha `ended` a dizer.
     func clear(for wallet: WalletMeta, stillWanted: @MainActor () -> Bool = { true }) async -> Pass? {
         let start = now()
-        var wait = remaining(before: wallet, since: start)
-        while wait > 0 {
-            await sleep(wait)
+        var reading = assess(before: wallet, since: start)
+        noteWaitedOut(reading)
+        while reading.wait > 0 {
+            await sleep(reading.wait)
             guard !Task.isCancelled, stillWanted() else { return nil }
             // Uma anterior terminou (ou foi cancelada) no meio da espera: o fim dela mudou, conta de novo.
-            wait = remaining(before: wallet, since: start)
+            reading = assess(before: wallet, since: start)
+            noteWaitedOut(reading)
         }
         guard !Task.isCancelled, stillWanted() else { return nil }
         return enter(wallet)
@@ -377,7 +421,26 @@ final class WalletSwitchGap {
         silent[wallet.id] = wallet.silentWallet
         lastTraffic[wallet.id] = now()
         inFlight[wallet.id, default: 0] += 1
-        return Pass(wallet: wallet.id, generation: generation)
+        return Pass(wallet: wallet.id, generation: generation, silent: wallet.silentWallet)
+    }
+
+    /// Auditoria de 17/12/2026, M3: se uma leitura ou um envio que acompanha `walletID` (a confirmacao depois do envio, a espera
+    /// do cancelamento, o andamento) ainda pode perguntar a rede: so com ela aberta e o app destravado. Senao para, e o registro
+    /// retoma quando ela voltar.
+    static func isOpen(_ walletID: UUID?, in session: AppSession) -> Bool {
+        guard let walletID else { return false }
+        return session.phase == .unlocked && session.selectedWallet?.id == walletID
+    }
+
+    /// M3: uma pergunta de acompanhamento (a situacao de uma transacao enviada, o andamento de uma ordem) do que `walletID`
+    /// enviou. Com ela aberta e o app destravado, `body` roda contado como trafego dela (`sending`/`ended`, sem esperar o
+    /// intervalo: e a carteira aberta). Senao nada sai, e devolve nil: quem acompanha pula esta vez (ou para, e o registro
+    /// retoma).
+    func polling<T>(_ walletID: UUID?, session: AppSession, _ body: () async -> T) async -> T? {
+        guard Self.isOpen(walletID, in: session), let wallet = session.selectedWallet else { return nil }
+        let pass = enter(wallet)
+        defer { ended(pass) }
+        return await body()
     }
 
     /// Para o pedido que nao sabe de qual carteira e (a logo baixada): conta como da carteira aberta. `go` falso: nada deve
@@ -391,7 +454,19 @@ final class WalletSwitchGap {
     /// Travou ou apagou tudo (nil), ou a carteira saiu: nada dela fica na memoria, e o `ended` das leituras de antes nao vale.
     /// Fica so a hora sem id (`anonymous`, item 3), quando uma delas ainda contava para o intervalo.
     func forget(_ wallet: UUID? = nil) {
-        keepAnonymous(wallet.map { [$0] } ?? Set(lastTraffic.keys).union(inFlight.keys))
+        let forgotten = wallet.map { [$0] } ?? Set(lastTraffic.keys).union(inFlight.keys)
+        keepAnonymous(forgotten)
+        // L1: a conta no ar das esquecidas vai para a conta sem id, e o `ended` de cada licenca dela tira de la.
+        for other in forgotten {
+            let count = inFlight[other] ?? 0
+            guard count > 0 else { continue }
+            // A conta sem id so fica fora da espera (L2) se tudo o que esta nela ja tinha esgotado o teto.
+            let out = waitedOut.contains(other)
+            anonymousWaitedOut = anonymousInFlight == 0 ? out : (anonymousWaitedOut && out)
+            anonymousInFlight += count
+            if silent[other] == true { anonymousBusySilent = true }
+            waitedOut.remove(other)
+        }
         generation += 1
         guard let wallet else {
             forgotAll = generation

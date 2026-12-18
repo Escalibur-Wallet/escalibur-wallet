@@ -2920,7 +2920,10 @@ final class RenewAllRunner {
             // Android).
             nonceQueue: { chainID in
                 guard let (chain, address) = await MainActor.run(body: { () -> (Chain, String)? in
-                    guard let chain = Chain.all.first(where: { $0.id == chainID }), let account = session.selectedWallet?.account(chain) else { return nil }
+                    // Auditoria de 17/12/2026, L8 (a mesma busca): a conta da carteira do lote, e nao a da aberta agora. Com outra
+                    // aberta no meio do lote, a poda lia o endereco dela sob o id desta, e a fila voltava vazia (o nonce repetido).
+                    guard let chain = Chain.all.first(where: { $0.id == chainID }),
+                          let account = session.metadata.wallets.first(where: { $0.id == walletID })?.account(chain) else { return nil }
                     return (chain, account.address)
                 }) else { return nil }
                 await NonceQueue.prune(session, wallet: walletID, chain: chain, address: address)
