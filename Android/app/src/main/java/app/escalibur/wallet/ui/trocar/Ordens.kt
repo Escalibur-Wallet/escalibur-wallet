@@ -509,11 +509,17 @@ fun PerguntaDasVencidas() {
     var avisoDaTroca by remember { mutableStateOf<String?>(null) }
     // "Renovar todas" em lote (pedido do dono, 14/12/2026, como no iOS): com mais de uma troca pronta, uma pergunta so.
     var lote by remember { mutableStateOf<JSONObject?>(null) }
+    // I5 (auditoria 6, 18/12/2026): a troca cuja ordem nova a rede nao confirma ha mais de um dia, com o "Desistir".
+    var presa by remember { mutableStateOf<JSONObject?>(null) }
+    var avisoDaPresa by remember { mutableStateOf("") }
+    var confirmarDesistencia by remember { mutableStateOf(false) }
     fun ler(resposta: JSONObject?) {
         pergunta = resposta?.optJSONObject("pergunta")
         troca = resposta?.optJSONObject("troca")
         avisoDaTroca = resposta?.opcional("avisoDaTroca")
         lote = resposta?.optJSONObject("lote")
+        presa = resposta?.optJSONObject("presa")
+        avisoDaPresa = resposta?.optString("avisoDaPresa").orEmpty()
     }
     var continuar by remember { mutableStateOf(true) }
     var decidiu by remember { mutableStateOf(false) }
@@ -522,7 +528,7 @@ fun PerguntaDasVencidas() {
         delay(900)
         val nova = runCatching { Api.objeto("ordens.vencidas") }.getOrNull()
         // Bug hunt 15: a releitura nunca troca a pergunta ou o aviso que o dono tem aberto; so as respostas dele (`trocar`).
-        if (pergunta == null && troca == null && avisoDaTroca == null && lote == null) ler(nova)
+        if (pergunta == null && troca == null && avisoDaTroca == null && lote == null && presa == null) ler(nova)
     }
     fun trocar(metodo: String, id: String = "") {
         escopo.launch { ler(runCatching { Api.objeto(metodo, JSONObject().put("id", id)) }.getOrNull()) }
@@ -571,6 +577,37 @@ fun PerguntaDasVencidas() {
                 BotaoTerciario(t("Agora não"), Modifier.fillMaxWidth()) {
                     decidiu = true
                     fechar { trocar("ordens.adiarTroca", idDaTroca) }
+                }
+            }
+        }
+        return
+    }
+    presa?.let { pr ->
+        val idDaPresa = pr.getString("id")
+        if (confirmarDesistencia) {
+            // So o registro local sai; nada e enviado. O texto diz o que conferir antes de criar outra.
+            AlertaDoIos(
+                t("Desistir desta troca?"), avisoDaPresa,
+                cancelar = BotaoDeAlerta(t("Voltar")) { confirmarDesistencia = false },
+                acoes = listOf(BotaoDeAlerta(t("Desistir"), cor = Paleta.baixa) {
+                    confirmarDesistencia = false
+                    presa = null
+                    trocar("ordens.desistirTroca", idDaPresa)
+                }),
+                aoFechar = { confirmarDesistencia = false },
+            )
+            return
+        }
+        Folha(pr.optString("titulo"), aoFechar = { if (decidiu) decidiu = false else trocar("ordens.adiarTroca", idDaPresa) }) { fechar ->
+            Column(Modifier.fillMaxWidth().padding(horizontal = Espaco.margem).padding(bottom = Espaco.md)) {
+                Text(pr.optString("texto"), style = estilo(Tipo.corpo), color = Paleta.tintaSuave)
+                BotaoTerciario(t("Desistir"), Modifier.fillMaxWidth().padding(top = Espaco.lg)) {
+                    decidiu = true
+                    fechar { confirmarDesistencia = true }
+                }
+                BotaoTerciario(t("Agora não"), Modifier.fillMaxWidth()) {
+                    decidiu = true
+                    fechar { trocar("ordens.adiarTroca", idDaPresa) }
                 }
             }
         }

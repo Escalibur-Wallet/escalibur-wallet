@@ -99,6 +99,7 @@ enum Renovacoes {
                 vencidas = []
                 // Re-auditoria R6: travado, nada das trocas prontas nem da ultima conferencia fica na memoria.
                 trocasProntas = []
+                trocasPresas = []
                 ultimaConferencia = nil
                 avisosDeTroca = []
                 // L9 (17/12/2026): os ids das tentativas vistas ausentes tambem. Sem a hora anotada, a proxima leitura anota de
@@ -297,6 +298,21 @@ enum Renovacoes {
     // MARK: Troca de ordem em curso (M4 partes 2 e 3, 08/12/2026, como no iOS)
 
     nonisolated(unsafe) private static var trocasProntas: [LimitRenewal] = []
+    /// I5 da auditoria 6 (18/12/2026): as trocas com a tentativa da ordem nova sem resposta da rede (`orderPresence` `.unknown`)
+    /// ha mais de um dia desde a ultima tentativa (ids antigos do XRP Ledger, uma Sequence usada por outra transacao com o
+    /// historico podado). Nunca ficam prontas; sem isto, o registro ficava para sempre, sem nada na tela. O dono pode desistir
+    /// (so o registro local sai; nada e enviado).
+    nonisolated(unsafe) private static var trocasPresas: [LimitRenewal] = []
+    static let esperaParaDesistir: TimeInterval = 24 * 60 * 60
+
+    /// I5: a troca espera so pela resposta da rede sobre a tentativa (nem ausente vista, nem a lista sem leitura), ha mais de
+    /// `esperaParaDesistir` desde a ultima tentativa.
+    static func presa(_ registro: LimitRenewal, _ lida: LimitReplacements.Settled, agora: Date) -> Bool {
+        guard let troca = registro.replacement, troca.newOrderIDs?.isEmpty ?? true, !(troca.attemptedOrderIDs ?? []).isEmpty,
+              lida.waiting.contains(troca.oldOrderID), !lida.absent.contains(troca.oldOrderID), !lida.created.contains(troca.oldOrderID)
+        else { return false }
+        return agora.timeIntervalSince(troca.attemptedAt ?? troca.savedAt) > esperaParaDesistir
+    }
     /// Bug hunt 20: o "Agora nao" vale enquanto o processo vive, para a carteira em que foi dado (o travar nao o desfaz; a
     /// faixa e os cartoes da lista seguem como a volta). Outra carteira escolhida: as adiadas desta saem.
     nonisolated(unsafe) private static var trocasAdiadas: Set<String> = []
@@ -537,7 +553,10 @@ enum Renovacoes {
         var prontas: [LimitRenewal] = []
         let pendentes = LimitReplacements.pending(Sessao.shared.metadata.limitRenewals ?? [], wallet: carteira.id)
         guard !pendentes.isEmpty else {
-            trava.withLock { trocasProntas = [] }
+            trava.withLock {
+                trocasProntas = []
+                trocasPresas = []
+            }
             return
         }
 
@@ -586,6 +605,9 @@ enum Renovacoes {
           }
         }
         guard segue() else { return }
+        // I5: so de uma leitura inteira (a parada nunca e resposta: o `segue` acima). O resultado guardado so existe sem espera.
+        let presas = pendentes.filter { presa($0, resolvidas, agora: Date()) }
+        trava.withLock { trocasPresas = presas }
         // Bug hunt 2: cada registro numa leitura propria, 4 ao mesmo tempo (a marca da CoW passada a folga dorme 15 s na
         // leitura dela, sem segurar as outras).
         @Sendable func lerUma(_ registro: LimitRenewal) async -> LimitRenewal? {
@@ -720,6 +742,9 @@ enum Renovacoes {
         let avisoDaTroca: String?
         /// "Renovar todas" em lote (14/12/2026): com mais de uma troca pronta, a pergunta e uma so, para todas.
         var lote: PerguntaDoLote? = Renovacoes.perguntaDoLote()
+        /// I5: a troca presa ha mais de um dia, com o "Desistir".
+        var presa: PerguntaDaTroca? = Renovacoes.perguntaDaPresa()
+        var avisoDaPresa: String = Renovacoes.avisoDaPresa
     }
 
     // MARK: "Renovar todas" em lote (14/12/2026, pedido do dono, como no iOS)
@@ -823,11 +848,45 @@ enum Renovacoes {
         }
     }
     static func desistirTroca(_ id: String) {
-        guard let antiga = trocaPronta(id)?.replacement?.oldOrderID else { return }
+        guard let antiga = trocaPronta(id)?.replacement?.oldOrderID else {
+            desistirDaPresa(id)
+            return
+        }
         // Bug hunt 18: a desistencia deixa a linha no cartao das que nao foram renovadas (com "Criar de novo"), nunca some calada.
         // A pergunta so vem com o cancelamento provado na rede: a antiga esta cancelada.
         esquecerTroca(antiga: antiga, motivo: Textos.t("Você desistiu de criar a ordem nova. A antiga já foi cancelada."), estado: .cancelled)
     }
+    /// I5: o texto da desistencia de uma troca presa, na confirmacao da tela e no cartao que fica na lista.
+    static var avisoDaPresa: String {
+        Textos.t("A ordem antiga foi cancelada. Uma tentativa anterior pode ter criado a ordem nova: confira as Ordens abertas e a Atividade antes de criar outra.")
+    }
+
+    /// I5: so a troca presa da ultima leitura, ainda gravada igual (nenhuma tentativa nova depois) e ainda passada de um dia. O
+    /// registro local sai, com o cartao que diz o que conferir; nada e enviado.
+    private static func desistirDaPresa(_ id: String) {
+        guard let presa = trava.withLock({ trocasPresas.first { $0.orderID == id } }), let troca = presa.replacement,
+              (Sessao.shared.metadata.limitRenewals ?? []).first(where: { $0.orderID == id }) == presa,
+              Date().timeIntervalSince(troca.attemptedAt ?? troca.savedAt) > esperaParaDesistir else { return }
+        if esquecerTroca(antiga: troca.oldOrderID, motivo: avisoDaPresa, estado: .cancelled) {
+            trava.withLock { trocasPresas.removeAll { $0.orderID == id } }
+        }
+    }
+
+    /// I5: a troca presa da carteira escolhida (uma por vez), fora das adiadas e das que a tela do lote cuida.
+    static func perguntaDaPresa() -> PerguntaDaTroca? {
+        let dona = Sessao.shared.metadata.selectedWalletID
+        guard let presa = trava.withLock({ () -> LimitRenewal? in
+            trocasPresas.first { registro in
+                registro.walletID == dona && (marca(registro.orderID).map { !trocasAdiadas.contains($0) } ?? true)
+                    && emLote[registro.replacement?.oldOrderID.lowercased() ?? ""] == nil
+            }
+        }) else { return nil }
+        return PerguntaDaTroca(id: presa.orderID, titulo: Textos.t("A ordem nova não foi confirmada"),
+                               texto: linhaDaTroca(presa) + "\n\n"
+                                   + Textos.t("Faz mais de um dia que a rede não responde se a ordem nova foi criada."),
+                               bloqueia: true, pedeAceite: false)
+    }
+
     /// Bug hunt 7: um aviso so. Com mais de uma troca que saiu, o resumo, e os cartoes da lista dizem cada uma.
     static func avisoDaTroca() -> String? {
         trava.withLock {

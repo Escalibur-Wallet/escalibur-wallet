@@ -6433,5 +6433,61 @@
     "zh-Hans": "请回到此订单所属的钱包以创建新订单。",
     "vi": "Hãy quay lại ví của lệnh này để tạo lệnh mới.",
     "ar": "ارجع إلى محفظة هذا الأمر لإنشاء الأمر الجديد."
+  },
+  "A ordem nova não foi confirmada": {
+    "en": "The new order was not confirmed",
+    "es": "La nueva orden no se confirmó",
+    "fr": "Le nouvel ordre n’a pas été confirmé",
+    "de": "Die neue Order wurde nicht bestätigt",
+    "hi": "नए ऑर्डर की पुष्टि नहीं हुई",
+    "id": "Order baru belum terkonfirmasi",
+    "ja": "新しい注文は確認されていません",
+    "ko": "새 주문이 확인되지 않았습니다",
+    "tr": "Yeni emir doğrulanmadı",
+    "zh-Hans": "新订单未得到确认",
+    "vi": "Lệnh mới chưa được xác nhận",
+    "ar": "لم يتم تأكيد الأمر الجديد"
+  },
+  "Faz mais de um dia que a rede não responde se a ordem nova foi criada.": {
+    "en": "For more than a day the network has not answered whether the new order was created.",
+    "es": "Hace más de un día que la red no responde si la nueva orden se creó.",
+    "fr": "Depuis plus d’un jour, le réseau ne répond pas si le nouvel ordre a été créé.",
+    "de": "Seit über einem Tag antwortet das Netzwerk nicht, ob die neue Order erstellt wurde.",
+    "hi": "एक दिन से ज़्यादा हो गया, नेटवर्क यह नहीं बता रहा कि नया ऑर्डर बना या नहीं।",
+    "id": "Sudah lebih dari sehari jaringan tidak menjawab apakah order baru sudah dibuat.",
+    "ja": "新しい注文が作成されたかどうか、1日以上ネットワークから応答がありません。",
+    "ko": "하루 넘게 네트워크가 새 주문이 만들어졌는지 응답하지 않고 있습니다.",
+    "tr": "Bir günden uzun süredir ağ, yeni emrin oluşturulup oluşturulmadığını yanıtlamıyor.",
+    "zh-Hans": "网络已超过一天未回应新订单是否已创建。",
+    "vi": "Đã hơn một ngày mạng chưa trả lời lệnh mới đã được tạo hay chưa.",
+    "ar": "منذ أكثر من يوم لا تجيب الشبكة عمّا إذا كان الأمر الجديد قد أُنشئ."
+  },
+  "Desistir desta troca?": {
+    "en": "Give up on this change?",
+    "es": "¿Desistir de este cambio?",
+    "fr": "Abandonner ce remplacement ?",
+    "de": "Diesen Austausch aufgeben?",
+    "hi": "यह बदलाव छोड़ दें?",
+    "id": "Batalkan penggantian ini?",
+    "ja": "この置き換えをやめますか？",
+    "ko": "이 교체를 포기할까요?",
+    "tr": "Bu değişiklikten vazgeçilsin mi?",
+    "zh-Hans": "放弃这次替换？",
+    "vi": "Bỏ lần thay thế này?",
+    "ar": "هل تتخلى عن هذا الاستبدال؟"
+  },
+  "A ordem antiga foi cancelada. Uma tentativa anterior pode ter criado a ordem nova: confira as Ordens abertas e a Atividade antes de criar outra.": {
+    "en": "The old order was cancelled. An earlier attempt may have created the new order: check Open orders and Activity before creating another.",
+    "es": "La orden antigua se canceló. Un intento anterior puede haber creado la nueva orden: revisa Órdenes abiertas y Actividad antes de crear otra.",
+    "fr": "L’ancien ordre a été annulé. Une tentative précédente a pu créer le nouvel ordre : vérifiez Ordres ouverts et Activité avant d’en créer un autre.",
+    "de": "Die alte Order wurde storniert. Ein früherer Versuch hat die neue Order vielleicht schon erstellt: Prüfe Offene Orders und Aktivität, bevor du eine weitere erstellst.",
+    "hi": "पुराना ऑर्डर रद्द हो गया। हो सकता है पिछली कोशिश ने नया ऑर्डर बना दिया हो: दूसरा बनाने से पहले खुले ऑर्डर और गतिविधि देखें।",
+    "id": "Order lama sudah dibatalkan. Percobaan sebelumnya mungkin sudah membuat order baru: periksa Order terbuka dan Aktivitas sebelum membuat yang lain.",
+    "ja": "古い注文はキャンセルされました。以前の試行で新しい注文が作成されている可能性があります。別の注文を作成する前に、未約定の注文とアクティビティを確認してください。",
+    "ko": "이전 주문은 취소되었습니다. 이전 시도에서 새 주문이 이미 만들어졌을 수 있습니다. 다른 주문을 만들기 전에 미체결 주문과 활동을 확인하세요.",
+    "tr": "Eski emir iptal edildi. Önceki bir deneme yeni emri oluşturmuş olabilir: başka bir tane oluşturmadan önce Açık emirler ve Etkinlik’i kontrol edin.",
+    "zh-Hans": "旧订单已取消。之前的一次尝试可能已经创建了新订单：在创建另一个之前，请先查看未完成订单和活动。",
+    "vi": "Lệnh cũ đã bị hủy. Một lần thử trước có thể đã tạo lệnh mới: hãy kiểm tra Lệnh đang mở và Hoạt động trước khi tạo lệnh khác.",
+    "ar": "أُلغي الأمر القديم. ربما أنشأت محاولة سابقة الأمر الجديد: راجع الأوامر المفتوحة والنشاط قبل إنشاء أمر آخر."
   }
 }

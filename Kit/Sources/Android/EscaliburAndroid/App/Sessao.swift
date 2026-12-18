@@ -2000,14 +2000,25 @@ final class IntervaloDaTroca: @unchecked Sendable {
     /// menos de `intervalo`; abrindo uma sem, so as com passphrase. Chamar com a trava.
     /// F2 da auditoria 5 (18/12/2026): o `teto` vencido dispensa so os trabalhos que estavam no ar naquela hora; um trabalho
     /// contado depois (a mesma carteira de volta, as leituras dela) e esperado de novo, ate o `teto` desta espera.
+    /// L3 da auditoria 6 (18/12/2026): o relogio do aparelho que volta (a hora corrigida para tras) deixava as marcas no futuro, e
+    /// a espera era o salto inteiro mais 1,5 s, de uma vez. A marca no futuro vale como agora, e o que falta do intervalo nunca
+    /// passa de `intervalo`. Chamar com a trava.
+    private func restaDoIntervalo(_ marca: Date, agora: Date) -> TimeInterval {
+        min(Self.intervalo, max(0, min(marca, agora).addingTimeInterval(Self.intervalo).timeIntervalSince(agora)))
+    }
+
     private func falta(_ id: UUID, silenciosa daVez: Bool, desde comeco: Date, agora: Date) -> TimeInterval {
         func conta(_ outra: UUID) -> Bool { outra != id && (daVez || silenciosa[outra] == true) }
+        // L3: a marca no futuro passa a ser agora, gravada: o intervalo conta da correcao do relogio, e a espera seguinte nao
+        // encontra a mesma marca ainda no futuro (senao seria o salto inteiro, de `intervalo` em `intervalo`).
+        for (outra, ultimo) in ultimoTrafego where ultimo > agora { ultimoTrafego[outra] = agora }
+        if let marca = semNome, marca.em > agora { semNome = (agora, marca.silenciosa) }
         var intervalo: TimeInterval = 0
         if let semNome, daVez || semNome.silenciosa {
-            intervalo = max(0, semNome.em.addingTimeInterval(Self.intervalo).timeIntervalSince(agora))
+            intervalo = restaDoIntervalo(semNome.em, agora: agora)
         }
         for (outra, ultimo) in ultimoTrafego where conta(outra) {
-            intervalo = max(intervalo, ultimo.addingTimeInterval(Self.intervalo).timeIntervalSince(agora))
+            intervalo = max(intervalo, restaDoIntervalo(ultimo, agora: agora))
         }
         var ocupados: [Int] = []
         for (vez, trabalho) in noAr where !trabalho.dispensado {
@@ -2078,7 +2089,7 @@ final class IntervaloDaTroca: @unchecked Sendable {
     /// Chamar com a trava. O `semNome` recente de uma carteira com passphrase (L4: o velho nao passa a marca adiante).
     private func semNomeSilenciosaRecente(_ agora: Date) -> Bool {
         guard let semNome else { return false }
-        return semNome.silenciosa && agora.timeIntervalSince(semNome.em) < Self.intervalo
+        return semNome.silenciosa && agora.timeIntervalSince(min(semNome.em, agora)) < Self.intervalo
     }
 
     /// Um trabalho terminou ou parou agora: sai so ele (pelo numero). L1: o de uma carteira que saiu da memoria anota a hora sem
@@ -2105,7 +2116,8 @@ final class IntervaloDaTroca: @unchecked Sendable {
             silenciosa[id] = nil
         }
         guard let hora = ultimoTrafego[id] else { return nil }
-        let quando = temNoAr(id) ? agora : hora
+        // L3: a marca no futuro (o relogio voltou) vale como agora, e nao passa adiante para `semNome`.
+        let quando = temNoAr(id) ? agora : min(hora, agora)
         guard agora.timeIntervalSince(quando) < Self.intervalo else { return nil }
         return (quando, silenciosa[id] == true)
     }
@@ -2123,7 +2135,7 @@ final class IntervaloDaTroca: @unchecked Sendable {
                 ultimo = max(ultimo ?? quando, quando)
                 if era { algumaSilenciosa = true }
             }
-            if let ultimo { semNome = (max(ultimo, semNome?.em ?? ultimo), algumaSilenciosa || semNomeSilenciosaRecente(agora)) }
+            if let ultimo { semNome = (max(ultimo, min(semNome?.em ?? ultimo, agora)), algumaSilenciosa || semNomeSilenciosaRecente(agora)) }
             ultimoTrafego = [:]
             silenciosa = [:]
         }
@@ -2135,7 +2147,7 @@ final class IntervaloDaTroca: @unchecked Sendable {
         trava.withLock {
             let agora = Date()
             if let (quando, era) = soltar(id, agora: agora) {
-                semNome = (max(quando, semNome?.em ?? quando), era || semNomeSilenciosaRecente(agora))
+                semNome = (max(quando, min(semNome?.em ?? quando, agora)), era || semNomeSilenciosaRecente(agora))
             }
         }
     }
