@@ -231,11 +231,26 @@ public actor XRPLReader {
     /// dele; esta leitura nao depende disso. O `complete_ledgers` nao e conferido: o `searched_all` ja e, pela documentacao, a
     /// busca em todos os ledgers pedidos.
     public func everyoneValidatedThrough(_ ledger: UInt32) async -> Bool {
+        await validatedHeads(through: ledger) == .through
+    }
+
+    /// O que as pontas validadas de todos os donos dizem de `ledger` (CI de d025400b, suite "Veredito negativo sem todos os
+    /// donos"): todas ja chegaram; todos responderam e alguma ainda nao chegou; ou faltou resposta (um dono fora do ar, no banco
+    /// do disjuntor sem responder, ou com o aviso de servidor atrasado). So o primeiro prova; o ultimo nao diz nada.
+    public enum HeadsReading: Sendable, Equatable { case through, below, unanswered }
+
+    /// Os mesmos donos e o mesmo piso do `Quorum.everyoneSays` (pelo menos tres, ou todos os da lista se forem menos, tambem
+    /// os do banco do disjuntor), separando "alguma ponta abaixo" de "faltou resposta".
+    public func validatedHeads(through ledger: UInt32) async -> HeadsReading {
         let transport = self.transport
-        return await Quorum.everyoneSays(true, await pool.everyone(), pool: pool) { provider in
+        let everyone = await pool.everyone()
+        let (answers, _) = await Quorum.gather(everyone, pool: pool, count: everyone.count, firstWave: 2) { provider in
             guard let head = try await Self.validatedHead(transport, provider.baseURL) else { throw ReaderError.staleLedgerOrClock }
             return head.ledger >= ledger
         }
+        // Cancelada no meio, nao diz nada com quem respondeu antes.
+        if Task.isCancelled || answers.count < Quorum.floorOfEveryone(pool) { return .unanswered }
+        return answers.allSatisfy(\.value) ? .through : .below
     }
 
     // MARK: Historico

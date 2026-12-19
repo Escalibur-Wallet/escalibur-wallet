@@ -223,14 +223,27 @@ struct XRPLSendEngine: SendEngine {
     ///
     /// c-216/c-217: a pergunta com o prazo so depois de o ledger validado de todos os donos, lido ANTES dela, ja estar
     /// `proofMargin` alem do prazo (`expiryProven`); sem isso, direto a pergunta sem o prazo, a regra de antes.
+    ///
+    /// CI de d025400b (suite "Veredito negativo sem todos os donos", revisao de 08/12/2026): com o prazo conhecido, um dono
+    /// que NAO RESPONDE (as pontas ou a busca com o prazo) e "sem resposta", e a conta segue segurada, como antes de c-215.
+    /// A pergunta sem o prazo, que com "nao conhece" comecaria os 30 minutos, so quando todos responderam: as pontas ainda
+    /// abaixo do prazo com a folga (a transacao pode estar a caminho: "vista" ou "nao conhece", a regra de antes, que tambem
+    /// contava os 30 minutos antes do prazo), ou a busca com o prazo dizendo "pendente". O c-215 tirava a trava de um dono
+    /// fora do ar; isso contrariava esta regra da auditoria e foi desfeito so para o dono em silencio.
     func lookup(_ send: UnsureSend, chain: Chain) async -> SendLookup {
         guard chain == .xrpl else { return .noAnswer }
         let recorded = send.bound.flatMap { $0.kind == .xrplLedger ? UInt32(exactly: $0.last) : nil }
         if let last = XRPLSubmissions.lastLedger.recall(send.hash.uppercased()) ?? recorded,
-           case let (proofLedger, overflow) = last.addingReportingOverflow(Self.proofMargin), !overflow,
-           await expiryProven(last),
-           let bounded = try? await reader.status(of: send.hash, lastLedgerSequence: proofLedger) {
-            if case .pending = bounded {} else { return Self.unsureLookup(bounded) }
+           case let (proofLedger, overflow) = last.addingReportingOverflow(Self.proofMargin), !overflow {
+            switch await reader.validatedHeads(through: proofLedger) {
+            case .unanswered:
+                return .noAnswer
+            case .through:
+                guard let bounded = try? await reader.status(of: send.hash, lastLedgerSequence: proofLedger) else { return .noAnswer }
+                if case .pending = bounded {} else { return Self.unsureLookup(bounded) }
+            case .below:
+                break
+            }
         }
         guard let plain = try? await reader.status(of: send.hash) else { return .noAnswer }
         return Self.unsureLookup(plain)

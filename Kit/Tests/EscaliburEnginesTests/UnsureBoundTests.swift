@@ -229,24 +229,31 @@ struct UnsureBoundTests {
         let order = provenFake.calls.map(\.method)
         let firstTx = try #require(order.firstIndex(of: "tx"))
         #expect(order[..<firstTx].filter { $0 == "ledger" }.count == 3 && !order[firstTx...].contains("ledger"))
-        // A leitura da ponta falha em todos, ou num dos tres donos: nao provado, a regra de antes.
+        // A leitura da ponta falha em todos, ou num dos tres donos: faltou resposta, e com o prazo conhecido e "sem resposta"
+        // (a conta segurada, nada muda), nunca "nao conhece", que comecaria os 30 minutos (CI de d025400b, a regra da suite
+        // "Veredito negativo sem todos os donos").
         let blind = XRPLSendEngine(reader: Self.threeOperators(try Self.xrpl(validatedLedger: last + 2, headDown: "")))
-        #expect(held(await blind.lookup(unsure, chain: .xrpl)))
+        #expect(await blind.lookup(unsure, chain: .xrpl) == .noAnswer)
         let oneBlind = XRPLSendEngine(reader: Self.threeOperators(try Self.xrpl(validatedLedger: last + 2, headDown: "segundo")))
-        #expect(held(await oneBlind.lookup(unsure, chain: .xrpl)))
+        #expect(await oneBlind.lookup(unsure, chain: .xrpl) == .noAnswer)
+        guard case .keep(let kept) = UnsureSends.step(unsure, lookup: .noAnswer) else { Issue.record("saiu sem resposta"); return }
+        #expect(kept == unsure && UnsureSends.blocks(kept) && kept.unseenSince == nil)
     }
 
-    @Test("XRP Ledger: um dono fora do ar depois do prazo nao segura a conta para sempre: a regra de antes comeca a contar")
+    @Test("XRP Ledger: um dono fora do ar depois do prazo e \"sem resposta\", a conta segurada, nunca o relogio dos 30 minutos")
     func xrplOperatorDown() async throws {
         let last = N.ledger
         let unsure = record(.xrpl, hash: Self.hashA, bound: xrplBound(last), asset: .native(.xrpl))
-        // c-215: o prazo passou, os dois que respondem dizem que nao entra mais, mas o terceiro dono nao responde: sem o "todos
-        // dizem" nao ha prova, e a pergunta sem o prazo diz "nao conhece". O relogio dos 30 minutos comeca; nada sai antes dele.
-        let engine = XRPLSendEngine(reader: Self.threeOperators(try Self.xrpl(validatedLedger: last + 2, down: "segundo")))
+        // CI de d025400b: o prazo passou, os dois que respondem dizem que nao entra mais, mas o terceiro dono nao responde a
+        // busca com o prazo: sem o "todos dizem" nao ha prova, e o veredito negativo sem todos os donos e "sem resposta" (a
+        // regra da revisao de 08/12/2026). O c-215 caia na pergunta sem o prazo ("nao conhece", 30 minutos); desfeito.
+        let fake = try Self.xrpl(validatedLedger: last + 2, down: "segundo")
+        let engine = XRPLSendEngine(reader: Self.threeOperators(fake))
         let answer = await engine.lookup(unsure, chain: .xrpl)
-        #expect(answer == .notFound)
+        #expect(answer == .noAnswer)
+        #expect(!fake.calls.contains { $0.method == "tx" && $0.params["max_ledger"] == nil })
         guard case .keep(let held) = UnsureSends.step(unsure, lookup: answer) else { Issue.record("saiu sem prova"); return }
-        #expect(UnsureSends.blocks(held) && held.unseenSince != nil)
+        #expect(UnsureSends.blocks(held) && held.unseenSince == nil)
         // Ninguem responde: sem resposta, como antes (nada muda).
         let silent = XRPLSendEngine(reader: N.reader(try Self.xrpl(validatedLedger: last + 2, down: "")))
         #expect(await silent.lookup(unsure, chain: .xrpl) == .noAnswer)

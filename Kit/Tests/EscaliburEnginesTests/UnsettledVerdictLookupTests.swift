@@ -34,6 +34,10 @@ struct UnsettledVerdictLookupTests {
         // A transmissao guarda o LastLedgerSequence; com os dois donos da lista, a vencida fecha.
         let two = XRPLSendEngine(reader: N.reader(fake))
         #expect(try await two.broadcast([signed], chain: .xrpl) == signed.id)
+        // c-216/c-217: o "venceu" tambem pede a ponta validada de todos dois ledgers alem do LastLedgerSequence (o terceiro,
+        // em silencio abaixo, tambem nao responde a ela).
+        let last = try #require((plan.transactions.first as? XRPLTransaction)?.lastLedgerSequence)
+        try N.validated(at: last + XRPLSendEngine.proofMargin, on: fake)
         let record = Self.unsure(.xrpl, address: N.owner, hash: signed.id)
         guard case .failed = await two.lookup(record, chain: .xrpl) else { Issue.record("com todos os donos, venceu"); return }
         // Tres donos na lista, o terceiro em silencio: sem resposta, na tela pendente.
@@ -132,6 +136,9 @@ struct UnsettledVerdictLookupTests {
         let xrpReader = XRPLReader(transport: fake, providers: N.providers + [EngineFixture.provider("terceiro", "https://terceiro.test")])
         let xrp = XRPLSendEngine(reader: xrpReader)
         #expect(try await xrp.broadcast([xrpSigned], chain: .xrpl) == xrpSigned.id)
+        // c-216/c-217: a ponta validada de todos, tambem a do terceiro no banco, dois ledgers alem do LastLedgerSequence.
+        let xrpLast = try #require((plan.transactions.first as? XRPLTransaction)?.lastLedgerSequence)
+        try N.validated(at: xrpLast + XRPLSendEngine.proofMargin, on: fake)
         await Self.bench(xrpReader.pool, "terceiro")
         guard case .failed = await xrp.lookup(Self.unsure(.xrpl, address: N.owner, hash: xrpSigned.id), chain: .xrpl) else {
             Issue.record("XRP Ledger: com o terceiro no banco respondendo, venceu")
