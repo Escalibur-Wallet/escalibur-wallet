@@ -542,9 +542,6 @@ struct TradeReviewFlow: View {
                                         surface: Palette.rail, radius: Radius.track, inset: Space.sm)
                             .padding(.top, Space.sm)
                             .accessibilityIdentifier("aceite-ordem-igual")
-                    } else if isLimit, equalUnchecked {
-                        Banner(kind: .neutral, title: String(localized: "Não deu para conferir se você já tem uma ordem igual aberta."))
-                            .padding(.top, Space.md)
                     }
                     // Na ordem limite, o aviso das duas assinaturas sai (pedido do dono, 17/10/2026). c-219: o texto e o do que a rede
                     // assina (`TradeTransactionsNote`, o mesmo do Android): a autorizacao na EVM, a linha de confianca no XRP Ledger.

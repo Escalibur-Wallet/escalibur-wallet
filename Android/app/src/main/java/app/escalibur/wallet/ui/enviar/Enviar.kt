@@ -888,9 +888,6 @@ private fun FolhaDeCarteiras(r: RetratoDoEnvio, aoFechar: () -> Unit, aoEscolher
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(carteira.nome, style = estilo(Tipo.linha), color = Paleta.tinta)
                             Text(Formato.endereco(carteira.endereco), style = estilo(Tipo.monoPequeno), color = Paleta.tintaSuave)
-                            // Entre a carteira de sempre e a com passphrase, o aviso antes de escolher.
-                            if (carteira.liga) Text(t("Quem tiver só as palavras vê este envio e o saldo da carteira com passphrase, sem poder movê-lo."),
-                                                    style = estilo(Tipo.nota), color = Paleta.cautela, modifier = Modifier.padding(top = 2.dp))
                         }
                         Icone(Icones.avancar, Paleta.tintaApagada, tamanho = 13.dp)
                     }

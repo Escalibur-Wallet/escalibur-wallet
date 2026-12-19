@@ -6364,20 +6364,6 @@
     "vi": "Bạn đã có một lệnh giống hệt đang mở, tạo %lld phút trước.",
     "ar": "لديك بالفعل أمر مطابق مفتوح، أُنشئ قبل %lld دقيقة."
   },
-  "Não deu para conferir se você já tem uma ordem igual aberta.": {
-    "en": "Couldn't check whether you already have an identical open order.",
-    "es": "No se pudo comprobar si ya tienes una orden igual abierta.",
-    "fr": "Impossible de vérifier si vous avez déjà un ordre identique ouvert.",
-    "de": "Es ließ sich nicht prüfen, ob du bereits eine gleiche offene Order hast.",
-    "hi": "यह जाँचा नहीं जा सका कि आपका एक जैसा खुला ऑर्डर पहले से है या नहीं।",
-    "id": "Tidak bisa memeriksa apakah Anda sudah punya order sama yang terbuka.",
-    "ja": "同じ未約定の注文がすでにあるか確認できませんでした。",
-    "ko": "같은 미체결 주문이 이미 있는지 확인하지 못했습니다.",
-    "tr": "Zaten aynı açık bir emriniz olup olmadığı kontrol edilemedi.",
-    "zh-Hans": "无法确认你是否已经有一个相同的未完成订单。",
-    "vi": "Không kiểm tra được bạn đã có lệnh giống hệt đang mở hay chưa.",
-    "ar": "تعذّر التحقق مما إذا كان لديك بالفعل أمر مطابق مفتوح."
-  },
   "Confira em Ordens abertas. Criar de novo deixa duas ordens iguais, e as duas podem executar.": {
     "en": "Check Open orders. Creating it again leaves two identical orders, and both can execute.",
     "es": "Revisa Órdenes abiertas. Crearla de nuevo deja dos órdenes iguales, y las dos pueden ejecutarse.",

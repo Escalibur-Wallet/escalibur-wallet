@@ -402,11 +402,6 @@ private fun ColumnScope.Revisao(controle: ControleDaTroca, r: RetratoDaTroca, fr
             Aceite(seguirComIgual, t("Criar outra ordem igual mesmo assim"), Modifier.padding(top = Espaco.sm), fundo = Paleta.trilho, raio = Raio.trilho,
                    respiro = Espaco.sm) { seguirComIgual = it }
         }
-        // L4 (revisao de 17/12/2026): a lista das ordens desta rede nao respondeu a tempo. Nada a afirmar: uma linha neutra, e
-        // nao o silencio que parecia dizer que nao ha ordem igual.
-        if (igualAberta == null && revisao.igualNaoConferida) {
-            Faixa(TipoDeFaixa.neutra, t("Não deu para conferir se você já tem uma ordem igual aberta."), Modifier.padding(top = Espaco.md))
-        }
         revisao.aceite?.let { texto ->
             Aceite(revisao.aceitou, texto, Modifier.padding(top = Espaco.md), fundo = Paleta.trilho, raio = Raio.trilho, respiro = Espaco.sm) { marcou ->
                 escopo.launch { controle.chamar("troca.aceitarRevisao", JSONObject().put("marcado", marcou).put("plano", revisao.plano)) }

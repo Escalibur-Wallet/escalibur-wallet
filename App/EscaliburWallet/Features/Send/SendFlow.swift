@@ -695,13 +695,6 @@ struct SendStages: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(verbatim: item.wallet.name).typeStyle(.row).foregroundStyle(Palette.ink)
                                     Text(verbatim: Fmt.address(item.address, chain: model.chain)).typeStyle(.monoSmall).foregroundStyle(Palette.inkSoft)
-                                    // Entre a carteira de sempre e a com passphrase, o envio fica na blockchain e liga as
-                                    // duas (revisao de seguranca de 24/10/2026): o aviso antes de escolher.
-                                    if item.wallet.passphraseWallet != (session.selectedWallet?.passphraseWallet ?? false) {
-                                        Text("Quem tiver só as palavras vê este envio e o saldo da carteira com passphrase, sem poder movê-lo.")
-                                            .typeStyle(.note).foregroundStyle(Palette.caution).fixedSize(horizontal: false, vertical: true)
-                                            .padding(.top, 2)
-                                    }
                                 }
                                 Spacer()
                                 Image(systemName: "chevron.forward").font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.inkMuted)
