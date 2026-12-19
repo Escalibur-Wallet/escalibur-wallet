@@ -482,14 +482,32 @@ struct BridgeFooter: View {
 struct BridgeList: View {
     @Environment(AppSession.self) private var session
     @State private var opened: UUID?
+    /// As pontes paradas pelo dono (re-auditoria de 19/12/2026, N2), atras de um toque.
+    @State private var showingStopped = false
 
     var body: some View {
         let records = BridgeCenter.shared.visible(session)
-        if !records.isEmpty {
+        let stopped = BridgeCenter.shared.stopped(session)
+        if !records.isEmpty || !stopped.isEmpty {
             VStack(alignment: .leading, spacing: Space.sm) {
                 Text("Suas pontes").typeStyle(.row).foregroundStyle(Palette.ink)
                 ForEach(records) { record in
                     Button { opened = record.id } label: { row(record) }.buttonStyle(.plain)
+                }
+                if !stopped.isEmpty {
+                    Button {
+                        showingStopped.toggle()
+                    } label: {
+                        Text(showingStopped ? String(localized: "Esconder pontes paradas") : String(localized: "Mostrar pontes paradas"))
+                            .typeStyle(.note).foregroundStyle(Palette.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("ponte-mostrar-paradas")
+                    if showingStopped {
+                        ForEach(stopped) { record in
+                            Button { opened = record.id } label: { row(record) }.buttonStyle(.plain)
+                        }
+                    }
                 }
             }
             .sheet(item: Binding(get: { opened.map(Opened.init) }, set: { opened = $0?.id })) { item in
@@ -505,7 +523,8 @@ struct BridgeList: View {
     private struct Opened: Identifiable { let id: UUID }
 
     private func row(_ record: BridgeRecord) -> some View {
-        let text = BridgeText.status(record, BridgeCenter.shared.progress[record.id])
+        let cold = session.metadata.wallets.first { $0.id == record.walletID }?.isCold == true
+        let text = BridgeText.status(record, BridgeCenter.shared.progress[record.id], cold: cold)
         let decimals = record.from.map { record.asset.decimals(on: $0) } ?? 18
         let amount = BigUInt(decimal: record.amount).map { Fmt.crypto($0, decimals: decimals, symbol: record.asset.symbol, style: .list) } ?? ""
         return HStack(spacing: Space.sm) {
@@ -520,7 +539,7 @@ struct BridgeList: View {
                 Text(text.title).typeStyle(.note).foregroundStyle(record.state == .arrived ? Palette.up : Palette.inkSoft)
             }
             Spacer()
-            if record.state == .pending { ProgressView().tint(Palette.accent) }
+            if record.tracked { ProgressView().tint(Palette.accent) }
         }
         .padding(Space.sm)
         .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Palette.body))

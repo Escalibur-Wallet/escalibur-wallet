@@ -73,6 +73,33 @@ struct BridgeTextTests {
                 && !BridgeEngine.stopsWithConfirmation(nil))
     }
 
+    /// Re-auditoria de 19/12/2026, N3: a ponte da Escalibur Cold com a entrega da Circle falha nao promete o resgate que a Cold
+    /// ainda nao assina.
+    @Test func coldClaimTextIsHonest() throws {
+        let record = try Self.cctp()
+        let cold = BridgeText.status(record, .needsClaim, cold: true)
+        #expect(cold.title == "A entrega da Circle falhou" && !cold.done)
+        #expect(cold.detail == "O USDC queimado só pode ser cunhado para a sua conta na Arbitrum. A Escalibur Cold ainda não assina o resgate nesta versão, e a carteira continua acompanhando esta ponte.")
+        #expect(!cold.detail.contains("que você assina"))
+        #expect(BridgeText.status(record, .needsClaim).detail.contains("que você assina e paga em ETH"))
+        #expect(!BridgeClaimFlow.coldSignsClaim)
+    }
+
+    /// Re-auditoria de 19/12/2026, N2: a ponte parada nao e apagada; o texto diz como voltar, e no CCTP a confirmacao diz para
+    /// nao parar sem o USDC na conta.
+    @Test func stoppedBridge() throws {
+        var record = try Self.cctp()
+        record.stoppedAt = Self.now
+        #expect(record.stopped && !record.tracked && !record.removable)
+        let text = BridgeText.status(record, .mintedUnverified)
+        #expect(text.title == "Acompanhamento parado" && text.done)
+        #expect(text.detail.contains("Voltar a acompanhar"))
+        #expect(BridgeText.stopCCTP.hasPrefix("Se o USDC ainda não chegou à sua conta, não pare"))
+        #expect(BridgeText.stopCCTP.contains("Mostrar pontes paradas") && BridgeText.stopOther.contains("Voltar a acompanhar"))
+        record.stoppedAt = nil
+        #expect(record.tracked && BridgeText.status(record, .mintedUnverified).title == "Cunhagem sem conferir")
+    }
+
     @Test func claim() throws {
         let record = try Self.cctp()
         let failed = BridgeText.status(record, .needsClaim)

@@ -277,7 +277,9 @@ struct BridgeReviewFlow: View {
             // antes da espera saia velha quando a poda tirava uma transacao descartada, e o plano saia com um buraco no nonce
             // (o approve e o deposito do CCTP nao tem prazo, e executariam tarde).
             let queue = NonceQueue.queue(session, wallet: wallet.id, chain: intent.from.chain, address: account.address)
-            let built = try await BridgeEngine.shared.plan(fresh, walletID: wallet.id, account: account, destination: destination, nonceQueue: queue)
+            // A Escalibur Cold: a revisao nao promete o resgate do CCTP, que ela ainda nao assina (N3).
+            let built = try await BridgeEngine.shared.plan(fresh, walletID: wallet.id, account: account, destination: destination, nonceQueue: queue,
+                                                           coldSigner: wallet.isCold && !BridgeClaimFlow.coldSignsClaim)
             guard planMatches(built, quote: fresh) else {
                 error = String(localized: "O plano montado não confere com a ponte pedida. Nada foi assinado.")
                 return
@@ -530,23 +532,30 @@ struct BridgeProgressPanel: View {
     var onRemoved: (() -> Void)? = nil
     @State private var claiming: ClaimItem?
     @State private var askingStop = false
+    @State private var bridgeIsCCTP = false
 
     private struct ClaimItem: Identifiable { let id: UUID }
 
     private var record: BridgeRecord? { session.metadata.bridges?.first { $0.id == recordID } }
 
-    /// O resgate do CCTP: a entrega da Circle falhou e a carteira aberta e a da ponte e assina (a de observar nao; a fria
-    /// assina no aparelho, como a ponte).
+    /// O resgate do CCTP: a entrega da Circle falhou e a carteira aberta e a da ponte e assina no aparelho. A de observar nao;
+    /// a Escalibur Cold ainda nao assina o resgate (re-auditoria de 19/12/2026, N3), e o botao so levaria a uma recusa.
     private func canClaim(_ record: BridgeRecord) -> Bool {
-        guard case .needsClaim? = BridgeCenter.shared.progress[record.id], record.state == .pending, record.route.isCCTP,
-              let wallet = session.selectedWallet, wallet.id == record.walletID, wallet.signs, let to = record.to else { return false }
+        guard case .needsClaim? = BridgeCenter.shared.progress[record.id], record.tracked, record.route.isCCTP,
+              let wallet = session.selectedWallet, wallet.id == record.walletID, wallet.signs, let to = record.to,
+              !wallet.isCold || BridgeClaimFlow.coldSignsClaim else { return false }
         return wallet.account(to.chain) != nil
+    }
+
+    /// A ponte e de uma Escalibur Cold (o texto do resgate, N3).
+    private func isCold(_ record: BridgeRecord) -> Bool {
+        session.metadata.wallets.first { $0.id == record.walletID }?.isCold == true
     }
 
     var body: some View {
         VStack(spacing: 0) {
             if let record {
-                let text = BridgeText.status(record, BridgeCenter.shared.progress[record.id])
+                let text = BridgeText.status(record, BridgeCenter.shared.progress[record.id], cold: isCold(record))
                 figure(record, done: text.done)
                 Text(text.title).typeStyle(.title).foregroundStyle(Palette.ink)
                     .multilineTextAlignment(.center).padding(.top, Space.lg)
@@ -575,28 +584,42 @@ struct BridgeProgressPanel: View {
                     .accessibilityIdentifier("ponte-tirar-da-lista")
                 }
                 // A ponte que nao fecha sozinha (sem confirmacao do deposito, ou a cunhagem sem conferir): so com a confirmacao do
-                // dono, que diz que o acompanhamento para (auditoria de 19/12/2026, L8). Nunca sai sozinha.
-                if onRemoved != nil, record.state == .pending, BridgeEngine.stopsWithConfirmation(BridgeCenter.shared.progress[record.id]) {
-                    TertiaryButton(title: String(localized: "Parar de acompanhar")) { askingStop = true }
-                        .padding(.top, Space.md)
-                        .accessibilityIdentifier("ponte-parar-de-acompanhar")
+                // dono, que diz que o acompanhamento para (auditoria de 19/12/2026, L8). Nunca sai sozinha, e o registro fica, parado
+                // (re-auditoria, N2).
+                if onRemoved != nil, record.tracked, BridgeEngine.stopsWithConfirmation(BridgeCenter.shared.progress[record.id]) {
+                    TertiaryButton(title: String(localized: "Parar de acompanhar")) {
+                        bridgeIsCCTP = record.route.isCCTP
+                        askingStop = true
+                    }
+                    .padding(.top, Space.md)
+                    .accessibilityIdentifier("ponte-parar-de-acompanhar")
+                }
+                if record.stopped {
+                    PrimaryButton(title: String(localized: "Voltar a acompanhar")) {
+                        BridgeCenter.shared.resume(record.id, session: session)
+                    }
+                    .padding(.top, Space.lg)
+                    .accessibilityIdentifier("ponte-voltar-a-acompanhar")
                 }
             }
         }
         .frame(maxWidth: .infinity)
         .confirmationDialog(String(localized: "Parar de acompanhar esta ponte?"), isPresented: $askingStop, titleVisibility: .visible) {
             Button(String(localized: "Parar de acompanhar"), role: .destructive) {
-                BridgeCenter.shared.forget(recordID, session: session, confirmed: true)
+                BridgeCenter.shared.stop(recordID, session: session)
                 onRemoved?()
             }
         } message: {
-            Text("A Escalibur deixa de conferir esta ponte, e ela sai da lista. Se o valor chegar ou voltar, ele aparece no saldo e na Atividade das redes.")
+            // No CCTP, o resgate sai deste registro: o texto diz para nao parar sem o USDC na conta (N2b).
+            Text(bridgeIsCCTP ? BridgeText.stopCCTP : BridgeText.stopOther)
         }
         .fullScreenCover(item: $claiming) { item in
             BridgeClaimFlow(recordID: item.id) { claiming = nil }
         }
-        .task(id: recordID) {
-            while !Task.isCancelled, record?.state == .pending {
+        .task(id: "\(recordID.uuidString)|\(record?.stoppedAt == nil)") {
+            // A tela do andamento aberta: a busca da cunhagem do CCTP nao espera o intervalo dela (N4).
+            BridgeEngine.shared.searchMintSoon(recordID)
+            while !Task.isCancelled, record?.tracked == true {
                 await BridgeCenter.shared.refresh(session: session)
                 try? await Task.sleep(for: .seconds(6))
             }

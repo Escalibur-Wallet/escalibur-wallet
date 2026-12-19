@@ -22,10 +22,15 @@ final class BridgeCenter {
         return (session.metadata.bridges ?? []).filter { $0.walletID == wallet.id }.sorted { $0.createdAt > $1.createdAt }
     }
 
-    /// As em curso primeiro; das terminadas, as 5 mais recentes.
+    /// As em curso e acompanhadas primeiro; das terminadas, as 5 mais recentes. As paradas ficam fora (`stopped`).
     func visible(_ session: AppSession) -> [BridgeRecord] {
         let all = records(session)
-        return all.filter { $0.state == .pending } + all.filter { $0.state != .pending }.prefix(5)
+        return all.filter(\.tracked) + all.filter { $0.state != .pending }.prefix(5)
+    }
+
+    /// As que o dono parou de acompanhar (re-auditoria de 19/12/2026, N2): so em "Mostrar pontes paradas", de onde voltam.
+    func stopped(_ session: AppSession) -> [BridgeRecord] {
+        records(session).filter(\.stopped)
     }
 
     func add(_ record: BridgeRecord, session: AppSession) {
@@ -40,14 +45,33 @@ final class BridgeCenter {
 
     /// Tira da lista, a pedido do dono ("Tirar da lista"), so o registro terminado (`BridgeRecord.removable`): o que ainda
     /// pode estar a caminho nunca sai. `force`: o deposito recusado com certeza na transmissao (`BridgeNothingSent`), que nada
-    /// levou. `confirmed`: o dono confirmou parar de acompanhar a ponte que nao fecha sozinha (`BridgeEngine.stopsWithConfirmation`:
-    /// o deposito sem confirmacao, a cunhagem sem conferir; auditoria de 19/12/2026, L8). Nunca sai sozinha.
-    func forget(_ id: UUID, session: AppSession, force: Bool = false, confirmed: Bool = false) {
-        guard let record = session.metadata.bridges?.first(where: { $0.id == id }),
-              force || record.removable || (confirmed && BridgeEngine.stopsWithConfirmation(progress[id])) else { return }
+    /// levou.
+    func forget(_ id: UUID, session: AppSession, force: Bool = false) {
+        guard let record = session.metadata.bridges?.first(where: { $0.id == id }), force || record.removable else { return }
         session.metadata.bridges?.removeAll { $0.id == id }
         try? session.persist()
         progress[id] = nil
+    }
+
+    /// "Parar de acompanhar", com a confirmacao do dono: so a ponte que nao fecha sozinha (`BridgeEngine.stopsWithConfirmation`:
+    /// o deposito sem confirmacao, a cunhagem sem conferir; auditoria de 19/12/2026, L8). O registro nao e apagado (re-auditoria,
+    /// N2): sai de "Suas pontes", nao e mais lido na rede, e volta com `resume`. No CCTP, o resgate sai dele.
+    func stop(_ id: UUID, session: AppSession) {
+        guard var list = session.metadata.bridges, let index = list.firstIndex(where: { $0.id == id }), list[index].tracked,
+              BridgeEngine.stopsWithConfirmation(progress[id]) else { return }
+        list[index].stoppedAt = Date()
+        session.metadata.bridges = list
+        try? session.persist()
+        progress[id] = nil
+    }
+
+    /// "Voltar a acompanhar": a ponte parada volta para "Suas pontes" e para a leitura, com a busca da cunhagem sem esperar.
+    func resume(_ id: UUID, session: AppSession) {
+        guard var list = session.metadata.bridges, let index = list.firstIndex(where: { $0.id == id }), list[index].stoppedAt != nil else { return }
+        list[index].stoppedAt = nil
+        session.metadata.bridges = list
+        try? session.persist()
+        BridgeEngine.shared.searchMintSoon(id)
     }
 
     /// O resgate do CCTP assinado, anotado ANTES de transmitir (como a fila de nonces): o acompanhamento confere ele no
@@ -77,7 +101,8 @@ final class BridgeCenter {
     /// travar no meio, nada mais sai (antes a leitura da anterior seguia ate a ultima ponte dela).
     func refresh(session: AppSession) async {
         guard !checking, session.phase == .unlocked, let wallet = session.selectedWallet else { return }
-        let pending = records(session).filter { $0.state == .pending }
+        // As paradas pelo dono nao vao a rede (N2).
+        let pending = records(session).filter(\.tracked)
         guard !pending.isEmpty else { return }
         checking = true
         defer { checking = false }
@@ -89,7 +114,7 @@ final class BridgeCenter {
             guard let read = try? await BridgeEngine.shared.progress(record) else { continue }
             // O resgate marcado ou desmarcado durante a leitura: ela e de antes dele, e nao apaga o "resgatando" (L2).
             guard let current = session.metadata.bridges?.first(where: { $0.id == record.id }), current.claimTxHash == record.claimTxHash,
-                  current.state == .pending else { continue }
+                  current.tracked else { continue }
             progress[record.id] = read
             switch read {
             case .arrived(let hash, let amount):
@@ -138,9 +163,14 @@ final class BridgeCenter {
 
 /// O texto do andamento de uma ponte, para a lista e o painel.
 enum BridgeText {
-    static func status(_ record: BridgeRecord, _ progress: BridgeEngine.Progress?) -> (title: String, detail: String, done: Bool) {
+    /// `cold`: a ponte e de uma Escalibur Cold, que ainda nao assina o resgate do CCTP (re-auditoria de 19/12/2026, N3).
+    static func status(_ record: BridgeRecord, _ progress: BridgeEngine.Progress?, cold: Bool = false) -> (title: String, detail: String, done: Bool) {
         let from = record.from?.chain.name ?? record.fromChainID
         let to = record.to?.chain.name ?? record.toChainID
+        if record.stopped {
+            return (String(localized: "Acompanhamento parado"),
+                    String(localized: "A Escalibur não confere mais esta ponte. Toque em “Voltar a acompanhar” para ver o andamento de novo."), true)
+        }
         switch record.state {
         case .arrived:
             let amount = record.receivedAmount.flatMap(BigUInt.init(decimal:)).map {
@@ -163,7 +193,11 @@ enum BridgeText {
             case .mintedUnverified?:
                 return (String(localized: "Cunhagem sem conferir"), String(localized: "A rede de destino diz que a mensagem da Circle desta ponte já foi recebida, mas a carteira não achou a transação para conferir que o USDC chegou à sua conta. Confira o seu saldo de USDC na \(to)."), false)
             case .needsClaim?:
-                // O resgate existe (`BridgeClaimFlow`): o botao "Resgatar" aparece no painel da ponte, na carteira que assina.
+                // O resgate existe (`BridgeClaimFlow`): o botao "Resgatar" aparece no painel da ponte, na carteira do aparelho que
+                // assina. A Escalibur Cold ainda nao assina o resgate (N3): sem botao, e o texto diz isso.
+                if cold, !BridgeClaimFlow.coldSignsClaim {
+                    return (String(localized: "A entrega da Circle falhou"), String(localized: "O USDC queimado só pode ser cunhado para a sua conta na \(to). A Escalibur Cold ainda não assina o resgate nesta versão, e a carteira continua acompanhando esta ponte."), false)
+                }
                 let gas = record.to?.chain.nativeSymbol ?? ""
                 return (String(localized: "A entrega da Circle falhou"), String(localized: "O USDC queimado só pode ser cunhado para a sua conta. O resgate é uma transação na \(to) que você assina e paga em \(gas)."), false)
             case .claiming?:
@@ -197,6 +231,16 @@ enum BridgeText {
         record.approvalSent == true
             ? String(localized: "Este depósito não entrou na \(from) e não entra mais: o valor da ponte não saiu da conta. A autorização enviada antes dele pode ter entrado, com a taxa dela; ela vale só para este valor.")
             : String(localized: "Este depósito não entrou na \(from) e não entra mais: o valor da ponte não saiu da conta.")
+    }
+
+    /// A confirmacao de "Parar de acompanhar" (re-auditoria de 19/12/2026, N2). No CCTP, o resgate sai do registro: nao parar
+    /// sem o USDC na conta. Nos dois, de onde a ponte volta.
+    static var stopCCTP: String {
+        String(localized: "Se o USDC ainda não chegou à sua conta, não pare: o resgate, se for preciso, sai deste acompanhamento. Parada, a ponte sai de “Suas pontes” e fica em “Mostrar pontes paradas”, de onde volta com “Voltar a acompanhar”.")
+    }
+
+    static var stopOther: String {
+        String(localized: "A Escalibur deixa de conferir esta ponte, e ela sai de “Suas pontes”. Ela fica em “Mostrar pontes paradas”, de onde volta com “Voltar a acompanhar”. Se o valor chegar ou voltar, ele aparece no saldo e na Atividade das redes.")
     }
 
     /// O tempo da transferencia padrao pela rede de origem, da tabela da Circle (`CCTPStandardTime`).
