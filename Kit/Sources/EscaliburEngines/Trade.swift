@@ -271,6 +271,29 @@ public struct TradeQuote: Sendable, Equatable {
     }
 }
 
+/// c-219: o cartao da revisao da troca com mais de uma transacao, igual no iOS e no Android, dito pelo que cada rede assina de
+/// verdade. Na EVM, a autorizacao do token e depois a troca. No XRP Ledger, o `TrustSet` (a linha de confianca do token comprado,
+/// com o limite de um trilhao de unidades) e depois o `OfferCreate`: a linha que fica prende a reserva de um objeto da conta
+/// enquanto existir (a mesma linha "Reserva" do plano). Na Stellar o `ChangeTrust` vai na mesma transacao da troca, e a Solana
+/// assina uma so: la o cartao nao aparece; se um plano dessas redes viesse com mais de uma, so o titulo, sem dizer o que nao se
+/// sabe.
+public enum TradeTransactionsNote {
+    public static func title(count: Int) -> String {
+        kitText("Você vai assinar \(count) transações de uma vez")
+    }
+
+    public static func message(_ family: ChainFamily) -> String? {
+        switch family {
+        case .evm:
+            return kitText("A autorização do token vai antes e a troca logo depois, em transações separadas. Se a troca não sair, a autorização continua valendo, só para este valor e só para o contrato desta troca.")
+        case .xrpl:
+            return kitText("A linha de confiança do token vai antes e a troca logo depois, em transações separadas. Se a troca não sair, a linha de confiança fica aberta: ela só permite que a sua conta receba e guarde esse token, e a reserva dela fica presa enquanto a linha existir.")
+        default:
+            return nil
+        }
+    }
+}
+
 /// O aceite do dono para a cotacao abaixo do preco de mercado (`TradeQuote.belowMarketBps`), igual no iOS e no Android. Prende
 /// a carteira e o par (`pair`, a chave que a tela ja usa), a execucao (de uma vez ou em partes), o minimo que a tela mostrou,
 /// o valor a pagar e o desvio visto. Vale enquanto o pedido e o mesmo, o minimo nao piora, o valor a pagar nao sobe e o desvio

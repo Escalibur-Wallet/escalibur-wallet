@@ -546,11 +546,16 @@ struct TradeReviewFlow: View {
                         Banner(kind: .neutral, title: String(localized: "Não deu para conferir se você já tem uma ordem igual aberta."))
                             .padding(.top, Space.md)
                     }
-                    // Na ordem limite, o aviso das duas assinaturas sai (pedido do dono, 17/10/2026).
+                    // Na ordem limite, o aviso das duas assinaturas sai (pedido do dono, 17/10/2026). c-219: o texto e o do que a rede
+                    // assina (`TradeTransactionsNote`, o mesmo do Android): a autorizacao na EVM, a linha de confianca no XRP Ledger.
                     if !isLimit, plan.review.transactionCount > 1 {
-                        Banner(kind: .neutral, title: String(localized: "Você vai assinar \(plan.review.transactionCount) transações de uma vez"),
-                               message: String(localized: "A autorização do token vai antes e a troca logo depois, em transações separadas. Se a troca não sair, a autorização continua valendo, só para este valor e só para o contrato desta troca."))
+                        Banner(kind: .neutral, title: TradeTransactionsNote.title(count: plan.review.transactionCount),
+                               message: TradeTransactionsNote.message(plan.chain.family))
+                            // Sem fundo nem contorno, so este cartao (pedido do dono, 19/12/2026): o icone, o titulo e o texto no
+                            // fundo da tela, alinhados a coluna.
+                            .flatStyle()
                             .padding(.top, Space.md)
+                            .accessibilityIdentifier("aviso-varias-transacoes")
                     }
                     // Outra chave ou contrato no controle desta conta (auditoria 8, 14/11/2026), com o aviso. A troca e a ordem limite
                     // ficam fechadas: o que for comprado chegaria nesta conta (pedido do dono, 15/11/2026, a forma mais segura).

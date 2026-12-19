@@ -4180,6 +4180,9 @@ final class Troca: @unchecked Sendable {
             let linhas: [Linha]
             let avisos: [String]
             let transacoes: Int
+            /// c-219: o cartao das varias transacoes, pelo que a rede assina (`TradeTransactionsNote`, o mesmo do iOS).
+            let tituloDasTransacoes: String
+            let mensagemDasTransacoes: String?
             let nota: String
             let erro: String?
             /// A troca e a ordem limite numa conta que nao recebe: o motivo, e o confirmar apagado (`Troca.contaFechada`).
@@ -4851,7 +4854,9 @@ final class Troca: @unchecked Sendable {
                 + review.warnings.filter(\.shownInReview).filter { if case .belowMarket = $0 { return false } else { return !Self.impactoVermelho($0) } }
                     .map { Envio.textoDoAviso($0, chain: plano.chain, tipo: .tag) },
             // Na ordem limite, o aviso das duas assinaturas sai.
-            transacoes: atual?.limite == true ? 1 : review.transactionCount, nota: nota, erro: erroDaRevisao,
+            transacoes: atual?.limite == true ? 1 : review.transactionCount,
+            tituloDasTransacoes: TradeTransactionsNote.title(count: review.transactionCount),
+            mensagemDasTransacoes: TradeTransactionsNote.message(plano.chain.family), nota: nota, erro: erroDaRevisao,
             fechada: Troca.contaFechada(Sessao.shared.metadata.wallets.first { $0.id == plano.walletID }, plano),
             aceite: aceiteExigido(plano), aceitou: aceitouRevisao, plano: plano.id.uuidString,
             removerContrato: ContratosInstalados.alvo(carteira, em: plano.chain),

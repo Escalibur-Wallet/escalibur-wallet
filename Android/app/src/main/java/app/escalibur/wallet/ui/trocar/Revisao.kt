@@ -413,8 +413,10 @@ private fun ColumnScope.Revisao(controle: ControleDaTroca, r: RetratoDaTroca, fr
             }
         }
         if (revisao.transacoes > 1) {
-            Faixa(TipoDeFaixa.neutra, t("Você vai assinar %lld transações de uma vez", revisao.transacoes), Modifier.padding(top = Espaco.md),
-                  mensagem = t("A autorização do token vai antes e a troca logo depois, em transações separadas. Se a troca não sair, a autorização continua valendo, só para este valor e só para o contrato desta troca."))
+            // c-219: o texto vem do nucleo, pelo que a rede assina (a autorizacao na EVM, a linha de confianca no XRP Ledger).
+            // Sem fundo nem contorno, so este cartao (pedido do dono, 19/12/2026), como no iOS.
+            Faixa(TipoDeFaixa.neutra, revisao.tituloDasTransacoes, Modifier.padding(top = Espaco.md), mensagem = revisao.mensagemDasTransacoes,
+                  semFundo = true)
         }
         // O impacto no preco a partir de 15% (09/12/2026, como no iOS): a revisao repete o aviso vermelho do formulario, com o
         // impacto e a perda medidos na rota do plano.

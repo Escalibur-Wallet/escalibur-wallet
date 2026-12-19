@@ -233,6 +233,9 @@ class RetratoDaTroca(json: JSONObject) {
         val linhas: List<Pair<String, String>> = j.getJSONArray("linhas").objetos().map { it.getString("rotulo") to it.getString("valor") }
         val avisos: List<String> = j.getJSONArray("avisos").textos()
         val transacoes: Int = j.getInt("transacoes")
+        /** c-219: o cartao das varias transacoes, do nucleo (`TradeTransactionsNote`). */
+        val tituloDasTransacoes: String = j.optString("tituloDasTransacoes")
+        val mensagemDasTransacoes: String? = j.opcional("mensagemDasTransacoes")
         val nota: String = j.getString("nota")
         val erro: String? = j.opcional("erro")
         /** A troca e a ordem limite numa conta que nao recebe: o motivo, e o confirmar apagado (15/11/2026). */

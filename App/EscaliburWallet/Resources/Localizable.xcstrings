@@ -34354,6 +34354,82 @@
         }
       }
     },
+    "A linha de confiança do token vai antes e a troca logo depois, em transações separadas. Se a troca não sair, a linha de confiança fica aberta: ela só permite que a sua conta receba e guarde esse token, e a reserva dela fica presa enquanto a linha existir." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "يأتي خط الثقة الخاص بالرمز أولًا ثم المبادلة بعده مباشرة، في معاملات منفصلة. إذا لم تتم المبادلة، يبقى خط الثقة مفتوحًا: فهو يسمح فقط لحسابك بأن يستقبل هذا الرمز ويحتفظ به، ويبقى احتياطه محجوزًا ما دام الخط موجودًا."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zuerst kommt die Trustline für den Token, direkt danach der Tausch, in getrennten Transaktionen. Wenn der Tausch nicht durchgeht, bleibt die Trustline offen: Sie erlaubt deinem Konto nur, diesen Token zu empfangen und zu halten, und ihre Reserve bleibt gesperrt, solange die Trustline besteht."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The token's trustline goes first and the swap right after, in separate transactions. If the swap doesn't go through, the trustline stays open: it only lets your account receive and hold this token, and its reserve stays locked while the trustline exists."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La línea de confianza del token va primero y el intercambio justo después, en transacciones separadas. Si el intercambio no sale, la línea de confianza queda abierta: solo permite que tu cuenta reciba y guarde ese token, y su reserva queda bloqueada mientras exista la línea."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La ligne de confiance du jeton passe d’abord et l’échange juste après, dans des transactions séparées. Si l’échange ne passe pas, la ligne de confiance reste ouverte : elle permet seulement à votre compte de recevoir et de garder ce jeton, et sa réserve reste bloquée tant que la ligne existe."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "पहले टोकन की ट्रस्टलाइन जाती है और उसके ठीक बाद स्वैप, अलग-अलग लेन-देन में. अगर स्वैप नहीं होता, तो ट्रस्टलाइन खुली रहती है: यह सिर्फ़ आपके खाते को यह टोकन पाने और रखने देती है, और जब तक ट्रस्टलाइन मौजूद है, उसका रिज़र्व लॉक रहता है."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trustline token dikirim lebih dulu dan penukaran tepat sesudahnya, dalam transaksi terpisah. Jika penukaran tidak jadi, trustline tetap terbuka: trustline itu hanya membuat akun Anda bisa menerima dan menyimpan token ini, dan cadangannya tetap terkunci selama trustline masih ada."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "トークンのトラストラインが先に、スワップがその直後に、別々のトランザクションで送られます。スワップが成立しなくてもトラストラインは残ります。これはこのアカウントがこのトークンを受け取って保有できるようにするだけのもので、トラストラインがある間はその準備金がロックされます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "토큰의 트러스트라인이 먼저, 스왑이 바로 뒤에 별도의 트랜잭션으로 갑니다. 스왑이 이루어지지 않으면 트러스트라인은 열린 채로 남습니다. 트러스트라인은 계정이 이 토큰을 받고 보관할 수 있게 할 뿐이며, 트러스트라인이 있는 동안 그 준비금이 묶입니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Önce tokenin güven hattı, hemen ardından takas, ayrı işlemlerle gider. Takas gerçekleşmezse güven hattı açık kalır: yalnızca hesabınızın bu tokeni almasına ve tutmasına izin verir, ve güven hattı var olduğu sürece rezervi kilitli kalır."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trustline của token đi trước và lần hoán đổi ngay sau đó, trong các giao dịch riêng. Nếu lần hoán đổi không thành, trustline vẫn mở: nó chỉ cho phép tài khoản của bạn nhận và giữ token này, và khoản dự trữ của nó bị khóa chừng nào trustline còn tồn tại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "先发送该代币的信任线，紧接着发送兑换，分为不同的交易。如果兑换没有成功，信任线仍会保留：它只是让你的账户可以接收和持有这个代币，并且信任线存在期间，它的储备金会被锁定。"
+          }
+        }
+      }
+    },
     "A liquidez de agora não chega a %@ %@. O garantido fica em %@." : {
       "localizations" : {
         "ar" : {

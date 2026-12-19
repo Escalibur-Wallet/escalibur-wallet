@@ -202,6 +202,18 @@ struct XRPLTradeTests {
         let minimum = try XRPLDecimal(XRPLUnits.decimalText(quote.minimumOut, decimals: 6))
         guard case .issued(let pays) = offer.takerPays else { Issue.record("esperava RLUSD"); return }
         #expect(pays.value == minimum && pays.issuerAddress == "rMxCKbEDwqr76QuheSUMdEGf4B9xJ8m5De")
+        // c-219: o cartao das duas transacoes diz o que vai assinado aqui: a linha de confianca, e nao a autorizacao da EVM.
+        let note = try #require(TradeTransactionsNote.message(plan.chain.family))
+        #expect(note.hasPrefix("A linha de confiança do token vai antes e a troca logo depois") && !note.contains("autorização"))
+        #expect(TradeTransactionsNote.title(count: plan.review.transactionCount) == "Você vai assinar 2 transações de uma vez")
+    }
+
+    @Test("c-219: o texto do cartao das varias transacoes, por familia de rede")
+    func transactionsNoteByFamily() {
+        #expect(TradeTransactionsNote.message(.evm)?.hasPrefix("A autorização do token vai antes e a troca logo depois") == true)
+        #expect(TradeTransactionsNote.message(.xrpl)?.contains("a reserva dela fica presa enquanto a linha existir") == true)
+        // A Stellar leva o ChangeTrust na mesma transacao, e a Solana assina uma so: sem texto que nao se sabe.
+        for family in [ChainFamily.stellar, .solana, .tron, .utxo] { #expect(TradeTransactionsNote.message(family) == nil) }
     }
 
     @Test("Vender RLUSD sem ter a linha: recusa com o saldo do token")
