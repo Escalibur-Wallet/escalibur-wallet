@@ -323,7 +323,7 @@ final class ActivityFeed {
               let old = sentHere[wallet]?[index] else { return }
         sentHere[wallet]?[index] = ActivityEntry(id: old.id, chainID: old.chainID, direction: old.direction, asset: old.asset, amount: old.amount,
                                                  counterparty: old.counterparty, date: old.date, status: status, fee: old.fee, hash: old.hash,
-                                                 suspicious: false)
+                                                 suspicious: false, receivedAsset: old.receivedAsset, receivedAmount: old.receivedAmount)
         if shownWalletID == wallet { publish(failures: failed, missing: unavailable) }
     }
 

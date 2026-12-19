@@ -138,7 +138,8 @@ final class Atividade: @unchecked Sendable {
                   let velha = enviadosAqui[carteira]?[indice] else { return false }
             enviadosAqui[carteira]?[indice] = ActivityEntry(
                 id: velha.id, chainID: velha.chainID, direction: velha.direction, asset: velha.asset, amount: velha.amount,
-                counterparty: velha.counterparty, date: velha.date, status: situacao, fee: velha.fee, hash: velha.hash, suspicious: false
+                counterparty: velha.counterparty, date: velha.date, status: situacao, fee: velha.fee, hash: velha.hash, suspicious: false,
+                receivedAsset: velha.receivedAsset, receivedAmount: velha.receivedAmount
             )
             return true
         }

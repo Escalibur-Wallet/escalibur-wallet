@@ -227,6 +227,16 @@ struct TradeReviewFlow: View {
                                                 sellPrice: portfolio.firmPrice(of: sold.asset), nativePrice: portfolio.firmPrice(of: .native(item.chain)))
     }
     private var isLimit: Bool { if case .limit = kind { return true }; return false }
+    /// A troca imediata (nem a ordem limite, nem o cancelamento): a unica que grava o registro dos envios sem resposta fora da
+    /// EVM (`UnsureSends.swap`) e espera por ele.
+    private var isSwap: Bool { if case .swap = kind { return true }; return false }
+
+    /// O X da barra: fecha como "Concluir" (o formulario volta limpo) depois de algo ter saido. A troca sem resposta tambem, como
+    /// o "Fechar e acompanhar na Atividade" e o "Fechar" do Android (caca de bugs de 19/12/2026): antes o X deixava o valor, a
+    /// cotacao e os aceites no formulario, e "Revisar troca" montava e assinava outra por cima da primeira.
+    nonisolated static func closeCompletes(stage: Stage, swap: Bool, cancelled: Bool) -> Bool {
+        stage == .done || cancelled || (swap && stage == .unsure)
+    }
     /// Cancelar uma ordem: nada e vendido nem recebido.
     private var isCancel: Bool {
         switch kind {
@@ -317,7 +327,9 @@ struct TradeReviewFlow: View {
                     ToolbarItem(placement: .topBarLeading) {
                         Button {
                             // A antiga ja foi cancelada e a nova ainda nao saiu: fechar agora deixa o dono sem ordem no mercado.
-                            if editPending, stage == .planning || stage == .review || stage == .waitingCancel { askingToLeave = true } else { onClose(stage == .done || cancelled) }
+                            if editPending, stage == .planning || stage == .review || stage == .waitingCancel { askingToLeave = true } else {
+                                onClose(Self.closeCompletes(stage: stage, swap: isSwap, cancelled: cancelled))
+                            }
                         } label: {
                             Image(systemName: "xmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.inkSoft)
                         }
@@ -910,6 +922,17 @@ struct TradeReviewFlow: View {
             planFailed(reason)
             return
         }
+        // Fora da EVM, a troca ou o envio desta conta que ficou sem resposta da rede (`UnsureSendLedger`, a regra do envio do
+        // pentest de 17/11/2026): outra troca por cima dela poderia trocar duas vezes. Na Solana a primeira vale ate o blockhash
+        // vencer; no XRP Ledger e na Stellar o numero da conta ja andou quando ela entrou, e a segunda entra tambem (caca de bugs
+        // de 19/12/2026). Podado antes: o que a rede ja respondeu solta a conta aqui.
+        if isSwap, UnsureSends.applies(to: chain) {
+            await UnsureSendLedger.prune(session, wallet: walletID, chain: chain, address: account.address)
+            if let reason = UnsureSendLedger.blockedReason(session, wallet: walletID, chain: chain, address: account.address) {
+                planFailed(reason)
+                return
+            }
+        }
         do {
             let built: SigningPlan
             switch kind {
@@ -1227,6 +1250,12 @@ struct TradeReviewFlow: View {
         if let wallet = session.selectedWallet, let account = wallet.account(item.chain),
            let reason = NonceQueue.blockedReason(session, wallet: wallet.id, chain: item.chain, address: account.address, asset: soldAsset,
                                                  usesNonce: plan.transactions.contains { $0 is EVMTransaction }) {
+            error = reason
+            return
+        }
+        // Fora da EVM, o mesmo para a troca ou o envio sem resposta gravado depois da revisao (outra tela, o Enviar).
+        if isSwap, let wallet = session.selectedWallet, let account = wallet.account(item.chain),
+           let reason = UnsureSendLedger.blockedReason(session, wallet: wallet.id, chain: item.chain, address: account.address) {
             error = reason
             return
         }
@@ -1653,9 +1682,26 @@ struct TradeReviewFlow: View {
                 return
             }
         }
+        // A troca imediata fora da EVM fica anotada antes de os bytes sairem, como o envio (`UnsureSend`, caca de bugs de
+        // 19/12/2026): se a resposta nao vier, ou o app morrer no meio, a Atividade mostra a linha em "Pendentes" e a conta nao
+        // monta outra troca por cima dela. Sem o registro gravado nada sai. O "Enviar de novo" grava o mesmo (o mesmo id), e o
+        // registro de antes segue valendo se a gravacao nova falhar. Na EVM nada e gravado aqui: a fila de nonces, abaixo,
+        // segura a conta (e fora da EVM ela nao grava nada, entao as duas nunca se cruzam).
+        var unsure: UnsureSend?
+        if case .swap(let request, _) = kind, let wallet = session.metadata.wallets.first(where: { $0.id == plan.walletID }),
+           let account = wallet.account(item.chain) {
+            unsure = UnsureSends.swap(wallet: wallet.id, chain: item.chain, address: account.address, signed: signed, sold: request.sell,
+                                      amount: request.amountIn, bought: request.buy,
+                                      context: SendEngines.engine(for: item.chain)?.unsureContext(for: plan, window: wallet.isCold ? .coldDevice : .immediate))
+        }
+        if let unsure, !UnsureSendLedger.record(session, unsure) {
+            error = String(localized: "Não foi possível montar agora. Tente de novo.")
+            stage = unsureSigned == nil ? .review : .unsure
+            return
+        }
         // A fila de nonces ANTES de qualquer outra anotacao e de qualquer envio (B3, revisao final de 08/12/2026): a gravacao
         // recusada nao e mais engolida. Sem ela nada sai, e nada mais e gravado (o registro da 1inch, o da troca de ordem).
-        // (A unica anotacao antes dela e a da tentativa da etapa 2, acima.)
+        // (A unica anotacao antes dela e a da tentativa da etapa 2, acima; fora da EVM, tambem a da troca sem resposta.)
         // Auditoria de 17/12/2026, L8: a carteira do plano assinado, e nao a aberta agora (depois de uma espera, podia ser outra).
         if let wallet = session.metadata.wallets.first(where: { $0.id == plan.walletID }), let account = wallet.account(item.chain) {
             // A troca imediata na Ethereum sai pela rota privada (protecao de MEV), e a poda espera mais por ela. A
@@ -1751,6 +1797,12 @@ struct TradeReviewFlow: View {
                     }
                 }
             }, stillSameSession: sameSession, progress: { progressSink.yield($0) }, stop: stop)
+            // A rede aceitou: o registro da troca sem resposta sai, e a linha que um envio anterior sem resposta deixou em
+            // "Pendentes" perde a nota ate a leitura da rede trazer a de verdade.
+            if let unsure {
+                UnsureSendLedger.remove(session, hash: unsure.hash, wallet: unsure.wallet, chainID: unsure.chainID)
+                ActivityFeed.shared.settleSent(hash: unsure.hash, wallet: unsure.wallet, status: .pending(nil))
+            }
             ids = submission.ids
             // A ordem da 1inch (e, nas duas, as gemeas): ja gravada antes do envio; de novo, inteira (o registro da 1inch e o
             // das gemeas), so se aquela gravacao falhou. Recusada de novo, a nota fica (revisao de 07/12/2026).
@@ -1957,13 +2009,22 @@ struct TradeReviewFlow: View {
             watchRefused(uncertain.signedOrder, walletID: plan.walletID, notices: orderNotices, epoch: noticeEpoch)
             if case .limit(let request) = kind { session.whenUnlocked { TradedAssets.remember([request.sell, request.buy], session: $0, wallet: plan.walletID) } }
             stage = .unsure
+            noteUnsure(unsure)
         } catch {
             refusedNotes = await dropUnsentOneInch(signing, plan: plan, engine: engine)
             ids = signed.map(\.id)
             unsureSigned = signed
             unsureDetail = (error as? LocalizedError)?.errorDescription
             stage = .unsure
+            noteUnsure(unsure)
         }
+    }
+
+    /// A troca sem resposta ja aparece em "Pendentes", como o envio: o registro gravado antes do envio fica, e a tela oferece
+    /// fechar e acompanhar na Atividade.
+    private func noteUnsure(_ unsure: UnsureSend?) {
+        guard let unsure, session.phase == .unlocked else { return }
+        ActivityFeed.shared.noteSent(unsure.entry(unanswered: UnsureSendLedger.note), wallet: unsure.wallet)
     }
 
     /// Auditoria 3 de 17/12/2026 (L-B): as transacoes assinadas que o motor nunca transmitiu (`TradeRefusedForSure.unbroadcast`)

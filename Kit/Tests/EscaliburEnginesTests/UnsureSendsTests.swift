@@ -266,6 +266,70 @@ struct UnsureSendsTests {
         #expect(plain?["context"] == nil)
     }
 
+    static let usdc = TokenRegistry.tokens.first { $0.chainID == "solana" && $0.symbol == "USDC" }!
+
+    static func signed(_ ids: [String], chain: Chain) -> [SignedTransaction] {
+        ids.map { SignedTransaction(chainID: chain.id, raw: [], encoded: "", id: $0) }
+    }
+
+    @Test("Troca fora da EVM: o registro e o da ultima transacao assinada, segura a conta e vira a linha pendente da troca")
+    func swapRecord() throws {
+        let record = try #require(UnsureSends.swap(wallet: Self.wallet, chain: .solana, address: "conta1", signed: Self.signed(["sig"], chain: .solana),
+                                                   sold: .native(.solana), amount: BigUInt(2_000), bought: Self.usdc, context: nil, now: Self.now))
+        #expect(record.hash == "sig" && record.recipient == nil && record.bought == Self.usdc && record.sentAt == Self.now)
+        #expect(record.asset == Asset.native(.solana) && record.amount == BigUInt(2_000))
+        // A conta fica segura ate a rede dizer, como no envio.
+        #expect(UnsureSends.blocks(record) && UnsureSends.shown(record))
+        #expect(UnsureSends.pending(in: [record], wallet: Self.wallet, chainID: Chain.solana.id, address: "conta1") == [record])
+        // A linha: troca, o vendido e o comprado, sem valor recebido, com o mesmo id de um envio e o hash da troca.
+        let entry = record.entry(unanswered: "Sem resposta da rede")
+        #expect(entry.direction == .swap && entry.receivedAsset == Self.usdc && entry.receivedAmount == nil && entry.counterparty == nil)
+        #expect(entry.id == "enviado-\(Chain.solana.id)-sig" && entry.hash == "sig" && entry.status == .pending("Sem resposta da rede"))
+        // Vai e volta dos metadados com o comprado.
+        #expect(try JSONDecoder().decode(UnsureSend.self, from: JSONEncoder().encode(record)) == record)
+
+        // XRP Ledger com a linha de confianca antes: o id e o da oferta (a ultima), nunca o da linha de confianca.
+        let xrpl = try #require(UnsureSends.swap(wallet: Self.wallet, chain: .xrpl, address: "rConta", signed: Self.signed(["TRUST", "OFFER"], chain: .xrpl),
+                                                 sold: .native(.xrpl), amount: BigUInt(5), bought: Self.usdc, context: nil, now: Self.now))
+        #expect(xrpl.hash == "OFFER")
+        #expect(UnsureSends.swap(wallet: Self.wallet, chain: .stellar, address: "G", signed: Self.signed(["h"], chain: .stellar), sold: .native(.stellar),
+                                 amount: BigUInt(5), bought: Self.usdc, context: nil)?.hash == "h")
+
+        // Na EVM, nenhum: a fila de nonces ja segura a conta, e um segundo registro brigaria com ela. Sem assinatura, nenhum.
+        #expect(UnsureSends.swap(wallet: Self.wallet, chain: .ethereum, address: "0xconta", signed: Self.signed(["0xh"], chain: .ethereum),
+                                 sold: .native(.ethereum), amount: BigUInt(5), bought: Self.usdc, context: nil) == nil)
+        #expect(UnsureSends.swap(wallet: Self.wallet, chain: .solana, address: "conta1", signed: [], sold: .native(.solana), amount: BigUInt(5),
+                                 bought: Self.usdc, context: nil) == nil)
+
+        // "Enviar de novo" dos mesmos bytes: o mesmo registro, com a hora nova, e nao um segundo.
+        let again = try #require(UnsureSends.swap(wallet: Self.wallet, chain: .solana, address: "conta1", signed: Self.signed(["sig"], chain: .solana),
+                                                  sold: .native(.solana), amount: BigUInt(2_000), bought: Self.usdc, context: nil,
+                                                  now: Self.now.addingTimeInterval(30)))
+        let list = UnsureSends.recording(again, in: [record])
+        #expect(list.count == 1 && list.first?.sentAt == Self.now.addingTimeInterval(30))
+        // A transmissao respondeu: o registro sai, e a conta solta.
+        #expect(UnsureSends.removing(hash: "sig", wallet: Self.wallet, chainID: Chain.solana.id, from: list).isEmpty)
+        // A regra do tempo e a do envio: a rede nao conhece, 30 minutos depois da primeira resposta dessas, sai.
+        let unseen = try #require(Self.kept(UnsureSends.step(record, lookup: .notFound, now: Self.now)))
+        #expect(UnsureSends.step(unseen, lookup: .notFound, now: Self.now.addingTimeInterval(UnsureSends.staleAfter + 1)) == .dropped(reason: nil))
+        #expect(UnsureSends.step(record, lookup: .confirmed, now: Self.now) == .sent)
+    }
+
+    @Test("O registro de antes da troca (sem o comprado) abre como envio")
+    func recordWithoutBoughtOpens() throws {
+        let send = Self.send("abc")
+        let json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(send)) as? [String: Any])
+        #expect(json["bought"] == nil)
+        let decoded = try JSONDecoder().decode(UnsureSend.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(decoded == send && decoded.bought == nil && decoded.entry(unanswered: nil).direction == .sent)
+    }
+
+    @Test("A troca da Solana e o registro dos envios sem resposta usam o mesmo livro: a prova do prazo do blockhash vale para a troca")
+    func solanaSwapSharesTheBook() throws {
+        let resolver = try #require(SendEngines.engine(for: .solana) as? SolanaSendEngine)
+        #expect(resolver.book === SolanaTradeEngine.shared.book)
+    }
+
     @Test("Solana pela fria com o nonce ainda valido: fica sem prazo, nao segura a conta e mostra a nota")
     func stillValidNeverAges() throws {
         let note = "Assinado e ainda pode entrar. Para anular, faça outro envio desta conta."

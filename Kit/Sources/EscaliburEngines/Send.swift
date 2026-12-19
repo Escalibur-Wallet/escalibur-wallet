@@ -452,9 +452,14 @@ public struct UnsureSend: Codable, Equatable, Sendable {
     /// aparecer na Atividade, e vira a marca que obriga o proximo envio da conta a gastar uma das mesmas moedas
     /// (rodada da revisao de seguranca de 19/11/2026).
     public var coinsHeld: Bool?
+    /// A troca imediata fora da EVM (`UnsureSends.swap`): o ativo comprado, para a linha de "Pendentes" ser a da troca
+    /// ("Troca · SOL por USDC"), sem valor recebido (so a rede diz quanto entrou). nil no envio e nos registros de antes.
+    /// `asset` e `amount` sao o que a troca vende, e `recipient` fica nil: o comprado volta para a propria conta.
+    public let bought: Asset?
 
     public init(wallet: UUID, chainID: String, address: String, hash: String, sentAt: Date, asset: Asset, amount: BigUInt, recipient: String?,
-                seen: Bool? = nil, unseenSince: Date? = nil, note: String? = nil, context: String? = nil, coinsHeld: Bool? = nil) {
+                seen: Bool? = nil, unseenSince: Date? = nil, note: String? = nil, context: String? = nil, coinsHeld: Bool? = nil,
+                bought: Asset? = nil) {
         self.wallet = wallet
         self.chainID = chainID
         self.address = address
@@ -468,13 +473,16 @@ public struct UnsureSend: Codable, Equatable, Sendable {
         self.note = note
         self.context = context
         self.coinsHeld = coinsHeld
+        self.bought = bought
     }
 
     /// A linha de "Pendentes" da Atividade, com o mesmo id da linha de um envio que saiu. `unanswered`: a nota enquanto a
-    /// rede nao diz nada. A que a rede ja conhece vai sem nota, como qualquer envio esperando confirmacao.
+    /// rede nao diz nada. A que a rede ja conhece vai sem nota, como qualquer envio esperando confirmacao. A da troca vai como
+    /// troca, com o ativo comprado e sem o valor recebido.
     public func entry(unanswered: String?) -> ActivityEntry {
-        ActivityEntry(id: "enviado-\(chainID)-\(hash)", chainID: chainID, direction: .sent, asset: asset, amount: amount, counterparty: recipient,
-                      date: sentAt, status: .pending(note ?? (seen == true ? nil : unanswered)), fee: nil, hash: hash, suspicious: false)
+        ActivityEntry(id: "enviado-\(chainID)-\(hash)", chainID: chainID, direction: bought == nil ? .sent : .swap, asset: asset, amount: amount,
+                      counterparty: recipient, date: sentAt, status: .pending(note ?? (seen == true ? nil : unanswered)), fee: nil, hash: hash,
+                      suspicious: false, receivedAsset: bought)
     }
 }
 
@@ -626,6 +634,19 @@ public enum UnsureSends {
 
     /// O registro so existe fora da EVM: la a fila de nonces segura a conta, com a regra dela.
     public static func applies(to chain: Chain) -> Bool { chain.family != .evm }
+
+    /// O registro da troca imediata fora da EVM, gravado antes de os bytes sairem, como o do envio (caca de bugs de
+    /// 19/12/2026): sem ele, a troca que ficou sem resposta nao deixava rastro, e o dono montava e assinava outra. Na Solana
+    /// nao ha numero de sequencia, e a primeira vale ate o blockhash vencer; no XRP Ledger e na Stellar o numero da conta ja
+    /// andou quando a primeira entrou num ledger (segundos depois), e a segunda, com o numero seguinte, entra tambem.
+    /// O id e o da ultima transacao assinada, a da troca: a linha de confianca antes dela (XRP Ledger) nao troca nada, e a
+    /// troca so sai depois de ela ser aceita. nil na EVM (a fila de nonces ja segura a conta) e sem transacao assinada.
+    public static func swap(wallet: UUID, chain: Chain, address: String, signed: [SignedTransaction], sold: Asset, amount: BigUInt,
+                            bought: Asset, context: String?, now: Date = Date()) -> UnsureSend? {
+        guard applies(to: chain), let hash = signed.last?.id, !hash.isEmpty else { return nil }
+        return UnsureSend(wallet: wallet, chainID: chain.id, address: address, hash: hash, sentAt: now, asset: sold, amount: amount,
+                          recipient: nil, context: context, bought: bought)
+    }
 }
 
 extension EVMNetworkState {

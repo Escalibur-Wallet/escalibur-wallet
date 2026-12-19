@@ -40,6 +40,8 @@ final class Troca: @unchecked Sendable {
             }
         }
         var limite: Bool { if case .limite = self { return true }; return false }
+        /// A troca imediata: a unica que grava o registro dos envios sem resposta fora da EVM (`UnsureSends.swap`) e espera por ele.
+        var troca: Bool { if case .troca = self { return true }; return false }
         /// A gemea criada depois ("troca.gemea", `LimitOrderRequest.twinOf`): sem formulario, como o cancelamento.
         var gemea: Bool { if case .limite(let pedido) = self { return pedido.twinOf != nil }; return false }
 
@@ -1872,6 +1874,21 @@ final class Troca: @unchecked Sendable {
             if voltou { vigiarFila(motivo, carteira: carteira.id, rede: rede, endereco: conta.address, ativo: operacao.vendido) }
             return
         }
+        // Fora da EVM, a troca ou o envio desta conta que ficou sem resposta da rede (`EnviosSemResposta`, a regra do envio do
+        // pentest de 17/11/2026, como no iOS): outra troca por cima dela poderia trocar duas vezes. Na Solana a primeira vale ate
+        // o blockhash vencer; no XRP Ledger e na Stellar o numero da conta ja andou quando ela entrou, e a segunda entra tambem
+        // (caca de bugs de 19/12/2026). Podado antes: o que a rede ja respondeu solta a conta aqui.
+        if case .troca = operacao, UnsureSends.applies(to: rede) {
+            await EnviosSemResposta.podar(carteira: carteira.id, rede: rede, endereco: conta.address)
+            guard donaAberta(numero) else { return }
+            if let motivo = EnviosSemResposta.motivoDoBloqueio(carteira: carteira.id, rede: rede, endereco: conta.address) {
+                trava.withLock {
+                    guard rodada == numero, etapa == .montando else { return }
+                    falhou(motivo)
+                }
+                return
+            }
+        }
         do {
             let novo: SigningPlan
             switch operacao {
@@ -2399,7 +2416,7 @@ final class Troca: @unchecked Sendable {
         defer { passphrase?.wipe() }
         trava.withLock { assinando = true }
         defer { trava.withLock { assinando = false } }
-        let preparo = trava.withLock { () -> (SigningPlan, any TradeEngine, Int, Bool, Asset?)? in
+        let preparo = trava.withLock { () -> (SigningPlan, any TradeEngine, Int, Bool, Asset?, Bool)? in
             erroDaRevisao = nil
             guard etapa == .revisao, let plano, let atual, let motor = TradeEngines.engine(for: plano.chain) else { return nil }
             if let mostrado, !mostrado.isEmpty, mostrado != plano.id.uuidString, !revisaoEquivalente.contains(mostrado) {
@@ -2424,11 +2441,11 @@ final class Troca: @unchecked Sendable {
             if plano.isExpired() {
                 self.plano = nil
                 etapa = .montando
-                return (plano, motor, rodada, true, atual.vendido)
+                return (plano, motor, rodada, true, atual.vendido, atual.troca)
             }
-            return (plano, motor, rodada, false, atual.vendido)
+            return (plano, motor, rodada, false, atual.vendido, atual.troca)
         }
-        guard let (plano, motor, numero, vencido, vendido) = preparo else {
+        guard let (plano, motor, numero, vencido, vendido, troca) = preparo else {
             credencial.zerar()
             return
         }
@@ -2453,6 +2470,13 @@ final class Troca: @unchecked Sendable {
         if let conta = dona?.account(plano.chain),
            let motivo = FilaDeNonces.motivoDoBloqueio(carteira: plano.walletID, rede: plano.chain, endereco: conta.address, ativo: vendido,
                                                       usaNonce: plano.transactions.contains { $0 is EVMTransaction }) {
+            credencial.zerar()
+            trava.withLock { erroDaRevisao = motivo }
+            return
+        }
+        // Fora da EVM, o mesmo para a troca ou o envio sem resposta gravado depois da revisao (outra tela, o Enviar), como no iOS.
+        if troca, let conta = dona?.account(plano.chain),
+           let motivo = EnviosSemResposta.motivoDoBloqueio(carteira: plano.walletID, rede: plano.chain, endereco: conta.address) {
             credencial.zerar()
             trava.withLock { erroDaRevisao = motivo }
             return
@@ -2605,6 +2629,30 @@ final class Troca: @unchecked Sendable {
         }
         let parada = trava.withLock { paradaDoEnvio }
         defer { trava.withLock { if paradaDoEnvio === parada { paradaDoEnvio = nil } } }
+        // A troca imediata fora da EVM fica anotada antes de os bytes sairem, como o envio (`UnsureSend`, caca de bugs de
+        // 19/12/2026, como no iOS): se a resposta nao vier, ou o app morrer no meio, a Atividade mostra a linha em "Pendentes" e a
+        // conta nao monta outra troca por cima dela. Sem o registro gravado nada sai. O "Enviar de novo" grava o mesmo (o mesmo
+        // id), e o registro de antes segue valendo se a gravacao nova falhar. Na EVM nada e gravado aqui: a fila de nonces segura.
+        var semResposta: UnsureSend?
+        if case .troca(let r, _) = operacao,
+           let conta = Sessao.shared.metadata.wallets.first(where: { $0.id == plano.walletID })?.account(plano.chain) {
+            semResposta = UnsureSends.swap(wallet: plano.walletID, chain: plano.chain, address: conta.address, signed: assinado, sold: r.sell,
+                                           amount: r.amountIn, bought: r.buy, context: SendEngines.engine(for: plano.chain)?.unsureContext(for: plano))
+        }
+        if let semResposta, !EnviosSemResposta.anotar(semResposta) {
+            trava.withLock {
+                guard rodada == numero else { return }
+                let motivo = Textos.t("Não foi possível montar agora. Tente de novo.")
+                if assinadoIncerto != nil {
+                    detalheIncerto = motivo
+                    etapa = .incerta
+                } else {
+                    erroDaRevisao = motivo
+                    etapa = .revisao
+                }
+            }
+            return
+        }
         // A fila de nonces ANTES de qualquer outra anotacao e de qualquer envio (B3, revisao final de 08/12/2026, como no iOS):
         // a gravacao recusada nao e mais engolida. Sem ela nada sai, e nada mais e gravado (o registro da 1inch, o da troca).
         // I3 da auditoria 9: o que a fila desta conta ja tinha antes desta anotacao (`soDesteEnvio`).
@@ -2821,6 +2869,12 @@ final class Troca: @unchecked Sendable {
                 }
                 if vale { self.avisar() }
             }, stop: parada)
+            // A rede aceitou: o registro da troca sem resposta sai, e a linha que um envio anterior sem resposta deixou em
+            // "Pendentes" perde a nota ate a leitura da rede trazer a de verdade (como no iOS).
+            if let semResposta {
+                EnviosSemResposta.tirar(hash: semResposta.hash, carteira: semResposta.wallet, rede: semResposta.chainID)
+                Atividade.shared.assentarEnviado(hash: semResposta.hash, carteira: semResposta.wallet, situacao: .pending(nil))
+            }
             let novos = envio.ids
             // A ordem nas duas cuja parte da 1inch foi recusada ou ficou incerta: ela ja foi assinada e vale no contrato. A tela de
             // enviada oferece o cancelamento na rede dela, como no iOS.
@@ -3100,6 +3154,7 @@ final class Troca: @unchecked Sendable {
                 ordemRecusada = ordem.id
                 etapa = .incerta
             }
+            if let semResposta { Atividade.shared.anotarEnviado(semResposta.entry(unanswered: EnviosSemResposta.nota), carteira: semResposta.wallet) }
         } catch {
             let notasDoDescarte = await Self.descartarUmInchNaoEnviada(registro, plano: plano, motor: motor)
             trava.withLock {
@@ -3110,6 +3165,9 @@ final class Troca: @unchecked Sendable {
                 detalheIncerto = (error as? LocalizedError)?.errorDescription
                 etapa = .incerta
             }
+            // A troca sem resposta ja aparece em "Pendentes", como o envio: o registro gravado antes do envio fica, e a tela
+            // oferece fechar e acompanhar na Atividade.
+            if let semResposta { Atividade.shared.anotarEnviado(semResposta.entry(unanswered: EnviosSemResposta.nota), carteira: semResposta.wallet) }
         }
     }
 
