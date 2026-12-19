@@ -579,6 +579,8 @@ private fun ColumnScope.FormularioLimite(r: RetratoDaTroca, mudar: (JSONObject) 
                 if (!focado) mudar(JSONObject().put("saiuDoRecebe", true))
             },
         )
+        // c-221 (pedido do dono): o aviso do "Max" logo abaixo do "Você recebe", em cautela, como no iOS.
+        r.avisoDoMax?.let { Faixa(TipoDeFaixa.cautela, it, Modifier.padding(vertical = Espaco.xs)) }
     }
     Column(Modifier.padding(top = Espaco.sm), verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
         if (limite.validades.isEmpty()) {

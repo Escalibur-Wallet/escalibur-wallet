@@ -77871,6 +77871,158 @@
         }
       }
     },
+    "Baixamos o valor para %@, para sobrar a taxa da rede. Confira e toque em Revisar ordem." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "خفّضنا المبلغ إلى %@ ليتبقى ما يكفي لرسوم الشبكة. راجع ثم اضغط على مراجعة الأمر."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wir haben den Betrag auf %@ gesenkt, damit die Netzwerkgebühr übrig bleibt. Prüfe es und tippe auf Order prüfen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "We lowered the amount to %@ so the network fee is left over. Check it and tap Review order."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bajamos el valor a %@ para que alcance la comisión de la red. Revísalo y toca Revisar orden."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nous avons baissé le montant à %@ pour qu’il reste de quoi payer les frais du réseau. Vérifiez et touchez Vérifier l’ordre."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "हमने राशि घटाकर %@ कर दी, ताकि नेटवर्क शुल्क के लिए बचा रहे. जाँचें और ऑर्डर रिव्यू करें पर टैप करें."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kami menurunkan jumlahnya menjadi %@ agar biaya jaringan tetap tersisa. Periksa lalu ketuk Tinjau order."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ネットワーク手数料が残るように、金額を%@に下げました。確認して「注文を確認」をタップしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "네트워크 수수료가 남도록 금액을 %@(으)로 낮췄습니다. 확인한 뒤 주문 검토를 누르세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ağ ücreti kalsın diye tutarı %@ olarak düşürdük. Kontrol edip Emri incele'ye dokunun."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chúng tôi đã giảm số tiền xuống %@ để còn đủ phí mạng. Hãy kiểm tra và chạm Xem lại lệnh."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "我们已将金额降至 %@，以便留出网络手续费。请核对后点按“检查订单”。"
+          }
+        }
+      }
+    },
+    "Baixamos o valor para %@. A rede cobra a taxa e prende uma reserva enquanto a ordem fica aberta, e isso precisa sobrar na conta. Confira e toque em Revisar ordem." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "خفّضنا المبلغ إلى %@. تفرض الشبكة رسومًا وتحجز احتياطيًا ما دام الأمر مفتوحًا، ويجب أن يبقى ذلك في الحساب. راجع ثم اضغط على مراجعة الأمر."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wir haben den Betrag auf %@ gesenkt. Das Netzwerk berechnet die Gebühr und sperrt eine Reserve, solange die Order offen ist, und das muss auf dem Konto bleiben. Prüfe es und tippe auf Order prüfen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "We lowered the amount to %@. The network charges the fee and locks a reserve while the order is open, and that has to stay in the account. Check it and tap Review order."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bajamos el valor a %@. La red cobra la comisión y retiene una reserva mientras la orden está abierta, y eso tiene que quedar en la cuenta. Revísalo y toca Revisar orden."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nous avons baissé le montant à %@. Le réseau prend les frais et bloque une réserve tant que l’ordre est ouvert, et cela doit rester sur le compte. Vérifiez et touchez Vérifier l’ordre."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "हमने राशि घटाकर %@ कर दी. नेटवर्क शुल्क लेता है और ऑर्डर खुला रहने तक एक रिज़र्व लॉक रखता है, और यह खाते में बचा रहना चाहिए. जाँचें और ऑर्डर रिव्यू करें पर टैप करें."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kami menurunkan jumlahnya menjadi %@. Jaringan memungut biaya dan mengunci cadangan selama order terbuka, dan itu harus tetap ada di akun. Periksa lalu ketuk Tinjau order."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "金額を%@に下げました。ネットワークは手数料を取り、注文が出ている間は準備金をロックします。それはアカウントに残しておく必要があります。確認して「注文を確認」をタップしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "금액을 %@(으)로 낮췄습니다. 네트워크는 수수료를 받고 주문이 열려 있는 동안 준비금을 묶어 두며, 이 금액이 계정에 남아 있어야 합니다. 확인한 뒤 주문 검토를 누르세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tutarı %@ olarak düşürdük. Ağ ücreti alır ve emir açık kaldığı sürece bir rezerv kilitler; bunun hesapta kalması gerekir. Kontrol edip Emri incele'ye dokunun."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Chúng tôi đã giảm số tiền xuống %@. Mạng thu phí và khóa một khoản dự trữ khi lệnh còn mở, và khoản đó cần còn lại trong tài khoản. Hãy kiểm tra và chạm Xem lại lệnh."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "我们已将金额降至 %@。网络会收取手续费，并在订单挂出期间锁定一笔储备金，这部分必须留在账户里。请核对后点按“检查订单”。"
+          }
+        }
+      }
+    },
     "Baixando a foto…" : {
       "localizations" : {
         "ar" : {
@@ -245470,82 +245622,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Change goes to the wallet's own addresses, and these three find them. In Taproot, Legacy or Nested, the app shows a different account."
-          }
-        }
-      }
-    },
-    "O valor desceu para deixar de fora a taxa da rede e a reserva da ordem. Revise de novo." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "انخفض المبلغ ليترك رسوم الشبكة واحتياطي الأمر خارجه. راجع مرة أخرى."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Der Betrag wurde gesenkt, damit die Netzwerkgebühr und die Reserve der Order übrig bleiben. Prüfe erneut."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The amount was lowered to leave room for the network fee and the order's reserve. Review again."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El monto bajó para dejar fuera la comisión de red y la reserva de la orden. Revisa de nuevo."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le montant a été réduit pour laisser de côté les frais de réseau et la réserve de l'ordre. Vérifiez à nouveau."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "नेटवर्क शुल्क और ऑर्डर का रिज़र्व छोड़ने के लिए राशि कम की गई. फिर से जाँचें."
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Jumlahnya diturunkan agar biaya jaringan dan cadangan order tidak ikut terpakai. Tinjau lagi."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ネットワーク手数料と注文の準備金を残すため、金額を下げました。もう一度確認してください。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "네트워크 수수료와 주문 예치금을 남기도록 금액을 낮췄습니다. 다시 검토하세요."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ağ ücreti ve emrin rezervi dışarıda kalsın diye tutar düşürüldü. Tekrar gözden geçir."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Số tiền đã được giảm để chừa phí mạng và khoản dự trữ của lệnh. Hãy xem lại."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "金额已调低，以留出网络费用和订单的储备金。请重新检查。"
           }
         }
       }

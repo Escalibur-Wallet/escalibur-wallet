@@ -264,6 +264,9 @@ struct TradeView: View {
     /// proprio valor novo dispara nao apaga o aviso; o dono que muda o valor, o par, a rede, o preco ou o modo, ou abre a revisao,
     /// sim.
     @State private var fittedFor: String?
+    /// c-221: o aviso do "Max" que desceu o valor (`LimitNativeShortfall.fittedNotice`), a parte do erro do plano: em cautela,
+    /// abaixo do "Voce recebe", e nunca segura o botao. Fica enquanto o pedido e o mesmo em que ele foi posto (`fittedFor`).
+    @State private var fitNotice: String?
     @State private var picking: Side?
     @State private var routeSheet = false
     @State private var reviewing: TradeReviewFlow.Item?
@@ -738,7 +741,7 @@ struct TradeView: View {
         .task(id: quoteKey) { await refreshQuote() }
         // c-213: o preco mudado depois de o "Max" descer o valor: o aviso era do pedido de antes.
         .onChange(of: model.targetPriceText) { _, _ in
-            if model.planError == LimitNativeShortfall.fittedNotice { model.planError = nil }
+            fitNotice = nil
             fittedFor = nil
         }
         // Ordem limite: o preco de agora ja no campo, e de novo ao trocar o par (enquanto o
@@ -1379,6 +1382,11 @@ struct TradeView: View {
             AmountBox(title: String(localized: "Você recebe"), asset: model.buy, amount: receiveBinding(computed: limitReceiveText), balance: balance(model.buy),
                       fiat: nil, editable: true, over: false, computed: !model.exactOut, placeholder: receivePlaceholder(limitReceiveText),
                       keyboardDone: false, onFocusChange: receiveFocus, onPick: { pick(.buy) }, onFraction: nil)
+            // c-221 (pedido do dono): o aviso do "Max" logo abaixo do "Voce recebe", em cautela.
+            if let fitNotice {
+                Banner(kind: .caution, title: fitNotice).padding(.vertical, Space.xs)
+                    .accessibilityIdentifier("limite-aviso-max")
+            }
             VStack(alignment: .leading, spacing: Space.xs) {
                 let options = Self.validities(model.chain)
                 if options.isEmpty {
@@ -1823,6 +1831,7 @@ struct TradeView: View {
     /// Congela o pedido e abre a revisao. O motor recota e monta o plano de novo la.
     private func startReview() {
         model.planError = nil
+        fitNotice = nil
         guard engine != nil, let wallet = session.selectedWallet, wallet.trades(on: model.chain),
               let account = wallet.account(model.chain), let sell = model.sell, let buy = model.buy,
               let amount = model.amountIn, !amount.isZero else { return }
@@ -2266,7 +2275,8 @@ struct TradeView: View {
         model.typePay(Fmt.plainDecimal(fitted, decimals: sell.decimals))
         // Ainda e o "Max": uma segunda recusa (o gas subiu entre as leituras) desce de novo.
         model.maxNative = true
-        model.planError = LimitNativeShortfall.fittedNotice
+        model.planError = nil
+        fitNotice = LimitNativeShortfall.fittedNotice(model.chain, amount: Fmt.crypto(fitted, decimals: sell.decimals, symbol: sell.symbol, style: .full))
         // c-213: o valor novo muda `quoteKey`, e a busca que ele dispara apagava o aviso na hora (o dono via o valor descer sem
         // explicacao). O aviso fica enquanto o pedido for este.
         fittedFor = fittedRequestKey
@@ -2279,11 +2289,11 @@ struct TradeView: View {
             + "\(model.amountText)|\(model.targetPriceText)|\(mode == .now)"
     }
 
-    /// A busca da cotacao apaga o erro do plano de antes (o pedido mudou), menos o aviso do "Max" que desceu o valor enquanto o
-    /// pedido e o mesmo em que ele foi posto (c-213: a busca que o proprio valor novo dispara). Na troca imediata, tudo como antes.
-    nonisolated static func refreshKeepsPlanError(_ error: String?, request: String, fittedFor: String?) -> Bool {
-        guard let error, let fittedFor else { return false }
-        return error == LimitNativeShortfall.fittedNotice && fittedFor == request
+    /// A busca da cotacao apaga o erro do plano de antes (o pedido mudou); o aviso do "Max" que desceu o valor (`fitNotice`, o
+    /// seu proprio estado, c-221: decidido pelo tipo e nao pelo texto, que leva o valor) fica enquanto o pedido e o mesmo em que
+    /// ele foi posto (c-213: a busca que o proprio valor novo dispara).
+    nonisolated static func refreshKeepsFitNotice(request: String, fittedFor: String?) -> Bool {
+        fittedFor == request
     }
 
     private func flip() {
@@ -2303,8 +2313,9 @@ struct TradeView: View {
     }
 
     private func refreshQuote() async {
-        if !Self.refreshKeepsPlanError(model.planError, request: fittedRequestKey, fittedFor: fittedFor) {
-            model.planError = nil
+        model.planError = nil
+        if !Self.refreshKeepsFitNotice(request: fittedRequestKey, fittedFor: fittedFor) {
+            fitNotice = nil
             fittedFor = nil
         }
         guard mode == .now, let engine, let wallet = session.selectedWallet, wallet.trades(on: model.chain),

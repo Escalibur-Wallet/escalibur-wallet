@@ -224,7 +224,7 @@ final class Troca: @unchecked Sendable {
         abaixoDoMercadoAceito = nil
         abaixoDoMercadoCaiu = false
         // Os ativos, o valor, o recebido e a cotacao: os de partida da rede (`reiniciar`).
-        if let chain { reiniciar(chain) } else { textoDoValor = ""; limparRecebido(); cotacao = nil; chaveDaCotacao = nil; erro = nil; erroDoPlano = nil }
+        if let chain { reiniciar(chain) } else { textoDoValor = ""; limparRecebido(); cotacao = nil; chaveDaCotacao = nil; erro = nil; erroDoPlano = nil; avisoDoMax = nil }
         versaoDoValor += 1
         versaoDoRecebido += 1
         versaoDoPreco += 1
@@ -333,6 +333,9 @@ final class Troca: @unchecked Sendable {
     private var escolhido: (provedor: String, par: String)?
     /// O plano que nao saiu: o erro volta para o formulario.
     private var erroDoPlano: String?
+    /// c-221: o aviso do "Max" que desceu o valor da ordem limite (`LimitNativeShortfall.fittedNotice`), a parte do erro do plano:
+    /// em cautela, abaixo do "Voce recebe", e nunca segura o botao. Sai onde o erro do plano sai.
+    private var avisoDoMax: String?
     /// c-218: a vigia do aviso da troca sem resposta que esta rodando (carteira, rede e conta), para nao abrir outra.
     private var vigiaDoAviso: String?
 
@@ -501,7 +504,7 @@ final class Troca: @unchecked Sendable {
             semComparacaoCaiu = false
             abaixoDoMercadoAceito = nil
             abaixoDoMercadoCaiu = false
-            erroDoPlano = nil
+            erroDoPlano = nil; avisoDoMax = nil
             if let edicao {
                 // A edicao e de uma ordem da carteira dela: noutra, a tela fica parada com o aviso, e nada e revisado nem
                 // assinado (o plano recusa; antes a tela virava uma ordem nova na outra carteira, e a antiga ficava aberta).
@@ -535,7 +538,7 @@ final class Troca: @unchecked Sendable {
         minimoMantido = nil
         limparRecebido()
         escolhido = nil
-        erroDoPlano = nil
+        erroDoPlano = nil; avisoDoMax = nil
     }
 
     private func limparRecebido() {
@@ -917,7 +920,7 @@ final class Troca: @unchecked Sendable {
             if let texto = mudanca["preco"]?.stringValue {
                 // c-213 (como no iOS): o preco mudado depois de o "Max" descer o valor tira o aviso, que era do pedido de antes. O
                 // preco nao entra na `chave`, entao o resto do erro do plano segue como antes.
-                if String(texto.prefix(40)) != textoDoPreco, erroDoPlano == LimitNativeShortfall.fittedNotice { erroDoPlano = nil }
+                if String(texto.prefix(40)) != textoDoPreco { avisoDoMax = nil }
                 textoDoPreco = String(texto.prefix(40))
                 precoMudou()
             }
@@ -926,7 +929,7 @@ final class Troca: @unchecked Sendable {
             if let segundos = mudanca["validade"]?.doubleValue, let chain,
                Self.validades(chain).contains(where: { $0.segundos == segundos }) { validade = segundos }
             if mudanca["ateCancelar"]?.boolValue == true, let chain, Self.validades(chain).contains(where: { $0.segundos == nil }) { validade = nil }
-            if mudanca["limparErroDoPlano"]?.boolValue == true { erroDoPlano = nil }
+            if mudanca["limparErroDoPlano"]?.boolValue == true { erroDoPlano = nil; avisoDoMax = nil }
             if let novo = mudanca["refazer"]?.boolValue { refazer = novo }
             if let texto = mudanca["livro"]?.stringValue, let novo = LimitOrderVenue(rawValue: texto) { livro = novo }
             preencherAlvo()
@@ -937,7 +940,7 @@ final class Troca: @unchecked Sendable {
             semComparacaoCaiu = false
             abaixoDoMercadoAceito = nil
             abaixoDoMercadoCaiu = false
-            erroDoPlano = nil
+            erroDoPlano = nil; avisoDoMax = nil
             erro = nil
             if !podeCotar {
                 cotacao = nil
@@ -1327,7 +1330,7 @@ final class Troca: @unchecked Sendable {
     func revisar() async {
         let numero = trava.withLock { () -> Int? in
             acompanharCarteira()
-            erroDoPlano = nil
+            erroDoPlano = nil; avisoDoMax = nil
             // So o "Refazer quando vencer" mudou: o botao liga para "troca.salvarRefazer", nunca para uma revisao que pularia as
             // regras do preco (o "Salvar" liga sem elas).
             // A da 1inch e as gemeas: a revisao cancelaria so uma ordem e criaria outra so na CoW. Nunca sai daqui (o botao ja
@@ -1388,7 +1391,7 @@ final class Troca: @unchecked Sendable {
     func salvarRefazer() {
         let mudanca = trava.withLock { () -> LimitRenewOnlyEdit.Change? in
             acompanharCarteira()
-            erroDoPlano = nil
+            erroDoPlano = nil; avisoDoMax = nil
             salvo = nil
             guard etapa == .formulario, botao.ligado else { return nil }
             return soRefazer
@@ -2080,8 +2083,12 @@ final class Troca: @unchecked Sendable {
                 guard rodada == numero, etapa == .montando else { return }
                 // O "Max" na nativa de uma ordem limite que o plano recusou por falta da nativa (caca de bugs de 19/12/2026, como
                 // no iOS): o valor desce para o que cabe pelos numeros do planejador, nunca sobe, e o dono revisa de novo.
-                if let falta = error as? LimitNativeShortfall, let caber = cabeNoMax(falta) {
-                    falhou(LimitNativeShortfall.fittedNotice)
+                if let falta = error as? LimitNativeShortfall, let caber = cabeNoMax(falta), let vendido = sell, let rede = chain,
+                   let novo = falta.fitted {
+                    // c-221: o aviso em cautela, com o valor novo, e nao o erro do plano (o resto do `falhou` vale igual).
+                    falhou("")
+                    erroDoPlano = nil
+                    avisoDoMax = LimitNativeShortfall.fittedNotice(rede, amount: Fmt.cripto(novo, casas: vendido.decimals, simbolo: vendido.symbol, cheio: true))
                     textoDoValor = caber
                     // c-206, L2: o campo do Kotlin so copia o valor do nucleo quando a versao muda (`LaunchedEffect(r.versaoDoValor)`).
                     versaoDoValor += 1
@@ -4312,6 +4319,8 @@ final class Troca: @unchecked Sendable {
         let limite: Limite?
         let erro: String?
         let erroDoPlano: String?
+        /// c-221: o aviso do "Max" que desceu o valor, em cautela, abaixo do "Voce recebe" do Limite.
+        var avisoDoMax: String? = nil
         /// c-218: a troca ou o envio anterior desta conta sem resposta da rede, em cautela, no formulario e na revisao da troca. Nao
         /// bloqueia nada.
         let avisoSemResposta: String?
@@ -4463,7 +4472,7 @@ final class Troca: @unchecked Sendable {
             tolerancia: tolerancia, automatica: automatica, toleranciaAuto: toleranciaAgora(), chave: chave, podeCotar: podeCotar,
             cotando: cotando, emPartes: emPartes && cotacao?.parts != nil,
             cotacao: modo == .agora ? cotacao.map { cotacaoDTO($0, atual: atualCotada != nil) } : nil,
-            limite: modo == .limite ? limiteDTO() : nil, erro: erro, erroDoPlano: erroDoPlano, avisoSemResposta: avisoSemResposta,
+            limite: modo == .limite ? limiteDTO() : nil, erro: erro, erroDoPlano: erroDoPlano, avisoDoMax: avisoDoMax, avisoSemResposta: avisoSemResposta,
             naoVerificado: semVerificar.map { preencher(Textos.t("%@ não está na lista verificada da Escalibur. Qualquer pessoa cria um token com qualquer nome, e alguns deixam comprar mas não deixam vender. Confira o contrato antes."), $0.symbol) },
             impactoAceito: aceitouImpacto, taxaDoTokenAceita: aceitouTaxa && taxaAceita != nil,
             semComparacaoAceita: aceitouSemComparacao, semComparacaoCaiu: semComparacaoCaiu,

@@ -421,8 +421,17 @@ public struct LimitNativeShortfall: LocalizedError, Sendable, Equatable {
 
     public var errorDescription: String? { message }
 
-    /// O texto que a tela mostra quando desce o valor.
-    public static let fittedNotice = kitText("O valor desceu para deixar de fora a taxa da rede e a reserva da ordem. Revise de novo.")
+    /// O aviso que a tela mostra quando desce o valor, em cautela e abaixo do "Voce recebe" (c-221, pedido do dono), com o valor
+    /// novo (`amount`, com o simbolo). No XRP Ledger e na Stellar o plano pede a taxa e a reserva da oferta (e da linha de
+    /// confianca, quando falta), que fica presa enquanto a ordem esta aberta; na EVM (CoW), o gas da autorizacao e do embrulho.
+    public static func fittedNotice(_ chain: Chain, amount: String) -> String {
+        switch chain.family {
+        case .xrpl, .stellar:
+            return kitText("Baixamos o valor para \(amount). A rede cobra a taxa e prende uma reserva enquanto a ordem fica aberta, e isso precisa sobrar na conta. Confira e toque em Revisar ordem.")
+        default:
+            return kitText("Baixamos o valor para \(amount), para sobrar a taxa da rede. Confira e toque em Revisar ordem.")
+        }
+    }
 
     /// O valor que cabe: o pedido menos o que faltou, e mais um quarto do custo que nao e a venda (a taxa e a reserva) de folga,
     /// para a taxa da leitura seguinte (na EVM, o preco do gas pode subir entre as duas). nil quando o que faltou nao e da venda
