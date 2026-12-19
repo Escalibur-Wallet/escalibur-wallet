@@ -457,7 +457,8 @@ fun AnelDoPreenchimento(fracao: Double, tamanho: Dp) {
         Canvas(Modifier.size(tamanho)) {
             val traco = 3.dp.toPx()
             drawCircle(Paleta.trilho, style = Stroke(traco), radius = size.minDimension / 2 - traco / 2)
-            drawArc(if (fracao >= 1) Paleta.alta else Paleta.tinta, -90f, (360 * fracao.coerceIn(0.0, 1.0)).toFloat(), false,
+            // c-221: o preenchido sempre no lima do app, parcial ou inteiro, como o `FillRing` do iOS (`Palette.accent`).
+            drawArc(Paleta.acento, -90f, (360 * fracao.coerceIn(0.0, 1.0)).toFloat(), false,
                     topLeft = Offset(traco / 2, traco / 2), size = Size(size.width - traco, size.height - traco), style = Stroke(traco, cap = StrokeCap.Round))
         }
         Text(percentual(fracao), color = Paleta.tinta, fontSize = maxOf(10f, tamanho.value * 0.26f).sp, fontWeight = FontWeight.SemiBold)
