@@ -9,6 +9,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.rememberCoroutineScope
 import app.escalibur.wallet.nucleo.Api
 import app.escalibur.wallet.ui.Ciclo
+import app.escalibur.wallet.ui.comp.BotaoDestrutivo
 import app.escalibur.wallet.ui.comp.BotaoPrimario
 import app.escalibur.wallet.ui.receber.opcional
 import kotlinx.coroutines.launch
@@ -601,13 +602,16 @@ fun PerguntaDasVencidas() {
         Folha(pr.optString("titulo"), aoFechar = { if (decidiu) decidiu = false else trocar("ordens.adiarTroca", idDaPresa) }) { fechar ->
             Column(Modifier.fillMaxWidth().padding(horizontal = Espaco.margem).padding(bottom = Espaco.md)) {
                 Text(pr.optString("texto"), style = estilo(Tipo.corpo), color = Paleta.tintaSuave)
-                BotaoTerciario(t("Desistir"), Modifier.fillMaxWidth().padding(top = Espaco.lg)) {
-                    decidiu = true
-                    fechar { confirmarDesistencia = true }
-                }
-                BotaoTerciario(t("Agora não"), Modifier.fillMaxWidth()) {
-                    decidiu = true
-                    fechar { trocar("ordens.adiarTroca", idDaPresa) }
+                // c-221 (pedido do dono): os dois lado a lado, do mesmo tamanho: "Desistir" no vermelho cheio, "Agora não" no lima.
+                Row(Modifier.fillMaxWidth().padding(top = Espaco.lg), horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
+                    BotaoDestrutivo(t("Desistir"), Modifier.weight(1f), cheio = true) {
+                        decidiu = true
+                        fechar { confirmarDesistencia = true }
+                    }
+                    BotaoPrimario(t("Agora não"), Modifier.weight(1f)) {
+                        decidiu = true
+                        fechar { trocar("ordens.adiarTroca", idDaPresa) }
+                    }
                 }
             }
         }

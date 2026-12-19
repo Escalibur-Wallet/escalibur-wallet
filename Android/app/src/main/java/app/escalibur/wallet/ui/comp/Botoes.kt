@@ -133,19 +133,26 @@ fun BotaoTerciario(titulo: String, modifier: Modifier = Modifier, cor: Color = P
 }
 
 @Composable
-fun BotaoDestrutivo(titulo: String, modifier: Modifier = Modifier, acao: () -> Unit) {
+fun BotaoDestrutivo(
+    titulo: String, modifier: Modifier = Modifier,
+    /** c-221: cheio, o vermelho da queda (`baixaCheia`) com texto claro, na altura do primario: so o "Desistir" da troca presa. */
+    cheio: Boolean = false,
+    acao: () -> Unit,
+) {
     val interacao = remember { MutableInteractionSource() }
     val apertado by interacao.collectIsPressedAsState()
+    val escala by animateFloatAsState(if (apertado && cheio) 0.985f else 1f, tween(100), label = "aperto")
     Box(
         modifier
             .fillMaxWidth()
-            .height(Altura.secundaria)
+            .height(if (cheio) Altura.primaria else Altura.secundaria)
+            .scale(escala)
             .clip(CircleShape)
-            .background(if (apertado) Paleta.baixaApertada else Paleta.baixaFundo)
+            .background(if (cheio) Paleta.baixaCheia else if (apertado) Paleta.baixaApertada else Paleta.baixaFundo)
             .clickable(interacao, indication = null, role = Role.Button, onClick = acao),
         contentAlignment = Alignment.Center,
     ) {
-        Text(titulo, style = estilo(Tipo.acao), color = Paleta.baixa)
+        Text(titulo, style = estilo(Tipo.acao), color = if (cheio) Paleta.tinta else Paleta.baixa, textAlign = TextAlign.Center, maxLines = 1)
     }
 }
 

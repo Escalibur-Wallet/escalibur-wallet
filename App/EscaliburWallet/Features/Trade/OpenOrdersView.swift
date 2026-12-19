@@ -1674,7 +1674,8 @@ struct ReplacementsCard: View {
                             RenewOrderRow(order: order)
                             Text(String(localized: "A rede não diz se a tentativa anterior criou a ordem nova."))
                                 .typeStyle(.note).foregroundStyle(Palette.caution).fixedSize(horizontal: false, vertical: true)
-                            SecondaryButton(title: String(localized: "Desistir"), surface: .body) { givingUp = order.id }
+                            // c-221 (pedido do dono, como a pergunta do Android): o "Desistir" no vermelho cheio, com a mesma confirmacao.
+                            DestructiveButton(title: String(localized: "Desistir"), filled: true) { givingUp = order.id }
                                 .accessibilityIdentifier("ordens-trocas-desistir")
                         }
                         .padding(.vertical, Space.xxs)
