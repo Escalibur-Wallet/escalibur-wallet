@@ -19,6 +19,41 @@ extension TradeStateReader {
         return bytes
     }
 
+    /// `usedNonces(nonce)` no MessageTransmitterV2 compilado da rede, igual em duas fontes: diferente de zero, a mensagem ja
+    /// foi recebida e o USDC dela ja foi cunhado.
+    public func cctpNonceUsed(chain: Chain, nonce: [UInt8]) async throws -> Bool {
+        let word = try await agreedWord(chain: chain, to: BridgeAllowlist.messageTransmitter,
+                                        data: CCTPClaimPlanner.usedNonceQuery(nonce), what: "nonce usado")
+        return !BigUInt(bigEndian: word).isZero
+    }
+
+    /// Tudo o que `CCTPClaimPlanner.plan` precisa na rede de destino: a conta do dono (nonce, taxa, saldo nativo, codigo), a
+    /// implementacao do MessageTransmitterV2, o nonce da mensagem e a simulacao do `receiveMessage` em duas fontes.
+    public func readClaim(chain: Chain, owner: EVMAddress, message: CCTPMessage, messageBytes: [UInt8], attestation: [UInt8],
+                          localNextNonce: UInt64?) async throws -> CCTPClaimState {
+        let request = try CCTPClaimPlanner.simulationRequest(owner: owner, messageBytes: messageBytes, attestation: attestation)
+        guard let call = request.calls.first else { throw TradeStateError.badResponse("resgate") }
+        async let network = network(chain: chain, owner: owner, localNextNonce: localNextNonce)
+        async let ownerCode = hasCode(chain: chain, owner)
+        guard let implementation = try await pin(chain: chain, router: BridgeAllowlist.messageTransmitter,
+                                                 query: .storage(slot: TradeRouterPin.eip1967ImplementationSlot)) else {
+            throw TradeStateError.badResponse("pin")
+        }
+        let used = try await cctpNonceUsed(chain: chain, nonce: message.nonce)
+        // Ja recebida: a simulacao reverteria ("nonce ja usado"), e o plano recusa antes dela.
+        if used {
+            return CCTPClaimState(network: try await network, transmitterImplementation: implementation, nonceUsed: true,
+                                  ownerHasCode: try await ownerCode, simulations: [])
+        }
+        async let simulations = simulate(chain: chain, calls: request.calls, stateOverrides: nil)
+        async let l1 = l1DataFee(chain: chain, calldataSize: call.data.count)
+        let l1Gas = chain.evmChainID == 42161 ? try await arbitrumL1Gas(chain: chain, to: call.to, data: call.data) : 0
+        return CCTPClaimState(
+            network: try await network, transmitterImplementation: implementation, nonceUsed: used, ownerHasCode: try await ownerCode,
+            simulations: try await simulations, l1DataFee: try await l1, l1Gas: l1Gas
+        )
+    }
+
     /// Tudo o que `BridgePlanner.planDeposit` precisa para esta cotacao.
     public func readBridge(for quote: ValidatedBridgeQuote, localNextNonce: UInt64? = nil) async throws -> BridgeChainState {
         try await readBridge(for: quote, localNextNonce: localNextNonce, stateOverrides: nil)

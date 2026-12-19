@@ -144,6 +144,14 @@ public final class HTTPClient: NSObject, @unchecked Sendable {
         return try await perform(request, limit: min(limit ?? HTTPClient.maxResponseBytes, HTTPClient.maxResponseBytes))
     }
 
+    /// O `get`, mas uma recusa 4xx vem como `Refusal`, com o corpo dela (ate 16 KB): o Across diz por que nao cotou
+    /// (`AMOUNT_TOO_LOW`, 19/12/2026).
+    public func getKeepingRefusal(_ url: URL, timeout: TimeInterval = 10) async throws -> Data {
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.httpMethod = "GET"
+        return try await perform(request, keepsRefusal: true)
+    }
+
     public func post(_ url: URL, json body: Data, headers: [String: String] = [:], timeout: TimeInterval = 10) async throws -> Data {
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "POST"

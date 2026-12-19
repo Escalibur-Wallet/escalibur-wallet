@@ -112,11 +112,12 @@ struct ReviewLot0812Tests {
         #expect(changed.quote == nil)
     }
 
-    @Test("CCTP nao muda: qualquer minimo abaixo do mostrado recusa")
+    @Test("CCTP: um wei a menos fica na faixa (19/12/2026, a taxa da Circle que sobe um fio); muito a menos recusa")
     func bridgeRequoteCCTP() throws {
         let quote = try B.cctpQuote()
         guard case .same = BridgeRequote.settle(quote, shownMinimum: quote.minimumReceived) else { Issue.record("igual"); return }
-        guard case .changed = BridgeRequote.settle(quote, shownMinimum: quote.minimumReceived + 1) else { Issue.record("um wei"); return }
+        guard case .lower = BridgeRequote.settle(quote, shownMinimum: quote.minimumReceived + 1) else { Issue.record("um wei"); return }
+        guard case .changed = BridgeRequote.settle(quote, shownMinimum: quote.intent.amount) else { Issue.record("tudo"); return }
     }
 
     @Test("Fixar o valor nunca sobe a taxa nem passa do que sai; outra rota nao fixa")

@@ -41,8 +41,23 @@ public struct BridgeRecord: Codable, Sendable, Equatable, Identifiable {
     /// A transacao de entrega no destino (ou de reembolso na origem), conferida.
     public var settledTxHash: String?
     public var receivedAmount: String?
+    /// O nonce do deposito na origem: com ele, outra transacao da conta que usou o mesmo numero prova que o deposito nao sai
+    /// mais (`BridgeEngine.progress`). Registros antigos nao tem.
+    public let depositNonce: UInt64?
+    /// O tempo estimado da rota, em segundos, para o texto do acompanhamento.
+    public let estimatedSeconds: Int?
+    /// Em `failed`: o deposito nunca entrou na rede, com prova (o numero da conta usado por outra transacao, ou o prazo do
+    /// Across vencido). Nada saiu da conta. `nil` nos registros antigos e no deposito que entrou e reverteu.
+    public var notSent: Bool?
+    /// CCTP: o resgate (`receiveMessage`) que o dono assinou no destino, e quando saiu.
+    public var claimTxHash: String?
+    public var claimedAt: Date?
 
-    public init(quote: ValidatedBridgeQuote, walletID: UUID, depositTxHash: String, now: Date = .now) {
+    /// Pronto para sair da lista pelo dono: terminado (chegou, devolvido, falhou ou nao saiu). O que ainda pode estar a
+    /// caminho nunca sai.
+    public var removable: Bool { state != .pending }
+
+    public init(quote: ValidatedBridgeQuote, walletID: UUID, depositTxHash: String, depositNonce: UInt64? = nil, now: Date = .now) {
         id = UUID()
         self.walletID = walletID
         route = quote.route
@@ -79,6 +94,8 @@ public struct BridgeRecord: Codable, Sendable, Equatable, Identifiable {
         self.depositTxHash = depositTxHash.lowercased()
         createdAt = now
         state = .pending
+        self.depositNonce = depositNonce
+        estimatedSeconds = quote.estimatedSeconds
     }
 
     public var from: BridgeChain? { Chain.find(fromChainID).flatMap(BridgeAllowlist.chain) }

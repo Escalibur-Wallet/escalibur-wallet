@@ -173,6 +173,12 @@ public enum BridgeRefusal: Error, Equatable, Sendable {
     case meshNoLiquidity(available: BigUInt)
     /// A conta Tron da carteira esta sob o controle de outra chave: o que chegasse la nao sairia.
     case tronAccountNotControlled
+    /// Resgate do CCTP: a mensagem da Circle nao e a da queima registrada (ou a attestation nao veio inteira).
+    case claimMismatch
+    /// Resgate do CCTP: o nonce da mensagem ja foi usado no destino, a cunhagem ja aconteceu.
+    case alreadyClaimed
+    /// Resgate do CCTP: a Circle ainda nao deu a mensagem atestada com o encaminhamento falho.
+    case claimNotReady
     case plan(EVMPlanError)
 }
 
@@ -285,10 +291,16 @@ public struct ValidatedBridgeQuote: Sendable, Equatable {
 /// - a queda ate `bandBps` (5 bps): fixar custaria ao relayer uma fatia inteira da taxa, e o deposito podia ficar sem
 ///   preenchimento. Vale a cotacao nova, e a revisao mostra o "Chega, no minimo" novo em destaque, antes da assinatura;
 /// - abaixo disso: "A cotacao mudou", como antes.
-/// CCTP e Legacy Mesh nao mudam: qualquer minimo menor que o mostrado recusa.
+/// CCTP (19/12/2026): a taxa de encaminhamento da Circle segue o gas do destino e sobe um fio entre o formulario e a
+/// revisao. A queda vale ate `cctpFeeBandPercent` da taxa mostrada (ou os mesmos 5 bps do valor, o que for maior), com o
+/// "Chega, no minimo" novo em destaque, como no Across; a cotacao nova ja venceu os tetos compilados (`BridgeValidator.cctp`:
+/// 2 bps na rapida, zero de protocolo na padrao, 10 USDC de encaminhamento). Nao se fixa a taxa antiga: um `maxFee` abaixo
+/// do que a Circle cobra deixaria a entrega sem encaminhamento. A revisao mostra a taxa maxima que vai na queima.
+/// Legacy Mesh nao muda: qualquer minimo menor que o mostrado recusa.
 public enum BridgeRequote {
     public static let pinPartsPerMillion: UInt64 = 10
     public static let bandBps: UInt64 = 5
+    public static let cctpFeeBandPercent: UInt64 = 25
 
     public enum Outcome: Sendable {
         /// A recotacao garante pelo menos o mostrado: vale ela.
@@ -324,7 +336,14 @@ public enum BridgeRequote {
 
     public static func settle(_ fresh: ValidatedBridgeQuote, shownMinimum shown: BigUInt?) -> Outcome {
         guard let shown, fresh.minimumReceived < shown else { return .same(fresh) }
-        guard fresh.route == .across, !shown.isZero, let drop = shown.subtractingReportingUnderflow(fresh.minimumReceived) else { return .changed }
+        guard !shown.isZero, let drop = shown.subtractingReportingUnderflow(fresh.minimumReceived) else { return .changed }
+        if fresh.route.isCCTP {
+            guard case .cctp = fresh.call, let shownFee = fresh.intent.amount.subtractingReportingUnderflow(shown) else { return .changed }
+            let withinFee = drop * BigUInt(100) <= shownFee * BigUInt(cctpFeeBandPercent)
+            let withinAmount = drop * BigUInt(10_000) <= shown * BigUInt(bandBps)
+            return withinFee || withinAmount ? .lower(fresh, shown: shown) : .changed
+        }
+        guard fresh.route == .across else { return .changed }
         if drop * BigUInt(1_000_000) <= shown * BigUInt(pinPartsPerMillion), let pinned = try? fresh.pinningAcrossOutput(shown) {
             return .pinned(pinned)
         }
@@ -358,6 +377,48 @@ extension ValidatedBridgeQuote {
             spender: spender, minimumReceived: output, expectedReceived: output, bridgeFee: fee, estimatedSeconds: estimatedSeconds,
             createdAt: createdAt
         )
+    }
+}
+
+/// Quanto a transferencia padrao do CCTP leva, pela rede de origem: a Circle so atesta depois da finalidade de la. A tabela
+/// publicada pela Circle (developers.circle.com/cctp/required-block-confirmations, lida em 19/12/2026): Ethereum e as L2
+/// que fecham na Ethereum (Arbitrum, Base, OP, Unichain), uns 65 blocos da Ethereum, 15 a 19 minutos; Polygon PoS e Sonic,
+/// uns 8 segundos; Plasma, 1 segundo; Linea, de 6 a 32 horas. A rapida da Linea custa 13 bps na Iris e passa do teto de 2
+/// bps (`fastBpsCap`): da Linea sai so a padrao, e a tela diz as horas antes da revisao. Rede fora da tabela: o texto
+/// conservador.
+public enum CCTPStandardTime: Sendable, Equatable {
+    case seconds
+    case ethereumFinality
+    case linea
+    case unlisted
+
+    public static func of(_ chain: Chain) -> CCTPStandardTime {
+        switch chain.id {
+        case Chain.ethereum.id, Chain.arbitrum.id, Chain.base.id, Chain.optimism.id, Chain.unichain.id: return .ethereumFinality
+        case Chain.polygon.id, Chain.sonic.id, Chain.plasma.id: return .seconds
+        case Chain.linea.id: return .linea
+        default: return .unlisted
+        }
+    }
+
+    /// O pior caso da tabela, em segundos.
+    public var estimatedSeconds: Int {
+        switch self {
+        case .seconds: return 30
+        case .ethereumFinality: return 19 * 60
+        case .linea: return 32 * 3_600
+        case .unlisted: return 3_600
+        }
+    }
+
+    /// O tempo, em minusculas, para entrar no meio de uma frase ("Tempo: ...").
+    public var text: String {
+        switch self {
+        case .seconds: return kitText("segundos")
+        case .ethereumFinality: return kitText("uns 15 a 19 minutos")
+        case .linea: return kitText("de 6 a 32 horas")
+        case .unlisted: return kitText("pode passar de uma hora")
+        }
     }
 }
 
@@ -418,7 +479,7 @@ public enum BridgeValidator {
             intent: intent, route: route, call: .cctp(transfer), to: BridgeAllowlist.tokenMessenger, value: 0,
             data: try CCTPCalldata.encodeDeposit(transfer), spender: BridgeAllowlist.tokenMessenger,
             minimumReceived: transfer.minimumReceived, expectedReceived: transfer.minimumReceived, bridgeFee: maxFee,
-            estimatedSeconds: route == .cctpFast ? 30 : 20 * 60, createdAt: now
+            estimatedSeconds: route == .cctpFast ? 30 : CCTPStandardTime.of(intent.from.chain).estimatedSeconds, createdAt: now
         )
         guard quote.feePercent <= blockFeePercent else { throw BridgeRefusal.feeTooHigh(percent: quote.feePercent) }
         return quote

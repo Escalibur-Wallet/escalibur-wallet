@@ -33,8 +33,11 @@ enum BridgeReview {
             lines.append(.init(kitText("Ponte"), kitText("CCTP da Circle: o USDC é queimado na \(from.name) e a própria Circle cunha o mesmo USDC na \(to.name)")))
             lines.append(.init(kitText("Taxa da ponte (máxima)"), TradeText.amount(transfer.maxFee, sell)))
             lines.append(.init(kitText("Entrega"), kitText("A Circle entrega na \(to.name) e cobra o gás de lá dentro da taxa acima. Você não precisa ter \(to.nativeSymbol) na \(to.name)")))
-            lines.append(.init(kitText("Tempo estimado"), quote.route == .cctpFast ? kitText("Menos de 1 minuto") : kitText("Uns 20 minutos, o tempo da finalidade da \(from.name)")))
-            lines.append(.init(kitText("Se não chegar"), kitText("O USDC queimado só pode ser cunhado para a sua conta. Se a entrega da Circle falhar, a carteira resgata com a sua assinatura")))
+            // O tempo da padrao pela rede de origem, da tabela da Circle (`CCTPStandardTime`): na Linea sao horas.
+            lines.append(.init(kitText("Tempo estimado"), quote.route == .cctpFast ? kitText("Menos de 1 minuto")
+                               : kitText("Na \(from.name), \(CCTPStandardTime.of(from).text): o tempo da finalidade de lá")))
+            // O resgate existe (`CCTPClaimPlanner`): a tela da ponte oferece "Resgatar" quando a Circle diz que a entrega falhou.
+            lines.append(.init(kitText("Se não chegar"), kitText("O USDC queimado só pode ser cunhado para a sua conta. Se a entrega da Circle falhar, a tela da ponte oferece o resgate, que você assina e paga com \(to.nativeSymbol) na \(to.name)")))
             lines.append(.init(kitText("Contrato da Circle"), BridgeAllowlist.tokenMessenger.checksummed, verbatim: true, role: .assetReference))
         case .across(let transfer):
             lines.append(.init(kitText("Ponte"), kitText("Across: um relayer entrega na \(to.name) do próprio bolso, e o Across devolve a ele o seu depósito depois")))

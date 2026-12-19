@@ -72,9 +72,25 @@ public struct AcrossClient: Sendable {
             // taxa na unidade da origem; o `outputAmount` vem na unidade do destino.
             URLQueryItem(name: "allowUnmatchedDecimals", value: "true"),
         ]
-        let data = try await client.get(components.url!, timeout: 10)
+        let data: Data
+        do {
+            data = try await client.getKeepingRefusal(components.url!, timeout: 10)
+        } catch let refusal as HTTPClient.Refusal {
+            // Abaixo do minimo da rota o Across responde 400 com `{"code":"AMOUNT_TOO_LOW"}` (visto ao vivo em 19/12/2026), e
+            // nao `isAmountTooLow` numa resposta 200. Qualquer outra recusa segue como antes, pelo status.
+            throw Self.refusal(refusal)
+        }
         return try Self.quote(data, inputToken: inputToken, outputToken: outputToken, originChainID: originChainID,
                               destinationChainID: destinationChainID, amount: amount, now: Date())
+    }
+
+    /// A recusa do `suggested-fees`: o valor baixo demais vira `amountTooLow`; o resto, o status de sempre.
+    static func refusal(_ refusal: HTTPClient.Refusal) -> Error {
+        struct Body: Decodable { let code: String? }
+        if refusal.status == 400, (try? JSONDecoder().decode(Body.self, from: refusal.body))?.code == "AMOUNT_TOO_LOW" {
+            return AcrossClientError.amountTooLow
+        }
+        return HTTPClient.Failure.status(refusal.status)
     }
 
     static func address(_ text: String) -> EVMAddress? {
