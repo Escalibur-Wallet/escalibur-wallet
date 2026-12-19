@@ -329,7 +329,8 @@ fun ColumnScope.FormularioDaPonte() {
                 } else Text(linha, style = estilo(Tipo.nota), color = Paleta.tintaSuave)
             }
             r.erro != null -> {
-                Faixa(TipoDeFaixa.neutra, r.erro)
+                // c-221 (pedido do dono): o aviso neutro da cotacao (a que falhou, o abaixo do minimo) sem fundo nem borda.
+                Faixa(TipoDeFaixa.neutra, r.erro, semFundo = true)
                 BotaoTerciario(t("Tentar de novo"), Modifier.fillMaxWidth()) { tentativa += 1 }
             }
             r.nota != null -> Text(r.nota, style = estilo(Tipo.nota), color = Paleta.tintaSuave)

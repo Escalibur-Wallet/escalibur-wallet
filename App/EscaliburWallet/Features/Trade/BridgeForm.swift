@@ -245,7 +245,8 @@ struct BridgeForm: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } else if let error = model.error {
-            Banner(kind: .neutral, title: error)
+            // c-221 (pedido do dono): o aviso neutro da cotacao (a que falhou, o abaixo do minimo) sem fundo nem borda.
+            Banner(kind: .neutral, title: error).flatStyle()
             // A cotacao que falhou cota de novo por aqui, sem precisar mexer no valor.
             TertiaryButton(title: String(localized: "Tentar de novo")) { model.retry += 1 }
                 .accessibilityIdentifier("ponte-cotar-de-novo")
