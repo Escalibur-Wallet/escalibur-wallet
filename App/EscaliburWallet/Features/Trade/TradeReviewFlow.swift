@@ -1769,9 +1769,14 @@ struct TradeReviewFlow: View {
         var unsure: UnsureSend?
         if case .swap(let request, _) = kind, let wallet = session.metadata.wallets.first(where: { $0.id == plan.walletID }),
            let account = wallet.account(item.chain) {
+            // c-214: o prazo dos bytes vai junto (Solana, XRP Ledger, Stellar): a conta solta com a prova da rede de que a troca
+            // nao entra mais, e nao 30 minutos depois.
+            let window: SigningWindow = wallet.isCold ? .coldDevice : .immediate
+            let sendEngine = SendEngines.engine(for: item.chain)
+            let bound = await sendEngine?.unsureBound(for: plan, signed: signed, window: window)
             unsure = UnsureSends.swap(wallet: wallet.id, chain: item.chain, address: account.address, signed: signed, sold: request.sell,
                                       amount: request.amountIn, bought: request.buy,
-                                      context: SendEngines.engine(for: item.chain)?.unsureContext(for: plan, window: wallet.isCold ? .coldDevice : .immediate))
+                                      context: sendEngine?.unsureContext(for: plan, window: window), bound: bound)
         }
         // Auditoria de 19/12/2026, L1: a troca numa rede que grava o registro, e o registro que nao deu para montar (a carteira ou a
         // conta que sumiu no meio, os bytes sem id): o mesmo que o registro nao gravado, e nada sai.

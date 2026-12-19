@@ -273,20 +273,18 @@ enum UnsureSendLedger {
     }
 
     /// O motivo para a tela quando a conta tem um envio que a rede ainda nao disse se saiu, ou nil (ler depois de `prune`).
+    /// Auditoria de 19/12/2026, L3: a troca sem resposta segurando a conta diz que e uma troca. c-214: com o prazo da transacao
+    /// gravado (Solana, XRP Ledger, Stellar), o texto diz quanto ela ainda pode entrar e que o app libera sozinho
+    /// (`UnsureBlockText`, o mesmo do Android); a tela que o mostra confere sozinha e o atualiza.
     static func blockedReason(_ session: AppSession, wallet: UUID, chain: Chain, address: String) -> String? {
-        let pending = UnsureSends.pending(in: session.metadata.unsureSends ?? [], wallet: wallet, chainID: chain.id, address: address)
-        guard !pending.isEmpty else { return nil }
-        // Auditoria de 19/12/2026, L3: a troca sem resposta segurando a conta diz que e uma troca.
-        if pending.contains(where: { $0.bought != nil }) {
-            return String(localized: "Uma troca anterior desta conta ficou sem resposta da rede, e ainda não dá para saber se ela saiu. Para você não trocar duas vezes, a próxima troca ou envio espera a rede dizer o que houve com ela. Se a rede responder que não conhece essa troca, o app libera 30 minutos depois. Ela aparece em Pendentes, na Atividade.")
-        }
-        return String(localized: "Um envio anterior desta conta ficou sem resposta da rede, e ainda não dá para saber se ele saiu. Para você não pagar duas vezes, o próximo envio espera a rede dizer o que houve com ele. Se a rede responder que não conhece esse envio, o app libera 30 minutos depois. Ele aparece em Pendentes, na Atividade.")
+        UnsureBlockText.text(UnsureSends.pending(in: session.metadata.unsureSends ?? [], wallet: wallet, chainID: chain.id, address: address))
     }
 
     /// Pergunta a rede por cada envio sem resposta da carteira (ou so os de uma conta) e aplica a regra
-    /// (`UnsureSends.step`): o confirmado vira envio feito; o que falhou com prova sai; o que a rede conhece deixa de
-    /// segurar a conta; o que ela diz nao conhecer sai 30 minutos depois da primeira resposta dessas; sem resposta, nada
-    /// muda. Travado no meio, nada e gravado, e a proxima poda refaz.
+    /// (`UnsureSends.step`): o confirmado vira envio feito; o que falhou com prova sai (c-214: tambem o que venceu sem entrar,
+    /// provado pelo prazo gravado); o que a rede conhece deixa de segurar a conta; o que ela diz nao conhecer, sem essa prova,
+    /// sai 30 minutos depois da primeira resposta dessas; sem resposta, nada muda. Travado no meio, nada e gravado, e a
+    /// proxima poda refaz.
     static func prune(_ session: AppSession, wallet: UUID, chain: Chain? = nil, address: String? = nil) async {
         let records = (session.metadata.unsureSends ?? []).filter { record in
             record.wallet == wallet && chain.map { $0.id == record.chainID } != false && address.map { $0 == record.address } != false

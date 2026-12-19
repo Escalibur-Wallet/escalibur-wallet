@@ -256,7 +256,22 @@ struct SolanaSendEngine: SendEngine {
            let value = try? SolanaBlockhash(base58: String(context.dropFirst(SolanaTransfers.noncePrefix.count))) {
             return await SolanaTransfers.nonceLookup(send, value: value, network: network)
         }
-        return await SolanaTransfers.lookup(send.hash, network: network, book: book)
+        return await SolanaTransfers.lookup(send.hash, network: network, book: book, recorded: SolanaTransfers.deadline(send.bound))
+    }
+
+    /// c-214: o prazo dos bytes assinados (envio e troca, os dois motores dividem o livro e o leitor), lido antes de eles
+    /// sairem: a ultima altura do blockhash do plano, o blockhash relido dos bytes e o slot em que o leitor o leu. O envio da
+    /// fria com o nonce duravel nao tem prazo por altura (`unsureContext`), e nada e gravado aqui.
+    func unsureBound(for plan: SigningPlan, signed: [SignedTransaction], window: SigningWindow) async -> UnsureBound? {
+        guard plan.chain == .solana, plan.transactions.count == 1, let transaction = plan.transactions.first as? SolanaTransaction,
+              transaction.lastValidBlockHeight != .max, signed.count == 1, let envelope = try? SolanaSignedEnvelope(signed[0]),
+              envelope.message.recentBlockhash == transaction.message.recentBlockhash
+        else { return nil }
+        let blockhash = envelope.message.recentBlockhash
+        let readSlot = await network.blockhashReadSlot(blockhash)
+        let since = await book.firstKnown(blockhash) ?? Date()
+        return UnsureBound(kind: .solanaBlockHeight, last: transaction.lastValidBlockHeight, blockhash: blockhash.base58, readSlot: readSlot,
+                           knownSince: since, expectedBy: since.addingTimeInterval(SolanaTransfers.expectedRelease))
     }
 
     /// Na Escalibur Cold: o valor do nonce duravel que a transacao usa, para o registro saber, depois de o app reabrir, se

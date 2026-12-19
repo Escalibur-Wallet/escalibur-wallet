@@ -1420,6 +1420,10 @@ struct TradeView: View {
     /// de novo a cada 10 segundos e apaga o aviso quando a conta solta, como o envio. So apaga o aviso que e o da fila.
     private func watchQueueNotice() async {
         guard let shown = model.planError, let wallet = session.selectedWallet, let account = wallet.account(model.chain) else { return }
+        if UnsureBlockText.isBlockText(shown) {
+            await watchUnsureNotice(shown, wallet: wallet.id, address: account.address)
+            return
+        }
         func reason() -> String? {
             NonceQueue.blockedReason(session, wallet: wallet.id, chain: model.chain, address: account.address, asset: model.sell, usesNonce: false)
         }
@@ -1431,6 +1435,31 @@ struct TradeView: View {
             guard !Task.isCancelled else { return }
             if reason() == nil {
                 if model.planError == shown { model.planError = nil }
+                return
+            }
+        }
+    }
+
+    /// c-214: com o aviso da troca ou do envio sem resposta na tela (`UnsureBlockText`), confere de novo no ritmo da fila
+    /// (`QueueWatchPace`), troca o texto pelo de agora (quanto falta) e o apaga quando a rede prova que a transacao nao entra
+    /// mais, ou confirma. So mexe no aviso que e o dele; para com outra rede ou outra carteira na tela.
+    private func watchUnsureNotice(_ shown: String, wallet: UUID, address: String) async {
+        let chain = model.chain
+        let started = ContinuousClock.now
+        while !Task.isCancelled, model.planError == shown {
+            let elapsed = ContinuousClock.now - started
+            try? await Task.sleep(for: .seconds(QueueWatchPace.seconds(elapsed: TimeInterval(elapsed.components.seconds))))
+            guard !Task.isCancelled, reviewing == nil else { continue }
+            guard model.chain.id == chain.id, session.selectedWallet?.id == wallet else { return }
+            await UnsureSendLedger.prune(session, wallet: wallet, chain: chain, address: address)
+            guard !Task.isCancelled, model.planError == shown else { return }
+            guard let now = UnsureSendLedger.blockedReason(session, wallet: wallet, chain: chain, address: address) else {
+                model.planError = nil
+                return
+            }
+            // O texto novo reinicia esta conferencia (`task(id: model.planError)`).
+            if now != shown {
+                model.planError = now
                 return
             }
         }

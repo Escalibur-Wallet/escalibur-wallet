@@ -62,6 +62,12 @@ public protocol SendEngine: Sendable {
     /// o envio segue como sempre (anota, transmite, e fica "sem resposta" se a resposta nao vier). Hoje so a Escalibur Cold
     /// pergunta (a revisao no aparelho nao tem prazo, revisao da passphrase, rodada 2, B-B1).
     func expiry(of signed: [SignedTransaction], plan: SigningPlan, chain: Chain) async -> SignedExpiry
+
+    /// O prazo da transacao assinada, para gravar junto do registro sem resposta antes de os bytes sairem (`UnsureSend.bound`,
+    /// c-214): a ultima altura do blockhash na Solana, o `LastLedgerSequence` no XRP Ledger, o `maxTime` na Stellar. Com ele, o
+    /// `lookup` prova pela rede que a transacao nao entra mais, e o registro sai em um a quatro minutos, e nao em 30. nil onde a
+    /// rede nao tem essa prova aqui (o registro segue a regra de antes).
+    func unsureBound(for plan: SigningPlan, signed: [SignedTransaction], window: SigningWindow) async -> UnsureBound?
 }
 
 /// Se a transacao assinada ainda vale na rede (`SendEngine.expiry`).
@@ -420,6 +426,47 @@ public enum SendLookup: Sendable, Equatable {
     }
 }
 
+/// O prazo de uma transacao assinada, gravado com o registro do envio ou da troca sem resposta antes de os bytes sairem
+/// (`SendEngine.unsureBound`, c-214). Enquanto a transacao ainda pode entrar, a conta fica segura (o que impede pagar ou trocar
+/// duas vezes); depois do prazo, o motor prova pela rede que ela nao entrou e o registro sai, sem relogio do aparelho na
+/// prova:
+/// - Solana: a altura de bloco finalizada de dois provedores alem da ultima altura do blockhash, o blockhash sem valer nos
+///   donos e o historico sem a assinatura (`SolanaTransfers.confirmation`);
+/// - XRP Ledger: o `tx` de todos os donos, com a busca completa ate o `LastLedgerSequence`, sem a transacao;
+/// - Stellar: o fechamento do ultimo ledger das duas Horizons alem do `maxTime`, lido antes da transacao, e as duas sem ela.
+public struct UnsureBound: Codable, Equatable, Sendable {
+    public enum Kind: String, Codable, Sendable {
+        /// Solana: `last` e a ultima altura de bloco em que o blockhash vale.
+        case solanaBlockHeight
+        /// XRP Ledger: `last` e o `LastLedgerSequence` da transacao (da oferta, na troca com linha de confianca antes).
+        case xrplLedger
+        /// Stellar: `last` e o `maxTime` da transacao, em segundos Unix.
+        case stellarCloseTime
+    }
+
+    public let kind: Kind
+    public let last: UInt64
+    /// Solana: o blockhash dos bytes assinados (base58), que o `isBlockhashValid` dos donos confirma vencido.
+    public let blockhash: String?
+    /// Solana: o slot em que o blockhash foi lido para o plano (`SolanaNetworkReader.readSlot`). Sem ele, nenhum "nao vale"
+    /// conta, e o registro fica na regra de antes.
+    public let readSlot: UInt64?
+    /// Desde quando o aparelho conhece este prazo, pelo relogio dele. Na Solana, o piso do "venceu" conta daqui.
+    public let knownSince: Date
+    /// Ate quando, pelo relogio do aparelho, a transacao ainda pode entrar, com a folga da prova. So para o texto da tela, que
+    /// diz quanto falta (`UnsureBlockText`): a prova nunca le o relogio.
+    public let expectedBy: Date
+
+    public init(kind: Kind, last: UInt64, blockhash: String? = nil, readSlot: UInt64? = nil, knownSince: Date, expectedBy: Date) {
+        self.kind = kind
+        self.last = last
+        self.blockhash = blockhash
+        self.readSlot = readSlot
+        self.knownSince = knownSince
+        self.expectedBy = expectedBy
+    }
+}
+
 /// Um envio deste aparelho, fora da EVM, transmitido sem resposta certa da rede (pentest de 17/11/2026, achado antigo).
 /// Fica nos metadados cifrados, gravado antes de os bytes sairem e tirado quando a transmissao responde: o envio que
 /// ficou sem resposta nao some com a tela (o travar, a carteira fechada, o app morto pelo sistema), a Atividade segue
@@ -456,10 +503,14 @@ public struct UnsureSend: Codable, Equatable, Sendable {
     /// ("Troca · SOL por USDC"), sem valor recebido (so a rede diz quanto entrou). nil no envio e nos registros de antes.
     /// `asset` e `amount` sao o que a troca vende, e `recipient` fica nil: o comprado volta para a propria conta.
     public let bought: Asset?
+    /// O prazo da transacao assinada, gravado antes de os bytes sairem (`SendEngine.unsureBound`, c-214). Solana, XRP Ledger e
+    /// Stellar: o motor prova pela rede que ela nao entra mais, e o registro sai sem a espera de 30 minutos. nil nas outras
+    /// redes e nos registros de antes, que seguem a regra de antes. Transmitir de novo os mesmos bytes nao refaz o prazo.
+    public var bound: UnsureBound?
 
     public init(wallet: UUID, chainID: String, address: String, hash: String, sentAt: Date, asset: Asset, amount: BigUInt, recipient: String?,
                 seen: Bool? = nil, unseenSince: Date? = nil, note: String? = nil, context: String? = nil, coinsHeld: Bool? = nil,
-                bought: Asset? = nil) {
+                bought: Asset? = nil, bound: UnsureBound? = nil) {
         self.wallet = wallet
         self.chainID = chainID
         self.address = address
@@ -474,6 +525,7 @@ public struct UnsureSend: Codable, Equatable, Sendable {
         self.context = context
         self.coinsHeld = coinsHeld
         self.bought = bought
+        self.bound = bound
     }
 
     /// A linha de "Pendentes" da Atividade, com o mesmo id da linha de um envio que saiu. `unanswered`: a nota enquanto a
@@ -610,9 +662,13 @@ public enum UnsureSends {
 
     static func same(_ a: String, _ b: String) -> Bool { a.lowercased() == b.lowercased() }
 
-    /// A lista com este envio anotado. O mesmo id de novo (transmitir de novo os mesmos bytes) refaz a hora e as marcas.
+    /// A lista com este envio anotado. O mesmo id de novo (transmitir de novo os mesmos bytes) refaz a hora e as marcas, mas
+    /// nao o prazo (`bound`): os bytes sao os mesmos, e o prazo de antes segue valendo, com a hora em que o aparelho o conheceu.
     public static func recording(_ send: UnsureSend, in list: [UnsureSend]) -> [UnsureSend] {
-        list.filter { !($0.wallet == send.wallet && $0.chainID == send.chainID && same($0.hash, send.hash)) } + [send]
+        let isSame: (UnsureSend) -> Bool = { $0.wallet == send.wallet && $0.chainID == send.chainID && same($0.hash, send.hash) }
+        var send = send
+        if let earlier = list.first(where: isSame)?.bound { send.bound = earlier }
+        return list.filter { !isSame($0) } + [send]
     }
 
     /// A lista sem o envio com este id nesta carteira e nesta rede (a transmissao respondeu, ou a rede confirmou). As marcas
@@ -642,10 +698,67 @@ public enum UnsureSends {
     /// O id e o da ultima transacao assinada, a da troca: a linha de confianca antes dela (XRP Ledger) nao troca nada, e a
     /// troca so sai depois de ela ser aceita. nil na EVM (a fila de nonces ja segura a conta) e sem transacao assinada.
     public static func swap(wallet: UUID, chain: Chain, address: String, signed: [SignedTransaction], sold: Asset, amount: BigUInt,
-                            bought: Asset, context: String?, now: Date = Date()) -> UnsureSend? {
+                            bought: Asset, context: String?, bound: UnsureBound? = nil, now: Date = Date()) -> UnsureSend? {
         guard applies(to: chain), let hash = signed.last?.id, !hash.isEmpty else { return nil }
         return UnsureSend(wallet: wallet, chainID: chain.id, address: address, hash: hash, sentAt: now, asset: sold, amount: amount,
-                          recipient: nil, context: context, bought: bought)
+                          recipient: nil, context: context, bought: bought, bound: bound)
+    }
+}
+
+/// O texto da tela quando um envio ou uma troca sem resposta segura a conta (c-214), o mesmo no iOS e no Android. Com o prazo
+/// gravado (`UnsureBound`), diz a verdade de agora: a transacao ainda pode entrar por mais uns minutos, e o app libera sozinho
+/// quando a rede confirmar ou o prazo passar. O registro sem prazo (os de antes, as outras redes) segue com o texto de antes,
+/// que e o que vale para ele.
+public enum UnsureBlockText {
+    /// A primeira frase, a mesma em todo texto deste bloqueio: a tela reconhece o aviso por ela (`isBlockText`).
+    static var swapLead: String { kitText("Uma troca anterior desta conta ficou sem resposta da rede.") }
+    static var sendLead: String { kitText("Um envio anterior desta conta ficou sem resposta da rede.") }
+
+    static var legacySwap: String {
+        kitText("Uma troca anterior desta conta ficou sem resposta da rede, e ainda não dá para saber se ela saiu. Para você não trocar duas vezes, a próxima troca ou envio espera a rede dizer o que houve com ela. Se a rede responder que não conhece essa troca, o app libera 30 minutos depois. Ela aparece em Pendentes, na Atividade.")
+    }
+
+    static var legacySend: String {
+        kitText("Um envio anterior desta conta ficou sem resposta da rede, e ainda não dá para saber se ele saiu. Para você não pagar duas vezes, o próximo envio espera a rede dizer o que houve com ele. Se a rede responder que não conhece esse envio, o app libera 30 minutos depois. Ele aparece em Pendentes, na Atividade.")
+    }
+
+    /// Os minutos que a tela mostra para o que falta: arredondado para cima, e nil quando a estimativa ja passou (a prova ainda
+    /// nao fechou: a folga da rede, ou a rede sem responder).
+    public static func minutesLeft(_ pending: [UnsureSend], now: Date = Date()) -> Int? {
+        let ends = pending.compactMap { $0.bound?.expectedBy }
+        guard let end = ends.max() else { return nil }
+        let left = end.timeIntervalSince(now)
+        guard left > 0 else { return nil }
+        return max(1, Int((left / 60).rounded(.up)))
+    }
+
+    /// O texto para os registros que seguram a conta (`UnsureSends.pending`), ou nil sem nenhum.
+    public static func text(_ pending: [UnsureSend], now: Date = Date()) -> String? {
+        guard !pending.isEmpty else { return nil }
+        let swap = pending.contains { $0.bought != nil }
+        // Algum sem prazo: a regra de antes vale para ele, e o texto de antes e o verdadeiro.
+        guard pending.allSatisfy({ $0.bound != nil }) else { return swap ? legacySwap : legacySend }
+        let tail: String
+        switch (minutesLeft(pending, now: now), swap) {
+        case (1?, true):
+            tail = kitText("Ela ainda pode entrar por cerca de 1 minuto; assim que a rede confirmar ou esse prazo passar, o app libera sozinho.")
+        case (let minutes?, true):
+            tail = kitText("Ela ainda pode entrar por cerca de \(minutes) minutos; assim que a rede confirmar ou esse prazo passar, o app libera sozinho.")
+        case (nil, true):
+            tail = kitText("O prazo para ela entrar já deve ter passado. O app está conferindo na rede e libera sozinho assim que a rede responder.")
+        case (1?, false):
+            tail = kitText("Ele ainda pode entrar por cerca de 1 minuto; assim que a rede confirmar ou esse prazo passar, o app libera sozinho.")
+        case (let minutes?, false):
+            tail = kitText("Ele ainda pode entrar por cerca de \(minutes) minutos; assim que a rede confirmar ou esse prazo passar, o app libera sozinho.")
+        case (nil, false):
+            tail = kitText("O prazo para ele entrar já deve ter passado. O app está conferindo na rede e libera sozinho assim que a rede responder.")
+        }
+        return (swap ? swapLead : sendLead) + " " + tail
+    }
+
+    /// O texto e um aviso deste bloqueio (o de agora ou o de antes): a tela que o mostra confere sozinha e o troca ou apaga.
+    public static func isBlockText(_ text: String) -> Bool {
+        text.hasPrefix(swapLead) || text.hasPrefix(sendLead) || text == legacySwap || text == legacySend
     }
 }
 
@@ -981,4 +1094,6 @@ extension SendEngine {
     public func unsureContext(for plan: SigningPlan, window: SigningWindow) -> String? { unsureContext(for: plan) }
 
     public func expiry(of signed: [SignedTransaction], plan: SigningPlan, chain: Chain) async -> SignedExpiry { .unknown }
+
+    public func unsureBound(for plan: SigningPlan, signed: [SignedTransaction], window: SigningWindow) async -> UnsureBound? { nil }
 }

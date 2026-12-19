@@ -57,6 +57,9 @@ final class SendModel {
     var checkingQueue = false
     /// O bloqueio da fila segue na tela: a conferencia continua de tempos em tempos e apaga o aviso quando a conta solta.
     var queueBlocked = false
+    /// O aviso na tela e o do envio ou da troca sem resposta que segura a conta (`UnsureSendLedger`, c-214): `watchUnsureBlock`
+    /// confere sozinho, atualiza quanto falta e apaga o aviso quando a conta solta.
+    var unsureBlocked = false
     /// Quando a leitura desta rede comecou: o teto da espera da revisao conta daqui, e nao de cada toque.
     var historyStartedAt: ContinuousClock.Instant?
 
@@ -1776,6 +1779,9 @@ struct SendStages: View {
         // O aviso da transacao anterior na tela: a conferencia segue sozinha e o aviso some quando a conta solta, sem o dono
         // sair e voltar (08/12/2026).
         .task(id: model.queueBlocked) { await watchQueue() }
+        // c-214: o aviso do envio ou da troca sem resposta, do mesmo jeito: o texto diz quanto falta e some quando a rede prova
+        // que a transacao nao entra mais (ou confirma), sem o dono sair da tela.
+        .task(id: model.unsureBlocked) { await watchUnsureBlock() }
         .sheet(isPresented: $model.showingLockedOrders) {
             LockedOrdersSheet(model: model, limit: limit) { await loadSellingOrders() }
         }
@@ -1879,13 +1885,51 @@ struct SendStages: View {
     /// reverteria cobrando a taxa (auditoria de 03/11/2026). Ler depois do `prune`. Mostra o motivo e
     /// devolve true.
     private func sellsInFlight(chain: Chain, address: String) -> Bool {
+        if let reason = NonceQueue.blockedReason(session, wallet: model.wallet.id, chain: chain, address: address, asset: model.holding?.asset) {
+            model.error = reason
+            return true
+        }
         // Fora da EVM, o envio desta conta que ficou sem resposta da rede (`UnsureSendLedger`): outro por cima dele poderia
-        // pagar duas vezes (pentest de 17/11/2026).
-        guard let reason = NonceQueue.blockedReason(session, wallet: model.wallet.id, chain: chain, address: address, asset: model.holding?.asset)
-            ?? UnsureSendLedger.blockedReason(session, wallet: model.wallet.id, chain: chain, address: address)
-        else { return false }
+        // pagar duas vezes (pentest de 17/11/2026). c-214: a tela confere sozinha (`watchUnsureBlock`).
+        guard let reason = UnsureSendLedger.blockedReason(session, wallet: model.wallet.id, chain: chain, address: address) else { return false }
         model.error = reason
+        model.unsureBlocked = true
         return true
+    }
+
+    /// c-214: com o aviso do envio ou da troca sem resposta na tela, confere de novo no ritmo da fila (`QueueWatchPace`: 10 s
+    /// nos dois primeiros minutos, 30 s depois), troca o texto pelo de agora (quanto falta) e o apaga quando a conta solta.
+    /// Para ao sair da tela do valor, quando outro aviso entra no lugar, e nao corre junto com uma revisao em andamento.
+    private func watchUnsureBlock() async {
+        guard model.unsureBlocked else { return }
+        let started = ContinuousClock.now
+        while !Task.isCancelled, model.unsureBlocked {
+            let elapsed = ContinuousClock.now - started
+            try? await Task.sleep(for: .seconds(QueueWatchPace.seconds(elapsed: TimeInterval(elapsed.components.seconds))))
+            guard !Task.isCancelled else { return }
+            guard model.stage == .amount, let chain = model.chain, let account = model.account else {
+                model.unsureBlocked = false
+                return
+            }
+            if model.working || scenePhase != .active { continue }
+            await UnsureSendLedger.prune(session, wallet: model.wallet.id, chain: chain, address: account.address)
+            guard !Task.isCancelled else { return }
+            guard model.stage == .amount, model.chain?.id == chain.id, model.account?.address == account.address else {
+                model.unsureBlocked = false
+                return
+            }
+            // Outro aviso no lugar (o dono mexeu, outro erro): a conferencia para, e o aviso dela nao volta.
+            guard let shown = model.error, UnsureBlockText.isBlockText(shown) else {
+                model.unsureBlocked = false
+                return
+            }
+            if let now = UnsureSendLedger.blockedReason(session, wallet: model.wallet.id, chain: chain, address: account.address) {
+                if now != shown { model.error = now }
+            } else {
+                model.error = nil
+                model.unsureBlocked = false
+            }
+        }
     }
 
     /// A espera da moeda da taxa: com a falta na tela e o app na frente.
@@ -2502,9 +2546,12 @@ struct SendStages: View {
         // Antes de qualquer outra anotacao, e sem o registro gravado nada sai: os bytes assinados ficam aqui.
         var unsure: UnsureSend?
         if UnsureSends.applies(to: chain), let address = model.account?.address, let hash = signed.last?.id, let asset = model.holding?.asset {
+            // c-214: o prazo dos bytes vai junto (Solana, XRP Ledger, Stellar): a conta solta com a prova da rede, e nao em 30 minutos.
+            let window = sendSigningWindow(model.wallet)
+            let bound = await engine.unsureBound(for: plan, signed: signed, window: window)
             unsure = UnsureSend(wallet: model.wallet.id, chainID: chain.id, address: address, hash: hash, sentAt: .now, asset: asset,
                                 amount: plan.review.outgoing?.amount ?? model.amount ?? 0, recipient: model.destination?.address,
-                                context: engine.unsureContext(for: plan, window: sendSigningWindow(model.wallet)))
+                                context: engine.unsureContext(for: plan, window: window), bound: bound)
         }
         if let unsure, !UnsureSendLedger.record(session, unsure) {
             model.error = String(localized: "Não foi possível preparar o envio.")

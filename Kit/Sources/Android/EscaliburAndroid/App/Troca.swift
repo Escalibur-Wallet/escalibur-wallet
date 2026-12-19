@@ -1888,10 +1888,13 @@ final class Troca: @unchecked Sendable {
             await EnviosSemResposta.podar(carteira: carteira.id, rede: rede, endereco: conta.address)
             guard donaAberta(numero) else { return }
             if let motivo = EnviosSemResposta.motivoDoBloqueio(carteira: carteira.id, rede: rede, endereco: conta.address) {
-                trava.withLock {
-                    guard rodada == numero, etapa == .montando else { return }
+                let voltou = trava.withLock { () -> Bool in
+                    guard rodada == numero, etapa == .montando else { return false }
                     falhou(motivo)
+                    return erroDoPlano == motivo
                 }
+                // c-214: o formulario confere sozinho e troca ou apaga o aviso (como o `watchUnsureNotice` do iOS).
+                if voltou { vigiarSemResposta(motivo, carteira: carteira.id, rede: rede, endereco: conta.address) }
                 return
             }
         }
@@ -2206,6 +2209,35 @@ final class Troca: @unchecked Sendable {
                 self.trava.withLock { if self.erroDoPlano == mostrado { self.erroDoPlano = nil } }
                 self.avisar()
                 return
+            }
+        }
+    }
+
+    /// c-214: com o aviso da troca ou do envio sem resposta no formulario, confere de novo no ritmo da fila (`QueueWatchPace`:
+    /// 10 s nos dois primeiros minutos, 30 s depois, por ate uma hora), troca o texto pelo de agora (quanto falta) e o apaga
+    /// quando a rede prova que a transacao nao entra mais, ou confirma. Para quando o aviso sai da tela (o dono mexeu, outro
+    /// erro) ou a carteira muda.
+    private func vigiarSemResposta(_ mostrado: String, carteira: UUID, rede: Chain, endereco: String) {
+        guard let vez = Sessao.shared.vez(de: carteira) else { return }
+        Task { [weak self] in
+            var mostrado = mostrado
+            let inicio = Date()
+            while Date().timeIntervalSince(inicio) < 3_600 {
+                let segundos = QueueWatchPace.seconds(elapsed: Date().timeIntervalSince(inicio))
+                try? await Task.sleep(nanoseconds: UInt64(segundos) * 1_000_000_000)
+                guard let self, Sessao.shared.aindaNa(vez), self.trava.withLock({ self.etapa == .formulario && self.erroDoPlano == mostrado })
+                else { return }
+                await EnviosSemResposta.podar(carteira: carteira, rede: rede, endereco: endereco, vez: vez)
+                guard Sessao.shared.aindaNa(vez) else { return }
+                let agora = EnviosSemResposta.motivoDoBloqueio(carteira: carteira, rede: rede, endereco: endereco)
+                let segue = self.trava.withLock { () -> Bool in
+                    guard self.erroDoPlano == mostrado else { return false }
+                    self.erroDoPlano = agora
+                    return agora != nil
+                }
+                if agora != mostrado { self.avisar() }
+                guard segue, let agora else { return }
+                mostrado = agora
             }
         }
     }
@@ -2662,8 +2694,12 @@ final class Troca: @unchecked Sendable {
         var semResposta: UnsureSend?
         if case .troca(let r, _) = operacao,
            let conta = Sessao.shared.metadata.wallets.first(where: { $0.id == plano.walletID })?.account(plano.chain) {
+            // c-214: o prazo dos bytes vai junto (Solana, XRP Ledger, Stellar): a conta solta com a prova da rede de que a troca nao
+            // entra mais, e nao 30 minutos depois.
+            let motor = SendEngines.engine(for: plano.chain)
+            let prazo = await motor?.unsureBound(for: plano, signed: assinado, window: .immediate)
             semResposta = UnsureSends.swap(wallet: plano.walletID, chain: plano.chain, address: conta.address, signed: assinado, sold: r.sell,
-                                           amount: r.amountIn, bought: r.buy, context: SendEngines.engine(for: plano.chain)?.unsureContext(for: plano))
+                                           amount: r.amountIn, bought: r.buy, context: motor?.unsureContext(for: plano), bound: prazo)
         }
         // Auditoria de 19/12/2026, L1: a troca numa rede que grava o registro, e o registro que nao deu para montar (a conta que
         // sumiu com o app travado entre a conferencia e aqui, os bytes sem id): o mesmo que o registro nao gravado, e nada sai.

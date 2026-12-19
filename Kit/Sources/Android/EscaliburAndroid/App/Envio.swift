@@ -99,6 +99,9 @@ final class Envio: @unchecked Sendable {
     private var conferindoFila = false
     /// O aviso da fila segue na tela: a tela chama `conferirFila` de tempos em tempos, e o aviso some quando a conta solta.
     private var filaBloqueada = false
+    /// c-214: o aviso na tela e o do envio ou da troca sem resposta (`EnviosSemResposta`). Vai junto com `filaBloqueada`, para a
+    /// tela seguir chamando `conferirFila`, que poda tambem o registro sem resposta e troca ou apaga este aviso.
+    private var semRespostaBloqueada = false
     /// Sobe a cada validacao: a tela zera os campos dos desafios junto com o nucleo.
     private var rodadaDoDesafio = 0
     /// Quando a leitura desta rede comecou: o teto da espera da revisao conta daqui, e nao de cada toque.
@@ -1212,19 +1215,44 @@ final class Envio: @unchecked Sendable {
         trava.withLock {
             erro = motivo
             filaBloqueada = true
+            semRespostaBloqueada = false
         }
         return false
     }
 
     /// Com o aviso da fila na tela: a tela chama a cada 10 s nos dois primeiros minutos e a cada 30 s depois (o `watchQueue`
-    /// do iOS, `QueueWatchPace`). Solta a conta, o aviso some.
+    /// do iOS, `QueueWatchPace`). Solta a conta, o aviso some. c-214: com o aviso do envio ou da troca sem resposta
+    /// (`semRespostaBloqueada`), poda esse registro, troca o texto pelo de agora (quanto falta) e o apaga quando a conta solta,
+    /// como o `watchUnsureBlock` do iOS.
     func conferirFila() async {
-        guard let (rede, conta) = trava.withLock({ () -> (Chain, DerivedAccount)? in
+        guard let (rede, conta, semResposta) = trava.withLock({ () -> (Chain, DerivedAccount, Bool)? in
             guard filaBloqueada, etapa == .valor, let chain, let conta else { return nil }
-            return (chain, conta)
+            return (chain, conta, semRespostaBloqueada)
         }) else { return }
-        let mostrado = motivoDaFila(rede: rede, endereco: conta.address)
         guard Sessao.shared.fase == .unlocked, Sessao.shared.metadata.selectedWalletID == wallet.id else { return }
+        if semResposta, let mostrado = trava.withLock({ erro }), UnsureBlockText.isBlockText(mostrado) {
+            await EnviosSemResposta.podar(carteira: wallet.id, rede: rede, endereco: conta.address)
+            let agora = EnviosSemResposta.motivoDoBloqueio(carteira: wallet.id, rede: rede, endereco: conta.address)
+            trava.withLock {
+                // Outro aviso no lugar, ou outra tela: so o aviso dele muda.
+                guard erro == mostrado, etapa == .valor, chain?.id == rede.id else {
+                    semRespostaBloqueada = false
+                    filaBloqueada = false
+                    return
+                }
+                if let agora {
+                    erro = agora
+                } else {
+                    erro = nil
+                    semRespostaBloqueada = false
+                    filaBloqueada = false
+                }
+            }
+            avisar()
+            return
+        }
+        trava.withLock { semRespostaBloqueada = false }
+        let mostrado = motivoDaFila(rede: rede, endereco: conta.address)
         await FilaDeNonces.podar(carteira: wallet.id, rede: rede, endereco: conta.address)
         guard motivoDaFila(rede: rede, endereco: conta.address) == nil else { return }
         trava.withLock {
@@ -1240,11 +1268,21 @@ final class Envio: @unchecked Sendable {
     /// 03/11/2026, o `sellsInFlight` do iOS). Ler depois de `podar`. Mostra o motivo e devolve true.
     private func emTransito(rede: Chain, endereco: String) -> Bool {
         let ativo = trava.withLock { holding.asset }
+        if let motivo = FilaDeNonces.motivoDoBloqueio(carteira: wallet.id, rede: rede, endereco: endereco, ativo: ativo) {
+            trava.withLock { erro = motivo }
+            return true
+        }
         // Fora da EVM, o envio desta conta que ficou sem resposta da rede (`EnviosSemResposta`): outro por cima dele poderia
-        // pagar duas vezes (pentest de 17/11/2026).
-        guard let motivo = FilaDeNonces.motivoDoBloqueio(carteira: wallet.id, rede: rede, endereco: endereco, ativo: ativo)
-            ?? EnviosSemResposta.motivoDoBloqueio(carteira: wallet.id, rede: rede, endereco: endereco) else { return false }
-        trava.withLock { erro = motivo }
+        // pagar duas vezes (pentest de 17/11/2026). c-214: na tela do valor, a conferencia da fila (`conferirFila`, que a tela
+        // chama no ritmo do `QueueWatchPace`) cuida tambem deste aviso: atualiza quanto falta e o apaga quando a conta solta.
+        guard let motivo = EnviosSemResposta.motivoDoBloqueio(carteira: wallet.id, rede: rede, endereco: endereco) else { return false }
+        trava.withLock {
+            erro = motivo
+            if etapa == .valor {
+                semRespostaBloqueada = true
+                filaBloqueada = true
+            }
+        }
         return true
     }
 
@@ -1499,11 +1537,13 @@ final class Envio: @unchecked Sendable {
         // a tela do envio sem resposta apagava o unico rastro, e o dono podia pagar duas vezes (pentest de 17/11/2026).
         // Antes de qualquer outra anotacao, e sem o registro gravado nada sai (o app travou no meio, ou a gravacao falhou):
         // os bytes assinados ficam aqui, como no travar entre assinar e transmitir.
+        // c-214: o prazo dos bytes vai junto (Solana, XRP Ledger, Stellar): a conta solta com a prova da rede, e nao em 30 minutos.
+        let prazo = UnsureSends.applies(to: chain) ? await motor.unsureBound(for: plano, signed: assinado, window: .immediate) : nil
         let semResposta = trava.withLock { () -> UnsureSend? in
             guard UnsureSends.applies(to: chain), let endereco = conta?.address, let hash = assinado.last?.id else { return nil }
             return UnsureSend(wallet: wallet.id, chainID: chain.id, address: endereco, hash: hash, sentAt: Date(), asset: holding.asset,
                               amount: plano.review.outgoing?.amount ?? quantidade ?? BigUInt(), recipient: destino?.address,
-                              context: motor.unsureContext(for: plano))
+                              context: motor.unsureContext(for: plano), bound: prazo)
         }
         if let semResposta, !EnviosSemResposta.anotar(semResposta) {
             trava.withLock {
@@ -2014,20 +2054,18 @@ enum EnviosSemResposta {
     }
 
     /// O motivo para a tela quando a conta tem um envio que a rede ainda nao disse se saiu, ou nil (ler depois de `podar`).
+    /// Auditoria de 19/12/2026, L3: a troca sem resposta segurando a conta diz que e uma troca (como no iOS). c-214: com o prazo
+    /// da transacao gravado (Solana, XRP Ledger, Stellar), o texto diz quanto ela ainda pode entrar e que o app libera sozinho
+    /// (`UnsureBlockText`, o mesmo do iOS); a tela que o mostra confere sozinha e o atualiza.
     static func motivoDoBloqueio(carteira: UUID, rede: Chain, endereco: String) -> String? {
-        let pendentes = UnsureSends.pending(in: Sessao.shared.metadata.unsureSends ?? [], wallet: carteira, chainID: rede.id, address: endereco)
-        guard !pendentes.isEmpty else { return nil }
-        // Auditoria de 19/12/2026, L3: a troca sem resposta segurando a conta diz que e uma troca (como no iOS).
-        if pendentes.contains(where: { $0.bought != nil }) {
-            return Textos.t("Uma troca anterior desta conta ficou sem resposta da rede, e ainda não dá para saber se ela saiu. Para você não trocar duas vezes, a próxima troca ou envio espera a rede dizer o que houve com ela. Se a rede responder que não conhece essa troca, o app libera 30 minutos depois. Ela aparece em Pendentes, na Atividade.")
-        }
-        return Textos.t("Um envio anterior desta conta ficou sem resposta da rede, e ainda não dá para saber se ele saiu. Para você não pagar duas vezes, o próximo envio espera a rede dizer o que houve com ele. Se a rede responder que não conhece esse envio, o app libera 30 minutos depois. Ele aparece em Pendentes, na Atividade.")
+        UnsureBlockText.text(UnsureSends.pending(in: Sessao.shared.metadata.unsureSends ?? [], wallet: carteira, chainID: rede.id, address: endereco))
     }
 
     /// Pergunta a rede por cada envio sem resposta da carteira (ou so os de uma conta) e aplica a regra
-    /// (`UnsureSends.step`): o confirmado vira envio feito; o que falhou com prova sai; o que a rede conhece deixa de
-    /// segurar a conta; o que ela diz nao conhecer sai 30 minutos depois da primeira resposta dessas; sem resposta, nada
-    /// muda. Travado no meio, nada e gravado, e a proxima poda refaz.
+    /// (`UnsureSends.step`): o confirmado vira envio feito; o que falhou com prova sai (c-214: tambem o que venceu sem entrar,
+    /// provado pelo prazo gravado); o que a rede conhece deixa de segurar a conta; o que ela diz nao conhecer, sem essa prova,
+    /// sai 30 minutos depois da primeira resposta dessas; sem resposta, nada muda. Travado no meio, nada e gravado, e a
+    /// proxima poda refaz.
     /// `vez` (17/12/2026): a da leitura que chamou; outra carteira escolhida no meio, o resto nao vai a rede (cada registro e
     /// gravado inteiro ou nao).
     static func podar(carteira: UUID, rede: Chain? = nil, endereco: String? = nil, vez: Sessao.Vez? = nil) async {

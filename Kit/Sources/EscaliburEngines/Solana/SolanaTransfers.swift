@@ -3,6 +3,17 @@ import EscaliburCore
 import EscaliburNetwork
 import Foundation
 
+/// O prazo de uma transacao para a prova do "venceu": o do livro desta sessao (`SolanaTransferBook.Transfer`) ou o gravado
+/// no registro sem resposta (`UnsureBound`, c-214).
+struct SolanaDeadline: Sendable, Equatable {
+    let blockhash: SolanaBlockhash
+    let lastValidBlockHeight: UInt64
+    /// O slot em que o blockhash foi lido para o plano; sem ele, nenhum `false` do `isBlockhashValid` conta.
+    let readSlot: UInt64?
+    /// Desde quando o aparelho conhece o blockhash: o piso de tempo do "venceu" conta daqui.
+    let knownSince: Date
+}
+
 /// Transmitir e acompanhar uma transacao da Solana, igual para envio e troca.
 ///
 /// A transmissao manda os mesmos bytes assinados a dois provedores
@@ -68,16 +79,40 @@ enum SolanaTransfers {
     ///   conta como sem resposta: vencido o prazo, o caminho de duas fontes diz "venceu" com prova;
     /// - sem o livro (o app reabriu, e o prazo nao esta mais na memoria), so o historico de todos os donos: todos sem a
     ///   transacao, a rede nao conhece; algum com ela, o que eles fecham (`agreed`).
-    static func lookup(_ id: String, network: any SolanaEngineNetwork, book: SolanaTransferBook) async -> SendLookup {
+    ///
+    /// c-214: o registro gravado com o prazo da transacao (`UnsureBound`, a ultima altura do blockhash, o blockhash e o slot em
+    /// que ele foi lido) leva a mesma prova do livro, tambem depois de o app reabrir e tambem para os bytes que nunca tiveram
+    /// resposta (o livro so guarda a transmissao aceita): vencido com prova, "falhou, nada foi debitado", e a conta solta em
+    /// cerca de um minuto e meio. Sem a prova inteira (o prazo ainda aberto, um dono sem responder), o caminho de antes, pelo
+    /// historico de todos os donos.
+    static func lookup(
+        _ id: String, network: any SolanaEngineNetwork, book: SolanaTransferBook, recorded: SolanaDeadline? = nil, now: Date = .now
+    ) async -> SendLookup {
         if let transfer = await book.transfer(id) {
-            guard let state = try? await confirmation(id, transfer: transfer, network: network, floor: book.expiryFloor)
+            guard let state = try? await confirmation(id, transfer: transfer, network: network, now: now, floor: book.expiryFloor)
             else { return .noAnswer }
+            return lookup(state)
+        }
+        if let recorded,
+           let state = try? await confirmation(id, deadline: recorded, searchHistory: false, network: network, now: now, floor: book.expiryFloor),
+           state != .pending {
             return lookup(state)
         }
         guard let histories = try? await network.historyStatuses(id), histories.count >= 2 else { return .noAnswer }
         if histories.allSatisfy({ $0 == nil }) { return .notFound }
         return lookup(agreed(histories))
     }
+
+    /// O prazo gravado no registro, como a prova o le. nil: outro tipo de prazo, ou o blockhash ilegivel.
+    static func deadline(_ bound: UnsureBound?) -> SolanaDeadline? {
+        guard let bound, bound.kind == .solanaBlockHeight, let text = bound.blockhash, let blockhash = try? SolanaBlockhash(base58: text)
+        else { return nil }
+        return SolanaDeadline(blockhash: blockhash, lastValidBlockHeight: bound.last, readSlot: bound.readSlot, knownSince: bound.knownSince)
+    }
+
+    /// Da hora do plano ate a conta soltar, pelo relogio do aparelho, so para o texto da tela: o blockhash vale 150 blocos (de
+    /// 32 a 60 s), a prova espera mais 150 na altura finalizada e o piso de um minuto.
+    static let expectedRelease: TimeInterval = 120
 
     /// O prefixo do `UnsureSend.context` do envio da Escalibur Cold: o valor do nonce duravel que a transacao usa (base58).
     static let noncePrefix = "nonce:"
@@ -145,7 +180,17 @@ enum SolanaTransfers {
         _ id: String, transfer: SolanaTransferBook.Transfer?, network: any SolanaEngineNetwork, now: Date = .now,
         floor: TimeInterval = expiryFloor
     ) async throws -> SolanaConfirmation {
-        let recent = try await network.signatureStatuses(id, searchHistory: transfer == nil)
+        try await confirmation(id, deadline: transfer?.deadline, searchHistory: transfer == nil, network: network, now: now, floor: floor)
+    }
+
+    /// A mesma prova, com o prazo do livro ou o gravado no registro sem resposta (`deadline(_:)`). O piso de tempo conta nos
+    /// dois sentidos do relogio do aparelho: ele so atrasa o "venceu", e o relogio que andou para tras nao segura a conta por
+    /// horas (o resto da prova e todo da rede).
+    static func confirmation(
+        _ id: String, deadline: SolanaDeadline?, searchHistory: Bool, network: any SolanaEngineNetwork, now: Date = .now,
+        floor: TimeInterval = expiryFloor
+    ) async throws -> SolanaConfirmation {
+        let recent = try await network.signatureStatuses(id, searchHistory: searchHistory)
         if recent.contains(where: { $0 != nil }) {
             // Os dois sorteados conhecem e nenhum fala em falha: o que os dois fecham. Senao (um so conhece, ou ha falha), o
             // historico de todos os donos.
@@ -159,13 +204,13 @@ enum SolanaTransfers {
             }
             return agreed(try await network.historyStatuses(id))
         }
-        guard let transfer, let deadline = transfer.lastValidBlockHeight else { return .pending }
-        guard now.timeIntervalSince(transfer.knownSince) >= floor else { return .pending }
+        guard let deadline else { return .pending }
+        guard abs(now.timeIntervalSince(deadline.knownSince)) >= floor else { return .pending }
         let height = try await network.blockHeight()
-        guard height > deadline else { return .pending }
-        let (limit, overflow) = deadline.addingReportingOverflow(expiryMargin)
+        guard height > deadline.lastValidBlockHeight else { return .pending }
+        let (limit, overflow) = deadline.lastValidBlockHeight.addingReportingOverflow(expiryMargin)
         guard !overflow, let finalized = try await network.finalizedBlockHeights().min(), finalized > limit else { return .pending }
-        let validity = try await network.blockhashValidity(transfer.blockhash, readSlot: transfer.readSlot)
+        let validity = try await network.blockhashValidity(deadline.blockhash, readSlot: deadline.readSlot)
         guard validity.count >= 2, validity.allSatisfy({ !$0 }) else { return .pending }
         // O prazo passou e o blockhash nao vale mais. Antes de dizer que venceu, o historico de todos:
         // ela pode ter entrado e saido do cache de status recentes.

@@ -170,10 +170,46 @@ struct StellarSendEngine: SendEngine {
         return ChainTransferStatus.transfer(answer, finalLedger: true)
     }
 
-    /// Para o registro dos envios sem resposta.
+    /// Para o registro dos envios sem resposta. c-214: com o `maxTime` gravado com o registro antes de os bytes sairem
+    /// (`UnsureBound`), as duas Horizons sem a transacao e o ultimo ledger que cada uma ja ingeriu, lido antes dela, fechado
+    /// depois do `maxTime` mais a folga (`absentMargin`): nenhum ledger que podia levar a transacao a tem, e nenhum seguinte a
+    /// aceita. "Falhou, nada foi debitado", e a conta solta uns 3,5 minutos depois do plano (180 s de validade e a folga), e
+    /// nao 30 minutos depois. A hora e a da rede, nunca a do aparelho. Sem essa prova, o de antes.
     func lookup(_ send: UnsureSend, chain: Chain) async -> SendLookup {
-        guard chain == .stellar, let answer = try? await reader.status(hash: send.hash) else { return .noAnswer }
+        guard chain == .stellar else { return .noAnswer }
+        if let bound = send.bound, bound.kind == .stellarCloseTime {
+            guard let reading = try? await reader.statusAfterClose(hash: send.hash) else { return .noAnswer }
+            if case .notFound = reading.status, Self.closedPast(reading.closedAt, maxTime: bound.last) {
+                return .failed(reason: Self.expiredText)
+            }
+            return ChainTransferStatus.lookup(reading.status)
+        }
+        guard let answer = try? await reader.status(hash: send.hash) else { return .noAnswer }
         return ChainTransferStatus.lookup(answer)
+    }
+
+    /// O fechamento do ultimo ledger passou do `maxTime` com a folga: nenhum ledger ainda por fechar aceita a transacao, e todo
+    /// ledger que podia levar ela ja foi ingerido pela Horizon que respondeu.
+    static func closedPast(_ closedAt: Date, maxTime: UInt64) -> Bool {
+        let (limit, overflow) = maxTime.addingReportingOverflow(absentMargin)
+        return !overflow && UInt64(max(0, closedAt.timeIntervalSince1970)) > limit
+    }
+
+    /// A folga alem do `maxTime` (uns cinco ledgers): uma instancia da mesma Horizon atras de outra na ingestao, entre a leitura
+    /// do ultimo ledger e a da transacao.
+    static let absentMargin: UInt64 = 30
+
+    static var expiredText: String { kitText("O prazo venceu antes de a transação entrar num ledger. Nada foi debitado.") }
+
+    /// c-214: o `maxTime` da transacao assinada (a ultima, a do id do registro), lido da transacao do plano com o mesmo hash.
+    func unsureBound(for plan: SigningPlan, signed: [SignedTransaction], window: SigningWindow) async -> UnsureBound? {
+        guard plan.chain == .stellar, let last = signed.last,
+              let planned = plan.transactions.compactMap({ $0 as? StellarTransaction })
+                  .first(where: { Hex.encode($0.hash).lowercased() == last.id.lowercased() }),
+              let maxTime = planned.tx.timeBounds?.maxTime, maxTime != 0, maxTime < UInt64(Int64.max)
+        else { return nil }
+        return UnsureBound(kind: .stellarCloseTime, last: maxTime, knownSince: Date(),
+                           expectedBy: Date(timeIntervalSince1970: TimeInterval(maxTime) + TimeInterval(Self.absentMargin) + 10))
     }
 
     private func requireChain(_ chain: Chain) throws {

@@ -391,6 +391,35 @@ public struct StellarReader: Sendable {
         return try ChainTransactionStatus.combine(answers[0], answers[1])
     }
 
+    /// A transacao e a hora em que fechou o ultimo ledger que a MESMA Horizon ja ingeriu, lida ANTES da transacao, nas duas de
+    /// sempre (c-214, a prova de que a transacao do registro sem resposta nao entra mais). A Horizon ingere os ledgers em
+    /// ordem: a que ja ingeriu um ledger fechado depois do `maxTime` tem todos os que podiam levar a transacao. A hora devolvida
+    /// e a menor das duas, e o estado e o de `status(hash:)`.
+    public func statusAfterClose(hash: String) async throws -> (status: ChainTransactionStatus, closedAt: Date) {
+        struct Reading: Sendable {
+            let status: ChainTransactionStatus
+            let closedAt: Date
+        }
+        let hash = hash.lowercased()
+        guard hash.count == 64, Hex.decode(hash) != nil else { throw ChainReaderError.signedTransactionInconsistent }
+        let answers = try await both { provider -> Reading in
+            let page = try await self.get(HorizonPage<HorizonLedger>.self, provider, "ledgers", [
+                URLQueryItem(name: "order", value: "desc"), URLQueryItem(name: "limit", value: "1"),
+            ])
+            guard page.embedded.records.count == 1, let latest = page.embedded.records.first,
+                  let closed = UTXOProviderClient.isoDate(latest.closedAt)
+            else { throw ChainReaderError.malformedResponse(field: "closed_at") }
+            do {
+                let tx = try await self.get(HorizonTransaction.self, provider, "transactions/\(hash)")
+                guard tx.hash.lowercased() == hash else { throw ChainReaderError.mismatchedResponse }
+                return Reading(status: tx.successful ? .confirmed(height: tx.ledger, confirmations: nil) : .failed(height: tx.ledger), closedAt: closed)
+            } catch HTTPClient.Failure.status(404) {
+                return Reading(status: .notFound, closedAt: closed)
+            }
+        }
+        return (try ChainTransactionStatus.combine(answers[0].status, answers[1].status), min(answers[0].closedAt, answers[1].closedAt))
+    }
+
     // MARK: Historico
 
     /// As ultimas operacoes da conta e os trades das ofertas dela.

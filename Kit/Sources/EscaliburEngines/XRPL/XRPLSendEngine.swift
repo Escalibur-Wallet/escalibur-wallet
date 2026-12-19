@@ -195,16 +195,41 @@ struct XRPLSendEngine: SendEngine {
         return Self.transfer(answer)
     }
 
-    /// Para o registro dos envios sem resposta.
+    /// Para o registro dos envios sem resposta. O `LastLedgerSequence` vem da transmissao aceita nesta sessao ou, c-214, do
+    /// prazo gravado com o registro antes de os bytes sairem (`UnsureBound`): com ele, o `tx` de todos os donos com a busca
+    /// completa ate esse ledger e sem a transacao prova que ela nao entra mais, e o registro sai uns 80 s depois do plano (na
+    /// fria, depois dos 150 ou 300 ledgers dela), e nao 30 minutos depois.
     func lookup(_ send: UnsureSend, chain: Chain) async -> SendLookup {
         guard chain == .xrpl else { return .noAnswer }
-        let last = XRPLSubmissions.lastLedger.recall(send.hash.uppercased())
-        guard let answer = try? await reader.status(of: send.hash, lastLedgerSequence: last) else { return .noAnswer }
+        let recorded = send.bound.flatMap { $0.kind == .xrplLedger ? UInt32(exactly: $0.last) : nil }
+        let last = XRPLSubmissions.lastLedger.recall(send.hash.uppercased()) ?? recorded
+        guard var answer = try? await reader.status(of: send.hash, lastLedgerSequence: last) else { return .noAnswer }
+        if case .pending = answer, last != nil {
+            // Com o prazo na pergunta, "pendente" tambem e um servidor dizendo "nao entra mais" (a busca completa) e o outro
+            // ainda nao: isso nao e "a rede conhece", que soltaria a conta sem prova. A pergunta sem o prazo separa a transacao
+            // vista (na fila de um servidor, ou validada) dessa discordancia, que fica sem resposta.
+            guard let plain = try? await reader.status(of: send.hash) else { return .noAnswer }
+            if case .notFound = plain { return .noAnswer }
+            answer = plain
+        }
         return SendLookup(answer) { reason in
             if case .failed(let text) = Self.transfer(.failed(reason: reason)) { return text }
             return reason
         }
     }
+
+    /// c-214: o `LastLedgerSequence` da ultima transacao assinada (a oferta, na troca com a linha de confianca antes; o id do
+    /// registro e o dela), lido dos proprios bytes. A estimativa da tela conta da hora do plano, uns 4 s por ledger.
+    func unsureBound(for plan: SigningPlan, signed: [SignedTransaction], window: SigningWindow) async -> UnsureBound? {
+        guard plan.chain == .xrpl, let transaction = signed.last, let last = XRPLEngineSupport.lastLedgerSequence(transaction.raw) else { return nil }
+        let ledgers = XRPLPlanner.validityLedgers(window, requests: plan.transactions.count)
+        return UnsureBound(kind: .xrplLedger, last: UInt64(last), knownSince: Date(),
+                           expectedBy: plan.createdAt.addingTimeInterval(TimeInterval(ledgers) * Self.secondsPerLedger + Self.proofSlack))
+    }
+
+    /// Para a estimativa da tela: um ledger fecha a cada 3,5 a 4 s, e a busca completa ate o prazo chega uns segundos depois.
+    static let secondsPerLedger: TimeInterval = 4
+    static let proofSlack: TimeInterval = 15
 
     static func transfer(_ status: TransactionStatus) -> TransferStatus {
         switch status {

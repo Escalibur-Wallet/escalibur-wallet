@@ -217,6 +217,11 @@ actor SolanaTransferBook {
         /// "venceu" nunca sai antes de `SolanaTransfers.expiryFloor` contado daqui.
         var knownSince: Date = .distantPast
         var lastSent: Date
+
+        /// O prazo para a prova do "venceu" (`SolanaTransfers.confirmation`), ou nil sem a ultima altura do blockhash.
+        var deadline: SolanaDeadline? {
+            lastValidBlockHeight.map { SolanaDeadline(blockhash: blockhash, lastValidBlockHeight: $0, readSlot: readSlot, knownSince: knownSince) }
+        }
     }
 
     private var validity: [SolanaBlockhash: UInt64] = [:]
@@ -267,6 +272,9 @@ actor SolanaTransferBook {
     }
 
     func transfer(_ id: String) -> Transfer? { transfers[id] }
+
+    /// Desde quando este aparelho conhece o blockhash (o plano), ou nil se ele saiu do livro ou nunca entrou.
+    func firstKnown(_ blockhash: SolanaBlockhash) -> Date? { firstKnown[blockhash] }
 
     /// Reserva a vez de reenviar: devolve os bytes se o ultimo envio foi ha mais de
     /// `resendInterval`, e marca agora como o ultimo.

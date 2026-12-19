@@ -1,0 +1,324 @@
+import EscaliburCore
+import EscaliburKeys
+import Foundation
+import Testing
+@testable import EscaliburChains
+@testable import EscaliburEngines
+@testable import EscaliburNetwork
+
+private typealias F = SolanaEngineFixtures
+private typealias N = XRPLTestNetwork
+private typealias S = StellarEngineTests
+
+/// c-214: o envio ou a troca sem resposta na Solana, no XRP Ledger e na Stellar segura a conta so enquanto a transacao ainda
+/// pode entrar, e sai pela prova de que o prazo dela passou (a altura de bloco, o ledger validado, o fechamento do ledger), e
+/// nao por 30 minutos de relogio. O que estes testes seguram:
+/// 1. nunca solta enquanto ela pode entrar (o prazo nao passou nas duas fontes, as fontes discordam, uma falha);
+/// 2. solta assim que o prazo passou e ninguem a conhece;
+/// 3. achada depois do prazo, e envio feito, nunca "nao entrou";
+/// 4. o relogio do aparelho nao solta antes (a prova nao le relogio);
+/// 5. o registro gravado e nunca transmitido sai pela mesma prova;
+/// 6. a EVM nao muda;
+/// 7. a recusa provada (M1) segue soltando na hora.
+@Suite("c-214: o registro sem resposta sai pela prova do prazo, e nao por 30 minutos")
+struct UnsureBoundTests {
+    let wallet = UUID()
+
+    // MARK: Solana
+
+    func solana(floor: TimeInterval = 0) async throws -> (SolanaSendEngine, RecordedSolanaNetwork, SolanaTransferBook) {
+        let network = try RecordedSolanaNetwork(balance: BigUInt(1_000_000_000))
+        await network.setTokenState(try F.tolyUSDCState())
+        let book = SolanaTransferBook(resendInterval: 0, expiryFloor: floor)
+        return (SolanaSendEngine(network: network, book: book), network, book)
+    }
+
+    /// Um envio de SOL planejado e assinado, nunca transmitido (a resposta que nunca veio, ou o app morto antes de mandar).
+    func solanaSigned(_ engine: SolanaSendEngine) async throws -> (SigningPlan, SignedTransaction) {
+        let request = SendRequest(walletID: wallet, chain: .solana, asset: F.sol, account: F.account(try F.testKey()),
+                                  destination: F.exchange.base58, tag: nil, amount: BigUInt(10_000_000), sendAll: false, feeLevel: .normal,
+                                  utxoUsage: nil)
+        let plan = try await engine.plan(request)
+        return (plan, try F.sign(plan))
+    }
+
+    func record(_ chain: Chain, hash: String, bound: UnsureBound?, asset: Asset, bought: Asset? = nil) -> UnsureSend {
+        UnsureSend(wallet: wallet, chainID: chain.id, address: "dono", hash: hash, sentAt: .now, asset: asset, amount: 1, recipient: nil,
+                   bought: bought, bound: bound)
+    }
+
+    static let solanaExpired = SendLookup.failed(reason: "A transação venceu antes de entrar num bloco. Nada foi debitado. Pode enviar de novo.")
+
+    @Test("Solana: o prazo dos bytes vai para o registro antes de sair, com o blockhash e o slot da leitura")
+    func solanaBoundRecorded() async throws {
+        let (engine, _, _) = try await solana()
+        let (plan, signed) = try await solanaSigned(engine)
+        let bound = try #require(await engine.unsureBound(for: plan, signed: [signed], window: .immediate))
+        let wire = try SolanaWireTransaction(bytes: signed.raw)
+        #expect(bound.kind == .solanaBlockHeight)
+        #expect(bound.last == (try F.lastValidBlockHeight()))
+        #expect(bound.blockhash == wire.message.recentBlockhash.base58)
+        #expect(bound.readSlot == 7)
+        #expect(abs(bound.knownSince.timeIntervalSinceNow) < 60)
+        #expect(bound.expectedBy == bound.knownSince.addingTimeInterval(SolanaTransfers.expectedRelease))
+        // Bytes de outro plano (outro blockhash), ou nenhum: nada e gravado, e o registro segue a regra de antes.
+        #expect(await engine.unsureBound(for: plan, signed: [], window: .immediate) == nil)
+    }
+
+    @Test("Solana: nunca transmitido, preso enquanto pode entrar, solto pela prova, e achado depois do prazo e envio feito")
+    func solanaProof() async throws {
+        let (engine, network, book) = try await solana()
+        let (plan, signed) = try await solanaSigned(engine)
+        let deadline = try F.lastValidBlockHeight()
+        let bound = try #require(await engine.unsureBound(for: plan, signed: [signed], window: .immediate))
+        let unsure = record(.solana, hash: signed.id, bound: bound, asset: F.sol)
+        // Nada foi transmitido: o livro nao conhece a transacao (5).
+        #expect(await book.transfer(signed.id) == nil)
+        #expect(await network.sent.isEmpty)
+
+        // (1) O prazo nao passou: nunca "falhou". O caminho de antes (o historico) diz "nao conhece", e a conta segue presa.
+        await network.setHeight(deadline - 10)
+        let early = await engine.lookup(unsure, chain: .solana)
+        #expect(early == .notFound)
+        guard case .keep(let held) = UnsureSends.step(unsure, lookup: early) else { Issue.record("saiu cedo"); return }
+        #expect(UnsureSends.blocks(held))
+        // (1) Passou na altura confirmada de uma fonte, mas nao na finalizada das duas com a folga: presa.
+        await network.setHeight(deadline + 1_000)
+        await network.setFinalized([deadline + 500, deadline + 10])
+        #expect(await engine.lookup(unsure, chain: .solana) == .notFound)
+        // (1) As duas fontes passaram, mas o blockhash ainda vale para um dono: presa.
+        await network.setFinalized([deadline + 500, deadline + 400])
+        await network.setBlockhashValid([false, true, false])
+        #expect(await engine.lookup(unsure, chain: .solana) == .notFound)
+        // (1) Uma fonte falhando: sem resposta, nada muda.
+        await network.setBlockhashValid([false, false, false])
+        await network.setStatusFails(true)
+        #expect(await engine.lookup(unsure, chain: .solana) == .noAnswer)
+        await network.setStatusFails(false)
+
+        // (2) O prazo passou nas duas fontes com a folga, o blockhash nao vale em nenhum dono e nenhum historico conhece: venceu.
+        let expired = await engine.lookup(unsure, chain: .solana)
+        #expect(expired == Self.solanaExpired)
+        #expect(UnsureSends.step(unsure, lookup: expired) == .dropped(reason: "A transação venceu antes de entrar num bloco. Nada foi debitado. Pode enviar de novo."))
+        // O blockhash perguntado e o dos bytes, com o slot gravado no registro.
+        #expect(await network.validityReadSlots.last == 7)
+
+        // (3) Achada no historico depois do prazo: envio feito, nunca "nao entrou".
+        await network.setStatus(signed.id, recent: nil, history: SolanaSignatureStatus(slot: 9, confirmationStatus: "finalized", error: nil))
+        let landed = await engine.lookup(unsure, chain: .solana)
+        #expect(landed == .confirmed)
+        #expect(UnsureSends.step(unsure, lookup: landed) == .sent)
+    }
+
+    @Test("Solana: o relogio do aparelho nao solta nada, e o piso de tempo so atrasa")
+    func solanaClock() async throws {
+        let (engine, network, _) = try await solana(floor: 60)
+        let (plan, signed) = try await solanaSigned(engine)
+        let deadline = try F.lastValidBlockHeight()
+        let bound = try #require(await engine.unsureBound(for: plan, signed: [signed], window: .immediate))
+        let recorded = try #require(SolanaTransfers.deadline(bound))
+        // (4) O relogio adiantado anos, com a rede dizendo que o prazo nao passou: presa.
+        await network.setHeight(deadline - 10)
+        for now in [Date.distantFuture, Date.distantPast, bound.knownSince.addingTimeInterval(86_400)] {
+            #expect(await SolanaTransfers.lookup(signed.id, network: network, book: SolanaTransferBook(), recorded: recorded, now: now) == .notFound)
+        }
+        // A rede prova que venceu, mas o aparelho conhece o blockhash ha 30 s: o piso segura (defesa contra o par que mente).
+        await network.setHeight(deadline + 1_000)
+        await network.setFinalized([deadline + 900, deadline + 900])
+        let book = SolanaTransferBook(expiryFloor: 60)
+        #expect(await SolanaTransfers.lookup(signed.id, network: network, book: book, recorded: recorded,
+                                             now: bound.knownSince.addingTimeInterval(30)) == .notFound)
+        #expect(await SolanaTransfers.lookup(signed.id, network: network, book: book, recorded: recorded,
+                                             now: bound.knownSince.addingTimeInterval(61)) == Self.solanaExpired)
+    }
+
+    // MARK: XRP Ledger
+
+    /// O `tx` de mentira: "nao achada, busca completa" so na pergunta com `max_ledger` igual a `expiredAt`; sem o prazo, ou
+    /// com outro, "nao achada" sem a busca completa. `split`: o clio responde sem a busca completa mesmo com o prazo.
+    static func xrpl(expiredAt: UInt32, split: Bool = false) throws -> FakeRPC {
+        let fake = try N.fake()
+        let expired = try EngineFixture.data("xrpl", "tx-nao-achado.json")
+        let validated = try EngineFixture.data("xrpl", "tx-validado.json")
+        let open = Data(#"{"result":{"error":"txnNotFound","searched_all":false,"status":"error"}}"#.utf8)
+        fake.on("tx") { host, params in
+            if params["transaction"] as? String == N.validatedTx { return validated }
+            if split, host.hasPrefix("clio") { return open }
+            return (params["max_ledger"] as? Int) == Int(expiredAt) ? expired : open
+        }
+        return fake
+    }
+
+    static let hashA = String(repeating: "AB", count: 32)
+
+    func xrplBound(_ last: UInt32) -> UnsureBound {
+        UnsureBound(kind: .xrplLedger, last: UInt64(last), knownSince: .now, expectedBy: .now.addingTimeInterval(90))
+    }
+
+    @Test("XRP Ledger: o LastLedgerSequence da oferta vai para o registro; com ele a busca completa prova que nao entra mais")
+    func xrplProof() async throws {
+        let last = N.ledger
+        let engine = XRPLSendEngine(reader: N.reader(try Self.xrpl(expiredAt: last)))
+        let unsure = record(.xrpl, hash: Self.hashA, bound: xrplBound(last), asset: .native(.xrpl))
+        // (2) Todos os donos dizem "nao achada" com a busca completa ate o prazo gravado: nao entra mais, e a conta solta.
+        let expired = await engine.lookup(unsure, chain: .xrpl)
+        #expect(expired == .failed(reason: "O prazo venceu antes de a transação entrar num ledger. Nada foi debitado."))
+        guard case .dropped = UnsureSends.step(unsure, lookup: expired) else { Issue.record("deveria soltar"); return }
+        // (1) O registro de antes, sem prazo: a regra de antes ("nao conhece", 30 minutos depois da primeira resposta dessas).
+        #expect(await engine.lookup(record(.xrpl, hash: Self.hashA, bound: nil, asset: .native(.xrpl)), chain: .xrpl) == .notFound)
+        // (1) O prazo ainda nao passou (a busca nao e completa): presa.
+        let early = XRPLSendEngine(reader: N.reader(try Self.xrpl(expiredAt: last + 1)))
+        #expect(await early.lookup(unsure, chain: .xrpl) == .notFound)
+        // (1) Um dono diz que nao entra mais, o outro ainda nao: nem "falhou", nem "a rede conhece" (que soltaria a conta).
+        let split = XRPLSendEngine(reader: N.reader(try Self.xrpl(expiredAt: last, split: true)))
+        #expect(await split.lookup(unsure, chain: .xrpl) == .noAnswer)
+        // (3) Validada: envio feito.
+        let landed = record(.xrpl, hash: N.validatedTx, bound: xrplBound(last), asset: .native(.xrpl))
+        #expect(await engine.lookup(landed, chain: .xrpl) == .confirmed)
+    }
+
+    @Test("XRP Ledger: o prazo gravado e o LastLedgerSequence dos bytes da ultima transacao assinada")
+    func xrplBoundRecorded() async throws {
+        let engine = XRPLSendEngine(reader: N.reader(try N.fake()))
+        let request = SendRequest(walletID: wallet, chain: .xrpl, asset: .native(.xrpl), account: TestAccounts.xrpl, destination: N.plain, tag: nil,
+                                  amount: 1_000_000, sendAll: false, feeLevel: .normal, utxoUsage: nil)
+        let plan = try await engine.plan(request)
+        let transaction = try #require(plan.transactions.first as? XRPLTransaction)
+        let signed = try XRPLTestNetwork.signed(transaction)
+        let bound = try #require(await engine.unsureBound(for: plan, signed: [signed], window: .immediate))
+        #expect(bound.kind == .xrplLedger && bound.last == UInt64(transaction.lastLedgerSequence))
+        #expect(bound.expectedBy == plan.createdAt.addingTimeInterval(20 * 4 + 15))
+        // Na fria, os 150 ledgers dela.
+        let cold = try #require(await engine.unsureBound(for: plan, signed: [signed], window: .coldDevice))
+        #expect(cold.expectedBy == plan.createdAt.addingTimeInterval(150 * 4 + 15))
+    }
+
+    // MARK: Stellar
+
+    static let ledgerClosed = UInt64(ISO8601DateFormatter().date(from: "2026-09-26T08:03:54Z")!.timeIntervalSince1970)
+    static let knownStellarTx = "69178363c4d302d79d513e3bf2e9f19d0464b986514b479fb40babf608e29eb3"
+    static let stellarHash = String(repeating: "ab", count: 32)
+
+    func stellarBound(_ maxTime: UInt64) -> UnsureBound {
+        UnsureBound(kind: .stellarCloseTime, last: maxTime, knownSince: .now, expectedBy: .now.addingTimeInterval(200))
+    }
+
+    static func stellarNetwork() throws -> FakeHTTP {
+        let fake = try S.network()
+        for host in ["horizon-a.test", "horizon-b.test"] { fake.on("\(host)/transactions/\(Self.stellarHash)", status: 404) }
+        return fake
+    }
+
+    @Test("Stellar: o ultimo ledger das duas Horizons fechado alem do maxTime e as duas sem a transacao: nao entra mais")
+    func stellarProof() async throws {
+        let engine = StellarSendEngine(reader: S.reader(try Self.stellarNetwork()))
+        // (2) O maxTime passou com a folga no fechamento das duas: solta.
+        let gone = record(.stellar, hash: Self.stellarHash, bound: stellarBound(Self.ledgerClosed - StellarSendEngine.absentMargin - 1),
+                          asset: .native(.stellar))
+        let expired = await engine.lookup(gone, chain: .stellar)
+        #expect(expired == .failed(reason: "O prazo venceu antes de a transação entrar num ledger. Nada foi debitado."))
+        guard case .dropped = UnsureSends.step(gone, lookup: expired) else { Issue.record("deveria soltar"); return }
+        // (1) Dentro da folga, ou antes do maxTime: presa (a regra de antes, "nao conhece").
+        for maxTime in [Self.ledgerClosed - 10, Self.ledgerClosed + 600] {
+            #expect(await engine.lookup(record(.stellar, hash: Self.stellarHash, bound: stellarBound(maxTime), asset: .native(.stellar)),
+                                        chain: .stellar) == .notFound)
+        }
+        // (1) Uma Horizon atrasada (o ultimo ledger dela fechou antes do maxTime): vale a menor hora, presa.
+        let lagging = try Self.stellarNetwork()
+        let later = String(decoding: try EngineFixture.data("stellar", "ledgers.json"), as: UTF8.self)
+            .replacingOccurrences(of: "2026-09-26T08:03:54Z", with: "2026-09-26T09:03:54Z")
+        lagging.on("horizon-a.test/ledgers", data: Data(later.utf8))
+        let laggingRecord = record(.stellar, hash: Self.stellarHash, bound: stellarBound(Self.ledgerClosed + 600), asset: .native(.stellar))
+        #expect(await StellarSendEngine(reader: S.reader(lagging)).lookup(laggingRecord, chain: .stellar) == .notFound)
+        // (1) Uma Horizon fora do ar, na transacao ou no ledger: sem resposta.
+        let down = try Self.stellarNetwork()
+        down.on("horizon-b.test/transactions/\(Self.stellarHash)", status: 503)
+        #expect(await StellarSendEngine(reader: S.reader(down)).lookup(gone, chain: .stellar) == .noAnswer)
+        let noClock = try Self.stellarNetwork()
+        noClock.on("horizon-b.test/ledgers", status: 503)
+        #expect(await StellarSendEngine(reader: S.reader(noClock)).lookup(gone, chain: .stellar) == .noAnswer)
+        // (3) No ledger, mesmo com o prazo passado: envio feito.
+        let landed = record(.stellar, hash: Self.knownStellarTx, bound: stellarBound(Self.ledgerClosed - 1_000), asset: .native(.stellar))
+        #expect(await engine.lookup(landed, chain: .stellar) == .confirmed)
+    }
+
+    @Test("Stellar: o prazo gravado e o maxTime da transacao assinada")
+    func stellarBoundRecorded() async throws {
+        let engine = StellarSendEngine(reader: S.reader(try S.network()))
+        let plan = try await engine.plan(S.request(to: S.plain, amount: 20_000_000))
+        let signed = try S.signed(plan)
+        let maxTime = try #require((plan.transactions.first as? StellarTransaction)?.tx.timeBounds?.maxTime)
+        let bound = try #require(await engine.unsureBound(for: plan, signed: [signed], window: .immediate))
+        #expect(bound.kind == .stellarCloseTime && bound.last == maxTime)
+        // Bytes que nao sao os do plano: nada e gravado.
+        let other = SignedTransaction(chainID: "stellar", raw: signed.raw, encoded: signed.encoded, id: String(repeating: "1", count: 64))
+        #expect(await engine.unsureBound(for: plan, signed: [other], window: .immediate) == nil)
+    }
+
+    // MARK: O registro e o texto
+
+    @Test("O registro de antes (sem prazo) ainda abre; o novo vai e volta; transmitir de novo nao refaz o prazo")
+    func recordCompatibility() throws {
+        let old = UnsureSend(wallet: wallet, chainID: "solana", address: "dono", hash: "h", sentAt: Date(timeIntervalSince1970: 1_000),
+                             asset: F.sol, amount: 5, recipient: "x")
+        var json = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as? [String: Any])
+        json["bound"] = nil
+        let decoded = try JSONDecoder().decode(UnsureSend.self, from: try JSONSerialization.data(withJSONObject: json))
+        #expect(decoded == old && decoded.bound == nil)
+        let bound = UnsureBound(kind: .solanaBlockHeight, last: 9, blockhash: "abc", readSlot: 3, knownSince: Date(timeIntervalSince1970: 50),
+                                expectedBy: Date(timeIntervalSince1970: 170))
+        var fresh = old
+        fresh.bound = bound
+        #expect(try JSONDecoder().decode(UnsureSend.self, from: JSONEncoder().encode(fresh)) == fresh)
+        // O "Enviar de novo" grava os mesmos bytes com a hora nova: o prazo e a hora em que o aparelho o conheceu ficam.
+        let later = UnsureBound(kind: .solanaBlockHeight, last: 9, blockhash: "abc", readSlot: nil, knownSince: Date(timeIntervalSince1970: 900),
+                                expectedBy: Date(timeIntervalSince1970: 1_020))
+        var resent = fresh
+        resent.sentAt = Date(timeIntervalSince1970: 2_000)
+        resent.bound = later
+        let list = UnsureSends.recording(resent, in: [fresh])
+        #expect(list.count == 1 && list[0].bound == bound && list[0].sentAt == resent.sentAt)
+    }
+
+    @Test("O texto diz quanto falta, sem 30 minutos; sem prazo gravado, o texto de antes; a tela o reconhece")
+    func blockText() throws {
+        let now = Date(timeIntervalSince1970: 10_000)
+        func bound(_ left: TimeInterval) -> UnsureBound {
+            UnsureBound(kind: .xrplLedger, last: 1, knownSince: now, expectedBy: now.addingTimeInterval(left))
+        }
+        let xrp = Asset.native(.xrpl)
+        let swap = record(.xrpl, hash: "a", bound: bound(50), asset: xrp, bought: xrp)
+        let send = record(.xrpl, hash: "b", bound: bound(170), asset: xrp)
+        let one = try #require(UnsureBlockText.text([swap], now: now))
+        #expect(one == "Uma troca anterior desta conta ficou sem resposta da rede. Ela ainda pode entrar por cerca de 1 minuto; assim que a rede confirmar ou esse prazo passar, o app libera sozinho.")
+        let three = try #require(UnsureBlockText.text([send], now: now))
+        #expect(three == "Um envio anterior desta conta ficou sem resposta da rede. Ele ainda pode entrar por cerca de 3 minutos; assim que a rede confirmar ou esse prazo passar, o app libera sozinho.")
+        // A troca e o envio juntos: o texto da troca, com o prazo mais longo.
+        #expect(UnsureBlockText.text([swap, send], now: now)?.contains("cerca de 3 minutos") == true)
+        // A estimativa passou e a prova ainda nao fechou: sem numero, e sem prometer o que nao sabe.
+        let passed = try #require(UnsureBlockText.text([send], now: now.addingTimeInterval(600)))
+        #expect(passed == "Um envio anterior desta conta ficou sem resposta da rede. O prazo para ele entrar já deve ter passado. O app está conferindo na rede e libera sozinho assim que a rede responder.")
+        for text in [one, three, passed] { #expect(!text.contains("30 minutos") && UnsureBlockText.isBlockText(text)) }
+        // Um registro sem prazo (de antes, ou de outra rede): o texto de antes, que e o que vale para ele.
+        let legacy = try #require(UnsureBlockText.text([send, record(.xrpl, hash: "c", bound: nil, asset: xrp)], now: now))
+        #expect(legacy.contains("30 minutos") && UnsureBlockText.isBlockText(legacy))
+        #expect(UnsureBlockText.text([], now: now) == nil)
+        #expect(!UnsureBlockText.isBlockText("Não foi possível preparar o envio."))
+    }
+
+    @Test("A EVM nao grava registro nem prazo; a recusa provada (M1) e o \"falhou\" com prova soltam na hora, como antes")
+    func unchangedRules() throws {
+        let eth = Asset.native(.ethereum)
+        let signed = SignedTransaction(chainID: Chain.ethereum.id, raw: [1], encoded: "01", id: "0xabc")
+        #expect(!UnsureSends.applies(to: .ethereum))
+        #expect(UnsureSends.swap(wallet: wallet, chain: .ethereum, address: "0x1", signed: [signed], sold: eth, amount: 1, bought: eth,
+                                 context: nil, bound: nil) == nil)
+        let unsure = record(.xrpl, hash: "a", bound: xrplBound(9), asset: .native(.xrpl))
+        #expect(UnsureSends.step(unsure, lookup: .failed(reason: "recusada")) == .dropped(reason: "recusada"))
+        // Sem resposta, nada muda, com ou sem prazo.
+        #expect(UnsureSends.step(unsure, lookup: .noAnswer) == .keep(unsure))
+        // A rede conhece a transacao: deixa de segurar a conta (o de antes).
+        guard case .keep(let seen) = UnsureSends.step(unsure, lookup: .seen) else { Issue.record("deveria ficar"); return }
+        #expect(!UnsureSends.blocks(seen))
+    }
+}
