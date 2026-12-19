@@ -119,6 +119,19 @@ class RetratoDaPonte(json: JSONObject) {
         val nomeDaEntrega: String? = j.opcional("nomeDaEntrega")
         val vende: AtivoDaTroca? = j.optJSONObject("vende")?.let(::AtivoDaTroca)
         val chega: AtivoDaTroca? = j.optJSONObject("chega")?.let(::AtivoDaTroca)
+        /** O botao do resgate do CCTP ("Resgatar na Base"): a entrega da Circle falhou, na carteira da ponte que assina. */
+        val resgatar: String? = j.opcional("resgatar")
+        /** Terminada (chegou, devolvida, falhou ou nao saiu): o "Tirar da lista". */
+        val removivel: Boolean = j.optBoolean("removivel")
+    }
+
+    /** O resgate do CCTP em curso (19/12/2026). */
+    class Resgate(j: JSONObject) {
+        val registro: String = j.getString("registro")
+        val etapa: String = j.getString("etapa")
+        val revisao: RetratoDaTroca.Revisao? = j.optJSONObject("revisao")?.let { RetratoDaTroca.Revisao(it) }
+        val falha: String? = j.opcional("falha")
+        val detalhe: String? = j.opcional("detalhe")
     }
 
     private fun rede(j: JSONObject) = RetratoDaTroca.Rede(j.getString("id"), j.getString("nome"), j.getString("coingecko"))
@@ -166,6 +179,7 @@ class RetratoDaPonte(json: JSONObject) {
     val registro: LinhaDaPonte? = e.optJSONObject("registro")?.let(::LinhaDaPonte)
     val pontes: List<LinhaDaPonte> = e.getJSONArray("pontes").objetos().map(::LinhaDaPonte)
     val emCurso: Boolean = e.getBoolean("emCurso")
+    val resgate: Resgate? = e.optJSONObject("resgate")?.let(::Resgate)
 }
 
 /** A ponte da aba Trocar: o estado fica no nucleo; a aba que sai e volta pega o mesmo retrato. */
@@ -182,7 +196,7 @@ object ControleDaPonte {
     }
 
     private val fila = Mutex()
-    private val longas = setOf("ponte.cotar", "ponte.revisar", "ponte.remontar", "ponte.retransmitir", "ponte.atualizar")
+    private val longas = setOf("ponte.cotar", "ponte.revisar", "ponte.remontar", "ponte.retransmitir", "ponte.atualizar", "ponte.resgate.montar")
     private val escopo = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     suspend fun chamar(metodo: String, corpo: JSONObject = JSONObject()): Boolean = try {
@@ -223,13 +237,16 @@ fun ColumnScope.FormularioDaPonte() {
     val carteira = App.estado.carteira?.id
     var escolhendo by remember { mutableStateOf<String?>(null) }
     var aberta by remember { mutableStateOf<RetratoDaPonte.LinhaDaPonte?>(null) }
+    // "Tentar de novo" depois de uma cotacao que falhou: cota a mesma chave de novo.
+    var tentativa by remember { mutableStateOf(0) }
+    val escopo = rememberCoroutineScope()
     LaunchedEffect(carteira) { controle.chamar("ponte.estado") }
     LaunchedEffect(Unit) {
         Eventos.eventos.filter { it.nome == "ponte" }.collect { evento -> runCatching { controle.aplicar(JSONObject(evento.json)) } }
     }
     val r = controle.retrato ?: return
     // A cotacao de cada pedido novo, depois de 400 ms. Vale 60 s: a revisao cota de novo.
-    LaunchedEffect(r.chave, r.podeCotar, r.etapa) {
+    LaunchedEffect(r.chave, r.podeCotar, r.etapa, tentativa) {
         if (!r.podeCotar || r.etapa != "formulario") return@LaunchedEffect
         delay(400)
         controle.chamar("ponte.cotar", JSONObject().put("chave", r.chave))
@@ -302,7 +319,10 @@ fun ColumnScope.FormularioDaPonte() {
                     }
                 } else Text(linha, style = estilo(Tipo.nota), color = Paleta.tintaSuave)
             }
-            r.erro != null -> Faixa(TipoDeFaixa.neutra, r.erro)
+            r.erro != null -> {
+                Faixa(TipoDeFaixa.neutra, r.erro)
+                BotaoTerciario(t("Tentar de novo"), Modifier.fillMaxWidth()) { tentativa += 1 }
+            }
             r.nota != null -> Text(r.nota, style = estilo(Tipo.nota), color = Paleta.tintaSuave)
         }
     }
@@ -319,7 +339,14 @@ fun ColumnScope.FormularioDaPonte() {
     aberta?.let { linha ->
         Folha("", { aberta = null }) { _ ->
             val atual = r.pontes.firstOrNull { it.id == linha.id } ?: linha
-            Column(Modifier.padding(horizontal = Espaco.margem).padding(bottom = Espaco.lg)) { PainelDaPonte(atual) }
+            Column(Modifier.padding(horizontal = Espaco.margem).padding(bottom = Espaco.lg)) {
+                PainelDaPonte(atual, aoResgatar = { aberta = null }, aoTirar = {
+                    escopo.launch {
+                        controle.chamar("ponte.esquecer", JSONObject().put("id", atual.id))
+                        aberta = null
+                    }
+                })
+            }
         }
     }
 }
@@ -364,7 +391,7 @@ private fun LinhaDaPonte(ponte: RetratoDaPonte.LinhaDaPonte, acao: () -> Unit) {
  * esta acontecendo no meio, o titulo, o texto e os links do deposito e da entrega.
  */
 @Composable
-private fun PainelDaPonte(ponte: RetratoDaPonte.LinhaDaPonte) {
+private fun PainelDaPonte(ponte: RetratoDaPonte.LinhaDaPonte, aoResgatar: (() -> Unit)? = null, aoTirar: (() -> Unit)? = null) {
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         FiguraDaPonte(ponte)
         Text(ponte.titulo, style = estilo(Tipo.titulo), color = Paleta.tinta, textAlign = TextAlign.Center, modifier = Modifier.padding(top = Espaco.lg))
@@ -372,6 +399,16 @@ private fun PainelDaPonte(ponte: RetratoDaPonte.LinhaDaPonte) {
         Row(Modifier.padding(top = Espaco.md), horizontalArrangement = Arrangement.spacedBy(Espaco.lg)) {
             ponte.deposito?.let { LinkDaPonte(t("Depósito no %@", ponte.nomeDoDeposito ?: ""), it) }
             ponte.entrega?.let { LinkDaPonte(t("Entrega no %@", ponte.nomeDaEntrega ?: ""), it) }
+        }
+        // O resgate do CCTP: a entrega da Circle falhou; a tela do resgate monta, mostra e assina (19/12/2026).
+        ponte.resgatar?.let { titulo ->
+            BotaoPrimario(titulo, Modifier.padding(top = Espaco.lg)) {
+                aoResgatar?.invoke()
+                Navegacao.cobrir { ResgateDaPonte(ponte.id) }
+            }
+        }
+        if (aoTirar != null && ponte.removivel) {
+            BotaoTerciario(t("Tirar da lista"), Modifier.fillMaxWidth().padding(top = Espaco.md)) { aoTirar() }
         }
     }
 }
@@ -613,6 +650,151 @@ private suspend fun assinarPonte(r: RetratoDaPonte, motivo: String): String? {
             "envio.pedePassphrase" -> t("A folga da passphrase acabou. Toque de novo para enviar.")
             "envio.motor" -> falha.dados.optString("mensagem", "").ifEmpty { null } ?: t("A ponte não saiu. Nada foi debitado.")
             else -> Autorizacao.mensagemDeRecusa(falha) ?: t("A ponte não saiu. Nada foi debitado.")
+        }
+    } finally {
+        passphrase?.bytes?.fill(0)
+        if (passphrase != null) runCatching { app.escalibur.wallet.nucleo.Nucleo.chamar("passphrase.descartar", "{}") }
+        controle.trabalhando = false
+    }
+}
+
+// MARK: O resgate do CCTP (19/12/2026)
+
+/**
+ * O resgate de uma ponte do CCTP cuja entrega a Circle deu como falha: uma transacao na rede de destino que cunha na conta do
+ * dono o USDC ja queimado na origem. O nucleo monta e confere tudo (a mensagem e a da queima gravada, o nonce dela ainda nao
+ * foi usado, o contrato e o da lista do app, ha gas, a simulacao em duas fontes); a tela mostra o plano conferido e assina
+ * como a ponte.
+ */
+@Composable
+fun ResgateDaPonte(id: String) {
+    val controle = ControleDaPonte
+    val escopo = rememberCoroutineScope()
+    var erro by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { controle.trabalhar("ponte.resgate.montar", JSONObject().put("id", id)) }
+    val r = controle.retrato
+    val resgate = r?.resgate?.takeIf { it.registro == id }
+    val etapa = resgate?.etapa ?: "montando"
+    // A rede de seguranca da ponte: ninguem mais espera a resposta da assinatura e a etapa ainda e "enviando".
+    LaunchedEffect(etapa, controle.trabalhando) {
+        if (etapa != "enviando" || controle.trabalhando) return@LaunchedEffect
+        while (controle.retrato?.resgate?.etapa == "enviando") {
+            delay(3_000)
+            controle.chamar("ponte.estado")
+        }
+    }
+    val presa = etapa == "enviando" || controle.trabalhando
+    fun fechar() {
+        if (presa) return
+        escopo.launch {
+            controle.chamar("ponte.resgate.fechar")
+            controle.chamar("ponte.atualizar")
+            Navegacao.fechar()
+        }
+    }
+    BackHandler(enabled = true) { fechar() }
+    Column(Modifier.fillMaxSize().background(Paleta.vazio).statusBarsPadding().navigationBarsPadding()) {
+        CabecalhoDeFolha("", if (presa) null else ({ fechar() }))
+        Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Espaco.margem).padding(bottom = Espaco.xs)) {
+            if (r == null) return@Column
+            when (etapa) {
+                "montando" -> {
+                    val falha = resgate?.falha
+                    if (falha != null) {
+                        Text(t("O resgate não foi montado"), style = estilo(Tipo.titulo), color = Paleta.tinta)
+                        Faixa(TipoDeFaixa.falha, falha, Modifier.padding(top = Espaco.md))
+                        Spacer(Modifier.weight(1f))
+                        BotaoPrimario(t("Tentar de novo"), carregando = controle.trabalhando) {
+                            escopo.launch { controle.trabalhar("ponte.resgate.montar", JSONObject().put("id", id)) }
+                        }
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Girando(Paleta.acento, 28.dp) }
+                        Text(t("Lendo a mensagem da Circle, conferindo com a sua ponte e simulando o resgate antes de mostrar."),
+                             style = estilo(Tipo.corpo), color = Paleta.tintaSuave, textAlign = TextAlign.Center,
+                             modifier = Modifier.fillMaxWidth().padding(top = Espaco.lg))
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+                "revisao" -> {
+                    val revisao = resgate?.revisao ?: return@Column
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = Espaco.md, bottom = Espaco.lg)) {
+                        Text(revisao.titulo, style = estilo(Tipo.titulo), color = Paleta.tinta)
+                        if (revisao.enderecos.isNotEmpty()) Enderecos(revisao.enderecos, Modifier.padding(top = Espaco.lg))
+                        Column(Modifier.padding(top = Espaco.lg), verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
+                            for ((rotulo, valor) in revisao.linhas) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(Espaco.sm)) {
+                                    Text(rotulo, style = estilo(Tipo.nota), color = Paleta.tintaSuave)
+                                    Text(valor, style = estilo(Tipo.nota), color = Paleta.tinta, textAlign = TextAlign.End, modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                        for (aviso in revisao.avisos) Faixa(TipoDeFaixa.cautela, aviso, Modifier.padding(top = Espaco.sm))
+                        (erro ?: revisao.erro)?.let { Faixa(TipoDeFaixa.falha, it, Modifier.padding(top = Espaco.md)) }
+                    }
+                    BotaoPrimario(t("Assinar o resgate"), Modifier.padding(top = Espaco.sm), carregando = controle.trabalhando) {
+                        escopo.launch {
+                            erro = null
+                            erro = assinarResgate(r, revisao.titulo)
+                        }
+                    }
+                }
+                "enviando" -> {
+                    Spacer(Modifier.weight(1f))
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { Girando(Paleta.acento, 28.dp) }
+                    Text(t("Enviando o resgate"), style = estilo(Tipo.titulo), color = Paleta.tinta, textAlign = TextAlign.Center,
+                         modifier = Modifier.fillMaxWidth().padding(top = Espaco.lg))
+                    Text(t("Não feche o app até terminar."), style = estilo(Tipo.corpo), color = Paleta.tintaSuave, textAlign = TextAlign.Center,
+                         modifier = Modifier.fillMaxWidth().padding(top = Espaco.xs))
+                    Spacer(Modifier.weight(1f))
+                }
+                "enviado" -> {
+                    Spacer(Modifier.weight(1f))
+                    Icone(Icones.visto, Paleta.alta, tamanho = 44.dp)
+                    Text(t("O resgate foi enviado. A chegada é conferida na rede de destino."), style = estilo(Tipo.titulo), color = Paleta.tinta,
+                         modifier = Modifier.padding(top = Espaco.md))
+                    Spacer(Modifier.weight(1f))
+                    BotaoPrimario(t("Concluir"), Modifier.padding(top = Espaco.sm)) { fechar() }
+                }
+                "incerto" -> {
+                    Spacer(Modifier.weight(1f))
+                    Icone(Icones.pergunta, Paleta.cautela, tamanho = 44.dp)
+                    Text(t("Não deu para confirmar o resgate"), style = estilo(Tipo.titulo), color = Paleta.tinta, modifier = Modifier.padding(top = Espaco.md))
+                    Text(t("A resposta não veio com certeza, e o resgate pode já estar a caminho. A tela da ponte confere a chegada; se ele não entrou, o resgate volta a aparecer lá."),
+                         style = estilo(Tipo.corpo), color = Paleta.tintaSuave, modifier = Modifier.padding(top = Espaco.xs))
+                    resgate?.detalhe?.let { Text(it, style = estilo(Tipo.nota), color = Paleta.tintaApagada, modifier = Modifier.padding(top = Espaco.sm)) }
+                    Spacer(Modifier.weight(1f))
+                    BotaoPrimario(t("Concluir"), Modifier.padding(top = Espaco.sm)) { fechar() }
+                }
+            }
+        }
+    }
+}
+
+/** Assina e transmite o resgate, como a ponte: a carteira com passphrase pede ela antes da biometria ou do PIN. */
+private suspend fun assinarResgate(r: RetratoDaPonte, motivo: String): String? {
+    val controle = ControleDaPonte
+    if (r.semConferencia) return t("Esta versão do app não consegue conferir a passphrase desta carteira, e ela não assina aqui. As palavras com a passphrase continuam abrindo a carteira em qualquer carteira BIP-39.")
+    var passphrase: PedidoDePassphrase.Resposta? = null
+    if (r.pedePassphrase) passphrase = PedidoDePassphrase.pedir(r.nomeDaCarteira) ?: return null
+    controle.trabalhando = true
+    try {
+        passphrase?.let { Api.comSegredo("passphrase.entregar", JSONObject(), it.bytes) }
+        if (passphrase != null && !app.escalibur.wallet.ui.Ciclo.primeiroPlano) return null
+        Autorizacao.tentando(motivo) { credencial ->
+            val corpo = JSONObject().put("credencial", credencial.json())
+            passphrase?.folga?.let { corpo.put("folga", it) }
+            withContext(NonCancellable) { controle.aplicar(Api.comSegredo("ponte.resgate.assinar", corpo, *credencial.partes())) }
+        }
+        return null
+    } catch (falha: FalhaDoNucleo) {
+        controle.chamar("ponte.estado")
+        return when (falha.codigo) {
+            "passphrase.errada" -> t("A passphrase não confere. Nada foi assinado. Escreva igual ao que você anotou: maiúscula, acento e espaço contam.")
+            "passphrase.espera" -> t("Muitas passphrases erradas. Tente de novo às %@.", Formato.relogio(Date(falha.dados.optDouble("ate", 0.0).toLong())))
+            "envio.pedePassphrase" -> t("A folga da passphrase acabou. Toque de novo para enviar.")
+            "envio.motor" -> falha.dados.optString("mensagem", "").ifEmpty { null } ?: t("O resgate não saiu. Nada foi enviado.")
+            else -> Autorizacao.mensagemDeRecusa(falha) ?: t("O resgate não saiu. Nada foi enviado.")
         }
     } finally {
         passphrase?.bytes?.fill(0)

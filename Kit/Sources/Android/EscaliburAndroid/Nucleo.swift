@@ -826,6 +826,11 @@ enum Nucleo {
             let cred = try credencial()
             let passphrase = try passphraseOpcional(cred)
             return try Ponte.assinar(cred, passphrase: passphrase, folga: pedido["folga"]?.doubleValue.flatMap { Int(exactly: $0) })
+        case "ponte.resgate.assinar":
+            // O resgate do CCTP (19/12/2026): a mesma credencial e passphrase da ponte.
+            let cred = try credencial()
+            let passphrase = try passphraseOpcional(cred)
+            return try Ponte.assinarResgate(cred, passphrase: passphrase, folga: pedido["folga"]?.doubleValue.flatMap { Int(exactly: $0) })
         case "contratos.assinar":
             // A remocao do contrato instalado na conta (EIP-7702): a mesma credencial e passphrase dos envios.
             let cred = try credencial()
