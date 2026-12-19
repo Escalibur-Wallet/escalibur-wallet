@@ -254,6 +254,16 @@ struct UnsureBoundTests {
         #expect(!fake.calls.contains { $0.method == "tx" && $0.params["max_ledger"] == nil })
         guard case .keep(let held) = UnsureSends.step(unsure, lookup: answer) else { Issue.record("saiu sem prova"); return }
         #expect(UnsureSends.blocks(held) && held.unseenSince == nil)
+        // c-221 (L1): uma hora depois do `expectedBy` gravado, o silencio nao segura mais: a pergunta sem o prazo, "nao conhece",
+        // e o relogio dos 30 minutos comeca. Nunca "falhou".
+        let expectedBy = try #require(unsure.bound?.expectedBy)
+        let late = XRPLSendEngine(reader: Self.threeOperators(fake), now: { expectedBy.addingTimeInterval(XRPLSendEngine.silenceAfterDeadline + 1) })
+        let plain = await late.lookup(unsure, chain: .xrpl)
+        #expect(plain == .notFound)
+        guard case .keep(let clocked) = UnsureSends.step(unsure, lookup: plain) else { Issue.record("saiu sem prova"); return }
+        #expect(UnsureSends.blocks(clocked) && clocked.unseenSince != nil)
+        let early = XRPLSendEngine(reader: Self.threeOperators(fake), now: { expectedBy.addingTimeInterval(XRPLSendEngine.silenceAfterDeadline - 60) })
+        #expect(await early.lookup(unsure, chain: .xrpl) == .noAnswer)
         // Ninguem responde: sem resposta, como antes (nada muda).
         let silent = XRPLSendEngine(reader: N.reader(try Self.xrpl(validatedLedger: last + 2, down: "")))
         #expect(await silent.lookup(unsure, chain: .xrpl) == .noAnswer)
@@ -512,3 +522,4 @@ struct EVMQueueWarningTextTests {
         #expect(try EVMFeeCalculator.nonce(state) == 8)
     }
 }
+

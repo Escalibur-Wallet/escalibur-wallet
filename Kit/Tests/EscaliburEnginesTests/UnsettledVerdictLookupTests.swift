@@ -45,6 +45,16 @@ struct UnsettledVerdictLookupTests {
         let three = XRPLSendEngine(reader: XRPLReader(transport: SilentHost(base: fake, host: "terceiro.test"), providers: providers))
         #expect(await three.lookup(record, chain: .xrpl) == .noAnswer)
         #expect(await three.status(signed.id, chain: .xrpl) == .pending)
+        // c-221 (L1): o silencio segura ate uma hora alem do prazo previsto; dentro dela, ainda sem resposta. Depois, a regra de
+        // antes: a pergunta sem o prazo ("nao conhece", os 30 minutos), e nunca "venceu" sem a prova inteira.
+        let reader3 = XRPLReader(transport: SilentHost(base: fake, host: "terceiro.test"), providers: providers)
+        let hour = XRPLSendEngine.silenceAfterDeadline
+        let longest = TimeInterval(XRPLPlanner.validityLedgers(.coldDevice, requests: 2) + XRPLSendEngine.proofMargin)
+            * XRPLSendEngine.secondsPerLedger + XRPLSendEngine.proofSlack
+        let within = XRPLSendEngine(reader: reader3, now: { record.sentAt.addingTimeInterval(longest + hour - 60) })
+        #expect(await within.lookup(record, chain: .xrpl) == .noAnswer)
+        let after = XRPLSendEngine(reader: reader3, now: { record.sentAt.addingTimeInterval(longest + hour + 60) })
+        #expect(await after.lookup(record, chain: .xrpl) == .notFound)
     }
 
     @Test("Tron: dois sem a transacao depois da expiracao e o terceiro nao responde")

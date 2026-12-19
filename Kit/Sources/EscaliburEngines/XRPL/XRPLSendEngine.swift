@@ -12,9 +12,12 @@ import Foundation
 /// aqui.
 struct XRPLSendEngine: SendEngine {
     let reader: XRPLReader
+    /// O relogio do registro dos envios sem resposta (`silenceOutlasted`); os testes dao o seu.
+    let now: @Sendable () -> Date
 
-    init(reader: XRPLReader = .shared) {
+    init(reader: XRPLReader = .shared, now: @escaping @Sendable () -> Date = { Date() }) {
         self.reader = reader
+        self.now = now
     }
 
     // MARK: Destino
@@ -235,12 +238,19 @@ struct XRPLSendEngine: SendEngine {
         let recorded = send.bound.flatMap { $0.kind == .xrplLedger ? UInt32(exactly: $0.last) : nil }
         if let last = XRPLSubmissions.lastLedger.recall(send.hash.uppercased()) ?? recorded,
            case let (proofLedger, overflow) = last.addingReportingOverflow(Self.proofMargin), !overflow {
+            // c-221 (auditoria, L1): o dono em silencio segura so ate uma hora depois do prazo previsto da transacao
+            // (`silenceOutlasted`); dali, a pergunta sem o prazo, em que "nao conhece" comeca a regra dos 30 minutos. "Venceu"
+            // continua so com a prova inteira: a pergunta sem o prazo nunca diz isso.
+            let outlasted = Self.silenceOutlasted(send, now: now())
             switch await reader.validatedHeads(through: proofLedger) {
             case .unanswered:
-                return .noAnswer
+                guard outlasted else { return .noAnswer }
             case .through:
-                guard let bounded = try? await reader.status(of: send.hash, lastLedgerSequence: proofLedger) else { return .noAnswer }
-                if case .pending = bounded {} else { return Self.unsureLookup(bounded) }
+                if let bounded = try? await reader.status(of: send.hash, lastLedgerSequence: proofLedger) {
+                    if case .pending = bounded {} else { return Self.unsureLookup(bounded) }
+                } else if !outlasted {
+                    return .noAnswer
+                }
             case .below:
                 break
             }
@@ -248,6 +258,17 @@ struct XRPLSendEngine: SendEngine {
         guard let plain = try? await reader.status(of: send.hash) else { return .noAnswer }
         return Self.unsureLookup(plain)
     }
+
+    /// c-221: o silencio de um dono ja passou bem do prazo da transacao: uma hora depois do `expectedBy` gravado, ou, sem ele (o
+    /// prazo so lembrado nesta sessao), da hora do envio mais a janela mais longa (a da fria com a linha de confianca antes).
+    static func silenceOutlasted(_ send: UnsureSend, now: Date) -> Bool {
+        let longest = TimeInterval(XRPLPlanner.validityLedgers(.coldDevice, requests: 2) + proofMargin) * secondsPerLedger + proofSlack
+        let deadline = send.bound?.expectedBy ?? send.sentAt.addingTimeInterval(longest)
+        return now.timeIntervalSince(deadline) > silenceAfterDeadline
+    }
+
+    /// c-221: quanto o silencio de um dono segura alem do prazo previsto.
+    static let silenceAfterDeadline: TimeInterval = 60 * 60
 
     /// Ledgers validados alem do `LastLedgerSequence` antes de aceitar "nao entra mais" (a Solana espera 150 blocos, a
     /// Stellar 30 s): um servidor que acabou de validar o ultimo ledger do prazo ainda nao e prova folgada.
