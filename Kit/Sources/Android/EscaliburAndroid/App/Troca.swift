@@ -3660,8 +3660,20 @@ final class Troca: @unchecked Sendable {
     /// `instancia`: a troca que a tela tinha. So ela sai: numa fila (cancelar as duas, renovar todas), o encerrar da tela
     /// que sai chega depois de a tela seguinte ja ter a troca dela no mesmo alvo, e apagava a da seguinte (pentest final de
     /// 07/12/2026). Sem `instancia` (a tela que nunca recebeu o retrato), nada sai: a proxima tela do alvo poe a dela no lugar.
-    static func encerrar(_ alvo: String, instancia: String?) {
-        guard alvo != "aba", let instancia else { return }
+    ///
+    /// `tela` (achado A da auditoria de 9f730c9b): a tela que saiu antes do primeiro retrato nao sabe a instancia, e a troca dela
+    /// ficava sem tela no lugar (e, tirada do lugar pela seguinte, nas `deslocadas` para sempre, contando como critica). Sem
+    /// `instancia`, saem as trocas do alvo com o codigo dessa tela. O Kotlin so manda o codigo depois de a chamada que cria ter
+    /// voltado (nunca no meio dela), e uma troca que nenhuma tela mostrou nunca foi assinada: nada em voo sai por aqui.
+    static func encerrar(_ alvo: String, instancia: String?, tela: Int? = nil) {
+        guard alvo != "aba" else { return }
+        guard let instancia else {
+            guard let tela else { return }
+            // Fora da trava das telas: o codigo vive com a trava da propria troca.
+            let candidatas = travaDasOutras.withLock { ([outras[alvo]].compactMap { $0 } + deslocadas).filter { $0.alvo == alvo } }
+            for troca in candidatas where troca.trava.withLock({ troca.tela == tela }) { encerrar(alvo, instancia: troca.instancia) }
+            return
+        }
         let saiu = travaDasOutras.withLock { () -> Troca? in
             // A tirada do lugar (achado 1 da auditoria de 0fa31e71): a tela dela saiu, e ela sai das `deslocadas`. A do lugar fica.
             deslocadas.removeAll { $0.instancia == instancia && $0.alvo == alvo }
@@ -4825,7 +4837,8 @@ extension Troca {
             Nucleo.esperarSemErro { await troca.cancelar(ordem) }
             return try retrato(troca)
         case "troca.encerrar":
-            encerrar(pedido["alvo"]?.stringValue ?? "", instancia: pedido["instancia"]?.stringValue)
+            encerrar(pedido["alvo"]?.stringValue ?? "", instancia: pedido["instancia"]?.stringValue,
+                     tela: pedido["tela"]?.doubleValue.map { Int($0) })
             return try Nucleo.json(["ok": true])
         case "ordens.vencidas":
             RenovacaoEmLote.fecharSemTela()

@@ -429,6 +429,7 @@ class ControleDaTroca(val alvo: String) {
         val minha = if (alvo == "aba" || cria) "" else retrato?.instancia.orEmpty()
         if (cria) corpo.put("tela", codigo)
         if (minha.isNotEmpty()) corpo.put("instancia", minha)
+        if (cria) criando.incrementAndGet()
         return try {
             // A revisao so parte depois das mudancas do formulario que ainda estao na fila: congela o pedido que a tela mostra.
             if (metodo == "troca.revisar") fila.withLock { }
@@ -445,6 +446,10 @@ class ControleDaTroca(val alvo: String) {
         } catch (erro: FalhaDoNucleo) {
             if (erro.codigo == "troca.semTela" && minha.isNotEmpty()) perdida = true
             false
+        } finally {
+            // Achado A da auditoria de 9f730c9b: a tela saiu com esta chamada que cria no ar. Uma vez por chamada que cria, nunca de
+            // dentro do `encerrar` (sem laco), e nunca na tela fechada com o envio no ar (`mantida`: o vigia do fim encerra).
+            if (cria && criando.decrementAndGet() == 0 && saiu && !mantida) pedirEncerrar()
         }
     }
 
@@ -571,6 +576,8 @@ class ControleDaTroca(val alvo: String) {
     /** A revisao desta troca de novo, na aba Trocar, com o que o nucleo tem agora (o fim do envio, ou a etapa 2 da edicao). */
     private fun reabrir() {
         val controle = this
+        // A revisao volta: a saida de antes nao vale mais, e a nova tela pede o `encerrar` quando sair.
+        saiu = false
         app.escalibur.wallet.ui.principal.Navegacao.aba = app.escalibur.wallet.ui.principal.Aba.trocar
         app.escalibur.wallet.ui.principal.Navegacao.cobrir {
             RevisaoDaTroca(controle, encerra = controle.alvo != "aba") { it.chamar("troca.estado") }
@@ -587,14 +594,35 @@ class ControleDaTroca(val alvo: String) {
         }
     }
 
+    /**
+     * A tela desta troca saiu (achado A da auditoria de 9f730c9b): a chamada que cria e volta depois disso pede o `encerrar` de
+     * novo, ja com a troca que trouxe. Antes, a tela que saia antes do primeiro retrato (o travar ou o toque numa notificacao no
+     * meio da primeira chamada) mandava o `encerrar` sem instancia, o nucleo nao tirava nada, e a troca ficava sem tela contando
+     * como critica. Volta a falso quando a revisao desta troca reabre (`reabrir`).
+     */
+    @Volatile private var saiu = false
+    /** As chamadas que criam a troca no ar: com alguma, o `encerrar` sem retrato espera ela voltar (nunca tira a troca no meio dela). */
+    private val criando = AtomicInteger(0)
+
     /** A tela de editar ou de cancelar fechou: a troca dela sai da memoria do nucleo. */
     fun encerrar() {
-        if (alvo == "aba" || mantida) return
+        if (alvo == "aba") return
+        saiu = true
+        if (mantida) return
+        pedirEncerrar()
+    }
+
+    /**
+     * Com a troca que esta tela tinha: o nucleo so tira da memoria essa. Numa fila, a tela seguinte ja pos a dela no mesmo alvo, e
+     * este pedido chegando depois apagava a da seguinte (pentest final de 07/12/2026). Sem retrato: o codigo desta tela, so com a
+     * chamada que cria ja de volta (ela pede de novo ao voltar, em `chamar`); o nucleo tira as trocas do alvo com esse codigo.
+     */
+    private fun pedirEncerrar() {
+        val instancia = retrato?.instancia.orEmpty()
+        if (instancia.isEmpty() && criando.get() > 0) return
         CoroutineScope(Dispatchers.IO).launch {
-            // Com a troca que esta tela tinha: o nucleo so tira da memoria essa. Numa fila, a tela seguinte ja pos a dela no
-            // mesmo alvo, e este pedido chegando depois apagava a da seguinte (pentest final de 07/12/2026).
             val corpo = JSONObject().put("alvo", alvo)
-            retrato?.instancia?.takeIf { it.isNotEmpty() }?.let { corpo.put("instancia", it) }
+            if (instancia.isNotEmpty()) corpo.put("instancia", instancia) else corpo.put("tela", codigo)
             withContext(NonCancellable) { runCatching { Api.objeto("troca.encerrar", corpo) } }
         }
     }
