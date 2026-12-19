@@ -36,7 +36,7 @@ struct BridgeTextTests {
         var record = try Self.cctp()
         let reading = BridgeText.status(record, .notSent)
         #expect(reading.title == "O depósito não saiu" && reading.done)
-        #expect(reading.detail == "Este depósito nunca entrou na Base e não entra mais. Nada saiu da conta.")
+        #expect(reading.detail == "Este depósito não entrou na Base e não entra mais: o valor da ponte não saiu da conta.")
         record.state = .failed
         record.notSent = true
         #expect(BridgeText.status(record, nil).detail == reading.detail)
@@ -44,6 +44,33 @@ struct BridgeTextTests {
         // O deposito que entrou e reverteu continua com o texto da taxa cobrada.
         record.notSent = nil
         #expect(BridgeText.status(record, nil).detail.contains("Só a taxa de rede foi cobrada"))
+    }
+
+    /// Auditoria de 19/12/2026, L8: com a autorizacao enviada antes do deposito, o texto diz que ela pode ter entrado.
+    @Test func neverLeftWithApproval() throws {
+        let base = try Self.cctp()
+        let intent = try BridgeIntent(owner: Self.owner, asset: .usdc, from: .base, to: .arbitrum, amount: 100_000_000)
+        let fees = CCTPFees(fast: nil, standard: .init(protocolBps: TradeDecimal("0")!, forwardFee: BigUInt(54_386)))
+        let quote = try BridgeValidator.cctp(intent, route: .cctpStandard, fees: fees, fastAllowance: nil, now: Self.now)
+        let record = BridgeRecord(quote: quote, walletID: base.walletID, depositTxHash: Self.hash, depositNonce: 4, approval: true, now: Self.now)
+        #expect(record.approvalSent == true)
+        #expect(BridgeText.status(record, .notSent).detail
+                == "Este depósito não entrou na Base e não entra mais: o valor da ponte não saiu da conta. A autorização enviada antes dele pode ter entrado, com a taxa dela; ela vale só para este valor.")
+    }
+
+    /// Auditoria de 19/12/2026, M1 e L8: os estados que nao fecham sozinhos dizem o que a carteira nao sabe, e so eles pedem a
+    /// confirmacao para parar de acompanhar.
+    @Test func unprovenStates() throws {
+        let record = try Self.cctp()
+        let unknown = BridgeText.status(record, .depositUnknown)
+        #expect(unknown.title == "Depósito sem confirmação" && !unknown.done)
+        #expect(unknown.detail.contains("Atividade da Base"))
+        let minted = BridgeText.status(record, .mintedUnverified)
+        #expect(minted.title == "Cunhagem sem conferir" && !minted.done)
+        #expect(minted.detail.hasSuffix("Confira o seu saldo de USDC na Arbitrum."))
+        #expect(BridgeEngine.stopsWithConfirmation(.depositUnknown) && BridgeEngine.stopsWithConfirmation(.mintedUnverified))
+        #expect(!BridgeEngine.stopsWithConfirmation(.depositPending) && !BridgeEngine.stopsWithConfirmation(.claiming)
+                && !BridgeEngine.stopsWithConfirmation(nil))
     }
 
     @Test func claim() throws {

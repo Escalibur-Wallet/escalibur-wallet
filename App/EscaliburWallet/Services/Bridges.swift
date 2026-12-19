@@ -40,23 +40,34 @@ final class BridgeCenter {
 
     /// Tira da lista, a pedido do dono ("Tirar da lista"), so o registro terminado (`BridgeRecord.removable`): o que ainda
     /// pode estar a caminho nunca sai. `force`: o deposito recusado com certeza na transmissao (`BridgeNothingSent`), que nada
-    /// levou.
-    func forget(_ id: UUID, session: AppSession, force: Bool = false) {
-        guard let record = session.metadata.bridges?.first(where: { $0.id == id }), force || record.removable else { return }
+    /// levou. `confirmed`: o dono confirmou parar de acompanhar a ponte que nao fecha sozinha (`BridgeEngine.stopsWithConfirmation`:
+    /// o deposito sem confirmacao, a cunhagem sem conferir; auditoria de 19/12/2026, L8). Nunca sai sozinha.
+    func forget(_ id: UUID, session: AppSession, force: Bool = false, confirmed: Bool = false) {
+        guard let record = session.metadata.bridges?.first(where: { $0.id == id }),
+              force || record.removable || (confirmed && BridgeEngine.stopsWithConfirmation(progress[id])) else { return }
         session.metadata.bridges?.removeAll { $0.id == id }
         try? session.persist()
         progress[id] = nil
     }
 
     /// O resgate do CCTP assinado, anotado ANTES de transmitir (como a fila de nonces): o acompanhamento confere ele no
-    /// destino. `nil`: a transmissao recusada com certeza, nada saiu.
-    func markClaim(_ id: UUID, hash: String?, session: AppSession) {
-        guard var list = session.metadata.bridges, let index = list.firstIndex(where: { $0.id == id }) else { return }
+    /// destino. `nil`: a transmissao recusada com certeza, nada saiu. `false`: a marca nao foi gravada (o registro sumiu ou a
+    /// gravacao falhou), e nada muda; quem transmite nao transmite (auditoria de 19/12/2026, L5).
+    @discardableResult
+    func markClaim(_ id: UUID, hash: String?, session: AppSession) -> Bool {
+        guard let before = session.metadata.bridges, let index = before.firstIndex(where: { $0.id == id }) else { return false }
+        var list = before
         list[index].claimTxHash = hash?.lowercased()
         list[index].claimedAt = hash == nil ? nil : Date()
         session.metadata.bridges = list
-        try? session.persist()
+        do {
+            try session.persist()
+        } catch {
+            session.metadata.bridges = before
+            return false
+        }
         progress[id] = hash == nil ? .needsClaim : .claiming
+        return true
     }
 
     /// Le o andamento das pontes em curso. Chegada e reembolso conferidos ficam gravados.
@@ -76,10 +87,13 @@ final class BridgeCenter {
         for record in pending {
             guard !Task.isCancelled, stillWanted() else { return }
             guard let read = try? await BridgeEngine.shared.progress(record) else { continue }
+            // O resgate marcado ou desmarcado durante a leitura: ela e de antes dele, e nao apaga o "resgatando" (L2).
+            guard let current = session.metadata.bridges?.first(where: { $0.id == record.id }), current.claimTxHash == record.claimTxHash,
+                  current.state == .pending else { continue }
             progress[record.id] = read
             switch read {
             case .arrived(let hash, let amount):
-                // Hash vazio: cunhado no destino por outra transacao (o nonce da mensagem usado), sem o hash dela.
+                // Sempre com a entrega conferida no destino e o hash dela (o nonce usado sozinho nao chega aqui: `mintedUnverified`).
                 settle(record.id, state: .arrived, hash: hash.isEmpty ? nil : hash, amount: amount, session: session)
                 // A ponte da fria nao vira aviso: a Central de Notificacoes guardaria a chegada depois de a sessao acabar.
                 if !session.coldIDsSeen.contains(record.walletID) { await notifyArrival(record, amount: amount) }
@@ -136,16 +150,18 @@ enum BridgeText {
         case .refunded:
             return (String(localized: "Devolvido na \(from)"), String(localized: "Nenhum relayer entregou no prazo, e o Across devolveu o depósito para a sua conta."), true)
         case .failed:
-            if record.notSent == true {
-                return (String(localized: "O depósito não saiu"), String(localized: "Este depósito nunca entrou na \(from) e não entra mais. Nada saiu da conta."), true)
-            }
+            if record.notSent == true { return (String(localized: "O depósito não saiu"), notSentDetail(record, from: from), true) }
             return (String(localized: "O depósito não saiu"), String(localized: "A transação falhou na \(from). Só a taxa de rede foi cobrada."), true)
         case .pending:
             switch progress {
             case .depositPending?, nil:
                 return (String(localized: "Confirmando na \(from)"), String(localized: "O depósito está entrando na rede."), false)
             case .notSent?:
-                return (String(localized: "O depósito não saiu"), String(localized: "Este depósito nunca entrou na \(from) e não entra mais. Nada saiu da conta."), true)
+                return (String(localized: "O depósito não saiu"), notSentDetail(record, from: from), true)
+            case .depositUnknown?:
+                return (String(localized: "Depósito sem confirmação"), String(localized: "A rede não mostra este depósito, e a carteira não consegue provar se ele ainda entra. Confira a Atividade da \(from) e o seu saldo."), false)
+            case .mintedUnverified?:
+                return (String(localized: "Cunhagem sem conferir"), String(localized: "A rede de destino diz que a mensagem da Circle desta ponte já foi recebida, mas a carteira não achou a transação para conferir que o USDC chegou à sua conta. Confira o seu saldo de USDC na \(to)."), false)
             case .needsClaim?:
                 // O resgate existe (`BridgeClaimFlow`): o botao "Resgatar" aparece no painel da ponte, na carteira que assina.
                 let gas = record.to?.chain.nativeSymbol ?? ""
@@ -173,6 +189,14 @@ enum BridgeText {
                 return (String(localized: "A caminho da \(to)"), String(localized: "Um relayer do Across entrega em segundos."), false)
             }
         }
+    }
+
+    /// O deposito que nunca entrou, com prova: o valor da ponte nao saiu. A autorizacao que saiu antes dele, no mesmo plano,
+    /// pode ter entrado, com a taxa dela (auditoria de 19/12/2026, L8).
+    static func notSentDetail(_ record: BridgeRecord, from: String) -> String {
+        record.approvalSent == true
+            ? String(localized: "Este depósito não entrou na \(from) e não entra mais: o valor da ponte não saiu da conta. A autorização enviada antes dele pode ter entrado, com a taxa dela; ela vale só para este valor.")
+            : String(localized: "Este depósito não entrou na \(from) e não entra mais: o valor da ponte não saiu da conta.")
     }
 
     /// O tempo da transferencia padrao pela rede de origem, da tabela da Circle (`CCTPStandardTime`).

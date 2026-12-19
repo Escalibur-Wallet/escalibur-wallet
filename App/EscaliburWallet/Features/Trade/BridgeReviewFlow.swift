@@ -264,8 +264,9 @@ struct BridgeReviewFlow: View {
             // A rota e o minimo sao os que o formulario mostrou: sem a rota na cotacao nova, ou com o minimo menor, a revisao
             // nao troca calada. Volta ao formulario, que cota de novo (pentest final, C2; a troca faz o mesmo com o minimo dela).
             // No Across o valor oscila alguns wei a cada pedido (`BridgeRequote`): a queda de poeira sai com o valor que a tela
-            // mostrou; ate 5 bps, vale a cotacao nova, com o minimo novo em destaque nesta revisao; abaixo, recusa. CCTP e
-            // Legacy Mesh: qualquer minimo menor recusa, como antes.
+            // mostrou; ate 5 bps, vale a cotacao nova, com o minimo novo em destaque nesta revisao; abaixo, recusa. CCTP: a taxa
+            // da Circle que sobe ate 25% da taxa mostrada (ou ate 5 bps do minimo) vale, tambem com o minimo novo em destaque;
+            // acima, recusa (`BridgeRequote.cctpFeeBandPercent`). Legacy Mesh: qualquer minimo menor recusa, como antes.
             let settled = options.first(where: { $0.route == item.route }).map { BridgeRequote.settle($0, shownMinimum: item.minimumShown) }
             guard let settled, let fresh = settled.quote else {
                 error = String(localized: "A cotação mudou. Confira de novo.")
@@ -480,7 +481,8 @@ struct BridgeReviewFlow: View {
         let local = last.id.lowercased()
         if !(session.metadata.bridges ?? []).contains(where: { $0.depositTxHash == local && $0.walletID == wallet.id }) {
             BridgeCenter.shared.add(BridgeRecord(quote: quote, walletID: wallet.id, depositTxHash: local,
-                                                 depositNonce: (plan.transactions.last as? EVMTransaction)?.nonce), session: session)
+                                                 depositNonce: (plan.transactions.last as? EVMTransaction)?.nonce,
+                                                 approval: plan.transactions.count > 1), session: session)
         }
         stage = .sending
         do {
@@ -489,7 +491,8 @@ struct BridgeReviewFlow: View {
             unsureSigned = nil
             if hash.lowercased() != local {
                 // Nao acontece (o hash e o dos bytes assinados); se acontecer, o registro segue o que a rede devolveu.
-                let saved = BridgeRecord(quote: quote, walletID: wallet.id, depositTxHash: hash, depositNonce: (plan.transactions.last as? EVMTransaction)?.nonce)
+                let saved = BridgeRecord(quote: quote, walletID: wallet.id, depositTxHash: hash, depositNonce: (plan.transactions.last as? EVMTransaction)?.nonce,
+                                         approval: plan.transactions.count > 1)
                 session.whenUnlocked { BridgeCenter.shared.add(saved, session: $0) }
             }
             record = session.metadata.bridges?.first { $0.depositTxHash == hash.lowercased() && $0.walletID == wallet.id }
@@ -526,6 +529,7 @@ struct BridgeProgressPanel: View {
     /// Na lista: o "Tirar da lista" do registro terminado, que fecha o painel.
     var onRemoved: (() -> Void)? = nil
     @State private var claiming: ClaimItem?
+    @State private var askingStop = false
 
     private struct ClaimItem: Identifiable { let id: UUID }
 
@@ -570,9 +574,24 @@ struct BridgeProgressPanel: View {
                     .padding(.top, Space.md)
                     .accessibilityIdentifier("ponte-tirar-da-lista")
                 }
+                // A ponte que nao fecha sozinha (sem confirmacao do deposito, ou a cunhagem sem conferir): so com a confirmacao do
+                // dono, que diz que o acompanhamento para (auditoria de 19/12/2026, L8). Nunca sai sozinha.
+                if onRemoved != nil, record.state == .pending, BridgeEngine.stopsWithConfirmation(BridgeCenter.shared.progress[record.id]) {
+                    TertiaryButton(title: String(localized: "Parar de acompanhar")) { askingStop = true }
+                        .padding(.top, Space.md)
+                        .accessibilityIdentifier("ponte-parar-de-acompanhar")
+                }
             }
         }
         .frame(maxWidth: .infinity)
+        .confirmationDialog(String(localized: "Parar de acompanhar esta ponte?"), isPresented: $askingStop, titleVisibility: .visible) {
+            Button(String(localized: "Parar de acompanhar"), role: .destructive) {
+                BridgeCenter.shared.forget(recordID, session: session, confirmed: true)
+                onRemoved?()
+            }
+        } message: {
+            Text("A Escalibur deixa de conferir esta ponte, e ela sai da lista. Se o valor chegar ou voltar, ele aparece no saldo e na Atividade das redes.")
+        }
         .fullScreenCover(item: $claiming) { item in
             BridgeClaimFlow(recordID: item.id) { claiming = nil }
         }
@@ -629,6 +648,10 @@ struct BridgeClaimFlow: View {
     private var wallet: WalletMeta? { record.flatMap { saved in session.metadata.wallets.first { $0.id == saved.walletID } } }
     private var signsOnCold: Bool { wallet?.isCold == true }
     private var receiveAsset: Asset? { record.flatMap { saved in saved.to.flatMap { saved.asset.asset(on: $0) } } }
+    /// O resgate na Escalibur Cold. Desligado ate o que o aparelho mostra para o `receiveMessage` ser conferido nele. Ao ligar:
+    /// o `ColdSignModel` precisa de um `expired:` que leia de novo o nonce da mensagem, porque o `submitClaim` recusa o plano de
+    /// mais de 60 s (`SigningPlan.lifetime`), e a fria leva mais que isso.
+    static let coldSignsClaim = false
 
     var body: some View {
         NavigationStack {
@@ -759,8 +782,16 @@ struct BridgeClaimFlow: View {
             error = String(localized: "Esta carteira não assina o resgate desta ponte.")
             return
         }
+        // A Escalibur Cold: o que o aparelho mostra para este `receiveMessage` ainda nao foi conferido no aparelho, e nada e
+        // assinado as cegas. Ate la, o resgate na fria e recusado (decisao de seguranca de 19/12/2026); o USDC queimado segue
+        // resgatavel, so para a conta do dono. Para ligar de novo: `Self.coldSignsClaim`.
+        if signsOnCold, !Self.coldSignsClaim {
+            error = String(localized: "A Escalibur Cold ainda não assina esta operação. Nada foi assinado.")
+            return
+        }
         await NonceQueue.prune(session, wallet: wallet.id, chain: to.chain, address: account.address)
-        if let reason = NonceQueue.blockedReason(session, wallet: wallet.id, chain: to.chain, address: account.address, asset: nil) {
+        // Pela moeda da rede (o gas): qualquer transacao desta conta ainda sem confirmar segura, inclusive o resgate anterior (L2).
+        if let reason = NonceQueue.blockedReason(session, wallet: wallet.id, chain: to.chain, address: account.address, asset: .native(to.chain)) {
             error = reason
             return
         }
@@ -803,6 +834,10 @@ struct BridgeClaimFlow: View {
             return
         }
         if signsOnCold {
+            guard Self.coldSignsClaim else {
+                error = String(localized: "A Escalibur Cold ainda não assina esta operação. Nada foi assinado.")
+                return
+            }
             startCold(claim)
             return
         }
@@ -870,7 +905,12 @@ struct BridgeClaimFlow: View {
             error = String(localized: "Não foi possível preparar o envio.")
             return
         }
-        BridgeCenter.shared.markClaim(record.id, hash: hash, session: session)
+        // A marca que nao foi gravada: nada sai, e a fila desta assinatura sai (L5).
+        guard BridgeCenter.shared.markClaim(record.id, hash: hash, session: session) else {
+            NonceQueue.forget(session, wallet: wallet.id, chain: to.chain, address: account.address, hash: hash)
+            error = String(localized: "Não foi possível preparar o envio.")
+            return
+        }
         stage = .sending
         do {
             _ = try await BridgeEngine.shared.submitClaim(signed, claim: claim, record: record)
