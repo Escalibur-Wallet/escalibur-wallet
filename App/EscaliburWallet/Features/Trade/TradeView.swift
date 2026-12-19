@@ -260,6 +260,10 @@ struct TradeView: View {
     @Environment(Router.self) private var router
     @Environment(ToastCenter.self) private var toasts
     @State private var model = TradeModel()
+    /// c-213: o pedido (`fittedRequestKey`) em que o "Max" da ordem limite desceu o valor e pos o aviso. A busca da cotacao que o
+    /// proprio valor novo dispara nao apaga o aviso; o dono que muda o valor, o par, a rede, o preco ou o modo, ou abre a revisao,
+    /// sim.
+    @State private var fittedFor: String?
     @State private var picking: Side?
     @State private var routeSheet = false
     @State private var reviewing: TradeReviewFlow.Item?
@@ -731,6 +735,11 @@ struct TradeView: View {
             }
         }
         .task(id: quoteKey) { await refreshQuote() }
+        // c-213: o preco mudado depois de o "Max" descer o valor: o aviso era do pedido de antes.
+        .onChange(of: model.targetPriceText) { _, _ in
+            if model.planError == LimitNativeShortfall.fittedNotice { model.planError = nil }
+            fittedFor = nil
+        }
         // Ordem limite: o preco de agora ja no campo, e de novo ao trocar o par (enquanto o
         // dono nao mudou o campo); quando o preco chega depois, tambem.
         .task(id: "\(model.chain.id)|\(model.sell?.id ?? "")|\(model.buy?.id ?? "")|\(mode == .limit)|\(firmMarketRate != nil)") {
@@ -2219,6 +2228,23 @@ struct TradeView: View {
         // Ainda e o "Max": uma segunda recusa (o gas subiu entre as leituras) desce de novo.
         model.maxNative = true
         model.planError = LimitNativeShortfall.fittedNotice
+        // c-213: o valor novo muda `quoteKey`, e a busca que ele dispara apagava o aviso na hora (o dono via o valor descer sem
+        // explicacao). O aviso fica enquanto o pedido for este.
+        fittedFor = fittedRequestKey
+    }
+
+    /// O pedido da ordem limite como o dono o ve: carteira, rede, par, valor, preco e modo. A tolerancia fica de fora (ela muda
+    /// com a cotacao do dia, sem o dono mexer em nada).
+    private var fittedRequestKey: String {
+        "\(session.selectedWallet?.id.uuidString ?? "")|\(model.chain.id)|\(model.sell?.id ?? "")|\(model.buy?.id ?? "")|"
+            + "\(model.amountText)|\(model.targetPriceText)|\(mode == .now)"
+    }
+
+    /// A busca da cotacao apaga o erro do plano de antes (o pedido mudou), menos o aviso do "Max" que desceu o valor enquanto o
+    /// pedido e o mesmo em que ele foi posto (c-213: a busca que o proprio valor novo dispara). Na troca imediata, tudo como antes.
+    nonisolated static func refreshKeepsPlanError(_ error: String?, request: String, fittedFor: String?) -> Bool {
+        guard let error, let fittedFor else { return false }
+        return error == LimitNativeShortfall.fittedNotice && fittedFor == request
     }
 
     private func flip() {
@@ -2238,7 +2264,10 @@ struct TradeView: View {
     }
 
     private func refreshQuote() async {
-        model.planError = nil
+        if !Self.refreshKeepsPlanError(model.planError, request: fittedRequestKey, fittedFor: fittedFor) {
+            model.planError = nil
+            fittedFor = nil
+        }
         guard mode == .now, let engine, let wallet = session.selectedWallet, wallet.trades(on: model.chain),
               let sell = model.sell, let buy = model.buy, let account = wallet.account(model.chain) else {
             model.quote = nil

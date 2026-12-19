@@ -1,3 +1,4 @@
+import EscaliburEngines
 import Testing
 @testable import EscaliburWallet
 
@@ -37,5 +38,26 @@ struct TradeReviewCloseTests {
         for stage: TradeReviewFlow.Stage in [.planning, .review, .refused, .unsure, .done] {
             #expect(TradeReviewFlow.closeCompletes(stage: stage, cancelled: true), "\(stage)")
         }
+    }
+}
+
+/// c-213: o aviso do "Max" que desceu o valor da ordem limite fica na busca da cotacao que o proprio valor novo dispara, e sai
+/// quando o pedido muda; qualquer outro erro do plano sai na busca, como antes.
+struct TradeRefreshPlanErrorTests {
+    let request = "carteira|stellar|xlm|usdc|95,9999875|0,3|false"
+
+    @Test func fittedNoticeSurvivesItsOwnRefresh() {
+        #expect(TradeView.refreshKeepsPlanError(LimitNativeShortfall.fittedNotice, request: request, fittedFor: request))
+    }
+
+    @Test func fittedNoticeLeavesWhenTheRequestChanges() {
+        let edited = "carteira|stellar|xlm|usdc|90|0,3|false"
+        #expect(!TradeView.refreshKeepsPlanError(LimitNativeShortfall.fittedNotice, request: edited, fittedFor: request))
+        #expect(!TradeView.refreshKeepsPlanError(LimitNativeShortfall.fittedNotice, request: request, fittedFor: nil))
+    }
+
+    @Test func otherErrorsStillClear() {
+        #expect(!TradeView.refreshKeepsPlanError("Saldo insuficiente.", request: request, fittedFor: request))
+        #expect(!TradeView.refreshKeepsPlanError(nil, request: request, fittedFor: request))
     }
 }

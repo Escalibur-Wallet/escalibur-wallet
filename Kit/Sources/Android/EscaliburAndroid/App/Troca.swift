@@ -913,6 +913,9 @@ final class Troca: @unchecked Sendable {
                 cotacao = trocada
             }
             if let texto = mudanca["preco"]?.stringValue {
+                // c-213 (como no iOS): o preco mudado depois de o "Max" descer o valor tira o aviso, que era do pedido de antes. O
+                // preco nao entra na `chave`, entao o resto do erro do plano segue como antes.
+                if String(texto.prefix(40)) != textoDoPreco, erroDoPlano == LimitNativeShortfall.fittedNotice { erroDoPlano = nil }
                 textoDoPreco = String(texto.prefix(40))
                 precoMudou()
             }
