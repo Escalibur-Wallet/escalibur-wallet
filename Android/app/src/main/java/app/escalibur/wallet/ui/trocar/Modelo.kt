@@ -652,6 +652,8 @@ class RetratoDasOrdens(j: JSONObject) {
     val soltas: List<JSONObject> = j.optJSONArray("soltas")?.objetos() ?: emptyList()
     /** Bug hunt 5: quantas trocas em curso estao prontas (a prova lida). */
     val prontas: Int = j.optInt("prontas", 0)
+    /** Item 2 de 18/12/2026: quantas trocas presas a pergunta do "Desistir" mostraria agora (0 ou 1). */
+    val presas: Int = j.optInt("presas", 0)
 }
 
 /** O livro das ordens abertas, lido pelo nucleo; uma ordem criada ou cancelada pede leitura nova. */
@@ -663,18 +665,24 @@ object ControleDasOrdens {
         private set
 
     suspend fun ler(inicial: Boolean) {
-        runCatching {
-            val novo = RetratoDasOrdens(Api.objeto("ordens.lista", JSONObject().put("inicial", inicial)))
-            // Bug hunt 5: a conta das trocas prontas mudou (a leitura delas terminou): a pergunta da abertura le de novo.
-            val antes = retrato?.prontas
-            retrato = novo
-            if (antes != null && antes != novo.prontas) FilaDeRenovacao.trocasConferidas += 1
-        }
+        runCatching { trocar(RetratoDasOrdens(Api.objeto("ordens.lista", JSONObject().put("inicial", inicial)))) }
     }
 
     /** Sem ir a rede: so o que o livro ja tem (a ordem com cancelamento enviado sai na hora). */
     suspend fun mostrar() {
-        runCatching { retrato = RetratoDasOrdens(Api.objeto("ordens.retrato")) }
+        runCatching { trocar(RetratoDasOrdens(Api.objeto("ordens.retrato"))) }
+    }
+
+    /**
+     * Bug hunt 5: a conta das trocas prontas mudou (a leitura delas terminou): a pergunta da abertura le de novo.
+     * Item 2 de 18/12/2026: a das presas tambem, venha da leitura ou do retrato sem rede (a lista que volta a tela). A janela de
+     * 30 minutos do "Desistir" so se cumpre com o app destravado, e antes a pergunta so era pedida na troca de carteira, na
+     * volta ao app ou com as prontas mudando: quase nunca.
+     */
+    private fun trocar(novo: RetratoDasOrdens) {
+        val antes = retrato
+        retrato = novo
+        if (antes != null && (antes.prontas != novo.prontas || antes.presas != novo.presas)) FilaDeRenovacao.trocasConferidas += 1
     }
 
     fun reler() { pedido++ }

@@ -1300,6 +1300,12 @@ struct TradeReviewFlow: View {
         session.metadata.limitRenewals?.first { $0.orderID == LimitRenewal.replacementPrefix + old.id }?.replacement
     }
 
+    /// Revisao das trocas de 18/12/2026, item 1: a etapa 2 sem o registro da troca (outro caminho o tirou, e pode ter criado a
+    /// ordem nova). Nada foi enviado por esta revisao, e o dono confere antes de criar outra a mao. O mesmo texto do Android.
+    static var replacementRecordLeft: String {
+        String(localized: "Nada foi enviado.") + " " + String(localized: "Confira em Ordens abertas e na Atividade antes de criar outra.")
+    }
+
     /// I3: a tentativa gravada de um registro, para conferir que nada foi anotado entre a conferencia e o envio. "" sem registro
     /// (a anotacao recusa depois: `ReplacementAttemptUnrecorded`).
     static func attemptKey(_ replacement: LimitRenewal.Replacement?) -> String {
@@ -1314,6 +1320,22 @@ struct TradeReviewFlow: View {
     private func checkEarlierAttempts(plan: SigningPlan, engine: any TradeEngine) async -> Bool {
         guard case .limit(let request) = kind, cancelled, let old = item.cancelFirst?.order, !ownAttemptNoted else { return true }
         let stored = storedReplacement(old)
+        // Revisao das trocas de 18/12/2026, item 1 (como o `conferirTentativasAnteriores` do Android): a etapa 2 sem o registro
+        // da troca. Ele e gravado antes de a etapa 1 sair, entao aqui so falta se outro caminho o tirou (a conferencia das trocas
+        // que achou a nova criada ou a antiga executada, o lote, o "Desistir"). Antes isso contava como "nenhuma tentativa
+        // anterior": o dono assinava, nada saia, e o texto mandava montar a ordem de novo, o que a mao criava uma segunda. Agora
+        // para aqui, antes de qualquer assinatura, com o que conferir. Travado, a lista vem vazia e nao quer dizer nada: nada
+        // segue (o `confirm` para tambem).
+        guard stored != nil else {
+            guard session.phase == .unlocked else { return false }
+            earlierChecked = nil
+            refusedTitle = String(localized: "A ordem nova não foi criada")
+            refusedReason = Self.replacementRecordLeft
+            refusedNotes = []
+            refusedOrder = nil
+            stage = .refused
+            return false
+        }
         let key = Self.attemptKey(stored)
         // A mesma tentativa ja provada ausente nesta tela (o plano vencido e montado de novo, por exemplo): vale.
         if earlierChecked == key { return true }
@@ -1615,9 +1637,13 @@ struct TradeReviewFlow: View {
                     // Sem id da ordem nova (o plano), ou sem o registro da troca desta antiga (F1, 18/12/2026: tirado por outra tela,
                     // pelo "Desistir", ou pela conferencia que achou a nova criada): nada foi anotado e nada sai, como o
                     // `.semRegistro` do Android. No "Enviar de novo" a primeira tentativa pode ter saido: o texto do Android para ele.
+                    // Revisao das trocas de 18/12/2026, item 1: com os ids, a recusa so quer dizer que o registro saiu (outro caminho
+                    // pode ter criado a ordem nova): nada de "monte a ordem de novo", e sim o que conferir antes de criar outra.
                     self.error = resending || unsureSigned != nil
                         ? String(localized: "O envio parou antes desta ordem. A retomada confere antes de enviar.")
-                        : String(localized: "Não foi possível identificar a ordem para registrar a tentativa. Nada foi enviado; monte a ordem de novo.")
+                        : attemptedIDs.isEmpty
+                            ? String(localized: "Não foi possível identificar a ordem para registrar a tentativa. Nada foi enviado; monte a ordem de novo.")
+                            : Self.replacementRecordLeft
                 } else {
                     // No "Enviar de novo" a primeira tentativa pode ter saido: ai nao se diz que nada foi enviado.
                     self.error = ([String(localized: "Não foi possível registrar a tentativa neste iPhone. Libere espaço e tente de novo.")]

@@ -1098,6 +1098,22 @@ enum Renovacoes {
     /// I5: a troca presa da carteira escolhida (uma por vez), fora das adiadas e das que a tela do lote cuida. I-f: so a que
     /// ainda esta gravada igual (uma tentativa nova depois da leitura nunca vira "Desistir").
     static func perguntaDaPresa() -> PerguntaDaTroca? {
+        guard let presa = presaDaVez() else { return nil }
+        return PerguntaDaTroca(id: presa.orderID, titulo: Textos.t("A ordem nova não foi confirmada"),
+                               texto: linhaDaTroca(presa) + "\n\n"
+                                   + Textos.t("Faz mais de um dia que a rede não responde se a ordem nova foi criada."),
+                               bloqueia: true, pedeAceite: false)
+    }
+
+    /// Revisao das trocas do Android de 18/12/2026, item 2: quantas trocas presas da carteira escolhida a pergunta do "Desistir"
+    /// mostraria agora (0 ou 1, uma por vez), com as mesmas condicoes dela (`presaDaVez`). Vai no retrato da lista de ordens: a
+    /// janela de 30 minutos das leituras sem resposta so se cumpre com o app destravado, e a pergunta so era pedida na troca
+    /// de carteira, na volta ao app ou quando as prontas mudavam; a lista, que le de 6 em 6 s, pede de novo quando esta conta
+    /// muda. Le a sessao e depois a trava daqui, uma de cada vez (nunca com outra trava na mao).
+    static func presasDaCarteira() -> Int { presaDaVez() == nil ? 0 : 1 }
+
+    /// A troca presa da pergunta (`perguntaDaPresa`), sem montar o texto.
+    private static func presaDaVez() -> LimitRenewal? {
         let metadata = Sessao.shared.metadata
         let dona = metadata.selectedWalletID
         let gravadas = metadata.limitRenewals ?? []
@@ -1110,15 +1126,11 @@ enum Renovacoes {
                     && (registro.replacement.map { cobreJanela(primeiraSemResposta[LimitReplacements.absenceKey($0)], agora: agora) } ?? false)
             }
         }
-        guard let presa = candidatas.first(where: { registro in
+        return candidatas.first(where: { registro in
             gravadas.first { $0.orderID == registro.orderID }.map { gravado in
                 mesmoRegistro(gravado, registro) && gravado.replacement?.presenceUnknown(longerThan: esperaParaDesistir, now: agora) == true
             } ?? false
-        }) else { return nil }
-        return PerguntaDaTroca(id: presa.orderID, titulo: Textos.t("A ordem nova não foi confirmada"),
-                               texto: linhaDaTroca(presa) + "\n\n"
-                                   + Textos.t("Faz mais de um dia que a rede não responde se a ordem nova foi criada."),
-                               bloqueia: true, pedeAceite: false)
+        })
     }
 
     /// Bug hunt 7: um aviso so. Com mais de uma troca que saiu, o resumo, e os cartoes da lista dizem cada uma.

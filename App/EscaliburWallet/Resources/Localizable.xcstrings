@@ -97790,6 +97790,82 @@
         }
       }
     },
+    "Confira em Ordens abertas e na Atividade antes de criar outra." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "راجع الأوامر المفتوحة والنشاط قبل إنشاء أمر آخر."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prüfe Offene Orders und Aktivität, bevor du eine weitere erstellst."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check Open orders and Activity before creating another one."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revisa Órdenes abiertas y Actividad antes de crear otra."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vérifiez Ordres ouverts et Activité avant d’en créer un autre."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "दूसरा बनाने से पहले खुले ऑर्डर और गतिविधि देखें।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Periksa Order terbuka dan Aktivitas sebelum membuat yang lain."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "別の注文を作成する前に、未約定の注文とアクティビティを確認してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "다른 주문을 만들기 전에 미체결 주문과 활동을 확인하세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Başka bir tane oluşturmadan önce Açık emirler ve Etkinlik’i kontrol edin."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy kiểm tra Lệnh đang mở và Hoạt động trước khi tạo lệnh khác."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在创建另一个之前，请先查看未完成订单和活动。"
+          }
+        }
+      }
+    },
     "Confira em Ordens abertas: a ordem antiga pode continuar aberta." : {
       "localizations" : {
         "ar" : {

@@ -925,6 +925,9 @@ final class Ordens: @unchecked Sendable {
         var soltas: [Solta] = []
         /// Bug hunt 5: quantas trocas em curso desta carteira estao prontas (a prova lida).
         var prontas = 0
+        /// Revisao das trocas do Android de 18/12/2026, item 2: quantas trocas presas desta carteira a pergunta do "Desistir"
+        /// mostraria agora (`Renovacoes.presasDaCarteira`): a tela pede a pergunta de novo quando a conta muda.
+        var presas = 0
     }
 
     struct Solta: Encodable {
@@ -1071,6 +1074,8 @@ final class Ordens: @unchecked Sendable {
         retrato.soltas = Self.soltas()
         // Bug hunt 5: as trocas prontas (a prova lida): a tela pergunta de novo quando a conta muda.
         retrato.prontas = Renovacoes.prontasDaCarteira()
+        // Item 2 de 18/12/2026: e as presas, com o "Desistir" ja cabendo. Fora de qualquer trava (a da lista ja saiu acima).
+        retrato.presas = Renovacoes.presasDaCarteira()
         return retrato
     }
 

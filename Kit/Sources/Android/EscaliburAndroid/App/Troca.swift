@@ -1565,6 +1565,12 @@ final class Troca: @unchecked Sendable {
         }
     }
 
+    /// Revisao das trocas do Android de 18/12/2026, item 1: a etapa 2 sem o registro da troca (outro caminho o tirou, e pode ter
+    /// criado a ordem nova). Nada foi enviado por esta revisao, e o dono confere antes de criar outra a mao.
+    private static var registroDaTrocaSaiu: String {
+        Textos.t("Nada foi enviado.") + " " + Textos.t("Confira em Ordens abertas e na Atividade antes de criar outra.")
+    }
+
     /// Auditoria 8 de 18/12/2026, item 3 (como o `checkEarlierAttempts` do iOS e o `LimitRenewalCenter.earlierAttempts`): a etapa
     /// 2 de uma troca cujo registro tem tentativas anteriores (de outra tela, do lote, de um envio que ficou incerto, do app
     /// fechado no meio) so segue com a ausencia delas provada na rede, ANTES de assinar: `.absent` lido pelo menos
@@ -1580,7 +1586,31 @@ final class Troca: @unchecked Sendable {
         // autorizacao confirmar antes do livro, mesmo com a tela dela ja fechada): nada e lido nem montado aqui ate ele terminar.
         if Self.antigasEnviando(exceto: instancia).contains(antiga.lowercased()) { throw SendEngineError.message(LimitReplacements.inProgress) }
         let id = LimitRenewal.replacementPrefix + antiga
-        let gravada = Sessao.shared.metadata.limitRenewals?.first { $0.orderID == id }?.replacement
+        var gravada = Sessao.shared.metadata.limitRenewals?.first { $0.orderID == id }?.replacement
+        // Revisao das trocas do Android de 18/12/2026, item 1: a etapa 2 sem o registro da troca. Ele e gravado antes de a etapa 1
+        // sair, entao aqui so falta se outro caminho o tirou (a pergunta da raiz criou a ordem nova, o lote, o "Desistir", a
+        // leitura das trocas que achou a nova criada ou a antiga executada). Antes isso contava como "nenhuma tentativa anterior":
+        // o plano era montado e assinado, nada saia, e o texto mandava montar a ordem de novo, o que a mao criava uma segunda.
+        // Agora para aqui, antes de qualquer plano ou assinatura, com o que conferir. Travado ou com outra carteira escolhida, a
+        // lista lida vem vazia e nao quer dizer nada: o aviso de voltar para a carteira da ordem (`exigirDona`), e so depois a
+        // leitura de novo.
+        if gravada == nil {
+            try exigirDona(numero)
+            gravada = Sessao.shared.metadata.limitRenewals?.first { $0.orderID == id }?.replacement
+            guard gravada != nil else {
+                trava.withLock {
+                    guard rodada == numero, etapa == .montando else { return }
+                    plano = nil
+                    motivoDaRecusa = Self.registroDaTrocaSaiu
+                    notasDaRecusa = []
+                    ordemRecusada = nil
+                    tituloDaRecusa = Textos.t("A ordem nova não foi criada")
+                    etapa = .recusada
+                }
+                avisar()
+                return false
+            }
+        }
         let chave = gravada.map(LimitReplacements.absenceKey) ?? ""
         let anteriores = gravada?.attemptedOrderIDs ?? []
         let jaConferida = trava.withLock { () -> Bool in
@@ -2636,9 +2666,12 @@ final class Troca: @unchecked Sendable {
             // No reenvio a primeira tentativa pode ja ter saido: "Nada foi enviado" nao vale, e fica o texto de sempre.
             // I4 da auditoria 9: com os ids, o registro da troca que existia na conferencia (ou na anotacao desta revisao) saiu
             // depois dela (outro caminho pode ter criado a ordem nova): nada de "monte a ordem de novo", e sim o que conferir antes.
-            let registroSaiu = !idsTentados.isEmpty && !(trava.withLock { tentativaConferida } ?? "").isEmpty
+            // Revisao das trocas do Android de 18/12/2026, item 1: com os ids, `.semRegistro` so quer dizer que o registro nao esta
+            // la (`anotarTentativa`), e na etapa 2 ele foi gravado antes da etapa 1: saiu. Antes valia so com a tentativa conferida
+            // nao vazia, e o registro que ja faltava na conferencia (a conferida "") caia no "monte a ordem de novo".
+            let registroSaiu = !idsTentados.isEmpty
             let motivo = anotacao == .semRegistro && !reenvio
-                ? (registroSaiu ? Textos.t("Nada foi enviado.") + " " + Textos.t("Confira em Ordens abertas e na Atividade antes de criar outra.")
+                ? (registroSaiu ? Self.registroDaTrocaSaiu
                     : Textos.t("Não foi possível identificar a ordem para registrar a tentativa. Nada foi enviado; monte a ordem de novo."))
                 : Textos.t("O envio parou antes desta ordem. A retomada confere antes de enviar.")
             // O reenvio de um incerto: a primeira tentativa pode ja ter saido (as transacoes, a ordem). Nada sai da fila de
