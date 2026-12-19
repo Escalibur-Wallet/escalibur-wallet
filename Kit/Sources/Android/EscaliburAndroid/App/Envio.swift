@@ -208,6 +208,9 @@ final class Envio: @unchecked Sendable {
         /// M3 (17/12/2026): a carteira deste envio nao esta aberta (outra escolhida, ou travado). A confirmacao nao e lida: a tela
         /// mostra o ultimo estado parado, sem girar.
         var longe = false
+        /// c-218: a troca anterior desta conta sem resposta da rede, em cautela, na tela do valor. Nao segura o envio (so o envio
+        /// sem resposta segura); some quando o registro sai.
+        var avisoSemResposta: String?
         let rodadaDoDesafio: Int
         let parecido: Parecido?
         let outroID: OutroID?
@@ -346,6 +349,9 @@ final class Envio: @unchecked Sendable {
         )
         estado.conferindoFila = conferindoFila
         estado.filaBloqueada = filaBloqueada
+        if etapa == .valor, let conta {
+            estado.avisoSemResposta = EnviosSemResposta.aviso(carteira: wallet.id, rede: chain, endereco: conta.address, acao: .send)
+        }
         estado.longe = Sessao.shared.fase != .unlocked || metadata.selectedWalletID != wallet.id
         return estado
     }
@@ -1285,7 +1291,7 @@ final class Envio: @unchecked Sendable {
             return true
         }
         // Fora da EVM, o envio desta conta que ficou sem resposta da rede (`EnviosSemResposta`): outro por cima dele poderia
-        // pagar duas vezes (pentest de 17/11/2026). c-214: na tela do valor, a conferencia da fila (`conferirFila`, que a tela
+        // pagar duas vezes (pentest de 17/11/2026). c-218: so o envio sem resposta segura; a troca sem resposta e so o aviso. c-214: na tela do valor, a conferencia da fila (`conferirFila`, que a tela
         // chama no ritmo do `QueueWatchPace`) cuida tambem deste aviso: atualiza quanto falta e o apaga quando a conta solta.
         guard let motivo = EnviosSemResposta.motivoDoBloqueio(carteira: wallet.id, rede: rede, endereco: endereco) else { return false }
         trava.withLock {
@@ -2070,8 +2076,18 @@ enum EnviosSemResposta {
     /// Auditoria de 19/12/2026, L3: a troca sem resposta segurando a conta diz que e uma troca (como no iOS). c-214: com o prazo
     /// da transacao gravado (Solana, XRP Ledger, Stellar), o texto diz quanto ela ainda pode entrar e que o app libera sozinho
     /// (`UnsureBlockText`, o mesmo do iOS); a tela que o mostra confere sozinha e o atualiza.
+    /// c-218: so para o ENVIO, e so pelos envios sem resposta (`UnsureSends.holdingSends`): a troca nunca e bloqueada, e a troca
+    /// sem resposta nao segura nada (regra do dono de 19/12/2026). Para ela, o aviso (`aviso`).
     static func motivoDoBloqueio(carteira: UUID, rede: Chain, endereco: String) -> String? {
-        UnsureBlockText.text(UnsureSends.pending(in: Sessao.shared.metadata.unsureSends ?? [], wallet: carteira, chainID: rede.id, address: endereco))
+        UnsureBlockText.text(UnsureSends.holdingSends(in: Sessao.shared.metadata.unsureSends ?? [], wallet: carteira, chainID: rede.id, address: endereco))
+    }
+
+    /// c-218: o aviso em cautela, que nao bloqueia nada, quando a conta tem uma troca ou um envio sem resposta que ainda pode
+    /// entrar (`UnsureWarningText`, o mesmo do iOS): na troca, por qualquer registro; no envio, so pelos de troca.
+    static func aviso(carteira: UUID, rede: Chain, endereco: String, acao: UnsureWarningText.Action, agora: Date = Date()) -> String? {
+        guard UnsureSends.applies(to: rede) else { return nil }
+        return UnsureWarningText.text(UnsureSends.pending(in: Sessao.shared.metadata.unsureSends ?? [], wallet: carteira, chainID: rede.id, address: endereco),
+                                      action: acao, now: agora)
     }
 
     /// Pergunta a rede por cada envio sem resposta da carteira (ou so os de uma conta) e aplica a regra

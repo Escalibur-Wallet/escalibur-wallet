@@ -688,6 +688,12 @@ public enum UnsureSends {
         list.filter { $0.wallet == wallet && $0.chainID == chainID && $0.address == address && blocks($0) }
     }
 
+    /// c-218: os que seguram o proximo ENVIO da conta: so os envios. A troca sem resposta nunca segura nada (nem outra troca,
+    /// nem um envio): regra do dono de 19/12/2026, "troca nunca e bloqueada"; ela vira um aviso (`UnsureWarningText`).
+    public static func holdingSends(in list: [UnsureSend], wallet: UUID, chainID: String, address: String) -> [UnsureSend] {
+        pending(in: list, wallet: wallet, chainID: chainID, address: address).filter { $0.bought == nil }
+    }
+
     /// O registro so existe fora da EVM: la a fila de nonces segura a conta, com a regra dela.
     public static func applies(to chain: Chain) -> Bool { chain.family != .evm }
 
@@ -705,22 +711,20 @@ public enum UnsureSends {
     }
 }
 
-/// O texto da tela quando um envio ou uma troca sem resposta segura a conta (c-214), o mesmo no iOS e no Android. Com o prazo
-/// gravado (`UnsureBound`), diz a verdade de agora: a transacao ainda pode entrar por mais uns minutos, e o app libera sozinho
-/// quando a rede confirmar ou o prazo passar. O registro sem prazo (os de antes, as outras redes) segue com o texto de antes,
-/// que e o que vale para ele.
+/// O texto da tela quando um envio sem resposta segura o proximo envio da conta (c-214), o mesmo no iOS e no Android. Com o
+/// prazo gravado (`UnsureBound`), diz a verdade de agora: a transacao ainda pode entrar por mais uns minutos, e o app libera
+/// sozinho quando a rede confirmar ou o prazo passar. O registro sem prazo (os de antes, as outras redes) segue com o texto de
+/// antes, que e o que vale para ele. c-218: so o envio segura (`UnsureSends.holdingSends`); a troca nunca, e os textos do
+/// bloqueio da troca sairam.
 public enum UnsureBlockText {
     /// c-215: por quanto tempo a tela confere sozinha com o aviso aberto (no ritmo do `QueueWatchPace`). Depois disso o aviso
     /// fica, e a proxima tentativa do dono confere de novo: a tela esquecida aberta nao pergunta a rede para sempre.
     public static let watchLimit: TimeInterval = 3_600
 
-    /// A primeira frase, a mesma em todo texto deste bloqueio: a tela reconhece o aviso por ela (`isBlockText`).
+    /// A primeira frase, a mesma em todo texto deste bloqueio: a tela reconhece o aviso por ela (`isBlockText`). A da troca e a
+    /// primeira frase do aviso (`UnsureWarningText`) do registro sem prazo.
     static var swapLead: String { kitText("Uma troca anterior desta conta ficou sem resposta da rede.") }
     static var sendLead: String { kitText("Um envio anterior desta conta ficou sem resposta da rede.") }
-
-    static var legacySwap: String {
-        kitText("Uma troca anterior desta conta ficou sem resposta da rede, e ainda não dá para saber se ela saiu. Para você não trocar duas vezes, a próxima troca ou envio espera a rede dizer o que houve com ela. Se a rede responder que não conhece essa troca, o app libera 30 minutos depois. Ela aparece em Pendentes, na Atividade.")
-    }
 
     static var legacySend: String {
         kitText("Um envio anterior desta conta ficou sem resposta da rede, e ainda não dá para saber se ele saiu. Para você não pagar duas vezes, o próximo envio espera a rede dizer o que houve com ele. Se a rede responder que não conhece esse envio, o app libera 30 minutos depois. Ele aparece em Pendentes, na Atividade.")
@@ -736,33 +740,70 @@ public enum UnsureBlockText {
         return max(1, Int((left / 60).rounded(.up)))
     }
 
-    /// O texto para os registros que seguram a conta (`UnsureSends.pending`), ou nil sem nenhum.
+    /// O texto para os envios que seguram o proximo envio (`UnsureSends.holdingSends`), ou nil sem nenhum. c-218: os registros
+    /// de troca nao entram (passados por engano, sao ignorados): troca nunca segura.
     public static func text(_ pending: [UnsureSend], now: Date = Date()) -> String? {
-        guard !pending.isEmpty else { return nil }
-        let swap = pending.contains { $0.bought != nil }
+        let sends = pending.filter { $0.bought == nil }
+        guard !sends.isEmpty else { return nil }
         // Algum sem prazo: a regra de antes vale para ele, e o texto de antes e o verdadeiro.
-        guard pending.allSatisfy({ $0.bound != nil }) else { return swap ? legacySwap : legacySend }
+        guard sends.allSatisfy({ $0.bound != nil }) else { return legacySend }
         let tail: String
-        switch (minutesLeft(pending, now: now), swap) {
-        case (1?, true):
-            tail = kitText("Ela ainda pode entrar por cerca de 1 minuto; assim que a rede confirmar ou esse prazo passar, o app libera sozinho.")
-        case (let minutes?, true):
-            tail = kitText("Ela ainda pode entrar por cerca de \(minutes) minutos; assim que a rede confirmar ou esse prazo passar, o app libera sozinho.")
-        case (nil, true):
-            tail = kitText("O prazo para ela entrar já deve ter passado. O app está conferindo na rede e libera sozinho assim que a rede responder.")
-        case (1?, false):
+        switch minutesLeft(sends, now: now) {
+        case 1?:
             tail = kitText("Ele ainda pode entrar por cerca de 1 minuto; assim que a rede confirmar ou esse prazo passar, o app libera sozinho.")
-        case (let minutes?, false):
+        case let minutes?:
             tail = kitText("Ele ainda pode entrar por cerca de \(minutes) minutos; assim que a rede confirmar ou esse prazo passar, o app libera sozinho.")
-        case (nil, false):
+        case nil:
             tail = kitText("O prazo para ele entrar já deve ter passado. O app está conferindo na rede e libera sozinho assim que a rede responder.")
         }
-        return (swap ? swapLead : sendLead) + " " + tail
+        return sendLead + " " + tail
     }
 
     /// O texto e um aviso deste bloqueio (o de agora ou o de antes): a tela que o mostra confere sozinha e o troca ou apaga.
     public static func isBlockText(_ text: String) -> Bool {
-        text.hasPrefix(swapLead) || text.hasPrefix(sendLead) || text == legacySwap || text == legacySend
+        text.hasPrefix(sendLead) || text == legacySend
+    }
+}
+
+/// c-218: o aviso, que nao bloqueia nada nem pede marca, quando a conta tem uma troca ou um envio sem resposta da rede que ainda
+/// pode entrar (regra do dono de 19/12/2026: "troca nunca e bloqueada"). Na troca, qualquer registro da conta; no envio, so os
+/// de troca (o de envio segura o envio, `UnsureBlockText`). O mesmo no iOS e no Android; a tela o mostra em cautela, e ele some
+/// quando o registro sai.
+public enum UnsureWarningText {
+    /// O que o dono vai fazer agora.
+    public enum Action: Sendable { case swap, send }
+
+    public static func text(_ pending: [UnsureSend], action: Action, now: Date = Date()) -> String? {
+        let records = action == .send ? pending.filter { $0.bought != nil } : pending
+        guard !records.isEmpty else { return nil }
+        let swap = records.contains { $0.bought != nil }
+        let first: String
+        if records.allSatisfy({ $0.bound != nil }) {
+            switch (UnsureBlockText.minutesLeft(records, now: now), swap) {
+            case (1?, true):
+                first = kitText("Uma troca anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de 1 minuto.")
+            case (let minutes?, true):
+                first = kitText("Uma troca anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de \(minutes) minutos.")
+            case (nil, true):
+                first = UnsureBlockText.swapLead + " " + kitText("O app ainda está conferindo se ela entrou.")
+            case (1?, false):
+                first = kitText("Um envio anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de 1 minuto.")
+            case (let minutes?, false):
+                first = kitText("Um envio anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de \(minutes) minutos.")
+            case (nil, false):
+                first = UnsureBlockText.sendLead + " " + kitText("O app ainda está conferindo se ele entrou.")
+            }
+        } else {
+            // Sem prazo gravado (os registros de antes): o mesmo, sem o tempo.
+            first = swap ? UnsureBlockText.swapLead : UnsureBlockText.sendLead
+        }
+        let consequence: String
+        switch (action, swap) {
+        case (.swap, true): consequence = kitText("Se você trocar de novo agora, as duas podem ser executadas.")
+        case (.swap, false): consequence = kitText("Se você trocar agora, o envio e a troca podem ser executados.")
+        case (.send, _): consequence = kitText("Se você enviar agora, a troca e o envio podem ser executados.")
+        }
+        return first + " " + consequence
     }
 }
 

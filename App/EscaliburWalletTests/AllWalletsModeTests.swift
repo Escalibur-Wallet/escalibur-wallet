@@ -1436,3 +1436,67 @@ struct EditStep2AuditTests {
         #expect(book.cancelTransactions["o2"]?.transaction == tx)
     }
 }
+
+/// c-218, regra do dono de 19/12/2026: a troca nunca e bloqueada por uma troca ou um envio anterior sem resposta da rede. O
+/// registro continua (Pendentes, a poda pela prova do prazo); o efeito dele na troca e so o aviso em cautela.
+@MainActor
+@Suite(.serialized)
+struct UnsureSwapWarningTests {
+    static func session(_ records: [UnsureSend]) -> (AppSession, WalletMeta) {
+        let wallet = AllWalletsModeTests.wallet("Principal")
+        let session = AllWalletsModeTests.session([wallet])
+        session.metadata.unsureSends = records
+        return (session, wallet)
+    }
+
+    static func record(_ wallet: UUID, hash: String, swap: Bool, now: Date) -> UnsureSend {
+        let xrp = Asset.native(.xrpl)
+        return UnsureSend(wallet: wallet, chainID: "xrpl", address: "rDono", hash: hash, sentAt: now, asset: xrp, amount: 1, recipient: nil,
+                          bought: swap ? xrp : nil,
+                          bound: UnsureBound(kind: .xrplLedger, last: 9, knownSince: now, expectedBy: now.addingTimeInterval(170)))
+    }
+
+    @Test("(a) Com uma troca sem resposta, a troca e o envio nao tem motivo de bloqueio; so o aviso")
+    func swapRecordBlocksNothing() {
+        let now = Date()
+        let (session, wallet) = Self.session([])
+        session.metadata.unsureSends = [Self.record(wallet.id, hash: "A1", swap: true, now: now)]
+        // A montagem e a assinatura da troca nao leem mais o motivo; o do envio nao ve a troca.
+        #expect(UnsureSendLedger.blockedReason(session, wallet: wallet.id, chain: .xrpl, address: "rDono") == nil)
+        let swapWarning = UnsureSendLedger.warning(session, wallet: wallet.id, chain: .xrpl, address: "rDono", action: .swap, now: now)
+        #expect(swapWarning?.hasPrefix("Uma troca anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de 3 minutos.") == true)
+        #expect(swapWarning?.hasSuffix("Se você trocar de novo agora, as duas podem ser executadas.") == true)
+        let sendWarning = UnsureSendLedger.warning(session, wallet: wallet.id, chain: .xrpl, address: "rDono", action: .send, now: now)
+        #expect(sendWarning?.hasSuffix("Se você enviar agora, a troca e o envio podem ser executados.") == true)
+        // O registro continua em Pendentes.
+        #expect(UnsureSendLedger.entries(session, wallet: wallet.id).count == 1)
+        // Na EVM nao ha registro, nem aviso.
+        #expect(UnsureSendLedger.warning(session, wallet: wallet.id, chain: .ethereum, address: "rDono", action: .swap) == nil)
+    }
+
+    @Test("(c) O envio sem resposta segura o envio, e na troca e so aviso")
+    func sendRecordHoldsOnlySends() {
+        let now = Date()
+        let (session, wallet) = Self.session([])
+        session.metadata.unsureSends = [Self.record(wallet.id, hash: "B1", swap: false, now: now)]
+        #expect(UnsureSendLedger.blockedReason(session, wallet: wallet.id, chain: .xrpl, address: "rDono")?
+            .hasPrefix("Um envio anterior desta conta ficou sem resposta da rede.") == true)
+        #expect(UnsureSendLedger.warning(session, wallet: wallet.id, chain: .xrpl, address: "rDono", action: .swap, now: now)?
+            .hasSuffix("Se você trocar agora, o envio e a troca podem ser executados.") == true)
+        // No envio, o envio sem resposta nao vira aviso: ja e o motivo do bloqueio.
+        #expect(UnsureSendLedger.warning(session, wallet: wallet.id, chain: .xrpl, address: "rDono", action: .send, now: now) == nil)
+    }
+
+    @Test("(d) O aviso aparece e some com o registro, sem nunca virar motivo de bloqueio da troca")
+    func warningComesAndGoes() {
+        let now = Date()
+        let (session, wallet) = Self.session([])
+        #expect(UnsureSendLedger.warning(session, wallet: wallet.id, chain: .xrpl, address: "rDono", action: .swap) == nil)
+        let record = Self.record(wallet.id, hash: "C1", swap: true, now: now)
+        #expect(UnsureSendLedger.record(session, record))
+        #expect(UnsureSendLedger.warning(session, wallet: wallet.id, chain: .xrpl, address: "rDono", action: .swap, now: now) != nil)
+        #expect(UnsureSendLedger.blockedReason(session, wallet: wallet.id, chain: .xrpl, address: "rDono") == nil)
+        UnsureSendLedger.remove(session, hash: record.hash, wallet: wallet.id, chainID: "xrpl")
+        #expect(UnsureSendLedger.warning(session, wallet: wallet.id, chain: .xrpl, address: "rDono", action: .swap) == nil)
+    }
+}

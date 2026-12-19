@@ -360,21 +360,18 @@ struct UnsureBoundTests {
         #expect(list.count == 1 && list[0].bound == bound && list[0].sentAt == resent.sentAt)
     }
 
-    @Test("O texto diz quanto falta, sem 30 minutos; sem prazo gravado, o texto de antes; a tela o reconhece")
+    @Test("O texto do envio segurado diz quanto falta, sem 30 minutos; sem prazo gravado, o texto de antes; a tela o reconhece")
     func blockText() throws {
         let now = Date(timeIntervalSince1970: 10_000)
         func bound(_ left: TimeInterval) -> UnsureBound {
             UnsureBound(kind: .xrplLedger, last: 1, knownSince: now, expectedBy: now.addingTimeInterval(left))
         }
         let xrp = Asset.native(.xrpl)
-        let swap = record(.xrpl, hash: "a", bound: bound(50), asset: xrp, bought: xrp)
         let send = record(.xrpl, hash: "b", bound: bound(170), asset: xrp)
-        let one = try #require(UnsureBlockText.text([swap], now: now))
-        #expect(one == "Uma troca anterior desta conta ficou sem resposta da rede. Ela ainda pode entrar por cerca de 1 minuto; assim que a rede confirmar ou esse prazo passar, o app libera sozinho.")
+        let one = try #require(UnsureBlockText.text([record(.xrpl, hash: "d", bound: bound(50), asset: xrp)], now: now))
+        #expect(one == "Um envio anterior desta conta ficou sem resposta da rede. Ele ainda pode entrar por cerca de 1 minuto; assim que a rede confirmar ou esse prazo passar, o app libera sozinho.")
         let three = try #require(UnsureBlockText.text([send], now: now))
         #expect(three == "Um envio anterior desta conta ficou sem resposta da rede. Ele ainda pode entrar por cerca de 3 minutos; assim que a rede confirmar ou esse prazo passar, o app libera sozinho.")
-        // A troca e o envio juntos: o texto da troca, com o prazo mais longo.
-        #expect(UnsureBlockText.text([swap, send], now: now)?.contains("cerca de 3 minutos") == true)
         // A estimativa passou e a prova ainda nao fechou: sem numero, e sem prometer o que nao sabe.
         let passed = try #require(UnsureBlockText.text([send], now: now.addingTimeInterval(600)))
         #expect(passed == "Um envio anterior desta conta ficou sem resposta da rede. O prazo para ele entrar já deve ter passado. O app está conferindo na rede e libera sozinho assim que a rede responder.")
@@ -384,6 +381,91 @@ struct UnsureBoundTests {
         #expect(legacy.contains("30 minutos") && UnsureBlockText.isBlockText(legacy))
         #expect(UnsureBlockText.text([], now: now) == nil)
         #expect(!UnsureBlockText.isBlockText("Não foi possível preparar o envio."))
+    }
+
+    // MARK: c-218: a troca nunca e bloqueada
+
+    @Test("c-218: a troca sem resposta nao segura nada: nem a troca, nem o envio; o envio sem resposta segura so o envio")
+    func swapNeverBlocked() throws {
+        let now = Date(timeIntervalSince1970: 10_000)
+        let xrp = Asset.native(.xrpl)
+        let bound = UnsureBound(kind: .xrplLedger, last: 1, knownSince: now, expectedBy: now.addingTimeInterval(170))
+        let swap = record(.xrpl, hash: "a", bound: bound, asset: xrp, bought: xrp)
+        let send = record(.xrpl, hash: "b", bound: bound, asset: xrp)
+        let other = UUID()
+        let foreign = UnsureSend(wallet: other, chainID: "xrpl", address: "dono", hash: "c", sentAt: now, asset: xrp, amount: 1, recipient: nil)
+        // (a) A troca: a montagem e a assinatura nao tem mais motivo nenhum do registro (o iOS e o Android chamavam
+        // `blockedReason` / `motivoDoBloqueio`, que agora so le os envios); com uma troca sem resposta, nada segura.
+        let swapsOnly = UnsureSends.holdingSends(in: [swap, foreign], wallet: wallet, chainID: "xrpl", address: "dono")
+        #expect(swapsOnly.isEmpty && UnsureBlockText.text(swapsOnly, now: now) == nil)
+        // Mesmo se a lista com a troca chegar inteira ao texto do bloqueio, a troca nao vira motivo.
+        #expect(UnsureBlockText.text([swap], now: now) == nil)
+        // (c) O envio segue segurado pelo envio sem resposta, e so por ele.
+        let both = UnsureSends.holdingSends(in: [swap, send], wallet: wallet, chainID: "xrpl", address: "dono")
+        #expect(both == [send])
+        #expect(UnsureBlockText.text(both, now: now)?.hasPrefix("Um envio anterior desta conta ficou sem resposta da rede.") == true)
+        // O registro da troca continua existindo e aparecendo em Pendentes (so o efeito de bloqueio sai).
+        #expect(UnsureSends.pending(in: [swap], wallet: wallet, chainID: "xrpl", address: "dono") == [swap] && UnsureSends.shown(swap))
+    }
+
+    @Test("c-218: o aviso em cautela, com a variante certa: troca, envio, tempo, prazo passado e registro sem prazo")
+    func warningText() throws {
+        let now = Date(timeIntervalSince1970: 10_000)
+        func bound(_ left: TimeInterval) -> UnsureBound {
+            UnsureBound(kind: .solanaBlockHeight, last: 1, blockhash: "x", knownSince: now, expectedBy: now.addingTimeInterval(left))
+        }
+        let sol = F.sol
+        let swap = record(.solana, hash: "a", bound: bound(170), asset: sol, bought: sol)
+        let send = record(.solana, hash: "b", bound: bound(50), asset: sol)
+        // (b) Na troca, com uma troca sem resposta.
+        #expect(UnsureWarningText.text([swap], action: .swap, now: now)
+            == "Uma troca anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de 3 minutos. Se você trocar de novo agora, as duas podem ser executadas.")
+        #expect(UnsureWarningText.text([record(.solana, hash: "e", bound: bound(30), asset: sol, bought: sol)], action: .swap, now: now)
+            == "Uma troca anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de 1 minuto. Se você trocar de novo agora, as duas podem ser executadas.")
+        // Na troca, com um envio sem resposta.
+        #expect(UnsureWarningText.text([send], action: .swap, now: now)
+            == "Um envio anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de 1 minuto. Se você trocar agora, o envio e a troca podem ser executados.")
+        #expect(UnsureWarningText.text([record(.solana, hash: "f", bound: bound(400), asset: sol)], action: .swap, now: now)
+            == "Um envio anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de 7 minutos. Se você trocar agora, o envio e a troca podem ser executados.")
+        // A estimativa passou: sem numero.
+        #expect(UnsureWarningText.text([swap], action: .swap, now: now.addingTimeInterval(600))
+            == "Uma troca anterior desta conta ficou sem resposta da rede. O app ainda está conferindo se ela entrou. Se você trocar de novo agora, as duas podem ser executadas.")
+        #expect(UnsureWarningText.text([send], action: .swap, now: now.addingTimeInterval(600))
+            == "Um envio anterior desta conta ficou sem resposta da rede. O app ainda está conferindo se ele entrou. Se você trocar agora, o envio e a troca podem ser executados.")
+        // Sem prazo gravado: o mesmo, sem o tempo.
+        #expect(UnsureWarningText.text([record(.solana, hash: "g", bound: nil, asset: sol, bought: sol)], action: .swap, now: now)
+            == "Uma troca anterior desta conta ficou sem resposta da rede. Se você trocar de novo agora, as duas podem ser executadas.")
+        // A troca e o envio juntos: o da troca, com o prazo mais longo.
+        #expect(UnsureWarningText.text([swap, send], action: .swap, now: now)?.contains("cerca de 3 minutos. Se você trocar de novo agora") == true)
+        // No envio, so a troca sem resposta avisa (o envio sem resposta segura o envio, com o texto dele).
+        #expect(UnsureWarningText.text([swap, send], action: .send, now: now)
+            == "Uma troca anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de 3 minutos. Se você enviar agora, a troca e o envio podem ser executados.")
+        #expect(UnsureWarningText.text([send], action: .send, now: now) == nil)
+        #expect(UnsureWarningText.text([], action: .swap, now: now) == nil)
+        // O aviso nao e texto de bloqueio: a tela nunca o trata como motivo.
+        for text in [UnsureWarningText.text([swap], action: .swap, now: now), UnsureWarningText.text([send], action: .swap, now: now)] {
+            #expect(text.map(UnsureBlockText.isBlockText) == false)
+        }
+    }
+
+    @Test("c-218: o aviso fica fora do plano: aparecer e sumir nao muda a revisao, e os aceites ficam")
+    func warningOutsidePlan() async throws {
+        let engine = XRPLSendEngine(reader: N.reader(try N.fake()))
+        let request = SendRequest(walletID: wallet, chain: .xrpl, asset: .native(.xrpl), account: TestAccounts.xrpl, destination: N.plain, tag: nil,
+                                  amount: 1_000_000, sendAll: false, feeLevel: .normal, utxoUsage: nil)
+        let plan = try await engine.plan(request)
+        let shown = plan.review
+        let now = Date()
+        let bound = UnsureBound(kind: .xrplLedger, last: 1, knownSince: now, expectedBy: now.addingTimeInterval(120))
+        let swap = record(.xrpl, hash: "a", bound: bound, asset: .native(.xrpl), bought: .native(.xrpl))
+        // (d) O aviso aparece (o registro entra) e some (o registro sai): ele e lido do registro, nunca do plano. A revisao
+        // montada de novo com o registro dentro ou fora e a mesma, e "os aceites ficam" (`keepsAcknowledgements`) nos dois sentidos.
+        let appeared = UnsureWarningText.text([swap], action: .swap, now: now)
+        let gone = UnsureWarningText.text([], action: .swap, now: now)
+        #expect(appeared != nil && gone == nil)
+        let again = try await engine.plan(request).review
+        #expect(again.keepsAcknowledgements(of: shown) && shown.keepsAcknowledgements(of: again))
+        #expect(!shown.warnings.contains { String(describing: $0).contains("sem resposta") })
     }
 
     @Test("A EVM nao grava registro nem prazo; a recusa provada (M1) e o \"falhou\" com prova soltam na hora, como antes")

@@ -567,6 +567,17 @@ struct TradeReviewFlow: View {
                     ForEach(Array(plan.review.warnings.filter(\.shownInReview).enumerated()), id: \.offset) { _, warning in
                         Banner(kind: Self.isSevereGap(warning) ? .failure : .caution, title: warningText(warning, plan: plan)).padding(.top, Space.sm)
                     }
+                    // c-218: a troca ou o envio anterior desta conta sem resposta da rede, dito em cautela. Nao e aceite, nao desliga o
+                    // botao e fica fora do plano (nao mexe na igualdade da revisao nem nos aceites); some quando o registro sai.
+                    if isSwap, let wallet = session.selectedWallet, let account = wallet.account(item.chain) {
+                        TimelineView(.periodic(from: .now, by: 20)) { context in
+                            if let warning = UnsureSendLedger.warning(session, wallet: wallet.id, chain: item.chain, address: account.address,
+                                                                      action: .swap, now: context.date) {
+                                Banner(kind: .caution, title: warning).padding(.top, Space.sm)
+                                    .accessibilityIdentifier("troca-aviso-sem-resposta")
+                            }
+                        }
+                    }
                 }
                 if signsOnCold { ColdSignerCard(trade: true).padding(.top, Space.lg) }
                 if let error { Banner(kind: .failure, title: error).padding(.top, Space.md) }
@@ -950,16 +961,11 @@ struct TradeReviewFlow: View {
             planFailed(reason)
             return
         }
-        // Fora da EVM, a troca ou o envio desta conta que ficou sem resposta da rede (`UnsureSendLedger`, a regra do envio do
-        // pentest de 17/11/2026): outra troca por cima dela poderia trocar duas vezes. Na Solana a primeira vale ate o blockhash
-        // vencer; no XRP Ledger e na Stellar o numero da conta ja andou quando ela entrou, e a segunda entra tambem (caca de bugs
-        // de 19/12/2026). Podado antes: o que a rede ja respondeu solta a conta aqui.
+        // Fora da EVM, a troca ou o envio desta conta que ficou sem resposta da rede (`UnsureSendLedger`). c-218, regra do dono de
+        // 19/12/2026: a troca nunca e bloqueada por ele. Podado antes, para o aviso da revisao (`unsureWarning`, em cautela, que
+        // nao segura nada) dizer o de agora.
         if isSwap, UnsureSends.applies(to: chain) {
             await UnsureSendLedger.prune(session, wallet: walletID, chain: chain, address: account.address)
-            if let reason = UnsureSendLedger.blockedReason(session, wallet: walletID, chain: chain, address: account.address) {
-                planFailed(reason)
-                return
-            }
         }
         do {
             let built: SigningPlan
@@ -1325,12 +1331,6 @@ struct TradeReviewFlow: View {
         if let wallet = session.selectedWallet, let account = wallet.account(item.chain),
            let reason = NonceQueue.blockedReason(session, wallet: wallet.id, chain: item.chain, address: account.address, asset: soldAsset,
                                                  usesNonce: plan.transactions.contains { $0 is EVMTransaction }) {
-            error = reason
-            return
-        }
-        // Fora da EVM, o mesmo para a troca ou o envio sem resposta gravado depois da revisao (outra tela, o Enviar).
-        if isSwap, let wallet = session.selectedWallet, let account = wallet.account(item.chain),
-           let reason = UnsureSendLedger.blockedReason(session, wallet: wallet.id, chain: item.chain, address: account.address) {
             error = reason
             return
         }

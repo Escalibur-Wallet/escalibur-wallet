@@ -85,6 +85,8 @@ class RetratoDoEnvio(json: JSONObject) {
     val filaBloqueada: Boolean = e.optBoolean("filaBloqueada")
     /** M3 (17/12/2026): a carteira deste envio nao esta aberta. O nucleo nao le a confirmacao; a tela fica parada no ultimo estado. */
     val longe: Boolean = e.optBoolean("longe")
+    /** c-218: a troca anterior desta conta sem resposta da rede, em cautela; nao segura o envio. */
+    val avisoSemResposta: String? = e.opcional("avisoSemResposta")
     /** Sobe a cada validacao: os campos dos desafios zeram junto com o nucleo. */
     val rodadaDoDesafio: Int = e.optInt("rodadaDoDesafio")
 

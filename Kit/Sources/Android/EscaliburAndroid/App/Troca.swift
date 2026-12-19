@@ -333,6 +333,8 @@ final class Troca: @unchecked Sendable {
     private var escolhido: (provedor: String, par: String)?
     /// O plano que nao saiu: o erro volta para o formulario.
     private var erroDoPlano: String?
+    /// c-218: a vigia do aviso da troca sem resposta que esta rodando (carteira, rede e conta), para nao abrir outra.
+    private var vigiaDoAviso: String?
 
     // Ordem limite
     private var textoDoPreco = ""
@@ -1880,23 +1882,12 @@ final class Troca: @unchecked Sendable {
             if voltou { vigiarFila(motivo, carteira: carteira.id, rede: rede, endereco: conta.address, ativo: operacao.vendido) }
             return
         }
-        // Fora da EVM, a troca ou o envio desta conta que ficou sem resposta da rede (`EnviosSemResposta`, a regra do envio do
-        // pentest de 17/11/2026, como no iOS): outra troca por cima dela poderia trocar duas vezes. Na Solana a primeira vale ate
-        // o blockhash vencer; no XRP Ledger e na Stellar o numero da conta ja andou quando ela entrou, e a segunda entra tambem
-        // (caca de bugs de 19/12/2026). Podado antes: o que a rede ja respondeu solta a conta aqui.
+        // Fora da EVM, a troca ou o envio desta conta que ficou sem resposta da rede (`EnviosSemResposta`). c-218, regra do dono
+        // de 19/12/2026: a troca nunca e bloqueada por ele (como no iOS). Podado antes, para o aviso da revisao
+        // (`avisoSemResposta`, em cautela, que nao segura nada) dizer o de agora.
         if case .troca = operacao, UnsureSends.applies(to: rede) {
             await EnviosSemResposta.podar(carteira: carteira.id, rede: rede, endereco: conta.address)
             guard donaAberta(numero) else { return }
-            if let motivo = EnviosSemResposta.motivoDoBloqueio(carteira: carteira.id, rede: rede, endereco: conta.address) {
-                let voltou = trava.withLock { () -> Bool in
-                    guard rodada == numero, etapa == .montando else { return false }
-                    falhou(motivo)
-                    return erroDoPlano == motivo
-                }
-                // c-214: o formulario confere sozinho e troca ou apaga o aviso (como o `watchUnsureNotice` do iOS).
-                if voltou { vigiarSemResposta(motivo, carteira: carteira.id, rede: rede, endereco: conta.address) }
-                return
-            }
         }
         do {
             let novo: SigningPlan
@@ -2213,31 +2204,40 @@ final class Troca: @unchecked Sendable {
         }
     }
 
-    /// c-214: com o aviso da troca ou do envio sem resposta no formulario, confere de novo no ritmo da fila (`QueueWatchPace`:
-    /// 10 s nos dois primeiros minutos, 30 s depois, por ate uma hora), troca o texto pelo de agora (quanto falta) e o apaga
-    /// quando a rede prova que a transacao nao entra mais, ou confirma. Para quando o aviso sai da tela (o dono mexeu, outro
-    /// erro) ou a carteira muda.
-    private func vigiarSemResposta(_ mostrado: String, carteira: UUID, rede: Chain, endereco: String) {
-        guard let vez = Sessao.shared.vez(de: carteira) else { return }
+    /// c-218: o aviso em cautela da troca ou do envio anterior desta conta sem resposta da rede, no formulario e na revisao da
+    /// troca (`EnviosSemResposta.aviso`, o mesmo do iOS). Nao bloqueia nada e fica fora do plano. Chamar com a trava.
+    private var avisoSemResposta: String? {
+        guard modo == .agora, let chain, let conta = carteira?.account(chain) else { return nil }
+        guard let aviso = EnviosSemResposta.aviso(carteira: carteira?.id ?? UUID(), rede: chain, endereco: conta.address, acao: .swap) else {
+            return nil
+        }
+        vigiarAvisoSemResposta(rede: chain, endereco: conta.address)
+        return aviso
+    }
+
+    /// A vigia do aviso: com ele na tela, confere de novo no ritmo da fila (`QueueWatchPace`: 10 s nos dois primeiros minutos,
+    /// 30 s depois), por ate uma hora (`UnsureBlockText.watchLimit`), para o aviso trocar o tempo e sumir quando o registro sai
+    /// (como o `watchUnsureWarning` do iOS). Uma por carteira, rede e conta. Nunca mexe no botao. Chamar com a trava.
+    private func vigiarAvisoSemResposta(rede: Chain, endereco: String) {
+        guard let carteira = carteira?.id else { return }
+        let chave = "\(carteira.uuidString)|\(rede.id)|\(endereco)"
+        guard vigiaDoAviso != chave, let vez = Sessao.shared.vez(de: carteira) else { return }
+        vigiaDoAviso = chave
         Task { [weak self] in
-            var mostrado = mostrado
             let inicio = Date()
+            defer { self?.trava.withLock { if self?.vigiaDoAviso == chave { self?.vigiaDoAviso = nil } } }
             while Date().timeIntervalSince(inicio) < UnsureBlockText.watchLimit {
-                let segundos = QueueWatchPace.seconds(elapsed: Date().timeIntervalSince(inicio))
-                try? await Task.sleep(nanoseconds: UInt64(segundos) * 1_000_000_000)
-                guard let self, Sessao.shared.aindaNa(vez), self.trava.withLock({ self.etapa == .formulario && self.erroDoPlano == mostrado })
-                else { return }
+                try? await Task.sleep(nanoseconds: UInt64(QueueWatchPace.seconds(elapsed: Date().timeIntervalSince(inicio))) * 1_000_000_000)
+                guard let self, Sessao.shared.aindaNa(vez) else { return }
+                let segue = self.trava.withLock { () -> Bool in
+                    guard self.vigiaDoAviso == chave, self.modo == .agora, self.chain?.id == rede.id else { return false }
+                    return [.formulario, .revisao].contains(self.etapa)
+                }
+                guard segue else { return }
+                guard EnviosSemResposta.aviso(carteira: carteira, rede: rede, endereco: endereco, acao: .swap) != nil else { self.avisar(); return }
                 await EnviosSemResposta.podar(carteira: carteira, rede: rede, endereco: endereco, vez: vez)
                 guard Sessao.shared.aindaNa(vez) else { return }
-                let agora = EnviosSemResposta.motivoDoBloqueio(carteira: carteira, rede: rede, endereco: endereco)
-                let segue = self.trava.withLock { () -> Bool in
-                    guard self.erroDoPlano == mostrado else { return false }
-                    self.erroDoPlano = agora
-                    return agora != nil
-                }
-                if agora != mostrado { self.avisar() }
-                guard segue, let agora else { return }
-                mostrado = agora
+                self.avisar()
             }
         }
     }
@@ -2524,13 +2524,6 @@ final class Troca: @unchecked Sendable {
         if let conta = dona?.account(plano.chain),
            let motivo = FilaDeNonces.motivoDoBloqueio(carteira: plano.walletID, rede: plano.chain, endereco: conta.address, ativo: vendido,
                                                       usaNonce: plano.transactions.contains { $0 is EVMTransaction }) {
-            credencial.zerar()
-            trava.withLock { erroDaRevisao = motivo }
-            return
-        }
-        // Fora da EVM, o mesmo para a troca ou o envio sem resposta gravado depois da revisao (outra tela, o Enviar), como no iOS.
-        if troca, let conta = dona?.account(plano.chain),
-           let motivo = EnviosSemResposta.motivoDoBloqueio(carteira: plano.walletID, rede: plano.chain, endereco: conta.address) {
             credencial.zerar()
             trava.withLock { erroDaRevisao = motivo }
             return
@@ -4301,6 +4294,9 @@ final class Troca: @unchecked Sendable {
         let limite: Limite?
         let erro: String?
         let erroDoPlano: String?
+        /// c-218: a troca ou o envio anterior desta conta sem resposta da rede, em cautela, no formulario e na revisao da troca. Nao
+        /// bloqueia nada.
+        let avisoSemResposta: String?
         let naoVerificado: String?
         let impactoAceito: Bool
         /// A caixa da taxa do token (acima de 10%) marcada para a taxa da cotacao de agora.
@@ -4449,7 +4445,7 @@ final class Troca: @unchecked Sendable {
             tolerancia: tolerancia, automatica: automatica, toleranciaAuto: toleranciaAgora(), chave: chave, podeCotar: podeCotar,
             cotando: cotando, emPartes: emPartes && cotacao?.parts != nil,
             cotacao: modo == .agora ? cotacao.map { cotacaoDTO($0, atual: atualCotada != nil) } : nil,
-            limite: modo == .limite ? limiteDTO() : nil, erro: erro, erroDoPlano: erroDoPlano,
+            limite: modo == .limite ? limiteDTO() : nil, erro: erro, erroDoPlano: erroDoPlano, avisoSemResposta: avisoSemResposta,
             naoVerificado: semVerificar.map { preencher(Textos.t("%@ não está na lista verificada da Escalibur. Qualquer pessoa cria um token com qualquer nome, e alguns deixam comprar mas não deixam vender. Confira o contrato antes."), $0.symbol) },
             impactoAceito: aceitouImpacto, taxaDoTokenAceita: aceitouTaxa && taxaAceita != nil,
             semComparacaoAceita: aceitouSemComparacao, semComparacaoCaiu: semComparacaoCaiu,

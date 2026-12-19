@@ -121443,158 +121443,6 @@
         }
       }
     },
-    "Ela ainda pode entrar por cerca de %lld minutos; assim que a rede confirmar ou esse prazo passar, o app libera sozinho." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "لا يزال من الممكن أن تدخل الشبكة خلال نحو %lld دقائق؛ وما إن تؤكدها الشبكة أو تنقضي هذه المهلة، يرفع التطبيق القيد تلقائيًا."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Er kann noch etwa %lld Minuten lang durchgehen; sobald das Netzwerk ihn bestätigt oder diese Frist abläuft, gibt die App von selbst frei."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "It can still go through for about %lld minutes; as soon as the network confirms it or that time runs out, the app lifts the hold on its own."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Todavía puede entrar durante cerca de %lld minutos; en cuanto la red lo confirme o pase ese plazo, la app lo libera sola."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Il peut encore passer pendant environ %lld minutes ; dès que le réseau le confirme ou que ce délai est écoulé, l’app le libère d’elle-même."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "यह अभी लगभग %lld मिनट तक नेटवर्क में जा सकता है; जैसे ही नेटवर्क पुष्टि करे या यह समय निकल जाए, ऐप अपने आप रोक हटा देगा."
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Penukaran itu masih bisa masuk selama sekitar %lld menit; begitu jaringan mengonfirmasi atau batas waktu itu lewat, aplikasi melepasnya sendiri."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このスワップはあと約%lld分間は反映される可能性があります。ネットワークが確認するか、その期限が過ぎると、アプリが自動で制限を解除します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이 스왑은 약 %lld분 동안 아직 처리될 수 있습니다. 네트워크가 확인하거나 그 기한이 지나면 앱이 자동으로 제한을 해제합니다."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Takas yaklaşık %lld dakika daha ağa girebilir; ağ onayladığında ya da bu süre dolduğunda uygulama kilidi kendiliğinden kaldırır."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lần hoán đổi đó vẫn có thể được ghi nhận trong khoảng %lld phút nữa; ngay khi mạng xác nhận hoặc hết thời hạn đó, ứng dụng sẽ tự mở khóa."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这笔兑换大约还能在 %lld 分钟内上链；一旦网络确认或这个期限过去，应用会自动解除限制。"
-          }
-        }
-      }
-    },
-    "Ela ainda pode entrar por cerca de 1 minuto; assim que a rede confirmar ou esse prazo passar, o app libera sozinho." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "لا يزال من الممكن أن تدخل الشبكة خلال نحو دقيقة واحدة؛ وما إن تؤكدها الشبكة أو تنقضي هذه المهلة، يرفع التطبيق القيد تلقائيًا."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Er kann noch etwa 1 Minute lang durchgehen; sobald das Netzwerk ihn bestätigt oder diese Frist abläuft, gibt die App von selbst frei."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "It can still go through for about 1 minute; as soon as the network confirms it or that time runs out, the app lifts the hold on its own."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Todavía puede entrar durante cerca de 1 minuto; en cuanto la red lo confirme o pase ese plazo, la app lo libera sola."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Il peut encore passer pendant environ 1 minute ; dès que le réseau le confirme ou que ce délai est écoulé, l’app le libère d’elle-même."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "यह अभी लगभग 1 मिनट तक नेटवर्क में जा सकता है; जैसे ही नेटवर्क पुष्टि करे या यह समय निकल जाए, ऐप अपने आप रोक हटा देगा."
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Penukaran itu masih bisa masuk selama sekitar 1 menit; begitu jaringan mengonfirmasi atau batas waktu itu lewat, aplikasi melepasnya sendiri."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このスワップはあと約1分間は反映される可能性があります。ネットワークが確認するか、その期限が過ぎると、アプリが自動で制限を解除します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이 스왑은 약 1분 동안 아직 처리될 수 있습니다. 네트워크가 확인하거나 그 기한이 지나면 앱이 자동으로 제한을 해제합니다."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Takas yaklaşık 1 dakika daha ağa girebilir; ağ onayladığında ya da bu süre dolduğunda uygulama kilidi kendiliğinden kaldırır."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Lần hoán đổi đó vẫn có thể được ghi nhận trong khoảng 1 phút nữa; ngay khi mạng xác nhận hoặc hết thời hạn đó, ứng dụng sẽ tự mở khóa."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这笔兑换大约还能在 1 分钟内上链；一旦网络确认或这个期限过去，应用会自动解除限制。"
-          }
-        }
-      }
-    },
     "Ela confere só alguns sinais. Golpes que impedem a venda ou cobram taxa escondida podem não aparecer." : {
       "localizations" : {
         "ar" : {
@@ -224006,6 +223854,158 @@
         }
       }
     },
+    "O app ainda está conferindo se ela entrou." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لا يزال التطبيق يتحقق مما إذا كانت قد نُفِّذت."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die App prüft noch, ob er durchgegangen ist."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The app is still checking whether it went through."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La app todavía está comprobando si entró."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’app vérifie encore s’il est passé."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ऐप अभी जाँच रहा है कि यह नेटवर्क में गया या नहीं."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplikasi masih memeriksa apakah penukaran itu sudah masuk."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このスワップが反映されたかどうか、アプリがまだ確認しています。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "앱이 이 스왑이 처리되었는지 아직 확인하고 있습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uygulama takasın ağa girip girmediğini hâlâ kontrol ediyor."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng vẫn đang kiểm tra xem lần hoán đổi đó đã được ghi nhận chưa."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用仍在核实这笔兑换是否已上链。"
+          }
+        }
+      }
+    },
+    "O app ainda está conferindo se ele entrou." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لا يزال التطبيق يتحقق مما إذا كان قد نُفِّذ."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die App prüft noch, ob er durchgegangen ist."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The app is still checking whether it went through."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La app todavía está comprobando si entró."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’app vérifie encore s’il est passé."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ऐप अभी जाँच रहा है कि यह नेटवर्क में गया या नहीं."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aplikasi masih memeriksa apakah pengiriman itu sudah masuk."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この送金が反映されたかどうか、アプリがまだ確認しています。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "앱이 이 전송이 처리되었는지 아직 확인하고 있습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uygulama transferin ağa girip girmediğini hâlâ kontrol ediyor."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ứng dụng vẫn đang kiểm tra xem lần gửi đó đã được ghi nhận chưa."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用仍在核实这笔转账是否已上链。"
+          }
+        }
+      }
+    },
     "O app ainda não monta o pedido desta rede para o aparelho. Por enquanto, nela esta carteira só mostra o saldo e recebe." : {
       "localizations" : {
         "ar" : {
@@ -240478,82 +240478,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "这笔转账已过期"
-          }
-        }
-      }
-    },
-    "O prazo para ela entrar já deve ter passado. O app está conferindo na rede e libera sozinho assim que a rede responder." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "يُفترض أن مهلة دخولها الشبكة قد انقضت. يتحقق التطبيق من ذلك لدى الشبكة ويرفع القيد تلقائيًا فور رد الشبكة."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Die Frist, in der er durchgehen kann, dürfte schon abgelaufen sein. Die App prüft das beim Netzwerk und gibt von selbst frei, sobald das Netzwerk antwortet."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The time for it to go through should already be over. The app is checking with the network and lifts the hold on its own as soon as the network answers."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El plazo para que entre ya debería haber pasado. La app lo está comprobando en la red y lo libera sola en cuanto la red responda."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Le délai pour qu’il passe devrait déjà être écoulé. L’app vérifie auprès du réseau et le libère d’elle-même dès que le réseau répond."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "इसके नेटवर्क में जाने का समय शायद निकल चुका है. ऐप नेटवर्क से जाँच रहा है और नेटवर्क के जवाब देते ही अपने आप रोक हटा देगा."
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Batas waktu penukaran itu untuk masuk seharusnya sudah lewat. Aplikasi sedang memeriksanya di jaringan dan melepasnya sendiri begitu jaringan menjawab."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このスワップが反映される期限は、すでに過ぎているはずです。アプリがネットワークで確認しており、ネットワークが応答しだい自動で制限を解除します。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이 스왑이 처리될 수 있는 기한은 이미 지났을 것입니다. 앱이 네트워크에서 확인 중이며, 네트워크가 응답하는 즉시 자동으로 제한을 해제합니다."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Takasın ağa girme süresi dolmuş olmalı. Uygulama bunu ağda kontrol ediyor ve ağ yanıt verir vermez kilidi kendiliğinden kaldırır."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Thời hạn để lần hoán đổi đó được ghi nhận có lẽ đã qua. Ứng dụng đang kiểm tra trên mạng và sẽ tự mở khóa ngay khi mạng trả lời."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这笔兑换上链的期限应该已经过了。应用正在向网络核实，网络一答复就会自动解除限制。"
           }
         }
       }
@@ -284640,6 +284564,82 @@
         }
       }
     },
+    "Se você enviar agora, a troca e o envio podem ser executados." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إذا أرسلت الآن، فقد تُنفَّذ المبادلة والتحويل كلاهما."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn du jetzt sendest, können der Tausch und der Transfer beide ausgeführt werden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If you send now, both the swap and the send may go through."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si envías ahora, el intercambio y el envío pueden ejecutarse los dos."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si vous envoyez maintenant, l’échange et l’envoi peuvent tous deux être exécutés."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अगर आप अभी भेजते हैं, तो स्वैप और भेजा गया लेन-देन दोनों पूरे हो सकते हैं."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jika Anda mengirim sekarang, penukaran dan pengiriman itu bisa sama-sama dijalankan."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今送金すると、スワップと送金の両方が実行される可能性があります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "지금 전송하면 스왑과 전송이 모두 실행될 수 있습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Şimdi gönderirseniz takas ve transfer ikisi de gerçekleşebilir."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nếu bạn gửi ngay bây giờ, cả lần hoán đổi và lần gửi đều có thể được thực hiện."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果你现在发送，那笔兑换和这笔转账都可能被执行。"
+          }
+        }
+      }
+    },
     "Se você não instalou este contrato, a frase de recuperação vazou. Remover não basta: quem tem a frase instala de novo. Mova o saldo para uma carteira nova." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -284789,6 +284789,158 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "如果不是你安装了这个合约，说明助记词已泄露。只移除还不够：持有助记词的人可以再次安装。请把余额转到新钱包。"
+          }
+        }
+      }
+    },
+    "Se você trocar agora, o envio e a troca podem ser executados." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إذا أجريت مبادلة الآن، فقد يُنفَّذ التحويل والمبادلة كلاهما."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn du jetzt tauschst, können der Transfer und der Tausch beide ausgeführt werden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If you swap now, both the send and the swap may go through."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si intercambias ahora, el envío y el intercambio pueden ejecutarse los dos."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si vous échangez maintenant, l’envoi et l’échange peuvent tous deux être exécutés."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अगर आप अभी स्वैप करते हैं, तो भेजा गया लेन-देन और स्वैप दोनों पूरे हो सकते हैं."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jika Anda menukar sekarang, pengiriman dan penukaran itu bisa sama-sama dijalankan."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今スワップすると、送金とスワップの両方が実行される可能性があります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "지금 스왑하면 전송과 스왑이 모두 실행될 수 있습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Şimdi takas yaparsanız transfer ve takas ikisi de gerçekleşebilir."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nếu bạn hoán đổi ngay bây giờ, cả lần gửi và lần hoán đổi đều có thể được thực hiện."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果你现在兑换，那笔转账和这笔兑换都可能被执行。"
+          }
+        }
+      }
+    },
+    "Se você trocar de novo agora, as duas podem ser executadas." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إذا أجريت مبادلة أخرى الآن، فقد تُنفَّذ العمليتان كلتاهما."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn du jetzt erneut tauschst, können beide ausgeführt werden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If you swap again now, both may go through."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si vuelves a intercambiar ahora, los dos pueden ejecutarse."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si vous échangez à nouveau maintenant, les deux peuvent être exécutés."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अगर आप अभी फिर से स्वैप करते हैं, तो दोनों पूरे हो सकते हैं."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jika Anda menukar lagi sekarang, keduanya bisa dijalankan."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今もう一度スワップすると、両方が実行される可能性があります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "지금 다시 스왑하면 두 건이 모두 실행될 수 있습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Şimdi yeniden takas yaparsanız ikisi de gerçekleşebilir."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nếu bạn hoán đổi lại ngay bây giờ, cả hai đều có thể được thực hiện."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果你现在再次兑换，两笔都可能被执行。"
           }
         }
       }
@@ -313467,6 +313619,158 @@
         }
       }
     },
+    "Um envio anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de %lld minutos." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يتلقَّ تحويل سابق من هذا الحساب ردًا من الشبكة، ولا يزال من الممكن أن يُنفَّذ خلال نحو %lld دقائق."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein früherer Transfer dieses Kontos hat keine Antwort vom Netzwerk erhalten und kann noch etwa %lld Minuten lang durchgehen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An earlier send from this account got no answer from the network and can still go through for about %lld minutes."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un envío anterior de esta cuenta quedó sin respuesta de la red y todavía puede entrar durante cerca de %lld minutos."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un envoi précédent de ce compte est resté sans réponse du réseau et peut encore passer pendant environ %lld minutes."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस खाते के पिछले भेजे गए लेन-देन को नेटवर्क से कोई जवाब नहीं मिला, और यह अभी लगभग %lld मिनट तक नेटवर्क में जा सकता है."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pengiriman sebelumnya dari akun ini tidak mendapat jawaban dari jaringan dan masih bisa masuk selama sekitar %lld menit."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアカウントの前回の送金にネットワークから応答がなく、あと約%lld分間は反映される可能性があります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 계정의 이전 전송에 네트워크의 응답이 없었으며, 약 %lld분 동안 아직 처리될 수 있습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu hesabın önceki transferi ağdan yanıt alamadı ve yaklaşık %lld dakika daha ağa girebilir."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Một lần gửi trước từ tài khoản này chưa được mạng trả lời và vẫn có thể được ghi nhận trong khoảng %lld phút nữa."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此账户之前的一笔转账没有收到网络的回应，大约还能在 %lld 分钟内上链。"
+          }
+        }
+      }
+    },
+    "Um envio anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de 1 minuto." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يتلقَّ تحويل سابق من هذا الحساب ردًا من الشبكة، ولا يزال من الممكن أن يُنفَّذ خلال نحو دقيقة واحدة."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein früherer Transfer dieses Kontos hat keine Antwort vom Netzwerk erhalten und kann noch etwa 1 Minute lang durchgehen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An earlier send from this account got no answer from the network and can still go through for about 1 minute."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un envío anterior de esta cuenta quedó sin respuesta de la red y todavía puede entrar durante cerca de 1 minuto."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un envoi précédent de ce compte est resté sans réponse du réseau et peut encore passer pendant environ 1 minute."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस खाते के पिछले भेजे गए लेन-देन को नेटवर्क से कोई जवाब नहीं मिला, और यह अभी लगभग 1 मिनट तक नेटवर्क में जा सकता है."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pengiriman sebelumnya dari akun ini tidak mendapat jawaban dari jaringan dan masih bisa masuk selama sekitar 1 menit."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアカウントの前回の送金にネットワークから応答がなく、あと約1分間は反映される可能性があります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 계정의 이전 전송에 네트워크의 응답이 없었으며, 약 1분 동안 아직 처리될 수 있습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu hesabın önceki transferi ağdan yanıt alamadı ve yaklaşık 1 dakika daha ağa girebilir."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Một lần gửi trước từ tài khoản này chưa được mạng trả lời và vẫn có thể được ghi nhận trong khoảng 1 phút nữa."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此账户之前的一笔转账没有收到网络的回应，大约还能在 1 分钟内上链。"
+          }
+        }
+      }
+    },
     "Um envio anterior desta conta ficou sem resposta da rede, e ainda não dá para saber se ele saiu. Para você não pagar duas vezes, o próximo envio espera a rede dizer o que houve com ele. Se a rede responder que não conhece esse envio, o app libera 30 minutos depois. Ele aparece em Pendentes, na Atividade." : {
       "localizations" : {
         "ar" : {
@@ -317287,78 +317591,154 @@
         }
       }
     },
-    "Uma troca anterior desta conta ficou sem resposta da rede, e ainda não dá para saber se ela saiu. Para você não trocar duas vezes, a próxima troca ou envio espera a rede dizer o que houve com ela. Se a rede responder que não conhece essa troca, o app libera 30 minutos depois. Ela aparece em Pendentes, na Atividade." : {
+    "Uma troca anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de %lld minutos." : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "بقيت عملية مبادلة سابقة من هذا الحساب بلا رد من الشبكة، ولا يمكن بعد معرفة ما إذا كانت قد خرجت. حتى لا تبادل مرتين، تنتظر المبادلة أو التحويل التالي أن تقول الشبكة ما حدث لها. إذا ردّت الشبكة بأنها لا تعرف هذه المبادلة، يرفع التطبيق القيد بعد 30 دقيقة. تظهر ضمن قيد الانتظار، في النشاط."
+            "value" : "لم تتلقَّ عملية مبادلة سابقة من هذا الحساب ردًا من الشبكة، ولا يزال من الممكن أن تُنفَّذ خلال نحو %lld دقائق."
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ein früherer Tausch von diesem Konto blieb ohne Antwort vom Netzwerk, und es lässt sich noch nicht sagen, ob er rausgegangen ist. Damit du nicht doppelt tauschst, warten der nächste Tausch und der nächste Transfer, bis das Netzwerk sagt, was mit ihm passiert ist. Antwortet das Netzwerk, dass es diesen Tausch nicht kennt, gibt die App ihn 30 Minuten später frei. Er steht unter „Ausstehend“ in der Aktivität."
+            "value" : "Ein früherer Tausch dieses Kontos hat keine Antwort vom Netzwerk erhalten und kann noch etwa %lld Minuten lang durchgehen."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "An earlier swap from this account got no clear answer from the network, and there is no way to tell yet whether it went out. So you don’t swap twice, the next swap or transfer waits until the network says what happened to it. If the network answers that it doesn’t know this swap, the app lifts the hold 30 minutes later. It shows under Pending, in Activity."
+            "value" : "An earlier swap from this account got no answer from the network and can still go through for about %lld minutes."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Un intercambio anterior de esta cuenta quedó sin respuesta de la red, y todavía no se puede saber si salió. Para que no intercambies dos veces, el próximo intercambio o envío espera a que la red diga qué pasó con él. Si la red responde que no conoce ese intercambio, la app lo libera 30 minutos después. Aparece en Pendientes, en Actividad."
+            "value" : "Un intercambio anterior de esta cuenta quedó sin respuesta de la red y todavía puede entrar durante cerca de %lld minutos."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Un échange précédent de ce compte est resté sans réponse du réseau, et il est encore impossible de savoir s’il est parti. Pour que vous n’échangiez pas deux fois, le prochain échange ou envoi attend que le réseau dise ce qu’il en est. Si le réseau répond qu’il ne connaît pas cet échange, l’app le libère 30 minutes plus tard. Il apparaît dans En attente, dans Activité."
+            "value" : "Un échange précédent de ce compte est resté sans réponse du réseau et peut encore passer pendant environ %lld minutes."
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "इस खाते का पिछला स्वैप नेटवर्क से जवाब के बिना रह गया, और अभी यह पता नहीं चल सकता कि वह गया या नहीं. आप दो बार स्वैप न करें, इसलिए अगला स्वैप या ट्रांसफ़र तब तक रुकता है जब तक नेटवर्क यह न बता दे कि उसका क्या हुआ. अगर नेटवर्क जवाब दे कि उसे इस स्वैप की जानकारी नहीं है, तो ऐप 30 मिनट बाद रोक हटा देता है. वह गतिविधि में पेंडिंग के नीचे दिखता है."
+            "value" : "इस खाते के पिछले स्वैप को नेटवर्क से कोई जवाब नहीं मिला, और यह अभी लगभग %lld मिनट तक नेटवर्क में जा सकता है."
           }
         },
         "id" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Penukaran sebelumnya dari akun ini tidak mendapat jawaban dari jaringan, dan belum bisa dipastikan apakah sudah terkirim. Agar Anda tidak menukar dua kali, penukaran atau pengiriman berikutnya menunggu jaringan memberi tahu apa yang terjadi dengannya. Jika jaringan menjawab bahwa penukaran itu tidak dikenalnya, aplikasi melepasnya 30 menit kemudian. Penukaran itu muncul di Tertunda, di Aktivitas."
+            "value" : "Penukaran sebelumnya dari akun ini tidak mendapat jawaban dari jaringan dan masih bisa masuk selama sekitar %lld menit."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このアカウントからの前回のスワップは、ネットワークから応答がないままで、送信されたかどうかまだ分かりません。二重にスワップしないよう、次のスワップや送金は、そのスワップがどうなったかをネットワークが示すまで待ちます。ネットワークがそのスワップを認識していないと応答した場合は、その30分後にアプリが制限を解除します。アクティビティの「保留中」に表示されます。"
+            "value" : "このアカウントの前回のスワップにネットワークから応答がなく、あと約%lld分間は反映される可能性があります。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "이 계정의 이전 스왑이 네트워크의 응답을 받지 못했으며, 전송되었는지 아직 알 수 없습니다. 이중으로 스왑하지 않도록, 다음 스왑이나 전송은 네트워크가 그 스왑이 어떻게 되었는지 알려줄 때까지 기다립니다. 네트워크가 그 스왑을 모른다고 응답하면 앱이 30분 뒤에 제한을 해제합니다. 활동의 대기 중에 표시됩니다."
+            "value" : "이 계정의 이전 스왑에 네트워크의 응답이 없었으며, 약 %lld분 동안 아직 처리될 수 있습니다."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Bu hesaptan yapılan önceki bir takas ağdan yanıt alamadı ve gidip gitmediği henüz bilinemiyor. İki kez takas yapmaman için, sıradaki takas veya transfer ağ ona ne olduğunu söyleyene kadar bekler. Ağ bu takası tanımadığını söylerse uygulama 30 dakika sonra kilidi kaldırır. Etkinlik'te, Bekleyenler altında görünür."
+            "value" : "Bu hesabın önceki takası ağdan yanıt alamadı ve yaklaşık %lld dakika daha ağa girebilir."
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Một lần hoán đổi trước từ tài khoản này chưa được mạng trả lời, và chưa thể biết nó đã đi hay chưa. Để bạn không hoán đổi hai lần, lần hoán đổi hoặc lần gửi tiếp theo sẽ chờ mạng cho biết điều gì đã xảy ra với nó. Nếu mạng trả lời rằng không biết lần hoán đổi đó, ứng dụng sẽ mở khóa sau 30 phút. Nó hiện trong mục Đang chờ, ở Hoạt động."
+            "value" : "Một lần hoán đổi trước từ tài khoản này chưa được mạng trả lời và vẫn có thể được ghi nhận trong khoảng %lld phút nữa."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此账户之前的一笔兑换没有得到网络的明确答复，目前还无法确定它是否已发出。为避免你重复兑换，下一笔兑换或转账会等到网络给出它的结果。如果网络答复说不知道这笔兑换，应用会在 30 分钟后解除限制。它显示在“活动”的“待处理”中。"
+            "value" : "此账户之前的一笔兑换没有收到网络的回应，大约还能在 %lld 分钟内上链。"
+          }
+        }
+      }
+    },
+    "Uma troca anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de 1 minuto." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم تتلقَّ عملية مبادلة سابقة من هذا الحساب ردًا من الشبكة، ولا يزال من الممكن أن تُنفَّذ خلال نحو دقيقة واحدة."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein früherer Tausch dieses Kontos hat keine Antwort vom Netzwerk erhalten und kann noch etwa 1 Minute lang durchgehen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An earlier swap from this account got no answer from the network and can still go through for about 1 minute."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un intercambio anterior de esta cuenta quedó sin respuesta de la red y todavía puede entrar durante cerca de 1 minuto."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un échange précédent de ce compte est resté sans réponse du réseau et peut encore passer pendant environ 1 minute."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस खाते के पिछले स्वैप को नेटवर्क से कोई जवाब नहीं मिला, और यह अभी लगभग 1 मिनट तक नेटवर्क में जा सकता है."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Penukaran sebelumnya dari akun ini tidak mendapat jawaban dari jaringan dan masih bisa masuk selama sekitar 1 menit."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアカウントの前回のスワップにネットワークから応答がなく、あと約1分間は反映される可能性があります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 계정의 이전 스왑에 네트워크의 응답이 없었으며, 약 1분 동안 아직 처리될 수 있습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu hesabın önceki takası ağdan yanıt alamadı ve yaklaşık 1 dakika daha ağa girebilir."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Một lần hoán đổi trước từ tài khoản này chưa được mạng trả lời và vẫn có thể được ghi nhận trong khoảng 1 phút nữa."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此账户之前的一笔兑换没有收到网络的回应，大约还能在 1 分钟内上链。"
           }
         }
       }

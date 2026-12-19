@@ -276,8 +276,19 @@ enum UnsureSendLedger {
     /// Auditoria de 19/12/2026, L3: a troca sem resposta segurando a conta diz que e uma troca. c-214: com o prazo da transacao
     /// gravado (Solana, XRP Ledger, Stellar), o texto diz quanto ela ainda pode entrar e que o app libera sozinho
     /// (`UnsureBlockText`, o mesmo do Android); a tela que o mostra confere sozinha e o atualiza.
+    /// c-218: so para o ENVIO, e so pelos envios sem resposta (`UnsureSends.holdingSends`): a troca nunca e bloqueada, e a troca
+    /// sem resposta nao segura nada (regra do dono de 19/12/2026). Para ela, o aviso (`warning`).
     static func blockedReason(_ session: AppSession, wallet: UUID, chain: Chain, address: String) -> String? {
-        UnsureBlockText.text(UnsureSends.pending(in: session.metadata.unsureSends ?? [], wallet: wallet, chainID: chain.id, address: address))
+        UnsureBlockText.text(UnsureSends.holdingSends(in: session.metadata.unsureSends ?? [], wallet: wallet, chainID: chain.id, address: address))
+    }
+
+    /// c-218: o aviso em cautela, que nao bloqueia nada, quando a conta tem uma troca ou um envio sem resposta que ainda pode
+    /// entrar (`UnsureWarningText`, o mesmo do Android): na troca, por qualquer registro; no envio, so pelos de troca.
+    static func warning(_ session: AppSession, wallet: UUID, chain: Chain, address: String, action: UnsureWarningText.Action,
+                        now: Date = Date()) -> String? {
+        guard UnsureSends.applies(to: chain) else { return nil }
+        return UnsureWarningText.text(UnsureSends.pending(in: session.metadata.unsureSends ?? [], wallet: wallet, chainID: chain.id, address: address),
+                                      action: action, now: now)
     }
 
     /// Pergunta a rede por cada envio sem resposta da carteira (ou so os de uma conta) e aplica a regra

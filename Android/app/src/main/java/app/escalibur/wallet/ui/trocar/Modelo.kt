@@ -198,6 +198,8 @@ class RetratoDaTroca(json: JSONObject) {
     val limite: Limite? = e.optJSONObject("limite")?.let(::Limite)
     val erro: String? = e.opcional("erro")
     val erroDoPlano: String? = e.opcional("erroDoPlano")
+    /** c-218: a troca ou o envio anterior desta conta sem resposta da rede, em cautela; nao bloqueia nada. */
+    val avisoSemResposta: String? = e.opcional("avisoSemResposta")
     val naoVerificado: String? = e.opcional("naoVerificado")
     val impactoAceito: Boolean = e.getBoolean("impactoAceito")
     val taxaDoTokenAceita: Boolean = e.optBoolean("taxaDoTokenAceita", false)

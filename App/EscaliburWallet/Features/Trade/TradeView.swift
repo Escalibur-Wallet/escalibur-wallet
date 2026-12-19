@@ -366,6 +366,7 @@ struct TradeView: View {
         .task(id: "\(model.chain.id)|\(model.sell?.id ?? "")|\(model.buy?.id ?? "")|\(firmMarketRate != nil)") { prefillTarget() }
         .task(id: limitPairKey) { await refreshLimitSupport() }
         .task(id: model.planError) { await watchQueueNotice() }
+        .task(id: "\(session.selectedWallet?.id.uuidString ?? "")|\(model.chain.id)|\(mode == .now)") { await watchUnsureWarning() }
         .task(id: session.selectedWallet?.id) { await portfolio.ensureLoaded(session.selectedWallet, session: session) }
         .task(id: session.selectedWallet?.id) { await readOrdersIfNeeded() }
         .onChange(of: session.selectedWallet?.id, initial: true) { _, id in model.walletID = id }
@@ -928,6 +929,17 @@ struct TradeView: View {
                 Banner(kind: .failure, title: planError).padding(.top, Space.md)
                     .accessibilityIdentifier("troca-erro-plano")
             }
+            // c-218, regra do dono de 19/12/2026: a troca ou o envio anterior desta conta sem resposta da rede nao bloqueia a troca;
+            // so um aviso em cautela, que nao desliga o "Revisar troca" e some sozinho quando o registro sai (`watchUnsureWarning`).
+            if let wallet = session.selectedWallet, let account = wallet.account(model.chain) {
+                TimelineView(.periodic(from: .now, by: 20)) { context in
+                    if let warning = UnsureSendLedger.warning(session, wallet: wallet.id, chain: model.chain, address: account.address,
+                                                              action: .swap, now: context.date) {
+                        Banner(kind: .caution, title: warning).padding(.top, Space.md)
+                            .accessibilityIdentifier("troca-aviso-sem-resposta")
+                    }
+                }
+            }
             if let quote = model.quote, let parts = quote.parts, let buy = model.buy {
                 // Outra execucao: o aceite da cotacao sem comparacao era da outra, como na rota escolhida.
                 ExecutionChoice(quote: quote, parts: parts, buy: buy, inParts: Binding(get: { model.inParts }, set: { value in
@@ -1420,10 +1432,6 @@ struct TradeView: View {
     /// de novo a cada 10 segundos e apaga o aviso quando a conta solta, como o envio. So apaga o aviso que e o da fila.
     private func watchQueueNotice() async {
         guard let shown = model.planError, let wallet = session.selectedWallet, let account = wallet.account(model.chain) else { return }
-        if UnsureBlockText.isBlockText(shown) {
-            await watchUnsureNotice(shown, wallet: wallet.id, address: account.address)
-            return
-        }
         func reason() -> String? {
             NonceQueue.blockedReason(session, wallet: wallet.id, chain: model.chain, address: account.address, asset: model.sell, usesNonce: false)
         }
@@ -1440,30 +1448,20 @@ struct TradeView: View {
         }
     }
 
-    /// c-214: com o aviso da troca ou do envio sem resposta na tela (`UnsureBlockText`), confere de novo no ritmo da fila
-    /// (`QueueWatchPace`), troca o texto pelo de agora (quanto falta) e o apaga quando a rede prova que a transacao nao entra
-    /// mais, ou confirma. So mexe no aviso que e o dele; para com outra rede ou outra carteira na tela.
-    private func watchUnsureNotice(_ shown: String, wallet: UUID, address: String) async {
+    /// c-218: com o aviso da troca ou do envio sem resposta na tela da troca (em cautela, que nao bloqueia nada), confere de novo
+    /// no ritmo da fila (`QueueWatchPace`: 10 s nos dois primeiros minutos, 30 s depois), por ate uma hora, para o aviso sumir
+    /// quando o registro sai. So pergunta a rede com o aviso na tela e sem revisao aberta; nunca mexe no botao.
+    private func watchUnsureWarning() async {
+        guard mode == .now, let wallet = session.selectedWallet, let account = wallet.account(model.chain) else { return }
         let chain = model.chain
         let started = ContinuousClock.now
-        while !Task.isCancelled, model.planError == shown {
+        while !Task.isCancelled {
             let elapsed = ContinuousClock.now - started
-            // c-215: por ate uma hora (como no Android); o aviso fica, e a proxima tentativa confere de novo.
             guard elapsed < .seconds(UnsureBlockText.watchLimit) else { return }
             try? await Task.sleep(for: .seconds(QueueWatchPace.seconds(elapsed: TimeInterval(elapsed.components.seconds))))
-            guard !Task.isCancelled, reviewing == nil else { continue }
-            guard model.chain.id == chain.id, session.selectedWallet?.id == wallet else { return }
-            await UnsureSendLedger.prune(session, wallet: wallet, chain: chain, address: address)
-            guard !Task.isCancelled, model.planError == shown else { return }
-            guard let now = UnsureSendLedger.blockedReason(session, wallet: wallet, chain: chain, address: address) else {
-                model.planError = nil
-                return
-            }
-            // O texto novo reinicia esta conferencia (`task(id: model.planError)`).
-            if now != shown {
-                model.planError = now
-                return
-            }
+            guard !Task.isCancelled, reviewing == nil,
+                  UnsureSendLedger.warning(session, wallet: wallet.id, chain: chain, address: account.address, action: .swap) != nil else { continue }
+            await UnsureSendLedger.prune(session, wallet: wallet.id, chain: chain, address: account.address)
         }
     }
 

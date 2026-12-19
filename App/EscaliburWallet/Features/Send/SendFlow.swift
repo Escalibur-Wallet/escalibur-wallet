@@ -1698,6 +1698,17 @@ struct SendStages: View {
                      : String(localized: "Esta conta ainda não existe na \(chain.name). Para ativá-la, o primeiro envio precisa ser de \(minimumText) ou mais."))
                     .typeStyle(.note).foregroundStyle(Palette.caution).padding(.top, Space.sm).fixedSize(horizontal: false, vertical: true)
             }
+            // c-218: a troca anterior desta conta sem resposta da rede nao segura o envio (so o envio sem resposta segura); um aviso
+            // em cautela, que nao desliga nada. Some quando o registro sai (a poda da Atividade, da troca ou do proprio envio).
+            if let chain = model.chain, let account = model.account {
+                TimelineView(.periodic(from: .now, by: 20)) { context in
+                    if let warning = UnsureSendLedger.warning(session, wallet: model.wallet.id, chain: chain, address: account.address,
+                                                              action: .send, now: context.date) {
+                        Banner(kind: .caution, title: warning).padding(.top, Space.md)
+                            .accessibilityIdentifier("envio-aviso-troca-sem-resposta")
+                    }
+                }
+            }
             if let error = model.error {
                 Banner(kind: .failure, title: error).padding(.top, Space.md)
             }
@@ -1890,7 +1901,8 @@ struct SendStages: View {
             return true
         }
         // Fora da EVM, o envio desta conta que ficou sem resposta da rede (`UnsureSendLedger`): outro por cima dele poderia
-        // pagar duas vezes (pentest de 17/11/2026). c-214: a tela confere sozinha (`watchUnsureBlock`).
+        // pagar duas vezes (pentest de 17/11/2026). c-214: a tela confere sozinha (`watchUnsureBlock`). c-218: so o envio sem
+        // resposta segura; a troca sem resposta e so o aviso da tela.
         guard let reason = UnsureSendLedger.blockedReason(session, wallet: model.wallet.id, chain: chain, address: address) else { return false }
         model.error = reason
         model.unsureBlocked = true

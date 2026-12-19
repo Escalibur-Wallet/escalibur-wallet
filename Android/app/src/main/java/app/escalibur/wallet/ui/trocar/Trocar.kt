@@ -489,6 +489,9 @@ private fun FormularioAgora(controle: ControleDaTroca, r: RetratoDaTroca, mudar:
         }
     }
     r.erroDoPlano?.let { Faixa(TipoDeFaixa.falha, it, Modifier.padding(top = Espaco.md)) }
+    // c-218, regra do dono de 19/12/2026: a troca ou o envio anterior sem resposta da rede nao bloqueia a troca; so o aviso em
+    // cautela, que nao desliga o botao e some quando o registro sai (como no iOS).
+    r.avisoSemResposta?.let { Faixa(TipoDeFaixa.cautela, it, Modifier.padding(top = Espaco.md)) }
     val partes = cotacao?.partes
     if (partes != null && compra != null) EscolhaDeExecucao(partes, r.emPartes) { mudar(JSONObject().put("partes", it)) }
     Tolerancia(r.tolerancia, r.automatica, r.toleranciaAuto, Modifier.padding(top = Espaco.lg)) { bps ->
