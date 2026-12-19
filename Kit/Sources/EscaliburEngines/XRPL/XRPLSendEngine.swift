@@ -190,20 +190,15 @@ struct XRPLSendEngine: SendEngine {
     /// transmissao, "nao achada" com a busca completa ate ele vira "venceu".
     /// c-216: o "venceu" so com o ledger validado de todos os donos `proofMargin` alem do prazo, lido a parte
     /// (`expiryProven`); sem isso, pendente, e a tela segue perguntando.
+    /// c-217: as pontas sao lidas ANTES do `tx` (elas so andam para frente: lidas depois, nao mostram que ja estavam la quando
+    /// a busca respondeu). Sem elas, a pergunta sem o prazo, que nunca diz "venceu" (o mesmo resultado de antes: o "venceu"
+    /// sem a prova virava pendente).
     func status(_ id: String, chain: Chain) async -> TransferStatus {
         guard chain == .xrpl else { return .pending }
-        let last = XRPLSubmissions.lastLedger.recall(id.uppercased())
+        var last = XRPLSubmissions.lastLedger.recall(id.uppercased())
+        if let known = last, await !expiryProven(known) { last = nil }
         guard let answer = try? await reader.status(of: id, lastLedgerSequence: last) else { return .pending }
-        if Self.isExpiry(answer) {
-            guard let last, await expiryProven(last) else { return .pending }
-        }
         return Self.transfer(answer)
-    }
-
-    /// O "nao achada, busca completa ate o prazo" do `tx` (`XRPLReader.status`), e nao a transacao que entrou e falhou.
-    static func isExpiry(_ answer: TransactionStatus) -> Bool {
-        if case .failed(let reason) = answer { return reason == "expired" }
-        return false
     }
 
     /// c-216: o ledger validado de todos os donos ja passou do prazo com a folga, lido a parte do `tx`
@@ -225,18 +220,17 @@ struct XRPLSendEngine: SendEngine {
     /// prazo na pergunta tambem e um servidor dizendo "nao entra mais" e o outro ainda nao), a pergunta sem o prazo, a regra de
     /// antes: "nao conhece" comeca os 30 minutos, e a conta nao fica presa enquanto um dono estiver fora do ar. Essa pergunta
     /// separa a transacao vista (na fila de um servidor, ou validada) da que ninguem conhece; nada sai antes da regra de antes.
+    ///
+    /// c-216/c-217: a pergunta com o prazo so depois de o ledger validado de todos os donos, lido ANTES dela, ja estar
+    /// `proofMargin` alem do prazo (`expiryProven`); sem isso, direto a pergunta sem o prazo, a regra de antes.
     func lookup(_ send: UnsureSend, chain: Chain) async -> SendLookup {
         guard chain == .xrpl else { return .noAnswer }
         let recorded = send.bound.flatMap { $0.kind == .xrplLedger ? UInt32(exactly: $0.last) : nil }
         if let last = XRPLSubmissions.lastLedger.recall(send.hash.uppercased()) ?? recorded,
            case let (proofLedger, overflow) = last.addingReportingOverflow(Self.proofMargin), !overflow,
+           await expiryProven(last),
            let bounded = try? await reader.status(of: send.hash, lastLedgerSequence: proofLedger) {
-            // c-216: o "venceu" tambem com o ledger validado de todos os donos lido a parte; sem isso, a regra de antes.
-            if Self.isExpiry(bounded) {
-                if await expiryProven(last) { return Self.unsureLookup(bounded) }
-            } else if case .pending = bounded {} else {
-                return Self.unsureLookup(bounded)
-            }
+            if case .pending = bounded {} else { return Self.unsureLookup(bounded) }
         }
         guard let plain = try? await reader.status(of: send.hash) else { return .noAnswer }
         return Self.unsureLookup(plain)

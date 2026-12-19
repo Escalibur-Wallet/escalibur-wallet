@@ -215,13 +215,20 @@ struct UnsureBoundTests {
         }
         // c-216: os servidores dizem "busca completa, nao achada", mas a ponta validada deles esta abaixo do prazo mais a folga:
         // nao e prova ("nao conhece", os 30 minutos, nunca "falhou").
+        // c-217: as pontas sao lidas antes, e sem elas na folga a pergunta com o prazo nem sai.
         for head in [last, last + 1] {
-            let early = XRPLSendEngine(reader: Self.threeOperators(try Self.xrpl(validatedLedger: last + 2, head: head)))
+            let fake = try Self.xrpl(validatedLedger: last + 2, head: head)
+            let early = XRPLSendEngine(reader: Self.threeOperators(fake))
             #expect(held(await early.lookup(unsure, chain: .xrpl)))
+            #expect(!fake.calls.contains { $0.method == "tx" && $0.params["max_ledger"] != nil })
         }
-        // Na folga, com a busca completa: venceu.
-        let proven = XRPLSendEngine(reader: Self.threeOperators(try Self.xrpl(validatedLedger: last + 2, head: last + 2)))
+        // Na folga, com a busca completa: venceu. As pontas de todos vem antes da pergunta com o prazo.
+        let provenFake = try Self.xrpl(validatedLedger: last + 2, head: last + 2)
+        let proven = XRPLSendEngine(reader: Self.threeOperators(provenFake))
         #expect(await proven.lookup(unsure, chain: .xrpl) == Self.xrplExpired)
+        let order = provenFake.calls.map(\.method)
+        let firstTx = try #require(order.firstIndex(of: "tx"))
+        #expect(order[..<firstTx].filter { $0 == "ledger" }.count == 3 && !order[firstTx...].contains("ledger"))
         // A leitura da ponta falha em todos, ou num dos tres donos: nao provado, a regra de antes.
         let blind = XRPLSendEngine(reader: Self.threeOperators(try Self.xrpl(validatedLedger: last + 2, headDown: "")))
         #expect(held(await blind.lookup(unsure, chain: .xrpl)))

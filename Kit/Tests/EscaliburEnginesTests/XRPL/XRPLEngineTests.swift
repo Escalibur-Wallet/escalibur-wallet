@@ -213,9 +213,16 @@ struct XRPLEngineTests {
         let status = await engine.status(signed.id, chain: .xrpl)
         #expect(status == .failed(reason: "O prazo venceu antes de a transação entrar num ledger. Nada foi debitado."))
         let asked = fake.calls.filter { $0.method == "tx" }
-        // Os dois sorteados e, por ser veredito negativo, todos os donos de novo (pentest final, A4): quatro perguntas por
-        // consulta, nas duas consultas.
-        #expect(asked.count == 8 && asked.allSatisfy { ($0.params["max_ledger"] as? Int) == Int(N.ledger + 20) })
+        // c-217: sem as pontas na folga, a pergunta sem o prazo (os dois sorteados); com elas, a pergunta com o prazo: os dois
+        // sorteados e, por ser veredito negativo, todos os donos de novo (pentest final, A4), quatro perguntas.
+        #expect(asked.count == 6)
+        #expect(asked.prefix(2).allSatisfy { $0.params["max_ledger"] == nil })
+        #expect(asked.suffix(4).allSatisfy { ($0.params["max_ledger"] as? Int) == Int(N.ledger + 20) })
+        // As pontas de todos sao lidas antes da pergunta com o prazo: elas so andam para frente, e lidas depois nao provariam
+        // que ja estavam la quando a busca respondeu.
+        let order = fake.calls.map(\.method)
+        let firstDated = try #require(fake.calls.firstIndex { $0.method == "tx" && $0.params["max_ledger"] != nil })
+        #expect(order[..<firstDated].filter { $0 == "ledger" }.count >= 2 + 2 && !order[firstDated...].contains("ledger"))
 
         let validated = await engine.status(N.validatedTx, chain: .xrpl)
         #expect(validated == .confirmed(detail: "Validada no ledger 107.234.715, que já é final."))

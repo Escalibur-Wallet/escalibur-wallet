@@ -199,8 +199,13 @@ public actor XRPLReader {
         let frozen = params
         let transport = self.transport
         let providers = await pool.available()
+        let dated = lastLedgerSequence != nil
         let read: @Sendable (Provider) async throws -> TransactionStatus = { provider in
-            try Self.parseTxStatus(try await Self.call(transport, provider.baseURL, "tx", frozen))
+            let status = try Self.parseTxStatus(try await Self.call(transport, provider.baseURL, "tx", frozen))
+            // c-217: o `searched_all` so diz algo da pergunta com o intervalo (`min_ledger`/`max_ledger`). Sem ele, o servidor
+            // que o mandasse nao prova nada, e a resposta e so "nao achada": "venceu" nunca sai da pergunta sem o prazo.
+            if !dated, status == .failed(reason: "expired") { return .notFound }
+            return status
         }
         let readings = try await Quorum.collect(providers, pool: pool, count: 2, read).map(\.value)
         if readings[0] == readings[1], readings[0].isFinal {
