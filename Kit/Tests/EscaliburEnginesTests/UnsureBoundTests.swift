@@ -142,8 +142,12 @@ struct UnsureBoundTests {
     /// O `tx` de mentira, como o rippled responde: "nao achada, busca completa" so quando o servidor ja validou todo o
     /// intervalo perguntado (`max_ledger` ate `validatedLedger`); sem o prazo na pergunta, ou com ele ainda aberto, "nao
     /// achada" sem a busca completa. `split`: o clio nunca completa a busca. `down`: o servidor desse host nao responde ao `tx`.
-    static func xrpl(validatedLedger: UInt32, split: Bool = false, down: String? = nil) throws -> FakeRPC {
+    ///
+    /// c-216: `head` e a ponta validada que o `ledger` "validated" mostra (sem ele, `validatedLedger`); `headDown`: o servidor
+    /// desse host nao responde a ela.
+    static func xrpl(validatedLedger: UInt32, head: UInt32? = nil, headDown: String? = nil, split: Bool = false, down: String? = nil) throws -> FakeRPC {
         let fake = try N.fake()
+        try N.validated(at: head ?? validatedLedger, on: fake, down: headDown)
         let expired = try EngineFixture.data("xrpl", "tx-nao-achado.json")
         let validated = try EngineFixture.data("xrpl", "tx-validado.json")
         let open = Data(#"{"result":{"error":"txnNotFound","searched_all":false,"status":"error"}}"#.utf8)
@@ -199,6 +203,30 @@ struct UnsureBoundTests {
         // (3) Validada: envio feito.
         let landed = record(.xrpl, hash: N.validatedTx, bound: xrplBound(last), asset: .native(.xrpl))
         #expect(await engine.lookup(landed, chain: .xrpl) == .confirmed)
+    }
+
+    @Test("XRP Ledger: o \"nao entra mais\" tambem exige o ledger validado de todos lido a parte do tx; sem ele, a regra de antes")
+    func xrplValidatedHead() async throws {
+        let last = N.ledger
+        let unsure = record(.xrpl, hash: Self.hashA, bound: xrplBound(last), asset: .native(.xrpl))
+        func held(_ answer: SendLookup) -> Bool {
+            guard answer == .notFound, case .keep(let kept) = UnsureSends.step(unsure, lookup: answer) else { return false }
+            return UnsureSends.blocks(kept) && kept.unseenSince != nil
+        }
+        // c-216: os servidores dizem "busca completa, nao achada", mas a ponta validada deles esta abaixo do prazo mais a folga:
+        // nao e prova ("nao conhece", os 30 minutos, nunca "falhou").
+        for head in [last, last + 1] {
+            let early = XRPLSendEngine(reader: Self.threeOperators(try Self.xrpl(validatedLedger: last + 2, head: head)))
+            #expect(held(await early.lookup(unsure, chain: .xrpl)))
+        }
+        // Na folga, com a busca completa: venceu.
+        let proven = XRPLSendEngine(reader: Self.threeOperators(try Self.xrpl(validatedLedger: last + 2, head: last + 2)))
+        #expect(await proven.lookup(unsure, chain: .xrpl) == Self.xrplExpired)
+        // A leitura da ponta falha em todos, ou num dos tres donos: nao provado, a regra de antes.
+        let blind = XRPLSendEngine(reader: Self.threeOperators(try Self.xrpl(validatedLedger: last + 2, headDown: "")))
+        #expect(held(await blind.lookup(unsure, chain: .xrpl)))
+        let oneBlind = XRPLSendEngine(reader: Self.threeOperators(try Self.xrpl(validatedLedger: last + 2, headDown: "segundo")))
+        #expect(held(await oneBlind.lookup(unsure, chain: .xrpl)))
     }
 
     @Test("XRP Ledger: um dono fora do ar depois do prazo nao segura a conta para sempre: a regra de antes comeca a contar")

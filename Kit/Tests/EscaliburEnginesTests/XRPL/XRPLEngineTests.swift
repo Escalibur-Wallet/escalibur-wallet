@@ -74,6 +74,22 @@ enum XRPLTestNetwork {
         return try JSONSerialization.data(withJSONObject: root)
     }
 
+    /// c-216: a ponta validada (o `ledger` "validated") de todos os servidores em `index`, fechada agora; `down`: o servidor
+    /// desse host nao responde a ela.
+    static func validated(at index: UInt32, on fake: FakeRPC, down: String? = nil) throws {
+        let base = try EngineFixture.data("xrpl", "ledger-validated.json")
+        fake.on("ledger") { host, _ in
+            if let down, host.hasPrefix(down) { throw URLError(.timedOut) }
+            guard var root = try JSONSerialization.jsonObject(with: try closedNow(base)) as? [String: Any],
+                  var result = root["result"] as? [String: Any], var header = result["ledger"] as? [String: Any] else { return nil }
+            header["ledger_index"] = String(index)
+            result["ledger"] = header
+            result["ledger_index"] = Int(index)
+            root["result"] = result
+            return try JSONSerialization.data(withJSONObject: root)
+        }
+    }
+
     /// A resposta de `submit` que um servidor da, com o hash informado.
     static func submitted(_ result: String, hash: String) -> Data {
         Data("{\"result\":{\"engine_result\":\"\(result)\",\"tx_json\":{\"hash\":\"\(hash)\"},\"status\":\"success\"}}".utf8)
@@ -188,12 +204,18 @@ struct XRPLEngineTests {
         let engine = XRPLSendEngine(reader: N.reader(fake))
         #expect(try await engine.broadcast([signed], chain: .xrpl) == signed.id)
 
-        // Nao achada com a busca completa ate o LastLedgerSequence: venceu sem entrar.
+        // c-216: a busca completa sozinha nao basta: o ledger validado de todos ainda nao passou do LastLedgerSequence com a folga.
+        let last = try #require((plan.transactions.first as? XRPLTransaction)?.lastLedgerSequence)
+        try N.validated(at: last + XRPLSendEngine.proofMargin - 1, on: fake)
+        #expect(await engine.status(signed.id, chain: .xrpl) == .pending)
+        // Nao achada com a busca completa ate o LastLedgerSequence, e o ledger validado de todos com a folga: venceu sem entrar.
+        try N.validated(at: last + XRPLSendEngine.proofMargin, on: fake)
         let status = await engine.status(signed.id, chain: .xrpl)
         #expect(status == .failed(reason: "O prazo venceu antes de a transação entrar num ledger. Nada foi debitado."))
         let asked = fake.calls.filter { $0.method == "tx" }
-        // Os dois sorteados e, por ser veredito negativo, todos os donos de novo (pentest final, A4): quatro perguntas.
-        #expect(asked.count == 4 && asked.allSatisfy { ($0.params["max_ledger"] as? Int) == Int(N.ledger + 20) })
+        // Os dois sorteados e, por ser veredito negativo, todos os donos de novo (pentest final, A4): quatro perguntas por
+        // consulta, nas duas consultas.
+        #expect(asked.count == 8 && asked.allSatisfy { ($0.params["max_ledger"] as? Int) == Int(N.ledger + 20) })
 
         let validated = await engine.status(N.validatedTx, chain: .xrpl)
         #expect(validated == .confirmed(detail: "Validada no ledger 107.234.715, que já é final."))

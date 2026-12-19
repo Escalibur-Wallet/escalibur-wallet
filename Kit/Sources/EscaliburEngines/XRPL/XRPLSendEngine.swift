@@ -188,11 +188,31 @@ struct XRPLSendEngine: SendEngine {
 
     /// Final quando dois servidores dizem o mesmo. Com o LastLedgerSequence guardado na
     /// transmissao, "nao achada" com a busca completa ate ele vira "venceu".
+    /// c-216: o "venceu" so com o ledger validado de todos os donos `proofMargin` alem do prazo, lido a parte
+    /// (`expiryProven`); sem isso, pendente, e a tela segue perguntando.
     func status(_ id: String, chain: Chain) async -> TransferStatus {
         guard chain == .xrpl else { return .pending }
         let last = XRPLSubmissions.lastLedger.recall(id.uppercased())
         guard let answer = try? await reader.status(of: id, lastLedgerSequence: last) else { return .pending }
+        if Self.isExpiry(answer) {
+            guard let last, await expiryProven(last) else { return .pending }
+        }
         return Self.transfer(answer)
+    }
+
+    /// O "nao achada, busca completa ate o prazo" do `tx` (`XRPLReader.status`), e nao a transacao que entrou e falhou.
+    static func isExpiry(_ answer: TransactionStatus) -> Bool {
+        if case .failed(let reason) = answer { return reason == "expired" }
+        return false
+    }
+
+    /// c-216: o ledger validado de todos os donos ja passou do prazo com a folga, lido a parte do `tx`
+    /// (`XRPLReader.everyoneValidatedThrough`): a busca completa so prova "nao entra mais" com isso. Qualquer leitura que
+    /// falhe, ou um dono abaixo, e "nao provado".
+    func expiryProven(_ last: UInt32) async -> Bool {
+        let (through, overflow) = last.addingReportingOverflow(Self.proofMargin)
+        guard !overflow else { return false }
+        return await reader.everyoneValidatedThrough(through)
     }
 
     /// Para o registro dos envios sem resposta. O `LastLedgerSequence` vem da transmissao aceita nesta sessao ou, c-214, do
@@ -211,7 +231,12 @@ struct XRPLSendEngine: SendEngine {
         if let last = XRPLSubmissions.lastLedger.recall(send.hash.uppercased()) ?? recorded,
            case let (proofLedger, overflow) = last.addingReportingOverflow(Self.proofMargin), !overflow,
            let bounded = try? await reader.status(of: send.hash, lastLedgerSequence: proofLedger) {
-            if case .pending = bounded {} else { return Self.unsureLookup(bounded) }
+            // c-216: o "venceu" tambem com o ledger validado de todos os donos lido a parte; sem isso, a regra de antes.
+            if Self.isExpiry(bounded) {
+                if await expiryProven(last) { return Self.unsureLookup(bounded) }
+            } else if case .pending = bounded {} else {
+                return Self.unsureLookup(bounded)
+            }
         }
         guard let plain = try? await reader.status(of: send.hash) else { return .noAnswer }
         return Self.unsureLookup(plain)

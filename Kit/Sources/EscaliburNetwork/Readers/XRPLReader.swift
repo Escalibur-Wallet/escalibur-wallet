@@ -219,6 +219,20 @@ public actor XRPLReader {
         return .notFound
     }
 
+    /// c-216: o ledger validado de todos os donos (os mesmos do "todos dizem" do `status`, tambem os do banco do disjuntor, e
+    /// pelo menos tres, ou todos os da lista se forem menos) ja chegou em `ledger`, lido a parte da resposta do `tx` com o
+    /// `ledger` "validated" de cada um: vale a menor ponta, e a resposta que falha, ou que vem com o aviso de servidor atrasado,
+    /// nao conta. A documentacao do `tx` nao diz o que o servidor responde com o `max_ledger` alem do ultimo ledger validado
+    /// dele; esta leitura nao depende disso. O `complete_ledgers` nao e conferido: o `searched_all` ja e, pela documentacao, a
+    /// busca em todos os ledgers pedidos.
+    public func everyoneValidatedThrough(_ ledger: UInt32) async -> Bool {
+        let transport = self.transport
+        return await Quorum.everyoneSays(true, await pool.everyone(), pool: pool) { provider in
+            guard let head = try await Self.validatedHead(transport, provider.baseURL) else { throw ReaderError.staleLedgerOrClock }
+            return head.ledger >= ledger
+        }
+    }
+
     // MARK: Historico
 
     /// `account_tx` do dono, mais recente primeiro. Valor recebido sempre pelo
