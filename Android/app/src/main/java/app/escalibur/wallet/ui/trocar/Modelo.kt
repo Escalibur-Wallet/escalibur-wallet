@@ -21,6 +21,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Um ativo da troca, como o nucleo descreve (Troca.Estado.Ativo, no Swift). */
 class AtivoDaTroca(j: JSONObject) {
@@ -358,6 +359,39 @@ class ControleDaTroca(val alvo: String) {
         val atual = retrato
         if (atual != null && novo.numero <= atual.numero) return
         retrato = novo
+        if (novo.instancia.isNotEmpty()) anotarDona(novo.instancia, codigo)
+    }
+
+    /** Quem e este controle no registro das trocas do nucleo que cada tela ja mostrou (`donas`). */
+    private val codigo = proximoCodigo.incrementAndGet()
+
+    /**
+     * O retrato que chega por evento (`OuvirEventos`), so da troca do nucleo desta tela. Os eventos sao de todas as trocas, e o
+     * filtro do alvo nao basta: a retomada de uma ordem que ainda envia com a tela fechada (o teto do passo do livro deixa fechar)
+     * continua mandando retratos com o mesmo alvo depois que a retomada de outra ordem pos a troca dela no lugar. A tela nova
+     * mostrava o andamento e o fim da outra, o "Fechar" da "Ordem enviada" alheia mandava o "troca.fechar" para a troca desta
+     * tela (a revisao dela sumia calada), e o "formulario" da outra fechava esta tela sozinho (auditoria de 6711aa6f).
+     * Com retrato, so a troca dele. Sem retrato ainda (a primeira chamada no ar: a retomada e a gemea montam no nucleo antes de
+     * responder, e o "Conferindo na rede..." chega so por evento), a troca que nenhuma outra tela ja mostrou: a desta tela e
+     * criada no comeco da chamada e so ela emite sem ter sido mostrada; a de uma tela anterior ja esta anotada com a dona.
+     * As respostas das chamadas (`chamar`) seguem sem filtro: a troca nova do alvo pedida por esta tela passa a ser a dela.
+     * A da aba e uma so no nucleo (`Troca.aba`): segue como antes.
+     */
+    fun aplicarEvento(json: JSONObject) {
+        if (alvo == "aba") {
+            aplicar(json)
+            return
+        }
+        val minha = retrato?.instancia.orEmpty()
+        if (minha.isNotEmpty()) {
+            aplicar(json, minha)
+            return
+        }
+        val de = json.optJSONObject("troca")?.optString("instancia").orEmpty()
+        if (de.isEmpty()) return
+        val dona = donaDe(de)
+        if (dona != null && dona != codigo) return
+        aplicar(json, de)
     }
 
     /** As chamadas rapidas em fila, na ordem da digitacao: uma letra antiga nunca chega depois. */
@@ -539,6 +573,21 @@ class ControleDaTroca(val alvo: String) {
     companion object {
         /** As mudancas do formulario vivem alem da tela: a que saiu ainda chega ao nucleo. */
         private val escopo = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+        private val proximoCodigo = AtomicInteger(0)
+
+        /**
+         * Cada troca do nucleo (a `instancia`) e o controle que mostrou o retrato dela por ultimo: os eventos de uma troca que outra
+         * tela ja mostrou nunca entram numa tela que ainda espera o primeiro retrato (`aplicarEvento`). Guarda as ultimas 64; fica
+         * depois de a tela fechar, porque a troca dela pode continuar enviando.
+         */
+        private val donas = object : LinkedHashMap<String, Int>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?) = size > 64
+        }
+
+        private fun anotarDona(instancia: String, codigo: Int) = synchronized(donas) { donas[instancia] = codigo }
+
+        private fun donaDe(instancia: String): Int? = synchronized(donas) { donas[instancia] }
 
         val aba = ControleDaTroca("aba")
 

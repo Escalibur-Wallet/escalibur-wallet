@@ -1595,9 +1595,21 @@ final class Troca: @unchecked Sendable {
         // lista lida vem vazia e nao quer dizer nada: o aviso de voltar para a carteira da ordem (`exigirDona`), e so depois a
         // leitura de novo.
         if gravada == nil {
+            // Auditoria de 6711aa6f: a vez (destravado, com a carteira da ordem escolhida) e o travar de antes da conferencia. O
+            // travar entre ela e a leitura abaixo esvazia os metadados (`Sessao.travar`), e a leitura vazia virava a recusa final
+            // com o registro intacto no disco; a troca de carteira no meio, idem.
+            let vez = Sessao.shared.vez(de: pedido.walletID)
+            let epoca = Sessao.shared.epocaAtual
             try exigirDona(numero)
             gravada = Sessao.shared.metadata.limitRenewals?.first { $0.orderID == id }?.replacement
             guard gravada != nil else {
+                // A falta so vale lida com o app destravado, sem travar nem troca de carteira desde a conferencia, e com a carteira
+                // da ordem ainda escolhida. Senao, o aviso de voltar para a carteira da ordem; ja de volta, o "Tentar de novo"
+                // (`montar`, `ForaDaDona`), que le o registro de novo.
+                guard Sessao.shared.aindaNa(vez), Sessao.shared.epocaAtual == epoca else {
+                    try exigirDona(numero)
+                    throw ForaDaDona()
+                }
                 trava.withLock {
                     guard rodada == numero, etapa == .montando else { return }
                     plano = nil

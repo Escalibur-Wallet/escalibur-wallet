@@ -124,11 +124,11 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-/** Os retratos que chegam por evento (montando, transmitindo) vao para o controle da tela certa. */
+/** Os retratos que chegam por evento (montando, transmitindo) vao para o controle da tela certa: so os da troca dela (`aplicarEvento`). */
 @Composable
 internal fun OuvirEventos(controle: ControleDaTroca) {
     LaunchedEffect(controle) {
-        Eventos.eventos.filter { it.nome == "troca" }.collect { evento -> runCatching { controle.aplicar(JSONObject(evento.json)) } }
+        Eventos.eventos.filter { it.nome == "troca" }.collect { evento -> runCatching { controle.aplicarEvento(JSONObject(evento.json)) } }
     }
 }
 
