@@ -258642,82 +258642,6 @@
         }
       }
     },
-    "Parte das transações foi transmitida e parte não. Confira a Atividade antes de tentar de novo." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تم بث بعض المعاملات ولم يتم بث بعضها. تحقق من النشاط قبل المحاولة مجددًا."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ein Teil der Transaktionen wurde übertragen, ein Teil nicht. Prüfe die Aktivität, bevor du es erneut versuchst."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Some of the transactions were broadcast and some weren't. Check Activity before trying again."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Una parte de las transacciones se transmitió y otra no. Revisa la Actividad antes de intentarlo de nuevo."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Une partie des transactions a été diffusée et une autre non. Consultez l’Activité avant de réessayer."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "कुछ ट्रांज़ैक्शन ब्रॉडकास्ट हुए और कुछ नहीं. फिर से कोशिश करने से पहले गतिविधि जांचें."
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Sebagian transaksi sudah disiarkan dan sebagian belum. Periksa Aktivitas sebelum mencoba lagi."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "トランザクションの一部はネットワークに送信され、一部は送信されませんでした。もう一度試す前に「アクティビティ」を確認してください。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "트랜잭션 중 일부만 네트워크로 전송되었습니다. 다시 시도하기 전에 활동을 확인하세요."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "İşlemlerin bir kısmı yayınlandı, bir kısmı yayınlanmadı. Tekrar denemeden önce Etkinlik'i kontrol et."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Một số giao dịch đã được phát lên mạng, một số thì chưa. Hãy kiểm tra mục Hoạt động trước khi thử lại."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "部分交易已广播，部分未广播。重试前请先查看“活动”。"
-          }
-        }
-      }
-    },
     "Parte do XLM fica reservada pela rede." : {
       "extractionState" : "stale",
       "localizations" : {
@@ -343601,78 +343525,762 @@
         }
       }
     },
-    "A Escalibur deixa de conferir esta ponte, e ela sai da lista. Se o valor chegar ou voltar, ele aparece no saldo e na Atividade das redes." : {
+    "O USDC queimado só pode ser cunhado para a sua conta. Se a entrega da Circle falhar, esta versão não faz o resgate pela Escalibur Cold: o app mostra a falha, mas o resgate não sai da Cold" : {
       "localizations" : {
         "ar" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "تتوقف Escalibur عن متابعة هذا الجسر، ويخرج من القائمة. إذا وصل المبلغ أو عاد، فسيظهر في الرصيد وفي نشاط الشبكات."
+            "value" : "لا يمكن سك USDC المحروق إلا في حسابك. إذا فشل تسليم Circle، فلا يجري هذا الإصدار الاسترداد عبر Escalibur Cold: يعرض التطبيق الفشل، لكن الاسترداد لا يخرج من Cold"
           }
         },
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Escalibur prüft diese Bridge nicht mehr, und sie verschwindet aus der Liste. Kommt der Betrag an oder zurück, erscheint er im Guthaben und in der Aktivität der Netzwerke."
+            "value" : "Das verbrannte USDC kann nur auf dein Konto gemintet werden. Scheitert die Zustellung durch Circle, löst diese Version es nicht mit der Escalibur Cold ein: Die App zeigt den Fehler, aber das Einlösen geht nicht von der Cold aus"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Escalibur stops checking this bridge, and it leaves the list. If the amount arrives or comes back, it shows up in your balance and in the networks’ Activity."
+            "value" : "The burned USDC can only be minted to your account. If Circle’s delivery fails, this version can’t claim it through the Escalibur Cold: the app shows the failure, but the claim doesn’t go out from the Cold"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Escalibur deja de verificar este puente, y sale de la lista. Si el monto llega o vuelve, aparece en el saldo y en la Actividad de las redes."
+            "value" : "El USDC quemado solo puede acuñarse en tu cuenta. Si la entrega de Circle falla, esta versión no hace el rescate con la Escalibur Cold: la app muestra la falla, pero el rescate no sale de la Cold"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Escalibur arrête de vérifier ce pont, et il quitte la liste. Si le montant arrive ou revient, il apparaît dans le solde et dans l’Activité des réseaux."
+            "value" : "L’USDC brûlé ne peut être émis que vers votre compte. Si la livraison de Circle échoue, cette version ne fait pas la récupération avec l’Escalibur Cold : l’app affiche l’échec, mais la récupération ne part pas de la Cold"
           }
         },
         "hi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Escalibur इस ब्रिज की जाँच बंद कर देता है, और यह सूची से हट जाता है. अगर रकम पहुँचती है या लौटती है, तो वह बैलेंस में और नेटवर्क की गतिविधि में दिखती है."
+            "value" : "बर्न किया गया USDC सिर्फ़ आपके खाते में मिंट हो सकता है. अगर Circle की डिलीवरी विफल होती है, तो यह वर्ज़न Escalibur Cold से क्लेम नहीं करता: ऐप विफलता दिखाता है, लेकिन क्लेम Cold से नहीं जाता"
           }
         },
         "id" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Escalibur berhenti memeriksa jembatan ini, dan jembatan ini keluar dari daftar. Jika jumlahnya tiba atau kembali, jumlah itu muncul di saldo dan di Aktivitas jaringan."
+            "value" : "USDC yang dibakar hanya bisa di-mint ke akun Anda. Jika pengiriman Circle gagal, versi ini tidak melakukan klaim lewat Escalibur Cold: aplikasi menampilkan kegagalannya, tetapi klaim tidak dikirim dari Cold"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Escalibur はこのブリッジの確認をやめ、リストから外します。金額が届いたり戻ったりした場合は、残高と各ネットワークのアクティビティに表示されます。"
+            "value" : "バーンされた USDC はご自身のアカウントにしかミントできません。Circle の配送が失敗した場合、このバージョンでは Escalibur Cold で受け取りはできません。アプリは失敗を表示しますが、受け取りは Cold からは送られません"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Escalibur가 이 브리지 확인을 멈추고 목록에서 뺍니다. 금액이 도착하거나 돌아오면 잔액과 네트워크 활동에 표시됩니다."
+            "value" : "소각된 USDC는 내 계정으로만 발행될 수 있습니다. Circle 전달이 실패하면 이 버전에서는 Escalibur Cold로 수령할 수 없습니다. 앱은 실패를 보여 주지만 수령은 Cold에서 나가지 않습니다"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Escalibur bu köprüyü kontrol etmeyi bırakır ve köprü listeden çıkar. Tutar ulaşırsa ya da geri dönerse bakiyede ve ağların Etkinlik ekranında görünür."
+            "value" : "Yakılan USDC yalnızca senin hesabına mint edilebilir. Circle’ın teslimatı başarısız olursa bu sürüm Escalibur Cold ile geri alma yapmaz: uygulama hatayı gösterir, ama geri alma Cold’dan gönderilmez"
           }
         },
         "vi" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Escalibur ngừng kiểm tra giao dịch cầu nối này, và nó rời khỏi danh sách. Nếu số tiền đến nơi hoặc quay về, nó sẽ hiện trong số dư và trong Hoạt động của các mạng."
+            "value" : "USDC đã đốt chỉ có thể được đúc vào tài khoản của bạn. Nếu Circle giao không thành công, phiên bản này không nhận lại bằng Escalibur Cold: ứng dụng hiển thị lỗi, nhưng yêu cầu nhận lại không được gửi từ Cold"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Escalibur 将停止核查这笔跨链，并把它从列表中移除。如果金额到账或退回，会显示在余额和各网络的活动中。"
+            "value" : "被销毁的 USDC 只能铸造到你的账户。如果 Circle 的交付失败，此版本无法通过 Escalibur Cold 领取：应用会显示失败，但领取不会从 Cold 发出"
+          }
+        }
+      }
+    },
+    "O USDC queimado só pode ser cunhado para a sua conta na %@. A Escalibur Cold ainda não assina o resgate nesta versão, e a carteira continua acompanhando esta ponte." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لا يمكن سك USDC المحروق إلا في حسابك على %@. لا توقّع Escalibur Cold الاسترداد بعد في هذا الإصدار، وتواصل المحفظة متابعة هذا الجسر."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das verbrannte USDC kann nur auf dein Konto auf %@ gemintet werden. Die Escalibur Cold signiert das Einlösen in dieser Version noch nicht, und die Wallet verfolgt diese Bridge weiter."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The burned USDC can only be minted to your account on %@. The Escalibur Cold doesn’t sign the claim yet in this version, and the wallet keeps tracking this bridge."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El USDC quemado solo puede acuñarse en tu cuenta en %@. La Escalibur Cold todavía no firma el rescate en esta versión, y la billetera sigue acompañando este puente."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’USDC brûlé ne peut être émis que vers votre compte sur %@. L’Escalibur Cold ne signe pas encore la récupération dans cette version, et le portefeuille continue de suivre ce pont."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "बर्न किया गया USDC सिर्फ़ %@ पर आपके खाते में मिंट हो सकता है. इस वर्ज़न में Escalibur Cold अभी क्लेम साइन नहीं करता, और वॉलेट इस ब्रिज को ट्रैक करता रहता है."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "USDC yang dibakar hanya bisa di-mint ke akun Anda di %@. Escalibur Cold belum menandatangani klaim di versi ini, dan dompet terus memantau jembatan ini."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バーンされた USDC は %@ のご自身のアカウントにしかミントできません。このバージョンの Escalibur Cold はまだ受け取りに署名できません。ウォレットはこのブリッジの追跡を続けます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "소각된 USDC는 %@의 내 계정으로만 발행될 수 있습니다. 이 버전의 Escalibur Cold는 아직 수령에 서명하지 않으며, 지갑은 이 브리지를 계속 추적합니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yakılan USDC yalnızca %@ ağındaki hesabına mint edilebilir. Escalibur Cold bu sürümde geri almayı henüz imzalamıyor ve cüzdan bu köprüyü izlemeye devam ediyor."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "USDC đã đốt chỉ có thể được đúc vào tài khoản của bạn trên %@. Escalibur Cold chưa ký yêu cầu nhận lại trong phiên bản này, và ví vẫn tiếp tục theo dõi giao dịch cầu nối này."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "被销毁的 USDC 只能铸造到你在 %@ 上的账户。此版本的 Escalibur Cold 还不能签署领取，钱包会继续跟踪这笔跨链。"
+          }
+        }
+      }
+    },
+    "Acompanhamento parado" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "توقفت المتابعة"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Verfolgung gestoppt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tracking stopped"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Seguimiento detenido"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suivi arrêté"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ट्रैकिंग बंद"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pelacakan dihentikan"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "追跡を停止しました"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "추적 중단됨"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Takip durduruldu"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Đã ngừng theo dõi"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已停止跟踪"
+          }
+        }
+      }
+    },
+    "A Escalibur não confere mais esta ponte. Toque em “Voltar a acompanhar” para ver o andamento de novo." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم تعد Escalibur تتابع هذا الجسر. اضغط على “استئناف المتابعة” لرؤية التقدم من جديد."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur prüft diese Bridge nicht mehr. Tippe auf „Wieder verfolgen“, um den Fortschritt wieder zu sehen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur no longer checks this bridge. Tap “Resume tracking” to see its progress again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur ya no verifica este puente. Toca “Volver a seguir” para ver el progreso de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur ne vérifie plus ce pont. Touchez « Reprendre le suivi » pour revoir son avancement."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur अब इस ब्रिज की जाँच नहीं करता. प्रगति फिर से देखने के लिए “फिर से ट्रैक करें” पर टैप करें."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur tidak lagi memeriksa jembatan ini. Ketuk “Lacak lagi” untuk melihat perkembangannya lagi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur はこのブリッジの確認をやめています。進行状況をもう一度見るには「追跡を再開」をタップしてください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur가 더 이상 이 브리지를 확인하지 않습니다. 진행 상황을 다시 보려면 “다시 추적”을 탭하세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur artık bu köprüyü kontrol etmiyor. İlerlemeyi yeniden görmek için “Yeniden takip et”e dokun."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur không còn kiểm tra giao dịch cầu nối này. Chạm “Theo dõi lại” để xem lại tiến trình."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur 不再核查这笔跨链。轻点“恢复跟踪”可再次查看进度。"
+          }
+        }
+      }
+    },
+    "Voltar a acompanhar" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "استئناف المتابعة"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wieder verfolgen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resume tracking"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Volver a seguir"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reprendre le suivi"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "फिर से ट्रैक करें"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Lacak lagi"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "追跡を再開"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "다시 추적"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yeniden takip et"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Theo dõi lại"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复跟踪"
+          }
+        }
+      }
+    },
+    "Mostrar pontes paradas" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إظهار الجسور المتوقفة"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gestoppte Bridges zeigen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show stopped bridges"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mostrar puentes detenidos"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Afficher les ponts arrêtés"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "बंद किए गए ब्रिज दिखाएँ"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tampilkan jembatan yang dihentikan"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止したブリッジを表示"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "중단한 브리지 보기"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Durdurulan köprüleri göster"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hiện các cầu nối đã ngừng"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示已停止的跨链"
+          }
+        }
+      }
+    },
+    "Esconder pontes paradas" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إخفاء الجسور المتوقفة"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gestoppte Bridges ausblenden"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hide stopped bridges"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ocultar puentes detenidos"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Masquer les ponts arrêtés"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "बंद किए गए ब्रिज छिपाएँ"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sembunyikan jembatan yang dihentikan"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止したブリッジを隠す"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "중단한 브리지 숨기기"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Durdurulan köprüleri gizle"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ẩn các cầu nối đã ngừng"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏已停止的跨链"
+          }
+        }
+      }
+    },
+    "Se o USDC ainda não chegou à sua conta, não pare: o resgate, se for preciso, sai deste acompanhamento. Parada, a ponte sai de “Suas pontes” e fica em “Mostrar pontes paradas”, de onde volta com “Voltar a acompanhar”." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إذا لم يصل USDC إلى حسابك بعد، فلا توقف المتابعة: الاسترداد، عند الحاجة، يخرج من هذه المتابعة. عند الإيقاف، يخرج الجسر من “عمليات النقل عبر الجسر” ويبقى في “إظهار الجسور المتوقفة”، ويعيده “استئناف المتابعة”."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wenn das USDC noch nicht auf deinem Konto angekommen ist, stoppe nicht: Das Einlösen, falls nötig, geht von dieser Verfolgung aus. Gestoppt verlässt die Bridge „Deine Bridges“ und bleibt unter „Gestoppte Bridges zeigen“, von wo „Wieder verfolgen“ sie zurückholt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "If the USDC hasn’t reached your account yet, don’t stop: the claim, if needed, comes from this tracking. Once stopped, the bridge leaves “Your bridges” and stays under “Show stopped bridges”, where “Resume tracking” brings it back."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si el USDC todavía no llegó a tu cuenta, no lo detengas: el rescate, si hace falta, sale de este seguimiento. Detenido, el puente sale de “Tus puentes” y queda en “Mostrar puentes detenidos”, de donde vuelve con “Volver a seguir”."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Si l’USDC n’est pas encore arrivé sur votre compte, n’arrêtez pas : la récupération, si elle est nécessaire, part de ce suivi. Arrêté, le pont quitte « Vos ponts » et reste dans « Afficher les ponts arrêtés », d’où « Reprendre le suivi » le fait revenir."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "अगर USDC अभी आपके खाते में नहीं पहुँचा है, तो बंद न करें: ज़रूरत हो तो क्लेम इसी ट्रैकिंग से होता है. बंद करने पर ब्रिज “आपके ब्रिज” से हट जाता है और “बंद किए गए ब्रिज दिखाएँ” में रहता है, जहाँ से “फिर से ट्रैक करें” उसे वापस लाता है."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jika USDC belum sampai ke akun Anda, jangan hentikan: klaim, jika diperlukan, dilakukan dari pelacakan ini. Setelah dihentikan, jembatan keluar dari “Jembatan Anda” dan tetap ada di “Tampilkan jembatan yang dihentikan”, tempat “Lacak lagi” mengembalikannya."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "USDC がまだご自身のアカウントに届いていない場合は、停止しないでください。必要なときの受け取りは、この追跡から行います。停止すると、ブリッジは「ブリッジ履歴」から外れて「停止したブリッジを表示」に残り、「追跡を再開」で戻せます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "USDC가 아직 내 계정에 도착하지 않았다면 중단하지 마세요. 필요할 때 수령은 이 추적에서 진행됩니다. 중단하면 브리지는 “내 브리지”에서 빠지고 “중단한 브리지 보기”에 남으며, “다시 추적”으로 되돌릴 수 있습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "USDC henüz hesabına ulaşmadıysa durdurma: gerekirse geri alma bu takipten yapılır. Durdurulan köprü “Köprü işlemlerin”den çıkar ve “Durdurulan köprüleri göster” altında kalır; “Yeniden takip et” onu geri getirir."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nếu USDC chưa đến tài khoản của bạn, đừng dừng lại: yêu cầu nhận lại, nếu cần, sẽ đi từ phần theo dõi này. Khi đã ngừng, cầu nối rời khỏi “Các lần chuyển qua cầu nối” và nằm trong “Hiện các cầu nối đã ngừng”, nơi “Theo dõi lại” đưa nó trở lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "如果 USDC 还没有到达你的账户，请不要停止：需要时，领取会从这里的跟踪发起。停止后，这笔跨链会离开“你的跨链”，留在“显示已停止的跨链”中，轻点“恢复跟踪”即可恢复。"
+          }
+        }
+      }
+    },
+    "A Escalibur deixa de conferir esta ponte, e ela sai de “Suas pontes”. Ela fica em “Mostrar pontes paradas”, de onde volta com “Voltar a acompanhar”. Se o valor chegar ou voltar, ele aparece no saldo e na Atividade das redes." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تتوقف Escalibur عن متابعة هذا الجسر، ويخرج من “عمليات النقل عبر الجسر”. يبقى في “إظهار الجسور المتوقفة”، ويعيده “استئناف المتابعة”. إذا وصل المبلغ أو عاد، فسيظهر في الرصيد وفي نشاط الشبكات."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur prüft diese Bridge nicht mehr, und sie verlässt „Deine Bridges“. Sie bleibt unter „Gestoppte Bridges zeigen“, von wo „Wieder verfolgen“ sie zurückholt. Kommt der Betrag an oder zurück, erscheint er im Guthaben und in der Aktivität der Netzwerke."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur stops checking this bridge, and it leaves “Your bridges”. It stays under “Show stopped bridges”, where “Resume tracking” brings it back. If the amount arrives or comes back, it shows up in your balance and in the networks’ Activity."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur deja de verificar este puente, y sale de “Tus puentes”. Queda en “Mostrar puentes detenidos”, de donde vuelve con “Volver a seguir”. Si el monto llega o vuelve, aparece en el saldo y en la Actividad de las redes."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur arrête de vérifier ce pont, et il quitte « Vos ponts ». Il reste dans « Afficher les ponts arrêtés », d’où « Reprendre le suivi » le fait revenir. Si le montant arrive ou revient, il apparaît dans le solde et dans l’Activité des réseaux."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur इस ब्रिज की जाँच बंद कर देता है, और यह “आपके ब्रिज” से हट जाता है. यह “बंद किए गए ब्रिज दिखाएँ” में रहता है, जहाँ से “फिर से ट्रैक करें” इसे वापस लाता है. अगर रकम पहुँचती है या लौटती है, तो वह बैलेंस में और नेटवर्क की गतिविधि में दिखती है."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur berhenti memeriksa jembatan ini, dan jembatan ini keluar dari “Jembatan Anda”. Jembatan ini tetap ada di “Tampilkan jembatan yang dihentikan”, tempat “Lacak lagi” mengembalikannya. Jika jumlahnya tiba atau kembali, jumlah itu muncul di saldo dan di Aktivitas jaringan."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur はこのブリッジの確認をやめ、「ブリッジ履歴」から外します。「停止したブリッジを表示」に残り、「追跡を再開」で戻せます。金額が届いたり戻ったりした場合は、残高と各ネットワークのアクティビティに表示されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur가 이 브리지 확인을 멈추고 “내 브리지”에서 뺍니다. 브리지는 “중단한 브리지 보기”에 남으며 “다시 추적”으로 되돌릴 수 있습니다. 금액이 도착하거나 돌아오면 잔액과 네트워크 활동에 표시됩니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur bu köprüyü kontrol etmeyi bırakır ve köprü “Köprü işlemlerin”den çıkar. “Durdurulan köprüleri göster” altında kalır; “Yeniden takip et” onu geri getirir. Tutar ulaşırsa ya da geri dönerse bakiyede ve ağların Etkinlik ekranında görünür."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur ngừng kiểm tra giao dịch cầu nối này, và nó rời khỏi “Các lần chuyển qua cầu nối”. Nó nằm trong “Hiện các cầu nối đã ngừng”, nơi “Theo dõi lại” đưa nó trở lại. Nếu số tiền đến nơi hoặc quay về, nó sẽ hiện trong số dư và trong Hoạt động của các mạng."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur 将停止核查这笔跨链，它会离开“你的跨链”，留在“显示已停止的跨链”中，轻点“恢复跟踪”即可恢复。如果金额到账或退回，会显示在余额和各网络的活动中。"
+          }
+        }
+      }
+    },
+    "Parte das transações foi transmitida, e a carteira não confirmou o resto. Confira a Atividade antes de tentar de novo." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تم بث جزء من المعاملات، ولم تتمكن المحفظة من تأكيد الباقي. راجع النشاط قبل المحاولة مرة أخرى."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein Teil der Transaktionen wurde gesendet, und die Wallet konnte den Rest nicht bestätigen. Prüfe die Aktivität, bevor du es erneut versuchst."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some of the transactions were broadcast, and the wallet couldn’t confirm the rest. Check the Activity before trying again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parte de las transacciones se transmitió, y la billetera no confirmó el resto. Revisa la Actividad antes de intentarlo de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une partie des transactions a été diffusée, et le portefeuille n’a pas confirmé le reste. Vérifiez l’Activité avant de réessayer."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "कुछ ट्रांज़ैक्शन भेजे गए, और वॉलेट बाकी की पुष्टि नहीं कर सका. दोबारा कोशिश करने से पहले गतिविधि देखें."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sebagian transaksi sudah dikirim, dan dompet tidak bisa mengonfirmasi sisanya. Periksa Aktivitas sebelum mencoba lagi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一部の取引は送信されましたが、残りはウォレットで確認できませんでした。もう一度試す前にアクティビティを確認してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "일부 거래는 전송되었고, 나머지는 지갑이 확인하지 못했습니다. 다시 시도하기 전에 활동을 확인하세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "İşlemlerin bir kısmı gönderildi, cüzdan geri kalanını doğrulayamadı. Tekrar denemeden önce Etkinlik ekranını kontrol et."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Một phần giao dịch đã được phát đi, và ví không xác nhận được phần còn lại. Hãy kiểm tra Hoạt động trước khi thử lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分交易已广播，钱包无法确认其余部分。请先查看活动再重试。"
           }
         }
       }
