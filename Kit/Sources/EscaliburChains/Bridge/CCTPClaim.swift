@@ -9,8 +9,10 @@ import Foundation
 // - a mensagem decodifica e e a da queima registrada, campo a campo (`CCTPMessage.check`: dominios, os dois TokenMessengerV2,
 //   o USDC queimado, quem recebe e quem queimou sao a conta do dono, o valor, o teto de taxa, sem chamador fixado);
 // - o MessageTransmitterV2 e o da lista compilada (`BridgeAllowlist.messageTransmitter`), com a implementacao fixada na
-//   rede de destino; o endereco nunca vem da API;
-// - o nonce da mensagem ainda nao foi usado no destino (`usedNonces`, em duas fontes): usado, a cunhagem ja aconteceu;
+//   rede de destino, e o TokenMessengerV2 do destino (quem cunha) tambem com a implementacao fixada, como no deposito; o
+//   endereco nunca vem da API;
+// - o nonce da mensagem ainda nao foi usado no destino (`usedNonces`, em duas fontes). Usado, o resgate reverteria; isso nao
+//   prova que a cunhagem foi para o dono (o nonce vem da Iris), e o acompanhamento confere a cunhagem a parte;
 // - a conta do dono no destino nao tem codigo (o mesmo bloqueio do deposito);
 // - a simulacao em duas fontes: a chamada passa, o MessageTransmitterV2 emite o MessageReceived desta mensagem, o USDC do
 //   destino e cunhado para o dono no valor da mensagem menos a taxa cobrada, e nada sai do dono nem e autorizado;
@@ -22,6 +24,8 @@ public struct CCTPClaimState: Sendable {
     public let network: EVMNetworkState
     /// A implementacao do MessageTransmitterV2 do destino, no slot EIP-1967, em duas fontes.
     public let transmitterImplementation: EVMAddress
+    /// A implementacao do TokenMessengerV2 do destino (quem cunha), no slot EIP-1967, em duas fontes.
+    public let messengerImplementation: EVMAddress
     /// `usedNonces(nonce)` diferente de zero, em duas fontes.
     public let nonceUsed: Bool
     /// `eth_getCode(dono)` no destino nao vazio, em duas fontes.
@@ -31,10 +35,11 @@ public struct CCTPClaimState: Sendable {
     public let l1DataFee: BigUInt?
     public let l1Gas: UInt64
 
-    public init(network: EVMNetworkState, transmitterImplementation: EVMAddress, nonceUsed: Bool, ownerHasCode: Bool,
-                simulations: [TradeSimulation], l1DataFee: BigUInt? = nil, l1Gas: UInt64 = 0) {
+    public init(network: EVMNetworkState, transmitterImplementation: EVMAddress, messengerImplementation: EVMAddress, nonceUsed: Bool,
+                ownerHasCode: Bool, simulations: [TradeSimulation], l1DataFee: BigUInt? = nil, l1Gas: UInt64 = 0) {
         self.network = network
         self.transmitterImplementation = transmitterImplementation
+        self.messengerImplementation = messengerImplementation
         self.nonceUsed = nonceUsed
         self.ownerHasCode = ownerHasCode
         self.simulations = simulations
@@ -86,6 +91,9 @@ public enum CCTPClaimPlanner {
         guard state.transmitterImplementation == cctp.transmitterImplementation else {
             throw BridgeRefusal.implementationChanged("MessageTransmitterV2 na \(chain.name)")
         }
+        guard state.messengerImplementation == cctp.messengerImplementation else {
+            throw BridgeRefusal.implementationChanged("TokenMessengerV2 na \(chain.name)")
+        }
         guard !state.nonceUsed else { throw BridgeRefusal.alreadyClaimed }
         guard !state.ownerHasCode else { throw BridgeRefusal.destinationHasCode }
 
@@ -115,11 +123,12 @@ public enum CCTPClaimPlanner {
         return SigningPlan(walletID: walletID, chain: chain, review: review, transactions: [transaction], createdAt: now)
     }
 
-    /// O plano e um resgate desta ponte e so isto: uma transacao, na rede de destino, para o MessageTransmitterV2 compilado,
+    /// O plano e um resgate desta ponte e so isto: uma transacao, na rede de destino (a do plano e o chainId da transacao), para o MessageTransmitterV2 compilado,
     /// sem valor, com a calldata do `receiveMessage` desta mensagem, pela conta do dono. Antes de mostrar e antes de assinar.
     public static func matches(_ plan: SigningPlan, record: BridgeRecord, messageBytes: [UInt8], attestation: [UInt8], walletID: UUID) -> Bool {
         guard plan.walletID == walletID, let destination = record.to, plan.chain.id == destination.chain.id, plan.review.kind == .bridge,
               plan.review.outgoing == nil, plan.transactions.count == 1, let transaction = plan.transactions.first as? EVMTransaction,
+              transaction.chain.id == destination.chain.id, transaction.chain.evmChainID == destination.chain.evmChainID,
               let owner = record.ownerAddress, transaction.account.address == owner,
               let message = try? checkedMessage(record, messageBytes: messageBytes, attestation: attestation),
               let data = try? CCTPCalldata.encodeReceive(message: messageBytes, attestation: attestation)

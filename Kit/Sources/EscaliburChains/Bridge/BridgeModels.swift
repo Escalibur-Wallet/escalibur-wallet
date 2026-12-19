@@ -175,10 +175,13 @@ public enum BridgeRefusal: Error, Equatable, Sendable {
     case tronAccountNotControlled
     /// Resgate do CCTP: a mensagem da Circle nao e a da queima registrada (ou a attestation nao veio inteira).
     case claimMismatch
-    /// Resgate do CCTP: o nonce da mensagem ja foi usado no destino, a cunhagem ja aconteceu.
+    /// Resgate do CCTP: o nonce da mensagem (o que a Iris deu) ja aparece usado no destino. So isso: sem o recibo da
+    /// cunhagem conferido, nada diz que foi para o dono (auditoria de 19/12/2026, M1).
     case alreadyClaimed
     /// Resgate do CCTP: a Circle ainda nao deu a mensagem atestada com o encaminhamento falho.
     case claimNotReady
+    /// Resgate do CCTP: o resgate anterior deste registro ainda esta pendente, ou saiu ha pouco e a rede ainda nao o conhece.
+    case claimInFlight
     case plan(EVMPlanError)
 }
 

@@ -52,12 +52,16 @@ public struct BridgeRecord: Codable, Sendable, Equatable, Identifiable {
     /// CCTP: o resgate (`receiveMessage`) que o dono assinou no destino, e quando saiu.
     public var claimTxHash: String?
     public var claimedAt: Date?
+    /// A autorizacao exata (`approve`) saiu antes do deposito, no mesmo plano: se o deposito nao entrar, a taxa dela foi paga e
+    /// ela pode ter ficado (auditoria de 19/12/2026, L8). `nil` sem autorizacao e nos registros antigos.
+    public let approvalSent: Bool?
 
     /// Pronto para sair da lista pelo dono: terminado (chegou, devolvido, falhou ou nao saiu). O que ainda pode estar a
     /// caminho nunca sai.
     public var removable: Bool { state != .pending }
 
-    public init(quote: ValidatedBridgeQuote, walletID: UUID, depositTxHash: String, depositNonce: UInt64? = nil, now: Date = .now) {
+    public init(quote: ValidatedBridgeQuote, walletID: UUID, depositTxHash: String, depositNonce: UInt64? = nil, approval: Bool = false,
+                now: Date = .now) {
         id = UUID()
         self.walletID = walletID
         route = quote.route
@@ -96,6 +100,7 @@ public struct BridgeRecord: Codable, Sendable, Equatable, Identifiable {
         state = .pending
         self.depositNonce = depositNonce
         estimatedSeconds = quote.estimatedSeconds
+        approvalSent = approval ? true : nil
     }
 
     public var from: BridgeChain? { Chain.find(fromChainID).flatMap(BridgeAllowlist.chain) }

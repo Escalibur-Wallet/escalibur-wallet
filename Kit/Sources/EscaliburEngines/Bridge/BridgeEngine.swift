@@ -157,10 +157,31 @@ public struct BridgeEngine: Sendable {
             return deposit
         } catch {
             let message = BridgeEngineMessages.userFacing(error, .submit, chain: plan.chain)
-            // A primeira transacao recusada com certeza (todo operador que respondeu recusou, ou nenhum aceitou o pedido):
-            // nada saiu. O resto (tempo esgotado, um operador calado, a autorizacao que saiu antes do deposito) pode ter saido.
-            if EVMEngineSupport.definitelyRefused(error) { throw BridgeNothingSent(message: message.errorDescription ?? "") }
+            // A primeira transacao recusada com prova de que nao entra (`provedNotSent`): nada saiu. O resto (tempo esgotado,
+            // um operador calado, o erro de gateway, a autorizacao que saiu antes do deposito) pode ter saido.
+            if Self.provedNotSent(error) { throw BridgeNothingSent(message: message.errorDescription ?? "") }
             throw message
+        }
+    }
+
+    /// A transmissao recusada de um jeito que prova que os bytes nao entram (auditoria de 19/12/2026, L3). So isso apaga o
+    /// registro e a fila de nonces do que foi assinado:
+    /// - nenhum operador aceitou o pedido (HTTP 429 ou 403);
+    /// - todo operador que respondeu recusou, por um motivo que vale em qualquer no: o nonce ja usado por outra transacao
+    ///   (`nonceTooLow`; a propria ja minerada e conferida antes, `EVMEngineSupport.broadcast`), a assinatura invalida ou a
+    ///   rede errada (o chainId), que os bytes nunca deixam de ter.
+    /// Nao provam: o erro sem motivo conhecido (`other`: "internal error", "upstream timeout" de um gateway com HTTP 200, que
+    /// pode ter repassado os bytes), e o que depende do no e da hora (`underpriced`, `insufficientFunds`, `nonceTooHigh`: um
+    /// gateway pode repassar a outro no que aceita, e um no atrasado diz isso de uma transacao valida). Esses ficam incertos,
+    /// com o registro e a fila guardados.
+    static func provedNotSent(_ error: Error) -> Bool {
+        if error is BroadcastUnanswered { return false }
+        if case ReaderError.broadcastRejected(let reason, _)? = error as? ReaderError {
+            return [.nonceTooLow, .invalidSignature, .wrongNetwork].contains(reason)
+        }
+        switch error as? HTTPClient.Failure {
+        case .status(429), .status(403): return true
+        default: return false
         }
     }
 
@@ -177,6 +198,18 @@ public struct BridgeEngine: Sendable {
                   record.walletID == walletID else { throw BridgeRefusal.claimMismatch }
             let owner = try EVMEngineSupport.account(account, chain: destination.chain)
             guard owner.address == record.ownerAddress else { throw BridgeRefusal.ownerMismatch }
+            // O resgate anterior deste registro ainda vivo (pendente, ou recente e ainda desconhecido da rede): o segundo
+            // reverteria e custaria o gas (auditoria de 19/12/2026, L2).
+            if let previous = record.claimTxHash {
+                switch try await reader.status(of: previous, chain: destination.chain) {
+                case .pending:
+                    throw BridgeRefusal.claimInFlight
+                case .notFound:
+                    if let sent = record.claimedAt, abs(now().timeIntervalSince(sent)) <= Self.claimGrace { throw BridgeRefusal.claimInFlight }
+                case .confirmed, .failed:
+                    break
+                }
+            }
             let attested: CCTPAttested
             do {
                 attested = try await iris.attested(sourceDomain: source.domain, burnTxHash: record.depositTxHash)
@@ -189,7 +222,8 @@ public struct BridgeEngine: Sendable {
                                                  messageBytes: attested.messageBytes, attestation: attested.attestation,
                                                  localNextNonce: nonceQueue?.nextNonce)
             let applied = CCTPClaimState(
-                network: read.network.applying(nonceQueue), transmitterImplementation: read.transmitterImplementation, nonceUsed: read.nonceUsed,
+                network: read.network.applying(nonceQueue), transmitterImplementation: read.transmitterImplementation,
+                messengerImplementation: read.messengerImplementation, nonceUsed: read.nonceUsed,
                 ownerHasCode: read.ownerHasCode, simulations: read.simulations, l1DataFee: read.l1DataFee, l1Gas: read.l1Gas
             )
             let plan = try CCTPClaimPlanner.plan(walletID: walletID, account: owner, record: record, messageBytes: attested.messageBytes,
@@ -201,11 +235,22 @@ public struct BridgeEngine: Sendable {
     }
 
     /// Transmite o resgate e devolve o hash. Na Ethereum, pelos relays com protecao de MEV, como o deposito.
+    ///
+    /// Antes de transmitir (auditoria de 19/12/2026, L4): o plano e o desta ponte e ainda vale (`SigningPlan.lifetime`), e o
+    /// nonce da mensagem segue livre no destino, lido de novo em duas fontes. Qualquer recusa ate aqui e `BridgeNothingSent`:
+    /// nada saiu.
     public func submitClaim(_ signed: [SignedTransaction], claim: BridgeClaim, record: BridgeRecord) async throws -> String {
         let plan = claim.plan
         do {
             guard CCTPClaimPlanner.matches(plan, record: record, messageBytes: claim.messageBytes, attestation: claim.attestation,
-                                           walletID: plan.walletID) else { throw EVMEngineFailure.batchMismatch }
+                                           walletID: plan.walletID), let destination = record.to else { throw EVMEngineFailure.batchMismatch }
+            guard !plan.isExpired(now: now()) else { throw BridgeRefusal.quoteExpired }
+            let message = try CCTPClaimPlanner.checkedMessage(record, messageBytes: claim.messageBytes, attestation: claim.attestation)
+            guard !(try await state.cctpNonceUsed(chain: destination.chain, nonce: message.nonce)) else { throw BridgeRefusal.alreadyClaimed }
+        } catch {
+            throw BridgeNothingSent(message: BridgeEngineMessages.claimNotSent(error, chain: plan.chain))
+        }
+        do {
             let transactions = plan.transactions.compactMap { $0 as? EVMTransaction }
             let ordered = try EVMEngineSupport.pairs(signed, transactions)
             let route: EVMBroadcastRoute = plan.chain.evmChainID == 1 ? .mevProtected : .publicMempool
@@ -214,7 +259,7 @@ public struct BridgeEngine: Sendable {
             return hash
         } catch {
             let message = BridgeEngineMessages.userFacing(error, .submit, chain: plan.chain)
-            if EVMEngineSupport.definitelyRefused(error) { throw BridgeNothingSent(message: message.errorDescription ?? "") }
+            if Self.provedNotSent(error) { throw BridgeNothingSent(message: message.errorDescription ?? "") }
             throw message
         }
     }
@@ -232,8 +277,16 @@ public struct BridgeEngine: Sendable {
         case needsClaim
         /// O resgate do dono saiu e ainda nao foi conferido no destino.
         case claiming
-        /// O deposito nunca entrou na rede, com prova (`depositNeverLeft`): nada saiu da conta.
+        /// O nonce da mensagem ja aparece usado no destino, mas a cunhagem para o dono nao foi achada e conferida (o recibo com
+        /// o MessageReceived desta mensagem e o USDC chegando a conta). Segue acompanhada, nunca vira chegada sozinha, e o dono
+        /// pode parar de acompanhar com confirmacao (auditoria de 19/12/2026, M1).
+        case mintedUnverified
+        /// O deposito nunca entrou na rede, com prova (`depositNeverLeft`): o valor da ponte nao saiu da conta.
         case notSent
+        /// A rede nao conhece o deposito ha mais de 30 minutos, e nao ha prova de que ele nao entra mais (registro antigo sem
+        /// o nonce, o nonce ainda livre, ou mais de um dia depois do envio). Segue acompanhado; o dono pode parar de
+        /// acompanhar com confirmacao (auditoria de 19/12/2026, L8).
+        case depositUnknown
         /// Across: o prazo de entrega passou sem relayer; o deposito volta para a conta na origem, o que leva horas.
         case refundPending
         /// Chegou, conferido no destino em dois RPCs.
@@ -249,7 +302,10 @@ public struct BridgeEngine: Sendable {
         switch try await reader.status(of: record.depositTxHash, chain: from.chain) {
         case .failed: return .depositFailed
         case .pending: return .depositPending
-        case .notFound: return await depositNeverLeft(record, from: from, owner: owner) ? .notSent : .depositPending
+        case .notFound:
+            if await depositNeverLeft(record, from: from, owner: owner) { return .notSent }
+            // Sem prova, nunca "nao saiu": passados 30 minutos, o texto diz que nao da para confirmar (L8).
+            return now().timeIntervalSince(record.createdAt) > NonceQueuePruning.staleAfter ? .depositUnknown : .depositPending
         case .confirmed: break
         }
 
@@ -281,6 +337,9 @@ public struct BridgeEngine: Sendable {
             } catch {
                 return .mismatch
             }
+            // O resgate que o dono ja mandou e conferido em qualquer estado da Iris: depois dele ela pode dizer pendente ou nada
+            // (auditoria de 19/12/2026, L7).
+            if let own = try await ownClaim(record, to: to, owner: owner, message: message) { return own }
             switch attested.forward {
             case .pending: return .inFlight
             case .failed: return try await claimProgress(record, to: to, owner: owner, message: message)
@@ -342,61 +401,100 @@ extension BridgeEngine {
     /// resgate repetido nao cunha duas vezes (o nonce da mensagem so vale uma vez) e, no pior caso, reverte e custa o gas.
     public static let claimGrace: TimeInterval = NonceQueuePruning.staleAfter
 
-    /// A Circle deu a entrega como falha. O resgate do dono conferido no destino (o recibo com o MessageReceived desta
-    /// mensagem e o USDC chegando a conta) e chegada; o nonce da mensagem ja usado no destino, em duas fontes, tambem (alguem
-    /// enviou o `receiveMessage`, e a mensagem conferida so cunha para o dono); senao, o resgate.
+    /// A Circle deu a entrega como falha. O resgate do dono conferido e chegada (`ownClaim`). O nonce da mensagem ja usado no
+    /// destino, em duas fontes, so diz que alguma mensagem com esse nonce foi recebida: o nonce vem da Iris e a queima nao o
+    /// tem, e uma Iris comprometida podia trocar o nonce por um ja usado e dar "chegou" sem nada cunhado (auditoria de
+    /// 19/12/2026, M1). Entao a cunhagem tem de ser achada e conferida como a do `.complete` (`mintedElsewhere`); sem isso,
+    /// `.mintedUnverified`, que nunca vira chegada. Nonce livre: o resgate.
     func claimProgress(_ record: BridgeRecord, to: BridgeChain, owner: EVMAddress, message: CCTPMessage) async throws -> Progress {
-        if let claim = record.claimTxHash {
-            switch try await reader.status(of: claim, chain: to.chain) {
-            case .confirmed:
-                if let minted = try await reader.receiptLogs(chain: to.chain, hash: claim), minted.success,
-                   BridgeArrival.cctpMinted(minted.logs, message: message, transmitter: BridgeAllowlist.messageTransmitter) {
-                    switch try await reader.verifyIncoming(chain: to.chain, hash: claim, owner: owner, contract: to.usdc, amount: message.mintedAmount) {
-                    case .confirmed: return .arrived(txHash: claim, amount: message.mintedAmount)
-                    case .notFound: return .claiming
-                    case .mismatch, .unverifiable: return .mismatch
-                    }
-                }
-            case .pending:
-                return .claiming
-            case .notFound:
-                if let sent = record.claimedAt, abs(now().timeIntervalSince(sent)) <= Self.claimGrace { return .claiming }
-            case .failed:
-                break
-            }
-        }
+        if let own = try await ownClaim(record, to: to, owner: owner, message: message) { return own }
         if try await state.cctpNonceUsed(chain: to.chain, nonce: message.nonce) {
-            // Cunhado por outra transacao (outro aparelho com a mesma frase, ou a Circle tentando de novo): sem o hash dela.
-            return .arrived(txHash: "", amount: message.mintedAmount)
+            return await mintedElsewhere(record, to: to, owner: owner, message: message)
         }
         return .needsClaim
     }
 
-    /// O deposito que a rede nao conhece nunca saiu, com prova, e nao sai mais:
-    /// - o numero da conta: o nonce minerado da conta na origem (duas fontes, no bloco fixado) ja passou do nonce do deposito,
-    ///   e nenhum operador conhece o hash (`EVMReader.sighting`, todos respondendo). A mesma prova da fila de nonces para a
-    ///   transacao substituida (`NonceQueuePruning.Result.replaced`): so depois de 30 minutos do envio (propagacao, a rota
-    ///   privada e reorganizacao) e ate um dia (o indice de transacoes dos nos ainda tem a que entrou);
-    /// - no Across, tambem o prazo: o SpokePool recusa o deposito depois do `fillDeadline` assinado (2 horas depois da
-    ///   cotacao), e depois disso ele so poderia entrar para reverter. Vale uma hora depois do prazo (relogio do aparelho e
-    ///   hora do bloco), e so ate um dia do envio, pela mesma razao do indice.
-    /// Sem essas provas, a transacao EVM assinada vale para sempre enquanto o numero estiver livre: o registro segue
-    /// "Confirmando", e nunca sai sozinho.
-    func depositNeverLeft(_ record: BridgeRecord, from: BridgeChain, owner: EVMAddress) async -> Bool {
-        let clock = now()
-        let age = clock.timeIntervalSince(record.createdAt)
-        guard age > NonceQueuePruning.staleAfter, age <= NonceQueuePruning.replacedProofWindow else { return false }
-        if record.route == .across, let deadline = record.fillDeadline,
-           clock.timeIntervalSince1970 > TimeInterval(deadline) + Self.acrossDeadlineMargin {
-            return true
+    /// O resgate que o dono mandou (`claimTxHash`): o recibo com o MessageReceived desta mensagem e o USDC chegando a conta,
+    /// chegada; pendente, sem recibo ainda (`receiptLogs` nil) ou recente e desconhecido da rede, "resgatando". nil: nao ha
+    /// resgate, ele reverteu ou sumiu depois do prazo, e quem chama segue pelo nonce.
+    func ownClaim(_ record: BridgeRecord, to: BridgeChain, owner: EVMAddress, message: CCTPMessage) async throws -> Progress? {
+        guard let claim = record.claimTxHash else { return nil }
+        switch try await reader.status(of: claim, chain: to.chain) {
+        case .confirmed:
+            guard let minted = try await reader.receiptLogs(chain: to.chain, hash: claim) else { return .claiming }
+            guard minted.success else { return nil }
+            // O recibo do resgate do dono, com sucesso, sem a cunhagem desta mensagem: nao e o que foi assinado.
+            guard BridgeArrival.cctpMinted(minted.logs, message: message, transmitter: BridgeAllowlist.messageTransmitter) else { return .mismatch }
+            switch try await reader.verifyIncoming(chain: to.chain, hash: claim, owner: owner, contract: to.usdc, amount: message.mintedAmount) {
+            case .confirmed: return .arrived(txHash: claim, amount: message.mintedAmount)
+            case .notFound: return .claiming
+            case .mismatch, .unverifiable: return .mismatch
+            }
+        case .pending:
+            return .claiming
+        case .notFound:
+            if let sent = record.claimedAt, abs(now().timeIntervalSince(sent)) <= Self.claimGrace { return .claiming }
+            return nil
+        case .failed:
+            return nil
         }
+    }
+
+    /// O nonce usado sem o resgate do dono: a transacao que o usou, achada pelo MessageReceived com este nonce no
+    /// MessageTransmitterV2 compilado (`eth_getLogs` nos blocos recentes, duas fontes) ou pelo recebimento de USDC no
+    /// historico da conta. O candidato nao decide nada: so vale com o recibo em dois RPCs com o MessageReceived desta
+    /// mensagem e o USDC chegando a conta do dono em tres (`cctpMinted` e `verifyIncoming`, como no `.complete`). Sem isso,
+    /// `.mintedUnverified`.
+    func mintedElsewhere(_ record: BridgeRecord, to: BridgeChain, owner: EVMAddress, message: CCTPMessage) async -> Progress {
+        var candidates = (try? await state.cctpReceiveCandidates(chain: to.chain, nonce: message.nonce)) ?? []
+        if let page = try? await reader.history(chain: to.chain, address: owner) {
+            let since = record.createdAt.addingTimeInterval(-600)
+            candidates += page.items.filter { $0.direction == .received && $0.amount == message.mintedAmount && $0.date >= since }.map(\.hash)
+        }
+        var seen = Set<String>()
+        for hash in candidates.map({ $0.lowercased() }) where hash != record.claimTxHash && seen.insert(hash).inserted {
+            guard seen.count <= Self.mintCandidateLimit else { break }
+            guard let minted = try? await reader.receiptLogs(chain: to.chain, hash: hash), minted.success,
+                  BridgeArrival.cctpMinted(minted.logs, message: message, transmitter: BridgeAllowlist.messageTransmitter),
+                  case .confirmed? = try? await reader.verifyIncoming(chain: to.chain, hash: hash, owner: owner, contract: to.usdc,
+                                                                     amount: message.mintedAmount)
+            else { continue }
+            return .arrived(txHash: hash, amount: message.mintedAmount)
+        }
+        return .mintedUnverified
+    }
+
+    /// Quantos candidatos a cunhagem sao conferidos por leitura.
+    static let mintCandidateLimit = 4
+
+    /// O que o dono pode parar de acompanhar, com confirmacao: o andamento que nao fecha sozinho e nao promete nada.
+    public static func stopsWithConfirmation(_ progress: Progress?) -> Bool {
+        switch progress {
+        case .depositUnknown?, .mintedUnverified?: return true
+        default: return false
+        }
+    }
+
+    /// O deposito que a rede nao conhece nunca saiu, com prova, e nao sai mais: o nonce minerado da conta na origem (duas
+    /// fontes, no bloco fixado) ja passou do nonce do deposito, e nenhum operador conhece o hash (`EVMReader.sighting`, todos
+    /// respondendo). A mesma prova da fila de nonces para a transacao substituida (`NonceQueuePruning.Result.replaced`): so
+    /// depois de 30 minutos do envio (propagacao, a rota privada e reorganizacao) e ate um dia (o indice de transacoes dos
+    /// nos ainda tem a que entrou).
+    ///
+    /// O prazo do Across nao prova (auditoria de 19/12/2026, L1): o SpokePool fixado (`_depositV3`, codigo verificado da
+    /// implementacao na Ethereum e na Arbitrum) so recusa o `fillDeadline` longe demais no futuro, e limita o atraso pelo
+    /// `quoteTimestamp` dentro do `depositQuoteTimeBuffer`, um valor que o dono do contrato muda. O deposito velho pode
+    /// entrar. Sem o nonce do deposito (registro antigo), nunca ha prova.
+    /// Sem prova, a transacao EVM assinada vale enquanto o numero estiver livre: o registro segue acompanhado, e nunca sai
+    /// sozinho.
+    func depositNeverLeft(_ record: BridgeRecord, from: BridgeChain, owner: EVMAddress) async -> Bool {
+        let age = now().timeIntervalSince(record.createdAt)
+        guard age > NonceQueuePruning.staleAfter, age <= NonceQueuePruning.replacedProofWindow else { return false }
         guard let nonce = record.depositNonce,
               let mined = try? await reader.minedNonce(chain: from.chain, account: owner), mined > nonce
         else { return false }
         return (try? await reader.sighting(record.depositTxHash, chain: from.chain, from: owner.checksummed, nonce: nonce)) == .unknown
     }
-
-    static let acrossDeadlineMargin: TimeInterval = 3_600
 }
 
 /// O resgate montado: o plano e a mensagem e a attestation que ele leva, para conferir de novo antes de assinar e transmitir.
@@ -436,6 +534,7 @@ protocol BridgeChainReading: Sendable {
     func readClaim(chain: Chain, owner: EVMAddress, message: CCTPMessage, messageBytes: [UInt8], attestation: [UInt8],
                    localNextNonce: UInt64?) async throws -> CCTPClaimState
     func cctpNonceUsed(chain: Chain, nonce: [UInt8]) async throws -> Bool
+    func cctpReceiveCandidates(chain: Chain, nonce: [UInt8]) async throws -> [String]
 }
 
 extension BridgeChainReading {
@@ -445,6 +544,7 @@ extension BridgeChainReading {
     }
 
     func cctpNonceUsed(chain: Chain, nonce: [UInt8]) async throws -> Bool { throw BridgeRefusal.simulationUnavailable }
+    func cctpReceiveCandidates(chain: Chain, nonce: [UInt8]) async throws -> [String] { throw BridgeRefusal.simulationUnavailable }
 }
 
 extension TradeStateReader: BridgeChainReading {}
@@ -469,6 +569,16 @@ enum BridgeEngineMessages {
         case .quote: return .message(kitText("Não foi possível cotar a ponte agora. Tente de novo em instantes."))
         case .plan: return .message(kitText("Não foi possível preparar a ponte agora. Nada foi assinado."))
         case .submit: return .message(kitText("A transmissão não foi concluída. Confira a Atividade antes de tentar de novo."))
+        }
+    }
+
+    /// O resgate assinado que nao saiu porque a conferencia de antes de transmitir recusou (`submitClaim`): o texto diz que
+    /// nada foi enviado, e nao "nada foi assinado".
+    static func claimNotSent(_ error: Error, chain: Chain) -> String {
+        switch error as? BridgeRefusal {
+        case .alreadyClaimed?: return text(for: .alreadyClaimed, chain: chain) ?? ""
+        case .quoteExpired?: return kitText("Os dados da rede venceram. Confira de novo.")
+        default: return kitText("O resgate não saiu. Nada foi enviado.")
         }
     }
 
@@ -508,8 +618,12 @@ enum BridgeEngineMessages {
         case .tronAccountNotControlled:
             return kitText("A sua conta na Tron está sob o controle de outra chave: o USDT chegaria lá e não sairia por esta carteira. Ponte bloqueada. \(blocked)")
         case .claimMismatch: return kitText("A mensagem da Circle não confere com a sua ponte. \(blocked)")
-        case .alreadyClaimed: return kitText("O USDC desta ponte já foi cunhado na sua conta. \(blocked)")
+        // So o que se sabe: o nonce que a Iris deu aparece usado no destino (M1). Nada foi assinado nem enviado.
+        case .alreadyClaimed:
+            return kitText("A rede de destino diz que esta mensagem da Circle já foi recebida, e o resgate reverteria. Confira o seu saldo de USDC na rede de destino. Nada foi enviado.")
         case .claimNotReady: return kitText("A Circle ainda não liberou o resgate desta ponte. Tente de novo em instantes. \(blocked)")
+        case .claimInFlight:
+            return kitText("O resgate anterior desta ponte ainda está a caminho. Espere a rede confirmar antes de tentar de novo. \(blocked)")
         case .plan(let error): return EVMEngineMessages.plan(error, chain: chain)
         }
     }

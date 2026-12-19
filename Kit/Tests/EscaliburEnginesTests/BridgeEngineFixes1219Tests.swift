@@ -54,18 +54,14 @@ struct BridgeEngineFixes1219Tests {
         #expect((AcrossClient.refusal(HTTPClient.Refusal(status: 429, body: body)) as? HTTPClient.Failure) == .status(429))
     }
 
-    @Test("Across: o deposito que a rede nao conhece so e \"nao saiu\" uma hora depois do prazo do SpokePool, e so ate um dia do envio")
+    @Test("Across: o prazo do SpokePool nao prova que o deposito nao sai (auditoria de 19/12/2026, L1); sem o nonce, nunca")
     func acrossNeverLeft() async throws {
         let record = try Self.acrossRecord()
         let from = try #require(record.from)
         let deadline = Date(timeIntervalSince1970: TimeInterval(try #require(record.fillDeadline)))
-        // Antes do prazo e da margem: pode entrar ainda (e sem o nonce do deposito, nao ha outra prova).
-        #expect(await !Self.engine(now: deadline).depositNeverLeft(record, from: from, owner: Self.owner))
-        #expect(await !Self.engine(now: deadline.addingTimeInterval(3_500)).depositNeverLeft(record, from: from, owner: Self.owner))
-        // Uma hora depois do prazo: o SpokePool recusaria o deposito, nada sai.
-        #expect(await Self.engine(now: deadline.addingTimeInterval(3_700)).depositNeverLeft(record, from: from, owner: Self.owner))
-        // Passado um dia do envio, a ausencia do hash nao prova mais nada (o indice dos nos).
-        #expect(await !Self.engine(now: Self.quotedAt.addingTimeInterval(25 * 3_600)).depositNeverLeft(record, from: from, owner: Self.owner))
+        for after: TimeInterval in [0, 3_500, 3_700, 72_000] {
+            #expect(await !Self.engine(now: deadline.addingTimeInterval(after)).depositNeverLeft(record, from: from, owner: Self.owner))
+        }
     }
 
     struct NonceChain: BridgeChainReading {
@@ -78,7 +74,7 @@ struct BridgeEngineFixes1219Tests {
     /// Uma mensagem real do CCTP V2 (a da `CCTPMessageTests`): aqui so contam o nonce e o valor cunhado.
     static let message = try! CCTPMessage([UInt8](hex: "00000001000000060000001a5276d28d862f54a9d06b57bd4398b78bd647c015dc0876b3284e05a2fd3e551e00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d00000000000000000000000028b5a0e9c621a5badaa536219b3a228c8168cf5d0000000000000000000000000000000000000000000000000000000000000000000003e8000007d000000001000000000000000000000000833589fcd6edb6e08f4c7c32d4f71b54bda02913000000000000000000000000f5ed4f07cddd8cf29e33ee3b7a0266d5538de91200000000000000000000000000000000000000000000000000000000000052ac000000000000000000000000b3fa262d0fb521cc93be83d87b322b8a23daf3f00000000000000000000000000000000000000000000000000000000000003d940000000000000000000000000000000000000000000000000000000000003d940000000000000000000000000000000000000000000000000000000000000000636374702d666f72776172640000000000000000000000000000000000000000")!)
 
-    @Test("Entrega da Circle falha: o nonce ja usado no destino e chegada (sem hash); livre, o resgate")
+    @Test("Entrega da Circle falha: o nonce ja usado no destino, sem a cunhagem conferida, nao e chegada (M1); livre, o resgate")
     func claimProgressByNonce() async throws {
         let intent = try BridgeIntent(owner: Self.owner, asset: .usdc, from: .base, to: .arbitrum, amount: 100_000_000)
         let fees = CCTPFees(fast: nil, standard: .init(protocolBps: TradeDecimal("0")!, forwardFee: BigUInt(54_386)))
@@ -86,11 +82,12 @@ struct BridgeEngineFixes1219Tests {
         let record = BridgeRecord(quote: quote, walletID: UUID(), depositTxHash: "0x" + String(repeating: "ab", count: 32), now: Self.quotedAt)
         let to = try #require(record.to)
         func engine(_ used: Bool) -> BridgeEngine {
-            BridgeEngine(iris: CircleIrisClient(), across: AcrossClient(), state: NonceChain(used: used), reader: .shared, market: .shared,
+            BridgeEngine(iris: CircleIrisClient(), across: AcrossClient(), state: NonceChain(used: used),
+                         reader: BridgeAudit1219Tests.reader(BridgeAudit1219Tests.Script(chainID: "0xa4b1"), chain: .arbitrum), market: .shared,
                          now: { Self.quotedAt })
         }
         let minted = try await engine(true).claimProgress(record, to: to, owner: Self.owner, message: Self.message)
-        #expect(minted == .arrived(txHash: "", amount: Self.message.mintedAmount))
+        #expect(minted == .mintedUnverified)
         #expect(try await engine(false).claimProgress(record, to: to, owner: Self.owner, message: Self.message) == .needsClaim)
         // Sem leitura do nonce (o leitor de teste recusa), nada e dado como chegado nem como resgate: o erro sobe.
         await #expect(throws: BridgeRefusal.self) {

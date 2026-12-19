@@ -136,10 +136,11 @@ struct BridgeFixes1219Tests {
         return TradeSimulation(source: source, calls: [TradeSimulatedCall(success: true, gasUsed: 150_000, logs: logs)])
     }
 
-    static func claimState(_ message: CCTPMessage, implementation: EVMAddress? = nil, used: Bool = false, code: Bool = false,
+    static func claimState(_ message: CCTPMessage, implementation: EVMAddress? = nil, messenger: EVMAddress? = nil, used: Bool = false, code: Bool = false,
                            balance: BigUInt = BigUInt(decimal: "1000000000000000000")!, simulations: [TradeSimulation]? = nil) -> CCTPClaimState {
         CCTPClaimState(network: S.network(.arbitrum, balance: balance),
                        transmitterImplementation: implementation ?? BridgeAllowlist.arbitrum.cctp!.transmitterImplementation,
+                       messengerImplementation: messenger ?? BridgeAllowlist.arbitrum.cctp!.messengerImplementation,
                        nonceUsed: used, ownerHasCode: code,
                        simulations: simulations ?? [simulation(message, source: "a"), simulation(message, source: "b")])
     }
@@ -195,6 +196,10 @@ struct BridgeFixes1219Tests {
         // O MessageTransmitterV2 com outro codigo.
         #expect(throws: BridgeRefusal.implementationChanged("MessageTransmitterV2 na Arbitrum")) {
             try Self.plan(record, bytes, Self.claimState(message, implementation: stranger))
+        }
+        // O TokenMessengerV2 do destino (quem cunha) com outro codigo (auditoria de 19/12/2026, informativo).
+        #expect(throws: BridgeRefusal.implementationChanged("TokenMessengerV2 na Arbitrum")) {
+            try Self.plan(record, bytes, Self.claimState(message, messenger: stranger))
         }
         #expect(throws: BridgeRefusal.destinationHasCode) { try Self.plan(record, bytes, Self.claimState(message, code: true)) }
         // Sem a moeda da rede de destino para o gas.
