@@ -613,7 +613,8 @@ struct EVMTradeEngineTests {
         let errors: [Error] = [
             EVMEngineFailure.wrongChain, EVMEngineFailure.accountMismatch, EVMEngineFailure.assetNotListed, EVMEngineFailure.tagNotSupported,
             EVMEngineFailure.recipientMismatch, EVMEngineFailure.transferReturnedFalse, EVMEngineFailure.batchMismatch,
-            EVMEngineFailure.partialBroadcast, EVMEngineFailure.allowanceResetOnly, EVMEngineFailure.quoteMismatch, EVMEngineFailure.quoteExpired,
+            EVMEngineFailure.partialBroadcast, EVMEngineFailure.allowanceResetOnly, EVMEngineFailure.allowanceResetUnconfirmed,
+            EVMEngineFailure.quoteMismatch, EVMEngineFailure.quoteExpired,
             EVMEngineFailure.priceMoved,
             EVMEngineFailure.riskIncreased, EVMEngineFailure.priceImpactNotAccepted, EVMEngineFailure.unanchoredNotAccepted, EVMEngineFailure.belowAcceptedMinimum,
             EVMEngineFailure.noQuote, EVMEngineFailure.allQuotesRefused,

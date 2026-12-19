@@ -40,6 +40,10 @@ enum EVMEngineFailure: Error, Equatable, Sendable {
     /// (in this attempt or an earlier one) and the `approve(spender, N)` after it did not: the allowance is zero, and the open orders of that
     /// token on that book do not fill until the next order sets it again.
     case allowanceResetOnly
+    /// Final audit of the bridge branch of 19/12/2026, F1: the reset went out and the set after it failed without proof that
+    /// it never lands (a gateway error, underpriced, insufficient funds, a silent operator, a dropped connection). The set may
+    /// still land, or the allowance may be zero: the text says both, and sends the owner to the Activity.
+    case allowanceResetUnconfirmed
     /// A cotacao nao e deste pedido (outro par, outro valor, provedor desconhecido).
     case quoteMismatch
     /// Com a Escalibur Cold: a rede nao e uma das que o aparelho tem (Unichain, Sonic, X Layer), ou a perna nao e de uma
@@ -273,8 +277,9 @@ enum EVMEngineSupport {
     /// Audit of 17/12/2026, A-I1: the reset at `ordered[0]` that `ledger` says an earlier attempt already handed to a
     /// broadcast may be out (or mined) already: it and its set skip the gates too, as with `landed`, so a lock between the two
     /// attempts never leaves the allowance at zero. A-I2: `allowanceResetOnly` only when the set was definitely refused
-    /// (`provedNotSent`); a set whose fate is unknown (timeout, dropped connection) is `partialBroadcast`, which sends the
-    /// owner to the Activity instead of saying the allowance is zero.
+    /// (`provedNotSent`); a set whose fate is unknown (timeout, dropped connection, a refusal that does not prove) is
+    /// `allowanceResetUnconfirmed` (F1), which says the allowance may be zero and sends the owner to the Activity.
+    /// `partialBroadcast` stays for the partial batches that are not the reset.
     static func broadcast(
         _ ordered: [(EVMTransaction, SignedTransaction)], chain: Chain, route: EVMBroadcastRoute, reader: EVMReader,
         beforeEach: (Int) -> Void = { _ in }, gate: (@Sendable () async -> Bool)? = nil,
@@ -325,10 +330,11 @@ enum EVMEngineSupport {
                     continue
                 }
                 // Re-audit of 19/12/2026 (pre-existing, low): "zeroed" only when the set provably never lands (`provedNotSent`).
-                // A gateway-style error from every answering operator may have relayed the bytes, and the set may land:
-                // `partialBroadcast`, which sends the owner to the Activity instead of saying the allowance is zero.
+                // Otherwise (a gateway-style error that may have relayed the bytes, underpriced or insufficient funds on every
+                // answering node, silence) the set may land or the allowance may be zero: `allowanceResetUnconfirmed` says
+                // both (final audit, F1; the generic `partialBroadcast` said nothing about the open orders).
                 if completesReset, index > 0 || landed != nil {
-                    throw Self.provedNotSent(thrown) ? EVMEngineFailure.allowanceResetOnly : EVMEngineFailure.partialBroadcast
+                    throw Self.provedNotSent(thrown) ? EVMEngineFailure.allowanceResetOnly : EVMEngineFailure.allowanceResetUnconfirmed
                 }
                 // Audit of 17/12/2026, info c: on the first transaction a refusal with another operator silent stays
                 // `BroadcastUnanswered`. As the refusal itself, every caller already took it as uncertain (the unsure screen,

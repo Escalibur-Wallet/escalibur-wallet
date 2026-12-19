@@ -84,6 +84,8 @@ enum EVMEngineMessages {
         case .partialBroadcast: return kitText("Parte das transações foi transmitida, e a carteira não confirmou o resto. Confira a Atividade antes de tentar de novo.")
         case .allowanceResetOnly:
             return kitText("Parte das transações foi transmitida e parte não. A autorização deste token ficou zerada, e as ordens abertas dele não executam até a próxima ordem refazer a autorização. Confira a Atividade antes de tentar de novo.")
+        case .allowanceResetUnconfirmed:
+            return kitText("Parte das transações foi transmitida, e a carteira não confirmou o resto. A autorização deste token pode ter ficado zerada; se ficou, as ordens abertas dele não executam até a próxima ordem refazer a autorização. Confira a Atividade antes de tentar de novo.")
         case .quoteMismatch: return kitText("A cotação não corresponde a esta troca. Atualize a cotação e revise de novo.")
         case .quoteExpired: return kitText("A cotação venceu. Atualize e revise de novo.")
         // O mesmo texto das outras redes: a recotacao garante menos que o minimo que a tela mostrou.

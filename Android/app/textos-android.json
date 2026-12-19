@@ -7245,5 +7245,19 @@
     "zh-Hans": "部分交易已广播，钱包无法确认其余部分。请先查看活动再重试。",
     "vi": "Một phần giao dịch đã được phát đi, và ví không xác nhận được phần còn lại. Hãy kiểm tra Hoạt động trước khi thử lại.",
     "ar": "تم بث جزء من المعاملات، ولم تتمكن المحفظة من تأكيد الباقي. راجع النشاط قبل المحاولة مرة أخرى."
+  },
+  "Parte das transações foi transmitida, e a carteira não confirmou o resto. A autorização deste token pode ter ficado zerada; se ficou, as ordens abertas dele não executam até a próxima ordem refazer a autorização. Confira a Atividade antes de tentar de novo.": {
+    "en": "Some of the transactions were broadcast, and the wallet couldn’t confirm the rest. This token’s approval may have been left at zero; if so, its open orders won’t fill until the next order sets the approval again. Check the Activity before trying again.",
+    "es": "Parte de las transacciones se transmitió, y la billetera no confirmó el resto. La autorización de este token puede haber quedado en cero; si quedó, sus órdenes abiertas no se ejecutan hasta que la próxima orden rehaga la autorización. Revisa la Actividad antes de intentarlo de nuevo.",
+    "fr": "Une partie des transactions a été diffusée, et le portefeuille n’a pas confirmé le reste. L’autorisation de ce token est peut-être restée à zéro ; si c’est le cas, ses ordres ouverts ne s’exécutent pas tant que le prochain ordre ne refait pas l’autorisation. Vérifiez l’Activité avant de réessayer.",
+    "de": "Ein Teil der Transaktionen wurde gesendet, und die Wallet konnte den Rest nicht bestätigen. Die Freigabe dieses Tokens steht möglicherweise auf null; falls ja, werden seine offenen Orders erst ausgeführt, wenn die nächste Order die Freigabe neu setzt. Prüfe die Aktivität, bevor du es erneut versuchst.",
+    "hi": "कुछ ट्रांज़ैक्शन भेजे गए, और वॉलेट बाकी की पुष्टि नहीं कर सका. इस टोकन की अनुमति शायद शून्य रह गई है; अगर ऐसा है, तो इसके खुले ऑर्डर तब तक पूरे नहीं होंगे जब तक अगला ऑर्डर अनुमति फिर से सेट न करे. दोबारा कोशिश करने से पहले गतिविधि देखें.",
+    "id": "Sebagian transaksi sudah dikirim, dan dompet tidak bisa mengonfirmasi sisanya. Izin token ini mungkin tersisa nol; jika ya, order terbukanya tidak tereksekusi sampai order berikutnya mengatur ulang izinnya. Periksa Aktivitas sebelum mencoba lagi.",
+    "ja": "一部の取引は送信されましたが、残りはウォレットで確認できませんでした。このトークンの承認がゼロのままになっている可能性があります。その場合、次の注文で承認が設定し直されるまで、このトークンの未約定注文は約定しません。もう一度試す前にアクティビティを確認してください。",
+    "ko": "일부 거래는 전송되었고, 나머지는 지갑이 확인하지 못했습니다. 이 토큰의 승인이 0으로 남아 있을 수 있습니다. 그렇다면 다음 주문이 승인을 다시 설정할 때까지 이 토큰의 미체결 주문은 체결되지 않습니다. 다시 시도하기 전에 활동을 확인하세요.",
+    "tr": "İşlemlerin bir kısmı gönderildi, cüzdan geri kalanını doğrulayamadı. Bu tokenın onayı sıfırda kalmış olabilir; öyleyse açık emirleri, bir sonraki emir onayı yeniden ayarlayana kadar gerçekleşmez. Tekrar denemeden önce Etkinlik ekranını kontrol et.",
+    "zh-Hans": "部分交易已广播，钱包无法确认其余部分。此代币的授权可能已归零；如果是这样，在下一笔订单重新设置授权之前，它的未成交订单不会成交。请先查看活动再重试。",
+    "vi": "Một phần giao dịch đã được phát đi, và ví không xác nhận được phần còn lại. Quyền phê duyệt của token này có thể đã về 0; nếu vậy, các lệnh đang mở của nó sẽ không khớp cho đến khi lệnh tiếp theo đặt lại quyền phê duyệt. Hãy kiểm tra Hoạt động trước khi thử lại.",
+    "ar": "تم بث جزء من المعاملات، ولم تتمكن المحفظة من تأكيد الباقي. ربما بقي إذن هذا الرمز عند الصفر؛ وإن كان كذلك، فلن تُنفَّذ أوامره المفتوحة حتى يعيد الأمر التالي ضبط الإذن. راجع النشاط قبل المحاولة مرة أخرى."
   }
 }

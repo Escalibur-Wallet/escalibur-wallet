@@ -147,16 +147,17 @@ struct AuditRound5Tests {
         }
     }
 
-    @Test("L-3 e A-I2: o autorizar recusado depois do zerar diz que a autorizacao ficou zerada; o de destino incerto, que parte saiu")
+    @Test("L-3, A-I2 e F1: o autorizar recusado com prova depois do zerar diz que a autorizacao ficou zerada; sem prova, que pode ter ficado")
     func failedSetSaysAllowanceIsZero() async throws {
         let relayer = CoWProtocol.vaultRelayer
         let ordered = try Self.ordered([try Self.approve(relayer, 0, nonce: 5), try Self.approve(relayer, 7, nonce: 6)])
-        // A conexao caiu no autorizar: ele pode ter saido, e a autorizacao pode nao estar zerada. Nunca "ficou zerada".
+        // A conexao caiu no autorizar: ele pode ter saido, e a autorizacao pode nao estar zerada. Nunca "ficou zerada", e sim
+        // "pode ter ficado zerada" (auditoria final de 19/12/2026, F1).
         let unsure = try Self.reader(refusing: ordered[1].1)
-        await #expect(throws: EVMEngineFailure.partialBroadcast) {
+        await #expect(throws: EVMEngineFailure.allowanceResetUnconfirmed) {
             _ = try await EVMEngineSupport.broadcast(ordered, chain: .base, route: .publicMempool, reader: unsure)
         }
-        await #expect(throws: EVMEngineFailure.partialBroadcast) {
+        await #expect(throws: EVMEngineFailure.allowanceResetUnconfirmed) {
             _ = try await EVMEngineSupport.broadcast([ordered[1]], chain: .base, route: .publicMempool, reader: unsure, landed: ordered[0].0)
         }
         #expect(!EVMEngineSupport.provedNotSent(ReaderError.broadcastRejected(.underpriced, code: "-32000")))
@@ -164,15 +165,24 @@ struct AuditRound5Tests {
         #expect(EVMEngineSupport.provedNotSent(HTTPClient.Failure.status(429)))
         #expect(!EVMEngineSupport.provedNotSent(HTTPClient.Failure.timeout) && !EVMEngineSupport.provedNotSent(HTTPClient.Failure.offline))
         // Re-auditoria da ponte de 19/12/2026 (pre-existente): todo operador que respondeu deu o erro de um gateway (o autorizar
-        // pode ter sido repassado e entrar), ou um motivo que depende do no: nunca "ficou zerada", e sim "confira a Atividade".
-        for refusal in ["internal error: upstream request timeout", "insufficient funds for gas * price + value"] {
+        // pode ter sido repassado e entrar), ou um motivo que depende do no (sem saldo, taxa baixa): nunca "ficou zerada". F1: e
+        // o texto diz que pode ter ficado, com as ordens abertas paradas se ficou.
+        for refusal in ["internal error: upstream request timeout", "insufficient funds for gas * price + value", "transaction underpriced"] {
             let gateway = try Self.reader(refusing: ordered[1].1, definitely: true, refusal: refusal)
-            await #expect(throws: EVMEngineFailure.partialBroadcast) {
+            await #expect(throws: EVMEngineFailure.allowanceResetUnconfirmed) {
                 _ = try await EVMEngineSupport.broadcast(ordered, chain: .base, route: .publicMempool, reader: gateway)
             }
-            await #expect(throws: EVMEngineFailure.partialBroadcast) {
+            await #expect(throws: EVMEngineFailure.allowanceResetUnconfirmed) {
                 _ = try await EVMEngineSupport.broadcast([ordered[1]], chain: .base, route: .publicMempool, reader: gateway, landed: ordered[0].0)
             }
+        }
+        // O lote parcial que nao e o zerar de um livro de ordens (outro spender): o texto generico, sem falar da autorizacao.
+        let other = try EVMAddress("0x1111111111111111111111111111111111111111")
+        let plain = try Self.ordered([try Self.approve(other, 0, nonce: 5), try Self.approve(other, 7, nonce: 6)])
+        #expect(!EVMEngineSupport.completesReset(plain[1].0, after: plain[0].0))
+        let plainGateway = try Self.reader(refusing: plain[1].1, definitely: true, refusal: "internal error: upstream request timeout")
+        await #expect(throws: EVMEngineFailure.partialBroadcast) {
+            _ = try await EVMEngineSupport.broadcast(plain, chain: .base, route: .publicMempool, reader: plainGateway)
         }
         // Todos os operadores recusaram o autorizar por um motivo que vale em qualquer no: a autorizacao ficou zerada, com certeza.
         let reader = try Self.reader(refusing: ordered[1].1, definitely: true)
@@ -189,6 +199,12 @@ struct AuditRound5Tests {
         }
         #expect(text.contains("zerada") && !text.contains("—") && !text.contains("–") && !text.contains("0x"))
         #expect(text != EVMEngineMessages.specific(EVMEngineFailure.partialBroadcast, chain: .base))
+        guard case .message(let maybe) = EVMEngineMessages.userFacing(EVMEngineFailure.allowanceResetUnconfirmed, .submit, chain: .base) else {
+            Issue.record("sem mensagem")
+            return
+        }
+        #expect(maybe.contains("pode ter ficado zerada") && maybe.contains("ordens abertas") && maybe.contains("Atividade"))
+        #expect(maybe != text && maybe != EVMEngineMessages.specific(EVMEngineFailure.partialBroadcast, chain: .base))
     }
 
     /// The Base reader where the first operator that gets `refuse` answers that the account lacks the funds and every other
@@ -215,12 +231,13 @@ struct AuditRound5Tests {
     func refusedWithSilenceIsNotDefinite() async throws {
         let relayer = CoWProtocol.vaultRelayer
         let ordered = try Self.ordered([try Self.approve(relayer, 0, nonce: 5), try Self.approve(relayer, 7, nonce: 6)])
-        // The silent operator may have passed the set on: the fate is unknown, and the owner goes to the Activity.
-        await #expect(throws: EVMEngineFailure.partialBroadcast) {
+        // The silent operator may have passed the set on: the fate is unknown, and the owner goes to the Activity, told that
+        // the allowance may be zero (final audit, F1).
+        await #expect(throws: EVMEngineFailure.allowanceResetUnconfirmed) {
             _ = try await EVMEngineSupport.broadcast(ordered, chain: .base, route: .publicMempool,
                                                      reader: try Self.halfSilentReader(refusing: ordered[1].1))
         }
-        await #expect(throws: EVMEngineFailure.partialBroadcast) {
+        await #expect(throws: EVMEngineFailure.allowanceResetUnconfirmed) {
             _ = try await EVMEngineSupport.broadcast([ordered[1]], chain: .base, route: .publicMempool,
                                                      reader: try Self.halfSilentReader(refusing: ordered[1].1), landed: ordered[0].0)
         }
