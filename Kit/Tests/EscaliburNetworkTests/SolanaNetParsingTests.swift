@@ -271,6 +271,23 @@ struct SolanaNetBroadcastTests {
         #expect(throws: SolanaBroadcastError.self) {
             try SolanaBroadcaster.receipt(for: Self.signed, outcomes: [("a", .failure(HTTPClient.Failure.status(429))), ("b", .failure(HTTPClient.Failure.status(429)))])
         }
+        // c-206, L1: um recusa pela simulacao e o outro responde com outro erro JSON-RPC (um gateway que pode ter passado os bytes
+        // adiante): nao confirmada, nos dois sentidos da mistura. So simulacao, ou simulacao com 429/403: recusa certa.
+        let gateway = SolanaRPCError(code: -32603, message: "Internal error")
+        for mix in [[("a", Result<String, Error>.failure(preflight)), ("b", .failure(gateway))],
+                    [("a", .failure(gateway)), ("b", .failure(preflight))]] {
+            #expect(throws: SolanaBroadcastError.preflightUnconfirmed(preflight.message)) {
+                try SolanaBroadcaster.receipt(for: Self.signed, outcomes: mix)
+            }
+        }
+        #expect(throws: SolanaBroadcastError.preflightFailed(preflight.message)) {
+            try SolanaBroadcaster.receipt(for: Self.signed, outcomes: [("a", .failure(preflight)), ("b", .failure(preflight)),
+                                                                       ("c", .failure(HTTPClient.Failure.status(403)))])
+        }
+        // Sem simulacao nenhuma, o mesmo de antes: transmissao recusada sem prova.
+        #expect(throws: SolanaBroadcastError.rejected(["a": gateway.message])) {
+            try SolanaBroadcaster.receipt(for: Self.signed, outcomes: [("a", .failure(gateway))])
+        }
         // A reserva (o operador de cota baixa) so entra quando ninguem aceitou e algum dos dois nem deu a resposta do no.
         #expect(SolanaBroadcaster.needsReserve(Self.signed, [("a", .failure(preflight)), ("b", .failure(HTTPClient.Failure.timeout))]))
         #expect(SolanaBroadcaster.needsReserve(Self.signed, [("a", .failure(HTTPClient.Failure.status(429))), ("b", .failure(preflight))]))

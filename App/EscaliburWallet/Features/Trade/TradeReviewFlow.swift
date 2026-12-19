@@ -162,7 +162,7 @@ struct TradeReviewFlow: View {
     /// Auditoria de 19/12/2026, M2 (como o Android, `ordemIgualAberta`): quando foi criada a ordem aberta igual a esta ordem
     /// limite nova, pela lista lida depois de montar; a marca de que o dono quer outra igual mesmo assim; e a lista que nao
     /// respondeu a tempo (a revisao diz que nao deu para conferir, em vez de calar).
-    @State private var equalOpenAt: Date?
+    @State private var equalOpen: LimitEqualOrder.Match?
     @State private var acceptEqual = false
     @State private var equalUnchecked = false
     /// Quanto depois de montado o plano da ordem limite e renovado em silencio (o prazo dele e `SigningPlan.lifetime`, 60 s).
@@ -533,8 +533,8 @@ struct TradeReviewFlow: View {
                     }
                     // M2 (19/12/2026), como o Android: a ordem igual a uma aberta criada ha poucos minutos (a tentativa sem resposta
                     // que entrou no livro) e dita antes de assinar, e o dono marca que quer outra para seguir.
-                    if isLimit, let equalOpenAt {
-                        Banner(kind: .risk, title: Self.equalOpenText(equalOpenAt),
+                    if isLimit, let equalOpen {
+                        Banner(kind: .risk, title: Self.equalOpenText(equalOpen),
                                message: String(localized: "Confira em Ordens abertas. Criar de novo deixa duas ordens iguais, e as duas podem executar."))
                             .padding(.top, Space.md)
                             .accessibilityIdentifier("aviso-ordem-igual")
@@ -899,7 +899,7 @@ struct TradeReviewFlow: View {
         acknowledged = false
         riskAccepted = false
         contractCard = nil
-        equalOpenAt = nil
+        equalOpen = nil
         acceptEqual = false
         equalUnchecked = false
         stage = .planning
@@ -1052,7 +1052,7 @@ struct TradeReviewFlow: View {
                 #endif
                 built = try await engine.planLimitOrder(request)
                 if walletLeft() { return }
-                if let equalFrom { (equalOpenAt, equalUnchecked) = await equalOpenOrder(r, wallet: wallet.id, readFrom: equalFrom) }
+                if let equalFrom { (equalOpen, equalUnchecked) = await equalOpenOrder(r, wallet: wallet.id, readFrom: equalFrom) }
             case .cancel(let order, let via):
                 // Antes de cancelar a antiga: os livros negociam o par da ordem nova, no livro pedido? Sem isso, a antiga saia
                 // cancelada e a nova era recusada na etapa 2 (a CoW que nao negocia o token), e o dono ficava sem ordem
@@ -1234,18 +1234,19 @@ struct TradeReviewFlow: View {
 
     private var contractBlocks: Bool { readsContract && TradeContractReading.blocks(contractCard, accepted: riskAccepted) }
     private var acknowledgementBlocks: Bool { requiredAcknowledgement != nil && !acknowledged }
-    private var equalBlocks: Bool { equalOpenAt != nil && !acceptEqual }
+    private var equalBlocks: Bool { equalOpen != nil && !acceptEqual }
 
-    /// "Você já tem uma ordem igual aberta, criada há N min." (o mesmo texto do Android), N pelo menos 1.
-    static func equalOpenText(_ createdAt: Date, now: Date = Date()) -> String {
-        let minutes = Swift.max(1, Int(now.timeIntervalSince(createdAt) / 60))
+    /// "Você já tem uma ordem igual aberta, criada há N min." (o mesmo texto do Android), N pelo menos 1; sem o "criada há" quando
+    /// o livro nao diz a hora (o XRP Ledger, a Stellar, a 1inch sem data; c-206, M1).
+    static func equalOpenText(_ match: LimitEqualOrder.Match, now: Date = Date()) -> String {
+        guard let minutes = match.minutes(now: now) else { return String(localized: "Você já tem uma ordem igual aberta.") }
         return String(localized: "Você já tem uma ordem igual aberta, criada há \(minutes) min.")
     }
 
     /// M2 (19/12/2026): espera a leitura das ordens que `makePlan` pediu ao comecar (`readFrom`) ate `LimitEqualOrder.listWait`,
     /// e confere a ordem igual pela regra do Kit, a mesma do Android. Sem a lista desta rede lida depois de `readFrom`, e sem
     /// ordem igual na que havia: "nao deu para conferir".
-    private func equalOpenOrder(_ request: LimitOrderRequest, wallet: UUID, readFrom: Date) async -> (at: Date?, unchecked: Bool) {
+    private func equalOpenOrder(_ request: LimitOrderRequest, wallet: UUID, readFrom: Date) async -> (match: LimitEqualOrder.Match?, unchecked: Bool) {
         let book = OpenOrdersBook.shared
         let deadline = readFrom.addingTimeInterval(LimitEqualOrder.listWait)
         while Date() < deadline, !book.readSince(wallet, readFrom, chainID: request.chain.id) {
@@ -1311,8 +1312,8 @@ struct TradeReviewFlow: View {
         // O aceite da ordem nas duas (e, F3, o da ordem nova separada da 1inch que fica).
         if requiredAcknowledgement != nil, !acknowledged { return }
         // M2 (19/12/2026), como o Android: a ordem igual a uma aberta so com a marca do dono.
-        if isLimit, let equalOpenAt, !acceptEqual {
-            error = Self.equalOpenText(equalOpenAt)
+        if isLimit, let equalOpen, !acceptEqual {
+            error = Self.equalOpenText(equalOpen)
             return
         }
         // A conta que deixou de receber depois da revisao (a marca que chegou com a tela aberta): nada e assinado.

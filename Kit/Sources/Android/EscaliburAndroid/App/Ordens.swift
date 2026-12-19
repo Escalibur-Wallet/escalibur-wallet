@@ -1304,12 +1304,13 @@ final class Ordens: @unchecked Sendable {
     private func linha(_ ordem: OpenOrder, podeAssinar: Bool) -> Linha {
         let vende = Self.resolver(ordem.sellAssetID, listado: ordem.sell, rede: ordem.chain)
         let compra = Self.resolver(ordem.buyAssetID, listado: ordem.buy, rede: ordem.chain)
-        let total = Self.quantia(ordem.totalSell ?? ordem.remainingSell, vende)
-        let porNoMinimo = preencher(Textos.t("por no mínimo %@"), Self.quantia(ordem.minimumBuy, compra))
         // O alto da folha, com os dois do mesmo lado (`OpenOrder.headline`, caca de bugs de 19/12/2026, como no iOS): o total
-        // com o minimo inteiro. A linha da lista fica como estava ("Recebido…, falta vender…").
+        // com o minimo inteiro. c-206 (info): a linha da lista tambem, sem nada recebido; com algo recebido, o total, com o que
+        // falta vender embaixo ("Recebido…, falta vender…"), como no iOS.
         let alto = ordem.headline
         let recebido = ordem.receivedBuy.flatMap { $0.isZero ? nil : Self.quantia($0, compra) }
+        let total = Self.quantia(recebido == nil ? alto.sell : ordem.totalSell ?? ordem.remainingSell, vende)
+        let porNoMinimo = preencher(Textos.t("por no mínimo %@"), Self.quantia(alto.minimumBuy, compra))
         let falta = Self.quantia(ordem.remainingSell, vende)
         let via = Self.maisSeguro(ordem.cancellations)
         let precos = Self.preco(ordem, vende: vende, compra: compra)
@@ -1318,7 +1319,7 @@ final class Ordens: @unchecked Sendable {
             vende: vende.map(Troca.dto), titulo: preencher(Textos.t("Vende %@ na %@"), total, ordem.chain.name),
             tituloCurto: preencher(Textos.t("Vende %@"), Self.quantia(alto.sell, vende)),
             detalhe: recebido.map { preencher(Textos.t("Recebido %@, falta vender %@"), $0, falta) } ?? porNoMinimo,
-            porNoMinimo: preencher(Textos.t("por no mínimo %@"), Self.quantia(alto.minimumBuy, compra)), preco: precos?.linha,
+            porNoMinimo: porNoMinimo, preco: precos?.linha,
             precoCurto: precos?.curto,
             vence: ordem.expiresAt.map { $0.timeIntervalSince1970 * 1000 }, fracao: ordem.filledFraction,
             recebido: recebido, falta: recebido == nil ? nil : falta, criada: ordem.createdAt.map { $0.timeIntervalSince1970 * 1000 },

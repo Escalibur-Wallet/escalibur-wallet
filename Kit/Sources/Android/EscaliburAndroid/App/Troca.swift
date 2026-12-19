@@ -2030,7 +2030,7 @@ final class Troca: @unchecked Sendable {
             await conferencia?.value
             try exigirDona(numero)
             // Fora da trava desta troca: a lista das ordens tem a dela.
-            var igual: Date?
+            var igual: LimitEqualOrder.Match?
             // Revisao de 17/12/2026, L4: sem a lista desta rede lida (o app reaberto chega a revisao antes da primeira leitura, que
             // sai um segundo depois), a falta da igual nao quer dizer nada. Uma leitura esperada ate 4 s; sem ela, a revisao diz
             // que nao deu para conferir, em vez de calar.
@@ -2042,7 +2042,7 @@ final class Troca: @unchecked Sendable {
             }
             trava.withLock {
                 guard rodada == numero, etapa == .montando else { return }
-                igualAbertaEm = igual
+                igualAberta = igual
                 igualNaoConferida = igualSemConferir
                 if let motivo = naoConfere(novo) {
                     falhou(motivo)
@@ -2080,6 +2080,8 @@ final class Troca: @unchecked Sendable {
                 if let falta = error as? LimitNativeShortfall, let caber = cabeNoMax(falta) {
                     falhou(LimitNativeShortfall.fittedNotice)
                     textoDoValor = caber
+                    // c-206, L2: o campo do Kotlin so copia o valor do nucleo quando a versao muda (`LaunchedEffect(r.versaoDoValor)`).
+                    versaoDoValor += 1
                     maxNativo = true
                     limparRecebido()
                     return
@@ -2105,8 +2107,14 @@ final class Troca: @unchecked Sendable {
 
     /// A ordem aberta igual a nova, pela ultima leitura da lista desta carteira: quando a mais nova foi criada. Sem a lista
     /// lida, nil (nada a dizer com certeza). A regra e a do Kit (`LimitEqualOrder`), a mesma do iOS (auditoria de 19/12/2026, M2).
-    static func ordemIgualAberta(_ r: LimitOrderRequest, agora: Date = Date()) -> Date? {
+    static func ordemIgualAberta(_ r: LimitOrderRequest, agora: Date = Date()) -> LimitEqualOrder.Match? {
         LimitEqualOrder.newest(r, in: Ordens.shared.abertas(), now: agora)
+    }
+
+    /// O aviso da ordem igual: com a hora quando o livro diz, sem ela quando nao (c-206, M1). O mesmo texto do iOS.
+    static func textoDaIgual(_ igual: LimitEqualOrder.Match) -> String {
+        guard let minutos = igual.minutes() else { return Textos.t("Você já tem uma ordem igual aberta.") }
+        return preencher(Textos.t("Você já tem uma ordem igual aberta, criada há %lld min."), "\(minutos)")
     }
 
     /// Item 5 (09/12/2026, como no iOS): a ordem limite nova na revisao monta o plano de novo em silencio pouco antes de ele
@@ -2266,8 +2274,9 @@ final class Troca: @unchecked Sendable {
     private var aceitouRevisao = false
     /// Item 5 do conserto de 17/12/2026 (Play 1016): a ordem limite nova igual a uma aberta criada ha pouco (a tentativa de
     /// antes, que a tela deixou parada no ultimo passo, criou as duas): quando a mais nova delas foi criada. A revisao diz antes
-    /// de assinar, e o dono escolhe seguir. nil: nenhuma igual.
-    private var igualAbertaEm: Date?
+    /// de assinar, e o dono escolhe seguir. nil: nenhuma igual. A igual do XRP Ledger e da Stellar (e da 1inch sem data) vem sem
+    /// a hora (c-206, M1).
+    private var igualAberta: LimitEqualOrder.Match?
     /// L4 (revisao de 17/12/2026): a lista das ordens desta rede nao respondeu a tempo e nenhuma igual foi achada: a revisao diz
     /// que nao deu para conferir, numa linha neutra, em vez de calar.
     private var igualNaoConferida = false
@@ -2444,9 +2453,8 @@ final class Troca: @unchecked Sendable {
                 erroDaRevisao = Textos.t("Marque que entendeu que as duas ordens podem executar para continuar.")
                 return nil
             }
-            if case .limite = atual, let igual = igualAbertaEm, !criarIgual {
-                erroDaRevisao = preencher(Textos.t("Você já tem uma ordem igual aberta, criada há %lld min."),
-                                               "\(Swift.max(1, Int(Date().timeIntervalSince(igual) / 60)))")
+            if case .limite = atual, let igual = igualAberta, !criarIgual {
+                erroDaRevisao = Self.textoDaIgual(igual)
                 return nil
             }
             if plano.isExpired() {
@@ -4162,6 +4170,7 @@ final class Troca: @unchecked Sendable {
             /// Kotlin refaz a leitura do contrato e o aceite do risco quando ele muda, como o iOS na remontagem.
             var epoca = ""
             /// Item 5 de 17/12/2026: ha quantos minutos foi criada a ordem aberta igual a esta (`ordemIgualAberta`). nil: nenhuma.
+            /// 0: ha uma igual, sem a hora de criacao (o XRP Ledger, a Stellar, a 1inch sem data; c-206, M1).
             var igualAbertaHaMinutos: Int? = nil
             /// L4: a lista das ordens desta rede nao respondeu a tempo, e a igual nao foi conferida.
             var igualNaoConferida = false
@@ -4814,7 +4823,7 @@ final class Troca: @unchecked Sendable {
             abaixoDoMercado: Self.abaixoDoMercado(review.warnings, compra: compra),
             impactoSevero: Self.impactoSevero(review.warnings, compra: compra),
             epoca: idDaRevisao.isEmpty ? plano.id.uuidString : idDaRevisao,
-            igualAbertaHaMinutos: igualAbertaEm.map { Swift.max(1, Int(Date().timeIntervalSince($0) / 60)) },
+            igualAbertaHaMinutos: igualAberta.map { $0.minutes() ?? 0 },
             igualNaoConferida: igualNaoConferida
         )
     }

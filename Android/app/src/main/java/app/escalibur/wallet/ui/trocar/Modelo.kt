@@ -241,7 +241,8 @@ class RetratoDaTroca(json: JSONObject) {
         val plano: String = j.optString("plano", "")
         /** O conteudo da revisao: muda so quando o que a tela mostra muda (o plano renovado com outra revisao, item 5, como no iOS). */
         val epoca: String = j.optString("epoca", "")
-        /** A ordem aberta igual a esta, criada ha poucos minutos (17/12/2026): ha quantos minutos. nil: nenhuma. */
+        /** A ordem aberta igual a esta, criada ha poucos minutos (17/12/2026): ha quantos minutos. nil: nenhuma. 0: ha uma igual sem
+         *  a hora de criacao (o XRP Ledger, a Stellar, a 1inch sem data; c-206, M1). */
         val igualAbertaHaMinutos: Int? = if (j.has("igualAbertaHaMinutos")) j.optInt("igualAbertaHaMinutos") else null
         /** L4 (revisao de 17/12/2026): a lista das ordens desta rede nao respondeu a tempo, e a igual nao foi conferida. */
         val igualNaoConferida: Boolean = j.optBoolean("igualNaoConferida")

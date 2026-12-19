@@ -95,30 +95,33 @@ struct SwapRefusedForSureTests {
     }
 }
 
-/// Auditoria de 19/12/2026, M2: a ordem aberta igual a uma ordem limite nova, a mesma regra no iOS e no Android.
+/// Auditoria de 19/12/2026, M2: a ordem aberta igual a uma ordem limite nova, a mesma regra no iOS e no Android. c-206, M1: a
+/// igual sem a hora de criacao (o XRP Ledger, a Stellar, a 1inch sem data) conta, com a idade desconhecida.
 @Suite("Ordem limite: a ordem aberta igual")
 struct LimitEqualOrderTests {
     static let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     static func order(id: String = "0x01", venue: LimitOrderVenue = .cow, sell: String = "eth", buy: String = "usdc",
                       total: BigUInt? = nil, remaining: BigUInt = 1_000_000, minimum: BigUInt = 3_000, totalMinimum: BigUInt? = nil,
-                      minutesAgo: Double = 5, chain: Chain = .ethereum) -> OpenOrder {
+                      minutesAgo: Double? = 5, chain: Chain = .ethereum) -> OpenOrder {
         var order = OpenOrder(id: id, chain: chain, sellAssetID: sell, buyAssetID: buy, remainingSell: remaining, minimumBuy: minimum,
                               expiresAt: nil, sources: 1, cancellations: [], totalSell: total,
-                              createdAt: now.addingTimeInterval(-minutesAgo * 60), venue: venue)
+                              createdAt: minutesAgo.map { now.addingTimeInterval(-$0 * 60) }, venue: venue)
         order.totalMinimumBuy = totalMinimum
         return order
     }
 
-    static func newest(_ orders: [OpenOrder], venue: LimitOrderVenue = .cow, amount: BigUInt = 1_000_000, minimum: BigUInt = 3_000) -> Date? {
-        LimitEqualOrder.newest(chainID: Chain.ethereum.id, venue: venue, sellID: "ETH", buyID: "USDC", amountIn: amount, minimumOut: minimum,
+    static func newest(_ orders: [OpenOrder], venue: LimitOrderVenue = .cow, amount: BigUInt = 1_000_000, minimum: BigUInt = 3_000,
+                       chain: Chain = .ethereum, sell: String = "ETH", buy: String = "USDC") -> LimitEqualOrder.Match? {
+        LimitEqualOrder.newest(chainID: chain.id, venue: venue, sellID: sell, buyID: buy, amountIn: amount, minimumOut: minimum,
                                in: orders, now: now)
     }
 
     @Test("A mesma ordem, criada ha pouco, num dos livros pedidos: a mais nova")
     func matches() {
         let older = Self.order(id: "0x01", minutesAgo: 20), newer = Self.order(id: "0x02", minutesAgo: 3)
-        #expect(Self.newest([older, newer]) == newer.createdAt)
+        #expect(Self.newest([older, newer]) == LimitEqualOrder.Match(createdAt: newer.createdAt))
+        #expect(Self.newest([newer])?.minutes(now: Self.now) == 3)
         // 1% de folga para o arredondamento do livro, nos dois sentidos.
         #expect(Self.newest([Self.order(remaining: 1_009_000, minimum: 2_980)]) != nil)
         // Nas duas: a da CoW e a da 1inch contam.
@@ -135,6 +138,23 @@ struct LimitEqualOrderTests {
         #expect(Self.newest([Self.order(minutesAgo: 31)]) == nil)
         #expect(Self.newest([Self.order(minutesAgo: -2)]) == nil)
         #expect(Self.newest([]) == nil)
+    }
+
+    @Test("c-206, M1: a igual sem hora de criacao (XRP Ledger, Stellar) conta, com a idade desconhecida; outro preco nao")
+    func withoutCreationDate() {
+        let xrp = Asset.native(.xrpl).id
+        let offer = Self.order(id: "568913", venue: .cow, sell: xrp, buy: "rlusd", remaining: 5_000_000, minimum: 8_000_000,
+                               minutesAgo: nil, chain: .xrpl)
+        let match = Self.newest([offer], amount: 5_000_000, minimum: 8_000_000, chain: .xrpl, sell: xrp, buy: "RLUSD")
+        #expect(match == LimitEqualOrder.Match(createdAt: nil) && match?.minutes(now: Self.now) == nil)
+        // Outro preco (o minimo 5% acima): outra ordem.
+        #expect(Self.newest([offer], amount: 5_000_000, minimum: 8_400_000, chain: .xrpl, sell: xrp, buy: "RLUSD") == nil)
+        // Uma igual com data dentro da janela vence a sem data (a revisao diz ha quantos minutos).
+        let dated = Self.order(id: "0x02", minutesAgo: 4), undated = Self.order(id: "0x03", minutesAgo: nil)
+        #expect(Self.newest([undated, dated]) == LimitEqualOrder.Match(createdAt: dated.createdAt))
+        // A com data fora da janela nao conta; a sem data ao lado dela sim.
+        #expect(Self.newest([Self.order(minutesAgo: 90), undated]) == LimitEqualOrder.Match(createdAt: nil))
+        #expect(Self.newest([Self.order(minutesAgo: 90)]) == nil)
     }
 
     @Test("Parcialmente executada: compara a ordem como foi criada (o total com o minimo inteiro)")

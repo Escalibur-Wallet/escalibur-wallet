@@ -395,7 +395,9 @@ private fun ColumnScope.Revisao(controle: ControleDaTroca, r: RetratoDaTroca, fr
             }
         }
         igualAberta?.let { minutos ->
-            Faixa(TipoDeFaixa.risco, t("Você já tem uma ordem igual aberta, criada há %lld min.", minutos), Modifier.padding(top = Espaco.md),
+            // 0: a igual sem a hora de criacao (o XRP Ledger, a Stellar; c-206, M1).
+            val titulo = if (minutos > 0) t("Você já tem uma ordem igual aberta, criada há %lld min.", minutos) else t("Você já tem uma ordem igual aberta.")
+            Faixa(TipoDeFaixa.risco, titulo, Modifier.padding(top = Espaco.md),
                   mensagem = t("Confira em Ordens abertas. Criar de novo deixa duas ordens iguais, e as duas podem executar."))
             Aceite(seguirComIgual, t("Criar outra ordem igual mesmo assim"), Modifier.padding(top = Espaco.sm), fundo = Paleta.trilho, raio = Raio.trilho,
                    respiro = Espaco.sm) { seguirComIgual = it }

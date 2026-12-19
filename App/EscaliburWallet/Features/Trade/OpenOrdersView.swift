@@ -995,12 +995,15 @@ struct OpenOrdersSection: View {
                 HStack(spacing: Space.sm) {
                     logo(sell, chain: order.chain)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Vende \(Self.amount(order.totalSell ?? order.remainingSell, sell)) na \(order.chain.name)").typeStyle(.row).foregroundStyle(Palette.ink)
-                        if let received = order.receivedBuy, !received.isZero {
+                        // c-206 (info): sem nada recebido, o valor e o minimo do mesmo lado (`OpenOrder.headline`, como o alto da
+                        // folha); com algo recebido, o total, com o que falta vender embaixo. O mesmo no Android.
+                        let received = order.receivedBuy.flatMap { $0.isZero ? nil : $0 }
+                        Text("Vende \(Self.amount(received == nil ? order.headline.sell : order.totalSell ?? order.remainingSell, sell)) na \(order.chain.name)").typeStyle(.row).foregroundStyle(Palette.ink)
+                        if let received {
                             Text("Recebido \(Self.amount(received, buy)), falta vender \(Self.amount(order.remainingSell, sell))")
                                 .typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
                         } else {
-                            Text("por no mínimo \(Self.amount(order.minimumBuy, buy))").typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                            Text("por no mínimo \(Self.amount(order.headline.minimumBuy, buy))").typeStyle(.note).foregroundStyle(Palette.inkSoft)
                         }
                         if let price = Self.limitPrice(order, sell: sell, buy: buy) {
                             Text(price).typeStyle(.note).foregroundStyle(Palette.inkSoft).lineLimit(1).minimumScaleFactor(0.8)

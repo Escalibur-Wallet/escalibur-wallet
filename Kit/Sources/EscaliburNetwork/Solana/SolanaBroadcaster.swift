@@ -177,8 +177,9 @@ public actor SolanaBroadcaster {
 
     /// Junta as respostas dos provedores. Pura, para teste.
     ///
-    /// "A simulacao recusou, nada foi debitado" (`preflightFailed`) so quando todo provedor perguntado respondeu com uma
-    /// recusa do no (pentest final, o mesmo molde do A1), ou nem recebeu os bytes (429, 403). Com um recusando e o outro sem responder (a consulta que caiu
+    /// "A simulacao recusou, nada foi debitado" (`preflightFailed`) so quando todo provedor perguntado respondeu com a recusa
+    /// da simulacao (-32002; pentest final, o mesmo molde do A1), ou nem recebeu os bytes (429, 403). Qualquer outro erro JSON-RPC
+    /// na mistura tambem deixa a recusa "nao confirmada" (c-206, L1). Com um recusando e o outro sem responder (a consulta que caiu
     /// depois de os bytes chegarem), ou devolvendo outro id, nao ha prova de que nada saiu: `rejected`, que a tela trata
     /// como transmissao nao confirmada.
     static func receipt(for signed: SignedTransaction, outcomes: [(String, Result<String, Error>)]) throws -> SolanaBroadcastReceipt {
@@ -196,8 +197,10 @@ public actor SolanaBroadcaster {
                     accepted.append(name)
                 } else {
                     rejections[name] = error.message
-                    // -32002: falha na simulacao previa (preflight).
-                    if error.code == -32002 { preflight = error.message }
+                    // -32002: falha na simulacao previa (preflight). Outro erro JSON-RPC (c-206, L1: um gateway que responde -32603
+                    // depois de passar os bytes adiante) nao prova que a simulacao recusou nele: conta como sem resposta, e a recusa
+                    // de outro provedor fica "nao confirmada".
+                    if error.code == -32002 { preflight = error.message } else { unanswered = true }
                 }
             case .failure(let error):
                 rejections[name] = String(describing: error)

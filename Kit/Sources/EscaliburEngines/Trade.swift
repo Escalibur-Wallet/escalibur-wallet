@@ -1073,41 +1073,61 @@ public enum LimitSendingNote {
 }
 
 /// A ordem aberta igual a uma ordem limite nova (item 5 de 17/12/2026 no Android; auditoria de 19/12/2026, M2, no iOS): a mesma
-/// rede, venda, compra, valor e minimo, num dos livros pedidos, criada nos ultimos 30 minutos. A tentativa sem resposta que
-/// entrou no livro, e o dono que monta de novo a mesma ordem, deixariam duas. A regra das duas plataformas: a revisao diz quando
-/// a mais nova foi criada, e nada e assinado sem o dono marcar que quer outra igual.
+/// rede, venda, compra, valor e minimo, num dos livros pedidos. A tentativa sem resposta que entrou no livro, e o dono que monta
+/// de novo a mesma ordem, deixariam duas. A regra das duas plataformas: a revisao diz que ha uma igual aberta (e quando foi
+/// criada, se o livro diz), e nada e assinado sem o dono marcar que quer outra igual.
+///
+/// Auditoria de 19/12/2026 (c-206), M1: o XRP Ledger e a Stellar nao dizem quando a oferta foi criada, nem a lista da 1inch
+/// sempre: a igual sem data conta, com a idade desconhecida. A janela de 30 minutos so vale para o livro que da a data. A oferta
+/// igual antiga que o dono mantem de proposito tambem aparece: a marca "Criar outra ordem igual mesmo assim" segue.
 public enum LimitEqualOrder {
-    /// Quanto tempo depois de criada uma ordem aberta igual ainda e dita na revisao da nova.
+    /// Quanto tempo depois de criada uma ordem aberta igual (com a data do livro) ainda e dita na revisao da nova.
     public static let window: TimeInterval = 30 * 60
     /// Quanto a revisao espera pela lista das ordens desta rede, quando ela ainda nao foi lida depois do ultimo envio.
     public static let listWait: TimeInterval = 4
 
-    /// Quando foi criada a mais nova das ordens abertas iguais ao pedido, ou nil. A gemea ("Criar tambem na ...") nunca e
-    /// conferida: ela e, de proposito, a mesma ordem no outro livro.
-    public static func newest(_ request: LimitOrderRequest, in orders: [OpenOrder], now: Date = Date()) -> Date? {
+    /// A ordem aberta igual: quando a mais nova foi criada, ou nil quando o livro nao diz (idade desconhecida).
+    public struct Match: Sendable, Equatable {
+        public let createdAt: Date?
+        public init(createdAt: Date?) { self.createdAt = createdAt }
+
+        /// Ha quantos minutos (pelo menos 1), ou nil com a idade desconhecida.
+        public func minutes(now: Date = Date()) -> Int? {
+            createdAt.map { Swift.max(1, Int(now.timeIntervalSince($0) / 60)) }
+        }
+    }
+
+    /// A ordem aberta igual ao pedido, ou nil. A gemea ("Criar tambem na ...") nunca e conferida: ela e, de proposito, a mesma
+    /// ordem no outro livro.
+    public static func newest(_ request: LimitOrderRequest, in orders: [OpenOrder], now: Date = Date()) -> Match? {
         guard request.twinOf == nil else { return nil }
         return newest(chainID: request.chain.id, venue: request.venue, sellID: request.sell.id, buyID: request.buy.id,
                       amountIn: request.amountIn, minimumOut: request.minimumOut, in: orders, now: now)
     }
 
     /// O valor e o minimo com 1% de folga (a ordem gravada pode ter o arredondamento do livro), comparados com a ordem como foi
-    /// criada (`OpenOrder.headline`: o total com o minimo inteiro, ou o que falta com o minimo do que falta).
+    /// criada (`OpenOrder.headline`: o total com o minimo inteiro, ou o que falta com o minimo do que falta). Com data, a mais nova
+    /// das criadas nos ultimos 30 minutos; sem nenhuma dessas, a igual sem data (idade desconhecida).
     public static func newest(chainID: String, venue: LimitOrderVenue, sellID: String, buyID: String, amountIn: BigUInt,
-                              minimumOut: BigUInt, in orders: [OpenOrder], now: Date = Date()) -> Date? {
+                              minimumOut: BigUInt, in orders: [OpenOrder], now: Date = Date()) -> Match? {
         let books: Set<LimitOrderVenue> = venue == .both ? [.cow, .oneInch] : [venue]
         func near(_ a: BigUInt, _ b: BigUInt) -> Bool {
             let high = Swift.max(a, b), low = Swift.min(a, b)
             return high > 0 && (high - low) * 100 <= high
         }
-        return orders.compactMap { order -> Date? in
+        let equal = orders.filter { order in
             let shown = order.headline
-            guard order.chain.id == chainID, books.contains(order.venue),
-                  order.sellAssetID.lowercased() == sellID.lowercased(), order.buyAssetID.lowercased() == buyID.lowercased(),
-                  near(shown.sell, amountIn), near(shown.minimumBuy, minimumOut),
-                  let created = order.createdAt else { return nil }
+            return order.chain.id == chainID && books.contains(order.venue)
+                && order.sellAssetID.lowercased() == sellID.lowercased() && order.buyAssetID.lowercased() == buyID.lowercased()
+                && near(shown.sell, amountIn) && near(shown.minimumBuy, minimumOut)
+        }
+        let dated = equal.compactMap { order -> Date? in
+            guard let created = order.createdAt else { return nil }
             let age = now.timeIntervalSince(created)
             return age >= -60 && age <= window ? created : nil
         }.max()
+        if let dated { return Match(createdAt: dated) }
+        return equal.contains { $0.createdAt == nil } ? Match(createdAt: nil) : nil
     }
 }
 
