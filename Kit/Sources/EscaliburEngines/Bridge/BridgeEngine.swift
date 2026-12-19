@@ -114,11 +114,11 @@ public struct BridgeEngine: Sendable {
     // MARK: Plano
 
     /// `destination`: a conta da mesma carteira na rede de destino. Tem de ter o mesmo
-    /// endereco da origem: a ponte so leva para a propria conta. `coldSigner`: assina a Escalibur Cold, e a revisao nao promete
+    /// endereco da origem: a ponte so leva para a propria conta. `coldWallet`: assina a Escalibur Cold, e a revisao nao promete
     /// o resgate do CCTP, que ela ainda nao assina (N3).
     public func plan(
         _ quote: ValidatedBridgeQuote, walletID: UUID, account: DerivedAccount, destination: DerivedAccount,
-        nonceQueue: PendingNonceQueue? = nil, coldSigner: Bool = false
+        nonceQueue: PendingNonceQueue? = nil, coldWallet: Bool = false
     ) async throws -> SigningPlan {
         do {
             let chain = quote.intent.from.chain
@@ -141,7 +141,7 @@ public struct BridgeEngine: Sendable {
             let read = try await state.readBridge(for: quote, localNextNonce: nonceQueue?.nextNonce)
             let applied = read.replacingNetwork(read.network.applying(nonceQueue))
             return try BridgePlanner.planDeposit(walletID: walletID, account: owner, quote: quote, state: applied, now: now(),
-                                                 coldSigner: coldSigner)
+                                                 coldWallet: coldWallet)
         } catch {
             throw BridgeEngineMessages.userFacing(error, .plan, chain: quote.intent.from.chain)
         }

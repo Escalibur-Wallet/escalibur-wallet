@@ -7,11 +7,11 @@ import Foundation
 // que o app montou e reconferiu (`BridgePlanner.reencode`), nunca da API.
 
 enum BridgeReview {
-    /// `coldSigner`: quem assina e a Escalibur Cold, que ainda nao assina o resgate do CCTP (re-auditoria de 19/12/2026, N3):
+    /// `coldWallet`: quem assina e a Escalibur Cold, que ainda nao assina o resgate do CCTP (re-auditoria de 19/12/2026, N3):
     /// a linha "Se nao chegar" diz isso antes do deposito, em vez de prometer o resgate.
     static func review(
         quote: ValidatedBridgeQuote, approvalValues: [BigUInt], approveQuote: EVMFeeQuote?, depositQuote: EVMFeeQuote,
-        firstNonce: UInt64, coldSigner: Bool = false
+        firstNonce: UInt64, coldWallet: Bool = false
     ) -> PlanReview {
         let intent = quote.intent
         let from = intent.from.chain
@@ -40,7 +40,7 @@ enum BridgeReview {
                                : kitText("Na \(from.name), \(CCTPStandardTime.of(from).text): o tempo da finalidade de lá")))
             // O resgate existe (`CCTPClaimPlanner`): a tela da ponte oferece "Resgatar" quando a Circle diz que a entrega falhou,
             // na carteira do aparelho. A Escalibur Cold ainda nao assina o resgate (N3): o aviso vem aqui, antes do deposito.
-            lines.append(.init(kitText("Se não chegar"), coldSigner
+            lines.append(.init(kitText("Se não chegar"), coldWallet
                 ? kitText("O USDC queimado só pode ser cunhado para a sua conta. Se a entrega da Circle falhar, esta versão não faz o resgate pela Escalibur Cold: o app mostra a falha, mas o resgate não sai da Cold")
                 : kitText("O USDC queimado só pode ser cunhado para a sua conta. Se a entrega da Circle falhar, a tela da ponte oferece o resgate, que você assina e paga com \(to.nativeSymbol) na \(to.name)")))
             lines.append(.init(kitText("Contrato da Circle"), BridgeAllowlist.tokenMessenger.checksummed, verbatim: true, role: .assetReference))

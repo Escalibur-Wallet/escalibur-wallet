@@ -279,7 +279,7 @@ struct BridgeReviewFlow: View {
             let queue = NonceQueue.queue(session, wallet: wallet.id, chain: intent.from.chain, address: account.address)
             // A Escalibur Cold: a revisao nao promete o resgate do CCTP, que ela ainda nao assina (N3).
             let built = try await BridgeEngine.shared.plan(fresh, walletID: wallet.id, account: account, destination: destination, nonceQueue: queue,
-                                                           coldSigner: wallet.isCold && !BridgeClaimFlow.coldSignsClaim)
+                                                           coldWallet: wallet.isCold && !BridgeClaimFlow.coldSignsClaim)
             guard planMatches(built, quote: fresh) else {
                 error = String(localized: "O plano montado não confere com a ponte pedida. Nada foi assinado.")
                 return

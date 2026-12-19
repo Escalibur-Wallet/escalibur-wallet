@@ -151,7 +151,7 @@ public enum BridgePlanner {
 
     public static func planDeposit(
         walletID: UUID, account: EVMAccount, quote: ValidatedBridgeQuote, state: BridgeChainState,
-        speed: EVMFeeSpeed = .normal, format: EVMTransactionFormat = .eip1559, now: Date = .now, coldSigner: Bool = false
+        speed: EVMFeeSpeed = .normal, format: EVMTransactionFormat = .eip1559, now: Date = .now, coldWallet: Bool = false
     ) throws -> SigningPlan {
         let intent = quote.intent
         let chain = intent.from.chain
@@ -250,7 +250,7 @@ public enum BridgePlanner {
 
         let review = BridgeReview.review(
             quote: quote, approvalValues: approvalValues, approveQuote: approveQuote, depositQuote: depositQuote,
-            firstNonce: transactions.first?.nonce ?? nonce, coldSigner: coldSigner
+            firstNonce: transactions.first?.nonce ?? nonce, coldWallet: coldWallet
         )
         return SigningPlan(walletID: walletID, chain: chain, review: review, transactions: transactions, createdAt: now)
     }

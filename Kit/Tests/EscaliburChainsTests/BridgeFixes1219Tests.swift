@@ -49,7 +49,7 @@ struct BridgeFixes1219Tests {
         // Re-auditoria de 19/12/2026, N3: quem assina e a Escalibur Cold, que ainda nao assina o resgate. A revisao diz isso antes
         // do deposito, e nao promete o resgate.
         let cold = try BridgePlanner.planDeposit(walletID: B.wallet, account: try T.account(T.testKey), quote: quote, state: B.state(quote),
-                                                 now: B.now, coldSigner: true)
+                                                 now: B.now, coldWallet: true)
         let coldFallback = cold.review.lines.first { $0.label == "Se não chegar" }?.value ?? ""
         #expect(coldFallback.contains("esta versão não faz o resgate pela Escalibur Cold") && !coldFallback.contains("a tela da ponte oferece o resgate"))
         #expect(coldFallback.hasPrefix("O USDC queimado só pode ser cunhado para a sua conta."))
@@ -59,7 +59,7 @@ struct BridgeFixes1219Tests {
                                                 usdPrice: nil, now: B.now)
         let hot = try B.plan(across, B.state(across)).review.lines.first { $0.label == "Se não chegar" }?.value
         let acrossCold = try BridgePlanner.planDeposit(walletID: B.wallet, account: try T.account(T.testKey), quote: across, state: B.state(across),
-                                                       now: B.now, coldSigner: true).review.lines.first { $0.label == "Se não chegar" }?.value
+                                                       now: B.now, coldWallet: true).review.lines.first { $0.label == "Se não chegar" }?.value
         #expect(hot != nil && hot == acrossCold)
     }
 
