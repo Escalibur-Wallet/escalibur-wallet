@@ -822,7 +822,8 @@ public actor EVMReader {
             if !tally.accepted.isEmpty || heard == targets.count { break }
         }
         delivery.finish()
-        return try tally.receipt(chainID: chain.id, id: signed.id, refusalNeedsEveryAnswer: refusalNeedsEveryAnswer)
+        return try tally.receipt(chainID: chain.id, id: signed.id, refusalNeedsEveryAnswer: refusalNeedsEveryAnswer,
+                                 everyReason: refusalNeedsEveryAnswer)
     }
 
     /// `eth_getTransactionReceipt` com as testemunhas (`witnessed`). Sucesso: o recibo que decide (`Quorum.decided`, com
@@ -1041,7 +1042,8 @@ public actor EVMReader {
     /// outra conta ou outro nonce e resposta mentirosa, e nao conta.
     public enum Sighting: Sendable, Equatable { case seen, unknown, partial }
 
-    public func sighting(_ hash: String, chain: Chain, from: String, nonce: UInt64) async throws -> Sighting {
+    /// `nonce` nil (o registro antigo da ponte, sem ele): a resposta confere o hash e a conta, sem o numero.
+    public func sighting(_ hash: String, chain: Chain, from: String, nonce: UInt64?) async throws -> Sighting {
         guard let bytes = Hex.decode(hash), bytes.count == 32, hash.hasPrefix("0x") else { throw ReaderError.invalidInput("hash") }
         // Tambem quem esta no banco do disjuntor, como o `status`: "desconhecida" pede a resposta de TODOS os operadores, e com
         // um deles no banco por um 429 de minutos antes ela nunca fechava (revisao de 08/12/2026).
@@ -1056,7 +1058,7 @@ public actor EVMReader {
             guard !answer.isNull else { return false }
             guard (try? answer.field("hash", "tx").string("tx.hash"))?.lowercased() == id,
                   (try? answer.field("from", "tx").string("tx.from"))?.lowercased() == conta,
-                  (try? answer.field("nonce", "tx").quantity("tx.nonce"))?.uint64 == nonce
+                  nonce == nil || (try? answer.field("nonce", "tx").quantity("tx.nonce"))?.uint64 == nonce
             else { throw ReaderError.responseMismatch(field: "eth_getTransactionByHash") }
             return true
         }

@@ -46,6 +46,21 @@ struct BridgeFixes1219Tests {
         #expect(time == "Na Linea, de 6 a 32 horas: o tempo da finalidade de lá")
         let fallback = plan.review.lines.first { $0.label == "Se não chegar" }?.value ?? ""
         #expect(fallback.contains("a tela da ponte oferece o resgate") && !fallback.contains("a carteira resgata"))
+        // Re-auditoria de 19/12/2026, N3: quem assina e a Escalibur Cold, que ainda nao assina o resgate. A revisao diz isso antes
+        // do deposito, e nao promete o resgate.
+        let cold = try BridgePlanner.planDeposit(walletID: B.wallet, account: try T.account(T.testKey), quote: quote, state: B.state(quote),
+                                                 now: B.now, coldSigner: true)
+        let coldFallback = cold.review.lines.first { $0.label == "Se não chegar" }?.value ?? ""
+        #expect(coldFallback.contains("esta versão não faz o resgate pela Escalibur Cold") && !coldFallback.contains("a tela da ponte oferece o resgate"))
+        #expect(coldFallback.hasPrefix("O USDC queimado só pode ser cunhado para a sua conta."))
+        // O Across e a USDT0 nao tem resgate: a linha deles nao muda.
+        let acrossIntent = try BridgeIntent(owner: B.owner, asset: .usdc, from: .base, to: .bnb, amount: BigUInt(100_000_000))
+        let across = try BridgeValidator.across(acrossIntent, quote: B.acrossQuote(acrossIntent, output: BigUInt(decimal: "99800000000000000000")!),
+                                                usdPrice: nil, now: B.now)
+        let hot = try B.plan(across, B.state(across)).review.lines.first { $0.label == "Se não chegar" }?.value
+        let acrossCold = try BridgePlanner.planDeposit(walletID: B.wallet, account: try T.account(T.testKey), quote: across, state: B.state(across),
+                                                       now: B.now, coldSigner: true).review.lines.first { $0.label == "Se não chegar" }?.value
+        #expect(hot != nil && hot == acrossCold)
     }
 
     // MARK: Recotacao do CCTP (#6)
@@ -84,13 +99,17 @@ struct BridgeFixes1219Tests {
         #expect(record.depositNonce == 9 && record.estimatedSeconds == quote.estimatedSeconds && !record.removable)
         record.claimTxHash = "0x" + String(repeating: "cd", count: 32)
         record.claimedAt = B.now
+        record.stoppedAt = B.now
+        #expect(record.stopped && !record.tracked)
         let data = try JSONEncoder().encode(record)
         #expect(try JSONDecoder().decode(BridgeRecord.self, from: data) == record)
 
         var old = try JSONSerialization.jsonObject(with: data) as! [String: Any]
-        for key in ["depositNonce", "estimatedSeconds", "notSent", "claimTxHash", "claimedAt"] { old[key] = nil }
+        for key in ["depositNonce", "estimatedSeconds", "notSent", "claimTxHash", "claimedAt", "approvalSent", "stoppedAt"] { old[key] = nil }
         let decoded = try JSONDecoder().decode(BridgeRecord.self, from: JSONSerialization.data(withJSONObject: old))
         #expect(decoded.depositNonce == nil && decoded.claimTxHash == nil && decoded.notSent == nil && decoded.state == .pending)
+        // N2 (re-auditoria de 19/12/2026): o registro antigo, sem `stoppedAt`, segue acompanhado.
+        #expect(decoded.stoppedAt == nil && decoded.approvalSent == nil && decoded.tracked && !decoded.stopped)
 
         for state in [BridgeRecord.State.arrived, .refunded, .failed] {
             var done = record

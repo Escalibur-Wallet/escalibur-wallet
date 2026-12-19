@@ -273,12 +273,26 @@ enum EVMEngineSupport {
     /// Audit of 17/12/2026, A-I1: the reset at `ordered[0]` that `ledger` says an earlier attempt already handed to a
     /// broadcast may be out (or mined) already: it and its set skip the gates too, as with `landed`, so a lock between the two
     /// attempts never leaves the allowance at zero. A-I2: `allowanceResetOnly` only when the set was definitely refused
-    /// (`definitelyRefused`); a set whose fate is unknown (timeout, dropped connection) is `partialBroadcast`, which sends the
+    /// (`provedNotSent`); a set whose fate is unknown (timeout, dropped connection) is `partialBroadcast`, which sends the
     /// owner to the Activity instead of saying the allowance is zero.
     static func broadcast(
         _ ordered: [(EVMTransaction, SignedTransaction)], chain: Chain, route: EVMBroadcastRoute, reader: EVMReader,
         beforeEach: (Int) -> Void = { _ in }, gate: (@Sendable () async -> Bool)? = nil,
         mayPost: (@Sendable () async -> Bool)? = nil, ledger: EVMBroadcastLedger? = nil, landed: EVMTransaction? = nil
+    ) async throws -> [String] {
+        var ignored: Error?
+        return try await broadcast(ordered, chain: chain, route: route, reader: reader, beforeEach: beforeEach, gate: gate,
+                                   mayPost: mayPost, ledger: ledger, landed: landed, firstRefusal: &ignored)
+    }
+
+    /// The same broadcast. `firstRefusal`: the raw error of the first transaction when it fails (with every operator's reason,
+    /// `BroadcastSplitRefusal`), for the caller that decides with `provedNotSent` that nothing went out (the bridge, re-audit of
+    /// 19/12/2026, info iv). What is thrown is the same as above.
+    static func broadcast(
+        _ ordered: [(EVMTransaction, SignedTransaction)], chain: Chain, route: EVMBroadcastRoute, reader: EVMReader,
+        beforeEach: (Int) -> Void = { _ in }, gate: (@Sendable () async -> Bool)? = nil,
+        mayPost: (@Sendable () async -> Bool)? = nil, ledger: EVMBroadcastLedger? = nil, landed: EVMTransaction? = nil,
+        firstRefusal: inout Error?
     ) async throws -> [String] {
         var ids = [String]()
         var resetHanded = false
@@ -310,14 +324,20 @@ enum EVMEngineSupport {
                     ids.append(local)
                     continue
                 }
+                // Re-audit of 19/12/2026 (pre-existing, low): "zeroed" only when the set provably never lands (`provedNotSent`).
+                // A gateway-style error from every answering operator may have relayed the bytes, and the set may land:
+                // `partialBroadcast`, which sends the owner to the Activity instead of saying the allowance is zero.
                 if completesReset, index > 0 || landed != nil {
-                    throw Self.definitelyRefused(thrown) ? EVMEngineFailure.allowanceResetOnly : EVMEngineFailure.partialBroadcast
+                    throw Self.provedNotSent(thrown) ? EVMEngineFailure.allowanceResetOnly : EVMEngineFailure.partialBroadcast
                 }
                 // Audit of 17/12/2026, info c: on the first transaction a refusal with another operator silent stays
                 // `BroadcastUnanswered`. As the refusal itself, every caller already took it as uncertain (the unsure screen,
                 // the bytes kept for "Enviar de novo"), but the text said "Nada foi debitado"; the silent one may have passed
                 // the bytes on. The text now says so (`EVMEngineMessages.specific`).
-                if ids.isEmpty { throw thrown is BroadcastUnanswered ? thrown : error }
+                if ids.isEmpty {
+                    firstRefusal = thrown
+                    throw thrown is BroadcastUnanswered ? thrown : error
+                }
                 throw EVMEngineFailure.partialBroadcast
             }
             ids.append(local)
@@ -325,21 +345,36 @@ enum EVMEngineSupport {
         return ids
     }
 
-    /// The broadcast was refused for sure: every operator that answered refused it (`ReaderError.broadcastRejected`), or none
-    /// even took the request (429, 403). A timeout, a dropped connection or a 5xx may have passed the bytes on, and so may
-    /// the operator that stayed silent while another refused (`BroadcastUnanswered`, audit of 17/12/2026, L3): not refused.
-    static func definitelyRefused(_ error: Error) -> Bool {
+    /// The broadcast was refused in a way that proves these bytes never land (bridge audit of 19/12/2026, L3; re-audit, info iv
+    /// and the allowance verdict). Only this drops what was signed (the bridge record, its nonce-queue entry) or says the
+    /// allowance stayed at zero:
+    /// - no operator even took the request (HTTP 429 or 403);
+    /// - every operator that answered refused it, EACH for a reason that holds on any node: the nonce already used by another
+    ///   transaction (`nonceTooLow`; the bytes themselves already mined are checked before, `alreadyMined`), an invalid
+    ///   signature, or the wrong network (the chain id), which the bytes never stop having. Operators that disagree come as
+    ///   `BroadcastSplitRefusal`, and every reason must prove.
+    /// Not proof: a refusal with another operator silent (`BroadcastUnanswered`), a reason with no known meaning (`other`: an
+    /// "internal error" or "upstream timeout" from a gateway answering HTTP 200 may have relayed the bytes), what depends on the
+    /// node and the moment (`underpriced`, `insufficientFunds`, `nonceTooHigh`), a timeout, a dropped connection or a 5xx.
+    static func provedNotSent(_ error: Error) -> Bool {
         if error is BroadcastUnanswered { return false }
-        if case ReaderError.broadcastRejected = error { return true }
+        if let split = error as? BroadcastSplitRefusal { return !split.reasons.isEmpty && split.reasons.allSatisfy(proves) }
+        if case ReaderError.broadcastRejected(let reason, _)? = error as? ReaderError { return proves(reason) }
         switch error as? HTTPClient.Failure {
         case .status(429), .status(403): return true
         default: return false
         }
     }
 
-    /// The refusal inside `BroadcastUnanswered` as the EVM engines read it (`ReaderError.broadcastRejected`, with the reason);
-    /// any other error as it is.
+    /// The refusal reasons that hold on any node for the same bytes.
+    static func proves(_ reason: BroadcastRejection) -> Bool { [.nonceTooLow, .invalidSignature, .wrongNetwork].contains(reason) }
+
+    /// The refusal inside `BroadcastUnanswered` or `BroadcastSplitRefusal` as the EVM engines read it
+    /// (`ReaderError.broadcastRejected`, with the first reason, as before); any other error as it is.
     static func refusal(_ error: Error) -> Error {
+        if let split = error as? BroadcastSplitRefusal, let first = split.reasons.first {
+            return ReaderError.broadcastRejected(first, code: split.code)
+        }
         guard let unanswered = error as? BroadcastUnanswered else { return error }
         return ReaderError.broadcastRejected(unanswered.reason, code: unanswered.code)
     }

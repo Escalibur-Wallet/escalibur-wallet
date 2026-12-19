@@ -476,12 +476,21 @@ struct BroadcastTally {
     ///
     /// O 429 e o 403 nao sao silencio (revisao de 08/12/2026): o provedor nem processou o pedido. Com um recusando pelo no
     /// e outro em 429, a recusa vale como recusa, com o motivo. So com 429 e 403, sai o erro deles, como antes.
-    func receipt(chainID: String, id: String, provisional: String? = nil, refusalNeedsEveryAnswer: Bool = false) throws -> BroadcastReceipt {
+    ///
+    /// `everyReason` (so a EVM com `refusalNeedsEveryAnswer`; re-auditoria da ponte de 19/12/2026, info iv): os operadores que
+    /// recusaram com motivos diferentes saem como `BroadcastSplitRefusal`, com o motivo de cada um, para quem decide se a recusa
+    /// prova que os bytes nao entram (`EVMEngineSupport.provedNotSent`). O resto le o primeiro motivo, como antes
+    /// (`EVMEngineSupport.refusal`).
+    func receipt(chainID: String, id: String, provisional: String? = nil, refusalNeedsEveryAnswer: Bool = false,
+                 everyReason: Bool = false) throws -> BroadcastReceipt {
         if !accepted.isEmpty {
             return BroadcastReceipt(chainID: chainID, id: id, acceptedBy: accepted, provisionalResult: provisional)
         }
         if refusalNeedsEveryAnswer, let (reason, code) = rejections.first, lastError != nil {
             throw BroadcastUnanswered(reason: reason, code: code)
+        }
+        if everyReason, let (reason, code) = rejections.first, rejections.contains(where: { $0.0 != reason }) {
+            throw BroadcastSplitRefusal(reasons: rejections.map(\.0), code: code)
         }
         if let (reason, code) = rejections.first { throw ReaderError.broadcastRejected(reason, code: code) }
         throw lastError ?? notReceived ?? ReaderError.notEnoughProviders(needed: 1, got: 0)
@@ -492,6 +501,13 @@ struct BroadcastTally {
 /// detalhe da tela ("Um provedor recusou... Outro nao respondeu. Confira a Atividade antes de enviar de novo.").
 public struct BroadcastUnanswered: Error, Equatable, Sendable {
     public let reason: BroadcastRejection
+    public let code: String
+}
+
+/// Todo operador que respondeu recusou, mas por motivos diferentes (`BroadcastTally`, `everyReason`): o motivo de cada um, na
+/// ordem em que vieram. So a EVM, e so para a decisao de que nada saiu; o resto le `reasons[0]`, como a recusa de sempre.
+public struct BroadcastSplitRefusal: Error, Equatable, Sendable {
+    public let reasons: [BroadcastRejection]
     public let code: String
 }
 

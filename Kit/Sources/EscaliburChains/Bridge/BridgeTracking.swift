@@ -55,10 +55,18 @@ public struct BridgeRecord: Codable, Sendable, Equatable, Identifiable {
     /// A autorizacao exata (`approve`) saiu antes do deposito, no mesmo plano: se o deposito nao entrar, a taxa dela foi paga e
     /// ela pode ter ficado (auditoria de 19/12/2026, L8). `nil` sem autorizacao e nos registros antigos.
     public let approvalSent: Bool?
+    /// O dono parou de acompanhar esta ponte, com confirmacao (`BridgeEngine.stopsWithConfirmation`): ela sai de "Suas pontes",
+    /// nao e mais lida na rede, e volta com "Voltar a acompanhar" (re-auditoria de 19/12/2026, N2). O registro nunca e apagado
+    /// por isso: no CCTP, o resgate sai dele. `nil` nos registros antigos.
+    public var stoppedAt: Date?
 
     /// Pronto para sair da lista pelo dono: terminado (chegou, devolvido, falhou ou nao saiu). O que ainda pode estar a
     /// caminho nunca sai.
     public var removable: Bool { state != .pending }
+    /// Em curso e acompanhada: lida na rede e mostrada em "Suas pontes".
+    public var tracked: Bool { state == .pending && stoppedAt == nil }
+    /// Em curso, mas o dono parou de acompanhar: so em "Mostrar pontes paradas", sem leitura na rede.
+    public var stopped: Bool { state == .pending && stoppedAt != nil }
 
     public init(quote: ValidatedBridgeQuote, walletID: UUID, depositTxHash: String, depositNonce: UInt64? = nil, approval: Bool = false,
                 now: Date = .now) {

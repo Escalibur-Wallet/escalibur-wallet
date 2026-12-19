@@ -78,9 +78,10 @@ struct BridgeAudit1219Tests {
         func cctpReceiveCandidates(chain: Chain, nonce: [UInt8]) async throws -> [String] { candidates }
     }
 
-    static func engine(_ script: Script, chain: Chain, state: Chain2 = Chain2(), now: Date = quotedAt) -> BridgeEngine {
+    static func engine(_ script: Script, chain: Chain, state: Chain2 = Chain2(), now: Date = quotedAt,
+                       mintSearch: BridgeMintSearch = BridgeMintSearch()) -> BridgeEngine {
         BridgeEngine(iris: CircleIrisClient(), across: AcrossClient(), state: state, reader: reader(script, chain: chain), market: .shared,
-                     now: { now })
+                     now: { now }, mintSearch: mintSearch)
     }
 
     // MARK: A ponte e a mensagem
@@ -182,7 +183,7 @@ struct BridgeAudit1219Tests {
         let script = Script(chainID: "0xa4b1")
         // Tres recibos iguais para o status; depois, os RPCs dizem `null` (o recibo dos logs some).
         script.receipt(claim, Self.receipt([try Self.receivedLog(message), Self.mintLog(message, to: owner)]), answers: 3)
-        let read = try await Self.engine(script, chain: .arbitrum, state: Chain2(used: true)).claimProgress(record, to: to, owner: owner, message: message)
+        let read = try await Self.engine(script, chain: .arbitrum, state: Chain2(used: true)).ownClaim(record, to: to, owner: owner, message: message)
         #expect(read == .claiming)
         // Com o recibo inteiro, o resgate do dono e a chegada, com o hash dele (L7: o mesmo caminho em qualquer estado da Iris).
         let full = Script(chainID: "0xa4b1")
@@ -228,15 +229,41 @@ struct BridgeAudit1219Tests {
     @Test("L3: so a recusa que prova que os bytes nao entram apaga o registro; o erro de gateway e o que depende do no ficam incertos")
     func provedNotSent() {
         for reason in [BroadcastRejection.nonceTooLow, .invalidSignature, .wrongNetwork] {
-            #expect(BridgeEngine.provedNotSent(ReaderError.broadcastRejected(reason, code: "-32000")))
+            #expect(EVMEngineSupport.provedNotSent(ReaderError.broadcastRejected(reason, code: "-32000")))
         }
         for reason in [BroadcastRejection.other, .underpriced, .insufficientFunds, .nonceTooHigh, .expired] {
-            #expect(!BridgeEngine.provedNotSent(ReaderError.broadcastRejected(reason, code: "-32000")))
+            #expect(!EVMEngineSupport.provedNotSent(ReaderError.broadcastRejected(reason, code: "-32000")))
         }
-        #expect(BridgeEngine.provedNotSent(HTTPClient.Failure.status(429)) && BridgeEngine.provedNotSent(HTTPClient.Failure.status(403)))
-        #expect(!BridgeEngine.provedNotSent(HTTPClient.Failure.status(502)))
-        #expect(!BridgeEngine.provedNotSent(BroadcastUnanswered(reason: .nonceTooLow, code: "-32000")))
-        #expect(!BridgeEngine.provedNotSent(URLError(.timedOut)))
+        #expect(EVMEngineSupport.provedNotSent(HTTPClient.Failure.status(429)) && EVMEngineSupport.provedNotSent(HTTPClient.Failure.status(403)))
+        #expect(!EVMEngineSupport.provedNotSent(HTTPClient.Failure.status(502)))
+        #expect(!EVMEngineSupport.provedNotSent(BroadcastUnanswered(reason: .nonceTooLow, code: "-32000")))
+        #expect(!EVMEngineSupport.provedNotSent(URLError(.timedOut)))
+        // Re-auditoria, info iv: com motivos diferentes, TODOS tem de provar.
+        #expect(EVMEngineSupport.provedNotSent(BroadcastSplitRefusal(reasons: [.nonceTooLow, .invalidSignature], code: "-32000")))
+        #expect(!EVMEngineSupport.provedNotSent(BroadcastSplitRefusal(reasons: [.nonceTooLow, .other], code: "-32000")))
+        #expect(!EVMEngineSupport.provedNotSent(BroadcastSplitRefusal(reasons: [], code: "-32000")))
+    }
+
+    @Test("Info iv: os operadores que recusam por motivos diferentes chegam com o motivo de cada um; para o resto, o primeiro, como antes")
+    func splitRefusal() throws {
+        var split = BroadcastTally()
+        split.rejections = [(.nonceTooLow, "-32000"), (.other, "-32603")]
+        #expect(throws: BroadcastSplitRefusal(reasons: [.nonceTooLow, .other], code: "-32000")) {
+            try split.receipt(chainID: "eip155:8453", id: Self.hash("ab"), refusalNeedsEveryAnswer: true, everyReason: true)
+        }
+        // Sem `everyReason` (as outras redes, a EVM de sempre): o primeiro motivo, como antes.
+        #expect(throws: ReaderError.broadcastRejected(.nonceTooLow, code: "-32000")) {
+            try split.receipt(chainID: "eip155:8453", id: Self.hash("ab"), refusalNeedsEveryAnswer: true)
+        }
+        // O mesmo motivo de todos: a recusa de sempre.
+        var same = BroadcastTally()
+        same.rejections = [(.nonceTooLow, "-32000"), (.nonceTooLow, "-32000")]
+        #expect(throws: ReaderError.broadcastRejected(.nonceTooLow, code: "-32000")) {
+            try same.receipt(chainID: "eip155:8453", id: Self.hash("ab"), refusalNeedsEveryAnswer: true, everyReason: true)
+        }
+        // O que os motores leem continua o primeiro motivo.
+        let mapped = EVMEngineSupport.refusal(BroadcastSplitRefusal(reasons: [.nonceTooLow, .other], code: "-32000"))
+        #expect((mapped as? ReaderError) == .broadcastRejected(.nonceTooLow, code: "-32000"))
     }
 
     // MARK: L4
@@ -260,15 +287,25 @@ struct BridgeAudit1219Tests {
         return BridgeClaim(recordID: record.id, plan: plan, messageBytes: bytes, attestation: attestation)
     }
 
-    @Test("L4: antes de transmitir o resgate, o plano vencido e o nonce ja usado recusam, como nada enviado")
+    @Test("L4 e N1: antes de transmitir o resgate, o plano velho alem da folga e o nonce ja usado recusam, como nada enviado")
     func claimCheckedBeforeBroadcast() async throws {
         let record = try Self.record()
         let claim = try Self.claim(record, now: Self.quotedAt)
         let signed = try EVMTestAccounts.sign(claim.plan)
         let script = Script(chainID: "0xa4b1")
-        // Vencido (o plano vale 60 s).
+        // N1: assinado 65 s depois do plano (a passphrase e o PIN levaram tempo): o prazo nao recusa; quem decide e o nonce,
+        // lido de novo (aqui ja usado, para a transmissao nao sair no teste).
         do {
-            _ = try await Self.engine(script, chain: .arbitrum, now: Self.quotedAt.addingTimeInterval(120)).submitClaim(signed, claim: claim, record: record)
+            _ = try await Self.engine(script, chain: .arbitrum, state: Chain2(used: true), now: Self.quotedAt.addingTimeInterval(65))
+                .submitClaim(signed, claim: claim, record: record)
+            Issue.record("o resgate de um nonce usado saiu")
+        } catch let nothing as BridgeNothingSent {
+            #expect(nothing.message == BridgeEngineMessages.text(for: .alreadyClaimed, chain: .arbitrum))
+        }
+        #expect(BridgeEngine.claimSigningAllowance == 180)
+        // Alem do prazo e da folga (60 + 180 s): vencido.
+        do {
+            _ = try await Self.engine(script, chain: .arbitrum, now: Self.quotedAt.addingTimeInterval(241)).submitClaim(signed, claim: claim, record: record)
             Issue.record("o resgate vencido saiu")
         } catch let nothing as BridgeNothingSent {
             #expect(nothing.message == "Os dados da rede venceram. Confira de novo.")
@@ -346,4 +383,115 @@ struct BridgeAudit1219Tests {
         // Mais de um dia depois, tambem: nunca "nao saiu" sem prova.
         #expect(try await Self.engine(script, chain: .base, now: Self.quotedAt.addingTimeInterval(3 * 86_400)).progress(record) == .depositUnknown)
     }
+
+    /// Um RPC que nao responde: o operador dele fica sem resposta.
+    final class Silent: ReaderTransport, @unchecked Sendable {
+        let base: Script
+        let silent: String
+        init(_ base: Script, silent: String) {
+            self.base = base
+            self.silent = silent
+        }
+
+        func send(_ request: ReaderRequest) async throws -> Data {
+            if request.url.host == "\(silent).test",
+               let body = request.body, let json = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+               json["method"] as? String == "eth_getTransactionByHash" {
+                throw HTTPClient.Failure.timeout
+            }
+            return try await base.send(request)
+        }
+    }
+
+    @Test("N2c: \"sem confirmacao\" so com todo operador respondendo sem o hash; um que viu, ou um calado, segue \"Confirmando\"")
+    func depositUnknownNeedsEveryOperator() async throws {
+        let owner = try Self.owner()
+        let record = try Self.acrossRecord(nonce: 9)
+        let later = Self.quotedAt.addingTimeInterval(2 * 3_600)
+        // Um operador conhece o hash (com a conta e o numero do deposito).
+        let seen = Script(chainID: "0x2105")
+        seen.transaction(Self.hash("ab"), #"{"hash":"\#(Self.hash("ab"))","from":"\#(owner.checksummed)","nonce":"0x9"}"#)
+        #expect(try await Self.engine(seen, chain: .base, now: later).progress(record) == .depositPending)
+        // Um operador calado: nao e "todo operador".
+        let base = Script(chainID: "0x2105")
+        let list = ["a", "b", "c"].map { ProviderPool.Provider(name: $0, baseURL: URL(string: "https://\($0).test")!) }
+        let quiet = EVMReader(transport: Silent(base, silent: "c"), rpc: [Chain.base.id: list], history: [:], privateRelays: [])
+        let engine = BridgeEngine(iris: CircleIrisClient(), across: AcrossClient(), state: Chain2(), reader: quiet, market: .shared, now: { later })
+        #expect(try await engine.progress(record) == .depositPending)
+        // Todos respondendo sem ele: "sem confirmacao" (o numero da conta ainda livre, sem prova de que nao entra).
+        #expect(try await Self.engine(Script(chainID: "0x2105"), chain: .base, now: later).progress(record) == .depositUnknown)
+    }
+
+    // MARK: N4 e informativos
+
+    /// Conta os `eth_getTransactionReceipt` (cada conferencia de candidato le recibos).
+    final class Counting: ReaderTransport, @unchecked Sendable {
+        let base: Script
+        private let lock = NSLock()
+        private var receipts = 0
+        init(_ base: Script) { self.base = base }
+        var count: Int { lock.withLock { receipts } }
+
+        func send(_ request: ReaderRequest) async throws -> Data {
+            if let body = request.body, let json = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+               json["method"] as? String == "eth_getTransactionReceipt" {
+                lock.withLock { receipts += 1 }
+            }
+            return try await base.send(request)
+        }
+    }
+
+    @Test("N4: a busca da cunhagem roda ja, depois so de 60 e de 120 em 120 segundos; no meio, \"sem conferir\"; a tela aberta pede ja")
+    func mintSearchIsSpaced() async throws {
+        let record = try Self.record()
+        let to = try #require(record.to)
+        let owner = try Self.owner()
+        let message = try CCTPMessage(try Self.messageBytes(record))
+        let script = Script(chainID: "0xa4b1")
+        // O candidato que nao confere: cada busca le o recibo dele.
+        script.receipt(Self.hash("e1"), Self.receipt([try Self.receivedLog(message), Self.mintLog(message, to: Self.stranger)]))
+        let counting = Counting(script)
+        let list = ["a", "b", "c"].map { ProviderPool.Provider(name: $0, baseURL: URL(string: "https://\($0).test")!) }
+        let reader = EVMReader(transport: counting, rpc: [Chain.arbitrum.id: list], history: [:], privateRelays: [])
+        let memo = BridgeMintSearch()
+        final class Clock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: Date
+            init(_ value: Date) { self.value = value }
+            var now: Date { lock.withLock { value } }
+            func advance(_ seconds: TimeInterval) { lock.withLock { value = value.addingTimeInterval(seconds) } }
+        }
+        let clock = Clock(Self.quotedAt)
+        let engine = BridgeEngine(iris: CircleIrisClient(), across: AcrossClient(), state: Chain2(used: true, candidates: [Self.hash("e1")]),
+                                  reader: reader, market: .shared, now: { clock.now }, mintSearch: memo)
+        func read() async throws -> BridgeEngine.Progress { try await engine.claimProgress(record, to: to, owner: owner, message: message) }
+
+        #expect(try await read() == .mintedUnverified)
+        let first = counting.count
+        #expect(first > 0)
+        // 6 s depois (a proxima leitura do painel): o resultado guardado, sem rede.
+        clock.advance(6)
+        #expect(try await read() == .mintedUnverified)
+        #expect(counting.count == first)
+        // 60 s depois da primeira: busca de novo.
+        clock.advance(54)
+        #expect(try await read() == .mintedUnverified)
+        let second = counting.count
+        #expect(second > first)
+        // Depois da segunda, o intervalo e de 120 s.
+        clock.advance(61)
+        #expect(try await read() == .mintedUnverified)
+        #expect(counting.count == second)
+        clock.advance(60)
+        #expect(try await read() == .mintedUnverified)
+        let third = counting.count
+        #expect(third > second)
+        // A tela do andamento aberta: a proxima leitura busca ja.
+        clock.advance(1)
+        engine.searchMintSoon(record.id)
+        #expect(try await read() == .mintedUnverified)
+        #expect(counting.count > third)
+        #expect(BridgeMintSearch.interval(afterRuns: 1) == 60 && BridgeMintSearch.interval(afterRuns: 5) == 120)
+    }
+
 }

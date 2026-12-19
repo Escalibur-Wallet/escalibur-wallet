@@ -28,13 +28,16 @@ struct AuditRound5Tests {
 
     /// The Base reader with the recorded chain id; `refuse` is the raw transaction no operator takes: the connection drops
     /// (`offline`, the fate unknown), or, with `definitely`, every operator answers that the account lacks the funds.
-    static func reader(refusing refuse: SignedTransaction? = nil, definitely: Bool = false) throws -> EVMReader {
+    /// `definitely`: every operator refuses `refuse` with `refusal` (by default, a reason that proves the bytes never land on any
+    /// node: the signature; re-audit of the bridge of 19/12/2026, `EVMEngineSupport.provedNotSent`).
+    static func reader(refusing refuse: SignedTransaction? = nil, definitely: Bool = false,
+                       refusal: String = "invalid sender") throws -> EVMReader {
         let transport = try H.baseTransport()
         let refused = refuse.map { Hex.encode($0.raw, prefix: true).lowercased() }
         transport.prepend { call in
             if call.method == "eth_sendRawTransaction", let refused, (call.params.first as? String)?.lowercased() == refused {
                 guard definitely else { throw HTTPClient.Failure.offline }
-                return Data(#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"insufficient funds for gas * price + value"}}"#.utf8)
+                return Data(#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"\#(refusal)"}}"#.utf8)
             }
             return nil
         }
@@ -156,10 +159,22 @@ struct AuditRound5Tests {
         await #expect(throws: EVMEngineFailure.partialBroadcast) {
             _ = try await EVMEngineSupport.broadcast([ordered[1]], chain: .base, route: .publicMempool, reader: unsure, landed: ordered[0].0)
         }
-        #expect(EVMEngineSupport.definitelyRefused(ReaderError.broadcastRejected(.underpriced, code: "-32000")))
-        #expect(EVMEngineSupport.definitelyRefused(HTTPClient.Failure.status(429)))
-        #expect(!EVMEngineSupport.definitelyRefused(HTTPClient.Failure.timeout) && !EVMEngineSupport.definitelyRefused(HTTPClient.Failure.offline))
-        // Todos os operadores recusaram o autorizar: a autorizacao ficou zerada, com certeza.
+        #expect(!EVMEngineSupport.provedNotSent(ReaderError.broadcastRejected(.underpriced, code: "-32000")))
+        #expect(EVMEngineSupport.provedNotSent(ReaderError.broadcastRejected(.invalidSignature, code: "-32000")))
+        #expect(EVMEngineSupport.provedNotSent(HTTPClient.Failure.status(429)))
+        #expect(!EVMEngineSupport.provedNotSent(HTTPClient.Failure.timeout) && !EVMEngineSupport.provedNotSent(HTTPClient.Failure.offline))
+        // Re-auditoria da ponte de 19/12/2026 (pre-existente): todo operador que respondeu deu o erro de um gateway (o autorizar
+        // pode ter sido repassado e entrar), ou um motivo que depende do no: nunca "ficou zerada", e sim "confira a Atividade".
+        for refusal in ["internal error: upstream request timeout", "insufficient funds for gas * price + value"] {
+            let gateway = try Self.reader(refusing: ordered[1].1, definitely: true, refusal: refusal)
+            await #expect(throws: EVMEngineFailure.partialBroadcast) {
+                _ = try await EVMEngineSupport.broadcast(ordered, chain: .base, route: .publicMempool, reader: gateway)
+            }
+            await #expect(throws: EVMEngineFailure.partialBroadcast) {
+                _ = try await EVMEngineSupport.broadcast([ordered[1]], chain: .base, route: .publicMempool, reader: gateway, landed: ordered[0].0)
+            }
+        }
+        // Todos os operadores recusaram o autorizar por um motivo que vale em qualquer no: a autorizacao ficou zerada, com certeza.
         let reader = try Self.reader(refusing: ordered[1].1, definitely: true)
         await #expect(throws: EVMEngineFailure.allowanceResetOnly) {
             _ = try await EVMEngineSupport.broadcast(ordered, chain: .base, route: .publicMempool, reader: reader)
@@ -209,7 +224,7 @@ struct AuditRound5Tests {
             _ = try await EVMEngineSupport.broadcast([ordered[1]], chain: .base, route: .publicMempool,
                                                      reader: try Self.halfSilentReader(refusing: ordered[1].1), landed: ordered[0].0)
         }
-        #expect(!EVMEngineSupport.definitelyRefused(BroadcastUnanswered(reason: .insufficientFunds, code: "-32000")))
+        #expect(!EVMEngineSupport.provedNotSent(BroadcastUnanswered(reason: .insufficientFunds, code: "-32000")))
         // Info c (same audit): the first transaction refused with another operator silent stays `BroadcastUnanswered`, and the
         // text never says nothing was debited (before, the refusal itself: "Nada foi debitado" on the unsure screen).
         let single = try Self.ordered([try Self.approve(relayer, 7, nonce: 5)])
@@ -226,7 +241,8 @@ struct AuditRound5Tests {
         // Every operator refused: the refusal itself, with its reason, as before.
         await #expect(throws: ReaderError.broadcastRejected(.insufficientFunds, code: "-32000")) {
             _ = try await EVMEngineSupport.broadcast(single, chain: .base, route: .publicMempool,
-                                                     reader: try Self.reader(refusing: single[0].1, definitely: true))
+                                                     reader: try Self.reader(refusing: single[0].1, definitely: true,
+                                                                             refusal: "insufficient funds for gas * price + value"))
         }
         // The plain broadcast keeps the refusal too; the silence-aware one says the other operator was silent.
         await #expect(throws: ReaderError.broadcastRejected(.insufficientFunds, code: "-32000")) {

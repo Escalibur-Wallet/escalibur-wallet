@@ -81,7 +81,7 @@ enum EVMEngineMessages {
         case .recipientMismatch: return kitText("O envio montado não confere com o destino digitado. Nada foi assinado.")
         case .transferReturnedFalse: return kitText("O contrato do token recusaria esta transferência. Nada foi assinado.")
         case .batchMismatch: return kitText("As transações assinadas não conferem com o plano revisado. Nada foi transmitido.")
-        case .partialBroadcast: return kitText("Parte das transações foi transmitida e parte não. Confira a Atividade antes de tentar de novo.")
+        case .partialBroadcast: return kitText("Parte das transações foi transmitida, e a carteira não confirmou o resto. Confira a Atividade antes de tentar de novo.")
         case .allowanceResetOnly:
             return kitText("Parte das transações foi transmitida e parte não. A autorização deste token ficou zerada, e as ordens abertas dele não executam até a próxima ordem refazer a autorização. Confira a Atividade antes de tentar de novo.")
         case .quoteMismatch: return kitText("A cotação não corresponde a esta troca. Atualize a cotação e revise de novo.")
