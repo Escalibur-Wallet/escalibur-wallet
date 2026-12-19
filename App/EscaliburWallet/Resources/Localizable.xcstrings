@@ -341017,82 +341017,6 @@
         }
       }
     },
-    "O USDC desta ponte já foi cunhado na sua conta. %@" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "تم سك USDC هذا الجسر في حسابك بالفعل. %@"
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Das USDC dieser Bridge wurde bereits auf dein Konto gemintet. %@"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The USDC from this bridge has already been minted to your account. %@"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El USDC de este puente ya se acuñó en tu cuenta. %@"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "L’USDC de ce pont a déjà été émis vers votre compte. %@"
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "इस ब्रिज का USDC पहले ही आपके खाते में मिंट हो चुका है. %@"
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "USDC dari jembatan ini sudah di-mint ke akun Anda. %@"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このブリッジの USDC は、すでにご自身のアカウントにミントされています。%@"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이 브리지의 USDC는 이미 내 계정으로 발행되었습니다. %@"
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bu köprünün USDC’si zaten hesabına mint edildi. %@"
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "USDC của giao dịch cầu nối này đã được đúc vào tài khoản của bạn. %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这笔跨链的 USDC 已经铸造到你的账户。%@"
-          }
-        }
-      }
-    },
     "A Circle ainda não liberou o resgate desta ponte. Tente de novo em instantes. %@" : {
       "localizations" : {
         "ar" : {
@@ -341469,82 +341393,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在 %2$@ 上领取 %1$@"
-          }
-        }
-      }
-    },
-    "Este depósito nunca entrou na %@ e não entra mais. Nada saiu da conta." : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "لم يدخل هذا الإيداع %@ أبدًا ولن يدخلها بعد الآن. لم يخرج شيء من الحساب."
-          }
-        },
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Diese Einzahlung ist nie auf %@ angekommen und kann es nicht mehr. Nichts hat das Konto verlassen."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This deposit never made it onto %@ and no longer can. Nothing left your account."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Este depósito nunca entró en %@ y ya no entrará. No salió nada de la cuenta."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ce dépôt n’est jamais entré sur %@ et ne le peut plus. Rien n’a quitté le compte."
-          }
-        },
-        "hi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "यह डिपॉज़िट कभी %@ पर नहीं पहुँचा और अब नहीं पहुँच सकता. खाते से कुछ भी नहीं गया."
-          }
-        },
-        "id" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Setoran ini tidak pernah masuk ke %@ dan tidak bisa lagi. Tidak ada yang keluar dari akun."
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この入金は %@ に一度も入っておらず、今後も入りません。アカウントからは何も出ていません。"
-          }
-        },
-        "ko" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "이 입금은 %@에 들어간 적이 없고 이제 들어갈 수도 없습니다. 계정에서 나간 것은 없습니다."
-          }
-        },
-        "tr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Bu yatırma %@ ağına hiç girmedi ve artık giremez. Hesaptan hiçbir şey çıkmadı."
-          }
-        },
-        "vi" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Khoản nạp này chưa bao giờ vào %@ và sẽ không vào nữa. Không có gì rời khỏi tài khoản."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这笔存入从未进入 %@，以后也不会进入。账户里没有任何资金转出。"
           }
         }
       }
@@ -342989,6 +342837,842 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "领取没有发出。没有发送任何内容。"
+          }
+        }
+      }
+    },
+    "A rede de destino diz que esta mensagem da Circle já foi recebida, e o resgate reverteria. Confira o seu saldo de USDC na rede de destino. Nada foi enviado." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تقول الشبكة الوجهة إن رسالة Circle هذه استُلمت من قبل، وسيفشل الاسترداد. راجع رصيد USDC في الشبكة الوجهة. لم يُرسَل شيء."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Zielnetzwerk meldet, dass diese Circle-Nachricht schon empfangen wurde, und das Einlösen würde zurückgesetzt. Prüfe dein USDC-Guthaben im Zielnetzwerk. Nichts wurde gesendet."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The destination network says this Circle message was already received, and the claim would revert. Check your USDC balance on the destination network. Nothing was sent."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La red de destino dice que este mensaje de Circle ya se recibió, y el rescate se revertiría. Revisa tu saldo de USDC en la red de destino. No se envió nada."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le réseau de destination indique que ce message de Circle a déjà été reçu, et la récupération serait annulée. Vérifiez votre solde d’USDC sur le réseau de destination. Rien n’a été envoyé."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "गंतव्य नेटवर्क कहता है कि Circle का यह संदेश पहले ही मिल चुका है, और क्लेम रिवर्ट हो जाएगा. गंतव्य नेटवर्क पर अपना USDC बैलेंस देखें. कुछ भी नहीं भेजा गया."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jaringan tujuan menyatakan pesan Circle ini sudah diterima, dan klaim akan gagal. Periksa saldo USDC Anda di jaringan tujuan. Tidak ada yang dikirim."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "送金先のネットワークによると、この Circle のメッセージはすでに受信済みで、受け取りは取り消されます。送金先ネットワークの USDC 残高を確認してください。何も送っていません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "도착 네트워크에 따르면 이 Circle 메시지는 이미 수신되어 수령이 되돌려집니다. 도착 네트워크의 USDC 잔액을 확인하세요. 아무것도 보내지 않았습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hedef ağ bu Circle mesajının zaten alındığını söylüyor; geri alma işlemi geri döner. Hedef ağdaki USDC bakiyeni kontrol et. Hiçbir şey gönderilmedi."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mạng đích cho biết tin nhắn Circle này đã được nhận, và yêu cầu nhận lại sẽ bị hoàn tác. Hãy kiểm tra số dư USDC của bạn trên mạng đích. Chưa gửi gì cả."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目标网络显示这条 Circle 消息已被接收，领取会被回滚。请查看你在目标网络上的 USDC 余额。没有发送任何内容。"
+          }
+        }
+      }
+    },
+    "O resgate anterior desta ponte ainda está a caminho. Espere a rede confirmar antes de tentar de novo. %@" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "الاسترداد السابق لهذا الجسر ما زال في الطريق. انتظر تأكيد الشبكة قبل المحاولة مرة أخرى. %@"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das vorherige Einlösen dieser Bridge ist noch unterwegs. Warte, bis das Netzwerk es bestätigt, bevor du es erneut versuchst. %@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The previous claim for this bridge is still on its way. Wait for the network to confirm it before trying again. %@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El rescate anterior de este puente todavía está en camino. Espera a que la red lo confirme antes de intentarlo de nuevo. %@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La récupération précédente de ce pont est encore en route. Attendez que le réseau la confirme avant de réessayer. %@"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस ब्रिज का पिछला क्लेम अभी रास्ते में है. दोबारा कोशिश करने से पहले नेटवर्क की पुष्टि का इंतज़ार करें. %@"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Klaim sebelumnya untuk jembatan ini masih dalam perjalanan. Tunggu jaringan mengonfirmasinya sebelum mencoba lagi. %@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このブリッジの前回の受け取りはまだ処理中です。ネットワークで確定してから、もう一度お試しください。%@"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 브리지의 이전 수령이 아직 진행 중입니다. 네트워크가 확인할 때까지 기다린 뒤 다시 시도하세요. %@"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu köprünün önceki geri alma işlemi hâlâ yolda. Tekrar denemeden önce ağın onaylamasını bekle. %@"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yêu cầu nhận lại trước đó của giao dịch cầu nối này vẫn đang trên đường. Hãy chờ mạng xác nhận rồi thử lại. %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这笔跨链上一次的领取仍在途中。请等网络确认后再试。%@"
+          }
+        }
+      }
+    },
+    "Depósito sem confirmação" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إيداع غير مؤكد"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Einzahlung nicht bestätigt"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deposit not confirmed"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Depósito sin confirmar"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dépôt non confirmé"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "डिपॉज़िट की पुष्टि नहीं"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deposit belum terkonfirmasi"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "入金を確認できません"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "입금 확인 안 됨"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yatırma onaylanmadı"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khoản nạp chưa được xác nhận"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存入未确认"
+          }
+        }
+      }
+    },
+    "A rede não mostra este depósito, e a carteira não consegue provar se ele ainda entra. Confira a Atividade da %@ e o seu saldo." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لا تُظهر الشبكة هذا الإيداع، ولا تستطيع المحفظة إثبات ما إذا كان لا يزال ممكنًا أن يتم. راجع النشاط على %@ ورصيدك."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Netzwerk zeigt diese Einzahlung nicht an, und die Wallet kann nicht nachweisen, ob sie noch durchgehen kann. Prüfe die Aktivität auf %@ und dein Guthaben."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The network doesn’t show this deposit, and the wallet can’t prove whether it can still go through. Check the %@ Activity and your balance."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La red no muestra este depósito, y la billetera no puede probar si todavía puede entrar. Revisa la Actividad de %@ y tu saldo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le réseau n’affiche pas ce dépôt, et le portefeuille ne peut pas prouver s’il peut encore passer. Vérifiez l’Activité de %@ et votre solde."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नेटवर्क यह डिपॉज़िट नहीं दिखाता, और वॉलेट यह साबित नहीं कर सकता कि यह अब भी हो सकता है या नहीं. %@ की गतिविधि और अपना बैलेंस देखें."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jaringan tidak menampilkan deposit ini, dan dompet tidak bisa membuktikan apakah deposit ini masih bisa masuk. Periksa Aktivitas %@ dan saldo Anda."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ネットワークにこの入金が表示されず、ウォレットではまだ実行される可能性があるかを証明できません。%@ のアクティビティと残高を確認してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "네트워크에 이 입금이 보이지 않고, 지갑은 이 입금이 아직 들어갈 수 있는지 증명할 수 없습니다. %@의 활동과 잔액을 확인하세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ağ bu yatırmayı göstermiyor ve cüzdan hâlâ gerçekleşip gerçekleşemeyeceğini kanıtlayamıyor. %@ Etkinlik ekranını ve bakiyeni kontrol et."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mạng không hiển thị khoản nạp này, và ví không thể chứng minh liệu nó còn có thể vào hay không. Hãy kiểm tra Hoạt động trên %@ và số dư của bạn."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "网络上看不到这笔存入，钱包也无法证明它是否仍可能完成。请查看 %@ 的活动和你的余额。"
+          }
+        }
+      }
+    },
+    "Cunhagem sem conferir" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "السك غير متحقق منه"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Minting nicht geprüft"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mint not verified"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Acuñación sin verificar"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Émission non vérifiée"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "मिंट की जाँच नहीं हुई"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mint belum diverifikasi"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ミントを確認できていません"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "발행 확인 안 됨"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mint doğrulanmadı"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Việc đúc chưa được kiểm tra"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "铸造未核实"
+          }
+        }
+      }
+    },
+    "A rede de destino diz que a mensagem da Circle desta ponte já foi recebida, mas a carteira não achou a transação para conferir que o USDC chegou à sua conta. Confira o seu saldo de USDC na %@." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تقول الشبكة الوجهة إن رسالة Circle لهذا الجسر استُلمت من قبل، لكن المحفظة لم تجد المعاملة للتحقق من وصول USDC إلى حسابك. راجع رصيد USDC على %@."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Zielnetzwerk meldet, dass die Circle-Nachricht dieser Bridge schon empfangen wurde, aber die Wallet hat die Transaktion nicht gefunden, um zu prüfen, ob das USDC auf deinem Konto angekommen ist. Prüfe dein USDC-Guthaben auf %@."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The destination network says the Circle message for this bridge was already received, but the wallet didn’t find the transaction to verify that the USDC reached your account. Check your USDC balance on %@."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La red de destino dice que el mensaje de Circle de este puente ya se recibió, pero la billetera no encontró la transacción para verificar que el USDC llegó a tu cuenta. Revisa tu saldo de USDC en %@."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le réseau de destination indique que le message de Circle de ce pont a déjà été reçu, mais le portefeuille n’a pas trouvé la transaction pour vérifier que l’USDC est arrivé sur votre compte. Vérifiez votre solde d’USDC sur %@."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "गंतव्य नेटवर्क कहता है कि इस ब्रिज का Circle संदेश पहले ही मिल चुका है, लेकिन वॉलेट को यह जाँचने के लिए ट्रांज़ैक्शन नहीं मिला कि USDC आपके खाते में पहुँचा. %@ पर अपना USDC बैलेंस देखें."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jaringan tujuan menyatakan pesan Circle untuk jembatan ini sudah diterima, tetapi dompet tidak menemukan transaksinya untuk memverifikasi bahwa USDC sampai ke akun Anda. Periksa saldo USDC Anda di %@."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "送金先のネットワークによると、このブリッジの Circle のメッセージはすでに受信済みですが、USDC がご自身のアカウントに届いたことを確認するための取引をウォレットが見つけられませんでした。%@ の USDC 残高を確認してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "도착 네트워크에 따르면 이 브리지의 Circle 메시지는 이미 수신되었지만, 지갑이 USDC가 내 계정에 도착했는지 확인할 거래를 찾지 못했습니다. %@의 USDC 잔액을 확인하세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hedef ağ bu köprünün Circle mesajının zaten alındığını söylüyor, ancak cüzdan USDC’nin hesabına ulaştığını doğrulayacak işlemi bulamadı. %@ ağındaki USDC bakiyeni kontrol et."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mạng đích cho biết tin nhắn Circle của giao dịch cầu nối này đã được nhận, nhưng ví không tìm thấy giao dịch để kiểm tra rằng USDC đã đến tài khoản của bạn. Hãy kiểm tra số dư USDC của bạn trên %@."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目标网络显示这笔跨链的 Circle 消息已被接收，但钱包没有找到可核实 USDC 已到达你账户的交易。请查看你在 %@ 上的 USDC 余额。"
+          }
+        }
+      }
+    },
+    "Este depósito não entrou na %@ e não entra mais: o valor da ponte não saiu da conta." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يدخل هذا الإيداع %@ ولن يدخلها بعد الآن: مبلغ الجسر لم يخرج من الحساب."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Einzahlung ist nicht auf %@ angekommen und kann es nicht mehr: Der Betrag der Bridge hat das Konto nicht verlassen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This deposit didn’t make it onto %@ and no longer can: the bridged amount didn’t leave your account."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este depósito no entró en %@ y ya no entrará: el monto del puente no salió de la cuenta."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce dépôt n’est pas entré sur %@ et ne le peut plus : le montant du pont n’a pas quitté le compte."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह डिपॉज़िट %@ पर नहीं पहुँचा और अब नहीं पहुँच सकता: ब्रिज की रकम खाते से नहीं गई."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deposit ini tidak masuk ke %@ dan tidak bisa lagi: jumlah jembatan tidak keluar dari akun."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この入金は %@ に入っておらず、今後も入りません。ブリッジの金額はアカウントから出ていません。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 입금은 %@에 들어가지 않았고 이제 들어갈 수도 없습니다. 브리지 금액은 계정에서 나가지 않았습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu yatırma %@ ağına girmedi ve artık giremez: köprü tutarı hesaptan çıkmadı."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khoản nạp này chưa vào %@ và sẽ không vào nữa: số tiền chuyển qua cầu nối chưa rời khỏi tài khoản."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这笔存入没有进入 %@，以后也不会进入：跨链的金额没有从账户转出。"
+          }
+        }
+      }
+    },
+    "Este depósito não entrou na %@ e não entra mais: o valor da ponte não saiu da conta. A autorização enviada antes dele pode ter entrado, com a taxa dela; ela vale só para este valor." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لم يدخل هذا الإيداع %@ ولن يدخلها بعد الآن: مبلغ الجسر لم يخرج من الحساب. ربما تمت الموافقة المرسلة قبله، مع رسومها؛ وهي صالحة لهذا المبلغ فقط."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Einzahlung ist nicht auf %@ angekommen und kann es nicht mehr: Der Betrag der Bridge hat das Konto nicht verlassen. Die vorher gesendete Freigabe ist vielleicht durchgegangen, mit ihrer Gebühr; sie gilt nur für diesen Betrag."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This deposit didn’t make it onto %@ and no longer can: the bridged amount didn’t leave your account. The approval sent before it may have gone through, with its fee; it only covers this amount."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Este depósito no entró en %@ y ya no entrará: el monto del puente no salió de la cuenta. La autorización enviada antes puede haber entrado, con su comisión; solo vale para este monto."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ce dépôt n’est pas entré sur %@ et ne le peut plus : le montant du pont n’a pas quitté le compte. L’autorisation envoyée avant lui a pu passer, avec ses frais ; elle ne vaut que pour ce montant."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह डिपॉज़िट %@ पर नहीं पहुँचा और अब नहीं पहुँच सकता: ब्रिज की रकम खाते से नहीं गई. इससे पहले भेजी गई अनुमति शायद हो गई हो, अपनी फ़ीस के साथ; वह सिर्फ़ इसी रकम के लिए है."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deposit ini tidak masuk ke %@ dan tidak bisa lagi: jumlah jembatan tidak keluar dari akun. Persetujuan yang dikirim sebelumnya mungkin sudah masuk, dengan biayanya; persetujuan itu hanya berlaku untuk jumlah ini."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この入金は %@ に入っておらず、今後も入りません。ブリッジの金額はアカウントから出ていません。その前に送った承認は、その手数料とともに実行された可能性があります。承認はこの金額にのみ有効です。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 입금은 %@에 들어가지 않았고 이제 들어갈 수도 없습니다. 브리지 금액은 계정에서 나가지 않았습니다. 그 전에 보낸 승인은 수수료와 함께 처리되었을 수 있으며, 이 금액에만 유효합니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu yatırma %@ ağına girmedi ve artık giremez: köprü tutarı hesaptan çıkmadı. Ondan önce gönderilen onay, ücretiyle birlikte gerçekleşmiş olabilir; yalnızca bu tutar için geçerlidir."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Khoản nạp này chưa vào %@ và sẽ không vào nữa: số tiền chuyển qua cầu nối chưa rời khỏi tài khoản. Lệnh phê duyệt gửi trước đó có thể đã được thực hiện, kèm phí của nó; lệnh này chỉ áp dụng cho số tiền này."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这笔存入没有进入 %@，以后也不会进入：跨链的金额没有从账户转出。在它之前发出的授权可能已经完成，并收取了它的费用；该授权只适用于这个金额。"
+          }
+        }
+      }
+    },
+    "Parar de acompanhar" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إيقاف المتابعة"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nicht mehr verfolgen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop tracking"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dejar de seguir"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrêter le suivi"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ट्रैक करना बंद करें"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Berhenti melacak"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "追跡をやめる"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "추적 중단"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Takibi bırak"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ngừng theo dõi"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止跟踪"
+          }
+        }
+      }
+    },
+    "Parar de acompanhar esta ponte?" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إيقاف متابعة هذا الجسر؟"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diese Bridge nicht mehr verfolgen?"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop tracking this bridge?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Dejar de seguir este puente?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrêter le suivi de ce pont ?"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस ब्रिज को ट्रैक करना बंद करें?"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Berhenti melacak jembatan ini?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このブリッジの追跡をやめますか？"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 브리지 추적을 중단할까요?"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu köprünün takibi bırakılsın mı?"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ngừng theo dõi giao dịch cầu nối này?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "停止跟踪这笔跨链？"
+          }
+        }
+      }
+    },
+    "A Escalibur deixa de conferir esta ponte, e ela sai da lista. Se o valor chegar ou voltar, ele aparece no saldo e na Atividade das redes." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تتوقف Escalibur عن متابعة هذا الجسر، ويخرج من القائمة. إذا وصل المبلغ أو عاد، فسيظهر في الرصيد وفي نشاط الشبكات."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur prüft diese Bridge nicht mehr, und sie verschwindet aus der Liste. Kommt der Betrag an oder zurück, erscheint er im Guthaben und in der Aktivität der Netzwerke."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur stops checking this bridge, and it leaves the list. If the amount arrives or comes back, it shows up in your balance and in the networks’ Activity."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur deja de verificar este puente, y sale de la lista. Si el monto llega o vuelve, aparece en el saldo y en la Actividad de las redes."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur arrête de vérifier ce pont, et il quitte la liste. Si le montant arrive ou revient, il apparaît dans le solde et dans l’Activité des réseaux."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur इस ब्रिज की जाँच बंद कर देता है, और यह सूची से हट जाता है. अगर रकम पहुँचती है या लौटती है, तो वह बैलेंस में और नेटवर्क की गतिविधि में दिखती है."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur berhenti memeriksa jembatan ini, dan jembatan ini keluar dari daftar. Jika jumlahnya tiba atau kembali, jumlah itu muncul di saldo dan di Aktivitas jaringan."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur はこのブリッジの確認をやめ、リストから外します。金額が届いたり戻ったりした場合は、残高と各ネットワークのアクティビティに表示されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur가 이 브리지 확인을 멈추고 목록에서 뺍니다. 금액이 도착하거나 돌아오면 잔액과 네트워크 활동에 표시됩니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur bu köprüyü kontrol etmeyi bırakır ve köprü listeden çıkar. Tutar ulaşırsa ya da geri dönerse bakiyede ve ağların Etkinlik ekranında görünür."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur ngừng kiểm tra giao dịch cầu nối này, và nó rời khỏi danh sách. Nếu số tiền đến nơi hoặc quay về, nó sẽ hiện trong số dư và trong Hoạt động của các mạng."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Escalibur 将停止核查这笔跨链，并把它从列表中移除。如果金额到账或退回，会显示在余额和各网络的活动中。"
           }
         }
       }
