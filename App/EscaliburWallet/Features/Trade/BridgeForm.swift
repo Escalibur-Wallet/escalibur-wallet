@@ -23,6 +23,8 @@ final class BridgeFormModel {
     /// e nunca depois que a pessoa mexeu na rede ou na moeda.
     var suggestedFor: UUID?
     var manual = false
+    /// "Tentar de novo" depois de uma cotacao que falhou: muda a chave da cotacao, que cota de novo.
+    var retry = 0
 
     var assets: [BridgeAsset] { BridgeEngine.assets(from: from, to: to) }
     var fromBridge: BridgeChain? { BridgeAllowlist.chain(from) }
@@ -119,7 +121,7 @@ struct BridgeForm: View {
         VStack(alignment: .leading, spacing: 0) {
             networks
             VStack(spacing: 4) {
-                AmountBox(title: String(localized: "Você envia"), asset: model.sellAsset, amount: $model.amountText, balance: balanceText, balanceUpdating: balanceUpdating,
+                AmountBox(title: String(localized: "Você envia"), asset: model.sellAsset, amount: typedAmount, balance: balanceText, balanceUpdating: balanceUpdating,
                           fiat: fiatText(model.amount, decimals: model.sellDecimals), editable: true, over: over,
                           onPick: { pickingAsset = true }, onFraction: fractionAction)
                 AmountBox(title: String(localized: "Chega na \(model.to.name)"), asset: model.receiveAsset, amount: .constant(receiveText), balance: nil,
@@ -159,6 +161,15 @@ struct BridgeForm: View {
             }
         }
         #endif
+    }
+
+    /// O valor digitado conta como escolha do dono ja na primeira tecla: a sugestao automatica, que chega com os saldos, nao
+    /// apaga o que ele digitou (antes so a rede e a moeda marcavam).
+    private var typedAmount: Binding<String> {
+        Binding(get: { model.amountText }, set: { text in
+            model.manual = true
+            model.amountText = text
+        })
     }
 
     /// A carteira e a leitura de saldos: a escolha espera os saldos chegarem.
@@ -235,6 +246,9 @@ struct BridgeForm: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         } else if let error = model.error {
             Banner(kind: .neutral, title: error)
+            // A cotacao que falhou cota de novo por aqui, sem precisar mexer no valor.
+            TertiaryButton(title: String(localized: "Tentar de novo")) { model.retry += 1 }
+                .accessibilityIdentifier("ponte-cotar-de-novo")
             // A conta de destino com contrato instalado (EIP-7702): tirar o contrato, na rede em que ele foi visto (08/12/2026).
             if let wallet = session.selectedWallet, wallet.foreignControl(on: model.to) != nil {
                 RemoveDelegationButton(wallet: wallet, chain: wallet.foreignControlOrigin(on: model.to) ?? model.to).padding(.top, Space.xs)
@@ -262,7 +276,8 @@ struct BridgeForm: View {
     private func timeText(_ quote: ValidatedBridgeQuote) -> String {
         switch quote.route {
         case .cctpFast: return String(localized: "menos de 1 minuto")
-        case .cctpStandard: return String(localized: "uns 20 minutos (sem taxa do protocolo)")
+        // Pela rede de origem, da tabela da Circle: na Linea sao horas (`CCTPStandardTime`).
+        case .cctpStandard: return String(localized: "\(CCTPStandardTime.of(quote.intent.from.chain).text) (sem taxa do protocolo)")
         case .across: return quote.estimatedSeconds < 120 ? String(localized: "segundos") : String(localized: "uns \(quote.estimatedSeconds / 60) minutos")
         case .usdt0: return String(localized: "uns minutos")
         }
@@ -315,6 +330,7 @@ struct BridgeForm: View {
                 let reserve = BigUInt(decimal: model.from == .ethereum ? "5000000000000000" : "300000000000000")!
                 part = part > reserve ? part - reserve : 0
             }
+            model.manual = true
             model.amountText = Fmt.plainDecimal(part, decimals: model.sellDecimals)
         }
     }
@@ -328,7 +344,7 @@ struct BridgeForm: View {
 
     // MARK: Cotacao
 
-    private var quoteKey: String { "\(model.from.id)|\(model.to.id)|\(model.asset.rawValue)|\(model.amountText)" }
+    private var quoteKey: String { "\(model.from.id)|\(model.to.id)|\(model.asset.rawValue)|\(model.amountText)|\(model.retry)" }
 
     private func refresh() async {
         model.options = []
@@ -477,7 +493,7 @@ struct BridgeList: View {
                 }
             }
             .sheet(item: Binding(get: { opened.map(Opened.init) }, set: { opened = $0?.id })) { item in
-                BridgeProgressPanel(recordID: item.id)
+                BridgeProgressPanel(recordID: item.id, onRemoved: { opened = nil })
                     .padding(Space.gutter)
                     .frame(maxHeight: .infinity)
                 .presentationDetents([.medium])

@@ -472,26 +472,45 @@ struct BridgeReviewFlow: View {
             stage = unsureSigned == nil ? .review : .unsure
             return
         }
+        // O registro da ponte ANTES de transmitir, pelo hash calculado aqui (como a fila de nonces): travar ou fechar o app no
+        // meio do envio nao deixa um deposito que saiu sem acompanhamento. "Enviar de novo" usa os mesmos bytes e o mesmo
+        // registro. O nonce do deposito vai junto, para a prova de que ele nunca saiu (`BridgeEngine.depositNeverLeft`).
+        let firstAttempt = unsureSigned == nil
+        guard let last = signed.last else { return }
+        let local = last.id.lowercased()
+        if !(session.metadata.bridges ?? []).contains(where: { $0.depositTxHash == local && $0.walletID == wallet.id }) {
+            BridgeCenter.shared.add(BridgeRecord(quote: quote, walletID: wallet.id, depositTxHash: local,
+                                                 depositNonce: (plan.transactions.last as? EVMTransaction)?.nonce), session: session)
+        }
         stage = .sending
         do {
             VoiceGate.shared.noteSendTransmitted(session: session)
             let hash = try await BridgeEngine.shared.submit(signed, plan: plan)
             unsureSigned = nil
-            let saved = BridgeRecord(quote: quote, walletID: wallet.id, depositTxHash: hash)
-            // A ponte saiu: o registro dela vale mesmo que o app tenha travado durante o envio.
-            session.whenUnlocked { BridgeCenter.shared.add(saved, session: $0) }
-            record = saved
+            if hash.lowercased() != local {
+                // Nao acontece (o hash e o dos bytes assinados); se acontecer, o registro segue o que a rede devolveu.
+                let saved = BridgeRecord(quote: quote, walletID: wallet.id, depositTxHash: hash, depositNonce: (plan.transactions.last as? EVMTransaction)?.nonce)
+                session.whenUnlocked { BridgeCenter.shared.add(saved, session: $0) }
+            }
+            record = session.metadata.bridges?.first { $0.depositTxHash == hash.lowercased() && $0.walletID == wallet.id }
             stage = .done
             portfolio.show(session.selectedWallet, session: session, force: true)
+        } catch let nothing as BridgeNothingSent where firstAttempt {
+            // Recusada com certeza na primeira transmissao: nada saiu. O registro e a fila desta assinatura saem, e a revisao
+            // volta com o motivo. No "Enviar de novo" nao: a primeira transmissao pode ter entrado.
+            if let saved = session.metadata.bridges?.first(where: { $0.depositTxHash == local && $0.walletID == wallet.id }) {
+                BridgeCenter.shared.forget(saved.id, session: session, force: true)
+            }
+            for item in signed {
+                NonceQueue.forget(session, wallet: wallet.id, chain: intent.from.chain, address: account.address, hash: item.id)
+            }
+            error = nothing.message
+            stage = .review
         } catch {
             unsureSigned = signed
             unsureDetail = (error as? LocalizedError)?.errorDescription
-            // O deposito pode ter saido: registrado pelo hash local, a ponte e acompanhada
-            // igual, e some sozinha se a rede nunca viu a transacao.
-            if let last = signed.last {
-                let record = BridgeRecord(quote: quote, walletID: wallet.id, depositTxHash: last.id)
-                session.whenUnlocked { BridgeCenter.shared.add(record, session: $0) }
-            }
+            // O deposito pode ter saido: o registro gravado antes de transmitir segue, e a ponte e acompanhada igual. Se a rede
+            // nunca viu a transacao, o acompanhamento so a da como "nao saiu" com prova, e o dono tira da lista.
             stage = .unsure
         }
     }
@@ -504,8 +523,21 @@ struct BridgeReviewFlow: View {
 struct BridgeProgressPanel: View {
     @Environment(AppSession.self) private var session
     let recordID: UUID
+    /// Na lista: o "Tirar da lista" do registro terminado, que fecha o painel.
+    var onRemoved: (() -> Void)? = nil
+    @State private var claiming: ClaimItem?
+
+    private struct ClaimItem: Identifiable { let id: UUID }
 
     private var record: BridgeRecord? { session.metadata.bridges?.first { $0.id == recordID } }
+
+    /// O resgate do CCTP: a entrega da Circle falhou e a carteira aberta e a da ponte e assina (a de observar nao; a fria
+    /// assina no aparelho, como a ponte).
+    private func canClaim(_ record: BridgeRecord) -> Bool {
+        guard case .needsClaim? = BridgeCenter.shared.progress[record.id], record.state == .pending, record.route.isCCTP,
+              let wallet = session.selectedWallet, wallet.id == record.walletID, wallet.signs, let to = record.to else { return false }
+        return wallet.account(to.chain) != nil
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -525,9 +557,25 @@ struct BridgeProgressPanel: View {
                     }
                 }
                 .padding(.top, Space.md)
+                if canClaim(record), let to = record.to {
+                    PrimaryButton(title: String(localized: "Resgatar na \(to.chain.name)")) { claiming = ClaimItem(id: record.id) }
+                        .padding(.top, Space.lg)
+                        .accessibilityIdentifier("ponte-resgatar")
+                }
+                if let onRemoved, record.removable {
+                    TertiaryButton(title: String(localized: "Tirar da lista")) {
+                        BridgeCenter.shared.forget(record.id, session: session)
+                        onRemoved()
+                    }
+                    .padding(.top, Space.md)
+                    .accessibilityIdentifier("ponte-tirar-da-lista")
+                }
             }
         }
         .frame(maxWidth: .infinity)
+        .fullScreenCover(item: $claiming) { item in
+            BridgeClaimFlow(recordID: item.id) { claiming = nil }
+        }
         .task(id: recordID) {
             while !Task.isCancelled, record?.state == .pending {
                 await BridgeCenter.shared.refresh(session: session)
@@ -555,5 +603,288 @@ struct BridgeProgressPanel: View {
             }
         }
         .typeStyle(.note).foregroundStyle(Palette.ink)
+    }
+}
+
+/// O resgate de uma ponte do CCTP cuja entrega a Circle deu como falha (docs/seguranca.md, 4.12): uma transacao na rede de
+/// destino, `receiveMessage(mensagem, attestation)` no MessageTransmitterV2 da lista do app, assinada pelo dono como qualquer
+/// outra (autoteste, passphrase, PIN ou Face ID; na fria, no aparelho). Tudo o que ela leva e conferido pelo motor
+/// (`BridgeEngine.planClaim`): a mensagem e a da queima gravada e so cunha para a conta do dono, o nonce dela ainda nao foi
+/// usado, o contrato e o compilado, ha gas, e a simulacao em duas fontes cunha o valor da mensagem para o dono. A chegada e a
+/// do acompanhamento de sempre.
+struct BridgeClaimFlow: View {
+    @Environment(AppSession.self) private var session
+    @Environment(AuthCoordinator.self) private var auth
+    let recordID: UUID
+    let onClose: () -> Void
+
+    enum Stage { case planning, review, sending, sent, unsure }
+    @State private var stage: Stage = .planning
+    @State private var claim: BridgeClaim?
+    @State private var error: String?
+    @State private var working = false
+    @State private var coldSign: ColdSignModel?
+
+    private var record: BridgeRecord? { session.metadata.bridges?.first { $0.id == recordID } }
+    private var wallet: WalletMeta? { record.flatMap { saved in session.metadata.wallets.first { $0.id == saved.walletID } } }
+    private var signsOnCold: Bool { wallet?.isCold == true }
+    private var receiveAsset: Asset? { record.flatMap { saved in saved.to.flatMap { saved.asset.asset(on: $0) } } }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                switch stage {
+                case .planning: planning
+                case .review: review
+                case .sending: sending
+                case .sent: sent
+                case .unsure: unsure
+                }
+            }
+            .padding(.horizontal, Space.gutter)
+            .padding(.top, Space.md)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(Palette.void.ignoresSafeArea())
+            .toolbar {
+                if stage != .sending {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { onClose() } label: {
+                            Image(systemName: "xmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.inkSoft)
+                        }
+                        .accessibilityLabel("Fechar")
+                    }
+                }
+            }
+        }
+        .interactiveDismissDisabled()
+        .fullScreenCover(item: $coldSign) { sign in ColdSignFlow(model: sign) }
+        .task { await makePlan() }
+    }
+
+    private var planning: some View {
+        VStack(alignment: .leading, spacing: Space.md) {
+            if let error {
+                Text("O resgate não foi montado").typeStyle(.title).foregroundStyle(Palette.ink)
+                Banner(kind: .failure, title: error)
+                Spacer()
+                PrimaryButton(title: String(localized: "Tentar de novo")) { Task { await makePlan() } }
+                    .padding(.bottom, Space.xs)
+            } else {
+                Spacer()
+                ProgressView().tint(Palette.accent).frame(maxWidth: .infinity)
+                Text("Lendo a mensagem da Circle, conferindo com a sua ponte e simulando o resgate antes de mostrar.")
+                    .typeStyle(.body).foregroundStyle(Palette.inkSoft)
+                    .frame(maxWidth: .infinity).multilineTextAlignment(.center)
+                    .padding(.top, Space.lg)
+                Spacer()
+            }
+        }
+    }
+
+    private var review: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if let plan = claim?.plan {
+                    Text(plan.review.title).typeStyle(.title).foregroundStyle(Palette.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                    PlanVerbatimPlate(review: plan.review, collapsible: true).padding(.top, Space.lg)
+                    PlanDetailLines(review: plan.review, extra: [(String(localized: "Carteira"), wallet?.name ?? "")])
+                        .padding(.top, Space.lg)
+                    ForEach(Array(plan.review.warnings.filter(\.shownInReview).enumerated()), id: \.offset) { _, warning in
+                        Banner(kind: .caution, title: PlanWarningText.text(warning, chain: plan.chain)).padding(.top, Space.sm)
+                    }
+                }
+                if signsOnCold { ColdSignerCard(trade: true).padding(.top, Space.lg) }
+                if let error { Banner(kind: .failure, title: error).padding(.top, Space.md) }
+            }
+            .padding(.bottom, Space.lg)
+        }
+        .safeAreaInset(edge: .bottom) {
+            PrimaryButton(title: signsOnCold ? String(localized: "Continuar na Escalibur Cold") : String(localized: "Assinar o resgate"),
+                          enabled: !working) {
+                Task { await confirm() }
+            }
+            .padding(.top, Space.sm)
+            .padding(.bottom, Space.xs)
+            .background(Palette.void)
+        }
+    }
+
+    private var sending: some View {
+        VStack(spacing: Space.md) {
+            Spacer()
+            ProgressView().tint(Palette.accent)
+            Text("Enviando o resgate").typeStyle(.title).foregroundStyle(Palette.ink)
+            Text("Não feche o app até terminar.").typeStyle(.body).foregroundStyle(Palette.inkSoft).multilineTextAlignment(.center)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var sent: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Spacer()
+            Image(systemName: "checkmark.circle").font(.system(size: 44)).foregroundStyle(Palette.up)
+            Text("O resgate foi enviado. A chegada é conferida na rede de destino.")
+                .typeStyle(.title).foregroundStyle(Palette.ink).padding(.top, Space.md).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            PrimaryButton(title: String(localized: "Concluir")) { onClose() }.padding(.bottom, Space.xs)
+        }
+    }
+
+    private var unsure: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Spacer()
+            Image(systemName: "questionmark.circle").font(.system(size: 44)).foregroundStyle(Palette.caution)
+            Text("Não deu para confirmar o resgate").typeStyle(.title).foregroundStyle(Palette.ink).padding(.top, Space.md)
+            Text("A resposta não veio com certeza, e o resgate pode já estar a caminho. A tela da ponte confere a chegada; se ele não entrou, o resgate volta a aparecer lá.")
+                .typeStyle(.body).foregroundStyle(Palette.inkSoft).padding(.top, Space.xs).fixedSize(horizontal: false, vertical: true)
+            if let error {
+                Text(error).typeStyle(.note).foregroundStyle(Palette.inkMuted).padding(.top, Space.sm).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            PrimaryButton(title: String(localized: "Concluir")) { onClose() }.padding(.bottom, Space.xs)
+        }
+    }
+
+    // MARK: Acoes
+
+    private func makePlan() async {
+        error = nil
+        claim = nil
+        stage = .planning
+        // So a carteira da ponte, aberta agora e que assina: a de observar nao resgata.
+        guard let record, let to = record.to, let wallet, wallet.signs, session.selectedWallet?.id == wallet.id,
+              let account = wallet.account(to.chain) else {
+            error = String(localized: "Esta carteira não assina o resgate desta ponte.")
+            return
+        }
+        await NonceQueue.prune(session, wallet: wallet.id, chain: to.chain, address: account.address)
+        if let reason = NonceQueue.blockedReason(session, wallet: wallet.id, chain: to.chain, address: account.address, asset: nil) {
+            error = reason
+            return
+        }
+        do {
+            let queue = NonceQueue.queue(session, wallet: wallet.id, chain: to.chain, address: account.address)
+            let built = try await BridgeEngine.shared.planClaim(record, walletID: wallet.id, account: account, nonceQueue: queue)
+            guard planMatches(built) else {
+                error = String(localized: "O resgate montado não confere com a sua ponte. Nada foi assinado.")
+                return
+            }
+            claim = built
+            stage = .review
+        } catch {
+            self.error = (error as? LocalizedError)?.errorDescription ?? String(localized: "Não foi possível montar o resgate agora. Nada foi assinado.")
+            // Ja cunhado, por exemplo: o acompanhamento le de novo e assenta a ponte.
+            await BridgeCenter.shared.refresh(session: session)
+        }
+    }
+
+    /// Antes de mostrar e de novo antes de assinar: o plano e o desta ponte, desta carteira, com esta mensagem.
+    private func planMatches(_ built: BridgeClaim) -> Bool {
+        guard let record, let wallet, built.recordID == record.id, built.plan.walletID == wallet.id, record.walletID == wallet.id else { return false }
+        return CCTPClaimPlanner.matches(built.plan, record: record, messageBytes: built.messageBytes, attestation: built.attestation, walletID: wallet.id)
+    }
+
+    private func confirm() async {
+        guard let claim, !working else { return }
+        // O toque duplo nao assina duas vezes: marcado antes de qualquer espera.
+        working = true
+        defer { working = false }
+        error = nil
+        let plan = claim.plan
+        guard !plan.isExpired() else {
+            await makePlan()
+            error = String(localized: "Os dados da rede venceram. Confira de novo.")
+            return
+        }
+        guard planMatches(claim), session.selectedWallet?.id == plan.walletID else {
+            error = String(localized: "O resgate montado não confere com a sua ponte. Nada foi assinado.")
+            return
+        }
+        if signsOnCold {
+            startCold(claim)
+            return
+        }
+        guard (try? await Offload.run({ SigningSelfTest.passed(for: plan) })) == true else {
+            error = SigningSelfTest.Failure().errorDescription
+            return
+        }
+        let signed: [SignedTransaction]
+        switch await PassphraseGate.shared.sign(plan, session: session, auth: auth, reason: plan.review.title) {
+        case .signed(let result):
+            signed = result
+        case .cancelled:
+            return
+        case .waiting(let wait):
+            error = wait
+            return
+        case .failed(let failure):
+            error = (failure as? Signer.Failure) == .passphraseMismatch ? PassphraseGate.mismatchMessage
+                : AuthCoordinator.refusalMessage(failure) ?? (failure as? LocalizedError)?.errorDescription
+                ?? String(localized: "O resgate não saiu. Nada foi enviado.")
+            return
+        }
+        await transmit(signed, claim: claim)
+    }
+
+    /// A fria: um pedido so (a transacao do resgate), conferido contra o plano no retorno (`ColdOrderCheck`), como a ponte.
+    private func startCold(_ claim: BridgeClaim) {
+        let plan = claim.plan
+        guard let wallet, wallet.id == plan.walletID else { return }
+        guard ColdOrderBuilder.deviceKnows(plan.chain) else {
+            error = String(localized: "A Escalibur Cold ainda não assina esta operação. Nada foi assinado.")
+            return
+        }
+        let orders: [ColdOrder]
+        do {
+            orders = try ColdOrderBuilder.build(plan, wallet: wallet.coldOrderWallet)
+        } catch {
+            self.error = String(localized: "A Escalibur Cold ainda não assina esta operação. Nada foi assinado.")
+            return
+        }
+        let assets: (sell: Asset?, buy: Asset?) = (nil, receiveAsset)
+        let summary = ColdTradeSummary.summary(plan: plan, orders: orders, assets: assets, passphrase: wallet.coldOrderWallet == .passphrase)
+        coldSign = ColdSignModel(plan: plan, orders: orders, summary: summary, wallet: wallet,
+                                 stepTitles: ColdTradeSummary.stepTitles(plan: plan, assets: assets),
+                                 onSigned: { signed in
+                                     coldSign = nil
+                                     Task { await transmit(signed, claim: claim) }
+                                 },
+                                 onClose: { coldSign = nil })
+    }
+
+    private func transmit(_ signed: [SignedTransaction], claim: BridgeClaim) async {
+        let plan = claim.plan
+        let gapPass = WalletSwitchGap.shared.sending(session.metadata.wallets.first { $0.id == plan.walletID })
+        defer { WalletSwitchGap.shared.ended(gapPass) }
+        // Travou entre assinar e enviar: nada sai, como na ponte.
+        guard session.phase == .unlocked, let record, let to = record.to, let wallet, wallet.id == plan.walletID,
+              let account = wallet.account(to.chain), let hash = signed.last?.id else {
+            error = WalletError.locked.errorDescription
+            return
+        }
+        // Na fila de nonces e no registro da ponte ANTES de transmitir: a transmissao sem resposta pode ter chegado a rede.
+        guard NonceQueue.record(session, wallet: wallet.id, chain: to.chain, address: account.address, plan: plan, signed: signed,
+                                privately: to.chain.evmChainID == 1) else {
+            error = String(localized: "Não foi possível preparar o envio.")
+            return
+        }
+        BridgeCenter.shared.markClaim(record.id, hash: hash, session: session)
+        stage = .sending
+        do {
+            _ = try await BridgeEngine.shared.submitClaim(signed, claim: claim, record: record)
+            stage = .sent
+        } catch let nothing as BridgeNothingSent {
+            // Recusado com certeza: nada saiu. A marca e a fila saem, e a tela volta ao comeco, com o motivo.
+            NonceQueue.forget(session, wallet: wallet.id, chain: to.chain, address: account.address, hash: hash)
+            BridgeCenter.shared.markClaim(record.id, hash: nil, session: session)
+            self.claim = nil
+            error = nothing.message
+            stage = .planning
+        } catch {
+            self.error = (error as? LocalizedError)?.errorDescription
+            stage = .unsure
+        }
     }
 }

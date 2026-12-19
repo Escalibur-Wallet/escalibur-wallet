@@ -38,10 +38,25 @@ final class BridgeCenter {
         progress[record.id] = .depositPending
     }
 
-    func forget(_ id: UUID, session: AppSession) {
+    /// Tira da lista, a pedido do dono ("Tirar da lista"), so o registro terminado (`BridgeRecord.removable`): o que ainda
+    /// pode estar a caminho nunca sai. `force`: o deposito recusado com certeza na transmissao (`BridgeNothingSent`), que nada
+    /// levou.
+    func forget(_ id: UUID, session: AppSession, force: Bool = false) {
+        guard let record = session.metadata.bridges?.first(where: { $0.id == id }), force || record.removable else { return }
         session.metadata.bridges?.removeAll { $0.id == id }
         try? session.persist()
         progress[id] = nil
+    }
+
+    /// O resgate do CCTP assinado, anotado ANTES de transmitir (como a fila de nonces): o acompanhamento confere ele no
+    /// destino. `nil`: a transmissao recusada com certeza, nada saiu.
+    func markClaim(_ id: UUID, hash: String?, session: AppSession) {
+        guard var list = session.metadata.bridges, let index = list.firstIndex(where: { $0.id == id }) else { return }
+        list[index].claimTxHash = hash?.lowercased()
+        list[index].claimedAt = hash == nil ? nil : Date()
+        session.metadata.bridges = list
+        try? session.persist()
+        progress[id] = hash == nil ? .needsClaim : .claiming
     }
 
     /// Le o andamento das pontes em curso. Chegada e reembolso conferidos ficam gravados.
@@ -64,22 +79,27 @@ final class BridgeCenter {
             progress[record.id] = read
             switch read {
             case .arrived(let hash, let amount):
-                settle(record.id, state: .arrived, hash: hash, amount: amount, session: session)
+                // Hash vazio: cunhado no destino por outra transacao (o nonce da mensagem usado), sem o hash dela.
+                settle(record.id, state: .arrived, hash: hash.isEmpty ? nil : hash, amount: amount, session: session)
                 // A ponte da fria nao vira aviso: a Central de Notificacoes guardaria a chegada depois de a sessao acabar.
                 if !session.coldIDsSeen.contains(record.walletID) { await notifyArrival(record, amount: amount) }
             case .refunded(let hash):
                 settle(record.id, state: .refunded, hash: hash, amount: nil, session: session)
             case .depositFailed:
                 settle(record.id, state: .failed, hash: nil, amount: nil, session: session)
+            case .notSent:
+                // Nunca entrou na rede, com prova (`BridgeEngine.depositNeverLeft`): para de acompanhar; o dono tira da lista.
+                settle(record.id, state: .failed, hash: nil, amount: nil, notSent: true, session: session)
             default:
                 break
             }
         }
     }
 
-    private func settle(_ id: UUID, state: BridgeRecord.State, hash: String?, amount: BigUInt?, session: AppSession) {
+    private func settle(_ id: UUID, state: BridgeRecord.State, hash: String?, amount: BigUInt?, notSent: Bool = false, session: AppSession) {
         guard var list = session.metadata.bridges, let index = list.firstIndex(where: { $0.id == id }) else { return }
         list[index].state = state
+        list[index].notSent = notSent ? true : nil
         list[index].settledTxHash = hash
         list[index].receivedAmount = amount?.decimalString
         session.metadata.bridges = list
@@ -116,13 +136,24 @@ enum BridgeText {
         case .refunded:
             return (String(localized: "Devolvido na \(from)"), String(localized: "Nenhum relayer entregou no prazo, e o Across devolveu o depósito para a sua conta."), true)
         case .failed:
+            if record.notSent == true {
+                return (String(localized: "O depósito não saiu"), String(localized: "Este depósito nunca entrou na \(from) e não entra mais. Nada saiu da conta."), true)
+            }
             return (String(localized: "O depósito não saiu"), String(localized: "A transação falhou na \(from). Só a taxa de rede foi cobrada."), true)
         case .pending:
             switch progress {
             case .depositPending?, nil:
                 return (String(localized: "Confirmando na \(from)"), String(localized: "O depósito está entrando na rede."), false)
+            case .notSent?:
+                return (String(localized: "O depósito não saiu"), String(localized: "Este depósito nunca entrou na \(from) e não entra mais. Nada saiu da conta."), true)
             case .needsClaim?:
-                return (String(localized: "A entrega da Circle falhou"), String(localized: "O USDC queimado só pode ser cunhado para a sua conta. Abra de novo mais tarde; se continuar assim, a carteira resgata com a sua assinatura."), false)
+                // O resgate existe (`BridgeClaimFlow`): o botao "Resgatar" aparece no painel da ponte, na carteira que assina.
+                let gas = record.to?.chain.nativeSymbol ?? ""
+                return (String(localized: "A entrega da Circle falhou"), String(localized: "O USDC queimado só pode ser cunhado para a sua conta. O resgate é uma transação na \(to) que você assina e paga em \(gas)."), false)
+            case .claiming?:
+                return (String(localized: "Resgatando na \(to)"), String(localized: "O resgate foi enviado. A chegada é conferida na rede de destino."), false)
+            case .refundPending?:
+                return (String(localized: "Prazo da entrega vencido"), String(localized: "Nenhum relayer entregou no prazo. O Across devolve o depósito para a sua conta na \(from), o que pode levar algumas horas."), false)
             case .mismatch?:
                 return (String(localized: "A entrega não confere"), String(localized: "O destino mostrou algo diferente do que você assinou. Confira a Atividade das duas redes."), false)
             default:
@@ -132,10 +163,20 @@ enum BridgeText {
                 if record.route.isCCTP {
                     return (String(localized: "A caminho da \(to)"), record.route == .cctpFast
                         ? String(localized: "A Circle atesta e entrega em menos de 1 minuto.")
-                        : String(localized: "A Circle espera a finalidade da \(from), uns 20 minutos, e entrega."), false)
+                        : String(localized: "A Circle espera a finalidade da \(from), \(standardTime(record)), e entrega."), false)
+                }
+                // O tempo da cotacao da rota, como no formulario; registros antigos, sem ele, ficam com o texto de antes.
+                if let seconds = record.estimatedSeconds, seconds >= 120 {
+                    let minutes = seconds / 60
+                    return (String(localized: "A caminho da \(to)"), String(localized: "Um relayer do Across entrega em uns \(minutes) minutos."), false)
                 }
                 return (String(localized: "A caminho da \(to)"), String(localized: "Um relayer do Across entrega em segundos."), false)
             }
         }
+    }
+
+    /// O tempo da transferencia padrao pela rede de origem, da tabela da Circle (`CCTPStandardTime`).
+    static func standardTime(_ record: BridgeRecord) -> String {
+        record.from.map { CCTPStandardTime.of($0.chain).text } ?? CCTPStandardTime.unlisted.text
     }
 }
