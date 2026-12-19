@@ -2013,6 +2013,17 @@ enum FilaDeNonces {
         return nil
     }
 
+    /// c-220: o aviso em cautela da troca a mercado na EVM, que nunca e bloqueada pela fila (`EVMQueueWarningText`, o mesmo do
+    /// iOS). `usaNonce`: o plano tem transacao na cadeia (no formulario, sem plano, sim).
+    static func avisoDaTroca(carteira: UUID, rede: Chain, endereco: String, ativo: Asset?, usaNonce: Bool = true) -> String? {
+        guard rede.family == .evm else { return nil }
+        let emTransito = ativo.flatMap { ativo in
+            vendeEmTransito(carteira: carteira, rede: rede, endereco: endereco, ativo: ativo.id)
+                ? (symbol: ativo.symbol, native: ativo.id == Asset.native(rede).id) : nil
+        }
+        return EVMQueueWarningText.text(unseen: usaNonce && naoVista(carteira: carteira, rede: rede, endereco: endereco), inFlight: emTransito)
+    }
+
     /// Uma transacao deste aparelho que tira `ativo` desta conta ainda nao confirmou (ler depois de
     /// `podar`): a nova do mesmo ativo reverteria na rede, cobrando a taxa (o `sellsInFlight` do iOS). Na
     /// moeda da rede, qualquer uma conta: toda transacao paga o gas nela (terceira passada de 03/11/2026).

@@ -317363,6 +317363,234 @@
         }
       }
     },
+    "Uma transação anterior desta conta ainda não apareceu na rede. Se você trocar agora, esta troca fica na fila atrás dela e só sai depois dela: pode demorar, não sair, ou sair bem mais tarde, garantindo só o mínimo a receber." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "معاملة سابقة من هذا الحساب لم تظهر على الشبكة بعد. إذا بادلت الآن، فستنتظر هذه المبادلة في الطابور خلفها ولن تتم إلا بعدها: قد تتأخر، أو لا تتم، أو تتم بعد وقت طويل، مع ضمان الحد الأدنى المستلَم فقط."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eine frühere Transaktion dieses Kontos ist noch nicht im Netzwerk aufgetaucht. Wenn du jetzt tauschst, steht dieser Tausch in der Warteschlange hinter ihr und geht erst nach ihr durch: Er kann sich verzögern, gar nicht durchgehen oder viel später durchgehen, wobei nur der Mindestbetrag garantiert ist."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An earlier transaction from this account hasn't appeared on the network yet. If you swap now, this swap waits in line behind it and only goes through after it: it may be delayed, not go through, or go through much later, guaranteeing only the minimum received."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Una transacción anterior de esta cuenta todavía no apareció en la red. Si intercambias ahora, este intercambio queda en la fila detrás de ella y solo sale después de ella: puede tardar, no salir o salir mucho más tarde, garantizando solo el mínimo a recibir."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une transaction précédente de ce compte n’est pas encore apparue sur le réseau. Si vous échangez maintenant, cet échange attend derrière elle et ne passe qu’après elle : il peut tarder, ne pas passer, ou passer bien plus tard, en ne garantissant que le minimum à recevoir."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस खाते का एक पिछला लेन-देन अभी नेटवर्क पर नहीं दिखा है. अगर आप अभी स्वैप करते हैं, तो यह स्वैप उसके पीछे कतार में रहेगा और उसके बाद ही होगा: इसमें देर हो सकती है, यह न हो, या बहुत बाद में हो, और सिर्फ़ न्यूनतम मिलने वाली राशि की गारंटी रहेगी."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transaksi sebelumnya dari akun ini belum muncul di jaringan. Jika Anda menukar sekarang, penukaran ini antre di belakangnya dan baru berjalan setelahnya: bisa tertunda, tidak jadi, atau jadi jauh lebih lambat, dengan hanya jumlah minimum yang diterima yang dijamin."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアカウントの以前のトランザクションがまだネットワークに現れていません。今スワップすると、このスワップはその後ろで待ち、その後にしか実行されません。遅れる、実行されない、またはかなり後で実行される可能性があり、保証されるのは最低受取額だけです。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 계정의 이전 트랜잭션이 아직 네트워크에 나타나지 않았습니다. 지금 스왑하면 이 스왑은 그 뒤에서 대기하고 그 다음에만 처리됩니다. 늦어지거나, 처리되지 않거나, 훨씬 나중에 처리될 수 있으며, 보장되는 것은 최소 수령액뿐입니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu hesabın önceki bir işlemi henüz ağda görünmedi. Şimdi takas yaparsanız, bu takas onun arkasında sırada bekler ve ancak ondan sonra gerçekleşir: gecikebilir, gerçekleşmeyebilir veya çok daha sonra gerçekleşebilir; yalnızca alınacak minimum tutar garanti edilir."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Một giao dịch trước của tài khoản này vẫn chưa xuất hiện trên mạng. Nếu bạn hoán đổi bây giờ, lần hoán đổi này sẽ xếp hàng sau giao dịch đó và chỉ thực hiện sau nó: có thể chậm, không thực hiện, hoặc thực hiện muộn hơn nhiều, chỉ đảm bảo số tiền tối thiểu nhận được."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此账户的一笔之前的交易尚未出现在网络上。如果你现在兑换，这笔兑换会排在它后面，只有在它之后才会执行：可能延迟、无法执行，或者很久之后才执行，只保证最低到账数量。"
+          }
+        }
+      }
+    },
+    "Uma transação anterior desta conta ainda não confirmou e ainda vai gastar %@, pelo menos a taxa. Se você trocar agora, esta troca pode falhar na rede e ainda assim cobrar a taxa." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "معاملة سابقة من هذا الحساب لم تُؤكَّد بعد وستنفق %@، الرسوم على الأقل. إذا بادلت الآن، فقد تفشل هذه المبادلة على الشبكة وتُحتسب الرسوم مع ذلك."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eine frühere Transaktion dieses Kontos ist noch nicht bestätigt und wird noch %@ ausgeben, mindestens die Gebühr. Wenn du jetzt tauschst, kann dieser Tausch im Netzwerk fehlschlagen und trotzdem die Gebühr kosten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An earlier transaction from this account hasn't confirmed yet and will still spend %@, at least the fee. If you swap now, this swap may fail on the network and still charge the fee."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Una transacción anterior de esta cuenta todavía no se confirmó y aún va a gastar %@, al menos la comisión. Si intercambias ahora, este intercambio puede fallar en la red y aun así cobrar la comisión."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une transaction précédente de ce compte n’est pas encore confirmée et va encore dépenser du %@, au moins les frais. Si vous échangez maintenant, cet échange peut échouer sur le réseau et coûter quand même les frais."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस खाते का एक पिछला लेन-देन अभी कन्फ़र्म नहीं हुआ है और अभी %@ खर्च करेगा, कम से कम शुल्क. अगर आप अभी स्वैप करते हैं, तो यह स्वैप नेटवर्क पर विफल हो सकता है और फिर भी शुल्क लगेगा."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transaksi sebelumnya dari akun ini belum terkonfirmasi dan masih akan memakai %@, setidaknya biayanya. Jika Anda menukar sekarang, penukaran ini bisa gagal di jaringan dan tetap dikenai biaya."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアカウントの以前のトランザクションはまだ承認されておらず、少なくとも手数料分の%@をこれから使います。今スワップすると、このスワップはネットワーク上で失敗し、それでも手数料がかかる可能性があります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 계정의 이전 트랜잭션이 아직 확인되지 않았고 최소한 수수료만큼의 %@를 더 사용합니다. 지금 스왑하면 이 스왑은 네트워크에서 실패하고도 수수료가 부과될 수 있습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu hesabın önceki bir işlemi henüz onaylanmadı ve en azından ücret kadar %@ harcayacak. Şimdi takas yaparsanız, bu takas ağda başarısız olup yine de ücret alınabilir."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Một giao dịch trước của tài khoản này vẫn chưa được xác nhận và vẫn sẽ tiêu %@, ít nhất là phí. Nếu bạn hoán đổi bây giờ, lần hoán đổi này có thể thất bại trên mạng mà vẫn bị tính phí."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此账户的一笔之前的交易尚未确认，仍会花费 %@，至少是手续费。如果你现在兑换，这笔兑换可能在网络上失败，但仍会收取手续费。"
+          }
+        }
+      }
+    },
+    "Uma transação anterior desta conta com %@ ainda não confirmou. Se você trocar agora, esta troca pode falhar na rede e ainda assim cobrar a taxa." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "معاملة سابقة من هذا الحساب تتضمن %@ لم تُؤكَّد بعد. إذا بادلت الآن، فقد تفشل هذه المبادلة على الشبكة وتُحتسب الرسوم مع ذلك."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Eine frühere Transaktion dieses Kontos mit %@ ist noch nicht bestätigt. Wenn du jetzt tauschst, kann dieser Tausch im Netzwerk fehlschlagen und trotzdem die Gebühr kosten."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An earlier transaction from this account with %@ hasn't confirmed yet. If you swap now, this swap may fail on the network and still charge the fee."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Una transacción anterior de esta cuenta con %@ todavía no se confirmó. Si intercambias ahora, este intercambio puede fallar en la red y aun así cobrar la comisión."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une transaction précédente de ce compte avec du %@ n’est pas encore confirmée. Si vous échangez maintenant, cet échange peut échouer sur le réseau et coûter quand même les frais."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस खाते का %@ वाला एक पिछला लेन-देन अभी कन्फ़र्म नहीं हुआ है. अगर आप अभी स्वैप करते हैं, तो यह स्वैप नेटवर्क पर विफल हो सकता है और फिर भी शुल्क लगेगा."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transaksi sebelumnya dari akun ini dengan %@ belum terkonfirmasi. Jika Anda menukar sekarang, penukaran ini bisa gagal di jaringan dan tetap dikenai biaya."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアカウントの%@を使う以前のトランザクションはまだ承認されていません。今スワップすると、このスワップはネットワーク上で失敗し、それでも手数料がかかる可能性があります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 계정의 %@ 관련 이전 트랜잭션이 아직 확인되지 않았습니다. 지금 스왑하면 이 스왑은 네트워크에서 실패하고도 수수료가 부과될 수 있습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu hesabın %@ içeren önceki bir işlemi henüz onaylanmadı. Şimdi takas yaparsanız, bu takas ağda başarısız olup yine de ücret alınabilir."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Một giao dịch trước của tài khoản này với %@ vẫn chưa được xác nhận. Nếu bạn hoán đổi bây giờ, lần hoán đổi này có thể thất bại trên mạng mà vẫn bị tính phí."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此账户一笔涉及 %@ 的之前的交易尚未确认。如果你现在兑换，这笔兑换可能在网络上失败，但仍会收取手续费。"
+          }
+        }
+      }
+    },
     "Uma transação anterior do lote falhou ou ficou sem resposta, e o cancelamento desta ordem não foi enviado. Ela continua como estava, e nada foi criado no lugar." : {
       "localizations" : {
         "ar" : {

@@ -215,6 +215,17 @@ enum NonceQueue {
         return nil
     }
 
+    /// c-220: o aviso em cautela da troca a mercado na EVM, que nunca e bloqueada pela fila (`EVMQueueWarningText`, o mesmo do
+    /// Android). `usesNonce`: o plano tem transacao na cadeia (no formulario, sem plano, sim).
+    static func swapWarning(_ session: AppSession, wallet: UUID, chain: Chain, address: String, asset: Asset?, usesNonce: Bool = true) -> String? {
+        guard chain.family == .evm else { return nil }
+        let inFlight = asset.flatMap { asset in
+            sellsInFlight(session, wallet: wallet, chain: chain, address: address, asset: asset.id)
+                ? (symbol: asset.symbol, native: asset.id == Asset.native(chain).id) : nil
+        }
+        return EVMQueueWarningText.text(unseen: usesNonce && unseen(session, wallet: wallet, chain: chain, address: address), inFlight: inFlight)
+    }
+
     /// Uma transacao deste aparelho que tira `asset` desta conta ainda nao confirmou (ler depois de
     /// `prune`). O saldo e a autorizacao que o plano le ainda contam o que ela vai tirar: a nova do mesmo
     /// ativo reverteria na rede, cobrando a taxa (auditoria de 03/11/2026). Na moeda da rede, qualquer

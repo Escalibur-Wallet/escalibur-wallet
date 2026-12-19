@@ -581,6 +581,12 @@ struct TradeReviewFlow: View {
                                 Banner(kind: .caution, title: warning).padding(.top, Space.sm)
                                     .accessibilityIdentifier("troca-aviso-sem-resposta")
                             }
+                            // c-220: na EVM, a transacao anterior deste aparelho que a rede ainda nao viu, ou que tira o mesmo ativo.
+                            if let warning = NonceQueue.swapWarning(session, wallet: wallet.id, chain: item.chain, address: account.address,
+                                                                    asset: soldAsset, usesNonce: plan.transactions.contains { $0 is EVMTransaction }) {
+                                Banner(kind: .caution, title: warning).padding(.top, Space.sm)
+                                    .accessibilityIdentifier("troca-aviso-fila")
+                            }
                         }
                     }
                 }
@@ -955,7 +961,10 @@ struct TradeReviewFlow: View {
         // A fila segurando: a revisao confere sozinha, de 5 em 5 segundos por ate um minuto, e segue quando a conta solta
         // (revisao de 08/12/2026, como o envio). Antes o dono via o texto e tinha de tocar de novo, minutos depois de uma
         // troca ja confirmada. Passado o minuto, o aviso volta para a tela da troca, que continua conferindo.
-        let held = await queueHeld(wallet: wallet.id, address: account.address)
+        // c-220, regra do dono de 19/12/2026: a troca a mercado nunca espera nem e bloqueada pela fila; o aviso em cautela da revisao
+        // (`NonceQueue.swapWarning`) diz o que acontece. A fila segue no pedido (`queueNow`): o nonce e o seguinte ao das transacoes
+        // deste aparelho, nunca o de uma delas.
+        let held = isSwap ? nil : await queueHeld(wallet: wallet.id, address: account.address)
         if walletLeft() { return }
         // F3: a espera da fila parou porque a carteira da ordem saiu na etapa 1 (nada foi cancelado ainda): o texto de mudar a ordem.
         if held != nil, !cancelled, !editWalletOpen {
@@ -1131,8 +1140,8 @@ struct TradeReviewFlow: View {
                 planFailed(mismatch)
                 return
             }
-            if let reason = NonceQueue.blockedReason(session, wallet: wallet.id, chain: item.chain, address: account.address, asset: nil,
-                                                     usesNonce: built.transactions.contains { $0 is EVMTransaction }) {
+            if !isSwap, let reason = NonceQueue.blockedReason(session, wallet: wallet.id, chain: item.chain, address: account.address, asset: nil,
+                                                              usesNonce: built.transactions.contains { $0 is EVMTransaction }) {
                 planFailed(reason)
                 return
             }
@@ -1332,8 +1341,8 @@ struct TradeReviewFlow: View {
             error = closed
             return
         }
-        // Ate a assinatura: outra transacao desta conta pode ter saido depois da revisao.
-        if let wallet = session.selectedWallet, let account = wallet.account(item.chain),
+        // Ate a assinatura: outra transacao desta conta pode ter saido depois da revisao. c-220: a troca a mercado nao (o aviso).
+        if !isSwap, let wallet = session.selectedWallet, let account = wallet.account(item.chain),
            let reason = NonceQueue.blockedReason(session, wallet: wallet.id, chain: item.chain, address: account.address, asset: soldAsset,
                                                  usesNonce: plan.transactions.contains { $0 is EVMTransaction }) {
             error = reason

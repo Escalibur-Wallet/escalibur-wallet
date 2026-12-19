@@ -1500,3 +1500,51 @@ struct UnsureSwapWarningTests {
         #expect(UnsureSendLedger.warning(session, wallet: wallet.id, chain: .xrpl, address: "rDono", action: .swap) == nil)
     }
 }
+
+/// c-220, regra do dono de 19/12/2026: a troca a mercado na EVM nunca e bloqueada nem espera pela fila de nonces deste aparelho;
+/// o aviso em cautela no lugar. O envio e a ordem limite seguem com o mesmo motivo de bloqueio de antes.
+@MainActor
+struct EVMSwapQueueWarningTests {
+    static let address = "0x00000000000000000000000000000000000000aa"
+    static let usdc = Asset(chainID: "ethereum", kind: .token(contract: "0x00000000000000000000000000000000000000c1"), symbol: "USDC",
+                            name: "USD Coin", decimals: 6, coingeckoID: nil, isStablecoin: true, origin: .custom)
+
+    static func session(_ entries: [PendingEVMTransaction]) -> (AppSession, WalletMeta) {
+        let wallet = AllWalletsModeTests.wallet("Principal")
+        let session = AllWalletsModeTests.session([wallet])
+        session.metadata.pendingEVM = [NonceQueue.key(wallet: wallet.id, chain: .ethereum, address: address): entries]
+        return (session, wallet)
+    }
+
+    @Test("Transacao anterior nao vista: a troca so tem o aviso; o envio e a ordem limite seguem bloqueados; o nonce e o seguinte")
+    func unseenWarns() throws {
+        let (session, wallet) = Self.session([PendingEVMTransaction(nonce: 7, hash: "0xaa", sentAt: Date(), sells: Asset.native(.ethereum).id, seen: false)])
+        let warning = NonceQueue.swapWarning(session, wallet: wallet.id, chain: .ethereum, address: Self.address, asset: Self.usdc)
+        #expect(warning?.hasPrefix("Uma transação anterior desta conta ainda não apareceu na rede. Se você trocar agora, esta troca fica na fila atrás dela") == true)
+        // O plano sem transacao na cadeia (a ordem da CoW sem autorizacao) nao fica na fila: sem aviso.
+        #expect(NonceQueue.swapWarning(session, wallet: wallet.id, chain: .ethereum, address: Self.address, asset: Self.usdc, usesNonce: false) == nil)
+        // O envio e a ordem limite: o mesmo motivo de bloqueio de antes.
+        #expect(NonceQueue.blockedReason(session, wallet: wallet.id, chain: .ethereum, address: Self.address, asset: nil)
+            == "Uma transação anterior desta conta ainda não apareceu na rede. O app libera assim que ela aparecer.")
+        // O nonce da troca: o seguinte ao da transacao em transito, nunca o dela (a rede ainda diz 7).
+        let queue = try #require(NonceQueue.queue(session, wallet: wallet.id, chain: .ethereum, address: Self.address))
+        #expect(queue.nextNonce == 8 && queue.pendingHashes == ["0xaa"])
+    }
+
+    @Test("Transacao anterior do mesmo ativo sem confirmar: a troca so tem o aviso; na moeda da rede, o texto proprio")
+    func inFlightWarns() {
+        let (session, wallet) = Self.session([PendingEVMTransaction(nonce: 3, hash: "0xbb", sentAt: Date(), sells: Self.usdc.id, seen: true)])
+        #expect(NonceQueue.swapWarning(session, wallet: wallet.id, chain: .ethereum, address: Self.address, asset: Self.usdc)
+            == "Uma transação anterior desta conta com USDC ainda não confirmou. Se você trocar agora, esta troca pode falhar na rede e ainda assim cobrar a taxa.")
+        let eth = Asset.native(.ethereum)
+        #expect(NonceQueue.swapWarning(session, wallet: wallet.id, chain: .ethereum, address: Self.address, asset: eth)?
+            .hasPrefix("Uma transação anterior desta conta ainda não confirmou e ainda vai gastar ETH, pelo menos a taxa.") == true)
+        // O envio e a ordem limite do mesmo ativo: o mesmo motivo de bloqueio de antes.
+        #expect(NonceQueue.blockedReason(session, wallet: wallet.id, chain: .ethereum, address: Self.address, asset: Self.usdc, usesNonce: false)
+            == "Uma transação anterior com USDC ainda não confirmou. O app libera assim que ela confirmar.")
+        // Ja incluida num bloco, ou fora da EVM: nada.
+        let (included, other) = Self.session([PendingEVMTransaction(nonce: 3, hash: "0xbb", sentAt: Date(), sells: Self.usdc.id, seen: true, included: true)])
+        #expect(NonceQueue.swapWarning(included, wallet: other.id, chain: .ethereum, address: Self.address, asset: Self.usdc) == nil)
+        #expect(NonceQueue.swapWarning(session, wallet: wallet.id, chain: .xrpl, address: Self.address, asset: Self.usdc) == nil)
+    }
+}

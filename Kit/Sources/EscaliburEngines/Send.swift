@@ -769,6 +769,26 @@ public enum UnsureBlockText {
 /// pode entrar (regra do dono de 19/12/2026: "troca nunca e bloqueada"). Na troca, qualquer registro da conta; no envio, so os
 /// de troca (o de envio segura o envio, `UnsureBlockText`). O mesmo no iOS e no Android; a tela o mostra em cautela, e ele some
 /// quando o registro sai.
+/// c-220, regra do dono de 19/12/2026, tambem na EVM: a troca a mercado nunca e bloqueada nem espera pela fila de nonces deste
+/// aparelho. Em vez do bloqueio, o aviso em cautela, igual no iOS e no Android, com a consequencia de seguir:
+/// - `unseen`: uma transacao anterior que a rede ainda nao viu. O planejador da a troca o nonce seguinte ao dela (nunca o
+///   dela), e a troca so executa depois dela; se ela nunca entrar, a troca nao sai, ou sai bem mais tarde quando outra
+///   transacao ocupar aquele nonce, valendo so o minimo a receber (a maioria das rotas nao tem prazo na calldata);
+/// - `inFlight`: uma anterior que tira o mesmo ativo (na moeda da rede, qualquer uma: toda transacao paga a taxa nela) ainda
+///   nao confirmou: o saldo lido ainda conta o que ela vai tirar, e a troca pode reverter cobrando a taxa.
+public enum EVMQueueWarningText {
+    public static func text(unseen: Bool, inFlight: (symbol: String, native: Bool)?) -> String? {
+        if unseen {
+            return kitText("Uma transação anterior desta conta ainda não apareceu na rede. Se você trocar agora, esta troca fica na fila atrás dela e só sai depois dela: pode demorar, não sair, ou sair bem mais tarde, garantindo só o mínimo a receber.")
+        }
+        guard let inFlight else { return nil }
+        if inFlight.native {
+            return kitText("Uma transação anterior desta conta ainda não confirmou e ainda vai gastar \(inFlight.symbol), pelo menos a taxa. Se você trocar agora, esta troca pode falhar na rede e ainda assim cobrar a taxa.")
+        }
+        return kitText("Uma transação anterior desta conta com \(inFlight.symbol) ainda não confirmou. Se você trocar agora, esta troca pode falhar na rede e ainda assim cobrar a taxa.")
+    }
+}
+
 public enum UnsureWarningText {
     /// O que o dono vai fazer agora.
     public enum Action: Sendable { case swap, send }

@@ -938,6 +938,11 @@ struct TradeView: View {
                         Banner(kind: .caution, title: warning).padding(.top, Space.md)
                             .accessibilityIdentifier("troca-aviso-sem-resposta")
                     }
+                    // c-220: na EVM, a fila de nonces deste aparelho, em cautela; nunca desliga o "Revisar troca".
+                    if let warning = NonceQueue.swapWarning(session, wallet: wallet.id, chain: model.chain, address: account.address, asset: model.sell) {
+                        Banner(kind: .caution, title: warning).padding(.top, Space.md)
+                            .accessibilityIdentifier("troca-aviso-fila")
+                    }
                 }
             }
             if let quote = model.quote, let parts = quote.parts, let buy = model.buy {
@@ -1459,8 +1464,13 @@ struct TradeView: View {
             let elapsed = ContinuousClock.now - started
             guard elapsed < .seconds(UnsureBlockText.watchLimit) else { return }
             try? await Task.sleep(for: .seconds(QueueWatchPace.seconds(elapsed: TimeInterval(elapsed.components.seconds))))
-            guard !Task.isCancelled, reviewing == nil,
-                  UnsureSendLedger.warning(session, wallet: wallet.id, chain: chain, address: account.address, action: .swap) != nil else { continue }
+            guard !Task.isCancelled, reviewing == nil else { continue }
+            // c-220: o aviso da fila de nonces da EVM tambem, podado do mesmo jeito para sumir quando a anterior aparece ou confirma.
+            if NonceQueue.swapWarning(session, wallet: wallet.id, chain: chain, address: account.address, asset: model.sell) != nil {
+                await NonceQueue.prune(session, wallet: wallet.id, chain: chain, address: account.address)
+                continue
+            }
+            guard UnsureSendLedger.warning(session, wallet: wallet.id, chain: chain, address: account.address, action: .swap) != nil else { continue }
             await UnsureSendLedger.prune(session, wallet: wallet.id, chain: chain, address: account.address)
         }
     }

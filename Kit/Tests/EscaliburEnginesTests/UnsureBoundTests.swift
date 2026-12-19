@@ -491,3 +491,24 @@ struct UnsureBoundTests {
         #expect(!UnsureSends.blocks(seen))
     }
 }
+
+/// c-220: a troca a mercado na EVM nunca e bloqueada pela fila de nonces; o aviso, e o nonce seguinte ao da fila.
+@Suite("Troca na EVM com a fila de nonces: aviso, e o nonce seguinte")
+struct EVMQueueWarningTextTests {
+    @Test("O texto por caso: nao vista primeiro; o mesmo ativo; a moeda da rede; nada")
+    func texts() {
+        #expect(EVMQueueWarningText.text(unseen: true, inFlight: ("USDC", false))?.hasPrefix("Uma transação anterior desta conta ainda não apareceu na rede.") == true)
+        #expect(EVMQueueWarningText.text(unseen: false, inFlight: ("USDC", false))
+            == "Uma transação anterior desta conta com USDC ainda não confirmou. Se você trocar agora, esta troca pode falhar na rede e ainda assim cobrar a taxa.")
+        #expect(EVMQueueWarningText.text(unseen: false, inFlight: ("ETH", true))?.contains("ainda vai gastar ETH, pelo menos a taxa") == true)
+        #expect(EVMQueueWarningText.text(unseen: false, inFlight: nil) == nil)
+    }
+
+    @Test("Com uma transacao em transito que a rede ainda nao viu, o nonce da troca e o seguinte ao dela, nunca o dela")
+    func nextFreeNonce() throws {
+        let queue = try #require(PendingNonceQueue.trailingRun([(nonce: 7, hash: "0xaa")]))
+        let state = EVMNetworkState(chain: .ethereum, pendingNonces: [7, 7], baseFeePerGas: 1, priorityFees: .init(slow: 1, normal: 1, fast: 1),
+                                    gasEstimate: 21_000, nativeBalance: 1, destinationHasCode: false).applying(queue)
+        #expect(try EVMFeeCalculator.nonce(state) == 8)
+    }
+}

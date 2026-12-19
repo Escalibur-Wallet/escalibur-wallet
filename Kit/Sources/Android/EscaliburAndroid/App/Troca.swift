@@ -1831,8 +1831,14 @@ final class Troca: @unchecked Sendable {
         // (revisao de 08/12/2026, como o envio e o iOS). Antes o dono via o texto e tinha de tocar de novo, minutos depois
         // de uma troca ja confirmada. Passado o minuto, o aviso volta para o formulario, e o nucleo continua conferindo a
         // cada 10 segundos e apaga o aviso quando a conta solta (`vigiarFila`).
-        let motivoDaFila = { FilaDeNonces.motivoDoBloqueio(carteira: carteira.id, rede: rede, endereco: conta.address, ativo: operacao.vendido,
-                                                           usaNonce: false) }
+        // c-220, regra do dono de 19/12/2026 (como no iOS): a troca a mercado nunca espera nem e bloqueada pela fila; o aviso em
+        // cautela (`avisoSemResposta`, pelo `FilaDeNonces.avisoDaTroca`) diz o que acontece. A fila segue no pedido (`filaAgora`): o
+        // nonce e o seguinte ao das transacoes deste aparelho, nunca o de uma delas.
+        let ehTroca: Bool = { if case .troca = operacao { return true } else { return false } }()
+        let motivoDaFila = { () -> String? in
+            ehTroca ? nil : FilaDeNonces.motivoDoBloqueio(carteira: carteira.id, rede: rede, endereco: conta.address, ativo: operacao.vendido,
+                                                          usaNonce: false)
+        }
         if motivoDaFila() != nil {
             trava.withLock { conferindoFila = true }
             avisar()
@@ -2022,8 +2028,8 @@ final class Troca: @unchecked Sendable {
                 }
                 try exigirDona(numero)
             }
-            let naoVista = FilaDeNonces.motivoDoBloqueio(carteira: carteira.id, rede: rede, endereco: conta.address, ativo: nil,
-                                                         usaNonce: novo.transactions.contains { $0 is EVMTransaction })
+            let naoVista = ehTroca ? nil : FilaDeNonces.motivoDoBloqueio(carteira: carteira.id, rede: rede, endereco: conta.address, ativo: nil,
+                                                                         usaNonce: novo.transactions.contains { $0 is EVMTransaction })
             await conferencia?.value
             try exigirDona(numero)
             // Fora da trava desta troca: a lista das ordens tem a dela.
@@ -2208,9 +2214,11 @@ final class Troca: @unchecked Sendable {
     /// troca (`EnviosSemResposta.aviso`, o mesmo do iOS). Nao bloqueia nada e fica fora do plano. Chamar com a trava.
     private var avisoSemResposta: String? {
         guard modo == .agora, let chain, let conta = carteira?.account(chain) else { return nil }
-        guard let aviso = EnviosSemResposta.aviso(carteira: carteira?.id ?? UUID(), rede: chain, endereco: conta.address, acao: .swap) else {
-            return nil
-        }
+        // c-220: na EVM, a fila de nonces deste aparelho (a transacao anterior que a rede ainda nao viu, ou que tira o mesmo ativo).
+        let usaNonce = etapa == .revisao ? plano?.transactions.contains { $0 is EVMTransaction } ?? true : true
+        guard let aviso = EnviosSemResposta.aviso(carteira: carteira?.id ?? UUID(), rede: chain, endereco: conta.address, acao: .swap)
+            ?? FilaDeNonces.avisoDaTroca(carteira: carteira?.id ?? UUID(), rede: chain, endereco: conta.address, ativo: sell, usaNonce: usaNonce)
+        else { return nil }
         vigiarAvisoSemResposta(rede: chain, endereco: conta.address)
         return aviso
     }
@@ -2234,8 +2242,14 @@ final class Troca: @unchecked Sendable {
                     return [.formulario, .revisao].contains(self.etapa)
                 }
                 guard segue else { return }
-                guard EnviosSemResposta.aviso(carteira: carteira, rede: rede, endereco: endereco, acao: .swap) != nil else { self.avisar(); return }
-                await EnviosSemResposta.podar(carteira: carteira, rede: rede, endereco: endereco, vez: vez)
+                let ativo = self.trava.withLock { self.sell }
+                if FilaDeNonces.avisoDaTroca(carteira: carteira, rede: rede, endereco: endereco, ativo: ativo) != nil {
+                    // c-220: o aviso da fila de nonces da EVM, podado para sumir quando a anterior aparece ou confirma.
+                    await FilaDeNonces.podar(carteira: carteira, rede: rede, endereco: endereco, vez: vez)
+                } else {
+                    guard EnviosSemResposta.aviso(carteira: carteira, rede: rede, endereco: endereco, acao: .swap) != nil else { self.avisar(); return }
+                    await EnviosSemResposta.podar(carteira: carteira, rede: rede, endereco: endereco, vez: vez)
+                }
                 guard Sessao.shared.aindaNa(vez) else { return }
                 self.avisar()
             }
@@ -2520,8 +2534,8 @@ final class Troca: @unchecked Sendable {
             trava.withLock { erroDaRevisao = motivo }
             return
         }
-        // Ate a assinatura: outra transacao desta conta pode ter saido depois da revisao.
-        if let conta = dona?.account(plano.chain),
+        // Ate a assinatura: outra transacao desta conta pode ter saido depois da revisao. c-220: a troca a mercado nao (o aviso).
+        if plano.review.kind != .swap, let conta = dona?.account(plano.chain),
            let motivo = FilaDeNonces.motivoDoBloqueio(carteira: plano.walletID, rede: plano.chain, endereco: conta.address, ativo: vendido,
                                                       usaNonce: plano.transactions.contains { $0 is EVMTransaction }) {
             credencial.zerar()
@@ -4181,8 +4195,9 @@ final class Troca: @unchecked Sendable {
             let avisos: [String]
             let transacoes: Int
             /// c-219: o cartao das varias transacoes, pelo que a rede assina (`TradeTransactionsNote`, o mesmo do iOS).
-            let tituloDasTransacoes: String
-            let mensagemDasTransacoes: String?
+            /// Com valor padrao: a revisao da ponte (Ponte.swift) monta o mesmo Revisao e nao mostra este cartao.
+            var tituloDasTransacoes: String = ""
+            var mensagemDasTransacoes: String? = nil
             let nota: String
             let erro: String?
             /// A troca e a ordem limite numa conta que nao recebe: o motivo, e o confirmar apagado (`Troca.contaFechada`).
