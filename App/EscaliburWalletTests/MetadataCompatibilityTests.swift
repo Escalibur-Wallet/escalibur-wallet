@@ -53,7 +53,7 @@ struct MetadataCompatibilityTests {
         let session = AppSession()
         MetadataStore.deleteFile()
         session.openForTesting(key: SymmetricKey(size: .bits256), metadata: again)
-        #expect(NonceQueue.stuckSwapWarning(session, wallet: wallet, chain: .ethereum, address: "0xABC", now: now)?.contains("ficou presa") == true)
+        #expect(NonceQueue.stuckSwapWarning(session, wallet: wallet, chain: .ethereum, address: "0xABC", now: now)?.contains("Uma troca antiga desta conta") == true)
         #expect(NonceQueue.stuckSwapWarning(session, wallet: wallet, chain: .base, address: "0xabc", now: now) == nil)
         #expect(NonceQueue.stuckSwapWarning(session, wallet: wallet, chain: .ethereum, address: "0xabc", now: now.addingTimeInterval(StuckSwaps.window + 1)) == nil)
     }

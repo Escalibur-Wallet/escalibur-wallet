@@ -118,34 +118,27 @@ struct TertiaryStyle: ButtonStyle {
 
 struct DestructiveButton: View {
     let title: String
-    /// c-221: cheio, o vermelho da queda (`downSolid`) com texto claro, na altura do primario: so o "Desistir" da troca presa.
-    var filled = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             Text(title)
                 .typeStyle(.action)
-                .lineLimit(1)
                 .frame(maxWidth: .infinity)
-                .frame(height: filled ? Height.primary : Height.secondary)
+                .frame(height: Height.secondary)
         }
-        .buttonStyle(DestructiveStyle(filled: filled))
+        .buttonStyle(DestructiveStyle())
     }
 }
 
 struct DestructiveStyle: ButtonStyle {
-    var filled = false
-
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .foregroundStyle(filled ? Palette.ink : Palette.down)
+            .foregroundStyle(Palette.down)
             .background(
                 Capsule(style: .continuous)
-                    .fill(filled ? Palette.downSolid : configuration.isPressed ? Palette.downPress : Palette.downTint)
+                    .fill(configuration.isPressed ? Palette.downPress : Palette.downTint)
             )
-            .scaleEffect(filled && configuration.isPressed ? 0.985 : 1)
-            .animation(Motion.press, value: configuration.isPressed)
     }
 }
 

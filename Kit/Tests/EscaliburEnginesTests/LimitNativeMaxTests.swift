@@ -6,9 +6,9 @@ import Testing
 @testable import EscaliburEngines
 @testable import EscaliburNetwork
 
-/// "Max" na moeda nativa numa ordem limite (caca de bugs de 19/12/2026): o valor que o "Max" da, depois de no maximo uma
-/// descida pela recusa do proprio planejador (`LimitNativeShortfall.fitted`), passa no planejador de verdade, em cada familia
-/// com ordem limite (CoW na EVM, XRP Ledger, Stellar). E nunca sobe.
+/// "Max" na moeda nativa numa ordem limite (caca de bugs de 19/12/2026; c-222): no XRP Ledger e na Stellar o valor do toque ja
+/// passa no planejador de verdade, com a linha de confianca aberta e sem ela; na EVM (e em qualquer recusa que sobre), uma
+/// descida automatica so, so no "Max" (`LimitNativeShortfall.autoRefit`), passa. O valor digitado nunca muda sozinho, e nunca sobe.
 @Suite("Ordem limite: o Max na nativa cabe no plano")
 struct LimitNativeMaxTests {
     typealias X = XRPLTradeTests
@@ -34,10 +34,36 @@ struct LimitNativeMaxTests {
         let token = try StellarAsset(code: "USDC", issuer: "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN")
         #expect(LimitNativeShortfall.from(StellarPlanError.insufficientBalance(available: 1, required: 2, asset: token),
                                           sellsNative: true, amountIn: 1, message: "m") == nil)
-        // A reserva antes do plano: a da oferta e a taxa no XRP Ledger e na Stellar; na EVM, o plano diz.
-        #expect(LimitNativeShortfall.reserveBeforePlan(.xrpl) == 201_000)
-        #expect(LimitNativeShortfall.reserveBeforePlan(.stellar) == 5_100_000)
-        #expect(LimitNativeShortfall.reserveBeforePlan(.base) == 0)
+        // A reserva antes do plano: por transacao, a do objeto novo e a taxa no teto; com a linha a abrir, duas. Na EVM, o plano diz.
+        #expect(LimitNativeShortfall.reserveBeforePlan(.xrpl, opensTrustline: false) == 201_000)
+        #expect(LimitNativeShortfall.reserveBeforePlan(.xrpl, opensTrustline: true) == 402_000)
+        #expect(LimitNativeShortfall.reserveBeforePlan(.stellar, opensTrustline: false) == 5_100_000)
+        #expect(LimitNativeShortfall.reserveBeforePlan(.stellar, opensTrustline: true) == 10_200_000)
+        #expect(LimitNativeShortfall.reserveBeforePlan(.base, opensTrustline: true) == 0)
+        // A linha conta como nova quando a conta nao mostra saldo do comprado (o lado seguro); a nativa nunca pede linha.
+        #expect(LimitNativeShortfall.opensTrustline(buy: X.rlusd, held: nil))
+        #expect(LimitNativeShortfall.opensTrustline(buy: X.rlusd, held: 0))
+        #expect(!LimitNativeShortfall.opensTrustline(buy: X.rlusd, held: 5))
+        #expect(!LimitNativeShortfall.opensTrustline(buy: X.xrp, held: nil))
+        // A linha sob o "Voce vende".
+        #expect(LimitNativeShortfall.maxNote(.xrpl) == "Máx. já sem a taxa e a reserva da rede")
+        #expect(LimitNativeShortfall.maxNote(.stellar) == "Máx. já sem a taxa e a reserva da rede")
+        #expect(LimitNativeShortfall.maxNote(.base) == "Máx. já sem a taxa da rede")
+    }
+
+    @Test("A descida automatica: so no Max, uma vez por toque, e so com o valor do campo; o digitado fica com a recusa de sempre")
+    func autoRefitRule() {
+        let short = LimitNativeShortfall(needed: 108, available: 104, amountIn: 100, message: "m")
+        #expect(LimitNativeShortfall.autoRefit(short, maxActive: true, alreadyRefitted: false, fieldAmount: 100) == 94)
+        // O valor digitado: nunca desce sozinho.
+        #expect(LimitNativeShortfall.autoRefit(short, maxActive: false, alreadyRefitted: false, fieldAmount: 100) == nil)
+        // A segunda recusa do mesmo toque: o erro do planejador, sem laco.
+        #expect(LimitNativeShortfall.autoRefit(short, maxActive: true, alreadyRefitted: true, fieldAmount: 100) == nil)
+        // O campo ja mudou: a recusa era de outro valor.
+        #expect(LimitNativeShortfall.autoRefit(short, maxActive: true, alreadyRefitted: false, fieldAmount: 99) == nil)
+        // Nada que caiba: a recusa de sempre.
+        #expect(LimitNativeShortfall.autoRefit(LimitNativeShortfall(needed: 8, available: 4, amountIn: 100, message: "m"),
+                                               maxActive: true, alreadyRefitted: false, fieldAmount: 100) == nil)
     }
 
     // MARK: EVM (CoW)
@@ -66,16 +92,16 @@ struct LimitNativeMaxTests {
                                              now: now)
     }
 
-    @Test("EVM, CoW: o Max (o saldo inteiro) e recusado; o valor descido pelos numeros da recusa passa, mesmo com o gas 10% mais caro")
+    @Test("EVM, CoW: o Max (o saldo inteiro) e recusado; a descida automatica, uma so, passa, mesmo com o gas 10% mais caro")
     func cowMaxFits() throws {
         let balance = BigUInt(decimal: "500000000000000000")!
-        let max = balance - LimitNativeShortfall.reserveBeforePlan(.base)
+        let max = balance - LimitNativeShortfall.reserveBeforePlan(.base, opensTrustline: false)
         var refused: LimitNativeShortfall?
         do { _ = try Self.cowPlan(max, state: Self.cowState(balance: balance)) } catch {
             refused = LimitNativeShortfall.from(error, sellsNative: true, amountIn: max, message: "m")
         }
         let short = try #require(refused)
-        let fitted = try #require(short.fitted)
+        let fitted = try #require(LimitNativeShortfall.autoRefit(short, maxActive: true, alreadyRefitted: false, fieldAmount: max))
         #expect(fitted < max)
         let plan = try Self.cowPlan(fitted, state: Self.cowState(balance: balance))
         #expect(plan.signingPlan.review.outgoing?.amount == fitted)
@@ -102,36 +128,91 @@ struct LimitNativeMaxTests {
         }
     }
 
-    static func maxFits(chain: Chain, _ plan: (BigUInt) async throws -> SigningPlan) async throws {
-        let max = try await Self.spendable(plan) - LimitNativeShortfall.reserveBeforePlan(chain)
-        do {
-            let built = try await plan(max)
-            #expect(built.review.outgoing?.amount == max, "\(chain.id)")
-        } catch let short as LimitNativeShortfall {
-            // A linha de confianca do comprado ainda falta: uma descida, e passa.
-            let fitted = try #require(short.fitted, "\(chain.id)")
-            #expect(fitted < max)
-            let built = try await plan(fitted)
-            #expect(built.review.outgoing?.amount == fitted, "\(chain.id)")
-        }
+    /// O Max do toque (`free` menos `reserveBeforePlan`) passa no planejador de primeira, sem descida.
+    static func tapFits(chain: Chain, free: BigUInt, opensTrustline: Bool, _ plan: (BigUInt) async throws -> SigningPlan) async throws {
+        let max = free - LimitNativeShortfall.reserveBeforePlan(chain, opensTrustline: opensTrustline)
+        let built = try await plan(max)
+        #expect(built.review.outgoing?.amount == max, "\(chain.id) linha a abrir: \(opensTrustline)")
     }
 
-    @Test("XRP Ledger: o Max deixa a reserva da oferta e a taxa; com a linha de confianca a abrir, uma descida; e passa")
+    /// A descida automatica: o Max contado sem a linha que falta e recusado; uma descida so, so no Max, e passa.
+    static func refitOnce(_ max: BigUInt, _ plan: (BigUInt) async throws -> SigningPlan) async throws {
+        var refused: LimitNativeShortfall?
+        do { _ = try await plan(max) } catch let short as LimitNativeShortfall { refused = short }
+        let short = try #require(refused)
+        #expect(LimitNativeShortfall.autoRefit(short, maxActive: false, alreadyRefitted: false, fieldAmount: max) == nil)
+        let fitted = try #require(LimitNativeShortfall.autoRefit(short, maxActive: true, alreadyRefitted: false, fieldAmount: max))
+        #expect(fitted < max)
+        let built = try await plan(fitted)
+        #expect(built.review.outgoing?.amount == fitted)
+    }
+
+    /// A conta do dono com a linha de RLUSD aberta (com saldo), no ledger pedido: o resto da rede gravada igual.
+    static func xrpEngine(line: Bool) throws -> XRPLTradeEngine {
+        let fake = try XRPLTestNetwork.fake()
+        if line {
+            fake.on("account_lines") { _, params in
+                guard params["account"] as? String == XRPLTestNetwork.owner, let ledger = params["ledger_index"] as? Int else { return nil }
+                guard case .issued(let code, let issuer) = X.rlusd.kind else { return nil }
+                return try JSONSerialization.data(withJSONObject: ["result": [
+                    "account": XRPLTestNetwork.owner, "ledger_index": ledger, "validated": true, "status": "success",
+                    "lines": [["account": issuer, "currency": code, "balance": "5", "limit": "1000000000"]],
+                ] as [String: Any]])
+            }
+        }
+        return try X.engine(fake)
+    }
+
+    @Test("XRP Ledger: o Max do toque passa de primeira, com a linha de confianca aberta e sem ela; contado sem a que falta, uma descida")
     func xrpMaxFits() async throws {
-        let engine = try X.engine(try XRPLTestNetwork.fake())
-        try await Self.maxFits(chain: .xrpl) { try await engine.planLimitOrder(Self.xrpRequest($0)) }
+        // O livre da tela e o gastavel do planejador (o saldo menos a reserva atual da conta): sai da recusa de um pedido grande,
+        // com a linha ja aberta (sem a linha, a recusa viria depois da reserva dela).
+        let opened = try Self.xrpEngine(line: true)
+        let free = try await Self.spendable { try await opened.planLimitOrder(Self.xrpRequest($0)) }
+        try await Self.tapFits(chain: .xrpl, free: free, opensTrustline: false) { try await opened.planLimitOrder(Self.xrpRequest($0)) }
+        let missing = try Self.xrpEngine(line: false)
+        try await Self.tapFits(chain: .xrpl, free: free, opensTrustline: true) { try await missing.planLimitOrder(Self.xrpRequest($0)) }
+        try await Self.refitOnce(free - LimitNativeShortfall.reserveBeforePlan(.xrpl, opensTrustline: false)) {
+            try await missing.planLimitOrder(Self.xrpRequest($0))
+        }
     }
 
     // MARK: Stellar
 
-    @Test("Stellar: o Max deixa a reserva da oferta e a taxa; com a linha de confianca a abrir, uma descida; e passa")
+    /// A conta gravada tem a linha de USDC (com saldo, 3 subentradas); sem ela, a mesma conta com 2 subentradas.
+    static func stellarEngine(line: Bool) throws -> StellarTradeEngine {
+        guard !line else { return StellarTradeEngine(reader: S.reader(try S.network()), prices: StellarTradeTests.noPrices) }
+        var owner: [String: Data] = [:]
+        for name in ["sdf", "lobstr"] {
+            var json = try #require(try JSONSerialization.jsonObject(with: try EngineFixture.data("stellar", "account-dono-\(name).json")) as? [String: Any])
+            let balances = try #require(json["balances"] as? [[String: Any]])
+            #expect(json["subentry_count"] as? Int == 3)
+            json["balances"] = balances.filter { $0["asset_code"] as? String != "USDC" }
+            json["subentry_count"] = 2
+            owner[name] = try JSONSerialization.data(withJSONObject: json)
+        }
+        return StellarTradeEngine(reader: S.reader(try S.network(owner: owner)), prices: StellarTradeTests.noPrices)
+    }
+
+    static func stellarRequest(_ amount: BigUInt) -> LimitOrderRequest {
+        LimitOrderRequest(walletID: UUID(), chain: .stellar, account: TestAccounts.stellar, sell: S.xlm, buy: S.usdc, amountIn: amount,
+                          minimumOut: amount / 5, validFor: nil)
+    }
+
+    @Test("Stellar: o Max do toque passa de primeira, com a linha de confianca aberta e sem ela; contado sem a que falta, uma descida")
     func stellarMaxFits() async throws {
-        let engine = StellarTradeEngine(reader: S.reader(try S.network()), prices: StellarTradeTests.noPrices)
-        try await Self.maxFits(chain: .stellar) { amount in
-            try await engine.planLimitOrder(LimitOrderRequest(
-                walletID: UUID(), chain: .stellar, account: TestAccounts.stellar, sell: S.xlm, buy: S.usdc, amountIn: amount,
-                minimumOut: amount / 5, validFor: nil
-            ))
+        // O livre da tela: o saldo menos a reserva atual (2 + subentradas, 0,5 XLM cada) e o preso em ofertas. A recusa de um pedido
+        // grande diz o gastavel com as subentradas novas do plano (1 com a linha aberta, 2 sem ela): o livre e ele mais elas.
+        let opened = try Self.stellarEngine(line: true)
+        let freeOpened = try await Self.spendable { try await opened.planLimitOrder(Self.stellarRequest($0)) } + 5_000_000
+        #expect(freeOpened.description == "7260154908499")  // 726.017,9908499 XLM menos 5 x 0,5
+        try await Self.tapFits(chain: .stellar, free: freeOpened, opensTrustline: false) { try await opened.planLimitOrder(Self.stellarRequest($0)) }
+        let missing = try Self.stellarEngine(line: false)
+        let freeMissing = try await Self.spendable { try await missing.planLimitOrder(Self.stellarRequest($0)) } + 2 * 5_000_000
+        #expect(freeMissing.description == "7260159908499")  // menos 4 x 0,5
+        try await Self.tapFits(chain: .stellar, free: freeMissing, opensTrustline: true) { try await missing.planLimitOrder(Self.stellarRequest($0)) }
+        try await Self.refitOnce(freeMissing - LimitNativeShortfall.reserveBeforePlan(.stellar, opensTrustline: false)) {
+            try await missing.planLimitOrder(Self.stellarRequest($0))
         }
     }
 }

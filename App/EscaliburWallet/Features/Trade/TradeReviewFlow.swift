@@ -578,13 +578,13 @@ struct TradeReviewFlow: View {
                         TimelineView(.periodic(from: .now, by: 20)) { context in
                             if let warning = UnsureSendLedger.warning(session, wallet: wallet.id, chain: item.chain, address: account.address,
                                                                       action: .swap, now: context.date) {
-                                Banner(kind: .caution, title: warning).padding(.top, Space.sm)
+                                Banner(kind: .neutral, title: warning).flatStyle().padding(.top, Space.sm)
                                     .accessibilityIdentifier("troca-aviso-sem-resposta")
                             }
                             // c-220: na EVM, a transacao anterior deste aparelho que a rede ainda nao viu, ou que tira o mesmo ativo.
                             if let warning = NonceQueue.swapWarning(session, wallet: wallet.id, chain: item.chain, address: account.address,
                                                                     asset: soldAsset, usesNonce: plan.transactions.contains { $0 is EVMTransaction }) {
-                                Banner(kind: .caution, title: warning).padding(.top, Space.sm)
+                                Banner(kind: .neutral, title: warning).flatStyle().padding(.top, Space.sm)
                                     .accessibilityIdentifier("troca-aviso-fila")
                             }
                         }

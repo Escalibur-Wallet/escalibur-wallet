@@ -491,7 +491,7 @@ private fun FormularioAgora(controle: ControleDaTroca, r: RetratoDaTroca, mudar:
     r.erroDoPlano?.let { Faixa(TipoDeFaixa.falha, it, Modifier.padding(top = Espaco.md)) }
     // c-218, regra do dono de 19/12/2026: a troca ou o envio anterior sem resposta da rede nao bloqueia a troca; so o aviso em
     // cautela, que nao desliga o botao e some quando o registro sai (como no iOS).
-    r.avisoSemResposta?.let { Faixa(TipoDeFaixa.cautela, it, Modifier.padding(top = Espaco.md)) }
+    r.avisoSemResposta?.let { Faixa(TipoDeFaixa.neutra, it, semFundo = true, modifier = Modifier.padding(top = Espaco.md)) }
     val partes = cotacao?.partes
     if (partes != null && compra != null) EscolhaDeExecucao(partes, r.emPartes) { mudar(JSONObject().put("partes", it)) }
     Tolerancia(r.tolerancia, r.automatica, r.toleranciaAuto, Modifier.padding(top = Espaco.lg)) { bps ->
@@ -547,6 +547,8 @@ private fun ColumnScope.FormularioLimite(r: RetratoDaTroca, mudar: (JSONObject) 
             // Na ordem limite, 25%, 50% e Max sempre aparecem, como no iOS.
             aoFracao = { mudar(JSONObject().put("fracao", it)) },
             lendoOrdens = r.lendoOrdens,
+            // c-222: com o "Max" na nativa, a linha curta de que ele ja esta sem a taxa (e a reserva), como no iOS.
+            nota = r.notaDoMax,
         )
         CaixaDoPreco(limite, preco, limite.moedaDoPreco.ifEmpty { compra?.simbolo ?: "" }, aoAlvo = { mudar(JSONObject().put("percentual", it)) }) {
             preco = it
@@ -579,8 +581,6 @@ private fun ColumnScope.FormularioLimite(r: RetratoDaTroca, mudar: (JSONObject) 
                 if (!focado) mudar(JSONObject().put("saiuDoRecebe", true))
             },
         )
-        // c-221 (pedido do dono): o aviso do "Max" logo abaixo do "Você recebe", em cautela, como no iOS.
-        r.avisoDoMax?.let { Faixa(TipoDeFaixa.cautela, it, Modifier.padding(vertical = Espaco.xs)) }
     }
     Column(Modifier.padding(top = Espaco.sm), verticalArrangement = Arrangement.spacedBy(Espaco.xs)) {
         if (limite.validades.isEmpty()) {

@@ -40,27 +40,3 @@ struct TradeReviewCloseTests {
         }
     }
 }
-
-/// c-213: o aviso do "Max" que desceu o valor da ordem limite fica na busca da cotacao que o proprio valor novo dispara, e sai
-/// quando o pedido muda; qualquer outro erro do plano sai na busca, como antes.
-struct TradeRefreshPlanErrorTests {
-    let request = "carteira|stellar|xlm|usdc|95,9999875|0,3|false"
-
-    /// c-221: o aviso tem estado proprio (o tipo), e o texto leva o valor: a decisao e pelo pedido, nunca pelo texto.
-    @Test func fittedNoticeSurvivesItsOwnRefresh() {
-        #expect(TradeView.refreshKeepsFitNotice(request: request, fittedFor: request))
-    }
-
-    @Test func fittedNoticeLeavesWhenTheRequestChanges() {
-        let edited = "carteira|stellar|xlm|usdc|90|0,3|false"
-        #expect(!TradeView.refreshKeepsFitNotice(request: edited, fittedFor: request))
-        #expect(!TradeView.refreshKeepsFitNotice(request: request, fittedFor: nil))
-    }
-
-    @Test func noticeTextByFamily() {
-        let stellar = LimitNativeShortfall.fittedNotice(.stellar, amount: "94,999975 XLM")
-        #expect(stellar == "Baixamos o valor para 94,999975 XLM. A rede cobra a taxa e prende uma reserva enquanto a ordem fica aberta, e isso precisa sobrar na conta. Confira e toque em Revisar ordem.")
-        #expect(LimitNativeShortfall.fittedNotice(.xrpl, amount: "9 XRP").contains("prende uma reserva"))
-        #expect(LimitNativeShortfall.fittedNotice(.ethereum, amount: "0,5 ETH") == "Baixamos o valor para 0,5 ETH, para sobrar a taxa da rede. Confira e toque em Revisar ordem.")
-    }
-}

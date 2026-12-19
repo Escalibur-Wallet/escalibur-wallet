@@ -398,11 +398,12 @@ public struct TradeRequest: Sendable {
 /// "Max" na moeda nativa numa ordem limite (caca de bugs de 19/12/2026). O "Max" dava o saldo inteiro, e o plano recusava: a
 /// CoW cobra o gas da autorizacao e do embrulho (`CoWPlanner`, a taxa maxima de cada um), o XRP Ledger a taxa e a reserva da
 /// oferta nova (`XRPLPlanner.requireFunds`), a Stellar a taxa e a reserva da subentrada nova (`StellarPlanner.payingSide`).
-/// O mesmo nas duas plataformas:
-/// - antes do plano, o "Max" ja deixa de fora o que a rede pede sempre (`reserveBeforePlan`): a reserva da oferta e a taxa;
-/// - a recusa do plano por falta da nativa chega a tela com os numeros do proprio planejador (`LimitNativeShortfall`), e a tela
-///   desce o valor para o que cabe (`fitted`), sem nunca subir, e pede a revisao de novo. O dono ve o valor novo no formulario
-///   e na revisao; nada e assinado com um valor que ele nao viu.
+/// O mesmo nas duas plataformas (c-222, pedido do dono: como nos apps de troca, sem aviso e sem segundo toque):
+/// - no toque, o "Max" ja deixa de fora o que o planejador vai pedir (`reserveBeforePlan`): no XRP Ledger e na Stellar a
+///   reserva da oferta, a da linha de confianca quando ela falta, e a taxa no teto de cada transacao;
+/// - a recusa do plano por falta da nativa chega a tela com os numeros do proprio planejador (`LimitNativeShortfall`), e, so
+///   com o "Max" escolhido e uma vez por toque (`autoRefit`), a tela desce o valor para o que cabe (`fitted`) e abre a revisao
+///   de novo sozinha. A revisao mostra o valor exato que sera assinado; nada e assinado com um valor que o dono nao viu.
 public struct LimitNativeShortfall: LocalizedError, Sendable, Equatable {
     /// O que o planejador pediu da nativa (a venda, a taxa maxima e a reserva nova) e o que havia.
     public let needed: BigUInt
@@ -421,16 +422,20 @@ public struct LimitNativeShortfall: LocalizedError, Sendable, Equatable {
 
     public var errorDescription: String? { message }
 
-    /// O aviso que a tela mostra quando desce o valor, em cautela e abaixo do "Voce recebe" (c-221, pedido do dono), com o valor
-    /// novo (`amount`, com o simbolo). No XRP Ledger e na Stellar o plano pede a taxa e a reserva da oferta (e da linha de
-    /// confianca, quando falta), que fica presa enquanto a ordem esta aberta; na EVM (CoW), o gas da autorizacao e do embrulho.
-    public static func fittedNotice(_ chain: Chain, amount: String) -> String {
+    /// c-222: a linha curta sob o "Voce vende" enquanto o "Max" na nativa vale numa ordem limite (sem icone, sem caixa).
+    public static func maxNote(_ chain: Chain) -> String {
         switch chain.family {
-        case .xrpl, .stellar:
-            return kitText("Baixamos o valor para \(amount). A rede cobra a taxa e prende uma reserva enquanto a ordem fica aberta, e isso precisa sobrar na conta. Confira e toque em Revisar ordem.")
-        default:
-            return kitText("Baixamos o valor para \(amount), para sobrar a taxa da rede. Confira e toque em Revisar ordem.")
+        case .xrpl, .stellar: return kitText("Máx. já sem a taxa e a reserva da rede")
+        default: return kitText("Máx. já sem a taxa da rede")
         }
+    }
+
+    /// c-222: o valor com que a tela refaz a revisao sozinha, no mesmo toque: so com o "Max" escolhido (`maxActive`), so uma vez
+    /// por toque (`alreadyRefitted`) e so quando o valor recusado e o do campo. nil: a recusa de sempre (o valor digitado nunca
+    /// muda sozinho).
+    public static func autoRefit(_ short: LimitNativeShortfall, maxActive: Bool, alreadyRefitted: Bool, fieldAmount: BigUInt?) -> BigUInt? {
+        guard maxActive, !alreadyRefitted, fieldAmount == short.amountIn else { return nil }
+        return short.fitted
     }
 
     /// O valor que cabe: o pedido menos o que faltou, e mais um quarto do custo que nao e a venda (a taxa e a reserva) de folga,
@@ -444,15 +449,33 @@ public struct LimitNativeShortfall: LocalizedError, Sendable, Equatable {
         return amountIn - cut
     }
 
-    /// O que o "Max" na nativa deixa de fora antes do plano, numa ordem limite: a reserva da oferta nova e uma taxa com folga
-    /// no XRP Ledger (0,2 XRP por objeto, `nativeReserveForMax`) e na Stellar (0,5 XLM por subentrada). A linha de confianca
-    /// do comprado, quando falta, e a taxa da EVM (o gas da autorizacao e do embrulho) so o plano sabe: ficam para `fitted`.
-    public static func reserveBeforePlan(_ chain: Chain) -> BigUInt {
+    /// O que o "Max" na nativa deixa de fora antes do plano, numa ordem limite, a conta exata do planejador sobre o livre da
+    /// tela (o saldo menos a reserva atual da conta, o mesmo gastavel dele):
+    /// - XRP Ledger (`XRPLPlanner.requireFunds`): por transacao, 0,2 XRP de reserva do objeto novo e a taxa no teto da carteira
+    ///   (`maxFeeDrops`); a oferta, e antes dela a linha de confianca quando falta (a taxa dela tambem sai do saldo);
+    /// - Stellar (`StellarPlanner.payingSide`): por operacao, 0,5 XLM da subentrada nova e a taxa no teto
+    ///   (`maxFeePerOperation`); a oferta, e o `ChangeTrust` quando a linha falta.
+    /// `opensTrustline`: o comprado e um token que a conta nao mostra ter (o saldo lido so traz as linhas com saldo; sem saber,
+    /// conta a linha, o lado seguro). Na EVM o gas da ordem limite (o embrulho e a autorizacao) nao e conhecido no toque: so o
+    /// plano diz, e a descida automatica (`autoRefit`) cobre.
+    public static func reserveBeforePlan(_ chain: Chain, opensTrustline: Bool) -> BigUInt {
+        let transactions: BigUInt = opensTrustline ? 2 : 1
         switch chain.family {
-        case .xrpl: return 200_000 + 1_000             // drops: a oferta e a taxa (o teto da carteira e bem abaixo)
-        case .stellar: return 5_000_000 + 100_000      // stroops: a oferta e a taxa de duas operacoes com folga
+        case .xrpl: return transactions * (xrplObjectReserve + XRPLPlanner.maxFeeDrops)
+        case .stellar: return transactions * (stellarSubentryReserve + StellarLimits.maxFeePerOperation)
         default: return TradeQuote.nativeReserveBeforeQuote(chain)
         }
+    }
+
+    /// A reserva por objeto do XRP Ledger hoje (0,2 XRP, a mesma de `nativeReserveForMax`) e a por subentrada da Stellar (0,5 XLM).
+    static let xrplObjectReserve: BigUInt = 200_000
+    static let stellarSubentryReserve: BigUInt = 5_000_000
+
+    /// c-222: o comprado pede linha de confianca nova no XRP Ledger ou na Stellar? `held`: o saldo que a tela le do comprado
+    /// (nil ou zero: a conta nao mostra a linha, e conta como nova).
+    public static func opensTrustline(buy: Asset?, held: BigUInt?) -> Bool {
+        guard let buy, buy.kind != .native else { return false }
+        return held?.isZero ?? true
     }
 
     /// A recusa do planejador por falta da nativa, quando o pedido vende a nativa: os numeros dela, com o texto que a tela

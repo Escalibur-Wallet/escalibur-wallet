@@ -199,7 +199,7 @@ class RetratoDaTroca(json: JSONObject) {
     val erro: String? = e.opcional("erro")
     val erroDoPlano: String? = e.opcional("erroDoPlano")
     /** c-221: o aviso do "Max" que desceu o valor da ordem limite, em cautela, abaixo do "Você recebe". */
-    val avisoDoMax: String? = e.opcional("avisoDoMax")
+    val notaDoMax: String? = e.opcional("notaDoMax")
     /** c-218: a troca ou o envio anterior desta conta sem resposta da rede, em cautela; nao bloqueia nada. */
     val avisoSemResposta: String? = e.opcional("avisoSemResposta")
     val naoVerificado: String? = e.opcional("naoVerificado")

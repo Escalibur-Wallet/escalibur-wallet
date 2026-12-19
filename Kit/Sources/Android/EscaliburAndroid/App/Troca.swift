@@ -224,7 +224,7 @@ final class Troca: @unchecked Sendable {
         abaixoDoMercadoAceito = nil
         abaixoDoMercadoCaiu = false
         // Os ativos, o valor, o recebido e a cotacao: os de partida da rede (`reiniciar`).
-        if let chain { reiniciar(chain) } else { textoDoValor = ""; limparRecebido(); cotacao = nil; chaveDaCotacao = nil; erro = nil; erroDoPlano = nil; avisoDoMax = nil }
+        if let chain { reiniciar(chain) } else { textoDoValor = ""; limparRecebido(); cotacao = nil; chaveDaCotacao = nil; erro = nil; erroDoPlano = nil }
         versaoDoValor += 1
         versaoDoRecebido += 1
         versaoDoPreco += 1
@@ -333,9 +333,9 @@ final class Troca: @unchecked Sendable {
     private var escolhido: (provedor: String, par: String)?
     /// O plano que nao saiu: o erro volta para o formulario.
     private var erroDoPlano: String?
-    /// c-221: o aviso do "Max" que desceu o valor da ordem limite (`LimitNativeShortfall.fittedNotice`), a parte do erro do plano:
-    /// em cautela, abaixo do "Voce recebe", e nunca segura o botao. Sai onde o erro do plano sai.
-    private var avisoDoMax: String?
+    /// c-222: a descida automatica do "Max" (`LimitNativeShortfall.autoRefit`) ja aconteceu neste toque do "Revisar ordem": a
+    /// segunda recusa mostra o erro do planejador, sem laco.
+    private var reajustouNoToque = false
     /// c-218: a vigia do aviso da troca sem resposta que esta rodando (carteira, rede e conta), para nao abrir outra.
     private var vigiaDoAviso: String?
 
@@ -504,7 +504,7 @@ final class Troca: @unchecked Sendable {
             semComparacaoCaiu = false
             abaixoDoMercadoAceito = nil
             abaixoDoMercadoCaiu = false
-            erroDoPlano = nil; avisoDoMax = nil
+            erroDoPlano = nil
             if let edicao {
                 // A edicao e de uma ordem da carteira dela: noutra, a tela fica parada com o aviso, e nada e revisado nem
                 // assinado (o plano recusa; antes a tela virava uma ordem nova na outra carteira, e a antiga ficava aberta).
@@ -538,7 +538,7 @@ final class Troca: @unchecked Sendable {
         minimoMantido = nil
         limparRecebido()
         escolhido = nil
-        erroDoPlano = nil; avisoDoMax = nil
+        erroDoPlano = nil
     }
 
     private func limparRecebido() {
@@ -659,6 +659,26 @@ final class Troca: @unchecked Sendable {
 
     // MARK: Saldo
 
+    /// A fracao do saldo no "Voce paga" (25%, 50%, "Max", a regua). Chamar com a trava.
+    private func aplicarFracao(_ fracao: Double, _ sell: Asset) {
+        let total = livre(sell)
+        var parte = fracao >= 1 ? total : total * BigUInt(UInt64((min(max(fracao, 0), 1) * 100).rounded())) / BigUInt(100)
+        // Na nativa, tudo nao sobra para a taxa: a Solana ja deixa a reserva antes de cotar, e a
+        // cotacao ajusta o resto (ver `maxNativo`), como no iOS.
+        // Na ordem limite nao ha cotacao: o "Max" ja sai sem o que o planejador vai pedir (c-222: a reserva da oferta, a da linha
+        // de confianca quando o comprado ainda nao esta na conta, e a taxa no teto), e o que so o plano sabe (o gas da EVM) desce
+        // sozinho na recusa (`LimitNativeShortfall.autoRefit`), como no iOS.
+        if fracao >= 1, sell.kind == .native, let rede = sell.chain {
+            let reserva = modo == .limite
+                ? LimitNativeShortfall.reserveBeforePlan(rede, opensTrustline: LimitNativeShortfall.opensTrustline(buy: buy, held: posicao(buy)?.quantidade))
+                : TradeQuote.nativeReserveBeforeQuote(rede)
+            parte = parte.subtractingReportingUnderflow(reserva) ?? BigUInt()
+        }
+        textoDoValor = Fmt.decimalSimples(parte, casas: sell.decimals)
+        maxNativo = fracao >= 1 && sell.kind == .native
+        limparRecebido()
+    }
+
     private func posicao(_ ativo: Asset?) -> (quantidade: BigUInt, livre: BigUInt)? {
         guard let ativo, let rede = ativo.chain, let carteira else { return nil }
         let saldo = Saldos.shared.saldo(rede, carteira: carteira.id)
@@ -742,6 +762,12 @@ final class Troca: @unchecked Sendable {
             }
             if let novo = mudanca["modo"]?.stringValue.flatMap(Modo.init(rawValue:)), novo != modo, edicao == nil {
                 modo = novo
+                // c-222: o "Max" na nativa feito na troca imediata vale de novo com a conta da ordem limite (a linha sob o valor
+                // diz que ele ja esta sem a taxa e a reserva).
+                if novo == .limite, maxNativo, let sell, sell.kind == .native {
+                    aplicarFracao(1, sell)
+                    versaoDoValor += 1
+                }
                 // Outro modo: o recebido digitado era do anterior (o valor a pagar fica), e o preco e o aceite da
                 // ordem limite tambem saem: o preco de agora volta pelo `preencherAlvo` (quinta passada de 03/11/2026).
                 limparRecebido()
@@ -812,19 +838,7 @@ final class Troca: @unchecked Sendable {
                 limparRecebido()
             }
             if let fracao = mudanca["fracao"]?.doubleValue, let sell {
-                let total = livre(sell)
-                var parte = fracao >= 1 ? total : total * BigUInt(UInt64((min(max(fracao, 0), 1) * 100).rounded())) / BigUInt(100)
-                // Na nativa, tudo nao sobra para a taxa: a Solana ja deixa a reserva antes de cotar, e a
-                // cotacao ajusta o resto (ver `maxNativo`), como no iOS.
-                // Na ordem limite nao ha cotacao: a reserva da oferta nova e a taxa saem ja, e o resto (a linha de confianca, o
-                // gas da EVM) desce depois da recusa do plano (`LimitNativeShortfall`), como no iOS.
-                if fracao >= 1, sell.kind == .native, let rede = sell.chain {
-                    let reserva = modo == .limite ? LimitNativeShortfall.reserveBeforePlan(rede) : TradeQuote.nativeReserveBeforeQuote(rede)
-                    parte = parte.subtractingReportingUnderflow(reserva) ?? BigUInt()
-                }
-                textoDoValor = Fmt.decimalSimples(parte, casas: sell.decimals)
-                maxNativo = fracao >= 1 && sell.kind == .native
-                limparRecebido()
+                aplicarFracao(fracao, sell)
             }
             if let texto = mudanca["recebe"]?.stringValue {
                 if modo == .limite {
@@ -920,7 +934,6 @@ final class Troca: @unchecked Sendable {
             if let texto = mudanca["preco"]?.stringValue {
                 // c-213 (como no iOS): o preco mudado depois de o "Max" descer o valor tira o aviso, que era do pedido de antes. O
                 // preco nao entra na `chave`, entao o resto do erro do plano segue como antes.
-                if String(texto.prefix(40)) != textoDoPreco { avisoDoMax = nil }
                 textoDoPreco = String(texto.prefix(40))
                 precoMudou()
             }
@@ -929,7 +942,7 @@ final class Troca: @unchecked Sendable {
             if let segundos = mudanca["validade"]?.doubleValue, let chain,
                Self.validades(chain).contains(where: { $0.segundos == segundos }) { validade = segundos }
             if mudanca["ateCancelar"]?.boolValue == true, let chain, Self.validades(chain).contains(where: { $0.segundos == nil }) { validade = nil }
-            if mudanca["limparErroDoPlano"]?.boolValue == true { erroDoPlano = nil; avisoDoMax = nil }
+            if mudanca["limparErroDoPlano"]?.boolValue == true { erroDoPlano = nil }
             if let novo = mudanca["refazer"]?.boolValue { refazer = novo }
             if let texto = mudanca["livro"]?.stringValue, let novo = LimitOrderVenue(rawValue: texto) { livro = novo }
             preencherAlvo()
@@ -940,7 +953,7 @@ final class Troca: @unchecked Sendable {
             semComparacaoCaiu = false
             abaixoDoMercadoAceito = nil
             abaixoDoMercadoCaiu = false
-            erroDoPlano = nil; avisoDoMax = nil
+            erroDoPlano = nil
             erro = nil
             if !podeCotar {
                 cotacao = nil
@@ -1327,10 +1340,12 @@ final class Troca: @unchecked Sendable {
 
     /// Congela o pedido e monta o plano: o motor recota, valida e simula de novo. O plano que nao
     /// sai volta para o formulario com o erro.
-    func revisar() async {
+    func revisar(automatico: Bool = false) async {
         let numero = trava.withLock { () -> Int? in
             acompanharCarteira()
-            erroDoPlano = nil; avisoDoMax = nil
+            // c-222: o toque do dono comeca a conta da descida automatica do "Max"; a revisao refeita por ela, nao.
+            if !automatico { reajustouNoToque = false }
+            erroDoPlano = nil
             // So o "Refazer quando vencer" mudou: o botao liga para "troca.salvarRefazer", nunca para uma revisao que pularia as
             // regras do preco (o "Salvar" liga sem elas).
             // A da 1inch e as gemeas: a revisao cancelaria so uma ordem e criaria outra so na CoW. Nunca sai daqui (o botao ja
@@ -1391,7 +1406,7 @@ final class Troca: @unchecked Sendable {
     func salvarRefazer() {
         let mudanca = trava.withLock { () -> LimitRenewOnlyEdit.Change? in
             acompanharCarteira()
-            erroDoPlano = nil; avisoDoMax = nil
+            erroDoPlano = nil
             salvo = nil
             guard etapa == .formulario, botao.ligado else { return nil }
             return soRefazer
@@ -1764,6 +1779,8 @@ final class Troca: @unchecked Sendable {
     }
 
     private func montar(_ numero: Int) async {
+        // c-222: a descida automatica do "Max" pede a revisao de novo, fora da trava.
+        var revisarDeNovo = false
         let preparo = trava.withLock { () -> (Operacao, WalletMeta)? in
             guard rodada == numero, etapa == .montando, let atual, !edicaoLonge else { return nil }
             return carteira.map { (atual, $0) }
@@ -2081,31 +2098,37 @@ final class Troca: @unchecked Sendable {
             // o nonce de uma transacao viva, como a troca pela rota privada (auditoria 8, 14/11/2026).
             trava.withLock {
                 guard rodada == numero, etapa == .montando else { return }
-                // O "Max" na nativa de uma ordem limite que o plano recusou por falta da nativa (caca de bugs de 19/12/2026, como
-                // no iOS): o valor desce para o que cabe pelos numeros do planejador, nunca sobe, e o dono revisa de novo.
-                if let falta = error as? LimitNativeShortfall, let caber = cabeNoMax(falta), let vendido = sell, let rede = chain,
-                   let novo = falta.fitted {
-                    // c-221: o aviso em cautela, com o valor novo, e nao o erro do plano (o resto do `falhou` vale igual).
+                // O "Max" na nativa de uma ordem limite que o plano recusou por falta da nativa (caca de bugs de 19/12/2026; c-222,
+                // pedido do dono, como no iOS): o valor desce para o que cabe pelos numeros do planejador, nunca sobe, e a revisao
+                // e montada de novo sozinha, no mesmo toque e uma vez so. Ela mostra o valor exato que sera assinado.
+                if let falta = error as? LimitNativeShortfall, let caber = cabeNoMax(falta) {
                     falhou("")
                     erroDoPlano = nil
-                    avisoDoMax = LimitNativeShortfall.fittedNotice(rede, amount: Fmt.cripto(novo, casas: vendido.decimals, simbolo: vendido.symbol, cheio: true))
                     textoDoValor = caber
                     // c-206, L2: o campo do Kotlin so copia o valor do nucleo quando a versao muda (`LaunchedEffect(r.versaoDoValor)`).
                     versaoDoValor += 1
                     maxNativo = true
+                    reajustouNoToque = true
                     limparRecebido()
+                    revisarDeNovo = true
                     return
                 }
                 falhou((error as? LocalizedError)?.errorDescription ?? Textos.t("Não foi possível montar agora. Tente de novo."))
             }
         }
+        if revisarDeNovo {
+            avisar()
+            await revisar(automatico: true)
+        }
     }
 
     /// O valor que cabe, no texto do campo, quando a recusa e do "Max" na nativa de uma ordem limite com formulario (nem a
-    /// gemea, nem o cancelamento) e o valor recusado e o do campo. nil: a recusa de sempre. Chamar com a trava.
+    /// gemea, nem o cancelamento), o valor recusado e o do campo e a descida ainda nao aconteceu neste toque. nil: a recusa de
+    /// sempre (o valor digitado nunca desce sozinho). Chamar com a trava.
     private func cabeNoMax(_ falta: LimitNativeShortfall) -> String? {
-        guard modo == .limite, maxNativo, case .limite(let pedido)? = atual, pedido.twinOf == nil, !cancelou,
-              let sell, sell.kind == .native, pedido.sell == sell, pedido.amountIn == falta.amountIn, let caber = falta.fitted
+        guard modo == .limite, case .limite(let pedido)? = atual, pedido.twinOf == nil, !cancelou,
+              let sell, sell.kind == .native, pedido.sell == sell, pedido.amountIn == quantidade,
+              let caber = LimitNativeShortfall.autoRefit(falta, maxActive: maxNativo, alreadyRefitted: reajustouNoToque, fieldAmount: pedido.amountIn)
         else { return nil }
         return Fmt.decimalSimples(caber, casas: sell.decimals)
     }
@@ -4324,8 +4347,8 @@ final class Troca: @unchecked Sendable {
         let limite: Limite?
         let erro: String?
         let erroDoPlano: String?
-        /// c-221: o aviso do "Max" que desceu o valor, em cautela, abaixo do "Voce recebe" do Limite.
-        var avisoDoMax: String? = nil
+        /// c-222: a linha curta sob o "Voce vende" do Limite enquanto o "Max" na nativa vale (`LimitNativeShortfall.maxNote`).
+        var notaDoMax: String? = nil
         /// c-218: a troca ou o envio anterior desta conta sem resposta da rede, em cautela, no formulario e na revisao da troca. Nao
         /// bloqueia nada.
         let avisoSemResposta: String?
@@ -4477,7 +4500,8 @@ final class Troca: @unchecked Sendable {
             tolerancia: tolerancia, automatica: automatica, toleranciaAuto: toleranciaAgora(), chave: chave, podeCotar: podeCotar,
             cotando: cotando, emPartes: emPartes && cotacao?.parts != nil,
             cotacao: modo == .agora ? cotacao.map { cotacaoDTO($0, atual: atualCotada != nil) } : nil,
-            limite: modo == .limite ? limiteDTO() : nil, erro: erro, erroDoPlano: erroDoPlano, avisoDoMax: avisoDoMax, avisoSemResposta: avisoSemResposta,
+            limite: modo == .limite ? limiteDTO() : nil, erro: erro, erroDoPlano: erroDoPlano,
+            notaDoMax: modo == .limite && maxNativo && sell?.kind == .native && !textoDoValor.isEmpty ? chain.map(LimitNativeShortfall.maxNote) : nil, avisoSemResposta: avisoSemResposta,
             naoVerificado: semVerificar.map { preencher(Textos.t("%@ não está na lista verificada da Escalibur. Qualquer pessoa cria um token com qualquer nome, e alguns deixam comprar mas não deixam vender. Confira o contrato antes."), $0.symbol) },
             impactoAceito: aceitouImpacto, taxaDoTokenAceita: aceitouTaxa && taxaAceita != nil,
             semComparacaoAceita: aceitouSemComparacao, semComparacaoCaiu: semComparacaoCaiu,

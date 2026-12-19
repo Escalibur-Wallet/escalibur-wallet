@@ -1639,7 +1639,8 @@ struct ReplacementsCard: View {
     private var waitingOrders: Int { waiting.count }
 
     var body: some View {
-        Card {
+        // c-222 (pedido do dono): sem fundo nem borda de cartao; o conteudo fica direto no fundo da tela, alinhado com a lista.
+        VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: Space.sm) {
                 if !waiting.isEmpty {
                     let proved = min(ready, waitingOrders), confirming = waitingOrders - min(ready, waitingOrders)
@@ -1674,8 +1675,8 @@ struct ReplacementsCard: View {
                             RenewOrderRow(order: order)
                             Text(String(localized: "A rede não diz se a tentativa anterior criou a ordem nova."))
                                 .typeStyle(.note).foregroundStyle(Palette.caution).fixedSize(horizontal: false, vertical: true)
-                            // c-221 (pedido do dono, como a pergunta do Android): o "Desistir" no vermelho cheio, com a mesma confirmacao.
-                            DestructiveButton(title: String(localized: "Desistir"), filled: true) { givingUp = order.id }
+                            // c-222 (pedido do dono): o botao cinza de sempre, como o "Criar agora" acima; a mesma confirmacao.
+                            SecondaryButton(title: String(localized: "Desistir"), surface: .body) { givingUp = order.id }
                                 .accessibilityIdentifier("ordens-trocas-desistir")
                         }
                         .padding(.vertical, Space.xxs)

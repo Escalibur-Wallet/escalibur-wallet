@@ -1704,12 +1704,12 @@ struct SendStages: View {
                 TimelineView(.periodic(from: .now, by: 20)) { context in
                     if let warning = UnsureSendLedger.warning(session, wallet: model.wallet.id, chain: chain, address: account.address,
                                                               action: .send, now: context.date) {
-                        Banner(kind: .caution, title: warning).padding(.top, Space.md)
+                        Banner(kind: .neutral, title: warning).flatStyle().padding(.top, Space.md)
                             .accessibilityIdentifier("envio-aviso-troca-sem-resposta")
                     }
                     // c-221 (L2): a troca antiga sem prazo que a fila tirou e que ainda pode executar; em cautela, nunca bloqueia.
                     if let warning = NonceQueue.stuckSwapWarning(session, wallet: model.wallet.id, chain: chain, address: account.address, now: context.date) {
-                        Banner(kind: .caution, title: warning).padding(.top, Space.md)
+                        Banner(kind: .neutral, title: warning).flatStyle().padding(.top, Space.md)
                             .accessibilityIdentifier("envio-aviso-troca-presa")
                     }
                 }

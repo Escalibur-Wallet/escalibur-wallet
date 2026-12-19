@@ -437,7 +437,7 @@ private fun ColumnScope.Revisao(controle: ControleDaTroca, r: RetratoDaTroca, fr
         }
         for (aviso in revisao.avisos) Faixa(TipoDeFaixa.cautela, aviso, Modifier.padding(top = Espaco.sm))
         // c-218: a troca ou o envio anterior desta conta sem resposta da rede, em cautela. Nao e aceite e nao desliga o botao.
-        if (frases.tipo == "troca") r.avisoSemResposta?.let { Faixa(TipoDeFaixa.cautela, it, Modifier.padding(top = Espaco.sm)) }
+        if (frases.tipo == "troca") r.avisoSemResposta?.let { Faixa(TipoDeFaixa.neutra, it, semFundo = true, modifier = Modifier.padding(top = Espaco.sm)) }
         // Tirar o contrato instalado na conta (EIP-7702), na rede em que ele foi visto (08/12/2026), como no iOS.
         app.escalibur.wallet.ui.ajustes.BotaoDeRemoverContrato(revisao.removerContrato, Modifier.padding(top = Espaco.xs))
         // A troca e a ordem limite numa conta com outra chave no controle: o que for comprado chegaria nela (pedido do dono,

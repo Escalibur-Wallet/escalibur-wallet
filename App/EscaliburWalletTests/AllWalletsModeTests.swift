@@ -1464,10 +1464,10 @@ struct UnsureSwapWarningTests {
         // A montagem e a assinatura da troca nao leem mais o motivo; o do envio nao ve a troca.
         #expect(UnsureSendLedger.blockedReason(session, wallet: wallet.id, chain: .xrpl, address: "rDono") == nil)
         let swapWarning = UnsureSendLedger.warning(session, wallet: wallet.id, chain: .xrpl, address: "rDono", action: .swap, now: now)
-        #expect(swapWarning?.hasPrefix("Uma troca anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de 3 minutos.") == true)
-        #expect(swapWarning?.hasSuffix("Se você trocar de novo agora, as duas podem ser executadas.") == true)
+        #expect(swapWarning?.hasPrefix("A sua troca anterior ainda não foi confirmada pela rede (leva cerca de 3 minutos).") == true)
+        #expect(swapWarning?.hasSuffix("Se você trocar de novo agora, as duas podem ser feitas.") == true)
         let sendWarning = UnsureSendLedger.warning(session, wallet: wallet.id, chain: .xrpl, address: "rDono", action: .send, now: now)
-        #expect(sendWarning?.hasSuffix("Se você enviar agora, a troca e o envio podem ser executados.") == true)
+        #expect(sendWarning?.hasSuffix("Se você enviar agora, a troca e o envio podem ser feitos.") == true)
         // O registro continua em Pendentes.
         #expect(UnsureSendLedger.entries(session, wallet: wallet.id).count == 1)
         // Na EVM nao ha registro, nem aviso.
@@ -1482,7 +1482,7 @@ struct UnsureSwapWarningTests {
         #expect(UnsureSendLedger.blockedReason(session, wallet: wallet.id, chain: .xrpl, address: "rDono")?
             .hasPrefix("Um envio anterior desta conta ficou sem resposta da rede.") == true)
         #expect(UnsureSendLedger.warning(session, wallet: wallet.id, chain: .xrpl, address: "rDono", action: .swap, now: now)?
-            .hasSuffix("Se você trocar agora, o envio e a troca podem ser executados.") == true)
+            .hasSuffix("Se você trocar agora, o envio e a troca podem ser feitos.") == true)
         // No envio, o envio sem resposta nao vira aviso: ja e o motivo do bloqueio.
         #expect(UnsureSendLedger.warning(session, wallet: wallet.id, chain: .xrpl, address: "rDono", action: .send, now: now) == nil)
     }
@@ -1520,7 +1520,7 @@ struct EVMSwapQueueWarningTests {
     func unseenWarns() throws {
         let (session, wallet) = Self.session([PendingEVMTransaction(nonce: 7, hash: "0xaa", sentAt: Date(), sells: Asset.native(.ethereum).id, seen: false)])
         let warning = NonceQueue.swapWarning(session, wallet: wallet.id, chain: .ethereum, address: Self.address, asset: Self.usdc)
-        #expect(warning?.hasPrefix("Uma transação anterior desta conta ainda não apareceu na rede. Se você trocar agora, esta troca fica na fila atrás dela") == true)
+        #expect(warning?.hasPrefix("Uma transação anterior desta conta ainda não chegou à rede. Se você trocar agora, esta troca espera por ela") == true)
         // O plano sem transacao na cadeia (a ordem da CoW sem autorizacao) nao fica na fila: sem aviso.
         #expect(NonceQueue.swapWarning(session, wallet: wallet.id, chain: .ethereum, address: Self.address, asset: Self.usdc, usesNonce: false) == nil)
         // O envio e a ordem limite: o mesmo motivo de bloqueio de antes.
@@ -1535,10 +1535,10 @@ struct EVMSwapQueueWarningTests {
     func inFlightWarns() {
         let (session, wallet) = Self.session([PendingEVMTransaction(nonce: 3, hash: "0xbb", sentAt: Date(), sells: Self.usdc.id, seen: true)])
         #expect(NonceQueue.swapWarning(session, wallet: wallet.id, chain: .ethereum, address: Self.address, asset: Self.usdc)
-            == "Uma transação anterior desta conta com USDC ainda não confirmou. Se você trocar agora, esta troca pode falhar na rede e ainda assim cobrar a taxa.")
+            == "Uma transação anterior desta conta com USDC ainda não foi confirmada. Se você trocar agora, esta troca pode falhar e a taxa é cobrada mesmo assim.")
         let eth = Asset.native(.ethereum)
         #expect(NonceQueue.swapWarning(session, wallet: wallet.id, chain: .ethereum, address: Self.address, asset: eth)?
-            .hasPrefix("Uma transação anterior desta conta ainda não confirmou e ainda vai gastar ETH, pelo menos a taxa.") == true)
+            .hasPrefix("Uma transação anterior desta conta ainda não foi confirmada e ainda vai gastar ETH, pelo menos a taxa.") == true)
         // O envio e a ordem limite do mesmo ativo: o mesmo motivo de bloqueio de antes.
         #expect(NonceQueue.blockedReason(session, wallet: wallet.id, chain: .ethereum, address: Self.address, asset: Self.usdc, usesNonce: false)
             == "Uma transação anterior com USDC ainda não confirmou. O app libera assim que ela confirmar.")

@@ -151,6 +151,8 @@ internal fun CaixaDeValor(
     recalculando: Boolean = false,
     /** O saldo ainda pode mudar (as ordens abertas desta carteira ainda nao foram lidas): a linha leva o indicador girando. */
     lendoOrdens: Boolean = false,
+    /** c-222: uma linha curta embaixo do valor, no mesmo estilo apagado do "≈ R$" (o "Max" da ordem limite ja sem a taxa). */
+    nota: String? = null,
 ) {
     var focado by remember { mutableStateOf(false) }
     // A porcentagem do saldo, de 0 a 100, na regua que abre na seta ao lado do "Máx" (como no iOS).
@@ -238,6 +240,7 @@ internal fun CaixaDeValor(
                 ) { Icone(Icones.abaixo, Paleta.tintaSuave, tamanho = 11.dp, modifier = Modifier.rotate(if (reguaAberta) 180f else 0f)) }
             }
         }
+        if (nota != null) Text(nota, style = estilo(Tipo.nota), color = Paleta.tintaSuave)
         if (aoFracao != null && reguaAberta) {
             ReguaDePorcento(porcento) { novo ->
                 porcento = novo

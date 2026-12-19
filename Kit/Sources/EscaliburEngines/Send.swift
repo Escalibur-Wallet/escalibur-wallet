@@ -810,7 +810,7 @@ public enum StuckSwaps {
     public static let window: TimeInterval = 3 * 60 * 60
 
     public static var text: String {
-        kitText("Uma troca antiga desta conta ficou presa e ainda pode ser executada quando a próxima transação sair, garantindo só o mínimo a receber dela.")
+        kitText("Uma troca antiga desta conta ainda pode ser feita quando a próxima transação sair, com o mínimo a receber dela garantido.")
     }
 
     /// A lista com as marcas novas, sem as vencidas nem as repetidas; nil quando vazia.
@@ -848,14 +848,15 @@ public enum StuckSwaps {
 
 public enum EVMQueueWarningText {
     public static func text(unseen: Bool, inFlight: (symbol: String, native: Bool)?) -> String? {
+        // c-222 (pedido do dono): o tom calmo, com os mesmos fatos (a fila, o atraso, o nao sair, o minimo; a falha e a taxa).
         if unseen {
-            return kitText("Uma transação anterior desta conta ainda não apareceu na rede. Se você trocar agora, esta troca fica na fila atrás dela e só sai depois dela: pode demorar, não sair, ou sair bem mais tarde, garantindo só o mínimo a receber.")
+            return kitText("Uma transação anterior desta conta ainda não chegou à rede. Se você trocar agora, esta troca espera por ela: pode demorar, não sair ou sair mais tarde, com o mínimo a receber garantido.")
         }
         guard let inFlight else { return nil }
         if inFlight.native {
-            return kitText("Uma transação anterior desta conta ainda não confirmou e ainda vai gastar \(inFlight.symbol), pelo menos a taxa. Se você trocar agora, esta troca pode falhar na rede e ainda assim cobrar a taxa.")
+            return kitText("Uma transação anterior desta conta ainda não foi confirmada e ainda vai gastar \(inFlight.symbol), pelo menos a taxa. Se você trocar agora, esta troca pode falhar e a taxa é cobrada mesmo assim.")
         }
-        return kitText("Uma transação anterior desta conta com \(inFlight.symbol) ainda não confirmou. Se você trocar agora, esta troca pode falhar na rede e ainda assim cobrar a taxa.")
+        return kitText("Uma transação anterior desta conta com \(inFlight.symbol) ainda não foi confirmada. Se você trocar agora, esta troca pode falhar e a taxa é cobrada mesmo assim.")
     }
 }
 
@@ -863,37 +864,28 @@ public enum UnsureWarningText {
     /// O que o dono vai fazer agora.
     public enum Action: Sendable { case swap, send }
 
+    /// c-222 (pedido do dono): o tom calmo e frases inteiras. A troca anterior com prazo diz quanto ainda leva; a de prazo vencido
+    /// (o app ainda confere) e a sem prazo, sem o tempo. Nunca bloqueia nada.
     public static func text(_ pending: [UnsureSend], action: Action, now: Date = Date()) -> String? {
         let records = action == .send ? pending.filter { $0.bought != nil } : pending
         guard !records.isEmpty else { return nil }
         let swap = records.contains { $0.bought != nil }
-        let first: String
-        if records.allSatisfy({ $0.bound != nil }) {
-            switch (UnsureBlockText.minutesLeft(records, now: now), swap) {
-            case (1?, true):
-                first = kitText("Uma troca anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de 1 minuto.")
-            case (let minutes?, true):
-                first = kitText("Uma troca anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de \(minutes) minutos.")
-            case (nil, true):
-                first = UnsureBlockText.swapLead + " " + kitText("O app ainda está conferindo se ela entrou.")
-            case (1?, false):
-                first = kitText("Um envio anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de 1 minuto.")
-            case (let minutes?, false):
-                first = kitText("Um envio anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de \(minutes) minutos.")
-            case (nil, false):
-                first = UnsureBlockText.sendLead + " " + kitText("O app ainda está conferindo se ele entrou.")
-            }
-        } else {
-            // Sem prazo gravado (os registros de antes): o mesmo, sem o tempo.
-            first = swap ? UnsureBlockText.swapLead : UnsureBlockText.sendLead
-        }
-        let consequence: String
         switch (action, swap) {
-        case (.swap, true): consequence = kitText("Se você trocar de novo agora, as duas podem ser executadas.")
-        case (.swap, false): consequence = kitText("Se você trocar agora, o envio e a troca podem ser executados.")
-        case (.send, _): consequence = kitText("Se você enviar agora, a troca e o envio podem ser executados.")
+        case (.swap, true):
+            let minutes = records.allSatisfy({ $0.bound != nil }) ? UnsureBlockText.minutesLeft(records, now: now) : nil
+            switch minutes {
+            case 1?:
+                return kitText("A sua troca anterior ainda não foi confirmada pela rede (leva cerca de 1 minuto). Se você trocar de novo agora, as duas podem ser feitas.")
+            case let minutes?:
+                return kitText("A sua troca anterior ainda não foi confirmada pela rede (leva cerca de \(minutes) minutos). Se você trocar de novo agora, as duas podem ser feitas.")
+            case nil:
+                return kitText("A sua troca anterior ainda não foi confirmada pela rede. Se você trocar de novo agora, as duas podem ser feitas.")
+            }
+        case (.swap, false):
+            return kitText("O seu envio anterior ainda não foi confirmado pela rede. Se você trocar agora, o envio e a troca podem ser feitos.")
+        case (.send, _):
+            return kitText("A sua troca anterior ainda não foi confirmada pela rede. Se você enviar agora, a troca e o envio podem ser feitos.")
         }
-        return first + " " + consequence
     }
 }
 

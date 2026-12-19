@@ -1126,7 +1126,7 @@ private fun ColumnScope.EtapaDoValor(controle: ControleDoEnvio, r: RetratoDoEnvi
              style = estilo(Tipo.nota), color = Paleta.cautela, modifier = Modifier.padding(top = Espaco.sm))
     }
     // c-218: a troca anterior sem resposta da rede nao segura o envio; so o aviso em cautela (como no iOS).
-    r.avisoSemResposta?.let { Faixa(TipoDeFaixa.cautela, it, Modifier.padding(top = Espaco.md)) }
+    r.avisoSemResposta?.let { Faixa(TipoDeFaixa.neutra, it, semFundo = true, modifier = Modifier.padding(top = Espaco.md)) }
     r.erro?.let { Faixa(TipoDeFaixa.falha, it, Modifier.padding(top = Espaco.md)) }
     Spacer(Modifier.weight(1f))
     if (r.conferindoHistorico) {

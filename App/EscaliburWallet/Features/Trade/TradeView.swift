@@ -260,13 +260,11 @@ struct TradeView: View {
     @Environment(Router.self) private var router
     @Environment(ToastCenter.self) private var toasts
     @State private var model = TradeModel()
-    /// c-213: o pedido (`fittedRequestKey`) em que o "Max" da ordem limite desceu o valor e pos o aviso. A busca da cotacao que o
-    /// proprio valor novo dispara nao apaga o aviso; o dono que muda o valor, o par, a rede, o preco ou o modo, ou abre a revisao,
-    /// sim.
-    @State private var fittedFor: String?
-    /// c-221: o aviso do "Max" que desceu o valor (`LimitNativeShortfall.fittedNotice`), a parte do erro do plano: em cautela,
-    /// abaixo do "Voce recebe", e nunca segura o botao. Fica enquanto o pedido e o mesmo em que ele foi posto (`fittedFor`).
-    @State private var fitNotice: String?
+    /// c-222: a descida automatica do "Max" na ordem limite (`LimitNativeShortfall.autoRefit`) ja aconteceu neste toque do "Revisar
+    /// ordem": uma segunda recusa mostra o erro do planejador, sem laco. O toque do dono zera (`startReview`).
+    @State private var refittedThisTap = false
+    /// c-222: o valor desceu e a revisao abre de novo sozinha assim que a anterior terminar de fechar (`reviewAgainIfRefitted`).
+    @State private var reviewAfterRefit = false
     @State private var picking: Side?
     @State private var routeSheet = false
     @State private var reviewing: TradeReviewFlow.Item?
@@ -354,7 +352,7 @@ struct TradeView: View {
         .onAppear { if model.editing == nil { apply(edit) } }
         .sheet(item: $picking) { side in tokenPicker(side) }
         .sheet(item: $receivingAsset) { asset in ReceiveSheet(preselected: asset) }
-        .fullScreenCover(item: $reviewing) { item in
+        .fullScreenCover(item: $reviewing, onDismiss: reviewAgainIfRefitted) { item in
             TradeReviewFlow(item: item, onClose: { completed in
                 reviewing = nil
                 if completed { onClose?() }
@@ -694,7 +692,7 @@ struct TradeView: View {
                 }
             }
         }
-        .fullScreenCover(item: $reviewing) { item in
+        .fullScreenCover(item: $reviewing, onDismiss: reviewAgainIfRefitted) { item in
             TradeReviewFlow(item: item, onClose: { completed in
                 reviewing = nil
                 if completed { ordersRefresh += 1 }
@@ -739,10 +737,10 @@ struct TradeView: View {
             }
         }
         .task(id: quoteKey) { await refreshQuote() }
-        // c-213: o preco mudado depois de o "Max" descer o valor: o aviso era do pedido de antes.
-        .onChange(of: model.targetPriceText) { _, _ in
-            fitNotice = nil
-            fittedFor = nil
+        // c-222: o "Max" na nativa feito na troca imediata vale de novo com a conta da ordem limite (a linha sob o valor diz que
+        // ele ja esta sem a taxa e a reserva).
+        .onChange(of: mode) { _, now in
+            if now == .limit, model.maxNative, model.sell?.kind == .native { setFraction(1) }
         }
         // Ordem limite: o preco de agora ja no campo, e de novo ao trocar o par (enquanto o
         // dono nao mudou o campo); quando o preco chega depois, tambem.
@@ -938,18 +936,18 @@ struct TradeView: View {
                 TimelineView(.periodic(from: .now, by: 20)) { context in
                     if let warning = UnsureSendLedger.warning(session, wallet: wallet.id, chain: model.chain, address: account.address,
                                                               action: .swap, now: context.date) {
-                        Banner(kind: .caution, title: warning).padding(.top, Space.md)
+                        Banner(kind: .neutral, title: warning).flatStyle().padding(.top, Space.md)
                             .accessibilityIdentifier("troca-aviso-sem-resposta")
                     }
                     // c-220: na EVM, a fila de nonces deste aparelho, em cautela; nunca desliga o "Revisar troca".
                     if let warning = NonceQueue.swapWarning(session, wallet: wallet.id, chain: model.chain, address: account.address, asset: model.sell) {
-                        Banner(kind: .caution, title: warning).padding(.top, Space.md)
+                        Banner(kind: .neutral, title: warning).flatStyle().padding(.top, Space.md)
                             .accessibilityIdentifier("troca-aviso-fila")
                     }
                     // c-221 (L2): a troca antiga sem prazo que a fila tirou e que ainda pode executar.
                     if let warning = NonceQueue.stuckSwapWarning(session, wallet: wallet.id, chain: model.chain, address: account.address,
                                                                  now: context.date) {
-                        Banner(kind: .caution, title: warning).padding(.top, Space.md)
+                        Banner(kind: .neutral, title: warning).flatStyle().padding(.top, Space.md)
                             .accessibilityIdentifier("troca-aviso-troca-presa")
                     }
                 }
@@ -1332,12 +1330,19 @@ struct TradeView: View {
 
     // MARK: Ordem limite
 
+    /// c-222: com o "Max" na nativa escolhido, a linha curta de que ele ja esta sem a taxa (e a reserva) da rede.
+    private var limitMaxNote: String? {
+        guard model.maxNative, model.sell?.kind == .native, !model.amountText.isEmpty else { return nil }
+        return LimitNativeShortfall.maxNote(model.chain)
+    }
+
     private var limitForm: some View {
         VStack(alignment: .leading, spacing: 4) {
             AmountBox(title: String(localized: "Você vende"), asset: model.sell, amount: Binding(get: { model.amountText }, set: { model.typePay($0) }),
                       balance: balance(model.sell), balanceUpdating: balanceUpdating(model.sell), fiat: fiat(model.amountIn, model.sell),
                       editable: true, over: over,
                       computed: model.exactOut && model.limitDerives == .amount,
+                      note: limitMaxNote,
                       onPick: { pick(.sell) }, onFraction: setFraction)
             VStack(alignment: .leading, spacing: Space.xs) {
                 // Na compra (pagando com stablecoin ou BNB), o preco e o do token comprado, no que se paga.
@@ -1388,11 +1393,6 @@ struct TradeView: View {
             AmountBox(title: String(localized: "Você recebe"), asset: model.buy, amount: receiveBinding(computed: limitReceiveText), balance: balance(model.buy),
                       fiat: nil, editable: true, over: false, computed: !model.exactOut, placeholder: receivePlaceholder(limitReceiveText),
                       keyboardDone: false, onFocusChange: receiveFocus, onPick: { pick(.buy) }, onFraction: nil)
-            // c-221 (pedido do dono): o aviso do "Max" logo abaixo do "Voce recebe", em cautela.
-            if let fitNotice {
-                Banner(kind: .caution, title: fitNotice).padding(.vertical, Space.xs)
-                    .accessibilityIdentifier("limite-aviso-max")
-            }
             VStack(alignment: .leading, spacing: Space.xs) {
                 let options = Self.validities(model.chain)
                 if options.isEmpty {
@@ -1838,9 +1838,10 @@ struct TradeView: View {
     #endif
 
     /// Congela o pedido e abre a revisao. O motor recota e monta o plano de novo la.
-    private func startReview() {
+    /// `automatic`: a revisao refeita pela descida do "Max" (`fitNativeMax`); o toque do dono comeca a conta de novo.
+    private func startReview(automatic: Bool = false) {
         model.planError = nil
-        fitNotice = nil
+        if !automatic { refittedThisTap = false }
         guard engine != nil, let wallet = session.selectedWallet, wallet.trades(on: model.chain),
               let account = wallet.account(model.chain), let sell = model.sell, let buy = model.buy,
               let amount = model.amountIn, !amount.isZero else { return }
@@ -2262,47 +2263,43 @@ struct TradeView: View {
         var part = fraction >= 1 ? total : total * BigUInt(UInt64((fraction * 100).rounded())) / BigUInt(100)
         // Na nativa, tudo nao sobra para a taxa: a Solana ja deixa a reserva antes de cotar, e a cotacao
         // ajusta o resto (ver `maxNative`).
-        // Na ordem limite nao ha cotacao: a reserva da oferta nova e a taxa saem ja, e o resto (a linha de confianca, o gas da
-        // EVM) desce depois da recusa do plano (`fitNativeMax`), como no Android.
+        // Na ordem limite nao ha cotacao: o "Max" ja sai sem o que o planejador vai pedir (c-222: a reserva da oferta, a da linha
+        // de confianca quando o comprado ainda nao esta na conta, e a taxa no teto), e o que so o plano sabe (o gas da EVM) desce
+        // sozinho na recusa (`fitNativeMax`), como no Android.
         if fraction >= 1, sell.kind == .native, let chain = sell.chain {
-            let reserve = mode == .limit ? LimitNativeShortfall.reserveBeforePlan(chain) : TradeQuote.nativeReserveBeforeQuote(chain)
+            let opens = LimitNativeShortfall.opensTrustline(buy: model.buy, held: holding(model.buy)?.amount)
+            let reserve = mode == .limit ? LimitNativeShortfall.reserveBeforePlan(chain, opensTrustline: opens)
+                : TradeQuote.nativeReserveBeforeQuote(chain)
             part = part.subtractingReportingUnderflow(reserve) ?? BigUInt()
         }
         model.typePay(Fmt.plainDecimal(part, decimals: sell.decimals))
         model.maxNative = fraction >= 1 && sell.kind == .native
     }
 
-    /// O "Max" na nativa de uma ordem limite que o plano recusou por falta da nativa (caca de bugs de 19/12/2026): o valor desce
-    /// para o que cabe pelos numeros do planejador (`LimitNativeShortfall.fitted`), nunca sobe, e o dono revisa de novo com o
-    /// valor novo na tela. Fora do "Max" (o valor digitado), ou sem nada que caiba, a recusa de sempre.
+    /// O "Max" na nativa de uma ordem limite que o plano recusou por falta da nativa (caca de bugs de 19/12/2026; c-222, pedido do
+    /// dono, como nos apps de troca): o valor desce para o que cabe pelos numeros do planejador (`LimitNativeShortfall.autoRefit`),
+    /// nunca sobe, e a revisao abre de novo sozinha com ele, no mesmo toque e uma vez so. A revisao mostra o valor exato que sera
+    /// assinado. Fora do "Max" (o valor digitado), na segunda recusa ou sem nada que caiba, a recusa de sempre.
     private func fitNativeMax(_ short: LimitNativeShortfall) {
-        guard mode == .limit, model.maxNative, let sell = model.sell, sell.kind == .native, model.amountIn == short.amountIn,
-              let fitted = short.fitted else {
+        guard mode == .limit, let sell = model.sell, sell.kind == .native,
+              let fitted = LimitNativeShortfall.autoRefit(short, maxActive: model.maxNative, alreadyRefitted: refittedThisTap,
+                                                          fieldAmount: model.amountIn) else {
             model.planError = short.message
             return
         }
         model.typePay(Fmt.plainDecimal(fitted, decimals: sell.decimals))
-        // Ainda e o "Max": uma segunda recusa (o gas subiu entre as leituras) desce de novo.
+        // Ainda e o "Max" (a linha sob o valor fica).
         model.maxNative = true
         model.planError = nil
-        fitNotice = LimitNativeShortfall.fittedNotice(model.chain, amount: Fmt.crypto(fitted, decimals: sell.decimals, symbol: sell.symbol, style: .full))
-        // c-213: o valor novo muda `quoteKey`, e a busca que ele dispara apagava o aviso na hora (o dono via o valor descer sem
-        // explicacao). O aviso fica enquanto o pedido for este.
-        fittedFor = fittedRequestKey
+        refittedThisTap = true
+        reviewAfterRefit = true
     }
 
-    /// O pedido da ordem limite como o dono o ve: carteira, rede, par, valor, preco e modo. A tolerancia fica de fora (ela muda
-    /// com a cotacao do dia, sem o dono mexer em nada).
-    private var fittedRequestKey: String {
-        "\(session.selectedWallet?.id.uuidString ?? "")|\(model.chain.id)|\(model.sell?.id ?? "")|\(model.buy?.id ?? "")|"
-            + "\(model.amountText)|\(model.targetPriceText)|\(mode == .now)"
-    }
-
-    /// A busca da cotacao apaga o erro do plano de antes (o pedido mudou); o aviso do "Max" que desceu o valor (`fitNotice`, o
-    /// seu proprio estado, c-221: decidido pelo tipo e nao pelo texto, que leva o valor) fica enquanto o pedido e o mesmo em que
-    /// ele foi posto (c-213: a busca que o proprio valor novo dispara).
-    nonisolated static func refreshKeepsFitNotice(request: String, fittedFor: String?) -> Bool {
-        fittedFor == request
+    /// c-222: a revisao fechada pela descida do "Max" abre de novo, com o valor novo, quando terminar de fechar.
+    private func reviewAgainIfRefitted() {
+        guard reviewAfterRefit else { return }
+        reviewAfterRefit = false
+        startReview(automatic: true)
     }
 
     private func flip() {
@@ -2323,10 +2320,6 @@ struct TradeView: View {
 
     private func refreshQuote() async {
         model.planError = nil
-        if !Self.refreshKeepsFitNotice(request: fittedRequestKey, fittedFor: fittedFor) {
-            fitNotice = nil
-            fittedFor = nil
-        }
         guard mode == .now, let engine, let wallet = session.selectedWallet, wallet.trades(on: model.chain),
               let sell = model.sell, let buy = model.buy, let account = wallet.account(model.chain) else {
             model.quote = nil
@@ -2535,6 +2528,8 @@ struct AmountBox: View {
     /// "Recalculando" embaixo.
     var recalculating: Bool = false
     var placeholder: String = "0"
+    /// c-222: uma linha curta embaixo do valor, no mesmo estilo apagado do "≈ R$" (o "Max" da ordem limite ja sem a taxa).
+    var note: String? = nil
     /// So uma caixa por tela poe o "Pronto" no teclado: o botao fecha qualquer campo, e
     /// dois apareceriam lado a lado.
     var keyboardDone: Bool = true
@@ -2671,6 +2666,10 @@ struct AmountBox: View {
                     .accessibilityLabel(Text(sliderOpen ? "Fechar a porcentagem do saldo" : "Escolher a porcentagem do saldo"))
                     .accessibilityIdentifier("porcentagem-" + title)
                 }
+            }
+            if let note {
+                Text(note).typeStyle(.note).foregroundStyle(Palette.inkSoft).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("valor-nota-" + title)
             }
             if let onFraction, sliderOpen {
                 HStack(spacing: Space.sm) {

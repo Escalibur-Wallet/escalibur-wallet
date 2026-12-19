@@ -434,29 +434,26 @@ struct UnsureBoundTests {
         let sol = F.sol
         let swap = record(.solana, hash: "a", bound: bound(170), asset: sol, bought: sol)
         let send = record(.solana, hash: "b", bound: bound(50), asset: sol)
-        // (b) Na troca, com uma troca sem resposta.
+        // (b) Na troca, com uma troca sem resposta (c-222: o tom calmo, com quanto ainda leva).
         #expect(UnsureWarningText.text([swap], action: .swap, now: now)
-            == "Uma troca anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de 3 minutos. Se você trocar de novo agora, as duas podem ser executadas.")
+            == "A sua troca anterior ainda não foi confirmada pela rede (leva cerca de 3 minutos). Se você trocar de novo agora, as duas podem ser feitas.")
         #expect(UnsureWarningText.text([record(.solana, hash: "e", bound: bound(30), asset: sol, bought: sol)], action: .swap, now: now)
-            == "Uma troca anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de 1 minuto. Se você trocar de novo agora, as duas podem ser executadas.")
+            == "A sua troca anterior ainda não foi confirmada pela rede (leva cerca de 1 minuto). Se você trocar de novo agora, as duas podem ser feitas.")
         // Na troca, com um envio sem resposta.
-        #expect(UnsureWarningText.text([send], action: .swap, now: now)
-            == "Um envio anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de 1 minuto. Se você trocar agora, o envio e a troca podem ser executados.")
-        #expect(UnsureWarningText.text([record(.solana, hash: "f", bound: bound(400), asset: sol)], action: .swap, now: now)
-            == "Um envio anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de 7 minutos. Se você trocar agora, o envio e a troca podem ser executados.")
+        let sendOnSwap = "O seu envio anterior ainda não foi confirmado pela rede. Se você trocar agora, o envio e a troca podem ser feitos."
+        #expect(UnsureWarningText.text([send], action: .swap, now: now) == sendOnSwap)
+        #expect(UnsureWarningText.text([record(.solana, hash: "f", bound: bound(400), asset: sol)], action: .swap, now: now) == sendOnSwap)
         // A estimativa passou: sem numero.
-        #expect(UnsureWarningText.text([swap], action: .swap, now: now.addingTimeInterval(600))
-            == "Uma troca anterior desta conta ficou sem resposta da rede. O app ainda está conferindo se ela entrou. Se você trocar de novo agora, as duas podem ser executadas.")
-        #expect(UnsureWarningText.text([send], action: .swap, now: now.addingTimeInterval(600))
-            == "Um envio anterior desta conta ficou sem resposta da rede. O app ainda está conferindo se ele entrou. Se você trocar agora, o envio e a troca podem ser executados.")
+        let swapPlain = "A sua troca anterior ainda não foi confirmada pela rede. Se você trocar de novo agora, as duas podem ser feitas."
+        #expect(UnsureWarningText.text([swap], action: .swap, now: now.addingTimeInterval(600)) == swapPlain)
+        #expect(UnsureWarningText.text([send], action: .swap, now: now.addingTimeInterval(600)) == sendOnSwap)
         // Sem prazo gravado: o mesmo, sem o tempo.
-        #expect(UnsureWarningText.text([record(.solana, hash: "g", bound: nil, asset: sol, bought: sol)], action: .swap, now: now)
-            == "Uma troca anterior desta conta ficou sem resposta da rede. Se você trocar de novo agora, as duas podem ser executadas.")
+        #expect(UnsureWarningText.text([record(.solana, hash: "g", bound: nil, asset: sol, bought: sol)], action: .swap, now: now) == swapPlain)
         // A troca e o envio juntos: o da troca, com o prazo mais longo.
-        #expect(UnsureWarningText.text([swap, send], action: .swap, now: now)?.contains("cerca de 3 minutos. Se você trocar de novo agora") == true)
+        #expect(UnsureWarningText.text([swap, send], action: .swap, now: now)?.contains("(leva cerca de 3 minutos). Se você trocar de novo agora") == true)
         // No envio, so a troca sem resposta avisa (o envio sem resposta segura o envio, com o texto dele).
         #expect(UnsureWarningText.text([swap, send], action: .send, now: now)
-            == "Uma troca anterior desta conta ficou sem resposta da rede e ainda pode entrar por cerca de 3 minutos. Se você enviar agora, a troca e o envio podem ser executados.")
+            == "A sua troca anterior ainda não foi confirmada pela rede. Se você enviar agora, a troca e o envio podem ser feitos.")
         #expect(UnsureWarningText.text([send], action: .send, now: now) == nil)
         #expect(UnsureWarningText.text([], action: .swap, now: now) == nil)
         // O aviso nao e texto de bloqueio: a tela nunca o trata como motivo.
@@ -507,9 +504,10 @@ struct UnsureBoundTests {
 struct EVMQueueWarningTextTests {
     @Test("O texto por caso: nao vista primeiro; o mesmo ativo; a moeda da rede; nada")
     func texts() {
-        #expect(EVMQueueWarningText.text(unseen: true, inFlight: ("USDC", false))?.hasPrefix("Uma transação anterior desta conta ainda não apareceu na rede.") == true)
+        #expect(EVMQueueWarningText.text(unseen: true, inFlight: ("USDC", false))
+            == "Uma transação anterior desta conta ainda não chegou à rede. Se você trocar agora, esta troca espera por ela: pode demorar, não sair ou sair mais tarde, com o mínimo a receber garantido.")
         #expect(EVMQueueWarningText.text(unseen: false, inFlight: ("USDC", false))
-            == "Uma transação anterior desta conta com USDC ainda não confirmou. Se você trocar agora, esta troca pode falhar na rede e ainda assim cobrar a taxa.")
+            == "Uma transação anterior desta conta com USDC ainda não foi confirmada. Se você trocar agora, esta troca pode falhar e a taxa é cobrada mesmo assim.")
         #expect(EVMQueueWarningText.text(unseen: false, inFlight: ("ETH", true))?.contains("ainda vai gastar ETH, pelo menos a taxa") == true)
         #expect(EVMQueueWarningText.text(unseen: false, inFlight: nil) == nil)
     }
@@ -549,7 +547,7 @@ struct StuckSwapTests {
         let list = StuckSwaps.adding([marker, marker], to: nil, now: now)
         #expect(list?.count == 1)
         #expect(StuckSwaps.warning(list, wallet: wallet, chainID: "ethereum", address: "0xabc", now: now.addingTimeInterval(60))
-            == "Uma troca antiga desta conta ficou presa e ainda pode ser executada quando a próxima transação sair, garantindo só o mínimo a receber dela.")
+            == "Uma troca antiga desta conta ainda pode ser feita quando a próxima transação sair, com o mínimo a receber dela garantido.")
         #expect(StuckSwaps.warning(list, wallet: wallet, chainID: "base", address: "0xabc", now: now) == nil)
         #expect(StuckSwaps.warning(list, wallet: wallet, chainID: "ethereum", address: "0xabc", now: now.addingTimeInterval(StuckSwaps.window + 1)) == nil)
         #expect(StuckSwaps.removing(["0x06"], from: list, now: now) == nil)
