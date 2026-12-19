@@ -1448,6 +1448,8 @@ struct TradeView: View {
         let started = ContinuousClock.now
         while !Task.isCancelled, model.planError == shown {
             let elapsed = ContinuousClock.now - started
+            // c-215: por ate uma hora (como no Android); o aviso fica, e a proxima tentativa confere de novo.
+            guard elapsed < .seconds(UnsureBlockText.watchLimit) else { return }
             try? await Task.sleep(for: .seconds(QueueWatchPace.seconds(elapsed: TimeInterval(elapsed.components.seconds))))
             guard !Task.isCancelled, reviewing == nil else { continue }
             guard model.chain.id == chain.id, session.selectedWallet?.id == wallet else { return }

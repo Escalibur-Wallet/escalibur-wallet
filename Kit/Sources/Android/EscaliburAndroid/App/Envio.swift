@@ -102,6 +102,8 @@ final class Envio: @unchecked Sendable {
     /// c-214: o aviso na tela e o do envio ou da troca sem resposta (`EnviosSemResposta`). Vai junto com `filaBloqueada`, para a
     /// tela seguir chamando `conferirFila`, que poda tambem o registro sem resposta e troca ou apaga este aviso.
     private var semRespostaBloqueada = false
+    /// c-215: desde quando a tela confere o aviso do envio sem resposta; passada a `UnsureBlockText.watchLimit`, para.
+    private var semRespostaDesde: ContinuousClock.Instant?
     /// Sobe a cada validacao: a tela zera os campos dos desafios junto com o nucleo.
     private var rodadaDoDesafio = 0
     /// Quando a leitura desta rede comecou: o teto da espera da revisao conta daqui, e nao de cada toque.
@@ -1231,6 +1233,16 @@ final class Envio: @unchecked Sendable {
         }) else { return }
         guard Sessao.shared.fase == .unlocked, Sessao.shared.metadata.selectedWalletID == wallet.id else { return }
         if semResposta, let mostrado = trava.withLock({ erro }), UnsureBlockText.isBlockText(mostrado) {
+            // c-215: a tela esquecida aberta para de perguntar depois de uma hora; o aviso fica, e o proximo "Continuar" confere.
+            let desde = trava.withLock { semRespostaDesde } ?? .now
+            if ContinuousClock.now - desde > .seconds(UnsureBlockText.watchLimit) {
+                trava.withLock {
+                    semRespostaBloqueada = false
+                    filaBloqueada = false
+                }
+                avisar()
+                return
+            }
             await EnviosSemResposta.podar(carteira: wallet.id, rede: rede, endereco: conta.address)
             let agora = EnviosSemResposta.motivoDoBloqueio(carteira: wallet.id, rede: rede, endereco: conta.address)
             trava.withLock {
@@ -1280,6 +1292,7 @@ final class Envio: @unchecked Sendable {
             erro = motivo
             if etapa == .valor {
                 semRespostaBloqueada = true
+                semRespostaDesde = .now
                 filaBloqueada = true
             }
         }

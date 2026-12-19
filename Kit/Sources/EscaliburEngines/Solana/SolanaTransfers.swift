@@ -83,7 +83,7 @@ enum SolanaTransfers {
     /// c-214: o registro gravado com o prazo da transacao (`UnsureBound`, a ultima altura do blockhash, o blockhash e o slot em
     /// que ele foi lido) leva a mesma prova do livro, tambem depois de o app reabrir e tambem para os bytes que nunca tiveram
     /// resposta (o livro so guarda a transmissao aceita): vencido com prova, "falhou, nada foi debitado", e a conta solta em
-    /// cerca de um minuto e meio. Sem a prova inteira (o prazo ainda aberto, um dono sem responder), o caminho de antes, pelo
+    /// cerca de dois minutos e meio. Sem a prova inteira (o prazo ainda aberto, um dono sem responder), o caminho de antes, pelo
     /// historico de todos os donos.
     static func lookup(
         _ id: String, network: any SolanaEngineNetwork, book: SolanaTransferBook, recorded: SolanaDeadline? = nil, now: Date = .now
@@ -111,8 +111,9 @@ enum SolanaTransfers {
     }
 
     /// Da hora do plano ate a conta soltar, pelo relogio do aparelho, so para o texto da tela: o blockhash vale 150 blocos (de
-    /// 32 a 60 s), a prova espera mais 150 na altura finalizada e o piso de um minuto.
-    static let expectedRelease: TimeInterval = 120
+    /// 32 a 60 s), a prova espera mais 150 na altura finalizada e o estado finalizado anda uns 32 blocos atras: de 2 a 2,5
+    /// minutos (c-215: eram 120 s, e o "cerca de N minutos" da tela nunca pode dizer menos que a espera de verdade).
+    static let expectedRelease: TimeInterval = 150
 
     /// O prefixo do `UnsureSend.context` do envio da Escalibur Cold: o valor do nonce duravel que a transacao usa (base58).
     static let noncePrefix = "nonce:"
@@ -185,7 +186,9 @@ enum SolanaTransfers {
 
     /// A mesma prova, com o prazo do livro ou o gravado no registro sem resposta (`deadline(_:)`). O piso de tempo conta nos
     /// dois sentidos do relogio do aparelho: ele so atrasa o "venceu", e o relogio que andou para tras nao segura a conta por
-    /// horas (o resto da prova e todo da rede).
+    /// horas (o resto da prova e todo da rede). Com o valor absoluto, um salto do relogio, para qualquer lado, segura no
+    /// maximo dois pisos (2 minutos) a mais. O relogio monotonico (o tempo ligado) nao serve: o `knownSince` vai gravado
+    /// com o registro e precisa valer depois de o aparelho reiniciar.
     static func confirmation(
         _ id: String, deadline: SolanaDeadline?, searchHistory: Bool, network: any SolanaEngineNetwork, now: Date = .now,
         floor: TimeInterval = expiryFloor

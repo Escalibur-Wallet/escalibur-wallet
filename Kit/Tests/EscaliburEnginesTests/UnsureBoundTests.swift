@@ -61,6 +61,11 @@ struct UnsureBoundTests {
         #expect(bound.readSlot == 7)
         #expect(abs(bound.knownSince.timeIntervalSinceNow) < 60)
         #expect(bound.expectedBy == bound.knownSince.addingTimeInterval(SolanaTransfers.expectedRelease))
+        // c-215: a estimativa nunca diz menos que a espera de verdade (300 blocos e o estado finalizado, de 2 a 2,5 minutos).
+        #expect(SolanaTransfers.expectedRelease >= 150)
+        let unsure = record(.solana, hash: signed.id, bound: bound, asset: F.sol)
+        #expect(UnsureBlockText.text([unsure], now: bound.knownSince)?.contains("cerca de 3 minutos") == true)
+        #expect(UnsureBlockText.text([unsure], now: bound.knownSince.addingTimeInterval(100))?.contains("cerca de 1 minuto;") == true)
         // Bytes de outro plano (outro blockhash), ou nenhum: nada e gravado, e o registro segue a regra de antes.
         #expect(await engine.unsureBound(for: plan, signed: [], window: .immediate) == nil)
     }
@@ -134,19 +139,27 @@ struct UnsureBoundTests {
 
     // MARK: XRP Ledger
 
-    /// O `tx` de mentira: "nao achada, busca completa" so na pergunta com `max_ledger` igual a `expiredAt`; sem o prazo, ou
-    /// com outro, "nao achada" sem a busca completa. `split`: o clio responde sem a busca completa mesmo com o prazo.
-    static func xrpl(expiredAt: UInt32, split: Bool = false) throws -> FakeRPC {
+    /// O `tx` de mentira, como o rippled responde: "nao achada, busca completa" so quando o servidor ja validou todo o
+    /// intervalo perguntado (`max_ledger` ate `validatedLedger`); sem o prazo na pergunta, ou com ele ainda aberto, "nao
+    /// achada" sem a busca completa. `split`: o clio nunca completa a busca. `down`: o servidor desse host nao responde ao `tx`.
+    static func xrpl(validatedLedger: UInt32, split: Bool = false, down: String? = nil) throws -> FakeRPC {
         let fake = try N.fake()
         let expired = try EngineFixture.data("xrpl", "tx-nao-achado.json")
         let validated = try EngineFixture.data("xrpl", "tx-validado.json")
         let open = Data(#"{"result":{"error":"txnNotFound","searched_all":false,"status":"error"}}"#.utf8)
         fake.on("tx") { host, params in
+            if let down, host.hasPrefix(down) { throw URLError(.timedOut) }
             if params["transaction"] as? String == N.validatedTx { return validated }
             if split, host.hasPrefix("clio") { return open }
-            return (params["max_ledger"] as? Int) == Int(expiredAt) ? expired : open
+            guard let max = params["max_ledger"] as? Int else { return open }
+            return max <= Int(validatedLedger) ? expired : open
         }
         return fake
+    }
+
+    /// Tres donos (o piso do "todos dizem" e tres): o rippled, o clio e um segundo rippled.
+    static func threeOperators(_ fake: FakeRPC) -> XRPLReader {
+        XRPLReader(transport: fake, providers: N.providers + [EngineFixture.provider("segundo", "https://segundo.test")])
     }
 
     static let hashA = String(repeating: "AB", count: 32)
@@ -155,26 +168,53 @@ struct UnsureBoundTests {
         UnsureBound(kind: .xrplLedger, last: UInt64(last), knownSince: .now, expectedBy: .now.addingTimeInterval(90))
     }
 
-    @Test("XRP Ledger: o LastLedgerSequence da oferta vai para o registro; com ele a busca completa prova que nao entra mais")
+    static let xrplExpired = SendLookup.failed(reason: "O prazo venceu antes de a transação entrar num ledger. Nada foi debitado.")
+
+    @Test("XRP Ledger: o LastLedgerSequence da oferta vai para o registro; com ele a busca completa, dois ledgers alem, prova que nao entra mais")
     func xrplProof() async throws {
         let last = N.ledger
-        let engine = XRPLSendEngine(reader: N.reader(try Self.xrpl(expiredAt: last)))
         let unsure = record(.xrpl, hash: Self.hashA, bound: xrplBound(last), asset: .native(.xrpl))
-        // (2) Todos os donos dizem "nao achada" com a busca completa ate o prazo gravado: nao entra mais, e a conta solta.
+        // (2) Validados dois ledgers alem do prazo gravado, e todos os donos sem a transacao com a busca completa: nao entra
+        // mais, e a conta solta.
+        let engine = XRPLSendEngine(reader: N.reader(try Self.xrpl(validatedLedger: last + XRPLSendEngine.proofMargin)))
         let expired = await engine.lookup(unsure, chain: .xrpl)
-        #expect(expired == .failed(reason: "O prazo venceu antes de a transação entrar num ledger. Nada foi debitado."))
+        #expect(expired == Self.xrplExpired)
         guard case .dropped = UnsureSends.step(unsure, lookup: expired) else { Issue.record("deveria soltar"); return }
+        #expect(await XRPLSendEngine(reader: Self.threeOperators(try Self.xrpl(validatedLedger: last + 2))).lookup(unsure, chain: .xrpl)
+            == Self.xrplExpired)
         // (1) O registro de antes, sem prazo: a regra de antes ("nao conhece", 30 minutos depois da primeira resposta dessas).
         #expect(await engine.lookup(record(.xrpl, hash: Self.hashA, bound: nil, asset: .native(.xrpl)), chain: .xrpl) == .notFound)
-        // (1) O prazo ainda nao passou (a busca nao e completa): presa.
-        let early = XRPLSendEngine(reader: N.reader(try Self.xrpl(expiredAt: last + 1)))
-        #expect(await early.lookup(unsure, chain: .xrpl) == .notFound)
-        // (1) Um dono diz que nao entra mais, o outro ainda nao: nem "falhou", nem "a rede conhece" (que soltaria a conta).
-        let split = XRPLSendEngine(reader: N.reader(try Self.xrpl(expiredAt: last, split: true)))
-        #expect(await split.lookup(unsure, chain: .xrpl) == .noAnswer)
+        // (1) c-215: o ledger validado no prazo, ou um so alem dele: ainda sem a folga, presa ("nao conhece", nunca "falhou").
+        for validated in [last, last + 1] {
+            let early = XRPLSendEngine(reader: N.reader(try Self.xrpl(validatedLedger: validated)))
+            #expect(await early.lookup(unsure, chain: .xrpl) == .notFound)
+        }
+        // (1) Um dono diz que nao entra mais, o outro ainda nao: nem "falhou", nem "a rede conhece" (que soltaria a conta). c-215:
+        // a regra de antes ("nao conhece", os 30 minutos), e nao "sem resposta" para sempre.
+        let split = XRPLSendEngine(reader: N.reader(try Self.xrpl(validatedLedger: last + 2, split: true)))
+        let disagreeing = await split.lookup(unsure, chain: .xrpl)
+        #expect(disagreeing == .notFound)
+        guard case .keep(let held) = UnsureSends.step(unsure, lookup: disagreeing) else { Issue.record("saiu sem prova"); return }
+        #expect(UnsureSends.blocks(held) && held.unseenSince != nil)
         // (3) Validada: envio feito.
         let landed = record(.xrpl, hash: N.validatedTx, bound: xrplBound(last), asset: .native(.xrpl))
         #expect(await engine.lookup(landed, chain: .xrpl) == .confirmed)
+    }
+
+    @Test("XRP Ledger: um dono fora do ar depois do prazo nao segura a conta para sempre: a regra de antes comeca a contar")
+    func xrplOperatorDown() async throws {
+        let last = N.ledger
+        let unsure = record(.xrpl, hash: Self.hashA, bound: xrplBound(last), asset: .native(.xrpl))
+        // c-215: o prazo passou, os dois que respondem dizem que nao entra mais, mas o terceiro dono nao responde: sem o "todos
+        // dizem" nao ha prova, e a pergunta sem o prazo diz "nao conhece". O relogio dos 30 minutos comeca; nada sai antes dele.
+        let engine = XRPLSendEngine(reader: Self.threeOperators(try Self.xrpl(validatedLedger: last + 2, down: "segundo")))
+        let answer = await engine.lookup(unsure, chain: .xrpl)
+        #expect(answer == .notFound)
+        guard case .keep(let held) = UnsureSends.step(unsure, lookup: answer) else { Issue.record("saiu sem prova"); return }
+        #expect(UnsureSends.blocks(held) && held.unseenSince != nil)
+        // Ninguem responde: sem resposta, como antes (nada muda).
+        let silent = XRPLSendEngine(reader: N.reader(try Self.xrpl(validatedLedger: last + 2, down: "")))
+        #expect(await silent.lookup(unsure, chain: .xrpl) == .noAnswer)
     }
 
     @Test("XRP Ledger: o prazo gravado e o LastLedgerSequence dos bytes da ultima transacao assinada")
@@ -187,10 +227,10 @@ struct UnsureBoundTests {
         let signed = try XRPLTestNetwork.signed(transaction)
         let bound = try #require(await engine.unsureBound(for: plan, signed: [signed], window: .immediate))
         #expect(bound.kind == .xrplLedger && bound.last == UInt64(transaction.lastLedgerSequence))
-        #expect(bound.expectedBy == plan.createdAt.addingTimeInterval(20 * 4 + 15))
+        #expect(bound.expectedBy == plan.createdAt.addingTimeInterval((20 + 2) * 4 + 15))
         // Na fria, os 150 ledgers dela.
         let cold = try #require(await engine.unsureBound(for: plan, signed: [signed], window: .coldDevice))
-        #expect(cold.expectedBy == plan.createdAt.addingTimeInterval(150 * 4 + 15))
+        #expect(cold.expectedBy == plan.createdAt.addingTimeInterval((150 + 2) * 4 + 15))
     }
 
     // MARK: Stellar
@@ -234,9 +274,14 @@ struct UnsureBoundTests {
         let down = try Self.stellarNetwork()
         down.on("horizon-b.test/transactions/\(Self.stellarHash)", status: 503)
         #expect(await StellarSendEngine(reader: S.reader(down)).lookup(gone, chain: .stellar) == .noAnswer)
+        // c-215: a pagina de ledgers fora do ar numa Horizon, e as duas sem a transacao: sem a prova do fechamento, a regra de
+        // antes ("nao conhece", os 30 minutos), e nao "sem resposta" enquanto a pagina nao voltar.
         let noClock = try Self.stellarNetwork()
         noClock.on("horizon-b.test/ledgers", status: 503)
-        #expect(await StellarSendEngine(reader: S.reader(noClock)).lookup(gone, chain: .stellar) == .noAnswer)
+        let fallback = await StellarSendEngine(reader: S.reader(noClock)).lookup(gone, chain: .stellar)
+        #expect(fallback == .notFound)
+        guard case .keep(let held) = UnsureSends.step(gone, lookup: fallback) else { Issue.record("saiu sem prova"); return }
+        #expect(UnsureSends.blocks(held) && held.unseenSince != nil)
         // (3) No ledger, mesmo com o prazo passado: envio feito.
         let landed = record(.stellar, hash: Self.knownStellarTx, bound: stellarBound(Self.ledgerClosed - 1_000), asset: .native(.stellar))
         #expect(await engine.lookup(landed, chain: .stellar) == .confirmed)

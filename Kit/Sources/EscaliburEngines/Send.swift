@@ -710,6 +710,10 @@ public enum UnsureSends {
 /// quando a rede confirmar ou o prazo passar. O registro sem prazo (os de antes, as outras redes) segue com o texto de antes,
 /// que e o que vale para ele.
 public enum UnsureBlockText {
+    /// c-215: por quanto tempo a tela confere sozinha com o aviso aberto (no ritmo do `QueueWatchPace`). Depois disso o aviso
+    /// fica, e a proxima tentativa do dono confere de novo: a tela esquecida aberta nao pergunta a rede para sempre.
+    public static let watchLimit: TimeInterval = 3_600
+
     /// A primeira frase, a mesma em todo texto deste bloqueio: a tela reconhece o aviso por ela (`isBlockText`).
     static var swapLead: String { kitText("Uma troca anterior desta conta ficou sem resposta da rede.") }
     static var sendLead: String { kitText("Um envio anterior desta conta ficou sem resposta da rede.") }

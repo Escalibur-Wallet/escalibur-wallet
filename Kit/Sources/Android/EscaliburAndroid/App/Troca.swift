@@ -2222,7 +2222,7 @@ final class Troca: @unchecked Sendable {
         Task { [weak self] in
             var mostrado = mostrado
             let inicio = Date()
-            while Date().timeIntervalSince(inicio) < 3_600 {
+            while Date().timeIntervalSince(inicio) < UnsureBlockText.watchLimit {
                 let segundos = QueueWatchPace.seconds(elapsed: Date().timeIntervalSince(inicio))
                 try? await Task.sleep(nanoseconds: UInt64(segundos) * 1_000_000_000)
                 guard let self, Sessao.shared.aindaNa(vez), self.trava.withLock({ self.etapa == .formulario && self.erroDoPlano == mostrado })

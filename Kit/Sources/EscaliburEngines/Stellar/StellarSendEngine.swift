@@ -175,10 +175,13 @@ struct StellarSendEngine: SendEngine {
     /// depois do `maxTime` mais a folga (`absentMargin`): nenhum ledger que podia levar a transacao a tem, e nenhum seguinte a
     /// aceita. "Falhou, nada foi debitado", e a conta solta uns 3,5 minutos depois do plano (180 s de validade e a folga), e
     /// nao 30 minutos depois. A hora e a da rede, nunca a do aparelho. Sem essa prova, o de antes.
+    ///
+    /// c-215: a leitura com o ledger que falha (a pagina de ledgers fora do ar numa Horizon, a hora ilegivel) cai na pergunta
+    /// de antes, so pela transacao: "nao conhece" comeca os 30 minutos, em vez de "sem resposta", que segurava a conta
+    /// enquanto a pagina de ledgers nao voltasse.
     func lookup(_ send: UnsureSend, chain: Chain) async -> SendLookup {
         guard chain == .stellar else { return .noAnswer }
-        if let bound = send.bound, bound.kind == .stellarCloseTime {
-            guard let reading = try? await reader.statusAfterClose(hash: send.hash) else { return .noAnswer }
+        if let bound = send.bound, bound.kind == .stellarCloseTime, let reading = try? await reader.statusAfterClose(hash: send.hash) {
             if case .notFound = reading.status, Self.closedPast(reading.closedAt, maxTime: bound.last) {
                 return .failed(reason: Self.expiredText)
             }

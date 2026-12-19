@@ -1905,6 +1905,12 @@ struct SendStages: View {
         let started = ContinuousClock.now
         while !Task.isCancelled, model.unsureBlocked {
             let elapsed = ContinuousClock.now - started
+            // c-215: a tela esquecida aberta para de perguntar depois de uma hora (como no Android); o aviso fica, e o proximo
+            // "Continuar" confere de novo.
+            guard elapsed < .seconds(UnsureBlockText.watchLimit) else {
+                model.unsureBlocked = false
+                return
+            }
             try? await Task.sleep(for: .seconds(QueueWatchPace.seconds(elapsed: TimeInterval(elapsed.components.seconds))))
             guard !Task.isCancelled else { return }
             guard model.stage == .amount, let chain = model.chain, let account = model.account else {

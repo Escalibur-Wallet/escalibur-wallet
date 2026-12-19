@@ -199,20 +199,30 @@ struct XRPLSendEngine: SendEngine {
     /// prazo gravado com o registro antes de os bytes sairem (`UnsureBound`): com ele, o `tx` de todos os donos com a busca
     /// completa ate esse ledger e sem a transacao prova que ela nao entra mais, e o registro sai uns 80 s depois do plano (na
     /// fria, depois dos 150 ou 300 ledgers dela), e nao 30 minutos depois.
+    ///
+    /// c-215: a busca completa vai ate `proofMargin` ledgers alem do prazo (a busca so e completa com esses ledgers ja
+    /// validados no servidor). Sem a prova (um dono fora do ar, no banco do disjuntor ou discordando, ou "pendente", que com o
+    /// prazo na pergunta tambem e um servidor dizendo "nao entra mais" e o outro ainda nao), a pergunta sem o prazo, a regra de
+    /// antes: "nao conhece" comeca os 30 minutos, e a conta nao fica presa enquanto um dono estiver fora do ar. Essa pergunta
+    /// separa a transacao vista (na fila de um servidor, ou validada) da que ninguem conhece; nada sai antes da regra de antes.
     func lookup(_ send: UnsureSend, chain: Chain) async -> SendLookup {
         guard chain == .xrpl else { return .noAnswer }
         let recorded = send.bound.flatMap { $0.kind == .xrplLedger ? UInt32(exactly: $0.last) : nil }
-        let last = XRPLSubmissions.lastLedger.recall(send.hash.uppercased()) ?? recorded
-        guard var answer = try? await reader.status(of: send.hash, lastLedgerSequence: last) else { return .noAnswer }
-        if case .pending = answer, last != nil {
-            // Com o prazo na pergunta, "pendente" tambem e um servidor dizendo "nao entra mais" (a busca completa) e o outro
-            // ainda nao: isso nao e "a rede conhece", que soltaria a conta sem prova. A pergunta sem o prazo separa a transacao
-            // vista (na fila de um servidor, ou validada) dessa discordancia, que fica sem resposta.
-            guard let plain = try? await reader.status(of: send.hash) else { return .noAnswer }
-            if case .notFound = plain { return .noAnswer }
-            answer = plain
+        if let last = XRPLSubmissions.lastLedger.recall(send.hash.uppercased()) ?? recorded,
+           case let (proofLedger, overflow) = last.addingReportingOverflow(Self.proofMargin), !overflow,
+           let bounded = try? await reader.status(of: send.hash, lastLedgerSequence: proofLedger) {
+            if case .pending = bounded {} else { return Self.unsureLookup(bounded) }
         }
-        return SendLookup(answer) { reason in
+        guard let plain = try? await reader.status(of: send.hash) else { return .noAnswer }
+        return Self.unsureLookup(plain)
+    }
+
+    /// Ledgers validados alem do `LastLedgerSequence` antes de aceitar "nao entra mais" (a Solana espera 150 blocos, a
+    /// Stellar 30 s): um servidor que acabou de validar o ultimo ledger do prazo ainda nao e prova folgada.
+    static let proofMargin: UInt32 = 2
+
+    private static func unsureLookup(_ answer: TransactionStatus) -> SendLookup {
+        SendLookup(answer) { reason in
             if case .failed(let text) = Self.transfer(.failed(reason: reason)) { return text }
             return reason
         }
@@ -224,7 +234,7 @@ struct XRPLSendEngine: SendEngine {
         guard plan.chain == .xrpl, let transaction = signed.last, let last = XRPLEngineSupport.lastLedgerSequence(transaction.raw) else { return nil }
         let ledgers = XRPLPlanner.validityLedgers(window, requests: plan.transactions.count)
         return UnsureBound(kind: .xrplLedger, last: UInt64(last), knownSince: Date(),
-                           expectedBy: plan.createdAt.addingTimeInterval(TimeInterval(ledgers) * Self.secondsPerLedger + Self.proofSlack))
+                           expectedBy: plan.createdAt.addingTimeInterval(TimeInterval(ledgers + Self.proofMargin) * Self.secondsPerLedger + Self.proofSlack))
     }
 
     /// Para a estimativa da tela: um ledger fecha a cada 3,5 a 4 s, e a busca completa ate o prazo chega uns segundos depois.
