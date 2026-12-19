@@ -159,6 +159,12 @@ struct TradeReviewFlow: View {
     /// O conteudo da revisao: muda so quando o plano renovado antes de vencer traz outra revisao, e entao a leitura do contrato
     /// comeca de novo, como numa remontagem. O renovado com a mesma revisao nao muda isto, e os aceites ficam.
     @State private var reviewEpoch = 0
+    /// Auditoria de 19/12/2026, M2 (como o Android, `ordemIgualAberta`): quando foi criada a ordem aberta igual a esta ordem
+    /// limite nova, pela lista lida depois de montar; a marca de que o dono quer outra igual mesmo assim; e a lista que nao
+    /// respondeu a tempo (a revisao diz que nao deu para conferir, em vez de calar).
+    @State private var equalOpenAt: Date?
+    @State private var acceptEqual = false
+    @State private var equalUnchecked = false
     /// Quanto depois de montado o plano da ordem limite e renovado em silencio (o prazo dele e `SigningPlan.lifetime`, 60 s).
     static let quietRefreshAfter: TimeInterval = SigningPlan.lifetime - 10
 
@@ -234,11 +240,12 @@ struct TradeReviewFlow: View {
     /// EVM (`UnsureSends.swap`) e espera por ele.
     private var isSwap: Bool { if case .swap = kind { return true }; return false }
 
-    /// O X da barra: fecha como "Concluir" (o formulario volta limpo) depois de algo ter saido. A troca sem resposta tambem, como
-    /// o "Fechar e acompanhar na Atividade" e o "Fechar" do Android (caca de bugs de 19/12/2026): antes o X deixava o valor, a
-    /// cotacao e os aceites no formulario, e "Revisar troca" montava e assinava outra por cima da primeira.
-    nonisolated static func closeCompletes(stage: Stage, swap: Bool, cancelled: Bool) -> Bool {
-        stage == .done || cancelled || (swap && stage == .unsure)
+    /// O X da barra: fecha como "Concluir" (o formulario volta limpo) depois de algo ter saido. Tudo o que ficou sem resposta
+    /// tambem (a troca, a ordem limite, o cancelamento), como o "Fechar e acompanhar na Atividade" e o "Fechar" do Android (caca
+    /// de bugs de 19/12/2026; a ordem limite pela auditoria de 19/12/2026, M2): antes o X deixava o valor, a cotacao e os aceites
+    /// no formulario, e o dono montava e assinava outra por cima da primeira.
+    nonisolated static func closeCompletes(stage: Stage, cancelled: Bool) -> Bool {
+        stage == .done || stage == .unsure || cancelled
     }
     /// Cancelar uma ordem: nada e vendido nem recebido.
     private var isCancel: Bool {
@@ -331,7 +338,7 @@ struct TradeReviewFlow: View {
                         Button {
                             // A antiga ja foi cancelada e a nova ainda nao saiu: fechar agora deixa o dono sem ordem no mercado.
                             if editPending, stage == .planning || stage == .review || stage == .waitingCancel { askingToLeave = true } else {
-                                onClose(Self.closeCompletes(stage: stage, swap: isSwap, cancelled: cancelled))
+                                onClose(Self.closeCompletes(stage: stage, cancelled: cancelled))
                             }
                         } label: {
                             Image(systemName: "xmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.inkSoft)
@@ -524,6 +531,21 @@ struct TradeReviewFlow: View {
                             .padding(.top, Space.md)
                             .accessibilityIdentifier("aceite-ordem-nas-duas")
                     }
+                    // M2 (19/12/2026), como o Android: a ordem igual a uma aberta criada ha poucos minutos (a tentativa sem resposta
+                    // que entrou no livro) e dita antes de assinar, e o dono marca que quer outra para seguir.
+                    if isLimit, let equalOpenAt {
+                        Banner(kind: .risk, title: Self.equalOpenText(equalOpenAt),
+                               message: String(localized: "Confira em Ordens abertas. Criar de novo deixa duas ordens iguais, e as duas podem executar."))
+                            .padding(.top, Space.md)
+                            .accessibilityIdentifier("aviso-ordem-igual")
+                        ConsentCheckbox(checked: $acceptEqual, text: String(localized: "Criar outra ordem igual mesmo assim"),
+                                        surface: Palette.rail, radius: Radius.track, inset: Space.sm)
+                            .padding(.top, Space.sm)
+                            .accessibilityIdentifier("aceite-ordem-igual")
+                    } else if isLimit, equalUnchecked {
+                        Banner(kind: .neutral, title: String(localized: "Não deu para conferir se você já tem uma ordem igual aberta."))
+                            .padding(.top, Space.md)
+                    }
                     // Na ordem limite, o aviso das duas assinaturas sai (pedido do dono, 17/10/2026).
                     if !isLimit, plan.review.transactionCount > 1 {
                         Banner(kind: .neutral, title: String(localized: "Você vai assinar \(plan.review.transactionCount) transações de uma vez"),
@@ -564,7 +586,7 @@ struct TradeReviewFlow: View {
                 }
                 PrimaryButton(title: signsOnCold ? String(localized: "Continuar na Escalibur Cold")
                                 : text(swap: String(localized: "Confirmar troca"), limit: String(localized: "Criar ordem limite"), cancel: String(localized: "Cancelar a ordem")),
-                              enabled: (plan.map { closedReason($0) == nil } ?? true) && !contractBlocks && !acknowledgementBlocks && !checkingEarlier,
+                              enabled: (plan.map { closedReason($0) == nil } ?? true) && !contractBlocks && !acknowledgementBlocks && !equalBlocks && !checkingEarlier,
                               loading: (readsContract && TradeContractReading.waits(contractCard)) || checkingEarlier,
                               // Risco alto aceito: laca branca, nunca lima (tela com risco alto nao tem lima).
                               light: readsContract && contractCard?.riskConsent != nil) {
@@ -877,6 +899,9 @@ struct TradeReviewFlow: View {
         acknowledged = false
         riskAccepted = false
         contractCard = nil
+        equalOpenAt = nil
+        acceptEqual = false
+        equalUnchecked = false
         stage = .planning
         // Item 2 (auditoria de 17/12/2026): a etapa 2 da edicao so com a carteira da ordem aberta (tambem no "Tentar de novo").
         if cancelled, item.cancelFirst != nil, stopForEditWallet() { return }
@@ -948,6 +973,13 @@ struct TradeReviewFlow: View {
                 request.acceptedPriceImpactBps = r.acceptedPriceImpactBps
                 built = try await engine.plan(request, quote: quote)
             case .limit(let r):
+                // M2 (19/12/2026): a ordem limite nova (nem a gemea, nem a edicao ou a renovacao, nem a retomada) confere a ordem
+                // aberta igual. A leitura das ordens comeca ja, junto com o plano, e vale so a que terminar depois daqui.
+                let equalFrom: Date? = r.twinOf == nil && item.cancelFirst == nil && item.resumeFrom == nil && !cancelled ? Date() : nil
+                if equalFrom != nil {
+                    let session = self.session
+                    Task { await OpenOrdersBook.shared.readIfNeeded(wallet: wallet, session: session, force: true) }
+                }
                 // Editando, depois do cancelamento confirmado: a ordem antiga sai da soma das abertas.
                 // Na fria, o XRP Ledger e a Stellar gravam o prazo da fria na transacao (a revisao no aparelho leva minutos).
                 // Renovando as gemeas: a da 1inch antiga tem de estar cancelada na rede antes da nova (o mesmo do Android).
@@ -1020,6 +1052,7 @@ struct TradeReviewFlow: View {
                 #endif
                 built = try await engine.planLimitOrder(request)
                 if walletLeft() { return }
+                if let equalFrom { (equalOpenAt, equalUnchecked) = await equalOpenOrder(r, wallet: wallet.id, readFrom: equalFrom) }
             case .cancel(let order, let via):
                 // Antes de cancelar a antiga: os livros negociam o par da ordem nova, no livro pedido? Sem isso, a antiga saia
                 // cancelada e a nova era recusada na etapa 2 (a CoW que nao negocia o token), e o dono ficava sem ordem
@@ -1201,6 +1234,27 @@ struct TradeReviewFlow: View {
 
     private var contractBlocks: Bool { readsContract && TradeContractReading.blocks(contractCard, accepted: riskAccepted) }
     private var acknowledgementBlocks: Bool { requiredAcknowledgement != nil && !acknowledged }
+    private var equalBlocks: Bool { equalOpenAt != nil && !acceptEqual }
+
+    /// "Você já tem uma ordem igual aberta, criada há N min." (o mesmo texto do Android), N pelo menos 1.
+    static func equalOpenText(_ createdAt: Date, now: Date = Date()) -> String {
+        let minutes = Swift.max(1, Int(now.timeIntervalSince(createdAt) / 60))
+        return String(localized: "Você já tem uma ordem igual aberta, criada há \(minutes) min.")
+    }
+
+    /// M2 (19/12/2026): espera a leitura das ordens que `makePlan` pediu ao comecar (`readFrom`) ate `LimitEqualOrder.listWait`,
+    /// e confere a ordem igual pela regra do Kit, a mesma do Android. Sem a lista desta rede lida depois de `readFrom`, e sem
+    /// ordem igual na que havia: "nao deu para conferir".
+    private func equalOpenOrder(_ request: LimitOrderRequest, wallet: UUID, readFrom: Date) async -> (at: Date?, unchecked: Bool) {
+        let book = OpenOrdersBook.shared
+        let deadline = readFrom.addingTimeInterval(LimitEqualOrder.listWait)
+        while Date() < deadline, !book.readSince(wallet, readFrom, chainID: request.chain.id) {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        let read = book.readSince(wallet, readFrom, chainID: request.chain.id)
+        let at = LimitEqualOrder.newest(request, in: book.orders(for: wallet))
+        return (at, at == nil && !read)
+    }
 
     /// A marca que esta revisao pede: a do plano (a ordem nas duas) ou, na etapa da ordem nova, a da ordem separada da 1inch que
     /// fica (pentest de 15/12/2026, F3).
@@ -1256,6 +1310,11 @@ struct TradeReviewFlow: View {
         if readsContract, TradeContractReading.waits(contractCard) || contractBlocks { return }
         // O aceite da ordem nas duas (e, F3, o da ordem nova separada da 1inch que fica).
         if requiredAcknowledgement != nil, !acknowledged { return }
+        // M2 (19/12/2026), como o Android: a ordem igual a uma aberta so com a marca do dono.
+        if isLimit, let equalOpenAt, !acceptEqual {
+            error = Self.equalOpenText(equalOpenAt)
+            return
+        }
         // A conta que deixou de receber depois da revisao (a marca que chegou com a tela aberta): nada e assinado.
         if let closed = closedReason(plan) {
             error = closed
@@ -1603,6 +1662,10 @@ struct TradeReviewFlow: View {
         // Item 4 (auditoria de 17/12/2026): o envio em curso conta como trafego da carteira dele no intervalo da troca.
         let gapPass = WalletSwitchGap.shared.sending(session.metadata.wallets.first { $0.id == plan.walletID })
         defer { WalletSwitchGap.shared.ended(gapPass) }
+        // Auditoria de 19/12/2026, M1: a primeira tentativa desta revisao (nem o "Enviar de novo", nem com a tela ja no incerto).
+        // So nela a recusa certa do motor tira o registro da troca sem resposta: depois dela, a primeira pode ter entrado, e a
+        // recusa pode ser justamente por isso.
+        let firstAttempt = !resending && unsureSigned == nil
         // A epoca dos avisos antes de tudo: um apagar tudo durante o envio nao acompanha a ordem (decima primeira
         // passada), e a leitura, que espera o ator, fica antes da trava, e nao entre ela e o envio (decima segunda).
         let noticeEpoch = await LimitOrderWatch.shared.currentEpoch()
@@ -1709,7 +1772,10 @@ struct TradeReviewFlow: View {
                                       amount: request.amountIn, bought: request.buy,
                                       context: SendEngines.engine(for: item.chain)?.unsureContext(for: plan, window: wallet.isCold ? .coldDevice : .immediate))
         }
-        if let unsure, !UnsureSendLedger.record(session, unsure) {
+        // Auditoria de 19/12/2026, L1: a troca numa rede que grava o registro, e o registro que nao deu para montar (a carteira ou a
+        // conta que sumiu no meio, os bytes sem id): o mesmo que o registro nao gravado, e nada sai.
+        let unrecorded = isSwap && UnsureSends.applies(to: item.chain) && unsure == nil
+        if unrecorded || unsure.map({ !UnsureSendLedger.record(session, $0) }) == true {
             error = String(localized: "Não foi possível montar agora. Tente de novo.")
             stage = unsureSigned == nil ? .review : .unsure
             return
@@ -1966,6 +2032,8 @@ struct TradeReviewFlow: View {
             // com o texto do Kit para a troca (`EVMTradeEngine.lockedSwap`): o mesmo fim (a revisao volta), com o texto dela.
             releaseUnbroadcast(refusal.unbroadcast, plan: plan)
             _ = await dropUnsentOneInch(signing, plan: plan, engine: engine)
+            // L2 (auditoria de 19/12/2026): nada saiu nesta tentativa; na primeira, o registro da troca sem resposta sai junto.
+            if firstAttempt, let unsure { dropUnsure(unsure) }
             //
             // Auditoria 4 de 17/12/2026: no "Enviar de novo" (ou com a tela ja no incerto), a primeira tentativa pode ter sido
             // aceita: o aviso nunca diz que nada foi enviado (nem o da troca, que diz que ela nao foi), so o do meio do envio.
@@ -1982,6 +2050,27 @@ struct TradeReviewFlow: View {
                          + refusal.notes).joined(separator: " ")
             }
             stage = unsureSigned == nil ? .review : .unsure
+        } catch let refusal as TradeRefusedForSure where unsure != nil {
+            // Auditoria de 19/12/2026, M1 e L2: a troca fora da EVM que o motor prova que nao saiu (os bytes que nao conferem, a
+            // simulacao recusada por todos os provedores da Solana, o XRP Ledger antes do primeiro byte ou com o primeiro passo
+            // recusado de vez). Na primeira tentativa, o registro da troca sem resposta sai (antes a conta ficava presa 30 minutos
+            // ou mais por uma troca que nunca saiu) e a tela volta a revisao com o motivo. No "Enviar de novo", ou com a tela ja
+            // no incerto, a primeira pode ter entrado (a simulacao recusa justamente por isso): o registro fica, e a tela segue no
+            // incerto, sem dizer que nada foi enviado.
+            if firstAttempt, let unsure {
+                dropUnsure(unsure)
+                ids = []
+                unsureSigned = nil
+                unsureDetail = nil
+                error = ([refusal.reason] + refusal.notes).joined(separator: " ")
+                stage = .review
+            } else {
+                ids = signed.map(\.id)
+                unsureSigned = signed
+                unsureDetail = String(localized: "Não foi possível confirmar a transmissão. Confira a Atividade antes de enviar de novo.")
+                stage = .unsure
+                noteUnsure(unsure)
+            }
         } catch let refusal as TradeRefusedForSure {
             // Auditoria 3 (L-B): as assinadas que o motor nunca transmitiu saem da fila de nonces.
             releaseUnbroadcast(refusal.unbroadcast, plan: plan)
@@ -2033,6 +2122,13 @@ struct TradeReviewFlow: View {
             stage = .unsure
             noteUnsure(unsure)
         }
+    }
+
+    /// A troca fora da EVM que com certeza nao saiu (auditoria de 19/12/2026, M1 e L2): o registro gravado antes do envio sai, e a
+    /// linha que ele punha em "Pendentes" tambem. Travado no meio, `remove` deixa para o destravar.
+    private func dropUnsure(_ unsure: UnsureSend) {
+        UnsureSendLedger.remove(session, hash: unsure.hash, wallet: unsure.wallet, chainID: unsure.chainID)
+        ActivityFeed.shared.dropSent(hash: unsure.hash, wallet: unsure.wallet)
     }
 
     /// A troca sem resposta ja aparece em "Pendentes", como o envio: o registro gravado antes do envio fica, e a tela oferece

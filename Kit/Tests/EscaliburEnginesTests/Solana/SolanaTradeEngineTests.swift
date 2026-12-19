@@ -423,10 +423,32 @@ struct SolanaTradeEngineTests {
             walletID: wallet, owner: owner, to: F.exchange.base58, lamports: BigUInt(10_000_000), destination: .system(lamports: BigUInt(1)),
             network: try F.state(balance: Self.balance)
         )
-        let refused = SolanaEngineMessages.text(SolanaEngineProblem.signedMismatch)
-        #expect(await message { try await engine.submit([try F.sign(otherPlan)], plan: plan) } == refused)
-        #expect(await message { try await engine.submit([], plan: plan) } == refused)
+        // Auditoria de 19/12/2026, M1: nada foi entregue a provedor nenhum, e o motor diz isso (`TradeRefusedForSure`).
+        let refused = TradeRefusedForSure(reason: SolanaEngineMessages.text(SolanaEngineProblem.signedMismatch))
+        await #expect(throws: refused) { _ = try await engine.submit([try F.sign(otherPlan)], plan: plan) }
+        await #expect(throws: refused) { _ = try await engine.submit([], plan: plan) }
         #expect(await network.sent == [signed])
+    }
+
+    @Test("Auditoria de 19/12/2026, M1: a simulacao recusada por todos e recusa certa; o blockhash e o silencio seguem incertos")
+    func submitRefusals() async throws {
+        let (engine, network, _) = try await engine()
+        await network.setSwapAccounts(try accounts(sellingUSDC: false))
+        let request = try solToUSDC()
+        let plan = try await engine.plan(request, quote: try await engine.quote(request))
+        let signed = try F.sign(plan)
+        let simulated = "Transaction simulation failed: Error processing Instruction 3: custom program error: 0x1771"
+        for proven in [SolanaBroadcastError.preflightFailed(simulated), .wrongChain, .malformedTransaction] {
+            await network.setSendError(proven)
+            await #expect(throws: TradeRefusedForSure(reason: SolanaEngineMessages.text(proven)), "\(proven)") {
+                _ = try await engine.submit([signed], plan: plan)
+            }
+        }
+        for unsure in [SolanaBroadcastError.preflightFailed("Transaction simulation failed: Blockhash not found"),
+                       .preflightUnconfirmed(simulated), .rejected(["a": "timeout"])] {
+            await network.setSendError(unsure)
+            #expect(await message { try await engine.submit([signed], plan: plan) } == SolanaEngineMessages.text(unsure), "\(unsure)")
+        }
     }
 
     @Test("Ordem limite fica de fora na v1, dita como fato")

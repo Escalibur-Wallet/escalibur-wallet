@@ -198,21 +198,50 @@ struct SolanaTradeEngine: TradeEngine {
 
     /// Transmite os bytes assinados do plano. A mensagem assinada tem de ser a do
     /// plano, byte a byte; o prazo do acompanhamento e o do proprio plano.
+    ///
+    /// Auditoria de 19/12/2026, M1: o que prova que nada saiu do aparelho, ou que a rede recusou os bytes sem leva-los adiante,
+    /// vem como `TradeRefusedForSure` (`provenNotSent`): os bytes que nao conferem com o plano, antes de qualquer envio, e a
+    /// recusa de todo provedor pela simulacao. O app tira o registro da troca sem resposta so na primeira tentativa (no
+    /// "Enviar de novo" a primeira pode ter entrado, e a simulacao recusa justamente por isso). O resto segue incerto.
     func submit(_ signed: [SignedTransaction], plan: SigningPlan) async throws -> [String] {
+        let transaction: SolanaTransaction
+        let envelope: SolanaSignedEnvelope
         do {
             guard plan.chain == .solana, plan.review.kind == .swap, signed.count == 1, plan.transactions.count == 1,
-                  let transaction = plan.transactions.first as? SolanaTransaction
+                  let planned = plan.transactions.first as? SolanaTransaction
             else { throw SolanaEngineProblem.signedMismatch }
-            let envelope = try SolanaSignedEnvelope(signed[0])
-            guard envelope.messageBytes == transaction.messageBytes, envelope.signer == transaction.signer else {
+            let read = try SolanaSignedEnvelope(signed[0])
+            guard read.messageBytes == planned.messageBytes, read.signer == planned.signer else {
                 throw SolanaEngineProblem.signedMismatch
             }
+            transaction = planned
+            envelope = read
+        } catch {
+            // Nada foi entregue a provedor nenhum.
+            if error is CancellationError { throw error }
+            throw TradeRefusedForSure(reason: SolanaEngineMessages.text(error, .broadcast))
+        }
+        do {
             let id = try await SolanaTransfers.transmit(
                 signed[0], envelope: envelope, network: network, book: book, lastValidBlockHeight: transaction.lastValidBlockHeight
             )
             return [id]
+        } catch let problem as SolanaBroadcastError where Self.provenNotSent(problem) {
+            throw TradeRefusedForSure(reason: SolanaEngineMessages.text(problem))
         } catch {
             throw SolanaEngineMessages.map(error, .broadcast)
+        }
+    }
+
+    /// A recusa do transmissor que prova que os bytes nao seguiram: a conferencia antes de qualquer provedor (rede errada, base64
+    /// que nao confere) e a simulacao recusada por todo provedor perguntado (`preflightFailed`, que ja exige isso), menos a do
+    /// blockhash que o no nao tem (tambem a resposta a quem manda de novo bytes que ja entraram). `preflightUnconfirmed` (um
+    /// recusou, outro calou) e `rejected` ficam incertos.
+    static func provenNotSent(_ problem: SolanaBroadcastError) -> Bool {
+        switch problem {
+        case .wrongChain, .malformedTransaction: return true
+        case .preflightFailed(let reason): return !SolanaEngineMessages.blockhashExpired(reason)
+        case .preflightUnconfirmed, .rejected: return false
         }
     }
 }

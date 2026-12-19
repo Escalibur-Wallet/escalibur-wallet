@@ -368,15 +368,31 @@ struct XRPLTradeEngine: TradeEngine {
     /// Transmite na ordem do plano. A proxima so sai se a anterior foi aceita pelo
     /// servidor (tesSUCCESS ou na fila): uma linha de confianca que falhou nao deixa a
     /// troca seguir.
+    ///
+    /// Auditoria de 19/12/2026, M1: na troca imediata, a falha antes do primeiro byte (o plano que nao confere, o ledger que nao
+    /// foi lido, os bytes ou o prazo do primeiro passo) vem como `TradeRefusedForSure`: nada saiu. O app tira o registro da troca
+    /// sem resposta so na primeira tentativa. O resto segue incerto: o primeiro passo que "entrou e falhou" (`tec`) so e final no
+    /// ledger validado, e a recusa de um servidor (`tem`, `tef`) pode vir depois de outro que calou com os bytes na mao (o leitor
+    /// passa ao seguinte quando um nao responde). A ordem limite segue como antes.
     func submit(_ signed: [SignedTransaction], plan: SigningPlan) async throws -> [String] {
+        let swap = plan.review.kind == .swap
+        func notSent(_ error: Error) -> Error {
+            guard swap, !(error is CancellationError) else { return error }
+            return TradeRefusedForSure(reason: (error as? LocalizedError)?.errorDescription ?? NetworkFailureText.refused)
+        }
         guard plan.chain == .xrpl, !signed.isEmpty, signed.count == plan.transactions.count else {
-            throw SendEngineError.message(NetworkFailureText.inconsistent)
+            throw notSent(SendEngineError.message(NetworkFailureText.inconsistent))
         }
         let ledger: XRPLLedgerState
         do {
             ledger = try await reader.ledgerState()
         } catch {
-            throw XRPLEngineSupport.translate(error)
+            throw notSent(XRPLEngineSupport.translate(error))
+        }
+        do {
+            _ = try XRPLSendEngine.readyToSubmit(signed[0], validatedLedger: ledger.validatedLedgerIndex)
+        } catch {
+            throw notSent(error)
         }
         var ids: [String] = []
         for (index, transaction) in signed.enumerated() {

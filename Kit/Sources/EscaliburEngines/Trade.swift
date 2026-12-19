@@ -1072,6 +1072,45 @@ public enum LimitSendingNote {
     }
 }
 
+/// A ordem aberta igual a uma ordem limite nova (item 5 de 17/12/2026 no Android; auditoria de 19/12/2026, M2, no iOS): a mesma
+/// rede, venda, compra, valor e minimo, num dos livros pedidos, criada nos ultimos 30 minutos. A tentativa sem resposta que
+/// entrou no livro, e o dono que monta de novo a mesma ordem, deixariam duas. A regra das duas plataformas: a revisao diz quando
+/// a mais nova foi criada, e nada e assinado sem o dono marcar que quer outra igual.
+public enum LimitEqualOrder {
+    /// Quanto tempo depois de criada uma ordem aberta igual ainda e dita na revisao da nova.
+    public static let window: TimeInterval = 30 * 60
+    /// Quanto a revisao espera pela lista das ordens desta rede, quando ela ainda nao foi lida depois do ultimo envio.
+    public static let listWait: TimeInterval = 4
+
+    /// Quando foi criada a mais nova das ordens abertas iguais ao pedido, ou nil. A gemea ("Criar tambem na ...") nunca e
+    /// conferida: ela e, de proposito, a mesma ordem no outro livro.
+    public static func newest(_ request: LimitOrderRequest, in orders: [OpenOrder], now: Date = Date()) -> Date? {
+        guard request.twinOf == nil else { return nil }
+        return newest(chainID: request.chain.id, venue: request.venue, sellID: request.sell.id, buyID: request.buy.id,
+                      amountIn: request.amountIn, minimumOut: request.minimumOut, in: orders, now: now)
+    }
+
+    /// O valor e o minimo com 1% de folga (a ordem gravada pode ter o arredondamento do livro), comparados com a ordem como foi
+    /// criada (`OpenOrder.headline`: o total com o minimo inteiro, ou o que falta com o minimo do que falta).
+    public static func newest(chainID: String, venue: LimitOrderVenue, sellID: String, buyID: String, amountIn: BigUInt,
+                              minimumOut: BigUInt, in orders: [OpenOrder], now: Date = Date()) -> Date? {
+        let books: Set<LimitOrderVenue> = venue == .both ? [.cow, .oneInch] : [venue]
+        func near(_ a: BigUInt, _ b: BigUInt) -> Bool {
+            let high = Swift.max(a, b), low = Swift.min(a, b)
+            return high > 0 && (high - low) * 100 <= high
+        }
+        return orders.compactMap { order -> Date? in
+            let shown = order.headline
+            guard order.chain.id == chainID, books.contains(order.venue),
+                  order.sellAssetID.lowercased() == sellID.lowercased(), order.buyAssetID.lowercased() == buyID.lowercased(),
+                  near(shown.sell, amountIn), near(shown.minimumBuy, minimumOut),
+                  let created = order.createdAt else { return nil }
+            let age = now.timeIntervalSince(created)
+            return age >= -60 && age <= window ? created : nil
+        }.max()
+    }
+}
+
 /// Uma ordem limite aberta da conta, lida da rede.
 public struct OpenOrder: Sendable, Equatable, Identifiable {
     /// Como a ordem pode ser cancelada.

@@ -153,7 +153,10 @@ struct LimitRenewalPrompts: ViewModifier {
             }
             .fullScreenCover(item: $reviewing) { item in
                 TradeReviewFlow(item: item, onClose: { completed in
-                    if !completed, let id = item.replacesRenewal { center.postponed.insert(id) }
+                    // Auditoria de 19/12/2026, M2: a revisao sem resposta tambem fecha como concluida (o X e o "Fechar e acompanhar
+                    // na Atividade"), e a ordem pode ter entrado: a vencida fica adiada, e a pergunta nao volta ja para criar outra.
+                    // Concluida de verdade, o registro dela ja saiu, e adiar nao muda nada.
+                    if let id = item.replacesRenewal { center.postponed.insert(id) }
                     if completed { bothRefusal = nil }
                     reviewing = nil
                 }, onPlanFailed: planFailed(item))

@@ -274,8 +274,12 @@ enum UnsureSendLedger {
 
     /// O motivo para a tela quando a conta tem um envio que a rede ainda nao disse se saiu, ou nil (ler depois de `prune`).
     static func blockedReason(_ session: AppSession, wallet: UUID, chain: Chain, address: String) -> String? {
-        guard !UnsureSends.pending(in: session.metadata.unsureSends ?? [], wallet: wallet, chainID: chain.id, address: address).isEmpty
-        else { return nil }
+        let pending = UnsureSends.pending(in: session.metadata.unsureSends ?? [], wallet: wallet, chainID: chain.id, address: address)
+        guard !pending.isEmpty else { return nil }
+        // Auditoria de 19/12/2026, L3: a troca sem resposta segurando a conta diz que e uma troca.
+        if pending.contains(where: { $0.bought != nil }) {
+            return String(localized: "Uma troca anterior desta conta ficou sem resposta da rede, e ainda não dá para saber se ela saiu. Para você não trocar duas vezes, a próxima troca ou envio espera a rede dizer o que houve com ela. Se a rede responder que não conhece essa troca, o app libera 30 minutos depois. Ela aparece em Pendentes, na Atividade.")
+        }
         return String(localized: "Um envio anterior desta conta ficou sem resposta da rede, e ainda não dá para saber se ele saiu. Para você não pagar duas vezes, o próximo envio espera a rede dizer o que houve com ele. Se a rede responder que não conhece esse envio, o app libera 30 minutos depois. Ele aparece em Pendentes, na Atividade.")
     }
 
@@ -303,12 +307,19 @@ enum UnsureSendLedger {
             guard session.phase == .unlocked, var list = session.metadata.unsureSends,
                   let index = list.firstIndex(where: { $0.wallet == record.wallet && $0.chainID == record.chainID && $0.hash == record.hash })
             else { continue }
+            var traded: [Asset]?
             switch step {
             case .sent:
                 list.remove(at: index)
                 // O que o envio feito anota (`SendStages.finish`), uma vez so: junto com a saida do registro.
                 if let to = record.recipient { session.noteSent(to, chainID: record.chainID, wallet: record.wallet) }
-                session.metadata.settings.completedSends = (session.metadata.settings.completedSends ?? 0) + 1
+                // Auditoria de 19/12/2026, L3: a troca sem resposta que a rede confirmou e uma troca feita, e nao um envio: nao
+                // conta para o pedido de avaliacao, e os dois ativos ficam lembrados (o que a troca anota quando sai).
+                if let bought = record.bought {
+                    traded = [record.asset, bought]
+                } else {
+                    session.metadata.settings.completedSends = (session.metadata.settings.completedSends ?? 0) + 1
+                }
                 // A rede desta carteira le o historico de novo: a linha de verdade entra no lugar da pendente.
                 session.metadata.activityFetched?[record.wallet]?[record.chainID] = nil
                 ActivityFeed.shared.settleSent(hash: record.hash, wallet: record.wallet, status: .confirmed)
@@ -332,6 +343,7 @@ enum UnsureSendLedger {
                 }
             }
             session.metadata.unsureSends = list.isEmpty ? nil : list
+            if let traded { TradedAssets.remember(traded, session: session, wallet: record.wallet) }
             changed = true
         }
         guard changed else { return }

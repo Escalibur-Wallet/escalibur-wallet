@@ -117,6 +117,12 @@ final class OpenOrdersBook {
         unreadSince[wallet] = Dictionary(uniqueKeysWithValues: unread.map { ($0, before[$0] ?? now) })
     }
 
+    /// A lista desta carteira terminou uma leitura em `date` ou depois, e a rede `chainID` respondeu nela (M2, 19/12/2026).
+    func readSince(_ wallet: UUID, _ date: Date, chainID: String) -> Bool {
+        guard let at = readAt[wallet], at >= date else { return false }
+        return unreadSince[wallet]?[chainID] == nil
+    }
+
     /// `readIfNeeded` le: sem leitura, com a leitura velha (`rereadAfter`), ou com uma rede sem resposta (a cada
     /// `retryUnreadAfter`).
     func readDue(_ wallet: UUID, now: Date = Date()) -> Bool {
@@ -177,7 +183,10 @@ final class OpenOrdersBook {
     /// Pentest de 15/12/2026, D4: le de novo com a leitura velha (`rereadAfter`) e, enquanto uma rede nao responde, a cada
     /// `retryUnreadAfter` (`readDue`); depois de travar, `forget` ja zerou tudo. A rede que nao respondeu fica com a ultima
     /// lista conhecida dela, como na secao. A leitura da secao que terminar no meio fica no lugar.
-    func readIfNeeded(wallet: WalletMeta, session: AppSession) async {
+    ///
+    /// `force` (auditoria de 19/12/2026, M2): le mesmo com uma leitura recente. A conferencia da ordem igual da revisao da ordem
+    /// limite so vale com uma lista lida depois do ultimo envio (`readSince`), como o Android.
+    func readIfNeeded(wallet: WalletMeta, session: AppSession, force: Bool = false) async {
         #if DEBUG
         if DemoOpenOrders.holdsReading { return }
         #endif
@@ -185,7 +194,7 @@ final class OpenOrdersBook {
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
         }
-        guard readDue(wallet.id) else { return }
+        guard force || readDue(wallet.id) else { return }
         let started = Date()
         let epoch = self.epoch
         reading.insert(wallet.id)

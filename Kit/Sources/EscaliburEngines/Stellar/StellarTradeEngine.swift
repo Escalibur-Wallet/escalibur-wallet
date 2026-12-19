@@ -333,9 +333,22 @@ struct StellarTradeEngine: TradeEngine {
         return UInt64(max(0, closed.timeIntervalSince1970)) >= maxTime ? .expired : .valid
     }
 
+    ///
+    /// Auditoria de 19/12/2026, M1: na troca imediata, a falha antes do primeiro byte (o plano que nao confere, os bytes do
+    /// primeiro envelope que nao conferem) vem como `TradeRefusedForSure`: nada saiu. O que a rede responde, ou deixa sem
+    /// resposta, segue incerto. O app tira o registro da troca sem resposta so na primeira tentativa.
     func submit(_ signed: [SignedTransaction], plan: SigningPlan) async throws -> [String] {
+        let swap = plan.review.kind == .swap
         guard plan.chain == .stellar, !signed.isEmpty, signed.count == plan.transactions.count else {
+            if swap { throw TradeRefusedForSure(reason: NetworkFailureText.inconsistent) }
             throw SendEngineError.message(NetworkFailureText.inconsistent)
+        }
+        if swap {
+            do {
+                _ = try StellarEngineSupport.localHash(signed[0])
+            } catch {
+                throw TradeRefusedForSure(reason: (error as? LocalizedError)?.errorDescription ?? NetworkFailureText.inconsistent)
+            }
         }
         var ids: [String] = []
         for transaction in signed {

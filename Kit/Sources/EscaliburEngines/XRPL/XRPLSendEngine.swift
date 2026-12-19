@@ -162,13 +162,7 @@ struct XRPLSendEngine: SendEngine {
     static func submit(
         _ signed: SignedTransaction, validatedLedger: UInt32, reader: XRPLReader
     ) async throws -> (id: String, provisional: String?) {
-        let id = try XRPLEngineSupport.localID(signed)
-        guard let last = XRPLEngineSupport.lastLedgerSequence(signed.raw) else {
-            throw SendEngineError.message(NetworkFailureText.inconsistent)
-        }
-        guard last > validatedLedger else {
-            throw SendEngineError.message(kitText("O prazo da transação venceu antes do envio. Nada foi debitado. Revise de novo."))
-        }
+        let (id, last) = try readyToSubmit(signed, validatedLedger: validatedLedger)
         do {
             let receipt = try await reader.broadcast(signed)
             guard receipt.id.uppercased() == id else { throw ReaderError.broadcastMismatch }
@@ -177,6 +171,19 @@ struct XRPLSendEngine: SendEngine {
         } catch {
             throw XRPLEngineSupport.translate(error)
         }
+    }
+
+    /// As conferencias de `submit` antes de qualquer byte sair: o id dos bytes e o prazo ainda aberto. O que falha aqui prova
+    /// que nada foi transmitido (a troca le isto antes do primeiro passo, auditoria de 19/12/2026, M1).
+    static func readyToSubmit(_ signed: SignedTransaction, validatedLedger: UInt32) throws -> (id: String, last: UInt32) {
+        let id = try XRPLEngineSupport.localID(signed)
+        guard let last = XRPLEngineSupport.lastLedgerSequence(signed.raw) else {
+            throw SendEngineError.message(NetworkFailureText.inconsistent)
+        }
+        guard last > validatedLedger else {
+            throw SendEngineError.message(kitText("O prazo da transação venceu antes do envio. Nada foi debitado. Revise de novo."))
+        }
+        return (id, last)
     }
 
     /// Final quando dois servidores dizem o mesmo. Com o LastLedgerSequence guardado na

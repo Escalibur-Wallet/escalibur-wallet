@@ -2099,27 +2099,14 @@ final class Troca: @unchecked Sendable {
     }
 
     /// Quanto tempo depois de criada uma ordem aberta igual ainda e dita na revisao da nova (item 5 de 17/12/2026).
-    static let janelaDaIgual: TimeInterval = 30 * 60
+    static let janelaDaIgual: TimeInterval = LimitEqualOrder.window
     /// L4: quanto a revisao espera pela lista das ordens desta rede, quando ela ainda nao foi lida, antes de conferir a igual.
-    static let esperaDaListaDaIgual: TimeInterval = 4
+    static let esperaDaListaDaIgual: TimeInterval = LimitEqualOrder.listWait
 
-    /// A ordem aberta igual a nova (a mesma rede, venda, compra, valor e minimo, num dos livros pedidos), criada nos ultimos 30
-    /// minutos, pela ultima leitura da lista desta carteira: quando a mais nova foi criada. Sem a lista lida, nil (nada a dizer
-    /// com certeza). Os valores com 1% de folga: a ordem gravada pode ter o arredondamento do livro.
+    /// A ordem aberta igual a nova, pela ultima leitura da lista desta carteira: quando a mais nova foi criada. Sem a lista
+    /// lida, nil (nada a dizer com certeza). A regra e a do Kit (`LimitEqualOrder`), a mesma do iOS (auditoria de 19/12/2026, M2).
     static func ordemIgualAberta(_ r: LimitOrderRequest, agora: Date = Date()) -> Date? {
-        let livros: Set<LimitOrderVenue> = r.venue == .both ? [.cow, .oneInch] : [r.venue]
-        func perto(_ a: BigUInt, _ b: BigUInt) -> Bool {
-            let maior = Swift.max(a, b), menor = Swift.min(a, b)
-            return maior > 0 && (maior - menor) * 100 <= maior
-        }
-        return Ordens.shared.abertas().compactMap { o -> Date? in
-            guard o.chain.id == r.chain.id, livros.contains(o.venue),
-                  o.sellAssetID.lowercased() == r.sell.id.lowercased(), o.buyAssetID.lowercased() == r.buy.id.lowercased(),
-                  perto(o.totalSell ?? o.remainingSell, r.amountIn), perto(o.minimumBuy, r.minimumOut),
-                  let criada = o.createdAt else { return nil }
-            let idade = agora.timeIntervalSince(criada)
-            return idade >= -60 && idade <= janelaDaIgual ? criada : nil
-        }.max()
+        LimitEqualOrder.newest(r, in: Ordens.shared.abertas(), now: agora)
     }
 
     /// Item 5 (09/12/2026, como no iOS): a ordem limite nova na revisao monta o plano de novo em silencio pouco antes de ele
@@ -2578,8 +2565,12 @@ final class Troca: @unchecked Sendable {
         // dele nao grava nada nela (nona passada da auditoria de 03/11/2026).
         // L-1 (17/12/2026): o refazer, a vencida substituida e a linha do cartao, fotografados aqui, com a trava: o que vale no
         // fim do envio e o que a revisao assinou, mesmo que um travar ou outra carteira escolhida no meio mude o formulario.
-        let comeco = trava.withLock { () -> (Operacao, Bool, (renova: Bool, velha: String?, daSolta: String?))? in
+        let comeco = trava.withLock { () -> (Operacao, Bool, (renova: Bool, velha: String?, daSolta: String?), Bool)? in
             guard rodada == numero, let atual else { return nil }
+            // Auditoria de 19/12/2026, M1: a primeira tentativa desta revisao (nem o "Enviar de novo", nem com a tela ja no
+            // incerto). So nela a recusa certa do motor tira o registro da troca sem resposta: depois dela, a primeira pode ter
+            // entrado, e a recusa pode ser justamente por isso.
+            let primeira = !reenvio && assinadoIncerto == nil
             etapa = .enviando
             progresso = nil
             // O "Cancelar" so na ordem limite nova (nem no reenvio, nem na etapa 2 da edicao ou da renovacao: a antiga ja foi
@@ -2588,9 +2579,9 @@ final class Troca: @unchecked Sendable {
             paradaAceita = false
             var renova = false
             if case .limite(let pedido)? = self.operacao { renova = refazer && Self.podeRefazer(pedido) }
-            return (atual, cancelou, (renova, substitui, solta))
+            return (atual, cancelou, (renova, substitui, solta), primeira)
         }
-        guard let (operacao, cancelouAoComecar, fotoDoFim) = comeco else { return }
+        guard let (operacao, cancelouAoComecar, fotoDoFim, primeiraTentativa) = comeco else { return }
         // I1 da auditoria 9: o envio de uma troca de ordem fica marcado ate terminar (`enviosEmCurso`), com a tela fechada ou nao:
         // a pergunta da raiz, a retomada e a conferencia de outra tela nao tocam nesta antiga enquanto isso.
         let marcaDoEnvio = UUID()
@@ -2663,7 +2654,11 @@ final class Troca: @unchecked Sendable {
             semResposta = UnsureSends.swap(wallet: plano.walletID, chain: plano.chain, address: conta.address, signed: assinado, sold: r.sell,
                                            amount: r.amountIn, bought: r.buy, context: SendEngines.engine(for: plano.chain)?.unsureContext(for: plano))
         }
-        if let semResposta, !EnviosSemResposta.anotar(semResposta) {
+        // Auditoria de 19/12/2026, L1: a troca numa rede que grava o registro, e o registro que nao deu para montar (a conta que
+        // sumiu com o app travado entre a conferencia e aqui, os bytes sem id): o mesmo que o registro nao gravado, e nada sai.
+        var semRegistro = false
+        if case .troca = operacao, UnsureSends.applies(to: plano.chain), semResposta == nil { semRegistro = true }
+        if semRegistro || semResposta.map({ !EnviosSemResposta.anotar($0) }) == true {
             trava.withLock {
                 guard rodada == numero else { return }
                 let motivo = Textos.t("Não foi possível montar agora. Tente de novo.")
@@ -3080,6 +3075,8 @@ final class Troca: @unchecked Sendable {
                let conta = Sessao.shared.metadata.wallets.first(where: { $0.id == plano.walletID })?.account(plano.chain) {
                 FilaDeNonces.esquecer(carteira: plano.walletID, rede: plano.chain, endereco: conta.address, hashes: recusa.unbroadcast)
             }
+            // L2 (auditoria de 19/12/2026): nada saiu nesta tentativa; na primeira, o registro da troca sem resposta sai junto.
+            if primeiraTentativa, let semResposta { Self.tirarSemResposta(semResposta) }
             let notasDoDescarte = await Self.descartarUmInchNaoEnviada(registro, plano: plano, motor: motor)
             let meio = Textos.t("O app travou no meio do envio. O que não tinha saído não foi enviado; destrave e tente de novo.")
             let primeira: String
@@ -3112,6 +3109,33 @@ final class Troca: @unchecked Sendable {
                     erroDaRevisao = texto
                     etapa = .revisao
                 }
+            }
+        } catch let recusa as TradeRefusedForSure where semResposta != nil {
+            // Auditoria de 19/12/2026, M1 e L2: a troca fora da EVM que o motor prova que nao saiu (os bytes que nao conferem, a
+            // simulacao recusada por todos os provedores da Solana, o XRP Ledger antes do primeiro byte ou com o primeiro passo
+            // recusado de vez). Na primeira tentativa, o registro da troca sem resposta sai (antes a conta ficava presa 30
+            // minutos ou mais por uma troca que nunca saiu) e a tela volta a revisao com o motivo. No "Enviar de novo", ou com a
+            // tela ja no incerto, a primeira pode ter entrado (a simulacao recusa justamente por isso): o registro fica, e a tela
+            // segue no incerto, sem dizer que nada foi enviado.
+            if primeiraTentativa, let semResposta {
+                Self.tirarSemResposta(semResposta)
+                trava.withLock {
+                    guard rodada == numero, cancelou == cancelouAoComecar else { return }
+                    ids = []
+                    assinadoIncerto = nil
+                    detalheIncerto = nil
+                    erroDaRevisao = ([recusa.reason] + recusa.notes).joined(separator: " ")
+                    etapa = .revisao
+                }
+            } else {
+                trava.withLock {
+                    guard rodada == numero, cancelou == cancelouAoComecar else { return }
+                    ids = assinado.map(\.id)
+                    assinadoIncerto = assinado
+                    detalheIncerto = Textos.t("Não foi possível confirmar a transmissão. Confira a Atividade antes de enviar de novo.")
+                    etapa = .incerta
+                }
+                if let semResposta { Atividade.shared.anotarEnviado(semResposta.entry(unanswered: EnviosSemResposta.nota), carteira: semResposta.wallet) }
             }
         } catch let recusa as TradeRefusedForSure {
             // Auditoria 3 do Kit (17/12/2026), L-B/L-C: as transacoes assinadas que o motor com certeza nao transmitiu (o app que
@@ -3193,6 +3217,13 @@ final class Troca: @unchecked Sendable {
             // oferece fechar e acompanhar na Atividade.
             if let semResposta { Atividade.shared.anotarEnviado(semResposta.entry(unanswered: EnviosSemResposta.nota), carteira: semResposta.wallet) }
         }
+    }
+
+    /// A troca fora da EVM que com certeza nao saiu (auditoria de 19/12/2026, M1 e L2): o registro gravado antes do envio sai, e a
+    /// linha que ele punha em "Pendentes" tambem. Travado no meio, `tirar` deixa para o destravar.
+    static func tirarSemResposta(_ registro: UnsureSend) {
+        EnviosSemResposta.tirar(hash: registro.hash, carteira: registro.wallet, rede: registro.chainID)
+        Atividade.shared.retirarEnviado(hash: registro.hash, carteira: registro.wallet)
     }
 
     /// O registro da ordem da 1inch, o das gemeas e a marca de que a carteira usou a 1inch nesta rede, numa gravacao so

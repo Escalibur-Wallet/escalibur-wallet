@@ -97866,6 +97866,82 @@
         }
       }
     },
+    "Confira em Ordens abertas. Criar de novo deixa duas ordens iguais, e as duas podem executar." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "راجع الأوامر المفتوحة. إنشاؤه من جديد يترك أمرين متطابقين، وقد يُنفَّذ كلاهما."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prüfe Offene Orders. Erneutes Erstellen hinterlässt zwei gleiche Orders, und beide können ausgeführt werden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check Open orders. Creating it again leaves two identical orders, and both can execute."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Revisa Órdenes abiertas. Crearla de nuevo deja dos órdenes iguales, y las dos pueden ejecutarse."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vérifiez Ordres ouverts. Le recréer laisse deux ordres identiques, et les deux peuvent s’exécuter."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "खुले ऑर्डर में देखें। फिर से बनाने पर दो एक जैसे ऑर्डर रहेंगे, और दोनों पूरे हो सकते हैं।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Periksa Order terbuka. Membuatnya lagi menyisakan dua order yang sama, dan keduanya bisa tereksekusi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未約定の注文を確認してください。もう一度作成すると同じ注文が2つになり、両方とも約定する可能性があります。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "미체결 주문을 확인하세요. 다시 만들면 같은 주문이 두 개 남고, 둘 다 체결될 수 있습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Açık emirler’e bakın. Yeniden oluşturmak iki aynı emir bırakır ve ikisi de gerçekleşebilir."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hãy kiểm tra Lệnh đang mở. Tạo lại sẽ để lại hai lệnh giống nhau, và cả hai đều có thể khớp."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请查看未完成订单。重新创建会留下两个相同的订单，而且两个都可能成交。"
+          }
+        }
+      }
+    },
     "Confira em Ordens abertas: a ordem antiga pode continuar aberta." : {
       "localizations" : {
         "ar" : {
@@ -108382,6 +108458,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "创建限价单"
+          }
+        }
+      }
+    },
+    "Criar outra ordem igual mesmo assim" : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "إنشاء أمر مطابق آخر على أي حال"
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trotzdem eine weitere gleiche Order erstellen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Create another identical order anyway"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Crear otra orden igual de todos modos"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Créer quand même un autre ordre identique"
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "फिर भी एक और एक जैसा ऑर्डर बनाएं"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tetap buat order lain yang sama"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "それでも同じ注文をもう1つ作成する"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "그래도 같은 주문을 하나 더 만들기"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Yine de aynı emirden bir tane daha oluştur"
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vẫn tạo thêm một lệnh giống hệt"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仍然再创建一个相同的订单"
           }
         }
       }
@@ -206991,6 +207143,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法确认此代币在转账时是否收费。请重试。"
+          }
+        }
+      }
+    },
+    "Não deu para conferir se você já tem uma ordem igual aberta." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "تعذّر التحقق مما إذا كان لديك بالفعل أمر مطابق مفتوح."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Es ließ sich nicht prüfen, ob du bereits eine gleiche offene Order hast."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't check whether you already have an identical open order."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo comprobar si ya tienes una orden igual abierta."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de vérifier si vous avez déjà un ordre identique ouvert."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "यह जाँचा नहीं जा सका कि आपका एक जैसा खुला ऑर्डर पहले से है या नहीं।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tidak bisa memeriksa apakah Anda sudah punya order sama yang terbuka."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同じ未約定の注文がすでにあるか確認できませんでした。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "같은 미체결 주문이 이미 있는지 확인하지 못했습니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zaten aynı açık bir emriniz olup olmadığı kontrol edilemedi."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Không kiểm tra được bạn đã có lệnh giống hệt đang mở hay chưa."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法确认你是否已经有一个相同的未完成订单。"
           }
         }
       }
@@ -316603,6 +316831,82 @@
         }
       }
     },
+    "Uma troca anterior desta conta ficou sem resposta da rede, e ainda não dá para saber se ela saiu. Para você não trocar duas vezes, a próxima troca ou envio espera a rede dizer o que houve com ela. Se a rede responder que não conhece essa troca, o app libera 30 minutos depois. Ela aparece em Pendentes, na Atividade." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "بقيت عملية مبادلة سابقة من هذا الحساب بلا رد من الشبكة، ولا يمكن بعد معرفة ما إذا كانت قد خرجت. حتى لا تبادل مرتين، تنتظر المبادلة أو التحويل التالي أن تقول الشبكة ما حدث لها. إذا ردّت الشبكة بأنها لا تعرف هذه المبادلة، يرفع التطبيق القيد بعد 30 دقيقة. تظهر ضمن قيد الانتظار، في النشاط."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein früherer Tausch von diesem Konto blieb ohne Antwort vom Netzwerk, und es lässt sich noch nicht sagen, ob er rausgegangen ist. Damit du nicht doppelt tauschst, warten der nächste Tausch und der nächste Transfer, bis das Netzwerk sagt, was mit ihm passiert ist. Antwortet das Netzwerk, dass es diesen Tausch nicht kennt, gibt die App ihn 30 Minuten später frei. Er steht unter „Ausstehend“ in der Aktivität."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An earlier swap from this account got no clear answer from the network, and there is no way to tell yet whether it went out. So you don’t swap twice, the next swap or transfer waits until the network says what happened to it. If the network answers that it doesn’t know this swap, the app lifts the hold 30 minutes later. It shows under Pending, in Activity."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un intercambio anterior de esta cuenta quedó sin respuesta de la red, y todavía no se puede saber si salió. Para que no intercambies dos veces, el próximo intercambio o envío espera a que la red diga qué pasó con él. Si la red responde que no conoce ese intercambio, la app lo libera 30 minutos después. Aparece en Pendientes, en Actividad."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un échange précédent de ce compte est resté sans réponse du réseau, et il est encore impossible de savoir s’il est parti. Pour que vous n’échangiez pas deux fois, le prochain échange ou envoi attend que le réseau dise ce qu’il en est. Si le réseau répond qu’il ne connaît pas cet échange, l’app le libère 30 minutes plus tard. Il apparaît dans En attente, dans Activité."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस खाते का पिछला स्वैप नेटवर्क से जवाब के बिना रह गया, और अभी यह पता नहीं चल सकता कि वह गया या नहीं. आप दो बार स्वैप न करें, इसलिए अगला स्वैप या ट्रांसफ़र तब तक रुकता है जब तक नेटवर्क यह न बता दे कि उसका क्या हुआ. अगर नेटवर्क जवाब दे कि उसे इस स्वैप की जानकारी नहीं है, तो ऐप 30 मिनट बाद रोक हटा देता है. वह गतिविधि में पेंडिंग के नीचे दिखता है."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Penukaran sebelumnya dari akun ini tidak mendapat jawaban dari jaringan, dan belum bisa dipastikan apakah sudah terkirim. Agar Anda tidak menukar dua kali, penukaran atau pengiriman berikutnya menunggu jaringan memberi tahu apa yang terjadi dengannya. Jika jaringan menjawab bahwa penukaran itu tidak dikenalnya, aplikasi melepasnya 30 menit kemudian. Penukaran itu muncul di Tertunda, di Aktivitas."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアカウントからの前回のスワップは、ネットワークから応答がないままで、送信されたかどうかまだ分かりません。二重にスワップしないよう、次のスワップや送金は、そのスワップがどうなったかをネットワークが示すまで待ちます。ネットワークがそのスワップを認識していないと応答した場合は、その30分後にアプリが制限を解除します。アクティビティの「保留中」に表示されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 계정의 이전 스왑이 네트워크의 응답을 받지 못했으며, 전송되었는지 아직 알 수 없습니다. 이중으로 스왑하지 않도록, 다음 스왑이나 전송은 네트워크가 그 스왑이 어떻게 되었는지 알려줄 때까지 기다립니다. 네트워크가 그 스왑을 모른다고 응답하면 앱이 30분 뒤에 제한을 해제합니다. 활동의 대기 중에 표시됩니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu hesaptan yapılan önceki bir takas ağdan yanıt alamadı ve gidip gitmediği henüz bilinemiyor. İki kez takas yapmaman için, sıradaki takas veya transfer ağ ona ne olduğunu söyleyene kadar bekler. Ağ bu takası tanımadığını söylerse uygulama 30 dakika sonra kilidi kaldırır. Etkinlik'te, Bekleyenler altında görünür."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Một lần hoán đổi trước từ tài khoản này chưa được mạng trả lời, và chưa thể biết nó đã đi hay chưa. Để bạn không hoán đổi hai lần, lần hoán đổi hoặc lần gửi tiếp theo sẽ chờ mạng cho biết điều gì đã xảy ra với nó. Nếu mạng trả lời rằng không biết lần hoán đổi đó, ứng dụng sẽ mở khóa sau 30 phút. Nó hiện trong mục Đang chờ, ở Hoạt động."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此账户之前的一笔兑换没有得到网络的明确答复，目前还无法确定它是否已发出。为避免你重复兑换，下一笔兑换或转账会等到网络给出它的结果。如果网络答复说不知道这笔兑换，应用会在 30 分钟后解除限制。它显示在“活动”的“待处理”中。"
+          }
+        }
+      }
+    },
     "Uma troca de PIN não terminou. Destrave o app com o PIN e tente de novo." : {
       "localizations" : {
         "ar" : {
@@ -324802,6 +325106,82 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "你已有另一个钱包的 12 或 24 个单词。"
+          }
+        }
+      }
+    },
+    "Você já tem uma ordem igual aberta, criada há %lld min." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "لديك بالفعل أمر مطابق مفتوح، أُنشئ قبل %lld دقيقة."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Du hast bereits eine gleiche offene Order, erstellt vor %lld Min."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "You already have an identical open order, created %lld min ago."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ya tienes una orden igual abierta, creada hace %lld min."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Vous avez déjà un ordre identique ouvert, créé il y a %lld min."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "आपका एक जैसा खुला ऑर्डर पहले से है, %lld मिनट पहले बना।"
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anda sudah punya order sama yang terbuka, dibuat %lld menit lalu."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "同じ未約定の注文がすでにあります（%lld分前に作成）。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "같은 미체결 주문이 이미 있습니다(%lld분 전에 생성)."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zaten aynı açık bir emriniz var, %lld dk önce oluşturuldu."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bạn đã có một lệnh giống hệt đang mở, tạo %lld phút trước."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "你已经有一个相同的未完成订单，创建于 %lld 分钟前。"
           }
         }
       }

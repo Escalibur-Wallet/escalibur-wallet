@@ -2015,8 +2015,12 @@ enum EnviosSemResposta {
 
     /// O motivo para a tela quando a conta tem um envio que a rede ainda nao disse se saiu, ou nil (ler depois de `podar`).
     static func motivoDoBloqueio(carteira: UUID, rede: Chain, endereco: String) -> String? {
-        guard !UnsureSends.pending(in: Sessao.shared.metadata.unsureSends ?? [], wallet: carteira, chainID: rede.id, address: endereco).isEmpty
-        else { return nil }
+        let pendentes = UnsureSends.pending(in: Sessao.shared.metadata.unsureSends ?? [], wallet: carteira, chainID: rede.id, address: endereco)
+        guard !pendentes.isEmpty else { return nil }
+        // Auditoria de 19/12/2026, L3: a troca sem resposta segurando a conta diz que e uma troca (como no iOS).
+        if pendentes.contains(where: { $0.bought != nil }) {
+            return Textos.t("Uma troca anterior desta conta ficou sem resposta da rede, e ainda não dá para saber se ela saiu. Para você não trocar duas vezes, a próxima troca ou envio espera a rede dizer o que houve com ela. Se a rede responder que não conhece essa troca, o app libera 30 minutos depois. Ela aparece em Pendentes, na Atividade.")
+        }
         return Textos.t("Um envio anterior desta conta ficou sem resposta da rede, e ainda não dá para saber se ele saiu. Para você não pagar duas vezes, o próximo envio espera a rede dizer o que houve com ele. Se a rede responder que não conhece esse envio, o app libera 30 minutos depois. Ele aparece em Pendentes, na Atividade.")
     }
 
@@ -2055,7 +2059,13 @@ enum EnviosSemResposta {
                         if !enviados.contains(para) { enviados.append(para) }
                         metadata.sentTo[registro.chainID] = enviados
                     }
-                    metadata.settings.completedSends = (metadata.settings.completedSends ?? 0) + 1
+                    // Auditoria de 19/12/2026, L3: a troca sem resposta que a rede confirmou e uma troca feita, e nao um envio: nao
+                    // conta para o pedido de avaliacao, e os dois ativos ficam lembrados (o que a troca anota quando sai, `lembrar`).
+                    if let comprado = registro.bought {
+                        metadata.lembrarTrocados([registro.asset, comprado], carteira: registro.wallet)
+                    } else {
+                        metadata.settings.completedSends = (metadata.settings.completedSends ?? 0) + 1
+                    }
                     // A rede desta carteira le o historico de novo: a linha de verdade entra no lugar da pendente.
                     metadata.activityFetched?[registro.wallet]?[registro.chainID] = nil
                 case .dropped:

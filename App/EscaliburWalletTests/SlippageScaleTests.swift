@@ -20,22 +20,22 @@ struct SlippageScaleTests {
     }
 }
 
-/// O X da revisao da troca (caca de bugs de 19/12/2026): a troca sem resposta fecha como o "Fechar e acompanhar na Atividade",
-/// com o formulario limpo; a ordem limite e o cancelamento sem resposta seguem como antes.
+/// O X da revisao da troca (caca de bugs de 19/12/2026; a ordem limite e o cancelamento pela auditoria de 19/12/2026, M2): tudo o
+/// que ficou sem resposta fecha como o "Fechar e acompanhar na Atividade", com o formulario limpo; antes de algo sair, nada muda.
 struct TradeReviewCloseTests {
-    @Test func unsureSwapClosesAsCompleted() {
-        #expect(TradeReviewFlow.closeCompletes(stage: .unsure, swap: true, cancelled: false))
-        #expect(TradeReviewFlow.closeCompletes(stage: .done, swap: true, cancelled: false))
-        // Antes de assinar, nada saiu: o formulario fica como estava.
+    @Test func unsureClosesAsCompleted() {
+        #expect(TradeReviewFlow.closeCompletes(stage: .unsure, cancelled: false))
+        #expect(TradeReviewFlow.closeCompletes(stage: .done, cancelled: false))
+        // Antes de assinar, ou recusada de vez, nada saiu: o formulario fica como estava.
         for stage: TradeReviewFlow.Stage in [.planning, .review, .refused] {
-            #expect(!TradeReviewFlow.closeCompletes(stage: stage, swap: true, cancelled: false), "\(stage)")
+            #expect(!TradeReviewFlow.closeCompletes(stage: stage, cancelled: false), "\(stage)")
         }
     }
 
-    @Test func limitAndCancelKeepTheirClose() {
-        #expect(!TradeReviewFlow.closeCompletes(stage: .unsure, swap: false, cancelled: false))
-        #expect(TradeReviewFlow.closeCompletes(stage: .unsure, swap: false, cancelled: true))
-        #expect(TradeReviewFlow.closeCompletes(stage: .done, swap: false, cancelled: false))
-        #expect(TradeReviewFlow.closeCompletes(stage: .review, swap: false, cancelled: true))
+    @Test func editStepTwoClosesAsCompleted() {
+        // A etapa 1 da edicao saiu (a antiga foi cancelada): fechar em qualquer etapa conclui.
+        for stage: TradeReviewFlow.Stage in [.planning, .review, .refused, .unsure, .done] {
+            #expect(TradeReviewFlow.closeCompletes(stage: stage, cancelled: true), "\(stage)")
+        }
     }
 }
