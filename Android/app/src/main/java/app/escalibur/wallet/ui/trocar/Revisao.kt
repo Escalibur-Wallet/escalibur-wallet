@@ -127,7 +127,7 @@ fun RevisaoDaTroca(controle: ControleDaTroca, encerra: Boolean = false, aoSair: 
     //    "enviando": o estado vem do nucleo, de 3 em 3 s, ate sair dela.
     LaunchedEffect(etapa, controle.trabalhando) {
         if (etapa != "enviando" || controle.trabalhando) return@LaunchedEffect
-        while (controle.retrato?.etapa == "enviando") {
+        while (controle.retrato?.etapa == "enviando" && !controle.perdida) {
             delay(3_000)
             controle.chamar("troca.estado")
         }
@@ -146,7 +146,7 @@ fun RevisaoDaTroca(controle: ControleDaTroca, encerra: Boolean = false, aoSair: 
     }
     // Sem resposta passado o teto: o nucleo continua sendo lido (o fim, quando vier, troca a tela).
     LaunchedEffect(semResposta) {
-        while (semResposta && controle.retrato?.etapa == "enviando") {
+        while (semResposta && controle.retrato?.etapa == "enviando" && !controle.perdida) {
             delay(5_000)
             controle.chamar("troca.estado")
         }
@@ -154,7 +154,8 @@ fun RevisaoDaTroca(controle: ControleDaTroca, encerra: Boolean = false, aoSair: 
     var confirmandoFechar by remember { mutableStateOf(false) }
     // Transmitindo, esperando o cancelamento da edicao, ou com a assinatura em curso (`trabalhando`): a tela nao fecha. Passado o
     // teto sem resposta, fecha, com a confirmacao de que a ordem pode ter sido criada.
-    val presa = (transmitindo || controle.trabalhando) && !semResposta
+    // A troca desta tela que o nucleo nao tem mais (`perdida`): nada a esperar dela, e a tela deixa fechar com a confirmacao.
+    val presa = (transmitindo || controle.trabalhando) && !semResposta && !controle.perdida
     /** Fecha sem o "troca.fechar" (o nucleo recusa no meio do envio): a ordem pode existir, e a lista e relida. */
     fun fecharSemResposta(conferir: Boolean) {
         confirmandoFechar = false
@@ -165,7 +166,7 @@ fun RevisaoDaTroca(controle: ControleDaTroca, encerra: Boolean = false, aoSair: 
         if (conferir) Navegacao.aba = app.escalibur.wallet.ui.principal.Aba.trocar
     }
     fun fechar() {
-        if (semResposta && (transmitindo || controle.trabalhando)) {
+        if ((semResposta || controle.perdida) && (transmitindo || controle.trabalhando)) {
             confirmandoFechar = true
             return
         }
@@ -173,8 +174,9 @@ fun RevisaoDaTroca(controle: ControleDaTroca, encerra: Boolean = false, aoSair: 
         val saiu = r != null && (r.etapa == "enviada" || r.etapa == "incerta" || r.cancelou)
         escopo.launch {
             controle.chamar("troca.fechar")
-            // O nucleo recusa fechar no meio da transmissao (o retrato nao volta ao formulario): a tela fica.
-            if (controle.retrato?.etapa != "formulario") return@launch
+            // O nucleo recusa fechar no meio da transmissao (o retrato nao volta ao formulario): a tela fica. A troca que o nucleo
+            // nao tem mais (`perdida`) nao volta nunca: a tela fecha, e a lista de ordens e relida.
+            if (controle.retrato?.etapa != "formulario" && !controle.perdida) return@launch
             Navegacao.fechar()
             if (saiu) {
                 ControleDasOrdens.reler()
@@ -374,7 +376,8 @@ private fun ColumnScope.Revisao(controle: ControleDaTroca, r: RetratoDaTroca, fr
         } else if (compra != null) {
             // Cada tentativa e uma leitura nova, do comeco.
             key(tentativaDaLeitura, epoca) {
-                LeituraDoContrato(compra.id, Modifier.padding(top = Espaco.lg, bottom = Espaco.md), troca = r.alvo, aoLer = { novo ->
+                LeituraDoContrato(compra.id, Modifier.padding(top = Espaco.lg, bottom = Espaco.md), troca = r.alvo,
+                                  instancia = r.instancia.takeIf { r.alvo != "aba" }, aoLer = { novo ->
                     // Leitura nova ou sem risco alto: o aceite de antes nao vale para ela.
                     if (novo.optString("phase") == "reading" || !novo.has("riskConsent")) aceitouRisco = false
                     leitura = novo.takeUnless { it.optBoolean("semLeitura") } ?: JSONObject().put("phase", "done")
@@ -513,6 +516,8 @@ private suspend fun assinar(controle: ControleDaTroca, r: RetratoDaTroca, frases
             // O plano que a tela mostra: renovado em silencio com outra revisao, o nucleo nao assina (item 5, como no iOS).
             val corpo = JSONObject().put("credencial", credencial.json()).put("alvo", controle.alvo).put("plano", r.revisao?.plano ?: "")
                 .put("criarIgual", criarIgual)
+            // Achado 1 da auditoria de 0fa31e71: so a troca desta revisao assina, mesmo com outra tela do mesmo alvo por cima.
+            if (controle.alvo != "aba" && r.instancia.isNotEmpty()) corpo.put("instancia", r.instancia)
             passphrase?.folga?.let { corpo.put("folga", it) }
             // Play 1016 (17/12/2026), a ordem nas duas parada em "4 de 4": o primeiro "enviando" tira a revisao (e o escopo que
             // lancou esta chamada) da composicao, e a resposta, o unico caminho do fim ate ali, caia com o cancelamento. Agora a
@@ -553,6 +558,7 @@ private fun ColumnScope.Enviada(controle: ControleDaTroca, r: RetratoDaTroca, fr
         delay(resultado.primeiraLeituraMs)
         repeat((600_000 / resultado.leituraMs).toInt()) {
             controle.chamar("troca.acompanhar")
+            if (controle.perdida) return@LaunchedEffect
             val agora = controle.retrato
             val fim = if (agora?.resultado?.ordem == true) agora.andamento?.estado.let { it != null && it != "aberta" }
                       else agora?.resultado?.situacao != "pendente"
@@ -697,7 +703,7 @@ private fun ColumnScope.Incerta(controle: ControleDaTroca, r: RetratoDaTroca, fr
     LaunchedEffect(r.resultado?.id) {
         repeat(40) {
             delay(5_000)
-            if (controle.retrato?.etapa != "incerta") return@LaunchedEffect
+            if (controle.retrato?.etapa != "incerta" || controle.perdida) return@LaunchedEffect
             controle.chamar("troca.acompanhar")
         }
     }
@@ -725,7 +731,7 @@ private fun ColumnScope.Incerta(controle: ControleDaTroca, r: RetratoDaTroca, fr
         }
     }
     // I2 da auditoria 9: o reenvio que o nucleo nunca mais manda (a tentativa gravada mudou, ou o registro da troca saiu) sai da tela.
-    if (!r.semReenvio) {
+    if (!r.semReenvio && !controle.perdida) {
         BotaoPrimario(t("Enviar de novo"), Modifier.padding(top = Espaco.sm), carregando = controle.trabalhando) {
             escopo.launch { controle.trabalhar("troca.retransmitir") }
         }

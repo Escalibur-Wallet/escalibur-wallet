@@ -839,7 +839,9 @@ enum Nucleo {
             let passphrase = try passphraseOpcional(cred)
             // O plano que a tela mostrava no toque: renovado em silencio com outra revisao, nada e assinado (item 5, 09/12/2026).
             // L-3 (17/12/2026): a marca "Criar outra ordem igual mesmo assim" vem no pedido; sem ela, o nucleo nao assina a igual.
+            // Achado 1 da auditoria de 0fa31e71: a troca que a revisao mostra ("instancia"), mesmo tirada do lugar por outra tela.
             return try Troca.assinar(cred, passphrase: passphrase, folga: pedido["folga"]?.doubleValue.map { Int($0) }, alvo: pedido["alvo"]?.stringValue,
+                                     instancia: pedido["instancia"]?.stringValue,
                                      mostrado: pedido["plano"]?.stringValue, criarIgual: pedido["criarIgual"]?.boolValue == true)
         case "ordens.renovarTodas.cancelar", "ordens.renovarTodas.criar":
             // "Renovar todas" em lote (14/12/2026, pedido do dono): a confirmacao de UM plano, o que a tela do lote mostrava.

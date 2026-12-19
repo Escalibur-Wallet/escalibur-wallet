@@ -359,11 +359,32 @@ class ControleDaTroca(val alvo: String) {
         val atual = retrato
         if (atual != null && novo.numero <= atual.numero) return
         retrato = novo
-        if (novo.instancia.isNotEmpty()) anotarDona(novo.instancia, codigo)
+        // Outra troca pedida por esta tela (uma segunda criacao): a falta da de antes nao vale para ela.
+        if (perdida && novo.instancia != atual?.instancia) perdida = false
     }
 
-    /** Quem e este controle no registro das trocas do nucleo que cada tela ja mostrou (`donas`). */
+    /**
+     * Quem e este controle (achado 2 da auditoria de 0fa31e71): vai como "tela" nos pedidos que criam a troca, o nucleo guarda na
+     * troca e devolve no retrato. Unico no processo (o nucleo vive no mesmo processo, e as trocas dele com ele).
+     */
     private val codigo = proximoCodigo.incrementAndGet()
+
+    /**
+     * Sem retrato ainda: so o da troca que este controle pediu (o codigo dele no retrato). A retomada e a gemea montam no nucleo
+     * antes de responder, e o "Conferindo na rede..." chega so por evento; o evento de outra troca do mesmo alvo (de outra tela, ou
+     * de uma tela anterior que ainda envia) nunca entra, e a resposta da chamada que cria nunca fica de fora pelo numero dele.
+     */
+    private fun aplicarDaTela(json: JSONObject) {
+        if (json.optJSONObject("troca")?.optInt("tela", 0) != codigo) return
+        aplicar(json)
+    }
+
+    /**
+     * A troca do nucleo ja nao existe para esta tela (o nucleo respondeu "troca.semTela" a uma chamada com a instancia dela: o
+     * apagar tudo, ou tirada do lugar ha muito tempo). A tela para de ler e deixa fechar, sem tocar em outra troca.
+     */
+    var perdida by mutableStateOf(false)
+        private set
 
     /**
      * O retrato que chega por evento (`OuvirEventos`), so da troca do nucleo desta tela. Os eventos sao de todas as trocas, e o
@@ -371,10 +392,9 @@ class ControleDaTroca(val alvo: String) {
      * continua mandando retratos com o mesmo alvo depois que a retomada de outra ordem pos a troca dela no lugar. A tela nova
      * mostrava o andamento e o fim da outra, o "Fechar" da "Ordem enviada" alheia mandava o "troca.fechar" para a troca desta
      * tela (a revisao dela sumia calada), e o "formulario" da outra fechava esta tela sozinho (auditoria de 6711aa6f).
-     * Com retrato, so a troca dele. Sem retrato ainda (a primeira chamada no ar: a retomada e a gemea montam no nucleo antes de
-     * responder, e o "Conferindo na rede..." chega so por evento), a troca que nenhuma outra tela ja mostrou: a desta tela e
-     * criada no comeco da chamada e so ela emite sem ter sido mostrada; a de uma tela anterior ja esta anotada com a dona.
-     * As respostas das chamadas (`chamar`) seguem sem filtro: a troca nova do alvo pedida por esta tela passa a ser a dela.
+     * Com retrato, so a troca dele. Sem retrato ainda (a primeira chamada no ar), so a troca que esta tela pediu, pelo codigo dela
+     * (`aplicarDaTela`): antes era a troca que nenhuma outra tela tinha mostrado, e o primeiro evento perdido (o fluxo guarda 64)
+     * ou duas telas do mesmo alvo sem retrato deixavam a tela adotar a troca de outra (achado 2 da auditoria de 0fa31e71).
      * A da aba e uma so no nucleo (`Troca.aba`): segue como antes.
      */
     fun aplicarEvento(json: JSONObject) {
@@ -383,15 +403,7 @@ class ControleDaTroca(val alvo: String) {
             return
         }
         val minha = retrato?.instancia.orEmpty()
-        if (minha.isNotEmpty()) {
-            aplicar(json, minha)
-            return
-        }
-        val de = json.optJSONObject("troca")?.optString("instancia").orEmpty()
-        if (de.isEmpty()) return
-        val dona = donaDe(de)
-        if (dona != null && dona != codigo) return
-        aplicar(json, de)
+        if (minha.isNotEmpty()) aplicar(json, minha) else aplicarDaTela(json)
     }
 
     /** As chamadas rapidas em fila, na ordem da digitacao: uma letra antiga nunca chega depois. */
@@ -404,18 +416,36 @@ class ControleDaTroca(val alvo: String) {
      * A chamada e a aplicacao da resposta nao sao canceladas com a tela que pediu (17/12/2026, Play 1016): a tela que sai da
      * composicao no meio (o "Tentar de novo" ou o "Enviar de novo" trocam de ramo no primeiro evento) cancelava o pedido, e a
      * resposta do nucleo, que chega de qualquer jeito, caia. Aplicada sempre, pelo numero (o retrato mais velho fica de fora).
+     *
+     * Achado 1 da auditoria de 0fa31e71: fora da aba, a tela que ja mostra uma troca manda a instancia dela, o nucleo responde so
+     * com ela (mesmo tirada do lugar por outra tela do mesmo alvo) e a resposta so vale para ela. Antes a chamada ia a troca que
+     * estivesse no lugar do alvo: a revisao de baixo pegava o retrato da de cima, ficava presa a ela e fechava com ela. Os pedidos
+     * que criam a troca (`criam`) levam o codigo desta tela, e a troca que voltam passa a ser a desta tela (a segunda criacao no
+     * mesmo controle troca de troca).
      */
-    suspend fun chamar(metodo: String, corpo: JSONObject = JSONObject()): Boolean = try {
+    suspend fun chamar(metodo: String, corpo: JSONObject = JSONObject()): Boolean {
         corpo.put("alvo", alvo)
-        // A revisao so parte depois das mudancas do formulario que ainda estao na fila: congela o pedido que a tela mostra.
-        if (metodo == "troca.revisar") fila.withLock { }
-        withContext(NonCancellable) {
-            val resposta = if (metodo in longas) Api.objeto(metodo, corpo) else fila.withLock { Api.objeto(metodo, corpo) }
-            aplicar(resposta)
+        val cria = alvo != "aba" && metodo in criam
+        val minha = if (alvo == "aba" || cria) "" else retrato?.instancia.orEmpty()
+        if (cria) corpo.put("tela", codigo)
+        if (minha.isNotEmpty()) corpo.put("instancia", minha)
+        return try {
+            // A revisao so parte depois das mudancas do formulario que ainda estao na fila: congela o pedido que a tela mostra.
+            if (metodo == "troca.revisar") fila.withLock { }
+            withContext(NonCancellable) {
+                val resposta = if (metodo in longas) Api.objeto(metodo, corpo) else fila.withLock { Api.objeto(metodo, corpo) }
+                when {
+                    alvo == "aba" -> aplicar(resposta)
+                    minha.isNotEmpty() -> aplicar(resposta, minha)
+                    // A que cria, e a chamada sem retrato ainda: so a troca que esta tela pediu.
+                    else -> aplicarDaTela(resposta)
+                }
+            }
+            true
+        } catch (erro: FalhaDoNucleo) {
+            if (erro.codigo == "troca.semTela" && minha.isNotEmpty()) perdida = true
+            false
         }
-        true
-    } catch (erro: FalhaDoNucleo) {
-        false
     }
 
     /** Uma mudanca do formulario ("troca.definir"), na fila da digitacao. */
@@ -448,8 +478,13 @@ class ControleDaTroca(val alvo: String) {
                 repeat(120) {
                     delay(5_000)
                     val resposta = try {
-                        Api.objeto("troca.estado", JSONObject().put("alvo", alvo))
+                        Api.objeto("troca.estado", pedidoDoEstado(minha))
                     } catch (erro: FalhaDoNucleo) {
+                        // A troca desta tela nao existe mais no nucleo: nada a esperar, e nada de outra troca e tocado.
+                        if (erro.codigo == "troca.semTela" && minha.isNotEmpty()) {
+                            mantida = false
+                            return@launch
+                        }
                         return@repeat
                     }
                     val novo = runCatching { RetratoDaTroca(resposta) }.getOrNull() ?: return@repeat
@@ -485,8 +520,13 @@ class ControleDaTroca(val alvo: String) {
                             delay(2_000)
                             val estado = App.estado
                             val agora = if (estado.fase == "onboarding") null else try {
-                                Api.objeto("troca.estado", JSONObject().put("alvo", alvo))
+                                Api.objeto("troca.estado", pedidoDoEstado(minha))
                             } catch (erro: FalhaDoNucleo) {
+                                if (erro.codigo == "troca.semTela" && minha.isNotEmpty()) {
+                                    mantida = false
+                                    if (telasNaFrente == 0) encerrar()
+                                    return@launch
+                                }
                                 continue
                             }
                             val lido = agora?.let { runCatching { RetratoDaTroca(it) }.getOrNull() }
@@ -520,6 +560,14 @@ class ControleDaTroca(val alvo: String) {
         }
     }
 
+    /** O "troca.estado" da espera do fim: so a troca desta tela, mesmo tirada do lugar por outra tela do mesmo alvo (achado 1). */
+    private fun pedidoDoEstado(minha: String) = JSONObject().put("alvo", alvo).apply {
+        if (alvo != "aba" && minha.isNotEmpty()) put("instancia", minha)
+    }
+
+    /** As leituras fora do `chamar` (a lista de moedas, as sugeridas, a conferencia na rede): tambem so da troca desta tela. */
+    private fun pedidoDaTela() = pedidoDoEstado(retrato?.instancia.orEmpty())
+
     /** A revisao desta troca de novo, na aba Trocar, com o que o nucleo tem agora (o fim do envio, ou a etapa 2 da edicao). */
     private fun reabrir() {
         val controle = this
@@ -552,14 +600,14 @@ class ControleDaTroca(val alvo: String) {
     }
 
     suspend fun opcoes(vende: Boolean): List<OpcaoDeToken> =
-        runCatching { Api.lista("troca.opcoes", JSONObject().put("vende", vende).put("alvo", alvo)).objetos().map(::OpcaoDeToken) }.getOrDefault(emptyList())
+        runCatching { Api.lista("troca.opcoes", pedidoDaTela().put("vende", vende)).objetos().map(::OpcaoDeToken) }.getOrDefault(emptyList())
 
     /**
      * As moedas de outras redes (`ativos`, como a folha mostra para o texto) achadas na rede da venda pela lista de dentro do
      * app, sem rede nenhuma (revisao de privacidade de 10/12/2026, o `TradeCatalog.nearby` do nucleo).
      */
     suspend fun sugeridasNaRede(texto: String, ativos: List<String>): List<JSONObject> = runCatching {
-        Api.lista("troca.sugeridasNaRede", JSONObject().put("alvo", alvo).put("texto", texto).put("ativos", JSONArray(ativos))).objetos()
+        Api.lista("troca.sugeridasNaRede", pedidoDaTela().put("texto", texto).put("ativos", JSONArray(ativos))).objetos()
     }.getOrDefault(emptyList())
 
     /**
@@ -567,7 +615,7 @@ class ControleDaTroca(val alvo: String) {
      * Vai so o id da moeda: o nucleo refaz os candidatos pela lista de dentro e escolhe o contrato so entre eles.
      */
     suspend fun conferirNaRede(moeda: String): JSONObject? = runCatching {
-        Api.objeto("troca.conferirNaRede", JSONObject().put("alvo", alvo).put("moeda", moeda))
+        Api.objeto("troca.conferirNaRede", pedidoDaTela().put("moeda", moeda))
     }.getOrNull()
 
     companion object {
@@ -577,17 +625,11 @@ class ControleDaTroca(val alvo: String) {
         private val proximoCodigo = AtomicInteger(0)
 
         /**
-         * Cada troca do nucleo (a `instancia`) e o controle que mostrou o retrato dela por ultimo: os eventos de uma troca que outra
-         * tela ja mostrou nunca entram numa tela que ainda espera o primeiro retrato (`aplicarEvento`). Guarda as ultimas 64; fica
-         * depois de a tela fechar, porque a troca dela pode continuar enviando.
+         * Os pedidos que criam (ou retomam) a troca de uma tela, antes do ramo comum do nucleo (`Troca.chamar`): levam o codigo da
+         * tela e nao a instancia, e a troca que voltam passa a ser a da tela.
          */
-        private val donas = object : LinkedHashMap<String, Int>(16, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?) = size > 64
-        }
-
-        private fun anotarDona(instancia: String, codigo: Int) = synchronized(donas) { donas[instancia] = codigo }
-
-        private fun donaDe(instancia: String): Int? = synchronized(donas) { donas[instancia] }
+        private val criam = setOf("troca.editar", "troca.renovar", "troca.refazer", "troca.criarDeNovo", "troca.retomar", "troca.gemea",
+                                  "troca.cancelar")
 
         val aba = ControleDaTroca("aba")
 

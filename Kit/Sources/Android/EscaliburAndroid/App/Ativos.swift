@@ -348,7 +348,8 @@ enum Ativos {
     /// a fonte da rede o marca como golpe (o mesmo que o iOS passa).
     private static func alvoDaLeitura(_ pedido: JSONValue) -> (asset: Asset, marcado: Bool, compra: BigUInt?)? {
         if let troca = pedido["troca"]?.stringValue {
-            guard let compra = Troca.compraDaLeitura(alvo: troca) else { return nil }
+            // Achado 1 da auditoria de 0fa31e71: a troca que a revisao mostra, mesmo tirada do lugar por outra tela do mesmo alvo.
+            guard let compra = Troca.compraDaLeitura(alvo: troca, instancia: pedido["instancia"]?.stringValue) else { return nil }
             return (compra.0, Saldos.shared.foraDaLista(compra.0.id)?.reasons.contains(.flaggedBySource) == true, compra.1)
         }
         let id = pedido["id"]?.stringValue ?? ""

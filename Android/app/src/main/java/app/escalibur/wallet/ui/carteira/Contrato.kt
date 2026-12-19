@@ -193,12 +193,13 @@ fun AvisoDoContrato(id: String, modifier: Modifier = Modifier) {
  * iPhone) e o `CartaoDaLeitura` desenha. Ja no primeiro desenho o cartao diz que esta lendo, sem esperar a ponte; se a rede nao tem
  * leitura, ele some. Ao sair da tela, a leitura e cancelada pelo pedido (a espera da ponte nao para sozinha com a corrotina); nada e
  * guardado entre sessoes. `aoLer`: cada cartao novo, ou `{"semLeitura": true}`, para o adicionar moeda e a troca. `troca`: na revisao
- * da troca, o alvo dela (o nucleo le o token comprado e a compra na moeda da rede). `rodape`: o que vai dentro do cartao, no fim (a
- * caixa de aceite da troca).
+ * da troca, o alvo dela (o nucleo le o token comprado e a compra na moeda da rede). `instancia`: a troca do nucleo que a revisao
+ * mostra (achado 1 da auditoria de 0fa31e71): com outra tela do mesmo alvo por cima, a leitura continua sendo a desta. `rodape`: o
+ * que vai dentro do cartao, no fim (a caixa de aceite da troca).
  */
 @Composable
 fun LeituraDoContrato(
-    id: String, modifier: Modifier = Modifier, troca: String? = null, aoLer: (JSONObject) -> Unit = {},
+    id: String, modifier: Modifier = Modifier, troca: String? = null, instancia: String? = null, aoLer: (JSONObject) -> Unit = {},
     rodape: @Composable ColumnScope.(JSONObject) -> Unit = {},
 ) {
     var cartao by remember(id, troca) { mutableStateOf(if (podeLerContrato(id)) cartaoLendo() else null) }
@@ -213,7 +214,10 @@ fun LeituraDoContrato(
     }
     LaunchedEffect(pedido) {
         cartao?.let(aoLer)
-        val corpo = JSONObject().put("id", id).apply { if (troca != null) put("troca", troca) }
+        val corpo = JSONObject().put("id", id).apply {
+            if (troca != null) put("troca", troca)
+            if (troca != null && !instancia.isNullOrEmpty()) put("instancia", instancia)
+        }
         val inicio = runCatching { Api.objeto("tokens.contrato.lendo", corpo) }.getOrNull() ?: JSONObject().put("semLeitura", true)
         aoLer(inicio)
         if (inicio.optBoolean("semLeitura")) {

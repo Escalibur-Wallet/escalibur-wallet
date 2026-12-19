@@ -85,13 +85,34 @@ final class Troca: @unchecked Sendable {
     /// mesmo com a tela ja fechada (`encerrar` tira a troca de `outras`, e a tela nova do mesmo alvo poe outra no lugar). Com
     /// `travaDasOutras`.
     nonisolated(unsafe) private static var enviosEmCurso: [UUID: (instancia: String, antiga: String)] = [:]
+    /// A troca de uma tela que outra tela do mesmo alvo tirou do lugar (`porNaTela`), pela instancia, com a tela dela ainda
+    /// aberta por baixo (auditoria de 0fa31e71, achado 1). A revisao da retomada no meio do envio, ou incerta, e a pergunta da
+    /// raiz cria outra retomada por cima: a de baixo continua lendo, acompanhando, reenviando e fechando a PROPRIA troca
+    /// (`instancia(_:instancia:)`), e nao a de cima. Sai quando a tela dela sai (`encerrar` com a instancia), no apagar tudo, e
+    /// passadas `maximoDeDeslocadas` (a mais velha). Na ordem em que entraram. Com `travaDasOutras`.
+    nonisolated(unsafe) private static var deslocadas: [Troca] = []
+    private static let maximoDeDeslocadas = 16
+
+    /// Poe a troca na tela do alvo dela. A que estava ali vai para `deslocadas`. Chamar com `travaDasOutras`.
+    private static func porNaTela(_ troca: Troca) {
+        deslocadas.removeAll { $0 === troca }
+        if let antiga = outras[troca.alvo], antiga !== troca {
+            deslocadas.append(antiga)
+            if deslocadas.count > maximoDeDeslocadas { deslocadas.removeFirst(deslocadas.count - maximoDeDeslocadas) }
+        }
+        outras[troca.alvo] = troca
+    }
+
+    /// As trocas das telas fora da aba: as do lugar de cada alvo e as tiradas do lugar com a tela ainda aberta. Chamar com
+    /// `travaDasOutras`.
+    private static var dasTelas: [Troca] { Array(outras.values) + deslocadas }
 
     /// Auditoria de 16/12/2026, P1: as antigas que uma troca de uma ordem (editar, renovar, retomar) esta cancelando ou
     /// trocando agora. O "Renovar todas" nao adota estas.
     /// I9 da auditoria 9: a edicao guardada lida com a trava das telas. I1: e as antigas com um envio em voo (`enviosEmCurso`).
     static func antigasEmCurso() -> Set<String> {
         let (registradas, enviando) = travaDasOutras.withLock {
-            (Array(outras.values) + [edicaoSuspensa].compactMap { $0 }, enviosEmCurso.values.map(\.antiga))
+            (dasTelas + [edicaoSuspensa].compactMap { $0 }, enviosEmCurso.values.map(\.antiga))
         }
         let telas = [aba] + registradas
         return Set(telas.compactMap { troca in troca.trava.withLock { troca.cancelarAntes?.ordem.id.lowercased() } } + enviando)
@@ -104,13 +125,13 @@ final class Troca: @unchecked Sendable {
 
     /// Alguma troca (a da aba, ou de editar e cancelar ordem) em revisao, enviando ou sem resposta.
     static var algumaCritica: Bool {
-        ([aba] + travaDasOutras.withLock { Array(outras.values) }).contains { $0.critica }
+        ([aba] + travaDasOutras.withLock { dasTelas }).contains { $0.critica }
     }
 
     /// L-7 (17/12/2026): alguma troca transmitindo, esperando o cancelamento ou incerta (com o reenvio): o travar guarda as
     /// assinadas e os cancelamentos marcados da lista de ordens, que esse envio ainda le ou desmarca.
     static var algumEnvioEmVoo: Bool {
-        ([aba] + travaDasOutras.withLock { Array(outras.values) }).contains { troca in
+        ([aba] + travaDasOutras.withLock { dasTelas }).contains { troca in
             troca.trava.withLock { [.enviando, .esperandoCancelamento, .incerta].contains(troca.etapa) }
         }
     }
@@ -125,9 +146,11 @@ final class Troca: @unchecked Sendable {
     /// telas (`edicaoSuspensa`), que sai quando e limpa.
     static func esquecerAoTravar(tudo: Bool = false) {
         let suspensa = travaDasOutras.withLock { edicaoSuspensa }
-        for troca in [aba] + travaDasOutras.withLock({ Array(outras.values) }) + [suspensa].compactMap({ $0 }) {
+        for troca in [aba] + travaDasOutras.withLock({ dasTelas }) + [suspensa].compactMap({ $0 }) {
             troca.trava.withLock { troca.limparSePuder(marcar: true, tudo: tudo) }
         }
+        // O apagar tudo: as tiradas do lugar saem tambem (as telas delas saem com o resto).
+        if tudo { travaDasOutras.withLock { deslocadas = [] } }
         guard let suspensa, !suspensa.trava.withLock({ suspensa.limparAoTerminar }) else { return }
         travaDasOutras.withLock { if edicaoSuspensa === suspensa { edicaoSuspensa = nil } }
     }
@@ -234,15 +257,29 @@ final class Troca: @unchecked Sendable {
     }
 
     /// A troca de uma tela: a da aba, ou a de editar e a de cancelar uma ordem.
-    static func instancia(_ alvo: String?) throws -> Troca {
+    ///
+    /// `instancia` (auditoria de 0fa31e71, achado 1): a troca que a tela mostra. Com ela, so essa troca responde: a do lugar do
+    /// alvo, se for ela, ou a tirada do lugar por outra tela do mesmo alvo (`deslocadas`). Outra troca nunca: antes a chamada ia a
+    /// troca que estivesse no lugar, e a tela de baixo lia, reenviava e fechava a troca da tela de cima. Sem `instancia` (a aba, ou
+    /// a tela que ainda nao recebeu o primeiro retrato), a do lugar, como antes.
+    static func instancia(_ alvo: String?, instancia id: String? = nil) throws -> Troca {
         guard let alvo, alvo != "aba" else { return aba }
-        guard let outra = travaDasOutras.withLock({ outras[alvo] }) else { throw Nucleo.Falha(erro: "troca.semTela") }
-        return outra
+        let achada = travaDasOutras.withLock { () -> Troca? in
+            guard let id, !id.isEmpty else { return outras[alvo] }
+            if let atual = outras[alvo], atual.instancia == id { return atual }
+            return deslocadas.last { $0.instancia == id && $0.alvo == alvo }
+        }
+        guard let achada else { throw Nucleo.Falha(erro: "troca.semTela") }
+        return achada
     }
 
     let alvo: String
     /// Quem e esta troca: a tela que sai so tira da memoria a troca que era dela (`encerrar`).
     let instancia = UUID().uuidString
+    /// A tela que pediu esta troca (o codigo do controle no Kotlin, no pedido que a cria), devolvida no retrato (achado 2 da
+    /// auditoria de 0fa31e71): a tela que ainda espera o primeiro retrato so aceita evento da troca que ela mesma pediu. A
+    /// edicao retomada (`retomarEdicao`) passa a ser da tela que a retomou. Com a trava.
+    private var tela: Int?
     private let trava = NSLock()
 
     private init(alvo: String) { self.alvo = alvo }
@@ -3413,7 +3450,7 @@ final class Troca: @unchecked Sendable {
 
     /// Editar uma ordem abre a tela propria: so a ordem limite, com os valores dela (o que falta
     /// vender, o preco dela e o prazo mais perto do que restava).
-    static func editar(_ ordem: OpenOrder, carteira dona: UUID) throws -> Troca {
+    static func editar(_ ordem: OpenOrder, carteira dona: UUID, tela: Int? = nil) throws -> Troca {
         // A elegibilidade do "Editar" conferida tambem aqui, e nao so na tela (fecho de 08/12/2026): a mesma regra da linha
         // (`Ordens.editavel`: confirmada por uma fonte, so da CoW, sem irma na 1inch, sem pedido de cancelar pendente) e uma
         // carteira que assina. Um pedido `troca.editar` montado fora da tela nao abre a edicao de uma ordem que ela nao oferece.
@@ -3432,6 +3469,7 @@ final class Troca: @unchecked Sendable {
               ordem.chain.family != .evm || via == .onchain else { throw Nucleo.Falha(erro: "troca.naoEdita") }
         let troca = Troca(alvo: "edicao")
         troca.trava.withLock {
+            troca.tela = tela
             troca.acompanharCarteira()
             troca.reiniciar(ordem.chain)
             troca.modo = .limite
@@ -3467,7 +3505,7 @@ final class Troca: @unchecked Sendable {
             troca.versaoDoPreco += 1
         }
         travaDasOutras.withLock {
-            outras["edicao"] = troca
+            porNaTela(troca)
             edicaoSuspensa = nil
         }
         return troca
@@ -3475,10 +3513,10 @@ final class Troca: @unchecked Sendable {
 
     /// Renovar: a edicao da ordem com o cancelamento na rede (o garantido: a nova nunca convive com a antiga), prazo de
     /// 30 dias e o livro escolhido (so nas redes da 1inch).
-    static func renovar(_ ordem: OpenOrder, carteira dona: UUID, livro: LimitOrderVenue) throws -> Troca {
+    static func renovar(_ ordem: OpenOrder, carteira dona: UUID, livro: LimitOrderVenue, tela: Int? = nil) throws -> Troca {
         // So a ordem que o Editar de sempre abre (`Ordens.editavel`): a edicao so do "Refazer quando vencer" nao renova nada.
         guard ordem.cancellations.contains(.onchain), Ordens.editavel(ordem) else { throw Nucleo.Falha(erro: "troca.naoEdita") }
-        let troca = try editar(ordem, carteira: dona)
+        let troca = try editar(ordem, carteira: dona, tela: tela)
         troca.trava.withLock {
             if let atual = troca.edicao {
                 troca.edicao = Edicao(ordem: atual.ordem, via: .onchain, sell: atual.sell, buy: atual.buy, carteira: atual.carteira)
@@ -3494,15 +3532,17 @@ final class Troca: @unchecked Sendable {
 
     /// A edicao desta ordem que ficou no meio, da carteira em uso e ainda num passo que so a tela dela resolve: volta a ser
     /// a da tela. A que terminou sozinha nesse meio tempo nao volta (a tela fecha, e a lista de ordens mostra o resultado).
-    static func retomarEdicao(ordem: String) -> Troca? {
+    static func retomarEdicao(ordem: String, tela: Int? = nil) -> Troca? {
         let carteira = Sessao.shared.metadata.selectedWalletID
         let candidatas = travaDasOutras.withLock { [outras["edicao"], edicaoSuspensa].compactMap { $0 } }
         guard !ordem.isEmpty, carteira != nil,
               let atual = candidatas.first(where: { candidata in
                   candidata.trava.withLock { candidata.edicao?.ordem.id == ordem && candidata.edicao?.carteira == carteira }
               }), atual.critica else { return nil }
+        // A tela que retoma passa a ser a dona dos eventos dela (achado 2 da auditoria de 0fa31e71).
+        atual.trava.withLock { atual.tela = tela }
         travaDasOutras.withLock {
-            outras["edicao"] = atual
+            porNaTela(atual)
             if edicaoSuspensa === atual { edicaoSuspensa = nil }
         }
         return atual
@@ -3512,9 +3552,10 @@ final class Troca: @unchecked Sendable {
 
     /// Refazer uma ordem vencida: a ordem limite com o que falta vender, o mesmo preco e o mesmo
     /// prazo, na tela propria. O dono confere e revisa como qualquer ordem.
-    static func refazer(_ vencida: Renovacoes.Vencida, continuar: Bool) -> Troca {
+    static func refazer(_ vencida: Renovacoes.Vencida, continuar: Bool, tela: Int? = nil) -> Troca {
         let troca = Troca(alvo: "refazer")
         troca.trava.withLock {
+            troca.tela = tela
             troca.acompanharCarteira()
             troca.reiniciar(vencida.rede)
             troca.modo = .limite
@@ -3545,7 +3586,7 @@ final class Troca: @unchecked Sendable {
             troca.versaoDoValor += 1
             troca.versaoDoPreco += 1
         }
-        travaDasOutras.withLock { outras["refazer"] = troca }
+        travaDasOutras.withLock { porNaTela(troca) }
         return troca
     }
 
@@ -3553,7 +3594,7 @@ final class Troca: @unchecked Sendable {
     /// valor, o preco, o prazo, os livros e o "Refazer quando vencer" gravados nela, como se o dono os tivesse digitado. Nada
     /// e criado aqui: a revisao, as conferencias do motor (o saldo, a soma das ordens abertas) e a assinatura sao as de sempre.
     /// nil: a linha nao e desta carteira, ou uma das moedas e desconhecida.
-    static func criarDeNovo(_ id: String) -> Troca? {
+    static func criarDeNovo(_ id: String, tela: Int? = nil) -> Troca? {
         let metadata = Sessao.shared.metadata
         guard let carteira = metadata.selectedWalletID,
               let solta = (metadata.trocasSoltas ?? []).first(where: {
@@ -3568,6 +3609,7 @@ final class Troca: @unchecked Sendable {
         let registro = solta.record
         let troca = Troca(alvo: "criarDeNovo")
         troca.trava.withLock {
+            troca.tela = tela
             troca.acompanharCarteira()
             troca.reiniciar(rede)
             troca.modo = .limite
@@ -3595,25 +3637,20 @@ final class Troca: @unchecked Sendable {
             troca.versaoDoValor += 1
             troca.versaoDoPreco += 1
         }
-        travaDasOutras.withLock { outras["criarDeNovo"] = troca }
+        travaDasOutras.withLock { porNaTela(troca) }
         return troca
     }
 
-    static func paraRetomar() -> Troca {
-        let troca = Troca(alvo: "retomada")
-        travaDasOutras.withLock { outras["retomada"] = troca }
-        return troca
-    }
+    static func paraRetomar(tela: Int? = nil) -> Troca { naTela(Troca(alvo: "retomada"), tela: tela) }
 
-    static func paraGemea() -> Troca {
-        let troca = Troca(alvo: "gemea")
-        travaDasOutras.withLock { outras["gemea"] = troca }
-        return troca
-    }
+    static func paraGemea(tela: Int? = nil) -> Troca { naTela(Troca(alvo: "gemea"), tela: tela) }
 
-    static func paraCancelar() -> Troca {
-        let troca = Troca(alvo: "cancelamento")
-        travaDasOutras.withLock { outras["cancelamento"] = troca }
+    static func paraCancelar(tela: Int? = nil) -> Troca { naTela(Troca(alvo: "cancelamento"), tela: tela) }
+
+    /// A troca nova de uma tela, com o codigo dela, antes de qualquer evento.
+    private static func naTela(_ troca: Troca, tela: Int?) -> Troca {
+        troca.trava.withLock { troca.tela = tela }
+        travaDasOutras.withLock { porNaTela(troca) }
         return troca
     }
 
@@ -3626,6 +3663,8 @@ final class Troca: @unchecked Sendable {
     static func encerrar(_ alvo: String, instancia: String?) {
         guard alvo != "aba", let instancia else { return }
         let saiu = travaDasOutras.withLock { () -> Troca? in
+            // A tirada do lugar (achado 1 da auditoria de 0fa31e71): a tela dela saiu, e ela sai das `deslocadas`. A do lugar fica.
+            deslocadas.removeAll { $0.instancia == instancia && $0.alvo == alvo }
             guard let atual = outras[alvo], atual.instancia == instancia else { return nil }
             outras[alvo] = nil
             return atual
@@ -4042,6 +4081,8 @@ final class Troca: @unchecked Sendable {
 
         let alvo: String
         let instancia: String
+        /// O codigo da tela que pediu esta troca (achado 2 da auditoria de 0fa31e71); nil na aba.
+        var tela: Int? = nil
         let carteira: String?
         /// L-2 (17/12/2026): a carteira do plano montado (a que assina e a do resultado), que pode nao ser mais a escolhida: a
         /// tela so reabre a revisao no fim do envio com ela escolhida.
@@ -4256,6 +4297,7 @@ final class Troca: @unchecked Sendable {
             } : nil
         )
         estado.carteiraDoPlano = plano?.walletID.uuidString
+        estado.tela = tela
         estado.semReenvio = etapa == .incerta && reenvioBarradoNa == rodada
         estado.longe = plano.map { Sessao.shared.fase != .unlocked || metadata.selectedWalletID != $0.walletID } ?? false
         return estado
@@ -4708,6 +4750,8 @@ extension Troca {
     /// Kotlin chama de uma corrotina fora da thread principal e recebe o retrato novo. `alvo` diz a
     /// troca de qual tela: a da aba (sem alvo), a de editar uma ordem ou a de cancelar uma.
     static func chamar(_ metodo: String, _ pedido: JSONValue) throws -> Data {
+        // Achado 2 da auditoria de 0fa31e71: o codigo da tela que pede uma troca nova, devolvido nos retratos dela.
+        let tela = pedido["tela"]?.doubleValue.map { Int($0) }
         switch metodo {
         case let lote where lote.hasPrefix("ordens.renovarTodas."):
             // "Renovar todas" em lote na carteira quente (14/12/2026): a tela do lote (`RenovacaoEmLote`).
@@ -4733,13 +4777,13 @@ extension Troca {
         case "troca.editar":
             // A edicao desta mesma ordem que ficou no meio retoma de onde parou: a ordem antiga pode ja ter saido da lista,
             // cancelada pela etapa 1 (pentest de 17/11/2026).
-            if let retomada = retomarEdicao(ordem: pedido["ordem"]?.stringValue ?? "") { return try retrato(retomada) }
+            if let retomada = retomarEdicao(ordem: pedido["ordem"]?.stringValue ?? "", tela: tela) { return try retrato(retomada) }
             // So a ordem da lista da carteira em uso.
             guard let (ordem, dona) = Ordens.shared.daLista(pedido["ordem"]?.stringValue ?? ""),
                   dona == Sessao.shared.metadata.selectedWalletID else { throw Nucleo.Falha(erro: "troca.semOrdem") }
             // Pentest de 15/12/2026, N1 e M1: a ordem (ou a irma) numa troca em curso, ou nas maos do lote vivo: nada abre.
             guard Renovacoes.segura(ordem) == nil else { throw Nucleo.Falha(erro: "troca.semOrdem") }
-            return try retrato(try editar(ordem, carteira: dona))
+            return try retrato(try editar(ordem, carteira: dona, tela: tela))
         case "troca.renovar":
             // Renovar todas: a ordem da lista da carteira em uso, cancelada na rede e refeita com prazo de 30 dias.
             // A da CoW de um par cuja gemea na 1inch este "Renovar todas" acabou de cancelar tambem passa: a lista pode ter
@@ -4751,7 +4795,7 @@ extension Troca {
                   // Pentest de 15/12/2026, N1 e M1.
                   Renovacoes.segura(ordem) == nil else { throw Nucleo.Falha(erro: "troca.semOrdem") }
             let livro = LimitOrderVenue(rawValue: pedido["livro"]?.stringValue ?? "") ?? .cow
-            return try retrato(try renovar(ordem, carteira: dona, livro: livro))
+            return try retrato(try renovar(ordem, carteira: dona, livro: livro, tela: tela))
         case "ordens.gemea":
             // A folha de uma ordem so da 1inch abriu: a linha de novo, com o "Criar também na CoW" se a CoW negocia o par.
             let id = pedido["ordem"]?.stringValue ?? ""
@@ -4765,7 +4809,7 @@ extension Troca {
                   dona == Sessao.shared.metadata.selectedWalletID,
                   // Pentest de 15/12/2026, N1 e M1.
                   Renovacoes.segura(ordem) == nil else { throw Nucleo.Falha(erro: "troca.semOrdem") }
-            let troca = paraGemea()
+            let troca = paraGemea(tela: tela)
             Nucleo.esperarSemErro { await troca.criarGemea(ordem, carteira: dona) }
             // Sem pedido (a ordem deixou de caber desde a leitura, ou a CoW nao respondeu agora): nada a revisar, e a tela rele.
             guard troca.trava.withLock({ troca.etapa != .formulario }) else {
@@ -4777,7 +4821,7 @@ extension Troca {
             guard let ordem = Ordens.shared.ordem(pedido["ordem"]?.stringValue ?? ""),
                   // Pentest de 15/12/2026, N1 e M1: o Cancelar de uma ordem numa troca em curso deixaria a troca criar a nova.
                   Renovacoes.segura(ordem) == nil else { throw Nucleo.Falha(erro: "troca.semOrdem") }
-            let troca = paraCancelar()
+            let troca = paraCancelar(tela: tela)
             Nucleo.esperarSemErro { await troca.cancelar(ordem) }
             return try retrato(troca)
         case "troca.encerrar":
@@ -4809,7 +4853,7 @@ extension Troca {
                   !antigasEnviando().contains((registro.replacement?.oldOrderID ?? "").lowercased()),
                   Renovacoes.conferenciaDaTroca(registro)?.0.blocks != true else { throw Nucleo.Falha(erro: "troca.semOrdem") }
             Renovacoes.adiarTroca(registro.orderID)
-            let troca = paraRetomar()
+            let troca = paraRetomar(tela: tela)
             Nucleo.esperarSemErro { await troca.retomar(registro) }
             return try retrato(troca)
         case "ordens.adiar":
@@ -4819,18 +4863,19 @@ extension Troca {
             Renovacoes.esquecer(pedido["ordem"]?.stringValue ?? "")
             return try Nucleo.json(["pergunta": Renovacoes.pergunta()])
         case "troca.criarDeNovo":
-            guard let troca = criarDeNovo(pedido["id"]?.stringValue ?? "") else { throw Nucleo.Falha(erro: "troca.semOrdem") }
+            guard let troca = criarDeNovo(pedido["id"]?.stringValue ?? "", tela: tela) else { throw Nucleo.Falha(erro: "troca.semOrdem") }
             return try retrato(troca)
         case "troca.refazer":
             guard let vencida = Renovacoes.vencida(pedido["ordem"]?.stringValue ?? ""),
                   vencida.registro.walletID == Sessao.shared.metadata.selectedWalletID else { throw Nucleo.Falha(erro: "troca.semOrdem") }
-            return try retrato(refazer(vencida, continuar: pedido["continuar"]?.boolValue ?? true))
+            return try retrato(refazer(vencida, continuar: pedido["continuar"]?.boolValue ?? true, tela: tela))
         default:
             break
         }
         // g: o retrato da troca nao sai com o app travado (o vigia do fim do envio pergunta de 5 em 5 s).
         if metodo == "troca.estado", Sessao.shared.fase != .unlocked { throw Sessao.Falha.travada }
-        let troca = try instancia(pedido["alvo"]?.stringValue)
+        // Achado 1 da auditoria de 0fa31e71: a tela que ja mostra uma troca manda a instancia dela, e so ela responde.
+        let troca = try instancia(pedido["alvo"]?.stringValue, instancia: pedido["instancia"]?.stringValue)
         switch metodo {
         case "troca.estado": break
         case "troca.lerSaldo": Nucleo.esperarSemErro { await troca.lerSaldo() }
@@ -4864,10 +4909,11 @@ extension Troca {
     }
 
     /// "troca.assinar": a credencial e, na carteira com passphrase, a passphrase depois dela.
-    static func assinar(_ credencial: Credencial, passphrase: SecureBytes?, folga: Int?, alvo: String?, mostrado: String? = nil,
-                        criarIgual: Bool = false) throws -> Data {
+    /// `instancia`: a troca que a revisao mostra (achado 1 da auditoria de 0fa31e71): so ela assina, mesmo tirada do lugar.
+    static func assinar(_ credencial: Credencial, passphrase: SecureBytes?, folga: Int?, alvo: String?, instancia id: String? = nil,
+                        mostrado: String? = nil, criarIgual: Bool = false) throws -> Data {
         let troca: Troca
-        do { troca = try instancia(alvo) } catch {
+        do { troca = try instancia(alvo, instancia: id) } catch {
             credencial.zerar()
             passphrase?.wipe()
             throw error
@@ -4924,8 +4970,10 @@ extension Troca {
 extension Troca {
     /// O token comprado fora da lista na revisao desta troca (a troca ou a ordem limite, nunca o cancelamento) e a compra
     /// na moeda da rede, para a leitura do contrato (`ContractReading`, a mesma do iOS). Nil: nada a ler.
-    static func compraDaLeitura(alvo: String) -> (Asset, BigUInt?)? {
-        guard let troca = try? instancia(alvo) else { return nil }
+    /// `instancia`: a troca que a revisao mostra (achado 1 da auditoria de 0fa31e71). Sem ela, o token do pedido de outra tela do
+    /// mesmo alvo (ou nenhum, e o "sem leitura" tirava o aceite do risco alto da revisao de baixo).
+    static func compraDaLeitura(alvo: String, instancia id: String? = nil) -> (Asset, BigUInt?)? {
+        guard let troca = try? instancia(alvo, instancia: id) else { return nil }
         return troca.trava.withLock { () -> (Asset, BigUInt?)? in
             guard troca.etapa == .revisao, let atual = troca.atual else { return nil }
             let pedido: (sell: Asset, buy: Asset, amount: BigUInt, chain: Chain)
