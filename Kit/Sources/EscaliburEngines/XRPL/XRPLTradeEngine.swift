@@ -143,15 +143,18 @@ struct XRPLTradeEngine: TradeEngine {
             walletID: request.walletID, account: request.account, sell: sell, buy: buy, give: request.amountIn, receive: request.minimumOut,
             // Sem prazo pedido, a oferta vai sem Expiration: fica ate executar ou o dono cancelar.
             expiration: request.validFor.map { Date().addingTimeInterval($0) }, timeInForce: .goodTilExpiration,
-            window: request.signsOnColdDevice ? .coldDevice : .immediate, batch: request.batch
+            window: request.signsOnColdDevice ? .coldDevice : .immediate, batch: request.batch, limitOrder: true
         )
     }
 
     /// Le a conta, o ledger e as linhas de confianca dos dois lados e monta a oferta,
     /// com o `TrustSet` antes quando a conta ainda nao aceita o token comprado.
+    /// `limitOrder`: a ordem limite vendendo XRP sem saldo para a venda, a taxa e a reserva recusa com os numeros do
+    /// planejador (`LimitNativeShortfall`), para o "Max" da tela descer.
     private func offerPlan(
         walletID: UUID, account owner: DerivedAccount, sell: XRPLTradeSide, buy: XRPLTradeSide, give: BigUInt, receive: BigUInt,
-        expiration: Date?, timeInForce: XRPLTimeInForce, window: SigningWindow, batch: LimitOrderRequest.LimitOrderBatch? = nil
+        expiration: Date?, timeInForce: XRPLTimeInForce, window: SigningWindow, batch: LimitOrderRequest.LimitOrderBatch? = nil,
+        limitOrder: Bool = false
     ) async throws -> SigningPlan {
         do {
             async let ledgerState = reader.ledgerState()
@@ -208,7 +211,10 @@ struct XRPLTradeEngine: TradeEngine {
             guard let trust else { return offer }
             return try XRPLPlanner.combineTrustlineAndOffer(trust: trust, offer: offer)
         } catch {
-            throw XRPLEngineSupport.translate(error)
+            let shown = XRPLEngineSupport.translate(error)
+            if limitOrder, let short = LimitNativeShortfall.from(error, sellsNative: sell.isXRP, amountIn: give,
+                                                                 message: (shown as? LocalizedError)?.errorDescription ?? "") { throw short }
+            throw shown
         }
     }
 

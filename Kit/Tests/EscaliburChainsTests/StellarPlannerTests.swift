@@ -374,7 +374,9 @@ struct StellarPlannerTests {
         #expect(plan.review.title == "Vender 90 XLM por USDC")
         #expect(plan.review.lines.contains(PlanReview.Line("Você entrega", "90 XLM")))
         #expect(plan.review.lines.contains(PlanReview.Line("Recebe no mínimo", "27 USDC")))
-        #expect(plan.review.lines.contains(PlanReview.Line("Preço limite", "3/10 USDC por XLM")))
+        // O preco em decimal, na forma das outras redes, e nao a fracao crua do protocolo (caca de bugs de 19/12/2026).
+        #expect(plan.review.lines.contains(PlanReview.Line("Preço limite", "1\u{00A0}XLM = 0,3\u{00A0}USDC")))
+        #expect(!plan.review.lines.contains { $0.value.contains("3/10") })
         #expect(plan.review.lines.contains(PlanReview.Line("Validade", "Até você cancelar. A Stellar não expira ofertas.")))
         #expect(try transaction(plan).tx.operations == [StellarOperation(.manageSellOffer(
             selling: .native, buying: Self.usdc, amount: 900_000_000, price: StellarPrice(n: 3, d: 10), offerID: 0))])
@@ -390,7 +392,10 @@ struct StellarPlannerTests {
         let buying = try StellarPlanner.planLimitOrder(
             sell: Self.usdc, amount: 270_000_000, buy: .native, minimumReceive: 90 * Self.xlm, context: try context()
         )
-        #expect(buying.review.lines.contains(PlanReview.Line("Preço limite", "3/10 USDC por XLM")))
+        #expect(buying.review.lines.contains(PlanReview.Line("Preço limite", "1\u{00A0}XLM = 0,3\u{00A0}USDC")))
+        // Casas cortadas: o "≈", e o numero cortado, nunca arredondado para cima.
+        #expect(StellarPlanner.limitPriceText(StellarPrice(n: 1, d: 3), selling: .native, buying: Self.usdc) == "1\u{00A0}XLM ≈ 0,3333\u{00A0}USDC")
+        #expect(StellarPlanner.limitPriceText(StellarPrice(n: 5, d: 1), selling: .native, buying: Self.usdc) == "1\u{00A0}XLM = 5\u{00A0}USDC")
         #expect(try transaction(buying).tx.operations == [StellarOperation(.manageSellOffer(
             selling: Self.usdc, buying: .native, amount: 270_000_000, price: StellarPrice(n: 10, d: 3), offerID: 0))])
 

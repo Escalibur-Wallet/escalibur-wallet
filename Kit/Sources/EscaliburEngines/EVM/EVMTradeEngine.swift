@@ -1141,7 +1141,11 @@ struct EVMTightMinimumFailure: Error {
             // O motivo da recusa certa chega a tela (15/12/2026), como no envio: antes virava o texto generico da ordem limite.
             throw SendEngineError.message(refusal.reason)
         } catch {
-            throw EVMEngineMessages.userFacing(error, .limitOrder, chain: chain)
+            let shown = EVMEngineMessages.userFacing(error, .limitOrder, chain: chain)
+            // Vendendo a nativa sem saldo para a venda e as taxas: os numeros do planejador vao junto, para o "Max" descer.
+            if let short = LimitNativeShortfall.from(error, sellsNative: request.sell.kind == .native, amountIn: request.amountIn,
+                                                     message: shown.errorDescription ?? "") { throw short }
+            throw shown
         }
     }
 
@@ -2545,7 +2549,7 @@ struct EVMTightMinimumFailure: Error {
             // O minimo pelo que falta: a mesma razao da ordem assinada, para cima.
             let minimum = status.sellAmount.isZero ? BigUInt()
                 : (status.buyAmount * remaining + status.sellAmount - BigUInt(1)) / status.sellAmount
-            return OpenOrder(
+            var order = OpenOrder(
                 id: Hex.encode(status.uid, prefix: true), chain: chain,
                 sellAssetID: assetID(status.sellToken, chain: chain), buyAssetID: assetID(status.buyToken, chain: chain),
                 remainingSell: remaining, minimumBuy: minimum,
@@ -2553,6 +2557,9 @@ struct EVMTightMinimumFailure: Error {
                 cancellations: [.offchain, .onchain], totalSell: status.sellAmount, receivedBuy: status.executedBuyAmount,
                 createdAt: status.creationDate
             )
+            // O minimo da ordem inteira, o assinado: o alto da folha (`OpenOrder.headline`) o mostra com o total.
+            order.totalMinimumBuy = status.buyAmount
+            return order
         }
     }
 

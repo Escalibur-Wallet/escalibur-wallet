@@ -290,7 +290,7 @@ public enum XRPLPlanner {
         }
         lines.append(PlanReview.Line(kitText("Execução"), executionText(intent)))
         if let date = intent.expiration {
-            lines.append(PlanReview.Line(kitText("Expira em"), XRPLFormat.date(date)))
+            lines.append(PlanReview.Line(kitText("Expira em"), XRPLFormat.date(date), role: .expiry))
         } else {
             lines.append(PlanReview.Line(kitText("Validade"), kitText("Não expira: fica no livro até executar ou você cancelar")))
         }

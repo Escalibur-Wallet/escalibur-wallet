@@ -185,7 +185,11 @@ struct StellarTradeEngine: TradeEngine {
                 sell: sell, amount: request.amountIn, buy: buy, minimumReceive: request.minimumOut, context: context
             )
         } catch {
-            throw StellarEngineSupport.translate(error)
+            let shown = StellarEngineSupport.translate(error)
+            // Vendendo XLM sem saldo para a venda, a taxa e a reserva: os numeros do planejador vao junto, para o "Max" descer.
+            if let short = LimitNativeShortfall.from(error, sellsNative: sell.isNative, amountIn: request.amountIn,
+                                                     message: (shown as? LocalizedError)?.errorDescription ?? "") { throw short }
+            throw shown
         }
     }
 

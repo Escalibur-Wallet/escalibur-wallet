@@ -501,7 +501,7 @@ public enum CoWPlanner {
             .init(kitText("Preço-alvo"), TradeText.limitPrice(sellAmount: intent.sellAmount, buyAmount: order.buyAmount, sell: intent.sell, buy: intent.buy)),
             .init(kitText("Válida até"), intent.isUntilCancelled
                 ? kitText("\(expiry), o prazo mais longo que a CoW aceita. Até lá, fica aberta até executar ou você cancelar")
-                : expiry),
+                : expiry, role: .expiry),
             .init(kitText("Execução parcial"), intent.partiallyFillable ? kitText("Permitida") : kitText("Só inteira")),
             .init(kitText("Destinatário"), order.receiver.checksummed, verbatim: true),
             .init(kitText("Contrato da CoW"), CoWProtocol.settlement.checksummed, verbatim: true, role: .assetReference),
@@ -526,8 +526,8 @@ public enum CoWPlanner {
         if !feeQuotes.isEmpty {
             let expected = feeQuotes.reduce(BigUInt()) { $0 + $1.expectedCost }
             let maximum = feeQuotes.reduce(BigUInt()) { $0 + $1.maxCost }
-            lines.append(.init(kitText("Taxa da rede (estimada)"), TradeText.amount(expected, native)))
-            lines.append(.init(kitText("Taxa da rede (máxima)"), TradeText.amount(maximum, native)))
+            lines.append(.init(kitText("Taxa da rede (estimada)"), TradeText.amount(expected, native), role: .networkFee(expected)))
+            lines.append(.init(kitText("Taxa da rede (máxima)"), TradeText.amount(maximum, native), role: .networkFee(maximum)))
         }
         lines += [
             .init(kitText("Taxa da CoW"), kitText("Sem cobrança à parte: a ordem só executa se entregar pelo menos o mínimo")),

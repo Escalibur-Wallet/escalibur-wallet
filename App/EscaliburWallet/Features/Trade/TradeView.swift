@@ -354,6 +354,9 @@ struct TradeView: View {
             }, onPlanFailed: { message in
                 reviewing = nil
                 model.planError = message
+            }, onNativeShortfall: { short in
+                reviewing = nil
+                fitNativeMax(short)
             })
         }
         .task(id: "\(model.chain.id)|\(model.sell?.id ?? "")|\(model.buy?.id ?? "")|\(firmMarketRate != nil)") { prefillTarget() }
@@ -706,6 +709,10 @@ struct TradeView: View {
                 model.planError = message
                 // O plano nao saiu: o aceite da cotacao sem comparacao vale de novo so com outro toque.
                 model.clearUnanchoredAcceptance()
+            }, onNativeShortfall: { short in
+                reviewing = nil
+                model.clearUnanchoredAcceptance()
+                fitNativeMax(short)
             })
         }
         .fullScreenCover(item: $editingOrder) { edit in
@@ -2189,11 +2196,29 @@ struct TradeView: View {
         var part = fraction >= 1 ? total : total * BigUInt(UInt64((fraction * 100).rounded())) / BigUInt(100)
         // Na nativa, tudo nao sobra para a taxa: a Solana ja deixa a reserva antes de cotar, e a cotacao
         // ajusta o resto (ver `maxNative`).
+        // Na ordem limite nao ha cotacao: a reserva da oferta nova e a taxa saem ja, e o resto (a linha de confianca, o gas da
+        // EVM) desce depois da recusa do plano (`fitNativeMax`), como no Android.
         if fraction >= 1, sell.kind == .native, let chain = sell.chain {
-            part = part.subtractingReportingUnderflow(TradeQuote.nativeReserveBeforeQuote(chain)) ?? BigUInt()
+            let reserve = mode == .limit ? LimitNativeShortfall.reserveBeforePlan(chain) : TradeQuote.nativeReserveBeforeQuote(chain)
+            part = part.subtractingReportingUnderflow(reserve) ?? BigUInt()
         }
         model.typePay(Fmt.plainDecimal(part, decimals: sell.decimals))
         model.maxNative = fraction >= 1 && sell.kind == .native
+    }
+
+    /// O "Max" na nativa de uma ordem limite que o plano recusou por falta da nativa (caca de bugs de 19/12/2026): o valor desce
+    /// para o que cabe pelos numeros do planejador (`LimitNativeShortfall.fitted`), nunca sobe, e o dono revisa de novo com o
+    /// valor novo na tela. Fora do "Max" (o valor digitado), ou sem nada que caiba, a recusa de sempre.
+    private func fitNativeMax(_ short: LimitNativeShortfall) {
+        guard mode == .limit, model.maxNative, let sell = model.sell, sell.kind == .native, model.amountIn == short.amountIn,
+              let fitted = short.fitted else {
+            model.planError = short.message
+            return
+        }
+        model.typePay(Fmt.plainDecimal(fitted, decimals: sell.decimals))
+        // Ainda e o "Max": uma segunda recusa (o gas subiu entre as leituras) desce de novo.
+        model.maxNative = true
+        model.planError = LimitNativeShortfall.fittedNotice
     }
 
     private func flip() {

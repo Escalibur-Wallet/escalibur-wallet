@@ -811,8 +811,11 @@ final class Troca: @unchecked Sendable {
                 var parte = fracao >= 1 ? total : total * BigUInt(UInt64((min(max(fracao, 0), 1) * 100).rounded())) / BigUInt(100)
                 // Na nativa, tudo nao sobra para a taxa: a Solana ja deixa a reserva antes de cotar, e a
                 // cotacao ajusta o resto (ver `maxNativo`), como no iOS.
+                // Na ordem limite nao ha cotacao: a reserva da oferta nova e a taxa saem ja, e o resto (a linha de confianca, o
+                // gas da EVM) desce depois da recusa do plano (`LimitNativeShortfall`), como no iOS.
                 if fracao >= 1, sell.kind == .native, let rede = sell.chain {
-                    parte = parte.subtractingReportingUnderflow(TradeQuote.nativeReserveBeforeQuote(rede)) ?? BigUInt()
+                    let reserva = modo == .limite ? LimitNativeShortfall.reserveBeforePlan(rede) : TradeQuote.nativeReserveBeforeQuote(rede)
+                    parte = parte.subtractingReportingUnderflow(reserva) ?? BigUInt()
                 }
                 textoDoValor = Fmt.decimalSimples(parte, casas: sell.decimals)
                 maxNativo = fracao >= 1 && sell.kind == .native
@@ -2072,9 +2075,27 @@ final class Troca: @unchecked Sendable {
             // o nonce de uma transacao viva, como a troca pela rota privada (auditoria 8, 14/11/2026).
             trava.withLock {
                 guard rodada == numero, etapa == .montando else { return }
+                // O "Max" na nativa de uma ordem limite que o plano recusou por falta da nativa (caca de bugs de 19/12/2026, como
+                // no iOS): o valor desce para o que cabe pelos numeros do planejador, nunca sobe, e o dono revisa de novo.
+                if let falta = error as? LimitNativeShortfall, let caber = cabeNoMax(falta) {
+                    falhou(LimitNativeShortfall.fittedNotice)
+                    textoDoValor = caber
+                    maxNativo = true
+                    limparRecebido()
+                    return
+                }
                 falhou((error as? LocalizedError)?.errorDescription ?? Textos.t("Não foi possível montar agora. Tente de novo."))
             }
         }
+    }
+
+    /// O valor que cabe, no texto do campo, quando a recusa e do "Max" na nativa de uma ordem limite com formulario (nem a
+    /// gemea, nem o cancelamento) e o valor recusado e o do campo. nil: a recusa de sempre. Chamar com a trava.
+    private func cabeNoMax(_ falta: LimitNativeShortfall) -> String? {
+        guard modo == .limite, maxNativo, case .limite(let pedido)? = atual, pedido.twinOf == nil, !cancelou,
+              let sell, sell.kind == .native, pedido.sell == sell, pedido.amountIn == falta.amountIn, let caber = falta.fitted
+        else { return nil }
+        return Fmt.decimalSimples(caber, casas: sell.decimals)
     }
 
     /// Quanto tempo depois de criada uma ordem aberta igual ainda e dita na revisao da nova (item 5 de 17/12/2026).
@@ -2150,7 +2171,10 @@ final class Troca: @unchecked Sendable {
         guard Sessao.shared.aindaNa(vez) else { return }
         let trocou = trava.withLock { () -> Bool in
             guard rodada == numero, etapa == .revisao, !assinando, let mostrado = plano, mostrado.id == id, naoConfere(novo) == nil else { return false }
-            if novo.review == mostrado.review {
+            // A mesma revisao, ou so o prazo contado de agora ou uma taxa que nao subiu (`keepsAcknowledgements`, caca de bugs de
+            // 19/12/2026, como no iOS): a tela mostra as linhas novas, o aceite e o do risco ficam (a `epoca` nao muda), e o toque
+            // que chega com a revisao de antes vale para esta. O "Válida até" mudava de minuto, e o aceite caia quase sempre.
+            if novo.review == mostrado.review || novo.review.keepsAcknowledgements(of: mostrado.review) {
                 revisaoEquivalente.insert(mostrado.id.uuidString)
             } else {
                 // Diferente: o que a tela mostra muda, e o aceite cai, como numa remontagem.

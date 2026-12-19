@@ -594,8 +594,8 @@ public enum DualLimitPlanner {
         let native = TradeAsset.native(chain)
         let expected = quotes.reduce(BigUInt()) { $0 + $1.expectedCost }
         let maximum = quotes.reduce(BigUInt()) { $0 + $1.maxCost }
-        return [.init(networkFeeExpectedLabel, TradeText.amount(expected, native)),
-                .init(networkFeeMaximumLabel, TradeText.amount(maximum, native))]
+        return [.init(networkFeeExpectedLabel, TradeText.amount(expected, native), role: .networkFee(expected)),
+                .init(networkFeeMaximumLabel, TradeText.amount(maximum, native), role: .networkFee(maximum))]
     }
 
     static var networkFeeExpectedLabel: String { kitText("Taxa da rede (estimada)") }
@@ -652,7 +652,7 @@ public enum DualLimitPlanner {
             .init(kitText("Rede"), intent.chain.name),
             .init(kitText("Vende"), TradeText.amount(order.makingAmount, intent.sell)),
             .init(kitText("Recebe, no mínimo"), TradeText.amount(order.takingAmount, intent.buy)),
-            .init(kitText("Válida até"), expiry),
+            .init(kitText("Válida até"), expiry, role: .expiry),
             .init(kitText("Execução"), kitText("Só inteira, de uma vez")),
             .init(kitText("Taxa da 1inch"), kitText("\(TradeText.percent(bps: fee.feeBps)), paga por quem executa a ordem, por cima do seu preço. Você recebe no mínimo o valor acima, inteiro, e a ordem só executa quando o mercado cobrir o seu preço mais a taxa")),
             .init(kitText("Destinatário"), owner.checksummed, verbatim: true),

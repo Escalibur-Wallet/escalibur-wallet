@@ -309,6 +309,12 @@ public struct PlanReview: Sendable, Equatable {
             /// O que a transacao deixa guardado numa conta da propria carteira: o deposito do "Preparar a Solana" (ou o que
             /// ele completa, ou "nenhum deposito novo"). A espera da fria mostra esta linha, achada pelo papel e nao pelo texto.
             case deposit
+            /// Ate quando a ordem vale ("Válida até", "Expira em"): conta do relogio na hora da montagem. A remontagem calada
+            /// da revisao (`keepsAcknowledgements`) deixa so ela mudar sem derrubar os aceites.
+            case expiry
+            /// Uma taxa da rede, com o valor na menor unidade da nativa. Na remontagem calada, a taxa que desce ou fica igual
+            /// nao derruba os aceites; a que sobe derruba.
+            case networkFee(BigUInt)
         }
 
         public let label: String
@@ -404,6 +410,29 @@ public struct PlanReview: Sendable, Equatable {
 
     /// O valor que a confirmacao por voz mede: o pior caso, quando houver.
     public var voiceOutgoing: Movement? { worstCaseOutgoing ?? outgoing }
+
+    /// A revisao montada de novo em silencio (a ordem limite pouco antes de o plano vencer) ainda vale os aceites dados nesta
+    /// (`shown`)? So quando nada com que o dono concordou mudou (caca de bugs de 19/12/2026): antes, qualquer diferenca
+    /// derrubava os aceites, e o "Válida até", contado do relogio, mudava de minuto quase sempre. Pode mudar so:
+    /// - a linha do prazo (`Line.Role.expiry`), que conta da hora da montagem, pelo mesmo prazo pedido;
+    /// - uma taxa da rede (`Line.Role.networkFee`) que desceu ou ficou igual.
+    /// Qualquer outra coisa (o tipo, o titulo, o valor, o minimo, o preco, o livro, o destino, a autorizacao, uma taxa que
+    /// subiu, um aviso, o aceite pedido, uma linha a mais ou a menos) derruba os aceites. Igual ao iOS e ao Android.
+    public func keepsAcknowledgements(of shown: PlanReview) -> Bool {
+        guard kind == shown.kind, title == shown.title, warnings == shown.warnings, transactionCount == shown.transactionCount,
+              recipient == shown.recipient, recipientTag == shown.recipientTag, outgoing == shown.outgoing,
+              incomingMinimum == shown.incomingMinimum, beneficiary == shown.beneficiary, acknowledgement == shown.acknowledgement,
+              worstCaseOutgoing == shown.worstCaseOutgoing, lines.count == shown.lines.count else { return false }
+        for (new, old) in zip(lines, shown.lines) where new != old {
+            guard new.label == old.label, new.verbatim == old.verbatim else { return false }
+            switch (new.role, old.role) {
+            case (.expiry, .expiry): continue
+            case (.networkFee(let now), .networkFee(let before)) where now <= before: continue
+            default: return false
+            }
+        }
+        return true
+    }
 
     public init(
         kind: Kind, title: String, lines: [Line], warnings: [Warning] = [], transactionCount: Int = 1,

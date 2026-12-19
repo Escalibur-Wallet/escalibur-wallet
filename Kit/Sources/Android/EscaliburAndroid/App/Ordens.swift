@@ -1306,6 +1306,9 @@ final class Ordens: @unchecked Sendable {
         let compra = Self.resolver(ordem.buyAssetID, listado: ordem.buy, rede: ordem.chain)
         let total = Self.quantia(ordem.totalSell ?? ordem.remainingSell, vende)
         let porNoMinimo = preencher(Textos.t("por no mínimo %@"), Self.quantia(ordem.minimumBuy, compra))
+        // O alto da folha, com os dois do mesmo lado (`OpenOrder.headline`, caca de bugs de 19/12/2026, como no iOS): o total
+        // com o minimo inteiro. A linha da lista fica como estava ("Recebido…, falta vender…").
+        let alto = ordem.headline
         let recebido = ordem.receivedBuy.flatMap { $0.isZero ? nil : Self.quantia($0, compra) }
         let falta = Self.quantia(ordem.remainingSell, vende)
         let via = Self.maisSeguro(ordem.cancellations)
@@ -1313,9 +1316,10 @@ final class Ordens: @unchecked Sendable {
         return Linha(
             id: ordem.id, rede: ordem.chain.id, redeNome: ordem.chain.name, redeCoingecko: ordem.chain.coingeckoID,
             vende: vende.map(Troca.dto), titulo: preencher(Textos.t("Vende %@ na %@"), total, ordem.chain.name),
-            tituloCurto: preencher(Textos.t("Vende %@"), total),
+            tituloCurto: preencher(Textos.t("Vende %@"), Self.quantia(alto.sell, vende)),
             detalhe: recebido.map { preencher(Textos.t("Recebido %@, falta vender %@"), $0, falta) } ?? porNoMinimo,
-            porNoMinimo: porNoMinimo, preco: precos?.linha, precoCurto: precos?.curto,
+            porNoMinimo: preencher(Textos.t("por no mínimo %@"), Self.quantia(alto.minimumBuy, compra)), preco: precos?.linha,
+            precoCurto: precos?.curto,
             vence: ordem.expiresAt.map { $0.timeIntervalSince1970 * 1000 }, fracao: ordem.filledFraction,
             recebido: recebido, falta: recebido == nil ? nil : falta, criada: ordem.createdAt.map { $0.timeIntervalSince1970 * 1000 },
             // Cancelar nao depende de saber o nome dos ativos, como no iOS: a ordem guardada de um token fora

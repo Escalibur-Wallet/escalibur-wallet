@@ -65,6 +65,9 @@ struct TradeReviewFlow: View {
     /// A troca ou a ordem que nao foi montada: o erro volta para a tela da troca, no lugar
     /// desta tela so com o erro e o tentar de novo (pedido do dono, 17/10/2026).
     var onPlanFailed: ((String) -> Void)? = nil
+    /// A ordem limite vendendo a nativa que o plano recusou por falta dela, com os numeros do planejador: a tela da troca desce
+    /// o "Max" (`LimitNativeShortfall`). Sem ela, a recusa vai por `onPlanFailed`, como sempre.
+    var onNativeShortfall: ((LimitNativeShortfall) -> Void)? = nil
     #if DEBUG
     /// `-tela carregando` e `-tela enviando`: a tela parada numa etapa, sem rede.
     var debugStage: Stage?
@@ -1100,6 +1103,10 @@ struct TradeReviewFlow: View {
             // A fila a frente da rede nao e apagada aqui: a poda de antes do plano ja tira, no prazo dela, a transacao que a rede
             // descartou. Apagar tudo numa leitura so (dois nos atrasados logo depois de uma confirmacao) fazia o plano seguinte reusar
             // o nonce de uma transacao viva, como a troca pela rota privada (auditoria 8, 14/11/2026).
+            if isLimit, !cancelled, let short = error as? LimitNativeShortfall, let onNativeShortfall {
+                onNativeShortfall(short)
+                return
+            }
             planFailed((error as? LocalizedError)?.errorDescription ?? String(localized: "Não foi possível montar agora. Tente de novo."))
         }
     }
@@ -1123,7 +1130,9 @@ struct TradeReviewFlow: View {
         guard !Task.isCancelled, stage == .review, plan?.id == shown.id, !confirming, coldSign == nil,
               let fresh = await quietLimitPlan() else { return }
         guard !Task.isCancelled, stage == .review, plan?.id == shown.id, !confirming, coldSign == nil else { return }
-        if fresh.review != shown.review {
+        // So o prazo contado de agora ou uma taxa que nao subiu (`keepsAcknowledgements`, caca de bugs de 19/12/2026): a tela
+        // mostra a nova e os aceites ficam. O "Válida até" mudava de minuto, e os aceites caiam quase sempre.
+        if !fresh.review.keepsAcknowledgements(of: shown.review) {
             acknowledged = false
             riskAccepted = false
             contractCard = nil
@@ -1228,7 +1237,13 @@ struct TradeReviewFlow: View {
     /// `shown`: a revisao que a tela mostrava no toque. O plano renovado em silencio com a mesma revisao vale; com outra, nada e
     /// assinado (a tela ja mostra a nova, e o dono confere de novo).
     private func confirm(shown: PlanReview?) async {
-        guard let plan, let engine, plan.review == shown else { return }
+        guard let plan, let engine else { return }
+        // O toque que chega enquanto a remontagem calada troca o plano: vale para o novo quando ele mantem os aceites (so o prazo
+        // ou uma taxa menor mudou); senao, o motivo na tela, como no Android, e nunca um toque que nao faz nada.
+        guard let shown, plan.review == shown || plan.review.keepsAcknowledgements(of: shown) else {
+            error = String(localized: "Os dados da rede venceram. Confira de novo.")
+            return
+        }
         confirming = true
         defer { confirming = false }
         guard !plan.isExpired() else {

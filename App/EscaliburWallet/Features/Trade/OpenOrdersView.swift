@@ -1050,8 +1050,9 @@ struct OpenOrdersSection: View {
                 HStack(spacing: Space.sm) {
                     logo(sell, chain: order.chain)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Vende \(Self.amount(order.totalSell ?? order.remainingSell, sell))").typeStyle(.row).foregroundStyle(Palette.ink)
-                        Text("por no mínimo \(Self.amount(order.minimumBuy, buy))").typeStyle(.note).foregroundStyle(Palette.inkSoft)
+                        // Os dois do mesmo lado (`OpenOrder.headline`): o total com o minimo inteiro, como no Android.
+                        Text("Vende \(Self.amount(order.headline.sell, sell))").typeStyle(.row).foregroundStyle(Palette.ink)
+                        Text("por no mínimo \(Self.amount(order.headline.minimumBuy, buy))").typeStyle(.note).foregroundStyle(Palette.inkSoft)
                     }
                     Spacer(minLength: Space.xs)
                     if let fraction = order.filledFraction { FillRing(fraction: fraction, size: 44) }

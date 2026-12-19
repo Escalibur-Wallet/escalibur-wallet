@@ -244790,6 +244790,82 @@
         }
       }
     },
+    "O valor desceu para deixar de fora a taxa da rede e a reserva da ordem. Revise de novo." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "انخفض المبلغ ليترك رسوم الشبكة واحتياطي الأمر خارجه. راجع مرة أخرى."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Der Betrag wurde gesenkt, damit die Netzwerkgebühr und die Reserve der Order übrig bleiben. Prüfe erneut."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The amount was lowered to leave room for the network fee and the order's reserve. Review again."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El monto bajó para dejar fuera la comisión de red y la reserva de la orden. Revisa de nuevo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le montant a été réduit pour laisser de côté les frais de réseau et la réserve de l'ordre. Vérifiez à nouveau."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "नेटवर्क शुल्क और ऑर्डर का रिज़र्व छोड़ने के लिए राशि कम की गई. फिर से जाँचें."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jumlahnya diturunkan agar biaya jaringan dan cadangan order tidak ikut terpakai. Tinjau lagi."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ネットワーク手数料と注文の準備金を残すため、金額を下げました。もう一度確認してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "네트워크 수수료와 주문 예치금을 남기도록 금액을 낮췄습니다. 다시 검토하세요."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ağ ücreti ve emrin rezervi dışarıda kalsın diye tutar düşürüldü. Tekrar gözden geçir."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Số tiền đã được giảm để chừa phí mạng và khoản dự trữ của lệnh. Hãy xem lại."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "金额已调低，以留出网络费用和订单的储备金。请重新检查。"
+          }
+        }
+      }
+    },
     "O valor desta compra é maior que o testado." : {
       "extractionState" : "stale",
       "localizations" : {

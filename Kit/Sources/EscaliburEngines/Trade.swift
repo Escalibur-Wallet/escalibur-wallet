@@ -372,6 +372,76 @@ public struct TradeRequest: Sendable {
     public var acceptedPriceImpactBps: Int?
 }
 
+/// "Max" na moeda nativa numa ordem limite (caca de bugs de 19/12/2026). O "Max" dava o saldo inteiro, e o plano recusava: a
+/// CoW cobra o gas da autorizacao e do embrulho (`CoWPlanner`, a taxa maxima de cada um), o XRP Ledger a taxa e a reserva da
+/// oferta nova (`XRPLPlanner.requireFunds`), a Stellar a taxa e a reserva da subentrada nova (`StellarPlanner.payingSide`).
+/// O mesmo nas duas plataformas:
+/// - antes do plano, o "Max" ja deixa de fora o que a rede pede sempre (`reserveBeforePlan`): a reserva da oferta e a taxa;
+/// - a recusa do plano por falta da nativa chega a tela com os numeros do proprio planejador (`LimitNativeShortfall`), e a tela
+///   desce o valor para o que cabe (`fitted`), sem nunca subir, e pede a revisao de novo. O dono ve o valor novo no formulario
+///   e na revisao; nada e assinado com um valor que ele nao viu.
+public struct LimitNativeShortfall: LocalizedError, Sendable, Equatable {
+    /// O que o planejador pediu da nativa (a venda, a taxa maxima e a reserva nova) e o que havia.
+    public let needed: BigUInt
+    public let available: BigUInt
+    /// O valor vendido no pedido recusado.
+    public let amountIn: BigUInt
+    /// O texto da recusa, o mesmo de antes.
+    public let message: String
+
+    public init(needed: BigUInt, available: BigUInt, amountIn: BigUInt, message: String) {
+        self.needed = needed
+        self.available = available
+        self.amountIn = amountIn
+        self.message = message
+    }
+
+    public var errorDescription: String? { message }
+
+    /// O texto que a tela mostra quando desce o valor.
+    public static let fittedNotice = kitText("O valor desceu para deixar de fora a taxa da rede e a reserva da ordem. Revise de novo.")
+
+    /// O valor que cabe: o pedido menos o que faltou, e mais um quarto do custo que nao e a venda (a taxa e a reserva) de folga,
+    /// para a taxa da leitura seguinte (na EVM, o preco do gas pode subir entre as duas). nil quando o que faltou nao e da venda
+    /// (so a taxa ja nao cabe) ou quando nao sobra nada.
+    public var fitted: BigUInt? {
+        guard needed > available, needed >= amountIn else { return nil }
+        let costs = needed - amountIn
+        let cut = (needed - available) + (costs + 3) / 4
+        guard cut < amountIn else { return nil }
+        return amountIn - cut
+    }
+
+    /// O que o "Max" na nativa deixa de fora antes do plano, numa ordem limite: a reserva da oferta nova e uma taxa com folga
+    /// no XRP Ledger (0,2 XRP por objeto, `nativeReserveForMax`) e na Stellar (0,5 XLM por subentrada). A linha de confianca
+    /// do comprado, quando falta, e a taxa da EVM (o gas da autorizacao e do embrulho) so o plano sabe: ficam para `fitted`.
+    public static func reserveBeforePlan(_ chain: Chain) -> BigUInt {
+        switch chain.family {
+        case .xrpl: return 200_000 + 1_000             // drops: a oferta e a taxa (o teto da carteira e bem abaixo)
+        case .stellar: return 5_000_000 + 100_000      // stroops: a oferta e a taxa de duas operacoes com folga
+        default: return TradeQuote.nativeReserveBeforeQuote(chain)
+        }
+    }
+
+    /// A recusa do planejador por falta da nativa, quando o pedido vende a nativa: os numeros dela, com o texto que a tela
+    /// mostraria. Qualquer outra recusa: nil, e o texto de sempre.
+    public static func from(_ error: Error, sellsNative: Bool, amountIn: BigUInt, message: String) -> LimitNativeShortfall? {
+        guard sellsNative else { return nil }
+        let numbers: (needed: BigUInt, available: BigUInt)?
+        switch error {
+        case CoWRefusal.plan(.insufficientNativeBalance(let needed, let available)): numbers = (needed, available)
+        case DualLimitRefusal.plan(.insufficientNativeBalance(let needed, let available)): numbers = (needed, available)
+        case DualLimitRefusal.cow(.plan(.insufficientNativeBalance(let needed, let available))): numbers = (needed, available)
+        case EVMPlanError.insufficientNativeBalance(let needed, let available): numbers = (needed, available)
+        case XRPLPlanError.insufficientFunds(let spendable, let required): numbers = (required, spendable)
+        case StellarPlanError.insufficientBalance(let available, let required, let asset) where asset.isNative: numbers = (required, available)
+        default: numbers = nil
+        }
+        guard let numbers else { return nil }
+        return LimitNativeShortfall(needed: numbers.needed, available: numbers.available, amountIn: amountIn, message: message)
+    }
+}
+
 /// A ordem aberta num livro so que ganha a gemea no outro (`LimitOrderRequest.twinOf`).
 public enum LimitTwinTarget: Sendable, Equatable {
     /// A ordem que ja esta na CoW, pelo UID (hex com `0x`): a nova vai para a 1inch.
@@ -1037,6 +1107,8 @@ public struct OpenOrder: Sendable, Equatable, Identifiable {
     /// Sem eles, a tela nao mostra andamento.
     public let totalSell: BigUInt?
     public let receivedBuy: BigUInt?
+    /// O minimo da ordem inteira (o `buyAmount` assinado), onde o protocolo diz (CoW). nil: so o minimo do que falta.
+    public var totalMinimumBuy: BigUInt?
     /// Quando a ordem foi criada, onde o protocolo diz (CoW). nil: nao se sabe.
     public let createdAt: Date?
     /// EVM: em que livro a ordem esta. A da 1inch tem como id o hash da ordem (32 bytes).
@@ -1122,6 +1194,16 @@ public struct OpenOrder: Sendable, Equatable, Identifiable {
         guard let totalSell, !totalSell.isZero else { return nil }
         let sold = totalSell.subtractingReportingUnderflow(remainingSell) ?? 0
         return OrderProgress.fraction(sold, of: totalSell)
+    }
+
+    /// O alto da folha da ordem, "Vende X / por no minimo Y", com os dois do mesmo lado (caca de bugs de 19/12/2026): antes
+    /// vinha o total vendido com o minimo do que falta (10 ETH "por no minimo" o minimo de 4). A folha mostra o andamento a
+    /// parte ("Já recebido", "Falta vender"), entao o alto e a ordem como foi criada: o total com o minimo inteiro. Sem o
+    /// minimo inteiro (o livro so diz o do que falta), o que falta com o minimo dele. Igual no iOS e no Android.
+    public var headline: (sell: BigUInt, minimumBuy: BigUInt) {
+        guard let totalSell, totalSell != remainingSell else { return (totalSell ?? remainingSell, minimumBuy) }
+        if let totalMinimumBuy { return (totalSell, totalMinimumBuy) }
+        return (remainingSell, minimumBuy)
     }
 
     static func listed(_ id: String, chain: Chain) -> Asset? {

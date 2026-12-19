@@ -370,6 +370,24 @@ public enum StellarPlanner {
         return LimitPriceSide.of(sellIsStable: stable(selling), sellIsBNB: false, buyIsStable: stable(buying), buyIsBNB: false) == .buy
     }
 
+    /// O preco da oferta assinada (o n/d do protocolo, arredondado para cima) em decimal, na forma das outras redes
+    /// (`TradeText.limitPrice`): na venda, "1 XLM = 0,2 USDC"; na compra, "1 XLM = 5 USDC" lido como o preco do comprado no
+    /// que se paga. Casas cortadas levam o "≈". Antes, a fracao crua do protocolo ("1/5 USDC por XLM", caca de bugs de
+    /// 19/12/2026). Os dois ativos da Stellar tem 7 casas, entao a razao das unidades e a dos inteiros.
+    static func limitPriceText(_ price: StellarPrice, selling: StellarAsset, buying: StellarAsset) -> String {
+        let n = BigUInt(UInt64(max(price.n, 0))), d = BigUInt(UInt64(max(price.d, 0)))
+        guard !n.isZero, !d.isZero else { return "-" }
+        let scale = BigUInt(10_000_000)
+        let buy = limitPriceIsBuy(selling: selling, buying: buying)
+        // Venda: quanto do comprado vale 1 do vendido (n/d). Compra: quanto do vendido custa 1 do comprado (d/n).
+        let perUnit = buy ? d * scale / n : n * scale / d
+        let remainder = buy ? (d * scale) % n : (n * scale) % d
+        let (text, whole) = TradeText.approximate(perUnit, decimals: 7)
+        let exact = whole && remainder.isZero
+        let (unit, quote) = buy ? (buying.code, selling.code) : (selling.code, buying.code)
+        return "1\u{00A0}\(unit) \(exact ? "=" : "≈") \(text)\u{00A0}\(quote)"
+    }
+
     /// Oferta de venda no livro da DEX (`ManageSellOffer`, offerID 0): "voce entrega
     /// X, recebe no minimo Y". O preco n/d e calculado aqui a partir de X e Y,
     /// arredondado para cima (`StellarPrice.atLeast`). A oferta e uma subentrada
@@ -411,9 +429,7 @@ public enum StellarPlanner {
             PlanReview.Line(kitText("Você entrega"), StellarAmount.format(sellAmount, sellingAsset)),
             PlanReview.Line(kitText("Recebe no mínimo"), StellarAmount.format(minimumReceive, buyingAsset)),
             // Na compra (stablecoin na entrada), a mesma fracao lida ao contrario: o preco do comprado no que se paga, como a tela.
-            limitPriceIsBuy(selling: sellingAsset, buying: buyingAsset)
-                ? PlanReview.Line(kitText("Preço limite"), kitText("\(String(price.d))/\(String(price.n)) \(sellingAsset.code) por \(buyingAsset.code)"))
-                : PlanReview.Line(kitText("Preço limite"), kitText("\(String(price.n))/\(String(price.d)) \(buyingAsset.code) por \(sellingAsset.code)")),
+            PlanReview.Line(kitText("Preço limite"), limitPriceText(price, selling: sellingAsset, buying: buyingAsset)),
             PlanReview.Line(kitText("Validade"), kitText("Até você cancelar. A Stellar não expira ofertas.")),
             PlanReview.Line(kitText("Reserva"), kitText("\(reserve) ficam presos enquanto a oferta estiver aberta")),
         ]
