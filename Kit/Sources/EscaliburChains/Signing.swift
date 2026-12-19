@@ -315,6 +315,9 @@ public struct PlanReview: Sendable, Equatable {
             /// Uma taxa da rede, com o valor na menor unidade da nativa. Na remontagem calada, a taxa que desce ou fica igual
             /// nao derruba os aceites; a que sobe derruba.
             case networkFee(BigUInt)
+            /// c-221: a linha "Prazo na cadeia" de uma rota cujo contrato nao confere prazo (`TradePlanner.deadlineLine`): a
+            /// troca presa na rede pode executar bem mais tarde. A fila de nonces marca a troca assim (`StuckSwaps`).
+            case noOnChainDeadline
         }
 
         public let label: String

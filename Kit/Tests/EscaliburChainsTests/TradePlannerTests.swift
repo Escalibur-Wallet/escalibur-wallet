@@ -83,6 +83,8 @@ struct TradePlannerTests {
                                                  state: S.chainState(quote, allowance: 0), now: S.recordedAt.addingTimeInterval(10))
             let line = try #require(Self.line(plan, "Prazo na cadeia"), "\(provider)")
             #expect(line.hasPrefix("Nenhum que a carteira consiga conferir"))
+            // c-221 (L2): a linha leva o papel que a fila de nonces usa para marcar a troca presa.
+            #expect(plan.review.lines.contains { $0.label == "Prazo na cadeia" && $0.role == .noOnChainDeadline })
             #expect(line.contains("o contrato da \(provider.displayName) não tem prazo"))
             #expect(line.contains("pode executar bem mais tarde") && line.contains("vale só o mínimo acima"))
             // O app nao tem cancelamento por nonce: a revisao nao manda fazer.

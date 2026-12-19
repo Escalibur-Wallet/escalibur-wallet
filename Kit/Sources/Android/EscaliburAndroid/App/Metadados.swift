@@ -68,6 +68,9 @@ struct Metadata: Codable, Equatable {
     /// Os envios fora da EVM transmitidos sem resposta certa da rede (`UnsureSend`, a mesma regra do iOS): ate a rede
     /// dizer se sairam, ou o prazo vencer.
     var unsureSends: [UnsureSend]?
+    /// c-221 (L2): as trocas EVM sem prazo na cadeia que a poda da fila tirou e que ainda podem executar (`StuckSwaps`, como no
+    /// iOS), por umas tres horas. Opcional: os metadados de antes abrem sem ele.
+    var stuckSwaps: [StuckSwap]?
     /// O ultimo historico lido de cada carteira, e quando cada rede foi lida.
     var activityCache: [UUID: [CachedActivity]]?
     var activityFetched: [UUID: [String: ActivityFetch]]?

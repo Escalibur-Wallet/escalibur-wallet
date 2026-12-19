@@ -28,6 +28,9 @@ struct PendingEVMTransaction: Codable, Equatable {
     /// gasto num bloco, e ela nao segura mais a conta nem o ativo. Fica na fila ate o recibo ou os 30 minutos, so para o
     /// planejador explicar um provedor atrasado (08/12/2026).
     var included: Bool? = nil
+    /// c-221 (L2): a troca a mercado de uma rota sem prazo na cadeia (`PlanReview.Line.Role.noOnChainDeadline`), na ultima
+    /// transacao do plano. Tirada da fila por uma de baixo perdida, vira a marca `StuckSwap`. nil nas outras e nas antigas.
+    var noDeadlineSwap: Bool? = nil
 }
 
 /// A fila local de nonces EVM, por carteira, rede e conta (auditoria 2, M1 dos motores).
@@ -67,11 +70,16 @@ enum NonceQueue {
         let key = key(wallet: wallet, chain: chain, address: address)
         // "Enviar de novo" dos mesmos bytes: a que a rede ja viu continua vista (setima passada de 03/11/2026).
         let old = session.metadata.pendingEVM?[key] ?? []
-        let fresh = zip(plan.transactions, signed).compactMap { transaction, signature -> PendingEVMTransaction? in
+        var fresh = zip(plan.transactions, signed).compactMap { transaction, signature -> PendingEVMTransaction? in
             guard let evm = transaction as? EVMTransaction else { return nil }
             let wasSeen = old.contains { $0.hash == signature.id && ($0.everSeen == true || $0.seen == true) }
             return PendingEVMTransaction(nonce: evm.nonce, hash: signature.id, sentAt: now, sells: sells, privateRoute: privately ? true : nil,
                                          everSeen: wasSeen ? true : nil)
+        }
+        // c-221 (L2): a troca de uma rota sem prazo na cadeia, marcada na ultima transacao (a troca, depois da autorizacao).
+        if plan.review.kind == .swap, plan.review.lines.contains(where: { $0.role == .noOnChainDeadline }),
+           let last = fresh.indices.max(by: { fresh[$0].nonce < fresh[$1].nonce }) {
+            fresh[last].noDeadlineSwap = true
         }
         guard !fresh.isEmpty else { return true }
         let before = session.metadata.pendingEVM
@@ -156,6 +164,12 @@ enum NonceQueue {
         for entry in current where result.replaced.contains(entry.hash) && checked.contains("\(entry.hash)|\(entry.sentAt.timeIntervalSince1970)") {
             ActivityFeed.shared.settleSent(hash: entry.hash, wallet: wallet, status: .failed(NonceQueuePruning.replacedText))
         }
+        // c-221 (L2): a troca sem prazo na cadeia que sai so porque uma de baixo se perdeu continua assinada: a marca e o aviso.
+        let stuck = current.filter {
+            $0.noDeadlineSwap == true && result.droppedAbove.contains($0.hash) && checked.contains("\($0.hash)|\($0.sentAt.timeIntervalSince1970)")
+        }.map { StuckSwap(wallet: wallet, chainID: chain.id, address: address, hash: $0.hash, at: agoraDaPoda) }
+        let stuckBefore = session.metadata.stuckSwaps
+        if !stuck.isEmpty { session.metadata.stuckSwaps = StuckSwaps.adding(stuck, to: stuckBefore, now: agoraDaPoda) }
         current.removeAll { result.gone.contains($0.hash) && checked.contains("\($0.hash)|\($0.sentAt.timeIntervalSince1970)") }
         for index in current.indices where checked.contains("\(current[index].hash)|\(current[index].sentAt.timeIntervalSince1970)") {
             // A vista de antes desta versao (so `seen`) tambem fica marcada, antes de `seen` mudar (setima passada).
@@ -172,7 +186,7 @@ enum NonceQueue {
             current[index].included = NonceQueuePruning.includedMark(
                 before: current[index].included, hash: current[index].hash, result: result, proven: proven)
         }
-        guard current != before else { return }
+        guard current != before || session.metadata.stuckSwaps != stuckBefore else { return }
         session.metadata.pendingEVM?[key] = current.isEmpty ? nil : current
         try? session.persist()
     }
@@ -224,6 +238,28 @@ enum NonceQueue {
                 ? (symbol: asset.symbol, native: asset.id == Asset.native(chain).id) : nil
         }
         return EVMQueueWarningText.text(unseen: usesNonce && unseen(session, wallet: wallet, chain: chain, address: address), inFlight: inFlight)
+    }
+
+    /// c-221 (L2): o aviso da troca antiga sem prazo que a poda tirou e que ainda pode executar (`StuckSwaps`), ou nil.
+    static func stuckSwapWarning(_ session: AppSession, wallet: UUID, chain: Chain, address: String, now: Date = Date()) -> String? {
+        guard chain.family == .evm else { return nil }
+        return StuckSwaps.warning(session.metadata.stuckSwaps, wallet: wallet, chainID: chain.id, address: address, now: now)
+    }
+
+    /// c-221 (L2): as marcas desta conta cujo hash ja saiu num bloco saem (e as vencidas, de todas). Leitura que falha: fica.
+    static func settleStuckSwaps(_ session: AppSession, wallet: UUID, chain: Chain, address: String) async {
+        let markers = StuckSwaps.of(session.metadata.stuckSwaps, wallet: wallet, chainID: chain.id, address: address)
+        guard chain.family == .evm, let engine = SendEngines.engine(for: chain) else { return }
+        var mined = Set<String>()
+        for marker in markers {
+            if case .pending = await engine.status(marker.hash, chain: chain) { continue }
+            mined.insert(marker.hash)
+        }
+        guard !Task.isCancelled, session.phase == .unlocked else { return }
+        let next = StuckSwaps.removing(mined, from: session.metadata.stuckSwaps)
+        guard next != session.metadata.stuckSwaps else { return }
+        session.metadata.stuckSwaps = next
+        try? session.persist()
     }
 
     /// Uma transacao deste aparelho que tira `asset` desta conta ainda nao confirmou (ler depois de

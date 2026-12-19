@@ -1707,6 +1707,11 @@ struct SendStages: View {
                         Banner(kind: .caution, title: warning).padding(.top, Space.md)
                             .accessibilityIdentifier("envio-aviso-troca-sem-resposta")
                     }
+                    // c-221 (L2): a troca antiga sem prazo que a fila tirou e que ainda pode executar; em cautela, nunca bloqueia.
+                    if let warning = NonceQueue.stuckSwapWarning(session, wallet: model.wallet.id, chain: chain, address: account.address, now: context.date) {
+                        Banner(kind: .caution, title: warning).padding(.top, Space.md)
+                            .accessibilityIdentifier("envio-aviso-troca-presa")
+                    }
                 }
             }
             if let error = model.error {
@@ -1793,6 +1798,13 @@ struct SendStages: View {
         // c-214: o aviso do envio ou da troca sem resposta, do mesmo jeito: o texto diz quanto falta e some quando a rede prova
         // que a transacao nao entra mais (ou confirma), sem o dono sair da tela.
         .task(id: model.unsureBlocked) { await watchUnsureBlock() }
+        // c-221 (L2): a marca da troca antiga presa sai quando o hash dela aparece minerado.
+        .task(id: "\(model.chain?.id ?? "")|\(model.account?.address ?? "")") {
+            if let chain = model.chain, let account = model.account,
+               NonceQueue.stuckSwapWarning(session, wallet: model.wallet.id, chain: chain, address: account.address) != nil {
+                await NonceQueue.settleStuckSwaps(session, wallet: model.wallet.id, chain: chain, address: account.address)
+            }
+        }
         .sheet(isPresented: $model.showingLockedOrders) {
             LockedOrdersSheet(model: model, limit: limit) { await loadSellingOrders() }
         }

@@ -946,6 +946,12 @@ struct TradeView: View {
                         Banner(kind: .caution, title: warning).padding(.top, Space.md)
                             .accessibilityIdentifier("troca-aviso-fila")
                     }
+                    // c-221 (L2): a troca antiga sem prazo que a fila tirou e que ainda pode executar.
+                    if let warning = NonceQueue.stuckSwapWarning(session, wallet: wallet.id, chain: model.chain, address: account.address,
+                                                                 now: context.date) {
+                        Banner(kind: .caution, title: warning).padding(.top, Space.md)
+                            .accessibilityIdentifier("troca-aviso-troca-presa")
+                    }
                 }
             }
             if let quote = model.quote, let parts = quote.parts, let buy = model.buy {
@@ -1474,6 +1480,9 @@ struct TradeView: View {
             try? await Task.sleep(for: .seconds(QueueWatchPace.seconds(elapsed: TimeInterval(elapsed.components.seconds))))
             guard !Task.isCancelled, reviewing == nil else { continue }
             // c-220: o aviso da fila de nonces da EVM tambem, podado do mesmo jeito para sumir quando a anterior aparece ou confirma.
+            if NonceQueue.stuckSwapWarning(session, wallet: wallet.id, chain: chain, address: account.address) != nil {
+                await NonceQueue.settleStuckSwaps(session, wallet: wallet.id, chain: chain, address: account.address)
+            }
             if NonceQueue.swapWarning(session, wallet: wallet.id, chain: chain, address: account.address, asset: model.sell) != nil {
                 await NonceQueue.prune(session, wallet: wallet.id, chain: chain, address: account.address)
                 continue

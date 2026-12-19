@@ -239,6 +239,9 @@ public enum NonceQueuePruning {
         /// nenhum no ter podado o indice dela. Quem chama assenta a linha da Atividade como falha (`replacedText`). A que
         /// sai por tempo, sem essa prova, so sai da fila, como antes.
         public var replaced: Set<String> = []
+        /// c-221 (auditoria, L2): os que saem so porque uma de BAIXO se perdeu (`lostFrom`, nonce acima dela), sem resposta
+        /// propria: assinados, podem ainda executar quando a proxima transacao da conta ocupar o nonce que ficou vago.
+        public var droppedAbove: Set<String> = []
     }
 
     /// O texto da linha da Atividade de uma transacao substituida (`Result.replaced`).
@@ -369,8 +372,13 @@ public enum NonceQueuePruning {
             lowerDeadline = deadline
             lowerSeen = false
         }
-        if let lostFrom { gone.formUnion(entries.filter { $0.nonce >= lostFrom }.map(\.hash)) }
+        var droppedAbove = Set<String>()
+        if let lostFrom {
+            droppedAbove = Set(entries.filter { $0.nonce > lostFrom }.map(\.hash)).subtracting(gone)
+            gone.formUnion(entries.filter { $0.nonce >= lostFrom }.map(\.hash))
+        }
         var result = Result(gone: gone, seen: seen.subtracting(gone))
+        result.droppedAbove = droppedAbove
         result.held = held.subtracting(gone)
         result.released = released.subtracting(gone)
         result.included = included.subtracting(gone)
@@ -776,6 +784,68 @@ public enum UnsureBlockText {
 ///   transacao ocupar aquele nonce, valendo so o minimo a receber (a maioria das rotas nao tem prazo na calldata);
 /// - `inFlight`: uma anterior que tira o mesmo ativo (na moeda da rede, qualquer uma: toda transacao paga a taxa nela) ainda
 ///   nao confirmou: o saldo lido ainda conta o que ela vai tirar, e a troca pode reverter cobrando a taxa.
+/// c-221 (auditoria, L2): a troca a mercado EVM de uma rota sem prazo na cadeia que a poda da fila tirou porque uma transacao
+/// de baixo se perdeu (`NonceQueuePruning.Result.droppedAbove`). Ela continua assinada: quando a proxima transacao da conta
+/// ocupar o nonce vago, ela pode executar, valendo so o minimo a receber. A marca fica nos metadados cifrados (opcional, os de
+/// antes abrem sem ela) por `window`, ou ate o hash dela aparecer minerado; enquanto fica, o formulario da troca e o valor do
+/// envio desta conta mostram o aviso em cautela. Nunca bloqueia nada. Igual no iOS e no Android.
+public struct StuckSwap: Codable, Sendable, Equatable {
+    public let wallet: UUID
+    public let chainID: String
+    public let address: String
+    public let hash: String
+    public let at: Date
+
+    public init(wallet: UUID, chainID: String, address: String, hash: String, at: Date) {
+        self.wallet = wallet
+        self.chainID = chainID
+        self.address = address
+        self.hash = hash
+        self.at = at
+    }
+}
+
+public enum StuckSwaps {
+    /// Quanto o aviso fica: umas tres horas (o tempo que um no costuma guardar a transacao com nonce a frente).
+    public static let window: TimeInterval = 3 * 60 * 60
+
+    public static var text: String {
+        kitText("Uma troca antiga desta conta ficou presa e ainda pode ser executada quando a próxima transação sair, garantindo só o mínimo a receber dela.")
+    }
+
+    /// A lista com as marcas novas, sem as vencidas nem as repetidas; nil quando vazia.
+    public static func adding(_ new: [StuckSwap], to list: [StuckSwap]?, now: Date = Date()) -> [StuckSwap]? {
+        var all = live(list ?? [], now: now)
+        for marker in new where !all.contains(where: { $0.wallet == marker.wallet && $0.chainID == marker.chainID && same($0.hash, marker.hash) }) {
+            all.append(marker)
+        }
+        return all.isEmpty ? nil : all
+    }
+
+    /// As que ainda valem (dentro da janela; a de hora a frente do relogio tambem sai depois da janela contada dela).
+    public static func live(_ list: [StuckSwap], now: Date = Date()) -> [StuckSwap] {
+        list.filter { abs(now.timeIntervalSince($0.at)) < window }
+    }
+
+    /// As marcas vivas desta conta.
+    public static func of(_ list: [StuckSwap]?, wallet: UUID, chainID: String, address: String, now: Date = Date()) -> [StuckSwap] {
+        live(list ?? [], now: now).filter { $0.wallet == wallet && $0.chainID == chainID && same($0.address, address) }
+    }
+
+    /// O aviso desta conta, ou nil.
+    public static func warning(_ list: [StuckSwap]?, wallet: UUID, chainID: String, address: String, now: Date = Date()) -> String? {
+        of(list, wallet: wallet, chainID: chainID, address: address, now: now).isEmpty ? nil : text
+    }
+
+    /// A lista sem as marcas destes hashes (vistos minerados) e sem as vencidas; nil quando vazia.
+    public static func removing(_ hashes: Set<String>, from list: [StuckSwap]?, now: Date = Date()) -> [StuckSwap]? {
+        let left = live(list ?? [], now: now).filter { marker in !hashes.contains { same($0, marker.hash) } }
+        return left.isEmpty ? nil : left
+    }
+
+    static func same(_ a: String, _ b: String) -> Bool { a.lowercased() == b.lowercased() }
+}
+
 public enum EVMQueueWarningText {
     public static func text(unseen: Bool, inFlight: (symbol: String, native: Bool)?) -> String? {
         if unseen {

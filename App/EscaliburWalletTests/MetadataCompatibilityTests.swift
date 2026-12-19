@@ -1,3 +1,4 @@
+import CryptoKit
 import EscaliburChains
 import EscaliburCore
 import EscaliburEngines
@@ -34,6 +35,27 @@ struct MetadataCompatibilityTests {
         #expect(metadata.pendingEVM?.values.first?.first?.nonce == 7)
         #expect(metadata.responsibilityAccepted == nil)
         #expect(metadata.responsibilityVersion == nil)
+    }
+
+    /// c-221 (auditoria, L2): a marca da troca EVM sem prazo tirada da fila e opcional (o arquivo da 1.0 abre sem ela), a do
+    /// registro (`noDeadlineSwap`) tambem, e o aviso so sai na conta EVM marcada, ate a janela fechar.
+    @Test("A marca da troca presa: opcional, e o aviso so na conta EVM marcada")
+    @MainActor func stuckSwapMarker() throws {
+        let data = try Data(contentsOf: Self.fixture)
+        var metadata = try JSONDecoder().decode(Metadata.self, from: data)
+        #expect(metadata.stuckSwaps == nil)
+        #expect(metadata.pendingEVM?.values.first?.first?.noDeadlineSwap == nil)
+        let wallet = UUID()
+        let now = Date()
+        metadata.stuckSwaps = [StuckSwap(wallet: wallet, chainID: Chain.ethereum.id, address: "0xabc", hash: "0x01", at: now)]
+        let again = try JSONDecoder().decode(Metadata.self, from: JSONEncoder().encode(metadata))
+        #expect(again.stuckSwaps == metadata.stuckSwaps)
+        let session = AppSession()
+        MetadataStore.deleteFile()
+        session.openForTesting(key: SymmetricKey(size: .bits256), metadata: again)
+        #expect(NonceQueue.stuckSwapWarning(session, wallet: wallet, chain: .ethereum, address: "0xABC", now: now)?.contains("ficou presa") == true)
+        #expect(NonceQueue.stuckSwapWarning(session, wallet: wallet, chain: .base, address: "0xabc", now: now) == nil)
+        #expect(NonceQueue.stuckSwapWarning(session, wallet: wallet, chain: .ethereum, address: "0xabc", now: now.addingTimeInterval(StuckSwaps.window + 1)) == nil)
     }
 
     /// Auditoria do iOS de 17/12/2026: as trocas tiradas sem a nova (`droppedReplacements`) e o estado da antiga (`oldState`).

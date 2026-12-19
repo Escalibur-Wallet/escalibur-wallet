@@ -2225,6 +2225,7 @@ final class Troca: @unchecked Sendable {
         let usaNonce = etapa == .revisao ? plano?.transactions.contains { $0 is EVMTransaction } ?? true : true
         guard let aviso = EnviosSemResposta.aviso(carteira: carteira?.id ?? UUID(), rede: chain, endereco: conta.address, acao: .swap)
             ?? FilaDeNonces.avisoDaTroca(carteira: carteira?.id ?? UUID(), rede: chain, endereco: conta.address, ativo: sell, usaNonce: usaNonce)
+            ?? FilaDeNonces.avisoDaTrocaPresa(carteira: carteira?.id ?? UUID(), rede: chain, endereco: conta.address)
         else { return nil }
         vigiarAvisoSemResposta(rede: chain, endereco: conta.address)
         return aviso
@@ -2250,6 +2251,10 @@ final class Troca: @unchecked Sendable {
                 }
                 guard segue else { return }
                 let ativo = self.trava.withLock { self.sell }
+                if FilaDeNonces.avisoDaTrocaPresa(carteira: carteira, rede: rede, endereco: endereco) != nil {
+                    // c-221 (L2): a marca da troca antiga presa sai quando o hash dela aparece minerado.
+                    await FilaDeNonces.assentarPresas(carteira: carteira, rede: rede, endereco: endereco, vez: vez)
+                }
                 if FilaDeNonces.avisoDaTroca(carteira: carteira, rede: rede, endereco: endereco, ativo: ativo) != nil {
                     // c-220: o aviso da fila de nonces da EVM, podado para sumir quando a anterior aparece ou confirma.
                     await FilaDeNonces.podar(carteira: carteira, rede: rede, endereco: endereco, vez: vez)

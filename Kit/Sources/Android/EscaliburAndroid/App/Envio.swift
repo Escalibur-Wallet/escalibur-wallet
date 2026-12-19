@@ -351,6 +351,7 @@ final class Envio: @unchecked Sendable {
         estado.filaBloqueada = filaBloqueada
         if etapa == .valor, let conta {
             estado.avisoSemResposta = EnviosSemResposta.aviso(carteira: wallet.id, rede: chain, endereco: conta.address, acao: .send)
+                ?? FilaDeNonces.avisoDaTrocaPresa(carteira: wallet.id, rede: chain, endereco: conta.address)
         }
         estado.longe = Sessao.shared.fase != .unlocked || metadata.selectedWalletID != wallet.id
         return estado
@@ -1843,6 +1844,8 @@ struct PendingEVMTransaction: Codable, Equatable {
     /// A primeira poda em que, segurada antes, deixou de estar (`NonceQueuePruning.Result.released`): o prazo recomeca
     /// dali, e nao da ultima vez em que foi segurada (decima primeira passada).
     var releasedAt: Date? = nil
+    /// c-221 (L2): a troca a mercado de uma rota sem prazo na cadeia, na ultima transacao do plano, como no iOS. nil nas outras.
+    var noDeadlineSwap: Bool? = nil
     /// Prova de inclusao na ultima poda que leu o nonce minerado (`NonceQueuePruning.Result.included`): o nonce dela ja foi
     /// gasto num bloco, e ela nao segura mais a conta nem o ativo, como no iOS (08/12/2026).
     var included: Bool? = nil
@@ -1868,9 +1871,14 @@ enum FilaDeNonces {
                        privada: Bool = false) -> Bool {
         guard rede.family == .evm, plano.transactions.count == assinado.count else { return true }
         let agora = Date()
-        let novas = zip(plano.transactions, assinado).compactMap { transacao, assinatura -> PendingEVMTransaction? in
+        var novas = zip(plano.transactions, assinado).compactMap { transacao, assinatura -> PendingEVMTransaction? in
             guard let evm = transacao as? EVMTransaction else { return nil }
             return PendingEVMTransaction(nonce: evm.nonce, hash: assinatura.id, sentAt: agora, sells: vende, privateRoute: privada ? true : nil)
+        }
+        // c-221 (L2): a troca de uma rota sem prazo na cadeia, marcada na ultima transacao (como no iOS).
+        if plano.review.kind == .swap, plano.review.lines.contains(where: { $0.role == .noOnChainDeadline }),
+           let ultima = novas.indices.max(by: { novas[$0].nonce < novas[$1].nonce }) {
+            novas[ultima].noDeadlineSwap = true
         }
         guard !novas.isEmpty else { return true }
         let chave = chave(carteira: carteira, rede: rede, endereco: endereco)
@@ -1954,6 +1962,11 @@ enum FilaDeNonces {
             substituidas = atuais.filter {
                 resultado.replaced.contains($0.hash) && conferidas.contains("\($0.hash)|\($0.sentAt.timeIntervalSince1970)")
             }.map(\.hash)
+            // c-221 (L2): a troca sem prazo na cadeia que sai so porque uma de baixo se perdeu continua assinada: a marca e o aviso.
+            let presas = atuais.filter {
+                $0.noDeadlineSwap == true && resultado.droppedAbove.contains($0.hash) && conferidas.contains("\($0.hash)|\($0.sentAt.timeIntervalSince1970)")
+            }.map { StuckSwap(wallet: carteira, chainID: rede.id, address: endereco, hash: $0.hash, at: agoraDaPoda) }
+            if !presas.isEmpty { metadata.stuckSwaps = StuckSwaps.adding(presas, to: metadata.stuckSwaps, now: agoraDaPoda) }
             atuais.removeAll { resultado.gone.contains($0.hash) && conferidas.contains("\($0.hash)|\($0.sentAt.timeIntervalSince1970)") }
             for indice in atuais.indices where conferidas.contains("\(atuais[indice].hash)|\(atuais[indice].sentAt.timeIntervalSince1970)") {
                 // A vista de antes desta versao (so `seen`) tambem fica marcada, antes de `seen` mudar (setima passada).
@@ -2015,6 +2028,28 @@ enum FilaDeNonces {
 
     /// c-220: o aviso em cautela da troca a mercado na EVM, que nunca e bloqueada pela fila (`EVMQueueWarningText`, o mesmo do
     /// iOS). `usaNonce`: o plano tem transacao na cadeia (no formulario, sem plano, sim).
+    /// c-221 (L2): o aviso da troca antiga sem prazo que a poda tirou e que ainda pode executar (`StuckSwaps`), ou nil.
+    static func avisoDaTrocaPresa(carteira: UUID, rede: Chain, endereco: String, agora: Date = Date()) -> String? {
+        guard rede.family == .evm else { return nil }
+        return StuckSwaps.warning(Sessao.shared.metadata.stuckSwaps, wallet: carteira, chainID: rede.id, address: endereco, now: agora)
+    }
+
+    /// c-221 (L2): as marcas desta conta cujo hash ja saiu num bloco saem (e as vencidas). Leitura que falha: fica.
+    static func assentarPresas(carteira: UUID, rede: Chain, endereco: String, vez: Sessao.Vez? = nil) async {
+        let marcas = StuckSwaps.of(Sessao.shared.metadata.stuckSwaps, wallet: carteira, chainID: rede.id, address: endereco)
+        guard rede.family == .evm, !marcas.isEmpty, let motor = SendEngines.engine(for: rede) else { return }
+        var mineradas = Set<String>()
+        for marca in marcas {
+            if case .pending = await motor.status(marca.hash, chain: rede) { continue }
+            mineradas.insert(marca.hash)
+        }
+        guard Sessao.shared.segue(vez) else { return }
+        try? Sessao.shared.alterar { metadata in
+            let proxima = StuckSwaps.removing(mineradas, from: metadata.stuckSwaps)
+            if proxima != metadata.stuckSwaps { metadata.stuckSwaps = proxima }
+        }
+    }
+
     static func avisoDaTroca(carteira: UUID, rede: Chain, endereco: String, ativo: Asset?, usaNonce: Bool = true) -> String? {
         guard rede.family == .evm else { return nil }
         let emTransito = ativo.flatMap { ativo in

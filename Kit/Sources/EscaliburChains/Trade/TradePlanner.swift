@@ -452,7 +452,8 @@ public enum TradePlanner {
     /// validador ja exige que ele esteja entre agora e 20 minutos.
     static func deadlineLine(_ quote: ValidatedTradeQuote) -> PlanReview.Line {
         guard let deadline = quote.decoded.deadline else {
-            return .init(kitText("Prazo na cadeia"), kitText("Nenhum que a carteira consiga conferir: o contrato da \(quote.provider.displayName) não tem prazo. Se a transação ficar presa na rede, ela pode executar bem mais tarde, e então vale só o mínimo acima, mesmo que o preço tenha melhorado"))
+            return .init(kitText("Prazo na cadeia"), kitText("Nenhum que a carteira consiga conferir: o contrato da \(quote.provider.displayName) não tem prazo. Se a transação ficar presa na rede, ela pode executar bem mais tarde, e então vale só o mínimo acima, mesmo que o preço tenha melhorado"),
+                         role: .noOnChainDeadline)
         }
         let date = NumberStyle.current.utcStamp(Date(timeIntervalSince1970: TimeInterval(deadline)))
         return .init(kitText("Prazo na cadeia"), kitText("Até \(date). Depois disso, o contrato da \(quote.provider.displayName) recusa a troca"))

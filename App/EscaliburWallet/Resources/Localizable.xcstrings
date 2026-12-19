@@ -318199,6 +318199,82 @@
         }
       }
     },
+    "Uma troca antiga desta conta ficou presa e ainda pode ser executada quando a próxima transação sair, garantindo só o mínimo a receber dela." : {
+      "localizations" : {
+        "ar" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "مبادلة قديمة من هذا الحساب بقيت عالقة وقد تُنفَّذ عندما تخرج المعاملة التالية، مع ضمان الحد الأدنى المستلَم منها فقط."
+          }
+        },
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein alter Tausch dieses Kontos ist hängen geblieben und kann noch ausgeführt werden, sobald die nächste Transaktion durchgeht; garantiert ist dabei nur sein Mindestbetrag."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An old swap from this account got stuck and may still execute when the next transaction goes through, guaranteeing only its minimum received."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un intercambio antiguo de esta cuenta quedó atascado y todavía puede ejecutarse cuando salga la próxima transacción, garantizando solo su mínimo a recibir."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un ancien échange de ce compte est resté bloqué et peut encore s’exécuter quand la prochaine transaction passera, en ne garantissant que son minimum à recevoir."
+          }
+        },
+        "hi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "इस खाते का एक पुराना स्वैप अटक गया है और अगला लेन-देन होने पर अब भी पूरा हो सकता है, जिसमें सिर्फ़ उसकी न्यूनतम मिलने वाली राशि की गारंटी है."
+          }
+        },
+        "id" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Penukaran lama dari akun ini tersangkut dan masih bisa dijalankan saat transaksi berikutnya keluar, dengan hanya jumlah minimum yang diterima darinya yang dijamin."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このアカウントの以前のスワップが詰まっており、次のトランザクションが通ったときにまだ実行される可能性があります。保証されるのはその最低受取額だけです。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 계정의 예전 스왑이 멈춰 있으며 다음 트랜잭션이 처리될 때 아직 실행될 수 있습니다. 보장되는 것은 그 스왑의 최소 수령액뿐입니다."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu hesabın eski bir takası takıldı ve bir sonraki işlem çıktığında hâlâ gerçekleşebilir; yalnızca onun alınacak minimum tutarı garanti edilir."
+          }
+        },
+        "vi" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Một lần hoán đổi cũ của tài khoản này bị kẹt và vẫn có thể được thực hiện khi giao dịch tiếp theo đi ra, chỉ đảm bảo số tiền tối thiểu nhận được của nó."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此账户的一笔旧兑换卡住了，在下一笔交易发出时仍可能被执行，只保证它的最低到账数量。"
+          }
+        }
+      }
+    },
     "Uma troca de PIN não terminou. Destrave o app com o PIN e tente de novo." : {
       "localizations" : {
         "ar" : {

@@ -523,3 +523,36 @@ struct EVMQueueWarningTextTests {
     }
 }
 
+/// c-221 (auditoria, L2): a troca sem prazo que sai da fila so por uma de baixo perdida vira marca, com o aviso por umas 3 horas.
+@Suite("Troca EVM sem prazo tirada da fila: a marca e o aviso")
+struct StuckSwapTests {
+    @Test("A poda diz quem saiu so por uma de baixo perdida, e nao a perdida")
+    func droppedAboveLost() async {
+        let now = Date()
+        let entries = [
+            NonceQueuePruning.Entry(nonce: 5, hash: "0x05", sentAt: now.addingTimeInterval(-120), privateRoute: false),
+            NonceQueuePruning.Entry(nonce: 6, hash: "0x06", sentAt: now.addingTimeInterval(-100), privateRoute: false),
+        ]
+        let result = await NonceQueuePruning.pruned(entries, now: now, settled: { _ in false }, known: { _ in .unknown })
+        #expect(result.gone == ["0x05", "0x06"])
+        #expect(result.droppedAbove == ["0x06"])
+        // Sozinha e perdida: nada acima dela.
+        let alone = await NonceQueuePruning.pruned([entries[1]], now: now, settled: { _ in false }, known: { _ in .unknown })
+        #expect(alone.gone == ["0x06"] && alone.droppedAbove.isEmpty)
+    }
+
+    @Test("A marca: o aviso desta conta por 3 horas, sem repetir, e sai quando o hash aparece minerado")
+    func marker() {
+        let now = Date()
+        let wallet = UUID()
+        let marker = StuckSwap(wallet: wallet, chainID: "ethereum", address: "0xAbC", hash: "0x06", at: now)
+        let list = StuckSwaps.adding([marker, marker], to: nil, now: now)
+        #expect(list?.count == 1)
+        #expect(StuckSwaps.warning(list, wallet: wallet, chainID: "ethereum", address: "0xabc", now: now.addingTimeInterval(60))
+            == "Uma troca antiga desta conta ficou presa e ainda pode ser executada quando a próxima transação sair, garantindo só o mínimo a receber dela.")
+        #expect(StuckSwaps.warning(list, wallet: wallet, chainID: "base", address: "0xabc", now: now) == nil)
+        #expect(StuckSwaps.warning(list, wallet: wallet, chainID: "ethereum", address: "0xabc", now: now.addingTimeInterval(StuckSwaps.window + 1)) == nil)
+        #expect(StuckSwaps.removing(["0x06"], from: list, now: now) == nil)
+        #expect(StuckSwaps.removing(["0x07"], from: list, now: now) == list)
+    }
+}

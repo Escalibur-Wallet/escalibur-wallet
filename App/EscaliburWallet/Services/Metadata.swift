@@ -34,6 +34,9 @@ struct Metadata: Codable, Equatable {
     /// Os envios fora da EVM transmitidos sem resposta certa da rede (`UnsureSend`, a mesma regra do Android): ate a rede
     /// dizer se sairam, ou o prazo vencer. Opcional para os metadados gravados antes deste campo abrirem.
     var unsureSends: [UnsureSend]?
+    /// c-221 (L2): as trocas EVM sem prazo na cadeia que a poda da fila tirou e que ainda podem executar (`StuckSwaps`), por
+    /// umas tres horas. Opcional para os metadados gravados antes deste campo abrirem.
+    var stuckSwaps: [StuckSwap]?
     /// O ultimo aceite da tela de seguranca e responsabilidade (`ResponsibilityView`):
     /// quando e em qual versao do texto. Opcionais para os metadados gravados antes
     /// destes campos abrirem.
