@@ -161,6 +161,18 @@ final class PassphraseGate {
         expiry.removeValue(forKey: walletID)?.cancel()
     }
 
+    /// A copia vencida desta carteira sai zerada; uma folga nova, comecada nesse meio tempo e ainda no prazo, fica.
+    private func expireIfPast(_ walletID: UUID) {
+        guard let until = graceUntil[walletID], until > PINPolicy.uptime else { return expire(walletID) }
+    }
+
+    /// A copia da folga ainda serve para assinar agora? Sem copia da folga (`until` nil: digitada agora, ou carteira sem
+    /// passphrase), sempre; com ela, so antes do prazo, no relogio continuo (auditoria da folga, L2).
+    nonisolated static func graceHolds(until: TimeInterval?, now: TimeInterval) -> Bool {
+        guard let until else { return true }
+        return now < until
+    }
+
     /// Travar o app encerra toda folga: quem destrava com o PIN depois nao pula a passphrase.
     /// Soma um a cada `cancel` e `clearGrace` (travou, saiu do app, apagou tudo): a passphrase
     /// digitada antes disso nao segue para o PIN, nem com a folha ja fechada (a saida entre a folha da
@@ -197,16 +209,21 @@ final class PassphraseGate {
     /// raiz; a tentativa conta antes, a folga escolhida comeca depois de conferir, e as redes que uma
     /// versao nova trouxe nascem nessa mesma abertura do cofre (sem a passphrase, nao ha outro jeito).
     /// No fim a passphrase sai zerada: so a copia da folga, se o dono a pediu, continua na memoria.
+    /// `useHeld` falso: a volta depois de a folga vencer com a folha do rosto ou do PIN aberta (`GraceEnded`); a passphrase e
+    /// pedida de novo, e a copia da folga nao entra, entao a volta acontece uma vez so.
     func sign(_ plan: SigningPlan, session: AppSession, auth: AuthCoordinator, reason: String,
-              prompt: ((WalletMeta) -> String)? = nil) async -> Signing {
+              prompt: ((WalletMeta) -> String)? = nil, useHeld: Bool = true) async -> Signing {
         let wallet = session.metadata.wallets.first { $0.id == plan.walletID }
         if Self.unverified(wallet) { return .waiting(Self.unverifiedMessage) }
         let epoch = cancelEpoch
         var typed: SecureBytes?
         var fresh = false
+        // O prazo da copia da folga, conferido de novo logo antes de assinar (auditoria da folga, L2).
+        var heldUntil: TimeInterval?
         if Self.asks(wallet), let wallet {
-            if let copy = heldCopy(wallet.id) {
+            if useHeld, let copy = heldCopy(wallet.id) {
                 typed = copy
+                heldUntil = graceUntil[wallet.id] ?? 0
             } else {
                 // Toda assinatura oferece a folga, com a frase propria ou nao (cancelar ordem, pedido do dono de 08/11/2026): ela
                 // so comeca depois de o assinador conferir a passphrase, e o rosto ou o PIN continuam.
@@ -215,7 +232,7 @@ final class PassphraseGate {
                 fresh = true
             }
         }
-        let check = typed
+        let check = typed, deadline = heldUntil
         defer { check?.wipe() }
         // Travou ou saiu do app enquanto a folha respondia: a passphrase nao segue para o PIN, que abriria no fundo.
         guard epoch == cancelEpoch, UIApplication.shared.applicationState != .background else {
@@ -243,6 +260,8 @@ final class PassphraseGate {
                     again = copy
                 }
                 defer { again?.wipe() }
+                // A copia da folga vale ate o prazo, tambem com a folha do rosto ou do PIN aberta: vencida, nada e assinado.
+                guard Self.graceHolds(until: deadline, now: PINPolicy.uptime) else { throw GraceEnded() }
                 let signed = try Signer.sign(plan, rootKey: rk, vault: KeyServices.wallets, passphrase: check, fingerprint: fingerprint)
                 // Uma rede que nao nasce (aparelho com defeito) nao segura a assinatura: so fica para a proxima.
                 let added = again.flatMap { key in
@@ -257,6 +276,9 @@ final class PassphraseGate {
                 pendingGrace = nil
                 return .cancelled
             }
+            // Com a copia da folga: travou ou saiu do app depois do rosto ou do PIN (a folga zerada), e a assinatura feita com
+            // ela nao sai daqui. O estado da folga e do ator principal e nao se le dentro do fechamento (auditoria da folga, L2).
+            if deadline != nil, epoch != cancelEpoch { return .cancelled }
             if let check {
                 if fresh {
                     passed(session, wallet: plan.walletID)
@@ -265,6 +287,13 @@ final class PassphraseGate {
                 if !added.isEmpty { session.addAccounts(added, to: plan.walletID) }
             }
             return .signed(signed)
+        } catch is GraceEnded {
+            // A folga venceu com a folha do rosto ou do PIN aberta: nada foi assinado nem contado. A copia vencida sai, e
+            // segue como sem folga (a passphrase de novo), so uma vez: a volta nao usa copia da folga.
+            check?.wipe()
+            expireIfPast(plan.walletID)
+            guard epoch == cancelEpoch else { return .cancelled }
+            return await sign(plan, session: session, auth: auth, reason: reason, prompt: prompt, useHeld: false)
         } catch {
             let mismatch = (error as? Signer.Failure) == .passphraseMismatch
             if fresh {
@@ -297,11 +326,11 @@ final class PassphraseGate {
     /// vencido (`Signer.Failure.expired`, recusado antes de a passphrase ser usada) fica de fora; os outros seguem. A passphrase
     /// e conferida pelo assinador em cada plano (o fingerprint da raiz); errada, nada sai.
     func signAll(_ plans: [SigningPlan], session: AppSession, auth: AuthCoordinator, reason: String,
-                 prompt: ((WalletMeta) -> String)? = nil) async -> SigningAll {
+                 prompt: ((WalletMeta) -> String)? = nil, useHeld: Bool = true) async -> SigningAll {
         guard let first = plans.first else { return .signed([:]) }
         guard plans.allSatisfy({ $0.walletID == first.walletID }) else { return .failed(Signer.Failure.unexpectedKey) }
         if plans.count == 1 {
-            switch await sign(first, session: session, auth: auth, reason: reason, prompt: prompt) {
+            switch await sign(first, session: session, auth: auth, reason: reason, prompt: prompt, useHeld: useHeld) {
             case .signed(let items): return .signed([first.id: items])
             case .cancelled: return .cancelled
             case .waiting(let text): return .waiting(text)
@@ -315,16 +344,18 @@ final class PassphraseGate {
         let epoch = cancelEpoch
         var typed: SecureBytes?
         var fresh = false
+        var heldUntil: TimeInterval?
         if Self.asks(wallet), let wallet {
-            if let copy = heldCopy(wallet.id) {
+            if useHeld, let copy = heldCopy(wallet.id) {
                 typed = copy
+                heldUntil = graceUntil[wallet.id] ?? 0
             } else {
                 guard let given = await ask(wallet, reason: prompt?(wallet), offersGrace: true) else { return .cancelled }
                 typed = given
                 fresh = true
             }
         }
-        let check = typed
+        let check = typed, deadline = heldUntil
         defer { check?.wipe() }
         guard epoch == cancelEpoch, UIApplication.shared.applicationState != .background else {
             pendingGrace = nil
@@ -338,13 +369,17 @@ final class PassphraseGate {
         do {
             guard let signed = try await auth.perform(session, reason: reason, { rk -> [UUID: [SignedTransaction]] in
                 try Self.signEach(plans, id: \.id, rootKey: rk) { plan, key in
-                    try Signer.sign(plan, rootKey: key, vault: KeyServices.wallets, passphrase: check, fingerprint: fingerprint)
+                    // Como em `sign`: a copia da folga vencida com a folha aberta nao assina plano nenhum.
+                    guard Self.graceHolds(until: deadline, now: PINPolicy.uptime) else { throw GraceEnded() }
+                    return try Signer.sign(plan, rootKey: key, vault: KeyServices.wallets, passphrase: check, fingerprint: fingerprint)
                 }
             }) else {
                 if fresh { refund(session, wallet: first.walletID) }
                 pendingGrace = nil
                 return .cancelled
             }
+            // Como em `sign`: com a copia da folga, travou ou saiu do app depois do rosto ou do PIN, e nada assinado sai daqui.
+            if deadline != nil, epoch != cancelEpoch { return .cancelled }
             if let check, fresh {
                 // So um plano assinado conferiu a passphrase; todos vencidos, nada foi conferido e a tentativa volta.
                 if signed.isEmpty {
@@ -356,6 +391,11 @@ final class PassphraseGate {
                 }
             }
             return .signed(signed)
+        } catch is GraceEnded {
+            check?.wipe()
+            expireIfPast(first.walletID)
+            guard epoch == cancelEpoch else { return .cancelled }
+            return await signAll(plans, session: session, auth: auth, reason: reason, prompt: prompt, useHeld: false)
         } catch {
             let mismatch = (error as? Signer.Failure) == .passphraseMismatch
             if fresh {
@@ -594,6 +634,9 @@ final class PassphraseGate {
     /// O texto da passphrase errada, depois do Face ID ou do PIN.
     static let mismatchMessage = String(localized: "A passphrase não confere. Nada foi assinado. Escreva igual ao que você anotou: maiúscula, acento e espaço contam.")
 }
+
+/// A folga venceu entre pegar a copia e assinar (a folha do rosto ou do PIN aberta): nada foi assinado nem contado.
+private struct GraceEnded: Error {}
 
 /// O tamanho maximo da passphrase: 256 bytes, contados depois do NFKD, onde uma letra com acento
 /// ocupa tres (revisao de seguranca de 24/10/2026). Era o limite do cofre, que nao a guarda mais, e

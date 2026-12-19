@@ -1962,6 +1962,10 @@ final class AppSession {
     /// Devolve se apagou.
     @discardableResult
     func eraseEverything() -> Bool {
+        // A copia da passphrase da folga e a folha aberta saem antes de tudo, tambem quando o cofre nao confirma o apagar
+        // (auditoria da folga, L1). Repetidas abaixo no apagar confirmado, sem efeito a mais.
+        PassphraseGate.shared.cancel()
+        PassphraseGate.shared.clearGrace()
         // As referencias dos cancelamentos da 1inch so moram na memoria do processo (dado publico, mas da carteira).
         OneInchCancelMemory.forgetAll()
         // Quais moedas o dono abriu nao sobrevivem ao apagar, confirmado ou nao (auditoria de 17/12/2026, B-I1).

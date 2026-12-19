@@ -820,18 +820,18 @@ enum Nucleo {
         case "envio.assinar":
             let cred = try credencial()
             let passphrase = try passphraseOpcional(cred)
-            return try Envio.assinar(cred, passphrase: passphrase, folga: pedido["folga"]?.doubleValue.map { Int($0) },
+            return try Envio.assinar(cred, passphrase: passphrase, folga: pedido["folga"]?.doubleValue.flatMap { Int(exactly: $0) },
                                      versao: pedido["versao"]?.doubleValue.map { Int($0) })
         case "ponte.assinar":
             let cred = try credencial()
             let passphrase = try passphraseOpcional(cred)
-            return try Ponte.assinar(cred, passphrase: passphrase, folga: pedido["folga"]?.doubleValue.map { Int($0) })
+            return try Ponte.assinar(cred, passphrase: passphrase, folga: pedido["folga"]?.doubleValue.flatMap { Int(exactly: $0) })
         case "contratos.assinar":
             // A remocao do contrato instalado na conta (EIP-7702): a mesma credencial e passphrase dos envios.
             let cred = try credencial()
             let passphrase = try passphraseOpcional(cred)
             // O numero da folha e o plano que a tela mostrava: o nucleo recusa se nao forem os de agora.
-            return try ContratosInstalados.assinar(cred, passphrase: passphrase, folga: pedido["folga"]?.doubleValue.map { Int($0) },
+            return try ContratosInstalados.assinar(cred, passphrase: passphrase, folga: pedido["folga"]?.doubleValue.flatMap { Int(exactly: $0) },
                                                    numero: pedido["numero"]?.doubleValue.map { Int($0) } ?? -1,
                                                    plano: pedido["plano"]?.stringValue ?? "")
         case "troca.assinar":
@@ -840,7 +840,7 @@ enum Nucleo {
             // O plano que a tela mostrava no toque: renovado em silencio com outra revisao, nada e assinado (item 5, 09/12/2026).
             // L-3 (17/12/2026): a marca "Criar outra ordem igual mesmo assim" vem no pedido; sem ela, o nucleo nao assina a igual.
             // Achado 1 da auditoria de 0fa31e71: a troca que a revisao mostra ("instancia"), mesmo tirada do lugar por outra tela.
-            return try Troca.assinar(cred, passphrase: passphrase, folga: pedido["folga"]?.doubleValue.map { Int($0) }, alvo: pedido["alvo"]?.stringValue,
+            return try Troca.assinar(cred, passphrase: passphrase, folga: pedido["folga"]?.doubleValue.flatMap { Int(exactly: $0) }, alvo: pedido["alvo"]?.stringValue,
                                      instancia: pedido["instancia"]?.stringValue,
                                      mostrado: pedido["plano"]?.stringValue, criarIgual: pedido["criarIgual"]?.boolValue == true)
         case "ordens.renovarTodas.cancelar", "ordens.renovarTodas.criar":

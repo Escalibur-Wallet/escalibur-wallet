@@ -256,3 +256,37 @@ struct SignAllKeyWipeTests {
         #expect(rk.count == 0)
     }
 }
+
+/// Auditoria da folga, L2: a copia da passphrase da folga e conferida de novo logo antes de assinar, dentro da chave aberta.
+/// Vencida com a folha do rosto ou do PIN aberta, nada e assinado com ela.
+struct GraceDeadlineTests {
+    struct Ended: Error {}
+
+    @Test("Sem copia da folga (a passphrase digitada agora) sempre segue; com ela, so antes do prazo, e o prazo exato ja venceu")
+    func holdsOnlyBeforeDeadline() {
+        #expect(PassphraseGate.graceHolds(until: nil, now: 1_000))
+        #expect(PassphraseGate.graceHolds(until: 1_000, now: 999.999))
+        #expect(!PassphraseGate.graceHolds(until: 1_000, now: 1_000))
+        #expect(!PassphraseGate.graceHolds(until: 1_000, now: 1_300))
+        // A copia sem prazo achado vale como vencida (`graceUntil` ausente vira 0).
+        #expect(!PassphraseGate.graceHolds(until: 0, now: 1))
+    }
+
+    @Test("Renovar todas com a folga vencida na hora de assinar: nenhum plano assinado, a chave e as copias zeradas")
+    func expiredGraceSignsNoPlan() {
+        let rk = SignAllKeyWipeTests.rootKey()
+        let ids = [UUID(), UUID(), UUID()]
+        let seen = SignAllKeyWipeTests.Seen()
+        let deadline: TimeInterval = 500
+        #expect(throws: Ended.self) {
+            _ = try PassphraseGate.signEach(ids, id: { $0 }, rootKey: rk) { _, key in
+                seen.keys.append(key)
+                guard PassphraseGate.graceHolds(until: deadline, now: 501) else { throw Ended() }
+                Issue.record("assinou com a copia da folga vencida")
+                return []
+            }
+        }
+        #expect(rk.count == 0)
+        #expect(seen.keys.count == 1 && seen.keys.allSatisfy { $0.count == 0 })
+    }
+}

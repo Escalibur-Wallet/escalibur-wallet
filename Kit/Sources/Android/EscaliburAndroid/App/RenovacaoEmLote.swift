@@ -2627,7 +2627,7 @@ final class RenovacaoEmLote: @unchecked Sendable {
             passphrase?.wipe()
             throw error
         }
-        let folga = pedido["folga"]?.doubleValue.map { Int($0) }
+        let folga = pedido["folga"]?.doubleValue.flatMap { Int(exactly: $0) }
         let mostrado = pedido["plano"]?.stringValue ?? ""
         let segredo = Embrulho((credencial, passphrase))
         switch metodo {

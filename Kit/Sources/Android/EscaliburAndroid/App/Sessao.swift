@@ -1557,6 +1557,9 @@ final class Sessao: @unchecked Sendable {
     /// como no iOS). Devolve se apagou.
     @discardableResult
     func apagarTudo() -> Bool {
+        // A copia da passphrase da folga sai antes de tudo, tambem quando o cofre nao confirma o apagar (auditoria da folga, L1).
+        // Fora de qualquer trava daqui; repetida abaixo no apagar confirmado, sem efeito a mais.
+        PortaDaPassphrase.encerrarFolgas()
         // As referencias dos cancelamentos da 1inch so moram na memoria do processo (dado publico, mas da carteira).
         OneInchCancelMemory.forgetAll()
         // Quais moedas o dono abriu nao sobrevivem ao apagar, confirmado ou nao (auditoria de 17/12/2026, B-I1, como no iOS).

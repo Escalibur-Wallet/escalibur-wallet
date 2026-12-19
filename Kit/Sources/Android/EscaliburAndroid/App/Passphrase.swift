@@ -150,19 +150,44 @@ enum PortaDaPassphrase {
     }
 
     /// Uma copia da passphrase da folga, de quem chama (que zera depois de assinar), ou nil sem folga.
-    /// A folga vencida sai zerada aqui mesmo.
-    private static func copiaDaFolga(_ id: UUID) -> SecureBytes? {
+    /// A folga vencida sai zerada aqui mesmo. Com o prazo e a rodada da folga, conferidos de novo logo antes de assinar
+    /// (`folgaSegue`).
+    private static func copiaDaFolga(_ id: UUID) -> (copia: SecureBytes, prazo: TimeInterval, rodada: UUID?)? {
         trava.withLock {
             guard let guardada = guardadas[id] else { return nil }
-            guard (folgaAte[id] ?? 0) > PINPolicy.uptime else {
+            let prazo = folgaAte[id] ?? 0
+            guard prazo > PINPolicy.uptime else {
                 encerrarSemTrava(id)
                 return nil
             }
             let copia = SecureBytes(capacity: max(guardada.count, 1))
             guardada.withUnsafeBytes { copia.append(contentsOf: $0.bindMemory(to: UInt8.self)) }
-            return copia
+            return (copia, prazo, rodadas[id])
         }
     }
+
+    /// A folga de onde saiu a copia ainda vale agora, logo antes de assinar (auditoria da folga, L2)? No prazo, no relogio
+    /// continuo, e a mesma rodada: travar, sair do app, remover a carteira ou a passphrase recusada a encerram (e o relogio do
+    /// fim do prazo, que pode atrasar). A biometria aberta dentro de `comChaveRaiz` pode passar do prazo. Nenhuma outra trava e
+    /// pega aqui dentro.
+    private static func folgaSegue(_ id: UUID, prazo: TimeInterval, rodada: UUID?) -> Bool {
+        trava.withLock {
+            guard PINPolicy.uptime < prazo, rodada != nil, rodadas[id] == rodada else { return false }
+            return true
+        }
+    }
+
+    /// A copia que nao valeu mais na hora de assinar: a folga vencida desta carteira sai zerada, e uma folga nova dela,
+    /// ainda no prazo, fica. Sem somar a geracao: a passphrase entregue de agora continua valendo.
+    private static func encerrarSeVenceu(_ id: UUID) {
+        trava.withLock {
+            if (folgaAte[id] ?? 0) <= PINPolicy.uptime { encerrarSemTrava(id) }
+        }
+    }
+
+    /// A folga acabou entre pegar a copia e assinar: nada foi assinado nem contado, e a tela pede a passphrase de novo com o
+    /// erro de sempre da folga que acabou ("envio.pedePassphrase").
+    private struct FolgaAcabou: Error {}
 
     /// O assinador conferiu: a folga escolhida na folha comeca agora, com uma copia da passphrase,
     /// so na memoria. Sem folga escolhida, nada fica, e nada fica se a folga foi encerrada depois de
@@ -188,8 +213,14 @@ enum PortaDaPassphrase {
             return
         }
         // Zerada no fim do prazo mesmo sem ninguem perguntar por ela. Pelo relogio de parede, que anda com o
-        // celular dormindo; quem decide e o monotono, a cada uso.
+        // celular dormindo; quem decide e o monotono, a cada uso. E tambem pelo relogio do `deadline:` (no Linux e no
+        // Android, o CLOCK_MONOTONIC da libdispatch, que nao anda para tras quando mudam a hora, mas pode nao contar o
+        // sono profundo): a hora atrasada no aparelho nao adia o zerar (auditoria da folga, L3). O segundo a disparar nao
+        // faz nada (`rodadas`).
         DispatchQueue.global().asyncAfter(wallDeadline: .now() + segundos) {
+            trava.withLock { if rodadas[id] == rodada { encerrarSemTrava(id) } }
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + segundos) {
             trava.withLock { if rodadas[id] == rodada { encerrarSemTrava(id) } }
         }
     }
@@ -242,6 +273,8 @@ enum PortaDaPassphrase {
         }
         var conferir: SecureBytes?
         var nova = false
+        // A folga de onde saiu a copia (nil: digitada ou entregue agora), conferida de novo logo antes de assinar.
+        var daFolga: (prazo: TimeInterval, rodada: UUID?)?
         if pede(carteira), let carteira {
             if let digitada {
                 conferir = digitada
@@ -249,8 +282,9 @@ enum PortaDaPassphrase {
             } else if let copia = copiaEntregue() {
                 conferir = copia
                 nova = true
-            } else if let copia = copiaDaFolga(carteira.id) {
-                conferir = copia
+            } else if let folga = copiaDaFolga(carteira.id) {
+                conferir = folga.copia
+                daFolga = (folga.prazo, folga.rodada)
             } else {
                 credencial.zerar()
                 throw Nucleo.Falha(erro: "envio.pedePassphrase")
@@ -277,6 +311,8 @@ enum PortaDaPassphrase {
                     outra = copia
                 }
                 defer { outra?.wipe() }
+                // A copia da folga vale ate o prazo, tambem com a biometria aberta: vencida ou encerrada, nada e assinado.
+                if let daFolga, !folgaSegue(plano.walletID, prazo: daFolga.prazo, rodada: daFolga.rodada) { throw FolgaAcabou() }
                 let assinado = try Signer.sign(plano, rootKey: rk, vault: Chaves.wallets, passphrase: conferir, fingerprint: digital)
                 // Uma rede que nao nasce (aparelho com defeito) nao segura a assinatura: so fica para a proxima.
                 let novas = outra.flatMap { chave in
@@ -287,6 +323,9 @@ enum PortaDaPassphrase {
                 } ?? []
                 return (assinado, novas)
             }
+        } catch is FolgaAcabou {
+            encerrarSeVenceu(plano.walletID)
+            throw Nucleo.Falha(erro: "envio.pedePassphrase")
         } catch {
             let errada = (error as? Signer.Failure) == .passphraseMismatch
             // A errada nao serve para a proxima tentativa; o PIN errado, sim (a folha do PIN volta).
@@ -338,6 +377,7 @@ enum PortaDaPassphrase {
         }
         var conferir: SecureBytes?
         var nova = false
+        var daFolga: (prazo: TimeInterval, rodada: UUID?)?
         if pede(carteira), let carteira {
             if let digitada {
                 conferir = digitada
@@ -345,8 +385,9 @@ enum PortaDaPassphrase {
             } else if let copia = copiaEntregue() {
                 conferir = copia
                 nova = true
-            } else if let copia = copiaDaFolga(carteira.id) {
-                conferir = copia
+            } else if let folga = copiaDaFolga(carteira.id) {
+                conferir = folga.copia
+                daFolga = (folga.prazo, folga.rodada)
             } else {
                 credencial.zerar()
                 throw Nucleo.Falha(erro: "envio.pedePassphrase")
@@ -369,6 +410,8 @@ enum PortaDaPassphrase {
                         copia = feita
                     }
                     defer { copia?.wipe() }
+                    // Como em `assinar`: a copia da folga vencida ou encerrada nao assina plano nenhum.
+                    if let daFolga, !folgaSegue(plano.walletID, prazo: daFolga.prazo, rodada: daFolga.rodada) { throw FolgaAcabou() }
                     do {
                         saida[plano.id] = try Signer.sign(plano, rootKey: copia ?? rk, vault: Chaves.wallets, passphrase: conferir,
                                                           fingerprint: digital)
@@ -378,6 +421,9 @@ enum PortaDaPassphrase {
                 }
                 return saida
             }
+        } catch is FolgaAcabou {
+            encerrarSeVenceu(primeiro.walletID)
+            throw Nucleo.Falha(erro: "envio.pedePassphrase")
         } catch {
             let errada = (error as? Signer.Failure) == .passphraseMismatch
             if errada { descartarEntregue() }
