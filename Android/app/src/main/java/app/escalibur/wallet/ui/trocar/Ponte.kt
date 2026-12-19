@@ -123,6 +123,8 @@ class RetratoDaPonte(json: JSONObject) {
         val resgatar: String? = j.opcional("resgatar")
         /** Terminada (chegou, devolvida, falhou ou nao saiu): o "Tirar da lista". */
         val removivel: Boolean = j.optBoolean("removivel")
+        /** Nao fecha sozinha (deposito sem confirmacao, cunhagem sem conferir): "Parar de acompanhar", com confirmacao (19/12/2026). */
+        val parar: Boolean = j.optBoolean("parar")
     }
 
     /** O resgate do CCTP em curso (19/12/2026). */
@@ -340,9 +342,9 @@ fun ColumnScope.FormularioDaPonte() {
         Folha("", { aberta = null }) { _ ->
             val atual = r.pontes.firstOrNull { it.id == linha.id } ?: linha
             Column(Modifier.padding(horizontal = Espaco.margem).padding(bottom = Espaco.lg)) {
-                PainelDaPonte(atual, aoResgatar = { aberta = null }, aoTirar = {
+                PainelDaPonte(atual, aoResgatar = { aberta = null }, aoTirar = { confirmado ->
                     escopo.launch {
-                        controle.chamar("ponte.esquecer", JSONObject().put("id", atual.id))
+                        controle.chamar("ponte.esquecer", JSONObject().put("id", atual.id).put("confirmado", confirmado))
                         aberta = null
                     }
                 })
@@ -391,7 +393,8 @@ private fun LinhaDaPonte(ponte: RetratoDaPonte.LinhaDaPonte, acao: () -> Unit) {
  * esta acontecendo no meio, o titulo, o texto e os links do deposito e da entrega.
  */
 @Composable
-private fun PainelDaPonte(ponte: RetratoDaPonte.LinhaDaPonte, aoResgatar: (() -> Unit)? = null, aoTirar: (() -> Unit)? = null) {
+private fun PainelDaPonte(ponte: RetratoDaPonte.LinhaDaPonte, aoResgatar: (() -> Unit)? = null, aoTirar: ((Boolean) -> Unit)? = null) {
+    var confirmandoParada by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         FiguraDaPonte(ponte)
         Text(ponte.titulo, style = estilo(Tipo.titulo), color = Paleta.tinta, textAlign = TextAlign.Center, modifier = Modifier.padding(top = Espaco.lg))
@@ -408,8 +411,24 @@ private fun PainelDaPonte(ponte: RetratoDaPonte.LinhaDaPonte, aoResgatar: (() ->
             }
         }
         if (aoTirar != null && ponte.removivel) {
-            BotaoTerciario(t("Tirar da lista"), Modifier.fillMaxWidth().padding(top = Espaco.md)) { aoTirar() }
+            BotaoTerciario(t("Tirar da lista"), Modifier.fillMaxWidth().padding(top = Espaco.md)) { aoTirar(false) }
         }
+        // A ponte que nao fecha sozinha: so com a confirmacao do dono, que diz que o acompanhamento para (19/12/2026, L8).
+        if (aoTirar != null && ponte.parar) {
+            BotaoTerciario(t("Parar de acompanhar"), Modifier.fillMaxWidth().padding(top = Espaco.md)) { confirmandoParada = true }
+        }
+    }
+    if (confirmandoParada && aoTirar != null) {
+        app.escalibur.wallet.ui.comp.Confirmacao(
+            titulo = t("Parar de acompanhar esta ponte?"),
+            mensagem = t("A Escalibur deixa de conferir esta ponte, e ela sai da lista. Se o valor chegar ou voltar, ele aparece no saldo e na Atividade das redes."),
+            tituloDaAcao = t("Parar de acompanhar"),
+            aoConfirmar = {
+                confirmandoParada = false
+                aoTirar(true)
+            },
+            aoCancelar = { confirmandoParada = false },
+        )
     }
 }
 

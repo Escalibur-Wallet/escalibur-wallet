@@ -101,11 +101,18 @@ final class Ponte: @unchecked Sendable {
     func esquecerAoTravar(tudo: Bool = false) { trava.withLock { limparSePuder(marcar: true, tudo: tudo) } }
 
     private var limparAoTerminar = false
+    /// O travar achou o resgate do CCTP transmitindo: ele fica ate o envio terminar e sai na primeira limpeza depois disso, com
+    /// o plano e a revisao (endereco, valor) que levava (auditoria de 19/12/2026, L6).
+    private var limparResgateAoTerminar = false
 
     /// Chamar com a trava.
     private func limparSePuder(marcar: Bool = false, tudo: Bool = false) {
+        if marcar, !tudo, resgate?.etapa == .enviando { limparResgateAoTerminar = true }
+        if tudo || ((marcar || limparResgateAoTerminar) && resgate?.etapa != .enviando) {
+            resgate = nil
+            limparResgateAoTerminar = false
+        }
         guard marcar || limparAoTerminar else { return }
-        if tudo || resgate?.etapa != .enviando { resgate = nil }
         // L3 da auditoria de 17/12/2026: o deposito terminou com o app ja destravado: o resultado (enviada, incerta com o reenvio)
         // fica para a tela; so o travar seguinte limpa.
         if !marcar, Sessao.shared.fase == .unlocked, [.enviada, .incerta].contains(etapa) {
@@ -678,7 +685,8 @@ final class Ponte: @unchecked Sendable {
         let local = ultimo.id.lowercased()
         let jaTem = (Sessao.shared.metadata.bridges ?? []).first { $0.depositTxHash == local && $0.walletID == plano.walletID }
         let guardado = jaTem ?? BridgeRecord(quote: cotada, walletID: plano.walletID, depositTxHash: local,
-                                             depositNonce: (plano.transactions.last as? EVMTransaction)?.nonce)
+                                             depositNonce: (plano.transactions.last as? EVMTransaction)?.nonce,
+                                             approval: plano.transactions.count > 1)
         if jaTem == nil { guardar(guardado) }
         trava.withLock { registro = guardado.id }
         avisar()
@@ -688,7 +696,8 @@ final class Ponte: @unchecked Sendable {
             if hash.lowercased() != local {
                 // Nao acontece (o hash e o dos bytes assinados); se acontecer, o registro segue o que a rede devolveu.
                 let novo = BridgeRecord(quote: cotada, walletID: plano.walletID, depositTxHash: hash,
-                                        depositNonce: (plano.transactions.last as? EVMTransaction)?.nonce)
+                                        depositNonce: (plano.transactions.last as? EVMTransaction)?.nonce,
+                                        approval: plano.transactions.count > 1)
                 guardar(novo)
                 id = novo.id
             }
@@ -788,10 +797,13 @@ final class Ponte: @unchecked Sendable {
         for registro in pendentes {
             guard Sessao.shared.aindaNa(vez) else { return }
             guard let lido = try? await BridgeEngine.shared.progress(registro), Sessao.shared.aindaNa(vez) else { continue }
+            // O resgate marcado ou desmarcado durante a leitura: ela e de antes dele, e nao apaga o "resgatando" (L2).
+            guard let atual = (Sessao.shared.metadata.bridges ?? []).first(where: { $0.id == registro.id }),
+                  atual.claimTxHash == registro.claimTxHash, atual.state == .pending else { continue }
             trava.withLock { andamentos[registro.id] = lido }
             switch lido {
             case .arrived(let hash, let quantia):
-                // Hash vazio: cunhado no destino por outra transacao (o nonce da mensagem usado), sem o hash dela.
+                // Sempre com a entrega conferida no destino e o hash dela (o nonce usado sozinho nao chega aqui: `mintedUnverified`).
                 assentar(registro.id, estado: .arrived, hash: hash.isEmpty ? nil : hash, quantia: quantia)
                 // Sem valor nem moeda: a tela bloqueada nao conta o que a carteira tem.
                 Vigias.enfileirar(Aviso(id: "ponte.\(registro.id.uuidString)", canal: "pontes", tipo: "chegou",
@@ -831,16 +843,20 @@ final class Ponte: @unchecked Sendable {
             return (preencher(Textos.t("Devolvido na %@"), origem),
                     Textos.t("Nenhum relayer entregou no prazo, e o Across devolveu o depósito para a sua conta."), true)
         case .failed:
-            if registro.notSent == true {
-                return (Textos.t("O depósito não saiu"), preencher(Textos.t("Este depósito nunca entrou na %@ e não entra mais. Nada saiu da conta."), origem), true)
-            }
+            if registro.notSent == true { return (Textos.t("O depósito não saiu"), Self.naoSaiu(registro, origem: origem), true) }
             return (Textos.t("O depósito não saiu"), preencher(Textos.t("A transação falhou na %@. Só a taxa de rede foi cobrada."), origem), true)
         case .pending:
             switch andamento {
             case .depositPending?, nil:
                 return (preencher(Textos.t("Confirmando na %@"), origem), Textos.t("O depósito está entrando na rede."), false)
             case .notSent?:
-                return (Textos.t("O depósito não saiu"), preencher(Textos.t("Este depósito nunca entrou na %@ e não entra mais. Nada saiu da conta."), origem), true)
+                return (Textos.t("O depósito não saiu"), Self.naoSaiu(registro, origem: origem), true)
+            case .depositUnknown?:
+                return (Textos.t("Depósito sem confirmação"),
+                        preencher(Textos.t("A rede não mostra este depósito, e a carteira não consegue provar se ele ainda entra. Confira a Atividade da %@ e o seu saldo."), origem), false)
+            case .mintedUnverified?:
+                return (Textos.t("Cunhagem sem conferir"),
+                        preencher(Textos.t("A rede de destino diz que a mensagem da Circle desta ponte já foi recebida, mas a carteira não achou a transação para conferir que o USDC chegou à sua conta. Confira o seu saldo de USDC na %@."), destino), false)
             case .needsClaim?:
                 // O resgate existe ("ponte.resgate.montar"): o botao "Resgatar" aparece no painel da ponte, na carteira que assina.
                 return (Textos.t("A entrega da Circle falhou"),
@@ -873,6 +889,14 @@ final class Ponte: @unchecked Sendable {
         }
     }
 
+    /// O deposito que nunca entrou, com prova: o valor da ponte nao saiu. A autorizacao que saiu antes dele, no mesmo plano,
+    /// pode ter entrado, com a taxa dela (auditoria de 19/12/2026, L8).
+    private static func naoSaiu(_ registro: BridgeRecord, origem: String) -> String {
+        registro.approvalSent == true
+            ? preencher(Textos.t("Este depósito não entrou na %@ e não entra mais: o valor da ponte não saiu da conta. A autorização enviada antes dele pode ter entrado, com a taxa dela; ela vale só para este valor."), origem)
+            : preencher(Textos.t("Este depósito não entrou na %@ e não entra mais: o valor da ponte não saiu da conta."), origem)
+    }
+
     // MARK: O retrato
 
     struct Estado: Encodable {
@@ -901,6 +925,9 @@ final class Ponte: @unchecked Sendable {
             let resgatar: String?
             /// O registro terminado (chegou, devolvido, falhou ou nao saiu): o "Tirar da lista".
             let removivel: Bool
+            /// A ponte que nao fecha sozinha (deposito sem confirmacao, cunhagem sem conferir): "Parar de acompanhar", com a
+            /// confirmacao do dono (L8).
+            let parar: Bool
         }
         /// O resgate do CCTP em curso na tela (`montarResgate`).
         struct Resgate: Encodable {
@@ -1125,7 +1152,8 @@ final class Ponte: @unchecked Sendable {
             vende: registro.from.flatMap { registro.asset.asset(on: $0) }.map(Troca.dto),
             chega: registro.to.flatMap { registro.asset.asset(on: $0) }.map(Troca.dto),
             resgatar: podeResgatar(registro) ? destino.map { preencher(Textos.t("Resgatar na %@"), $0.name) } : nil,
-            removivel: registro.removable
+            removivel: registro.removable,
+            parar: registro.state == .pending && BridgeEngine.stopsWithConfirmation(andamentos[registro.id])
         )
     }
 
@@ -1140,11 +1168,14 @@ final class Ponte: @unchecked Sendable {
     // MARK: Tirar da lista (19/12/2026)
 
     /// "Tirar da lista", a pedido do dono: so o registro terminado (`BridgeRecord.removable`) da carteira aberta. O que ainda
-    /// pode estar a caminho nunca sai.
-    func esquecer(_ id: String) {
+    /// pode estar a caminho nunca sai. `confirmado`: o dono confirmou parar de acompanhar a ponte que nao fecha sozinha
+    /// (`BridgeEngine.stopsWithConfirmation`; L8).
+    func esquecer(_ id: String, confirmado: Bool = false) {
         guard let uuid = UUID(uuidString: id) else { return }
+        let parar = confirmado && trava.withLock { BridgeEngine.stopsWithConfirmation(andamentos[uuid]) }
         try? Sessao.shared.alterar { metadata in
-            guard let alvo = metadata.bridges?.first(where: { $0.id == uuid }), alvo.removable, alvo.walletID == metadata.selectedWalletID else { return }
+            guard let alvo = metadata.bridges?.first(where: { $0.id == uuid }), alvo.removable || parar,
+                  alvo.walletID == metadata.selectedWalletID else { return }
             metadata.bridges?.removeAll { $0.id == uuid }
         }
         trava.withLock { andamentos[uuid] = nil }
@@ -1199,6 +1230,8 @@ final class Ponte: @unchecked Sendable {
         guard let uuid = UUID(uuidString: id), let registro = registros().first(where: { $0.id == uuid }) else { return }
         let numero = trava.withLock { () -> Int? in
             guard resgate?.etapa != .enviando else { return nil }
+            // O resgate desta ponte ja saiu (ou ficou incerto) nesta tela: a tela recomposta nao monta outro (L2).
+            if resgate?.registro == uuid, resgate?.etapa == .enviado || resgate?.etapa == .incerto { return nil }
             numeroDoResgate += 1
             resgate = ResgateEmCurso(registro: uuid, numero: numeroDoResgate)
             return numeroDoResgate
@@ -1217,7 +1250,8 @@ final class Ponte: @unchecked Sendable {
         guard let vez = Sessao.shared.vez(de: carteira.id) else { return falhar(Textos.t("Não foi possível montar o resgate agora. Nada foi assinado.")) }
         await FilaDeNonces.podar(carteira: carteira.id, rede: destino.chain, endereco: conta.address, vez: vez)
         guard Sessao.shared.aindaNa(vez) else { return falhar(Textos.t("Não foi possível montar o resgate agora. Nada foi assinado.")) }
-        if let motivo = FilaDeNonces.motivoDoBloqueio(carteira: carteira.id, rede: destino.chain, endereco: conta.address, ativo: nil) {
+        // Pela moeda da rede (o gas): qualquer transacao desta conta ainda sem confirmar segura, inclusive o resgate anterior (L2).
+        if let motivo = FilaDeNonces.motivoDoBloqueio(carteira: carteira.id, rede: destino.chain, endereco: conta.address, ativo: .native(destino.chain)) {
             return falhar(motivo)
         }
         do {
@@ -1298,7 +1332,16 @@ final class Ponte: @unchecked Sendable {
             }
             return
         }
-        marcarResgate(registro.id, hash: hash)
+        // A marca que nao foi gravada: nada sai, e a fila desta assinatura sai (L5).
+        guard marcarResgate(registro.id, hash: hash) else {
+            FilaDeNonces.esquecer(carteira: plano.walletID, rede: plano.chain, endereco: conta.address, hashes: [hash])
+            trava.withLock {
+                guard resgate?.numero == numero else { return }
+                resgate?.erro = Textos.t("Não foi possível preparar o envio.")
+                resgate?.etapa = .revisao
+            }
+            return
+        }
         avisar()
         do {
             _ = try await BridgeEngine.shared.submitClaim(assinado, claim: montado, record: registro)
@@ -1323,14 +1366,24 @@ final class Ponte: @unchecked Sendable {
     }
 
     /// O resgate assinado, anotado ANTES de transmitir: o acompanhamento confere ele no destino. `nil`: recusado com certeza.
-    private func marcarResgate(_ id: UUID, hash: String?) {
-        try? Sessao.shared.alterar { metadata in
-            guard var lista = metadata.bridges, let indice = lista.firstIndex(where: { $0.id == id }) else { return }
-            lista[indice].claimTxHash = hash?.lowercased()
-            lista[indice].claimedAt = hash == nil ? nil : Date()
-            metadata.bridges = lista
+    /// `false`: a marca nao foi gravada (o registro sumiu ou a gravacao falhou), e quem transmite nao transmite (L5).
+    @discardableResult
+    private func marcarResgate(_ id: UUID, hash: String?) -> Bool {
+        var marcado = false
+        do {
+            try Sessao.shared.alterar { metadata in
+                guard var lista = metadata.bridges, let indice = lista.firstIndex(where: { $0.id == id }) else { return }
+                lista[indice].claimTxHash = hash?.lowercased()
+                lista[indice].claimedAt = hash == nil ? nil : Date()
+                metadata.bridges = lista
+                marcado = true
+            }
+        } catch {
+            return false
         }
+        guard marcado else { return false }
         trava.withLock { andamentos[id] = hash == nil ? .needsClaim : .claiming }
+        return true
     }
 }
 
@@ -1348,7 +1401,7 @@ extension Ponte {
         case "ponte.retransmitir": Nucleo.esperarSemErro { await ponte.retransmitir() }
         case "ponte.atualizar": Nucleo.esperarSemErro { await ponte.atualizarPontes() }
         case "ponte.fechar": ponte.fechar()
-        case "ponte.esquecer": ponte.esquecer(pedido["id"]?.stringValue ?? "")
+        case "ponte.esquecer": ponte.esquecer(pedido["id"]?.stringValue ?? "", confirmado: pedido["confirmado"]?.boolValue == true)
         case "ponte.resgate.montar": Nucleo.esperarSemErro { await ponte.montarResgate(pedido["id"]?.stringValue ?? "") }
         case "ponte.resgate.fechar": ponte.fecharResgate()
         default: throw Nucleo.Falha(erro: "metodo desconhecido: \(metodo)")
