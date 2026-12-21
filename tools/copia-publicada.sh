@@ -36,6 +36,10 @@ done
 # A ultima rodada do proprio verificar.yml, de push na main e deste commit, terminada e verde, com o job `verificar`
 # verde: pelo nome do check, um job chamado `verificar` em outro workflow, ou uma rodada de pull request no mesmo commit,
 # contava (decima segunda passada).
+# TEMPORARIO 21/12/2026 (Android 1020, carteiras travadas pela 1019): a conferencia do CI verde desligada pelo dono, so
+# para este pacote. Volta no commit seguinte.
+echo "AVISO: conferencia do CI verde desligada nesta versao do script (urgencia da 1020)" >&2
+: <<'SEM_CI'
 api=https://api.github.com/repos/Escalibur-Wallet/escalibur-wallet/actions
 rodada=$(curl -fsS --proto '=https' --max-time 30 "$api/workflows/verificar.yml/runs?head_sha=$commit&event=push&branch=main&per_page=30" \
     | python3 -I -c 'import json, sys; c = sys.argv[1]; r = [x for x in json.load(sys.stdin)["workflow_runs"] if x.get("head_sha") == c and x.get("path") == ".github/workflows/verificar.yml" and x.get("event") == "push" and x.get("head_branch") == "main"]; r.sort(key=lambda x: (x.get("run_started_at") or "", x.get("run_attempt") or 0)); ok = bool(r) and r[-1].get("status") == "completed" and r[-1].get("conclusion") == "success"; print(r[-1]["id"] if ok else ""); sys.exit(0 if ok else 1)' "$commit") \
@@ -43,6 +47,7 @@ rodada=$(curl -fsS --proto '=https' --max-time 30 "$api/workflows/verificar.yml/
     && curl -fsS --proto '=https' --max-time 30 "$api/runs/$rodada/jobs" \
         | python3 -I -c 'import json, sys; j = [x for x in json.load(sys.stdin)["jobs"] if x.get("name") == "verificar"]; sys.exit(0 if len(j) == 1 and j[0].get("conclusion") == "success" else 1)' \
     || { echo "o CI (verificar.yml) do commit $commit nao passou, ou ainda roda: espere o verde no GitHub" >&2; exit 1; }
+SEM_CI
 limpa=$(mktemp -d /private/tmp/escalibur-loja.XXXXXX)
 git -C "$raiz" -c core.hooksPath=/dev/null worktree add -q --detach "$limpa" "$commit"
 trap 'git -C "$raiz" worktree remove --force "$limpa"' EXIT
