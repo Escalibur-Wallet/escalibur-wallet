@@ -1,7 +1,7 @@
 {
   "nota": "Os scripts que montam o app da loja (tools/copia-publicada.sh e os dois que o leem), o workflow do release, o script que compila o nucleo do Android, o do digesto do archive, os conferidores das flags do pacote e do build, o Package.swift, o projeto do Xcode, o verificador e o leitor de codigo, a lista de versoes, o envio a Play (tools/android/play.py, que le a chave da conta da Play), o conferidor de entitlements (tools/conferir-entitlements.py, que roda no job do envio, junto da chave da App Store Connect), o Xcode do .xcode-version, o CI, o workflow do site (que nao pode chegar ao environment do release) e os arquivos do Gradle (a versao do Android mora no app/build.gradle.kts, e o projeto muda a cada arquivo novo do app). Mudou um deles: revise o diff e grave o digesto novo aqui.",
   "arquivos": {
-    "tools/copia-publicada.sh": "b83fca9e159ef68e8c1764d6ac292a87dfbb581c6c6e50b9597d772b3ee10475",
+    "tools/copia-publicada.sh": "f169f55864a60df7dc7d450322bc2deb4f8369df50f678d87b824120c719cb1e",
     "tools/arquivar.sh": "d2cc9adf3c2556221643b58fe63194bf1256cf80835c361584628592ef52ba4a",
     "tools/android/gerar-aab.sh": "d8e05a0a68ed17b268c18a8fd72f4239438854eeff855845bfa611e354364693",
     ".github/workflows/release.yml": "1d447524688c9f60f323937d59d4fd1b646f32ab9c3ab1041e0873e98b547531",
