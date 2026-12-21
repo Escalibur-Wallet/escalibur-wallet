@@ -1,6 +1,7 @@
 package app.escalibur.wallet.nucleo
 
 import android.app.Activity
+import app.escalibur.wallet.BuildConfig
 import android.app.KeyguardManager
 import android.content.Context
 import android.hardware.biometrics.BiometricManager
@@ -1269,17 +1270,30 @@ object Cofre {
      * pacote desconhecido. Nada aqui e segredo.
      */
     @JvmStatic
-    fun pacote(): ByteArray? = try {
-        val info = app.packageManager.getPackageInfo(app.packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
-        val assinatura = info.signingInfo?.let { it.apkContentsSigners?.firstOrNull() ?: it.signingCertificateHistory?.lastOrNull() }
-        val digesto = assinatura?.let { certificado ->
-            val hex = "0123456789abcdef"
-            MessageDigest.getInstance("SHA-256").digest(certificado.toByteArray())
-                .joinToString("") { byte -> "" + hex[(byte.toInt() shr 4) and 15] + hex[byte.toInt() and 15] }
-        } ?: ""
-        listOf(app.packageName, info.versionName ?: "", info.longVersionCode.toString(), digesto).joinToString("\n").toByteArray()
-    } catch (e: Exception) {
-        null
+    fun pacote(): ByteArray? {
+        // 21/12/2026, Play 1019 num Galaxy A17: a leitura com GET_SIGNING_CERTIFICATES falhou e o app mostrou "0 (0)" com o
+        // aviso de adulteracao. Agora cada parte vem por um caminho proprio: a versao e o build do PackageManager sem flags
+        // quando a leitura com o certificado falha, e do BuildConfig (compilado neste mesmo APK) quando o sistema nao responde
+        // nada; o digesto do certificado, que ainda nao decide nada, fica vazio se nao vier. Quem reempacota o APK controla o
+        // manifesto e o dex do mesmo jeito: o BuildConfig nao abre caminho que o PackageManager fechava.
+        if (!::app.isInitialized) return null
+        val nome = app.packageName
+        val gerente = app.packageManager
+        val comCertificado = try {
+            gerente.getPackageInfo(nome, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+        } catch (e: Throwable) { null }
+        val info = comCertificado ?: try { gerente.getPackageInfo(nome, 0) } catch (e: Throwable) { null }
+        val versao = info?.versionName?.takeIf { it.isNotEmpty() } ?: BuildConfig.VERSION_NAME
+        val build = info?.longVersionCode?.takeIf { it > 0 }?.toString() ?: BuildConfig.VERSION_CODE.toString()
+        val digesto = try {
+            comCertificado?.signingInfo?.let { it.apkContentsSigners?.firstOrNull() ?: it.signingCertificateHistory?.lastOrNull() }
+                ?.let { certificado ->
+                    val hex = "0123456789abcdef"
+                    MessageDigest.getInstance("SHA-256").digest(certificado.toByteArray())
+                        .joinToString("") { byte -> "" + hex[(byte.toInt() shr 4) and 15] + hex[byte.toInt() and 15] }
+                } ?: ""
+        } catch (e: Throwable) { "" }
+        return listOf(nome, versao, build, digesto).joinToString("\n").toByteArray()
     }
 
     private class Recusa(val codigo: Int) : Exception()

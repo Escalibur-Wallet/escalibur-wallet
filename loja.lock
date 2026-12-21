@@ -11,7 +11,7 @@
     "tools/flags-do-pacote.py": "9eabc46c7836712b0bc91d76dd4d930aa537b2e0395be85d9611ec007bc0f2f9",
     "tools/flags-do-build.py": "66c7d8a3d4337e4e6c83a19088883d6b5639e6be914bc17dbb25987ebcfa4434",
     "Kit/Package.swift": "db93562f0c6d96e156493cfaccec900ba646c6a4a884752893cc065a00c200a5",
-    "Android/app/build.gradle.kts": "08507818e1100e188e3d867e470bcca4a3b1d976f945b6286dd94c63d70ddbc0",
+    "Android/app/build.gradle.kts": "b10cbb8ec0f7dd4db0ab3bf61f46d4a007910dd2e57d040ab675b106a30fcaed",
     "Android/build.gradle.kts": "e5531f277ccc9d892e70e9a6ff7c49b951d8e0d0789b0d47e01412d61df6575e",
     "Android/settings.gradle.kts": "fe5eb2164d7e1f1d6556f9f6562a05e49aed20a935bf33ce5edf46c0e77dc556",
     "Android/gradle.properties": "cad12661dd1fab43c34b0870aec0e88fcb143179cf49714e31285f433fb41692",
