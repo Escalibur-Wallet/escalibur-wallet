@@ -1178,10 +1178,12 @@ struct EVMTightMinimumFailure: Error {
         // A lista do app primeiro, sem rede e igual para todo dono (15/12/2026): o token que ela marca com taxa em cada
         // transferencia (`TokenRegistry.transferFeeContracts`) decide, diga a CoW o que disser. Antes so a sonda decidia,
         // e a sonda sem resposta deixava a ordem de compra sair na 1inch, que nunca a executa.
-        if let contract = buyAsset.contract, TokenRegistry.chargesTransferFee(chainID: chain.id, contract: contract.checksummed) {
+        // So a taxa em toda transferencia (24/12/2026): a do BNBFROG, so no pool da DEX, nao impede os livros
+        // (`TokenRegistry.poolOnlyFeeContracts`), e o par segue a resposta da CoW como os outros da lista.
+        if let contract = buyAsset.contract, TokenRegistry.chargesFeeOnEveryTransfer(chainID: chain.id, contract: contract.checksummed) {
             return .transferFee
         }
-        if let contract = sellAsset.contract, TokenRegistry.chargesTransferFee(chainID: chain.id, contract: contract.checksummed) {
+        if let contract = sellAsset.contract, TokenRegistry.chargesFeeOnEveryTransfer(chainID: chain.id, contract: contract.checksummed) {
             return .transferFeeOnSell
         }
         let buyToken = buyAsset.contract ?? CoWProtocol.buyNativeToken

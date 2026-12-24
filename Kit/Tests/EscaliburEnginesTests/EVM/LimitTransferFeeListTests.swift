@@ -52,6 +52,32 @@ struct LimitTransferFeeListTests {
 
     // MARK: A lista do app primeiro
 
+    /// BNBFROG (24/12/2026): a taxa so no pool da DEX nao barra a ordem limite; a troca imediata segue medindo a taxa.
+    @Test("BNBFROG: taxa so no pool, a ordem limite segue a CoW como os outros da lista; KISHU continua barrado")
+    func poolOnlyFeeToken() async throws {
+        let frog = try #require(TokenRegistry.find(chainID: "bnb", contract: "0x64da67a12a46f1ddf337393e2da12ed0a507ad3d"))
+        let contract = "0x64da67A12a46f1DDF337393e2dA12eD0A507Ad3D"
+        #expect(TokenRegistry.chargesTransferFee(chainID: "bnb", contract: contract))
+        #expect(!TokenRegistry.chargesFeeOnEveryTransfer(chainID: "bnb", contract: contract))
+        #expect(TokenRegistry.chargesFeeOnEveryTransfer(chainID: "ethereum", contract: "0xA2b4C0Af19cC16a6CfAcCe81F192B024d625817D"))
+        let cow = FakeCoW()
+        await cow.setPairAnswer(.supported)
+        let reader = EVMReader(transport: try H.baseTransport(), rpc: [Chain.bnb.id: testProviders("a", "b", "c")], history: [:],
+                               privateRelays: testProviders("relay1", "relay2"))
+        var services = EVMTradeServices(
+            aggregator: TradeAggregator(sources: []), chainState: FakeTradeChain(), reader: reader, cow: cow, prices: FakeOracle(prices: nil),
+            pendingOrders: EVMPendingLimitOrders(), confirmation: EVMConfirmationPolicy(interval: .milliseconds(1), attempts: 3)
+        )
+        services.oneInch = FakeOneInch()
+        let engine = try #require(EVMTradeEngine(chain: .bnb, services: services))
+        let bnb = Asset.native(.bnb)
+        #expect(await engine.limitOrderSupport(sell: bnb, buy: frog, amountIn: nil) == .open)
+        #expect(await engine.limitOrderSupport(sell: frog, buy: bnb, amountIn: nil) == .open)
+        #expect(LimitOrderVenue.options(chain: .bnb, sell: bnb, buy: frog, cold: false, support: .open).contains(.cow))
+        #expect(LimitOrderVenue.options(chain: .bnb, sell: frog, buy: bnb, cold: false, support: .open).contains(.cow))
+        #expect(await !cow.pairQuestions.isEmpty)
+    }
+
     @Test("Comprar KISHU: nenhum livro, diga a CoW o que disser, sem pergunta a CoW nem sonda", arguments: [
         CoWPairSupport.supported, .unknown, .unsupported("UnsupportedToken"),
     ])

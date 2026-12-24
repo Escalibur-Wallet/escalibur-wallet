@@ -61,7 +61,7 @@ public enum LimitTwinOffer {
             // O par na 1inch: as mesmas opcoes da ordem nova, sem depender do que a CoW diz dele (ela ja tem a ordem). Nunca
             // com o comprado que cobra taxa em cada transferencia (15/12/2026): a lista do app, ou o que os livros disseram
             // (`cowSupport`, quando quem chama perguntou) sem a 1inch entre as opcoes. A 1inch nunca executaria a gemea.
-            if case .token(let contract) = buy.kind, TokenRegistry.chargesTransferFee(chainID: order.chain.id, contract: contract) { return nil }
+            if case .token(let contract) = buy.kind, TokenRegistry.chargesFeeOnEveryTransfer(chainID: order.chain.id, contract: contract) { return nil }
             if let cowSupport, !cowSupport.oneInchTrades { return nil }
             return LimitOrderVenue.options(chain: order.chain, sell: sell, buy: buy, cold: false).contains(.oneInch) ? .oneInch : nil
         case .oneInch:

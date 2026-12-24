@@ -639,6 +639,23 @@ public enum TokenRegistry {
         transferFeeContracts.contains("\(chainID):\(contract.lowercased())")
     }
 
+    /// Os da lista com taxa que a cobram so quando o token entra ou sai do pool da DEX, nunca na transferencia comum, de
+    /// carteira ou de contrato (pergunta do dono, 24/12/2026). BNBFROG, simulado em 24/12/2026 em dois RPCs (publicnode e
+    /// bnbchain): do par para uma carteira chegam 91%; da carteira para o contrato de liquidacao da CoW, dele para outra
+    /// carteira e de carteira para carteira chegam 100%. A CoW cota o par com BNB verificado nos dois sentidos. A troca
+    /// imediata continua medindo a taxa (`chargesTransferFee`); a ordem limite nao e barrada por ela: a CoW e a FeeTaker
+    /// da 1inch recebem e repassam o valor inteiro, e a taxa do pool entra no preco de quem executa.
+    public static let poolOnlyFeeContracts: Set<String> = [
+        "bnb:0x64da67a12a46f1ddf337393e2da12ed0a507ad3d",
+    ]
+
+    /// A taxa vale tambem na transferencia comum: a CoW nao negocia, e a FeeTaker da 1inch recebe menos do que repassa.
+    /// E o que barra a ordem limite (KISHU).
+    public static func chargesFeeOnEveryTransfer(chainID: String, contract: String) -> Bool {
+        chargesTransferFee(chainID: chainID, contract: contract)
+            && !poolOnlyFeeContracts.contains("\(chainID):\(contract.lowercased())")
+    }
+
     /// Um poder que o dono do contrato ainda tem sobre quem segura o token (pedido do dono, 08/12/2026, sobre a Kishu:
     /// "verificado" nao pode ler como "sem risco"). Lido no codigo verificado e no estado do contrato na rede; o poder que o
     /// dono ja nao consegue usar (dono renunciado sem volta, trava que so liga e ja ligou) nao entra.
