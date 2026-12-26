@@ -135,7 +135,7 @@ fi
 
 compilar_testes() {
     (cd Kit && env -i HOME="$HOME" PATH="$PATH" TMPDIR="$(getconf DARWIN_USER_TEMP_DIR)" ESCALIBUR_ANDROID=1 \
-        ANDROID_NDK_HOME="$ANDROID_NDK_HOME" "$SWIFT" build "$@" --build-tests --swift-sdk swift-6.4.1-RELEASE_android -c "$CONFIG" \
+        ANDROID_NDK_HOME="$ANDROID_NDK_HOME" "$SWIFT" build --build-tests "$@" --swift-sdk swift-6.4.1-RELEASE_android -c "$CONFIG" \
         $([ "$CONFIG" = release ] && echo -Xswiftc -enable-testing || true) \
         --triple aarch64-unknown-linux-android28 --scratch-path "../$PASTA" >> ../build/android-testes.log 2>&1)
 }

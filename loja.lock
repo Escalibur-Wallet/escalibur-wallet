@@ -31,7 +31,7 @@
     ".xcode-version": "8fdab257cb1a860a6416eadf25c0ae8ddf3af194de2b8e8003c9e974a8f33644",
     ".github/workflows/verificar.yml": "556d2a3f5974b66b87f70b8cb65a6396456cf783a09faf4ae974dc3aefd15ee3",
     ".github/workflows/site.yml": "acdee3c5ba97785b9a187e7631c8288c1cf9120c7afa99fc95ead16e28af502c",
-    "tools/android/testar-nucleo.sh": "54d1a1fc0e1db1ad577357957df275cc1fba9c44a22860f97e9466d45b5be45b",
+    "tools/android/testar-nucleo.sh": "704b1aa383827ca9f5022e5e2fd227be2e369ada51d6e89c3aa3e58f080d019d",
     "tools/android/play.py": "662ecd98a86b9091b919e529e2fb31017d51198250ab6709b34b48b4e1d755f3"
   }
 }
