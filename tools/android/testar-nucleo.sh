@@ -133,10 +133,17 @@ if [ "$CONFIG" = release ]; then
         || { echo "o toolchain, o Swift SDK ou o NDK nao sao os conferidos (o digesto da arvore mudou)" >&2; exit 1; }
 fi
 
-(cd Kit && env -i HOME="$HOME" PATH="$PATH" TMPDIR="$(getconf DARWIN_USER_TEMP_DIR)" ESCALIBUR_ANDROID=1 \
-    ANDROID_NDK_HOME="$ANDROID_NDK_HOME" "$SWIFT" build --build-tests --swift-sdk swift-6.4.1-RELEASE_android -c "$CONFIG" \
-    $([ "$CONFIG" = release ] && echo -Xswiftc -enable-testing || true) \
-    --triple aarch64-unknown-linux-android28 --scratch-path "../$PASTA" > ../build/android-testes.log 2>&1) \
+compilar_testes() {
+    (cd Kit && env -i HOME="$HOME" PATH="$PATH" TMPDIR="$(getconf DARWIN_USER_TEMP_DIR)" ESCALIBUR_ANDROID=1 \
+        ANDROID_NDK_HOME="$ANDROID_NDK_HOME" "$SWIFT" build "$@" --build-tests --swift-sdk swift-6.4.1-RELEASE_android -c "$CONFIG" \
+        $([ "$CONFIG" = release ] && echo -Xswiftc -enable-testing || true) \
+        --triple aarch64-unknown-linux-android28 --scratch-path "../$PASTA" >> ../build/android-testes.log 2>&1)
+}
+# O build em paralelo as vezes derruba um swift-frontend dos testes otimizados sem mensagem nenhuma (26/12/2026: cinco
+# vezes seguidas no Android 1022, com memoria e disco folgados; o mesmo comando sozinho, ou um trabalho por vez, passa).
+# Mais duas tentativas, aproveitando o que ja compilou, a ultima com um trabalho por vez. Os testes continuam obrigatorios.
+mkdir -p build && : > build/android-testes.log
+compilar_testes || compilar_testes || compilar_testes -j 1 \
     || { echo "a compilacao dos testes falhou (build/android-testes.log)" >&2; grep error: build/android-testes.log | head >&2; exit 1; }
 
 # A pasta do aparelho comeca vazia, e cada teste tem o runner desta compilacao: um runner ou uma biblioteca de rodada
